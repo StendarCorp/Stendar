@@ -120,7 +120,13 @@ if (models.length === 0) {
       mkdirSync(dirname(target), { recursive: true });
       writeFileSync(target, blob);
     };
-    for (const driver of ['formal/check.ts', 'formal/drift.ts']) copyBlob(base, driver);
+    for (const driver of [
+      'formal/check.ts',
+      'formal/drift.ts',
+      'scripts/security/pinned-download.ts',
+      'scripts/security/download-limits.json',
+    ])
+      copyBlob(base, driver);
     writeFileSync(join(scratch, registryPath), JSON.stringify(registry));
     const configs = models.flatMap(({ configurations }) => configurations);
     for (const { model } of models) copyBlob(head, model);

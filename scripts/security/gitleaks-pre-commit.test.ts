@@ -1,5 +1,4 @@
-import { spawn, spawnSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { spawnSync } from 'node:child_process';
 import {
   copyFileSync,
   cpSync,
@@ -18,8 +17,9 @@ import { fileURLToPath } from 'node:url';
 
 import { Schema } from 'effect';
 import { assert, describe, expect, it } from 'vitest';
-
-import { resolveGitleaksBinary } from './pinned-gitleaks.ts';
+import { isolatedChildEnvironment } from '../../tests/isolated-home.ts';
+import { pinnedTool } from '../../tests/pinned-tool.ts';
+import { gitleaksRelease, run } from './gitleaks-release-fixture.ts';
 
 const PRE_COMMIT_HOOK = fileURLToPath(new URL('../../.githooks/pre-commit', import.meta.url));
 const REPO_ROOT = fileURLToPath(new URL('../../', import.meta.url));
@@ -28,6 +28,7 @@ const artifacts = Schema.decodeUnknownSync(
   Schema.Struct({
     version: Schema.String,
     checksums: Schema.Record(Schema.String, Schema.String),
+    programs: Schema.Record(Schema.String, Schema.String),
   }),
 )(JSON.parse(readFileSync(new URL('./gitleaks-artifacts.json', import.meta.url), 'utf8')));
 
@@ -36,6 +37,7 @@ function expectedArtifact(osArch: string) {
   return {
     archive: `gitleaks_${artifacts.version}_${osArch}.${extension}`,
     sha256: artifacts.checksums[osArch],
+    programSha256: artifacts.programs[osArch],
   };
 }
 
@@ -105,10 +107,15 @@ describe('gitleaks pre-commit platform install', () => {
       );
 
       expect(result.status, result.stderr).toBe(0);
-      const [resolvedOsArch, archive, sha256] = result.stdout.trim().split('\n');
+      const [resolvedOsArch, archive, sha256, url, programSha256] = result.stdout
+        .trim()
+        .split('\n');
       expect(resolvedOsArch).toBe(osArch);
       expect(archive).toBe(pinned.archive);
       expect(sha256).toBe(pinned.sha256);
+      expect(url?.endsWith(`/${pinned.archive}`)).toBe(true);
+      expect(programSha256).toMatch(/^[0-9a-f]{64}$/);
+      expect(programSha256).toBe(pinned.programSha256);
     }
   });
 
@@ -194,7 +201,7 @@ describe('gitleaks pre-commit staged scan', () => {
         ['REPO_ROOT="$1"', 'CONFIG_PATH="$2"', 'GITLEAKS_BIN="$3"', 'scan_staged'].join('\n'),
         repository,
         join(REPO_ROOT, '.gitleaks.toml'),
-        resolveGitleaksBinary(),
+        pinnedTool('gitleaks'),
       );
       expect(scan.status, `${scan.stdout}\n${scan.stderr}`).toBe(1);
     } finally {
@@ -204,37 +211,20 @@ describe('gitleaks pre-commit staged scan', () => {
 });
 
 describe('gitleaks pre-commit first run', () => {
-  it('exits 0 for a clean staged file when the pinned gitleaks binary is not cached yet and leaves no download directory behind', () => {
+  it('exits 0 for a clean staged file when the pinned gitleaks binary is not cached yet and leaves no download directory behind', async () => {
     const root = mkdtempSync(join(tmpdir(), 'stendar-pre-commit-first-run-'));
     const repository = join(root, 'repository');
     const hookTmp = join(root, 'tmp');
-    const hookEnv = {
-      ...Object.fromEntries(
-        [
-          'PATH',
-          'HOME',
-          'HTTPS_PROXY',
-          'https_proxy',
-          'HTTP_PROXY',
-          'http_proxy',
-          'NO_PROXY',
-          'no_proxy',
-          'CURL_CA_BUNDLE',
-          'SSL_CERT_FILE',
-        ].flatMap((key) => (process.env[key] === undefined ? [] : [[key, process.env[key]]])),
-      ),
-      TMPDIR: hookTmp,
-    };
-    const gitStatus = (args: string[]) =>
-      spawnSync('git', args, { cwd: repository, encoding: 'utf8', env: hookEnv }).status;
+    const env = { ...isolatedChildEnvironment(), PATH: process.env.PATH, TMPDIR: hookTmp };
+    const gitStatus = (args: string[]) => spawnSync('git', args, { cwd: repository, env }).status;
     try {
       mkdirSync(repository);
       mkdirSync(hookTmp);
-      mkdirSync(join(repository, '.githooks'));
-      copyFileSync(PRE_COMMIT_HOOK, join(repository, '.githooks/pre-commit'));
+      const release = await gitleaksRelease({ program: readFileSync(pinnedTool('gitleaks')) });
       cpSync(join(REPO_ROOT, 'scripts', 'security'), join(repository, 'scripts', 'security'), {
         recursive: true,
       });
+      release.useIn(repository);
       copyFileSync(join(REPO_ROOT, '.gitleaks.toml'), join(repository, '.gitleaks.toml'));
       symlinkSync(join(REPO_ROOT, 'node_modules'), join(repository, 'node_modules'));
       writeFileSync(join(repository, '.gitignore'), 'node_modules\nscripts/\n');
@@ -248,27 +238,23 @@ describe('gitleaks pre-commit first run', () => {
       writeFileSync(join(repository, 'clean.ts'), 'export const x = 1;\n');
       expect(gitStatus(['add', 'clean.ts'])).toBe(0);
 
-      const target = spawnSync(
+      const target = await run(
         'bash',
         [
           '-c',
           'source ./.githooks/pre-commit; resolve_gitleaks_install_target; printf "%s" "$GITLEAKS_BIN"',
         ],
-        { cwd: repository, encoding: 'utf8', env: hookEnv },
+        { cwd: repository, env },
       );
       expect(target.status, target.stderr).toBe(0);
       const gitleaksBin = target.stdout;
       expect(gitleaksBin.startsWith(repository)).toBe(true);
       expect(existsSync(gitleaksBin)).toBe(false);
 
-      const hook = spawnSync('bash', ['./.githooks/pre-commit'], {
-        cwd: repository,
-        encoding: 'utf8',
-        timeout: 110_000,
-        env: hookEnv,
-      });
+      const hook = await run('bash', ['./.githooks/pre-commit'], { cwd: repository, env });
 
       expect(hook.status, `${hook.stdout}\n${hook.stderr}`).toBe(0);
+      expect(release.requests()).toBe(1);
       expect(readdirSync(dirname(gitleaksBin))).toEqual([basename(gitleaksBin)]);
       expect(readdirSync(hookTmp)).toEqual([]);
     } finally {
@@ -280,50 +266,26 @@ describe('gitleaks pre-commit first run', () => {
 describe('gitleaks pre-commit concurrent first installs', () => {
   const installsAtOnce = 8;
   const version = 'fixture-version';
-  const installAtOnce = async (input: { readonly tamperedArchive?: boolean } = {}) => {
+  const scanner = `#!/bin/sh\nprintf '%s\\n' '${version}'\n`;
+  const installAtOnce = async (input: { readonly archiveSha256?: string } = {}) => {
     const root = mkdtempSync(join(tmpdir(), 'stendar-pre-commit-install-race-'));
     try {
       const repository = join(root, 'repository');
       const arrivals = join(root, 'arrivals');
       const hookTmp = join(root, 'tmp');
-      const archive = join(root, 'archive');
-      const security = join(repository, 'scripts', 'security');
-      for (const directory of [security, arrivals, hookTmp])
-        mkdirSync(directory, { recursive: true });
+      for (const directory of [repository, arrivals, hookTmp]) mkdirSync(directory);
       expect(spawnSync('git', ['init', '--quiet'], { cwd: repository }).status).toBe(0);
-      copyFileSync(PRE_COMMIT_HOOK, join(repository, 'pre-commit'));
-      copyFileSync(
-        join(REPO_ROOT, 'scripts/security/gitleaks-artifact.ts'),
-        join(security, 'gitleaks-artifact.ts'),
-      );
-
-      const scanner = `#!/bin/sh\nprintf '%s\\n' '${version}'\n`;
-      writeFileSync(join(root, 'gitleaks'), scanner);
-      expect(spawnSync('tar', ['-czf', archive, 'gitleaks'], { cwd: root }).status).toBe(0);
-      const sha256 = createHash('sha256').update(readFileSync(archive)).digest('hex');
-      if (input.tamperedArchive) writeFileSync(archive, 'tampered', { flag: 'a' });
-      writeFileSync(
-        join(security, 'gitleaks-artifacts.json'),
-        JSON.stringify({
-          version,
-          checksums: Object.fromEntries(
-            ['linux_x64', 'linux_arm64', 'darwin_x64', 'darwin_arm64'].map((platform) => [
-              platform,
-              sha256,
-            ]),
-          ),
-        }),
-      );
+      const release = await gitleaksRelease({ program: Buffer.from(scanner), ...input });
+      release.useIn(repository);
 
       const installs = await Promise.all(
-        Array.from({ length: installsAtOnce }, async () => {
-          const install = spawn(
+        Array.from({ length: installsAtOnce }, () =>
+          run(
             'bash',
             [
               '-c',
               [
-                'source ./pre-commit',
-                'download_file() { cp "$ARCHIVE" "$2"; }',
+                'source ./.githooks/pre-commit',
                 'mv() {',
                 '  mktemp "$ARRIVALS/XXXXXX" > /dev/null',
                 '  local tries=0',
@@ -340,34 +302,18 @@ describe('gitleaks pre-commit concurrent first installs', () => {
             {
               cwd: repository,
               env: {
+                ...isolatedChildEnvironment(),
                 PATH: process.env.PATH,
-                HOME: root,
                 TMPDIR: hookTmp,
-                ARCHIVE: archive,
                 ARRIVALS: arrivals,
                 EXPECTED_ARRIVALS: String(installsAtOnce),
               },
-              stdio: ['ignore', 'pipe', 'pipe'],
             },
-          );
-          let stdout = '';
-          let stderr = '';
-          install.stdout.on('data', (chunk: Buffer) => {
-            stdout += chunk.toString();
-          });
-          install.stderr.on('data', (chunk: Buffer) => {
-            stderr += chunk.toString();
-          });
-          const status = await new Promise<number | null>((resolve, reject) => {
-            install.once('error', reject);
-            install.once('close', resolve);
-          });
-          return { status, reported: stdout.trim().split('\n').at(-1), stderr };
-        }),
+          ),
+        ),
       );
       return {
         installs,
-        scanner,
         leftInTemporaryDirectory: readdirSync(hookTmp),
         toolFiles: readdirSync(join(repository, '.git', 'tools'), {
           recursive: true,
@@ -390,20 +336,22 @@ describe('gitleaks pre-commit concurrent first installs', () => {
     expect(result.installs).toEqual(
       Array.from({ length: installsAtOnce }, () => ({
         status: 0,
-        reported: version,
+        stdout: `${version}\n`,
         stderr: '',
       })),
     );
-    expect(result.toolFiles).toEqual([{ name: 'gitleaks', contents: result.scanner }]);
+    expect(result.toolFiles).toEqual([{ name: 'gitleaks', contents: scanner }]);
     expect(result.leftInTemporaryDirectory).toEqual([]);
   }, 60_000);
 
   it('refuses an archive that does not match the pinned checksum and leaves nothing behind', async () => {
-    const result = await installAtOnce({ tamperedArchive: true });
+    const archiveSha256 = '0'.repeat(64);
+    const result = await installAtOnce({ archiveSha256 });
 
     for (const install of result.installs) {
       expect(install.status).toBe(1);
-      expect(install.reported).toContain('FAILED');
+      expect(install.stdout).toBe('');
+      expect(install.stderr).toContain(`not the pinned ${archiveSha256}`);
     }
     expect(result.toolFiles).toEqual([]);
     expect(result.leftInTemporaryDirectory).toEqual([]);
@@ -441,7 +389,7 @@ describe('gitleaks config', () => {
       ).toBe(0);
 
       const scanned = spawnSync(
-        resolveGitleaksBinary(),
+        pinnedTool('gitleaks'),
         [
           'git',
           '--config',
@@ -502,7 +450,7 @@ describe('gitleaks config', () => {
       }
 
       const scanned = spawnSync(
-        resolveGitleaksBinary(),
+        pinnedTool('gitleaks'),
         [
           input.mode ?? 'git',
           ...(input.mode === 'dir' ? [repository] : []),

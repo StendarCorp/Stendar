@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 
 import { describe, expect, it } from 'vitest';
 
+import { pinnedTool } from '../../tests/pinned-tool.ts';
 import {
   findCoverageProblems,
   findLockfileFindings,
@@ -14,7 +15,6 @@ import {
   scanTrackedFiles,
   unreadPictures,
 } from './check-gitleaks-coverage.ts';
-import { resolveGitleaksBinary } from './pinned-gitleaks.ts';
 import { png, pngChunk, pngSignature } from '../../tests/png-fixture.ts';
 
 const REPO_ROOT = fileURLToPath(new URL('../../', import.meta.url));
@@ -46,7 +46,7 @@ function withGitleaksThatLoses<T>(
       scans === 'first'
         ? `if [ ! -e '${directory}/lost' ]; then : > '${directory}/lost'; rm -f "$2/${file}"; fi`
         : `rm -f "$2/${file}"`;
-    writeFileSync(gitleaks, `#!/bin/sh\n${lose}\nexec '${resolveGitleaksBinary()}' "$@"\n`, {
+    writeFileSync(gitleaks, `#!/bin/sh\n${lose}\nexec '${pinnedTool('gitleaks')}' "$@"\n`, {
       mode: 0o700,
     });
     return run(gitleaks);
@@ -77,7 +77,7 @@ describe('gitleaks coverage of tracked files', () => {
   it('finds the files that the default gitleaks allowlist skips by name', () => {
     expect(
       scanTrackedFiles({
-        gitleaks: resolveGitleaksBinary(),
+        gitleaks: pinnedTool('gitleaks'),
         config: CONFIG,
         read: (file: string) =>
           file === 'tools/probe.bin'
@@ -105,7 +105,7 @@ describe('gitleaks coverage of tracked files', () => {
 
   it('reports a secret in a tracked file by its path and line, and not the planted token', () => {
     const scan = scanTrackedFiles({
-      gitleaks: resolveGitleaksBinary(),
+      gitleaks: pinnedTool('gitleaks'),
       config: CONFIG,
       read: () => Buffer.from(`export const token = '${secret}';\n`),
       files: ['control/src/index.ts'],
@@ -202,7 +202,7 @@ describe('gitleaks coverage of tracked files', () => {
 
   const scanPicture = (contents: Buffer): string[] =>
     findPictureFindings({
-      gitleaks: resolveGitleaksBinary(),
+      gitleaks: pinnedTool('gitleaks'),
       config: CONFIG,
       file: '.github/logo.png',
       contents,
@@ -231,7 +231,7 @@ describe('gitleaks coverage of tracked files', () => {
   });
 
   it('reports a secret in the lockfile that the default allowlist would hide', () => {
-    expect(lockfileProblems(resolveGitleaksBinary())).toEqual([lockfileSecret]);
+    expect(lockfileProblems(pinnedTool('gitleaks'))).toEqual([lockfileSecret]);
   });
 
   it('reports a lockfile secret when one gitleaks scan left the lockfile out but the next scan reads it', () => {
@@ -260,7 +260,7 @@ describe('gitleaks coverage of tracked files', () => {
         const git = spawnSync('git', command, { cwd: repository, encoding: 'utf8' });
         expect(git.status, git.stderr).toBe(0);
       }
-      const result = spawnSync(process.execPath, [CHECKER, resolveGitleaksBinary()], {
+      const result = spawnSync(process.execPath, [CHECKER, pinnedTool('gitleaks')], {
         cwd: repository,
         encoding: 'utf8',
       });
@@ -274,7 +274,7 @@ describe('gitleaks coverage of tracked files', () => {
   });
 
   it('passes on the committed tree', () => {
-    const result = spawnSync(process.execPath, [CHECKER, resolveGitleaksBinary()], {
+    const result = spawnSync(process.execPath, [CHECKER, pinnedTool('gitleaks')], {
       cwd: join(REPO_ROOT, 'sdk'),
       encoding: 'utf8',
     });

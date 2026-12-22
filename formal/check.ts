@@ -5,6 +5,7 @@ import { mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:f
 import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { downloadPinned } from '../scripts/security/pinned-download.ts';
 import { MODELS } from './drift.ts';
 
 const TLA2TOOLS = {
@@ -43,14 +44,7 @@ export const cachedJar = async (): Promise<string> => {
     return path;
   }
   if (override !== undefined) throw new Error(`STENDAR_TLA2TOOLS_JAR names a missing file`);
-  const response = await fetch(TLA2TOOLS.url);
-  if (!response.ok) throw new Error(`downloading tla2tools failed with HTTP ${response.status}`);
-  const bytes = Buffer.from(await response.arrayBuffer());
-  if (sha256(bytes) !== TLA2TOOLS.sha256) {
-    throw new Error(
-      `the downloaded tla2tools ${TLA2TOOLS.version} does not match its pinned digest`,
-    );
-  }
+  const bytes = await downloadPinned(TLA2TOOLS);
   await mkdir(dirname(path), { recursive: true });
   const partial = `${path}.${process.pid}.partial`;
   await writeFile(partial, bytes);

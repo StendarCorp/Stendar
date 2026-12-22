@@ -1,0 +1,85 @@
+import { execFile } from 'node:child_process';
+import { once } from 'node:events';
+import { createServer } from 'node:http';
+import { connect } from 'node:net';
+import { promisify } from 'node:util';
+import { describe, expect, it, onTestFinished } from 'vitest';
+import { withOutsideNetwork, withoutOutsideNetwork } from '../closed-network.ts';
+import { isolatedChildEnvironment } from '../isolated-home.ts';
+import { matching } from '../matchers.ts';
+
+const run = promisify(execFile);
+
+const outside = '192.0.2.1';
+const refusal = `This test tried to reach ${outside}:443, but tests have no outside network.`;
+
+const localServer = async (): Promise<string> => {
+  const server = createServer((_request, response) => response.end('answered here'));
+  onTestFinished(() => void server.close());
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const address = server.address();
+  if (address === null || typeof address === 'string') throw new Error('Expected a port');
+  return `http://localhost:${address.port}/`;
+};
+
+const reach = async (url: string, env: NodeJS.ProcessEnv): Promise<string> => {
+  const script = `fetch(${JSON.stringify(url)}).then((response) => response.text()).then(console.log, (error) => console.log(error.cause.message))`;
+  const { stdout } = await run(process.execPath, ['--eval', script], { env });
+  return stdout;
+};
+
+describe('a test run has no outside network', () => {
+  it('refuses a request to another computer and names its address', async () => {
+    await expect(fetch(`https://${outside}/`)).rejects.toMatchObject({
+      cause: { message: matching.stringContaining(refusal) },
+    });
+  });
+
+  it('refuses a plain connection to another computer and names its address', async () => {
+    await expect(once(connect(443, outside), 'connect')).rejects.toThrow(refusal);
+  });
+
+  it.each([
+    ['inherits the whole environment', process.env],
+    [
+      'gets only PATH and the isolated child environment',
+      { PATH: process.env.PATH, ...isolatedChildEnvironment() },
+    ],
+  ])('refuses the same request from a child process that %s', async (_name, env) => {
+    expect(await reach(`https://${outside}/`, env)).toContain(refusal);
+  });
+
+  it('stops curl before it leaves this computer', async () => {
+    await expect(run('curl', ['--silent', '--show-error', `http://${outside}/`])).rejects.toThrow(
+      'tests-have-no-outside-network.invalid',
+    );
+  });
+
+  it('reaches a server on this computer from the test and from a child process', async () => {
+    const url = await localServer();
+
+    expect(await (await fetch(url)).text()).toBe('answered here');
+    expect(await reach(url, process.env)).toBe('answered here\n');
+  });
+});
+
+describe('the network settings of the computer', () => {
+  const computer = {
+    PATH: '/bin',
+    NODE_OPTIONS: '--no-warnings',
+    HTTPS_PROXY: 'http://proxy.example:8080',
+    no_proxy: 'intranet.example',
+  };
+
+  it('come back whole for the one step that may use the network', () => {
+    expect(withOutsideNetwork(withoutOutsideNetwork(computer))).toEqual(computer);
+  });
+
+  it('survive a run that starts inside another run', () => {
+    const nested = withoutOutsideNetwork(withoutOutsideNetwork(computer));
+
+    expect(nested).toEqual(withoutOutsideNetwork(computer));
+    expect(nested.NODE_OPTIONS).toContain('--no-warnings');
+  });
+});

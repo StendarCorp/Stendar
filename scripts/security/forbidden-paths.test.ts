@@ -19,13 +19,13 @@ import { describe, expect, it } from 'vitest';
 
 import { isolatedChildEnvironment } from '../../tests/isolated-home.js';
 import { matching } from '../../tests/matchers.js';
+import { pinnedTool } from '../../tests/pinned-tool.ts';
 import { findForbiddenPaths, isForbiddenPath } from './check-forbidden-paths.ts';
 import {
   findFixtureProblems,
   renderHistoryScanConfig,
   renderSecretPathConfigs,
 } from './check-secret-path-policy.ts';
-import { resolveGitleaksBinary } from './pinned-gitleaks.ts';
 
 const CHECKER_CLI_PATH = fileURLToPath(new URL('./check-forbidden-paths.ts', import.meta.url));
 const REPO_ROOT = fileURLToPath(new URL('../../', import.meta.url));
@@ -360,7 +360,7 @@ describe('generated secret filename policy', () => {
         const path = join(workDir, '.git', 'scan.toml');
         writeFileSync(path, config);
         return spawnSync(
-          resolveGitleaksBinary(),
+          pinnedTool('gitleaks'),
           ['git', '--config', path, '--redact', '--ignore-gitleaks-allow', '--no-banner', workDir],
           { encoding: 'utf8' },
         ).status;

@@ -3,9 +3,10 @@ import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSyn
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { cachedJar, relevantSpecifications, specificationFor } from '../../formal/check.ts';
+import { relevantSpecifications, specificationFor } from '../../formal/check.ts';
 import { driftProblem, MODELS } from '../../formal/drift.ts';
 import { isolatedChildEnvironment } from '../isolated-home.ts';
+import { pinnedTool } from '../pinned-tool.ts';
 
 const root = resolve(import.meta.dirname, '..', '..');
 
@@ -23,14 +24,22 @@ describe('the formal models and the code each one describes', () => {
     const dir = mkdtempSync(resolve(tmpdir(), 'stendar-counterexample-'));
     onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
     const name = 'repro-new-pairing';
-    for (const file of ['check.ts', 'drift.ts', 'Pairing.tla'])
-      copyFileSync(resolve(root, 'formal', file), resolve(dir, file));
-    mkdirSync(resolve(dir, 'configs'));
+    const formal = resolve(dir, 'formal');
+    mkdirSync(resolve(formal, 'configs'), { recursive: true });
+    mkdirSync(resolve(dir, 'scripts/security'), { recursive: true });
+    for (const file of [
+      'formal/check.ts',
+      'formal/drift.ts',
+      'formal/Pairing.tla',
+      'scripts/security/pinned-download.ts',
+      'scripts/security/download-limits.json',
+    ])
+      copyFileSync(resolve(root, file), resolve(dir, file));
     copyFileSync(
       resolve(root, 'formal/configs/repro-pairing-phone-count.cfg'),
-      resolve(dir, 'configs', name + '.cfg'),
+      resolve(formal, 'configs', name + '.cfg'),
     );
-    const jar = await cachedJar();
+    const jar = pinnedTool('tla2tools');
     const check = (property: string) => {
       const model = {
         model: 'formal/Pairing.tla',
@@ -38,9 +47,9 @@ describe('the formal models and the code each one describes', () => {
         configurations: [name],
         violations: { [name]: property },
       };
-      writeFileSync(resolve(dir, 'models.json'), JSON.stringify([model]));
+      writeFileSync(resolve(formal, 'models.json'), JSON.stringify([model]));
       return spawnSync(process.execPath, ['check.ts', name], {
-        cwd: dir,
+        cwd: formal,
         encoding: 'utf8',
         env: { ...isolatedChildEnvironment(), PATH: process.env.PATH, STENDAR_TLA2TOOLS_JAR: jar },
       });

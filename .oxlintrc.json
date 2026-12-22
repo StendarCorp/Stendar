@@ -1129,6 +1129,10 @@
                 "reason": "writes stdin after the checker starts reading an empty pipe"
               },
               {
+                "path": "scripts/security/pinned-download.test.ts",
+                "reason": "sends a real release over a real connection for longer than the stall limit"
+              },
+              {
                 "path": "tests/integration/coinbase-exchange-harness.ts",
                 "reason": "polls a built daemon process or bounds it with a kill timer"
               },

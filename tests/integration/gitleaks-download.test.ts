@@ -1,7 +1,6 @@
-import { spawn, spawnSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
 import {
-  copyFileSync,
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -10,237 +9,202 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs';
-import { createServer } from 'node:http';
+import type { ServerResponse } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, onTestFinished } from 'vitest';
 import { isMap, isSeq, parseDocument } from 'yaml';
+import { gitleaksRelease, run } from '../../scripts/security/gitleaks-release-fixture.js';
+import { downloadLimits } from '../../scripts/security/pinned-download.js';
+import { installPinnedGitleaks } from '../../scripts/security/pinned-gitleaks.js';
 import { isolatedChildEnvironment } from '../isolated-home.js';
 
-function installScript(): string {
+function installStep() {
   const workflow = parseDocument(readFileSync('.github/workflows/ci.yml', 'utf8'));
   const steps = workflow.getIn(['jobs', 'secret-scan', 'steps'], true);
   if (!isSeq(steps)) throw new Error('Secret scan must have workflow steps');
   const install = steps.items.find(
     (step) => isMap(step) && step.get('name') === 'Install pinned gitleaks',
   );
-  const script = isMap(install) ? install.get('run') : undefined;
+  if (!isMap(install)) throw new Error('Secret scan must install the pinned gitleaks');
+  const script = install.get('run');
   if (typeof script !== 'string') throw new Error('Pinned gitleaks installation must be a script');
-  return script;
+  return { script, minutes: Number(install.get('timeout-minutes')) };
 }
 
-async function runInstallation(input: {
-  readonly failures: number;
-  readonly body?: Buffer;
-  readonly checksum?: string;
-}) {
+const program = Buffer.from(
+  '#!/bin/sh\nprintf "%s\\n" "$*" >> "$GITLEAKS_TEST_INVOCATIONS"\nprintf "fixture-version\\n"\n',
+);
+
+type Release = Omit<Parameters<typeof gitleaksRelease>[0], 'program'>;
+
+async function checkoutWith(input: Release) {
   const directory = mkdtempSync(join(tmpdir(), 'stendar-gitleaks-download-'));
+  onTestFinished(() => rmSync(directory, { recursive: true, force: true }));
+  const repository = join(directory, 'repository');
   const publishedPath = join(directory, 'github-path');
   const invocations = join(directory, 'invocations');
-  const repository = join(directory, 'repository');
-  const server = createServer((_request, response) => {
-    requests += 1;
-    response.writeHead(requests <= input.failures ? 504 : 200);
-    response.end(requests <= input.failures ? 'Gateway timeout' : body);
-  });
-  let requests = 0;
-  let body: Buffer;
-  try {
-    writeFileSync(
-      join(directory, 'gitleaks'),
-      '#!/bin/sh\nprintf "%s\\n" "$*" >> "$GITLEAKS_TEST_INVOCATIONS"\nprintf "fixture-version\\n"\n',
-    );
-    const archive = spawnSync('tar', ['-czf', '-', 'gitleaks'], { cwd: directory });
-    if (archive.status !== 0) throw new Error(archive.stderr.toString());
-    body = input.body ?? archive.stdout;
-    writeFileSync(publishedPath, '');
-    await new Promise<void>((resolve, reject) => {
-      server.once('error', reject);
-      server.listen(0, '127.0.0.1', resolve);
-    });
-    const address = server.address();
-    if (!address || typeof address === 'string') throw new Error('Missing HTTP fixture address');
-    mkdirSync(join(repository, '.githooks'), { recursive: true });
-    mkdirSync(join(repository, 'scripts', 'security'), { recursive: true });
-    copyFileSync('.githooks/pre-commit', join(repository, '.githooks', 'pre-commit'));
-    writeFileSync(
-      join(repository, 'scripts', 'security', 'gitleaks-artifact.ts'),
-      `console.log(process.argv[2] === '--version' ? 'fixture-version' : ${JSON.stringify(
-        [
-          'gitleaks.tar.gz',
-          input.checksum ?? createHash('sha256').update(body).digest('hex'),
-          `http://127.0.0.1:${address.port}/gitleaks.tar.gz`,
-        ].join('\n'),
-      )});\n`,
-    );
-    const initialized = spawnSync('git', ['init', '--quiet'], { cwd: repository });
-    if (initialized.status !== 0) throw new Error(initialized.stderr.toString());
-    const execution = spawn(
-      'bash',
-      ['--noprofile', '--norc', '-e', '-o', 'pipefail', '-c', installScript()],
-      {
-        cwd: repository,
-        env: {
-          ...isolatedChildEnvironment(),
-          PATH: process.env.PATH,
-          GITHUB_PATH: publishedPath,
-          GITLEAKS_TEST_INVOCATIONS: invocations,
-        },
-        timeout: 25000,
+  const release = await gitleaksRelease({ program, ...input });
+  mkdirSync(repository);
+  release.useIn(repository);
+  writeFileSync(publishedPath, '');
+  execFileSync('git', ['init', '--quiet'], { cwd: repository });
+  const bash = (script: string) =>
+    run('bash', ['--noprofile', '--norc', '-e', '-o', 'pipefail', '-c', script], {
+      cwd: repository,
+      env: {
+        ...isolatedChildEnvironment(),
+        PATH: process.env.PATH,
+        GITHUB_PATH: publishedPath,
+        GITLEAKS_TEST_INVOCATIONS: invocations,
       },
-    );
-    let stdout = '';
-    let stderr = '';
-    execution.stdout.on('data', (chunk: Buffer) => {
-      stdout += chunk.toString();
     });
-    execution.stderr.on('data', (chunk: Buffer) => {
-      stderr += chunk.toString();
-    });
-    const status = await new Promise<number | null>((resolve, reject) => {
-      execution.once('error', reject);
-      execution.once('close', resolve);
-    });
-    return {
-      status,
-      stdout,
-      stderr,
-      requests,
-      publishedPath: readFileSync(publishedPath, 'utf8'),
-      invocations: existsSync(invocations) ? readFileSync(invocations, 'utf8') : '',
-      installed: readdirSync(join(repository, '.git', 'tools'), {
-        recursive: true,
-        withFileTypes: true,
-      })
-        .filter((entry) => entry.isFile())
-        .map((entry) => entry.parentPath),
-    };
-  } finally {
-    server.closeAllConnections();
-    await new Promise<void>((resolve, reject) => {
-      server.close((error) => {
-        if (error && !('code' in error && error.code === 'ERR_SERVER_NOT_RUNNING')) reject(error);
-        else resolve();
-      });
-    });
-    rmSync(directory, { recursive: true, force: true });
-  }
+  const tools = join(repository, '.git', 'tools');
+  return {
+    bash,
+    release,
+    repository,
+    published: () => readFileSync(publishedPath, 'utf8'),
+    invocations: () => (existsSync(invocations) ? readFileSync(invocations, 'utf8') : ''),
+    installed: () =>
+      existsSync(tools)
+        ? readdirSync(tools, { recursive: true, withFileTypes: true })
+            .filter((entry) => entry.isFile())
+            .map((entry) => join(entry.parentPath, entry.name))
+        : [],
+  };
 }
 
-async function downloadThroughHook(client: 'curl' | 'wget', failures: number) {
-  const directory = mkdtempSync(join(tmpdir(), 'stendar-hook-download-'));
-  const destination = join(directory, 'release');
-  let requests = 0;
-  const server = createServer((_request, response) => {
-    requests += 1;
-    response.writeHead(requests <= failures ? 504 : 200);
-    response.end(requests <= failures ? 'Gateway timeout' : 'release');
-  });
-  try {
-    await new Promise<void>((resolve, reject) => {
-      server.once('error', reject);
-      server.listen(0, '127.0.0.1', resolve);
-    });
-    const address = server.address();
-    if (!address || typeof address === 'string') throw new Error('Missing HTTP fixture address');
-    const execution = spawn(
-      'bash',
-      [
-        '-c',
-        [
-          'source .githooks/pre-commit',
-          'command() { [ "$2" = "$CLIENT" ] && builtin command "$@"; }',
-          'download_file "$URL" "$DESTINATION"',
-        ].join('\n'),
-      ],
-      {
-        env: {
-          ...isolatedChildEnvironment(),
-          PATH: process.env.PATH,
-          CLIENT: client,
-          URL: `http://127.0.0.1:${address.port}/release`,
-          DESTINATION: destination,
-        },
-        stdio: 'ignore',
-        timeout: 25000,
-      },
-    );
-    const status = await new Promise<number | null>((resolve, reject) => {
-      execution.once('error', reject);
-      execution.once('close', resolve);
-    });
-    return {
-      status,
-      requests,
-      downloaded: existsSync(destination) ? readFileSync(destination, 'utf8') : '',
-    };
-  } finally {
-    server.closeAllConnections();
-    server.close();
-    rmSync(directory, { recursive: true, force: true });
-  }
-}
+const answerAfter =
+  (failures: number, fail: (response: ServerResponse) => void): NonNullable<Release['answer']> =>
+  (response, request, release) => {
+    if (request <= failures) fail(response);
+    else response.end(release);
+  };
 
-describe('pre-commit hook release download', () => {
-  it.each(['curl', 'wget'] as const)(
-    'gets the release through %s after one transient HTTP 504 response',
-    async (client) => {
-      expect(await downloadThroughHook(client, 1)).toEqual({
-        status: 0,
-        requests: 2,
-        downloaded: 'release',
-      });
-    },
-  );
-
-  it('fails through wget after the initial HTTP 504 and three exhausted retries', async () => {
-    const result = await downloadThroughHook('wget', Number.POSITIVE_INFINITY);
-
-    expect(result.status).toBeGreaterThan(0);
-    expect(result.requests).toBe(4);
-  });
-});
+const gatewayTimeout = (response: ServerResponse) => {
+  response.writeHead(504).end('Gateway timeout');
+};
 
 describe('CI pinned gitleaks acquisition', () => {
   it('installs and publishes the verified scanner after two transient HTTP 504 responses', async () => {
-    const result = await runInstallation({ failures: 2 });
+    const checkout = await checkoutWith({ answer: answerAfter(2, gatewayTimeout) });
+
+    const result = await checkout.bash(installStep().script);
 
     expect(result.status, result.stderr).toBe(0);
-    expect(result.requests).toBe(3);
-    expect(result.stdout).toContain('gitleaks.tar.gz: OK');
-    expect(result.invocations).toBe('version\n');
-    expect(result.installed).toHaveLength(1);
-    expect(result.publishedPath).toBe(`${result.installed[0]}\n`);
+    expect(checkout.release.requests()).toBe(3);
+    expect(checkout.invocations()).toBe('version\n');
+    const installed = checkout.installed();
+    expect(installed).toHaveLength(1);
+    expect(`${checkout.published().trim()}/gitleaks`).toBe(installed[0]);
   });
 
-  it('fails closed after the initial HTTP 504 and three exhausted retries', async () => {
-    const result = await runInstallation({ failures: Number.POSITIVE_INFINITY });
+  it('installs the verified scanner after one response that never comes', async () => {
+    const checkout = await checkoutWith({ answer: answerAfter(1, () => {}) });
 
-    expect(result.status, result.stderr).toBe(22);
-    expect(result.requests).toBe(4);
-    expect(result.publishedPath).toBe('');
-    expect(result.invocations).toBe('');
+    const result = await checkout.bash(installStep().script);
+
+    expect(result.status, result.stderr).toBe(0);
+    expect(checkout.release.requests()).toBe(2);
+    expect(checkout.installed()).toHaveLength(1);
   });
 
-  it('rejects a checksum mismatch without invoking or publishing the scanner', async () => {
-    const result = await runInstallation({ failures: 0, checksum: '0'.repeat(64) });
+  it.each<[string, Release, number, string]>([
+    [
+      'every attempt gets HTTP 504',
+      { answer: answerAfter(Number.POSITIVE_INFINITY, gatewayTimeout) },
+      downloadLimits.attempts,
+      'the server answered HTTP 504',
+    ],
+    [
+      'the archive has another checksum',
+      { archiveSha256: '0'.repeat(64) },
+      1,
+      `not the pinned ${'0'.repeat(64)}`,
+    ],
+    ['the archive cannot be unpacked', { served: Buffer.from('invalid archive') }, 1, 'tar:'],
+    [
+      'the program in the archive has another checksum',
+      { programSha256: '0'.repeat(64) },
+      1,
+      'the program in gitleaks.tar.gz does not match its pinned SHA-256',
+    ],
+  ])('refuses to run or publish the scanner when %s', async (_name, input, requests, reason) => {
+    const checkout = await checkoutWith(input);
 
-    expect(result.status, result.stderr).not.toBe(0);
-    expect(result.status).not.toBeNull();
-    expect(result.requests).toBe(1);
-    expect(result.publishedPath).toBe('');
-    expect(result.invocations).toBe('');
+    const result = await checkout.bash(installStep().script);
+
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain(reason);
+    expect(result.stderr).toContain(
+      'gitleaks pre-commit: gitleaks fixture-version could not be installed, so nothing was scanned',
+    );
+    expect(checkout.release.requests()).toBe(requests);
+    expect(checkout.published()).toBe('');
+    expect(checkout.invocations()).toBe('');
+    expect(checkout.installed()).toEqual([]);
   });
 
-  it('rejects a checksum-valid invalid archive without invoking or publishing the scanner', async () => {
-    const result = await runInstallation({ failures: 0, body: Buffer.from('invalid archive') });
+  it('stops at a failed checksum when the caller handles the failure itself', async () => {
+    const checkout = await checkoutWith({ archiveSha256: '0'.repeat(64) });
 
-    expect(result.status, result.stderr).not.toBe(0);
-    expect(result.status).not.toBeNull();
-    expect(result.requests).toBe(1);
-    expect(result.stdout).toContain('gitleaks.tar.gz: OK');
-    expect(result.publishedPath).toBe('');
-    expect(result.invocations).toBe('');
+    const result = await checkout.bash(
+      'source .githooks/pre-commit; install_gitleaks || echo refused',
+    );
+
+    expect(result.stdout).toBe('refused\n');
+    expect(checkout.installed()).toEqual([]);
+  });
+
+  it('replaces a cached scanner that is not the pinned one without running it', async () => {
+    const checkout = await checkoutWith({});
+    const install = 'source .githooks/pre-commit; install_gitleaks';
+    expect((await checkout.bash(install)).status).toBe(0);
+    const [cached] = checkout.installed();
+    if (cached === undefined) throw new Error('Expected an installed scanner');
+    writeFileSync(cached, Buffer.concat([program, Buffer.from('exit 0\n')]));
+    chmodSync(cached, 0o755);
+
+    const result = await checkout.bash(install);
+
+    expect(result.status, result.stderr).toBe(0);
+    expect(readFileSync(cached)).toEqual(program);
+    expect(checkout.release.requests()).toBe(2);
+    expect(checkout.invocations()).toBe('');
+  });
+
+  it('reuses the cached pinned scanner without another request', async () => {
+    const checkout = await checkoutWith({});
+    const install = 'source .githooks/pre-commit; install_gitleaks';
+
+    expect((await checkout.bash(install)).status).toBe(0);
+    expect((await checkout.bash(install)).status).toBe(0);
+
+    expect(checkout.release.requests()).toBe(1);
+  });
+});
+
+describe('the time a pinned tool may take', () => {
+  it('ends an endless download before the test setup and the CI step run out of time', async () => {
+    const endless = await checkoutWith({
+      answer: function sendForever(response) {
+        response.write('x', (closed) => {
+          if (!closed) setImmediate(sendForever, response);
+        });
+      },
+    });
+    const spare = downloadLimits.setupSeconds - downloadLimits.totalSeconds;
+    const limits = { ...downloadLimits, totalSeconds: 1, setupSeconds: 1 + spare };
+    endless.release.useIn(endless.repository, limits);
+
+    await expect(
+      installPinnedGitleaks({
+        repository: endless.repository,
+        setupSeconds: limits.setupSeconds,
+        env: { ...isolatedChildEnvironment(), PATH: process.env.PATH },
+      }),
+    ).rejects.toThrow('it did not finish within 1 seconds');
+    expect(installStep().minutes * 60).toBeGreaterThanOrEqual(downloadLimits.setupSeconds);
   });
 });

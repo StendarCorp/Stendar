@@ -4,6 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { TestProject } from 'vitest/node';
 import type { installationLayoutEnvironmentKeys } from '../control/src/lifecycle/installation-layout.ts';
+import { closedNetworkOf, withoutOutsideNetwork } from './closed-network.ts';
 import { anchorTestClock } from './test-clock-option.ts';
 
 export const isolatedHomeSetup = fileURLToPath(import.meta.url);
@@ -96,13 +97,15 @@ const keychainServiceVariable = `${runtimeVariablePrefix}SECRET_SERVICE`;
 
 export const isolatedChildEnvironment = (
   env: NodeJS.ProcessEnv = process.env,
-): Readonly<Record<string, string>> =>
-  Object.fromEntries(
+): Readonly<Record<string, string>> => ({
+  ...closedNetworkOf(env),
+  ...Object.fromEntries(
     [...homeVariableNames, keychainServiceVariable, ...toolLocationVariables].flatMap((name) => {
       const value = present(env[name]);
       return value === undefined ? [] : [[name, value]];
     }),
-  );
+  ),
+});
 
 export interface TestHost {
   readonly platform: NodeJS.Platform;
@@ -175,6 +178,7 @@ export default async function setup(
     },
   });
   const restoreClock = anchorTestClock(process.env);
+  Object.assign(process.env, withoutOutsideNetwork(process.env));
   project.provide('isolatedHome', home);
   return () => {
     restoreClock();

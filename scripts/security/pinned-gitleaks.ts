@@ -1,19 +1,32 @@
-import { spawnSync } from 'node:child_process';
+import { execFile, type ExecFileException } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+import { downloadLimits } from './pinned-download.ts';
 
-const PRE_COMMIT_HOOK = fileURLToPath(new URL('../../.githooks/pre-commit', import.meta.url));
-const REPO_ROOT = fileURLToPath(new URL('../../', import.meta.url));
+const run = promisify(execFile);
 
-export const resolveGitleaksBinary = (): string => {
-  const resolved = spawnSync(
+const checkout = fileURLToPath(new URL('../../', import.meta.url));
+
+export const installPinnedGitleaks = async ({
+  repository = checkout,
+  setupSeconds = downloadLimits.setupSeconds,
+  env = process.env,
+}: {
+  readonly repository?: string;
+  readonly setupSeconds?: number;
+  readonly env?: NodeJS.ProcessEnv;
+} = {}): Promise<string> => {
+  const { stdout } = await run(
     'bash',
-    ['-c', `source "${PRE_COMMIT_HOOK}"; install_gitleaks; printf '%s\\n' "\${GITLEAKS_BIN}"`],
-    { cwd: REPO_ROOT, encoding: 'utf8' },
-  );
-  if (resolved.status !== 0) {
-    throw new Error(resolved.stderr || 'Unable to resolve pinned gitleaks');
-  }
-  const binary = resolved.stdout.trim().split('\n').at(-1);
-  if (!binary) throw new Error('Pinned gitleaks path was empty');
-  return binary;
+    ['-c', `source .githooks/pre-commit; install_gitleaks; printf '%s' "\${GITLEAKS_BIN}"`],
+    { cwd: repository, env, timeout: setupSeconds * 1000 },
+  ).catch((cause: ExecFileException) => {
+    throw new Error(
+      cause.killed === true
+        ? `installing it took longer than ${setupSeconds} seconds`
+        : String(cause.stderr || cause.message),
+      { cause },
+    );
+  });
+  return stdout;
 };

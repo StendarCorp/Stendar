@@ -89,6 +89,9 @@ function fixture(proposedConfig = 'new-configuration') {
       }
     `,
   );
+  for (const file of ['pinned-download.ts', 'download-limits.json'])
+    write('scripts/security/' + file, '');
+  git('add', 'scripts');
   const base = commit('approved driver');
   write(target.model, 'new specification');
   write('formal/models.json', JSON.stringify([{ ...target, configurations }]));

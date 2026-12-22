@@ -5,9 +5,9 @@ import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
 
+import { pinnedTool } from '../../tests/pinned-tool.ts';
 import { inScratch } from './check-gitleaks-coverage.ts';
 import { findScannerCaseProblems } from './check-scanner-fixtures.ts';
-import { resolveGitleaksBinary } from './pinned-gitleaks.ts';
 import { isolatedChildEnvironment } from '../../tests/isolated-home.js';
 
 const scannerCase = (finds: string | null, reported: readonly string[]) => ({
@@ -51,7 +51,7 @@ describe('scanner fixture check', () => {
   });
 
   it('plants the same gitleaks fixture in separate processes', () => {
-    const gitleaks = resolveGitleaksBinary();
+    const gitleaks = pinnedTool('gitleaks');
     inScratch('stendar-scanner-repeatability-', ({ report }) => {
       const scanner = join(dirname(report), 'recording-scanner');
       writeFileSync(
@@ -74,7 +74,7 @@ describe('scanner fixture check', () => {
   });
 
   it('keeps unrelated Vitest environment variables out of the scanner process', () => {
-    const gitleaks = resolveGitleaksBinary();
+    const gitleaks = pinnedTool('gitleaks');
     inScratch('stendar-scanner-environment-', ({ report }) => {
       const scanner = join(dirname(report), 'environment-checking-scanner');
       writeFileSync(

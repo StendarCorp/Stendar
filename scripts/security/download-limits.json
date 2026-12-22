@@ -1,0 +1,6 @@
+{
+  "attempts": 4,
+  "stallSeconds": 10,
+  "totalSeconds": 180,
+  "setupSeconds": 210
+}
