@@ -231,6 +231,10 @@ import { makeProviderHttpTransport } from '../adapters/provider-http-transport.j
 import { makePhonePush } from './phone-push.js';
 import { ownerDirectoryMode, ownerFileMode } from '../adapters/owner-restricted-sqlite.js';
 import {
+  keepSqliteTemporaryFilesInStateDirectory,
+  removeAbandonedSqliteTemporaryFiles,
+} from '../adapters/sqlite-temporary-files.js';
+import {
   packagedText,
   programFilesRoot,
   programLayout,
@@ -258,6 +262,7 @@ import {
   daemonStartupFailureFrame,
   enrollmentAdmissionClockWaitMilliseconds,
   enrollmentClientPath,
+  fileErrorCode,
   type DaemonStartupFailureReason,
   resolveRunningInstallationLayout,
 } from '@stendar/client-protocol/installation';
@@ -1424,6 +1429,10 @@ export const productionDaemon = (
     const publishObservation: {
       current: (observation: TrustedTimeObservation) => Effect.Effect<void>;
     } = { current: () => Effect.void };
+    yield* Effect.try({
+      try: () => keepSqliteTemporaryFilesInStateDirectory(layout.stateDirectory),
+      catch: (cause) => new DaemonStartupFailed({ reason: 'sqlite-temporary-directory', cause }),
+    });
     const activated = yield* activateLifecycle({
       stateDirectory: layout.stateDirectory,
       productDatabasePath: layout.productDatabasePath,
@@ -1441,6 +1450,16 @@ export const productionDaemon = (
       return yield* Effect.fail(new Error('product database is damaged'));
     }
     holder.current = activated.resource;
+    yield* Effect.try({
+      try: () => removeAbandonedSqliteTemporaryFiles(layout.stateDirectory),
+      catch: (cause) => fileErrorCode(cause) ?? 'unknown',
+    }).pipe(
+      Effect.catch((code) =>
+        Effect.sync(() =>
+          input.logger?.warn('could not remove an abandoned SQLite temporary file', { code }),
+        ),
+      ),
+    );
     yield* Effect.try({
       try: () => {
         mkdirSync(layout.configDirectory, { recursive: true, mode: ownerDirectoryMode });
