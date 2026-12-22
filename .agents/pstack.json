@@ -127,6 +127,19 @@
         "That owner fans out internally after the blocking phase",
         "Fresh subagents by default"
       ]
+    },
+    {
+      "paths": [
+        "skills/figure-it-out",
+        "skills/poteto-mode",
+        "skills/show-me-your-work",
+        "skills/swarm"
+      ],
+      "phrases": ["reasoning level", "runs of the same brief failed its check"]
+    },
+    {
+      "paths": ["agents", "skills/poteto-mode/playbooks", "skills/swarm"],
+      "phrases": ["claude-opus"]
     }
   ],
   "unvendored": [
