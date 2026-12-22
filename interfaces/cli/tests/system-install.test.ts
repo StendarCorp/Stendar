@@ -1018,6 +1018,28 @@ describe('sudo stendar daemon start on the system service', () => {
   });
 });
 
+describe('stendar daemon status on the system service', () => {
+  it.each([
+    { state: 'active', result: { service: 'active', locked: false }, code: 0 },
+    { state: 'inactive', result: { service: 'inactive', locked: false }, code: 0 },
+    { state: 'failed', result: { service: 'failed', locked: false }, code: 0 },
+    { state: 'activating', result: { service: 'activating' }, code: 0 },
+    { state: 'deactivating', result: { service: 'deactivating' }, code: 0 },
+    { state: 'reloading', result: { service: 'unknown' }, code: 3 },
+  ])(
+    'says whether the daemon is locked only when it can tell, while systemd reports $state',
+    async ({ state, result, code }) => {
+      const system = installedSystem();
+      system.service = state;
+
+      const outcome = await run(['daemon', 'status'], { system });
+
+      expect(outcome.result).toEqual({ kind: 'daemon-status', profile: 'system', ...result });
+      expect(outcome.code).toBe(code);
+    },
+  );
+});
+
 describe('sudo stendar daemon unlock', () => {
   it('refuses a piped passphrase and leaves the service locked', async () => {
     const system = lockedSystem();
@@ -1029,6 +1051,35 @@ describe('sudo stendar daemon unlock', () => {
     expect(existsSync(credentialPath(system))).toBe(false);
     expect(existsSync(system.paths.lockMarkerPath)).toBe(true);
   });
+
+  it.each(['activating', 'deactivating', 'reloading'])(
+    'says that it cannot tell whether the daemon runs while systemd reports %s, reads no passphrase and restarts nothing',
+    async (state) => {
+      const system = installedSystem();
+      system.service = state;
+
+      const outcome = await run(['daemon', 'unlock'], { system, typed: [fixturePassphrase] });
+
+      expect(outcome.code).toBe(3);
+      expect(outcome.result).toMatchObject({ kind: 'command-failed', code: 'run_state_unknown' });
+      expect(outcome.stderr).toContain('stendar doctor');
+      expect(outcome.stderr).not.toContain('Unlock passphrase: ');
+      expect(system.calls.some((call) => call.startsWith('systemctl restart'))).toBe(false);
+    },
+  );
+
+  it.each(['active', 'activating'])(
+    'still unlocks a service that holds the lock marker while systemd reports %s',
+    async (state) => {
+      const system = lockedSystem();
+      system.service = state;
+      system.starts = () => 'ready';
+
+      const outcome = await run(['daemon', 'unlock'], { system, typed: [fixturePassphrase] });
+
+      expect(outcome.result).toEqual({ kind: 'system-unlocked' });
+    },
+  );
 
   it('refuses on an install that starts unattended', async () => {
     const system = lockedSystem();

@@ -40,6 +40,7 @@ import {
   type SecretInputStream,
 } from '../src/integration/index.js';
 import { registerSupportBundleCommand } from '../src/integration/support-bundle.js';
+import { systemPaths, type SystemHost } from '../src/integration/system-install.js';
 import { matching } from '../../../tests/matchers.js';
 
 const roots: string[] = [];
@@ -173,6 +174,7 @@ const bundleWith = async (input: {
   readonly daemonAnswers: boolean | 'unknown';
   readonly platform?: NodeJS.Platform;
   readonly host?: HostFacts;
+  readonly systemHost?: SystemHost;
 }) => {
   const { text, streams } = capture();
   const program = new Command();
@@ -186,12 +188,37 @@ const bundleWith = async (input: {
       platform: input.platform ?? 'linux',
       stdinIsTTY: false,
       host: input.host ?? host,
+      ...(input.systemHost === undefined ? {} : { systemHost: input.systemHost }),
       nodeEngineRange: cliPackage.engines.node,
     }),
     { login: input.login, observeDaemon: async () => observed[`${input.daemonAnswers}`] },
   );
   await program.parseAsync(['support-bundle', input.file], { from: 'user' });
   return text;
+};
+
+const systemService = (state: string): SystemHost => {
+  const root = mkdtempSync(path.join(tmpdir(), 'stendar-support-bundle-system-'));
+  roots.push(root);
+  return {
+    installed: () => true,
+    uid: () => 0,
+    superuser: 0,
+    arch: 'x64',
+    glibc: true,
+    paths: {
+      ...systemPaths,
+      lockMarkerPath: path.join(root, 'runtime-locked'),
+      encryptedCredentialDirectory: path.join(root, 'credstore.encrypted'),
+      configDirectory: path.join(root, 'etc-stendar'),
+      stateDirectory: path.join(root, 'var-lib-stendar'),
+    },
+    run: async (command, args) =>
+      [command, ...args].join(' ') === 'systemctl is-active stendar.service'
+        ? { code: state === 'active' ? 0 : 3, stdout: `${state}\n` }
+        : { code: 127, stdout: '' },
+    chown: () => undefined,
+  };
 };
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -615,6 +642,30 @@ describe('stendar support-bundle without the daemon parts', () => {
         parts: matching.arrayContaining([matching.objectContaining({ cause })]),
       });
       expect(result.err).not.toContain('not running');
+    },
+  );
+
+  it.each([
+    { service: 'active', reason: 'daemon_not_answering' },
+    { service: 'activating', reason: 'daemon_state_unknown' },
+    { service: 'deactivating', reason: 'daemon_state_unknown' },
+    { service: 'reloading', reason: 'daemon_state_unknown' },
+    { service: 'inactive', reason: 'daemon_not_running' },
+    { service: 'failed', reason: 'daemon_not_running' },
+  ])(
+    'explains the missing audit event types of a system service that systemd reports as $service with $reason',
+    async ({ service, reason }) => {
+      const installed = installation();
+
+      await bundleWith({
+        env: installed.env,
+        file: installed.bundle,
+        login: answering({}),
+        daemonAnswers: 'unknown',
+        systemHost: systemService(service),
+      });
+
+      expect(bundleOf(installed.bundle).audit).toEqual({ kind: 'not_read', reason });
     },
   );
 

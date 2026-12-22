@@ -682,10 +682,7 @@ describe('stendar daemon unlock on a user profile', () => {
 
     const again = await run(['daemon', 'unlock'], { env: installed.env });
     expect(again.code, again.err).toBe(0);
-    expect(again.result).toEqual({
-      kind: 'already-unlocked',
-      pid: recordedProcessOf(installed).pid,
-    });
+    expect(again.result).toEqual({ kind: 'already-unlocked' });
     expect(again.err).not.toContain('Unlock passphrase: ');
   }, 180_000);
 
@@ -1627,8 +1624,9 @@ describe('stendar daemon unlock on a user profile', () => {
       change: { end: { kind: 'failed_to_start', reason: 'readiness_timeout' } },
     },
     { named: 'shows a stop of that process', change: { end: { kind: 'stopped' } } },
+    { named: 'shows that its own process started', change: {} },
   ])(
-    'reports already-unlocked without a process ID when the run record $named',
+    'reports already-unlocked and names no process, because the answer does not say which one gave it, when the run record $named',
     async ({ change }) => {
       const installed = await startedAndStopped();
       expect((await startUnlocked(installed)).code).toBe(0);
