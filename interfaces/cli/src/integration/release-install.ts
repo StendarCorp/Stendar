@@ -24,7 +24,7 @@ import {
 } from '@stendar/client-protocol/installation';
 import { posixWord } from '@stendar/control/contracts/shell-words';
 import {
-  encryptedCustodyFilePath,
+  encryptedCustodyFile,
   encryptedCustodyFileVariable,
   setupReleaseRecordPath,
   unreadableProfileRecordText,
@@ -593,8 +593,8 @@ const retainedPathInProgramFiles = (
 const programFilesOf = (layout: ReleaseLayout): string =>
   `the program files in ${layout.current} and ${layout.releases}`;
 
-const secretFilePathOf = (installation: LocatedInstallation, env: NodeJS.ProcessEnv): string =>
-  encryptedCustodyFilePath({
+const secretFileOf = (installation: LocatedInstallation, env: NodeJS.ProcessEnv) =>
+  encryptedCustodyFile({
     env,
     configDirectory: installation.configDirectory,
     realStateDirectory: walkOf(installation.stateDirectory).realLocation,
@@ -613,7 +613,7 @@ const retainedDataRefusal = (
       message: `Stendar keeps state or config in ${directory}, which lies inside or is reached through ${programFilesOf(layout)}. Move that directory out of the program files and set a path that does not pass through them, then run stendar ${posixWord(command)} again.`,
     };
   }
-  const secretFile = retainedPathInProgramFiles(layout, [secretFilePathOf(installation, env)]);
+  const secretFile = retainedPathInProgramFiles(layout, [secretFileOf(installation, env).path]);
   if (secretFile === undefined) return undefined;
   return {
     path: secretFile,
@@ -984,11 +984,11 @@ const movedBack = (runtime: IntegrationRuntime, done: readonly SetAsideMove[]): 
 };
 
 const setAsideNote = (installation: LocatedInstallation, env: NodeJS.ProcessEnv): string => {
-  const secretFile = secretFilePathOf(installation, env);
+  const secretFile = secretFileOf(installation, env);
   const contents =
-    secretFile === secretFilePathOf(installation, {})
+    secretFile.source === 'default'
       ? 'The old directories hold the agent credential files and any encrypted secret file.'
-      : `The old directories hold the agent credential files. Before the move, ${encryptedCustodyFileVariable} named ${posixWord(secretFile)} as the encrypted secret file. Keep that file. Before you run setup, set the variable to an absolute path where nothing exists.`;
+      : `The old directories hold the agent credential files. Before the move, ${encryptedCustodyFileVariable} named ${posixWord(secretFile.path)} as the encrypted secret file. Keep that file. Before you run setup, set the variable to an absolute path where nothing exists.`;
   return `${contents} When you no longer need the old files, revoke the old Coinbase API key at Coinbase and delete them.`;
 };
 
