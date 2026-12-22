@@ -1,5 +1,8 @@
 import { randomBytes } from 'node:crypto';
+import { pathToFileURL } from 'node:url';
 import { ConsoleLogger, logRedactor, type LogLevel } from '../src/logger.js';
+import * as fc from 'fast-check';
+import { propertyRunParameters, SEED_SETTING } from './support/property-runs.js';
 import { matching } from '../../../tests/matchers.js';
 
 const parsePayload = (value: unknown) => JSON.parse(String(value)) as Record<string, unknown>;
@@ -721,12 +724,6 @@ describe('logRedactor on other spellings of the same directory', () => {
       'cafe\u0301/home/ada/x',
       'cafe\u0301<home>/x',
     ],
-    [
-      'a combining mark after the directory',
-      composed,
-      `open ${composed}\u0301/x`,
-      'open <home>\u0301/x',
-    ],
   ])('still replaces a directory next to %s', (_form, prefix, text, expected) => {
     expect(homeAt(prefix).text(text)).toBe(expected);
   });
@@ -761,9 +758,9 @@ describe('logRedactor on other spellings of the same directory', () => {
       'open <home>/e\u0301tats/x',
     ],
     [
-      'reordered marks after a scheme that only ends in file',
-      'kept profile://localhost/home/a\u0327\u030a/e\u0301tat/x',
-      'kept profile://localhost/home/a\u0327\u030a/e\u0301tat/x',
+      'reordered marks, below a server on this computer',
+      'at http://localhost:5173/home/a\u0327\u030a/e\u0301tat/x',
+      'at http://localhost:5173<state>/x',
     ],
   ])('names the innermost directory in %s', (_form, text, expected) => {
     const nested = [
@@ -797,11 +794,297 @@ describe('logRedactor on other spellings of the same directory', () => {
     ['a longer decomposed name', `kept ${decomposed}s/x`],
     ['the directory without its accent', 'kept /home/zoe/x'],
     ['a host that only ends in the local host name', `kept file://notlocalhost${composed}/x`],
-    ['a scheme that only ends in file', `kept profile://localhost${composed}/x`],
-    ['another scheme on the local host', `kept http://localhost${composed}/x`],
+    ['a remote host', `kept https://example.com${composed}/x`],
+    ['the directory name with one more mark', `kept ${composed}\u0301/x`],
   ])('leaves %s unchanged', (_form, text) => {
     expect(homeAt(composed).text(text)).toBe(text);
   });
+});
+
+describe('logRedactor on a path the text spells in its own way', () => {
+  const windows = [
+    { prefix: 'C:\\Users\\Zo\u00eb', placeholder: '<home>' },
+    { prefix: 'C:\\Users\\Zo\u00eb\\\u00e9tat', placeholder: '<state>' },
+  ];
+  const share = [{ prefix: '\\\\files\\people\\Zo\u00eb', placeholder: '<home>' }];
+  const posix = [
+    { prefix: '/home/zo\u00eb', placeholder: '<home>' },
+    { prefix: '/home/zo\u00eb/50%20 off', placeholder: '<state>' },
+  ];
+
+  it.each([
+    [windows, 'at file:///c:/users/ZO%C3%8B/%C3%89tat/x', 'at file://<state>/x'],
+    [windows, 'at file:///C%3A/%55sers/Zoe%CC%88/x', 'at file://<home>/x'],
+    [windows, 'at http://127.0.0.1:80/C:/Users/Zo\u00eb/x', 'at http://127.0.0.1:80<home>/x'],
+    [windows, 'at http://[::1]/C:/Users/Zo\u00eb/x', 'at http://[::1]<home>/x'],
+    [windows, 'at https://example.com/C:/Users/Zo\u00eb/x', undefined],
+    [windows, 'at file://example.com/C:/Users/Zo\u00eb/x', undefined],
+    [
+      windows,
+      'at https://example.com/a?b=C:/Users/Zo\u00eb/x',
+      'at https://example.com/a?b=<home>/x',
+    ],
+    [windows, 'at file://C:/Users/Zo\u00eb/x', 'at file:/<home>/x'],
+    [windows, 'at file://localhost,C:/Users/Zo\u00eb/x', 'at file://localhost,<home>/x'],
+    [posix, 'at https://example.com//home/zo\u00eb/x', 'at https://example.com/<home>/x'],
+    [share, 'at file://files/people/zo%C3%AB/x', 'at file:<home>/x'],
+    [share, 'open \\\\FILES\\people\\zoe\u0308\\x', 'open <home>\\x'],
+    [share, 'at https://files/people/Zo\u00eb/x', undefined],
+    [posix, 'at file:///home/%7Ao%C3%AB/x', 'at file://<home>/x'],
+    [posix, 'at file:///home/zo%C3%AB/50%2520%20off/x', 'at file://<state>/x'],
+    [posix, 'open /home/zo\u00eb/50%20 off/x', 'open <state>/x'],
+    [posix, 'open /home/zo\u00eb/50%20%20off/x', 'open <state>/x'],
+    [
+      posix,
+      'at https://example.com/a?b=%2Fhome%2Fzo%C3%AB%2Fx',
+      'at https://example.com/a?b=<home>%2Fx',
+    ],
+    [posix, 'open /home/zo\u00eb/%FF%C3/x', 'open <home>/%FF%C3/x'],
+    [posix, 'at file:///home/zo%EB/x', undefined],
+    [posix, 'at file:///home/zo%C3%AB%20two/x', undefined],
+    [posix, 'at file:///home/zo%C3%AB%CC%81/x', undefined],
+    [posix, 'at file:///home/ZO%C3%AB/x', undefined],
+  ])(
+    'replaces only whole characters of a known directory, case %#',
+    (folders, text, expected = text) => {
+      expect(logRedactor(folders).text(text)).toBe(expected);
+    },
+  );
+
+  it.each([
+    ['i', 'I', true],
+    ['\u0130', 'i\u0307', true],
+    ['\u0131', '\u0131', true],
+    ['\u0131', 'i', false],
+    ['\u0131', 'I', false],
+    ['\u0130', 'i', false],
+    ['\u03a3', '\u03c2', true],
+    ['\u00df', 'ss', false],
+  ])('takes %s for %s in a Windows path: %s', (given, written, same) => {
+    const text = `open C:\\Users\\${written}\\x`;
+
+    expect(logRedactor([{ prefix: `C:\\Users\\${given}`, placeholder: '<home>' }]).text(text)).toBe(
+      same ? 'open <home>\\x' : text,
+    );
+  });
+
+  it('gives the most specific Windows directory its placeholder when the outer one repeats separators', () => {
+    const nested = [
+      { prefix: 'C:\\Users\\Ada\\s', placeholder: '<state>' },
+      { prefix: 'C:\\\\\\\\Users\\\\\\\\Ada', placeholder: '<home>' },
+    ];
+
+    expect(logRedactor(nested).text('open C:\\Users\\Ada\\s\\x')).toBe('open <state>\\x');
+  });
+});
+
+describe('logRedactor on generated spellings with a known answer', () => {
+  const runs = { seeded: 2_000, random: 2_000 };
+  const assertProperty = <Values>(property: fc.IProperty<Values>): void => {
+    fc.assert(property, propertyRunParameters(process.env[SEED_SETTING], runs));
+  };
+
+  interface Letter {
+    readonly lower: readonly [string, ...string[]];
+    readonly upper: readonly [string, ...string[]];
+  }
+
+  const letters: readonly Letter[] = [
+    { lower: ['a'], upper: ['A'] },
+    { lower: ['z'], upper: ['Z'] },
+    { lower: ['7'], upper: ['7'] },
+    { lower: [' '], upper: [' '] },
+    { lower: ['%20'], upper: ['%20'] },
+    { lower: ['\u00eb', 'e\u0308'], upper: ['\u00cb', 'E\u0308'] },
+    { lower: ['\u00e5', 'a\u030a'], upper: ['\u00c5', 'A\u030a', '\u212b'] },
+    {
+      lower: ['\u1ead', '\u1ea1\u0302', '\u00e2\u0323', 'a\u0323\u0302', 'a\u0302\u0323'],
+      upper: ['\u1eac', '\u1ea0\u0302', '\u00c2\u0323', 'A\u0323\u0302', 'A\u0302\u0323'],
+    },
+    { lower: ['\ud55c', '\ud558\u11ab', '\u1112\u1161\u11ab'], upper: ['\ud55c'] },
+    { lower: ['\u{1f600}'], upper: ['\u{1f600}'] },
+    { lower: ['\u0131'], upper: ['\u0131'] },
+  ];
+
+  const everyByte = (text: string): string =>
+    [...Buffer.from(text)].map((byte) => `%${byte.toString(16).padStart(2, '0')}`).join('');
+
+  interface Platform {
+    readonly root: string;
+    readonly plainRoots: readonly string[];
+    readonly urlRoot: string;
+    readonly separators: readonly string[];
+    readonly ignoresCase: boolean;
+    readonly thisComputer: readonly string[];
+    readonly elsewhere: readonly string[];
+  }
+
+  const servers = [
+    'file://LocalHost',
+    'http://localhost:5173',
+    'https://127.0.0.1',
+    'v+x://[::1]:80',
+  ];
+  const remote = ['https://example.com', 'FILE://example.com', 'http://localhost.example:80'];
+  const platforms: readonly Platform[] = [
+    {
+      root: '/home',
+      plainRoots: ['/home', '//home'],
+      urlRoot: '/home',
+      separators: ['/', '//', '%2F'],
+      ignoresCase: false,
+      thisComputer: ['file://', ...servers],
+      elsewhere: remote,
+    },
+    {
+      root: 'C:\\Users',
+      plainRoots: ['C:\\Users', 'c:/USERS', 'C:\\\\users'],
+      urlRoot: '/c:/Users',
+      separators: ['\\', '/', '\\\\', '%5C', '%2f'],
+      ignoresCase: true,
+      thisComputer: ['file://', ...servers],
+      elsewhere: remote,
+    },
+    {
+      root: '\\\\files\\people',
+      plainRoots: ['\\\\Files\\people', '//files/PEOPLE', '\\\\\\\\files\\\\people'],
+      urlRoot: '//files/people',
+      separators: ['\\', '/', '\\\\', '%5C', '%2f'],
+      ignoresCase: true,
+      thisComputer: ['file:', 'file://', ...servers],
+      elsewhere: ['https:', 'http:'],
+    },
+  ];
+
+  const names = fc.array(fc.array(fc.constantFrom(...letters), { minLength: 1, maxLength: 4 }), {
+    minLength: 1,
+    maxLength: 4,
+  });
+
+  it('replaces the innermost known directory whole, and leaves siblings and other hosts as written', () => {
+    assertProperty(
+      fc.property(
+        fc.constantFrom(...platforms),
+        names,
+        fc.nat(),
+        fc.constantFrom('inside', 'sibling', 'other case', 'elsewhere'),
+        fc.gen(),
+        (platform, path, cut, kind, pick) => {
+          const oneOf = <Value>(...values: readonly Value[]): Value =>
+            pick(fc.constantFrom<Value[]>, ...values);
+          const given = (name: readonly Letter[]): string =>
+            name.map(({ lower }) => oneOf(...lower)).join('');
+          const written = (name: readonly Letter[], isUpper: () => boolean): string =>
+            name
+              .map(({ lower, upper }) => {
+                const spelling = isUpper() ? oneOf(...upper) : oneOf(...lower);
+                return oneOf(String, String, encodeURIComponent, everyByte)(spelling);
+              })
+              .join('');
+          const directory = (depth: number): string =>
+            [platform.root, ...path.slice(0, depth).map(given)].join(
+              platform.ignoresCase ? '\\' : '/',
+            );
+          const homeDepth = 1 + (cut % path.length);
+          const folders = [
+            { prefix: directory(homeDepth), placeholder: '<home>' },
+            { prefix: directory(path.length), placeholder: '<state>' },
+          ];
+          const isListedInnermostFirst = homeDepth < path.length && oneOf(true, false);
+          const redactor = logRedactor(isListedInnermostFirst ? folders.toReversed() : folders);
+
+          const isPlain = kind !== 'elsewhere' && oneOf(true, false);
+          const lead = isPlain
+            ? oneOf('open ', '"', '(', 'PWD=', '\n')
+            : oneOf(...(kind === 'elsewhere' ? platform.elsewhere : platform.thisComputer));
+          const root = isPlain ? oneOf(...platform.plainRoots) : platform.urlRoot;
+          const parts = path.map((name, index) => {
+            const isOtherCase = kind === 'other case' && index === path.length - 1;
+            const isUpper = (): boolean =>
+              isOtherCase || (platform.ignoresCase && oneOf(true, false));
+            return oneOf(...platform.separators) + written(name, isUpper);
+          });
+          const tail =
+            kind === 'sibling'
+              ? oneOf('s', '2', '-old', '.bak', '\u0301', '%CC%81', '%20x', '%C3%AB')
+              : oneOf('', `${oneOf(...platform.separators)}x`, ' and', '"', ')', ':3:4');
+          const text = `${lead}${root}${parts.join('')}${tail}`;
+
+          const hasOtherCase =
+            kind === 'other case' &&
+            !platform.ignoresCase &&
+            path.at(-1)!.some(({ lower, upper }) => lower[0] !== upper[0]);
+          const reached = kind === 'sibling' || hasOtherCase ? path.length - 1 : path.length;
+          const hidden =
+            kind === 'elsewhere' || reached < homeDepth
+              ? undefined
+              : reached === path.length
+                ? { placeholder: '<state>', depth: path.length }
+                : { placeholder: '<home>', depth: homeDepth };
+          const expected =
+            hidden === undefined
+              ? text
+              : `${lead}${hidden.placeholder}${parts.slice(hidden.depth).join('')}${tail}`;
+
+          expect(redactor.text(text)).toBe(expected);
+        },
+      ),
+    );
+  });
+
+  it('replaces the directory in the file URL that Node writes for it', () => {
+    assertProperty(
+      fc.property(fc.constantFrom(...platforms), names, ({ root, ignoresCase }, path) => {
+        const separator = ignoresCase ? '\\' : '/';
+        const prefix = [
+          root,
+          ...path.map((name) => name.map(({ lower }) => lower[0]).join('')),
+        ].join(separator);
+        const { href } = pathToFileURL(`${prefix}${separator}x`, { windows: ignoresCase });
+
+        expect(logRedactor([{ prefix, placeholder: '<home>' }]).text(`at ${href}`)).toBe(
+          root.startsWith('\\\\') ? 'at file:<home>/x' : 'at file://<home>/x',
+        );
+      }),
+    );
+  });
+});
+
+describe('logRedactor on long text', () => {
+  const folders = [
+    { prefix: `/home${'/a\u030a\u0327\u00e9'.repeat(40)}`, placeholder: '<home>' },
+    { prefix: `C:\\Users${'\\Zo\u00eb 50%25'.repeat(40)}`, placeholder: '<home>' },
+    { prefix: '\\\\files\\people\\ada', placeholder: '<share>' },
+  ];
+  const nearMiss = folders.map(({ prefix }) => prefix.replaceAll('\\', '/'));
+
+  it.each([
+    ['escaped percent signs', '%25'],
+    ['escaped percent signs that decode again', '%252525'],
+    ['bytes that do not decode', '%FF%C3'],
+    ['slashes', '/'],
+    ['encoded slashes', '%2F'],
+    ['backslashes', '\\'],
+    ['mixed separators', '\\/'],
+    ['accent marks', '\u0301'],
+    ['encoded accent marks', '%CC%81'],
+    ['address starts', 'file://'],
+    ['deep POSIX directories that end in a longer name', `${nearMiss[0]}x `],
+    ['deep Windows directories that end in a longer name', `${nearMiss[1]}x `],
+    ['deep file URLs that end in a longer name', `file:///${encodeURI(nearMiss[1]!)}x `],
+  ])(
+    'reads 500,000 characters of %s in under five seconds',
+    (_form, unit) => {
+      const redactor = logRedactor(folders);
+      const text = unit.repeat(Math.ceil(500_000 / unit.length));
+      const startedAt = performance.now();
+
+      redactor.text(text);
+
+      expect(performance.now() - startedAt).toBeLessThan(5_000);
+    },
+    60_000,
+  );
 });
 
 describe('logRedactor', () => {
