@@ -3973,6 +3973,25 @@ describe('client protocol listener unfinished TLS handshakes', () => {
       }
     });
   });
+
+  it.each([
+    ['at once without a shutdown bound', {}],
+    ['at its shutdown bound', { shutdownBoundMs: 300 }],
+  ] as const)(
+    'closes a connection that is still in the TLS handshake %s when it closes',
+    async (_case, overrides) => {
+      const listener = await startTlsLocalIpcTestListener(listenerTestOptions(overrides));
+      const unfinished = connectWithoutHandshake(listener);
+      await expect(livenessStatus(listener)).resolves.toBe(200);
+      const closing = listener.close();
+      try {
+        await expect(unfinished.closedWithin(3000)).resolves.toEqual(matching.any(Number));
+      } finally {
+        unfinished.close();
+        await closing;
+      }
+    },
+  );
 });
 
 describe('client protocol listener handling time over pinned TLS', () => {
