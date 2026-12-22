@@ -32,9 +32,9 @@ export const specificationFor = (configuration: string): string => {
 
 const sha256 = (bytes: Buffer): string => createHash('sha256').update(bytes).digest('hex');
 
-export const cachedJar = async (): Promise<string> => {
-  const override = process.env.STENDAR_TLA2TOOLS_JAR;
-  const cacheRoot = process.env.XDG_CACHE_HOME ?? join(homedir(), '.cache');
+export const cachedJar = async (env: NodeJS.ProcessEnv = process.env): Promise<string> => {
+  const override = env.STENDAR_TLA2TOOLS_JAR;
+  const cacheRoot = env.XDG_CACHE_HOME ?? join(env.HOME ?? homedir(), '.cache');
   const path = override ?? join(cacheRoot, 'stendar', `tla2tools-${TLA2TOOLS.version}.jar`);
   const existing = await readFile(path).catch(() => null);
   if (existing !== null) {

@@ -5,29 +5,17 @@ const closedNetworkOption = `--require=${JSON.stringify(preload)}`;
 
 const proxyVariables = ['HTTPS_PROXY', 'https_proxy', 'HTTP_PROXY', 'http_proxy'] as const;
 const directVariables = ['NO_PROXY', 'no_proxy'] as const;
-const changedVariables = ['NODE_OPTIONS', ...proxyVariables, ...directVariables] as const;
-const openNetworkVariable = 'STENDAR_TEST_OPEN_NETWORK';
+const computerVariables = [
+  'HOME',
+  'USERPROFILE',
+  'NODE_OPTIONS',
+  ...proxyVariables,
+  ...directVariables,
+] as const;
+const computerVariable = 'STENDAR_TEST_COMPUTER_ENVIRONMENT';
 
 const closedProxy = 'http://tests-have-no-outside-network.invalid:9';
 const thisComputer = 'localhost,127.0.0.1,::1';
-
-const withVariables = (
-  env: NodeJS.ProcessEnv,
-  values: Readonly<Record<string, unknown>>,
-): NodeJS.ProcessEnv => {
-  const changed = { ...env };
-  for (const name of changedVariables) {
-    const value = values[name];
-    if (typeof value === 'string') changed[name] = value;
-    else delete changed[name];
-  }
-  return changed;
-};
-
-export const withOutsideNetwork = (env: NodeJS.ProcessEnv): NodeJS.ProcessEnv => {
-  const { [openNetworkVariable]: saved, ...rest } = env;
-  return saved === undefined ? rest : withVariables(rest, JSON.parse(saved));
-};
 
 const closedVariables = (nodeOptions: string): Readonly<Record<string, string>> => ({
   NODE_OPTIONS: nodeOptions,
@@ -35,16 +23,27 @@ const closedVariables = (nodeOptions: string): Readonly<Record<string, string>> 
   ...Object.fromEntries(directVariables.map((name) => [name, thisComputer])),
 });
 
-export const withoutOutsideNetwork = (env: NodeJS.ProcessEnv): NodeJS.ProcessEnv => {
-  const open = withOutsideNetwork(env);
-  return {
-    ...open,
-    ...closedVariables([open.NODE_OPTIONS, closedNetworkOption].filter(Boolean).join(' ')),
-    [openNetworkVariable]: JSON.stringify(
-      Object.fromEntries(changedVariables.map((name) => [name, open[name]])),
-    ),
-  };
+export const closedNetwork = ({
+  NODE_OPTIONS: nodeOptions = '',
+}: NodeJS.ProcessEnv): Readonly<Record<string, string>> =>
+  closedVariables(
+    nodeOptions.includes(closedNetworkOption)
+      ? nodeOptions
+      : `${nodeOptions} ${closedNetworkOption}`.trim(),
+  );
+
+export const computerSettings = (env: NodeJS.ProcessEnv): Readonly<Record<string, string>> => ({
+  [computerVariable]:
+    env[computerVariable] ??
+    JSON.stringify(Object.fromEntries(computerVariables.map((name) => [name, env[name]]))),
+});
+
+export const computerEnvironment = (env: NodeJS.ProcessEnv): NodeJS.ProcessEnv => {
+  const { [computerVariable]: saved, ...computer } = env;
+  if (saved === undefined) return computer;
+  for (const name of computerVariables) delete computer[name];
+  return { ...computer, ...JSON.parse(saved) };
 };
 
 export const closedNetworkOf = (env: NodeJS.ProcessEnv): Readonly<Record<string, string>> =>
-  env[openNetworkVariable] === undefined ? {} : closedVariables(closedNetworkOption);
+  env.HTTPS_PROXY === closedProxy ? closedVariables(closedNetworkOption) : {};

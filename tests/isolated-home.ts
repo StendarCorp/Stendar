@@ -4,7 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { TestProject } from 'vitest/node';
 import type { installationLayoutEnvironmentKeys } from '../control/src/lifecycle/installation-layout.ts';
-import { closedNetworkOf, withoutOutsideNetwork } from './closed-network.ts';
+import { closedNetwork, closedNetworkOf, computerSettings } from './closed-network.ts';
 import { anchorTestClock } from './test-clock-option.ts';
 
 export const isolatedHomeSetup = fileURLToPath(import.meta.url);
@@ -166,6 +166,7 @@ export default async function setup(
     throw new Error(problem);
   }
   const { SYSTEM_INSTALLATION } = await import('../control/src/lifecycle/system-installation.ts');
+  const settings = computerSettings(process.env);
   const { home, restore } = isolateHome(process.env, {
     platform: process.platform,
     systemInstallation: () => {
@@ -178,7 +179,7 @@ export default async function setup(
     },
   });
   const restoreClock = anchorTestClock(process.env);
-  Object.assign(process.env, withoutOutsideNetwork(process.env));
+  Object.assign(process.env, closedNetwork(process.env), settings);
   project.provide('isolatedHome', home);
   return () => {
     restoreClock();

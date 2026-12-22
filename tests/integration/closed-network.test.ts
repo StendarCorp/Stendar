@@ -4,7 +4,7 @@ import { createServer } from 'node:http';
 import { connect } from 'node:net';
 import { promisify } from 'node:util';
 import { describe, expect, it, onTestFinished } from 'vitest';
-import { withOutsideNetwork, withoutOutsideNetwork } from '../closed-network.ts';
+import { closedNetwork, computerEnvironment, computerSettings } from '../closed-network.ts';
 import { isolatedChildEnvironment } from '../isolated-home.ts';
 import { matching } from '../matchers.ts';
 
@@ -64,22 +64,30 @@ describe('a test run has no outside network', () => {
   });
 });
 
-describe('the network settings of the computer', () => {
+describe('the settings of the computer that runs the tests', () => {
   const computer = {
     PATH: '/bin',
+    HOME: '/home/developer',
     NODE_OPTIONS: '--no-warnings',
     HTTPS_PROXY: 'http://proxy.example:8080',
     no_proxy: 'intranet.example',
   };
+  const inTestHome = (env: NodeJS.ProcessEnv, home: string): NodeJS.ProcessEnv => ({
+    ...env,
+    ...computerSettings(env),
+    ...closedNetwork(env),
+    HOME: home,
+  });
+  const running = inTestHome(computer, '/tmp/test-home');
 
   it('come back whole for the one step that may use the network', () => {
-    expect(withOutsideNetwork(withoutOutsideNetwork(computer))).toEqual(computer);
+    expect(computerEnvironment(running)).toEqual(computer);
   });
 
   it('survive a run that starts inside another run', () => {
-    const nested = withoutOutsideNetwork(withoutOutsideNetwork(computer));
-
-    expect(nested).toEqual(withoutOutsideNetwork(computer));
-    expect(nested.NODE_OPTIONS).toContain('--no-warnings');
+    expect(inTestHome(running, '/tmp/nested-home')).toEqual({
+      ...running,
+      HOME: '/tmp/nested-home',
+    });
   });
 });
