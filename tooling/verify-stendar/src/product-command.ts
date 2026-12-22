@@ -17,6 +17,11 @@ export const terminationGraceMs = 2_000;
 const messageOf = (error: unknown): string =>
   error instanceof Error ? error.message : String(error);
 
+const notStopped = (group: ChildGroup, error: unknown): Error =>
+  new Error(`child ${String(group.child.pid)} could not be stopped: ${messageOf(error)}`, {
+    cause: error,
+  });
+
 const stoppingGroups = new WeakSet<ChildGroup>();
 
 export function terminateGroup(
@@ -28,11 +33,7 @@ export function terminateGroup(
   return stopChildGroup(group, { graceMilliseconds: terminationGraceMs }).then(
     () => undefined,
     (error: unknown) => {
-      onFailure(
-        new Error(`child ${String(group.child.pid)} could not be stopped: ${messageOf(error)}`, {
-          cause: error,
-        }),
-      );
+      onFailure(notStopped(group, error));
     },
   );
 }
@@ -113,16 +114,29 @@ export async function runProductCommand(options: {
   let stderrBytes = 0;
   let descriptorBytes = 0;
   const failures: Error[] = [];
-  const unstopped = Promise.withResolvers<never>();
-  const stops: Promise<void>[] = [];
+  const abandoned = Promise.withResolvers<never>();
+  const abandon = (error: Error) => {
+    for (const stream of child.stdio) stream?.destroy();
+    abandoned.reject(error);
+  };
+  let stop: Promise<void> | undefined;
+  let drain: NodeJS.Timeout | undefined;
   const terminate = (reason: Error) => {
-    stops.push(
-      terminateGroup(group, (error) => {
-        for (const stream of child.stdio) stream?.destroy();
-        unstopped.reject(
-          new AggregateError([reason, error], `${reason.message}; ${error.message}`),
-        );
-      }),
+    stop ??= stopChildGroup(group, { graceMilliseconds: terminationGraceMs }).then(
+      () => {
+        drain = setTimeout(() => {
+          abandon(
+            new Error(
+              `${reason.message}; the command stopped, but a process outside its group kept its output open for another ${terminationGraceMs} ms and was left running`,
+              { cause: reason },
+            ),
+          );
+        }, terminationGraceMs);
+      },
+      (error: unknown) => {
+        const refusal = notStopped(group, error);
+        abandon(new AggregateError([reason, refusal], `${reason.message}; ${refusal.message}`));
+      },
     );
   };
   const fail = (error: Error) => {
@@ -201,11 +215,12 @@ export async function runProductCommand(options: {
   });
   let status: number | null;
   try {
-    status = await Promise.race([closed, unstopped.promise]);
-    await Promise.race([Promise.all(stops), unstopped.promise]);
+    status = await Promise.race([closed, abandoned.promise]);
+    await Promise.race([stop, abandoned.promise]);
   } finally {
     stopping?.[Symbol.dispose]();
-    if (timeout !== undefined) clearTimeout(timeout);
+    clearTimeout(timeout);
+    clearTimeout(drain);
   }
   if (failures[0] !== undefined) throw failures[0];
   return {

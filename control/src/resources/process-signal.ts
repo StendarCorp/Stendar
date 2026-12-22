@@ -47,6 +47,7 @@ const digits = /^\d+$/u;
 const absentCodes: ReadonlySet<unknown> = new Set(['ENOENT', 'ESRCH']);
 const defaultGraceMilliseconds = 2_000;
 const pollMilliseconds = 10;
+const censusPasses = 5;
 
 const errorCode = (cause: unknown): unknown =>
   cause instanceof Error && 'code' in cause ? cause.code : undefined;
@@ -149,22 +150,24 @@ export const processRunning = (target: number | RecordedProcess): boolean => {
 export const signalProcess = (target: RecordedProcess, signal: NodeJS.Signals): SignalOutcome =>
   processRunning(target) ? send(target.pid, signal) : 'gone';
 
-const groupMembers = (groupId: number): readonly ProcessStat[] => {
-  if (!validPid(groupId)) return [];
-  let entries: string[];
+const newestPids = (): readonly number[] => {
   try {
-    entries = readdirSync('/proc');
+    return readdirSync('/proc')
+      .filter((entry) => digits.test(entry))
+      .map(Number)
+      .toSorted((left, right) => right - left);
   } catch (cause) {
     if (absentCodes.has(errorCode(cause))) return [];
     throw cause;
   }
-  return entries
-    .filter((entry) => digits.test(entry))
-    .map((entry) => processStat(Number(entry)))
-    .filter((stat): stat is ProcessStat => live(stat) && stat.processGroup === groupId);
 };
 
-type Ownership = 'ours' | 'gone' | 'unproven';
+const inGroup =
+  (groupId: number) =>
+  (pid: number): boolean => {
+    const stat = processStat(pid);
+    return live(stat) && stat.processGroup === groupId;
+  };
 
 const readMark = (pid: number, mark: GroupMark): 'carried' | 'missing' | 'unreadable' => {
   try {
@@ -178,32 +181,66 @@ const readMark = (pid: number, mark: GroupMark): 'carried' | 'missing' | 'unread
   }
 };
 
+const groupExists = (groupId: number): boolean => {
+  try {
+    process.kill(-groupId, 0);
+    return true;
+  } catch (cause) {
+    if (errorCode(cause) === 'ESRCH') return false;
+    if (errorCode(cause) === 'EPERM') return true;
+    throw cause;
+  }
+};
+
+const processesCreated = (): string | undefined =>
+  /^processes ([1-9]\d*)$/mu.exec(readProcessFile('/proc/stat') ?? '')?.[1];
+
+type Census = 'marked' | 'unmarked' | 'empty' | 'changing';
+
+const groupCensus = (groupId: number, mark: GroupMark | undefined): Census => {
+  const isMember = inGroup(groupId);
+  for (let pass = 0; pass < censusPasses; pass += 1) {
+    const createdBefore = processesCreated();
+    let seen = false;
+    for (const pid of newestPids()) {
+      if (!isMember(pid)) continue;
+      if (mark !== undefined && readMark(pid, mark) === 'carried') return 'marked';
+      seen = true;
+    }
+    if (seen) return 'unmarked';
+    if (!groupExists(groupId)) return 'empty';
+    if (createdBefore !== undefined && createdBefore === processesCreated()) return 'empty';
+  }
+  return 'changing';
+};
+
+type Ownership = 'ours' | 'gone' | 'unproven';
+
 const groupOwnership = (
   groupId: number,
   leaderStartTime: string | undefined,
   mark?: GroupMark,
 ): Ownership => {
-  const members = groupMembers(groupId);
+  if (!validPid(groupId)) return 'gone';
+  const census = groupCensus(groupId, mark);
   const leader = processStat(groupId);
   if (leader === undefined) requireProcfs(groupId);
   if (leader !== undefined && leader.startTime !== leaderStartTime) return 'gone';
   if (leader !== undefined && leader.processGroup !== groupId)
     throw new Error(`process ${String(groupId)} leads no process group`);
-  if (members.length === 0) return 'gone';
-  if (leader !== undefined) return 'ours';
-  return mark !== undefined && members.some(({ pid }) => readMark(pid, mark) === 'carried')
-    ? 'ours'
-    : 'unproven';
+  if (census === 'empty') return 'gone';
+  if (census === 'changing') return 'unproven';
+  return leader !== undefined || census === 'marked' ? 'ours' : 'unproven';
 };
 
-const unprovenGroup = (groupId: number): Error =>
-  new Error(
-    `process group ${String(groupId)} has lost its leader, and Stendar cannot show that it started the processes still in it (${groupMembers(
-      groupId,
-    )
-      .map(({ pid }) => String(pid))
-      .join(', ')}), so it left them running`,
+const unprovenGroup = (groupId: number): Error => {
+  const pids = newestPids().filter(inGroup(groupId)).toReversed().map(String);
+  return new Error(
+    pids.length === 0
+      ? `process group ${String(groupId)} still exists, but its processes changed while Stendar listed them, so it left them running`
+      : `process group ${String(groupId)} has lost its leader, and Stendar cannot show that it started the processes still in it (${pids.join(', ')}), so it left them running`,
   );
+};
 
 export const signalProcessGroup = (
   leader: RecordedProcess,
@@ -214,13 +251,17 @@ export const signalProcessGroup = (
   return ownership === 'ours' ? send(-leader.pid, signal) : 'gone';
 };
 
-const settled = (done: () => boolean, milliseconds: number): Promise<boolean> =>
+const ownershipOnce = (
+  ownership: () => Ownership,
+  accepted: (current: Ownership) => boolean,
+  milliseconds: number,
+): Promise<Ownership> =>
   new Promise((resolve, reject) => {
     const deadline = performance.now() + milliseconds;
     const poll = (): void => {
       try {
-        if (done()) resolve(true);
-        else if (performance.now() >= deadline) resolve(false);
+        const current = ownership();
+        if (accepted(current) || performance.now() >= deadline) resolve(current);
         else setTimeout(poll, pollMilliseconds);
       } catch (cause) {
         reject(cause instanceof Error ? cause : new Error(String(cause)));
@@ -240,11 +281,11 @@ const stopping = async (
 ): Promise<Exclude<Ownership, 'ours'> | 'survived'> => {
   const grace = options.graceMilliseconds ?? defaultGraceMilliseconds;
   for (const signal of [options.signal ?? 'SIGTERM', 'SIGKILL'] as const) {
-    await settled(() => ownership() !== 'unproven', grace);
-    const current = ownership();
+    const current = await ownershipOnce(ownership, (seen) => seen !== 'unproven', grace);
     if (current !== 'ours') return current;
     deliver(signal);
-    if (await settled(() => ownership() === 'gone', grace)) return 'gone';
+    if ((await ownershipOnce(ownership, (seen) => seen === 'gone', grace)) === 'gone')
+      return 'gone';
   }
   return 'survived';
 };

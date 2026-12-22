@@ -94,18 +94,18 @@ const spawnClient =
         stopping = true;
         child.stdout.destroy();
         child.stderr.destroy();
+        const ended = (code: number | null): ClientRun =>
+          code === null
+            ? { kind: 'failed', message: reason }
+            : { kind: 'exited', code, stdout, stderr };
         stopChildGroup(group, { signal: 'SIGKILL' }).then(
-          (exit) => {
-            settle(
-              exit.code === null
-                ? { kind: 'failed', message: reason }
-                : { kind: 'exited', code: exit.code, stdout, stderr },
-            );
+          ({ code }) => {
+            settle(ended(code));
           },
           (cause: unknown) => {
             settle({
-              kind: 'failed',
-              message: `${reason}, and Stendar could not stop it: ${cause instanceof Error ? cause.message : String(cause)}`,
+              ...ended(child.exitCode),
+              notStopped: cause instanceof Error ? cause.message : String(cause),
             });
           },
         );

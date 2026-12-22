@@ -556,6 +556,46 @@ describe('stendar mcp setup adds the stendar entry to the AI client', () => {
     expect(stderr).toContain(entry(result, 'linux', 'command').text);
   });
 
+  it('names what each client command left running, in the result and on stderr, and still exits 0 when the entry was added', async () => {
+    const clients = fakeClients(configDirectory, {
+      finish: ({ args }, ran) => ({ ...ran, notStopped: `left by codex mcp ${String(args[1])}` }),
+    });
+
+    const { exitCode, result, stderr } = await setUp(
+      commandFor('codex'),
+      fakeDaemon(),
+      nodeStateFileSystem,
+      undefined,
+      clients,
+    );
+
+    const left = ['left by codex mcp get', 'left by codex mcp add', 'left by codex mcp get'];
+    expect(exitCode).toBe(0);
+    expect(clientConfigOf(result)).toMatchObject({
+      kind: 'written',
+      change: 'added',
+      notStopped: [left[0], ...left],
+    });
+    expect(stderr.match(/left by codex mcp \w+/gu)).toEqual([left[0], ...left]);
+  });
+
+  it('names what the check left running before it refuses to issue a credential', async () => {
+    const { exitCode, stderr, daemon } = await setUp(
+      commandFor('codex'),
+      fakeDaemon(),
+      nodeStateFileSystem,
+      undefined,
+      fakeClients(configDirectory, {
+        answer: () => ({ kind: 'failed', message: 'it did not finish', notStopped: 'left behind' }),
+      }),
+    );
+
+    expect(exitCode).toBe(2);
+    expect(daemon.invoked).toEqual([]);
+    expect(stderr).toContain('left behind');
+    expect(stderr).toContain('No credential was issued.');
+  });
+
   it('changes no client file with --print-only, says why, and keeps --print-only in its setup advice', async () => {
     const clients = fakeClients(configDirectory);
 

@@ -31,6 +31,7 @@ async function run(
 ) {
   const watchdog =
     options.timeoutMs === undefined ? new AbortController().signal : AbortSignal.timeout(10_000);
+  const expired = Promise.withResolvers<never>();
   let resumeOnAbort: Disposable | undefined;
   let output = '';
   let readyAt: number | undefined;
@@ -39,10 +40,13 @@ async function run(
   };
   if (options.timeoutMs !== undefined) {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-    resumeOnAbort = addAbortListener(watchdog, startClock);
+    resumeOnAbort = addAbortListener(watchdog, () => {
+      startClock();
+      expired.reject(new Error('the command had not ended after 10 seconds'));
+    });
   }
   try {
-    const result = await runProductCommand({
+    const command = runProductCommand({
       command: process.execPath,
       args: ['-e', source],
       cwd: process.cwd(),
@@ -65,6 +69,7 @@ async function run(
       },
       signal: watchdog,
     });
+    const result = await Promise.race([command, expired.promise]);
     watchdog.throwIfAborted();
     return {
       ...result,
@@ -239,4 +244,28 @@ describe('runProductCommand input channels', () => {
       expect(startedProcesses.map((owned) => processRunning(owned))).toEqual([true]);
     },
   );
+
+  it('ends with the reason it stopped the command, and sends nothing to a process outside the group that holds stdout', async () => {
+    const outside = `
+      process.on('SIGTERM', () => {});
+      function announceAfterExit() {
+        if (process.ppid === Number(process.argv[1])) return setTimeout(announceAfterExit, 10);
+        console.log('pid', process.pid);
+      }
+      announceAfterExit();
+      setInterval(() => {}, 1000);
+    `;
+    const command = run(
+      [
+        `require('node:child_process').spawn(process.execPath, ['-e', ${JSON.stringify(outside)}, String(process.pid)], { detached: true, stdio: ['ignore', 'inherit', 'ignore'] }).unref();`,
+        'process.exit(0);',
+      ].join(' '),
+      { timeoutMs: 300 },
+    );
+
+    await expect(command).rejects.toThrow(
+      /did not finish within 300 ms.*a process outside its group kept its output open.*left running/u,
+    );
+    expect(startedProcesses.map((owned) => processRunning(owned))).toEqual([true]);
+  });
 });

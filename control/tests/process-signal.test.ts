@@ -1,5 +1,13 @@
 import { spawn, type ChildProcess } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -86,6 +94,15 @@ const startGroup = (script: string): ChildGroup =>
 
 const unmarkedRecorder = (received: string): string =>
   `env -u STENDAR_PROCESS_GROUP sh -c 'trap ": > ${received}" TERM; echo $$; while :; do sleep 0.05; done'`;
+
+const relay = (): { readonly script: string; readonly passes: () => number } => {
+  const directory = scratch();
+  const passed = path.join(directory, 'passed');
+  const script = path.join(directory, 'relay.sh');
+  writeFileSync(passed, '');
+  writeFileSync(script, `[ -e '${passed}' ] || exit 0\nprintf . >> '${passed}'\nsh "$0" &\n`);
+  return { script, passes: () => statSync(passed).size };
+};
 
 afterEach(async () => {
   vi.restoreAllMocks();
@@ -300,11 +317,50 @@ describe('stopChildGroup', () => {
     expect(processRunning(unmarked)).toBe(true);
   });
 
+  it('never reports a group stopped while a process it cannot recognize keeps handing over to a new one', async (context) => {
+    requireLane(context, { lane: 'ubuntu-latest', condition: procfs, reason: procfsReason });
+    const { script, passes } = relay();
+    const group = startGroup(`env -u STENDAR_PROCESS_GROUP sh '${script}' >/dev/null & exit 0`);
+    await childExit(group.child);
+    await vi.waitFor(() => {
+      expect(passes()).toBeGreaterThan(0);
+    });
+
+    await expect(stopChildGroup(group, { graceMilliseconds: 300 })).rejects.toThrow(
+      /left them running/u,
+    );
+    const before = passes();
+    await vi.waitFor(() => {
+      expect(passes()).toBeGreaterThan(before);
+    });
+  });
+
+  it('stops a marked process that keeps handing over to a new one', async (context) => {
+    requireLane(context, { lane: 'ubuntu-latest', condition: procfs, reason: procfsReason });
+    const { script, passes } = relay();
+    const group = startGroup(`sh '${script}' >/dev/null & exit 0`);
+    await childExit(group.child);
+    await vi.waitFor(() => {
+      expect(passes()).toBeGreaterThan(0);
+    });
+
+    await expect(stopChildGroup(group)).resolves.toEqual({ code: 0, signal: null });
+    await vi.waitFor(async () => {
+      const probe = start(`kill -0 -- -${String(group.child.pid)} 2>/dev/null`);
+      expect((await childExit(probe)).code).not.toBe(0);
+    });
+  });
+
   it('stops an unmarked process together with a marked one in the same group', async (context) => {
     requireLane(context, { lane: 'ubuntu-latest', condition: procfs, reason: procfsReason });
-    const received = path.join(scratch(), 'received');
-    const group = startGroup(`${ignoringTerm} >/dev/null & ${unmarkedRecorder(received)} & exit 0`);
+    const directory = scratch();
+    const received = path.join(directory, 'received');
+    const ignoring = path.join(directory, 'ignoring.pid');
+    const group = startGroup(
+      `${ignoringTerm} >'${ignoring}' & ${unmarkedRecorder(received)} & exit 0`,
+    );
     const unmarked = remembered(await printedPid(group.child));
+    remembered(await pidWrittenTo(ignoring));
     await childExit(group.child);
 
     await expect(stopChildGroup(group, { graceMilliseconds: 500 })).resolves.toEqual({
