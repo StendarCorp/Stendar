@@ -14,12 +14,14 @@ import {
   type Size,
 } from './consent-terminal-sites.js';
 import {
+  againWheneverShownAgain,
   bundleHarness,
   harnessTerminal,
   inCookedMode,
   naturalExitCode,
   realTerminalReason,
   resizeTerminal,
+  shownAgainNotice,
   runHarnessAtTerminal,
   scriptAvailable,
   type BundledHarness,
@@ -290,33 +292,42 @@ const answerEachPromptAtTerminal = (
 ): ((transcript: string, type: (text: string) => void) => void) => {
   const site = fuzzSiteOf(fuzzCase);
   const chunks = splitAt(typed, fuzzCase.cuts);
-  let pagesAnswered = 0;
-  let earlierAnswered = 0;
-  let searchFrom = 0;
-  let finalAnswered = false;
-  return (transcript, type) => {
-    const pagesShown = transcript.split(pageEnds).length - 1;
-    for (; pagesAnswered < pagesShown; pagesAnswered += 1) type('\r');
-    for (const next of site.earlier.slice(earlierAnswered)) {
-      const at = transcript.indexOf(next.after, searchFrom);
-      if (at < 0) return;
-      searchFrom = at + next.after.length;
-      earlierAnswered += 1;
-      type(next.type);
-    }
-    if (finalAnswered || !transcript.includes(site.prompt, searchFrom)) return;
-    finalAnswered = true;
-    const terminal = harnessTerminal(transcript);
-    let wait = fuzzCase.answerDelayMilliseconds;
-    if (fuzzCase.resizeAtPrompt !== null) {
-      if (terminal === undefined) throw new Error('the harness did not name its terminal');
-      resizeTerminal(terminal, fuzzCase.resizeAtPrompt);
-    }
-    for (const chunk of chunks) {
-      setTimeout(() => type(chunk), wait);
-      wait += fuzzCase.gapMilliseconds;
-    }
-  };
+  let resizeLeft = fuzzCase.resizeAtPrompt;
+  let unsent: NodeJS.Timeout[] = [];
+  let terminal: string | undefined;
+  return againWheneverShownAgain(() => {
+    for (const chunk of unsent) clearTimeout(chunk);
+    unsent = [];
+    let pagesAnswered = 0;
+    let earlierAnswered = 0;
+    let searchFrom = 0;
+    let finalAnswered = false;
+    return (transcript, type) => {
+      terminal ??= harnessTerminal(transcript);
+      const pagesShown = transcript.split(pageEnds).length - 1;
+      for (; pagesAnswered < pagesShown; pagesAnswered += 1) type('\r');
+      for (const next of site.earlier.slice(earlierAnswered)) {
+        const at = transcript.indexOf(next.after, searchFrom);
+        if (at < 0 && transcript.startsWith(shownAgainNotice)) continue;
+        if (at < 0) return;
+        searchFrom = at + next.after.length;
+        earlierAnswered += 1;
+        type(next.type);
+      }
+      if (finalAnswered || !transcript.includes(site.prompt, searchFrom)) return;
+      finalAnswered = true;
+      let wait = fuzzCase.answerDelayMilliseconds;
+      if (resizeLeft !== null) {
+        if (terminal === undefined) throw new Error('the harness did not name its terminal');
+        resizeTerminal(terminal, resizeLeft);
+        resizeLeft = null;
+      }
+      for (const chunk of chunks) {
+        unsent.push(setTimeout(() => type(chunk), wait));
+        wait += fuzzCase.gapMilliseconds;
+      }
+    };
+  });
 };
 
 interface HarnessReport {

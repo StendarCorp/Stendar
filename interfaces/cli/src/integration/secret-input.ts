@@ -87,6 +87,8 @@ const nothingUnreadByTheRead = new NothingRead('drained-by-the-read');
 
 const terminalsHeld = new WeakSet<Readable>();
 
+const cancelledBeforeQuiet = new WeakSet<Readable>();
+
 const nothingUnreadWithoutRawMode = new NothingRead('no-raw-mode');
 
 const refusedWithoutRawMode = (message: string): SettledRefusal =>
@@ -1409,7 +1411,12 @@ const scannedTerminalLine = (input: {
         ? readProtectedLine(input.stream, input.limit, interrupted.signal, input.echo)
         : readWaitedLine(input.stream, input.limit, input.echo, input.wait, interrupted.signal)
     ).catch((): ScannedLine => ({ kind: 'unreadable' }));
-    void read.then((line) => resume(Effect.succeed(line)));
+    void read.then((line) => {
+      if (line.kind === 'cancelled' && !interrupted.signal.aborted) {
+        cancelledBeforeQuiet.add(input.stream);
+      }
+      resume(Effect.succeed(line));
+    });
     return Effect.callback<void>((settled) => {
       interrupted.abort();
       void read.then((late) => {
@@ -2100,7 +2107,7 @@ const untilQuiet = (
   seenInterrupt: boolean,
   drained: (ending: DrainedTerminal) => void,
 ): (() => void) => {
-  let interrupted = seenInterrupt;
+  let interrupted = cancelledBeforeQuiet.delete(stream) || seenInterrupt;
   let typedAheadShown = false;
   let quiet: NodeJS.Timeout | undefined;
   const stop = (): void => {
@@ -2140,7 +2147,10 @@ const untilQuiet = (
   stream.on('end', settle);
   stream.on('readable', drain);
   drain();
-  return stop;
+  return () => {
+    if (interrupted) cancelledBeforeQuiet.add(stream);
+    stop();
+  };
 };
 
 const zeroedUntilQuiet = (stream: Readable): Effect.Effect<DrainedTerminal> =>

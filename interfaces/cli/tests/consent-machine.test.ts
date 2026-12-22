@@ -8,11 +8,11 @@ import {
 import { nothingReadBeforeThePrompt } from '../src/integration/secret-input.js';
 import { literal } from '../src/integration/terminal-terms.js';
 
-const typedYes: ConsentEvent = {
+const typedYes = {
   kind: 'read',
   typed: { kind: 'answered', answer: 'yes' },
-  readable: true,
-};
+  terms: 'readable',
+} as const satisfies ConsentEvent;
 
 const yesStep = phraseStep({ shown: literal('Type yes: '), phrase: 'yes' });
 
@@ -39,5 +39,20 @@ describe('the consent prompt state machine', () => {
         `A consent prompt that is ${state.kind} cannot take the event read.`,
       );
     }
+  });
+
+  it('returns to the first step of the screen, and confirms nothing, when the yes arrives with a signal that may have hidden the terms', () => {
+    const reading: ConsentState = {
+      kind: 'reading',
+      progress,
+      prompt: 'Type yes: ',
+      counted: 'Type yes: yes',
+      quiet,
+    };
+
+    expect(consentTransition(reading, { ...typedYes, terms: 'maybe-hidden' })).toMatchObject({
+      kind: 'step-ahead',
+      progress: { at: { screen: 0, step: 0 }, shown: 'same-screen-again' },
+    });
   });
 });

@@ -1,4 +1,4 @@
-import { Effect } from 'effect';
+import { Deferred, Effect } from 'effect';
 import type { Writable } from 'node:stream';
 import {
   cancelledAnswerMessage,
@@ -103,35 +103,6 @@ const freshOutput = <W extends Writable>(output: W): W => {
   return output;
 };
 
-const signalAfterItsResizeMilliseconds = 100;
-
-interface PromptWindow {
-  readonly output: Writable;
-  readonly measured: () => TerminalView;
-  readonly sawResize: () => void;
-  readonly explainsSignal: () => boolean;
-}
-
-const windowOfOnePrompt = (output: Writable): PromptWindow => {
-  let resizeSeenAt: number | undefined;
-  const sawResize = (): void => {
-    resizeSeenAt = performance.now();
-  };
-  return {
-    output,
-    sawResize,
-    measured: () => {
-      const cached = viewOf(output);
-      const now = viewOf(freshOutput(output));
-      if (now.width !== cached.width || now.screen.rows !== cached.screen.rows) sawResize();
-      return now;
-    },
-    explainsSignal: () =>
-      resizeSeenAt !== undefined &&
-      performance.now() - resizeSeenAt <= signalAfterItsResizeMilliseconds,
-  };
-};
-
 const echoFor = (output: Writable, view: TerminalView, answer: string): EchoLayout => ({
   limit: answer.length,
   laidOutWidth: view.width,
@@ -143,54 +114,65 @@ interface ShownText {
   readonly view: TerminalView;
 }
 
-interface Watched<A> {
-  readonly value: A;
-  readonly readable: boolean;
-}
+type TermsWhileRead = 'readable' | 'unreadable' | 'maybe-hidden';
+
+type Watched<A> =
+  | { readonly kind: 'read'; readonly value: A; readonly terms: TermsWhileRead }
+  | { readonly kind: 'stopped-to-show-again' };
 
 const whileReadable = <A>(
-  promptWindow: PromptWindow,
+  stderr: Writable,
   shown: ShownText,
   use: Effect.Effect<A>,
 ): Effect.Effect<Watched<A>> =>
   Effect.gen(function* () {
-    const { output: stderr } = promptWindow;
-    let resizedUnreadable = false;
+    const hidden = yield* Deferred.make<void>();
+    let terms: TermsWhileRead = 'readable';
+    let resizedSinceSignal = false;
     const recheck = (): void => {
+      resizedSinceSignal = true;
       const now = viewOf(stderr);
       if (!readableAfterResize({ text: shown.visible, written: shown.view, now })) {
-        resizedUnreadable = true;
+        terms = 'unreadable';
       }
     };
-    const resized = (): void => {
-      promptWindow.sawResize();
-      recheck();
-    };
     const signalled = (): void => {
-      if (!promptWindow.explainsSignal()) resizedUnreadable = true;
+      if (!resizedSinceSignal && terms === 'readable') {
+        terms = 'maybe-hidden';
+        Deferred.doneUnsafe(hidden, Effect.void);
+      }
+      resizedSinceSignal = false;
     };
-    const value = yield* Effect.acquireUseRelease(
+    const read = yield* Effect.acquireUseRelease(
       Effect.sync(() => {
-        stderr.on('resize', resized);
+        stderr.on('resize', recheck);
         process.on(windowChangeSignal, signalled);
       }),
-      () => Effect.tap(use, () => nextTurn),
+      () =>
+        Effect.tap(
+          Effect.raceFirst(
+            Effect.map(use, (value) => ({ kind: 'read', value }) as const),
+            Effect.as(Deferred.await(hidden), { kind: 'stopped-to-show-again' } as const),
+          ),
+          () => nextTurn,
+        ),
       () =>
         Effect.sync(() => {
-          stderr.off('resize', resized);
+          stderr.off('resize', recheck);
           process.off(windowChangeSignal, signalled);
         }),
     );
+    if (read.kind === 'stopped-to-show-again') return read;
     freshOutput(stderr);
     recheck();
-    return { value, readable: !resizedUnreadable };
+    return { ...read, terms };
   });
 
-const fitsNow = (promptWindow: PromptWindow, shown: ShownText): boolean =>
+const fitsNow = (stderr: Writable, shown: ShownText): boolean =>
   readableAfterResize({
     text: shown.visible,
     written: shown.view,
-    now: promptWindow.measured(),
+    now: viewOf(freshOutput(stderr)),
   });
 
 const typedAnswerByteLimit = 64;
@@ -207,7 +189,7 @@ interface NextStep {
 
 interface ConsentProgress extends NextStep {
   readonly screens: readonly ConsentScreen[];
-  readonly shown: ShownText | 'new-screen';
+  readonly shown: ShownText | 'new-screen' | 'same-screen-again';
 }
 
 type QuietTerminal = Omit<Extract<DrainedTerminal, { readonly kind: 'settled' }>, 'kind'>;
@@ -233,7 +215,8 @@ export type ConsentEvent =
   | { readonly kind: 'drained'; readonly drained: DrainedTerminal }
   | { readonly kind: 'laid-out'; readonly screens: ConsentScreens }
   | { readonly kind: 'measured'; readonly view: TerminalView; readonly now: TerminalView }
-  | { readonly kind: 'read'; readonly typed: EchoedAnswer; readonly readable: boolean }
+  | { readonly kind: 'read'; readonly typed: EchoedAnswer; readonly terms: TermsWhileRead }
+  | { readonly kind: 'stopped-to-show-again' }
   | { readonly kind: 'refusal-settled'; readonly settled: SettledAfterTheRead };
 
 type WaitingForTheTerminal = Extract<
@@ -309,6 +292,26 @@ const afterAccepted = (
   };
 };
 
+const sameScreenAgain = (
+  reading: Extract<ConsentState, { readonly kind: 'reading' }>,
+): ConsentState => {
+  const { screens, at } = reading.progress;
+  const first = { screen: at.screen, step: 0 };
+  return {
+    kind: 'step-ahead',
+    progress: {
+      at: first,
+      step: screens[first.screen]!.steps[first.step]!,
+      screens,
+      shown: 'same-screen-again',
+    },
+  };
+};
+
+const shownAgainNotice = literal(
+  'The terminal window changed, so this is shown again. Nothing you typed was taken.\n',
+);
+
 export const consentTransition = (state: ConsentState, event: ConsentEvent): ConsentState => {
   switch (state.kind) {
     case 'nothing-shown':
@@ -346,32 +349,36 @@ export const consentTransition = (state: ConsentState, event: ConsentEvent): Con
     case 'fitting': {
       if (event.kind !== 'measured') break;
       const { progress, quiet } = state;
-      const newScreen = progress.shown === 'new-screen';
-      const visible = newScreen ? '' : progress.shown.visible;
+      const { shown } = progress;
+      const visible = typeof shown === 'string' ? '' : shown.visible;
       const counted = `${visible}${progress.step.shown}${progress.step.echo}`;
       if (!readableAfterResize({ text: counted, written: event.view, now: event.now })) {
         return refusedWith('terminal-too-small', quiet.nothingUnread);
       }
-      const above = newScreen ? progress.screens[progress.at.screen]!.above : '';
+      const above = typeof shown === 'string' ? progress.screens[progress.at.screen]!.above : '';
+      const notice = shown === 'same-screen-again' ? shownAgainNotice : '';
       return {
         kind: 'reading',
         progress: { ...progress, shown: { visible, view: event.view } },
-        prompt: `${above}${progress.step.shown}`,
+        prompt: `${notice}${above}${progress.step.shown}`,
         counted,
         quiet,
       };
     }
     case 'reading': {
+      if (event.kind === 'stopped-to-show-again') return sameScreenAgain(state);
       if (event.kind !== 'read') break;
       const { typed } = event;
       if (typed.kind !== 'answered') {
         return refusedWith(typed.kind, typed.nothingUnread);
       }
-      if (!event.readable) return { kind: 'refusing-answer', refusal: 'terminal-too-small' };
+      if (event.terms === 'unreadable') {
+        return { kind: 'refusing-answer', refusal: 'terminal-too-small' };
+      }
       if (!state.progress.step.accepts(typed.answer)) {
         return { kind: 'refusing-answer', refusal: 'declined' };
       }
-      return afterAccepted(state);
+      return event.terms === 'maybe-hidden' ? sameScreenAgain(state) : afterAccepted(state);
     }
     case 'refusing-answer': {
       if (event.kind !== 'refusal-settled') break;
@@ -392,13 +399,12 @@ export const consentTransition = (state: ConsentState, event: ConsentEvent): Con
 };
 
 const heldTerminalEvent = (
-  promptWindow: PromptWindow,
+  stderr: Writable,
   stdin: SecretInputStream,
   screensFor: (screen: TerminalScreen) => ConsentScreens,
   held: ProtectedTerminalMode,
   state: WaitingForTheTerminal | HoldingTheTerminal,
 ): Effect.Effect<ConsentEvent> => {
-  const { output: stderr } = promptWindow;
   switch (state.kind) {
     case 'nothing-shown':
     case 'step-ahead':
@@ -407,17 +413,19 @@ const heldTerminalEvent = (
         return { kind: 'drained', drained };
       });
     case 'laying-out':
-      return Effect.sync((): ConsentEvent => {
-        promptWindow.measured();
-        return { kind: 'laid-out', screens: screensFor(screenOf(stderr)) };
-      });
+      return Effect.sync(
+        (): ConsentEvent => ({
+          kind: 'laid-out',
+          screens: screensFor(screenOf(freshOutput(stderr))),
+        }),
+      );
     case 'fitting': {
       const { shown } = state.progress;
       return Effect.sync(
         (): ConsentEvent => ({
           kind: 'measured',
-          view: shown === 'new-screen' ? promptWindow.measured() : shown.view,
-          now: promptWindow.measured(),
+          view: typeof shown === 'string' ? viewOf(freshOutput(stderr)) : shown.view,
+          now: viewOf(freshOutput(stderr)),
         }),
       );
     }
@@ -425,7 +433,7 @@ const heldTerminalEvent = (
       const { progress } = state;
       return Effect.map(
         whileReadable(
-          promptWindow,
+          stderr,
           { visible: state.counted, view: progress.shown.view },
           echoedAnswerAfterPrompt({
             stream: stdin,
@@ -436,7 +444,10 @@ const heldTerminalEvent = (
             byteLimit: typedAnswerByteLimit,
           }),
         ),
-        ({ value, readable }): ConsentEvent => ({ kind: 'read', typed: value, readable }),
+        (watched): ConsentEvent =>
+          watched.kind === 'read'
+            ? { kind: 'read', typed: watched.value, terms: watched.terms }
+            : watched,
       );
     }
     case 'refusing-answer':
@@ -464,7 +475,6 @@ const consentSteps = (
         throw new Error(`A consent prompt was ${state.kind} without the terminal.`);
       }
       const waiting: WaitingForTheTerminal = state;
-      const promptWindow = windowOfOnePrompt(stderr);
       state = yield* inRawTerminalMode(
         stdin,
         (nothingUnread): Effect.Effect<ConsentState> =>
@@ -476,13 +486,7 @@ const consentSteps = (
           Effect.gen(function* () {
             let current: WaitingForTheTerminal | HoldingTheTerminal = waiting;
             for (;;) {
-              const event = yield* heldTerminalEvent(
-                promptWindow,
-                stdin,
-                screensFor,
-                held,
-                current,
-              );
+              const event = yield* heldTerminalEvent(stderr, stdin, screensFor, held, current);
               const next = consentTransition(current, event);
               if (!holdsTheTerminal(next)) return next;
               current = next;
@@ -533,50 +537,65 @@ export const askProtectedLine = (input: {
         text: { refused: input.refusals.outputNotTerminal, cancelled: cancelledAnswerMessage },
       });
     }
-    const promptWindow = windowOfOnePrompt(input.output);
-    const shown = {
-      visible: `${input.prompt}${input.echo}`,
-      view: promptWindow.measured(),
-    };
-    if (!fitsNow(promptWindow, shown)) {
-      return yield* refusalAfterProtectedRead({
-        stream: input.stream,
-        text: { refused: input.refusals.tooSmall, cancelled: cancelledAnswerMessage },
-      });
-    }
-    const { value: typed, readable } = yield* whileReadable(
-      promptWindow,
-      shown,
-      readRawTerminalLine({
-        ...input,
-        shownAs: { kind: 'echoed', ...echoFor(input.output, shown.view, input.echo) },
-      }),
-    );
-    switch (typed.kind) {
-      case 'line':
-        if (readable) return typed.bytes;
-        typed.bytes.fill(0);
+    const { wait } = input;
+    const waitEnds = performance.now() + (wait?.milliseconds ?? 0);
+    for (let notice: TermsText = literal(''); ; notice = shownAgainNotice) {
+      const waitLeft = wait && { ...wait, milliseconds: waitEnds - performance.now() };
+      if (waitLeft !== undefined && waitLeft.milliseconds <= 0) {
+        return yield* refusalAfterProtectedRead({
+          stream: input.stream,
+          text: { refused: waitLeft.message, cancelled: cancelledAnswerMessage },
+        });
+      }
+      const shown = {
+        visible: `${input.prompt}${input.echo}`,
+        view: viewOf(freshOutput(input.output)),
+      };
+      if (!fitsNow(input.output, shown)) {
         return yield* refusalAfterProtectedRead({
           stream: input.stream,
           text: { refused: input.refusals.tooSmall, cancelled: cancelledAnswerMessage },
         });
-      case 'limit':
-        return refusedWithNothingUnread({
-          nothingUnread: typed.nothingUnread,
-          message: consentRefusalText('answer-not-shown'),
-        });
-      case 'still-arriving':
-        return refusedWithNothingUnread({
-          nothingUnread: typed.nothingUnread,
-          message: consentRefusalText('input-still-arriving'),
-        });
-      case 'ended':
-        return refusedWithNothingUnread({
-          nothingUnread: typed.nothingUnread,
-          message: inputEndedMessage,
-        });
-      case 'rejected':
-        return typed;
+      }
+      const watched = yield* whileReadable(
+        input.output,
+        shown,
+        readRawTerminalLine({
+          ...input,
+          prompt: `${notice}${input.prompt}`,
+          wait: waitLeft,
+          shownAs: { kind: 'echoed', ...echoFor(input.output, shown.view, input.echo) },
+        }),
+      );
+      if (watched.kind === 'stopped-to-show-again') continue;
+      const { value: typed, terms } = watched;
+      switch (typed.kind) {
+        case 'line':
+          if (terms === 'readable') return typed.bytes;
+          typed.bytes.fill(0);
+          if (terms === 'maybe-hidden') continue;
+          return yield* refusalAfterProtectedRead({
+            stream: input.stream,
+            text: { refused: input.refusals.tooSmall, cancelled: cancelledAnswerMessage },
+          });
+        case 'limit':
+          return refusedWithNothingUnread({
+            nothingUnread: typed.nothingUnread,
+            message: consentRefusalText('answer-not-shown'),
+          });
+        case 'still-arriving':
+          return refusedWithNothingUnread({
+            nothingUnread: typed.nothingUnread,
+            message: consentRefusalText('input-still-arriving'),
+          });
+        case 'ended':
+          return refusedWithNothingUnread({
+            nothingUnread: typed.nothingUnread,
+            message: inputEndedMessage,
+          });
+        case 'rejected':
+          return typed;
+      }
     }
   });
 

@@ -215,10 +215,9 @@ Stendar accepts these risks for the beta:
 
 ### Terminal prompt limits
 
-Every prompt that asks you to accept terms, confirm an account, make a setup choice, or choose the Coinbase settlement asset checks that the terms, the prompt, and the row your answer is typed onto fit on the terminal before it shows them. When you answer, it reads the terminal size again. It declines when the terms no longer fit, or when a resize signal arrived while it waited but the size had not changed, since a shrink and a restore can arrive as one signal. Stendar accepts these limits for the beta:
+Every prompt that asks you to accept terms, confirm an account, make a setup choice, or choose the Coinbase settlement asset checks that the terms, the prompt, and the row your answer is typed onto fit on the terminal before it shows them. When you answer, it reads the terminal size again. It declines when it saw the terms stop fitting. When a resize signal arrives while it waits for your answer and the size has not changed, a shrink and a restore may have arrived as one signal. The command then discards what was typed, checks the fit again, and shows the terms again from the start of that screen. Only an answer typed after that counts. Stendar accepts these limits for the beta:
 
 - A resize in about the last 0.2 milliseconds before the command checks your answer can go unseen.
-- One resize can arrive as several signals, and the command sees only the size at the moment it reads it. A shrink that is over by then can go unseen when the terminal ends at a different size, or when it comes within 0.1 seconds after another resize.
 - A terminal that does not reflow its lines when it resizes can cut off the end of the prompt line. The check counts rows at the width they were written, but it cannot see what such a terminal clipped.
 - With automatic line wrapping turned off, a terminal cuts long lines off at the right edge instead of wrapping them. The check counts them as wrapped.
 - These prompts show what you type up to the length of the longest answer, and the row stays on the screen and in scrollback. A passphrase typed at one of them by mistake shows that many of its first characters, though the command does not take it.

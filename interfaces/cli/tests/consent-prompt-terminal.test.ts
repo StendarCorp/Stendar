@@ -16,6 +16,7 @@ import {
   unshownAnswerText,
 } from './passphrase-terminal-harness.js';
 import {
+  againWheneverShownAgain,
   answerInOrder,
   bundleHarness,
   harnessProcessId,
@@ -27,6 +28,7 @@ import {
   resumedMarker,
   runHarnessAtTerminal,
   scriptAvailable,
+  shownAgainNotice,
   streamedInputArgument,
   streamingStartsMarker,
   typeAfterHeldResizes,
@@ -330,7 +332,7 @@ const answersThenLast = (
     readonly typed: string;
   }) => (transcript: string, type: TypeAtTerminal) => void,
 ): ((transcript: string, type: TypeAtTerminal) => void) => {
-  const typeEarlier = answerInOrder(site.answers.slice(0, -1));
+  const typeEarlier = againWheneverShownAgain(() => answerInOrder(site.answers.slice(0, -1)));
   const answerLast = lastAnswer({
     waitsAt: (transcript) => transcript.includes(lastAnswerPrompt(site)),
     typed: site.answers.at(-1)?.type ?? 'yes\r',
@@ -344,8 +346,13 @@ const answersThenLast = (
 const lastAnswerAfterResize = (site: ConsentSiteCase, size: Size) =>
   answersThenLast(site, (last) => typeAfterResize({ ...last, size }));
 
-const lastAnswerAfterHeldResizes = (site: ConsentSiteCase, sizes: readonly Size[]) =>
-  answersThenLast(site, (last) => typeAfterHeldResizes({ ...last, sizes }));
+const lastAnswerAfterHeldResizes = (
+  site: ConsentSiteCase,
+  resizes: { readonly sizes: readonly Size[]; readonly typedWhenShownAgain?: string },
+) =>
+  answersThenLast(site, (last) =>
+    typeAfterHeldResizes({ ...last, typedWhenShownAgain: last.typed, ...resizes }),
+  );
 
 interface ConsentRule {
   readonly rule: string;
@@ -717,19 +724,19 @@ const consentRules: readonly ConsentRule[] = [
     },
   },
   {
-    rule: 'declines an answer typed after the terminal was shrunk and restored while the prompt waited, even when both window-change signals arrive as one',
+    rule: 'counts no answer typed before the terms were shown again, when the terminal was shrunk and restored while the prompt waited and both window-change signals arrive as one',
     timed: true,
     holds: async (site) => {
       const run = await consentAtTerminal(site, {
-        onTranscript: lastAnswerAfterHeldResizes(site, [
-          site.shortTerminal,
-          { rows: 24, columns: 80 },
-        ]),
+        onTranscript: lastAnswerAfterHeldResizes(site, {
+          sizes: [site.shortTerminal, { rows: 24, columns: 80 }],
+          typedWhenShownAgain: wrongAnswer,
+        }),
       });
 
       declinedWithoutConsent(site, run);
       expect(run.transcript).toContain(lastAnswerPrompt(site));
-      expect(run.transcript).toContain(tooSmall);
+      expect(run.transcript).toContain(shownAgainNotice);
     },
   },
   {
@@ -737,10 +744,12 @@ const consentRules: readonly ConsentRule[] = [
     timed: true,
     holds: async (site) => {
       const run = await consentAtTerminal(site, {
-        onTranscript: lastAnswerAfterHeldResizes(site, [
-          { rows: 30, columns: 90 },
-          { rows: 40, columns: 100 },
-        ]),
+        onTranscript: lastAnswerAfterHeldResizes(site, {
+          sizes: [
+            { rows: 30, columns: 90 },
+            { rows: 40, columns: 100 },
+          ],
+        }),
       });
 
       const report = reportOf(run);
