@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { openSync, readFileSync, rmSync, writeSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
@@ -11,7 +11,7 @@ export interface TestProgress {
 }
 
 const readMonotonicClock = process.hrtime.bigint;
-const files = { read: readFileSync, write: writeFileSync, rename: renameSync, remove: rmSync };
+const files = { open: openSync, read: readFileSync, write: writeSync, remove: rmSync };
 const startedBy = (mainPid: number): string => `stendar-test-process-${String(mainPid)}-`;
 
 export const newProgressFile = (): string =>
@@ -20,13 +20,22 @@ export const newProgressFile = (): string =>
 export const isFromParentProcess = (file: string): boolean =>
   path.basename(file).startsWith(startedBy(process.ppid));
 
-const unfinished = (file: string): string => `${file}.next`;
-
 export const monotonicMilliseconds = (): number => Number(readMonotonicClock() / 1_000_000n);
 
-export const writeProgress = (file: string, progress: TestProgress): void => {
-  files.write(unfinished(file), JSON.stringify(progress));
-  files.rename(unfinished(file), file);
+export const progressRecorder = (file: string): ((progress: TestProgress) => void) => {
+  const descriptor = files.open(file, 'w', 0o600);
+  let longest = 0;
+  return (progress) => {
+    const record = Buffer.from(JSON.stringify(progress));
+    longest = Math.max(longest, record.byteLength);
+    files.write(
+      descriptor,
+      Buffer.concat([record, Buffer.alloc(longest - record.byteLength, ' ')]),
+      0,
+      longest,
+      0,
+    );
+  };
 };
 
 const isTestProgress = (value: unknown): value is TestProgress =>
@@ -54,6 +63,5 @@ export const readProgress = (file: string): TestProgress | undefined => {
 };
 
 export const removeProgress = (file: string): void => {
-  files.remove(unfinished(file), { force: true });
   files.remove(file, { force: true });
 };

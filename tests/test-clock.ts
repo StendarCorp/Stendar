@@ -4,6 +4,7 @@ import {
   joinTestProcesses,
   lastTestProcess,
   testProcessesOf,
+  testProcessKey,
   testProcessVariable,
   withTestClock,
   withoutTestClock,
@@ -15,7 +16,6 @@ const testClockLead = 3653 * 86_400_000;
 const systemNowKey = Symbol.for('stendar.test-clock.system-now');
 const offsetKey = Symbol.for('stendar.test-clock.offset');
 const nodeArgumentsKey = Symbol.for('stendar.test-clock.node-arguments');
-const testProcessKey = Symbol.for('stendar.test-clock.test-process');
 const nodeArguments: readonly string[] = Object.freeze(['--require', testClockPreload]);
 
 const testClockOffset = (): number | undefined => {
@@ -30,11 +30,6 @@ export const systemNow = (): number => {
 };
 
 let inheritedTestProcesses: string | undefined;
-
-export const ownTestProcess = (): string | undefined => {
-  const own: unknown = Reflect.get(Date, testProcessKey);
-  return typeof own === 'string' ? own : undefined;
-};
 
 const withClockPairs = (pairs: readonly unknown[]): readonly unknown[] => {
   const nodeOptionsPair = 'NODE_OPTIONS=';

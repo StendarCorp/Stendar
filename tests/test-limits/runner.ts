@@ -6,13 +6,18 @@ import {
   type RunnerTestSuite,
   type SerializedConfig,
 } from 'vitest';
-import { ownTestProcess } from '../test-clock.ts';
-import { isFromParentProcess, monotonicMilliseconds, writeProgress } from './progress.ts';
+import { ownTestProcess } from '../test-clock-option.ts';
+import {
+  isFromParentProcess,
+  monotonicMilliseconds,
+  progressRecorder,
+  type TestProgress,
+} from './progress.ts';
 
 const vitestLimitField = '_currentTaskTimeout';
 
 export default class ProgressRunner extends TestRunner {
-  readonly #progressFile: string;
+  readonly #record: (progress: TestProgress) => void;
   readonly #runningTests = new Map<string, string>();
   #limitsEnd = 0;
   #sawLimit = false;
@@ -25,7 +30,7 @@ export default class ProgressRunner extends TestRunner {
         'This test process was not started by the pool in tests/test-limits/owned-forks.ts, so nothing would stop it if a test blocked it. Set test.pool to ownedForks().',
       );
     }
-    this.#progressFile = progressFile;
+    this.#record = progressRecorder(progressFile);
     let vitestLimit: number | undefined;
     Object.defineProperty(this, vitestLimitField, {
       get: () => vitestLimit,
@@ -76,7 +81,7 @@ export default class ProgressRunner extends TestRunner {
   }
 
   #progress(): void {
-    writeProgress(this.#progressFile, {
+    this.#record({
       at: monotonicMilliseconds(),
       limitsEnd: this.#limitsEnd,
       tests: [...this.#runningTests.values()],

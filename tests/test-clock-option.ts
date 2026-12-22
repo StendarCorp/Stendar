@@ -22,6 +22,13 @@ export const joinTestProcesses = (
   return processes.size === 0 ? {} : { [testProcessVariable]: [...processes].join(delimiter) };
 };
 
+export const testProcessKey = Symbol.for('stendar.test-clock.test-process');
+
+export const ownTestProcess = (): string | undefined => {
+  const own: unknown = Reflect.get(Date, testProcessKey);
+  return typeof own === 'string' ? own : undefined;
+};
+
 export const lastTestProcess = (value: string | undefined): string | undefined =>
   processesIn(value).at(-1);
 
