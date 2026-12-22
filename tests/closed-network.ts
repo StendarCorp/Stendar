@@ -42,7 +42,8 @@ export const computerEnvironment = (env: NodeJS.ProcessEnv): NodeJS.ProcessEnv =
   const { [computerVariable]: saved, ...computer } = env;
   if (saved === undefined) return computer;
   for (const name of computerVariables) delete computer[name];
-  return { ...computer, ...JSON.parse(saved) };
+  Object.assign(computer, JSON.parse(saved));
+  return computer;
 };
 
 export const closedNetworkOf = (env: NodeJS.ProcessEnv): Readonly<Record<string, string>> =>

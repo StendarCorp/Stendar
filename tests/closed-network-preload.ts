@@ -30,7 +30,8 @@ const targetOf = (args: readonly unknown[]): Target => {
   return typeof first === 'number' ? { port: first, host: second } : { path: first };
 };
 
-const connect = Reflect.get(Socket.prototype, 'connect');
+const connect: unknown = Reflect.get(Socket.prototype, 'connect');
+if (typeof connect !== 'function') throw new Error('Node sockets have no connect method');
 
 Reflect.set(
   Socket.prototype,
@@ -43,7 +44,8 @@ Reflect.set(
       typeof lookup === 'function' ||
       isThisComputer(host)
     ) {
-      return Reflect.apply(connect, this, args);
+      Reflect.apply(connect, this, args);
+      return this;
     }
     const refusal = new Error(
       `This test tried to reach ${host}:${String(port)}, but tests have no outside network. Answer from a server on 127.0.0.1, or make a pinned tool ready in tests/pinned-tools.ts.`,

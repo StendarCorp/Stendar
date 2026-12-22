@@ -1,11 +1,10 @@
-import { execFile, type ExecFileException } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { setGlobalProxyFromEnv } from 'node:http';
 import { setTimeout as pause } from 'node:timers/promises';
 import { getCACertificates, setDefaultCACertificates } from 'node:tls';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { promisify } from 'node:util';
 
 export interface PinnedFile {
   readonly url: string;
@@ -139,17 +138,40 @@ export const downloadPinned = async (
   return received;
 };
 
+export const runProgram = (
+  file: string,
+  args: readonly string[],
+  {
+    timeoutSeconds = 0,
+    ...options
+  }: { readonly env: NodeJS.ProcessEnv; readonly cwd?: string; readonly timeoutSeconds?: number },
+): Promise<string> =>
+  new Promise((resolve, reject) => {
+    execFile(
+      file,
+      args,
+      { ...options, timeout: milliseconds(timeoutSeconds) },
+      (failure, stdout, stderr) => {
+        if (failure === null) {
+          resolve(stdout);
+          return;
+        }
+        const reason =
+          failure.killed === true
+            ? `it took longer than ${timeoutSeconds} seconds`
+            : stderr.trim() || failure.message;
+        reject(new Error(reason, { cause: failure }));
+      },
+    );
+  });
+
 export const savePinned = async (
   { url, sha256 }: PinnedFile,
   destination: string,
   env: NodeJS.ProcessEnv,
 ): Promise<void> => {
-  await promisify(execFile)(
-    process.execPath,
-    [fileURLToPath(import.meta.url), url, sha256, destination],
-    { env },
-  ).catch((cause: ExecFileException) => {
-    throw new Error(String(cause.stderr || cause.message).trim(), { cause });
+  await runProgram(process.execPath, [fileURLToPath(import.meta.url), url, sha256, destination], {
+    env,
   });
 };
 

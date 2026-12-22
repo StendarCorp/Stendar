@@ -1,20 +1,19 @@
-import { execFile } from 'node:child_process';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
 import { connect } from 'node:net';
-import { promisify } from 'node:util';
 import { describe, expect, it, onTestFinished } from 'vitest';
+import { runProgram } from '../../scripts/security/pinned-download.ts';
 import { closedNetwork, computerEnvironment, computerSettings } from '../closed-network.ts';
 import { isolatedChildEnvironment } from '../isolated-home.ts';
 import { matching } from '../matchers.ts';
-
-const run = promisify(execFile);
 
 const outside = '192.0.2.1';
 const refusal = `This test tried to reach ${outside}:443, but tests have no outside network.`;
 
 const localServer = async (): Promise<string> => {
-  const server = createServer((_request, response) => response.end('answered here'));
+  const server = createServer((_request, response) => {
+    response.end('answered here');
+  });
   onTestFinished(() => void server.close());
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
@@ -23,10 +22,9 @@ const localServer = async (): Promise<string> => {
   return `http://localhost:${address.port}/`;
 };
 
-const reach = async (url: string, env: NodeJS.ProcessEnv): Promise<string> => {
+const reach = (url: string, env: NodeJS.ProcessEnv): Promise<string> => {
   const script = `fetch(${JSON.stringify(url)}).then((response) => response.text()).then(console.log, (error) => console.log(error.cause.message))`;
-  const { stdout } = await run(process.execPath, ['--eval', script], { env });
-  return stdout;
+  return runProgram(process.execPath, ['--eval', script], { env });
 };
 
 describe('a test run has no outside network', () => {
@@ -51,9 +49,9 @@ describe('a test run has no outside network', () => {
   });
 
   it('stops curl before it leaves this computer', async () => {
-    await expect(run('curl', ['--silent', '--show-error', `http://${outside}/`])).rejects.toThrow(
-      'tests-have-no-outside-network.invalid',
-    );
+    await expect(
+      runProgram('curl', ['--silent', '--show-error', `http://${outside}/`], { env: process.env }),
+    ).rejects.toThrow('tests-have-no-outside-network.invalid');
   });
 
   it('reaches a server on this computer from the test and from a child process', async () => {

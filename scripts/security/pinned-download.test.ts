@@ -28,6 +28,10 @@ const giveRelease: Answer = (response) => {
   response.end(release);
 };
 
+const dropConnection: Answer = (response) => {
+  response.destroy();
+};
+
 const giveReleaseSlowly: Answer = (response) => {
   const left = [...release];
   const sending = setInterval(() => {
@@ -76,12 +80,12 @@ describe('pinned download', () => {
         response.writeHead(200, { 'content-length': release.length }).write(release.slice(0, 5));
       },
     ],
-    ['a dropped connection', (response) => response.destroy()],
+    ['a dropped connection', dropConnection],
     [
       'a transfer cut partway',
       (response) => {
         response.writeHead(200, { 'content-length': release.length });
-        response.write(release.slice(0, 5), () => response.destroy());
+        response.write(release.slice(0, 5), () => dropConnection(response));
       },
     ],
   ])('gets the whole release on the second attempt after %s', async (_name, first) => {
