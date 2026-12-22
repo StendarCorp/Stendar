@@ -1003,24 +1003,29 @@ const realFileOnDisk = (file: string): FileOnDisk | undefined => {
 };
 
 const isFileAt = (file: FileOnDisk, location: string): boolean => {
-  const found = entryOnDisk(location);
-  return found !== undefined && sameEntry(found, file.info);
+  try {
+    return sameEntry(lstatSync(location), file.info);
+  } catch {
+    return false;
+  }
 };
 
-const movedWith = (file: FileOnDisk, { from, to }: SetAsideMove): boolean => {
-  const realFrom = path.join(realpathSync.native(path.dirname(from)), path.basename(from));
-  return (
-    isWithin(file.path, realFrom) &&
-    isFileAt(file, path.join(to, path.relative(realFrom, file.path)))
-  );
-};
+const placesAfterMoves = (file: FileOnDisk, moves: readonly SetAsideMove[]): readonly string[] =>
+  moves.flatMap(({ from, to }) => {
+    const realParent = realpathSync.native(path.dirname(from));
+    const realFrom = path.join(realParent, path.basename(from));
+    return isWithin(file.path, realFrom)
+      ? [path.join(realParent, path.basename(to), path.relative(realFrom, file.path))]
+      : [];
+  });
 
 const setAsideNote = (
   env: NodeJS.ProcessEnv,
   oldSecretFile: FileOnDisk | undefined,
-  moves: readonly SetAsideMove[],
+  places: readonly string[],
 ): string => {
-  const held = oldSecretFile !== undefined && moves.some((move) => movedWith(oldSecretFile, move));
+  const held =
+    oldSecretFile !== undefined && places.some((place) => isFileAt(oldSecretFile, place));
   return [
     `The old directories hold ${held ? 'the encrypted secret file and ' : ''}the agent credential files.`,
     ...(oldSecretFile === undefined || held
@@ -1028,7 +1033,7 @@ const setAsideNote = (
       : [
           `The settings named the file at ${oldSecretFile.path} as the encrypted secret file.`,
           isFileAt(oldSecretFile, oldSecretFile.path)
-            ? 'It is still there. Keep it while a setting names it.'
+            ? 'It is still there. Keep it.'
             : 'Stendar no longer finds that file there, so look for it before you delete anything.',
         ]),
     ...(env[encryptedCustodyFileVariable] === undefined
@@ -1044,7 +1049,7 @@ const moveAside = async (
   runtime: IntegrationRuntime,
   change: ReleaseChange,
   present: readonly { readonly directory: SetAsideMove['directory']; readonly from: string }[],
-  noteAfterMoves: (moves: readonly SetAsideMove[]) => string,
+  noteFor: (moves: readonly SetAsideMove[]) => () => string,
 ): Promise<SetAsideOutcome> => {
   change.requireOpen();
   const moves = present.map((entry) => ({ ...entry, to: freeSibling(entry.from) }));
@@ -1052,12 +1057,13 @@ const moveAside = async (
     ...moves.filter(({ directory }) => directory !== 'state'),
     ...moves.filter(({ directory }) => directory === 'state'),
   ];
+  const note = noteFor(moves);
   const done: SetAsideMove[] = [];
   const reportMove = (move: SetAsideMove): void => {
     done.push(move);
     runtime.stderr.write(`Moved the old ${move.directory} from ${move.from} to ${move.to}.\n`);
     if (done.length === moves.length) {
-      runtime.stderr.write(`${noteAfterMoves(done)}\n`);
+      runtime.stderr.write(`${note()}\n`);
     }
   };
   try {
@@ -1278,9 +1284,10 @@ const installUnderLock = async (
         : { kind: 'present' as const, present: [] };
       if (moving.kind === 'refused') return moving;
       const oldSecretFile = realFileOnDisk(retainedData.secretFile);
-      const moved = await moveAside(runtime, change, moving.present, (moves) =>
-        setAsideNote(runtime.env, oldSecretFile, moves),
-      );
+      const moved = await moveAside(runtime, change, moving.present, (moves) => {
+        const places = oldSecretFile === undefined ? [] : placesAfterMoves(oldSecretFile, moves);
+        return () => setAsideNote(runtime.env, oldSecretFile, places);
+      });
       if (moved.kind === 'refused') return moved;
       mkdirSync(layout.releases, { recursive: true, mode: 0o755 });
       placeRelease(change, releaseRoot, target);
