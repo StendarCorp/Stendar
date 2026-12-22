@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import type { AuditRecordInput } from '../../audit/index.js';
-import { sqlList } from '../../contracts/persistence-checks.js';
+import { canonicalTimestampCheck, sqlList } from '../../contracts/persistence-checks.js';
 import type { TransactionContext } from '../../resources/index.js';
 import type { IdentityPersistenceAccess } from '../assembly.js';
 import type { HumanId } from '../index.js';
@@ -32,8 +32,6 @@ export const ASSOCIATION_OFFER_EVENTS = {
 const table = ASSOCIATION_OFFER_TABLE;
 const humansTable = 'stendar_identity_humans';
 const credentialsTable = 'stendar_identity_credentials';
-const canonicalTimestamp = (column: string) =>
-  `(length(${column}) = 24 AND ${column} GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9].[0-9][0-9][0-9]Z' AND substr(${column}, 12, 2) <= '23' AND strftime('%Y-%m-%dT%H:%M:%fZ', ${column}) IS ${column})`;
 const digest = (column: string) => `(length(${column}) = 64 AND ${column} NOT GLOB '*[^0-9a-f]*')`;
 
 const definition = (tableName: string, createStatement: string) =>
@@ -48,17 +46,17 @@ export const ASSOCIATION_OFFER_PERSISTENCE_DEFINITIONS = [
       "credential_kind TEXT NOT NULL CHECK (length(credential_kind) BETWEEN 1 AND 64 AND credential_kind GLOB '[a-z]*' AND credential_kind NOT GLOB '*[^a-z-]*')",
       'credential_ref TEXT NOT NULL CHECK (length(credential_ref) BETWEEN 1 AND 256)',
       `access TEXT NOT NULL CHECK (access IN (${sqlList(ASSOCIATION_OFFER_ACCESS)}))`,
-      `expires_at TEXT CHECK (expires_at IS NULL OR ${canonicalTimestamp('expires_at')})`,
+      `expires_at TEXT CHECK (expires_at IS NULL OR ${canonicalTimestampCheck('expires_at')})`,
       "terms_json TEXT NOT NULL CHECK (json_valid(terms_json) AND json_type(terms_json) = 'object' AND length(terms_json) <= 16384)",
       `terms_digest TEXT NOT NULL CHECK ${digest('terms_digest')}`,
       `confirmation TEXT NOT NULL CHECK (confirmation IN (${sqlList(ASSOCIATION_OFFER_CONFIRMATIONS)}))`,
       'owner_authority_epoch INTEGER NOT NULL CHECK (owner_authority_epoch >= 0)',
-      `created_at TEXT NOT NULL CHECK ${canonicalTimestamp('created_at')}`,
-      `offer_expires_at TEXT NOT NULL CHECK ${canonicalTimestamp('offer_expires_at')}`,
+      `created_at TEXT NOT NULL CHECK ${canonicalTimestampCheck('created_at')}`,
+      `offer_expires_at TEXT NOT NULL CHECK ${canonicalTimestampCheck('offer_expires_at')}`,
       'decision_operation_id TEXT NOT NULL CHECK (length(decision_operation_id) BETWEEN 1 AND 256)',
       `decision_input_digest TEXT NOT NULL CHECK ${digest('decision_input_digest')}`,
       `state TEXT NOT NULL CHECK (state IN (${sqlList(ASSOCIATION_OFFER_STATES)}))`,
-      `resolved_at TEXT CHECK (resolved_at IS NULL OR ${canonicalTimestamp('resolved_at')})`,
+      `resolved_at TEXT CHECK (resolved_at IS NULL OR ${canonicalTimestampCheck('resolved_at')})`,
       `association_id TEXT REFERENCES ${CREDENTIAL_ASSOCIATION_TABLE} (id)`,
       'CHECK (offer_expires_at > created_at)',
       "CHECK ((state = 'pending') = (resolved_at IS NULL))",
