@@ -54,6 +54,7 @@ export {
   OperationOwnerSchema,
   OperationScopeSchema,
   OperationStateEffectSchema,
+  OWNER_CONFIRMATION_REJECTION_CODE,
   POST_HANDLER_INVOCATION_REJECTION_CODES,
   SharedEnvelopeRevisionSchema,
   defineOperation,

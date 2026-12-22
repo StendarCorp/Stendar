@@ -13,6 +13,7 @@ import {
 import {
   outcomesByKind,
   DISPATCHER_INVOCATION_REJECTION_CODES,
+  OWNER_CONFIRMATION_REJECTION_CODE,
   defineOperation,
   grantDeciderId,
   grantsReversedBy,
@@ -219,6 +220,11 @@ const immediateLifecycle = (freshness: 'observed-at' | 'not-applicable') => ({
   cancellationRequest: { kind: 'not-applicable' as const },
   stableInvocationRejectionCodes: invocationRejectionCodes,
 });
+
+const ownerConfirmedLifecycle = {
+  ...immediateLifecycle('not-applicable'),
+  stableInvocationRejectionCodes: [...invocationRejectionCodes, OWNER_CONFIRMATION_REJECTION_CODE],
+};
 
 const pagedLifecycle = {
   ...immediateLifecycle('observed-at'),
@@ -658,7 +664,7 @@ export const emergencyResumeContract = {
     EMERGENCY_RESUME_OPERATION,
     EMERGENCY_REQUEST_RESUME_SCOPE,
   ),
-  lifecycle: immediateLifecycle('not-applicable'),
+  lifecycle: ownerConfirmedLifecycle,
 };
 
 export const emergencyListContract = {
@@ -1109,7 +1115,7 @@ export const agentCardApprovalsSetContract = {
       ownerConfirms: 'when-input-credential-is-the-caller' as const,
     },
   },
-  lifecycle: immediateLifecycle('not-applicable'),
+  lifecycle: ownerConfirmedLifecycle,
 };
 
 export const financialAuthorityOperationScopeSources = [

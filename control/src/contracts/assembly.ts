@@ -51,6 +51,7 @@ export type {
 };
 import {
   DISPATCHER_INVOCATION_REJECTION_CODES,
+  OWNER_CONFIRMATION_REJECTION_CODE,
   OperationContractBoundarySchema,
   invocationOutcome,
   recoversByIdempotencyKey,
@@ -200,6 +201,7 @@ type OperationRegistryRule =
   | 'owner-decision-requires-human-session'
   | 'owner-view-requires-scoped-agent-read'
   | 'owner-decision-through-association-invalid'
+  | 'owner-confirmation-code-mismatch'
   | 'presence-requires-human-audience'
   | 'read-must-be-immediate'
   | 'read-must-declare-neither'
@@ -562,6 +564,17 @@ const validateCombination = (contract: OperationContract): void => {
       contract.operationId,
       'missing-dispatcher-rejection-code',
       `stable invocation rejection codes must include ${missingDispatcherCode}`,
+    );
+  }
+  const asksOwner = contract.access.ownerDecisionThrough?.ownerConfirms !== undefined;
+  if (
+    asksOwner !==
+    contract.lifecycle.stableInvocationRejectionCodes.includes(OWNER_CONFIRMATION_REJECTION_CODE)
+  ) {
+    registryError(
+      contract.operationId,
+      'owner-confirmation-code-mismatch',
+      `stable invocation rejection codes include ${OWNER_CONFIRMATION_REJECTION_CODE} exactly when the owner confirms the operation through a linked agent`,
     );
   }
   if (
@@ -1297,7 +1310,7 @@ export const makeOperationDispatcher = (input: {
       ) {
         return reject({
           trace: request.trace,
-          code: 'OWNER_CONFIRMATION_REQUIRED',
+          code: OWNER_CONFIRMATION_REJECTION_CODE,
           path: ['operation'],
           message: `the installation owner confirms this each time: ask ${authorized.record.recordId} waits for their answer until ${authorized.expiresAt}, and nothing changes unless they confirm it`,
           inspect: authorized.record,
