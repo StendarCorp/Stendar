@@ -1078,27 +1078,6 @@ const fulfillRequest = (
     });
   });
 
-const reportDurableAnswer = (
-  runtime: CuratedRuntime,
-  contract: OutcomeContract,
-  answer: unknown,
-): number => {
-  if (record(answer) === undefined || containsSecretField(answer)) {
-    return malformed(runtime);
-  }
-  output(runtime, answer);
-  return contractExitCode(contract, answer);
-};
-
-const reportDurableCall = (
-  runtime: CuratedRuntime,
-  connection: CuratedConnection,
-  call: DurableCall,
-): Effect.Effect<number, unknown> =>
-  durableCall(connection, call).pipe(
-    Effect.map((answer) => reportDurableAnswer(runtime, call.contract, answer)),
-  );
-
 const reportDecline = (runtime: CommandRuntime, requestId: string, answer: unknown): number => {
   const response = contractResponse(runtime, answer, enrollmentRequestDeclineContract);
   if (response.kind === 'reported') return response.exitCode;
@@ -1108,6 +1087,16 @@ const reportDecline = (runtime: CommandRuntime, requestId: string, answer: unkno
   const { record: reference, version, request, replayed } = result;
   output(runtime, { kind: 'declined', record: reference, version, request, replayed });
   return contractExitCode(operations.decline, result);
+};
+
+const reportRefresh = (runtime: CommandRuntime, connectionId: string, answer: unknown): number => {
+  const response = contractResponse(runtime, answer, connectionObserveContract);
+  if (response.kind === 'reported') return response.exitCode;
+  const result = response.output;
+  if (result.kind === 'rejected') return refusedByContract(runtime, operations.observe, result);
+  if (result.record.recordId !== connectionId) return malformed(runtime);
+  output(runtime, result);
+  return contractExitCode(operations.observe, result);
 };
 
 const unlistedActionsLines = (unlisted: number): ReadonlyArray<string> =>
@@ -1146,8 +1135,14 @@ const reportDisconnection = (
   ) {
     return printUnaccepted(runtime, operations.disconnect, answer);
   }
-  output(runtime, answer);
   const result = parsed.data;
+  if (
+    result.kind === 'accepted' &&
+    (result.record.recordId !== connectionId || result.connection.connectionId !== connectionId)
+  ) {
+    return malformed(runtime);
+  }
+  output(runtime, answer);
   if (result.kind === 'accepted') {
     runtime.afterOutput(`${revocationLine}\n`);
   } else if ('actions' in result) {
@@ -1192,11 +1187,11 @@ const connectionsCommandProgram = (
         connectionId: command.connectionId,
       });
     case 'connections-refresh':
-      return reportDurableCall(runtime, connection, {
+      return durableCall(connection, {
         contract: operations.observe,
         prefix: 'connections-refresh',
         fields: { connectionId: command.connectionId },
-      });
+      }).pipe(Effect.map((answer) => reportRefresh(runtime, command.connectionId, answer)));
     case 'connections-disconnect':
       return durableCall(connection, {
         contract: operations.disconnect,
