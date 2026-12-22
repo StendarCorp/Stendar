@@ -5,6 +5,7 @@ import {
   mkdtempSync,
   readFileSync,
   readdirSync,
+  renameSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -18,8 +19,8 @@ import { withoutRepositoryEnvironment } from '../security/git-environment.ts';
 
 const manifestFile = '.agents/pstack.json';
 const vendorRoot = '.agents';
+const previousRoot = '.agents.previous';
 const patchDirectory = '.agents/patches';
-const formatterConfig = '.oxfmtrc.json';
 const formatter = (): string =>
   join(dirname(createRequire(import.meta.url).resolve('oxfmt/package.json')), 'bin', 'oxfmt');
 
@@ -187,17 +188,31 @@ export function findForbiddenNames(
   );
 }
 
-function withTemporaryFolder<Result>(prefix: string, work: (folder: string) => Result): Result {
-  const folder = mkdtempSync(join(tmpdir(), prefix));
+function discard(folder: string): void {
+  try {
+    rmSync(folder, { recursive: true, force: true });
+  } catch (error) {
+    process.stderr.write(
+      `${folder} is no longer needed but could not be removed. Delete it. ${String(error)}\n`,
+    );
+  }
+}
+
+function withTemporaryFolder<Result>(
+  parent: string,
+  prefix: string,
+  work: (folder: string) => Result,
+): Result {
+  const folder = mkdtempSync(join(parent, prefix));
   try {
     return work(folder);
   } finally {
-    rmSync(folder, { recursive: true, force: true });
+    discard(folder);
   }
 }
 
 function withUpstream<Result>(repository: string, work: (checkout: string) => Result): Result {
-  return withTemporaryFolder('pstack-upstream-', (checkout) => {
+  return withTemporaryFolder(tmpdir(), 'pstack-upstream-', (checkout) => {
     git(['clone', '--quiet', '--filter=blob:none', '--no-checkout', repository, checkout]);
     return work(checkout);
   });
@@ -235,25 +250,24 @@ function patchFiles(root: string): string[] {
     .map((file) => join(directory, file));
 }
 
-function replacePaths(from: string, to: string, paths: readonly string[]): void {
-  for (const path of paths) {
-    rmSync(join(to, path), { recursive: true, force: true });
-    if (existsSync(join(from, path))) {
-      cpSync(join(from, path), join(to, path), { recursive: true, verbatimSymlinks: true });
-    }
-  }
-}
-
-function replaceAllOrNone(from: string, to: string, paths: readonly string[]): void {
-  withTemporaryFolder('pstack-previous-', (previous) => {
-    replacePaths(to, previous, paths);
+function swapIn(root: string, staged: string): void {
+  const current = join(root, vendorRoot);
+  const previous = join(root, previousRoot);
+  renameSync(current, previous);
+  try {
+    renameSync(join(staged, vendorRoot), current);
+  } catch (error) {
     try {
-      replacePaths(from, to, paths);
-    } catch (error) {
-      replacePaths(previous, to, paths);
-      throw error;
+      renameSync(previous, current);
+    } catch (restoreError) {
+      throw new Error(
+        `The new ${vendorRoot} could not be moved in, and the original could not be moved back. The original is complete in ${previous}. Rename it to ${current}. The first failure was: ${String(error)}`,
+        { cause: restoreError },
+      );
     }
-  });
+    throw error;
+  }
+  discard(previous);
 }
 
 export interface RefreshResult {
@@ -262,10 +276,16 @@ export interface RefreshResult {
   readonly patches: string[];
 }
 
-export function refreshPstack(root: string, options: UpstreamOptions = {}): RefreshResult {
-  return withTemporaryFolder('pstack-staged-', (staged) => {
+export function refreshPstack(checkout: string, options: UpstreamOptions = {}): RefreshResult {
+  const root = resolve(checkout);
+  if (existsSync(join(root, previousRoot))) {
+    throw new Error(
+      `${previousRoot} is left from an earlier refresh. If ${vendorRoot} is missing, rename ${previousRoot} to ${vendorRoot}. Otherwise delete ${previousRoot}. Then run the refresh again.`,
+    );
+  }
+  return withTemporaryFolder(root, '.agents.refresh-', (staged) => {
     const result = buildVendoredTree(root, staged, options);
-    replaceAllOrNone(staged, root, [...vendoredPaths(readManifest(root)), manifestFile]);
+    swapIn(root, staged);
     return result;
   });
 }
@@ -276,7 +296,6 @@ function buildVendoredTree(
   { repository, ref }: UpstreamOptions,
 ): RefreshResult {
   const manifest = readManifest(root);
-  replacePaths(root, staged, [manifestFile, formatterConfig]);
   return withUpstream(repository ?? manifest.repository, (checkout) => {
     const revision = ref ?? `origin/${manifest.ref}`;
     git(['checkout', '--quiet', '--detach', revision], checkout);
@@ -290,8 +309,14 @@ function buildVendoredTree(
         `${manifestFile} lists paths that upstream no longer has: ${missing.join(', ')}. Remove them from the manifest or pick another ref.`,
       );
     }
+    cpSync(join(root, vendorRoot), join(staged, vendorRoot), {
+      recursive: true,
+      verbatimSymlinks: true,
+    });
     for (const path of vendoredPaths(manifest)) {
-      cpSync(join(upstream, relative(vendorRoot, path)), join(staged, path), {
+      const target = join(staged, path);
+      rmSync(target, { recursive: true, force: true });
+      cpSync(join(upstream, relative(vendorRoot, path)), target, {
         recursive: true,
         filter: (source) =>
           !excluded.some(
