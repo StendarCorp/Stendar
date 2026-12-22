@@ -188,6 +188,12 @@ const linesHolding: readonly (readonly [string, (login: string, secret: string) 
   ['--proxy-user=', (login) => `spawn curl --proxy-user=${login} https://api.example`],
   ['--user in a list', (login) => `[ 'curl', '--user', '${login}', 'x' ]`],
   ['-u in a JSON string', (login) => JSON.stringify({ command: `curl -u "${login}" x` })],
+  ['a pair in JSON', (_login, secret) => JSON.stringify([{ name: 'access_token', value: secret }])],
+  [
+    'another pair in JSON',
+    (_login, secret) => JSON.stringify({ key: 'api_key', value: secret, n: 1 }),
+  ],
+  ['an inspected pair', (_login, secret) => `{ name: 'pwd', value: '${secret}' }`],
 ];
 
 describe('a secret under its name or flag', () => {
@@ -234,12 +240,112 @@ describe('a secret under its name or flag', () => {
 
   it.each([
     'ssh -p 22 host',
-    'docker run -p 127.0.0.1:8080:80/tcp -u 1000:1000 image',
+    'docker run -p 127.0.0.1:8080:80/tcp image',
+    'podman run -u 1000:1000 image',
     'mkdir -p /var/lib/app && mkdir -p ./cache',
     'scan -u https://api.example/',
     'git push -u origin main',
     'id_token_type=jwt sessionIdleMinutes=5 token0=USDC',
+    '{"name":"Content-Type","value":"text/html"}',
   ])('is not seen in %s', (line) => {
     expect(logRedactor().text(line)).toBe(line);
+  });
+
+  it.each([
+    ['sshpass -p 22 ssh host', `sshpass -p ${removed} ssh host`],
+    ['docker login -p 8080:80 host', `docker login -p ${removed} host`],
+    ['tool -p /var/lib/app', `tool -p ${removed}`],
+    ['ssh -p twenty-two host', `ssh -p ${removed} host`],
+    ['curl -u 1000:1000 host', `curl -u 1000:${removed} host`],
+    ['tool --user=1000:1000', `tool --user=1000:${removed}`],
+  ])('gives the expected line for a flag, case %#', (line, expected) => {
+    expect(logRedactor().text(line)).toBe(expected);
+  });
+
+  it.each([
+    [`signature: h/Cookie:/,${namedSecret}`, `signature: ${removed}`],
+    [`pwd=@@Cookie=>Bearer ${namedSecret}=>`, `pwd=${removed}`],
+    [`sessionid: [token=>]${namedSecret} x`, `sessionid: ${removed} x`],
+    [
+      JSON.stringify([{ name: 'Private-Token', value: namedSecret }]),
+      `[{"name":"Private-Token","${removed}":"${removed}"}]`,
+    ],
+  ])('gives the expected line for a field, case %#', (line, expected) => {
+    expect(logRedactor().text(line)).toBe(expected);
+  });
+});
+
+describe('the log context', () => {
+  const secret = namedSecret;
+
+  it.each([
+    [
+      ['tool', '--password', secret, 'x'],
+      ['tool', '--password', removed, 'x'],
+    ],
+    [
+      ['sshpass', '-p', secret, 'ssh'],
+      ['sshpass', '-p', removed, 'ssh'],
+    ],
+    [
+      ['curl', '-u', `ada:${secret}`, 'x'],
+      ['curl', '-u', `ada:${removed}`, 'x'],
+    ],
+    [
+      ['sshpass', '-p', 12_345, 'ssh'],
+      ['sshpass', '-p', removed, 'ssh'],
+    ],
+    [
+      ['Private-Token', secret, 'Accept', '*/*'],
+      ['Private-Token', removed, 'Accept', '*/*'],
+    ],
+    [
+      [
+        ['Cookie', `a=${secret}; b=2`],
+        ['Accept', '*/*'],
+      ],
+      [
+        ['Cookie', removed],
+        ['Accept', '*/*'],
+      ],
+    ],
+    [
+      [
+        { name: 'Authorization', value: secret },
+        { name: 'Accept', value: '*/*' },
+      ],
+      [
+        { name: 'Authorization', value: removed },
+        { name: 'Accept', value: '*/*' },
+      ],
+    ],
+    [
+      { Key: 'api_key', Value: secret, n: 1 },
+      { Key: 'api_key', Value: removed, n: 1 },
+    ],
+    [
+      { code: 1, spawnargs: ['--token', secret] },
+      { code: 1, spawnargs: ['--token', removed] },
+    ],
+    [
+      ['x', 'token={', secret],
+      [removed, removed, removed],
+    ],
+  ])('gives the expected values, case %#', (held, expected) => {
+    expect(logRedactor().value({ held })).toEqual({ held: expected });
+  });
+
+  it.each([
+    { held: ['password', 'email', 'token', 'name'] },
+    { held: ['git', 'push', '-u', 'origin', 'main'] },
+    { held: ['ada', 7, true, null, { pool: 'SOL-USDC' }, ['a "quoted" word', 'C:\\x\n']] },
+    {
+      held: [
+        { name: 'pool', value: 'SOL-USDC' },
+        { name: 7, value: 'x' },
+      ],
+    },
+  ])('stays as it is, case %#', ({ held }) => {
+    expect(logRedactor().value({ held })).toEqual({ held });
   });
 });
