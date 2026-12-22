@@ -19,6 +19,7 @@ import {
   custodyRecordPath,
   daemonLogPath,
   daemonRunRecordPath,
+  isServiceUid,
   openDaemonLog,
   systemInstallationPresent,
   resolveRunningInstallationLayout,
@@ -303,6 +304,7 @@ export const lookupAccounts = async (host: SystemHost): Promise<ServiceAccounts 
   if (serviceUid === undefined || serviceGid === undefined || clientGid === undefined) {
     return undefined;
   }
+  if (!isServiceUid(serviceUid)) return undefined;
   return { serviceUid, serviceGid, clientGid };
 };
 
@@ -323,7 +325,7 @@ const ensureAccounts = async (host: SystemHost): Promise<ServiceAccounts | Syste
     ]);
   }
   const accounts = await lookupAccounts(host);
-  if (accounts === undefined || accounts.serviceUid === 0) {
+  if (accounts === undefined) {
     return {
       reason: 'account-unusable',
       message: `Stendar could not create or read the ${SYSTEM_INSTALLATION.serviceAccount} system account and the ${SYSTEM_INSTALLATION.clientGroup} group. Check them with getent, then run stendar install --system again.`,
@@ -914,7 +916,7 @@ const usableAccounts = async (
   command: SystemCommand,
 ): Promise<ServiceAccounts | undefined> => {
   const accounts = await lookupAccounts(host);
-  if (accounts !== undefined && accounts.serviceUid !== 0) return accounts;
+  if (accounts !== undefined) return accounts;
   refuseSystem(runtime, command, {
     reason: 'account-unusable',
     message: 'Run sudo stendar install --system and sudo stendar setup --system first.',
@@ -1258,7 +1260,7 @@ export const executeSystemSetup = (
     const accounts = yield* localWork('Looking up the service accounts', () =>
       lookupAccounts(host),
     );
-    if (accounts === undefined || accounts.serviceUid === 0) {
+    if (accounts === undefined) {
       refuseSystem(runtime, 'setup', { reason: 'account-unusable', message: installFirst });
       return integrationExitCodes.rejection;
     }

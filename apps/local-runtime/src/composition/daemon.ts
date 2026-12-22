@@ -259,6 +259,7 @@ import {
   daemonStartupFailureFrame,
   enrollmentAdmissionClockWaitMilliseconds,
   enrollmentClientPath,
+  installationAccounts,
   type DaemonStartupFailureReason,
   resolveRunningInstallationLayout,
 } from '@stendar/client-protocol/installation';
@@ -1397,7 +1398,10 @@ export const productionDaemon = (
     if (layout.kind !== 'located') {
       return yield* Effect.fail(new DaemonPathsInvalid({ reason: layout.kind, cause: null }));
     }
-    const startAccounts = { ownerUid: process.getuid?.(), clientGid: process.getegid?.() };
+    const startAccounts = installationAccounts(layout.profile, {
+      uid: process.getuid?.(),
+      gid: process.getegid?.(),
+    });
     for (const closing of closePrivateDirectories(layout, startAccounts)) {
       input.logger?.warn(
         closing.kind === 'closed'
