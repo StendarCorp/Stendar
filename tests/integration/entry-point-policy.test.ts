@@ -11,6 +11,29 @@ const lintEntry = (parent: string, source: string) =>
   lintWorkspaceFixture({ parent, files: { 'entry.ts': entrySource(source) } });
 
 const refusedForms: readonly (readonly [string, string, string?])[] = [
+  ['the invoked path read by index', 'export const second = process.argv[1];'],
+  ['the arguments from the invoked path on', 'export const rest = process.argv.slice(1);'],
+  [
+    'a slice with a computed start',
+    'const start = 1;\nexport const rest = process.argv.slice(start);',
+  ],
+  ['a slice started from the end', 'export const rest = process.argv.slice(-1);'],
+  ['the whole argument array', 'export const all = process.argv;'],
+  [
+    'argv on another object',
+    'const other = { list: [] };\nexport const rest = other.argv.slice(2);',
+  ],
+  [
+    'the slice method passed as a value',
+    'const wrap = (start: number, method: unknown) => [start, method];\nexport const pair = wrap(2, process.argv.slice);',
+  ],
+  ['the slice method called with new', 'export const rest = new process.argv.slice(2);'],
+  ['a computed key named argv', 'export const rest = process[argv].slice(2);'],
+  ['argv on a call result', 'export const rest = process.argv.slice(2).argv;'],
+  [
+    'argv on another object named like process',
+    'export const rest = globalThis.process.argv.slice(2);',
+  ],
   [
     'argv imported from node:process',
     'if (import.meta.url === pathToFileURL(String(argv[1])).href) run();',
@@ -22,139 +45,73 @@ const refusedForms: readonly (readonly [string, string, string?])[] = [
     "import { argv as commandLine } from 'process';\n",
   ],
   ['argv passed on from node:process', "export { argv } from 'node:process';"],
-  ['every export of node:process passed on', "export * from 'node:process';"],
+  ['argv taken by destructuring', 'const { argv: all } = process;\nexport const second = all[1];'],
+  ['argv read with a string key', "export const second = process['argv'][1];"],
+  ['argv read with a template key', 'export const second = process[`argv`][1];'],
+  ['argv read with Reflect.get', "export const second = Reflect.get(process, 'argv')[1];"],
   [
-    'the default export of node:process',
-    'if (import.meta.url === pathToFileURL(String(nodeProcess.argv[1])).href) run();',
-    "import nodeProcess from 'node:process';\n",
+    'argv through the global object of the global object',
+    'export const second = globalThis.globalThis.process.argv[1];',
   ],
   [
-    'a namespace import of node:process',
-    'if (import.meta.url === pathToFileURL(String(nodeProcess.argv.at(1))).href) run();',
+    'argv under a declared process type',
+    'declare const process: { readonly argv: readonly string[] };\nexport const second = process.argv[1];',
+  ],
+  [
+    'argv under a type named process',
+    'type process = string;\nexport const second = globalThis.process.argv[1];\nexport type Name = process;',
+  ],
+  ['argv after valueOf', 'export const second = process.valueOf().argv[1];'],
+  [
+    'argv on the default export of a namespace import',
+    'export const second = nodeProcess.default.argv[1];',
     "import * as nodeProcess from 'node:process';\n",
   ],
   [
-    'a dynamic import of node:process',
-    "const loaded = await import('node:process');\nexport const second = loaded.default.argv;",
+    'argv on a module loaded with getBuiltinModule',
+    "export const second = getBuiltinModule('node:process').argv[1];",
+    "import { getBuiltinModule } from 'node:process';\n",
   ],
   [
-    'a dynamic import of a name the rule cannot read',
-    "const name = ['node', 'process'].join(':');\nexport const loaded = await import(name);",
+    'argv on a cast global object',
+    'export const second = (globalThis as unknown as { process: { argv: string[] } }).process.argv[1];',
   ],
+  ['argv on an element read with with', "export const second = process.argv.with(2, 'x')[1];"],
+  ['a write to process.argv', "process.argv = ['node', 'entry'];"],
+  ['a parameter named argv', 'export const second = (argv: readonly string[]) => argv[1];'],
   [
-    'process loaded again through getBuiltinModule',
-    "export const again = process.getBuiltinModule('node:process');",
+    'an argv property of another object',
+    "const options = { argv: ['node', 'entry'] };\nexport const second = options.argv[1];",
   ],
+  ['an argv key written as a string', "export const options = { 'argv': [] };"],
   [
-    'process reached through globalThis',
-    'if (import.meta.url === pathToFileURL(String(globalThis.process.argv[1])).href) run();',
+    'an argv member of a type',
+    'export interface Options {\n  readonly argv: readonly string[];\n}',
   ],
-  [
-    'process kept in a constant',
-    'const current = process;\nexport const second = current.argv[1];',
-  ],
-  [
-    'process passed to a function',
-    'const read = (source: { argv: readonly string[] }): string | undefined => source.argv[1];\nexport const second = read(process);',
-  ],
-  ['argv destructured from process', 'const { argv } = process;\nexport const second = argv[1];'],
-  [
-    'a property of process read with a computed name',
-    "const key = ['ar', 'gv'].join('');\nexport const second = process[key];",
-  ],
-  [
-    'argv held in a constant',
-    'const args = process.argv;\nif (import.meta.url === pathToFileURL(String(args[1])).href) run();',
-  ],
-  [
-    'argv as the default of a parameter',
-    'export const check = (args: readonly string[] = process.argv): boolean =>\n  import.meta.url === pathToFileURL(String(args[1])).href;',
-  ],
-  [
-    'argv as the default of a destructured parameter',
-    'export const check = ([, entry]: readonly string[] = process.argv): boolean =>\n  import.meta.url === pathToFileURL(String(entry)).href;',
-  ],
-  ['argv destructured with holes', 'const [, , base] = process.argv;\nexport const first = base;'],
-  [
-    'argv read with a computed string name',
-    "if (import.meta.url === pathToFileURL(String(process['argv'][1])).href) run();",
-  ],
-  [
-    'the invoked path read by index',
-    'if (import.meta.url === pathToFileURL(String(process.argv[1])).href) run();',
-  ],
-  [
-    'an index held in a constant',
-    'const entryIndex = 2;\nexport const first = process.argv[entryIndex];',
-  ],
-  ['an index written as a string', "export const first = process.argv['2'];"],
-  [
-    'an index computed at run time',
-    'export const at = (index: number): string | undefined => process.argv[index];',
-  ],
-  [
-    'a slice that starts at the invoked path',
-    'const [invoked] = process.argv.slice(1);\nif (import.meta.url === pathToFileURL(String(invoked)).href) run();',
-  ],
-  [
-    'a slice with a start computed at run time',
-    'export const after = (start: number): readonly string[] => process.argv.slice(start);',
-  ],
-  ['a slice with no start', 'export const all = process.argv.slice();'],
-  ['a search of the whole of argv', "export const writes = process.argv.includes('--write');"],
-  [
-    'process imported by its default name',
-    "export const second = current.argv[1];\nimport { default as current } from 'node:process';",
-  ],
-  [
-    'the global object kept in a constant',
-    'const scope = globalThis;\nexport const second = scope.process.argv[1];',
-  ],
-  [
-    'a property of the global object read with a computed name',
-    "const key = ['pro', 'cess'].join('');\nexport const current = globalThis[key];",
-  ],
-  ['argv spread into an array', 'export const copy = [...process.argv];'],
-  ['the slice method passed on', 'export const listed = Array.of(2, process.argv.slice);'],
 ];
 
 const allowedForms: readonly (readonly [string, string])[] = [
   [
     'the arguments after the entry path',
-    "const [base] = process.argv.slice(2);\nexport const head = process.argv[3];\nexport const writes = process.argv.slice(2).includes('--write');\nexport const first = base;",
+    'const [base] = process.argv.slice(2);\nexport const head = base;',
   ],
-  ['a slice that starts later and has an end', 'export const pair = process.argv.slice(3, 5);'],
-  ['the number of arguments', 'export const extra = process.argv.length > 2;'],
+  ['one argument after the entry path', 'export const mode = process.argv[2];'],
+  ['operands after a mode flag', 'export const operands = process.argv.slice(3);'],
+  ['the argument count', 'export const count = process.argv.length;'],
+  ['the arguments read with optional chaining', 'export const rest = process?.argv?.slice(2);'],
+  ['other properties of process', 'process.exitCode = 1;\nexport const home = process.env.HOME;'],
+  ['process kept in a variable', 'const current = process;\nexport const home = current.env.HOME;'],
+  ['the node options of process', 'export const options = process.execArgv;'],
+  ['the original program name', 'export const program = process.argv0;'],
+  ['names that contain argv', 'const argvUse = 1;\nexport const parsedArgv = argvUse;'],
+  ['a sentence that mentions argv', "export const note = 'process.argv holds the invoked path';"],
   [
-    'other properties of process',
-    "export const home = process.env['HOME'];\nprocess.exitCode = 0;\nexport const cwd = process.cwd();",
+    'a dynamic import of node:process',
+    "const loaded = await import('node:process');\nexport const home = loaded.default.env.HOME;",
   ],
-  [
-    'the arguments through the default export of node:process',
-    "export const rest = nodeProcess.argv.slice(2);\nimport nodeProcess from 'node:process';",
-  ],
-  ['the arguments through globalThis', 'export const first = globalThis.process.argv[2];'],
-  [
-    'other named imports from node:process',
-    "import { env } from 'node:process';\nexport const home = env['HOME'];",
-  ],
-  ['a dynamic import of another module', "export const loaded = await import('node:path');"],
   [
     'a dynamic import of a file URL from node:url',
-    'export const load = (path: string) => import(pathToFileURL(path).href);',
-  ],
-  [
-    'a local object named process',
-    "const process = { argv: ['node', 'entry'] };\nexport const second = process.argv[1];",
-  ],
-  [
-    'properties named process and global on another object',
-    "const meta = { process: 'build', global: false };\nexport const name = meta.process;\nexport const shared = meta.global;",
-  ],
-  ['a parameter named argv', 'export const second = (argv: readonly string[]) => argv[1];'],
-  [
-    'an argv property of another object',
-    "const options = { argv: ['node', 'entry'] };\nexport const second = options.argv[1];",
+    "export const loaded = await import(pathToFileURL('entry.ts').href);",
   ],
 ];
 
@@ -197,7 +154,7 @@ describe('integration: a script decides that it is the entry point with import.m
   });
 });
 
-describe('integration: the entry point rule allows only plain reads of the arguments', () => {
+describe('integration: the entry point rule refuses the name argv outside plain reads of the arguments', () => {
   let batch: ReturnType<typeof lintWorkspaceCases> | undefined;
   const sources = [
     ...refusedForms.map(([, source, imports]) => entrySource(source, imports)),
