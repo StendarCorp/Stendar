@@ -3,7 +3,9 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { RECOVERY_CODE_ALPHABET } from '@stendar/core/secret-forms';
 import { canonicalJsonSha256 } from '@stendar/control/contracts';
+import { PROPOSAL_REAL_INSTANT_PERSISTENCE_DEFINITIONS } from '@stendar/control/authority/proposals/assembly';
 import { OWNER_PERSISTENCE_DEFINITIONS } from '@stendar/control/identity/owner/assembly';
+import { ASSOCIATION_OFFER_PERSISTENCE_DEFINITIONS } from '@stendar/control/identity/owner/association-offers';
 import { CREDENTIAL_ASSOCIATION_PERSISTENCE_DEFINITIONS } from '@stendar/control/identity/owner/credential-associations';
 import { z } from 'zod';
 
@@ -75,9 +77,21 @@ const historyRowSchema = z.object({
 const ownerAndLaterUnits = [
   ...OWNER_PERSISTENCE_DEFINITIONS,
   ...CREDENTIAL_ASSOCIATION_PERSISTENCE_DEFINITIONS,
+  ...ASSOCIATION_OFFER_PERSISTENCE_DEFINITIONS,
+  ...PROPOSAL_REAL_INSTANT_PERSISTENCE_DEFINITIONS,
 ] as const;
 
 const ownerSchemaObjects = [
+  ...PROPOSAL_REAL_INSTANT_PERSISTENCE_DEFINITIONS.map(
+    ({ tableName }) => ['TRIGGER', tableName] as const,
+  ),
+  ['TRIGGER', 'stendar_identity_owner_association_offers_ends_before_association'],
+  ['TRIGGER', 'stendar_identity_owner_association_offers_kept'],
+  ['TRIGGER', 'stendar_identity_owner_association_offers_settles_once'],
+  ['TRIGGER', 'stendar_identity_owner_association_offers_pending_insert'],
+  ['TRIGGER', 'stendar_identity_owner_association_offers_existing_credential'],
+  ['INDEX', 'stendar_identity_owner_association_offers_pending_credential'],
+  ['TABLE', 'stendar_identity_owner_association_offers'],
   ['TRIGGER', 'stendar_identity_credential_associations_kept'],
   ['TRIGGER', 'stendar_identity_credential_associations_narrow_only'],
   ['TRIGGER', 'stendar_identity_credential_associations_agent_credential'],
@@ -194,6 +208,19 @@ const withDuplicateMember =
       to: second,
     });
   };
+
+const withUnrealProposalTimes: FixtureEdit = (database) => {
+  database
+    .prepare(
+      "INSERT INTO stendar_authority_proposal_assignments (action_id, assignment_version, action_version, plan_digest, material_digest, material_json, decision_epoch, selector_key, route_revision, assigned_human_id, human_authority_epoch, cause, status, runtime_instance_id, assigned_at, resolved_at) VALUES (?, 1, 1, ?, ?, '{}', 1, 'global', 1, ?, 1, 'proposal_accepted', 'invalidated', 'runtime-before-upgrade', '2026-09-31T00:00:00.000Z', '2026-09-31T24:00:00.000Z')",
+    )
+    .run(
+      `act_${randomBytes(16).toString('hex')}`,
+      'a'.repeat(64),
+      'b'.repeat(64),
+      firstMemberId(database),
+    );
+};
 
 interface SetupMember {
   id: string;
@@ -462,7 +489,7 @@ async function knownAssignment(
   context: ScenarioContext,
   prepared: Prepared,
 ): Promise<InvariantResult> {
-  await context.restartDaemon({ seedState: seedBeforeOwners() });
+  await context.restartDaemon({ seedState: seedBeforeOwners(withUnrealProposalTimes) });
   const failures: string[] = [];
   const owner = await settledDoctor(context, '55-owner-upgrade-known-doctor.json');
   if (owner !== 'owner_confirmed/confirmed') failures.push(`doctor reported ${owner}`);

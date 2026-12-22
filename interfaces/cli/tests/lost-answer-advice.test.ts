@@ -30,6 +30,7 @@ const everyAdvice = {
   'raw-operation': [{ kind: 'raw-operation', operationId: 'fixture.account.change' }],
   'unnamed-state': [{ kind: 'unnamed-state' }],
   'revoke-if-listed': [{ kind: 'revoke-if-listed', credentialId: 'cred_fixture' }],
+  'association-offer': [{ kind: 'association-offer', credentialId: 'cred_fixture' }],
   'issued-credential': [{ kind: 'issued-credential', credentialId: 'cred_fixture' }],
   'agent-credential': [
     { kind: 'agent-credential', rerun: 'stendar mcp setup codex', stage: { kind: 'lost-create' } },
@@ -110,6 +111,20 @@ describe('lost-answer advice of every kind', () => {
       expect(repeatAdvice(statement).length).toBeGreaterThan(0);
     },
   );
+
+  it('after a lost unrestricted offer, names where the owner finds it while it waits and once the agent accepted it, and how each ends', () => {
+    const statement = outcomeUnknownStatement(lost(true), {
+      advice: { kind: 'association-offer', credentialId: 'ncr_fixture' },
+    });
+
+    expect(statement).toContain('stendar owner associations offers list --credential ncr_fixture');
+    expect(statement).toContain('stendar owner associations offers withdraw --offer <offer-id>');
+    expect(statement).toContain(
+      'an unrestricted association with credentialId ncr_fixture in: stendar owner associations list',
+    );
+    expect(statement).toContain('stendar owner associations revoke --association <association-id>');
+    expect(repeatAdvice(statement)).toEqual([]);
+  });
 
   it('after a later step fails once setup created its credential request, names the request, how to reject it, and its receipt, and never says that no accept was sent', () => {
     const statement = failedAfterChangeStatement({

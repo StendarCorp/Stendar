@@ -50,6 +50,7 @@ import {
   commitOwnerSelection,
   ownerSelectionCandidacy,
 } from '@stendar/control/identity/owner/assembly';
+import { ASSOCIATION_OFFER_PERSISTENCE_DEFINITIONS } from '@stendar/control/identity/owner/association-offers';
 import { CREDENTIAL_ASSOCIATION_PERSISTENCE_DEFINITIONS } from '@stendar/control/identity/owner/credential-associations';
 import {
   AUTHENTICATION_THROTTLE_PERSISTENCE_DEFINITION,
@@ -117,6 +118,7 @@ export const identityGovernancePersistenceStatements = [
   ...CREDENTIAL_OS_ACCOUNT_PERSISTENCE_DEFINITIONS.map(statement),
   ...OWNER_PERSISTENCE_DEFINITIONS.map(statement),
   ...CREDENTIAL_ASSOCIATION_PERSISTENCE_DEFINITIONS.map(statement),
+  ...ASSOCIATION_OFFER_PERSISTENCE_DEFINITIONS.map(statement),
 ];
 
 const scopeAssemblyService = (): AuditService => {
