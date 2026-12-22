@@ -1561,7 +1561,10 @@ describe('change verification tells the developer what to do after each failure'
     const reasons = new Set(
       [...source.matchAll(/result\.reason = '([a-z-]+)'/gu)]
         .flatMap((match) => (match[1] === undefined ? [] : [match[1]]))
-        .filter((reason) => !['full-verifier-passed', 'plain-documentation-only'].includes(reason)),
+        .filter(
+          (reason) =>
+            !['full-verifier-passed', 'clean-refresh', 'plain-documentation-only'].includes(reason),
+        ),
     );
     expect([...reasons].filter((reason) => !(reason in failureGuidance))).toEqual([]);
   });

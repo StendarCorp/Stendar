@@ -29,8 +29,15 @@ import { failureGuidance } from './verify-change-guidance.ts';
 import { selectChangeIntegration } from './exchange-integration.ts';
 export { integrationSelection, selectIntegrationFiles } from './exchange-integration.ts';
 import { changedFiles, packageGraph, selectCiScope, turboArguments } from './select-scope.ts';
-import { ownerRecord, removeStaleCheckouts, withoutImplicitInstall } from './run-static-checks.ts';
+import {
+  ownerRecord,
+  removeStaleCheckouts,
+  stepsOnlyGitHubRuns,
+  withoutImplicitInstall,
+  type LeftToGitHub,
+} from './run-static-checks.ts';
 import { fieldOf } from './unknown-fields.ts';
+import { readRefresh, repeatLeftToGitHub, type LocalCheck, type Refresh } from './clean-refresh.ts';
 import { frozenInstall, runLogged } from './logged-run.ts';
 
 export interface StepResult {
@@ -107,7 +114,9 @@ export interface ChangeResult {
   integrationFiles: readonly string[] | null;
   fixProof: FixProof | null;
   reviewFixProof: ReturnType<typeof reviewFixProof>;
-  status: 'failed' | 'passed' | 'skipped';
+  refresh: Refresh | null;
+  leftToGitHub: readonly LeftToGitHub[];
+  status: 'failed' | 'passed' | 'skipped' | 'left-to-github';
   reason: string;
   evidence: ChangeEvidence;
   failure?: string;
@@ -117,6 +126,7 @@ export interface VerifyChangeOptions {
   readonly cwd?: string | undefined;
   readonly base?: string | undefined;
   readonly head?: string | undefined;
+  readonly reviewedHead?: string | undefined;
   readonly runner?:
     | Step<{ readonly cwd: string; readonly evidenceParent: string }, VerifierExecution>
     | undefined;
@@ -462,6 +472,7 @@ export function verifyChange(options: VerifyChangeOptions): ChangeResult {
     cwd = process.cwd(),
     base,
     head,
+    reviewedHead,
     runner = runFullVerifier,
     scriptTestsRunner = runScriptTests,
     authoredFilesRunner = runAuthoredFilesCheck,
@@ -488,6 +499,8 @@ export function verifyChange(options: VerifyChangeOptions): ChangeResult {
     integrationFiles: null,
     fixProof: null,
     reviewFixProof: null,
+    refresh: null,
+    leftToGitHub: [],
     status: 'failed',
     reason: 'invalid-comparison',
     evidence: {
@@ -520,6 +533,7 @@ export function verifyChange(options: VerifyChangeOptions): ChangeResult {
       throw new Error('Expected base and head');
     result.base = git('rev-parse', '--verify', '--end-of-options', `${base}^{commit}`).trim();
     result.head = git('rev-parse', '--verify', '--end-of-options', `${head}^{commit}`).trim();
+    const comparedBase = result.base;
     const headCommit = result.head;
     const mergeBase = git('merge-base', '--all', result.base, result.head).trim();
     if (!/^[a-f0-9]{40,64}$/.test(mergeBase)) throw new Error('Expected one merge base');
@@ -528,6 +542,7 @@ export function verifyChange(options: VerifyChangeOptions): ChangeResult {
       .split('\0')
       .filter(Boolean);
     if (paths.length === 0) throw new Error('Comparison has no changed paths');
+    const touchesScripts = touchesRoots(paths, scriptTestTargets);
     const checkTree = ({
       directory,
       commit,
@@ -627,6 +642,30 @@ export function verifyChange(options: VerifyChangeOptions): ChangeResult {
     } else {
       const evidenceDirectory = dirname(result.evidence.summary);
       let tree = cwd;
+      if (reviewedHead !== undefined) {
+        result.refresh = readRefresh({
+          cwd,
+          base: result.base,
+          head: headCommit,
+          reviewedHead,
+          exercisesMoneyFlow: integration.selected,
+        });
+        if (result.refresh.repeatedLocallyBecause !== null)
+          process.stderr.write(
+            `verify:change: running every check here. ${result.refresh.repeatedLocallyBecause}.\n`,
+          );
+      }
+      const leave = (check: LocalCheck): boolean => {
+        const left = repeatLeftToGitHub(check, result.refresh);
+        result.leftToGitHub = [...result.leftToGitHub, ...left];
+        return left.length > 0;
+      };
+      const runCheck = (check: LocalCheck, run: () => LoggedStepResult, failure: string): void => {
+        if (leave(check)) return;
+        const step = run();
+        result.evidence[check] = step.log ?? null;
+        if (step.status !== 0 || step.error) throw new Error(failure);
+      };
       result.reason = 'merged-tree-unavailable';
       const merge = mergeOf({ cwd, base: result.base, head: result.head });
       if (merge.kind === 'conflict') {
@@ -657,11 +696,12 @@ export function verifyChange(options: VerifyChangeOptions): ChangeResult {
         if (install.status !== 0 || install.error) throw new Error('Merged install failed');
       }
       result.reason = 'script-tests-failed';
-      if (touchesRoots(paths, scriptTestTargets)) {
-        const scriptTests = scriptTestsRunner({ cwd: tree, evidenceDirectory });
-        result.evidence.scriptTests = scriptTests.log ?? null;
-        if (scriptTests.status !== 0 || scriptTests.error) throw new Error('Script tests failed');
-      }
+      if (touchesScripts)
+        runCheck(
+          'scriptTests',
+          () => scriptTestsRunner({ cwd: tree, evidenceDirectory }),
+          'Script tests failed',
+        );
       result.reason = 'authored-files-evidence-invalid';
       const authoredFiles = authoredFilesRunner({ cwd: tree, evidenceDirectory });
       result.evidence.authoredFiles = authoredFiles.report ?? null;
@@ -679,42 +719,52 @@ export function verifyChange(options: VerifyChangeOptions): ChangeResult {
       result.reason = 'authored-files-failed';
       if (authoredFilesFailures.length) throw new Error('Authored-files check failed');
       result.reason = 'format-failed';
-      const format = formatRunner({ cwd: tree, evidenceDirectory });
-      result.evidence.format = format.log ?? null;
-      if (format.status !== 0 || format.error) throw new Error('Format check failed');
+      runCheck(
+        'format',
+        () => formatRunner({ cwd: tree, evidenceDirectory }),
+        'Format check failed',
+      );
       result.reason = 'lint-failed';
-      const lint = lintRunner({ cwd: tree, evidenceDirectory });
-      result.evidence.lint = lint.log ?? null;
-      if (lint.status !== 0 || lint.error) throw new Error('Lint failed');
+      runCheck('lint', () => lintRunner({ cwd: tree, evidenceDirectory }), 'Lint failed');
       result.reason = 'typecheck-failed';
-      const typecheck = typecheckRunner({
-        cwd: tree,
-        base: result.base,
-        merged: result.merged,
-        evidenceDirectory,
-      });
-      result.evidence.typecheck = typecheck.log ?? null;
-      if (typecheck.status !== 0 || typecheck.error) throw new Error('Typecheck failed');
+      runCheck(
+        'typecheck',
+        () =>
+          typecheckRunner({
+            cwd: tree,
+            base: comparedBase,
+            merged: merge.commit,
+            evidenceDirectory,
+          }),
+        'Typecheck failed',
+      );
       result.reason = 'type-aware-lint-failed';
-      const typeAwareLint = typeAwareLintRunner({ cwd: tree, evidenceDirectory });
-      result.evidence.typeAwareLint = typeAwareLint.log ?? null;
-      if (typeAwareLint.status !== 0 || typeAwareLint.error)
-        throw new Error('Type-aware lint failed');
+      runCheck(
+        'typeAwareLint',
+        () => typeAwareLintRunner({ cwd: tree, evidenceDirectory }),
+        'Type-aware lint failed',
+      );
       checkAdvisedCommands(tree, evidenceDirectory);
       result.reason = 'log-error-names-failed';
-      const logErrorNames = logErrorNamesRunner({ cwd: tree, evidenceDirectory });
-      result.evidence.logErrorNames = logErrorNames.log ?? null;
-      if (logErrorNames.status !== 0 || logErrorNames.error)
-        throw new Error('Generated daemon log error names check failed');
+      runCheck(
+        'logErrorNames',
+        () => logErrorNamesRunner({ cwd: tree, evidenceDirectory }),
+        'Generated daemon log error names check failed',
+      );
       result.reason = 'static-checks-failed';
-      const staticChecks = staticChecksRunner({
-        cwd: tree,
-        base: result.base,
-        head: result.head,
-        evidenceDirectory,
-      });
-      result.evidence.staticChecks = staticChecks.log ?? null;
-      if (staticChecks.status !== 0 || staticChecks.error) throw new Error('Static checks failed');
+      runCheck(
+        'staticChecks',
+        () =>
+          staticChecksRunner({
+            cwd: tree,
+            base: comparedBase,
+            head: headCommit,
+            evidenceDirectory,
+          }),
+        'Static checks failed',
+      );
+      if (result.evidence.staticChecks !== null)
+        result.leftToGitHub = [...result.leftToGitHub, ...stepsOnlyGitHubRuns];
       result.reason = 'integration-failed';
       if (integration.selected) {
         const files = integration.filesIn(
@@ -723,14 +773,11 @@ export function verifyChange(options: VerifyChangeOptions): ChangeResult {
         result.integrationFiles = files;
         if (files.length === 0)
           throw new Error('A money or exchange path changed and no integration file matched');
-        const execution = integrationRunner({
-          cwd: tree,
-          evidenceDirectory,
-          files,
-        });
-        result.evidence.integration = execution.log ?? null;
-        if (execution.status !== 0 || execution.error)
-          throw new Error('Selected integration tests failed');
+        runCheck(
+          'integration',
+          () => integrationRunner({ cwd: tree, evidenceDirectory, files }),
+          'Selected integration tests failed',
+        );
       }
       if (fixScope.kind === 'applicable') {
         result.reason = 'fix-proof-unavailable';
@@ -746,39 +793,46 @@ export function verifyChange(options: VerifyChangeOptions): ChangeResult {
           }),
         );
       }
-      const existingEvidence = new Set(readdirSync(evidenceParent));
-      result.reason = 'verifier-failed';
-      const execution = runner({ cwd: tree, evidenceParent });
-      const marker = /^VERIFY_STENDAR_EVIDENCE=(.+)$/gm;
-      const matches = [...(execution.stdout ?? '').matchAll(marker)];
-      const evidenceMarker = matches.length === 1 ? matches[0]?.[1] : undefined;
-      if (evidenceMarker !== undefined) result.evidence.verifier = resolve(tree, evidenceMarker);
-      writeFileSync(join(evidenceDirectory, 'verifier.stdout.log'), execution.stdout ?? '', {
-        mode: 0o600,
-      });
-      writeFileSync(join(evidenceDirectory, 'verifier.stderr.log'), execution.stderr ?? '', {
-        mode: 0o600,
-      });
-      result.reason = 'checkout-changed';
-      checkCheckout();
-      if (scratch) checkTree({ directory: scratch, commit: result.merged });
-      result.reason = 'verifier-failed';
-      if (execution.status !== 0 || execution.error) throw new Error('Full verifier failed');
-      result.reason = 'verifier-evidence-invalid';
-      if (!result.evidence.verifier) throw new Error('Expected verifier evidence marker');
-      const verifierPath = realpathSync(result.evidence.verifier);
-      if (
-        dirname(verifierPath) !== evidenceParent ||
-        existingEvidence.has(verifierPath.slice(evidenceParent.length + 1))
-      )
-        throw new Error('Expected fresh evidence under the evidence parent');
-      const manifest: unknown = JSON.parse(
-        readFileSync(join(verifierPath, 'manifest.json'), 'utf8'),
-      );
-      if (fieldOf(manifest, 'result') !== 'passed')
-        throw new Error('Expected passing verifier manifest');
-      result.status = 'passed';
-      result.reason = 'full-verifier-passed';
+      if (leave('verifier')) {
+        result.reason = 'checkout-changed';
+        checkCheckout();
+        result.status = 'left-to-github';
+        result.reason = 'clean-refresh';
+      } else {
+        const existingEvidence = new Set(readdirSync(evidenceParent));
+        result.reason = 'verifier-failed';
+        const execution = runner({ cwd: tree, evidenceParent });
+        const marker = /^VERIFY_STENDAR_EVIDENCE=(.+)$/gm;
+        const matches = [...(execution.stdout ?? '').matchAll(marker)];
+        const evidenceMarker = matches.length === 1 ? matches[0]?.[1] : undefined;
+        if (evidenceMarker !== undefined) result.evidence.verifier = resolve(tree, evidenceMarker);
+        writeFileSync(join(evidenceDirectory, 'verifier.stdout.log'), execution.stdout ?? '', {
+          mode: 0o600,
+        });
+        writeFileSync(join(evidenceDirectory, 'verifier.stderr.log'), execution.stderr ?? '', {
+          mode: 0o600,
+        });
+        result.reason = 'checkout-changed';
+        checkCheckout();
+        if (scratch) checkTree({ directory: scratch, commit: result.merged });
+        result.reason = 'verifier-failed';
+        if (execution.status !== 0 || execution.error) throw new Error('Full verifier failed');
+        result.reason = 'verifier-evidence-invalid';
+        if (!result.evidence.verifier) throw new Error('Expected verifier evidence marker');
+        const verifierPath = realpathSync(result.evidence.verifier);
+        if (
+          dirname(verifierPath) !== evidenceParent ||
+          existingEvidence.has(verifierPath.slice(evidenceParent.length + 1))
+        )
+          throw new Error('Expected fresh evidence under the evidence parent');
+        const manifest: unknown = JSON.parse(
+          readFileSync(join(verifierPath, 'manifest.json'), 'utf8'),
+        );
+        if (fieldOf(manifest, 'result') !== 'passed')
+          throw new Error('Expected passing verifier manifest');
+        result.status = 'passed';
+        result.reason = 'full-verifier-passed';
+      }
     }
   } catch (cause) {
     result.status = 'failed';
@@ -792,7 +846,8 @@ export function verifyChange(options: VerifyChangeOptions): ChangeResult {
       result.status = 'failed';
     }
   }
-  if (result.status === 'passed') result.reviewFixProof = reviewFixProof(result.fixProof);
+  if (result.status === 'passed' || result.status === 'left-to-github')
+    result.reviewFixProof = reviewFixProof(result.fixProof);
   if (result.evidence.summary) {
     try {
       writeFileSync(result.evidence.summary, `${JSON.stringify(result, null, 2)}\n`, {
@@ -834,8 +889,11 @@ if (isEntrypoint && corepackMissing()) {
   );
   process.exitCode = 1;
 } else if (isEntrypoint) {
-  const [base, head, ...extra] = process.argv.slice(2);
-  const result = verifyChange({ base: extra.length ? undefined : base, head });
+  const [base, head, ...refresh] = process.argv.slice(2);
+  const [option, reviewedHead] = refresh;
+  const understood =
+    refresh.length === 0 || (refresh.length === 2 && option === '--refresh-of' && reviewedHead);
+  const result = verifyChange({ base: understood ? base : undefined, head, reviewedHead });
   process.stdout.write(`${JSON.stringify(result)}\n`);
   if (
     result.reason === 'feature-verification-failed' &&
@@ -846,6 +904,12 @@ if (isEntrypoint && corepackMissing()) {
     )(JSON.parse(readFileSync(result.evidence.featureVerification, 'utf8')));
     process.stderr.write(`${report.failures.join('\n')}\n`);
   }
+  if (result.status !== 'failed' && result.leftToGitHub.length > 0)
+    process.stderr.write(
+      `verify:change: GitHub still has to pass ${result.leftToGitHub
+        .map(({ check, jobs }) => `${check} (${jobs.join(', ')})`)
+        .join('; ')}.\n`,
+    );
   if (result.status === 'failed') process.stderr.write(`${failureReport(result)}\n`);
   process.exitCode = result.status === 'failed' ? 1 : 0;
 }

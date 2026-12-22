@@ -1,6 +1,6 @@
 export const failureGuidance: Readonly<Record<string, string>> = {
   'invalid-comparison':
-    'Pass the live base and the final head as commit SHAs that share one merge base and differ in at least one path: node scripts/ci/verify-change.ts <base-sha> <head-sha>. Fetch origin main first, and in a shallow clone run git fetch --unshallow origin main. A head already merged into the base has nothing to verify.',
+    'Pass the live base and the final head as commit SHAs that share one merge base and differ in at least one path: node scripts/ci/verify-change.ts <base-sha> <head-sha> [--refresh-of <reviewed-head-sha>]. Fetch origin main first, and in a shallow clone run git fetch --unshallow origin main. A head already merged into the base has nothing to verify.',
   'evidence-unavailable':
     'Point STENDAR_VERIFY_EVIDENCE_DIR, or the default ~/.local/state/stendar-verifier, at a writable directory outside the repository and run again.',
   'checkout-not-clean':

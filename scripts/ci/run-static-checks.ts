@@ -24,6 +24,29 @@ const setup = 'CI job setup';
 const gitleaks =
   'merging needs the green secret scan from the pull request CI run, so verify:change does not repeat the gitleaks scan';
 
+const stepsLeftToGitHub = {
+  'secret-scan': {
+    'Scan the working tree and check that gitleaks read every tracked file': gitleaks,
+    'Scan git history': gitleaks,
+    'Check workflow action version tags':
+      'the live lookup uses the built-in workflow token, and verify:change runs the offline checks in scripts/security/check-workflow-action-tags.test.ts',
+  },
+  'pull-request-static': {},
+  'pull-request-model': {},
+} satisfies Record<string, Record<string, string>>;
+
+export interface LeftToGitHub {
+  readonly check: string;
+  readonly jobs: readonly string[];
+  readonly because: string;
+}
+
+export const stepsOnlyGitHubRuns: readonly LeftToGitHub[] = Object.entries(
+  stepsLeftToGitHub,
+).flatMap(([job, steps]) =>
+  Object.entries(steps).map(([check, because]) => ({ check, jobs: [job], because })),
+);
+
 type Commit = 'base' | 'head';
 
 export interface StaticCheck {
@@ -79,15 +102,13 @@ export const notChecks = {
     'Setup Node.js for security helpers': setup,
     'Resolve pinned gitleaks': gitleaks,
     'Install pinned gitleaks': gitleaks,
-    'Scan the working tree and check that gitleaks read every tracked file': gitleaks,
+    ...stepsLeftToGitHub['secret-scan'],
     'Run the indicator-of-compromise scanner and gitleaks on their fixtures':
       'the step needs gitleaks on PATH, and verify:change runs the same fixtures with the pinned gitleaks in scripts/security/scanner-fixtures.test.ts',
-    'Scan git history': gitleaks,
-    'Check workflow action version tags':
-      'the live lookup uses the built-in workflow token, and verify:change runs the offline checks in scripts/security/check-workflow-action-tags.test.ts',
     'Check the job stayed inside its time budget': setup,
   },
   'pull-request-static': {
+    ...stepsLeftToGitHub['pull-request-static'],
     'Start the job clock': setup,
     Checkout: setup,
     'Setup pnpm': setup,
@@ -110,6 +131,7 @@ export const notChecks = {
     'Check the job stayed inside its time budget': setup,
   },
   'pull-request-model': {
+    ...stepsLeftToGitHub['pull-request-model'],
     'Start the job clock': setup,
     Checkout: setup,
     'Restore protected model setup': setup,
