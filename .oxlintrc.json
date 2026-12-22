@@ -1173,12 +1173,8 @@
                 "reason": "polls a built daemon process or bounds it with a kill timer"
               },
               {
-                "path": "tests/stall-watch.ts",
-                "reason": "tells the stall watch each second that this test process still responds, which is the signal the watch waits for"
-              },
-              {
-                "path": "tests/stall-watch-thread.ts",
-                "reason": "ends a test process that stopped responding, because a blocked process also stops the test runner's own timeouts"
+                "path": "tests/long-running-files.ts",
+                "reason": "prints which test files are still running after a set time, and neither ends nor fails a test"
               },
               {
                 "path": "tooling/verification-venue/tests/entrypoint.test.ts",

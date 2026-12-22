@@ -1078,7 +1078,7 @@ jobs:
         run: corepack pnpm turbo build
 
       - name: Run integration contracts and mock money paths
-        run: corepack pnpm turbo run test:integration --only -- --shard=${{ matrix.shard }}/${{ strategy.job-total }}
+        run: corepack pnpm turbo run test:integration --only --log-order=stream --log-prefix=none -- --shard=${{ matrix.shard }}/${{ strategy.job-total }}
 
       - name: Check the job stayed inside its time budget
         run: node scripts/ci/job-time-budget.ts 40

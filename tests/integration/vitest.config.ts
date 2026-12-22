@@ -1,17 +1,24 @@
 import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'vitest/config';
 import { projectsWithBrowserTestsApart } from '../browser-test-group.js';
+import { LongRunningFiles } from '../long-running-files.js';
 import { IntegrationSequencer } from './shard-sequencer.js';
 
 export default defineConfig({
   test: {
     sequence: { sequencer: IntegrationSequencer },
+    reporters:
+      process.env.CI === undefined
+        ? []
+        : [
+            'default',
+            ...(process.env.GITHUB_ACTIONS === 'true' ? ['github-actions'] : []),
+            new LongRunningFiles(300),
+          ],
     projects: projectsWithBrowserTestsApart(
       'integration',
       {
         globalSetup: [fileURLToPath(new URL('../isolated-home.ts', import.meta.url))],
-        setupFiles: [fileURLToPath(new URL('../stall-watch.ts', import.meta.url))],
-        provide: { stallLimitMilliseconds: 5 * 60_000 },
         environment: 'node',
         include: [
           'tests/integration/**/*.test.ts',
