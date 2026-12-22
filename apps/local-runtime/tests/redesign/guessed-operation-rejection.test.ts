@@ -19,8 +19,8 @@ afterEach(() => cleanupCompositionHarness());
 
 const ordinary: ExchangeLifecycleInput = { lineagePosture: 'ordinary', executionBindings: [] };
 
-const HIDDEN_DURABLE = 'authority.emergency.resume';
-const HIDDEN_IMMEDIATE = 'action.restart-hold.read';
+const HIDDEN_DURABLE = 'authority.capability-controls.narrow';
+const HIDDEN_IMMEDIATE = 'action.restart-hold.set';
 const UNREGISTERED = 'authority.nonexistent.operation';
 const GUESSES = [HIDDEN_DURABLE, HIDDEN_IMMEDIATE, UNREGISTERED];
 
@@ -163,7 +163,14 @@ describe('a guessed operation through the composed listener', () => {
   it('keeps the human session result for authority.emergency.resume: durable identity required without an envelope and the handler answer with one', async () => {
     const { daemon, human } = await startWithAgent();
     await expect(
-      invokeOperation(daemon, human.privateKey, human.session, HIDDEN_DURABLE, {}, 'resume-bare'),
+      invokeOperation(
+        daemon,
+        human.privateKey,
+        human.session,
+        'authority.emergency.resume',
+        {},
+        'resume-bare',
+      ),
     ).resolves.toMatchObject({
       kind: 'invocation-rejected',
       code: 'DURABLE_IDENTITY_REQUIRED',
@@ -174,7 +181,7 @@ describe('a guessed operation through the composed listener', () => {
         daemon,
         human.privateKey,
         human.session,
-        HIDDEN_DURABLE,
+        'authority.emergency.resume',
         {
           idempotencyKey: 'resume-key',
           callerRequestId: 'resume-request',

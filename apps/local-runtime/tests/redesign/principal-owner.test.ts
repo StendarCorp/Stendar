@@ -611,7 +611,7 @@ describe('installation owner', () => {
       ACTION_RESTART_HOLD_CLEAR_OPERATION,
       { expectedVersion: version },
     );
-    expect(byAgent).toEqual({ kind: 'operation-unavailable' });
+    expect(byAgent).toMatchObject({ kind: 'invocation-rejected', code: 'MISSING_SCOPE' });
     expect(await holdVersion(daemon, owner)).toBe(version);
 
     const byOwner = await changeHold(daemon, owner, ACTION_RESTART_HOLD_CLEAR_OPERATION, version);

@@ -12,6 +12,9 @@ import {
 } from '@stendar/control/contracts/domain-envelopes';
 import { ownerDecidesEveryGrant } from './support/owner-decision.js';
 
+const ownerDecisionOf = (access: object): unknown =>
+  'ownerDecisionThrough' in access ? access.ownerDecisionThrough : undefined;
+
 const unused = () => Effect.die(new Error('registration runs no program'));
 
 const composition = () =>
@@ -140,17 +143,17 @@ describe('actions operation contracts', () => {
     });
   });
 
-  it('the actions scope sources yield exactly actions:cancel, actions:propose, and actions:read', () => {
+  it('the actions scope sources yield exactly actions:cancel, actions:clear-restart-hold, actions:propose, and actions:read', () => {
     expect(
       [
         ...new Set(
           actionsOperationScopeSources.flatMap((contract) => contract.access.requiredScopes),
         ),
       ].sort(),
-    ).toEqual(['actions:cancel', 'actions:propose', 'actions:read']);
+    ).toEqual(['actions:cancel', 'actions:clear-restart-hold', 'actions:propose', 'actions:read']);
   });
 
-  it('the three restart-hold contracts are human-only, unscoped, and hidden from a non-human credential', () => {
+  it('setting the restart hold stays human-only, while reading and clearing it need actions:clear-restart-hold and clearing is an owner decision through an unrestricted link', () => {
     const holdContracts = actionsOperationScopeSources.filter((contract) =>
       contract.operationId.startsWith('action.restart-hold.'),
     );
@@ -160,14 +163,41 @@ describe('actions operation contracts', () => {
       'action.restart-hold.set',
       'action.restart-hold.clear',
     ]);
-    for (const contract of holdContracts) {
+    const [read, set, clear] = holdContracts;
+    if (read === undefined || set === undefined || clear === undefined) {
+      throw new Error('expected the three restart-hold contracts');
+    }
+    expect(set.access).toMatchObject({
+      audience: 'human',
+      principalClass: 'human-session',
+      requiredScopes: [],
+    });
+    expect(ownerDecisionOf(set.access)).toBeUndefined();
+    expect(ownerDecisionOf(read.access)).toBeUndefined();
+    expect(ownerDecisionOf(clear.access)).toStrictEqual({ association: 'unrestricted' });
+    for (const contract of [read, clear]) {
       expect(contract.access).toMatchObject({
-        audience: 'human',
-        principalClass: 'human-session',
-        requiredScopes: [],
+        audience: 'any',
+        principalClass: 'verified',
+        requiredScopes: ['actions:clear-restart-hold'],
       });
-      expect(assessOperationAvailability(agent, contract, actionsActive).kind).toBe('hidden');
-      expect(assessOperationAvailability(human, contract, actionsActive).kind).toBe('available');
+    }
+    const scopedAgent = VerifiedPrincipalContextSchema.parse({
+      ...agent,
+      scopes: [...agent.scopes, 'actions:clear-restart-hold'],
+    });
+    const member = VerifiedPrincipalContextSchema.parse({
+      ...human,
+      scopes: ['actions:clear-restart-hold'],
+    });
+    for (const contract of holdContracts) {
+      expect(assessOperationAvailability(agent, contract, actionsActive).kind).not.toBe(
+        'available',
+      );
+      expect(assessOperationAvailability(scopedAgent, contract, actionsActive).kind).toBe(
+        contract === set ? 'hidden' : 'available',
+      );
+      expect(assessOperationAvailability(member, contract, actionsActive).kind).toBe('available');
     }
   });
 });
