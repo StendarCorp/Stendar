@@ -1631,32 +1631,38 @@ describe('stendar install with no kept state', () => {
   });
 });
 
-describe('stendar install on a computer that runs the system service', () => {
-  it('refuses, points to stendar install --system, and creates nothing', async () => {
-    const { root, home } = workspace();
-    const release = unpackedRelease(root, 3);
+describe('stendar install and uninstall on a computer that runs the system service', () => {
+  it.each(['install', 'uninstall'] as const)(
+    'refuses %s, points to the command for the service, and changes nothing',
+    async (command) => {
+      const { home, release } = await installedHome();
+      const before = treeSnapshot(home);
 
-    const refused = await run(['install'], {
-      env: baseEnv(home),
-      release,
-      systemHost: {
-        processesOf: () => ({ kind: 'listed', pids: [] }),
-        installed: () => true,
-        uid: () => 0,
-        superuser: 0,
-        arch: 'x64',
-        glibc: true,
-        paths: systemPaths,
-        run: async () => ({ code: 0, stdout: '' }),
-        chown: () => undefined,
-      },
-    });
+      const refused = await run([command], {
+        env: baseEnv(home),
+        release,
+        systemHost: {
+          processesOf: () => ({ kind: 'listed', pids: [] }),
+          installed: () => true,
+          uid: () => 0,
+          superuser: 0,
+          arch: 'x64',
+          glibc: true,
+          paths: systemPaths,
+          run: async () => ({ code: 0, stdout: '' }),
+          chown: () => undefined,
+        },
+      });
 
-    expect(refused.code).toBe(2);
-    expect(refused.result).toEqual({ kind: 'install-refused', reason: 'system-installation' });
-    expect(refused.stderr).toContain('sudo stendar install --system');
-    expect(treeEntries(home)).toEqual([]);
-  });
+      expect(refused.code).toBe(2);
+      expect(refused.result).toEqual({
+        kind: `${command}-refused`,
+        reason: 'system-installation',
+      });
+      expect(refused.stderr).toContain(`sudo stendar ${command} --system`);
+      expect(treeSnapshot(home)).toEqual(before);
+    },
+  );
 });
 
 describe('stendar install over state that another build set up', () => {

@@ -525,7 +525,8 @@ const accountUid = async (host: SystemHost): Promise<number | undefined> => {
 const servicePresence = async (host: SystemHost): Promise<ServicePresence> => {
   const uid = await accountUid(host);
   return NoDaemon.onService({
-    processes: uid === undefined ? { kind: 'listed', pids: [] } : host.processesOf(uid),
+    processes:
+      uid === undefined || uid === 0 ? { kind: 'listed', pids: [] } : host.processesOf(uid),
     state: await systemServiceState(host),
   });
 };

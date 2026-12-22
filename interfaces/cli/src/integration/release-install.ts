@@ -1381,6 +1381,7 @@ const uninstall = async (runtime: IntegrationRuntime): Promise<void> => {
     build: 'release',
     platform: runtime.platform,
     env: runtime.env,
+    systemInstallation: runtime.systemHost?.installed,
   });
   if (installation.kind === 'unreadable-profile-record') {
     throw unreadableProfileRecord(installation.path);

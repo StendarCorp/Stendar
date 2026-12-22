@@ -120,6 +120,7 @@ interface FakeSystem {
   readonly credentialsAtStart: (string | undefined)[];
   service: string;
   outside: AccountProcesses;
+  accountUid: number;
   stopsTo: string;
   installed: boolean;
   starts: (credential: string | undefined) => StartResult;
@@ -192,11 +193,13 @@ const fakeSystem = (
     credentialsAtStart: [],
     service: 'inactive',
     outside: { kind: 'listed', pids: [] },
+    accountUid: serviceUid,
     stopsTo: 'inactive',
     installed: false,
     starts: () => 'ready',
     host: {
-      processesOf: (uid) => (uid === serviceUid ? system.outside : { kind: 'listed', pids: [] }),
+      processesOf: (uid) =>
+        uid === system.accountUid ? system.outside : { kind: 'listed', pids: [] },
       installed: () => system.installed,
       uid: () => options.uid ?? testRunner,
       superuser: testRunner,
@@ -232,7 +235,7 @@ const fakeSystem = (
           return created.has('useradd')
             ? {
                 code: 0,
-                stdout: `stendar:x:${String(serviceUid)}:${String(serviceGid)}::/var/lib/stendar:/usr/sbin/nologin\n`,
+                stdout: `stendar:x:${String(system.accountUid)}:${String(serviceGid)}::/var/lib/stendar:/usr/sbin/nologin\n`,
               }
             : { code: 2, stdout: '' };
         }
@@ -328,6 +331,23 @@ describe('stendar install --system refusals', () => {
     expect(existsSync(system.paths.programDirectory)).toBe(false);
     expect(existsSync(system.paths.unitPath)).toBe(false);
     expect(system.calls.filter((call) => !call.startsWith('systemctl --version'))).toEqual([]);
+  });
+
+  it('refuses a service account that is root, and names no process to end', async () => {
+    const system = fakeSystem();
+    system.accountUid = 0;
+    system.outside = { kind: 'listed', pids: [1] };
+
+    const outcome = await run(['install', '--system'], {
+      system,
+      release: unpackedRelease(path.dirname(system.paths.programDirectory), 1),
+    });
+
+    expect(outcome.result).toEqual({
+      kind: 'system-install-refused',
+      reason: 'account-unusable',
+    });
+    expect(outcome.stderr).not.toContain('kill');
   });
 
   it('refuses a development build', async () => {
