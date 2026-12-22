@@ -349,6 +349,27 @@ describe('locked user runtime', () => {
     await Effect.runPromise(Fiber.interrupt(fiber));
   });
 
+  it('starts with a linked config directory and leaves what it holds as it is', async () => {
+    const layout = userLayout('same-user');
+    const elsewhere = temporaryDirectory();
+    const credentials = path.join(elsewhere, 'agent-credentials');
+    mkdirSync(credentials);
+    chmodSync(credentials, 0o755);
+    rmSync(layout.configDirectory, { recursive: true });
+    symlinkSync(elsewhere, layout.configDirectory);
+
+    const fiber = Effect.runFork(
+      Effect.scoped(productionDaemon({ layout, env: { STENDAR_START_LOCKED: '1' } })),
+    );
+    await vi.waitFor(() => {
+      expect(existsSync(layout.lockMarkerPath)).toBe(true);
+    });
+
+    expect(statSync(credentials).mode & 0o777).toBe(0o755);
+
+    await Effect.runPromise(Fiber.interrupt(fiber));
+  });
+
   it('refuses to write the lock marker in a socket directory that is a link', async () => {
     const layout = userLayout('same-user');
     const elsewhere = temporaryDirectory();

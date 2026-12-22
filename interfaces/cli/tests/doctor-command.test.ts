@@ -521,6 +521,39 @@ describe('stendar doctor directory check', () => {
     expect(said).not.toContain(installed.root);
   });
 
+  it('names a directory without its path when the configured path does not show where it is', async () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'stendar-cli-doctor-named-'));
+    roots.push(root);
+    const home = path.join(root, 'home');
+    openDirectories([home, path.join(root, 'elsewhere')], 0o755);
+
+    const { said, parts } = await directoryParts({
+      HOME: home,
+      STENDAR_LOCAL_RUNTIME_CONFIG_DIR: `${home}/../elsewhere`,
+    });
+
+    expect(parts).toMatchObject([{ cause: 'directory_open', subjectLabel: 'config directory' }]);
+    expect(said).not.toContain('elsewhere');
+  });
+
+  it('says that a linked directory needs replacing, and not that a start will close it', async () => {
+    const installed = installation();
+    const elsewhere = path.join(installed.root, 'elsewhere');
+    openDirectories([elsewhere, path.join(elsewhere, 'agent-credentials')], 0o755);
+    symlinkSync(elsewhere, path.join(installed.root, 'config'));
+
+    expect((await directoryParts(installed.env)).parts).toEqual([
+      {
+        kind: 'directory',
+        state: 'link',
+        cause: 'directory_unsupported',
+        subjectLabel: 'config directory',
+        needsAction: true,
+        step: 'Move this away and put a directory that the account Stendar runs as owns in its place: `config directory`. Stendar changes nothing there until you do.',
+      },
+    ]);
+  });
+
   it('reports nothing for directories that only their owner can open', async () => {
     const installed = installation();
     openDirectories([path.join(installed.root, 'config'), installed.stateDirectory], 0o700);
@@ -817,16 +850,35 @@ describe('stendar doctor install profile', () => {
     ]);
   });
 
-  it('names the service directories that accounts outside the service can open, and accepts the socket directory its clients share', async () => {
-    const service = systemHost('active', { openServiceFiles: true });
-    const runtimeDirectory = path.join(path.dirname(service.paths.stateDirectory), 'run-stendar');
-    mkdirSync(runtimeDirectory);
-    const directoriesWithSocketMode = async (mode: number) => {
-      chmodSync(runtimeDirectory, mode);
+  describe('service directories', () => {
+    const thisUid = process.getuid?.() ?? -1;
+    const thisGid = process.getegid?.() ?? -1;
+
+    const serviceDirectoryParts = async (input: {
+      readonly socketMode: number;
+      readonly clientGid: number;
+      readonly serviceAccount: 'known' | 'unknown';
+    }) => {
+      const service = systemHost('active', { openServiceFiles: true });
+      const runtimeDirectory = path.join(path.dirname(service.paths.stateDirectory), 'run-stendar');
+      mkdirSync(runtimeDirectory);
+      chmodSync(runtimeDirectory, input.socketMode);
       const parts = await partsFor({
         systemHost: {
           ...service,
           paths: { ...service.paths, socketPath: path.join(runtimeDirectory, 'runtime.sock') },
+          run: async (command, args) => {
+            const line = [command, ...args].join(' ');
+            if (line === 'getent passwd stendar' && input.serviceAccount === 'known') {
+              return {
+                code: 0,
+                stdout: `stendar:x:${String(thisUid)}:991::/var/lib/stendar:/usr/sbin/nologin\n`,
+              };
+            }
+            return line === 'getent group stendar-clients'
+              ? { code: 0, stdout: `stendar-clients:x:${String(input.clientGid)}:\n` }
+              : service.run(command, args);
+          },
         },
       });
       return parts.filter((part) => part.kind === 'directory');
@@ -840,11 +892,33 @@ describe('stendar doctor install profile', () => {
       step: `Run \`sudo stendar daemon stop\`, then \`sudo stendar daemon start\`. When the service starts, it closes this directory to other accounts: \`${named}\`.`,
     });
 
-    expect(await directoriesWithSocketMode(0o750)).toEqual([open('state directory')]);
-    expect(await directoriesWithSocketMode(0o755)).toEqual([
-      open('state directory'),
-      open('socket directory'),
-    ]);
+    it.each([
+      { socketMode: 0o750, clientGid: thisGid, named: ['state directory'] },
+      { socketMode: 0o755, clientGid: thisGid, named: ['state directory', 'socket directory'] },
+      { socketMode: 0o750, clientGid: thisGid + 1, named: ['state directory', 'socket directory'] },
+    ])(
+      'names $named for socket mode $socketMode and client group $clientGid',
+      async ({ socketMode, clientGid, named }) => {
+        expect(
+          await serviceDirectoryParts({ socketMode, clientGid, serviceAccount: 'known' }),
+        ).toEqual(named.map(open));
+      },
+    );
+
+    it('says it could not check them when it cannot tell which account the service runs as', async () => {
+      const parts = await serviceDirectoryParts({
+        socketMode: 0o755,
+        clientGid: thisGid,
+        serviceAccount: 'unknown',
+      });
+
+      expect(parts.map(({ cause, needsAction }) => ({ cause, needsAction }))).toEqual(
+        ['state', 'config', 'socket'].map(() => ({
+          cause: 'directory_unverified',
+          needsAction: false,
+        })),
+      );
+    });
   });
 
   it.each([
