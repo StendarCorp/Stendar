@@ -11,6 +11,12 @@ import {
 } from '@stendar/control/identity/owner/assembly';
 import { ASSOCIATION_OFFER_PERSISTENCE_DEFINITIONS } from '@stendar/control/identity/owner/association-offers';
 import {
+  OWNER_CONFIRMATION_LIFETIME_MILLISECONDS,
+  OWNER_CONFIRMATION_PERSISTENCE_DEFINITIONS,
+  readOwnerConfirmation,
+  requestOwnerConfirmation,
+} from '@stendar/control/identity/owner/confirmations';
+import {
   CREDENTIAL_ASSOCIATION_PERSISTENCE_DEFINITIONS,
   insertCredentialAssociation,
 } from '@stendar/control/identity/owner/credential-associations';
@@ -146,6 +152,7 @@ const withLinks = (run: (harness: FinancialHarness) => Promise<void>) =>
       for (const definition of [
         ...CREDENTIAL_ASSOCIATION_PERSISTENCE_DEFINITIONS,
         ...ASSOCIATION_OFFER_PERSISTENCE_DEFINITIONS,
+        ...OWNER_CONFIRMATION_PERSISTENCE_DEFINITIONS,
       ]) {
         harness.access.execute(context, definition.createStatement);
       }
@@ -340,6 +347,43 @@ describe('owner decisions through an unrestricted association', () => {
           confirmGrantInTransaction(context, { access: harness.access, grant, throughAssociation }),
         ),
       ).rejects.toBeInstanceOf(OwnerGrantWithdrawn);
+    });
+  });
+});
+
+describe('asks a linked agent makes of the owner', () => {
+  it('returns the waiting ask for the same request, and once it has expired settles it expired and starts a new one', async () => {
+    await withLinks(async (harness) => {
+      await seedCredential(harness, 'cred-asking');
+      const association = await link(harness, 'cred-asking');
+      const audits: unknown[] = [];
+      const ask = (milliseconds: number) =>
+        harness.write((context) =>
+          requestOwnerConfirmation(context, {
+            access: harness.access,
+            appendAudit: (_context, record) => {
+              audits.push(record);
+            },
+            ownerId: String(enrolledHuman),
+            associationId: association.id,
+            credentialId: 'cred-asking',
+            credentialRevocationVersion: 1,
+            agentId: 'principal-cred-asking',
+            operationId: 'authority.emergency.resume',
+            inputJson: '{}',
+            inputDigest,
+            now: { milliseconds, recordedAt: iso(milliseconds) },
+          }),
+        );
+      const first = await ask(financialStart);
+      expect((await ask(financialStart + 5 * minute)).id).toBe(first.id);
+      const later = await ask(financialStart + OWNER_CONFIRMATION_LIFETIME_MILLISECONDS + minute);
+      expect(later.id).not.toBe(first.id);
+      expect(later.state).toBe('pending');
+      const settled = await harness.write((context) =>
+        readOwnerConfirmation(context, { access: harness.access, confirmationId: first.id }),
+      );
+      expect(settled?.state).toBe('expired');
     });
   });
 });

@@ -806,6 +806,42 @@ describe('owner decisions a linked agent makes, judged by their effect', () => {
     await daemon.stop();
   }, 300_000);
 
+  it("ends a waiting ask when the agent's credential is revoked, and nothing it asked for runs", async () => {
+    const setting = await startDecisionSetting();
+    const { daemon, owner, linked } = setting;
+    await stopEverything(daemon, owner);
+    const asked = waitingConfirmation(await askToResume(daemon, linked, 'revoked-credential'));
+    const listed = outputOf(
+      await owned(daemon, owner, 'identity.owner.confirmations.list', { confirmationId: asked }),
+    );
+    const inputDigest = textField(
+      (listed?.confirmations as readonly unknown[] | undefined)?.[0],
+      'inputDigest',
+    );
+    expect(
+      recordOf(
+        await owned(daemon, owner, 'identity.credential.revoke', {
+          credentialId: linked.credentialId,
+        }),
+      )?.kind,
+    ).toBe('normalized-result');
+    expect(outputOf(await owned(daemon, owner, 'identity.owner.confirmations.list', {}))).toEqual({
+      kind: 'listed',
+      confirmations: [],
+      nextAfter: null,
+    });
+    expect(
+      outputOf(
+        await owned(daemon, owner, 'identity.owner.confirmation.confirm', {
+          confirmationId: asked,
+          inputDigest,
+        }),
+      ),
+    ).toEqual({ kind: 'rejected', reason: 'link-ended' });
+    expect(await activeStops(daemon, owner)).toBe(1);
+    await daemon.stop();
+  }, 300_000);
+
   it("lets an agent read the settings behind these decisions only through the owner's unrestricted link", async () => {
     const setting = await startDecisionSetting();
     const { daemon, owner, linked } = setting;
