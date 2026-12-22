@@ -943,6 +943,29 @@ describe('stendar recover reads the recovery code at the terminal or from its de
     },
   );
 
+  it('leaves a terminal it read before alone when it refuses a malformed code on the descriptor', async () => {
+    const terminal = new TypedTerminal([malformedCode]);
+    const recover = (options: readonly string[]) =>
+      run({
+        argv: ['recover', ...options],
+        env: envFor(enrolled(['recover'])),
+        channel: { stdin: terminal, stdinIsTTY: true, descriptor: false },
+        descriptors: new Map([[codeDescriptor, malformedCode]]),
+      });
+    const typed = await recover([]);
+    expect(typed.err).toContain(malformed);
+    const rawModesOfTheTypedRead = [...terminal.rawModes];
+    terminal.push(Buffer.from(typedForTheShell));
+
+    const supplied = await recover(['--code-fd', String(codeDescriptor)]);
+
+    expect(supplied.code, supplied.err).toBe(2);
+    expect(supplied.err).toContain(malformed);
+    expect(rawModesOfTheTypedRead).toContain(true);
+    expect(terminal.rawModes).toEqual(rawModesOfTheTypedRead);
+    expect(await unreadAfterTheCommand(terminal)).toBe(typedForTheShell);
+  });
+
   it.each([
     ['typed at the terminal', 'refuses as malformed', malformedCode, 2],
     ['typed at the terminal', 'accepts', recoveryCode, 3],
