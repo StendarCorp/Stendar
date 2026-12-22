@@ -941,6 +941,11 @@ const renderedStep = (step: (typeof startFailureRows)[number]['step']): string |
 const startFailurePartOf = (out: string) =>
   partsOf(envelopeOf(out).result).find((part) => part.kind === 'start_failure');
 
+const startReportOf = (out: string) =>
+  partsOf(envelopeOf(out).result).filter(
+    (part) => part.kind === 'start_failure' || part.kind === 'last_start',
+  );
+
 describe('stendar doctor for each recorded start failure', () => {
   it('registers one start-failure row for each code that the daemon or the launcher records', () => {
     expect(new Set(startFailureRows.map((row) => row.cause))).toEqual(new Set(startFailureReasons));
@@ -1873,7 +1878,7 @@ const failingStarts: readonly {
 
 describe('stendar doctor after a real daemon fails to start', () => {
   it.each(failingStarts)(
-    'records $reason when $when, and doctor shows the step of its row',
+    'records $reason when $when, and doctor shows the step of its row unless the socket is still held',
     async ({ reason, prepare }) => {
       const { installed, unlockText } = await prepare();
       liveDaemons.push(installed.recordPath);
@@ -1891,13 +1896,26 @@ describe('stendar doctor after a real daemon fails to start', () => {
       });
       const { out } = await run(['doctor'], { env: installed.env });
       const row = startFailureRows.find((candidate) => candidate.cause === reason);
-      expect(startFailurePartOf(out)).toEqual({
-        kind: 'start_failure',
-        state: 'failed_to_start',
-        cause: reason,
-        needsAction: row?.needsAction,
-        step: renderedStep(row?.step ?? null),
-      });
+      expect(startReportOf(out)).toEqual(
+        reason === 'socket_in_use'
+          ? [
+              {
+                kind: 'last_start',
+                state: reason,
+                cause: 'last_start_failed',
+                needsAction: false,
+              },
+            ]
+          : [
+              {
+                kind: 'start_failure',
+                state: 'failed_to_start',
+                cause: reason,
+                needsAction: row?.needsAction,
+                step: renderedStep(row?.step ?? null),
+              },
+            ],
+      );
       expect(`${started.out}${started.err}${out}`).not.toContain(installed.root);
       expect(`${started.out}${started.err}${out}`).not.toContain(wrongUnlockPassphrase);
     },

@@ -580,6 +580,38 @@ describe('the run state after a failed start whose process may still exist', () 
   });
 });
 
+describe('a failed start in the run record while the run state is unknown', () => {
+  it.each(['socket_in_use', 'installation_occupied', 'readiness_timeout'] as const)(
+    'stays in the stendar doctor report as history, with no advice drawn from it, when the start failed with %s',
+    async (reason) => {
+      const installed = installation();
+      await writeTrust(installed.configDirectory, await tlsIdentity());
+      writeRecord(installed.recordPath, {
+        boot: { kind: 'known', id: recordedBoot },
+        end: { kind: 'failed_to_start', reason },
+      });
+      const listener = await listenOnSocket(installed.socketPath, 'closes');
+
+      try {
+        const told = await everyRunStateCommand({ env: installed.env, host: host() });
+
+        expectUnknownEverywhere(
+          told,
+          matching.stringMatching(/^the daemon socket gave no answer: \S/u),
+        );
+        expect(told.doctor.result).toMatchObject({
+          parts: matching.arrayContaining([
+            { kind: 'last_start', state: reason, cause: 'last_start_failed', needsAction: false },
+          ]),
+        });
+        expect(told.doctor.err).not.toContain(reason);
+      } finally {
+        await listener.close();
+      }
+    },
+  );
+});
+
 describe('a recorded process that runs while the liveness check cannot tell', () => {
   it('is not_responding with the reason, and stendar doctor advises no restart', async () => {
     const installed = installation();
