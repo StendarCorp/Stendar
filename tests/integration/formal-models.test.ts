@@ -82,6 +82,18 @@ describe('the formal models and the code each one describes', () => {
     ]).toEqual([['Pairing.tla'], ['MoneyActions.tla'], ['MoneyActions.tla', 'Pairing.tla'], []]);
   });
 
+  it('checks the money model for a change to the worker, restart classification, reconciliation, model or replay', () => {
+    expect(
+      [
+        'control/src/coordination/action-worker.ts',
+        'control/src/coordination/restart-classification.ts',
+        'control/src/coordination/reconciliation.ts',
+        'formal/MoneyActions.tla',
+        'formal/conformance/interrupted.json',
+      ].map((path) => relevantSpecifications([path]).has('MoneyActions.tla')),
+    ).toEqual([true, true, true, true, true]);
+  });
+
   it('reports a change to the code of one model that leaves that model unchanged, even when another model changed', () => {
     const problem = driftProblem({
       changedPaths: [pathOf('Pairing.tla'), 'formal/MoneyActions.tla'],

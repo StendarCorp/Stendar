@@ -1,4 +1,5 @@
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import {
   copyFileSync,
   cpSync,
@@ -12,7 +13,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { Schema } from 'effect';
@@ -268,14 +269,145 @@ describe('gitleaks pre-commit first run', () => {
       });
 
       expect(hook.status, `${hook.stdout}\n${hook.stderr}`).toBe(0);
-      expect(existsSync(gitleaksBin)).toBe(true);
-      expect(readdirSync(hookTmp).filter((entry) => entry.startsWith('stendar-gitleaks.'))).toEqual(
-        [],
-      );
+      expect(readdirSync(dirname(gitleaksBin))).toEqual([basename(gitleaksBin)]);
+      expect(readdirSync(hookTmp)).toEqual([]);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
   }, 120_000);
+});
+
+describe('gitleaks pre-commit concurrent first installs', () => {
+  const installsAtOnce = 8;
+  const version = 'fixture-version';
+  const installAtOnce = async (input: { readonly tamperedArchive?: boolean } = {}) => {
+    const root = mkdtempSync(join(tmpdir(), 'stendar-pre-commit-install-race-'));
+    try {
+      const repository = join(root, 'repository');
+      const arrivals = join(root, 'arrivals');
+      const hookTmp = join(root, 'tmp');
+      const archive = join(root, 'archive');
+      const security = join(repository, 'scripts', 'security');
+      for (const directory of [security, arrivals, hookTmp])
+        mkdirSync(directory, { recursive: true });
+      expect(spawnSync('git', ['init', '--quiet'], { cwd: repository }).status).toBe(0);
+      copyFileSync(PRE_COMMIT_HOOK, join(repository, 'pre-commit'));
+      copyFileSync(
+        join(REPO_ROOT, 'scripts/security/gitleaks-artifact.ts'),
+        join(security, 'gitleaks-artifact.ts'),
+      );
+
+      const scanner = `#!/bin/sh\nprintf '%s\\n' '${version}'\n`;
+      writeFileSync(join(root, 'gitleaks'), scanner);
+      expect(spawnSync('tar', ['-czf', archive, 'gitleaks'], { cwd: root }).status).toBe(0);
+      const sha256 = createHash('sha256').update(readFileSync(archive)).digest('hex');
+      if (input.tamperedArchive) writeFileSync(archive, 'tampered', { flag: 'a' });
+      writeFileSync(
+        join(security, 'gitleaks-artifacts.json'),
+        JSON.stringify({
+          version,
+          checksums: Object.fromEntries(
+            ['linux_x64', 'linux_arm64', 'darwin_x64', 'darwin_arm64'].map((platform) => [
+              platform,
+              sha256,
+            ]),
+          ),
+        }),
+      );
+
+      const installs = await Promise.all(
+        Array.from({ length: installsAtOnce }, async () => {
+          const install = spawn(
+            'bash',
+            [
+              '-c',
+              [
+                'source ./pre-commit',
+                'download_file() { cp "$ARCHIVE" "$2"; }',
+                'mv() {',
+                '  mktemp "$ARRIVALS/XXXXXX" > /dev/null',
+                '  local tries=0',
+                '  while [ "$(ls "$ARRIVALS" | wc -l)" -lt "$EXPECTED_ARRIVALS" ] && [ "$tries" -lt 300 ]; do',
+                '    tries=$((tries + 1))',
+                '    sleep 0.1',
+                '  done',
+                '  command mv "$@"',
+                '}',
+                'install_gitleaks',
+                '"${GITLEAKS_BIN}" version',
+              ].join('\n'),
+            ],
+            {
+              cwd: repository,
+              env: {
+                PATH: process.env.PATH,
+                HOME: root,
+                TMPDIR: hookTmp,
+                ARCHIVE: archive,
+                ARRIVALS: arrivals,
+                EXPECTED_ARRIVALS: String(installsAtOnce),
+              },
+              stdio: ['ignore', 'pipe', 'pipe'],
+            },
+          );
+          let stdout = '';
+          let stderr = '';
+          install.stdout.on('data', (chunk: Buffer) => {
+            stdout += chunk.toString();
+          });
+          install.stderr.on('data', (chunk: Buffer) => {
+            stderr += chunk.toString();
+          });
+          const status = await new Promise<number | null>((resolve, reject) => {
+            install.once('error', reject);
+            install.once('close', resolve);
+          });
+          return { status, reported: stdout.trim().split('\n').at(-1), stderr };
+        }),
+      );
+      return {
+        installs,
+        scanner,
+        leftInTemporaryDirectory: readdirSync(hookTmp),
+        toolFiles: readdirSync(join(repository, '.git', 'tools'), {
+          recursive: true,
+          withFileTypes: true,
+        })
+          .filter((entry) => !entry.isDirectory())
+          .map((entry) => ({
+            name: entry.name,
+            contents: readFileSync(join(entry.parentPath, entry.name), 'utf8'),
+          })),
+      };
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  };
+
+  it('gives every install that starts on a cold cache the verified binary and leaves only that binary', async () => {
+    const result = await installAtOnce();
+
+    expect(result.installs).toEqual(
+      Array.from({ length: installsAtOnce }, () => ({
+        status: 0,
+        reported: version,
+        stderr: '',
+      })),
+    );
+    expect(result.toolFiles).toEqual([{ name: 'gitleaks', contents: result.scanner }]);
+    expect(result.leftInTemporaryDirectory).toEqual([]);
+  }, 60_000);
+
+  it('refuses an archive that does not match the pinned checksum and leaves nothing behind', async () => {
+    const result = await installAtOnce({ tamperedArchive: true });
+
+    for (const install of result.installs) {
+      expect(install.status).toBe(1);
+      expect(install.reported).toContain('FAILED');
+    }
+    expect(result.toolFiles).toEqual([]);
+    expect(result.leftInTemporaryDirectory).toEqual([]);
+  }, 60_000);
 });
 
 describe('gitleaks config', () => {
