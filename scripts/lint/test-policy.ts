@@ -1261,11 +1261,24 @@ const plugin: Plugin = {
             'Found a focused, skipped, todo or empty test, which cannot prove a contract. Remove .only, .skip or .todo and give the test a body that drives the interface and asserts the promised end state; delete it if it proves nothing. A suppression comment is not the fix.',
           placeholder:
             'Found an assertion on a literal or constant placeholder. Pass the value the code under test produced to expect, and compare it with an expected value from the contract. A suppression comment is not the fix.',
+          replacedTick:
+            'Found process.nextTick replaced in a test. Vitest swaps process.nextTick whenever the worker reports to its parent, so the replacement can vanish while the test waits, and the test hangs on a busy machine. To see an error thrown on a later tick, run the code in a child process and compare how that process ended, as control/tests/termination.test.ts does. A suppression comment is not the fix.',
         },
       },
       create(context) {
         const sourceCode = context.sourceCode;
+        const isProcess = (node: Node | null | undefined) =>
+          globalIdentifier(unwrapped(node), ['process'], sourceCode);
         return {
+          AssignmentExpression(node) {
+            const target = unwrapped(node.left);
+            if (
+              target?.type === 'MemberExpression' &&
+              memberName(target) === 'nextTick' &&
+              isProcess(target.object)
+            )
+              context.report({ node, messageId: 'replacedTick' });
+          },
           MemberExpression(node) {
             if (testContextSkip(node, sourceCode)) {
               context.report({ node, messageId: 'conditional' });
@@ -1280,6 +1293,13 @@ const plugin: Plugin = {
           },
           CallExpression(node) {
             const names = frameworkReference(node.callee, sourceCode);
+            if (
+              names[0] === 'vi' &&
+              names[1] === 'spyOn' &&
+              isProcess(node.arguments[0]) &&
+              staticString(node.arguments[1], sourceCode) === 'nextTick'
+            )
+              context.report({ node, messageId: 'replacedTick' });
             if (laneRequirement(node, context) && !declaredApplicability(node, context)) {
               context.report({ node, messageId: 'conditional' });
             }
