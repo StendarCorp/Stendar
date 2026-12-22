@@ -1,5 +1,4 @@
 import type { ChildProcess } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
 import { performance } from 'node:perf_hooks';
 
@@ -23,26 +22,11 @@ export interface ChildExit {
 
 export interface StopOptions {
   readonly signal?: NodeJS.Signals;
+  readonly group?: boolean;
   readonly graceMilliseconds?: number;
 }
 
-export interface GroupMark {
-  readonly STENDAR_PROCESS_GROUP: string;
-}
-
-export interface ProcessStopOptions extends StopOptions {
-  readonly group?: GroupMark;
-}
-
-export interface ChildGroup<Child extends ChildProcess = ChildProcess> {
-  readonly child: Child;
-  readonly mark: GroupMark;
-  readonly startTime: string | undefined;
-}
-
 export type SignalOutcome = 'sent' | 'gone';
-
-type GroupSignalOutcome = SignalOutcome | 'unknown';
 
 const exitedStates: ReadonlySet<string> = new Set(['Z', 'X', 'x']);
 const digits = /^\d+$/u;
@@ -151,107 +135,35 @@ export const processRunning = (target: number | RecordedProcess): boolean => {
 export const signalProcess = (target: RecordedProcess, signal: NodeJS.Signals): SignalOutcome =>
   processRunning(target) ? send(target.pid, signal) : 'gone';
 
-const processIds = (): readonly number[] => {
+const groupMembers = (groupId: number): readonly ProcessStat[] => {
+  if (!validPid(groupId)) return [];
+  let entries: string[];
   try {
-    return readdirSync('/proc')
-      .filter((entry) => digits.test(entry))
-      .map(Number);
+    entries = readdirSync('/proc');
   } catch (cause) {
     if (absentCodes.has(errorCode(cause))) return [];
     throw cause;
   }
+  return entries
+    .filter((entry) => digits.test(entry))
+    .map((entry) => processStat(Number(entry)))
+    .filter((stat): stat is ProcessStat => live(stat) && stat.processGroup === groupId);
 };
 
-const readMark = (pid: number, mark: GroupMark): 'carried' | 'missing' | 'unreadable' => {
-  try {
-    const environment = readProcessEntry(pid, 'environ')?.toString('utf8').split('\0');
-    return environment?.includes(`STENDAR_PROCESS_GROUP=${mark.STENDAR_PROCESS_GROUP}`) === true
-      ? 'carried'
-      : 'missing';
-  } catch (cause) {
-    if (errorCode(cause) === 'EACCES') return 'unreadable';
-    throw cause;
-  }
-};
-
-const groupExists = (groupId: number): boolean => {
-  try {
-    process.kill(-groupId, 0);
-    return true;
-  } catch (cause) {
-    if (errorCode(cause) === 'ESRCH') return false;
-    if (errorCode(cause) === 'EPERM') return true;
-    throw cause;
-  }
-};
-
-const processesCreated = (): string | undefined =>
-  /^processes ([1-9]\d*)$/mu.exec(readProcessFile('/proc/stat') ?? '')?.[1];
-
-interface GroupLeader {
-  readonly pid: number;
-  readonly startTime: string | undefined;
-  readonly mark?: GroupMark | undefined;
-}
-
-type Survey = 'marked' | 'exited' | 'unclear';
-
-const surveyGroup = ({ pid: groupId, mark }: GroupLeader): Survey => {
-  const createdBefore = processesCreated();
-  let exited = false;
-  let running = false;
-  for (const pid of processIds()) {
-    const stat = processStat(pid);
-    if (stat?.processGroup !== groupId) continue;
-    if (!live(stat)) exited = true;
-    else if (mark !== undefined && readMark(pid, mark) === 'carried') return 'marked';
-    else running = true;
-  }
-  const missedNone = createdBefore !== undefined && createdBefore === processesCreated();
-  return exited && !running && missedNone ? 'exited' : 'unclear';
-};
-
-type Ownership = 'ours' | 'gone' | 'unknown';
-
-const groupOwnership = (group: GroupLeader): Ownership => {
-  const { pid, startTime } = group;
-  if (!validPid(pid)) return 'gone';
-  const leader = processStat(pid);
-  if (leader === undefined) requireProcfs(pid);
-  else if (startTime === undefined) return 'unknown';
-  else if (leader.startTime !== startTime) return 'gone';
-  else if (leader.processGroup !== pid)
-    throw new Error(`process ${String(pid)} leads no process group`);
-  if (live(leader)) return 'ours';
-  if (!groupExists(pid)) return 'gone';
-  const survey = surveyGroup(group);
-  if (survey === 'exited') return 'gone';
-  return leader !== undefined || survey === 'marked' ? 'ours' : 'unknown';
-};
-
-const signalOwnedGroup = (leader: GroupLeader, signal: NodeJS.Signals): GroupSignalOutcome => {
-  const ownership = groupOwnership(leader);
-  return ownership === 'ours' ? send(-leader.pid, signal) : ownership;
-};
-
-const unknownGroup = (groupId: number): Error => {
-  const running = processIds()
-    .map((pid) => processStat(pid))
-    .filter((stat) => live(stat) && stat.processGroup === groupId)
-    .map((stat) => String(stat?.pid));
-  return new Error(
-    `Stendar couldn't tell whether it started the processes left in process group ${String(groupId)}, so it left them running (process IDs: ${running.length === 0 ? 'none visible' : running.join(', ')})`,
-  );
+const groupIsOurs = (groupId: number, leaderStartTime: string | undefined): boolean => {
+  const leader = processStat(groupId);
+  if (leader === undefined) requireProcfs(groupId);
+  if (leader !== undefined && leader.startTime !== leaderStartTime) return false;
+  if (leader !== undefined && leader.processGroup !== groupId)
+    throw new Error(`process ${String(groupId)} leads no process group`);
+  return groupMembers(groupId).length > 0;
 };
 
 export const signalProcessGroup = (
   leader: RecordedProcess,
   signal: NodeJS.Signals,
-): SignalOutcome => {
-  const outcome = signalOwnedGroup(leader, signal);
-  if (outcome === 'unknown') throw unknownGroup(leader.pid);
-  return outcome;
-};
+): SignalOutcome =>
+  groupIsOurs(leader.pid, leader.startTime) ? send(-leader.pid, signal) : 'gone';
 
 const settled = (done: () => boolean, milliseconds: number): Promise<boolean> =>
   new Promise((resolve, reject) => {
@@ -268,43 +180,34 @@ const settled = (done: () => boolean, milliseconds: number): Promise<boolean> =>
     poll();
   });
 
-interface StopTarget {
-  readonly signal: (signal: NodeJS.Signals) => GroupSignalOutcome;
-  readonly stopped: () => boolean;
-}
-
 const stopping = async (
-  target: StopTarget,
+  done: () => boolean,
+  signal: (signal: NodeJS.Signals) => void,
   options: StopOptions,
-): Promise<'stopped' | 'survived' | 'unknown'> => {
+): Promise<boolean> => {
+  if (done()) return true;
   const grace = options.graceMilliseconds ?? defaultGraceMilliseconds;
-  for (const signal of [options.signal ?? 'SIGTERM', 'SIGKILL'] as const) {
-    if (target.stopped()) return 'stopped';
-    if (!(await settled(() => target.signal(signal) !== 'unknown', grace))) return 'unknown';
-    if (await settled(target.stopped, grace)) return 'stopped';
-  }
-  return 'survived';
+  signal(options.signal ?? 'SIGTERM');
+  if (await settled(done, grace)) return true;
+  signal('SIGKILL');
+  return settled(done, grace);
 };
 
-export const stopProcess = async (
+export const stopProcess = (
   target: RecordedProcess,
-  options: ProcessStopOptions = {},
+  options: StopOptions = {},
 ): Promise<boolean> => {
-  const leader = { ...target, mark: options.group };
-  const outcome = await stopping(
-    options.group === undefined
-      ? {
-          signal: (signal) => signalProcess(target, signal),
-          stopped: () => !processRunning(target),
-        }
-      : {
-          signal: (signal) => signalOwnedGroup(leader, signal),
-          stopped: () => groupOwnership(leader) === 'gone',
-        },
+  const group = options.group === true;
+  const done = (): boolean =>
+    group ? !groupIsOurs(target.pid, target.startTime) : !processRunning(target);
+  return stopping(
+    done,
+    (signal) => {
+      if (group) signalProcessGroup(target, signal);
+      else signalProcess(target, signal);
+    },
     options,
   );
-  if (outcome === 'unknown') throw unknownGroup(target.pid);
-  return outcome === 'stopped';
 };
 
 export const childRunning = (child: ChildProcess): boolean =>
@@ -323,57 +226,55 @@ export const childExit = (child: ChildProcess): Promise<ChildExit> =>
       })
     : Promise.resolve({ code: child.exitCode, signal: child.signalCode });
 
-export const startChildGroup = <Child extends ChildProcess>(
-  start: (mark: GroupMark) => Child,
-): ChildGroup<Child> => {
-  const mark = { STENDAR_PROCESS_GROUP: randomUUID() };
-  const child = start(mark);
-  const stat = child.pid === undefined ? undefined : processStat(child.pid);
-  if (stat !== undefined && stat.processGroup !== child.pid)
-    throw new Error(
-      `child ${String(child.pid)} leads no process group; spawn it with detached: true`,
+const newestLeftAtExit = new WeakMap<ChildProcess, number>();
+
+const recordLeftAtExit = (child: ChildProcess): void => {
+  try {
+    const starts = groupMembers(child.pid ?? 0).map(({ startTime }) => Number(startTime));
+    if (starts.length > 0) newestLeftAtExit.set(child, Math.max(...starts));
+  } catch {
+    return;
+  }
+};
+
+export const groupLeader = <Child extends ChildProcess>(child: Child): Child => {
+  child.once('exit', () => {
+    recordLeftAtExit(child);
+  });
+  return child;
+};
+
+const childGroup = (child: ChildProcess, pid: number): (() => boolean) => {
+  requireProcfs(pid);
+  const leader = childRunning(child) ? processStat(pid) : undefined;
+  if (leader !== undefined && leader.processGroup !== pid)
+    throw new Error(`child ${String(pid)} leads no process group; spawn it with detached: true`);
+  if (leader !== undefined) return () => groupIsOurs(pid, leader.startTime);
+  return () => {
+    const newest = newestLeftAtExit.get(child);
+    return (
+      newest !== undefined && groupMembers(pid).some(({ startTime }) => Number(startTime) <= newest)
     );
-  return { child, mark, startTime: stat?.startTime };
+  };
 };
 
-const stopUntilExit = async (
+export const stopChild = async (
   child: ChildProcess,
-  target: StopTarget,
-  options: StopOptions,
-): Promise<ChildExit> => {
-  const outcome = await stopping(
-    { ...target, stopped: () => !childRunning(child) && target.stopped() },
-    options,
-  );
-  if (outcome === 'unknown') throw unknownGroup(child.pid ?? 0);
-  if (outcome === 'survived')
-    throw new Error(`child ${String(child.pid)} still runs after SIGKILL`);
-  return childExit(child);
-};
-
-export const stopChild = (child: ChildProcess, options: StopOptions = {}): Promise<ChildExit> =>
-  stopUntilExit(
-    child,
-    {
-      signal: (signal) => (childRunning(child) && child.kill(signal) ? 'sent' : 'gone'),
-      stopped: () => true,
-    },
-    options,
-  );
-
-export const stopChildGroup = (
-  { child, mark, startTime }: ChildGroup,
   options: StopOptions = {},
 ): Promise<ChildExit> => {
+  const exited = childExit(child);
   const { pid } = child;
-  if (pid === undefined) return stopChild(child, options);
-  const leader = { pid, startTime, mark };
-  return stopUntilExit(
-    child,
-    {
-      signal: (signal) => signalOwnedGroup(leader, signal),
-      stopped: () => groupOwnership(leader) === 'gone',
+  const groupIsLive =
+    options.group === true && pid !== undefined ? childGroup(child, pid) : undefined;
+  const stopped = await stopping(
+    () => !childRunning(child) && groupIsLive?.() !== true,
+    (signal) => {
+      if (groupIsLive === undefined) {
+        if (childRunning(child)) child.kill(signal);
+      } else if (pid !== undefined && groupIsLive()) send(-pid, signal);
     },
     options,
   );
+  if (!stopped) throw new Error(`child ${String(pid)} still runs after SIGKILL`);
+  return exited;
 };

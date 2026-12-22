@@ -3,7 +3,7 @@ import { accessSync, constants, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { nodeStateFileSystem } from '@stendar/control/resources/state-file';
-import { startChildGroup, stopChildGroup } from '@stendar/control/resources/process-signal';
+import { groupLeader, stopChild } from '@stendar/control/resources/process-signal';
 import { holdTermination, receivedSignal } from '@stendar/control/resources/termination';
 import type { WindowsMounts } from './host-platform.js';
 import { cursorConfigInHome, type ClientRun, type McpClientHost } from './mcp-client-config.js';
@@ -59,10 +59,8 @@ const childEnvironment = (
   PATH: directories.join(':'),
 });
 
-type Warnings = Pick<NodeJS.WritableStream, 'write'>;
-
 const spawnClient =
-  (env: NodeJS.ProcessEnv, timeoutMs: number, warnings: Warnings) =>
+  (env: NodeJS.ProcessEnv, timeoutMs: number) =>
   (file: string, args: readonly string[]): Promise<ClientRun> =>
     new Promise((resolve) => {
       const signal = receivedSignal();
@@ -70,16 +68,15 @@ const spawnClient =
         resolve({ kind: 'failed', message: `Stendar did not start it after ${signal}` });
         return;
       }
-      const group = startChildGroup((mark) =>
+      const child = groupLeader(
         spawn(file, args, {
-          env: { ...env, ...mark },
+          env,
           shell: false,
           stdio: ['ignore', 'pipe', 'pipe'],
           detached: true,
           windowsHide: true,
         }),
       );
-      const { child } = group;
       let stdout = '';
       let stderr = '';
       let stopping = false;
@@ -96,19 +93,21 @@ const spawnClient =
         stopping = true;
         child.stdout.destroy();
         child.stderr.destroy();
-        const ended = (): void => {
-          settle(
-            child.exitCode === null
-              ? { kind: 'failed', message: reason }
-              : { kind: 'exited', code: child.exitCode, stdout, stderr },
-          );
-        };
-        stopChildGroup(group, { signal: 'SIGKILL' }).then(ended, (cause: unknown) => {
-          warnings.write(
-            `Stendar could not stop everything ${file} started: ${cause instanceof Error ? cause.message : String(cause)}\n`,
-          );
-          ended();
-        });
+        stopChild(child, { group: true, signal: 'SIGKILL' }).then(
+          (exit) => {
+            settle(
+              exit.code === null
+                ? { kind: 'failed', message: reason }
+                : { kind: 'exited', code: exit.code, stdout, stderr },
+            );
+          },
+          (cause: unknown) => {
+            settle({
+              kind: 'failed',
+              message: `${reason}, and Stendar could not stop it: ${cause instanceof Error ? cause.message : String(cause)}`,
+            });
+          },
+        );
       };
       const timer = setTimeout(() => {
         stop(`it did not finish within ${String(timeoutMs / 1000)} seconds`);
@@ -139,7 +138,6 @@ export const nodeMcpClientHost = (input: {
   readonly env: NodeJS.ProcessEnv;
   readonly windowsMounts: WindowsMounts;
   readonly timeoutMs?: number;
-  readonly stderr?: Warnings;
 }): McpClientHost => {
   const home = configured(input.env.HOME) ?? homedir();
   const mounts = input.windowsMounts;
@@ -156,10 +154,6 @@ export const nodeMcpClientHost = (input: {
         .find((file) => runsAsProgram(file) && !mounts.onWindowsMount(file));
       return found === undefined ? { kind: 'not-found' } : { kind: 'found', path: found };
     },
-    run: spawnClient(
-      childEnvironment(input.env, directories),
-      input.timeoutMs ?? defaultTimeoutMs,
-      input.stderr ?? process.stderr,
-    ),
+    run: spawnClient(childEnvironment(input.env, directories), input.timeoutMs ?? defaultTimeoutMs),
   };
 };

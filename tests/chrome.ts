@@ -4,7 +4,7 @@ import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { onTestFinished, vi } from 'vitest';
-import { startChildGroup, stopChildGroup } from '../control/src/resources/process-signal.js';
+import { groupLeader, stopChild } from '../control/src/resources/process-signal.js';
 
 const browserExecutables = [
   'google-chrome',
@@ -105,14 +105,13 @@ const launchBrowser = (
   profile: string,
   resolvedHosts: readonly string[],
 ): BrowserLaunch => {
-  const group = startChildGroup((mark) =>
+  const browser = groupLeader(
     spawnProcess(executable, chromeArguments(profile, resolvedHosts), {
       stdio: ['ignore', 'ignore', 'pipe'],
       detached: true,
-      env: { ...browserEnvironment(), ...mark },
+      env: browserEnvironment(),
     }),
   );
-  const { child: browser } = group;
   let stderr = '';
   const output = (): string => stderr;
   const listening = new Promise<string>((settle, fail) => {
@@ -134,7 +133,7 @@ const launchBrowser = (
     listening,
     stop: async () => {
       if (browser.pid === undefined) return;
-      await stopChildGroup(group, { signal: 'SIGKILL' });
+      await stopChild(browser, { group: true, signal: 'SIGKILL' });
     },
   };
 };

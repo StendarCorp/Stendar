@@ -1,38 +1,25 @@
 import { addAbortListener } from 'node:events';
-import { spawn } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
 import type { Readable, Writable } from 'node:stream';
 
-import {
-  startChildGroup,
-  stopChildGroup,
-  stopProcess,
-  type ChildGroup,
-  type GroupMark,
-} from '@stendar/control/resources/process-signal';
+import { groupLeader, stopChild, stopProcess } from '@stendar/control/resources/process-signal';
 
 import type { ProcessIdentity } from './process-ownership.js';
 
 export const terminationGraceMs = 2_000;
 
-const messageOf = (error: unknown): string =>
-  error instanceof Error ? error.message : String(error);
+const stoppingChildren = new WeakSet<ChildProcess>();
 
-const stoppingGroups = new WeakSet<ChildGroup>();
-
-export function terminateGroup(
-  group: ChildGroup,
+export function terminateChild(
+  child: ChildProcess,
   onFailure: (error: Error) => void,
 ): Promise<void> {
-  if (stoppingGroups.has(group)) return Promise.resolve();
-  stoppingGroups.add(group);
-  return stopChildGroup(group, { graceMilliseconds: terminationGraceMs }).then(
+  if (stoppingChildren.has(child)) return Promise.resolve();
+  stoppingChildren.add(child);
+  return stopChild(child, { group: true, graceMilliseconds: terminationGraceMs }).then(
     () => undefined,
     (error: unknown) => {
-      onFailure(
-        new Error(`child ${String(group.child.pid)} could not be stopped: ${messageOf(error)}`, {
-          cause: error,
-        }),
-      );
+      onFailure(new Error(`child ${String(child.pid)} could not be stopped`, { cause: error }));
     },
   );
 }
@@ -41,24 +28,19 @@ const stoppingOwned = new WeakSet<ProcessIdentity>();
 
 export function terminateOwnedProcess(
   owned: ProcessIdentity,
-  group: GroupMark | undefined,
+  options: { readonly group: boolean },
   onSignalFailure: (error: Error) => void,
 ): Promise<void> {
   if (stoppingOwned.has(owned)) return Promise.resolve();
   stoppingOwned.add(owned);
-  return stopProcess(owned, {
-    ...(group === undefined ? {} : { group }),
-    graceMilliseconds: terminationGraceMs,
-  }).then(
+  return stopProcess(owned, { group: options.group, graceMilliseconds: terminationGraceMs }).then(
     (stopped) => {
       if (!stopped)
         onSignalFailure(new Error(`owned process ${owned.pid} still runs after SIGKILL`));
     },
     (error: unknown) => {
       onSignalFailure(
-        new Error(`owned process ${owned.pid} could not be stopped: ${messageOf(error)}`, {
-          cause: error,
-        }),
+        new Error(`owned process ${owned.pid} could not be stopped`, { cause: error }),
       );
     },
   );
@@ -97,15 +79,14 @@ export async function runProductCommand(options: {
   readonly signal: AbortSignal;
   readonly timeoutMs?: number | undefined;
 }): Promise<ProductCommandResult> {
-  const group = startChildGroup((mark) =>
+  const child = groupLeader(
     spawn(options.command, [...options.args], {
       cwd: options.cwd,
-      env: { ...options.env, ...mark },
+      env: options.env,
       stdio: ['pipe', 'pipe', 'pipe', options.descriptor === undefined ? 'ignore' : 'pipe'],
       detached: true,
     }),
   );
-  const { child } = group;
   const stdout: Buffer[] = [];
   const stderr: Buffer[] = [];
   const descriptor: Buffer[] = [];
@@ -117,9 +98,8 @@ export async function runProductCommand(options: {
   const stops: Promise<void>[] = [];
   const terminate = () => {
     stops.push(
-      terminateGroup(group, (error) => {
+      terminateChild(child, (error) => {
         termination.failure ??= error;
-        for (const stream of child.stdio) stream?.destroy();
       }),
     );
   };

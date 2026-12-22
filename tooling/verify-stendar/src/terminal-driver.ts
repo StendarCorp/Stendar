@@ -4,10 +4,10 @@ import { StringDecoder } from 'node:string_decoder';
 
 import { holdsSecretFragment, redactText } from './evidence-redaction.js';
 import { posixCommand } from '@stendar/control/contracts/shell-words';
-import { processStat, startChildGroup } from '@stendar/control/resources/process-signal';
+import { groupLeader, processStat } from '@stendar/control/resources/process-signal';
 
 import { waitingOrGone, type ProcessIdentity } from './process-ownership.js';
-import { terminateGroup, terminateOwnedProcess, terminationGraceMs } from './product-command.js';
+import { terminateChild, terminateOwnedProcess, terminationGraceMs } from './product-command.js';
 
 const maximumStreamBytes = 1_048_576;
 const minimumTypedSecretLength = 16;
@@ -67,15 +67,14 @@ export async function driveTerminal(options: {
   const promptTimeoutMs = options.promptTimeoutMs ?? defaultPromptTimeoutMs;
   const exitTimeoutMs = options.exitTimeoutMs ?? promptTimeoutMs;
   const shellCommand = `printf '%s\\n' "$$" >&4; exec ${posixCommand([options.command, ...options.args])} 1>&3 3>&- 4>&-`;
-  const group = startChildGroup((mark) =>
+  const child = groupLeader(
     spawn(options.scriptCommand, ['-q', '-e', '-c', shellCommand, '/dev/null'], {
       cwd: options.cwd,
-      env: { ...options.env, SHELL: '/bin/sh', ...mark },
+      env: { ...options.env, SHELL: '/bin/sh' },
       stdio: ['pipe', 'pipe', 'pipe', 'pipe', 'pipe'],
       detached: true,
     }),
   );
-  const { child } = group;
   let terminal = '';
   let terminalBytes = 0;
   const stdout: Buffer[] = [];
@@ -101,13 +100,9 @@ export async function driveTerminal(options: {
   const terminateOwnedCommand = () => {
     if (ownedCommand === undefined) return;
     stops.push(
-      terminateOwnedProcess(
-        ownedCommand,
-        ownedCommandLeadsGroup ? group.mark : undefined,
-        (error) => {
-          signalFailure ??= error;
-        },
-      ),
+      terminateOwnedProcess(ownedCommand, { group: ownedCommandLeadsGroup }, (error) => {
+        signalFailure ??= error;
+      }),
     );
   };
   const releaseStreams = () => {
@@ -119,7 +114,7 @@ export async function driveTerminal(options: {
     const first = failure === undefined;
     failure ??= error;
     stops.push(
-      terminateGroup(group, (stopFailure) => {
+      terminateChild(child, (stopFailure) => {
         signalFailure ??= stopFailure;
       }),
     );

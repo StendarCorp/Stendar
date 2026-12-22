@@ -11,11 +11,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import {
-  processRunning,
-  recordProcess,
-  signalProcess,
-} from '@stendar/control/resources/process-signal';
+import { processRunning } from '@stendar/control/resources/process-signal';
 import {
   applyClientConfig,
   checkClientConfig,
@@ -343,52 +339,6 @@ describe('the node host that runs AI client commands', () => {
     expect(JSON.parse(readFileSync(join(home, '.claude.json'), 'utf8'))).toEqual({
       mcpServers: { stendar: { type: 'stdio', ...server, env: {} } },
     });
-  });
-});
-
-describe('a client command that leaves a process Stendar cannot recognize', () => {
-  it('counts the entry the client wrote as written and names the process left running on stderr', async () => {
-    const home = join(root, 'home');
-    const pidFile = join(root, 'left.pid');
-    const warnings: string[] = [];
-    mkdirSync(home);
-    script(
-      join(root, 'bin'),
-      'claude',
-      [
-        '/usr/bin/env -u STENDAR_PROCESS_GROUP /bin/sleep 30 &',
-        `echo $! > '${pidFile}'`,
-        `printf '{"mcpServers":{"%s":{"type":"stdio","command":"%s","args":["%s","%s"],"env":{}}}}' "$5" "$7" "$8" "$9" > "$HOME/.claude.json"`,
-      ].join('\n'),
-    );
-    const host = nodeMcpClientHost({
-      env: { ...isolatedChildEnvironment(), HOME: home, PATH: join(root, 'bin') },
-      windowsMounts: noWindowsMounts,
-      timeoutMs: 200,
-      stderr: { write: (text: string) => warnings.push(text) > 0 },
-    });
-    const plan = planClientConfig({
-      client: 'claude-code',
-      printOnly: false,
-      ssh: false,
-      ownAccount: true,
-      host: 'linux',
-      server: { command: '/opt/stendar/stendar-mcp-stdio', args: ['--credential', 'work'] },
-    });
-
-    const outcome = await applyClientConfig(plan, host);
-
-    const left = recordProcess(Number(readFileSync(pidFile, 'utf8')));
-    expect(left).toBeDefined();
-    if (left !== undefined) signalProcess(left, 'SIGKILL');
-    expect(outcome).toEqual({
-      kind: 'written',
-      change: 'added',
-      via: { kind: 'client-command', program: join(root, 'bin', 'claude') },
-    });
-    expect(warnings).toEqual([
-      matching.stringMatching(new RegExp(`left them running.*\\b${String(left?.pid)}\\b`, 'u')),
-    ]);
   });
 });
 

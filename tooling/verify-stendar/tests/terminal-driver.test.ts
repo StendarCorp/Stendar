@@ -256,20 +256,6 @@ process.stderr.write('Name: ');
 setInterval(() => undefined, 1_000);
 `;
 
-const unrecognizableStdoutHolder = `
-const { spawn } = require('node:child_process');
-const env = { ...process.env };
-delete env.STENDAR_PROCESS_GROUP;
-const holding = "for (const signal of ['SIGTERM', 'SIGHUP']) process.on(signal, () => undefined);"
-  + "require('node:fs').writeFileSync(process.argv[1], String(process.pid)); process.send('holding');"
-  + 'setInterval(() => undefined, 1_000);';
-spawn(process.execPath, ['-e', holding, process.argv[1]], {
-  env,
-  stdio: ['ignore', 'inherit', 'ignore', 'ipc'],
-}).once('message', () => process.stderr.write('Name: '));
-process.stdin.once('data', () => process.exit(0));
-`;
-
 const orphanableCommand = `
 const { renameSync, writeFileSync } = require('node:fs');
 process.on('SIGTERM', () => undefined);
@@ -643,25 +629,6 @@ process.stdin.on('data', () => setInterval(() => undefined, 1_000));
     ).rejects.toThrow('terminal command did not exit within 300 ms of its last step');
     expect(systemNow() - statSync(pidFile).mtimeMs).toBeLessThan(
       300 + 2 * terminationGraceMs + 3_000,
-    );
-    expect(processRunning(Number(readFileSync(pidFile, 'utf8')))).toBe(true);
-  });
-
-  it('settles on its deadline with the reason and what it left running when a process it cannot recognize outlives the command and holds its stdout', async (context) => {
-    requireLane(context, {
-      lane: 'ubuntu-latest',
-      condition: scriptAvailable,
-      reason: scriptReason,
-    });
-    const pidFile = join(temporaryDirectory(), 'holder.pid');
-    recordedFixtures.push({ pidFile });
-    await expect(
-      drive(unrecognizableStdoutHolder, [{ prompt: 'Name: ', input: 'alice', secret: false }], {
-        args: [pidFile],
-        exitTimeoutMs: 300,
-      }),
-    ).rejects.toThrow(
-      /did not exit within 300 ms of its last step.*could not be stopped.*left them running/u,
     );
     expect(processRunning(Number(readFileSync(pidFile, 'utf8')))).toBe(true);
   });
