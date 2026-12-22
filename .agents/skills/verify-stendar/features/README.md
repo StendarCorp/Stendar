@@ -7,6 +7,7 @@ This map lists the user-observable end states that `verify-stendar` proves witho
 - [Installation owner at setup](principal-owner-enrollment.md)
 - [Installation owner after an upgrade](principal-owner-upgrade.md)
 - [Agent credentials that read the owner's view](principal-owner-association.md)
+- [Agent credentials with an unrestricted owner association](principal-owner-unrestricted.md)
 - [Human request decisions](request-decision.md)
 - [Unavailable capability families](unavailable-capabilities.md)
 - [Local audit integrity](audit-evidence.md)
