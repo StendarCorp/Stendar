@@ -2233,6 +2233,30 @@ describe('exchange interpretation of a not-found lookup followed by other eviden
       expect(interpret(exactTen, evidence, facts).status).toBe('working');
     },
   );
+
+  it.each(orderings)(
+    'a working order beside a tied not-found lookup is working again after a newer acceptance or partial fill, under $facts.ordering ordering',
+    ({ facts, at }) => {
+      const evidence = [
+        at('submission_accepted', 1, acceptance),
+        at('order_status', 3, {
+          orderRef: 'v-1',
+          status: 'working',
+          filledQuantity: '0',
+          remainingQuantity: '10',
+        }),
+        at('lookup_not_found', 3, { acceptanceClosed: true }),
+      ];
+
+      expectUnresolvedOpenOrder(interpret(exactTen, evidence, facts));
+      for (const newer of [
+        at('submission_accepted', 4, acceptance),
+        at('fill', 4, { ...wholeFill, quantity: '6' }),
+      ]) {
+        expect(interpret(exactTen, [...evidence, newer], facts).status).toBe('working');
+      }
+    },
+  );
 });
 
 describe('exchange interpretation of provider timestamps below one millisecond', () => {
