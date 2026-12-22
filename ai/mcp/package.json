@@ -32,7 +32,7 @@
     }
   },
   "scripts": {
-    "build": "tsc && node scripts/write-tool-listing.ts",
+    "build": "tsc && tsx scripts/write-tool-listing.ts",
     "test": "vitest run",
     "typecheck": "tsc -p tests/tsconfig.json",
     "clean": "rm -rf dist coverage"
@@ -50,6 +50,7 @@
   "devDependencies": {
     "@stendar/typescript-config": "workspace:*",
     "@types/node": "26.6.11",
+    "tsx": "^4.22.4",
     "typescript": "catalog:",
     "vitest": "catalog:"
   },
