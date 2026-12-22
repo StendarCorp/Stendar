@@ -25,10 +25,12 @@ import {
   readDaemonRunRecord,
   readHostBootIdentity,
   readProcessStartTime,
+  publicRunState,
   reportDaemonRun,
   runtimeLockMarkerPath,
   type DaemonEndpointObservation,
   type DaemonRunHost,
+  type DaemonRunReport,
   type DaemonRunState,
   systemRuntimeLocked,
   resolveRunningInstallationLayout,
@@ -925,26 +927,28 @@ interface UnreachableRuntime {
   readonly host: MCPServerHost;
 }
 
-const runStateGiven = (
+const daemonRunGiven = (
   runtime: UnreachableRuntime,
   endpoint: DaemonEndpointObservation,
-): DaemonRunState =>
+): DaemonRunReport =>
   reportDaemonRun({
     record: readDaemonRunRecord(runtime.stateDirectory),
     endpoint,
     host: runtime.host,
     runtimeLocked: () => ownRuntimeLockMarker(runtimeLockMarkerPath(runtime.socketPath)),
-  }).runState;
+  });
 
 const runtimeUnreachable = (
   error: ClientProtocolTransportNotSent | ClientProtocolTransportUncertain,
   runtime: UnreachableRuntime,
 ): Failure => {
-  const runState = runStateGiven(
-    runtime,
-    nothingListensAt(runtime.socketPath, error)
-      ? { kind: 'absent' }
-      : { kind: 'unknown', detail: error.message },
+  const { runState } = publicRunState(
+    daemonRunGiven(
+      runtime,
+      nothingListensAt(runtime.socketPath, error)
+        ? { kind: 'absent' }
+        : { kind: 'unknown', detail: error.message },
+    ),
   );
   const wsl = isWsl({ platform: runtime.platform, kernelRelease: runtime.host.kernelRelease() });
   return blocked(
@@ -1636,8 +1640,11 @@ const withRuntime = async <T>(
     host: config.host ?? defaultHost,
   };
   const beforeContact = { kind: 'unknown', detail: 'the daemon socket was not checked' } as const;
-  if (layout.profile !== 'system' && runStateGiven(runtime, beforeContact) === 'locked') {
-    return blocked({ code: 'runtime_locked', retryable: false }, DAEMON_UNLOCK_STEP);
+  if (layout.profile !== 'system') {
+    const daemon = daemonRunGiven(runtime, beforeContact);
+    if (daemon.kind === 'runs' && daemon.runState === 'locked') {
+      return blocked({ code: 'runtime_locked', retryable: false }, DAEMON_UNLOCK_STEP);
+    }
   }
   const credential = await readAgentCredential({
     configDirectory: agentConfigDirectory({

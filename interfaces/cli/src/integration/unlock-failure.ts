@@ -1,5 +1,8 @@
 import type { AfterFailedRelock } from './daemon-launch.js';
 
+export const unlockRunStateUnknown = (detail: string): string =>
+  `Stendar could not tell whether a daemon runs: ${detail}. Nothing was unlocked. Run \`stendar doctor\` for the next step.`;
+
 export const unlockFailedStopped = (
   failed: { readonly relockDetail: string } & AfterFailedRelock,
 ): string => {

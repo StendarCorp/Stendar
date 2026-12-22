@@ -86,6 +86,7 @@ import {
 } from './release-install.js';
 import { unpackedRelease } from './release-stamp.js';
 import { readUnlockPassphrase } from './unlock-passphrase.js';
+import { unlockRunStateUnknown } from './unlock-failure.js';
 
 const SYSTEMD_MINIMUM_VERSION = 251;
 const credentialsExitStatus = 243;
@@ -671,17 +672,37 @@ const reportedServiceStates = [
   'deactivating',
 ] as const;
 
-export type SystemServiceState = (typeof reportedServiceStates)[number] | 'unknown';
+type ServiceState = (typeof reportedServiceStates)[number] | 'unknown';
 
-type ServiceState = SystemServiceState;
+export type SystemServiceRun =
+  | { readonly kind: 'runs'; readonly service: 'active' }
+  | { readonly kind: 'does-not-run'; readonly service: 'inactive' | 'failed' }
+  | { readonly kind: 'unknown'; readonly reported: 'activating' | 'deactivating' | 'unknown' };
 
 const reportedServiceState = (state: string): ServiceState =>
   reportedServiceStates.find((reported) => reported === state) ?? 'unknown';
 
-export const systemServiceState = async (host: SystemHost): Promise<ServiceState> => {
+const systemServiceState = async (host: SystemHost): Promise<ServiceState> => {
   const outcome = await host.run('systemctl', ['is-active', SYSTEM_INSTALLATION.unitName]);
   return reportedServiceState(outcome.stdout.trim());
 };
+
+const serviceRunOf = (state: ServiceState): SystemServiceRun => {
+  switch (state) {
+    case 'active':
+      return { kind: 'runs', service: state };
+    case 'inactive':
+    case 'failed':
+      return { kind: 'does-not-run', service: state };
+    case 'activating':
+    case 'deactivating':
+    case 'unknown':
+      return { kind: 'unknown', reported: state };
+  }
+};
+
+export const systemServiceRun = async (host: SystemHost): Promise<SystemServiceRun> =>
+  serviceRunOf(await systemServiceState(host));
 
 const serviceRuns = (state: ServiceState): boolean =>
   state === 'active' || state === 'activating' || state === 'deactivating';
@@ -1019,12 +1040,24 @@ export const unlockSystemDaemon = async (runtime: IntegrationRuntime): Promise<v
     });
     return;
   }
-  if (serviceRuns(await systemServiceState(host)) && !systemRuntimeLockedOn(host.paths)) {
-    reportResult(runtime, integrationExitCodes.success, {
-      kind: 'system-already-running',
-      locked: false,
-    });
-    return;
+  const service = await systemServiceRun(host);
+  if (!systemRuntimeLockedOn(host.paths)) {
+    if (service.kind === 'runs') {
+      reportResult(runtime, integrationExitCodes.success, {
+        kind: 'system-already-running',
+        locked: false,
+      });
+      return;
+    }
+    if (service.kind === 'unknown') {
+      reportCommandFailure(
+        runtime,
+        integrationExitCodes.protocolError,
+        unlockRunStateUnknown(`systemd reports the Stendar service as ${service.reported}`),
+        { failureCode: 'run_state_unknown' },
+      );
+      return;
+    }
   }
   const read = await Effect.runPromise(
     readUnlockPassphrase({
@@ -1392,15 +1425,31 @@ export const installationProfileOf = (
 
 export const reportSystemDaemonStatus = async (runtime: IntegrationRuntime): Promise<void> => {
   const host = systemHostOf(runtime);
-  const state = await systemServiceState(host);
-  reportResult(
-    runtime,
-    state === 'unknown' ? integrationExitCodes.protocolError : integrationExitCodes.success,
-    {
-      kind: 'daemon-status',
-      profile: 'system',
-      service: state,
-      locked: serviceRuns(state) && systemRuntimeLockedOn(host.paths),
-    },
-  );
+  const service = await systemServiceRun(host);
+  const lockHeld = systemRuntimeLockedOn(host.paths);
+  const status = { kind: 'daemon-status', profile: 'system' } as const;
+  switch (service.kind) {
+    case 'runs':
+      reportResult(runtime, integrationExitCodes.success, {
+        ...status,
+        service: service.service,
+        locked: lockHeld,
+      });
+      return;
+    case 'does-not-run':
+      reportResult(runtime, integrationExitCodes.success, {
+        ...status,
+        service: service.service,
+        locked: false,
+      });
+      return;
+    case 'unknown':
+      reportResult(
+        runtime,
+        service.reported === 'unknown'
+          ? integrationExitCodes.protocolError
+          : integrationExitCodes.success,
+        { ...status, service: service.reported, ...(lockHeld ? { locked: true } : {}) },
+      );
+  }
 };

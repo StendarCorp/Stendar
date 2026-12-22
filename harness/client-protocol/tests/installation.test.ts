@@ -38,6 +38,7 @@ import {
   ownRuntimeLockMarker,
   recordEncryptedFileCustody,
   requestAdmission,
+  publicRunState,
   reportDaemonRun,
   requireSystemEndpointOwner,
   runtimeLockMarkerPath,
@@ -652,12 +653,14 @@ describe('daemon run state', () => {
 
     const states = records.map(
       (record) =>
-        reportDaemonRun({
-          record,
-          endpoint: { kind: 'responding' },
-          host: restartedHost,
-          runtimeLocked: () => true,
-        }).runState,
+        publicRunState(
+          reportDaemonRun({
+            record,
+            endpoint: { kind: 'responding' },
+            host: restartedHost,
+            runtimeLocked: () => true,
+          }),
+        ).runState,
     );
 
     expect(states).toEqual(['running', 'running', 'running', 'running', 'running']);
@@ -686,20 +689,24 @@ describe('daemon run state', () => {
     };
 
     expect(
-      reportDaemonRun({
-        record,
-        endpoint: { kind: 'absent' },
-        host: sameBoot,
-        runtimeLocked: () => true,
-      }).runState,
+      publicRunState(
+        reportDaemonRun({
+          record,
+          endpoint: { kind: 'absent' },
+          host: sameBoot,
+          runtimeLocked: () => true,
+        }),
+      ).runState,
     ).toBe('failed_to_start');
     expect(
-      reportDaemonRun({
-        record,
-        endpoint: { kind: 'absent' },
-        host: laterBoot,
-        runtimeLocked: () => true,
-      }).runState,
+      publicRunState(
+        reportDaemonRun({
+          record,
+          endpoint: { kind: 'absent' },
+          host: laterBoot,
+          runtimeLocked: () => true,
+        }),
+      ).runState,
     ).toBe('not_started_since_restart');
   });
 
@@ -714,8 +721,14 @@ describe('daemon run state', () => {
       record: recordedRun({ kind: 'started' }),
     };
     const stateOf = (host: DaemonRunHost, locked: boolean) =>
-      reportDaemonRun({ record, endpoint: { kind: 'absent' }, host, runtimeLocked: () => locked })
-        .runState;
+      publicRunState(
+        reportDaemonRun({
+          record,
+          endpoint: { kind: 'absent' },
+          host,
+          runtimeLocked: () => locked,
+        }),
+      ).runState;
 
     expect(stateOf(recordedProcessRuns, true)).toBe('locked');
     expect(stateOf(recordedProcessRuns, false)).toBe('not_responding');

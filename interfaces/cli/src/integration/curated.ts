@@ -4,7 +4,7 @@ import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import type { Command } from 'commander';
 import { WaitRequestSchema } from '@stendar/client-protocol';
-import { daemonLogPath } from '@stendar/client-protocol/installation';
+import { daemonLogPath, publicRunState } from '@stendar/client-protocol/installation';
 import {
   encodePassphrase,
   IDENTITY_SELF_READ_OPERATION,
@@ -116,7 +116,7 @@ import {
   type StartLockReleaseFailed,
   type StartLockUnavailable,
 } from './daemon-launch.js';
-import { unlockFailedStopped } from './unlock-failure.js';
+import { unlockFailedStopped, unlockRunStateUnknown } from './unlock-failure.js';
 import { invalidUnlockDescriptorMessage, readUnlockPassphrase } from './unlock-passphrase.js';
 import { registerDiagnosticsCommands } from './diagnostics.js';
 import { describeMountRefusal, hostFactsOf, windowsMountedLocations } from './host-platform.js';
@@ -973,9 +973,6 @@ const unlockNotResponding =
 
 const unlockRecordUnreadable =
   'The daemon run record cannot be read, so nothing was unlocked. Run `stendar doctor` for the next step.';
-
-const unlockRunStateUnknown = (detail: string): string =>
-  `Stendar could not tell whether a daemon runs: ${detail}. Nothing was unlocked. Run \`stendar doctor\` for the next step.`;
 
 const daemonLogAdvice = (runtime: IntegrationRuntime): string => {
   const layout = installationLayoutOf(runtime);
@@ -1924,12 +1921,10 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
     });
     reportResult(
       runtime,
-      report.runState === 'record_unreadable' || report.runState === 'unknown'
-        ? integrationExitCodes.protocolError
-        : integrationExitCodes.success,
-      { kind: 'daemon-status', ...report },
+      report.kind === 'unknown' ? integrationExitCodes.protocolError : integrationExitCodes.success,
+      { kind: 'daemon-status', ...publicRunState(report), bootIdentity: report.bootIdentity },
     );
-    if (report.runState === 'locked') {
+    if (report.kind === 'runs' && report.runState === 'locked') {
       runtime.stderr.write(`The daemon is running locked and runs nothing. ${userUnlockStep}\n`);
     }
     if (endpoint.kind === 'unreadable-profile-record') {

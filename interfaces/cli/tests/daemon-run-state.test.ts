@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { Readable, Writable } from 'node:stream';
 import { afterEach, describe, expect, it } from 'vitest';
+import { publicRunState } from '@stendar/client-protocol/installation';
 import cliPackage from '../package.json' with { type: 'json' };
 import { recordedDaemonRun } from '../src/integration/daemon-launch.js';
 import type { HostFacts } from '../src/integration/host-platform.js';
@@ -546,7 +547,7 @@ describe('the run state when looking up the recorded process fails', () => {
 
     const report = recordedDaemonRun(installed, { kind: 'responding' }, host(failingLookup)).report;
 
-    expect(report).toEqual({ runState: 'running', bootIdentity: 'known' });
+    expect(publicRunState(report)).toEqual({ runState: 'running' });
   });
 });
 

@@ -48,9 +48,9 @@ import {
   recordedUnlockSource,
   systemHostOf,
   systemRuntimeLockedOn,
-  systemServiceState,
+  systemServiceRun,
   unlockKeySealing,
-  type SystemServiceState,
+  type SystemServiceRun,
 } from './system-install.js';
 import type { UnlockSource } from './execute.js';
 import { listedCredentials, type ListedCredential } from './listed-credentials.js';
@@ -512,7 +512,7 @@ const phonePageObservation = (
 
 export type InstalledDaemonRun =
   | { readonly kind: 'not_located' }
-  | { readonly kind: 'service'; readonly state: SystemServiceState; readonly locked: boolean }
+  | { readonly kind: 'service'; readonly run: SystemServiceRun; readonly locked: boolean }
   | ({ readonly kind: 'recorded' } & RecordedDaemonRun);
 
 interface HostCheckContext {
@@ -634,13 +634,21 @@ const profileObservation = (
 const profileCheck: HostCheck = (context) =>
   context.layout.kind === 'located' ? [profileObservation(context.layout)] : [];
 
-const serviceCauses: Readonly<Record<SystemServiceState, string>> = {
-  active: 'service_active',
-  activating: 'service_starting',
-  deactivating: 'service_starting',
-  inactive: 'service_inactive',
-  failed: 'service_failed',
-  unknown: 'service_unknown',
+const serviceObservation = (run: SystemServiceRun, locked: boolean): DoctorPartObservation => {
+  switch (run.kind) {
+    case 'runs':
+      return locked
+        ? { cause: 'service_locked', state: 'locked' }
+        : { cause: 'service_active', state: run.service };
+    case 'does-not-run':
+      return run.service === 'failed'
+        ? { cause: 'service_failed', state: run.service }
+        : { cause: 'service_inactive', state: run.service };
+    case 'unknown':
+      return run.reported === 'unknown'
+        ? { cause: 'service_unknown', state: run.reported }
+        : { cause: 'service_starting', state: run.reported };
+  }
 };
 
 const layoutCheck: HostCheck = (context) => {
@@ -703,42 +711,40 @@ const wslChecks: HostCheck = async (context) => {
   ];
 };
 
-const serviceObservations = (run: {
-  readonly state: SystemServiceState;
-  readonly locked: boolean;
-}): DoctorPartObservation[] =>
-  run.state === 'active' && run.locked
-    ? [{ cause: 'service_locked', state: 'locked' }]
-    : [{ cause: serviceCauses[run.state], state: run.state }];
-
 const recordedRunObservations = ({
   record,
   report,
 }: RecordedDaemonRun): DoctorPartObservation[] => {
-  const { runState } = report;
   const failureReason =
     record.kind === 'present' && record.record.end.kind === 'failed_to_start'
       ? record.record.end.reason
       : undefined;
-  if (runState === 'unknown') {
-    const unknownPart = { cause: 'run_state_unknown', state: runState };
-    return failureReason === undefined
-      ? [unknownPart]
-      : [unknownPart, { cause: 'last_start_failed', state: failureReason }];
+  switch (report.kind) {
+    case 'unknown': {
+      if (report.why === 'record_unreadable') return [{ cause: report.why, state: report.why }];
+      const unknownPart = { cause: 'run_state_unknown', state: 'unknown' };
+      return failureReason === undefined
+        ? [unknownPart]
+        : [unknownPart, { cause: 'last_start_failed', state: failureReason }];
+    }
+    case 'runs':
+      return report.runState === 'not_responding' && report.livenessDetail !== undefined
+        ? [{ cause: 'liveness_inconclusive', state: report.runState }]
+        : [{ cause: report.runState, state: report.runState }];
+    case 'does-not-run': {
+      const { runState } = report;
+      const runStatePart = { cause: runState, state: runState };
+      return runState === 'failed_to_start' && failureReason !== undefined
+        ? [runStatePart, { cause: failureReason, state: runState }]
+        : [runStatePart];
+    }
   }
-  if (report.runState === 'not_responding' && report.runStateDetail !== undefined) {
-    return [{ cause: 'liveness_inconclusive', state: runState }];
-  }
-  const runStatePart = { cause: runState, state: runState };
-  return runState === 'failed_to_start' && failureReason !== undefined
-    ? [runStatePart, { cause: failureReason, state: runState }]
-    : [runStatePart];
 };
 
 const runStateCheck: HostCheck = ({ run }) => {
   switch (run.kind) {
     case 'service':
-      return serviceObservations(run);
+      return [serviceObservation(run.run, run.locked)];
     case 'recorded':
       return recordedRunObservations(run);
     case 'not_located':
@@ -983,8 +989,11 @@ export const installedDaemonRun = async (
     return { kind: 'recorded', ...recordedDaemonRun(layout, endpoint, hostFactsOf(runtime)) };
   }
   const host = systemHostOf(runtime);
-  const state = await systemServiceState(host);
-  return { kind: 'service', state, locked: systemRuntimeLockedOn(host.paths) };
+  return {
+    kind: 'service',
+    run: await systemServiceRun(host),
+    locked: systemRuntimeLockedOn(host.paths),
+  };
 };
 
 export const doctorHostParts = async (

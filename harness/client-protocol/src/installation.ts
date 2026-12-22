@@ -345,12 +345,25 @@ export interface DaemonRunHost {
   readonly processStartTime: (pid: number) => string | undefined;
 }
 
-export type KnownDaemonRunState = Exclude<DaemonRunState, 'unknown'>;
+export type NoProcessRunState = Extract<
+  DaemonRunState,
+  | 'never_started'
+  | 'stopped'
+  | 'failed_to_start'
+  | 'exited_unexpectedly'
+  | 'not_started_since_restart'
+>;
 
 type DaemonRunFinding =
-  | { readonly runState: Exclude<KnownDaemonRunState, 'not_responding'> }
-  | { readonly runState: 'not_responding'; readonly runStateDetail?: string }
-  | { readonly runState: 'unknown'; readonly runStateDetail: string };
+  | { readonly kind: 'runs'; readonly runState: 'running' | 'locked' }
+  | {
+      readonly kind: 'runs';
+      readonly runState: 'not_responding';
+      readonly livenessDetail?: string;
+    }
+  | { readonly kind: 'does-not-run'; readonly runState: NoProcessRunState }
+  | { readonly kind: 'unknown'; readonly why: 'record_unreadable' }
+  | { readonly kind: 'unknown'; readonly why: 'inconclusive'; readonly detail: string };
 
 export type DaemonRunReport = DaemonRunFinding & {
   readonly bootIdentity: HostBootIdentity['kind'];
@@ -674,10 +687,9 @@ export const recordedDaemonIsRunning = (
   host.processStartTime(record.pid) === record.startTimeTicks;
 
 export type RecordedDaemonProcess =
-  | { readonly kind: 'none' }
-  | { readonly kind: 'runs'; readonly pid: number }
-  | { readonly kind: 'outlived-end'; readonly pid: number }
-  | { readonly kind: 'unconfirmed'; readonly detail: string };
+  | { readonly kind: 'runs' }
+  | { readonly kind: 'does-not-run' }
+  | { readonly kind: 'unknown'; readonly detail: string };
 
 const currentBootOf = (host: DaemonRunHost): HostBootIdentity => {
   try {
@@ -697,19 +709,26 @@ export const recordedDaemonProcess = (
   record: DaemonRunRecord,
   host: DaemonRunHost,
 ): RecordedDaemonProcess => {
-  if (!('pid' in record) || bootChanged(record.boot, currentBootOf(host))) return { kind: 'none' };
+  if (!('pid' in record) || bootChanged(record.boot, currentBootOf(host))) {
+    return { kind: 'does-not-run' };
+  }
   const { pid } = record;
   try {
     const startTime = host.processStartTime(pid);
     if (startTime === record.startTimeTicks) {
-      return { kind: record.end.kind === 'started' ? 'runs' : 'outlived-end', pid };
+      return record.end.kind === 'started'
+        ? { kind: 'runs' }
+        : {
+            kind: 'unknown',
+            detail: `daemon process ${String(pid)} from the last ${record.end.kind === 'stopped' ? 'stopped daemon' : 'failed start'} has not exited`,
+          };
     }
-    if (startTime !== undefined || !processMayRun(pid)) return { kind: 'none' };
+    if (startTime !== undefined || !processMayRun(pid)) return { kind: 'does-not-run' };
   } catch (cause) {
-    return { kind: 'unconfirmed', detail: failedLookupDetail(cause) };
+    return { kind: 'unknown', detail: failedLookupDetail(cause) };
   }
   return {
-    kind: 'unconfirmed',
+    kind: 'unknown',
     detail: `the process table could not show whether daemon process ${String(pid)} from the run record still runs`,
   };
 };
@@ -721,51 +740,21 @@ const recordedRunState = (input: {
   readonly runtimeLocked: () => boolean;
 }): DaemonRunFinding => {
   const { record, currentBoot } = input;
-  if (record.end.kind === 'stopped') return { runState: 'stopped' };
-  if (bootChanged(record.boot, currentBoot)) return { runState: 'not_started_since_restart' };
+  if (record.end.kind === 'stopped') return { kind: 'does-not-run', runState: 'stopped' };
+  if (bootChanged(record.boot, currentBoot)) {
+    return { kind: 'does-not-run', runState: 'not_started_since_restart' };
+  }
   const recorded = recordedDaemonProcess(record, input.host);
   switch (recorded.kind) {
-    case 'none':
+    case 'does-not-run':
       return {
+        kind: 'does-not-run',
         runState: record.end.kind === 'failed_to_start' ? 'failed_to_start' : 'exited_unexpectedly',
       };
-    case 'outlived-end':
-      return {
-        runState: 'unknown',
-        runStateDetail: `daemon process ${String(recorded.pid)} from the last failed start has not exited`,
-      };
     case 'runs':
-      return { runState: input.runtimeLocked() ? 'locked' : 'not_responding' };
-    case 'unconfirmed':
-      return { runState: 'unknown', runStateDetail: recorded.detail };
-  }
-};
-
-export type NoProcessRunState = Extract<
-  DaemonRunState,
-  | 'never_started'
-  | 'stopped'
-  | 'failed_to_start'
-  | 'exited_unexpectedly'
-  | 'not_started_since_restart'
->;
-
-export const showsNoProcess = (runState: DaemonRunState): runState is NoProcessRunState => {
-  switch (runState) {
-    case 'never_started':
-    case 'stopped':
-    case 'failed_to_start':
-    case 'exited_unexpectedly':
-    case 'not_started_since_restart':
-      return true;
-    case 'running':
-    case 'locked':
-    case 'not_responding':
-    case 'record_unreadable':
+      return { kind: 'runs', runState: input.runtimeLocked() ? 'locked' : 'not_responding' };
     case 'unknown':
-      return false;
-    default:
-      return runState satisfies never;
+      return { kind: 'unknown', why: 'inconclusive', detail: recorded.detail };
   }
 };
 
@@ -775,8 +764,8 @@ const unansweredRunState = (input: {
   readonly host: DaemonRunHost;
   readonly runtimeLocked: () => boolean;
 }): DaemonRunFinding => {
-  if (input.record.kind === 'absent') return { runState: 'never_started' };
-  if (input.record.kind === 'unreadable') return { runState: 'record_unreadable' };
+  if (input.record.kind === 'absent') return { kind: 'does-not-run', runState: 'never_started' };
+  if (input.record.kind === 'unreadable') return { kind: 'unknown', why: 'record_unreadable' };
   return recordedRunState({ ...input, record: input.record.record });
 };
 
@@ -793,15 +782,36 @@ export const reportDaemonRun = (input: {
     (input.record.kind !== 'present' || input.record.record.boot.kind === 'known')
       ? 'known'
       : 'unknown';
-  if (endpoint.kind === 'responding') return { runState: 'running', bootIdentity };
+  if (endpoint.kind === 'responding') return { kind: 'runs', runState: 'running', bootIdentity };
   const found = unansweredRunState({ ...recorded, currentBoot });
   if (endpoint.kind === 'absent') return { ...found, bootIdentity };
-  if (showsNoProcess(found.runState)) {
-    return { runState: 'unknown', runStateDetail: endpoint.detail, bootIdentity };
+  switch (found.kind) {
+    case 'does-not-run':
+      return { kind: 'unknown', why: 'inconclusive', detail: endpoint.detail, bootIdentity };
+    case 'runs':
+      return found.runState === 'not_responding'
+        ? { ...found, livenessDetail: endpoint.detail, bootIdentity }
+        : { ...found, bootIdentity };
+    case 'unknown':
+      return { ...found, bootIdentity };
   }
-  return found.runState === 'not_responding'
-    ? { runState: 'not_responding', runStateDetail: endpoint.detail, bootIdentity }
-    : { ...found, bootIdentity };
+};
+
+export const publicRunState = (
+  finding: DaemonRunFinding,
+): { readonly runState: DaemonRunState; readonly runStateDetail?: string } => {
+  switch (finding.kind) {
+    case 'runs':
+      return finding.runState === 'not_responding' && finding.livenessDetail !== undefined
+        ? { runState: finding.runState, runStateDetail: finding.livenessDetail }
+        : { runState: finding.runState };
+    case 'does-not-run':
+      return { runState: finding.runState };
+    case 'unknown':
+      return finding.why === 'record_unreadable'
+        ? { runState: finding.why }
+        : { runState: 'unknown', runStateDetail: finding.detail };
+  }
 };
 
 export const readHostBootIdentity = (): HostBootIdentity => {

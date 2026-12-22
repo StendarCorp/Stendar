@@ -9,7 +9,6 @@ import {
   daemonLogPath,
   previousDaemonLogPath,
   readDaemonLogText,
-  showsNoProcess,
   type DaemonEndpointObservation,
 } from '@stendar/client-protocol/installation';
 import type { DoctorPart } from '@stendar/control/doctor';
@@ -30,7 +29,7 @@ import { hostFactsOf, isWsl } from './host-platform.js';
 import { automationOption, automationRequested } from './login-passphrase.js';
 import { readReleaseStamp, releaseVersionLine } from './release-stamp.js';
 import { withProcessSessionKey } from './session-key.js';
-import { installationLayoutOf, type SystemServiceState } from './system-install.js';
+import { installationLayoutOf } from './system-install.js';
 import { AUDIT_READ_OPERATION } from '@stendar/control/audit';
 
 export interface SupportBundleDependencies {
@@ -365,28 +364,20 @@ const holdsLines = (daemonLog: DaemonLogSection, audit: AuditSection): readonly 
   ...auditLines(audit),
 ];
 
-const serviceReasons: Readonly<Record<SystemServiceState, AuditNotReadReason>> = {
-  active: 'daemon_not_answering',
-  activating: 'daemon_not_answering',
-  deactivating: 'daemon_not_answering',
-  inactive: 'daemon_not_running',
-  failed: 'daemon_not_running',
+const reasonsByRun: Readonly<Record<'runs' | 'does-not-run' | 'unknown', AuditNotReadReason>> = {
+  runs: 'daemon_not_answering',
+  'does-not-run': 'daemon_not_running',
   unknown: 'daemon_state_unknown',
 };
 
-const unansweredReason = (run: InstalledDaemonRun): AuditNotReadReason => {
-  switch (run.kind) {
+const unansweredReason = (installed: InstalledDaemonRun): AuditNotReadReason => {
+  switch (installed.kind) {
     case 'not_located':
       return 'installation_not_located';
     case 'service':
-      return serviceReasons[run.state];
-    case 'recorded': {
-      const { runState } = run.report;
-      if (showsNoProcess(runState)) return 'daemon_not_running';
-      return runState === 'unknown' || runState === 'record_unreadable'
-        ? 'daemon_state_unknown'
-        : 'daemon_not_answering';
-    }
+      return reasonsByRun[installed.run.kind];
+    case 'recorded':
+      return reasonsByRun[installed.report.kind];
   }
 };
 

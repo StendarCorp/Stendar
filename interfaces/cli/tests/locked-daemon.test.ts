@@ -1535,24 +1535,11 @@ describe('stendar daemon unlock on a user profile', () => {
   }, 180_000);
 
   it.each([
-    {
-      attempt: 'the unlocked start',
-      startedIndex: 0,
-      observed: { runState: 'failed_to_start' },
-    },
-    {
-      attempt: 'the locked restart',
-      startedIndex: 1,
-      observed: {
-        runState: 'unknown',
-        runStateDetail: matching.stringMatching(
-          /^daemon process \d+ from the last failed start has not exited$/u,
-        ),
-      },
-    },
+    { attempt: 'the unlocked start', startedIndex: 0 },
+    { attempt: 'the locked restart', startedIndex: 1 },
   ])(
     'sends the person to doctor when it cannot confirm that $attempt has exited',
-    async ({ startedIndex, observed }) => {
+    async ({ startedIndex }) => {
       const installed = await startedAndStopped();
       expect((await startLocked(installed)).code).toBe(0);
       const locked = recordedProcessOf(installed);
@@ -1572,7 +1559,10 @@ describe('stendar daemon unlock on a user profile', () => {
         reason: 'unlock_passphrase_rejected',
         relocked: false,
         relockReason: 'socket_not_private',
-        ...observed,
+        runState: 'unknown',
+        runStateDetail: matching.stringMatching(
+          /^daemon process \d+ from the last failed start has not exited$/u,
+        ),
         nothingRuns: false,
       });
       expect(failed.err).toContain('unlock passphrase rejected');
