@@ -286,6 +286,23 @@ export const enrollmentRequestDeclineContract = {
   lifecycle: durableLifecycle('not-applicable'),
 };
 
+export const acceptsDeclineOf = (
+  requestId: string,
+  answer: {
+    readonly record: { readonly recordId: string };
+    readonly version: { readonly value: number };
+    readonly request: {
+      readonly requestId: string;
+      readonly state: string;
+      readonly version: number;
+    };
+  },
+): boolean =>
+  answer.record.recordId === requestId &&
+  answer.request.requestId === requestId &&
+  answer.request.state === 'declined' &&
+  answer.version.value === answer.request.version;
+
 export const requestOperationScopeSources = [
   enrollmentRequestCreateContract,
   enrollmentRequestReadContract,
@@ -480,15 +497,25 @@ export const createEnrollmentRequestOperations = (dependencies: {
 
   const decline = defineOperation({
     contract: enrollmentRequestDeclineContract,
-    handler: async (input, context) =>
-      requestOutput(
+    handler: async (input, context) => {
+      const output = requestOutput(
         await Effect.runPromise(
           requests.decline({
             ...durable(ENROLLMENT_REQUEST_DECLINE_OPERATION, input, humanOf(context)),
             requestId: input.requestId,
           }),
         ),
-      ),
+      );
+      const parsed = enrollmentRequestDeclineContract.output.safeParse(output);
+      if (
+        parsed.success &&
+        parsed.data.kind === 'accepted' &&
+        !acceptsDeclineOf(input.requestId, parsed.data)
+      ) {
+        throw new TypeError('the decline answer does not describe the declined request');
+      }
+      return output;
+    },
   });
 
   return [create, read, list, withdraw, claim, decline];

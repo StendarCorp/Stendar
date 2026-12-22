@@ -21,7 +21,7 @@ import {
   type WaitRequest,
 } from '@stendar/client-protocol';
 import { createInstallationClient } from '@stendar/client-protocol/installation';
-import type { SpawnDaemon } from './daemon-launch.js';
+import type { SpawnDaemon, SpawnLockedDaemon } from './daemon-launch.js';
 import type { SystemHost } from './system-install.js';
 import { readValidatedStoredHumanId } from './enrolled-human.js';
 import {
@@ -178,6 +178,7 @@ export interface IntegrationRuntime {
   readonly expectedPhonePage?: ExpectedPhonePage;
   readonly fetchPageFile?: PageFileFetch;
   readonly spawnSetupDaemon?: SpawnDaemon;
+  readonly spawnRelockedDaemon?: SpawnLockedDaemon;
   readonly setupDaemonExitWaitMs?: number;
   readonly setupUnlockPassphrase?: () => Buffer;
   readonly systemHost?: SystemHost;

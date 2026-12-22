@@ -103,6 +103,18 @@ const send = (target: number, signal: NodeJS.Signals): SignalOutcome => {
   }
 };
 
+export const processMayRun = (pid: number): boolean => {
+  if (!validPid(pid)) return false;
+  try {
+    process.kill(pid, 0);
+  } catch (cause) {
+    if (errorCode(cause) === 'ESRCH') return false;
+    if (errorCode(cause) !== 'EPERM') throw cause;
+  }
+  const stat = processStat(pid);
+  return stat === undefined || !exitedStates.has(stat.state);
+};
+
 export const recordProcess = (pid: number): RecordedProcess | undefined => {
   const stat = processStat(pid);
   return live(stat) ? { pid, startTime: stat.startTime } : undefined;
