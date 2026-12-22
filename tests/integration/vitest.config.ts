@@ -1,8 +1,10 @@
 import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'vitest/config';
 import { projectsWithBrowserTestsApart } from '../browser-test-group.js';
+import { nameRunningFiles, runningFileNoticeSeconds } from '../running-files.js';
 import { IntegrationSequencer } from './shard-sequencer.js';
-import { ownedForks } from '../test-limits/owned-forks.ts';
+
+const plugins = [nameRunningFiles(runningFileNoticeSeconds)];
 
 export default defineConfig({
   test: {
@@ -10,7 +12,6 @@ export default defineConfig({
     projects: projectsWithBrowserTestsApart(
       'integration',
       {
-        pool: ownedForks(),
         globalSetup: [fileURLToPath(new URL('../isolated-home.ts', import.meta.url))],
         environment: 'node',
         include: [
@@ -29,6 +30,6 @@ export default defineConfig({
         },
       },
       ['tests/integration/browser-warm-up.test.ts', 'tests/integration/chrome-page.test.ts'],
-    ),
+    ).map((project) => ({ ...project, plugins })),
   },
 });

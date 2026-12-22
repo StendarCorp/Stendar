@@ -365,10 +365,9 @@ export function workflowScriptReferences(
   return [...files];
 }
 
-export function workflowScriptInventoryIssues(root: string): string[] {
-  const { protectedPaths } = Schema.decodeUnknownSync(
-    Schema.Struct({ protectedPaths: Schema.Array(Schema.String) }),
-  )(JSON.parse(readFileSync(join(root, 'scripts/security/policy-root.json'), 'utf8')));
+export function workflowScriptReader(
+  root: string,
+): (run: string, workingDirectory: string) => string[] {
   const { scripts, manifestDirectories } = trackedWorkflowFiles(root);
   const packages = workspaceManifests(root);
   const scriptTables = new Map([...packages].map(([path, pkg]) => [path, pkg.scripts]));
@@ -388,20 +387,22 @@ export function workflowScriptInventoryIssues(root: string): string[] {
     return scriptTables.get(directory);
   }
   const planTurbo = turboPlanner(root);
+  return (run, workingDirectory) =>
+    workflowScriptReferences(run, workingDirectory, scripts, packages, planTurbo, scriptsAt);
+}
+
+export function workflowScriptInventoryIssues(root: string): string[] {
+  const { protectedPaths } = Schema.decodeUnknownSync(
+    Schema.Struct({ protectedPaths: Schema.Array(Schema.String) }),
+  )(JSON.parse(readFileSync(join(root, 'scripts/security/policy-root.json'), 'utf8')));
+  const readScripts = workflowScriptReader(root);
   const missing = new Set<string>();
   const unresolved: string[] = [];
   for (const workflow of deriveCiWorkflows(root)) {
     for (const job of workflow.jobs) {
       for (const [index, step] of job.steps.entries()) {
         try {
-          for (const file of workflowScriptReferences(
-            step.run ?? '',
-            step.workingDirectory ?? '.',
-            scripts,
-            packages,
-            planTurbo,
-            scriptsAt,
-          )) {
+          for (const file of readScripts(step.run ?? '', step.workingDirectory ?? '.')) {
             if (!protectedPaths.some((glob) => posix.matchesGlob(file, glob))) missing.add(file);
           }
         } catch (error) {

@@ -11,6 +11,7 @@ import {
   enumerateWorkspacePackages,
   gitTrackedFiles,
 } from '../open-source/check-readiness-classifications.ts';
+import { declaredTestTimeouts } from './declared-test-timeouts.ts';
 
 const scriptPath = fileURLToPath(import.meta.url);
 
@@ -156,51 +157,6 @@ const browserLaunchFinder = (repoRoot: string, trackedFiles: readonly string[]) 
     return found;
   };
   return launches;
-};
-
-const timeoutHolders = new Set([
-  'it',
-  'test',
-  'describe',
-  'suite',
-  'beforeAll',
-  'beforeEach',
-  'afterAll',
-  'afterEach',
-]);
-
-const calledName = (expression: ts.Expression): string | undefined => {
-  if (ts.isIdentifier(expression)) return expression.text;
-  if (ts.isPropertyAccessExpression(expression)) return calledName(expression.expression);
-  if (ts.isCallExpression(expression)) return calledName(expression.expression);
-  return undefined;
-};
-
-const literalMilliseconds = (node: ts.Node): number | undefined =>
-  ts.isNumericLiteral(node) ? Number(node.text.replaceAll('_', '')) : undefined;
-
-const declaredTimeouts = (file: string, source: string): number[] => {
-  const parsed = parseScript(file, source);
-  if (parsed === undefined) return [];
-  const declared: number[] = [];
-  const read = (node: ts.Node): void => {
-    if (ts.isCallExpression(node) && timeoutHolders.has(calledName(node.expression) ?? '')) {
-      for (const argument of node.arguments) {
-        const direct = literalMilliseconds(argument);
-        if (direct !== undefined) declared.push(direct);
-        if (!ts.isObjectLiteralExpression(argument)) continue;
-        for (const property of argument.properties) {
-          if (!ts.isPropertyAssignment(property)) continue;
-          if (property.name.getText(parsed) !== 'timeout') continue;
-          const given = literalMilliseconds(property.initializer);
-          if (given !== undefined) declared.push(given);
-        }
-      }
-    }
-    ts.forEachChild(node, read);
-  };
-  read(parsed);
-  return declared;
 };
 
 const plannedSpecSchema = Schema.Struct({
@@ -349,10 +305,16 @@ export async function browserTestTimeoutIssues({
     if (launchers.length === 0) continue;
     checked += 1;
     for (const launcher of launchers) {
-      for (const declared of declaredTimeouts(
+      const { milliseconds, unread } = declaredTestTimeouts(
         launcher,
         readFileSync(join(repoRoot, launcher), 'utf8'),
-      )) {
+      );
+      for (const expression of unread) {
+        issues.push(
+          `${launcher} launches a browser and declares the timeout ${expression}, which this check cannot read; write it as a number or a constant of the same file.`,
+        );
+      }
+      for (const declared of milliseconds) {
         if (declared < minimumBrowserTestTimeout) {
           issues.push(
             `${launcher} launches a browser and declares a ${declared} ms timeout, under the ${minimumBrowserTestTimeout} ms a cold browser start on a loaded runner needs; raise it.`,

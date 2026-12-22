@@ -3,12 +3,7 @@ import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { describe, expect, inject, it } from 'vitest';
-import setup, {
-  isolatedChildEnvironment,
-  isolateHome,
-  type IsolatedHome,
-} from '../isolated-home.ts';
-import { ownedForksName } from '../test-limits/owned-forks.ts';
+import { isolatedChildEnvironment, isolateHome, type IsolatedHome } from '../isolated-home.ts';
 
 const inside = (pathApi: typeof path, parent: string, child: string): boolean => {
   const relative = pathApi.relative(pathApi.resolve(parent), pathApi.resolve(child));
@@ -149,29 +144,4 @@ describe('the shared test home setup', () => {
       restore();
     }
   });
-
-  it.each([
-    { start: 'its pool does not own its test processes', pool: 'forks', message: 'test.pool' },
-    { start: 'Vitest cannot pass on the home', pool: ownedForksName, message: 'not provided' },
-  ])(
-    'leaves the environment and no temporary home behind when a run cannot start because $start',
-    async ({ pool, message }) => {
-      const before = new Map(Object.entries(process.env));
-      const homes: string[] = [];
-      const project = {
-        config: { pool },
-        vitest: { config: {} },
-        provide: (_name: string, home: IsolatedHome) => {
-          homes.push(home.root);
-          throw new Error('not provided');
-        },
-      };
-
-      await expect(Reflect.apply(setup, undefined, [project])).rejects.toThrow(message);
-
-      expect(new Map(Object.entries(process.env))).toEqual(before);
-      expect(homes.filter((home) => existsSync(home))).toEqual([]);
-      expect(homes).toHaveLength(pool === ownedForksName ? 1 : 0);
-    },
-  );
 });

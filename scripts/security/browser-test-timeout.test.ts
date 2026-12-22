@@ -106,6 +106,7 @@ describe('browser', () => {
     await vi.waitFor(() => open(), { timeout: 1_000 });
   }, 20_000);
   it('opens again', { timeout: 90_000 }, async () => open());
+  it('opens late', async () => open(), minutes(1));
 });
 `,
         'apps/page/vitest.config.ts': config(bothTimeouts),
@@ -113,6 +114,7 @@ describe('browser', () => {
     );
 
     expect(issues).toEqual([
+      'apps/page/tests/browser.test.ts launches a browser and declares the timeout minutes(1), which this check cannot read; write it as a number or a constant of the same file.',
       `apps/page/tests/browser.test.ts launches a browser and declares a 5000 ms timeout, under the ${minimumBrowserTestTimeout} ms a cold browser start on a loaded runner needs; raise it.`,
       `apps/page/tests/browser.test.ts launches a browser and declares a 20000 ms timeout, under the ${minimumBrowserTestTimeout} ms a cold browser start on a loaded runner needs; raise it.`,
     ]);

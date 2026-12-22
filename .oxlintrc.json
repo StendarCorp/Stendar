@@ -1173,12 +1173,8 @@
                 "reason": "polls a built daemon process or bounds it with a kill timer"
               },
               {
-                "path": "tests/integration/test-limits.test.ts",
-                "reason": "keeps a whole nested test run stopped by a signal for longer than the quiet time its files are allowed"
-              },
-              {
-                "path": "tests/test-limits/owned-forks.ts",
-                "reason": "checks on an interval, from outside each test process, whether its file still makes progress, and bounds the cleanup after stopping one"
+                "path": "tests/running-files.ts",
+                "reason": "prints which test files are still running after a set time, and neither ends nor fails a test"
               },
               {
                 "path": "tooling/verification-venue/tests/entrypoint.test.ts",

@@ -1,11 +1,6 @@
 import { createRequire, registerHooks, syncBuiltinESMExports } from 'node:module';
 import {
   testClockPreload,
-  joinTestProcesses,
-  lastTestProcess,
-  testProcessesOf,
-  testProcessKey,
-  testProcessVariable,
   withTestClock,
   withoutTestClock,
   anchorTestClock,
@@ -29,46 +24,31 @@ export const systemNow = (): number => {
   return typeof now === 'number' ? now : Date.now();
 };
 
-let inheritedTestProcesses: string | undefined;
-
 const withClockPairs = (pairs: readonly unknown[]): readonly unknown[] => {
   const nodeOptionsPair = 'NODE_OPTIONS=';
-  const carriedPairs = [nodeOptionsPair, `${testProcessVariable}=`];
   const current = pairs.find(
     (pair): pair is string => typeof pair === 'string' && pair.startsWith(nodeOptionsPair),
   );
   return [
-    ...pairs.filter(
-      (pair) => typeof pair !== 'string' || !carriedPairs.some((name) => pair.startsWith(name)),
-    ),
+    ...pairs.filter((pair) => pair !== current),
     `${nodeOptionsPair}${withTestClock(current?.slice(nodeOptionsPair.length))}`,
-    ...Object.entries(
-      joinTestProcesses(
-        inheritedTestProcesses,
-        ...testProcessesOf(pairs.filter((pair) => typeof pair === 'string')),
-      ),
-    ).map(([name, processes]) => `${name}=${processes}`),
   ];
 };
 
 const clockEnvironment = (env: object): Record<string, unknown> => {
   const nodeOptions: unknown = Reflect.get(env, 'NODE_OPTIONS');
-  const given: unknown = Reflect.get(env, testProcessVariable);
   return {
     ...env,
-    ...joinTestProcesses(inheritedTestProcesses, typeof given === 'string' ? given : undefined),
     NODE_OPTIONS: withTestClock(typeof nodeOptions === 'string' ? nodeOptions : undefined),
   };
 };
 
 const withClockInProcessEnvironment = <Result>(run: () => Result): Result => {
-  const restoreClock = anchorTestClock(process.env);
-  Object.assign(process.env, joinTestProcesses(inheritedTestProcesses));
+  const restore = anchorTestClock(process.env);
   try {
     return run();
   } finally {
-    delete process.env[testProcessVariable];
-    restoreClock();
+    restore();
   }
 };
 
@@ -134,7 +114,6 @@ const shiftedDate = (offset: number): DateConstructor => {
       if (property === systemNowKey) return realNow;
       if (property === offsetKey) return offset;
       if (property === nodeArgumentsKey) return nodeArguments;
-      if (property === testProcessKey) return lastTestProcess(inheritedTestProcesses);
       return Reflect.get(target, property, receiver);
     },
   });
@@ -273,8 +252,6 @@ export const installTestClock = (): void => {
   if (testClockOffset() !== undefined) return;
   globalThis.Date = shiftedDate(testClockLead);
   carryToChildren();
-  inheritedTestProcesses = process.env[testProcessVariable];
-  delete process.env[testProcessVariable];
   const nodeOptions = withoutTestClock(process.env.NODE_OPTIONS);
   if (nodeOptions === '') {
     delete process.env.NODE_OPTIONS;

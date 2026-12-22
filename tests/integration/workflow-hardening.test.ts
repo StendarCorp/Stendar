@@ -10,7 +10,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join, posix, resolve } from 'node:path';
 
 import { Schema } from 'effect';
 import { load } from 'js-yaml';
@@ -20,6 +20,10 @@ import { MODELLED_PATHS, MODEL_PATHS } from '../../formal/drift.ts';
 import { enumerateWorkspacePackages } from '../../scripts/open-source/check-readiness-classifications.ts';
 import { deriveCiWorkflows, deriveWorkspacePackages } from '../../scripts/ci/repository-facts.ts';
 import { budgetShare } from '../../scripts/ci/job-time-budget.ts';
+import { readIntegrationSelection, rootTestArguments } from '../../scripts/ci/select-scope.ts';
+import { discoverRun } from '../../scripts/security/check-browser-test-timeout.ts';
+import { declaredTestTimeouts } from '../../scripts/security/declared-test-timeouts.ts';
+import { workflowScriptReader } from '../../scripts/security/workflow-script-inventory.ts';
 import { mutatePattern, mutationSlices, sliceSetting } from '../../scripts/ci/mutation/slices.ts';
 import { createTypeScriptImportResolver } from '../../scripts/ci/typescript-import-resolver.ts';
 import {
@@ -30,6 +34,7 @@ import {
 } from '../../scripts/ci/review-policy-fixture.ts';
 import { matching } from '../matchers.js';
 import { isolatedChildEnvironment } from '../isolated-home.js';
+import { runningFileNoticeSeconds } from '../running-files.js';
 
 const root = process.cwd();
 const releaseBuildWorkflow = 'release-build.yml';
@@ -90,6 +95,7 @@ const workflowStep = Schema.Struct({
   env: Schema.optionalKey(mapping),
   with: Schema.optionalKey(mapping),
   'timeout-minutes': Schema.optionalKey(minutes),
+  'working-directory': Schema.optionalKey(Schema.String),
 });
 const optionalWorkflowSteps = Schema.optionalKey(Schema.Array(workflowStep));
 const workflowJobs = Schema.Record(
@@ -216,6 +222,89 @@ function jobsOffStandardRunners(workflows: readonly CiWorkflow[]): string[] {
     ),
   );
 }
+
+const rootTestConfig = 'tests/integration/vitest.config.ts';
+
+interface RootTestFile {
+  readonly file: string;
+  readonly longestMilliseconds: number;
+  readonly unread: readonly string[];
+}
+
+const rootTestFiles = async (): Promise<RootTestFile[]> => {
+  const { specs } = await discoverRun(root, '.', rootTestConfig);
+  return specs.map(({ file, testTimeout, hookTimeout }) => {
+    const { milliseconds, unread } = declaredTestTimeouts(
+      file,
+      readFileSync(join(root, file), 'utf8'),
+    );
+    return {
+      file,
+      longestMilliseconds: Math.max(testTimeout, hookTimeout, ...milliseconds),
+      unread,
+    };
+  });
+};
+
+const readWorkflowScripts = workflowScriptReader(root);
+
+const filesTheStepRuns = (
+  step: WorkflowStep,
+  files: readonly RootTestFile[],
+): readonly RootTestFile[] => {
+  if (step.run === undefined) return [];
+  if (/select-scope\.ts --root-tests\b/u.test(step.run)) {
+    const args = rootTestArguments({
+      changed: files.map(({ file }) => file),
+      packages: [],
+      selection: readIntegrationSelection(),
+      shard: '1/1',
+    });
+    const excluded = (args ?? []).filter((_, index, all) => all[index - 1] === '--exclude');
+    return files.filter(({ file }) => !excluded.some((glob) => posix.matchesGlob(file, glob)));
+  }
+  const scripts = readWorkflowScripts(step.run, step['working-directory'] ?? '.');
+  if (!scripts.includes(rootTestConfig)) return [];
+  const named = files.filter(({ file }) => scripts.includes(file));
+  return named.length === 0 ? files : named;
+};
+
+const rootTestStepsWithoutFittingLimit = (
+  contents: ReadonlyMap<string, string>,
+  files: readonly RootTestFile[],
+): string[] =>
+  [...contents].flatMap(([path, content]) =>
+    Object.entries(parseWorkflowJobs(content)).flatMap(([name, definition]) =>
+      (definition.steps ?? []).flatMap((step) => {
+        const running = filesTheStepRuns(step, files);
+        if (running.length === 0) return [];
+        const where = `${path} ${name}: ${step.name ?? String(step.run)}`;
+        const limit = step['timeout-minutes'];
+        const jobLimit = definition['timeout-minutes'];
+        if (typeof limit !== 'number' || typeof jobLimit !== 'number')
+          return [`${where} runs root tests without its own timeout-minutes in a job that has one`];
+        const unread = running.flatMap(({ file, unread: expressions }) =>
+          expressions.map(
+            (expression) => `${file} declares a timeout no check can read: ${expression}`,
+          ),
+        );
+        const tooShort = running
+          .filter(({ longestMilliseconds }) => limit * 60_000 <= longestMilliseconds)
+          .map(
+            ({ file, longestMilliseconds }) =>
+              `${where} ends after ${String(limit)} minutes, but ${file} may take ${String(longestMilliseconds / 60_000)}`,
+          );
+        return [
+          ...(limit < jobLimit ? [] : [`${where} may run as long as its job`]),
+          ...(limit * 60 > runningFileNoticeSeconds * 2
+            ? []
+            : [`${where} ends before a stalled file is named`]),
+          ...unread,
+          ...tooShort,
+        ];
+      }),
+    ),
+  );
 
 const installedRunOrder = (steps: readonly WorkflowStep[]) => ({
   build: steps.findIndex((step) =>
@@ -1486,7 +1575,7 @@ describe('workflow security and required CI contracts', () => {
     const integration = steps.findIndex(
       (step) =>
         step.run ===
-        'corepack pnpm turbo run test:integration --only -- --shard=${{ matrix.shard }}/${{ strategy.job-total }}',
+        'corepack pnpm turbo run test:integration --only --log-order=stream --log-prefix=none -- --shard=${{ matrix.shard }}/${{ strategy.job-total }}',
     );
 
     expect(build).toBeGreaterThanOrEqual(0);
@@ -1498,6 +1587,58 @@ describe('workflow security and required CI contracts', () => {
     expect(job(ci, 'build-test')).not.toContain('test:integration');
     expect(job(ci, 'build-test')).toContain('corepack pnpm check:test-discovery');
     expect(ci).toContain('.agents/skills/verify-stendar/helpers/verify-stendar.sh');
+  });
+
+  it('ends each step that runs root tests before its job does, and after the longest time a test in it may take', async () => {
+    const files = await rootTestFiles();
+    const limited = (run: string, step: number, job = 30) =>
+      rootTestStepsWithoutFittingLimit(
+        new Map([
+          [
+            'ci.yml',
+            JSON.stringify({
+              jobs: {
+                tests: {
+                  'timeout-minutes': job,
+                  steps: [
+                    { name: 'Test', run, ...(step === 0 ? {} : { 'timeout-minutes': step }) },
+                  ],
+                },
+              },
+            }),
+          ],
+        ]),
+        files,
+      );
+    const everyFile = 'corepack pnpm turbo run test:integration --only -- --shard=1/12';
+    const contracts = 'node scripts/ci/select-scope.ts --root-tests 1/3';
+    const oneFile = `corepack pnpm exec vitest run --config ${rootTestConfig} tests/integration/docs-telemetry.test.ts`;
+
+    expect(rootTestStepsWithoutFittingLimit(workflows(), files)).toEqual([]);
+    expect(limited(everyFile, 21)).toEqual([]);
+    expect(limited(everyFile, 20)).toEqual([
+      'ci.yml tests: Test ends after 20 minutes, but tests/integration/squashed-tree.test.ts may take 20',
+    ]);
+    expect(limited(contracts, 5)).toEqual([]);
+    expect(limited(contracts, 4)).toEqual([
+      'ci.yml tests: Test ends before a stalled file is named',
+      'ci.yml tests: Test ends after 4 minutes, but tests/integration/workflow-hardening.test.ts may take 4',
+    ]);
+    expect(limited(oneFile, 5)).toEqual([]);
+    expect(limited(oneFile, 5, 5)).toEqual(['ci.yml tests: Test may run as long as its job']);
+    for (const run of [
+      everyFile,
+      contracts,
+      oneFile,
+      'corepack pnpm test:security',
+      'if [[ "$selected" == true ]]; then corepack pnpm test:docs-contracts; fi',
+    ])
+      expect(limited(run, 0)).toEqual([
+        'ci.yml tests: Test runs root tests without its own timeout-minutes in a job that has one',
+      ]);
+    expect(limited('corepack pnpm turbo test --concurrency=2 --filter=@stendar/core', 0)).toEqual(
+      [],
+    );
   });
 
   it("pins Node from .nvmrc before any step runs a TypeScript script with node, because a runner's default Node may not strip types", () => {

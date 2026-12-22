@@ -7,7 +7,6 @@ const estimatedSeconds = new Map<string, number>([
   ['built-process-lifecycle', 80],
   ['connection-lifecycle-faults', 80],
   ['verify-change-checks', 75],
-  ['test-limits', 75],
   ['coinbase-exchange-recovery', 70],
   ['coinbase-exchange-disclosure', 70],
   ['connection-lifecycle-disclosure', 70],
