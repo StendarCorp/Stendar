@@ -1,9 +1,9 @@
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { onTestFinished } from 'vitest';
+import { afterAll, onTestFinished } from 'vitest';
 import { isolatedChildEnvironment } from '../../tests/isolated-home.ts';
 import { systemNow } from '../../tests/test-clock.ts';
 import { emergencyPolicyFiles } from './emergency-review.ts';
@@ -28,6 +28,18 @@ export const judgeWorkflow = '.github/workflows/review-policy.yml';
 const emergencyHistory =
   'actions/workflows/emergency-review.yml/runs?event=workflow_dispatch&per_page=100';
 
+type PlannedHistory = {
+  readonly directory: string;
+  readonly original: string;
+  readonly reviewed: string;
+  readonly base: string;
+  readonly head: string;
+};
+
+const shared = mkdtempSync(join(tmpdir(), 'review-policy-shared-'));
+afterAll(() => rmSync(shared, { recursive: true, force: true }));
+const plannedHistories = new Map<string, PlannedHistory>();
+
 export function reviewPolicyFixture({ fix = false, dual = false } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'review-policy-'));
   onTestFinished(() => rmSync(root, { recursive: true, force: true }));
@@ -45,45 +57,52 @@ export function reviewPolicyFixture({ fix = false, dual = false } = {}) {
     return git('rev-parse', 'HEAD');
   }
 
-  write(join(repo, 'package.json'), '{"name":"fixture","private":true}');
-  write(join(repo, 'pnpm-workspace.yaml'), "packages:\n  - 'control'\n  - 'docs'\n  - 'notes'\n");
-  for (const name of ['control', 'docs', 'notes'])
-    write(join(repo, name, 'package.json'), `{"name":"@fixture/${name}","private":true}`);
-  write(
-    join(repo, 'scripts/security/policy-root.json'),
-    '{"version":1,"protectedPaths":["scripts/security/**"]}',
-  );
-  write(
-    join(repo, 'scripts/ci/modules.json'),
-    JSON.stringify({
-      modules: [
-        { id: 'docs', roots: ['docs'] },
-        { id: 'notes', roots: ['notes'] },
-        { id: 'control', roots: ['control'], moneyPath: true },
-        { id: 'root', roots: ['package.json', 'pnpm-workspace.yaml', 'scripts', '.github'] },
-      ],
-    }),
-  );
-  for (const path of [...emergencyPolicyFiles, judgeWorkflow])
-    write(join(repo, path), `protected ${path}\n`);
   function enforce(mode: 'advisory' | 'enforced' | (string & {})) {
     write(join(repo, enforcementFile), JSON.stringify({ version: 1, mode }) + '\n');
   }
-  enforce('advisory');
-  git('init', '-q');
-  const original = commit('scripts/ci/review-plan.ts', 'planner');
-  const change = dual
-    ? 'control/src/actions/pay.ts'
-    : fix
-      ? 'docs/src/demo.ts'
-      : 'docs/src/content/docs/reference/demo.md';
-  const reviewed = commit(change, 'change', fix ? 'fix(docs): correct the example' : 'change');
-  git('switch', '--detach', original);
-  const base = commit('notes/formatting.md', 'target');
-  git('switch', '--detach', reviewed);
-  git('merge', '--no-ff', '-m', 'refresh', base);
-  const head = git('rev-parse', 'HEAD');
-  git('switch', '--detach', base);
+  function createHistory() {
+    write(join(repo, 'package.json'), '{"name":"fixture","private":true}');
+    write(join(repo, 'pnpm-workspace.yaml'), "packages:\n  - 'control'\n  - 'docs'\n  - 'notes'\n");
+    for (const name of ['control', 'docs', 'notes'])
+      write(join(repo, name, 'package.json'), `{"name":"@fixture/${name}","private":true}`);
+    write(
+      join(repo, 'scripts/security/policy-root.json'),
+      '{"version":1,"protectedPaths":["scripts/security/**"]}',
+    );
+    write(
+      join(repo, 'scripts/ci/modules.json'),
+      JSON.stringify({
+        modules: [
+          { id: 'docs', roots: ['docs'] },
+          { id: 'notes', roots: ['notes'] },
+          { id: 'control', roots: ['control'], moneyPath: true },
+          { id: 'root', roots: ['package.json', 'pnpm-workspace.yaml', 'scripts', '.github'] },
+        ],
+      }),
+    );
+    for (const path of [...emergencyPolicyFiles, judgeWorkflow])
+      write(join(repo, path), `protected ${path}\n`);
+    enforce('advisory');
+    git('init', '-q');
+    const original = commit('scripts/ci/review-plan.ts', 'planner');
+    const change = dual
+      ? 'control/src/actions/pay.ts'
+      : fix
+        ? 'docs/src/demo.ts'
+        : 'docs/src/content/docs/reference/demo.md';
+    const reviewed = commit(change, 'change', fix ? 'fix(docs): correct the example' : 'change');
+    git('switch', '--detach', original);
+    const base = commit('notes/formatting.md', 'target');
+    git('switch', '--detach', reviewed);
+    git('merge', '--no-ff', '-m', 'refresh', base);
+    const head = git('rev-parse', 'HEAD');
+    git('switch', '--detach', base);
+    return { original, reviewed, base, head };
+  }
+  const variant = JSON.stringify({ fix, dual });
+  const planned = plannedHistories.get(variant);
+  if (planned) cpSync(planned.directory, root, { recursive: true });
+  const { original, reviewed, base, head } = planned ?? createHistory();
 
   const api = (path: string, data: unknown) =>
     write(join(root, path + '.response'), JSON.stringify(data));
@@ -176,8 +195,13 @@ fi
     });
     plan(id, ciBase, ciHead);
   }
-  ci(1, original, reviewed);
-  ci(2, base, head);
+  if (!planned) {
+    ci(1, original, reviewed);
+    ci(2, base, head);
+    const directory = join(shared, String(plannedHistories.size));
+    cpSync(root, directory, { recursive: true });
+    plannedHistories.set(variant, { directory, original, reviewed, base, head });
+  }
   api('commits/main', { sha: base });
   api('collaborators/operator/permission', { permission: 'write' });
   function pullRequestAt(sha: string, extra: Record<string, unknown> = {}) {
@@ -263,7 +287,7 @@ fi
       env: {
         ...isolatedChildEnvironment(),
         PATH: `${root}:${process.env.PATH}`,
-        NODE_COMPILE_CACHE: join(root, 'cache'),
+        NODE_COMPILE_CACHE: join(shared, 'cache'),
         GITHUB_STEP_SUMMARY: summary,
         GITHUB_OUTPUT: output,
         GITHUB_REPOSITORY: 'org/app',

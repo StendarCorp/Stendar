@@ -372,6 +372,36 @@ describe('workflow security and required CI contracts', () => {
     expect(ioc).toContain('corepack pnpm security:ioc');
   });
 
+  it("builds native modules behind Socket Firewall with the job's own Node headers", () => {
+    const install = jobSteps('supply-chain-firewall').find((step) => step.run?.includes('sfw '));
+    assert(install?.run);
+    const scratch = mkdtempSync(join(tmpdir(), 'stendar-firewall-step-'));
+    try {
+      const node = join(scratch, 'node');
+      const firewall = join(scratch, 'firewall');
+      mkdirSync(join(node, 'bin'), { recursive: true });
+      mkdirSync(firewall);
+      writeFileSync(join(node, 'bin/node'), '#!/bin/sh\n', { mode: 0o755 });
+      writeFileSync(
+        join(firewall, 'sfw'),
+        '#!/bin/sh\nprintf "%s\\n" "$npm_config_nodedir" "$*"\nexit 7\n',
+        { mode: 0o755 },
+      );
+      const result = spawnSync('bash', ['-e', '-c', install.run], {
+        cwd: scratch,
+        env: {
+          ...isolatedChildEnvironment(),
+          PATH: [join(node, 'bin'), firewall, process.env.PATH].join(':'),
+        },
+        encoding: 'utf8',
+      });
+      expect(result.stdout).toBe(`${node}\npnpm install --frozen-lockfile\n`);
+      expect(result.status).toBe(7);
+    } finally {
+      rmSync(scratch, { recursive: true, force: true });
+    }
+  });
+
   it('keeps every module the IOC rule tests load free of workspace package imports', () => {
     expect(workflow('supply-chain-ioc.yml')).toMatch(
       /corepack pnpm install --frozen-lockfile --ignore-scripts\n(?:.*\n)*\s+run: corepack pnpm test:security\n/,

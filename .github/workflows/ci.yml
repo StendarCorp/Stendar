@@ -550,7 +550,7 @@ jobs:
           } |
           while IFS= read -r -d '' file; do
             case "$file" in
-              formal/*.tla|formal/configs/*.cfg|formal/conformance/replay.cfg|formal/conformance/traces.json)
+              formal/*.tla|formal/configs/*.cfg|formal/conformance/replay.cfg|formal/conformance/traces.json|formal/conformance/interrupted.cfg|formal/conformance/interrupted.json)
                 entry=$(git ls-tree "$TURBO_SCM_HEAD" -- "$file")
                 [[ $entry =~ ^100(644|755)' blob ' ]] || exit 1
                 git show "$TURBO_SCM_HEAD:$file" > "$drivers/${file#formal/}"
@@ -1184,7 +1184,7 @@ jobs:
           shims: false
 
       - name: Install dependencies through Socket Firewall
-        run: sfw pnpm install --frozen-lockfile
+        run: npm_config_nodedir="$(dirname "$(dirname "$(command -v node)")")" sfw pnpm install --frozen-lockfile
 
       - name: Check the job stayed inside its time budget
         run: node scripts/ci/job-time-budget.ts 20
