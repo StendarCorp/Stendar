@@ -265,6 +265,8 @@ const resumeRefusal = (result: EmergencyResumeOutput, scope: EmergencyScope): st
   switch (result.kind) {
     case 'resumed':
       return null;
+    case 'work_held':
+      return `The stop at scope ${emergencyScopeKey(scope)} is still in force, because Stendar could not cancel all the work it holds. None of that work can start. ${result.unstartedActionIds === null ? 'Stendar could not read which actions are in the way.' : 'The result names the actions in the way.'} Run the resume again to retry.\n`;
     case 'forbidden':
       return missingAuthority('resume', scope);
     case 'not_stopped':

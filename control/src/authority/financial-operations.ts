@@ -65,7 +65,7 @@ import {
   EmergencyScopeSchema,
   EmergencySelfStopOutputSchema,
   EmergencyStopOutputSchema,
-  MAXIMUM_LISTED_CANCELLED_ACTIONS,
+  MAXIMUM_LISTED_ACTIONS,
   type EmergencyCapability,
   type EmergencyScope,
   type EmergencySelfScope,
@@ -627,10 +627,12 @@ export const emergencyResumeContract = {
     emergencyRequestSchema,
     EmergencyResumeOutputSchema,
     ['operation-reference.v1'],
+    2,
   ),
   execution: durableExecution,
   resultOutcomes: outcomesByKind({
     resumed: 'succeeded' as const,
+    work_held: 'refused' as const,
     not_stopped: 'refused' as const,
     forbidden: 'refused' as const,
     unknown: 'refused' as const,
@@ -1447,6 +1449,11 @@ export interface FinancialAuthorityOperationDependencies {
         readonly kind: 'resumed';
         readonly restriction: { readonly id: string; readonly scopeKey: string };
       }
+    | {
+        readonly kind: 'work_held';
+        readonly scopeKey: string;
+        readonly unstartedActionIds: readonly string[] | null;
+      }
     | { readonly kind: 'not_stopped' }
     | { readonly kind: 'idempotency_conflict' }
     | { readonly kind: 'forbidden' }
@@ -1757,8 +1764,7 @@ export const createFinancialAuthorityOperations = (
         kind: result.kind,
         restrictionId: result.restriction.id,
         scopeKey: result.restriction.scopeKey,
-        cancelledActionIds:
-          result.cancelledActionIds?.slice(0, MAXIMUM_LISTED_CANCELLED_ACTIONS) ?? null,
+        cancelledActionIds: result.cancelledActionIds?.slice(0, MAXIMUM_LISTED_ACTIONS) ?? null,
         cancelledActionCount: result.cancelledActionIds?.length ?? null,
         cancellationComplete: result.cancellationComplete,
         replayed: result.replayed,
@@ -1784,6 +1790,13 @@ export const createFinancialAuthorityOperations = (
             kind: result.kind,
             restrictionId: result.restriction.id,
             scopeKey: result.restriction.scopeKey,
+          };
+        case 'work_held':
+          return {
+            kind: result.kind,
+            scopeKey: result.scopeKey,
+            unstartedActionIds: result.unstartedActionIds?.slice(0, MAXIMUM_LISTED_ACTIONS) ?? null,
+            unstartedActionCount: result.unstartedActionIds?.length ?? null,
           };
         case 'idempotency_conflict':
           return { kind: 'rejected' as const, reason: 'idempotency-mismatch' as const };

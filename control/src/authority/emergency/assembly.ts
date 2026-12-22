@@ -202,6 +202,11 @@ export type EmergencyResumeEvent = EmergencyEvent & { readonly event: 'resume' }
 
 export type EmergencyResumeResult =
   | { readonly kind: 'resumed'; readonly restriction: EmergencyResumeEvent }
+  | {
+      readonly kind: 'work_held';
+      readonly scopeKey: string;
+      readonly unstartedActionIds: readonly string[] | null;
+    }
   | { readonly kind: 'not_stopped' }
   | { readonly kind: 'idempotency_conflict' }
   | { readonly kind: 'forbidden' }
@@ -895,6 +900,7 @@ export const resumeScope = (
     readonly idempotency: EmergencyIdempotency;
     readonly recordedAt: string;
     readonly appendAudit: (context: TransactionContext, record: EmergencyResumeAuditRecord) => void;
+    readonly readUnstarted: () => readonly string[] | null;
   },
 ): EmergencyResumeResult => {
   const { access, principal, scope, idempotency } = input;
@@ -928,6 +934,10 @@ export const resumeScope = (
   if (grant === undefined) return { kind: 'forbidden' };
   if (!stoppedNow) {
     return { kind: 'not_stopped' };
+  }
+  const unstartedActionIds = input.readUnstarted();
+  if (unstartedActionIds === null || unstartedActionIds.length > 0) {
+    return { kind: 'work_held', scopeKey, unstartedActionIds };
   }
   const restriction: EmergencyResumeEvent = {
     id: newEmergencyRestrictionId(),

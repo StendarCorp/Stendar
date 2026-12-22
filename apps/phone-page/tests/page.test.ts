@@ -944,12 +944,31 @@ describe('the phone page in headless Chrome', () => {
     await harness.page.waitForText('Stop everything now?');
     await harness.page.click('#stop');
     await harness.page.waitForText(
-      `Stendar is stopped. It cancelled ${String(proposals.length)} actions.`,
+      `Stendar is stopped. No action that was waiting can start. It cancelled ${String(proposals.length)} actions.`,
     );
 
     expect(harness.stendar.stops()).toBe(1);
     expect(await harness.page.text()).toContain('stendar emergency resume');
     await harness.page.waitForText('No proposal waits for your decision.');
+  }, 60_000);
+
+  it('says that waiting work cannot start when a stop cancelled none of it yet', async (context) => {
+    requireLane(context, {
+      lane: 'ubuntu-latest',
+      condition: browserPath !== undefined,
+      reason: noBrowser,
+    });
+    const harness = await setUp();
+    await pairPage(harness);
+    harness.stendar.leaveStoppedWorkWaiting();
+
+    await harness.page.click('#ask-stop');
+    await harness.page.click('#stop');
+    await harness.page.waitForText(
+      'Stendar is stopped. No action that was waiting can start. No action was cancelled.',
+    );
+
+    expect(harness.stendar.stops()).toBe(1);
   }, 60_000);
 
   it('keeps going when the person turns the emergency stop down', async (context) => {
@@ -1004,7 +1023,7 @@ describe('the phone page in headless Chrome', () => {
     await harness.page.click('#ask-stop');
     await harness.page.click('#stop');
     await harness.page.waitForText(
-      'Stendar is stopped. It had already taken this stop, so it cancelled nothing more.',
+      'Stendar is stopped. It had already taken this stop. No action that was waiting can start.',
     );
 
     const stopIds = harness.stendar

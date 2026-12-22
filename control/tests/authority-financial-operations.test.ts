@@ -8,6 +8,11 @@ import {
   financialAuthorityOperationScopeSources,
 } from '@stendar/control/authority/financial-operations';
 
+const durableOperations: ReadonlySet<string> = new Set([
+  'authority.emergency.stop',
+  'authority.emergency.resume',
+]);
+
 const families = {
   'authority.emergency.stop': 'authority',
   'authority.emergency.resume': 'authority',
@@ -71,7 +76,7 @@ describe('financial authority operation contracts', () => {
     for (const contract of financialAuthorityOperationScopeSources) {
       expect(contract, contract.operationId).toMatchObject({
         owner: 'control.authority',
-        contractVersion: contract.operationId === 'authority.emergency.stop' ? 2 : 1,
+        contractVersion: durableOperations.has(contract.operationId) ? 2 : 1,
         capabilityFamily: families[contract.operationId as keyof typeof families],
         compatibility: { kind: 'exact' },
         access: {
@@ -109,9 +114,7 @@ describe('financial authority operation contracts', () => {
 
   it('accept stop and resume durably with an idempotency key while every other operation runs immediately', () => {
     for (const contract of financialAuthorityOperationScopeSources) {
-      const durable =
-        contract.operationId === 'authority.emergency.stop' ||
-        contract.operationId === 'authority.emergency.resume';
+      const durable = durableOperations.has(contract.operationId);
       expect(contract.execution, contract.operationId).toStrictEqual(
         durable
           ? { kind: 'durable', idempotencyKey: 'required', callerRequestId: 'required' }

@@ -491,6 +491,36 @@ describe('stendar emergency stop and resume durability', () => {
     },
   );
 
+  it.each([
+    [
+      [`act_${'1'.repeat(32)}`, `act_${'2'.repeat(32)}`],
+      2,
+      'The result names the actions in the way.',
+    ],
+    [null, null, 'Stendar could not read which actions are in the way.'],
+  ])(
+    'resume says that the stop is still in force when held work is %j, and exits 2',
+    async (unstartedActionIds, unstartedActionCount, inTheWay) => {
+      const held = {
+        kind: 'work_held',
+        scopeKey: 'global',
+        unstartedActionIds,
+        unstartedActionCount,
+      };
+
+      const result = await run(
+        ['emergency', 'resume', '--scope', 'global'],
+        world(() => held).client,
+      );
+
+      expect(result.exitCode).toBe(2);
+      expect(JSON.parse(result.stdout)).toEqual(failureEnvelope(held));
+      expect(result.stderr).toBe(
+        `The stop at scope global is still in force, because Stendar could not cancel all the work it holds. None of that work can start. ${inTheWay} Run the resume again to retry.\n`,
+      );
+    },
+  );
+
   it('resume prints a not_stopped refusal, names the command that lists active stops on stderr, and exits 2', async () => {
     const refused = world(() => ({ kind: 'not_stopped' }));
 

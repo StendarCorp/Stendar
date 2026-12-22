@@ -572,6 +572,7 @@ const resumeEverything = (harness: Harness): Promise<void> =>
       },
       recordedAt: iso(financialStart),
       appendAudit: () => undefined,
+      readUnstarted: () => [],
     });
     if (resumed.kind !== 'resumed') throw new Error(`expected a resume ${resumed.kind}`);
   });

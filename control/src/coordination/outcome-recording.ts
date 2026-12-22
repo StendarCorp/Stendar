@@ -167,22 +167,27 @@ export const makeInFlightPortCalls = (): InFlightPortCalls => {
   };
 };
 
+export type FailureReport = 'logged' | 'unlogged';
+
 export const holdingFailures = <A, E, R>(
   program: Effect.Effect<A, E, R>,
   hold: {
     readonly whenHeld: A;
     readonly message: string;
     readonly annotations?: HeldLogAnnotations;
+    readonly report?: FailureReport;
   },
 ): Effect.Effect<A, E, R> =>
   program.pipe(
     Effect.catchCause((cause) =>
       Cause.hasInterrupts(cause)
         ? Effect.failCause(cause)
-        : Effect.logWarning(hold.message, cause).pipe(
-            annotateLog({ ...hold.annotations }),
-            Effect.as(hold.whenHeld),
-          ),
+        : hold.report === 'unlogged'
+          ? Effect.succeed(hold.whenHeld)
+          : Effect.logWarning(hold.message, cause).pipe(
+              annotateLog({ ...hold.annotations }),
+              Effect.as(hold.whenHeld),
+            ),
     ),
   );
 

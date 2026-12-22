@@ -17,7 +17,7 @@ const safeToken = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:@-]{0,127}$/u);
 
 export const EMERGENCY_SELF_PRINCIPAL_KINDS = ['agent', 'automation'] as const;
 export const EMERGENCY_CAPABILITIES = ['stop', 'resume'] as const;
-export const MAXIMUM_LISTED_CANCELLED_ACTIONS = 100;
+export const MAXIMUM_LISTED_ACTIONS = 100;
 
 const selfScopeSchema = z
   .object({
@@ -67,7 +67,7 @@ export type EmergencyAuthorityProposal = z.infer<typeof EmergencyAuthorityPropos
 
 export const EmergencyRestrictionIdSchema = z.string().regex(emergencyRestrictionIdPattern);
 export const EmergencyScopeKeySchema = z.string().min(1).max(256);
-const cancelledActionIdSchema = z.string().regex(/^act_[0-9a-f]{32}$/u);
+const listedActionIdSchema = z.string().regex(/^act_[0-9a-f]{32}$/u);
 const revokedCountSchema = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
 const selfStopVersionSchema = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 
@@ -93,10 +93,7 @@ export const EmergencyStopOutputSchema = z.union([
       kind: z.literal('stopped'),
       restrictionId: EmergencyRestrictionIdSchema,
       scopeKey: EmergencyScopeKeySchema,
-      cancelledActionIds: z
-        .array(cancelledActionIdSchema)
-        .max(MAXIMUM_LISTED_CANCELLED_ACTIONS)
-        .nullable(),
+      cancelledActionIds: z.array(listedActionIdSchema).max(MAXIMUM_LISTED_ACTIONS).nullable(),
       cancelledActionCount: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).nullable(),
       cancellationComplete: z.boolean(),
       replayed: z.boolean(),
@@ -112,6 +109,18 @@ export const EmergencyResumeOutputSchema = z.union([
       kind: z.literal('resumed'),
       restrictionId: EmergencyRestrictionIdSchema,
       scopeKey: EmergencyScopeKeySchema,
+    })
+    .strict(),
+  z
+    .object({
+      kind: z.literal('work_held'),
+      scopeKey: EmergencyScopeKeySchema,
+      unstartedActionIds: z
+        .array(listedActionIdSchema)
+        .min(1)
+        .max(MAXIMUM_LISTED_ACTIONS)
+        .nullable(),
+      unstartedActionCount: z.number().int().positive().max(Number.MAX_SAFE_INTEGER).nullable(),
     })
     .strict(),
   bareResult(['not_stopped', 'forbidden', 'unknown']),
@@ -211,7 +220,7 @@ export const restrictionAppliesTo = (
     case 'workspace':
       return scope.workspaceId === action.workspaceId;
     case 'connector':
-      return scope.bindingId === action.bindingId;
+      return action.bindingId === null || scope.bindingId === action.bindingId;
     case 'self':
       return isSelfScopeOf(scope, action);
     default: {

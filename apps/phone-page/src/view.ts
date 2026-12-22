@@ -629,9 +629,7 @@ const stopSection = (view: PairedView, actions: Actions): readonly Node[] => {
       return [
         heading('Emergency stop'),
         notice(
-          stop.cancelled === 0
-            ? 'Stendar is stopped. It had nothing to cancel.'
-            : `Stendar is stopped. It cancelled ${String(stop.cancelled)} action${stop.cancelled === 1 ? '' : 's'}.`,
+          `Stendar is stopped. No action that was waiting can start. ${stop.cancelled === 0 ? 'No action was cancelled.' : `It cancelled ${String(stop.cancelled)} action${stop.cancelled === 1 ? '' : 's'}.`}`,
         ),
         paragraph('Resume it at the terminal with ', command('stendar emergency resume'), '.'),
       ];
@@ -639,7 +637,7 @@ const stopSection = (view: PairedView, actions: Actions): readonly Node[] => {
       return [
         heading('Emergency stop'),
         notice(
-          'Stendar is stopped. It had already taken this stop, so it cancelled nothing more. The audit log names what that stop cancelled.',
+          'Stendar is stopped. It had already taken this stop. No action that was waiting can start. The audit log names each action that Stendar cancels.',
         ),
         paragraph('Resume it at the terminal with ', command('stendar emergency resume'), '.'),
       ];

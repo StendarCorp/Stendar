@@ -1349,6 +1349,36 @@ describe('financial authority operations over the coordination programs and SQLi
       });
     });
 
+    it('answers a resume that held work keeps back with the full count and up to 100 of the action IDs', async () => {
+      await withOperations(async ({ financial, invoke }) => {
+        await grantEmergency(financial, 'stop', globalScope);
+        await grantEmergency(financial, 'resume', globalScope);
+        const waiting: string[] = [];
+        for (let index = 0; index < 101; index += 1) waiting.push(await waitingAction(financial));
+        await financial.execute(
+          "CREATE TRIGGER refuse_ending BEFORE UPDATE ON stendar_actions_records BEGIN SELECT RAISE(ABORT, 'refused'); END",
+        );
+        await invoke(human, 'authority.emergency.stop', stopRequest(globalScope, 'stop-1'));
+
+        const held = await invoke(
+          human,
+          'authority.emergency.resume',
+          stopRequest(globalScope, 'resume-1'),
+        );
+        await financial.execute('DROP TRIGGER refuse_ending');
+
+        expect(held).toStrictEqual({
+          kind: 'work_held',
+          scopeKey: 'global',
+          unstartedActionIds: waiting.toSorted().slice(0, 100),
+          unstartedActionCount: 101,
+        });
+        expect(
+          await invoke(human, 'authority.emergency.resume', stopRequest(globalScope, 'resume-1')),
+        ).toMatchObject({ kind: 'resumed' });
+      });
+    });
+
     it('hides resume from an agent so its call is indistinguishable from an unknown operation', async () => {
       await withOperations(async ({ dispatch }) => {
         expect(
