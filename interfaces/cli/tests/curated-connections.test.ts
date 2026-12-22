@@ -1,4 +1,7 @@
-import { enrollmentRequestDeclineContract } from '@stendar/connections/assembly';
+import {
+  connectionObserveContract,
+  enrollmentRequestDeclineContract,
+} from '@stendar/connections/assembly';
 import { generateKeyPairSync, randomBytes } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { closeSync, mkdirSync, mkdtempSync, openSync, rmSync, writeFileSync } from 'node:fs';
@@ -3355,6 +3358,11 @@ const connectionReference = {
   recordId: connectionId,
 };
 
+const otherConnectionReference = {
+  ...connectionReference,
+  recordId: `con_${'d'.repeat(32)}`,
+};
+
 const refreshAccepted = {
   kind: 'accepted',
   record: connectionReference,
@@ -3408,6 +3416,80 @@ describe('stendar connections refresh', () => {
 
     expect(result.exitCode).toBe(2);
     expect(JSON.parse(result.stdout)).toEqual(failureEnvelope(rejected));
+  });
+
+  it('exits 0 or 2 for each refresh kind as connections.observe declares it', async () => {
+    const answers: Readonly<Record<string, unknown>> = {
+      accepted: refreshAccepted,
+      rejected: { kind: 'rejected', reason: 'not_active' },
+    };
+    const table = connectionObserveContract.resultOutcomes;
+    const outcomes: Readonly<Record<string, string>> =
+      table.kind === 'by-result-kind' ? table.outcomes : {};
+    expect(Object.keys(outcomes).toSorted()).toEqual(Object.keys(answers).toSorted());
+    for (const [kind, outcome] of Object.entries(outcomes)) {
+      const result = await run({
+        argv: ['connections', 'refresh', connectionId],
+        scene: world(() => answers[kind]),
+      });
+      expect({ kind, exitCode: result.exitCode }).toEqual({
+        kind,
+        exitCode: outcome === 'succeeded' ? 0 : 2,
+      });
+    }
+  });
+
+  it.each(['idempotency_conflict', 'unknown', 'not_active'])(
+    'prints a %s refusal of the refresh as a failure and exits 2',
+    async (reason) => {
+      const refusal = { kind: 'rejected', reason };
+      const scene = world(() => refusal);
+
+      const result = await run({ argv: ['connections', 'refresh', connectionId], scene });
+
+      expect(result.exitCode).toBe(2);
+      expect(JSON.parse(result.stdout)).toEqual(failureEnvelope(refusal));
+      expect(result.stderr).toBe('');
+    },
+  );
+
+  it.each([
+    { name: 'an accepted answer with no record or version', response: { kind: 'accepted' } },
+    {
+      name: 'an accepted answer for another connection',
+      response: { ...refreshAccepted, record: otherConnectionReference },
+    },
+    {
+      name: 'a replayed answer for another connection',
+      response: { ...refreshAccepted, record: otherConnectionReference, replayed: true },
+    },
+    {
+      name: 'an accepted answer for another record type',
+      response: {
+        ...refreshAccepted,
+        record: { ...connectionReference, recordType: 'connection-enrollment-request' },
+      },
+    },
+    {
+      name: 'an accepted answer with an unexpected field',
+      response: { ...refreshAccepted, note: 'extra' },
+    },
+    {
+      name: 'a refusal with a reason refresh never gives',
+      response: { kind: 'rejected', reason: 'made_up' },
+    },
+    { name: 'a refusal without a reason', response: { kind: 'rejected' } },
+  ])('reports $name as malformed, prints none of it, and exits 3', async ({ response }) => {
+    const scene = world(() => response);
+
+    const result = await run({ argv: ['connections', 'refresh', connectionId], scene });
+
+    expect(result.exitCode).toBe(3);
+    expect(JSON.parse(result.stdout)).toEqual(
+      failureEnvelope({ kind: 'command-failed', code: 'MALFORMED_RESPONSE' }),
+    );
+    expect(result.stderr).toBe('malformed runtime response\n');
+    expect(operationsOf(scene.calls)).toEqual(['connections.observe']);
   });
 
   it('reports a refresh lost twice as outcome-unknown with its idempotency key and the recovery command, and exits 6', async () => {
@@ -3519,6 +3601,45 @@ describe('stendar connections disconnect', () => {
       failureEnvelope({ kind: 'command-failed', code: 'MALFORMED_RESPONSE' }),
     );
     expect(result.stderr).toBe('malformed runtime response\n');
+  });
+
+  it.each([
+    {
+      name: 'another connection',
+      response: {
+        ...disconnected,
+        record: otherConnectionReference,
+        connection: {
+          ...disconnected.connection,
+          connectionId: otherConnectionReference.recordId,
+        },
+      },
+    },
+    {
+      name: "another connection's record",
+      response: { ...disconnected, record: otherConnectionReference },
+    },
+    {
+      name: "another connection's view",
+      response: {
+        ...disconnected,
+        connection: {
+          ...disconnected.connection,
+          connectionId: otherConnectionReference.recordId,
+        },
+      },
+    },
+  ])('never reports an accepted answer for $name as this disconnection', async ({ response }) => {
+    const scene = world(() => response);
+
+    const result = await run({ argv: ['connections', 'disconnect', connectionId], scene });
+
+    expect(result.exitCode).toBe(3);
+    expect(JSON.parse(result.stdout)).toEqual(
+      failureEnvelope({ kind: 'command-failed', code: 'MALFORMED_RESPONSE' }),
+    );
+    expect(result.stderr).toBe('malformed runtime response\n');
+    expect(operationsOf(scene.calls)).toEqual(['connections.disconnect']);
   });
 
   it('prints no revocation instruction when the disconnection response carries a secret-shaped field, and exits 3', async () => {
