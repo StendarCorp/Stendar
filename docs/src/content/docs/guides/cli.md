@@ -144,6 +144,27 @@ The owner can associate one agent credential with themselves. The credential the
 
 `add` refuses with `presence-not-fresh`, `credential-unknown`, `credential-not-an-agent`, `credential-ended`, `scopes-not-held-by-credential`, `expiry-not-in-future` or `already-associated`. `restrict` and `revoke` refuse with `unknown`, `revoked` or `version-mismatch`, and `restrict` with `not-narrower` when the new scopes and expiry don't narrow the association at all. `list --cursor` refuses an expired or altered cursor with `invalid-cursor`. While the daemon's clock is not trusted, each refuses with `clock-uncertain`, and a read for the owner is refused rather than answered in the agent's own view. Each refusal exits `2` and changes nothing. Only the owner can run these commands; anyone else gets `OPERATION_UNAVAILABLE`.
 
+### Offer an agent credential an unrestricted association
+
+```bash
+stendar owner associations add --credential <credential-id> --unrestricted
+stendar owner associations add --credential <credential-id> --unrestricted --expires 2027-01-31T17:00:00Z
+stendar owner associations add --credential <credential-id> --unrestricted --no-expiry
+stendar owner associations offers list [--credential <credential-id>]
+stendar owner associations offers show --offer <offer-id>
+stendar owner associations offers withdraw --offer <offer-id>
+```
+
+An unrestricted association lets the credential read the owner's view in every operation that declares one and that its own scopes reach, rather than within scopes you list. It still never lets the credential make an owner decision, so it can't grant authority.
+
+`add --unrestricted` needs a login from the last two minutes and a terminal. It shows the agent, the credential, its scopes, when the association ends and every operation the credential could read for you, a page at a time, then asks you to type `yes`. You confirm on the same computer that runs the agent, and the audit log records the offer as a `same-computer` confirmation. Without `--expires` the association ends after 30 days. `--no-expiry` makes it last until you revoke it, and first asks you to type `no expiry`. Answering anything else offers nothing and exits `2`.
+
+The command makes an offer, not an association. It prints the offer with its `offerId` and `termsDigest` and exits `0`. The offer lasts ten minutes, and the agent accepts it with the `stendar_owner_association_accept` MCP tool, quoting that digest. The association exists only once the agent accepts, and then shows in `list` with `access` set to `unrestricted`. A credential has at most one pending offer, and a new offer replaces one whose ten minutes have passed. An acceptance with another digest is refused and leaves the offer pending. A change to the owner, an end to the credential, or a change to the operations the terms listed ends the offer instead, and you offer again. Adding a limited association for the same credential with `add` ends its pending offer for good, and the audit records that as the end of the offer. Once an accepted association is revoked or expires, the agent's acceptance of that offer no longer counts, and repeating it changes nothing.
+
+`offers list` shows your offers that still wait for the agent to accept them, newest first, and `--credential` keeps the ones for one agent credential. When the answer to `add --unrestricted` is lost, check both places the offer can be: `offers list --credential <credential-id>` shows it while it waits, and `offers withdraw` ends it; once the agent has accepted it, `list` shows an unrestricted association for that credential, and `revoke` ends it. `offers show` reads an offer and its state: `pending`, `accepted`, `withdrawn`, `expired` or `void`. `offers withdraw` ends a pending offer. `restrict` can't give an unrestricted association scopes, and refuses with `not-narrower`, but can bring its expiry forward. `revoke` ends it as it ends any association.
+
+`add --unrestricted` refuses with the same reasons as `add`, other than `scopes-not-held-by-credential`, and with `offer-pending` while another offer to the credential is pending, or `terms-changed` when the terms changed between what you read and your answer. `offers show` and `offers withdraw` refuse an offer that isn't yours with `unknown`, and `offers withdraw` refuses an offer that isn't pending with `not-pending`.
+
 ### Accept a request at the terminal
 
 An agent can also create credential, scope, route management, and policy requests, so `requests decide --accept` prints the proposed terms on stderr before it accepts. Below the terms and above the prompt, a `Requested by:` row names who asked: `agent`, `human`, or `automation`, followed by the requester's registered name in quotes when it has one. A name too long for 80 columns is shortened in the middle. A `Requester ID:` row under it gives the requester's ID in full, without quotes, so that row can be wider than 80 columns. When the request's decision prompt names a different requester or request, the command reports a malformed runtime answer, exits `3`, and decides nothing. `stendar requests list` and `stendar requests show` carry the same requester as a `requester` object. The terms depend on the kind of request:
