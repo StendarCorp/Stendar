@@ -605,7 +605,6 @@ export const emergencyStopContract = {
     emergencyRequestSchema,
     EmergencyStopOutputSchema,
     ['operation-reference.v1'],
-    2,
   ),
   execution: durableExecution,
   resultOutcomes: outcomesByKind({
@@ -632,7 +631,7 @@ export const emergencyResumeContract = {
   execution: durableExecution,
   resultOutcomes: outcomesByKind({
     resumed: 'succeeded' as const,
-    work_held: 'refused' as const,
+    work_waiting: 'refused' as const,
     not_stopped: 'refused' as const,
     forbidden: 'refused' as const,
     unknown: 'refused' as const,
@@ -1430,7 +1429,6 @@ export interface FinancialAuthorityOperationDependencies {
         readonly kind: 'stopped';
         readonly restriction: { readonly id: string; readonly scopeKey: string };
         readonly cancelledActionIds: readonly string[] | null;
-        readonly heldActionIds: readonly string[] | null;
         readonly replayed: boolean;
       }
     | { readonly kind: 'forbidden' }
@@ -1450,9 +1448,9 @@ export interface FinancialAuthorityOperationDependencies {
         readonly restriction: { readonly id: string; readonly scopeKey: string };
       }
     | {
-        readonly kind: 'work_held';
+        readonly kind: 'work_waiting';
         readonly scopeKey: string;
-        readonly unstartedActionIds: readonly string[] | null;
+        readonly waitingActionIds: readonly string[];
       }
     | { readonly kind: 'not_stopped' }
     | { readonly kind: 'idempotency_conflict' }
@@ -1764,11 +1762,11 @@ export const createFinancialAuthorityOperations = (
         kind: result.kind,
         restrictionId: result.restriction.id,
         scopeKey: result.restriction.scopeKey,
-        cancelledActionIds: result.cancelledActionIds?.slice(0, MAXIMUM_LISTED_ACTIONS) ?? null,
-        cancelledActionCount: result.cancelledActionIds?.length ?? null,
-        cancellationComplete: result.heldActionIds?.length === 0,
-        heldActionIds: result.heldActionIds?.slice(0, MAXIMUM_LISTED_ACTIONS) ?? null,
-        heldActionCount: result.heldActionIds?.length ?? null,
+        cancelledActionIds:
+          result.cancelledActionIds === null ||
+          result.cancelledActionIds.length > MAXIMUM_LISTED_ACTIONS
+            ? null
+            : [...result.cancelledActionIds],
         replayed: result.replayed,
       };
     },
@@ -1793,12 +1791,12 @@ export const createFinancialAuthorityOperations = (
             restrictionId: result.restriction.id,
             scopeKey: result.restriction.scopeKey,
           };
-        case 'work_held':
+        case 'work_waiting':
           return {
             kind: result.kind,
             scopeKey: result.scopeKey,
-            unstartedActionIds: result.unstartedActionIds?.slice(0, MAXIMUM_LISTED_ACTIONS) ?? null,
-            unstartedActionCount: result.unstartedActionIds?.length ?? null,
+            waitingActionIds: result.waitingActionIds.slice(0, MAXIMUM_LISTED_ACTIONS),
+            waitingActionCount: result.waitingActionIds.length,
           };
         case 'idempotency_conflict':
           return { kind: 'rejected' as const, reason: 'idempotency-mismatch' as const };

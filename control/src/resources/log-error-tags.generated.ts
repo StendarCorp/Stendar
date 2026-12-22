@@ -147,7 +147,6 @@ export const PRODUCED_ERROR_NAMES = [
   'UnlockPassphraseComparisonFailed',
   'UnlockPassphraseRejected',
   'UnreadableEncryptedPayload',
-  'UnreadableStoppedWork',
   'UnscopedStateChange',
   'UnsupportedKeyAlgorithm',
   'ValuationSettingsStoredFactError',

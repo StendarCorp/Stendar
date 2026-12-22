@@ -429,66 +429,47 @@ describe('financial authority operations over the coordination programs and SQLi
           restrictionId: matching.stringMatching(/^emr_[0-9a-f]{32}$/u),
           scopeKey: 'self:agent:agent-1',
           cancelledActionIds: [],
-          cancelledActionCount: 0,
-          cancellationComplete: true,
-          heldActionIds: [],
-          heldActionCount: 0,
           replayed: false,
         });
         expect(replay).toStrictEqual({
           ...(first as object),
           cancelledActionIds: null,
-          cancelledActionCount: null,
           replayed: true,
         });
       });
     });
 
-    it('answers a stop with the full count and up to 100 of the cancelled action IDs', async () => {
+    it('answers a stop and a refused resume with up to 1,000 action IDs, and names no partial list of what it cancelled', async () => {
       await withOperations(async ({ financial, invoke }) => {
         await grantEmergency(financial, 'stop', globalScope);
+        await grantEmergency(financial, 'resume', globalScope);
         const waiting: string[] = [];
-        for (let index = 0; index < 1_700; index += 1) {
-          waiting.push(await waitingAction(financial));
-        }
-
+        for (let index = 0; index < 1_001; index += 1) waiting.push(await waitingAction(financial));
+        waiting.sort();
+        await financial.execute(
+          `CREATE TRIGGER refuse_ending BEFORE UPDATE ON stendar_actions_records BEGIN SELECT RAISE(ABORT, 'refused'); END`,
+        );
         expect(
           await invoke(human, 'authority.emergency.stop', stopRequest(globalScope, 'stop-1')),
-        ).toMatchObject({
-          kind: 'stopped',
-          cancelledActionIds: waiting.toSorted().slice(0, 100),
-          cancelledActionCount: 1_700,
-          cancellationComplete: true,
-          heldActionIds: [],
-          heldActionCount: 0,
+        ).toMatchObject({ kind: 'stopped', cancelledActionIds: null });
+        expect(
+          await invoke(human, 'authority.emergency.resume', stopRequest(globalScope, 'resume-1')),
+        ).toStrictEqual({
+          kind: 'work_waiting',
+          scopeKey: 'global',
+          waitingActionIds: waiting.slice(0, 1_000),
+          waitingActionCount: 1_001,
         });
-      });
-    }, 60_000);
-
-    it('names the action that a stop holds without cancelling it', async () => {
-      await withOperations(async ({ financial, invoke }) => {
-        await grantEmergency(financial, 'stop', globalScope);
-        const held = await waitingAction(financial);
-        await financial.execute(
-          "UPDATE stendar_actions_plans SET effect_facts_json = json_remove(effect_facts_json, '$.bindingId')",
-        );
+        await financial.execute('DROP TRIGGER refuse_ending');
 
         expect(
-          await invoke(
-            human,
-            'authority.emergency.stop',
-            stopRequest({ kind: 'connector', bindingId: 'venue-a' }, 'stop-1'),
-          ),
-        ).toMatchObject({
-          kind: 'stopped',
-          cancelledActionIds: [],
-          cancelledActionCount: 0,
-          cancellationComplete: false,
-          heldActionIds: [held],
-          heldActionCount: 1,
-        });
+          await invoke(human, 'authority.emergency.stop', stopRequest(globalScope, 'stop-2')),
+        ).toMatchObject({ kind: 'stopped', cancelledActionIds: null, replayed: false });
+        expect(
+          await invoke(human, 'authority.emergency.resume', stopRequest(globalScope, 'resume-1')),
+        ).toMatchObject({ kind: 'resumed' });
       });
-    });
+    }, 60_000);
 
     it('rejects a stop key reused for a different scope as an idempotency mismatch', async () => {
       await withOperations(async ({ financial, invoke }) => {
@@ -1375,37 +1356,6 @@ describe('financial authority operations over the coordination programs and SQLi
         expect(resumed).not.toMatchObject({
           restrictionId: (stopped as { restrictionId: string }).restrictionId,
         });
-      });
-    });
-
-    it('answers a resume that held work keeps back with the full count and up to 100 of the action IDs', async () => {
-      await withOperations(async ({ financial, invoke }) => {
-        await grantEmergency(financial, 'stop', globalScope);
-        await grantEmergency(financial, 'resume', globalScope);
-        const waiting: string[] = [];
-        for (let index = 0; index < 101; index += 1) waiting.push(await waitingAction(financial));
-        await financial.execute(
-          "CREATE TRIGGER refuse_ending BEFORE UPDATE ON stendar_actions_records BEGIN SELECT RAISE(ABORT, 'refused'); END",
-        );
-        await invoke(human, 'authority.emergency.stop', stopRequest(globalScope, 'stop-1'));
-
-        const held = await invoke(
-          human,
-          'authority.emergency.resume',
-          stopRequest(globalScope, 'resume-1'),
-        );
-        await financial.execute('DROP TRIGGER refuse_ending');
-
-        expect(held).toStrictEqual({
-          kind: 'work_held',
-          scopeKey: 'global',
-          unstartedActionIds: waiting.toSorted().slice(0, 100),
-          unstartedActionCount: 101,
-        });
-        await invoke(human, 'authority.emergency.stop', stopRequest(globalScope, 'stop-1'));
-        expect(
-          await invoke(human, 'authority.emergency.resume', stopRequest(globalScope, 'resume-1')),
-        ).toMatchObject({ kind: 'resumed' });
       });
     });
 

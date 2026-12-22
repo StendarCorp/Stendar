@@ -120,7 +120,7 @@ const directRisks = {
   'direct-authority': [
     'control/src/authority/**/*.ts',
     'control/src/identity/{credentials,sessions}/**/*.ts',
-    'control/src/coordination/{card-decision,emergency-stop,live-controls,messaging-decision,owner-programs,paired-phone-decision,proposal-acceptance,proposal-decision,stopped-work}.ts',
+    'control/src/coordination/{card-decision,emergency-stop,live-controls,messaging-decision,owner-programs,paired-phone-decision,proposal-acceptance,proposal-decision}.ts',
     'control/src/contracts/{decision-material,execution-posture}.ts',
   ],
   'direct-financial-calculation': [

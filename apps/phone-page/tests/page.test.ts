@@ -944,31 +944,12 @@ describe('the phone page in headless Chrome', () => {
     await harness.page.waitForText('Stop everything now?');
     await harness.page.click('#stop');
     await harness.page.waitForText(
-      `Stendar is stopped. No action that was waiting can start. It cancelled ${String(proposals.length)} actions.`,
+      `Stendar is stopped. It cancelled ${String(proposals.length)} actions.`,
     );
 
     expect(harness.stendar.stops()).toBe(1);
     expect(await harness.page.text()).toContain('stendar emergency resume');
     await harness.page.waitForText('No proposal waits for your decision.');
-  }, 60_000);
-
-  it('says that waiting work cannot start when a stop cancelled none of it yet', async (context) => {
-    requireLane(context, {
-      lane: 'ubuntu-latest',
-      condition: browserPath !== undefined,
-      reason: noBrowser,
-    });
-    const harness = await setUp();
-    await pairPage(harness);
-    harness.stendar.leaveStoppedWorkWaiting();
-
-    await harness.page.click('#ask-stop');
-    await harness.page.click('#stop');
-    await harness.page.waitForText(
-      'Stendar is stopped. No action that was waiting can start. It has recorded no cancelled action yet.',
-    );
-
-    expect(harness.stendar.stops()).toBe(1);
   }, 60_000);
 
   it('keeps going when the person turns the emergency stop down', async (context) => {
@@ -1005,7 +986,7 @@ describe('the phone page in headless Chrome', () => {
     expect(await buttonLabels(harness.page)).toContain('Try again');
   }, 60_000);
 
-  it('sends the same stop again when the person retries a stop whose answer never came, so Stendar stops once', async (context) => {
+  it('sends the same stop again when the person retries a stop whose answer never came, so Stendar stops once and says it already had', async (context) => {
     requireLane(context, {
       lane: 'ubuntu-latest',
       condition: browserPath !== undefined,

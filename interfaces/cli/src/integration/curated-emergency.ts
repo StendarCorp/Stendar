@@ -248,15 +248,25 @@ const listAdvice = (what: string): string =>
 const reusedKey = (change: EmergencyCapability, scope: EmergencyScope): string =>
   `Stendar refused the ${change} because its request key was already used, so nothing changed. ${listAdvice('stops')}If you still want to ${change} scope ${emergencyScopeKey(scope)} after that, run the ${change} again. Each run sends a new key.\n`;
 
-const heldWork = (count: number, scope: EmergencyScope): string =>
-  `The stop at scope ${emergencyScopeKey(scope)} is in force, and ${count === 1 ? '1 action that was waiting is' : `${String(count)} actions that were waiting are`} not cancelled yet. None can start. The daemon goes on cancelling the ones it can. It never cancels an action whose record does not show that it belongs to this scope. End such an action yourself with:\n  stendar actions cancel <action-id>\n`;
+const emergencyCommand = (...words: readonly string[]): string =>
+  posixCommand(['stendar', 'emergency', ...words]);
 
-const stopNotice = (result: EmergencyStopOutput, scope: EmergencyScope): string | null => {
+const uncountedStop = (scope: EmergencyScope): string =>
+  `The stop at scope ${emergencyScopeKey(scope)} is in force, and no action it covers can start. How many it cancelled is unknown, so some may still wait. The audit log holds a record of each one it cancelled. To cancel what still waits, run the stop again:\n  ${emergencyCommand('stop', '--scope', emergencyScopeKey(scope))}\n`;
+
+const workWaiting = (count: number, scope: EmergencyScope): string => {
+  const scopeKey = emergencyScopeKey(scope);
+  const waiting =
+    count === 1
+      ? '1 action it covers still waits'
+      : `${String(count)} actions it covers still wait`;
+  return `The stop at scope ${scopeKey} is still in force, because ${waiting} and could start after a resume. To cancel what waits, run the stop again, then the resume:\n  ${emergencyCommand('stop', '--scope', scopeKey)}\nIf you hold no stop authority, or an action still waits after that, cancel each action the result names, then run the resume again:\n  stendar actions cancel <action-id>\n`;
+};
+
+const stopRefusal = (result: EmergencyStopOutput, scope: EmergencyScope): string | null => {
   switch (result.kind) {
     case 'stopped':
-      return result.heldActionCount === null || result.heldActionCount === 0
-        ? null
-        : heldWork(result.heldActionCount, scope);
+      return result.cancelledActionIds === null ? uncountedStop(scope) : null;
     case 'forbidden':
       return missingAuthority('stop', scope);
     case 'unknown':
@@ -270,8 +280,8 @@ const resumeRefusal = (result: EmergencyResumeOutput, scope: EmergencyScope): st
   switch (result.kind) {
     case 'resumed':
       return null;
-    case 'work_held':
-      return `The stop at scope ${emergencyScopeKey(scope)} is still in force, because Stendar has not yet ended all the work it holds. None of that work can start. ${result.unstartedActionIds === null ? 'Stendar could not read which actions are in the way.' : 'The result names the actions in the way.'} Run the resume again to retry. If one stays, end it yourself with:\n  stendar actions cancel <action-id>\n`;
+    case 'work_waiting':
+      return workWaiting(result.waitingActionCount, scope);
     case 'forbidden':
       return missingAuthority('resume', scope);
     case 'not_stopped':
@@ -394,7 +404,7 @@ const durableScopeChange = (
     );
     return change === 'stop'
       ? report(runtime, contract, result, EmergencyStopOutputSchema, (stop) =>
-          stopNotice(stop, scope),
+          stopRefusal(stop, scope),
         )
       : report(runtime, contract, result, EmergencyResumeOutputSchema, (resume) =>
           resumeRefusal(resume, scope),

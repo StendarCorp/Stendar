@@ -56,7 +56,6 @@ import {
   NonHumanCredentialPrincipalContextSchema,
   type NonHumanCredentialPrincipalContext,
 } from '@stendar/control/contracts/domain-envelopes';
-import { makeExpiry } from '@stendar/control/coordination/expiry';
 import {
   makeEmergencyStop,
   type EmergencyStop,
@@ -106,7 +105,6 @@ import {
   newPhoneAuthenticator,
   type PhoneAuthenticator,
 } from './passkey-phone.js';
-import { daemonLogs } from './daemon-logs.js';
 import { matching } from '../../../../tests/matchers.js';
 
 const sha256 = (text: string): string => createHash('sha256').update(text, 'utf8').digest('hex');
@@ -582,11 +580,23 @@ const resumeEverything = async (harness: Harness): Promise<void> => {
       },
       recordedAt: iso(financialStart),
       appendAudit: () => undefined,
-      readUnstarted: () => [],
+      listWaiting: () => [],
     });
     if (resumed.kind !== 'resumed') throw new Error(`expected a resume ${resumed.kind}`);
   });
 };
+
+const enrolledSession = HumanSessionPrincipalContextSchema.parse({
+  kind: 'human-session',
+  humanId: enrolledHuman,
+  authenticator: { methodClass: 'secret-knowledge', strength: 'single-factor' },
+  runtimeInstanceId: 'runtime-1',
+  sessionId: 'session-1',
+  authenticatedAt: iso(financialStart),
+  authorityEpoch: 1,
+  workspaceId: 'default',
+  scopes: [],
+});
 
 afterEach(() => {
   removeFinancialDatabases();
@@ -1493,6 +1503,67 @@ describe('stopping from a paired phone', () => {
     expect(result.states).toEqual([{ state: 'cancelled', count: 1_000 }]);
   }, 60_000);
 
+  it('says that it stopped, without a number, when a phone stop is interrupted, and refuses to resume until the phone sends it again', async () => {
+    const result = await withHarness(async (harness) => {
+      const { resource, access, clock } = harness.financial;
+      const request = { channelId: harness.channelId, stopId: stopId() };
+      const waiting = await harness.propose('interrupted');
+      await grantResume(harness);
+      const resume = (key: string) =>
+        run(
+          makeFinancialAuthorityPrograms({ resource, access, clock }).resumeScope({
+            principal: enrolledSession,
+            scope: { kind: 'global' },
+            idempotencyKey: key,
+            callerRequestId: key,
+            operationContractDigest: 'ef'.repeat(32),
+            grant: ownerGrant(enrolledHuman, 'authority.emergency.resume'),
+          }),
+        );
+      let writes = 0;
+      const interrupted = makePairedPhoneDecisionPrograms({
+        resource,
+        access,
+        clock,
+        stop: makeEmergencyStop({
+          access,
+          clock,
+          resource: {
+            ...resource,
+            write: (operation) => {
+              writes += 1;
+              return writes === 1
+                ? resource.write(operation)
+                : Effect.fail(
+                    new StorageTransactionError({
+                      kind: 'operation-failed',
+                      cause: new Error('no'),
+                    }),
+                  );
+            },
+          },
+        }),
+      });
+      return {
+        waiting: waiting.record.id,
+        first: await run(interrupted.stopFromPhone(request)),
+        refused: await resume('resume-1'),
+        again: await run(harness.decisions.stopFromPhone(request)),
+        action: await actionOf(harness, waiting),
+        resumed: await resume('resume-2'),
+      };
+    });
+
+    expect(result.first).toEqual({ kind: 'already_stopped' });
+    expect(result.refused).toMatchObject({
+      kind: 'work_waiting',
+      waitingActionIds: [result.waiting],
+    });
+    expect(result.again).toEqual({ kind: 'already_stopped' });
+    expect(result.action.record.state).toBe('cancelled');
+    expect(result.resumed).toMatchObject({ kind: 'resumed' });
+  });
+
   it('stops again on a stop id the person already resumed, rather than replaying it', async () => {
     const result = await withHarness(async (harness) => {
       const repeated = stopId();
@@ -1521,104 +1592,6 @@ describe('stopping from a paired phone', () => {
     });
     expect(result.waiting.record.state).toBe('cancelled');
     expect(result.events.map((row) => row.event)).toEqual(['stop', 'resume', 'stop']);
-  });
-
-  it('keeps a stop that the phone sends again after a resume', async () => {
-    const result = await withHarness(async (harness) => {
-      const { financial } = harness;
-      const { resource, access, clock } = financial;
-      const request = { channelId: harness.channelId, stopId: stopId() };
-      await harness.propose('waiting');
-      await grantResume(harness);
-      let writes = 0;
-      const refusing: typeof resource = {
-        ...resource,
-        write: (operation) => {
-          writes += 1;
-          return writes === 1
-            ? resource.write(operation)
-            : Effect.fail(
-                new StorageTransactionError({ kind: 'operation-failed', cause: new Error('no') }),
-              );
-        },
-      };
-      const first = await run(
-        makePairedPhoneDecisionPrograms({
-          resource,
-          access,
-          clock,
-          stop: makeEmergencyStop({ resource: refusing, access, clock }),
-        }).stopFromPhone(request),
-      );
-      const resumed = run(
-        makeFinancialAuthorityPrograms({
-          resource,
-          access,
-          clock,
-        }).resumeScope({
-          principal: HumanSessionPrincipalContextSchema.parse({
-            kind: 'human-session',
-            humanId: enrolledHuman,
-            authenticator: { methodClass: 'secret-knowledge', strength: 'single-factor' },
-            runtimeInstanceId: 'runtime-1',
-            sessionId: 'session-1',
-            authenticatedAt: iso(financialStart),
-            authorityEpoch: 1,
-            workspaceId: 'default',
-            scopes: [],
-          }),
-          scope: { kind: 'global' },
-          idempotencyKey: 'resume-during-stop',
-          callerRequestId: 'resume-during-stop',
-          operationContractDigest: 'ef'.repeat(32),
-          grant: ownerGrant(enrolledHuman, 'authority.emergency.resume'),
-        }),
-      );
-      const answer = run(harness.decisions.stopFromPhone(request));
-      await resumed;
-      return {
-        first,
-        answer: await answer,
-        events: await financial.query(
-          'SELECT event FROM stendar_authority_emergency_restrictions ORDER BY sequence',
-        ),
-      };
-    });
-
-    expect(result.first).toEqual({ kind: 'stopped', cancelledActionIds: [] });
-    expect(result.answer).toEqual({ kind: 'already_stopped' });
-    expect(result.events.map((row) => row.event)).toEqual(['stop']);
-  });
-
-  it('logs stopped work that cannot be cancelled once, not on every pass', async () => {
-    const result = await withHarness(async (harness) => {
-      const held = (await harness.propose('held')).record.id;
-      await harness.financial.execute('PRAGMA ignore_check_constraints = ON');
-      await harness.financial.execute(
-        "UPDATE stendar_actions_records SET state = 'unknown' WHERE id = ?",
-        [held],
-      );
-      await run(
-        harness.decisions.stopFromPhone({ channelId: harness.channelId, stopId: stopId() }),
-      );
-      const { expireOnce } = makeExpiry(harness.financial);
-      const passes: unknown[][] = [];
-      for (let pass = 0; pass < 3; pass += 1) {
-        const logs = daemonLogs();
-        await run(Effect.result(expireOnce()).pipe(Effect.provide(logs.layer)));
-        passes.push(logs.entries.map(({ level, context }) => [level, context['actionId']]));
-      }
-      return { held, passes };
-    });
-
-    expect(result.passes).toEqual([
-      [
-        ['warn', undefined],
-        ['warn', result.held],
-      ],
-      [],
-      [],
-    ]);
   });
 
   it('refuses the stop of a phone revoked after its request was read, writing no restriction', async () => {
@@ -1683,64 +1656,6 @@ describe('stopping from a paired phone', () => {
     expect(result.again).toEqual({ kind: 'already_stopped' });
     expect(result.events).toHaveLength(1);
     expect(result.events[0]).toMatchObject({ authority_source: 'paired_phone' });
-  });
-
-  it('gives the phone no number of cancelled actions when it cannot read them back', async () => {
-    const result = await withHarness(async (harness) => {
-      await harness.propose('unread');
-      const { resource, access, clock } = harness.financial;
-      let reads = 0;
-      const answer = await run(
-        makePairedPhoneDecisionPrograms({
-          resource,
-          access,
-          clock,
-          stop: makeEmergencyStop({
-            access,
-            clock,
-            resource: {
-              ...resource,
-              read: (operation) => {
-                reads += 1;
-                return reads === 3
-                  ? Effect.fail(
-                      new StorageTransactionError({ kind: 'operation-failed', cause: null }),
-                    )
-                  : resource.read(operation);
-              },
-            },
-          }),
-        }).stopFromPhone({ channelId: harness.channelId, stopId: stopId() }),
-      );
-      return {
-        answer,
-        states: await harness.financial.query('SELECT state FROM stendar_actions_records'),
-      };
-    });
-
-    expect(result.answer).toEqual({ kind: 'already_stopped' });
-    expect(result.states).toEqual([{ state: 'cancelled' }]);
-  });
-
-  it('logs an old stop that cannot be read once, not on every pass', async () => {
-    const passes = await withHarness(async ({ decisions, channelId, financial }) => {
-      await run(decisions.stopFromPhone({ channelId, stopId: stopId() }));
-      await financial.execute('PRAGMA ignore_check_constraints = ON');
-      await financial.execute(
-        "UPDATE stendar_authority_emergency_restrictions SET scope_json = '{}'",
-      );
-      await run(decisions.stopFromPhone({ channelId, stopId: stopId() }));
-      const { expireOnce } = makeExpiry(financial);
-      const logged: unknown[][] = [];
-      for (let pass = 0; pass < 3; pass += 1) {
-        const logs = daemonLogs();
-        await run(Effect.result(expireOnce()).pipe(Effect.provide(logs.layer)));
-        logged.push(logs.entries.map(({ level }) => level));
-      }
-      return logged;
-    });
-
-    expect(passes).toEqual([['warn'], [], []]);
   });
 
   it('refuses a stop while the relay is off', async () => {

@@ -380,10 +380,6 @@ describe('stendar emergency scope text', () => {
       restrictionId: `emr_${'1'.repeat(32)}`,
       scopeKey: 'scope-key',
       cancelledActionIds: [],
-      cancelledActionCount: 0,
-      cancellationComplete: true,
-      heldActionIds: [],
-      heldActionCount: 0,
       replayed: false,
     }));
 
@@ -394,39 +390,6 @@ describe('stendar emergency scope text', () => {
     expect(stopped.calls[0]?.operationId).toBe('authority.emergency.stop');
     expect(stopped.calls[0]?.input).toMatchObject({ scope });
   });
-
-  it.each([
-    [1, '1 action that was waiting is'],
-    [2, '2 actions that were waiting are'],
-  ])(
-    'stop says what holds %i waiting action that it did not cancel, and exits 0',
-    async (count, waiting) => {
-      const held = {
-        kind: 'stopped',
-        restrictionId: `emr_${'1'.repeat(32)}`,
-        scopeKey: 'connector:venue-a',
-        cancelledActionIds: [],
-        cancelledActionCount: 0,
-        cancellationComplete: false,
-        heldActionIds: Array.from(
-          { length: count },
-          (_, index) => `act_${String(index).repeat(32)}`,
-        ),
-        heldActionCount: count,
-        replayed: false,
-      };
-
-      const result = await run(
-        ['emergency', 'stop', '--scope', 'connector:venue-a'],
-        world(() => held).client,
-      );
-
-      expect(result.exitCode).toBe(0);
-      expect(result.stderr).toBe(
-        `The stop at scope connector:venue-a is in force, and ${waiting} not cancelled yet. None can start. The daemon goes on cancelling the ones it can. It never cancels an action whose record does not show that it belongs to this scope. End such an action yourself with:\n  stendar actions cancel <action-id>\n`,
-      );
-    },
-  );
 
   it.each([
     'nowhere',
@@ -526,32 +489,48 @@ describe('stendar emergency stop and resume durability', () => {
     },
   );
 
+  it('stop says that the stop is in force when how many it cancelled is unknown, names the stop as the next step, and exits 0', async () => {
+    const stopped = world(() => ({
+      kind: 'stopped',
+      restrictionId: `emr_${'1'.repeat(32)}`,
+      scopeKey: 'global',
+      cancelledActionIds: null,
+      replayed: false,
+    }));
+
+    const result = await run(['emergency', 'stop', '--scope', 'global'], stopped.client);
+
+    expect(result.exitCode).toBe(0);
+    expect(result.stderr).toBe(
+      'The stop at scope global is in force, and no action it covers can start. How many it cancelled is unknown, so some may still wait. The audit log holds a record of each one it cancelled. To cancel what still waits, run the stop again:\n  stendar emergency stop --scope global\n',
+    );
+  });
+
   it.each([
-    [
-      [`act_${'1'.repeat(32)}`, `act_${'2'.repeat(32)}`],
-      2,
-      'The result names the actions in the way.',
-    ],
-    [null, null, 'Stendar could not read which actions are in the way.'],
+    [1, '1 action it covers still waits'],
+    [2, '2 actions it covers still wait'],
   ])(
-    'resume says that the stop is still in force when held work is %j, and exits 2',
-    async (unstartedActionIds, unstartedActionCount, inTheWay) => {
-      const held = {
-        kind: 'work_held',
-        scopeKey: 'global',
-        unstartedActionIds,
-        unstartedActionCount,
+    'resume that %i waiting action keeps back names the next steps with and without stop authority, and exits 2',
+    async (count, waiting) => {
+      const refusal = {
+        kind: 'work_waiting',
+        scopeKey: 'workspace:team a',
+        waitingActionIds: Array.from(
+          { length: count },
+          (_, index) => `act_${String(index).repeat(32)}`,
+        ),
+        waitingActionCount: count,
       };
 
       const result = await run(
-        ['emergency', 'resume', '--scope', 'global'],
-        world(() => held).client,
+        ['emergency', 'resume', '--scope', 'workspace:team a'],
+        world(() => refusal).client,
       );
 
       expect(result.exitCode).toBe(2);
-      expect(JSON.parse(result.stdout)).toEqual(failureEnvelope(held));
+      expect(JSON.parse(result.stdout)).toEqual(failureEnvelope(refusal));
       expect(result.stderr).toBe(
-        `The stop at scope global is still in force, because Stendar has not yet ended all the work it holds. None of that work can start. ${inTheWay} Run the resume again to retry. If one stays, end it yourself with:\n  stendar actions cancel <action-id>\n`,
+        `The stop at scope workspace:team a is still in force, because ${waiting} and could start after a resume. To cancel what waits, run the stop again, then the resume:\n  stendar emergency stop --scope 'workspace:team a'\nIf you hold no stop authority, or an action still waits after that, cancel each action the result names, then run the resume again:\n  stendar actions cancel <action-id>\n`,
       );
     },
   );

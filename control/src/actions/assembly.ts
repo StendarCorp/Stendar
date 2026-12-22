@@ -1294,84 +1294,30 @@ export const listActionsInStates = (
     )
     .map(parseActionRow);
 
-export const UNSTARTED_ACTION_STATES = ['awaiting_approval', 'scheduled'] as const;
+export const EXPIRING_ACTION_STATES = ['awaiting_approval', 'scheduled'] as const;
 
-const unstartedStates: ReadonlySet<ActionState> = new Set(UNSTARTED_ACTION_STATES);
+const expiringStates: ReadonlySet<ActionState> = new Set(EXPIRING_ACTION_STATES);
 
-export const isUnstartedState = (
+export const isExpiringState = (
   state: ActionState,
-): state is (typeof UNSTARTED_ACTION_STATES)[number] => unstartedStates.has(state);
+): state is (typeof EXPIRING_ACTION_STATES)[number] => expiringStates.has(state);
 
-const startedOrEndedStates = ACTION_STATES.filter((state) => !isUnstartedState(state));
-
-const unreadableField = { kind: 'unreadable' } as const;
-
-const orUnreadable = <Field extends z.ZodType>(field: Field) =>
-  field.or(z.object({ kind: z.literal('unreadable') }).strict()).catch(unreadableField);
-
-const UnstartedActionSchema = z
-  .object({
-    id: ActionRecordSchema.shape.id,
-    workspaceId: orUnreadable(ActionRowSchema.shape.workspaceId),
-    principalKind: orUnreadable(ActionRowSchema.shape.principalKind),
-    principalId: orUnreadable(ActionRowSchema.shape.principalId),
-    bindingId: orUnreadable(EffectFactsSchema.shape.bindingId),
-  })
-  .strict();
-
-export type UnstartedAction = z.infer<typeof UnstartedActionSchema>;
-
-const storedBindingId = (effectFacts: unknown): unknown => {
-  if (typeof effectFacts !== 'string') return unreadableField;
-  try {
-    return EffectFactsSchema.parse(parseJsonAnySpelling(effectFacts)).bindingId;
-  } catch {
-    return unreadableField;
-  }
-};
-
-const actionSubjects = `SELECT r.id AS id, r.workspace_id AS workspace_id, r.principal_kind AS principal_kind, r.principal_id AS principal_id, p.effect_facts_json AS effect_facts_json FROM ${recordsTable} AS r LEFT JOIN ${plansTable} AS p ON p.id = r.plan_id`;
-const unstarted = `state NOT IN (${sqlList(startedOrEndedStates)})`;
-
-const parseUnstartedAction = (row: Row): UnstartedAction =>
-  parseStored('action', typeof row.id === 'string' ? row.id : '', UnstartedActionSchema, {
-    id: row.id,
-    workspaceId: row.workspace_id,
-    principalKind: row.principal_kind,
-    principalId: row.principal_id,
-    bindingId: storedBindingId(row.effect_facts_json),
-  });
-
-export const listUnstartedActions = (
+export const listUnstartedActionIds = (
   context: TransactionContext,
   input: { readonly access: ActionsPersistenceAccess },
-): readonly UnstartedAction[] =>
+): readonly ActionId[] =>
   input.access
     .queryRows(
       context,
-      `${actionSubjects} WHERE r.rowid IN (SELECT rowid FROM ${recordsTable} WHERE ${unstarted}) ORDER BY r.id ASC`,
+      `SELECT id FROM ${recordsTable} WHERE state NOT IN (${sqlList(ACTION_STATES.filter((state) => !isExpiringState(state)))}) ORDER BY id ASC`,
     )
-    .map(parseUnstartedAction);
-
-export const readUnstartedAction = (
-  context: TransactionContext,
-  input: { readonly access: ActionsPersistenceAccess; readonly id: ActionId },
-): UnstartedAction | null => {
-  const row = singleRow(
-    input.access.queryRows(context, `${actionSubjects} WHERE r.id = ? AND r.${unstarted}`, [
-      input.id,
-    ]),
-    'action',
-    input.id,
-  );
-  return row === null ? null : parseUnstartedAction(row);
-};
+    .map((row) => requireIdentifier(row.id, 'actionId', actionId));
 
 const ExpiryCandidateSchema = z
   .object({
     id: ActionRecordSchema.shape.id,
     version: ActionRecordSchema.shape.version,
-    state: z.enum(UNSTARTED_ACTION_STATES),
+    state: z.enum(EXPIRING_ACTION_STATES),
     coverageKind: z.enum(ACTION_COVERAGE_KINDS),
     approvalValidity: ActionRowSchema.shape.approvalValidity,
   })
@@ -1417,7 +1363,7 @@ export const listExpiryCandidates = (
   input.access
     .queryRows(
       context,
-      `SELECT r.id AS id, r.plan_id AS plan_id, r.version AS version, r.state AS state, r.coverage_kind AS coverage_kind, r.approval_valid_until AS approval_valid_until, r.approval_no_expiry AS approval_no_expiry, p.valid_until AS plan_valid_until FROM ${recordsTable} AS r LEFT JOIN ${plansTable} AS p ON p.id = r.plan_id WHERE r.state IN (${sqlList(UNSTARTED_ACTION_STATES)}) AND (${possiblyDueBy('p.valid_until')} OR (r.approval_valid_until IS NOT NULL AND ${possiblyDueBy('r.approval_valid_until')})) ORDER BY r.created_at ASC, r.id ASC`,
+      `SELECT r.id AS id, r.plan_id AS plan_id, r.version AS version, r.state AS state, r.coverage_kind AS coverage_kind, r.approval_valid_until AS approval_valid_until, r.approval_no_expiry AS approval_no_expiry, p.valid_until AS plan_valid_until FROM ${recordsTable} AS r LEFT JOIN ${plansTable} AS p ON p.id = r.plan_id WHERE r.state IN (${sqlList(EXPIRING_ACTION_STATES)}) AND (${possiblyDueBy('p.valid_until')} OR (r.approval_valid_until IS NOT NULL AND ${possiblyDueBy('r.approval_valid_until')})) ORDER BY r.created_at ASC, r.id ASC`,
       [
         possiblyDueHorizonSeconds(input.nowMilliseconds),
         possiblyDueHorizonSeconds(input.nowMilliseconds),

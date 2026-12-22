@@ -17,7 +17,7 @@ const safeToken = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:@-]{0,127}$/u);
 
 export const EMERGENCY_SELF_PRINCIPAL_KINDS = ['agent', 'automation'] as const;
 export const EMERGENCY_CAPABILITIES = ['stop', 'resume'] as const;
-export const MAXIMUM_LISTED_ACTIONS = 100;
+export const MAXIMUM_LISTED_ACTIONS = 1_000;
 
 const selfScopeSchema = z
   .object({
@@ -93,11 +93,7 @@ export const EmergencyStopOutputSchema = z.union([
       kind: z.literal('stopped'),
       restrictionId: EmergencyRestrictionIdSchema,
       scopeKey: EmergencyScopeKeySchema,
-      cancelledActionIds: z.array(listedActionIdSchema).max(MAXIMUM_LISTED_ACTIONS).nullable(),
-      cancelledActionCount: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).nullable(),
-      cancellationComplete: z.boolean(),
-      heldActionIds: z.array(listedActionIdSchema).max(MAXIMUM_LISTED_ACTIONS).nullable(),
-      heldActionCount: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).nullable(),
+      cancelledActionIds: z.array(listedActionIdSchema).nullable(),
       replayed: z.boolean(),
     })
     .strict(),
@@ -115,14 +111,10 @@ export const EmergencyResumeOutputSchema = z.union([
     .strict(),
   z
     .object({
-      kind: z.literal('work_held'),
+      kind: z.literal('work_waiting'),
       scopeKey: EmergencyScopeKeySchema,
-      unstartedActionIds: z
-        .array(listedActionIdSchema)
-        .min(1)
-        .max(MAXIMUM_LISTED_ACTIONS)
-        .nullable(),
-      unstartedActionCount: z.number().int().positive().max(Number.MAX_SAFE_INTEGER).nullable(),
+      waitingActionIds: z.array(listedActionIdSchema).min(1).max(MAXIMUM_LISTED_ACTIONS),
+      waitingActionCount: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
     })
     .strict(),
   bareResult(['not_stopped', 'forbidden', 'unknown']),
@@ -149,20 +141,10 @@ export type EmergencyResumeOutput = z.infer<typeof EmergencyResumeOutputSchema>;
 export type EmergencySelfStopOutput = z.infer<typeof EmergencySelfStopOutputSchema>;
 export type EmergencyGrantRevokeOutput = z.infer<typeof EmergencyGrantRevokeOutputSchema>;
 
-export interface UnreadableField {
-  readonly kind: 'unreadable';
-}
-
 export type EmergencyActionSubject = Pick<EffectFacts, 'workspaceId' | 'bindingId'> & {
   readonly principalKind: 'human' | EmergencySelfScope['principalKind'];
   readonly principalId: string;
 };
-
-export type StoredActionSubject = {
-  readonly [Field in keyof EmergencyActionSubject]: EmergencyActionSubject[Field] | UnreadableField;
-};
-
-export type ScopePlacement = 'inside' | 'outside' | 'unreadable';
 
 export type EmergencyPrincipal = Pick<EmergencyActionSubject, 'principalKind' | 'principalId'>;
 
@@ -221,40 +203,25 @@ const isSelfScopeOf = (scope: EmergencyScope, principal: EmergencyPrincipal): bo
   scope.principalKind === principal.principalKind &&
   scope.principalId === principal.principalId;
 
-const placement = (
-  facts: readonly (readonly [string | UnreadableField, string])[],
-): ScopePlacement => {
-  if (facts.some(([stored]) => typeof stored !== 'string')) return 'unreadable';
-  return facts.every(([stored, scoped]) => stored === scoped) ? 'inside' : 'outside';
-};
-
-export const placeInScope = (
+export const restrictionAppliesTo = (
   scope: EmergencyScope,
-  action: StoredActionSubject,
-): ScopePlacement => {
+  action: EmergencyActionSubject,
+): boolean => {
   switch (scope.kind) {
     case 'global':
-      return 'inside';
+      return true;
     case 'workspace':
-      return placement([[action.workspaceId, scope.workspaceId]]);
+      return scope.workspaceId === action.workspaceId;
     case 'connector':
-      return placement([[action.bindingId, scope.bindingId]]);
+      return scope.bindingId === action.bindingId;
     case 'self':
-      return placement([
-        [action.principalKind, scope.principalKind],
-        [action.principalId, scope.principalId],
-      ]);
+      return isSelfScopeOf(scope, action);
     default: {
       const unreachable: never = scope;
       throw new TypeError(`unknown emergency scope ${String(unreachable)}`);
     }
   }
 };
-
-export const restrictionAppliesTo = (
-  scope: EmergencyScope,
-  action: EmergencyActionSubject,
-): boolean => placeInScope(scope, action) === 'inside';
 
 export const grantCovers = (input: EmergencyGrantCoverageInput): boolean => {
   const { grantScope, targetScope } = input;

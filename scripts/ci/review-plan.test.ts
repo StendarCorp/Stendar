@@ -276,7 +276,6 @@ describe('review plan', { timeout: 30_000 }, () => {
     ['control/src/coordination/restart-classification.ts', 'direct-execution'],
     ['control/src/coordination/owner-programs.ts', 'direct-authority'],
     ['control/src/coordination/proposal-acceptance.ts', 'direct-authority'],
-    ['control/src/coordination/stopped-work.ts', 'direct-authority'],
     ['control/src/contracts/operation-contract.ts', 'direct-execution'],
     ['harness/connections/src/idempotency.ts', 'direct-execution'],
     ['control/src/contracts/decimal.ts', 'direct-financial-calculation'],

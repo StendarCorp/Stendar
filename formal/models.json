@@ -21,7 +21,6 @@
       "control/src/coordination/proposal-decision.ts",
       "control/src/coordination/reconciliation.ts",
       "control/src/coordination/restart-classification.ts",
-      "control/src/coordination/stopped-work.ts",
       "features/exchange/src/execution-port.ts"
     ],
     "configurations": [

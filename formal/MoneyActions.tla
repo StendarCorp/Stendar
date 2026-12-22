@@ -792,7 +792,7 @@ Fairness ==
        /\ WF_vars(SubmitReturns(a))
 
        /\ SF_vars(Lookup(a))
-       /\ WF_vars(Expire(a)) /\ WF_vars(CancelStopped(a)) /\ WF_vars(CancelAttempt(a))
+       /\ WF_vars(Expire(a)) /\ WF_vars(CancelAttempt(a))
        /\ WF_vars(CancelReturns(a))
        /\ WF_vars(VenueLands(a) \/ VenueDrops(a))
        /\ WF_vars(VenueCloses(a)) /\ WF_vars(AcceptanceCloses(a))

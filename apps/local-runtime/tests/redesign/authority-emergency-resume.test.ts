@@ -590,7 +590,7 @@ const resume = (
       },
       recordedAt,
       appendAudit: harness.append,
-      readUnstarted: () => [],
+      listWaiting: () => [],
     }),
   );
 

@@ -145,12 +145,10 @@ export type ExecutionEnding = Pick<ActionTransition, 'state' | 'terminalCause' |
   readonly restrictionId?: EmergencyRestrictionId;
 };
 
-type AuditedPlan = Pick<StoredPlan, 'workspaceId' | 'executionPosture'>;
-
 export type EndingStep = Pick<
   StartContext<FinancialCoordinationDependencies>,
-  'dependencies' | 'appendAudit' | 'action' | 'recordedAt'
-> & { readonly plan: AuditedPlan };
+  'dependencies' | 'appendAudit' | 'action' | 'plan' | 'recordedAt'
+>;
 
 export interface EndedExecution {
   readonly kind: 'ended';
@@ -168,7 +166,7 @@ export const restartHoldBlocksUnstartedAction = (
 ): boolean => hold.held && !(Date.parse(createdAt) >= Date.parse(activatedAt));
 
 export const executionAudit = (
-  start: Pick<StartContext, 'appendAudit' | 'recordedAt'> & { readonly plan: AuditedPlan },
+  start: Pick<StartContext, 'appendAudit' | 'plan' | 'recordedAt'>,
   context: TransactionContext,
   eventType: FinancialAuditEvent,
   evidence: Readonly<Record<string, unknown>>,

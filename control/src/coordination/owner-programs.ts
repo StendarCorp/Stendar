@@ -1,6 +1,6 @@
 import type { OperationGrantEvidence } from '../contracts/operation-contract.js';
 import { confirmGrantInTransaction } from '../identity/owner/assembly.js';
-import { Data, Effect } from 'effect';
+import { Effect } from 'effect';
 import type { SelfStopChange } from '../authority/financial-operations.js';
 import {
   readRestartHoldSetting,
@@ -23,11 +23,10 @@ import type {
   ApprovalSettingValue,
   CardApprovalCap,
 } from '../authority/approval-settings/index.js';
-import {
-  emergencyScopeKey,
-  type EmergencyCapability,
-  type EmergencyScope,
-  type EmergencySelfScope,
+import type {
+  EmergencyCapability,
+  EmergencyScope,
+  EmergencySelfScope,
 } from '../authority/emergency/index.js';
 import {
   configureSelfStop,
@@ -36,7 +35,6 @@ import {
   readSelfStopSetting,
   resumeScope,
   revokeEmergencyGrants,
-  type EmergencyResumeResult,
 } from '../authority/emergency/assembly.js';
 import { readActivePolicy, readPolicyRevision } from '../authority/policy/assembly.js';
 import {
@@ -49,7 +47,7 @@ import type { VerifiedPrincipalContext } from '../contracts/domain-envelopes.js'
 import { humanId, type HumanId } from '../identity/index.js';
 import type { ClockUncertaintyReport, TrustedTimeObservation } from '../lifecycle/index.js';
 import type { StorageTransactionError, TransactionContext } from '../resources/index.js';
-import { emergencyPrincipal } from './emergency-stop.js';
+import { emergencyPrincipal, listWaitingUnderStop } from './emergency-stop.js';
 import { asStorageError, type AppendAudit } from './execution-start.js';
 import {
   financialAuditAppender,
@@ -60,7 +58,6 @@ import {
   type TrustedFinancialNow,
 } from './financial-support.js';
 import { makeProposalCards } from './card-decision.js';
-import { unstartedUnderStops } from './stopped-work.js';
 
 export interface SingleOwnerClockUncertain {
   readonly kind: 'clock_uncertain';
@@ -238,18 +235,6 @@ const visibleToNonHuman = (
       );
   }
 };
-
-class UnreadableStoppedWork extends Data.TaggedError('UnreadableStoppedWork')<{
-  readonly cause: unknown;
-}> {}
-
-type EmergencyResumeAnswer =
-  | EmergencyResumeResult
-  | {
-      readonly kind: 'work_held';
-      readonly scopeKey: string;
-      readonly unstartedActionIds: null;
-    };
 
 export const makeFinancialAuthorityPrograms = (dependencies: FinancialCoordinationDependencies) => {
   const { resource, access, clock } = dependencies;
@@ -460,7 +445,7 @@ export const makeFinancialAuthorityPrograms = (dependencies: FinancialCoordinati
       runSingleOwnerGrantWrite({
         requireTrustedTime: false,
         grant: input.grant,
-        write: (context, { recordedAt, appendAudit }): EmergencyResumeAnswer =>
+        write: (context, { recordedAt, appendAudit }) =>
           resumeScope(context, {
             access,
             principal: emergencyPrincipal(input.principal),
@@ -473,26 +458,8 @@ export const makeFinancialAuthorityPrograms = (dependencies: FinancialCoordinati
             },
             recordedAt,
             appendAudit,
-            readUnstarted: () => {
-              try {
-                return unstartedUnderStops(context, access, input.scope).map((action) => action.id);
-              } catch (cause) {
-                throw new UnreadableStoppedWork({ cause });
-              }
-            },
+            listWaiting: () => listWaitingUnderStop(context, access, input.scope),
           }),
-      }).pipe(
-        Effect.catchTag('StorageTransactionError', (failure) =>
-          failure.cause instanceof UnreadableStoppedWork
-            ? Effect.logWarning('stopped actions were not read, so the stop stays', failure).pipe(
-                Effect.as<EmergencyResumeAnswer>({
-                  kind: 'work_held',
-                  scopeKey: emergencyScopeKey(input.scope),
-                  unstartedActionIds: null,
-                }),
-              )
-            : Effect.fail(failure),
-        ),
-      ),
+      }),
   };
 };

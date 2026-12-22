@@ -147,7 +147,6 @@ export interface TestStendar {
   readonly refuse: (type: PhoneRequestType, code: PairedPhoneErrorCode) => void;
   readonly stopAnswering: () => void;
   readonly loseAnswerAndGoOffline: (type: PhoneRequestType) => void;
-  readonly leaveStoppedWorkWaiting: () => void;
   readonly stopAnsweringHandshakes: () => void;
   readonly goOffline: () => void;
   readonly comeOnline: () => Promise<void>;
@@ -214,7 +213,6 @@ export const startTestStendar = async (input: {
   const settled = new Set<string>();
   let held: WebAuthnCredential | null = null;
   let stops = 0;
-  let leavesStoppedWorkWaiting = false;
   const takenStops = new Set<string>();
   const lostAnswers = new Set<PhoneRequestType>();
 
@@ -391,9 +389,7 @@ export const startTestStendar = async (input: {
         }
         stops += 1;
         takenStops.add(request.stopId);
-        const cancelled = leavesStoppedWorkWaiting
-          ? []
-          : waiting().map((proposal) => proposal.summary.actionId);
+        const cancelled = waiting().map((proposal) => proposal.summary.actionId);
         for (const actionId of cancelled) settled.add(actionId);
         return { version: 1, type: 'stopped', requestId, cancelled: cancelled.length };
       }
@@ -648,9 +644,6 @@ export const startTestStendar = async (input: {
     },
     stopAnsweringHandshakes: () => {
       answeringHandshakes = false;
-    },
-    leaveStoppedWorkWaiting: () => {
-      leavesStoppedWorkWaiting = true;
     },
     loseAnswerAndGoOffline: (type) => {
       lostAnswers.add(type);

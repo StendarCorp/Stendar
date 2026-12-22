@@ -1,6 +1,6 @@
 import { Effect } from 'effect';
 import {
-  isUnstartedState,
+  isExpiringState,
   listActionsInStates,
   listAttemptsForAction,
   listExpiryCandidates,
@@ -23,7 +23,6 @@ import { standingAuthorizationId } from '../authority/standing-authorizations/in
 import { readStandingAuthorization } from '../authority/standing-authorizations/assembly.js';
 import type { StorageTransactionError, TransactionContext } from '../resources/index.js';
 import { asStorageError, type AppendAudit } from './execution-start.js';
-import { makeStoppedWork } from './stopped-work.js';
 import {
   FINANCIAL_AUDIT_EVENTS,
   financialAuditAppender,
@@ -90,7 +89,7 @@ const dueFactsOf = (action: ActionRow, plan: StoredPlan): DueFacts => ({
 
 const dueEnding = (facts: DueFacts, nowMilliseconds: number): Ending | null => {
   const { state } = facts;
-  if (!isUnstartedState(state)) return null;
+  if (!isExpiringState(state)) return null;
   if (Date.parse(facts.planValidUntil) <= nowMilliseconds) return planExpired;
   if (
     state === 'scheduled' &&
@@ -257,10 +256,8 @@ export const makeExpiry = (dependencies: FinancialCoordinationDependencies): Exp
       }),
     );
 
-  const { finishStoppedWork } = makeStoppedWork(dependencies);
   const expireOnce: Expiry['expireOnce'] = () =>
     Effect.gen(function* () {
-      yield* finishStoppedWork;
       const candidates = yield* readPass;
       if (candidates === null) return clockUncertain;
       let expired = 0;
