@@ -1,4 +1,4 @@
-import { isSensitiveContextKey, sanitizeErrorText, type ContextKeyHolder } from './errors.js';
+import { redactedContext, sanitizeErrorText } from './errors.js';
 
 export type LogContext = Record<string, unknown>;
 
@@ -30,7 +30,6 @@ const LOG_LEVEL_PRIORITY: Record<LogLevel, number> = {
   warn: 2,
 };
 
-const REDACTED_VALUE = '[REDACTED]';
 const PATH_NAME_CHARACTER = String.raw`[\p{L}\p{M}\p{N}._~%+-]`;
 
 const PATH_START = String.raw`(?:(?<!${PATH_NAME_CHARACTER})|(?=\/)(?<=[Ff][Ii][Ll][Ee]:\/\/[^\s\/]*))`;
@@ -161,107 +160,11 @@ export interface LogRedactor {
   readonly value: (value: unknown) => unknown;
 }
 
-const isListedText = (entry: unknown): entry is string | number =>
-  typeof entry === 'string' || typeof entry === 'number';
-
-const redactedList = (list: readonly unknown[]): readonly unknown[] => {
-  const asText = Array.from(list, (entry) => (isListedText(entry) ? String(entry) : 'entry'));
-  if (asText.length < 2 || !list.some((entry) => typeof entry === 'string')) return list;
-  let read: unknown;
-  try {
-    read = JSON.parse(sanitizeErrorText(JSON.stringify(asText)));
-  } catch {
-    read = undefined;
-  }
-  const entries: readonly unknown[] =
-    Array.isArray(read) && read.length === list.length ? read : asText.map(() => REDACTED_VALUE);
-  return Array.from(list, (entry, index) =>
-    entries[index] === asText[index] ? entry : entries[index],
-  );
-};
-
-const VALUE_MEMBER_PATTERN = /^value$/iu;
-const NAMING_MEMBER_PATTERN = /^(?:key|name)$/iu;
-
-const namesItsValue = (members: readonly (readonly [string, unknown])[]): boolean =>
-  members.some(
-    ([member, name]) =>
-      NAMING_MEMBER_PATTERN.test(member) && typeof name === 'string' && isSensitiveContextKey(name),
-  );
-
-const distinctKey = (key: string, nextCopy: Map<string, number>): string => {
-  let copy = nextCopy.get(key);
-  if (copy === undefined) {
-    nextCopy.set(key, 2);
-    return key;
-  }
-  let candidate = `${key} (${copy})`;
-  while (nextCopy.has(candidate)) {
-    copy += 1;
-    candidate = `${key} (${copy})`;
-  }
-  nextCopy.set(key, copy + 1);
-  nextCopy.set(candidate, 2);
-  return candidate;
-};
-
 export const logRedactor = (pathPlaceholders: readonly PathPlaceholder[] = []): LogRedactor => {
   const withPlaceholders = pathPlaceholderReplacer(pathPlaceholders);
-  const redactText = (text: string): string => withPlaceholders(sanitizeErrorText(text));
-  const redactValue = (value: unknown, visiting: WeakSet<object>): unknown => {
-    if (typeof value === 'string') return redactText(value);
-
-    if (Array.isArray(value)) {
-      if (visiting.has(value)) {
-        throw new TypeError('Circular log context');
-      }
-      visiting.add(value);
-      const listed = redactedList(value);
-      const sanitized: unknown[] = [];
-      for (let index = 0; index < listed.length; index += 1) {
-        sanitized.push(redactValue(listed[index], visiting));
-      }
-      visiting.delete(value);
-      return sanitized;
-    }
-
-    if (typeof value === 'object' && value !== null) {
-      if (value instanceof Date) return Date.prototype.toISOString.call(value);
-      if (visiting.has(value)) {
-        throw new TypeError('Circular log context');
-      }
-      visiting.add(value);
-      const holder: ContextKeyHolder = 'kty' in value ? 'json-web-key' : 'plain';
-      const nextCopy = new Map<string, number>();
-      const members = Object.entries(
-        value instanceof Error
-          ? {
-              ...value,
-              name: value.name,
-              message: value.message,
-              stack: value.stack,
-              cause: value.cause,
-            }
-          : value,
-      );
-      const valueIsNamed = namesItsValue(members);
-      const sanitized = Object.fromEntries(
-        members.map(([key, entryValue]) => [
-          distinctKey(redactText(key), nextCopy),
-          isSensitiveContextKey(key, holder) || (valueIsNamed && VALUE_MEMBER_PATTERN.test(key))
-            ? REDACTED_VALUE
-            : redactValue(entryValue, visiting),
-        ]),
-      );
-      visiting.delete(value);
-      return sanitized;
-    }
-
-    return typeof value === 'function' ? undefined : value;
-  };
   return {
-    text: redactText,
-    value: (value) => redactValue(value, new WeakSet()),
+    text: (text) => withPlaceholders(sanitizeErrorText(text)),
+    value: (value) => redactedContext(value, withPlaceholders),
   };
 };
 

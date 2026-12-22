@@ -1,4 +1,12 @@
 import { SECRET_FORMS } from './secret-forms.js';
+import {
+  entrySecretStarts,
+  flagSecretStart,
+  hiddenMembers,
+  isRawJSON,
+  jsonPartsIn,
+  type JsonPart,
+} from './structure.js';
 import { urlKeySpans, type Span } from './url-secrets.js';
 
 const REDACTED_VALUE = '[REDACTED]';
@@ -155,21 +163,19 @@ const FLAG_VALUE_SEPARATOR = String.raw`(?:=|${SEPARATOR_CHARACTER_CLASS}+|\\*${
 const COMMAND_LINE_FLAG_SOURCE = String.raw`(?<![A-Za-z0-9_-])[_0-9]*--?([A-Za-z][A-Za-z0-9_-]*)${FLAG_VALUE_SEPARATOR}`;
 const FLAG_AT_PATTERN = new RegExp(COMMAND_LINE_FLAG_SOURCE, 'uy');
 const COMMAND_LINE_FLAG_IN_TEXT_PATTERN = new RegExp(COMMAND_LINE_FLAG_SOURCE, 'gu');
-const afterCommand = (commands: string): string =>
-  String.raw`(?<=(?<![A-Za-z0-9_-])(?:${commands})${SEPARATOR_CHARACTER_CLASS})`;
-const CONTAINER_RUN = '(?:docker|podman) run';
-const PORT_OR_PATH = String.raw`(?:(?:[0-9.]+:)?[0-9]{1,5}(?::[0-9]{1,5})?(?:\/[a-z]{3})?(?!\S)|(?:~|\.{1,2})?\/)`;
 const PASSWORD_FLAG_IN_TEXT_PATTERN = new RegExp(
-  String.raw`(?<![A-Za-z0-9_-])(?!${afterCommand(`ssh|mkdir|${CONTAINER_RUN}`)}-p${SEPARATOR_CHARACTER_CLASS}+${PORT_OR_PATH})-p${FLAG_VALUE_SEPARATOR}`,
+  String.raw`(?<![A-Za-z0-9_-])-p${FLAG_VALUE_SEPARATOR}`,
   'gu',
 );
 const LOGIN_FLAG_IN_TEXT_PATTERN = new RegExp(
-  String.raw`(?<![A-Za-z0-9_-])(?!${afterCommand(CONTAINER_RUN)}(?:-u|--user)${SEPARATOR_CHARACTER_CLASS}+[0-9]{1,5}:[0-9]{1,5}(?!\S))(?:-[uU]|--(?:proxy-)?user)${FLAG_VALUE_SEPARATOR}(\\*${QUOTE_CHARACTER_CLASS})?(?!(?:https?|wss?):\/\/)([^\s:=,${QUOTE_CHARACTERS.join('')}]*):`,
+  String.raw`(?<![A-Za-z0-9_-])(-[uU]|--(?:proxy-)?user)${FLAG_VALUE_SEPARATOR}(\\*${QUOTE_CHARACTER_CLASS})?`,
   'gu',
 );
+const LONGEST_COMMAND = 12;
+const LEVELS_READ_AS_STRUCTURE = 3;
 const UNQUOTED_PASSWORD_AT_PATTERN = /[^\s"'`]*/uy;
-const NAMED_VALUE_IN_TEXT_PATTERN = new RegExp(
-  String.raw`(?<![A-Za-z0-9_-])(?:name|key)(?:\\*${QUOTE_CHARACTER_CLASS})?\s*:\s*\\*${QUOTE_CHARACTER_CLASS}([^\s\\${QUOTE_CHARACTERS.join('')}]+)\\*${QUOTE_CHARACTER_CLASS}\s*,\s*(?:\\*${QUOTE_CHARACTER_CLASS})?value(?:\\*${QUOTE_CHARACTER_CLASS})?\s*:\s*`,
+const NAMING_MEMBER_IN_TEXT_PATTERN = new RegExp(
+  String.raw`(?<![A-Za-z0-9_-])(?!(?<=\\)\\)(?:\\*${QUOTE_CHARACTER_CLASS})?(?:name|key)(?:\\*${QUOTE_CHARACTER_CLASS})?\s*:\s*\\*${QUOTE_CHARACTER_CLASS}([^\r\n\\${QUOTE_CHARACTERS.join('')}]+)\\*${QUOTE_CHARACTER_CLASS}`,
   'giu',
 );
 const ASSIGNMENT_CHARACTERS: ReadonlySet<string> = new Set([':', '=', '\uff1a']);
@@ -530,21 +536,24 @@ const assignedValue = (text: string, found: KeyedValue): AssignedValue => {
 const holdsNoValue = (value: AssignedValue, start: number): boolean =>
   value.end - start <= value.opening.length + value.closing.length;
 
-const jsonWebKeyObjects = (text: string): readonly Span[] => {
-  const keyMembers = Array.from(
-    text.matchAll(JSON_WEB_KEY_IN_TEXT_PATTERN),
-    (found) => found.index,
-  );
+interface MarkedObjects {
+  readonly objects: readonly Span[];
+  readonly outside: readonly { readonly mark: number; readonly quoted: boolean }[];
+}
+
+const objectsAround = (text: string, marks: readonly number[]): MarkedObjects => {
   const objects: Span[] = [];
-  const opened: { readonly start: number; holdsKey: boolean }[] = [];
+  const outside: { mark: number; quoted: boolean }[] = [];
+  const opened: { readonly start: number; marked: boolean }[] = [];
   let quote = '';
-  let member = 0;
-  if (keyMembers.length === 0) return objects;
+  let next = 0;
+  if (marks.length === 0) return { objects, outside };
   for (let index = 0; index < text.length; index += 1) {
-    for (; (keyMembers[member] ?? text.length) <= index; member += 1) {
+    for (let mark = marks[next]; mark !== undefined && mark <= index; mark = marks[next]) {
       const holder = opened.at(-1);
-      if (holder === undefined) return [{ start: 0, end: text.length }];
-      holder.holdsKey = true;
+      if (holder === undefined) outside.push({ mark, quoted: quote !== '' });
+      else holder.marked = true;
+      next += 1;
     }
     const character = text.charAt(index);
     if (quote !== '') {
@@ -553,15 +562,22 @@ const jsonWebKeyObjects = (text: string): readonly Span[] => {
     } else if (QUOTE_CHARACTER_SET.has(character)) {
       quote = character;
     } else if (character === '{') {
-      opened.push({ start: index, holdsKey: false });
+      opened.push({ start: index, marked: false });
     } else if (character === '}') {
       const closed = opened.pop();
-      if (closed?.holdsKey === true) objects.push({ start: closed.start, end: index + 1 });
+      if (closed?.marked === true) objects.push({ start: closed.start, end: index + 1 });
     }
   }
-  for (const left of opened)
-    if (left.holdsKey) objects.push({ start: left.start, end: text.length });
-  return mergedSpans(objects);
+  for (const left of opened) {
+    if (left.marked) objects.push({ start: left.start, end: text.length });
+  }
+  return { objects: mergedSpans(objects), outside };
+};
+
+const jsonWebKeyObjects = (text: string): readonly Span[] => {
+  const marks = Array.from(text.matchAll(JSON_WEB_KEY_IN_TEXT_PATTERN), (found) => found.index);
+  const { objects, outside } = objectsAround(text, marks);
+  return outside.length === 0 ? objects : [{ start: 0, end: text.length }];
 };
 
 const keyHolderAt = (text: string): ((index: number) => ContextKeyHolder) => {
@@ -1007,16 +1023,38 @@ const flagValueSpans = (text: string, search: RegExp, keyOf: KeyOf): readonly Sp
     };
   });
 
+const commandBefore = (text: string, flagStart: number): string =>
+  SPACE_CHARACTER_PATTERN.test(text.charAt(flagStart - 1))
+    ? text.slice(Math.max(0, flagStart - LONGEST_COMMAND), flagStart - 1)
+    : '';
+
+const passwordFlagSpans = (text: string): readonly Span[] =>
+  keyedValueSpans(text, PASSWORD_FLAG_IN_TEXT_PATTERN, (found) => {
+    const valueStart = found.index + found[0].length;
+    const command = found[0].trim() === '-p' ? commandBefore(text, found.index) : '';
+    return {
+      key: flagSecretStart(command, '-p', text.slice(valueStart)) === undefined ? '' : 'password',
+      keyStart: found.index,
+      holder: 'plain',
+      valueStart,
+      resumeAt: valueStart,
+      holderClosed: QUOTE_CHARACTERS.some((quote) => found[0].includes(quote)),
+    };
+  });
+
 const loginPasswordSpans = (text: string): readonly Span[] => {
   const spans: Span[] = [];
   const search = new RegExp(LOGIN_FLAG_IN_TEXT_PATTERN.source, LOGIN_FLAG_IN_TEXT_PATTERN.flags);
   for (let found = search.exec(text); found !== null; found = search.exec(text)) {
-    const [matched, quote = '', user = ''] = found;
-    const start = found.index + matched.length;
+    const [matched, flag = '', quote = ''] = found;
+    const login = found.index + matched.length;
+    const command = matched.trim() === flag ? commandBefore(text, found.index) : '';
+    const secretStart = flagSecretStart(command, flag, text.slice(login));
+    if (secretStart === undefined) continue;
+    const start = login + secretStart;
     let end = start + (stickyMatch(UNQUOTED_PASSWORD_AT_PATTERN, text, start)?.[0].length ?? 0);
     if (quote !== '') {
-      const opening = start - ':'.length - user.length - quote.length;
-      const quoted = quotedValue(text, opening, quote);
+      const quoted = quotedValue(text, login - quote.length, quote);
       end = quoted.end - quoted.closing.length;
     }
     if (end > start) spans.push({ start, end });
@@ -1024,19 +1062,6 @@ const loginPasswordSpans = (text: string): readonly Span[] => {
   }
   return spans;
 };
-
-const namedValueSpans = (text: string): readonly Span[] =>
-  keyedValueSpans(text, NAMED_VALUE_IN_TEXT_PATTERN, (found) => {
-    const valueStart = found.index + found[0].length;
-    return {
-      key: isSensitiveContextKey(found[1] ?? '') ? 'password' : '',
-      keyStart: found.index,
-      holder: 'plain',
-      valueStart,
-      resumeAt: valueStart,
-      holderClosed: true,
-    };
-  });
 
 const patternSpans = (pattern: RegExp) => {
   const search = new RegExp(pattern.source, `${pattern.flags.replace('g', '')}g`);
@@ -1220,9 +1245,8 @@ const mayHoldWiderSecretName = (text: string): boolean => {
 
 const widerKeyedSpans = (text: string): readonly Span[] => [
   ...(mayHoldWiderSecretName(text) ? keyedSpans(widerKey)(text) : []),
-  ...flagValueSpans(text, PASSWORD_FLAG_IN_TEXT_PATTERN, () => 'password'),
+  ...passwordFlagSpans(text),
   ...loginPasswordSpans(text),
-  ...namedValueSpans(text),
 ];
 const passGroups = [
   baselinePasses,
@@ -1232,5 +1256,183 @@ const passGroups = [
   [urlKeySpans],
 ];
 
-export const sanitizeErrorText = (text: string): string =>
-  rendered(text, mergedSpans(passGroups.flatMap((group) => removedBy(text, group)))).text;
+const holdsPosition = (spans: readonly Span[]): ((index: number) => boolean) => {
+  let next = 0;
+  return (index) => {
+    while ((spans[next]?.end ?? Number.POSITIVE_INFINITY) <= index) next += 1;
+    return (spans[next]?.start ?? Number.POSITIVE_INFINITY) <= index;
+  };
+};
+
+const namedRecordSpans = (text: string, parts: readonly JsonPart[]): readonly Span[] => {
+  const firstOpening = text.indexOf('{');
+  const isRead = holdsPosition(parts);
+  const marks = Array.from(text.matchAll(NAMING_MEMBER_IN_TEXT_PATTERN))
+    .filter(
+      ({ index, 1: name = '' }) =>
+        firstOpening !== -1 &&
+        index > firstOpening &&
+        !isRead(index) &&
+        isSensitiveContextKey(name),
+    )
+    .map(({ index }) => index);
+  const { objects, outside } = objectsAround(text, marks);
+  const unplaced = outside.find(({ quoted }) => quoted);
+  return unplaced === undefined
+    ? objects
+    : [...objects, { start: text.lastIndexOf('{', unplaced.mark), end: text.length }];
+};
+
+const listedWord = (entry: unknown): string | undefined => {
+  if (isRawJSON(entry)) return JSON.stringify(entry);
+  return typeof entry === 'string' || typeof entry === 'number' ? String(entry) : undefined;
+};
+
+const distinctName = (name: string, nextCopy: Map<string, number>): string => {
+  let copy = nextCopy.get(name);
+  if (copy === undefined) {
+    nextCopy.set(name, 2);
+    return name;
+  }
+  let candidate = `${name} (${copy})`;
+  while (nextCopy.has(candidate)) {
+    copy += 1;
+    candidate = `${name} (${copy})`;
+  }
+  nextCopy.set(name, copy + 1);
+  nextCopy.set(candidate, 2);
+  return candidate;
+};
+
+interface FieldReading {
+  readonly text: (text: string) => string;
+  readonly holder: ContextKeyHolder;
+  readonly visiting: Set<object>;
+}
+
+const redactedEntries = (list: readonly unknown[], reading: FieldReading): readonly unknown[] => {
+  const starts = entrySecretStarts(Array.from(list, listedWord), isSensitiveContextKey);
+  return Array.from(list, (entry, index) => {
+    const start = starts[index];
+    if (start === undefined) return redactedField(entry, reading);
+    return typeof entry === 'string' && start > 0
+      ? `${reading.text(entry.slice(0, start))}${REDACTED_VALUE}`
+      : REDACTED_VALUE;
+  });
+};
+
+const redactedMembers = (record: object, outer: FieldReading): object => {
+  const members = Object.entries(
+    record instanceof Error
+      ? {
+          ...record,
+          name: record.name,
+          message: record.message,
+          stack: record.stack,
+          cause: record.cause,
+        }
+      : record,
+  );
+  const holder = members.some(([name]) => name === 'kty') ? 'json-web-key' : outer.holder;
+  const hidden = hiddenMembers(members, (name) => isSensitiveContextKey(name, holder));
+  const nextCopy = new Map<string, number>();
+  return Object.fromEntries(
+    members.map(([name, entry], index) => [
+      distinctName(outer.text(name), nextCopy),
+      hidden[index] === true ? REDACTED_VALUE : redactedField(entry, { ...outer, holder }),
+    ]),
+  );
+};
+
+const redactedField = (field: unknown, reading: FieldReading): unknown => {
+  if (typeof field === 'string') return reading.text(field);
+  if (typeof field === 'function') return undefined;
+  if (typeof field !== 'object' || field === null || isRawJSON(field)) return field;
+  if (field instanceof Date) return Date.prototype.toISOString.call(field);
+  if (reading.visiting.has(field)) throw new TypeError('Circular log context');
+  reading.visiting.add(field);
+  const redacted = Array.isArray(field)
+    ? redactedEntries(field, reading)
+    : redactedMembers(field, reading);
+  reading.visiting.delete(field);
+  return redacted;
+};
+
+interface Removal extends Span {
+  readonly replacement: string;
+}
+
+const partRemoval = (part: JsonPart, holder: ContextKeyHolder, level: number): Removal | null => {
+  const replacement = JSON.stringify(
+    redactedField(part.value, {
+      text: (text) => sanitizedAt(text, level + 1),
+      holder,
+      visiting: new Set(),
+    }),
+  );
+  return replacement === JSON.stringify(part.value)
+    ? null
+    : { start: part.start, end: part.end, replacement };
+};
+
+const removalsIn = (text: string, level: number): readonly Removal[] => {
+  const parts = level < LEVELS_READ_AS_STRUCTURE ? jsonPartsIn(text) : [];
+  const found = Array.from(
+    mergedSpans([
+      ...passGroups.flatMap((group) => removedBy(text, group)),
+      ...namedRecordSpans(text, parts),
+    ]),
+  );
+  const holderAt = parts.length > 0 ? keyHolderAt(text) : () => 'plain' as const;
+  const removals: Removal[] = [];
+  const hide = (span: Span): void => {
+    const last = removals.at(-1);
+    if (last !== undefined && last.end > span.start) {
+      removals[removals.length - 1] = { ...last, end: Math.max(last.end, span.end) };
+    } else removals.push({ ...span, replacement: REDACTED_VALUE });
+  };
+  let next = 0;
+  const hideUpTo = (end: number): void => {
+    for (let span = found[next]; span !== undefined && span.end <= end; span = found[next]) {
+      hide(span);
+      next += 1;
+    }
+  };
+  for (const part of parts) {
+    hideUpTo(part.start);
+    const quoted = text.charAt(part.start) === '"' ? 1 : 0;
+    const before = found[next];
+    if (before !== undefined && before.start <= part.start + quoted) {
+      found[next] = { start: before.start, end: Math.max(before.end, part.end - quoted) };
+      continue;
+    }
+    while ((found[next]?.end ?? text.length + 1) <= part.end) next += 1;
+    const across = found[next];
+    if (across !== undefined && across.start < part.end) {
+      found[next] = { start: part.end, end: across.end };
+    }
+    const removal = partRemoval(part, holderAt(part.start), level);
+    if (removal !== null) removals.push(removal);
+  }
+  hideUpTo(text.length);
+  return removals;
+};
+
+const sanitizedAt = (text: string, level: number): string => {
+  let sanitized = '';
+  let keptFrom = 0;
+  for (const { start, end, replacement } of removalsIn(text, level)) {
+    sanitized += text.slice(keptFrom, start) + replacement;
+    keptFrom = end;
+  }
+  return sanitized + text.slice(keptFrom);
+};
+
+export const sanitizeErrorText = (text: string): string => sanitizedAt(text, 0);
+
+export const redactedContext = (context: unknown, finish: (text: string) => string): unknown =>
+  redactedField(context, {
+    text: (text) => finish(sanitizedAt(text, 1)),
+    holder: 'plain',
+    visiting: new Set(),
+  });
