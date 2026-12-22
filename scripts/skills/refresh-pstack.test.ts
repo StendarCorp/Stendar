@@ -1,16 +1,21 @@
 import { execFileSync } from 'node:child_process';
 import {
+  cpSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
   readdirSync,
+  readlinkSync,
   rmSync,
-  statSync,
+  symlinkSync,
   writeFileSync,
+  type CopySyncOptions,
+  type RmOptions,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, relative } from 'node:path';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -25,6 +30,27 @@ import {
   refreshPstack,
 } from './refresh-pstack.ts';
 
+const disk = vi.hoisted(() => {
+  const willing = (_path: string): boolean => false;
+  return { willing, refusesWrite: willing, refusesRemoval: willing };
+});
+
+vi.mock('node:fs', async (importOriginal) => {
+  const real = await importOriginal<typeof import('node:fs')>();
+  const refuse = (path: string): never => {
+    throw new Error(`EIO: the disk refused ${path}`);
+  };
+  return {
+    ...real,
+    cpSync: (from: string, to: string, options?: CopySyncOptions) =>
+      disk.refusesWrite(to) ? refuse(to) : real.cpSync(from, to, options),
+    renameSync: (from: string, to: string) =>
+      disk.refusesWrite(to) ? refuse(to) : real.renameSync(from, to),
+    rmSync: (path: string, options?: RmOptions) =>
+      disk.refusesRemoval(path) ? refuse(path) : real.rmSync(path, options),
+  };
+});
+
 const scratch: string[] = [];
 
 function directory(): string {
@@ -38,13 +64,25 @@ function write(root: string, path: string, content: string): void {
   writeFileSync(join(root, path), content);
 }
 
-function contents(root: string): Record<string, string> {
+function entries(root: string): Record<string, string> {
   return Object.fromEntries(
     readdirSync(root, { encoding: 'utf8', recursive: true })
-      .filter((path) => statSync(join(root, path)).isFile())
       .sort()
-      .map((path) => [path, readFileSync(join(root, path), 'utf8')]),
+      .map((path) => {
+        const at = join(root, path);
+        const entry = lstatSync(at);
+        const holds = entry.isSymbolicLink()
+          ? `link to ${readlinkSync(at)}`
+          : entry.isDirectory()
+            ? 'folder'
+            : readFileSync(at, 'utf8');
+        return [path, `${entry.ino} ${entry.mode.toString(8)} ${holds}`];
+      }),
   );
+}
+
+function inside(folder: string, path: string): boolean {
+  return path === folder || path.startsWith(`${folder}/`);
 }
 
 function git(cwd: string, ...args: string[]): string {
@@ -125,6 +163,9 @@ const stendarEdit = [
 ].join('\n');
 
 afterEach(() => {
+  disk.refusesWrite = disk.willing;
+  disk.refusesRemoval = disk.willing;
+  vi.restoreAllMocks();
   vi.unstubAllEnvs();
   for (const path of scratch.splice(0)) rmSync(path, { recursive: true, force: true });
 });
@@ -160,13 +201,28 @@ describe('pstack vendoring', () => {
     expect(result.patches).toEqual(['.agents/patches/alpha.patch']);
   });
 
-  it('reapplies the Stendar patches when the temporary folder is inside another repository', () => {
+  it('reapplies the Stendar patches in a checkout that is a Git repository', () => {
     const root = repository(upstream('1.2.3', '# Alpha\n\nIndent with tabs.\n'), stendarEdit);
-    const temporary = directory();
-    git(temporary, 'init', '--quiet');
-    vi.stubEnv('TMPDIR', temporary);
+    git(root, 'init', '--quiet');
 
     refreshPstack(root, {});
+
+    expect(readFileSync(join(root, '.agents/skills/alpha/SKILL.md'), 'utf8')).toBe(
+      '# Alpha\n\nIndent the way the repository formatter does.\n',
+    );
+  });
+
+  it('reapplies the Stendar patches in a checkout given by a relative path', () => {
+    const deeperThanHere = 'nested/'.repeat(process.cwd().split('/').length);
+    const root = join(directory(), deeperThanHere, 'checkout');
+    const temporary = join(directory(), deeperThanHere);
+    mkdirSync(temporary, { recursive: true });
+    cpSync(repository(upstream('1.2.3', '# Alpha\n\nIndent with tabs.\n'), stendarEdit), root, {
+      recursive: true,
+    });
+    vi.stubEnv('TMPDIR', temporary);
+
+    expect(() => refreshPstack(relative(process.cwd(), root), {})).not.toThrow();
 
     expect(readFileSync(join(root, '.agents/skills/alpha/SKILL.md'), 'utf8')).toBe(
       '# Alpha\n\nIndent the way the repository formatter does.\n',
@@ -221,29 +277,80 @@ describe('pstack vendoring', () => {
       '.agents/patches/wording.patch',
       stendarEdit.replace('-Indent with tabs.', '-Indent with spaces.'),
     );
-    const before = contents(root);
+    const before = entries(root);
 
     expect(() => refreshPstack(root, {})).toThrow(
       /\.agents\/patches\/wording\.patch no longer applies/,
     );
-    expect(contents(root)).toEqual(before);
+    expect(entries(root)).toEqual(before);
   });
 
-  it('puts back the paths it already replaced when a later one cannot be written', () => {
+  it('leaves links and folders as they were when an upstream file cannot be written', () => {
     const source = upstream('1.2.3', '# Alpha\n');
+    commitUpstream(source, 'pstack/guide/start.md', '# Start\n');
     commitUpstream(source, 'pstack/docs/setup.md', '# Setup\n');
     const root = repository(source);
-    write(
-      root,
-      '.agents/pstack.json',
-      `${JSON.stringify({ ...readManifest(root), files: ['LICENSE', 'docs/setup.md'] })}\n`,
-    );
-    write(root, '.agents/LICENSE', 'Stale licence\n');
+    const files = ['LICENSE', 'guide/start.md', 'docs/setup.md'];
+    write(root, '.agents/pstack.json', `${JSON.stringify({ ...readManifest(root), files })}\n`);
     write(root, '.agents/docs', 'a file where the refresh needs a folder\n');
-    const before = contents(root);
+    symlinkSync('../missing-licence', join(root, '.agents/LICENSE'));
+    mkdirSync(join(root, '.agents/skills/alpha/empty'));
+    const before = entries(root);
 
     expect(() => refreshPstack(root, {})).toThrow(/ENOTDIR/);
-    expect(contents(root)).toEqual(before);
+    expect(entries(root)).toEqual(before);
+  });
+
+  it('moves the original folder back when the new one cannot be moved in', () => {
+    const root = repository(upstream('1.2.3', '# Alpha\n'));
+    const before = entries(root);
+    let refusals = 0;
+    disk.refusesWrite = (path) => inside(join(root, '.agents'), path) && refusals++ === 0;
+
+    expect(() => refreshPstack(root, {})).toThrow(/the disk refused/);
+    expect(entries(root)).toEqual(before);
+  });
+
+  it('keeps the original folder and names it when it cannot be moved back', () => {
+    const root = repository(upstream('1.2.3', '# Alpha\n'));
+    const before = entries(join(root, '.agents'));
+    disk.refusesWrite = (path) => inside(join(root, '.agents'), path);
+
+    expect(() => refreshPstack(root, {})).toThrow(/original is complete in .*\.agents\.previous/);
+    expect(readdirSync(root)).toEqual(['.agents.previous']);
+    expect(entries(join(root, '.agents.previous'))).toEqual(before);
+  });
+
+  it('refuses to start while the original folder of an earlier refresh is still there', () => {
+    const root = repository(upstream('1.2.3', '# Alpha\n'));
+    write(root, '.agents.previous/LICENSE', 'Original licence\n');
+    const before = entries(root);
+
+    expect(() => refreshPstack(root, {})).toThrow(/\.agents\.previous is left from an earlier/);
+    expect(entries(root)).toEqual(before);
+  });
+
+  it('succeeds and names the leftovers when only the cleanup fails', () => {
+    const root = repository(upstream('1.2.3', '# Alpha\n'));
+    vi.stubEnv('TMPDIR', directory());
+    const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+    disk.refusesRemoval = (path) => !path.includes('/.agents/');
+
+    expect(() => refreshPstack(root, {})).not.toThrow();
+
+    expect(readManifest(root).version).toBe('1.2.3');
+    expect(stderr.mock.calls.flat().join('')).toContain(
+      `${join(root, '.agents.previous')} is no longer needed but could not be removed.`,
+    );
+  });
+
+  it('still names the patch to rewrite when the cleanup of a failed refresh fails too', () => {
+    const root = repository(upstream('1.2.3', '# Alpha\n\nIndent with spaces.\n'), stendarEdit);
+    vi.stubEnv('TMPDIR', directory());
+    vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+    disk.refusesRemoval = (path) => !path.includes('/.agents/');
+
+    expect(() => refreshPstack(root, {})).toThrow(/alpha\.patch no longer applies/);
   });
 
   it('fails and names the phrase and file when the patched text still holds a forbidden phrase', () => {
