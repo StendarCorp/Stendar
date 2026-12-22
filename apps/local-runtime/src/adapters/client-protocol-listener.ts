@@ -727,6 +727,30 @@ const answerClientError =
     socket.destroy(error);
   };
 
+const handshakeTimeoutMs = 10_000;
+const maximumUnfinishedHandshakes = 32;
+
+const capUnfinishedHandshakes = (server: HttpsServer): void => {
+  const connected = new Set<Socket>();
+  const handshaken = new Set<Socket>();
+  const admit = (): void => {
+    const unfinished = connected.size - handshaken.size;
+    server.maxConnections = unfinished < maximumUnfinishedHandshakes ? Infinity : 0;
+  };
+  const trackIn =
+    (sockets: Set<Socket>) =>
+    (socket: Socket): void => {
+      sockets.add(socket);
+      admit();
+      socket.once('close', () => {
+        sockets.delete(socket);
+        admit();
+      });
+    };
+  server.on('connection', trackIn(connected));
+  server.on('secureConnection', trackIn(handshaken));
+};
+
 const configureServer = (server: Server, options: ClientProtocolListenerOptions): void => {
   server.requestTimeout = options.requestTimeoutMs;
   server.headersTimeout = options.requestTimeoutMs;
@@ -1578,6 +1602,7 @@ export const createTlsLocalIpcClientProtocolListener = async (
       maxVersion: 'TLSv1.3',
       ALPNProtocols: [CLIENT_PROTOCOL_TLS_APPLICATION_PROTOCOL],
       requestCert: false,
+      handshakeTimeout: handshakeTimeoutMs,
       ...connectionCheckOptions(options),
     },
     requestHandler(
@@ -1588,6 +1613,7 @@ export const createTlsLocalIpcClientProtocolListener = async (
     ),
   );
   if (peers !== undefined) server.prependListener('connection', peers.accept);
+  capUnfinishedHandshakes(server);
   configureServer(server, options);
   let ownsSocketPath = false;
   try {
