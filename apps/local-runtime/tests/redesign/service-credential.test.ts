@@ -321,17 +321,45 @@ describe('locked user runtime', () => {
     },
   );
 
-  it('refuses to write the lock marker in a socket directory that others can open', async () => {
+  it('closes the directories a restore left open before it waits locked', async () => {
     const layout = userLayout('same-user');
-    mkdirSync(layout.ipcDirectory, { mode: 0o755 });
-    chmodSync(layout.ipcDirectory, 0o755);
+    const directories = [
+      layout.stateDirectory,
+      layout.ipcDirectory,
+      path.join(layout.stateDirectory, 'audit-exports'),
+      layout.configDirectory,
+      path.join(layout.configDirectory, 'agent-credentials'),
+    ];
+    for (const directory of directories) {
+      mkdirSync(directory, { recursive: true });
+      chmodSync(directory, 0o755);
+    }
+
+    const fiber = Effect.runFork(
+      Effect.scoped(productionDaemon({ layout, env: { STENDAR_START_LOCKED: '1' } })),
+    );
+    await vi.waitFor(() => {
+      expect(existsSync(layout.lockMarkerPath)).toBe(true);
+    });
+
+    expect(directories.map((directory) => statSync(directory).mode & 0o777)).toEqual(
+      directories.map(() => 0o700),
+    );
+
+    await Effect.runPromise(Fiber.interrupt(fiber));
+  });
+
+  it('refuses to write the lock marker in a socket directory that is a link', async () => {
+    const layout = userLayout('same-user');
+    const elsewhere = temporaryDirectory();
+    symlinkSync(elsewhere, layout.ipcDirectory);
 
     const exit = await Effect.runPromiseExit(
       Effect.scoped(productionDaemon({ layout, env: { STENDAR_START_LOCKED: '1' } })),
     );
 
     expect(exit._tag).toBe('Failure');
-    expect(existsSync(layout.lockMarkerPath)).toBe(false);
+    expect(readdirSync(elsewhere)).toEqual([]);
   });
 
   it('clears a stale lock marker before an unlocked user start opens custody', async () => {

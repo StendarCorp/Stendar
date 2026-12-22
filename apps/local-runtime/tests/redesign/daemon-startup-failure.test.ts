@@ -1,6 +1,14 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmodSync, mkdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  mkdirSync,
+  readdirSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { createServer, type Server } from 'node:net';
 import path from 'node:path';
 import { Readable } from 'node:stream';
@@ -248,11 +256,11 @@ const failingStartsByReason: Record<DaemonStartupFailureReason, readonly Failing
   ],
   socket_not_private: [
     {
-      when: 'others can open the socket directory',
+      when: 'the socket directory is a link to another directory',
       prepare: (layout) => {
-        const socketDirectory = path.join(layout.stateDirectory, 'ipc');
-        mkdirSync(socketDirectory, { recursive: true });
-        chmodSync(socketDirectory, 0o755);
+        const elsewhere = path.join(layout.root, 'elsewhere');
+        mkdirSync(elsewhere, { mode: 0o700 });
+        symlinkSync(elsewhere, path.join(layout.stateDirectory, 'ipc'));
         return Promise.resolve(layout);
       },
     },
@@ -266,6 +274,45 @@ const failingStarts = Object.entries(failingStartsByReason).flatMap(([reason, st
     ...start,
   })),
 );
+
+const directoriesUnder = (root: string): readonly string[] => [
+  root,
+  ...readdirSync(root, { recursive: true, withFileTypes: true })
+    .filter((entry) => entry.isDirectory())
+    .map((entry) => path.join(entry.parentPath, entry.name)),
+];
+
+describe('daemon start after a restore', () => {
+  it.each([
+    {
+      left: 'only the config directory',
+      mode: '755',
+      directoriesOf: (layout: CompositionLayout) => [layout.configDirectory],
+    },
+    {
+      left: 'every directory',
+      mode: '775',
+      directoriesOf: (layout: CompositionLayout) =>
+        [layout.stateDirectory, layout.configDirectory].flatMap(directoriesUnder),
+    },
+  ])(
+    'starts and closes to other accounts what the restore left open: $left, at mode $mode',
+    async ({ mode, directoriesOf }) => {
+      const layout = temporaryLayout();
+      await startedOnce(layout);
+      mkdirSync(path.join(layout.stateDirectory, 'audit-exports'));
+      mkdirSync(path.join(layout.configDirectory, 'agent-credentials'));
+      const directories = directoriesOf(layout);
+      for (const directory of directories) chmodSync(directory, mode);
+
+      await expect(runningDaemon(layout)).resolves.toBeDefined();
+
+      expect(
+        directories.filter((directory) => (statSync(directory).mode & 0o777) !== 0o700),
+      ).toEqual([]);
+    },
+  );
+});
 
 describe('daemon startup failure handoff', () => {
   it('hands the launcher the unlock_passphrase_rejected code alone when the unlock passphrase does not open custody', async () => {

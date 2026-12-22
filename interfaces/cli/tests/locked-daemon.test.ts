@@ -4,13 +4,14 @@ import { randomUUID } from 'node:crypto';
 import { createServer, type Socket } from 'node:net';
 import { createServer as createTlsServer } from 'node:tls';
 import {
-  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
   openSync,
   readFileSync,
+  renameSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -405,6 +406,13 @@ const inertProcess = (): ChildProcess =>
 
 const removeSecretFile = (installed: Installation): void => {
   rmSync(installed.env.STENDAR_LOCAL_RUNTIME_SECRET_STORE_FILE, { force: true });
+};
+
+const linkSocketDirectoryElsewhere = (installed: Installation): void => {
+  const socketDirectory = path.dirname(installed.markerPath);
+  const elsewhere = `${socketDirectory}-elsewhere`;
+  renameSync(socketDirectory, elsewhere);
+  symlinkSync(elsewhere, socketDirectory);
 };
 
 const trustRecordOf = (installed: Installation): string =>
@@ -817,7 +825,7 @@ describe('stendar daemon unlock on a user profile', () => {
       const installed = await startedAndStopped();
       expect((await startLocked(installed)).code).toBe(0);
       prepare(installed);
-      chmodSync(path.dirname(installed.markerPath), 0o755);
+      linkSocketDirectoryElsewhere(installed);
 
       const failed = await unlockAtTerminal(installed, typed);
 
@@ -1601,7 +1609,7 @@ describe('stendar daemon unlock on a user profile', () => {
       const installed = await startedAndStopped();
       expect((await startLocked(installed)).code).toBe(0);
       const locked = recordedProcessOf(installed);
-      chmodSync(path.dirname(installed.markerPath), 0o755);
+      linkSocketDirectoryElsewhere(installed);
       const terminal = new TypedTerminal(['a-wrong-unlock-passphrase']);
 
       const failed = await run(['daemon', 'unlock'], {
@@ -1634,7 +1642,7 @@ describe('stendar daemon unlock on a user profile', () => {
     const installed = await startedAndStopped();
     expect((await startLocked(installed)).code).toBe(0);
     const locked = recordedProcessOf(installed);
-    chmodSync(path.dirname(installed.markerPath), 0o755);
+    linkSocketDirectoryElsewhere(installed);
     const terminal = new TypedTerminal(['a-wrong-unlock-passphrase']);
 
     const failed = await run(['daemon', 'unlock'], {

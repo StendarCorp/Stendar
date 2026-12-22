@@ -456,6 +456,79 @@ describe('stendar doctor layout check', () => {
   });
 });
 
+describe('stendar doctor directory check', () => {
+  const directoryParts = async (env: NodeJS.ProcessEnv) => {
+    const { out, err } = await run(['doctor'], { env, host: host() });
+    return {
+      said: `${out}${err}`,
+      parts: partsOf(envelopeOf(out).result).filter((part) => part.kind === 'directory'),
+    };
+  };
+
+  const openDirectories = (directories: readonly string[], mode: number): void => {
+    for (const directory of directories) {
+      mkdirSync(directory, { recursive: true });
+      chmodSync(directory, mode);
+    }
+  };
+
+  it('names each Stendar directory in the home directory that other accounts can open, with the step to close it', async () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'stendar-cli-doctor-open-'));
+    roots.push(root);
+    const config = path.join(root, '.config', 'stendar-dev');
+    const state = path.join(root, '.local', 'state', 'stendar-dev');
+    openDirectories(
+      [
+        config,
+        path.join(config, 'agent-credentials'),
+        state,
+        path.join(state, 'audit-exports'),
+        path.join(state, 'ipc'),
+      ],
+      0o755,
+    );
+
+    const { said, parts } = await directoryParts({ HOME: root });
+
+    const step = (named: string) =>
+      `Run \`chmod 700\` on this directory: \`${named}\`. The daemon also closes it to other accounts each time it starts.`;
+    expect(parts).toEqual(
+      [
+        'state directory (~/.local/state/stendar-dev)',
+        'config directory (~/.config/stendar-dev)',
+        'agent credentials directory (~/.config/stendar-dev/agent-credentials)',
+        'audit export directory (~/.local/state/stendar-dev/audit-exports)',
+        'socket directory (~/.local/state/stendar-dev/ipc)',
+      ].map((named) => ({
+        kind: 'directory',
+        state: 'open',
+        cause: 'directory_open',
+        subjectLabel: named,
+        needsAction: true,
+        step: step(named),
+      })),
+    );
+    expect(said).not.toContain(root);
+  });
+
+  it('names a directory outside the home directory without its path', async () => {
+    const installed = installation();
+    openDirectories([path.join(installed.root, 'config')], 0o710);
+
+    const { said, parts } = await directoryParts(installed.env);
+
+    expect(parts).toMatchObject([{ cause: 'directory_open', subjectLabel: 'config directory' }]);
+    expect(said).not.toContain(installed.root);
+  });
+
+  it('reports nothing for directories that only their owner can open', async () => {
+    const installed = installation();
+    openDirectories([path.join(installed.root, 'config'), installed.stateDirectory], 0o700);
+
+    expect((await directoryParts(installed.env)).parts).toEqual([]);
+  });
+});
+
 describe('stendar doctor install profile', () => {
   const systemHost = (
     serviceState: string,
@@ -741,6 +814,36 @@ describe('stendar doctor install profile', () => {
         subjectLabel: matching.stringMatching(/^agent-sudo \(.*var-lib-stendar\)$/u),
         needsAction: true,
       },
+    ]);
+  });
+
+  it('names the service directories that accounts outside the service can open, and accepts the socket directory its clients share', async () => {
+    const service = systemHost('active', { openServiceFiles: true });
+    const runtimeDirectory = path.join(path.dirname(service.paths.stateDirectory), 'run-stendar');
+    mkdirSync(runtimeDirectory);
+    const directoriesWithSocketMode = async (mode: number) => {
+      chmodSync(runtimeDirectory, mode);
+      const parts = await partsFor({
+        systemHost: {
+          ...service,
+          paths: { ...service.paths, socketPath: path.join(runtimeDirectory, 'runtime.sock') },
+        },
+      });
+      return parts.filter((part) => part.kind === 'directory');
+    };
+    const open = (named: string) => ({
+      kind: 'directory',
+      state: 'open',
+      cause: 'service_directory_open',
+      subjectLabel: named,
+      needsAction: true,
+      step: `Run \`sudo stendar daemon stop\`, then \`sudo stendar daemon start\`. When the service starts, it closes this directory to other accounts: \`${named}\`.`,
+    });
+
+    expect(await directoriesWithSocketMode(0o750)).toEqual([open('state directory')]);
+    expect(await directoriesWithSocketMode(0o755)).toEqual([
+      open('state directory'),
+      open('socket directory'),
     ]);
   });
 
