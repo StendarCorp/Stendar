@@ -1,3 +1,4 @@
+import type { OperationGrantEvidence } from '@stendar/control/contracts';
 import { Buffer } from 'node:buffer';
 import { randomBytes as nodeRandomBytes, randomInt } from 'node:crypto';
 import {
@@ -323,6 +324,7 @@ const pairingStateCell = (initial: PairingState): PairingStateCell => {
 interface Pairing {
   readonly pairingId: RelayPairingId;
   readonly humanId: HumanId;
+  readonly grant: OperationGrantEvidence;
   readonly name: PairedPhoneName;
   readonly expiresAt: number;
   readonly state: PairingStateCell;
@@ -1158,6 +1160,7 @@ export const makeRelayLinks = (dependencies: RelayLinksDependencies): RelayLinks
         Effect.gen(function* () {
           const stored = yield* programs.storePairedPhone({
             humanId,
+            grant: pairing.grant,
             name,
             phoneKey: PairedPhoneKeySchema.parse(
               Buffer.from(entered.initiatorKey).toString('base64url'),
@@ -1469,7 +1472,7 @@ export const makeRelayLinks = (dependencies: RelayLinksDependencies): RelayLinks
     return pairing === undefined || pairing.humanId !== humanId ? null : pairing;
   };
 
-  const startPairing: RelayOperationPrograms['startPairing'] = ({ humanId, name }) =>
+  const startPairing: RelayOperationPrograms['startPairing'] = ({ humanId, name, grant }) =>
     locked(
       Effect.gen(function* () {
         const settings = yield* programs.readRelaySettings();
@@ -1497,6 +1500,7 @@ export const makeRelayLinks = (dependencies: RelayLinksDependencies): RelayLinks
         );
         const expiresAt = now() + PAIRED_PHONE_PAIRING_LIFETIME_MILLISECONDS;
         yield* programs.recordPairingAudit({
+          grant,
           humanId,
           event: 'started',
           pairingId,
@@ -1505,6 +1509,7 @@ export const makeRelayLinks = (dependencies: RelayLinksDependencies): RelayLinks
         const pairing: Pairing = {
           pairingId,
           humanId,
+          grant,
           name,
           expiresAt,
           state: pairingStateCell({ kind: 'waiting', responder: minted.responder }),
@@ -1586,7 +1591,7 @@ export const makeRelayLinks = (dependencies: RelayLinksDependencies): RelayLinks
       yield* Deferred.succeed(ready, runFork);
       return yield* locked(startLinks);
     }),
-    enable: ({ humanId, relay, admission }) =>
+    enable: ({ humanId, relay, admission, grant }) =>
       locked(
         Effect.gen(function* () {
           const endpoint = relay.kind === 'stendar-operated' ? stendarOperatedEndpoint() : relay;
@@ -1594,7 +1599,12 @@ export const makeRelayLinks = (dependencies: RelayLinksDependencies): RelayLinks
             Effect.catchTag('RelayStaticKeyUnavailable', () => Effect.succeed(null)),
           );
           if (key === null) return { kind: 'custody_unavailable' as const };
-          const enabled = yield* programs.enableRelay({ humanId, endpoint, admission });
+          const enabled = yield* programs.enableRelay({
+            humanId,
+            endpoint,
+            admission,
+            grant,
+          });
           if (enabled.kind !== 'enabled') return enabled;
           closeEverything('cancelled');
           lastRefusal = null;

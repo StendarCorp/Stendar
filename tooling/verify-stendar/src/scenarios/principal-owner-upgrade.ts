@@ -4,6 +4,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { RECOVERY_CODE_ALPHABET } from '@stendar/core/secret-forms';
 import { canonicalJsonSha256 } from '@stendar/control/contracts';
 import { OWNER_PERSISTENCE_DEFINITIONS } from '@stendar/control/identity/owner/assembly';
+import { CREDENTIAL_ASSOCIATION_PERSISTENCE_DEFINITIONS } from '@stendar/control/identity/owner/credential-associations';
 import { z } from 'zod';
 
 import { delay } from '../bounded-io.js';
@@ -55,7 +56,7 @@ const evidence = (outcome: CommandOutcome): string =>
 
 const migrationUnitChecksum = (
   unitId: string,
-  definition: (typeof OWNER_PERSISTENCE_DEFINITIONS)[number],
+  definition: { readonly createStatement: string; readonly factId: string },
 ): string =>
   canonicalJsonSha256({
     id: unitId,
@@ -71,7 +72,17 @@ const historyRowSchema = z.object({
   definition_checksum: z.string(),
 });
 
+const ownerAndLaterUnits = [
+  ...OWNER_PERSISTENCE_DEFINITIONS,
+  ...CREDENTIAL_ASSOCIATION_PERSISTENCE_DEFINITIONS,
+] as const;
+
 const ownerSchemaObjects = [
+  ['TRIGGER', 'stendar_identity_credential_associations_kept'],
+  ['TRIGGER', 'stendar_identity_credential_associations_narrow_only'],
+  ['TRIGGER', 'stendar_identity_credential_associations_agent_credential'],
+  ['INDEX', 'stendar_identity_credential_associations_live_credential'],
+  ['TABLE', 'stendar_identity_credential_associations'],
   ['TRIGGER', 'stendar_identity_owner_write_once_update'],
   ['TRIGGER', 'stendar_identity_owner_write_once_delete'],
   ['INDEX', 'stendar_identity_owner_associations_credential'],
@@ -96,19 +107,19 @@ const seedBeforeOwners =
             )
             .all(),
         );
-      const first = history.length - OWNER_PERSISTENCE_DEFINITIONS.length;
+      const first = history.length - ownerAndLaterUnits.length;
       const ownerUnits = history.slice(first);
       if (
         first < 1 ||
-        ownerUnits.length !== OWNER_PERSISTENCE_DEFINITIONS.length ||
+        ownerUnits.length !== ownerAndLaterUnits.length ||
         ownerUnits.some(
           (row, index) =>
             row.definition_checksum !==
-            migrationUnitChecksum(row.migration_id, OWNER_PERSISTENCE_DEFINITIONS[index]!),
+            migrationUnitChecksum(row.migration_id, ownerAndLaterUnits[index]!),
         )
       ) {
         throw new Error(
-          'the installation owner units are not the last migration units, so this fixture cannot rebuild the state from before them',
+          'the installation owner units and the units after them are not the last migration units, so this fixture cannot rebuild the state from before them',
         );
       }
       const firstOrdinal = ownerUnits[0]!.ordinal;
@@ -253,6 +264,22 @@ async function holdState(
   return hold.data.held ? 'on' : 'off';
 }
 
+const emergencyListSchema = z.object({
+  kind: z.literal('emergency'),
+  restrictions: z.array(z.object({ scopeKey: z.string() }).loose()),
+});
+
+async function globalStop(
+  context: ScenarioContext,
+  name: string,
+): Promise<'on' | 'off' | 'unreadable'> {
+  const listed = await human(context, ['emergency', 'list']);
+  context.writeEvidence(name, evidence(listed));
+  const stops = emergencyListSchema.safeParse(resultOf(listed.stdout));
+  if (!stops.success) return 'unreadable';
+  return stops.data.restrictions.some((stop) => stop.scopeKey === 'global') ? 'on' : 'off';
+}
+
 const recoveryCodesSchema = z.object({
   kind: z.literal('recovery-code-set'),
   active: z.object({ remainingCodeCount: z.number().int() }),
@@ -342,6 +369,30 @@ async function prepare(context: ScenarioContext): Promise<Prepared | string> {
   if (revoked.status !== 0) return 'credential revoke failed';
   const held = await human(context, ['restart-hold', 'set', '--on']);
   if (held.status !== 0) return 'restart-hold set --on failed';
+  const stopAuthority = await human(context, [
+    'emergency',
+    'authority',
+    '--capability',
+    'stop',
+    '--scope',
+    'global',
+  ]);
+  const stopped = await human(context, ['emergency', 'stop', '--scope', 'global']);
+  const resumeAuthority = await human(context, [
+    'emergency',
+    'authority',
+    '--capability',
+    'resume',
+    '--scope',
+    'global',
+  ]);
+  context.writeEvidence(
+    '73-owner-upgrade-emergency-stop.json',
+    JSON.stringify([stopAuthority, stopped, resumeAuthority].map(evidence)),
+  );
+  if (stopAuthority.status !== 0 || stopped.status !== 0 || resumeAuthority.status !== 0) {
+    return 'the global emergency stop could not be placed with stop and resume authority';
+  }
   return {
     codes,
     revokedProbe: async () => {
@@ -384,6 +435,13 @@ async function missingEvidence(
   if ((await holdState(context, '53-owner-upgrade-missing-hold.json')) !== 'on') {
     failures.push('the restart hold did not stay on');
   }
+  const missingResume = await human(context, ['emergency', 'resume', '--scope', 'global']);
+  context.writeEvidence('74-owner-upgrade-missing-resume.json', evidence(missingResume));
+  if (missingResume.status === 0)
+    failures.push('a resume succeeded while ownership was unresolved');
+  if ((await globalStop(context, '75-owner-upgrade-missing-stop.json')) !== 'on') {
+    failures.push('the emergency stop did not stay in place');
+  }
   const before = await remainingCodes(context, '67-owner-upgrade-missing-codes-before.json');
   const selection = await selectOwner(context, prepared.codes[0]!);
   context.writeEvidence('54-owner-upgrade-missing-select.json', evidence(selection));
@@ -411,6 +469,9 @@ async function knownAssignment(
   if ((await holdState(context, '56-owner-upgrade-known-hold.json')) !== 'on') {
     failures.push('the upgrade cleared the restart hold');
   }
+  if ((await globalStop(context, '76-owner-upgrade-known-stop.json')) !== 'on') {
+    failures.push('the upgrade lifted the emergency stop');
+  }
   if (!(await prepared.revokedProbe())) failures.push('the revoked credential worked again');
   const cleared = await human(context, ['restart-hold', 'set', '--off']);
   context.writeEvidence('57-owner-upgrade-known-grant.json', evidence(cleared));
@@ -437,6 +498,14 @@ async function conflictingEvidence(
   if (refusedGrant.status === 0) unresolved.push('a grant succeeded with two candidate owners');
   if ((await holdState(context, '60-owner-upgrade-duplicate-hold.json')) !== 'on') {
     unresolved.push('the restart hold did not stay on');
+  }
+  const duplicateResume = await human(context, ['emergency', 'resume', '--scope', 'global']);
+  context.writeEvidence('77-owner-upgrade-duplicate-resume.json', evidence(duplicateResume));
+  if (duplicateResume.status === 0) {
+    unresolved.push('a resume succeeded with two candidate owners');
+  }
+  if ((await globalStop(context, '78-owner-upgrade-duplicate-stop.json')) !== 'on') {
+    unresolved.push('the emergency stop did not stay in place');
   }
   if (!(await prepared.revokedProbe())) unresolved.push('the revoked credential worked again');
 
@@ -483,6 +552,9 @@ async function conflictingEvidence(
   if ((await holdState(context, '65-owner-upgrade-restart-hold.json')) !== 'on') {
     restart.push('the restart hold did not stay on until the owner cleared it');
   }
+  if ((await globalStop(context, '79-owner-upgrade-restart-stop.json')) !== 'on') {
+    restart.push('the emergency stop did not stay in place until the owner resumed');
+  }
   const again = await selectOwner(context, prepared.codes[2]!);
   if (refusalOf(again) !== 'owner-already-recorded') {
     restart.push(`a selection after the restart got ${refusalOf(again)}`);
@@ -496,6 +568,12 @@ async function conflictingEvidence(
   if (cleared.status !== 0) restart.push('the selected owner could not grant after a restart');
   if ((await holdState(context, '72-owner-upgrade-restart-hold-cleared.json')) !== 'off') {
     restart.push('the owner cleared the hold but it still read as on');
+  }
+  const resumed = await human(context, ['emergency', 'resume', '--scope', 'global']);
+  context.writeEvidence('80-owner-upgrade-restart-resume.json', evidence(resumed));
+  if (resumed.status !== 0) restart.push('the selected owner could not resume after a restart');
+  if ((await globalStop(context, '81-owner-upgrade-restart-stop-lifted.json')) !== 'off') {
+    restart.push('the owner resumed but the emergency stop still read as in place');
   }
   if (!(await prepared.revokedProbe())) restart.push('the revoked credential worked again');
   return [
@@ -548,6 +626,15 @@ export const principalOwnerUpgradeScenario: ScenarioModule = {
     '70-owner-upgrade-codes-after-select.json',
     '71-owner-upgrade-codes-after-restart.json',
     '72-owner-upgrade-restart-hold-cleared.json',
+    '73-owner-upgrade-emergency-stop.json',
+    '74-owner-upgrade-missing-resume.json',
+    '75-owner-upgrade-missing-stop.json',
+    '76-owner-upgrade-known-stop.json',
+    '77-owner-upgrade-duplicate-resume.json',
+    '78-owner-upgrade-duplicate-stop.json',
+    '79-owner-upgrade-restart-stop.json',
+    '80-owner-upgrade-restart-resume.json',
+    '81-owner-upgrade-restart-stop-lifted.json',
   ],
   ownedProcess: 'runner-daemon',
   daemon: { kind: 'production-entry-own-installation' },

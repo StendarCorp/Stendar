@@ -1,3 +1,4 @@
+import { ownerGrant } from '../../../../control/tests/support/owner-decision.js';
 import { Buffer } from 'node:buffer';
 import { Deferred, Effect, Fiber } from 'effect';
 import * as fc from 'fast-check';
@@ -468,9 +469,14 @@ describe('what the relay sends a link', () => {
 const pairToCode = async (
   links: ReturnType<typeof linksWith>['links'],
   connections: readonly FakeConnection[],
+  grant = ownerGrant('human-1', 'relay.pairing.start'),
 ) => {
   const started = await Effect.runPromise(
-    links.startPairing({ humanId: owner, name: PairedPhoneNameSchema.parse('Ada phone') }),
+    links.startPairing({
+      grant,
+      humanId: owner,
+      name: PairedPhoneNameSchema.parse('Ada phone'),
+    }),
   );
   if (started.kind !== 'started') throw new Error(`the pairing did not start: ${started.kind}`);
   const code = parsePairingLink(started.link);
@@ -688,6 +694,30 @@ describe('entering the terminal code on the phone', () => {
     await Effect.runPromise(Fiber.interrupt(supervised));
   });
 
+  it('stores the phone with the very decision the pairing started with, so the store rechecks the authority the pairing was admitted on', async () => {
+    const decision = ownerGrant('human-1', 'relay.pairing.start');
+    const stores: unknown[] = [];
+    const { links, connections, supervised } = linksWith({
+      programs: {
+        listActiveLinks: () => Effect.succeed([]),
+        storePairedPhone: (input) =>
+          Effect.sync(() => {
+            stores.push(input.grant);
+            return { kind: 'paired', channel: storedPhone() } as const;
+          }),
+      },
+    });
+    const pairing = await pairToCode(links, connections, decision);
+
+    await pairing.enter(pairing.code);
+
+    await vi.waitFor(() => {
+      expect(stores).toHaveLength(1);
+    });
+    expect(stores[0]).toBe(decision);
+    await Effect.runPromise(Fiber.interrupt(supervised));
+  });
+
   it('stores the phone for the right code when the terminal kept reading the pairing, however long ago the pairing started', async () => {
     let stored = 0;
     const { links, connections, clock, supervised } = linksWith({
@@ -890,7 +920,11 @@ describe('entering the terminal code on the phone', () => {
     await storing.promise;
     for (let started = 0; started < 17; started += 1) {
       const next = await Effect.runPromise(
-        links.startPairing({ humanId: owner, name: PairedPhoneNameSchema.parse('Ada phone') }),
+        links.startPairing({
+          grant: ownerGrant('human-1', 'fixture.grant'),
+          humanId: owner,
+          name: PairedPhoneNameSchema.parse('Ada phone'),
+        }),
       );
       expect(next.kind).toBe('started');
     }

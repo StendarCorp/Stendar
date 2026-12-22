@@ -66,6 +66,7 @@ export {
   outcomesByKind,
   recoversByIdempotencyKey,
   reversedBy,
+  requireGrantEvidence,
   reversedBySelf,
 } from './operation-contract.js';
 export type {
@@ -74,6 +75,7 @@ export type {
   OperationContract,
   OperationDefinition,
   OperationHandler,
+  OperationGrantEvidence,
   OperationLifecycle,
   OperationReversal,
   PostHandlerInvocationRejectionCode,

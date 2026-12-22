@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { canonicalJsonBytes } from '../contracts/canonical-json.js';
 export { OS_ACCOUNT_NAME_PATTERN, OsAccountSchema, type OsAccount } from './os-account.js';
 export {
@@ -29,14 +30,27 @@ export const AUTHENTICATOR_RECOVERY_RECEIPT_METHOD =
 export const AUTHENTICATOR_RECOVERY_OPERATION = 'identity.authenticator.recover' as const;
 export const OWNER_SELECT_METHOD = 'identity.owner.select' as const;
 
-export const ownerSelectionPayload = (input: {
-  readonly memberId: string;
-  readonly recoveryCodeDigest: string;
-}): Uint8Array =>
+export const OWNER_SELECTION_PROOF_FILE = 'owner-selection-proof' as const;
+
+export type OwnerSelectionSecret =
+  | { readonly kind: 'recovery-code'; readonly code: string }
+  | { readonly kind: 'state-proof'; readonly proof: string };
+
+export const ownerSelectionProofDigest = (proof: string): string =>
+  createHash('sha256').update(`${OWNER_SELECTION_PROOF_FILE}\0${proof}`).digest('hex');
+
+export const ownerSelectionPayload = (
+  input: { readonly memberId: string } & (
+    | { readonly recoveryCodeDigest: string }
+    | { readonly stateProofDigest: string }
+  ),
+): Uint8Array =>
   canonicalJsonBytes({
     operation: OWNER_SELECT_METHOD,
     memberId: input.memberId,
-    recoveryCodeDigest: input.recoveryCodeDigest,
+    ...('recoveryCodeDigest' in input
+      ? { recoveryCodeDigest: input.recoveryCodeDigest }
+      : { stateProofDigest: input.stateProofDigest }),
   });
 export const PASSPHRASE_ENCODING_VERSION = 'passphrase-encoding.v1' as const;
 const maximumPassphraseBytes = 1024;
