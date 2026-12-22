@@ -77,18 +77,47 @@ export {
 } from './disclosure-diagnostics.js';
 import { canonicalJsonSha256 } from '../contracts/index.js';
 import type { CapabilityFamilySchema } from '../contracts/operation-contract.js';
-import {
-  observedTrustedClockCheckpoint,
-  type MonotonicEpoch,
-  type ObservedTrustedClockCheckpoint,
-  type ProductDatabaseResource,
-  type RuntimeInstanceId,
-  type StorageTransactionError,
-  type TrustedClockCheckpoint,
-  type TrustedClockStatus,
-  type TrustedClockResource,
-  type TransactionContext,
+import type {
+  MonotonicEpoch,
+  ProductDatabaseResource,
+  RuntimeInstanceId,
+  StorageTransactionError,
+  TrustedClockCheckpoint,
+  TrustedClockStatus,
+  TrustedClockResource,
+  TransactionContext,
 } from '../resources/index.js';
+
+declare const observedTrustedClockCheckpointBrand: unique symbol;
+const observedTrustedClockCheckpoints = new WeakSet<TrustedClockCheckpoint>();
+
+export type ObservedTrustedClockCheckpoint<Status extends TrustedClockStatus = TrustedClockStatus> =
+  TrustedClockCheckpoint<Status> & {
+    readonly [observedTrustedClockCheckpointBrand]: true;
+  };
+
+const observedTrustedClockCheckpoint = <Status extends TrustedClockStatus>(
+  checkpoint: TrustedClockCheckpoint<Status>,
+): ObservedTrustedClockCheckpoint<Status> => {
+  const observed: TrustedClockCheckpoint<Status> = {
+    wallClockMilliseconds: checkpoint.wallClockMilliseconds,
+    monotonicMilliseconds: checkpoint.monotonicMilliseconds,
+    monotonicEpoch: checkpoint.monotonicEpoch,
+    status: checkpoint.status,
+    lastTrustedWallClockMilliseconds: checkpoint.lastTrustedWallClockMilliseconds,
+  };
+  observedTrustedClockCheckpoints.add(observed);
+  if (!isObservedTrustedClockCheckpoint(observed)) {
+    throw new TypeError('the trusted clock checkpoint was not recorded as observed');
+  }
+  return observed;
+};
+
+export function isObservedTrustedClockCheckpoint<Status extends TrustedClockStatus>(
+  checkpoint: TrustedClockCheckpoint<Status>,
+): checkpoint is ObservedTrustedClockCheckpoint<Status> {
+  return observedTrustedClockCheckpoints.has(checkpoint);
+}
 
 export type MigrationCompatibilityClass =
   | 'backward_compatible'
