@@ -111,12 +111,8 @@ const withListener = async <T>(
   listenerOptions: ClientProtocolListenerOptions & { readonly peerUidReader?: PeerUidReader },
   operation: (server: TlsLocalIpcTestListener) => Promise<T>,
 ): Promise<T> => {
-  const listener = await startTlsLocalIpcTestListener(listenerOptions);
-  try {
-    return await operation(listener);
-  } finally {
-    await listener.close();
-  }
+  await using listener = await startTlsLocalIpcTestListener(listenerOptions);
+  return await operation(listener);
 };
 
 const clientFor = (
@@ -644,17 +640,12 @@ describe('client protocol listener', () => {
   });
 
   it('mints a different opaque runtime identity for each listener instance', async () => {
-    const first = await startTlsLocalIpcTestListener(listenerTestOptions());
-    const second = await startTlsLocalIpcTestListener(listenerTestOptions());
-    try {
-      const firstCapabilities = await clientFor(first).capabilities();
-      const secondCapabilities = await clientFor(second).capabilities();
+    await using first = await startTlsLocalIpcTestListener(listenerTestOptions());
+    await using second = await startTlsLocalIpcTestListener(listenerTestOptions());
+    const firstCapabilities = await clientFor(first).capabilities();
+    const secondCapabilities = await clientFor(second).capabilities();
 
-      expect(firstCapabilities.runtimeInstanceId).not.toBe(secondCapabilities.runtimeInstanceId);
-    } finally {
-      await first.close();
-      await second.close();
-    }
+    expect(firstCapabilities.runtimeInstanceId).not.toBe(secondCapabilities.runtimeInstanceId);
   });
 
   it('returns the visible fixture contract artifact', async () => {
@@ -2132,7 +2123,7 @@ describe('client protocol listener', () => {
   });
 
   it('terminates a stalled request body within the configured timeout and closes cleanly', async () => {
-    const listener = await startTlsLocalIpcTestListener(
+    await using listener = await startTlsLocalIpcTestListener(
       listenerTestOptions({
         requestTimeoutMs: 50,
         maximumWaitMs: 25,
@@ -2168,7 +2159,7 @@ describe('client protocol listener', () => {
   });
 
   it('serves a later request after a client disconnects before the body finishes', async () => {
-    const listener = await startTlsLocalIpcTestListener(
+    await using listener = await startTlsLocalIpcTestListener(
       listenerTestOptions({
         requestTimeoutMs: 1000,
         maximumWaitMs: 500,
@@ -2255,7 +2246,6 @@ describe('client protocol listener', () => {
         const exchange = rawHttpExchange(server);
         exchange.write(ceremonyRequest() + ceremonyRequest());
         await expect(exchange.statuses(2, 2000)).resolves.toEqual([200, 200]);
-        exchange.close();
       },
     );
   });
@@ -2308,7 +2298,6 @@ describe('client protocol listener', () => {
           await expect(exchange.statuses(15, 2000)).resolves.toEqual(
             Array.from({ length: 15 }, () => 200),
           );
-          exchange.close();
         },
       );
     } finally {
@@ -2383,7 +2372,6 @@ describe('client protocol listener', () => {
         await expect(exchange.statuses(2, 2000)).resolves.toEqual([503, 200]);
         expect(exchange.text()).toContain('"code":"REQUEST_TIMEOUT"');
         expect(exchange.text()).not.toContain('ceremony-result');
-        exchange.close();
       },
     );
   });
@@ -3271,20 +3259,11 @@ describe('installation-authenticated TLS local IPC listener', () => {
       });
     });
 
-  const closeNetServer = (server: NetServer): Promise<void> =>
-    new Promise((resolve, reject) => {
-      server.close((cause) => {
-        if (cause) reject(cause);
-        else resolve();
-      });
-    });
-
   const staleSocketAt = async (path: string, mode: number): Promise<void> => {
     await mkdir(dirname(path), { recursive: true, mode: 0o700 });
-    const holder = createNetServer();
+    await using holder = createNetServer();
     await listenOn(holder, `${path}.holder`);
     await link(`${path}.holder`, path);
-    await closeNetServer(holder);
     await chmod(path, mode);
   };
 
@@ -3529,6 +3508,7 @@ describe('installation-authenticated TLS local IPC listener', () => {
       const selfTestConnection = new Promise<void>((resolve) => {
         selfTestArrived = resolve;
       });
+      await using startup = new AsyncDisposableStack();
       const stillStarting = listenAt(socketPath, {
         peerUidReader: () => {
           if (accountCheckReleased) return ownUid;
@@ -3536,7 +3516,10 @@ describe('installation-authenticated TLS local IPC listener', () => {
           return ownUid + 1;
         },
       });
-      await selfTestConnection;
+      startup.defer(async () => {
+        await refusalOf(stillStarting);
+      });
+      await Promise.race([selfTestConnection, stillStarting]);
       const socketWhileStarting = await lstat(socketPath);
       expect(await refusalOf(listenAt(socketPath))).toEqual(
         new LocalIpcStartupOccupied({ path: socketPath }),
@@ -3548,14 +3531,10 @@ describe('installation-authenticated TLS local IPC listener', () => {
       });
       accountCheckReleased = true;
       const ownConnection = rawTlsExchange(socketPath);
-      const started = await stillStarting.finally(() => {
+      await stillStarting.finally(() => {
         ownConnection.close();
       });
-      try {
-        await expect(livenessStatusAt(socketPath)).resolves.toBe(200);
-      } finally {
-        await started.close();
-      }
+      await expect(livenessStatusAt(socketPath)).resolves.toBe(200);
     });
   });
 
@@ -4283,15 +4262,9 @@ describe('the connecting account on a system install', () => {
 
   it('leaves only its listening socket open once the account check of its own test connection passes', async () => {
     const pipesBefore = await settledOpenPipes();
-    const listener = await startTlsLocalIpcTestListener({
-      ...listenerTestOptions(),
-      peerUidReader: loadPeerUidReader(),
-    });
-    try {
-      await expect.poll(openPipes).toBe(pipesBefore + 1);
-    } finally {
-      await listener.close();
-    }
+    await withListener({ ...listenerTestOptions(), peerUidReader: loadPeerUidReader() }, () =>
+      expect.poll(openPipes).toBe(pipesBefore + 1),
+    );
   });
 
   it('passes no account when the listener has no account check', async () => {
@@ -4520,7 +4493,6 @@ describe('client protocol listener disconnect and close', () => {
         await expect(exchange.statuses(2, 2000)).resolves.toEqual([503, 200]);
         expect(exchange.text()).toContain('"code":"REQUEST_TIMEOUT"');
         expect(exchange.text()).not.toContain('MALFORMED_RESPONSE');
-        exchange.close();
       },
     );
   });
@@ -4722,7 +4694,7 @@ describe('client protocol listener disconnect and close', () => {
   it('lets an answer that completes within the shutdown bound reach its client before the listener closes', async () => {
     const ceremonyStarted = signalled();
     const ceremonyFinished = signalled();
-    const listener = await startTlsLocalIpcTestListener(
+    await using listener = await startTlsLocalIpcTestListener(
       listenerTestOptions({
         shutdownBoundMs: 500,
         ceremony: async (request) => {
@@ -4733,7 +4705,7 @@ describe('client protocol listener disconnect and close', () => {
       }),
     );
     const answer = unauthenticatedCeremony(listener);
-    await ceremonyStarted.happened;
+    await Promise.race([ceremonyStarted.happened, answer]);
     const closing = listener.close();
     ceremonyFinished.signal();
     const response = await answer;
@@ -4748,7 +4720,7 @@ describe('client protocol listener disconnect and close', () => {
 
   it('closes the connections still in use instead of waiting for their answers when the listener has no shutdown bound', async () => {
     const ceremonyStarted = signalled();
-    const listener = await startTlsLocalIpcTestListener(
+    await using listener = await startTlsLocalIpcTestListener(
       listenerTestOptions({
         ceremony: async (request) => {
           ceremonyStarted.signal();
@@ -4761,13 +4733,15 @@ describe('client protocol listener disconnect and close', () => {
       () => 'answered',
       () => 'cut',
     );
-    await ceremonyStarted.happened;
+    await expect(
+      Promise.race([ceremonyStarted.happened.then(() => 'started'), answer]),
+    ).resolves.toBe('started');
     await expect(closeOutcomeWithin(listener, 3000)).resolves.toBe('closed');
     await expect(answer).resolves.toBe('cut');
   });
 
   it('leaves no timer of its own pending once a listener with a shutdown bound has closed', async () => {
-    const listener = await startTlsLocalIpcTestListener(
+    await using listener = await startTlsLocalIpcTestListener(
       listenerTestOptions({ shutdownBoundMs: 60_000 }),
     );
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
@@ -4781,7 +4755,7 @@ describe('client protocol listener disconnect and close', () => {
 
   it('closes the connections still in use once the shutdown bound passes', async () => {
     const ceremonyStarted = signalled();
-    const listener = await startTlsLocalIpcTestListener(
+    await using listener = await startTlsLocalIpcTestListener(
       listenerTestOptions({
         shutdownBoundMs: 300,
         ceremony: async (request) => {
@@ -4795,7 +4769,9 @@ describe('client protocol listener disconnect and close', () => {
       () => 'answered',
       () => 'cut',
     );
-    await ceremonyStarted.happened;
+    await expect(
+      Promise.race([ceremonyStarted.happened.then(() => 'started'), answer]),
+    ).resolves.toBe('started');
     await expect(closeOutcomeWithin(listener, 3000)).resolves.toBe('closed');
     await expect(answer).resolves.toBe('cut');
   });
@@ -4806,7 +4782,7 @@ describe('client protocol listener disconnect and close', () => {
   ] as const)(
     'passes the failure the server reports from close on to the caller %s',
     async (_case, overrides) => {
-      const listener = await startTlsLocalIpcTestListener(listenerTestOptions(overrides));
+      await using listener = await startTlsLocalIpcTestListener(listenerTestOptions(overrides));
       await listener.close();
       await expect(listener.close()).rejects.toMatchObject({ code: 'ERR_SERVER_NOT_RUNNING' });
     },

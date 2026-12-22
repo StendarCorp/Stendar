@@ -61,7 +61,7 @@ export interface LocalIpcRequestInit {
   readonly signal?: AbortSignal;
 }
 
-export interface TlsLocalIpcTestListener {
+export interface TlsLocalIpcTestListener extends AsyncDisposable {
   readonly socketPath: string;
   readonly transport: (credential?: ClientProtocolCredential) => ClientProtocolTransport;
   readonly fetch: (path: string, init?: LocalIpcRequestInit) => Promise<Response>;
@@ -90,15 +90,15 @@ const flattenedHeaders = (headers: Readonly<Record<string, string | string[] | u
         : [[name, value]],
   );
 
-export const fetchOverLocalIpc = (
-  socketPath: string,
+const fetchOver = (
+  connectClient: () => TLSSocket,
   path: string,
   init: LocalIpcRequestInit = {},
 ): Promise<Response> =>
   new Promise((resolve, reject) => {
     const request = httpRequest(
       {
-        createConnection: () => connectToLocalIpc(socketPath),
+        createConnection: connectClient,
         path,
         method: init.method ?? 'GET',
         headers: { host: localIpcHost, ...init.headers },
@@ -125,6 +125,12 @@ export const fetchOverLocalIpc = (
     request.end(init.body);
   });
 
+export const fetchOverLocalIpc = (
+  socketPath: string,
+  path: string,
+  init?: LocalIpcRequestInit,
+): Promise<Response> => fetchOver(() => connectToLocalIpc(socketPath), path, init);
+
 export const startTlsLocalIpcTestListener = async (
   options: ClientProtocolListenerOptions & { readonly peerUidReader?: PeerUidReader },
 ): Promise<TlsLocalIpcTestListener> => {
@@ -145,6 +151,25 @@ export const startTlsLocalIpcTestListener = async (
           publicKeyFingerprint: identity.fingerprint,
         }),
     };
+    const clients: TLSSocket[] = [];
+    const connectClient = (): TLSSocket => {
+      const client = connectToLocalIpc(socketPath);
+      clients.push(client);
+      return client;
+    };
+    const closeAndRemove = async (): Promise<void> => {
+      try {
+        await listener.close();
+      } finally {
+        await rm(root, { recursive: true, force: true });
+      }
+    };
+    let firstClose: Promise<void> | undefined;
+    const close = (): Promise<void> => {
+      const closing = closeAndRemove();
+      firstClose ??= closing;
+      return closing;
+    };
     return {
       socketPath,
       transport: (credential) =>
@@ -153,14 +178,12 @@ export const startTlsLocalIpcTestListener = async (
           trustRecordReader,
           ...(credential === undefined ? {} : { credential }),
         }),
-      fetch: (path, init) => fetchOverLocalIpc(socketPath, path, init),
-      connect: () => connectToLocalIpc(socketPath),
-      close: async () => {
-        try {
-          await listener.close();
-        } finally {
-          await rm(root, { recursive: true, force: true });
-        }
+      fetch: (path, init) => fetchOver(connectClient, path, init),
+      connect: connectClient,
+      close,
+      [Symbol.asyncDispose]: async () => {
+        for (const client of clients) client.destroy();
+        await (firstClose ?? close());
       },
     };
   } catch (cause) {
