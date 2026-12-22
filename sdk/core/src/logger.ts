@@ -31,7 +31,9 @@ const LOG_LEVEL_PRIORITY: Record<LogLevel, number> = {
 };
 
 const REDACTED_VALUE = '[REDACTED]';
-const PATH_NAME_CHARACTER = String.raw`[\p{L}\p{N}._~%+-]`;
+const PATH_NAME_CHARACTER = String.raw`[\p{L}\p{M}\p{N}._~%+-]`;
+
+const PATH_START = String.raw`(?:(?<!${PATH_NAME_CHARACTER})|(?=\/)(?<=[Ff][Ii][Ll][Ee]:\/\/[^\s\/]*))`;
 
 const escapedForPattern = (text: string): string => text.replace(/[.*+?^${}()|[\]\\/]/gu, '\\$&');
 
@@ -52,14 +54,27 @@ const percentEncodedSource = (character: string): string =>
     )
     .join('');
 
+const characterSource = (character: string): string =>
+  URL_UNRESERVED_CHARACTER.test(character)
+    ? escapedForPattern(character)
+    : `(?:${escapedForPattern(character)}|${percentEncodedSource(character)})`;
+
+const anyOf = (sources: readonly string[]): string => {
+  const distinct = [...new Set(sources)];
+  return distinct.length === 1 ? distinct.join('') : `(?:${distinct.join('|')})`;
+};
+
+const spelledSource = (text: string): string => [...text].map(characterSource).join('');
+
 const segmentSource = (segment: string): string =>
-  [...segment]
-    .map((character) =>
-      URL_UNRESERVED_CHARACTER.test(character)
-        ? escapedForPattern(character)
-        : `(?:${escapedForPattern(character)}|${percentEncodedSource(character)})`,
-    )
-    .join('');
+  anyOf([
+    spelledSource(segment),
+    [...segment.normalize('NFC')]
+      .map((character) =>
+        anyOf([spelledSource(character), spelledSource(character.normalize('NFD'))]),
+      )
+      .join(''),
+  ]);
 
 interface Spelling {
   readonly prefix: string;
@@ -97,10 +112,7 @@ const spellingReplacer = (
   ].toSorted((left, right) => right.prefix.length - left.prefix.length);
   if (ordered.length === 0) return (text) => text;
   const alternatives = ordered.map(({ source }) => `(${source})`).join('|');
-  const pattern = new RegExp(
-    `(?<!${PATH_NAME_CHARACTER})(?:${alternatives})(?!${PATH_NAME_CHARACTER})`,
-    flags,
-  );
+  const pattern = new RegExp(`${PATH_START}(?:${alternatives})(?!${PATH_NAME_CHARACTER})`, flags);
   return (text) =>
     text.replace(pattern, (found: string, ...groups: unknown[]) => {
       const matched = groups.slice(0, ordered.length).findIndex((group) => group !== undefined);
