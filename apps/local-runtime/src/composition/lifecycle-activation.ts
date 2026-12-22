@@ -47,11 +47,10 @@ import {
   openSqliteProductDatabase,
   type SqliteProductDatabaseResource,
 } from '../adapters/sqlite-product-database.js';
-import { readInspectionSnapshot } from '../adapters/inspection-snapshot.js';
 import {
-  StateTemporaryDirectoryUnavailable,
-  clearStateTemporaryDirectory,
-} from '../adapters/state-temporary-directory.js';
+  readInspectionSnapshot,
+  removeAbandonedInspectionSnapshots,
+} from '../adapters/inspection-snapshot.js';
 import type { SqliteConnection } from '../adapters/sqlite-connection.js';
 import { acquireSqliteStateDirectoryOccupancy } from '../adapters/sqlite-state-occupancy.js';
 import type { InstallationIdentityGenerationStore } from './installation-identity.js';
@@ -95,10 +94,7 @@ export interface LifecycleActivationStorage {
 const sqliteLifecycleActivationStorage: LifecycleActivationStorage = {
   acquireOccupancy: (input) =>
     Effect.tap(acquireSqliteStateDirectoryOccupancy(input), () =>
-      Effect.try({
-        try: () => clearStateTemporaryDirectory(input.stateDirectory),
-        catch: (cause) => new StateTemporaryDirectoryUnavailable({ cause }),
-      }),
+      Effect.ignore(Effect.try(() => removeAbandonedInspectionSnapshots(input.stateDirectory))),
     ),
   productDatabaseExists: fs.existsSync,
   inspectLegacyLayout: (input) =>

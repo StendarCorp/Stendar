@@ -1062,7 +1062,6 @@ describe('production composition root', () => {
     expect(readdirSync(layout.stateDirectory).sort()).toEqual([
       'audit.v1.jsonl',
       'occupancy.sqlite',
-      'temporary',
     ]);
   }, 60_000);
 

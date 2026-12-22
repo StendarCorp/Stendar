@@ -231,6 +231,7 @@ import { makeRelayLinks } from './relay-links.js';
 import { makeProviderHttpTransport } from '../adapters/provider-http-transport.js';
 import { makePhonePush } from './phone-push.js';
 import { ownerDirectoryMode, ownerFileMode } from '../adapters/owner-restricted-sqlite.js';
+import { unverifiedInspectionSnapshotFiles } from '../adapters/inspection-snapshot.js';
 import {
   packagedText,
   programFilesRoot,
@@ -1443,6 +1444,13 @@ export const productionDaemon = (
       return yield* Effect.fail(new Error('product database is damaged'));
     }
     holder.current = activated.resource;
+    const unverifiedFiles = unverifiedInspectionSnapshotFiles(layout.stateDirectory);
+    if (unverifiedFiles > 0) {
+      input.logger?.warn(
+        'files named inspected-* in the state directory look like database copies from an interrupted start, but Stendar cannot confirm that it made them, so it left them; delete them if you do not need them',
+        { unverifiedFiles },
+      );
+    }
     yield* Effect.try({
       try: () => {
         mkdirSync(layout.configDirectory, { recursive: true, mode: ownerDirectoryMode });

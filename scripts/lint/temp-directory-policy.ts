@@ -35,7 +35,7 @@ const messages = {
   outside:
     'Found {{maker}} with a prefix inside the repository or relative to the working directory, which a test run sets inside the repository. A run that is killed leaves the directory in the working tree. There it fails the clean-checkout check, and a concurrent test or lint run can pick up its files. To lint a fixture at a repository path, use lintWorkspaceFixture or withWorkspaceFixture from tests/workspace-fixture.ts, which write it at that path inside a copy of the workspace under the system temp directory. Otherwise make the directory with join(tmpdir(), ...) from node:os. If the directory must sit inside the repository, add this file to the temp-directory-policy owners in .oxlintrc.json with its reason in a reviewed change. A suppression comment is not the fix.',
   shipped:
-    'Shipped code never uses the system temporary directory, where a crash can leave a copy of private data outside the owner-only state and config directories. Put the file in the directory that openStateTemporaryDirectory returns, and add its name to the abandoned file names in apps/local-runtime/src/adapters/state-temporary-directory.ts, so that the next start removes what a crash left. A suppression comment is not the fix.',
+    'Shipped code never uses the system temporary directory, where a crash can leave a copy of private data outside the owner-only state and config directories. Put the file next to the data it copies, and record its inode before writing to it, as apps/local-runtime/src/adapters/inspection-snapshot.ts does, so that the next start removes what a crash left and nothing else. A suppression comment is not the fix.',
 };
 
 function moduleImport(

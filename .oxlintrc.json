@@ -566,7 +566,7 @@
               },
               {
                 "path": "apps/local-runtime/src/adapters/inspection-snapshot.ts",
-                "reason": "copies the database and its SQLite companion files into an owner-only directory in the state directory to read the schema, and database files are outside this rule"
+                "reason": "copies the database and its SQLite companion files to read the schema, after it records the identity of each file it creates, and none of them outlives the read"
               },
               {
                 "path": "control/src/resources/state-file.ts",

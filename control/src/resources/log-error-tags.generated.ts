@@ -127,7 +127,6 @@ export const PRODUCED_ERROR_NAMES = [
   'StandingAuthorizationStoredFactError',
   'StateDirectoryUncreatable',
   'StateFileShortWrite',
-  'StateTemporaryDirectoryUnavailable',
   'StoppedAfterAnswer',
   'StorageInitializationError',
   'StorageOpenError',
