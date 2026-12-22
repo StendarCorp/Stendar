@@ -64,6 +64,7 @@ import {
   type FinancialHarness,
 } from './support/coordination-financial-harness.js';
 import { ownerGrant } from './support/owner-decision.js';
+import { matching } from '../../tests/matchers.js';
 import { propertyRunParameters } from '../../sdk/core/tests/support/property-runs.js';
 
 const sha256 = (text: string): string => createHash('sha256').update(text, 'utf8').digest('hex');
@@ -1688,7 +1689,7 @@ describe('work held by a stop', () => {
         expect(
           await stop(harness, stopInput(agent, selfScope('agent-1'), 'stop-key-1')),
         ).toMatchObject({
-          cancelledActionIds: [expect.any(String)],
+          cancelledActionIds: [matching.any(String)],
         });
       });
     },

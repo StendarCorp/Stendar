@@ -453,11 +453,13 @@ const grantFromRow = (row: Row): EmergencyGrant => {
   };
 };
 
-const readableGrant = (row: Row): readonly EmergencyGrant[] => {
+const readGrant = (
+  row: Row,
+): { readonly kind: 'read'; readonly grant: EmergencyGrant } | { readonly kind: 'unreadable' } => {
   try {
-    return [grantFromRow(row)];
+    return { kind: 'read', grant: grantFromRow(row) };
   } catch {
-    return [];
+    return { kind: 'unreadable' };
   }
 };
 
@@ -618,7 +620,8 @@ const coveringGrants = (
       `SELECT ${grantColumns} FROM ${grantsTable} WHERE holder_human_id = ? AND capability = ? AND status = 'active' ORDER BY rowid`,
       [input.holder, input.capability],
     )
-    .flatMap(readableGrant);
+    .map(readGrant)
+    .flatMap((stored) => (stored.kind === 'read' ? [stored.grant] : []));
   if (scope.kind !== 'self') {
     return grants.filter((grant) => grantCovers({ grantScope: grant.scope, targetScope: scope }));
   }

@@ -260,7 +260,7 @@ const workWaiting = (count: number, scope: EmergencyScope): string => {
     count === 1
       ? '1 action it covers still waits'
       : `${String(count)} actions it covers still wait`;
-  return `The stop at scope ${scopeKey} is still in force, because ${waiting} and could start after a resume. To cancel what waits, run the stop again, then the resume:\n  ${emergencyCommand('stop', '--scope', scopeKey)}\nIf you hold no stop authority, or an action still waits after that, cancel each action the result names, then run the resume again:\n  stendar actions cancel <action-id>\n`;
+  return `The stop at scope ${scopeKey} is still in force, because ${waiting} and could start after a resume. Sending the stop again cancels what waits:\n  ${emergencyCommand('stop', '--scope', scopeKey)}\nThis cancels one action that the result names, and needs no stop authority:\n  stendar actions cancel <action-id>\nOnce nothing waits, the resume lifts the stop.\n`;
 };
 
 const stopRefusal = (result: EmergencyStopOutput, scope: EmergencyScope): string | null => {

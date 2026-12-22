@@ -530,7 +530,7 @@ describe('stendar emergency stop and resume durability', () => {
       expect(result.exitCode).toBe(2);
       expect(JSON.parse(result.stdout)).toEqual(failureEnvelope(refusal));
       expect(result.stderr).toBe(
-        `The stop at scope workspace:team a is still in force, because ${waiting} and could start after a resume. To cancel what waits, run the stop again, then the resume:\n  stendar emergency stop --scope 'workspace:team a'\nIf you hold no stop authority, or an action still waits after that, cancel each action the result names, then run the resume again:\n  stendar actions cancel <action-id>\n`,
+        `The stop at scope workspace:team a is still in force, because ${waiting} and could start after a resume. Sending the stop again cancels what waits:\n  stendar emergency stop --scope 'workspace:team a'\nThis cancels one action that the result names, and needs no stop authority:\n  stendar actions cancel <action-id>\nOnce nothing waits, the resume lifts the stop.\n`,
       );
     },
   );

@@ -146,18 +146,27 @@ const readSubject = (
   };
 };
 
+const placeUnderStop = (
+  context: TransactionContext,
+  access: FinancialCoordinationAccess,
+  { id, scope }: { readonly id: ActionId; readonly scope: EmergencyScope },
+): { readonly kind: 'inside' | 'outside' | 'unreadable' } => {
+  try {
+    const { subject } = readSubject(context, access, id);
+    return { kind: restrictionAppliesTo(scope, subject) ? 'inside' : 'outside' };
+  } catch {
+    return { kind: 'unreadable' };
+  }
+};
+
 export const listWaitingUnderStop = (
   context: TransactionContext,
   access: FinancialCoordinationAccess,
   scope: EmergencyScope,
 ): readonly ActionId[] =>
-  listUnstartedActionIds(context, { access }).filter((id) => {
-    try {
-      return restrictionAppliesTo(scope, readSubject(context, access, id).subject);
-    } catch {
-      return true;
-    }
-  });
+  listUnstartedActionIds(context, { access }).filter(
+    (id) => placeUnderStop(context, access, { id, scope }).kind !== 'outside',
+  );
 
 const cancelIfStopped = (
   context: TransactionContext,
