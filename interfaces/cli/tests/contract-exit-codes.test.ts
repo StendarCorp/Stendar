@@ -52,7 +52,6 @@ import {
 import { identityCredentialRevokeContract } from '@stendar/control/identity/operations';
 import {
   connectionListContract,
-  connectionObserveContract,
   connectionReadContract,
   enrollmentRequestListContract,
 } from '@stendar/connections/assembly';
@@ -500,12 +499,6 @@ describe('a curated command exits 0 on each kind its operation contract calls su
         command: 'audit read',
         contract: auditReadContract,
         run: curated({ kind: 'audit-read', limit: undefined, cursor: undefined }),
-      },
-      {
-        group: 'connections',
-        command: 'connections refresh',
-        contract: connectionObserveContract,
-        run: curated({ kind: 'connections-refresh', connectionId: 'cbn_1' }),
       },
     ];
     for (const row of commands) {

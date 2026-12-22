@@ -34,6 +34,7 @@ import {
 import { adviceWords } from './advised-commands.js';
 import { failureEnvelope } from './failure-envelope.js';
 import { matching } from '../../../tests/matchers.js';
+import { runtimeRefusals } from './runtime-refusals.js';
 import { renderResult } from '../src/integration/result-view.js';
 import {
   connectionLostAnswer,
@@ -3450,6 +3451,27 @@ describe('stendar connections refresh', () => {
       expect(result.exitCode).toBe(2);
       expect(JSON.parse(result.stdout)).toEqual(failureEnvelope(refusal));
       expect(result.stderr).toBe('');
+      expect(operationsOf(scene.calls)).toEqual(['connections.observe']);
+    },
+  );
+
+  const refusalGuidance = {
+    'an unavailable operation': '',
+    'a rejected invocation': 'Rejected INPUT_INVALID.\n',
+    'a disclosure failure': 'Disclosure failed. Run: stendar diagnostics show diagnostic-1\n',
+  };
+
+  it.each(runtimeRefusals('connections.observe'))(
+    'prints %s with its guidance after one request, and exits 2',
+    async (refusal, response) => {
+      const scene = world(() => response);
+
+      const result = await run({ argv: ['connections', 'refresh', connectionId], scene });
+
+      expect(result.exitCode).toBe(2);
+      expect(JSON.parse(result.stdout)).toEqual(failureEnvelope(response));
+      expect(result.stderr).toBe(refusalGuidance[refusal]);
+      expect(operationsOf(scene.calls)).toEqual(['connections.observe']);
     },
   );
 
@@ -3479,6 +3501,11 @@ describe('stendar connections refresh', () => {
       response: { kind: 'rejected', reason: 'made_up' },
     },
     { name: 'a refusal without a reason', response: { kind: 'rejected' } },
+    {
+      name: 'a refusal that also says accepted',
+      response: { kind: 'rejected', reason: 'not_active', accepted: true },
+    },
+    { name: 'an answer with no kind', response: { detail: 'no kind or flag' } },
   ])('reports $name as malformed, prints none of it, and exits 3', async ({ response }) => {
     const scene = world(() => response);
 
