@@ -769,6 +769,8 @@ describe('askConsent and askProtectedLine show the terms again whenever the term
     { name: 'Ctrl-C right after the signal', key: '\u0003', signalFirst: true },
     { name: 'Ctrl-C after an Enter and before the signal', key: 'yes\r\u0003', signalFirst: false },
     { name: 'Ctrl-D just before the signal', key: '\u0004', signalFirst: false },
+    { name: 'Ctrl-D right after the signal', key: '\u0004', signalFirst: true },
+    { name: 'Ctrl-D after an Enter and before the signal', key: 'yes\r\u0004', signalFirst: false },
   ])('ends the prompt at $name, and shows nothing again', async ({ key, signalFirst }) => {
     const answers = [];
     for (const prompt of ['Type yes: ', choicePrompt]) {
@@ -878,6 +880,69 @@ describe('askConsent and askProtectedLine show the terms again whenever the term
     expect(stderr.text).not.toContain(shownAgain);
   });
 
+  it.each([
+    { typed: 'before the change', enterFirst: true },
+    { typed: 'after the change', enterFirst: false },
+  ])(
+    'refuses without waiting for another key when the terms stop fitting after it dropped an Enter typed $typed',
+    async ({ enterFirst }) => {
+      const enterThenTooSmall = (prompt: string) => {
+        const stdin = new TypingTerminal([]);
+        const stderr = typingAtEachShowing(stdin, prompt, [
+          (output) => {
+            if (enterFirst) stdin.typeNow('yes\r');
+            output.resize({ rows: 20, columns: 70 });
+            if (!enterFirst) stdin.typeNow('yes\r');
+            onceTheCommandReads(stdin, () => output.resize({ rows: 1, columns: 20 }));
+          },
+        ]);
+        return { stdin, stderr };
+      };
+      const terms = literal('A\nB\nC\n\nType yes: ');
+      const asked = enterThenTooSmall(terms);
+      const chosen = enterThenTooSmall(choicePrompt);
+
+      const refused = [
+        await Effect.runPromise(
+          askConsent({ stderr: asked.stderr, input: terminalOf(asked.stdin) }, () =>
+            yesScreen(terms),
+          ),
+        ),
+        typedText(await protectedChoice(chosen.stdin, chosen.stderr)),
+      ];
+
+      expect(`${asked.stderr.text}${chosen.stderr.text}`).not.toContain(shownAgain);
+      expect(refused).toEqual(['terminal-too-small', choiceRefusals.tooSmall]);
+    },
+  );
+
+  it('shows no later screen once the terms stopped fitting between two screens, even after the window grows back', async () => {
+    const stdin = new TypingTerminal([]);
+    const stderr = typingAtEachShowing(stdin, 'Type yes: ', [
+      (output) => {
+        stdin.typeNow('yes\r');
+        onceTheCommandReads(stdin, () => {
+          output.resize({ rows: 1, columns: 80 });
+          output.resize(standard);
+        });
+      },
+    ]);
+
+    const outcome = await Effect.runPromise(
+      askConsent({ stderr, input: terminalOf(stdin) }, () =>
+        [literal('One\n\nType yes: '), literal('Two\n\nType yes: ')].map((shown) => ({
+          above: literal(''),
+          steps: [phraseStep({ shown, phrase: 'yes' })],
+        })),
+      ),
+    );
+
+    expect({ outcome, shown: stderr.text }).toEqual({
+      outcome: 'terminal-too-small',
+      shown: 'One\n\nType yes: yes\n',
+    });
+  });
+
   it('refuses when the terms stop fitting while it waits to show them again', async () => {
     const stdin = new TypingTerminal([]);
     const stderr = typingAtEachShowing(stdin, 'Type yes: ', [
@@ -956,6 +1021,24 @@ describe('askConsent and askProtectedLine bound the wait for a quiet keyboard af
     }
 
     expect(said).toEqual(['input-still-arriving', stillArrivingText]);
+  });
+
+  it('ends a choice whose wait ran out while it was typed when the window then changes, and does not ask for it again', async () => {
+    fakeStreamingTimers();
+    const stdin = new TypingTerminal([]);
+    const stderr = typingAtEachShowing(stdin, choicePrompt, [() => stdin.typeNow('gl')]);
+    const pending = protectedChoice(stdin, stderr, {
+      milliseconds: drainLimitMilliseconds,
+      message: 'no choice in time',
+    });
+    await vi.advanceTimersByTimeAsync(drainLimitMilliseconds + quietMilliseconds * 2);
+    windowSignal();
+    const typed = await advancedPastDrainLimit(pending);
+
+    expect({ typed: typedText(typed), shown: stderr.text }).toEqual({
+      typed: 'no choice in time',
+      shown: `${choicePrompt}gl\n`,
+    });
   });
 
   it('ends a choice at its one wait, however often the question was shown again', async () => {

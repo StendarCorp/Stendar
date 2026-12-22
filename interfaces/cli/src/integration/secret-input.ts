@@ -1109,15 +1109,22 @@ const shownKeys = (
 const typedKeys = (typed: TypedLine, output: Writable, prompt: string): TypedKeys =>
   typed.kind === 'hidden' ? hiddenKeys : shownKeys(output, { ...typed, prompt });
 
-const lineEndBytes = new Set([0x0a, 0x0d]);
+const returnByte = 0x0d;
+const lineEndBytes = new Set([0x0a, returnByte]);
+
+const keyPressed = (key: number): OwnedChunk => ({ kind: 'chunk', bytes: Buffer.of(key) });
 
 interface LineWatch {
   readonly waiting: AbortSignal;
   readonly interrupted: AbortSignal;
   readonly lineEnded: () => void;
+  readonly typingDropped: () => void;
 }
 
-const noLineEnd = (): void => undefined;
+const untimed = {
+  lineEnded: (): void => undefined,
+  typingDropped: (): void => undefined,
+};
 
 type PastLimitEnding =
   | { readonly kind: 'declined' }
@@ -1162,6 +1169,7 @@ const discardedUntilQuiet = (input: {
   readonly stream: Readable;
   readonly interrupted: AbortSignal;
   readonly seenInterrupt: boolean;
+  readonly dropping?: (bytes: Buffer) => void;
 }): Promise<DrainedTerminal | 'abandoned'> =>
   new Promise((resolve) => {
     if (input.interrupted.aborted) {
@@ -1172,29 +1180,32 @@ const discardedUntilQuiet = (input: {
       stop();
       resolve('abandoned');
     };
-    const stop = untilQuiet(input.stream, input.seenInterrupt, (drained) => {
+    const settled = (drained: DrainedTerminal): void => {
       stopping[Symbol.dispose]();
       resolve(drained);
-    });
+    };
+    const stop = untilQuiet(input.stream, input.seenInterrupt, settled, input.dropping);
     const stopping = addAbortListener(input.interrupted, abandon);
   });
 
 type TypedChunk =
   | OwnedChunk
-  | { readonly kind: 'shown-again' }
+  | { readonly kind: 'typing-dropped' }
   | { readonly kind: 'still-arriving'; readonly nothingUnread: NothingRead };
 
 interface TypedInput {
   readonly next: () => Promise<TypedChunk>;
-  readonly lineStands: (after: { readonly interrupted: boolean }) => Promise<boolean>;
+  readonly lineStands: (typedAfter: Buffer) => Promise<boolean>;
 }
 
 const typedInput = (input: {
   readonly stream: SecretInputStream;
-  readonly waiting: AbortSignal;
-  readonly screen: WatchedScreen | undefined;
+  readonly watch: LineWatch;
+  readonly keys: Pick<TypedKeys, 'declines' | 'screen'>;
 }): TypedInput => {
-  const { stream, waiting, screen } = input;
+  const { stream } = input;
+  const { waiting, typingDropped } = input.watch;
+  const { declines, screen } = input.keys;
   const typedUntil = (stopped: AbortSignal): Promise<OwnedChunk> =>
     readOwnedChunk({ stream, signal: stopped });
   if (screen === undefined) {
@@ -1203,8 +1214,11 @@ const typedInput = (input: {
       lineStands: () => Promise.resolve(true),
     };
   }
-  const interruptKey = (): TypedChunk => ({ kind: 'chunk', bytes: Buffer.of(interruptByte) });
-  let interruptedAfterLine = false;
+  const dropped = { declined: false, lineEnded: false };
+  const drop = (bytes: Buffer): void => {
+    dropped.declined ||= bytes.some(declines);
+    dropped.lineEnded ||= bytes.some((byte) => lineEndBytes.has(byte));
+  };
   const askedAgain = async (): Promise<TypedChunk> => {
     let changes: number;
     do {
@@ -1212,17 +1226,24 @@ const typedInput = (input: {
       const drained = await discardedUntilQuiet({
         stream,
         interrupted: waiting,
-        seenInterrupt: interruptedAfterLine,
+        seenInterrupt: false,
+        dropping: drop,
       });
       if (drained === 'abandoned') return { kind: 'abandoned' };
-      if (drained.kind === 'interrupted') return interruptKey();
-      if (drained.kind === 'still-arriving') {
+      if (dropped.declined) return keyPressed(interruptByte);
+      if (drained.kind !== 'settled') {
         return { kind: 'still-arriving', nothingUnread: drained.nothingUnread };
       }
     } while (changes !== screen.changes());
+    typingDropped();
+    if (waiting.aborted) return { kind: 'abandoned' };
     screen.showAgain();
     await Effect.runPromise(loopTurn);
-    return zeroedBuffered(stream) === 'interrupted' ? interruptKey() : { kind: 'shown-again' };
+    zeroedBuffered(stream, drop);
+    if (dropped.declined) return keyPressed(interruptByte);
+    if (dropped.lineEnded && screen.standing() === 'unreadable') return keyPressed(returnByte);
+    dropped.lineEnded = false;
+    return { kind: 'typing-dropped' };
   };
   return {
     next: async () => {
@@ -1236,11 +1257,13 @@ const typedInput = (input: {
       }
       return askedAgain();
     },
-    lineStands: async ({ interrupted }) => {
-      interruptedAfterLine = interrupted;
+    lineStands: async (typedAfter) => {
       await Effect.runPromise(loopTurn);
       screen.remeasure();
-      return screen.standing() !== 'changed';
+      if (screen.standing() !== 'changed') return true;
+      dropped.lineEnded = true;
+      drop(typedAfter);
+      return false;
     },
   };
 };
@@ -1286,7 +1309,7 @@ const scanProtectedLine = async (
   echo: TypedKeys,
 ): Promise<ProtectedLineResult> => {
   const collected: number[] = [];
-  const input = typedInput({ stream, waiting: watch.waiting, screen: echo.screen });
+  const input = typedInput({ stream, watch, keys: echo });
   let bytes = unreadTerminalBytes.get(stream) ?? Buffer.alloc(0);
   unreadTerminalBytes.delete(stream);
   try {
@@ -1299,8 +1322,7 @@ const scanProtectedLine = async (
           return { kind: 'cancelled' };
         }
         if (lineEndBytes.has(value)) {
-          const interrupted = bytes.includes(interruptByte, index + 1);
-          if (!(await input.lineStands({ interrupted }))) break;
+          if (!(await input.lineStands(bytes.subarray(index + 1)))) break;
           watch.lineEnded();
           keepUnread(stream, bytes, index + 1);
           const line = Buffer.from(collected);
@@ -1332,7 +1354,7 @@ const scanProtectedLine = async (
         case 'chunk':
           bytes = next.bytes;
           break;
-        case 'shown-again':
+        case 'typing-dropped':
           collected.fill(0);
           collected.length = 0;
           echo.shownAgain();
@@ -1362,12 +1384,7 @@ export const readProtectedLine = (
   interrupted: AbortSignal,
   echo: TypedKeys = hiddenKeys,
 ): Promise<ProtectedLineResult> =>
-  scanProtectedLine(
-    stream,
-    limit,
-    { waiting: interrupted, interrupted, lineEnded: noLineEnd },
-    echo,
-  );
+  scanProtectedLine(stream, limit, { waiting: interrupted, interrupted, ...untimed }, echo);
 
 export const readOwnedProtectedLine = (input: {
   readonly stream: SecretInputStream;
@@ -1377,7 +1394,7 @@ export const readOwnedProtectedLine = (input: {
   scanProtectedLine(
     input.stream,
     input.limit,
-    { waiting: input.signal, interrupted: input.signal, lineEnded: noLineEnd },
+    { waiting: input.signal, interrupted: input.signal, ...untimed },
     hiddenKeys,
   );
 
@@ -1458,6 +1475,10 @@ const readWaitedLine = async (
         interrupted,
         lineEnded: () => {
           if (!waitRanOut) clearTimeout(timer);
+        },
+        typingDropped: () => {
+          typed = false;
+          if (waitRanOut) abort();
         },
       },
       echo,
@@ -1797,7 +1818,10 @@ const loopTurn = Effect.callback<void>((resume) => {
   return Effect.sync(() => clearImmediate(turn));
 });
 
-const zeroedBuffered = (stream: Readable): 'settled' | 'interrupted' => {
+const zeroedBuffered = (
+  stream: Readable,
+  dropping: (bytes: Buffer) => void = () => undefined,
+): 'settled' | 'interrupted' => {
   discardUnreadTerminalBytes(stream);
   let interrupted = false;
   for (
@@ -1806,6 +1830,7 @@ const zeroedBuffered = (stream: Readable): 'settled' | 'interrupted' => {
     bytes = readEveryBufferedByte(stream)
   ) {
     if (bytes.includes(interruptByte)) interrupted = true;
+    dropping(bytes);
     bytes.fill(0);
   }
   return interrupted ? 'interrupted' : 'settled';
@@ -1945,7 +1970,7 @@ const echoedLine = (input: {
     const watch: LineWatch = {
       waiting: controller.signal,
       interrupted: controller.signal,
-      lineEnded: noLineEnd,
+      ...untimed,
     };
     const collected: number[] = [];
     const echo = shownKeys(input.output, { ...input.echo, prompt: input.prompt });
@@ -1978,15 +2003,11 @@ const echoedLine = (input: {
           }),
         ),
       );
-    const typed = typedInput({
-      stream: input.stream,
-      waiting: controller.signal,
-      screen: input.echo.screen,
-    });
+    const typed = typedInput({ stream: input.stream, watch, keys: echo });
     const read = (async (): Promise<EchoedAnswer> => {
       for (;;) {
         const next = await typed.next();
-        if (next.kind === 'shown-again') {
+        if (next.kind === 'typing-dropped') {
           collected.fill(0);
           collected.length = 0;
           echo.shownAgain();
@@ -2008,9 +2029,9 @@ const echoedLine = (input: {
           }
           if (lineEndBytes.has(value)) {
             const interrupted = bytes.includes(interruptByte, index + 1);
+            if (!(await typed.lineStands(bytes.subarray(index + 1)))) break;
             bytes.fill(0);
-            if (await typed.lineStands({ interrupted })) return finished(interrupted);
-            break;
+            return finished(interrupted);
           }
           if (backspaceBytes.has(value)) {
             dropLastUtf8Character(collected);
@@ -2227,6 +2248,7 @@ const untilQuiet = (
   stream: Readable,
   seenInterrupt: boolean,
   drained: (ending: DrainedTerminal) => void,
+  dropping: (bytes: Buffer) => void = () => undefined,
 ): (() => void) => {
   let interrupted = seenInterrupt;
   let typedAheadShown = false;
@@ -2253,6 +2275,7 @@ const untilQuiet = (
     ) {
       if (bytes.includes(interruptByte)) interrupted = true;
       if (bytes.byteLength > 0) typedAheadShown = true;
+      dropping(bytes);
       bytes.fill(0);
     }
     clearTimeout(quiet);

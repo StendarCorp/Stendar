@@ -7,10 +7,17 @@ import {
 } from '../src/integration/consent-prompt.ts';
 import { readCommandSecret, typedAheadRuling } from '../src/integration/secret-input.ts';
 import { literal } from '../src/integration/terminal-terms.ts';
-import { harnessLoaded, heldMarker, holdSignal, stallProcessFor } from './pty-driver.ts';
+import {
+  harnessLoaded,
+  heldMarker,
+  holdSignal,
+  stallProcessFor,
+  widenQuietWindowWhenAsked,
+} from './pty-driver.ts';
 import { choiceWait, isWindowChangePrompt, linkedPrompts, onePrompt } from './window-change.ts';
 
 harnessLoaded();
+widenQuietWindowWhenAsked();
 
 const [asked, reportPath] = process.argv.slice(2);
 if (!isWindowChangePrompt(asked) || reportPath === undefined) {

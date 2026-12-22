@@ -112,6 +112,7 @@ export class WatchedScreen {
   }
 
   showNew(text: ScreenText): boolean {
+    if (this.#standing === 'unreadable') return false;
     this.#showing = undefined;
     return this.#show(text, viewOf(freshOutput(this.#output)));
   }

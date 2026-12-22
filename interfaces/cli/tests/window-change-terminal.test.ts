@@ -86,6 +86,7 @@ const promptedAtTerminal = async (
   asked: WindowChangePrompt,
   acts: Readonly<Record<string, readonly Act[]>>,
   onHeld?: Act,
+  widensQuietWindow = false,
 ) => {
   if (bundled === undefined) throw new Error('the harness was not bundled');
   const run = await runHarnessAtTerminal({
@@ -94,6 +95,7 @@ const promptedAtTerminal = async (
     boundMilliseconds: runBoundMilliseconds,
     startSize: standard,
     terminalModeAfterExit: true,
+    widensQuietWindow,
     onTranscript: actAtEachShowing(acts, onHeld),
   });
   expect(run.code, run.transcript).toBe(0);
@@ -221,25 +223,52 @@ describe('a prompt that shows its answer, when the window of a real terminal cha
     expect(report).toEqual({ outcome: 'confirmed', taken: ['first', 'second'] });
   });
 
-  it('ends at Ctrl-C typed right after a resize', async (context) => {
+  it('ends at Ctrl-C or Ctrl-D typed right after a resize', async (context) => {
     requireLane(context, {
       lane: 'ubuntu-latest',
       condition: process.platform === 'linux' && scriptAvailable(),
       reason: realTerminalReason,
     });
-    const interruptedAfterResize: Act = ({ resize, type }) => {
-      resize(larger);
-      type('\u0003');
+    const endedBy = async (key: string) => {
+      const typedAfterResize: Act = ({ resize, type }) => {
+        resize(larger);
+        type(key);
+      };
+      const terms = await promptedAtTerminal('linked', { [firstPrompt]: [typedAfterResize] });
+      const choice = await promptedAtTerminal('choice', { [onePrompt.choice]: [typedAfterResize] });
+      return [terms.report, choice.report];
     };
-    const terms = await promptedAtTerminal('linked', { [firstPrompt]: [interruptedAfterResize] });
-    const choice = await promptedAtTerminal('choice', {
-      [onePrompt.choice]: [interruptedAfterResize],
-    });
 
-    expect([terms.report, choice.report]).toEqual([
-      { outcome: 'declined', taken: [] },
-      { outcome: cancelledAnswerText },
-    ]);
+    const ended = [{ outcome: 'declined', taken: [] }, { outcome: cancelledAnswerText }];
+    expect(await endedBy('\u0003')).toEqual(ended);
+    expect(await endedBy('\u0004')).toEqual(ended);
+  });
+
+  it('refuses without another key when a resize drops an Enter and the next one leaves the terms unable to fit', async (context) => {
+    requireLane(context, {
+      lane: 'ubuntu-latest',
+      condition: process.platform === 'linux' && scriptAvailable(),
+      reason: realTerminalReason,
+    });
+    const { report, noticed } = await promptedAtTerminal(
+      'linked',
+      {
+        [firstPrompt]: [
+          ({ resize, type }) => {
+            resize(larger);
+            type('first\r');
+            resize(tooSmall);
+          },
+        ],
+      },
+      undefined,
+      true,
+    );
+
+    expect({ report, noticed }).toEqual({
+      report: { outcome: 'terminal-too-small', taken: [] },
+      noticed: 0,
+    });
   });
 
   it('refuses an answer once a resize left the terms unable to fit, even after the window grows back', async (context) => {

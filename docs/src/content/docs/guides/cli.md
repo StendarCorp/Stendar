@@ -412,7 +412,7 @@ These rules hold for every prompt that asks you to accept terms, confirm an acco
 - At a prompt that asks you to type a phrase, such as `yes`, `enable` or `confirm`, anything other than that phrase declines. So does input that ends before you answer.
 - A setup choice prompt with a preselected answer takes that answer when the answer is empty.
 - The command declines an answer that holds a character it did not show, such as a tab or a character past that length.
-- It also declines once Backspace cannot be redrawn. That happens after the terminal width changed while you typed, or when the prompt row and the longest answer would reach the last column.
+- It also declines once Backspace cannot be redrawn. That happens when the prompt row and the longest answer would reach the last column.
 - Either way it says `Stendar did not show every character you typed, so it did not take the answer. Type only the answer shown in the prompt.` It discards the typing that follows, as [After a decline](#after-a-decline) describes.
 - After your answer or a decline, the next output starts on its own line.
 - At every one of these prompts, Ctrl-C or Ctrl-D declines, the command discards the typing that follows in the same way as a refused answer, and it exits `2`. Ctrl-C declines even when it reaches the terminal as the prompt appears, and the command then exits by itself.
