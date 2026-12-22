@@ -1459,6 +1459,28 @@ describe('stopping from a paired phone', () => {
     expect(result.action.record.state).toBe('cancelled');
   });
 
+  it('cancels every waiting action when the phone stops everything', async () => {
+    const result = await withHarness(async (harness) => {
+      for (let index = 0; index < 1_000; index += 1) await harness.propose('waiting');
+
+      const stopped = await run(
+        Effect.result(
+          harness.decisions.stopFromPhone({ channelId: harness.channelId, stopId: stopId() }),
+        ),
+      );
+
+      return {
+        stopped,
+        states: await harness.financial.query(
+          'SELECT state, COUNT(*) AS count FROM stendar_actions_records GROUP BY state',
+        ),
+      };
+    });
+
+    expect(result.stopped).toMatchObject({ _tag: 'Success', success: { kind: 'stopped' } });
+    expect(result.states).toEqual([{ state: 'cancelled', count: 1_000 }]);
+  }, 60_000);
+
   it('stops again on a stop id the person already resumed, rather than replaying it', async () => {
     const result = await withHarness(async (harness) => {
       const repeated = stopId();

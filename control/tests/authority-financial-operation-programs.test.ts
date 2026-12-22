@@ -2,6 +2,7 @@ import { Buffer } from 'node:buffer';
 import { Effect } from 'effect';
 import { afterEach, describe, expect, it } from 'vitest';
 import { z } from 'zod';
+import { createActionRecord } from '@stendar/control/actions/assembly';
 import { APPROVAL_SETTINGS_PERSISTENCE_DEFINITIONS } from '@stendar/control/authority/approval-settings/assembly';
 import {
   makeFinancialAuthorityOperationComposition,
@@ -19,7 +20,9 @@ import {
   type InvocationDispatchResult,
   type VerifiedPrincipalContext,
 } from '@stendar/control/contracts/domain-envelopes';
+import { canonicalJsonSha256, EffectFactsSchema } from '@stendar/control/contracts';
 import { makeEmergencyStop } from '@stendar/control/coordination/emergency-stop';
+import { makePlanStorage } from '@stendar/control/coordination/plan-storage';
 import { makeFinancialAuthorityPrograms } from '@stendar/control/coordination/owner-programs';
 import {
   ControlChangeProposalV2Schema,
@@ -84,6 +87,60 @@ const selfScope = (principalId: string) => ({
   principalKind: 'agent' as const,
   principalId,
 });
+
+const waitingAction = async (financial: FinancialHarness): Promise<string> => {
+  const envelope = { side: 'buy', quantity: '10' };
+  const plan = await Effect.runPromise(
+    makePlanStorage(financial)(agent, () => ({
+      kind: 'plan',
+      draft: {
+        effectType: 'exchange',
+        envelope,
+        digest: canonicalJsonSha256(envelope),
+        effectFacts: EffectFactsSchema.parse({
+          effectType: 'exchange',
+          workspaceId: 'default',
+          accountId: 'venue-account-1',
+          instrumentIds: ['VTK-USD'],
+          side: 'buy',
+          executionPosture: 'verification_fixture',
+          bindingId: 'venue-a',
+          bindingRevision: 1,
+          capabilityDigest: 'b'.repeat(64),
+          recoveryStrength: 'conclusive_lookup',
+          worstCaseNotional: '6',
+          count: 1,
+        }),
+        preview: { summary: 'Buy VTK' },
+        executionPosture: 'verification_fixture',
+        validUntil: iso(financialStart + 900_000),
+      },
+    })),
+  );
+  if (plan.kind !== 'stored') throw new Error(`expected a stored plan ${plan.kind}`);
+  const action = await financial.write((context) =>
+    createActionRecord(context, {
+      access: financial.access,
+      plan: plan.plan,
+      principal: NonHumanCredentialPrincipalContextSchema.parse({
+        ...agent,
+        credentialId: `ncr_${'a'.repeat(32)}`,
+      }),
+      callerRequestId: 'caller-waiting',
+      coverageCutoff: 1,
+      acceptedPolicyRevision: 1,
+      explanation: null,
+      initial: {
+        state: 'awaiting_approval',
+        coverage: { kind: 'human_approval' },
+        terminalCause: null,
+        pendingReason: null,
+      },
+      recordedAt: iso(financialStart),
+    }),
+  );
+  return action.record.id;
+};
 
 const unusedProposalPrograms = new Proxy({} as object, {
   get: () => () => {
@@ -372,15 +429,37 @@ describe('financial authority operations over the coordination programs and SQLi
           restrictionId: matching.stringMatching(/^emr_[0-9a-f]{32}$/u),
           scopeKey: 'self:agent:agent-1',
           cancelledActionIds: [],
+          cancelledActionCount: 0,
+          cancellationComplete: true,
           replayed: false,
         });
         expect(replay).toStrictEqual({
           ...(first as object),
           cancelledActionIds: null,
+          cancelledActionCount: null,
           replayed: true,
         });
       });
     });
+
+    it('answers a stop with the full count and up to 100 of the cancelled action IDs', async () => {
+      await withOperations(async ({ financial, invoke }) => {
+        await grantEmergency(financial, 'stop', globalScope);
+        const waiting: string[] = [];
+        for (let index = 0; index < 1_700; index += 1) {
+          waiting.push(await waitingAction(financial));
+        }
+
+        expect(
+          await invoke(human, 'authority.emergency.stop', stopRequest(globalScope, 'stop-1')),
+        ).toMatchObject({
+          kind: 'stopped',
+          cancelledActionIds: waiting.toSorted().slice(0, 100),
+          cancelledActionCount: 1_700,
+          cancellationComplete: true,
+        });
+      });
+    }, 60_000);
 
     it('rejects a stop key reused for a different scope as an idempotency mismatch', async () => {
       await withOperations(async ({ financial, invoke }) => {

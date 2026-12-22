@@ -4811,6 +4811,8 @@ const recordedStop = (overrides: Record<string, unknown> = {}) => ({
   restrictionId: RESTRICTION_ID,
   scopeKey: SELF_SCOPE_KEY,
   cancelledActionIds: [ACTION_ID],
+  cancelledActionCount: 1,
+  cancellationComplete: true,
   replayed: false,
   ...overrides,
 });
@@ -5100,7 +5102,13 @@ describe('stendar_emergency_stop resume guidance', () => {
 
   it('names the commands for the scope key the runtime recorded, not the scope the agent sent', async () => {
     const ready = invokedOperation('authority.emergency.stop', () =>
-      normalized(recordedStop({ scopeKey: 'workspace:default', cancelledActionIds: null })),
+      normalized(
+        recordedStop({
+          scopeKey: 'workspace:default',
+          cancelledActionIds: null,
+          cancelledActionCount: null,
+        }),
+      ),
     );
     const { client } = await connect(ready.config);
 

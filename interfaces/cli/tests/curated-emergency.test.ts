@@ -380,6 +380,8 @@ describe('stendar emergency scope text', () => {
       restrictionId: `emr_${'1'.repeat(32)}`,
       scopeKey: 'scope-key',
       cancelledActionIds: [],
+      cancelledActionCount: 0,
+      cancellationComplete: true,
       replayed: false,
     }));
 
