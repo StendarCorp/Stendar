@@ -290,12 +290,6 @@ const rows: readonly Row[] = [
     run: curated({ kind: 'connections-show', connectionId: 'cbn_1' }),
   },
   {
-    group: 'connections',
-    command: 'connections refresh',
-    contract: connectionObserveContract,
-    run: curated({ kind: 'connections-refresh', connectionId: 'cbn_1' }),
-  },
-  {
     group: 'credentials',
     command: 'credential revoke',
     contract: identityCredentialRevokeContract,
@@ -506,6 +500,12 @@ describe('a curated command exits 0 on each kind its operation contract calls su
         command: 'audit read',
         contract: auditReadContract,
         run: curated({ kind: 'audit-read', limit: undefined, cursor: undefined }),
+      },
+      {
+        group: 'connections',
+        command: 'connections refresh',
+        contract: connectionObserveContract,
+        run: curated({ kind: 'connections-refresh', connectionId: 'cbn_1' }),
       },
     ];
     for (const row of commands) {
