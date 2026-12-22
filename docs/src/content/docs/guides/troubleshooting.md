@@ -227,8 +227,9 @@ Each remote token that `stendar mcp remote add` wrote gets a `remote_token` part
 | `record_unreadable`         | Yes          | Send this report to support.                                                                                                                          | No             |
 | `run_state_unknown`         | Yes          | Run `stendar daemon status` to see why Stendar could not tell whether the daemon runs. If the run state stays `unknown`, send this report to support. | No             |
 | `liveness_inconclusive`     | Yes          | The recorded daemon process runs. Run `stendar daemon status` to see why its liveness check failed. If it keeps failing, send this report to support. | No             |
+| `last_start_failed`         | No           | None                                                                                                                                                  | No             |
 
-`failed_to_start` has no step of its own. Its `start_failure` part gives the step. `run_state_unknown` also comes with a `start_failure` part when the last start failed with `socket_in_use`. Doctor reports no run state when the `layout` part says it cannot locate the installation, because it cannot find the run record.
+`failed_to_start` has no step of its own. Its `start_failure` part gives the step. When the run state is `unknown` and the last start failed, doctor shows that failure as a `last_start` part with the reason as its `state` and no step, because it does not say what holds now. Doctor reports no run state when the `layout` part says it cannot locate the installation, because it cannot find the run record.
 
 ### Start failure
 

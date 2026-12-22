@@ -375,6 +375,7 @@ export const doctorHostRows: readonly DoctorCauseRow[] = [
       'The recorded daemon process runs. Run `stendar daemon status` to see why its liveness check failed. If it keeps failing, send this report to support.',
     ),
   }),
+  hostRow({ partKind: 'last_start', cause: 'last_start_failed', needsAction: false, step: null }),
   loginRefusedRow,
   hostRow({
     partKind: 'start_failure',
@@ -715,20 +716,22 @@ const recordedRunObservations = ({
   report,
 }: RecordedDaemonRun): DoctorPartObservation[] => {
   const { runState } = report;
-  const startFailure =
+  const failureReason =
     record.kind === 'present' && record.record.end.kind === 'failed_to_start'
-      ? { cause: record.record.end.reason, state: 'failed_to_start' }
+      ? record.record.end.reason
       : undefined;
   if (runState === 'unknown') {
     const unknownPart = { cause: 'run_state_unknown', state: runState };
-    return startFailure?.cause === 'socket_in_use' ? [unknownPart, startFailure] : [unknownPart];
+    return failureReason === undefined
+      ? [unknownPart]
+      : [unknownPart, { cause: 'last_start_failed', state: failureReason }];
   }
   if (report.runState === 'not_responding' && report.runStateDetail !== undefined) {
     return [{ cause: 'liveness_inconclusive', state: runState }];
   }
   const runStatePart = { cause: runState, state: runState };
-  return runState === 'failed_to_start' && startFailure !== undefined
-    ? [runStatePart, startFailure]
+  return runState === 'failed_to_start' && failureReason !== undefined
+    ? [runStatePart, { cause: failureReason, state: runState }]
     : [runStatePart];
 };
 

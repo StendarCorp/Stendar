@@ -676,6 +676,7 @@ export const recordedDaemonIsRunning = (
 export type RecordedDaemonProcess =
   | { readonly kind: 'none' }
   | { readonly kind: 'runs'; readonly pid: number }
+  | { readonly kind: 'outlived-end'; readonly pid: number }
   | { readonly kind: 'unconfirmed'; readonly detail: string };
 
 const currentBootOf = (host: DaemonRunHost): HostBootIdentity => {
@@ -700,7 +701,9 @@ export const recordedDaemonProcess = (
   const { pid } = record;
   try {
     const startTime = host.processStartTime(pid);
-    if (startTime === record.startTimeTicks) return { kind: 'runs', pid };
+    if (startTime === record.startTimeTicks) {
+      return { kind: record.end.kind === 'started' ? 'runs' : 'outlived-end', pid };
+    }
     if (startTime !== undefined || !processMayRun(pid)) return { kind: 'none' };
   } catch (cause) {
     return { kind: 'unconfirmed', detail: failedLookupDetail(cause) };
@@ -721,17 +724,17 @@ const recordedRunState = (input: {
   if (record.end.kind === 'stopped') return { runState: 'stopped' };
   if (bootChanged(record.boot, currentBoot)) return { runState: 'not_started_since_restart' };
   const recorded = recordedDaemonProcess(record, input.host);
-  const failedToStart = record.end.kind === 'failed_to_start';
   switch (recorded.kind) {
     case 'none':
-      return { runState: failedToStart ? 'failed_to_start' : 'exited_unexpectedly' };
+      return {
+        runState: record.end.kind === 'failed_to_start' ? 'failed_to_start' : 'exited_unexpectedly',
+      };
+    case 'outlived-end':
+      return {
+        runState: 'unknown',
+        runStateDetail: `daemon process ${String(recorded.pid)} from the last failed start has not exited`,
+      };
     case 'runs':
-      if (failedToStart) {
-        return {
-          runState: 'unknown',
-          runStateDetail: `daemon process ${String(recorded.pid)} from the last failed start has not exited`,
-        };
-      }
       return { runState: input.runtimeLocked() ? 'locked' : 'not_responding' };
     case 'unconfirmed':
       return { runState: 'unknown', runStateDetail: recorded.detail };
