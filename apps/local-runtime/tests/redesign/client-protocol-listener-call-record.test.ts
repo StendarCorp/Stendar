@@ -25,8 +25,12 @@ import {
   FixtureDurableAcceptanceSchema,
   fixtureDurableOperation,
   fixtureOperation,
+  fixturePrincipal,
 } from '../fixtures/redesign/client-protocol-fixture.js';
-import { listenerTestOptions } from '../fixtures/redesign/client-protocol-listener.js';
+import {
+  listenerTestOptions,
+  watchServerConnections,
+} from '../fixtures/redesign/client-protocol-listener.js';
 import {
   startTlsLocalIpcTestListener,
   type TlsLocalIpcTestListener,
@@ -127,6 +131,41 @@ const signalled = () => {
     signal = resolve;
   });
   return { happened, signal: () => signal() };
+};
+
+const productionWait = (record: {
+  readonly poll: (recordType: string) => void;
+  readonly cleanUp: (recordType: string) => void;
+}): ClientProtocolListenerOptions['wait'] => {
+  const registry = makeOperationRegistry([]);
+  const dispatcher = makeOperationDispatcher({ registry, disclosureProfiles: {} });
+  const unchangedRecord = {
+    recover: () => Effect.succeed({ kind: 'unknown' as const }),
+    wait: (
+      _principal: unknown,
+      { recordType }: { readonly recordType: string },
+      _lastObservedVersion: unknown,
+      durationMs: number,
+    ) =>
+      dispatcher
+        .waitForRecordVersion({
+          record: DurableRecordReferenceSchema.parse({ ...fixtureRecord, recordType }),
+          lastObservedVersion: firstVersion,
+          durationMs,
+          observe: Effect.sync(() => {
+            record.poll(recordType);
+            return firstVersion;
+          }),
+        })
+        .pipe(Effect.ensuring(Effect.sync(() => record.cleanUp(recordType)))),
+  };
+  return durableRecordFacilities({
+    registry,
+    dispatcher,
+    actions: unchangedRecord,
+    connections: unchangedRecord,
+    authority: unchangedRecord,
+  }).wait;
 };
 
 describe('the client protocol listener call record', () => {
@@ -454,34 +493,13 @@ describe('the client protocol listener call record', () => {
     const recordTypes = ['action', 'connection', 'authority.control-change-request'];
     const polled = new Set<string>();
     const stopped = new Set<string>();
-    const registry = makeOperationRegistry([]);
-    const dispatcher = makeOperationDispatcher({ registry, disclosureProfiles: {} });
-    const unchangedRecord = {
-      recover: () => Effect.succeed({ kind: 'unknown' as const }),
-      wait: (
-        _principal: unknown,
-        { recordType }: { readonly recordType: string },
-        _lastObservedVersion: unknown,
-        durationMs: number,
-      ) =>
-        dispatcher
-          .waitForRecordVersion({
-            record: DurableRecordReferenceSchema.parse({ ...fixtureRecord, recordType }),
-            lastObservedVersion: firstVersion,
-            durationMs,
-            observe: Effect.sync(() => {
-              polled.add(recordType);
-              return firstVersion;
-            }),
-          })
-          .pipe(Effect.ensuring(Effect.sync(() => stopped.add(recordType)))),
-    };
-    const { wait } = durableRecordFacilities({
-      registry,
-      dispatcher,
-      actions: unchangedRecord,
-      connections: unchangedRecord,
-      authority: unchangedRecord,
+    const wait = productionWait({
+      poll: (recordType) => {
+        polled.add(recordType);
+      },
+      cleanUp: (recordType) => {
+        stopped.add(recordType);
+      },
     });
 
     const { calls } = await recordingListener({ wait }, async (server, recorded) => {
@@ -514,6 +532,65 @@ describe('the client protocol listener call record', () => {
     expect(calls.map(({ outcome }) => outcome)).toEqual(
       recordTypes.map(() => ({ kind: 'client-closed' })),
     );
+  });
+
+  it('never polls the record of a wait whose client went away while it was still signing in', async () => {
+    const signingIn = signalled();
+    const signedIn = signalled();
+    let polls = 0;
+    const { result } = await watchServerConnections((watched) =>
+      recordingListener(
+        {
+          authenticate: async () => {
+            signingIn.signal();
+            await signedIn.happened;
+            return fixturePrincipal;
+          },
+          wait: productionWait({
+            poll: () => {
+              polls += 1;
+            },
+            cleanUp: () => undefined,
+          }),
+        },
+        async (server, recorded) => {
+          const controller = new AbortController();
+          const waiting = post(
+            server,
+            '/stendar/v1/waits',
+            JSON.stringify({
+              record: fixtureRecord,
+              lastObservedVersion: firstVersion,
+              durationMs: 25,
+              requestId: 'request-left-early',
+            }),
+            { signal: controller.signal },
+          );
+          await signingIn.happened;
+          controller.abort();
+          await expect(waiting).rejects.toThrow();
+          await watched.firstClosedAt;
+          signedIn.signal();
+          await vi.waitFor(() => {
+            expect(recorded).toHaveLength(1);
+          });
+        },
+      ),
+    );
+
+    expect(polls).toBe(0);
+    expect(result.calls).toEqual([
+      {
+        facility: 'wait',
+        record: { recordType: 'fixture-action', recordId: 'record-1' },
+        principal: fixtureAgent,
+        outcome: { kind: 'client-closed' },
+        durationMs: anyDuration,
+        requestId: 'request-left-early',
+        traceId: null,
+        clientReceived: null,
+      },
+    ]);
   });
 
   it('records an authenticated request with a malformed frame as MALFORMED_FRAME and keeps none of its unparsed text', async () => {
@@ -655,6 +732,53 @@ describe('the client protocol listener call record', () => {
         outcome: { kind: 'failed' },
         durationMs: anyDuration,
         requestId: 'request-gone',
+        traceId: null,
+        clientReceived: null,
+      },
+    ]);
+  });
+
+  it('records a production wait as failed when its own cleanup fails after its client went away', async () => {
+    const polling = signalled();
+    const { calls } = await recordingListener(
+      {
+        wait: productionWait({
+          poll: polling.signal,
+          cleanUp: () => {
+            throw new Error('the cleanup failed');
+          },
+        }),
+      },
+      async (server, recorded) => {
+        const controller = new AbortController();
+        const waiting = post(
+          server,
+          '/stendar/v1/waits',
+          JSON.stringify({
+            record: fixtureRecord,
+            lastObservedVersion: firstVersion,
+            durationMs: 5000,
+            requestId: 'request-cleanup',
+          }),
+          { signal: controller.signal },
+        );
+        await polling.happened;
+        controller.abort();
+        await expect(waiting).rejects.toThrow();
+        await vi.waitFor(() => {
+          expect(recorded).toHaveLength(1);
+        });
+      },
+    );
+
+    expect(calls).toEqual([
+      {
+        facility: 'wait',
+        record: { recordType: 'fixture-action', recordId: 'record-1' },
+        principal: fixtureAgent,
+        outcome: { kind: 'failed' },
+        durationMs: anyDuration,
+        requestId: 'request-cleanup',
         traceId: null,
         clientReceived: null,
       },
