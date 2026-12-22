@@ -124,40 +124,6 @@ describe('integration: tests make temporary directories outside the repository',
   });
 });
 
-const shippedRule = 'temp-directory-policy(no-shipped-temp-directory)';
-const shippedHits = (source: string, parent: string): number =>
-  lintWorkspaceFixture({ parent, files: { 'snapshot.ts': source } }).output.split(shippedRule)
-    .length - 1;
-
-describe('integration: shipped code stays out of the system temp directory', () => {
-  it.each([
-    ['a named import', "import { tmpdir } from 'node:os';\nexport const root = tmpdir();\n"],
-    ['a renamed import', "import { tmpdir as temp } from 'os';\nexport const root = temp();\n"],
-    ['a default import', "import os from 'node:os';\nexport const root = os.tmpdir();\n"],
-    ['a namespace import', "import * as os from 'node:os';\nexport const root = os.tmpdir();\n"],
-  ])('rejects tmpdir through %s', (_name, source) => {
-    expect(shippedHits(source, 'apps/local-runtime/src/adapters')).toBe(1);
-  });
-
-  it.each(['control/src/lifecycle', 'interfaces/cli/src/integration', 'ai/mcp/src'])(
-    'covers %s',
-    (parent) => {
-      expect(
-        shippedHits("import { tmpdir } from 'node:os';\nexport const root = tmpdir();\n", parent),
-      ).toBe(1);
-    },
-  );
-
-  it('accepts tmpdir in tests', () => {
-    expect(
-      shippedHits(
-        "import { tmpdir } from 'node:os';\nexport const root = tmpdir();\n",
-        'apps/local-runtime/tests/redesign',
-      ),
-    ).toBe(0);
-  });
-});
-
 describe('integration: the temp-directory-policy owners list', () => {
   it.each(
     ruleOwners('temp-directory-policy/outside-repository').map((owner) => [owner.path] as const),

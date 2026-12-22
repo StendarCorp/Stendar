@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import type { DatabaseSync } from 'node:sqlite';
 import { randomUUID } from 'node:crypto';
 import { Effect } from 'effect';
 import type { Scope } from 'effect/Scope';
@@ -47,11 +48,7 @@ import {
   openSqliteProductDatabase,
   type SqliteProductDatabaseResource,
 } from '../adapters/sqlite-product-database.js';
-import {
-  readInspectionSnapshot,
-  removeAbandonedInspectionSnapshots,
-} from '../adapters/inspection-snapshot.js';
-import type { SqliteConnection } from '../adapters/sqlite-connection.js';
+import { readUnchangedDatabase } from '../adapters/unchanged-database.js';
 import { acquireSqliteStateDirectoryOccupancy } from '../adapters/sqlite-state-occupancy.js';
 import type { InstallationIdentityGenerationStore } from './installation-identity.js';
 
@@ -92,10 +89,7 @@ export interface LifecycleActivationStorage {
 }
 
 const sqliteLifecycleActivationStorage: LifecycleActivationStorage = {
-  acquireOccupancy: (input) =>
-    Effect.tap(acquireSqliteStateDirectoryOccupancy(input), () =>
-      Effect.ignore(Effect.try(() => removeAbandonedInspectionSnapshots(input.stateDirectory))),
-    ),
+  acquireOccupancy: acquireSqliteStateDirectoryOccupancy,
   productDatabaseExists: fs.existsSync,
   inspectLegacyLayout: (input) =>
     Effect.try({
@@ -119,7 +113,7 @@ const sqliteLifecycleActivationStorage: LifecycleActivationStorage = {
   openProductDatabase: openSqliteProductDatabase,
 };
 
-const schemaTableNames = (database: SqliteConnection): readonly string[] => {
+const schemaTableNames = (database: DatabaseSync): readonly string[] => {
   const rows: readonly unknown[] = database
     .prepare("SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")
     .all();
@@ -144,13 +138,13 @@ const legacyLayoutDetected = (
   fs.existsSync(path.join(input.stateDirectory, legacyAuditFileName)) ||
   fs.existsSync(path.join(input.stateDirectory, legacyRuntimeStateFileName));
 
-const databaseHasLegacyTables = (database: SqliteConnection): boolean => {
+const databaseHasLegacyTables = (database: DatabaseSync): boolean => {
   const tableNames = schemaTableNames(database);
   return tableNames.length > 0 && !tableNames.includes(migrationHistoryTableName);
 };
 
 const databaseHasLegacyLayout = (databasePath: string): boolean =>
-  readInspectionSnapshot(databasePath, databaseHasLegacyTables);
+  readUnchangedDatabase(databasePath, databaseHasLegacyTables);
 
 const payloadDefinesLineagePosture = (payload: unknown): boolean =>
   typeof payload === 'object' &&
@@ -190,7 +184,7 @@ const lineagePostureTablePresent = (
 
 const inspectSqliteLineagePosture = (productDatabasePath: string): 'fresh' | LineagePosture => {
   if (!fs.existsSync(productDatabasePath)) return 'fresh';
-  return readInspectionSnapshot(productDatabasePath, (database) => {
+  return readUnchangedDatabase(productDatabasePath, (database) => {
     const tableNames = schemaTableNames(database);
     if (tableNames.length === 0) return 'fresh';
     if (tableNames.includes(lineagePostureTableName)) {

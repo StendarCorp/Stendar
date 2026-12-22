@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { spawn, type ChildProcess } from 'node:child_process';
 import Database from 'better-sqlite3';
 import { Effect, Exit, Fiber, Scope } from 'effect';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   LIFECYCLE_CAPABILITY_ACTIVATION,
   LegacyStateLayout,
@@ -199,6 +199,7 @@ const runScoped = <A>(effect: Effect.Effect<A, unknown, Scope.Scope>): Promise<A
   Effect.runPromise(Effect.scoped(effect));
 
 afterEach(async () => {
+  vi.unstubAllEnvs();
   for (const child of childProcesses.splice(0)) {
     if (child.exitCode === null && child.signalCode === null) {
       child.kill('SIGKILL');
@@ -1149,6 +1150,30 @@ describe('lifecycle activation', () => {
         recorded_at: '2026-09-21T00:00:00.000Z',
       },
     ]);
+  });
+
+  it('activates an existing database without the system temporary directory', async () => {
+    const state = temporaryState();
+    const activate = () =>
+      runScoped(
+        Effect.map(
+          Effect.result(
+            activateLifecycle({
+              ...state,
+              busyTimeoutMs: 100,
+              migrationDefinitions: postureMigrationDefinitions,
+              authorizeMigrations: authorizationFor,
+              clock: clock(Date.parse('2026-09-21T00:00:00.000Z'), 1_000),
+              exchangeLifecycle: { lineagePosture: 'ordinary' },
+            }),
+          ),
+          (result) => result._tag,
+        ),
+      );
+    expect(await activate()).toBe('Success');
+    vi.stubEnv('TMPDIR', path.join(state.stateDirectory, 'missing'));
+
+    expect(await activate()).toBe('Success');
   });
 
   it('rejects an ordinary lineage activated as verification_fixture and leaves pre-existing files unchanged', async () => {

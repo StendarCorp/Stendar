@@ -6,7 +6,11 @@ import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { getSystemErrorMap } from 'node:util';
 import { Effect } from 'effect';
-import { LegacyStateLayout, SYSTEM_INSTALLATION } from '@stendar/control/lifecycle';
+import {
+  LegacyStateLayout,
+  OccupancyUnavailable,
+  SYSTEM_INSTALLATION,
+} from '@stendar/control/lifecycle';
 import {
   LOG_ERROR_CODES,
   logErrorTag,
@@ -16,6 +20,7 @@ import {
 import { runUntilTermination } from '@stendar/control/resources/termination';
 import { programLayout } from '@stendar/control/resources/packaged';
 import type { Logger as RuntimeLogger } from '@stendar/core/logger';
+import { DatabaseReadRefused } from '../adapters/unchanged-database.js';
 import type { ClockReadings } from '../adapters/trusted-clock.js';
 import {
   createDaemonLogger,
@@ -63,6 +68,9 @@ const failureTag = (cause: unknown): LogErrorTag => {
 
 const failureText = (cause: unknown): string => {
   if (cause instanceof LegacyStateLayout) return `${cause._tag} ${cause.freshStateProcedure}`;
+  if (cause instanceof OccupancyUnavailable && cause.cause instanceof DatabaseReadRefused) {
+    return `${cause.cause._tag} ${cause.cause.nextStep}`;
+  }
   const detail = failureDetail(cause);
   return [failureTag(cause), ...(detail === undefined ? [] : [detail])].join(' ');
 };
