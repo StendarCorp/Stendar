@@ -1,11 +1,11 @@
 import { spawnSync, type ChildProcess } from 'node:child_process';
 import {
-  chmodSync,
   existsSync,
   lstatSync,
   mkdirSync,
   readFileSync,
   readdirSync,
+  renameSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -30,7 +30,6 @@ const layoutWithSystemTemporaryDirectory = () => {
     ...layout,
     systemTemporaryDirectory,
     productDatabasePath: path.join(layout.stateDirectory, 'product.sqlite'),
-    stateTemporaryDirectory: path.join(layout.stateDirectory, 'temporary'),
     env: { ...layout.env, TMPDIR: systemTemporaryDirectory },
   };
 };
@@ -45,13 +44,14 @@ const stopped = async (child: ChildProcess, signal: NodeJS.Signals): Promise<voi
   await exited;
 };
 
-const startAndStop = async (layout: Layout): Promise<void> => {
-  const { child } = await startDaemon(
+const startAndStop = async (layout: Layout): Promise<string> => {
+  const daemon = await startDaemon(
     layout.env,
     path.join(layout.configDirectory, 'installation-trust.json'),
     { admission: 'deferred' },
   );
-  await stopped(child, 'SIGTERM');
+  await stopped(daemon.child, 'SIGTERM');
+  return daemon.stderr();
 };
 
 const databaseCopies = (layout: Layout): readonly string[] => {
@@ -76,112 +76,67 @@ const killWhileInspecting = async (layout: Layout): Promise<readonly string[]> =
   return databaseCopies(layout);
 };
 
-const entriesUnder = (directory: string): readonly (readonly [string, string])[] =>
-  existsSync(directory)
-    ? readdirSync(directory, { recursive: true, withFileTypes: true })
-        .map((entry) => {
-          const entryPath = path.join(entry.parentPath, entry.name);
-          return [
-            path.relative(directory, entryPath),
-            entry.isFile() ? readFileSync(entryPath, 'utf8') : 'not a file',
-          ] as const;
-        })
-        .sort(([left], [right]) => left.localeCompare(right))
-    : [];
+const lookAlike = (digit: string): string => `inspected-${digit.repeat(16)}`;
+
+const snapshotFiles = (layout: Layout): readonly string[] =>
+  readdirSync(layout.stateDirectory).filter((name) => name.startsWith('inspected-'));
 
 describe('the database copy a daemon start inspects', () => {
-  it('stays in an owner-only directory in the state directory when the start is killed', async () => {
+  it('stays owner-only in the state directory when the start is killed', async () => {
     const layout = layoutWithSystemTemporaryDirectory();
     await startAndStop(layout);
 
     const copies = await killWhileInspecting(layout);
 
-    expect(copies.map((copy) => path.relative(layout.root, copy).split(path.sep)[0])).toEqual([
-      'state',
-    ]);
-    expect(
-      copies.map((copy) => [
-        statSync(path.dirname(copy)).mode & 0o777,
-        statSync(copy).mode & 0o777,
-      ]),
-    ).toEqual([[0o700, 0o600]]);
+    expect(copies.map((copy) => path.dirname(copy))).toEqual([layout.stateDirectory]);
+    expect(copies.map((copy) => statSync(copy).mode & 0o777)).toEqual([0o600]);
+    expect(statSync(layout.stateDirectory).mode & 0o777).toBe(0o700);
   }, 60_000);
 
-  it('is the only thing the next start removes after the start that made it was killed', async () => {
+  it('is gone after the next start, which leaves every file it cannot prove Stendar made', async () => {
     const layout = layoutWithSystemTemporaryDirectory();
     await startAndStop(layout);
-    const [abandoned] = await killWhileInspecting(layout);
-    const directory = path.dirname(abandoned ?? '');
+    const abandoned = await killWhileInspecting(layout);
     const linkTarget = path.join(layout.root, 'elsewhere.sqlite');
-    const directoryWithACopyName = `inspected-${'0'.repeat(16)}.sqlite`;
-    const linkWithACopyName = `inspected-${'1'.repeat(16)}.sqlite`;
-    writeFileSync(path.join(directory, 'notes.sqlite'), 'kept');
-    mkdirSync(path.join(directory, directoryWithACopyName));
-    writeFileSync(path.join(directory, directoryWithACopyName, 'notes'), 'kept');
     writeFileSync(linkTarget, 'kept');
-    symlinkSync(linkTarget, path.join(directory, linkWithACopyName));
+    writeFileSync(path.join(layout.stateDirectory, `${lookAlike('0')}.sqlite`), 'kept');
+    symlinkSync(linkTarget, path.join(layout.stateDirectory, `${lookAlike('1')}.sqlite`));
+
+    const log = await startAndStop(layout);
+
+    expect(abandoned.filter((copy) => existsSync(copy))).toEqual([]);
+    expect(snapshotFiles(layout)).toEqual([`${lookAlike('0')}.sqlite`, `${lookAlike('1')}.sqlite`]);
+    expect(readFileSync(path.join(layout.stateDirectory, `${lookAlike('0')}.sqlite`), 'utf8')).toBe(
+      'kept',
+    );
+    expect(readFileSync(linkTarget, 'utf8')).toBe('kept');
+    expect(log).toContain('Stendar cannot confirm that it made them, so it left them');
+  }, 60_000);
+
+  it('stays after a start when another file has taken its name', async () => {
+    const layout = layoutWithSystemTemporaryDirectory();
+    await startAndStop(layout);
+    const [abandoned = ''] = await killWhileInspecting(layout);
+    const replacement = path.join(layout.root, 'replacement');
+    writeFileSync(replacement, 'kept');
+    renameSync(replacement, abandoned);
 
     await startAndStop(layout);
 
-    expect(entriesUnder(directory)).toEqual([
-      ['created-by-stendar', 'not a file'],
-      [directoryWithACopyName, 'not a file'],
-      [path.join(directoryWithACopyName, 'notes'), 'kept'],
-      [linkWithACopyName, 'not a file'],
-      ['notes.sqlite', 'kept'],
-    ]);
-    expect(readFileSync(linkTarget, 'utf8')).toBe('kept');
+    expect(snapshotFiles(layout)).toEqual([path.basename(abandoned)]);
+    expect(readFileSync(abandoned, 'utf8')).toBe('kept');
   }, 60_000);
 
   it('never leads a start to remove anything from the system temporary directory', async () => {
     const layout = layoutWithSystemTemporaryDirectory();
-    const directories = ['stendar-lineage-inspect-a1B2c3', 'temporary'].map((name) =>
-      path.join(layout.systemTemporaryDirectory, name),
-    );
-    for (const directory of directories) {
-      mkdirSync(directory, { mode: 0o700 });
-      writeFileSync(path.join(directory, 'product.sqlite'), 'kept', { mode: 0o600 });
-      writeFileSync(path.join(directory, `inspected-${'0'.repeat(16)}.sqlite`), 'kept');
-    }
-    const before = directories.map(entriesUnder);
+    const directory = path.join(layout.systemTemporaryDirectory, 'stendar-lineage-inspect-a1B2c3');
+    const copy = path.join(directory, 'product.sqlite');
+    mkdirSync(directory, { mode: 0o700 });
+    writeFileSync(copy, 'kept', { mode: 0o600 });
 
     await startAndStop(layout);
     await startAndStop(layout);
 
-    expect(directories.map(entriesUnder)).toEqual(before);
-  }, 60_000);
-
-  it('stops the start, and removes nothing, when a link takes the place of its directory', async () => {
-    const layout = layoutWithSystemTemporaryDirectory();
-    const elsewhere = path.join(layout.root, 'elsewhere');
-    mkdirSync(elsewhere);
-    writeFileSync(path.join(elsewhere, `inspected-${'0'.repeat(16)}.sqlite`), 'kept');
-    symlinkSync(elsewhere, layout.stateTemporaryDirectory);
-    const before = entriesUnder(elsewhere);
-
-    await expect(startAndStop(layout)).rejects.toThrow(
-      /^daemon exited 1 before ready\n[^]*StateTemporaryDirectoryUnavailable/u,
-    );
-
-    expect(lstatSync(layout.stateTemporaryDirectory).isSymbolicLink()).toBe(true);
-    expect(entriesUnder(elsewhere)).toEqual(before);
-  }, 60_000);
-
-  it('stops the start, and changes nothing, when files Stendar did not put there fill its directory', async () => {
-    const layout = layoutWithSystemTemporaryDirectory();
-    mkdirSync(layout.stateTemporaryDirectory);
-    chmodSync(layout.stateTemporaryDirectory, 0o755);
-    writeFileSync(
-      path.join(layout.stateTemporaryDirectory, `inspected-${'0'.repeat(16)}.sqlite`),
-      'kept',
-    );
-    const before = entriesUnder(layout.stateTemporaryDirectory);
-
-    await expect(startAndStop(layout)).rejects.toThrow(
-      /^daemon exited 1 before ready\n[^]*StateTemporaryDirectoryUnavailable/u,
-    );
-
-    expect(entriesUnder(layout.stateTemporaryDirectory)).toEqual(before);
-    expect(statSync(layout.stateTemporaryDirectory).mode & 0o777).toBe(0o755);
+    expect(readFileSync(copy, 'utf8')).toBe('kept');
   }, 60_000);
 });
