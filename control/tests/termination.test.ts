@@ -702,13 +702,25 @@ const terminationSource = pathToFileURL(
   resolve(import.meta.dirname, '../src/resources/termination.ts'),
 ).href;
 
-const runInItsOwnProcess = (script: readonly string[]) =>
-  spawnSync(process.execPath, ['--input-type=module', '-e', script.join('\n')], {
-    cwd: resolve(import.meta.dirname, '..'),
-    env: { ...isolatedChildEnvironment(), PATH: '/usr/bin:/bin' },
-    encoding: 'utf8',
-    timeout: 60_000,
-  });
+const childLimitMilliseconds = 30_000;
+
+const runInItsOwnProcess = (script: readonly string[]) => {
+  const { error, signal, status, stdout, stderr } = spawnSync(
+    process.execPath,
+    ['--input-type=module', '-e', script.join('\n')],
+    {
+      cwd: resolve(import.meta.dirname, '..'),
+      env: { ...isolatedChildEnvironment(), PATH: '/usr/bin:/bin' },
+      encoding: 'utf8',
+      timeout: childLimitMilliseconds,
+      killSignal: 'SIGKILL',
+    },
+  );
+  const failure = error && 'code' in error ? error.code : error?.message;
+  return { ended: { failure, signal, status }, stdout, stderr };
+};
+
+const endedWith = (status: number) => ({ failure: undefined, signal: null, status });
 
 const drainingInAProcess = {
   'at once': [],
@@ -722,14 +734,17 @@ const drainingInAProcess = {
 
 describe.each(drains)('a process whose stdout drains $kind', ({ kind }) => {
   it('stops every other hold and lets them finish before a failed stop ends it with the error', () => {
-    const child = runInItsOwnProcess([
+    const { ended, stdout } = runInItsOwnProcess([
       "import { writeSync } from 'node:fs';",
       `import { holdTermination } from ${JSON.stringify(terminationSource)};`,
+      'const reach = (step) => writeSync(1, `${JSON.stringify(step)}\\n`);',
+      'const described = ({ name, message, errors }) => ({ name, message, errors: errors?.map(described) });',
+      "process.on('uncaughtExceptionMonitor', (error) => reach({ uncaught: described(error) }));",
       ...drainingInAProcess[kind],
       'const cleaning = holdTermination((signal) => {',
-      '  writeSync(1, `stopped on ${signal}\\n`);',
+      '  reach(`stopped on ${signal}`);',
       '  setTimeout(() => {',
-      "    writeSync(1, 'finished cleaning\\n');",
+      "    reach('finished cleaning');",
       '    cleaning.release();',
       '  }, 50);',
       '});',
@@ -737,30 +752,37 @@ describe.each(drains)('a process whose stdout drains $kind', ({ kind }) => {
       '  setImmediate(() => failing.release());',
       "  throw new Error('stop failed');",
       '});',
+      'setTimeout(() => undefined, 1_000);',
       "process.kill(process.pid, 'SIGINT');",
-      'setTimeout(() => undefined, 30_000);',
     ]);
 
-    expect({ status: child.status, stdout: child.stdout, stderr: child.stderr }).toEqual({
-      status: 1,
-      stdout: 'stopped on SIGINT\nfinished cleaning\n',
-      stderr: matching.stringMatching(
-        /AggregateError: stopping on SIGINT failed[\s\S]*Error: stop failed/u,
-      ),
+    expect({ ended, reached: stdout.trim().split('\n') }).toEqual({
+      ended: endedWith(1),
+      reached: [
+        'stopped on SIGINT',
+        'finished cleaning',
+        {
+          uncaught: {
+            name: 'AggregateError',
+            message: 'stopping on SIGINT failed',
+            errors: [{ name: 'Error', message: 'stop failed' }],
+          },
+        },
+      ].map((step) => JSON.stringify(step)),
     });
-  });
+  }, 40_000);
 });
 
 describe('a process entry whose run never settles', () => {
   it('exits 13 with one line on stderr once the event loop empties, so a supervisor restarts it instead of reading a clean stop', () => {
-    const child = runInItsOwnProcess([
+    const { ended, stderr } = runInItsOwnProcess([
       `import { runUntilTermination } from ${JSON.stringify(terminationSource)};`,
       'void runUntilTermination(() => new Promise(() => undefined));',
     ]);
 
-    expect({ status: child.status, stderr: child.stderr.split('\n') }).toEqual({
-      status: 13,
+    expect({ ended, stderr: stderr.split('\n') }).toEqual({
+      ended: endedWith(13),
       stderr: [matching.stringContaining('never settled'), ''],
     });
-  });
+  }, 40_000);
 });
