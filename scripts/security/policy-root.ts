@@ -2,12 +2,13 @@ import { readFileSync } from 'node:fs';
 import { posix } from 'node:path';
 import { Schema } from 'effect';
 
+const filename = Schema.String.check(Schema.isPattern(/^[^/]+$/));
 const policyRoot = Schema.decodeUnknownSync(
   Schema.Struct({
     version: Schema.Literal(1),
     protectedPaths: Schema.Array(Schema.String),
     protectedInstructionFiles: Schema.Struct({
-      basenames: Schema.Array(Schema.String),
+      basenames: Schema.Array(filename),
       directorySuffixes: Schema.Record(Schema.String, Schema.String),
     }),
   }),

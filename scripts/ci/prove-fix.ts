@@ -9,7 +9,7 @@ import { enumerateWorkspacePackages } from '../open-source/check-readiness-class
 import { testCandidate } from '../security/check-test-discovery.ts';
 import { firstParentMessages, trailerValuesInMessage } from './change-trailers.ts';
 import { frozenInstall, runLogged } from './logged-run.ts';
-import { reviewGitText } from './review-git.ts';
+import { reviewReader, type ReviewReader } from './review-git.ts';
 import { withoutImplicitInstall } from './run-static-checks.ts';
 
 export const fixProofExemptionTrailer = 'Fix-Proof-Exemption';
@@ -124,22 +124,23 @@ export function fixProofScope({
   base,
   head,
   comparison,
+  reader = reviewReader(cwd),
 }: {
   readonly cwd: string;
   readonly base: string;
   readonly head: string;
   readonly comparison: string;
+  readonly reader?: ReviewReader;
 }): FixProofScope {
   const commits = `${base}..${head}`;
-  const fixCommits = reviewGitText(cwd, 'log', '--no-merges', '--format=%H %s', commits)
+  const fixCommits = reader
+    .git('log', '--no-merges', '--format=%H %s', commits)
     .split('\n')
     .filter((line) => fixSubject.test(line.slice(line.indexOf(' ') + 1)))
     .map((line) => line.slice(0, line.indexOf(' ')));
   if (fixCommits.length === 0)
     return { kind: 'not-applicable', detail: 'no commit has the fix type', fixCommits };
-  const changed = listed(
-    reviewGitText(cwd, 'diff', '--no-renames', '--name-only', '-z', comparison, '--'),
-  );
+  const { all: changed, after } = reader.changed(comparison);
   const sources = changed.filter(isSourceChange);
   if (sources.length === 0)
     return {
@@ -147,24 +148,11 @@ export function fixProofScope({
       detail: 'the change touches no source outside tests, documentation and workflows',
       fixCommits,
     };
-  const exemptions = firstParentMessages(cwd, base, head).flatMap((message) =>
+  const exemptions = firstParentMessages(cwd, base, head, reader).flatMap((message) =>
     trailerValuesInMessage(cwd, message, fixProofExemptionTrailer, false),
   );
   if (exemptions.length) return { kind: 'exempt', fixCommits, exemptions };
-  const tests = listed(
-    reviewGitText(
-      cwd,
-      'diff',
-      '--no-renames',
-      '--name-only',
-      '--diff-filter=d',
-      '-z',
-      comparison,
-      '--',
-    ),
-  )
-    .filter((path) => testCandidate.test(path))
-    .sort();
+  const tests = after.filter((path) => testCandidate.test(path)).sort();
   if (tests.length === 0) return { kind: 'missing-test', fixCommits, sources };
   return {
     kind: 'applicable',
