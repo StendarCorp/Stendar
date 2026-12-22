@@ -250,6 +250,8 @@ For `migration_blocked`, the daemon opens state that any earlier build from the 
 
 `untyped` means the daemon exited without reporting a reason. Doctor names the daemon log but does not print its path or any line from it. Review any log line before you share it, because logs can hold more than the report does.
 
+One cause of `untyped` is too little memory. When a build starts on data that an older build wrote, it can index a whole table, and SQLite sorts that table in memory. In our tests that took about 200 MB for 1 million records, 600 MB for 3 million and 2 GB for 10 million, and about a third of that for short records. If the system ends the daemon because memory ran out, the steps that finished are kept, the unfinished one is undone, and the next start carries on from there. Free some memory or use a computer with more, then run `stendar daemon start`.
+
 ### Login
 
 Doctor reports every refused login as `login_refused`. If no terminal was available for the login prompt, run `stendar doctor` yourself in a terminal. The support advice in the table applies to other login refusals.

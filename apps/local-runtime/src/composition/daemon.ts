@@ -1017,7 +1017,6 @@ export interface ProductionDaemonInput {
   readonly verificationTransports?: ReadonlyMap<string, ProviderHttpTransport>;
   readonly enrollmentAdmission?: Socket;
   readonly layout?: DaemonLayout;
-  readonly ownsProcess?: boolean;
 }
 
 export interface MessagingTransportAssembly {
@@ -1431,7 +1430,6 @@ export const productionDaemon = (
       stateDirectory: layout.stateDirectory,
       productDatabasePath: layout.productDatabasePath,
       busyTimeoutMs: sqliteBusyTimeoutMs,
-      ownsProcess: input.ownsProcess,
       migrationDefinitions: (resource) =>
         productionMigrationDefinitions(PRODUCTION_PERSISTENCE_DEFINITIONS, resource),
       authorizeMigrations,

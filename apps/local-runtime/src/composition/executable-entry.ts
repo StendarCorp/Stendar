@@ -156,7 +156,7 @@ export const daemonExitStatus = (cause: unknown): number =>
 
 export type DaemonAssembly = Pick<
   ProductionDaemonInput,
-  'platform' | 'lineagePosture' | 'executionBindings' | 'additionalSnapshotEntries' | 'ownsProcess'
+  'platform' | 'lineagePosture' | 'executionBindings' | 'additionalSnapshotEntries'
 >;
 
 export const runExecutableEntry = async (
@@ -210,11 +210,7 @@ export const runDaemonProcess = (
   });
   reportUncaughtFailures(logger);
   return runUntilTermination((signal) =>
-    runExecutableEntry({
-      signal,
-      clock: input.clock,
-      daemon: { ...input.daemon, ownsProcess: true },
-    }),
+    runExecutableEntry({ signal, clock: input.clock, daemon: input.daemon }),
   ).catch((cause: unknown) => exitAfterReporting(logger, cause));
 };
 

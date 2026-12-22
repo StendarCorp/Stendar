@@ -1,11 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { createStateFileSync } from '@stendar/control/resources/state-file';
-import {
-  keepSqliteTemporaryFilesIn,
-  openSqliteConnection,
-  type SqliteConnection,
-} from './sqlite-connection.js';
+import { openSqliteConnection, type SqliteConnection } from './sqlite-connection.js';
 
 const sqliteSidecarSuffixes = ['-wal', '-shm', '-journal'] as const;
 export const ownerDirectoryMode = 0o700;
@@ -92,7 +88,6 @@ export const openExclusiveSqliteOccupancy = (input: {
   readonly directoryOwnership: DirectoryOwnership;
   readonly tableName: 'stendar_occupancy' | 'stendar_encrypted_secret_occupancy';
   readonly busyTimeoutMs: number;
-  readonly ownsProcess?: boolean | undefined;
 }): SqliteConnection => {
   const directoryPath = path.dirname(input.databasePath);
   const preexistingArtifacts = new Set(
@@ -109,7 +104,6 @@ export const openExclusiveSqliteOccupancy = (input: {
     }
   };
   restrict();
-  if (input.ownsProcess === true) keepSqliteTemporaryFilesIn(directoryPath);
   let database: SqliteConnection | undefined;
   try {
     createOwnerFileIfAbsent(input.databasePath);

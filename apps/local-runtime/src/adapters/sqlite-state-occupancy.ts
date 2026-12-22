@@ -13,7 +13,6 @@ export interface StateDirectoryOccupancy {
 export const acquireSqliteStateDirectoryOccupancy = (input: {
   readonly stateDirectory: string;
   readonly busyTimeoutMs: number;
-  readonly ownsProcess?: boolean | undefined;
 }): Effect.Effect<StateDirectoryOccupancy, OccupancyHeld | OccupancyUnavailable, Scope> =>
   Effect.acquireRelease(
     Effect.try({
@@ -25,7 +24,6 @@ export const acquireSqliteStateDirectoryOccupancy = (input: {
           directoryOwnership: 'stendar-owned',
           tableName: 'stendar_occupancy',
           busyTimeoutMs: input.busyTimeoutMs,
-          ownsProcess: input.ownsProcess,
         });
         return { databasePath, database };
       },
