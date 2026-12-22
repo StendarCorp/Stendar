@@ -550,7 +550,7 @@ jobs:
           } |
           while IFS= read -r -d '' file; do
             case "$file" in
-              formal/*.tla|formal/configs/*.cfg|formal/conformance/replay.cfg|formal/conformance/traces.json)
+              formal/*.tla|formal/configs/*.cfg|formal/conformance/replay.cfg|formal/conformance/traces.json|formal/conformance/interrupted.cfg|formal/conformance/interrupted.json)
                 entry=$(git ls-tree "$TURBO_SCM_HEAD" -- "$file")
                 [[ $entry =~ ^100(644|755)' blob ' ]] || exit 1
                 git show "$TURBO_SCM_HEAD:$file" > "$drivers/${file#formal/}"
