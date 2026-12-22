@@ -535,7 +535,15 @@ export const makeRelayLinks = (dependencies: RelayLinksDependencies): RelayLinks
     Effect.gen(function* () {
       while (!link.closed) {
         link.registeredAt = null;
-        yield* connectOnce(link);
+        yield* connectOnce(link).pipe(
+          Effect.catchCause((cause) =>
+            Cause.hasInterruptsOnly(cause)
+              ? Effect.failCause(cause)
+              : Effect.sync(() => {
+                  logWarning(`a relay ${link.kind} connection failed: ${Cause.pretty(cause)}`);
+                }),
+          ),
+        );
         if (link.closed || !link.reconnect) return;
         if (
           link.registeredAt !== null &&
@@ -547,15 +555,7 @@ export const makeRelayLinks = (dependencies: RelayLinksDependencies): RelayLinks
         link.attempt += 1;
         yield* sleep(delay);
       }
-    }).pipe(
-      Effect.tapCause((cause) =>
-        Effect.sync(() => {
-          if (!Cause.hasInterruptsOnly(cause)) {
-            logWarning(`a relay ${link.kind} link stopped: ${Cause.pretty(cause)}`);
-          }
-        }),
-      ),
-    );
+    });
 
   const makeLink = (kind: LinkKind, url: string, reconnect: boolean, events: LinkEvents): Link => ({
     kind,
