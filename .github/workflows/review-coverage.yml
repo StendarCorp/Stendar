@@ -105,6 +105,7 @@ jobs:
       - name: Install the protected comparison tools
         run: corepack pnpm install --frozen-lockfile --ignore-scripts
       - name: Observe the review decision
+        id: observe
         env:
           GH_TOKEN: ${{ github.token }}
           REVIEW_PHASE: ${{ inputs.phase || 'record' }}
@@ -123,6 +124,9 @@ jobs:
           GROUP_BASE: ${{ github.event.merge_group.base_sha }}
           GROUP_HEAD: ${{ github.event.merge_group.head_sha }}
         run: node scripts/ci/review-coverage.ts
+      - name: Confirm that a refused pass wrote no decision
+        if: failure() && steps.observe.outcome == 'failure' && github.event_name == 'workflow_dispatch' && !inputs.phase && (inputs.verdict == 'primary-ready' || inputs.verdict == 'both-ready')
+        run: test ! -e "$RUNNER_TEMP/review-decision.json"
       - name: Save the operator decision
         if: github.event_name == 'workflow_dispatch' && !inputs.phase
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9

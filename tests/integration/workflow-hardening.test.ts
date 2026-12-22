@@ -21,6 +21,7 @@ import { enumerateWorkspacePackages } from '../../scripts/open-source/check-read
 import { deriveCiWorkflows, deriveWorkspacePackages } from '../../scripts/ci/repository-facts.ts';
 import { budgetShare } from '../../scripts/ci/job-time-budget.ts';
 import { mutatePattern, mutationSlices, sliceSetting } from '../../scripts/ci/mutation/slices.ts';
+import { refusedPassStep } from '../../scripts/ci/review-record.ts';
 import { createTypeScriptImportResolver } from '../../scripts/ci/typescript-import-resolver.ts';
 import {
   passed,
@@ -1836,6 +1837,22 @@ describe('nightly and stable release contracts', () => {
       const name = input === 'pull-request' ? 'PR' : input.toUpperCase().replaceAll('-', '_');
       expect(env?.['REVIEW_' + name], input).toBe(`\${{ inputs.${input} }}`);
     }
+  });
+
+  it('marks a failed coverage run as a refused pass only when the observer refused a ready verdict and wrote no decision', () => {
+    const steps = parsedWorkflow(reviewCoverageWorkflow).jobs.observe?.steps ?? [];
+    const at = (find: (step: (typeof steps)[number]) => boolean) => steps.findIndex(find);
+    const observed = at((step) => step.id === 'observe');
+    const marked = at((step) => step.name === refusedPassStep);
+    const saved = at((step) => step.with?.name === 'review-decision');
+    expect(steps[observed]?.run).toBe('node scripts/ci/review-coverage.ts');
+    expect([marked, saved]).toEqual([observed + 1, observed + 2]);
+    expect(steps[marked]).toEqual({
+      name: refusedPassStep,
+      if: "failure() && steps.observe.outcome == 'failure' && github.event_name == 'workflow_dispatch' && !inputs.phase && (inputs.verdict == 'primary-ready' || inputs.verdict == 'both-ready')",
+      run: 'test ! -e "$RUNNER_TEMP/review-decision.json"',
+    });
+    expect(steps[saved]?.if).toBe("github.event_name == 'workflow_dispatch' && !inputs.phase");
   });
 
   it('checks the latest decision before handoff only by dispatch on main, read-only, without saving a decision or tolerating a failure', () => {

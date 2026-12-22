@@ -1,6 +1,13 @@
-import { githubPages, readArtifact } from './review-artifacts.ts';
+import { githubJson, githubPages, readArtifact } from './review-artifacts.ts';
 import { parseDecision } from './review-decision.ts';
-import { earlierRun, latestRecord, observeRecord, type ReviewRecord } from './review-run.ts';
+import {
+  earlierRun,
+  finishedAs,
+  latestRecord,
+  observeRecord,
+  onlyJobStep,
+  type ReviewRecord,
+} from './review-run.ts';
 
 const history = (repo: string) =>
   'repos/' +
@@ -9,8 +16,18 @@ const history = (repo: string) =>
 
 const historyPage = (repo: string) => githubPages(history(repo));
 
+export const refusedPassStep = 'Confirm that a refused pass wrote no decision';
+
+function refusedPass(repo: string, id: number) {
+  const jobs = githubJson(`repos/${repo}/actions/runs/${id}/attempts/1/jobs?per_page=100`);
+  const found = onlyJobStep(jobs, id, 'observe', refusedPassStep);
+  return (
+    found !== undefined && finishedAs(found.job, 'failure') && finishedAs(found.step, 'success')
+  );
+}
+
 export function earlierDecisionRun(repo: string, pullRequest: number, running: number) {
-  return earlierRun(historyPage(repo), repo, pullRequest, running);
+  return earlierRun(historyPage(repo), repo, pullRequest, running, (id) => refusedPass(repo, id));
 }
 
 export function currentRecord(repo: string, pullRequest: number, openedAt?: string) {

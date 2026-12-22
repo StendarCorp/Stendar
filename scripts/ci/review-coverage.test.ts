@@ -9,6 +9,7 @@ import { parseDecision } from './review-decision.ts';
 import { enforcementFile } from './review-enforcement.ts';
 import { reviewGitText } from './review-git.ts';
 import { planChange } from './review-plan.ts';
+import { refusedPassStep } from './review-record.ts';
 
 function fixture({ overlap = false, fix = false, risk = false } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'coverage-flow-'));
@@ -728,13 +729,106 @@ describe('review coverage observer', { timeout: 30_000 }, () => {
       const ready = { ...last, base: original, head: reviewed };
       publishEarlier(ready, [recordRun(6, base, { status: 'in_progress', conclusion: null })]);
       expect(refuse('record', refresh(reviewed))).toContain('still being recorded');
-      publishEarlier(ready, [recordRun(5, base, { conclusion: 'failure' })]);
+      publishEarlier(ready, [recordRun(5, base, { conclusion: 'timed_out' })]);
       const stderr = refuse('record', refresh(reviewed));
       expect(stderr).toContain('newest earlier decision run for PR 7 did not succeed');
       expect(stderr).toContain('so this round counts toward the limit');
       publishEarlier(ready, [recordRun(2, base, { conclusion: 'failure' })]);
       const result = observe('record', refresh(reviewed));
       expect(result.status, result.stderr).toBe(0);
+    });
+
+    describe('after a decision run that failed', () => {
+      type Outcomes = { observe?: string; refused?: string; jobs?: number };
+      function failedRun(
+        { api }: ReturnType<typeof fixture>,
+        id: number,
+        { observe = 'failure', refused = 'success', jobs = 1 }: Outcomes = {},
+      ) {
+        const step = (name: string, conclusion: string) => ({
+          name,
+          status: 'completed',
+          conclusion,
+        });
+        const job = {
+          run_id: id,
+          name: 'observe',
+          status: 'completed',
+          conclusion: 'failure',
+          steps: [step('Observe the review decision', observe), step(refusedPassStep, refused)],
+        };
+        api(`actions/runs/${id}/attempts/1/jobs?per_page=100`, {
+          total_count: jobs,
+          jobs: Array.from({ length: jobs }, () => job),
+        });
+      }
+      function readyThenFailed(...ids: number[]) {
+        const context = fixture();
+        const { publishEarlier, recordRun, original, reviewed, base } = context;
+        publishEarlier(
+          { ...last, base: original, head: reviewed },
+          ids.map((id) => recordRun(id, base, { conclusion: 'failure' })),
+        );
+        return context;
+      }
+
+      it('still refreshes the last ready decision when each failed run refused a pass and wrote nothing', () => {
+        const context = readyThenFailed(6, 5);
+        failedRun(context, 6);
+        failedRun(context, 5);
+        const { observe, recorded, reviewed } = context;
+        const result = observe('record', refresh(reviewed));
+        expect(result.status, result.stderr).toBe(0);
+        expect(recorded()).toMatchObject({ round: 3, refreshOf: reviewed });
+      });
+
+      it.each([
+        ['did not confirm that it refused a pass and wrote nothing', { refused: 'skipped' }],
+        ['found a written decision', { refused: 'failure' }],
+        ['failed after it saved a decision', { observe: 'success', refused: 'skipped' }],
+        ['lists another job', { jobs: 2 }],
+      ])('counts the round when the failed run %s', (_, outcomes) => {
+        const context = readyThenFailed(5);
+        failedRun(context, 5, outcomes);
+        expect(context.refuse('record', refresh(context.reviewed))).toContain(
+          'newest earlier decision run for PR 7 did not succeed',
+        );
+      });
+
+      it('counts the round when a hold sits behind the failed run', () => {
+        const context = fixture();
+        const { publishEarlier, refuse, recordRun, original, reviewed, base } = context;
+        publishEarlier({ ...last, base: original, head: reviewed, verdict: 'hold' }, [
+          recordRun(5, base, { conclusion: 'failure' }),
+        ]);
+        failedRun(context, 5);
+        expect(refuse('record', refresh(reviewed))).toContain('is hold, not ready');
+      });
+
+      it.each([
+        ['was cancelled', { conclusion: 'cancelled' }, 'did not succeed'],
+        ['was rerun', { conclusion: 'failure', run_attempt: 2 }, 'successful first attempt'],
+        ['is still running', { status: 'in_progress', conclusion: null }, 'still being recorded'],
+      ])('never looks behind a run that %s', (_, outcome, why) => {
+        const context = fixture();
+        const { publishEarlier, refuse, recordRun, original, reviewed, base } = context;
+        publishEarlier({ ...last, base: original, head: reviewed }, [recordRun(5, base, outcome)]);
+        failedRun(context, 5);
+        expect(refuse('record', refresh(reviewed))).toContain(why);
+      });
+
+      it('stays unconfirmed when the jobs of the failed run cannot be read', () => {
+        const { refuse, reviewed } = readyThenFailed(5);
+        expect(refuse('record', refresh(reviewed))).toContain('Unable to read');
+      });
+
+      it('leaves the failed run in force for admission and handoff', () => {
+        const context = fixture();
+        const { publishRuns, recordRun, refuse, original, base } = context;
+        publishRuns(recordRun(5, base, { conclusion: 'failure' }), recordRun(3, original));
+        failedRun(context, 5);
+        expect(refuse('admission')).toContain('Expected a successful first attempt');
+      });
     });
 
     it.each([
