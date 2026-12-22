@@ -10,6 +10,7 @@ import type {
 import type { OperationGrantEvidence } from '@stendar/control/contracts';
 import type { PairedPhonePrograms } from '@stendar/control/coordination/paired-phone';
 import type { IdentityOperationDependencies } from '@stendar/control/identity/operations';
+import type { createAssociationOffer } from '@stendar/control/identity/owner/association-offer-programs';
 import type { createCredentialAssociation } from '@stendar/control/identity/owner/credential-association-programs';
 import type { HumanSessionService } from '@stendar/control/identity/sessions/assembly';
 
@@ -61,6 +62,7 @@ export const GRANT_COMMIT_WRITES = {
   'connections.enrollment-request.claim': committedWith<ClaimInput>(),
   'connections.enrollment-request.fulfill': committedWith<FulfillInput>(),
   'identity.owner.association.create': committedWith<Input<typeof createCredentialAssociation>>(),
+  'identity.owner.association.offer.create': committedWith<Input<typeof createAssociationOffer>>(),
   'identity.recovery-codes.replace':
     committedWith<Input<IdentityOperationDependencies['replaceRecoveryCodes']>>(),
   'identity.session-lifetime.change':
