@@ -1201,6 +1201,9 @@ describe('change verification runs the exchange integration files when a money p
       runner: passingRunner(repo),
     });
     expect(result).toMatchObject({ status: 'passed', integrationFiles: exchangeTests });
+    expect(Object.keys(result.leftToCi)).toEqual([
+      'Rebuild the vendored pstack from upstream when its inputs change',
+    ]);
     expect(integration.calls).toEqual([matching.objectContaining({ files: exchangeTests })]);
     expect(existsSync(evidencePath(result.evidence.integration))).toBe(true);
   }, 30_000);

@@ -72,6 +72,11 @@ export const withoutImplicitInstall = (): Record<string, string | undefined> => 
   pnpm_config_verify_deps_before_run: 'false',
 });
 
+export const leftToCi = {
+  'Rebuild the vendored pstack from upstream when its inputs change':
+    'the rebuild reads the upstream repository over the network, and merging needs this step green in the pull request CI run',
+};
+
 export const notChecks = {
   'secret-scan': {
     'Start the job clock': setup,
@@ -107,8 +112,7 @@ export const notChecks = {
     'Lint type-aware affected packages': 'verify:change runs the type-aware lint in its own step',
     'Check the generated daemon log error names':
       'verify:change runs the generated daemon log error names check in its own step',
-    'Rebuild the vendored pstack from upstream when its inputs change':
-      'the rebuild reads the upstream repository over the network, and merging needs this step green in the pull request CI run',
+    ...leftToCi,
     'Check the job stayed inside its time budget': setup,
   },
   'pull-request-model': {

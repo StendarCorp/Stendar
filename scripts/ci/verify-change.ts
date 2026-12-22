@@ -29,7 +29,12 @@ import { failureGuidance } from './verify-change-guidance.ts';
 import { selectChangeIntegration } from './exchange-integration.ts';
 export { integrationSelection, selectIntegrationFiles } from './exchange-integration.ts';
 import { changedFiles, packageGraph, selectCiScope, turboArguments } from './select-scope.ts';
-import { ownerRecord, removeStaleCheckouts, withoutImplicitInstall } from './run-static-checks.ts';
+import {
+  leftToCi,
+  ownerRecord,
+  removeStaleCheckouts,
+  withoutImplicitInstall,
+} from './run-static-checks.ts';
 import { fieldOf } from './unknown-fields.ts';
 import { frozenInstall, runLogged } from './logged-run.ts';
 
@@ -105,6 +110,7 @@ export interface ChangeResult {
   comparison: string | null;
   merged: string | null;
   integrationFiles: readonly string[] | null;
+  leftToCi: Readonly<Record<string, string>>;
   fixProof: FixProof | null;
   reviewFixProof: ReturnType<typeof reviewFixProof>;
   status: 'failed' | 'passed' | 'skipped';
@@ -486,6 +492,7 @@ export function verifyChange(options: VerifyChangeOptions): ChangeResult {
     comparison: null,
     merged: null,
     integrationFiles: null,
+    leftToCi,
     fixProof: null,
     reviewFixProof: null,
     status: 'failed',
