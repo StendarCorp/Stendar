@@ -1,4 +1,4 @@
-import { generateKeyPairSync, randomBytes } from 'node:crypto';
+import { generateKeyPairSync, randomBytes, randomUUID } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { CREDENTIAL_SECRET_PREFIX, containsSecretMaterial } from '@stendar/control/contracts';
 import { generateRecoveryCodeMaterial } from '@stendar/control/identity/recovery/assembly';
@@ -71,4 +71,175 @@ describe('a Stendar secret in text', () => {
       }).toEqual({ logged: [], flagged: true });
     },
   );
+});
+
+const base64urlKey = ['aB3dE5fG7', 'J9kL1mN3pQ5rS7_U9vW1xY'].join('-');
+const hexKey = (bytes: number): string => `9f${randomBytes(bytes - 1).toString('hex')}`;
+const urlKeys = [
+  ['a version segment', base64urlKey, (key: string) => `https://eth-mainnet.example/v2/${key}`],
+  ['a hex key', hexKey(16), (key: string) => `https://mainnet.example/v3/${key}`],
+  [
+    'a key before a last slash',
+    hexKey(20),
+    (key: string) => `https://calm-lake.example.pro/${key}/`,
+  ],
+  ['a chain name', hexKey(32), (key: string) => `https://rpc.example.com/eth/${key}`],
+  ['a nested rpc path', hexKey(20), (key: string) => `https://ethereum.example/v1/rpc/${key}`],
+  [
+    'the host alone',
+    ['x7Kd93mQp2Z', 't8Rw4Lb6Yc1'].join(''),
+    (key: string) => `https://gateway.example/${key}`,
+  ],
+  ['a UUID key', randomUUID(), (key: string) => `https://eth-mainnet.example/${key}`],
+  ['a web socket URL', base64urlKey, (key: string) => `wss://eth-mainnet.example/ws/v2/${key}`],
+  ['a query name of its own', base64urlKey, (key: string) => `https://lb.example/rpc?dkey=${key}`],
+  ['the user name', base64urlKey, (key: string) => `https://${key}@rpc.example/v1`],
+] as const;
+const urlQuotings = [
+  ['plain', (url: string) => `fetch failed for ${url}, retrying`],
+  ['quoted', (url: string) => `HTTP request failed. URL: "${url}"`],
+  ['in brackets', (url: string) => `connect (${url})`],
+  ['JSON with escaped slashes', (url: string) => JSON.stringify({ url }).replaceAll('/', '\\/')],
+] as const;
+const removed = '[REDACTED]';
+
+describe('an API key in a URL', () => {
+  it.each(
+    urlKeys.flatMap(([place, key, url]) =>
+      urlQuotings.map(([quoting, line]) => ({
+        place,
+        quoting,
+        key,
+        of: () => line(url(key)),
+        expected: line(url(removed)),
+      })),
+    ),
+  )('is the only part that the log line loses after $place, $quoting', ({ of, expected }) => {
+    expect(logRedactor().text(of())).toBe(expected);
+  });
+
+  it.each(urlKeys)(
+    'is removed with the URL that another URL carries, after %s',
+    (_place, key, url) => {
+      const carried = encodeURIComponent(url(key));
+
+      expect(logRedactor().text(`GET https://p.example/?to=${carried}&n=1`)).toBe(
+        `GET https://p.example/?to=${removed}&n=1`,
+      );
+    },
+  );
+
+  it('is the only part of the URL that is removed', () => {
+    expect(
+      logRedactor().text(`POST https://eth-mainnet.example/v2/${base64urlKey}?limit=5 (429).`),
+    ).toBe('POST https://eth-mainnet.example/v2/[REDACTED]?limit=5 (429).');
+  });
+
+  it.each([
+    'https://github.com/StendarCorp/Stendar/releases/download/v0.1.0/stendar-linux-x64.tar.gz',
+    'https://docs.example.com/guides/how-to-connect-2-agents-in-2026/#what-the-daemon-log-holds',
+    'https://docs.example.com/How-To-Read-A-Log/Application%20Support',
+    'https://api.example.com/api/v3/orders?product_id=BTC-USD&start=2026-12-22T01:24:02.123Z',
+    'https://api.example.com/getUSDCBalanceHistoryForPortfolio',
+    'https://explorer.example/address/0x52908400098527886E0F7030069857D2E4169EE7',
+    'http://127.0.0.1:43110/assets/index-BxK3f9aQ.js:1:200',
+    `file:///opt/app/${base64urlKey}/main.js:4:2`,
+  ])('leaves %s, which holds none', (url) => {
+    expect(logRedactor().text(`at ${url}`)).toBe(`at ${url}`);
+  });
+});
+
+const namedSecret = randomBytes(18).toString('base64url');
+const secretNames = [
+  'passwd',
+  'pwd',
+  'passcode',
+  'sessionid',
+  'id_token',
+  'client_assertion',
+  'signature',
+  'signing_key',
+  'github_token',
+  'GITHUB_TOKEN_V2',
+  'db_passwd',
+  'webhookSignature',
+  'x-session-id-2',
+  'api_token.v3',
+];
+
+const linesHolding: readonly (readonly [string, (login: string, secret: string) => string])[] = [
+  ...secretNames.flatMap(
+    (name) =>
+      [
+        [
+          `${name}=`,
+          (_login: string, secret: string) => `login failed ${name}=${secret} at step 2`,
+        ],
+        [`${name} in JSON`, (_login: string, secret: string) => `{"${name}":"${secret}","n":1}`],
+      ] as const,
+  ),
+  ['a PRIVATE-TOKEN header', (_login, secret) => `PRIVATE-TOKEN: ${secret}`],
+  ['a GitHub-Token header', (_login, secret) => `GitHub-Token: ${secret}`],
+  ['-p', (_login, secret) => `spawn sshpass -p ${secret} ssh host`],
+  ['a quoted -p', (_login, secret) => `spawn docker login -u ada -p "${secret}" host`],
+  ['-p in a list', (_login, secret) => `[ 'docker', '-p', '${secret}', 'host' ]`],
+  ['-u', (login) => `spawn curl -u ${login} https://api.example`],
+  ['a quoted -u', (login) => `spawn curl -u '${login}' https://api.example`],
+  ['--proxy-user=', (login) => `spawn curl --proxy-user=${login} https://api.example`],
+  ['--user in a list', (login) => `[ 'curl', '--user', '${login}', 'x' ]`],
+  ['-u in a JSON string', (login) => JSON.stringify({ command: `curl -u "${login}" x` })],
+];
+
+describe('a secret under its name or flag', () => {
+  it.each(linesHolding)('is the only part that the log line loses after %s', (_place, line) => {
+    expect(logRedactor().text(line(`ada:${namedSecret}`, namedSecret))).toBe(
+      line(`ada:${removed}`, removed),
+    );
+  });
+
+  it.each(linesHolding.filter(([place]) => place.includes('quoted') || place.includes('JSON')))(
+    'is removed to the closing quote when it holds a space after %s',
+    (_place, line) => {
+      const spaced = `a ${namedSecret}`;
+
+      expect(logRedactor().text(line(`ada:${spaced}`, spaced))).toBe(
+        line(`ada:${removed}`, removed),
+      );
+    },
+  );
+
+  it.each([
+    ['a session name', 'Cookie: ', `sessionid=a; csrf=${namedSecret}`, '\nnext line'],
+    ['a token', 'Cookie: ', `token=a; csrf=${namedSecret}`, '\nnext line'],
+    ['a quoted session', "'set-cookie: ", `session_id="a b"; id=${namedSecret}`, "', 'x'"],
+  ])(
+    'is removed with the whole cookie line that opens with %s',
+    (_name, before, cookies, after) => {
+      expect(logRedactor().text(`${before}${cookies}${after}`)).toBe(`${before}${removed}${after}`);
+    },
+  );
+
+  it.each([
+    ['a URL', (url: string) => url],
+    ['a URL with escaped slashes', (url: string) => url.replaceAll('/', '\\/')],
+  ])('is removed with the user name in %s', (_name, spelled) => {
+    expect(logRedactor().text(spelled(`https://ada:${namedSecret}@rpc.example/v1`))).toBe(
+      spelled(`https://${removed}@rpc.example/v1`),
+    );
+  });
+
+  it.each(secretNames)('is removed from the log context under %s', (name) => {
+    expect(logRedactor().value({ [name]: namedSecret })).toEqual({ [name]: '[REDACTED]' });
+  });
+
+  it.each([
+    'ssh -p 22 host',
+    'docker run -p 127.0.0.1:8080:80/tcp -u 1000:1000 image',
+    'mkdir -p /var/lib/app && mkdir -p ./cache',
+    'scan -u https://api.example/',
+    'git push -u origin main',
+    'id_token_type=jwt sessionIdleMinutes=5 token0=USDC',
+  ])('is not seen in %s', (line) => {
+    expect(logRedactor().text(line)).toBe(line);
+  });
 });

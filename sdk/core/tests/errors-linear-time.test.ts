@@ -110,6 +110,18 @@ const keyedUnits = [
   { unit: 'a=b {', tail: '' },
   { unit: 'eyJ_', tail: '' },
   { unit: 'eyj', tail: '.aaaaaaaaaaa.aaaaaaaaaaa' },
+  { unit: 'Cookie: token=a; ', tail: '' },
+  { key: 'Cookie: ', unit: 'token=a; ', tail: '' },
+  { unit: '-u a:b ', tail: '' },
+  { unit: "-u 'a:", tail: '' },
+  { unit: '--user=a', tail: ':' },
+  { unit: '-p a ', tail: '' },
+  { unit: '-p 1', tail: '' },
+  { unit: 'https://a/', tail: '' },
+  { unit: 'https://a@', tail: '' },
+  { key: 'https://a/', unit: 'a1', tail: '' },
+  { key: 'https://a/', unit: 'aB-', tail: '.' },
+  { key: 'https://a/', unit: 'a1b2c3d4-e5f6-', tail: '' },
   { unit: `${'a'.repeat(87)}eyJ`, tail: '.aaaaaaaaaaa.aaaaaaaaaaa' },
 ];
 const nestedOpeners = (key: string, inner: string): GrowingText => ({
@@ -124,6 +136,7 @@ const nestedOpenerTexts = [
   nestedOpeners('--password ', '--token '),
   nestedOpeners('password: ', '--token '),
   nestedOpeners('{"password":', 'token:'),
+  nestedOpeners('-u ', 'a: -u '),
   nestedOpeners('<a k=', ' <a k='),
   nestedOpeners('<entry key="token" v=', ' <entry key="token" v='),
 ];
