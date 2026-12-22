@@ -21,7 +21,11 @@ import {
   type McpRemoteCommand,
 } from '../src/integration/mcp-remote.js';
 import { agentClientDefaultScopes } from '../src/integration/agent-credential-issuance.js';
-import { localRemoteStore } from '../src/integration/credential-store.js';
+import {
+  localRemoteStore,
+  type RemoteCredentialStore,
+} from '../src/integration/credential-store.js';
+import { readFailure } from '../src/integration/execute.js';
 import type { AgentAccount, AgentAccounts } from '../src/integration/agent-account.js';
 import { noRemoteServerOptions, serviceDirectory } from '../src/integration/remote-service.js';
 import { DecimalSchema } from '@stendar/control/contracts';
@@ -102,6 +106,7 @@ interface RunOptions {
   readonly accounts?: AgentAccounts;
   readonly home?: string;
   readonly serviceFiles?: Map<string, string>;
+  readonly overStore?: (store: RemoteCredentialStore) => RemoteCredentialStore;
 }
 
 const run = async (
@@ -121,12 +126,14 @@ const run = async (
         stderr: stderr.stream,
         connection: daemon.connection,
         now: () => now,
-        remoteStore: (remote) =>
-          localRemoteStore(
+        remoteStore: (remote) => {
+          const store = localRemoteStore(
             remote.credentialFile,
             remote.tokenFile,
             options.fileSystem ?? nodeStateFileSystem,
-          ),
+          );
+          return options.overStore?.(store) ?? store;
+        },
         ...(options.accounts === undefined ? {} : { accounts: options.accounts }),
         writeDescriptor: (fd, value) => {
           descriptors.push({ fd, text: value });
@@ -187,7 +194,27 @@ const writeCredential = (id: string) => {
   writeFileSync(files().credentialFile.path, `${secretFor(id)}\n`, { mode: 0o600 });
 };
 
+const throwingWrite = () => Promise.reject(new Error('EIO: i/o error, write'));
+
 describe('stendar mcp remote add', () => {
+  it.each([
+    { file: 'credential', overStore: (store) => ({ ...store, write: throwingWrite }) },
+    { file: 'remote token', overStore: (store) => ({ ...store, replaceToken: throwingWrite }) },
+  ] satisfies readonly (Required<Pick<RunOptions, 'overStore'>> & { readonly file: string })[])(
+    'names the credential it was issued when the write of the $file file throws',
+    async ({ file, overStore }) => {
+      const thrown = await run(add(), fakeDaemon(), { overStore }).then(
+        () => undefined,
+        (cause: unknown) => readFailure(cause),
+      );
+
+      expect(thrown?.failure).toMatchObject({
+        message: `Writing the ${file} file failed: EIO: i/o error, write`,
+      });
+      expect(thrown?.told('')).toContain(`stendar credential revoke ${newId}`);
+    },
+  );
+
   it('retires the old token when it re-adds a name and cannot write the new token', async () => {
     const first = await run(add());
     const [oldToken] = first.shown;
