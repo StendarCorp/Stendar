@@ -377,6 +377,19 @@ const timer = setInterval(() => {
     expect(messages(installed.currentLog).map(lineNumber)).toEqual([1_001]);
   });
 
+  it('leaves out of the previous file a last line that another process is still appending', () => {
+    const installed = installation();
+    const unfinished = '{"msg":"other 0","other":"ooo';
+    const { seeded } = wholeLinesTotalling(mebibyte - Buffer.byteLength(unfinished));
+    writeFileSync(installed.currentLog, `${seeded}${unfinished}`, { mode: 0o600 });
+    const logger = daemonLogger(installed);
+
+    writeLines(logger, 1_001, 1_002);
+
+    expect(readFileSync(installed.previousLog, 'utf8')).toBe(seeded);
+    expect(messages(installed.currentLog).map(lineNumber)).toEqual([1_001]);
+  });
+
   it('keeps the older previous file when the log is exactly one byte over 1 MiB and holds no line end', () => {
     const installed = installation();
     writeFileSync(installed.previousLog, olderPrevious, { mode: 0o600 });
