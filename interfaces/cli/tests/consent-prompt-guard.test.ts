@@ -354,7 +354,7 @@ describe('every typed line reads its keys through one input that watches the win
 });
 
 describe('every wait that discards typing runs inside the one deadline of its question', () => {
-  it('starts a wait, or a deadline for one, only in the discard kept for each terminal', () => {
+  it('starts a wait, or a deadline for one, only in the question that was asked', () => {
     const starting = (called: string) =>
       sites
         .filter((site) => site.called === called && site.file === 'integration/secret-input.ts')
@@ -362,7 +362,7 @@ describe('every wait that discards typing runs inside the one deadline of its qu
 
     expect({ waits: starting('untilQuiet'), deadlines: starting('begin') }).toEqual({
       waits: ['#waited', 'afterTheEnd'],
-      deadlines: ['declined', '#waited', 'afterTheEnd'],
+      deadlines: ['ends', '#waited'],
     });
   });
 });

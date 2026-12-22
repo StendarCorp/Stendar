@@ -32,6 +32,7 @@ export class WatchedScreen {
   readonly #listeners = new Set<() => void>();
   #showing: (ScreenText & { readonly view: TerminalView }) | undefined;
   #standing: ScreenStanding = 'shown';
+  readonly #unreadable = new AbortController();
   #changes = 0;
 
   private constructor(output: Writable) {
@@ -64,8 +65,17 @@ export class WatchedScreen {
     const now = viewOf(freshOutput(this.#output));
     if (this.#showing === undefined || this.#standing === 'unreadable') return;
     this.#changes += 1;
-    this.#standing = this.#fits(this.#showing, now) ? 'changed' : 'unreadable';
-    if (this.#standing === 'changed') for (const changed of this.#listeners) changed();
+    if (!this.#fits(this.#showing, now)) {
+      this.#noLongerFits();
+      return;
+    }
+    this.#standing = 'changed';
+    for (const changed of this.#listeners) changed();
+  }
+
+  #noLongerFits(): void {
+    this.#standing = 'unreadable';
+    this.#unreadable.abort();
   }
 
   #fits(
@@ -84,6 +94,10 @@ export class WatchedScreen {
 
   standing(): ScreenStanding {
     return this.#standing;
+  }
+
+  get unreadable(): AbortSignal {
+    return this.#unreadable.signal;
   }
 
   changes(): number {
@@ -132,7 +146,7 @@ export class WatchedScreen {
     if (this.#show(this.#showing, now)) {
       this.#output.write(`\n${shownAgainNotice}${this.#showing.whole}`);
     } else {
-      this.#standing = 'unreadable';
+      this.#noLongerFits();
     }
   }
 }

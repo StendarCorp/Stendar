@@ -1212,40 +1212,42 @@ const typedInput = (input: {
       lineStands: () => Promise.resolve(true),
     };
   }
-  const discard = typingDiscardOf(stream);
+  const question = askedQuestion(stream);
   const dropped = { declined: false, lineEnded: false };
+  const refusedUnread = (): boolean => dropped.lineEnded && screen.unreadable.aborted;
   const drop = (bytes: Buffer): DiscardDeadline | undefined => {
-    if (bytes.some((byte) => lineEndBytes.has(byte))) {
-      dropped.lineEnded = true;
-      discard.lineDropped();
-    }
     dropped.declined ||= bytes.some(declines);
-    return dropped.declined ? discard.declined() : undefined;
+    dropped.lineEnded ||= bytes.some((byte) => lineEndBytes.has(byte));
+    if (dropped.declined) return question.ends();
+    if (refusedUnread()) question.ends();
+    return undefined;
   };
-  const askedAgain = async (): Promise<TypedChunk> => {
+  const shownAgain = async (): Promise<TypedChunk> => {
     let changes: number;
     do {
       changes = screen.changes();
-      const drained = await discardedUntilQuiet(discard.whileOpen(drop), waiting);
+      const drained = await discardedUntilQuiet(question.whileOpen(drop), waiting);
       if (drained === 'abandoned') return { kind: 'abandoned' };
       if (dropped.declined) return keyPressed(interruptByte);
       if (drained.kind !== 'settled') {
         return { kind: 'still-arriving', nothingUnread: drained.nothingUnread };
       }
-    } while (
-      changes !== screen.changes() &&
-      !(dropped.lineEnded && screen.standing() === 'unreadable')
-    );
+    } while (changes !== screen.changes() && !refusedUnread());
     typingDropped();
     if (waiting.aborted) return { kind: 'abandoned' };
     screen.showAgain();
     await Effect.runPromise(loopTurn);
     zeroedBuffered(stream, drop);
     if (dropped.declined) return keyPressed(interruptByte);
-    if (dropped.lineEnded && screen.standing() === 'unreadable') return keyPressed(returnByte);
+    if (refusedUnread()) return keyPressed(returnByte);
     dropped.lineEnded = false;
-    discard.questionOpens();
     return { kind: 'typing-dropped' };
+  };
+  const askedAgain = (): Promise<TypedChunk> => {
+    const refusing = addAbortListener(screen.unreadable, () => {
+      if (refusedUnread()) question.ends();
+    });
+    return shownAgain().finally(() => refusing[Symbol.dispose]());
   };
   return {
     next: async () => {
@@ -1264,7 +1266,6 @@ const typedInput = (input: {
       screen.remeasure();
       if (screen.standing() !== 'changed') return true;
       dropped.lineEnded = true;
-      discard.lineDropped();
       drop(typedAfter);
       return false;
     },
@@ -1289,7 +1290,7 @@ const discardedPastLimit = async (input: {
         input.watch.lineEnded();
         return pastLimitAfterLineEnd(
           await discardedUntilQuiet(
-            typingDiscardOf(input.stream).afterTheEnd({ seenInterrupt: ending.interrupted }),
+            askedQuestion(input.stream).afterTheEnd({ seenInterrupt: ending.interrupted }),
             input.watch.interrupted,
           ),
         );
@@ -1383,10 +1384,9 @@ const scanProtectedLine = async (
 const questionLine = async (
   ...scan: Parameters<typeof scanProtectedLine>
 ): Promise<ProtectedLineResult> => {
-  const discard = typingDiscardOf(scan[0]);
-  discard.questionOpens();
+  const question = newQuestion(scan[0]);
   const scanned = await scanProtectedLine(...scan);
-  if ('nothingUnread' in scanned) discard.questionIsOver();
+  if ('nothingUnread' in scanned) question.closes();
   return scanned;
 };
 
@@ -1740,25 +1740,28 @@ class ProtectedTerminalMode {
     this.#spent = true;
   }
 
-  #waited(wait: (discard: TypingDiscard) => DiscardWait): Effect.Effect<DrainedTerminal> {
+  #waited(wait: () => DiscardWait): Effect.Effect<DrainedTerminal> {
     return Effect.suspend(() => {
       if (this.#spent) {
         return Effect.die(new Error('A protected terminal mode was used after its release.'));
       }
       discardUnreadTerminalBytes(this.#stream);
-      return zeroedUntilQuiet(wait(typingDiscardOf(this.#stream)));
+      return zeroedUntilQuiet(wait());
     });
   }
 
   #drainedAfterTheRead(): Effect.Effect<DrainedTerminal> {
-    return Effect.tap(
-      this.#waited((discard) => discard.afterTheEnd({ seenInterrupt: false })),
-      () => Effect.sync(() => typingDiscardOf(this.#stream).questionIsOver()),
-    );
+    return Effect.suspend(() => {
+      const question = questionToRefuse(this.#stream);
+      return Effect.tap(
+        this.#waited(() => question.afterTheEnd({ seenInterrupt: false })),
+        () => Effect.sync(() => question.closes()),
+      );
+    });
   }
 
   drained(): Effect.Effect<DrainedTerminal> {
-    return this.#waited((discard) => discard.beforeThePrompt());
+    return this.#waited(() => newQuestion(this.#stream).beforeThePrompt());
   }
 
   refusedAfterTheRead(text: RefusedAnswerText): Effect.Effect<SettledAfterTheRead> {
@@ -1891,22 +1894,20 @@ const promptedRead = <A, B>(input: {
     value: typedAhead.refused(drained),
   });
   discardUnreadTerminalBytes(input.stream);
-  return Effect.flatMap(
-    zeroedUntilQuiet(typingDiscardOf(input.stream).beforeThePrompt()),
-    (drained) =>
-      drained.kind === 'settled'
-        ? afterPrompt(
-            { ...input, typedAheadShown: drained.typedAheadShown },
-            Effect.andThen(
-              loopTurn,
-              Effect.suspend(() =>
-                zeroedBuffered(input.stream) === 'settled'
-                  ? read
-                  : Effect.map(drainedAfterInterrupt(input.stream), refused),
-              ),
+  return Effect.flatMap(zeroedUntilQuiet(newQuestion(input.stream).beforeThePrompt()), (drained) =>
+    drained.kind === 'settled'
+      ? afterPrompt(
+          { ...input, typedAheadShown: drained.typedAheadShown },
+          Effect.andThen(
+            loopTurn,
+            Effect.suspend(() =>
+              zeroedBuffered(input.stream) === 'settled'
+                ? read
+                : Effect.map(drainedAfterInterrupt(input.stream), refused),
             ),
-          )
-        : Effect.succeed(refused(drained)),
+          ),
+        )
+      : Effect.succeed(refused(drained)),
   );
 };
 
@@ -1997,8 +1998,7 @@ const echoedLine = (input: {
       interrupted: controller.signal,
       ...untimed,
     };
-    const discard = typingDiscardOf(input.stream);
-    discard.questionOpens();
+    const question = newQuestion(input.stream);
     const collected: number[] = [];
     const echo = shownKeys(input.output, { ...input.echo, prompt: input.prompt });
     const finished = async (seenInterrupt: boolean): Promise<EchoedAnswer> => {
@@ -2012,7 +2012,7 @@ const echoedLine = (input: {
       if (ruling === 'terminal-too-small') return { kind: ruling };
       return echoedPastLimit(
         pastLimitAfterLineEnd(
-          await discardedUntilQuiet(discard.afterTheEnd({ seenInterrupt }), controller.signal),
+          await discardedUntilQuiet(question.afterTheEnd({ seenInterrupt }), controller.signal),
         ),
       );
     };
@@ -2020,7 +2020,7 @@ const echoedLine = (input: {
       echoedPastLimit(
         pastLimitAfterLineEnd(
           await discardedUntilQuiet(
-            discard.afterTheEnd({ seenInterrupt: true }),
+            question.afterTheEnd({ seenInterrupt: true }),
             controller.signal,
           ),
         ),
@@ -2081,7 +2081,7 @@ const echoedLine = (input: {
       return echoedRefusal('unreadable');
     });
     void read.then((answer) => {
-      if ('nothingUnread' in answer) discard.questionIsOver();
+      if ('nothingUnread' in answer) question.closes();
       resume(Effect.succeed(answer));
     });
     return Effect.callback<void>((settled) => {
@@ -2271,7 +2271,7 @@ interface UnsettledDrained {
 
 class DiscardDeadline {
   readonly #passed = new AbortController();
-  readonly #timer = setTimeout(() => this.#passed.abort(), terminalSettleLimitMilliseconds).unref();
+  readonly #timer = setTimeout(() => this.passes(), terminalSettleLimitMilliseconds).unref();
 
   private constructor() {}
 
@@ -2279,8 +2279,9 @@ class DiscardDeadline {
     return new DiscardDeadline();
   }
 
-  stop(): void {
+  passes(): void {
     clearTimeout(this.#timer);
+    this.#passed.abort();
   }
 
   get passed(): AbortSignal {
@@ -2348,41 +2349,33 @@ const untilQuiet =
     return stop;
   };
 
-class TypingDiscard {
+class AskedQuestion {
   readonly #stream: Readable;
-  #question: 'open' | 'ended' | 'over' = 'open';
-  #deadline: DiscardDeadline | undefined;
-  #finished: DrainedTerminal | undefined;
+  #discardBy: DiscardDeadline | undefined;
+  #drained: DrainedTerminal | undefined;
+  #closed = false;
 
   constructor(stream: Readable) {
     this.#stream = stream;
   }
 
-  get over(): boolean {
-    return this.#question === 'over';
+  get closed(): boolean {
+    return this.#closed;
   }
 
-  questionOpens(): void {
-    this.#question = 'open';
-    this.#deadline?.stop();
-    this.#deadline = undefined;
-    this.#finished = undefined;
+  ends(): DiscardDeadline {
+    this.#discardBy ??= DiscardDeadline.begin();
+    return this.#discardBy;
   }
 
-  questionIsOver(): void {
-    this.questionOpens();
-    this.#question = 'over';
+  closes(): void {
+    this.#closed = true;
+    this.#discardBy?.passes();
   }
 
-  lineDropped(): void {
-    this.#question = 'ended';
-  }
-
-  declined(): DiscardDeadline {
-    this.#question = 'ended';
-    this.#finished = undefined;
-    this.#deadline ??= DiscardDeadline.begin();
-    return this.#deadline;
+  #settles(ending: DrainedTerminal): void {
+    this.#drained = ending;
+    this.#discardBy?.passes();
   }
 
   #waited(
@@ -2396,66 +2389,65 @@ class TypingDiscard {
         deadline,
         dropping,
       )((ending) => {
-        deadline.stop();
+        deadline.passes();
         finished(ending);
         drained(ending);
       });
       return () => {
-        deadline.stop();
         stop();
+        deadline.passes();
       };
     };
   }
 
   beforeThePrompt(): DiscardWait {
-    this.questionOpens();
     return this.#waited(undefined, (ending) => {
-      if (ending.kind !== 'settled') this.questionIsOver();
+      if (ending.kind !== 'settled') this.closes();
     });
   }
 
   whileOpen(dropping: (bytes: Buffer) => DiscardDeadline | undefined): DiscardWait {
-    this.#finished = undefined;
     return this.#waited(dropping, (ending) => {
-      if (this.#question === 'ended') this.#finish(ending);
+      if (this.#discardBy !== undefined) this.#settles(ending);
     });
   }
 
-  #finish(ending: DrainedTerminal): void {
-    this.#deadline?.stop();
-    this.#deadline = undefined;
-    this.#finished = ending;
-  }
-
   afterTheEnd(input: { readonly seenInterrupt: boolean }): DiscardWait {
-    if (this.over) this.questionOpens();
-    this.#question = 'ended';
     return (drained) => {
+      const discardBy = this.ends();
       const report = (ending: DrainedTerminal, interrupted: boolean): void => {
         const seen = interrupted || input.seenInterrupt;
         const settled: DrainedTerminal = seen ? { ...ending, kind: 'interrupted' } : ending;
-        this.#finish(settled);
+        this.#settles(settled);
         drained(settled);
       };
-      const finished = this.#finished;
-      if (finished !== undefined) {
-        const turn = setImmediate(() =>
-          report(finished, zeroedBuffered(this.#stream) === 'interrupted'),
-        );
-        return () => clearImmediate(turn);
+      const before = this.#drained;
+      if (before === undefined) {
+        return untilQuiet(this.#stream, discardBy)((ending) => report(ending, false));
       }
-      this.#deadline ??= DiscardDeadline.begin();
-      return untilQuiet(this.#stream, this.#deadline)((ending) => report(ending, false));
+      const turn = setImmediate(() =>
+        report(before, zeroedBuffered(this.#stream) === 'interrupted'),
+      );
+      return () => clearImmediate(turn);
     };
   }
 }
 
-const typingDiscards = new WeakMap<Readable, TypingDiscard>();
+const askedQuestions = new WeakMap<Readable, AskedQuestion>();
 
-const typingDiscardOf = (stream: Readable): TypingDiscard => {
-  const discard = typingDiscards.get(stream) ?? new TypingDiscard(stream);
-  typingDiscards.set(stream, discard);
-  return discard;
+const newQuestion = (stream: Readable): AskedQuestion => {
+  askedQuestions.get(stream)?.closes();
+  const question = new AskedQuestion(stream);
+  askedQuestions.set(stream, question);
+  return question;
+};
+
+const askedQuestion = (stream: Readable): AskedQuestion =>
+  askedQuestions.get(stream) ?? newQuestion(stream);
+
+const questionToRefuse = (stream: Readable): AskedQuestion => {
+  const question = askedQuestion(stream);
+  return question.closed ? newQuestion(stream) : question;
 };
 
 const zeroedUntilQuiet = (wait: DiscardWait): Effect.Effect<DrainedTerminal> =>
@@ -2465,10 +2457,10 @@ const zeroedUntilQuiet = (wait: DiscardWait): Effect.Effect<DrainedTerminal> =>
 
 const quietAfterTheRead = (stream: Readable): Effect.Effect<NothingRead> =>
   Effect.suspend(() => {
-    const discard = typingDiscardOf(stream);
-    if (discard.over) return Effect.succeed(nothingUnreadByTheRead);
-    return Effect.map(zeroedUntilQuiet(discard.afterTheEnd({ seenInterrupt: true })), () => {
-      discard.questionIsOver();
+    const question = askedQuestion(stream);
+    if (question.closed) return Effect.succeed(nothingUnreadByTheRead);
+    return Effect.map(zeroedUntilQuiet(question.afterTheEnd({ seenInterrupt: true })), () => {
+      question.closes();
       return nothingUnreadByTheRead;
     });
   });
