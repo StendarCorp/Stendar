@@ -124,7 +124,7 @@ function checkComparison(
     try {
       coupling = refreshCoupling(repo, targetContext, [...landed], paths);
     } catch (error) {
-      throw new ReviewRequired(
+      throw new ReviewUndetermined(
         'The net target change could not be checked against the reviewed paths',
         { cause: error },
       );
