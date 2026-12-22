@@ -42,6 +42,7 @@ import {
   StuckTerminal,
   trackSecretAllocations,
   TypedTerminal,
+  TypedThenCancelled,
 } from './passphrase-terminal-harness.js';
 
 const unlockPassphrase = 'login-rule-table-unlock-passphrase-5530';
@@ -843,7 +844,7 @@ describe('every command that reads the login passphrase follows the terminal rul
       });
 
       it('reads the login passphrase typed at the terminal without the automation flag', async () => {
-        const terminal = new TypedTerminal([...(command.unlockLines ?? []), overLimit]);
+        const terminal = new TypedThenCancelled([...(command.unlockLines ?? []), overLimit]);
         const result = await run({
           argv: command.argv(),
           env: envFor(command),
@@ -1064,7 +1065,7 @@ describe('every command that reads the unlock passphrase follows the terminal ru
       });
 
       it('reads the unlock passphrase typed at the Unlock passphrase: prompt without the automation flag', async () => {
-        const terminal = new TypedTerminal([overLimit]);
+        const terminal = new TypedThenCancelled([overLimit]);
         const result = await run({
           argv: command.argv(),
           env: freshEnv(),
@@ -1073,7 +1074,7 @@ describe('every command that reads the unlock passphrase follows the terminal ru
         });
         expect(result.err).toContain('Unlock passphrase: ');
         expect(result.err).toContain(tooLong);
-        expect(terminal.rawModes).toEqual([true, false]);
+        expect(terminal.rawModes.slice(0, 2)).toEqual([true, false]);
       });
     },
   );
@@ -1082,7 +1083,7 @@ describe('every command that reads the unlock passphrase follows the terminal ru
     'leaves no copy in memory of the input typed ahead of the next prompt when stendar %s refuses an empty unlock passphrase typed at the terminal',
     async (_name, command) => {
       const typedAhead = randomBytes(12).toString('hex');
-      const terminal = new TypedTerminal([
+      const terminal = new TypedThenCancelled([
         ...Array.from({ length: command.typedEntries }, () => ''),
         typedAhead,
       ]);

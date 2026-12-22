@@ -86,6 +86,7 @@ import {
   stallsAfterItsPrompt,
 } from './pty-driver.ts';
 import {
+  cancelledAnswerText,
   loginRefusalTexts,
   noTerminalText,
   onceTheCommandReads,
@@ -254,6 +255,7 @@ const leftUnread = (terminal: Readable): string => {
   return Buffer.concat(chunks).toString('utf8');
 };
 
+const controlC = '\u0003';
 const typedAfterAnAnswer = 'LEFTOVER-AFTER-THE-ANSWER';
 
 class StallingAnsweringTerminal extends AnsweringTerminal {
@@ -798,8 +800,10 @@ const trackedSetupOnTerminal = (
     steps,
   );
 
+const routePrompt = 'Route otherwise unmatched approvals to this human? [global/decline] ';
+
 const interactiveSetup = (passphrase: string): readonly PtyStep[] => [
-  { after: 'Route otherwise unmatched approvals to this human? [global/decline] ', send: 'global' },
+  { after: routePrompt, send: 'global' },
   { after: 'Create recovery codes? [create/decline] ', send: 'decline' },
   { after: 'Unlock passphrase: ', send: unlockPassphrase },
   { after: 'Confirm unlock passphrase: ', send: unlockPassphrase },
@@ -871,7 +875,7 @@ describe('setup and login ceremonies', () => {
       const stdin = new StuckTerminal();
       const refused = await run(['setup'], { env: paths.env, stdin, stdinIsTTY: true });
       expect(refused.code, refused.err).toBe(2);
-      expect(refused.err.trim()).toBe(loginRefusalTexts.terminalRequired);
+      expect(refused.err.trim().split('\n').at(-1)).toBe(loginRefusalTexts.terminalRequired);
       expect(refused.err).not.toContain('--secret-fd');
       expect(stdin.reads).toBe(0);
       expect(existsSync(join(paths.state, 'daemon-process.json'))).toBe(false);
@@ -880,10 +884,10 @@ describe('setup and login ceremonies', () => {
     }
   });
 
-  it('leaves no copy of a passphrase typed ahead in memory when setup refuses an answer the first choice prompt does not offer', async () => {
+  it('leaves no copy of a passphrase typed ahead in memory when setup asks again after an answer the first choice prompt does not offer', async () => {
     const paths = await layout();
     const typedAhead = randomBytes(12).toString('hex');
-    const stdin = new AnsweringTerminal([`glbal\r${typedAhead}\r${typedAhead}`]);
+    const stdin = new AnsweringTerminal([`glbal\r${typedAhead}\r${typedAhead}`, controlC]);
     const tracking = trackSecretAllocations(typedAhead);
     try {
       const refused = await run(['setup'], { env: paths.env, stdin, stdinIsTTY: true });
@@ -2342,7 +2346,7 @@ describe('setup and login ceremonies', () => {
     try {
       const setup = await run(['setup'], {
         env: paths.env,
-        stdin: new AnsweringTerminal(['all']),
+        stdin: new AnsweringTerminal(['all', controlC]),
         stdinIsTTY: true,
       });
       expect(setup.code, setup.err).toBe(2);
@@ -2359,7 +2363,7 @@ describe('setup and login ceremonies', () => {
     try {
       const setup = await run(['setup'], {
         env: paths.env,
-        stdin: new AnsweringTerminal(['all']),
+        stdin: new AnsweringTerminal(['all', controlC]),
         stdinIsTTY: true,
       });
 
@@ -2371,17 +2375,17 @@ describe('setup and login ceremonies', () => {
     }
   });
 
-  it('refuses a route choice longer than every answer the prompt shows, ends the prompt line, and requests no admission', async () => {
+  it('asks again after a route choice longer than every answer the prompt shows, ends the prompt line, and requests no admission', async () => {
     const paths = await layout();
     try {
       const setup = await run(['setup'], {
         env: paths.env,
-        stdin: new AnsweringTerminal(['everyone']),
+        stdin: new AnsweringTerminal(['everyone', controlC]),
         stdinIsTTY: true,
       });
       expect(setup.code, setup.err).toBe(2);
-      expect(setup.err).toBe(
-        `Route otherwise unmatched approvals to this human? [global/decline] everyon\n${unshownAnswerText}\n`,
+      expect(setup.err).toContain(
+        `${routePrompt}everyon\n${unshownAnswerText}\n${routePrompt}\n${cancelledAnswerText}\n`,
       );
       expect(existsSync(join(paths.state, 'daemon-process.json'))).toBe(false);
     } finally {
@@ -2389,17 +2393,17 @@ describe('setup and login ceremonies', () => {
     }
   });
 
-  it('refuses a route choice that starts with a tab the prompt cannot show, ends the prompt line, and requests no admission', async () => {
+  it('asks again after a route choice that starts with a tab the prompt cannot show, ends the prompt line, and requests no admission', async () => {
     const paths = await layout();
     try {
       const setup = await run(['setup'], {
         env: paths.env,
-        stdin: new AnsweringTerminal(['\tglobal']),
+        stdin: new AnsweringTerminal(['\tglobal', controlC]),
         stdinIsTTY: true,
       });
       expect(setup.code, setup.err).toBe(2);
-      expect(setup.err).toBe(
-        `Route otherwise unmatched approvals to this human? [global/decline] \n${unshownAnswerText}\n`,
+      expect(setup.err).toContain(
+        `${routePrompt}\n${unshownAnswerText}\n${routePrompt}\n${cancelledAnswerText}\n`,
       );
       expect(existsSync(join(paths.state, 'daemon-process.json'))).toBe(false);
     } finally {
@@ -2412,13 +2416,11 @@ describe('setup and login ceremonies', () => {
     try {
       const setup = await run(['setup'], {
         env: paths.env,
-        stdin: new AnsweringTerminal(['\u00e9\u007fall']),
+        stdin: new AnsweringTerminal(['\u00e9\u007fall', controlC]),
         stdinIsTTY: true,
       });
       expect(setup.code, setup.err).toBe(2);
-      expect(setup.err).toBe(
-        'Route otherwise unmatched approvals to this human? [global/decline] all\nChoose one of global or decline.\n',
-      );
+      expect(setup.err).toContain(`${routePrompt}all\nChoose one of global or decline.\n`);
     } finally {
       await release(paths);
     }
@@ -2429,7 +2431,7 @@ describe('setup and login ceremonies', () => {
     try {
       const setup = await run(['setup'], {
         env: paths.env,
-        stdin: new StallingAnsweringTerminal(['all']),
+        stdin: new StallingAnsweringTerminal(['all', controlC]),
         stdinIsTTY: true,
       });
       expect(setup.code, setup.err).toBe(2);
@@ -2559,7 +2561,7 @@ describe('setup and login ceremonies', () => {
     try {
       const setup = await run(['setup', '--system'], {
         env: { HOME: join(root, 'home') },
-        stdin: new AnsweringTerminal(['', 'neither']),
+        stdin: new AnsweringTerminal(['', 'neither', controlC]),
         stdinIsTTY: true,
         systemHost,
       });
@@ -4012,7 +4014,7 @@ describe("the agent's own computer profile", () => {
     try {
       const setup = await run(['setup'], {
         env: { ...paths.env, CURSOR_AGENT: '1' },
-        stdin: new AnsweringTerminal(['', 'neither']),
+        stdin: new AnsweringTerminal(['', 'neither', controlC]),
         stdinIsTTY: true,
         stderrSize: bigTerminal,
       });
@@ -4031,7 +4033,7 @@ describe("the agent's own computer profile", () => {
     try {
       const setup = await run(['setup'], {
         env: { ...paths.env, GROK_BOT_CLAIM_PRINCIPAL: 'bot' },
-        stdin: new AnsweringTerminal(['yes', 'yes', 'neither']),
+        stdin: new AnsweringTerminal(['yes', 'yes', 'neither', controlC]),
         stdinIsTTY: true,
         stderrSize: bigTerminal,
       });
@@ -4054,7 +4056,7 @@ describe("the agent's own computer profile", () => {
       try {
         const setup = await run(['setup'], {
           env: { ...paths.env, ...('marker' in input ? { CLAUDECODE: '1' } : {}) },
-          stdin: new AnsweringTerminal(['neither']),
+          stdin: new AnsweringTerminal(['neither', controlC]),
           stdinIsTTY: input.stdinIsTTY,
           stderrSize: bigTerminal,
         });
@@ -4074,7 +4076,7 @@ describe("the agent's own computer profile", () => {
       await mkdir(join(paths.home, '.local', 'state', 'stendar'), { recursive: true, mode: 0o700 });
       const setup = await run(['setup', '--profile', 'agent-computer'], {
         env: paths.env,
-        stdin: new AnsweringTerminal(['yes', 'neither']),
+        stdin: new AnsweringTerminal(['yes', 'neither', controlC]),
         stdinIsTTY: true,
         stderrSize: bigTerminal,
       });
@@ -4317,7 +4319,7 @@ describe("the agent's own computer profile", () => {
 
       const setup = await run(['setup', '--profile', 'agent-computer'], {
         env: paths.env,
-        stdin: new AnsweringTerminal(['yes', 'neither']),
+        stdin: new AnsweringTerminal(['yes', 'neither', controlC]),
         stdinIsTTY: true,
         stderrSize: bigTerminal,
       });
@@ -4393,6 +4395,36 @@ describe("the agent's own computer profile", () => {
     }
   });
 
+  it('continues with the profile that a setup stopped at the next question recorded, and says so without asking for it again', async () => {
+    const paths = await agentHome();
+    try {
+      const stopped = await run(['setup', '--profile', 'agent-computer'], {
+        env: paths.env,
+        stdin: new AnsweringTerminal(['yes', controlC]),
+        stdinIsTTY: true,
+        stderrSize: bigTerminal,
+      });
+      expect(stopped.code, stopped.err).toBe(2);
+      const chosen = await recorded(paths.record);
+      expect(chosen).toMatchObject({ profile: 'agent-computer' });
+
+      const again = await run(['setup'], {
+        env: paths.env,
+        stdin: new AnsweringTerminal([controlC]),
+        stdinIsTTY: true,
+        stderrSize: bigTerminal,
+      });
+      expect(again.err).toContain(
+        "This run continues with the agent's own computer profile that an earlier setup recorded.",
+      );
+      expect(again.err).not.toContain('A hostile agent');
+      expect(again.err).toContain(routePrompt);
+      expect(await recorded(paths.record)).toEqual(chosen);
+    } finally {
+      await rm(paths.root, { recursive: true, force: true });
+    }
+  });
+
   it('asks nothing about the profile once a profile record exists, even with a marker set', async () => {
     const paths = await agentHome();
     try {
@@ -4403,7 +4435,7 @@ describe("the agent's own computer profile", () => {
       );
       const setup = await run(['setup'], {
         env: { ...paths.env, CURSOR_AGENT: '1' },
-        stdin: new AnsweringTerminal(['neither']),
+        stdin: new AnsweringTerminal(['neither', controlC]),
         stdinIsTTY: true,
         stderrSize: bigTerminal,
       });
@@ -4737,11 +4769,12 @@ describe('setup custody and the unlock passphrase', () => {
     '--automation',
   ];
 
-  it('takes the typing that follows a login passphrase typed at the terminal and equal to the unlock passphrase, so a later read finds none of it', async () => {
+  it('takes the typing that follows a login passphrase typed at the terminal and equal to the unlock passphrase before it asks again, so no later read finds any of it', async () => {
     const paths = await layout();
     const stdin = new AnsweringTerminal([
       unlockPassphrase,
       `${unlockPassphrase}\r${typedAfterAnAnswer}`,
+      controlC,
     ]);
     try {
       const refused = await run(
@@ -5188,15 +5221,85 @@ describe('built stendar setup on a pseudo-terminal', () => {
     }
   }, 300_000);
 
-  it('refuses setup whose unlock passphrase entries differ, before it records custody or starts a daemon', async () => {
+  const asked = interactiveSetup(strongPassphrase);
+  const typedAt = (prompt: string, ...answers: readonly string[]): readonly PtyStep[] =>
+    answers.map((send) => ({ after: prompt, send }));
+  const typedTwice = (secret: 'unlock' | 'login', first: string, second = first) => [
+    ...typedAt(secret === 'unlock' ? 'Unlock passphrase: ' : 'Login passphrase: ', first),
+    ...typedAt(`Confirm ${secret} passphrase: `, second),
+  ];
+
+  it.each([
+    {
+      question: 'the approval route',
+      reasons: ['Choose one of global or decline.', unshownAnswerText],
+      steps: [...typedAt(routePrompt, 'yes', 'everyone'), ...asked],
+    },
+    {
+      question: 'recovery codes',
+      reasons: ['Choose one of create or decline.'],
+      steps: [
+        ...asked.slice(0, 1),
+        ...typedAt('Create recovery codes? [create/decline] ', 'maybe'),
+        ...asked.slice(1),
+      ],
+    },
+    {
+      question: 'the unlock passphrase',
+      reasons: ['The unlock passphrase entries did not match.', 'The unlock passphrase is empty.'],
+      steps: [
+        ...asked.slice(0, 2),
+        ...typedTwice('unlock', unlockPassphrase, `${unlockPassphrase}-different`),
+        ...typedTwice('unlock', ''),
+        ...asked.slice(2),
+      ],
+    },
+    {
+      question: 'the login passphrase',
+      reasons: [
+        'The login passphrase entries did not match.',
+        'The unlock passphrase must differ from the login passphrase.',
+        'invalid-secret: empty. Type a different login passphrase.',
+      ],
+      steps: [
+        ...asked.slice(0, 4),
+        ...typedTwice('login', strongPassphrase, `${strongPassphrase}-different`),
+        ...typedTwice('login', unlockPassphrase),
+        ...typedTwice('login', ''),
+        ...asked.slice(4),
+      ],
+    },
+  ])(
+    'asks for $question again after an answer it does not take, and enrolls with the corrected answer without asking for an earlier one again',
+    async ({ reasons, steps }) => {
+      const paths = await layout();
+      try {
+        const setup = await setupOnTerminal(paths, steps);
+
+        expect(setup.code, setup.output).toBe(0);
+        expect(setup.answered).toBe(steps.length);
+        for (const reason of reasons) expect(setup.output).toContain(reason);
+        expect(setup.output).toMatch(/^ *kind: +enrolled\r$/mu);
+        expect(setup.output).not.toContain('command-failed');
+        expect(setup.output).not.toContain(strongPassphrase);
+        expect(setup.output).not.toContain(unlockPassphrase);
+      } finally {
+        await release(paths);
+      }
+    },
+    300_000,
+  );
+
+  it('records no custody and starts no daemon while the unlock passphrase entries differ', async () => {
     const paths = await layout();
     try {
       const setup = await setupOnTerminal(paths, [
-        ...interactiveSetup(strongPassphrase).slice(0, 3),
-        { after: 'Confirm unlock passphrase: ', send: `${unlockPassphrase}-different` },
+        ...asked.slice(0, 2),
+        ...typedTwice('unlock', unlockPassphrase, `${unlockPassphrase}-different`),
+        { after: 'Unlock passphrase: ', signal: 'SIGINT' },
       ]);
-      expect(setup.code, setup.output).toBe(2);
-      expect(setup.answered).toBe(4);
+      expect(setup.code, setup.output).toBe(130);
+      expect(setup.answered).toBe(5);
       expect(setup.output).toContain('The unlock passphrase entries did not match.');
       expect(setup.output).not.toContain(unlockPassphrase);
       expect(existsSync(join(paths.config, 'custody.json'))).toBe(false);
@@ -5206,7 +5309,30 @@ describe('built stendar setup on a pseudo-terminal', () => {
     }
   }, 300_000);
 
-  it('leaves no copy of a login passphrase over 1024 bytes in memory when setup refuses it as invalid-secret: too-long', async () => {
+  it('continues a setup that stopped after it created the installation, and asks again for an unlock passphrase that does not open it', async () => {
+    const paths = await layout();
+    try {
+      await stoppedAfterRefusedSetup(paths);
+      const wrong = `${unlockPassphrase}-different`;
+      const again = await setupOnTerminal(paths, [
+        ...asked.slice(0, 2),
+        ...typedTwice('unlock', wrong),
+        ...asked.slice(2),
+      ]);
+
+      expect(again.code, again.output).toBe(0);
+      expect(again.answered).toBe(8);
+      expect(again.output).toContain('An earlier setup already created this installation.');
+      expect(again.output).toContain(
+        'The unlock passphrase was rejected. Type the one this installation was set up with.',
+      );
+      expect(again.output).toMatch(/^ *kind: +enrolled\r$/mu);
+    } finally {
+      await release(paths);
+    }
+  }, 300_000);
+
+  it('leaves no copy of a login passphrase over 1024 bytes in memory when setup refuses it as invalid-secret: too-long and asks again', async () => {
     const paths = await layout();
     try {
       const typed = randomBytes(550).toString('hex');
@@ -5214,10 +5340,11 @@ describe('built stendar setup on a pseudo-terminal', () => {
         ...interactiveSetup(strongPassphrase).slice(0, 4),
         { after: 'Login passphrase: ', send: typed },
         { after: 'Confirm login passphrase: ', send: typed },
+        { after: 'Login passphrase: ', signal: 'SIGHUP' },
       ]);
-      expect(setup.code, setup.output).toBe(2);
+      expect(setup.code, setup.output).toBe(129);
       expect(setup.output).toContain(
-        'invalid-secret: too-long. Run `stendar setup` again with a different login passphrase.',
+        'invalid-secret: too-long. Type a different login passphrase.',
       );
       const copies = trackedCopies(setup.output);
       expect(copies?.tracked, setup.output).toBeGreaterThan(0);
