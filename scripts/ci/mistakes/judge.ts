@@ -48,10 +48,11 @@ export interface Judgment {
 function outcomeOf(
   tests: readonly TestEntry[],
   test: string,
-): 'passed' | 'skipped' | 'not-run' | 'assertion-failed' | 'error' {
+): 'passed' | 'passed-after-failing' | 'skipped' | 'not-run' | 'assertion-failed' | 'error' {
   const entries = tests.filter((each) => each.test === test);
   const entry = entries.length === 1 ? entries[0] : undefined;
   if (!entry || entry.state === 'pending') return 'not-run';
+  if (entry.state === 'passed' && entry.failures.length > 0) return 'passed-after-failing';
   if (entry.state !== 'failed') return entry.state;
   return entry.failures.every(({ name }) => name === 'AssertionError')
     ? 'assertion-failed'

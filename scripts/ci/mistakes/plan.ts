@@ -32,7 +32,7 @@ interface PlannedRun {
 
 interface TestCommand {
   readonly workspace: string;
-  readonly args: readonly string[];
+  readonly args: readonly [script: string, ...rest: string[]];
   readonly shown: string;
 }
 
@@ -176,11 +176,17 @@ function testCommand(cwd: string, { assertion, unaffected }: MistakeCase): TestC
   const workspace = owningWorkspace(workspaces, assertion.file);
   const file = workspace ? assertion.file.slice(workspace.length + 1) : assertion.file;
   const script = workspace ? 'test' : 'test:integration';
-  const args = ['run', script, file, '-t', matchingOnly([assertion.test, ...unaffected])];
+  const args = [script, file, '-t', matchingOnly([assertion.test, ...unaffected])] as const;
   return {
     workspace,
     args,
-    shown: posixCommand(['corepack', 'pnpm', ...(workspace ? ['--dir', workspace] : []), ...args]),
+    shown: posixCommand([
+      'corepack',
+      'pnpm',
+      ...(workspace ? ['--dir', workspace] : []),
+      'run',
+      ...args,
+    ]),
   };
 }
 

@@ -11,7 +11,7 @@ import { join } from 'node:path';
 
 import { describe, expect, it, vi } from 'vitest';
 
-import { processRunning } from '../../../control/src/resources/process-signal.ts';
+import { processRunning, stopChild } from '../../../control/src/resources/process-signal.ts';
 import {
   repository,
   workspacePackageManager,
@@ -91,7 +91,7 @@ const linkModules = ({ tree }: { readonly tree: string }) => {
 
 async function run(
   repo: ReturnType<typeof repository> & { readonly base: string; readonly head: string },
-  steps: Pick<Parameters<typeof runMistakes>[0], 'install' | 'build' | 'stopped'> = {},
+  steps: Pick<Parameters<typeof runMistakes>[0], 'install' | 'build' | 'stopped' | 'stop'> = {},
 ) {
   const directory = join(repo.evidenceParent, 'change-1', 'mistake-cases');
   mkdirSync(directory, { recursive: true });
@@ -131,6 +131,26 @@ const endless = (secondsPerRun: number): MistakeCase =>
     },
     secondsPerRun,
   });
+
+const leavingTest = 'tests/integration/leaving.test.ts';
+const leaving = mistakeCase({
+  id: 'leaving',
+  assertion: { file: leavingTest, test: 'lists the states in order' },
+});
+const leavingFiles = {
+  [leavingTest]: [
+    'import { spawn } from "node:child_process";',
+    'import { writeFileSync } from "node:fs";',
+    testFile(
+      'it("lists the states in order", () => {',
+      '  const child = spawn("sleep", ["300"], { stdio: "ignore" });',
+      '  child.unref();',
+      `  writeFileSync(${pid}, String(child.pid));`,
+      '  expect(states()).toEqual(["open", "closed"]);',
+      '});',
+    ),
+  ].join('\n'),
+};
 
 describe(
   'a registered mistake is caught only by its named assertion between clean runs',
@@ -472,6 +492,90 @@ describe(
       expect(judged).toEqual([
         ['sealed', 'caught', 'the named test fails with exactly the registered difference'],
       ]);
+    });
+
+    it('claims nothing for a required test that passes only on a retry', async () => {
+      const retried = 'tests/integration/retried.test.ts';
+      const beside = 'tests/integration/beside.test.ts';
+      const flaky = (name: string, body: string) =>
+        `let ${name.replaceAll(' ', '_')} = 0; it("${name}", { retry: 1 }, () => { expect(${name.replaceAll(' ', '_')}++).toBe(1); ${body} });`;
+      const order = 'expect(states()).toEqual(["open", "closed"]);';
+      const repo = fixture(
+        [
+          mistakeCase({
+            id: 'retried',
+            assertion: { file: retried, test: 'lists the states in order' },
+          }),
+          mistakeCase({
+            id: 'beside',
+            assertion: { file: beside, test: 'lists the states in order' },
+            unaffected: ['counts two'],
+          }),
+        ],
+        {
+          [retried]: testFile(flaky('lists the states in order', order)),
+          [beside]: testFile(
+            `it("lists the states in order", () => { ${order} });`,
+            flaky('counts two', 'expect(size()).toBe(2);'),
+          ),
+        },
+      );
+
+      const { judged } = await run(repo);
+
+      expect(judged).toEqual([
+        [
+          'retried',
+          'inconclusive',
+          'lists the states in order is passed-after-failing in the clean run',
+        ],
+        ['beside', 'inconclusive', 'counts two is passed-after-failing in the clean run'],
+      ]);
+    });
+
+    it('runs each test once when the configuration asks for retries', async () => {
+      const repo = fixture([mistakeCase({ id: 'configured' })], {
+        'vitest.config.ts': 'export default { test: { retry: 1 } };\n',
+      });
+
+      const { judged } = await run(repo);
+
+      expect(judged).toEqual([
+        ['configured', 'caught', 'the named test fails with exactly the registered difference'],
+      ]);
+    });
+
+    it('ends whatever a finished test left running', async () => {
+      const repo = fixture([leaving], leavingFiles);
+
+      const { judged, directory } = await run(repo);
+
+      expect(judged).toEqual([
+        ['leaving', 'caught', 'the named test fails with exactly the registered difference'],
+      ]);
+      for (const phase of ['clean', 'edited', 'restored'])
+        expect(processRunning(startedBy(directory, `leaving-${phase}`))).toBe(false);
+    });
+
+    it('claims nothing at all when what a test left running cannot be stopped', async () => {
+      const repo = fixture([mistakeCase({ id: 'before' }), leaving], leavingFiles);
+      let stops = 0;
+
+      const { judged, directory } = await run(repo, {
+        stop: async (child, options) => {
+          const exit = await stopChild(child, options);
+          if (++stops > 3) throw new Error('still runs after SIGKILL');
+          return exit;
+        },
+      });
+
+      const detail = 'Error: a test left processes that could not be stopped';
+      expect(judged).toEqual([
+        ['before', 'inconclusive', detail],
+        ['leaving', 'inconclusive', detail],
+      ]);
+      expect(existsSync(join(directory, 'before-restored.json'))).toBe(true);
+      expect(existsSync(join(directory, 'checkout'))).toBe(false);
     });
 
     it('ends the test and removes the checkout when it is told to stop', async () => {

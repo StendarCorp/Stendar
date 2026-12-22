@@ -42,22 +42,28 @@ function requireCheckoutAt(tree: string, commit: string): void {
     throw new Error('the isolated checkout is on another commit');
 }
 
+class StillRunning extends Error {}
+
 async function exitCodeOf({
   tree,
   command,
   report,
   log,
   limit,
+  stop,
 }: {
   readonly tree: string;
   readonly command: MistakePlan['command'];
   readonly report: string;
   readonly log: string;
   readonly limit: AbortSignal;
+  readonly stop: typeof stopChild;
 }): Promise<number | null | undefined> {
   const descriptor = openSync(log, 'a', 0o600);
   try {
-    const child = spawn('corepack', ['pnpm', ...command.args, `--reporter=${reporter}`], {
+    const [script, ...args] = command.args;
+    const run = ['--run', script, '--', ...args, '--retry=0', `--reporter=${reporter}`];
+    const child = spawn(process.execPath, run, {
       cwd: join(tree, command.workspace),
       env: { ...testEnvironment(), [reportVariable]: report, [treeVariable]: tree },
       stdio: ['ignore', descriptor, descriptor],
@@ -68,7 +74,9 @@ async function exitCodeOf({
     const waiting = addAbortListener(limit, () => ended.resolve(undefined));
     const exited = await Promise.race([childExit(child), ended.promise]);
     waiting[Symbol.dispose]();
-    if (exited === undefined) await stopChild(child, { group: true, signal: 'SIGKILL' });
+    await stop(child, { group: true, signal: 'SIGKILL' }).catch((cause: unknown) => {
+      throw new StillRunning('a test left processes that could not be stopped', { cause });
+    });
     return exited?.code;
   } finally {
     closeSync(descriptor);
@@ -83,6 +91,7 @@ async function recordRun({
   phase,
   build,
   stopped,
+  stop,
 }: {
   readonly tree: string;
   readonly directory: string;
@@ -91,6 +100,7 @@ async function recordRun({
   readonly phase: Phase;
   readonly build: TreeStep;
   readonly stopped: AbortSignal;
+  readonly stop: typeof stopChild;
 }): Promise<RunRecord> {
   const { id, implementation, secondsPerRun: seconds } = mistake;
   const { commit } = plan.runs[phase];
@@ -103,7 +113,7 @@ async function recordRun({
     requireCheckoutAt(tree, commit);
     const limit = AbortSignal.any([AbortSignal.timeout(seconds * 1_000), stopped]);
     const started = performance.now();
-    const exitCode = await exitCodeOf({ tree, command: plan.command, report, log, limit });
+    const exitCode = await exitCodeOf({ tree, command: plan.command, report, log, limit, stop });
     const milliseconds = Math.round(performance.now() - started);
     stopped.throwIfAborted();
     requireCheckoutAt(tree, commit);
@@ -120,6 +130,7 @@ async function recordRun({
       report: tests,
     });
   } catch (cause) {
+    if (cause instanceof StillRunning) throw cause;
     return { problem: messageOf(cause) };
   }
 }
@@ -132,12 +143,14 @@ export async function runMistakes({
   install = installTree,
   build = buildTree(cwd),
   stopped = new AbortController().signal,
+  stop = stopChild,
 }: Pick<Comparison, 'base' | 'merged'> & {
   readonly cwd: string;
   readonly directory: string;
   readonly install?: TreeStep | undefined;
   readonly build?: TreeStep | undefined;
   readonly stopped?: AbortSignal | undefined;
+  readonly stop?: typeof stopChild | undefined;
 }): Promise<void> {
   const planned = planMistakes({ cwd, directory, base, merged });
   const evidenceParent = dirname(dirname(directory));
@@ -159,7 +172,16 @@ export async function runMistakes({
       if ('problem' in plan) continue;
       for (const phase of phases) {
         stopped.throwIfAborted();
-        const record = await recordRun({ tree, directory, mistake, plan, phase, build, stopped });
+        const record = await recordRun({
+          tree,
+          directory,
+          mistake,
+          plan,
+          phase,
+          build,
+          stopped,
+          stop,
+        });
         writeFileSync(join(directory, `${mistake.id}-${phase}.json`), JSON.stringify(record), {
           mode: 0o600,
         });
