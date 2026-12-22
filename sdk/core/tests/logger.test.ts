@@ -841,6 +841,12 @@ describe('logRedactor on spellings of a directory that it does not cover', () =>
     );
   });
 
+  it('leaves a POSIX directory as written where the text continues a Windows one with it', () => {
+    expect(logRedactor(directories).text('at C:/Users/Zo\u00eb/home/zo\u00eb/x')).toBe(
+      'at <home>/home/zo\u00eb/x',
+    );
+  });
+
   it('replaces a Windows directory in the path of another host', () => {
     expect(logRedactor(directories).text('at https://example.com/C:/Users/Zo\u00eb/x')).toBe(
       'at https://example.com/<home>/x',
@@ -906,6 +912,171 @@ describe('logRedactor on generated spellings with a known answer', () => {
         },
       ),
       propertyRunParameters(process.env[SEED_SETTING], { seeded: 100, random: 500 }),
+    );
+  });
+});
+
+describe('logRedactor on directories that overlap in the text', () => {
+  const inEveryOrder = <Item>(items: readonly Item[]): readonly Item[][] =>
+    items.length === 0
+      ? [[]]
+      : items.flatMap((item, at) =>
+          inEveryOrder(items.toSpliced(at, 1)).map((others) => [item, ...others]),
+        );
+
+  it.each([
+    [
+      'a deeper directory with spaces and a shorter one named with literal escapes',
+      ['/h/a b d/c', '/h/a%20b%20d'],
+      'at /h/a%20b%20d/c/x.js',
+      'at <0>/x.js',
+    ],
+    [
+      'the same two on Windows',
+      ['C:\\h\\a b d\\c', 'C:\\h\\a%20b%20d'],
+      'at file:///C:/h/a%20b%20d/c/x.js',
+      'at file://<0>/x.js',
+    ],
+    [
+      'a deeper POSIX directory and a network share with a longer name',
+      ['/files/a b d/c', '\\\\files\\a%20b%20d'],
+      'at file://files/a%20b%20d/c/x.js',
+      'at file:/<0>/x.js',
+    ],
+    [
+      'a deeper network share and a POSIX directory with a longer name',
+      ['\\\\files\\a b d\\c', '/files/a%20b%20d'],
+      'at file://files/a%20b%20d/c/x.js',
+      'at file:/<0>/x.js',
+    ],
+    [
+      'a name that is exactly the text and one that the text encodes',
+      ['/h/a%20b', '/h/a b'],
+      'at /h/a%20b/x.js',
+      'at <0>/x.js',
+    ],
+    [
+      'two names of equal length for the same text',
+      ['/h/x %20', '/h/x%20 '],
+      'at file:///h/x%20%20/y.js',
+      'at file://<0>/y.js',
+    ],
+  ])('covers the most text in every listing order with %s', (_form, prefixes, text, expected) => {
+    const directories = prefixes.map((prefix, order) => ({ prefix, placeholder: `<${order}>` }));
+
+    for (const listed of inEveryOrder(directories)) {
+      expect(logRedactor(listed).text(text)).toBe(expected);
+    }
+  });
+
+  it('names a directory that is listed twice by the last placeholder', () => {
+    const listed = [
+      { prefix: '/home/zo\u00eb', placeholder: '<first>' },
+      { prefix: '/home/zoe\u0308', placeholder: '<last>' },
+    ];
+
+    expect(logRedactor(listed).text('open /home/zo\u00eb/x')).toBe('open <last>/x');
+    expect(logRedactor(listed.toReversed()).text('open /home/zo\u00eb/x')).toBe('open <first>/x');
+  });
+
+  const isWindows = (directory: string): boolean => /^(?:[A-Z]:|\\)/u.test(directory);
+  const escaped = (character: string): string =>
+    [...Buffer.from(character)].map((byte) => `%${byte.toString(16).padStart(2, '0')}`).join('');
+
+  const endsOf = (name: string, text: string, at: number): readonly number[] => {
+    const [character] = name;
+    if (character === undefined) return [at];
+    const separators = /^\\+/u.exec(name)?.[0];
+    if (separators !== undefined) {
+      const written = /^(?:\\+|\/)/u.exec(text.slice(at))?.[0];
+      return written === undefined
+        ? []
+        : endsOf(name.slice(separators.length), text, at + written.length);
+    }
+    const spellings = /[\w.~-]/u.test(character) ? [character] : [character, escaped(character)];
+    return spellings
+      .filter((spelling) => text.startsWith(spelling, at))
+      .flatMap((spelling) => endsOf(name.slice(character.length), text, at + spelling.length));
+  };
+
+  const farthestEnd = (directory: string, text: string, at: number): number => {
+    const starts = /^[A-Z]:/u.test(directory) && text[at] === '/' ? [at, at + 1] : [at];
+    const ends = [directory, directory.normalize('NFC'), directory.normalize('NFD')]
+      .flatMap((form) => starts.flatMap((start) => endsOf(form, text, start)))
+      .filter((end) => !/^[\p{L}\p{N}._~%+-]/u.test(text.slice(end)));
+    return Math.max(at, ...ends);
+  };
+
+  const plainlyReplaced = (directories: readonly string[], text: string): string => {
+    let written = '';
+    let at = 0;
+    while (at < text.length) {
+      const before = text.slice(0, at);
+      const isStart =
+        !/[\p{L}\p{N}._~%+-]$/u.test(before) ||
+        (/(?:^|[^A-Za-z0-9+.-])file:\/\/localhost$/u.test(before) && text[at] === '/');
+      const from = at;
+      const end = isStart
+        ? Math.max(...directories.map((directory) => farthestEnd(directory, text, from)))
+        : at;
+      written += end > at ? '<directory>' : text[at];
+      at = Math.max(end, at + 1);
+    }
+    return written;
+  };
+
+  it('covers what a plain search of every directory at every position covers', () => {
+    const parts = fc.constantFrom('a', 'b', ' ', '%20', '%', '%25', '\u00e9', 'e\u0301');
+    const path = fc.array(fc.array(parts, { minLength: 1, maxLength: 3 }), {
+      minLength: 1,
+      maxLength: 2,
+    });
+    const styles = fc.constantFrom('/h', '\\\\h', '\\\\\\\\h', 'C:\\h', 'C:\\\\h');
+    const depths = fc.constantFrom('', 'a', 'b\\a');
+
+    fc.assert(
+      fc.property(path, styles, styles, depths, fc.gen(), (names, style, other, depth, pick) => {
+        const oneOf = (...values: readonly string[]): string =>
+          pick(fc.constantFrom<string[]>, ...values);
+        const inEitherSpelling = (name: string): string =>
+          [...name.normalize(oneOf('NFC', 'NFD'))]
+            .map((character) =>
+              /[\w:\\/]/u.test(character) ? character : oneOf(character, escaped(character)),
+            )
+            .join('');
+        const rootedAt = (root: string, segments: readonly string[]): string =>
+          [root, ...segments].join(isWindows(root) ? '\\' : '/');
+        const given = names.map((name) => name.join(''));
+        const deeper = [...given, ...depth.split('\\').filter(Boolean)];
+        const candidates = [
+          rootedAt(style, deeper),
+          rootedAt(other, given.map(inEitherSpelling)),
+          rootedAt(style, given.map(inEitherSpelling)),
+        ];
+        const prefixes = [
+          ...new Map(
+            candidates.map((name) => [name.normalize('NFD').replaceAll(/\\+/gu, '\\'), name]),
+          ).values(),
+        ];
+        const text = Array.from({ length: 3 }, () => {
+          const written = inEitherSpelling(oneOf(...prefixes));
+          return (
+            oneOf(' ', '"', 'x', 'file://', 'file:///', 'file://localhost') +
+            (oneOf('as named', 'with slashes') === 'as named'
+              ? written
+              : written.replaceAll(/\\+/gu, '/')) +
+            oneOf('', '/a', '\\a', '/%20', ' b', '%20', '"', '/a/b')
+          );
+        }).join('');
+        const listed = prefixes.map((prefix, order) => ({ prefix, placeholder: `<${order}>` }));
+        const outputs = inEveryOrder(listed).map((order) => logRedactor(order).text(text));
+
+        expect(new Set(outputs).size).toBe(1);
+        expect(outputs[0]!.replaceAll(/<\d>/gu, '<directory>')).toBe(
+          plainlyReplaced(prefixes, text),
+        );
+      }),
+      propertyRunParameters(process.env[SEED_SETTING], { seeded: 200, random: 500 }),
     );
   });
 });
