@@ -78,6 +78,8 @@ const consentSites = [
   'mcp-setup-attendance',
   'proposal-review',
   'coinbase-settlement',
+  'owner-association-offer',
+  'owner-association-no-expiry',
 ] as const;
 
 type ConsentSite = (typeof consentSites)[number];
@@ -301,6 +303,20 @@ const readPrompts: Readonly<Partial<Record<ConsentSite, unknown>>> = {
 
 let routed = false;
 
+const offerDigest = 'd'.repeat(64);
+const offerTerms = {
+  revision: 1,
+  ownerId: 'human-1',
+  ownerAuthorityEpoch: 1,
+  credentialId: issuedCredentialId,
+  agentId: 'agent-1',
+  credentialScopes: ['actions:read', 'audit:read'],
+  credentialExpiresAt: '2027-03-01T00:00:00.000Z',
+  access: 'unrestricted',
+  expiresAt: site === 'owner-association-no-expiry' ? null : '2027-01-20T00:00:00.000Z',
+  ownerView: ['action.list', 'audit.read'],
+};
+
 const answers = (operationId: string, input: unknown): unknown => {
   switch (operationId) {
     case 'authority.routing.retry':
@@ -436,6 +452,28 @@ const answers = (operationId: string, input: unknown): unknown => {
       return {
         kind: 'accepted',
         claim: { claimId: enrollmentClaimId, requestId: enrollmentRequestId },
+      };
+    case 'identity.owner.association.offer.preview':
+      return {
+        kind: 'previewed',
+        terms: offerTerms,
+        termsDigest: offerDigest,
+        confirmations: ['same-computer'],
+      };
+    case 'identity.owner.association.offer.create':
+      return {
+        kind: 'offered',
+        offer: {
+          offerId: `cao_${'7'.repeat(32)}`,
+          terms: offerTerms,
+          termsDigest: offerDigest,
+          confirmation: 'same-computer',
+          state: 'pending',
+          createdAt: '2026-12-21T00:00:00.000Z',
+          offerExpiresAt: '2026-12-21T00:10:00.000Z',
+          resolvedAt: null,
+          associationId: null,
+        },
       };
     case 'connections.enrollment-request.fulfill':
       return { kind: 'accepted', connection: { warnings: [] }, riskNotice: false };
@@ -760,6 +798,19 @@ const exitCodeOf = (current: ConsentSite): Promise<number> => {
       return markerConfirmed();
     case 'capability-controls-enable-live':
       return enableLive();
+    case 'owner-association-offer':
+    case 'owner-association-no-expiry':
+      return executeCuratedCommand(
+        {
+          kind: 'owner-associations-offer',
+          credentialId: issuedCredentialId,
+          expiry:
+            current === 'owner-association-no-expiry'
+              ? { kind: 'never' }
+              : { kind: 'at', expiresAt: '2027-01-20T00:00:00.000Z' },
+        },
+        curatedRuntime,
+      );
     case 'standing-authorization-request':
       return executeCuratedCommand(
         standingRequestCommand({ document: standingDocument, expiryFilled: false }, new Set()),
