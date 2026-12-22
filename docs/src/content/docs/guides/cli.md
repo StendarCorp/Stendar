@@ -412,7 +412,7 @@ These rules hold for every prompt that asks you to accept terms, confirm an acco
 - The terms, the prompt, and the row your answer is typed onto must fit on the terminal. The AI client confirmation and setup's choice prompts need the prompt and the longest answer to fit.
 - The command watches for resizes until you answer, and reads the terminal size again when you answer.
 - It declines when a resize leaves the terms or the prompt unable to fit, even when the terminal is later resized back.
-- It also declines when the terminal sent a resize signal while the prompt waited, even when the size looks the same, because a shrink and a restore can arrive as one signal.
+- It also declines when the terminal sent a resize signal while the prompt waited but the size had not changed, because a shrink and a restore can arrive as one signal.
 - When the terms and the prompt do not fit, or a resize leaves them unable to fit, the command says that the terminal is too small and exits `2`.
 
 ### Without a terminal

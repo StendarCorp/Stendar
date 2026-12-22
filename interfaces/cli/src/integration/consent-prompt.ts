@@ -96,10 +96,26 @@ const nextTurn = Effect.callback<void>((resume) => {
 
 const windowChangeSignal = 'SIGWINCH';
 
+const signalAfterItsResizeMilliseconds = 100;
+
+const resizeSeenAt = new WeakMap<Writable, number>();
+
+const sawResize = (output: Writable): void => {
+  resizeSeenAt.set(output, performance.now());
+};
+
+const signalsResizeAlreadySeen = (output: Writable): boolean => {
+  const seenAt = resizeSeenAt.get(output);
+  return seenAt !== undefined && performance.now() - seenAt <= signalAfterItsResizeMilliseconds;
+};
+
 const freshOutput = <W extends Writable>(output: W): W => {
+  const cached = viewOf(output);
   if ('_refreshSize' in output && typeof output._refreshSize === 'function') {
     Reflect.apply(output._refreshSize, output, []);
   }
+  const now = viewOf(output);
+  if (now.width !== cached.width || now.screen.rows !== cached.screen.rows) sawResize(output);
   return output;
 };
 
@@ -126,27 +142,28 @@ const whileReadable = <A>(
 ): Effect.Effect<Watched<A>> =>
   Effect.gen(function* () {
     let resizedUnreadable = false;
-    let resizedSinceSignal = false;
     const recheck = (): void => {
-      resizedSinceSignal = true;
       const now = viewOf(stderr);
       if (!readableAfterResize({ text: shown.visible, written: shown.view, now })) {
         resizedUnreadable = true;
       }
     };
+    const resized = (): void => {
+      sawResize(stderr);
+      recheck();
+    };
     const signalled = (): void => {
-      if (!resizedSinceSignal) resizedUnreadable = true;
-      resizedSinceSignal = false;
+      if (!signalsResizeAlreadySeen(stderr)) resizedUnreadable = true;
     };
     const value = yield* Effect.acquireUseRelease(
       Effect.sync(() => {
-        stderr.on('resize', recheck);
+        stderr.on('resize', resized);
         process.on(windowChangeSignal, signalled);
       }),
       () => Effect.tap(use, () => nextTurn),
       () =>
         Effect.sync(() => {
-          stderr.off('resize', recheck);
+          stderr.off('resize', resized);
           process.off(windowChangeSignal, signalled);
         }),
     );
