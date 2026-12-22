@@ -1,6 +1,6 @@
 import { lstatSync, unlinkSync } from 'node:fs';
 import path from 'node:path';
-import { Effect, Semaphore } from 'effect';
+import { Cause, Effect, Semaphore } from 'effect';
 import type { Scope } from 'effect/Scope';
 import { createStateFileSync } from '@stendar/control/resources/state-file';
 import {
@@ -255,11 +255,18 @@ const validateOptions = (options: ProductDatabaseOpenOptions): void => {
   }
 };
 
-const runSqlite = <A>(operation: () => A): A => {
+type TransactionMode = 'read' | 'write';
+
+const refusedReadModeWrite = (mode: TransactionMode, cause: unknown): boolean =>
+  mode === 'read' && cause instanceof Error && 'code' in cause && cause.code === 'SQLITE_READONLY';
+
+const runSqlite = <A>(mode: TransactionMode, operation: () => A): A => {
   try {
     return operation();
   } catch (cause) {
-    throw cause instanceof StorageTransactionError ? cause : transactionError(cause);
+    throw refusedReadModeWrite(mode, cause)
+      ? new StorageTransactionError({ kind: 'operation-failed', cause })
+      : transactionError(cause);
   }
 };
 
@@ -286,14 +293,27 @@ const storableParameters = (parameters: readonly unknown[]): readonly unknown[] 
   return parameters;
 };
 
-const makeTransactionAccess = (database: SqliteConnection): SqliteWriteAccess => ({
+const failedRollbackKind = (
+  operationFailure: Cause.Cause<unknown>,
+  rollbackFailure: StorageTransactionError,
+): StorageTransactionError['kind'] => {
+  const operation = Cause.squash(operationFailure);
+  return rollbackFailure.kind === 'operation-failed' && operation instanceof StorageTransactionError
+    ? operation.kind
+    : rollbackFailure.kind;
+};
+
+const makeTransactionAccess = (
+  database: SqliteConnection,
+  mode: TransactionMode,
+): SqliteWriteAccess => ({
   execute: (sql, parameters = []) => {
-    runSqlite(() => {
+    runSqlite(mode, () => {
       database.prepare(sql).run(...storableParameters(parameters));
     });
   },
   queryValue: (sql, parameters = []) =>
-    runSqlite(() => {
+    runSqlite(mode, () => {
       const row: unknown = database.prepare(sql).get(...storableParameters(parameters));
       if (row === undefined) {
         return undefined;
@@ -301,7 +321,7 @@ const makeTransactionAccess = (database: SqliteConnection): SqliteWriteAccess =>
       return Object.values(sqliteRow(row))[0];
     }),
   queryRows: (sql, parameters = []) =>
-    runSqlite(() =>
+    runSqlite(mode, () =>
       database
         .prepare(sql)
         .all(...storableParameters(parameters))
@@ -349,11 +369,12 @@ const makeResource = (
       }
     }, transactionError);
   const runTransaction = <A, E, R>(
-    mode: 'read' | 'write',
+    mode: TransactionMode,
     operation: (context: TransactionContext) => Effect.Effect<A, E, R>,
   ) => {
     const queryOnly = mode === 'read';
     const acquire = storageFailure(() => {
+      if (!database.open) throw new StorageTransactionError({ kind: 'unavailable' });
       database.exec(mode === 'write' ? 'BEGIN IMMEDIATE' : 'BEGIN');
       try {
         if (queryOnly) {
@@ -364,7 +385,7 @@ const makeResource = (
         throw cause;
       }
       const context = makeContext();
-      const access = makeTransactionAccess(database);
+      const access = makeTransactionAccess(database, mode);
       readAccess.set(context, {
         queryValue: access.queryValue,
         queryRows: access.queryRows,
@@ -399,7 +420,7 @@ const makeResource = (
                     onFailure: (invalidationFailure) =>
                       Effect.fail(
                         new StorageTransactionError({
-                          kind: finalizationFailure.kind,
+                          kind: failedRollbackKind(operationFailure, finalizationFailure),
                           cause: {
                             operationFailure,
                             finalizationFailure: finalizationFailure.cause,
@@ -410,7 +431,7 @@ const makeResource = (
                     onSuccess: () =>
                       Effect.fail(
                         new StorageTransactionError({
-                          kind: finalizationFailure.kind,
+                          kind: failedRollbackKind(operationFailure, finalizationFailure),
                           cause: {
                             operationFailure,
                             finalizationFailure: finalizationFailure.cause,

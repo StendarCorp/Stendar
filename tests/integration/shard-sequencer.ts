@@ -23,6 +23,7 @@ const estimatedSeconds = new Map<string, number>([
   ['outcome-policy', 30],
   ['process-signal-policy', 30],
   ['typescript-import-resolver', 25],
+  ['exchange-lifecycle-storage-outage', 25],
   ['review-coverage', 25],
   ['effect-promise-policy', 20],
   ['input-policy', 20],

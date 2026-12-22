@@ -1384,6 +1384,37 @@ describe('actions operation composition over SQLite', () => {
     });
   });
 
+  it('does not refuse a restart-hold clear whose commit failed when the owner decision cannot be read again', async () => {
+    await withFinancialDatabase(async (harness) => {
+      await installGlobalRoute(harness);
+      const wired = compose(harness);
+      await invoke(wired, human, actionRestartHoldSetContract, { expectedVersion: 0 });
+      let decisions = 0;
+      const readableOnce: GrantAuthorization = async (request) => {
+        decisions += 1;
+        if (decisions > 1) throw new Error('owner record unreadable');
+        const decision = await harness.write((context) =>
+          decideAsOwner(context, { access: harness.access, ...request }),
+        );
+        await harness.execute(
+          'UPDATE stendar_identity_humans SET authority_epoch = authority_epoch + 1 WHERE id = ?',
+          [String(enrolledHuman)],
+        );
+        return decision;
+      };
+
+      const answered = await dispatch(
+        compose(harness, undefined, readableOnce),
+        human,
+        'action.restart-hold.clear',
+        { expectedVersion: 1 },
+      );
+
+      expect(decisions).toBe(2);
+      expect(answered).toMatchObject({ kind: 'disclosure-failure', code: 'DISCLOSURE_FAILED' });
+    });
+  });
+
   it('the restart-hold set operation cannot lift a held restart hold, so only the clear operation widens', async () => {
     await withActions(async (harness, composition) => {
       await invoke(composition, human, actionRestartHoldSetContract, { expectedVersion: 0 });

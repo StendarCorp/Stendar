@@ -191,7 +191,11 @@ import {
   type TrustedClockCheckpoint,
   type TrustedClockResource,
 } from '@stendar/control/resources';
-import { StorageTransactionError } from '@stendar/control/resources';
+import {
+  isStorageUnavailable,
+  StorageTransactionError,
+  type StorageUnavailable,
+} from '@stendar/control/resources';
 import {
   replaceStateFileSync,
   requireReplaced,
@@ -708,6 +712,16 @@ const operationReference = (published: PublishedOperationContract): OperationRef
     outputDigest: published.outputDigest,
     contractDigest: published.contractDigest,
   });
+
+interface TrustedTimeRefresh {
+  readonly observation: TrustedTimeObservation;
+  readonly storageUnavailable?: StorageUnavailable;
+}
+
+const uncertainClockRefusal = z.object({
+  kind: z.literal('rejected'),
+  reason: z.literal('clock-uncertain'),
+});
 
 export const daemonQueryFacility = (input: {
   readonly dispatcher: Pick<OperationDispatcher, 'query'>;
@@ -1447,21 +1461,26 @@ export const productionDaemon = (
     });
     const resource = activated.resource;
     const access = databaseAccess(resource);
-    const refreshTrustedTime = (): Effect.Effect<TrustedTimeObservation> =>
+    const refreshTrustedTime = (): Effect.Effect<TrustedTimeRefresh> =>
       Effect.gen(function* () {
-        const observation = yield* observeLifecycleTime({
+        const refresh = yield* observeLifecycleTime({
           resource,
           access,
           clock: clocks.stored,
         }).pipe(
-          Effect.catchTag('ResourceUnavailable', () =>
-            Effect.map(clocks.stored.monotonicEpoch(), (epoch) =>
-              trustedTimeAfterFailedCheckpointRead(epoch),
+          Effect.map((observation): TrustedTimeRefresh => ({ observation })),
+          Effect.catchTag('ResourceUnavailable', (failure) =>
+            Effect.map(
+              clocks.stored.monotonicEpoch(),
+              (epoch): TrustedTimeRefresh => ({
+                observation: trustedTimeAfterFailedCheckpointRead(epoch),
+                ...(isStorageUnavailable(failure) ? { storageUnavailable: failure } : {}),
+              }),
             ),
           ),
         );
-        yield* publishObservation.current(observation);
-        return observation;
+        yield* publishObservation.current(refresh.observation);
+        return refresh;
       });
     const generations = makeInstallationIdentityGenerationStore(resource);
     const effectiveEnv = input.env ?? process.env;
@@ -2021,8 +2040,10 @@ export const productionDaemon = (
     const openListener = () =>
       createTlsLocalIpcClientProtocolListener({
         authenticate: async (credential, request) => {
-          await Effect.runPromise(refreshTrustedTime());
-          return sessionsForAuthority.authenticate(credential, request);
+          const { storageUnavailable } = await Effect.runPromise(refreshTrustedTime());
+          const principal = await sessionsForAuthority.authenticate(credential, request);
+          if (principal === undefined && storageUnavailable !== undefined) throw storageUnavailable;
+          return principal;
         },
         protocolMajor: 1,
         catalogRevision: registry.snapshot.catalogRevision,
@@ -2037,16 +2058,17 @@ export const productionDaemon = (
             blocker: operation.blocker,
           })),
         ceremony: async (request, principal) => {
-          await Effect.runPromise(refreshTrustedTime());
-          return {
-            kind: 'ceremony-result' as const,
-            method: request.method,
-            payload: (
-              await sessionsForAuthority.ceremony(
-                principal === undefined ? request : { ...request, caller: principal },
-              )
-            ).payload,
-          };
+          const { storageUnavailable } = await Effect.runPromise(refreshTrustedTime());
+          const { payload } = await sessionsForAuthority.ceremony(
+            principal === undefined ? request : { ...request, caller: principal },
+          );
+          if (
+            storageUnavailable !== undefined &&
+            uncertainClockRefusal.safeParse(payload).success
+          ) {
+            throw storageUnavailable;
+          }
+          return { kind: 'ceremony-result' as const, method: request.method, payload };
         },
         describe: (operationId, principal) => {
           const described = describeScopedOperation(

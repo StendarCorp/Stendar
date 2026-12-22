@@ -42,6 +42,7 @@ import {
 import {
   PASSPHRASE_SCRYPT_PROFILE_ID,
   StorageTransactionError,
+  storageTransactionError,
   type PassphraseDerivationResource,
   type ProductDatabaseResource,
   type TrustedClockResource,
@@ -327,9 +328,7 @@ export const completeFirstEnrollment = (input: {
               });
             },
             catch: (cause) =>
-              cause instanceof EnrollmentRejected
-                ? cause
-                : new StorageTransactionError({ kind: 'operation-failed', cause }),
+              cause instanceof EnrollmentRejected ? cause : storageTransactionError(cause),
           });
         }),
       ),
@@ -365,11 +364,7 @@ export const completeFirstEnrollment = (input: {
         }
         return { kind: 'rejected', reason: failure.reason } as const;
       }
-      return yield* Effect.fail(
-        failure instanceof StorageTransactionError
-          ? failure
-          : new StorageTransactionError({ kind: 'operation-failed', cause: failure }),
-      );
+      return yield* Effect.fail(storageTransactionError(failure));
     }
     return {
       kind: 'enrolled',

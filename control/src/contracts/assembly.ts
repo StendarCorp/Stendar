@@ -61,6 +61,7 @@ import {
 } from './operation-contract.js';
 export { requireGrantEvidence } from './operation-contract.js';
 import { annotateLog, DISCLOSURE_DIAGNOSTIC_LOG_ANNOTATION } from '../resources/log-annotations.js';
+import { isStorageUnavailable, type StorageUnavailable } from '../resources/index.js';
 import { defectOnRejection } from '../resources/rejection.js';
 
 export { DISCLOSURE_DIAGNOSTIC_LOG_ANNOTATION } from '../resources/log-annotations.js';
@@ -975,7 +976,7 @@ export interface OperationDispatcher extends InvocationDispatcher {
     readonly arguments: unknown;
     readonly cursor?: string;
     readonly trace: TraceCorrelation;
-  }) => Effect.Effect<InvocationDispatchResult>;
+  }) => Effect.Effect<InvocationDispatchResult, StorageUnavailable>;
 }
 
 const queryHandlerInput = (
@@ -1096,7 +1097,7 @@ export const makeOperationDispatcher = (input: {
   };
 
   const now = input.now ?? Date.now;
-  const disclosureFailure = (failure: {
+  const recordedDiagnostic = (failure: {
     readonly request: InvocationDispatchRequest;
     readonly published: PublishedOperationContract;
     readonly definition: Readonly<OperationDefinition>;
@@ -1107,7 +1108,7 @@ export const makeOperationDispatcher = (input: {
           readonly fieldPaths: readonly SecretMaterialPath[];
         };
     readonly record: (diagnostic: DisclosureDiagnostic) => void;
-  }): InvocationDispatchResult => {
+  }): string => {
     const diagnosticReference =
       input.diagnosticReference?.() ?? `diagnostic_${randomUUID().replaceAll('-', '')}`;
     failure.record(
@@ -1128,21 +1129,25 @@ export const makeOperationDispatcher = (input: {
           : { phase: failure.entry.phase, fieldPaths: failure.entry.fieldPaths }),
       }),
     );
-    return DisclosureFailureSchema.parse({
+    return diagnosticReference;
+  };
+  const disclosureFailure = (
+    failure: Parameters<typeof recordedDiagnostic>[0],
+  ): InvocationDispatchResult =>
+    DisclosureFailureSchema.parse({
       revision: 'disclosure-failure.v1',
       kind: 'disclosure-failure',
       code: 'DISCLOSURE_FAILED',
-      diagnosticReference,
+      diagnosticReference: recordedDiagnostic(failure),
       trace: failure.request.trace,
     });
-  };
 
   const execute = async (
     request: InvocationDispatchRequest,
     published: PublishedOperationContract,
     definition: Readonly<OperationDefinition>,
     record: (diagnostic: DisclosureDiagnostic) => void,
-  ): Promise<InvocationDispatchResult> => {
+  ): Promise<InvocationDispatchResult | StorageUnavailable> => {
     if (input.capabilityActivations !== undefined) {
       const availability = assessOperationAvailability(
         request.principal,
@@ -1217,13 +1222,19 @@ export const makeOperationDispatcher = (input: {
       });
     }
     let grant: GrantEvidence | undefined;
-    const ownerRefusal = async (evidence: GrantEvidence) => {
-      let authorized: Awaited<ReturnType<GrantAuthorization>>;
+    const ownerDecision = async (
+      evidence: GrantEvidence,
+    ): Promise<Awaited<ReturnType<GrantAuthorization>> | undefined> => {
       try {
-        authorized = await (input.grantAuthorization ?? refuseEveryGrant)(evidence);
+        return await (input.grantAuthorization ?? refuseEveryGrant)(evidence);
       } catch {
-        authorized = { kind: 'refused', reason: 'owner-decision-unavailable' };
+        return undefined;
       }
+    };
+    const ownerRefusal = (
+      evidence: GrantEvidence,
+      authorized: Awaited<ReturnType<GrantAuthorization>>,
+    ) => {
       if (
         authorized.kind === 'owner-decision' &&
         authorized.operationId === evidence.operationId &&
@@ -1251,7 +1262,10 @@ export const makeOperationDispatcher = (input: {
         operationId: definition.contract.operationId,
         inputDigest: canonicalJsonSha256(inputSnapshot),
       });
-      const refused = await ownerRefusal(grant);
+      const refused = ownerRefusal(
+        grant,
+        (await ownerDecision(grant)) ?? { kind: 'refused', reason: 'owner-decision-unavailable' },
+      );
       if (refused !== undefined) return refused;
     }
     let principal = withoutRepresentation(request.principal);
@@ -1267,7 +1281,8 @@ export const makeOperationDispatcher = (input: {
           operationId: definition.contract.operationId,
           requiredScopes: definition.contract.access.requiredScopes,
         });
-      } catch {
+      } catch (cause) {
+        if (isStorageUnavailable(cause)) return cause;
         return reject({
           trace: request.trace,
           code: 'OPERATION_UNAVAILABLE',
@@ -1286,17 +1301,23 @@ export const makeOperationDispatcher = (input: {
         grant,
       );
     } catch (thrown) {
-      if (grant !== undefined) {
-        const withdrawn = await ownerRefusal(grant);
-        if (withdrawn !== undefined) return withdrawn;
-      }
-      return disclosureFailure({
+      const failure = {
         request,
         published,
         definition,
         entry: { phase: 'handler', thrown },
         record,
-      });
+      } as const;
+      if (isStorageUnavailable(thrown)) {
+        recordedDiagnostic(failure);
+        return thrown;
+      }
+      if (grant !== undefined) {
+        const current = await ownerDecision(grant);
+        const withdrawn = current === undefined ? undefined : ownerRefusal(grant, current);
+        if (withdrawn !== undefined) return withdrawn;
+      }
+      return disclosureFailure(failure);
     }
     let shapedOutput: unknown;
     try {
@@ -1386,9 +1407,11 @@ export const makeOperationDispatcher = (input: {
     });
   };
 
-  const emittingDiagnostics = <A>(
-    run: (record: (diagnostic: DisclosureDiagnostic) => void) => Promise<A>,
-  ): Effect.Effect<A> =>
+  const emittingDiagnostics = (
+    run: (
+      record: (diagnostic: DisclosureDiagnostic) => void,
+    ) => Promise<InvocationDispatchResult | StorageUnavailable>,
+  ): Effect.Effect<InvocationDispatchResult, StorageUnavailable> =>
     Effect.suspend(() => {
       const recorded: DisclosureDiagnostic[] = [];
       return defectOnRejection(() =>
@@ -1406,10 +1429,13 @@ export const makeOperationDispatcher = (input: {
             { discard: true },
           ),
         ),
+        Effect.flatMap((result) =>
+          isStorageUnavailable(result) ? Effect.fail(result) : Effect.succeed(result),
+        ),
       );
     });
 
-  const dispatch = (request: InvocationDispatchRequest): Effect.Effect<InvocationDispatchResult> =>
+  const dispatch: OperationDispatcher['dispatch'] = (request) =>
     emittingDiagnostics(async (record) => {
       const published = input.registry.describe(request.operation.operationId);
       const definition = input.registry.resolve(request.operation.operationId);
@@ -1500,19 +1526,18 @@ export const makeOperationDispatcher = (input: {
           message: handlerInput.message,
         });
       }
-      return withQueryRequestFields(
-        await execute(
-          {
-            principal: request.principal,
-            operation: currentContract,
-            input: handlerInput.input,
-            trace: request.trace,
-          },
-          published,
-          definition,
-          record,
-        ),
+      const executed = await execute(
+        {
+          principal: request.principal,
+          operation: currentContract,
+          input: handlerInput.input,
+          trace: request.trace,
+        },
+        published,
+        definition,
+        record,
       );
+      return isStorageUnavailable(executed) ? executed : withQueryRequestFields(executed);
     });
 
   const waitForRecordVersion = <E>(waitInput: {

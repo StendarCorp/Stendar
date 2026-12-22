@@ -35,6 +35,7 @@ import {
   type Capabilities,
   type InvocationRequest,
   type InvocationResult,
+  type OutcomeUnknownProtocolCode,
   type QueryRequest,
   type QueryResult,
   type RecoveryRequest,
@@ -51,6 +52,7 @@ import {
   type VerifiedPrincipalContext,
 } from '@stendar/control/contracts/domain-envelopes';
 import type { InvocationOutcome } from '@stendar/control/contracts';
+import { isStorageUnavailable } from '@stendar/control/resources';
 import {
   AUTHENTICATION_BEGIN_METHOD,
   AUTHENTICATION_COMPLETE_METHOD,
@@ -118,7 +120,7 @@ type CallSubject =
       readonly record: { readonly recordType: string; readonly recordId: string } | null;
     };
 
-type ClientReceivedError = 'MALFORMED_RESPONSE' | 'REQUEST_TIMEOUT';
+type ClientReceivedError = OutcomeUnknownProtocolCode;
 
 export type ListenerCall = CallSubject & {
   readonly principal: {
@@ -286,6 +288,7 @@ const protocolError = (
     | 'RATE_LIMITED'
     | 'REQUEST_BODY_TOO_LARGE'
     | 'REQUEST_TIMEOUT'
+    | 'STORAGE_UNAVAILABLE'
     | 'UNSAFE_PROTOCOL_DOWNGRADE'
     | 'UNSUPPORTED_PROTOCOL_MAJOR',
   message: string,
@@ -819,9 +822,19 @@ const requestHandler =
       requestOriginHost,
       ...limiters,
     )
-      .catch(() => {
+      .catch((cause: unknown) => {
         if (response.writableEnded) return;
         if (!response.headersSent) {
+          if (isStorageUnavailable(cause)) {
+            protocolError(
+              response,
+              503,
+              'STORAGE_UNAVAILABLE',
+              'local storage was unavailable while the request was handled',
+              options.responseBytes,
+            );
+            return;
+          }
           sendJson(
             response,
             500,
@@ -990,9 +1003,10 @@ const refused = (code: string): CallOutcome => ({
   code: callOutcomeWords.has(code) ? 'refused' : code,
 });
 
-const failedAnswer = (response: ServerResponse): ClientReceivedError | null => {
+const failedAnswer = (response: ServerResponse, cause: unknown): ClientReceivedError | null => {
   if (response.writableEnded) return 'REQUEST_TIMEOUT';
-  return response.destroyed ? null : 'MALFORMED_RESPONSE';
+  if (response.destroyed) return null;
+  return isStorageUnavailable(cause) ? 'STORAGE_UNAVAILABLE' : 'MALFORMED_RESPONSE';
 };
 
 const sentAnswer = (
@@ -1190,6 +1204,7 @@ const answerRecordedCall = async (call: {
 }): Promise<void> => {
   const frame = facilityFrame(call.facility, call.pathname, call.body);
   let answer: AnsweredCall | undefined;
+  let failure: unknown;
   try {
     answer =
       frame.kind === 'malformed'
@@ -1212,6 +1227,9 @@ const answerRecordedCall = async (call: {
             call.response,
             call.options,
           );
+  } catch (cause) {
+    failure = cause;
+    throw cause;
   } finally {
     call.options.recordCall?.({
       ...callSubject(call.facility, frame),
@@ -1221,7 +1239,9 @@ const answerRecordedCall = async (call: {
       requestId: answer?.trace?.requestId ?? requestedId(frame),
       traceId: answer?.trace?.traceId ?? null,
       clientReceived:
-        answer === undefined ? failedAnswer(call.response) : (answer.clientReceived ?? null),
+        answer === undefined
+          ? failedAnswer(call.response, failure)
+          : (answer.clientReceived ?? null),
     });
   }
 };

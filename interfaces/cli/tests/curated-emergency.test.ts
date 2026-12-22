@@ -7,6 +7,7 @@ import {
   type CuratedConnection,
   type CuratedRuntime,
 } from '../src/integration/curated.js';
+import { ClientProtocolError } from '@stendar/client-protocol';
 import { registerEmergencyCommands } from '../src/integration/curated-emergency.js';
 import { failureEnvelope } from './failure-envelope.js';
 import {
@@ -724,6 +725,31 @@ describe('stendar emergency list', () => {
       { operationId: 'authority.emergency.list', input: {}, identity: undefined },
     ]);
     expect(JSON.parse(result.stdout)).toEqual(listing);
+  });
+
+  it('exits 3 and says the records may have changed when the daemon cannot read its storage', async () => {
+    const unreadable = world(() => {
+      throw new ClientProtocolError({
+        status: 503,
+        code: 'STORAGE_UNAVAILABLE',
+        message: 'fixture daemon message',
+        origin: 'daemon',
+      });
+    });
+
+    const result = await run(['emergency', 'list'], unreadable.client);
+
+    expect(result.exitCode).toBe(3);
+    const guidance = result.stderr.trim();
+    expect(JSON.parse(result.stdout)).toEqual(
+      failureEnvelope({
+        kind: 'command-failed',
+        code: 'STORAGE_UNAVAILABLE',
+        message: guidance,
+      }),
+    );
+    expect(guidance).toContain('one may have changed');
+    expect(guidance).toContain('Never send a change again to learn its outcome.');
   });
 });
 

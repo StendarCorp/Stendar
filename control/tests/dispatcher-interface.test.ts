@@ -75,7 +75,7 @@ const agentPrincipal = VerifiedPrincipalContextSchema.parse({
 });
 
 const withDiagnostics = async <A>(
-  effect: Effect.Effect<A>,
+  effect: Effect.Effect<A, unknown>,
 ): Promise<{ readonly result: A; readonly diagnostics: readonly DisclosureDiagnostic[] }> => {
   const diagnostics: DisclosureDiagnostic[] = [];
   const recorder = disclosureDiagnosticLogger((diagnostic) => {

@@ -2,6 +2,7 @@ import {
   ClientProtocolError,
   ClientProtocolTransportUncertain,
   classifyClientProtocolFailure,
+  reportsUnavailableStorage,
   type ClientProtocolErrorOrigin,
   type ProtocolErrorCode,
 } from '@stendar/client-protocol';
@@ -231,6 +232,11 @@ export const daemonRefusal = (cause: unknown): ClientProtocolError | undefined =
 
 export const notSentByClient = (cause: unknown): cause is ClientProtocolError =>
   cause instanceof ClientProtocolError && classifyClientProtocolFailure(cause) === 'not-sent';
+
+export const storageUnavailableText = (cause: unknown): string | undefined =>
+  reportsUnavailableStorage(cause)
+    ? 'The daemon could not use its local storage, so this answer says nothing about any record: one may have changed. Read the record again before you act on it. Never send a change again to learn its outcome. If reads keep failing, run: stendar doctor'
+    : undefined;
 
 const abandonedOutcome = (
   operation: ChangedOperation,
@@ -620,6 +626,7 @@ const lostAnswerLead = (
     case 'RATE_LIMITED':
     case 'REQUEST_BODY_TOO_LARGE':
     case 'REQUEST_TIMEOUT':
+    case 'STORAGE_UNAVAILABLE':
     case 'UNSAFE_PROTOCOL_DOWNGRADE':
     case 'UNSUPPORTED_PROTOCOL_MAJOR':
     default:

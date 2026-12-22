@@ -160,6 +160,7 @@ const destroyedSocketReply = () =>
 const listenerPostHandlerErrors = [
   { code: 'MALFORMED_RESPONSE', status: 500 },
   { code: 'REQUEST_TIMEOUT', status: 503 },
+  { code: 'STORAGE_UNAVAILABLE', status: 503 },
 ] as const satisfies readonly { readonly code: ProtocolErrorCode; readonly status: number }[];
 
 const postHandlerProtocolErrors = [

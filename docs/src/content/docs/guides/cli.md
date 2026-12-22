@@ -456,11 +456,15 @@ A create request that the runtime refuses prints the rejection as the `result` o
 
 When a name, scope, or document field looks like a credential, key, or recovery code, the rejection lists each flagged field in `fieldIssues` with the code `SECRET_MATERIAL_SHAPED`. Stderr names the field, such as `proposal.displayName`, without repeating its value.
 
+### When the daemon cannot use its storage
+
+When the daemon confirms that its local storage failed or stayed locked while it handled a read or a wait, the command prints `STORAGE_UNAVAILABLE` and exits `3`. That answer says nothing about any record, so a record may have changed. Read the record again before you act on it, and start a wait from the same `--after` version. If reads keep failing, run `stendar doctor`.
+
 ### When the daemon's answer is lost
 
 A command reports a lost answer in one of these ways:
 
-- When the daemon answers `500 MALFORMED_RESPONSE` or `503 REQUEST_TIMEOUT` to a change it may already have started, the command prints `outcome-unknown` with the code, the operation ID and its idempotency key, or `null` when it has none. It exits `6`.
+- When the daemon answers `500 MALFORMED_RESPONSE`, `503 REQUEST_TIMEOUT` or `503 STORAGE_UNAVAILABLE` to a change it may already have started, the command prints `outcome-unknown` with the code, the operation ID and its idempotency key, or `null` when it has none. It exits `6`.
 - When the connection to the daemon is lost after Stendar sent the change, the command reports it the same way with the code `CONNECTION_LOST`. The change may still complete.
 - When the connection fails before Stendar sent the request, the command exits `4`, and stderr says that the request was not sent, so it changed nothing.
 - When Stendar cannot look up the operation before it sends the request, stderr says the same. The command exits `4` when the connection failed and `3` otherwise.

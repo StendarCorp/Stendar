@@ -1,5 +1,6 @@
 import type { Effect } from 'effect';
 import { z } from 'zod';
+import type { StorageUnavailable } from '../resources/index.js';
 
 export const OPERATION_REFERENCE_ENVELOPE_REVISION = 'operation-reference.v1' as const;
 export const DURABLE_RECORD_REFERENCE_ENVELOPE_REVISION = 'durable-record-reference.v1' as const;
@@ -463,5 +464,5 @@ export type DecisionPromptV2 = z.infer<typeof DecisionPromptV2Schema>;
 export interface InvocationDispatcher {
   readonly dispatch: (
     request: InvocationDispatchRequest,
-  ) => Effect.Effect<InvocationDispatchResult>;
+  ) => Effect.Effect<InvocationDispatchResult, StorageUnavailable>;
 }

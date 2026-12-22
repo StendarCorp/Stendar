@@ -1912,9 +1912,8 @@ describe('proposal acceptance live controls', () => {
         return recordingFactsReader(satisfiedFacts).liveControls;
       },
       (cause: unknown) => {
-        expect(cause).toBeInstanceOf(StorageTransactionError);
         expect(cause).toMatchObject({
-          cause: { message: matching.stringContaining('injected storage fault') },
+          message: matching.stringContaining('injected storage fault'),
         });
       },
     ],
