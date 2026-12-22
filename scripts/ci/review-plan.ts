@@ -16,7 +16,7 @@ import {
   type CreateImportResolver,
 } from './money-path.ts';
 import { fixProofScope } from './prove-fix.ts';
-import { reviewDiff, reviewGitText } from './review-git.ts';
+import { reviewDiff, reviewGitText, reviewReader, type ReviewReader } from './review-git.ts';
 import { isPlainDocumentPath, isPrivilegedOperatorGuide } from './verify-change.ts';
 
 type Side = 'base' | 'target' | 'head' | 'candidate' | 'reviewed' | 'prospective' | 'change';
@@ -79,12 +79,10 @@ const git = (cwd: string, ...args: string[]): string =>
     ...args,
   );
 
-function treeEntries(repo: string, revision: string) {
+function treeEntries(reader: ReviewReader, revision: string) {
   const files = new Map<string, string>();
-  for (const line of git(repo, 'ls-tree', '-rz', revision).split('\0').filter(Boolean)) {
-    const tab = line.indexOf('\t');
-    files.set(line.slice(tab + 1), line.slice(0, 6));
-  }
+  for (const [path, entry] of reader.entries(revision))
+    if (!entry.startsWith('040000 ')) files.set(path, entry.slice(0, 6));
   return files;
 }
 
@@ -165,12 +163,11 @@ function directRisk(path: string) {
   )?.[0];
 }
 
-function onlyListLimits(repo: string, base: string, head: string, path: string) {
+function onlyListLimits(reader: ReviewReader, base: string, head: string, path: string) {
   const normalize = (revision: string) =>
-    git(repo, 'show', `${revision}:${path}`).replace(
-      /^(export const ACTION_LIST_(?:DEFAULT|MAXIMUM)_LIMIT = )[1-9][0-9]*;$/gm,
-      '$1;',
-    );
+    reader
+      .git('show', `${revision}:${path}`)
+      .replace(/^(export const ACTION_LIST_(?:DEFAULT|MAXIMUM)_LIMIT = )[1-9][0-9]*;$/gm, '$1;');
   return normalize(base) === normalize(head);
 }
 
@@ -230,10 +227,15 @@ const protectedProof = (path: string, testPrefixes: readonly string[]) =>
 const scenarioRegistry = 'tooling/verify-stendar/src/scenarios/registry.ts';
 const requiredRegistry = 'tooling/verify-stendar/src/required-end-states.ts';
 
-function onlyAddsTestCases(repo: string, base: string, head: string, path: string): boolean {
+function onlyAddsTestCases(
+  reader: ReviewReader,
+  base: string,
+  head: string,
+  path: string,
+): boolean {
   if (!/\.test\.[cm]?[jt]sx?$/.test(path)) return false;
-  const previous = git(repo, 'show', `${base}:${path}`);
-  const current = git(repo, 'show', `${head}:${path}`);
+  const previous = reader.git('show', `${base}:${path}`);
+  const current = reader.git('show', `${head}:${path}`);
   const source = ts.createSourceFile(path, current, ts.ScriptTarget.Latest, true);
   const additions: ts.Statement[] = [];
   function visit(statements: readonly ts.Statement[]) {
@@ -267,9 +269,9 @@ function onlyAddsTestCases(repo: string, base: string, head: string, path: strin
   return additions.length > 0 && original === previous;
 }
 
-function onlyAddsRegistrations(repo: string, base: string, head: string, path: string) {
-  const previous = git(repo, 'show', `${base}:${path}`).split('\n');
-  const current = git(repo, 'show', `${head}:${path}`).split('\n');
+function onlyAddsRegistrations(reader: ReviewReader, base: string, head: string, path: string) {
+  const previous = reader.git('show', `${base}:${path}`).split('\n');
+  const current = reader.git('show', `${head}:${path}`).split('\n');
   let oldLine = 0;
   for (const line of current) {
     if (line === previous[oldLine]) {
@@ -356,15 +358,14 @@ function classify(
   if (!/^[\da-f]{40}$/.test(mergeBase)) throw new Error('A unique merge base is required');
   if (targetContext && mergeBase !== base)
     throw new Error('The target interval must start at an ancestor of the live target');
-  const paths = git(repo, 'diff', '--no-renames', '--name-only', '-z', mergeBase, head, '--')
-    .split('\0')
-    .filter(Boolean)
-    .sort();
+  const reader = reviewReader(repo);
+  const comparison = `${mergeBase}..${head}`;
+  const paths = reader.changed(comparison).all.sort();
   if (paths.some((path) => path.includes('\uFFFD')))
     throw new Error('Changed path has ambiguous encoding');
   if (!paths.length) throw new Error('No changed paths to classify');
-  const before = treeEntries(repo, mergeBase);
-  const after = treeEntries(repo, head);
+  const before = treeEntries(reader, mergeBase);
+  const after = treeEntries(reader, head);
   let verificationDepth: Depth = 1;
   let reviewerCount: ReviewPlan['reviewerCount'] = 1;
   const checks = new Set<PlanCheck>([
@@ -378,6 +379,7 @@ function classify(
     base,
     mergeBase,
     head,
+    reader,
   });
   if (integration.selected) checks.add('exchange-integration');
   const reasons: Reason[] = [];
@@ -398,7 +400,7 @@ function classify(
   const independentCases = new Set(
     paths.filter(
       (path) =>
-        before.has(path) && after.has(path) && onlyAddsTestCases(repo, mergeBase, head, path),
+        before.has(path) && after.has(path) && onlyAddsTestCases(reader, mergeBase, head, path),
     ),
   );
   for (const path of paths) {
@@ -408,7 +410,7 @@ function classify(
         path === 'control/src/actions/index.ts' &&
         before.get(path) === '100644' &&
         after.get(path) === '100644' &&
-        onlyListLimits(repo, mergeBase, head, path);
+        onlyListLimits(reader, mergeBase, head, path);
       if (!pagination) reviewerCount = 2;
       add(
         pagination ? 'action-list-pagination' : risk,
@@ -433,7 +435,7 @@ function classify(
     if (
       before.has(path) &&
       ((protectedProof(path, integration.testPrefixes) && !independentCases.has(path)) ||
-        (registry && (!after.has(path) || !onlyAddsRegistrations(repo, mergeBase, head, path))))
+        (registry && (!after.has(path) || !onlyAddsRegistrations(reader, mergeBase, head, path))))
     ) {
       add('existing-protected-proof', path, 'change', 4, 'invariant-proof');
     }
@@ -458,17 +460,20 @@ function classify(
     ['head', head, after],
   ];
   if (base !== mergeBase) {
-    views.push(['target', base, treeEntries(repo, base)]);
+    views.push(['target', base, treeEntries(reader, base)]);
     const candidate = candidateTree(repo, base, head);
-    if (candidate !== undefined) views.push(['candidate', candidate, treeEntries(repo, candidate)]);
+    if (candidate !== undefined)
+      views.push(['candidate', candidate, treeEntries(reader, candidate)]);
   }
   if (targetContext) {
     const trees = targetContextTrees(repo, { base, head }, targetContext);
     views.push(
-      ['reviewed', trees.before, treeEntries(repo, trees.before)],
-      ['prospective', trees.after, treeEntries(repo, trees.after)],
+      ['reviewed', trees.before, treeEntries(reader, trees.before)],
+      ['prospective', trees.after, treeEntries(reader, trees.after)],
     );
   }
+  const compared = views.map(([, revision]) => revision);
+  git(repo, 'rev-list', '--objects', '--no-walk', '--quiet', ...compared);
   for (const [side, revision, tree] of views) {
     if (side === 'candidate' || side === 'reviewed' || side === 'prospective') {
       const testPrefixes = integration.testPrefixesAt(revision);
@@ -590,10 +595,11 @@ function classify(
     head,
     mergeBase,
     changedPaths: paths,
+    reader,
   });
   for (const change of feature.changes)
     add('public-feature-contract', change, 'change', 2, 'feature-verification');
-  const fix = fixProofScope({ cwd: repo, base, head, comparison: `${mergeBase}..${head}` });
+  const fix = fixProofScope({ cwd: repo, base, head, comparison, reader });
   if (fix.kind !== 'not-applicable')
     add(`regression-proof-${fix.kind}`, fix.fixCommits.join(','), 'change', 2, 'fix-proof');
   return {

@@ -23,6 +23,7 @@ const strykerSetup = join(
   dirname(createRequire(import.meta.url).resolve('@stryker-mutator/vitest-runner/package.json')),
   'dist/src/stryker-setup.js',
 );
+const tsxDirectory = fileURLToPath(new URL('../../../apps/local-runtime/', import.meta.url));
 const testNameSeparator = ' ';
 
 const fixturePrelude = `
@@ -40,11 +41,12 @@ const hits = (coverage.perTest[namespace.currentTestId] ??= {});
 hits[process.env.FIXTURE_MUTANT] = 1;
 \`;
 
-const startChild = (mutant) => {
-  spawnSync(process.execPath, ['--input-type=module', '-e', child], {
+const startChild = (mutant, loader = []) =>
+  spawnSync(process.execPath, [...loader, '--input-type=module', '-e', child], {
+    cwd: ${JSON.stringify(tsxDirectory)},
     env: { PATH: process.env.PATH, FIXTURE_MUTANT: mutant, ...childNodeOptions(process.env) },
+    encoding: 'utf8',
   });
-};
 
 const writeResult = (path, result) => {
   writeFileSync(
@@ -77,6 +79,19 @@ it('runs after it', () => {
 
 afterAll(() => {
   writeResult(${JSON.stringify(resultPath)}, { laterTestRan });
+});
+`;
+
+const typeScriptChildTests = (resultPath: string): string => `${fixturePrelude}
+let childOutput;
+
+it('starts a child through tsx', () => {
+  const { stdout, stderr } = startChild('5', ['--import', 'tsx']);
+  childOutput = stdout + stderr;
+});
+
+afterAll(() => {
+  writeResult(${JSON.stringify(resultPath)}, { childOutput });
 });
 `;
 
@@ -156,6 +171,17 @@ describe('the mutation run setup for tests that start child processes', () => {
     expect(run.result()).toEqual({
       perTest: { [run.testId('a test whose own cleanup fails', 'starts a child')]: { 5: 1 } },
       laterTestRan: true,
+      preloadLeftSet: false,
+    });
+  }, 60_000);
+
+  it('measures a child started through tsx without adding to what that child prints', () => {
+    const run = runFixture({ mode: 'dry-run', strykerFirst: true, tests: typeScriptChildTests });
+
+    expect(run.status, run.output).toBe(0);
+    expect(run.result()).toEqual({
+      childOutput: '',
+      perTest: { [run.testId('starts a child through tsx')]: { 5: 1 } },
       preloadLeftSet: false,
     });
   }, 60_000);
