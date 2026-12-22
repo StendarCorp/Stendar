@@ -1593,50 +1593,93 @@ describe(
   { timeout: 60_000 },
   () => {
     const survivor = { id: 'counted', outcome: 'survived', detail: 'passes with the mistake' };
-    const changeWithRunner = (script: string) => {
+    const changeWithRunner = (...changes: readonly string[]) => {
       const repo = repository();
       repo.write('scripts/ci/mistakes/cases.json', '{"cases":[]}\n');
-      repo.write('scripts/ci/mistakes/run.ts', script);
-      return { ...repo, head: repo.commit() };
-    };
-
-    it('passes a change that a mistake survives and names the survivor in the summary', () => {
-      const repo = changeWithRunner(
+      repo.write(
+        'scripts/ci/mistakes/run.ts',
         [
           "import { mkdirSync, writeFileSync } from 'node:fs';",
           'const [base, head, merged, directory] = process.argv.slice(2);',
           'mkdirSync(directory);',
-          `const cases = [${JSON.stringify(survivor)}];`,
-          'writeFileSync(`${directory}/report.json`, JSON.stringify({ base, head, merged, cases }));',
+          'const run = (commit, implementation) =>',
+          "  ({ outcome: 'passed', commit, implementation, failures: [], milliseconds: 1, report: '' });",
+          "const runs = { clean: run(merged, 'a'), edited: run('mistaken', 'b'), restored: run(merged, 'a') };",
+          "const judgment = { outcome: 'survived', detail: 'passes with the mistake', runs };",
+          'const mistake = {',
+          "  id: 'counted', implementation: 'runtime.ts', edit: { find: '1', replace: '2' },",
+          "  assertion: { file: 'runtime.test.ts', test: 'counts' }, difference: { expected: '1', actual: '2' },",
+          "  unaffected: [], secondsPerRun: 1, selectedBy: ['test'], command: '', judgment,",
+          '};',
+          'const report = { base, head, merged, setupMilliseconds: 1, cases: [mistake] };',
+          'writeFileSync(`${directory}/variables.json`, JSON.stringify(Object.keys(process.env)));',
+          ...changes,
+          'writeFileSync(`${directory}/report.json`, JSON.stringify(report));',
           '',
         ].join('\n'),
       );
+      return { ...repo, head: repo.commit() };
+    };
+
+    it('passes a change that a mistake survives and names the survivor in the summary', () => {
+      vi.stubEnv('STENDAR_MISTAKE_SENTINEL', 'inert');
+      const repo = changeWithRunner();
 
       const result = verifyChange({ ...repo, runner: passingRunner(repo) });
 
       expect(result).toMatchObject({
         status: 'passed',
-        mistakeCases: { problem: null, cases: [survivor] },
+        mistakes: { problem: null, cases: [survivor] },
       });
-      expect(
-        JSON.parse(readFileSync(evidencePath(result.evidence.mistakeCases), 'utf8')),
-      ).toMatchObject({ base: repo.base, head: repo.head, merged: result.merged });
+      const report = evidencePath(result.mistakes?.report ?? null);
+      expect(JSON.parse(readFileSync(report, 'utf8'))).toMatchObject({
+        base: repo.base,
+        head: repo.head,
+        merged: result.merged,
+      });
+      expect(JSON.parse(readFileSync(join(dirname(report), 'variables.json'), 'utf8'))).toEqual(
+        matching.not.arrayContaining(['STENDAR_MISTAKE_SENTINEL']),
+      );
       expect(readSummary(result.evidence.summary)).toMatchObject({
-        mistakeCases: { cases: [survivor] },
+        mistakes: { cases: [survivor] },
       });
     });
 
     it.each([
-      ['exits', 'process.exitCode = 3;\n', /^the mistake cases exited 3; read /u],
-      ['reports nothing', 'export {};\n', /^the mistake cases left no readable report; read /u],
-    ])('passes a change and says so when the run %s', (_failure, script, problem) => {
-      const repo = changeWithRunner(script);
+      ['exits', 'process.exitCode = 3;', /^the mistake cases exited 3; read /u],
+      [
+        'reports nothing readable',
+        "report.cases = 'none';",
+        /^the mistake cases left no report of this comparison; read /u,
+      ],
+      [
+        'reports another base',
+        'report.base = head;',
+        /^the mistake cases left no report of this comparison; read /u,
+      ],
+      [
+        'reports a survivor with no last clean run',
+        'delete runs.restored;',
+        /^the mistake cases left no report of this comparison; read /u,
+      ],
+      [
+        'reports a survivor that ran without its mistake',
+        "runs.edited = run(merged, 'a');",
+        /^the mistake cases left no report of this comparison; read /u,
+      ],
+      [
+        'leaves its checkout',
+        'mkdirSync(`${directory}/checkout`);',
+        /^the mistake cases left their checkout behind; read /u,
+      ],
+    ])('passes a change and claims nothing when the run %s', (_failure, change, problem) => {
+      const repo = changeWithRunner(change);
 
       const result = verifyChange({ ...repo, runner: passingRunner(repo) });
 
       expect(result).toMatchObject({
         status: 'passed',
-        mistakeCases: { problem: matching.stringMatching(problem), cases: [] },
+        mistakes: { problem: matching.stringMatching(problem), report: null, cases: [] },
       });
     });
   },

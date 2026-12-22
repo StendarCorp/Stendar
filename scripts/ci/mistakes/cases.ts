@@ -19,12 +19,14 @@ const registrySchema = Schema.Struct({ cases: Schema.Array(mistakeCaseSchema) })
 
 export type MistakeCase = typeof mistakeCaseSchema.Type;
 
-type SelectionTrigger = 'implementation' | 'test' | 'case' | 'runner';
+const selectionTriggers = ['implementation', 'test', 'case', 'runner'] as const;
 
-export interface SelectedCase {
-  readonly mistake: MistakeCase;
-  readonly selectedBy: readonly SelectionTrigger[];
-}
+export const selectedCaseSchema = Schema.Struct({
+  ...mistakeCaseSchema.fields,
+  selectedBy: Schema.Array(Schema.Literals(selectionTriggers)),
+});
+
+export type SelectedCase = typeof selectedCaseSchema.Type;
 
 export function decodeCases(json: string): readonly MistakeCase[] {
   const { cases } = Schema.decodeUnknownSync(registrySchema, { onExcessProperty: 'error' })(
@@ -58,16 +60,14 @@ export function selectCases({
   const paths = new Set(changed);
   const runnerChanged = runnerFiles.some((file) => paths.has(file));
   return cases.flatMap((mistake): SelectedCase[] => {
-    const holds: Readonly<Record<SelectionTrigger, boolean>> = {
+    const holds: Readonly<Record<(typeof selectionTriggers)[number], boolean>> = {
       implementation: paths.has(mistake.implementation),
       test: paths.has(mistake.assertion.file),
       case: !earlier.some((known) => isDeepStrictEqual(known, mistake)),
       runner: runnerChanged,
     };
-    const selectedBy = (['implementation', 'test', 'case', 'runner'] as const).filter(
-      (trigger) => holds[trigger],
-    );
-    return selectedBy.length > 0 ? [{ mistake, selectedBy }] : [];
+    const selectedBy = selectionTriggers.filter((trigger) => holds[trigger]);
+    return selectedBy.length > 0 ? [{ ...mistake, selectedBy }] : [];
   });
 }
 

@@ -1,7 +1,6 @@
 import { execFileSync, spawnSync } from 'node:child_process';
 import type { SpawnSyncReturns, StdioOptions } from 'node:child_process';
 import {
-  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -31,9 +30,9 @@ import { selectChangeIntegration } from './exchange-integration.ts';
 export { integrationSelection, selectIntegrationFiles } from './exchange-integration.ts';
 import { changedFiles, packageGraph, selectCiScope, turboArguments } from './select-scope.ts';
 import { ownerRecord, removeStaleCheckouts, withoutImplicitInstall } from './run-static-checks.ts';
-import { registryPath } from './mistakes/cases.ts';
 import { fieldOf } from './unknown-fields.ts';
 import { frozenInstall, runLogged } from './logged-run.ts';
+import { reportMistakes, type MistakeSummary } from './mistakes/report.ts';
 
 export interface StepResult {
   readonly status: number | null;
@@ -74,27 +73,6 @@ interface IntegrationInput extends StepInput {
   readonly files: string[];
 }
 
-interface MistakeCasesInput extends BaseStepInput {
-  readonly head: string;
-  readonly merged: string;
-}
-
-const mistakeReportSchema = Schema.Struct({
-  cases: Schema.Array(
-    Schema.Struct({
-      id: Schema.String,
-      outcome: Schema.Literals(['caught', 'survived', 'inconclusive']),
-      detail: Schema.String,
-    }),
-  ),
-});
-
-export interface MistakeCasesResult {
-  readonly problem: string | null;
-  readonly cases: (typeof mistakeReportSchema.Type)['cases'];
-  readonly report: string | null;
-}
-
 interface FeatureVerificationInput {
   readonly cwd: string;
   readonly base: string;
@@ -120,7 +98,6 @@ export interface ChangeEvidence {
   integration: string | null;
   staticChecks: string | null;
   fixProof: string | null;
-  mistakeCases: string | null;
 }
 
 export interface ChangeResult {
@@ -131,10 +108,10 @@ export interface ChangeResult {
   integrationFiles: readonly string[] | null;
   fixProof: FixProof | null;
   reviewFixProof: ReturnType<typeof reviewFixProof>;
-  mistakeCases: Omit<MistakeCasesResult, 'report'> | null;
   status: 'failed' | 'passed' | 'skipped';
   reason: string;
   evidence: ChangeEvidence;
+  mistakes: MistakeSummary | null;
   failure?: string;
 }
 
@@ -160,7 +137,6 @@ export interface VerifyChangeOptions {
   readonly logErrorNamesRunner?: Step<StepInput, LoggedStepResult> | undefined;
   readonly integrationRunner?: Step<IntegrationInput, LoggedStepResult> | undefined;
   readonly fixProofRunner?: Step<ProveFixInput, FixProof> | undefined;
-  readonly mistakeCasesRunner?: Step<MistakeCasesInput, MistakeCasesResult> | undefined;
   readonly evidenceParent?: string | undefined;
 }
 
@@ -429,42 +405,6 @@ export function runIntegration({
   });
 }
 
-export function runMistakeCases({
-  cwd,
-  base,
-  head,
-  merged,
-  evidenceDirectory,
-}: MistakeCasesInput): MistakeCasesResult {
-  if (!existsSync(join(cwd, registryPath))) return { problem: null, cases: [], report: null };
-  const directory = join(evidenceDirectory, 'mistake-cases');
-  const report = join(directory, 'report.json');
-  const log = join(evidenceDirectory, 'mistake-cases.log');
-  const { status } = runLogged({
-    log,
-    run: (descriptor) =>
-      spawnSync(
-        process.execPath,
-        [join(cwd, 'scripts/ci/mistakes/run.ts'), base, head, merged, directory],
-        { cwd, env: withoutImplicitInstall(), stdio: ['ignore', descriptor, descriptor] },
-      ),
-  });
-  const unread = (why: string): MistakeCasesResult => ({
-    problem: `${why}; read ${log}`,
-    cases: [],
-    report: null,
-  });
-  if (status !== 0) return unread(`the mistake cases exited ${status}`);
-  try {
-    const { cases } = Schema.decodeUnknownSync(mistakeReportSchema)(
-      JSON.parse(readFileSync(report, 'utf8')),
-    );
-    return { problem: null, cases, report };
-  } catch {
-    return unread('the mistake cases left no readable report');
-  }
-}
-
 function gitIn(directory: string, ...args: string[]): string {
   return execFileSync('git', args, {
     cwd: directory,
@@ -538,7 +478,6 @@ export function verifyChange(options: VerifyChangeOptions): ChangeResult {
     logErrorNamesRunner = runLogErrorNamesCheck,
     integrationRunner = runIntegration,
     fixProofRunner = proveFix,
-    mistakeCasesRunner = runMistakeCases,
     evidenceParent: requestedEvidenceParent = process.env.STENDAR_VERIFY_EVIDENCE_DIR ??
       join(process.env.XDG_STATE_HOME ?? join(homedir(), '.local/state'), 'stendar-verifier'),
   } = options;
@@ -551,7 +490,6 @@ export function verifyChange(options: VerifyChangeOptions): ChangeResult {
     integrationFiles: null,
     fixProof: null,
     reviewFixProof: null,
-    mistakeCases: null,
     status: 'failed',
     reason: 'invalid-comparison',
     evidence: {
@@ -569,8 +507,8 @@ export function verifyChange(options: VerifyChangeOptions): ChangeResult {
       integration: null,
       staticChecks: null,
       fixProof: null,
-      mistakeCases: null,
     },
+    mistakes: null,
   };
   const git = (...args: string[]): string => gitIn(cwd, ...args);
   let scratch: string | null = null;
@@ -811,15 +749,13 @@ export function verifyChange(options: VerifyChangeOptions): ChangeResult {
           }),
         );
       }
-      const { report: mistakeReport, ...mistakeCases } = mistakeCasesRunner({
+      result.mistakes = reportMistakes({
         cwd: tree,
         base: result.base,
         head: result.head,
         merged: result.merged,
         evidenceDirectory,
       });
-      result.evidence.mistakeCases = mistakeReport;
-      result.mistakeCases = mistakeCases;
       const existingEvidence = new Set(readdirSync(evidenceParent));
       result.reason = 'verifier-failed';
       const execution = runner({ cwd: tree, evidenceParent });

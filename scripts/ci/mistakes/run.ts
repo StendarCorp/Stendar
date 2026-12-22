@@ -1,4 +1,4 @@
-import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import {
   closeSync,
@@ -18,7 +18,7 @@ import { posixCommand } from '../../../control/src/contracts/shell-words.ts';
 import { childExit, stopChild } from '../../../control/src/resources/process-signal.ts';
 import { enumerateWorkspacePackages } from '../../open-source/check-readiness-classifications.ts';
 import { buildTree, installTree, owningWorkspace, type TreeStep } from '../prove-fix.ts';
-import { ownerRecord, removeStaleCheckouts, withoutImplicitInstall } from '../run-static-checks.ts';
+import { ownerRecord, removeStaleCheckouts } from '../run-static-checks.ts';
 import { createTypeScriptImportResolver } from '../typescript-import-resolver.ts';
 import {
   applyEdit,
@@ -30,62 +30,83 @@ import {
   type SelectedCase,
 } from './cases.ts';
 import {
-  controlProblem,
-  inconclusive,
-  judgeEdited,
-  judgeRestored,
+  phaseProblem,
   testOutcome,
   testReportSchema,
-  type Judgment,
   type Observation,
   type Phase,
+  type RunRecord,
 } from './judge.ts';
+import {
+  mistakeReportSchema,
+  testEnvironment,
+  type Comparison,
+  type MistakeReport,
+} from './report.ts';
 import { reportVariable, treeVariable } from './reporter.ts';
 
 const runnerEntries = ['scripts/ci/mistakes/run.ts', 'scripts/ci/mistakes/reporter.ts'];
 const reporter = join(import.meta.dirname, 'reporter.ts');
 const evidenceName = 'mistake-cases';
 
-type RunRecord = ReturnType<typeof testOutcome> & {
-  readonly milliseconds: number;
-  readonly report: string;
-};
-
-interface CaseReport extends Judgment {
-  readonly id: string;
-  readonly selectedBy: SelectedCase['selectedBy'];
-  readonly implementation: string;
-  readonly edit: MistakeCase['edit'];
-  readonly command: string | null;
-  readonly assertion: MistakeCase['assertion'];
-  readonly difference: MistakeCase['difference'];
-  readonly unaffected: MistakeCase['unaffected'];
-  readonly runs: Readonly<Partial<Record<Phase, RunRecord>>>;
-}
-
-export interface MistakeReport {
-  readonly base: string;
-  readonly head: string;
-  readonly merged: string;
-  readonly setupMilliseconds: number;
-  readonly checkoutRemoved: boolean;
-  readonly cases: readonly CaseReport[];
-}
-
-const git = (cwd: string, ...args: string[]): string =>
+const git = (
+  cwd: string,
+  args: readonly string[],
+  { input, index }: { readonly input?: string; readonly index?: string } = {},
+): string =>
   execFileSync('git', ['-c', 'core.hooksPath=/dev/null', ...args], {
     cwd,
+    input,
+    env: { ...testEnvironment(), ...(index === undefined ? {} : { GIT_INDEX_FILE: index }) },
     encoding: 'utf8',
     maxBuffer: 64 * 1024 * 1024,
-    stdio: ['ignore', 'pipe', 'pipe'],
+    stdio: ['pipe', 'pipe', 'pipe'],
   });
 
 const listed = (output: string): string[] => output.split('\0').filter(Boolean);
 
 const registryAt = (cwd: string, commit: string): string =>
-  listed(git(cwd, 'ls-tree', '-z', '--name-only', commit, '--', registryPath)).length === 0
+  git(cwd, ['ls-tree', commit, '--', registryPath]) === ''
     ? '{"cases":[]}'
-    : git(cwd, 'show', `${commit}:${registryPath}`);
+    : git(cwd, ['show', `${commit}:${registryPath}`]);
+
+function mistakenCommit(
+  tree: string,
+  merged: string,
+  index: string,
+  { implementation, edit }: MistakeCase,
+): string {
+  const [entry = ''] = listed(git(tree, ['ls-tree', '-z', merged, '--', implementation]));
+  const [, mode, blob] = /^(100644|100755) blob ([a-f0-9]+)\t/u.exec(entry) ?? [];
+  if (mode === undefined || blob === undefined)
+    throw new Error(`${implementation} is not a regular file in the commit under test`);
+  const mistaken = applyEdit(git(tree, ['cat-file', 'blob', blob]), edit);
+  if (mistaken === null)
+    throw new Error(`the edit does not apply exactly once to ${implementation}`);
+  const written = git(tree, ['hash-object', '-w', '--stdin'], { input: mistaken }).trim();
+  git(tree, ['read-tree', merged], { index });
+  git(tree, ['update-index', '--cacheinfo', `${mode},${written},${implementation}`], { index });
+  return git(tree, [
+    '-c',
+    'user.name=verify-change',
+    '-c',
+    'user.email=verify-change@localhost',
+    'commit-tree',
+    '--no-gpg-sign',
+    '-p',
+    merged,
+    '-m',
+    'Registered mistake',
+    git(tree, ['write-tree'], { index }).trim(),
+  ]).trim();
+}
+
+function requireCheckoutAt(tree: string, commit: string): void {
+  const [changed] = listed(git(tree, ['status', '--porcelain=v1', '-z']));
+  if (changed !== undefined) throw new Error(`the isolated checkout is not clean: ${changed}`);
+  if (git(tree, ['rev-parse', 'HEAD']).trim() !== commit)
+    throw new Error('the isolated checkout is on another commit');
+}
 
 function runnerFiles(repoRoot: string): string[] {
   const resolver = createTypeScriptImportResolver({ repoRoot });
@@ -156,7 +177,7 @@ async function observe({
   try {
     const child = spawn('corepack', [...command.args], {
       cwd: command.directory,
-      env: { ...withoutImplicitInstall(), [reportVariable]: report, [treeVariable]: tree },
+      env: { ...testEnvironment(), [reportVariable]: report, [treeVariable]: tree },
       stdio: ['ignore', descriptor, descriptor],
       detached: true,
     });
@@ -184,39 +205,33 @@ async function observe({
   }
 }
 
-const treeProblem = (tree: string): string | undefined => {
-  const status = git(tree, 'status', '--porcelain=v1', '-z');
-  return status === '' ? undefined : `the isolated checkout is not clean: ${listed(status)[0]}`;
-};
+type Judgment = MistakeReport['cases'][number]['judgment'];
+type Runs = Partial<Record<Phase, RunRecord>>;
 
-const describeCase = ({ mistake, selectedBy }: SelectedCase) => {
-  const { id, implementation, edit, assertion, difference, unaffected } = mistake;
-  return { id, selectedBy, implementation, edit, assertion, difference, unaffected };
-};
+const inconclusive = (cause: unknown, runs: Runs): Judgment => ({
+  outcome: 'inconclusive',
+  detail: cause instanceof Error ? cause.message : String(cause),
+  runs,
+});
 
-const failureOf = (cause: unknown): Judgment =>
-  inconclusive(cause instanceof Error ? cause.message : String(cause));
-
-async function judgeInTree({
+async function judgeMistake({
   tree,
   directory,
+  merged,
   mistake,
   command,
-  runs,
 }: {
   readonly tree: string;
   readonly directory: string;
+  readonly merged: string;
   readonly mistake: MistakeCase;
   readonly command: TestCommand;
-  readonly runs: Partial<Record<Phase, RunRecord>>;
-}): Promise<Judgment> {
-  const { id, implementation, edit, assertion } = mistake;
-  const path = join(tree, implementation);
-  const original = existsSync(path) ? readFileSync(path, 'utf8') : '';
-  const mistaken = applyEdit(original, edit);
-  if (mistaken === null)
-    return inconclusive(`the edit does not apply exactly once to ${implementation}`);
-  const observed = async (phase: Phase): Promise<Observation> => {
+}): Promise<unknown> {
+  const { id, implementation, assertion } = mistake;
+  const runs: Runs = {};
+  const run = async (phase: Phase, commit: string): Promise<void> => {
+    git(tree, ['checkout', '--quiet', '--detach', commit]);
+    requireCheckoutAt(tree, commit);
     const report = join(directory, `${id}-${phase}.json`);
     const started = performance.now();
     const observation = await observe({
@@ -228,79 +243,53 @@ async function judgeInTree({
     });
     runs[phase] = {
       ...testOutcome(observation, assertion),
+      commit,
+      implementation: git(tree, ['hash-object', '--', implementation]).trim(),
       milliseconds: Math.round(performance.now() - started),
       report,
     };
-    return observation;
+    requireCheckoutAt(tree, commit);
+    const problem = phaseProblem(phase, observation, mistake);
+    if (problem !== undefined) throw new Error(problem);
   };
-  const dirtyBefore = treeProblem(tree);
-  if (dirtyBefore !== undefined) return inconclusive(dirtyBefore);
-  const clean = await observed('clean');
-  const problem = controlProblem('clean', clean, mistake);
-  if (problem !== undefined) return inconclusive(problem);
-  let edited: Observation;
   try {
-    writeFileSync(path, mistaken);
-    edited = await observed('edited');
-  } finally {
-    writeFileSync(path, original);
+    const mistaken = mistakenCommit(tree, merged, join(directory, `${id}.index`), mistake);
+    await run('clean', merged);
+    await run('edited', mistaken);
+    await run('restored', merged);
+  } catch (cause) {
+    return inconclusive(cause, runs);
   }
-  const dirtyAfter = treeProblem(tree);
-  if (dirtyAfter !== undefined) return inconclusive(dirtyAfter);
-  const judged = judgeEdited(mistake, { clean, edited });
-  if (judged.outcome === 'inconclusive') return judged;
-  const restored = await observed('restored');
-  return judgeRestored(mistake, { clean, restored }, judged);
+  return runs.edited?.outcome === 'passed'
+    ? { outcome: 'survived', detail: 'the named test passes with the mistake in place', runs }
+    : {
+        outcome: 'caught',
+        detail: 'the named test fails with exactly the registered difference',
+        runs,
+      };
 }
 
-async function runCase({
-  tree,
-  directory,
-  selected: { mistake, selectedBy },
-}: {
-  readonly tree: string;
-  readonly directory: string;
-  readonly selected: SelectedCase;
-}): Promise<CaseReport> {
-  const command = testCommand(tree, mistake);
-  const runs: Partial<Record<Phase, RunRecord>> = {};
-  const judgment = command
-    ? await judgeInTree({ tree, directory, mistake, command, runs }).catch(failureOf)
-    : inconclusive('the edit is in another package than the test, which loads the built copy');
-  return {
-    ...describeCase({ mistake, selectedBy }),
-    ...judgment,
-    command: command?.shown ?? null,
-    runs,
-  };
-}
-
-export async function runMistakeCases({
+export async function judgeMistakes({
   cwd,
-  base,
-  head,
-  merged,
   directory,
   install = installTree,
   build = buildTree(cwd),
-}: {
+  ...comparison
+}: Comparison & {
   readonly cwd: string;
-  readonly base: string;
-  readonly head: string;
-  readonly merged: string;
   readonly directory: string;
   readonly install?: TreeStep | undefined;
   readonly build?: TreeStep | undefined;
 }): Promise<MistakeReport> {
+  const { base, merged } = comparison;
+  const changed = git(cwd, ['diff', '--no-renames', '--name-only', '-z', base, merged, '--']);
   const selected = selectCases({
     cases: decodeCases(registryAt(cwd, merged)),
     earlier: earlierCases(registryAt(cwd, base)),
-    changed: listed(git(cwd, 'diff', '--no-renames', '--name-only', '-z', base, merged, '--')),
+    changed: listed(changed),
     runnerFiles: runnerFiles(cwd),
   });
-  const comparison = { base, head, merged };
-  if (selected.length === 0)
-    return { ...comparison, setupMilliseconds: 0, checkoutRemoved: true, cases: [] };
+  if (selected.length === 0) return { ...comparison, setupMilliseconds: 0, cases: [] };
   const evidenceParent = dirname(dirname(directory));
   removeStaleCheckouts(
     cwd,
@@ -312,8 +301,8 @@ export async function runMistakeCases({
   writeFileSync(join(directory, 'owner'), ownerRecord(), { mode: 0o600 });
   const checkout = join(directory, 'checkout');
   const started = performance.now();
+  git(cwd, ['worktree', 'add', '--detach', '--quiet', checkout, merged]);
   const setup = (): string => {
-    git(cwd, 'worktree', 'add', '--detach', '--quiet', checkout, merged);
     const tree = realpathSync(checkout);
     const log = join(directory, 'setup.log');
     if (install({ tree, log }).status !== 0)
@@ -322,18 +311,28 @@ export async function runMistakeCases({
       throw new Error('the workspace build failed in the isolated checkout');
     return tree;
   };
-  const cases: CaseReport[] = [];
+  const judged = async (tree: string, mistake: SelectedCase) => {
+    const command = testCommand(tree, mistake);
+    const judgment = command
+      ? await judgeMistake({ tree, directory, merged, mistake, command })
+      : inconclusive(
+          'the edit is in another package than the test, which loads the built copy',
+          {},
+        );
+    return { ...mistake, command: command?.shown ?? null, judgment };
+  };
+  const cases: unknown[] = [];
   let setupMilliseconds = 0;
   try {
     const tree = setup();
     setupMilliseconds = Math.round(performance.now() - started);
-    for (const each of selected) cases.push(await runCase({ tree, directory, selected: each }));
+    for (const mistake of selected) cases.push(await judged(tree, mistake));
   } catch (cause) {
-    for (const each of selected.slice(cases.length))
-      cases.push({ ...describeCase(each), ...failureOf(cause), command: null, runs: {} });
+    for (const mistake of selected.slice(cases.length))
+      cases.push({ ...mistake, command: null, judgment: inconclusive(cause, {}) });
   }
-  const removal = spawnSync('git', ['worktree', 'remove', '--force', checkout], { cwd });
-  return { ...comparison, setupMilliseconds, checkoutRemoved: removal.status === 0, cases };
+  git(cwd, ['worktree', 'remove', '--force', checkout]);
+  return Schema.decodeUnknownSync(mistakeReportSchema)({ ...comparison, setupMilliseconds, cases });
 }
 
 if (import.meta.main) {
@@ -341,7 +340,7 @@ if (import.meta.main) {
   if (base === undefined || head === undefined || merged === undefined || directory === undefined)
     throw new Error('Expected a base, a head, a merged commit and an evidence directory');
   mkdirSync(directory, { recursive: true, mode: 0o700 });
-  const report = await runMistakeCases({
+  const report = await judgeMistakes({
     cwd: process.cwd(),
     base,
     head,

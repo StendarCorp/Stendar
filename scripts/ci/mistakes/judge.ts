@@ -2,27 +2,27 @@ import { Schema } from 'effect';
 
 import type { MistakeCase } from './cases.ts';
 
+const failureSchema = Schema.Struct({
+  name: Schema.NullOr(Schema.String),
+  message: Schema.String,
+  expected: Schema.NullOr(Schema.String),
+  actual: Schema.NullOr(Schema.String),
+});
+
 export const testReportSchema = Schema.Struct({
+  reason: Schema.Literals(['passed', 'failed', 'interrupted']),
   tests: Schema.Array(
     Schema.Struct({
       file: Schema.String,
       test: Schema.String,
       state: Schema.Literals(['passed', 'failed', 'skipped', 'pending']),
-      failures: Schema.Array(
-        Schema.Struct({
-          name: Schema.NullOr(Schema.String),
-          message: Schema.String,
-          expected: Schema.NullOr(Schema.String),
-          actual: Schema.NullOr(Schema.String),
-        }),
-      ),
+      failures: Schema.Array(failureSchema),
     }),
   ),
   errors: Schema.Array(Schema.String),
 });
 
 export type TestReport = typeof testReportSchema.Type;
-type ObservedTest = TestReport['tests'][number];
 
 export type Observation =
   | { readonly kind: 'reported'; readonly exitCode: number | null; readonly report: TestReport }
@@ -31,34 +31,62 @@ export type Observation =
 
 export type Phase = 'clean' | 'edited' | 'restored';
 
-export interface Judgment {
-  readonly outcome: 'caught' | 'survived' | 'inconclusive';
-  readonly detail: string;
-}
+type Named = Pick<MistakeCase, 'assertion' | 'difference' | 'unaffected'>;
 
-export const inconclusive = (detail: string): Judgment => ({ outcome: 'inconclusive', detail });
+const runOf = <const Outcome extends string>(outcomes: readonly [Outcome, ...Outcome[]]) =>
+  Schema.Struct({
+    commit: Schema.String,
+    implementation: Schema.String,
+    outcome: Schema.Literals(outcomes),
+    failures: Schema.Array(failureSchema),
+    milliseconds: Schema.Number,
+    report: Schema.String,
+  });
+const passedRun = runOf(['passed']);
+const anyRun = Schema.optionalKey(
+  runOf(['passed', 'assertion-failed', 'error', 'skipped', 'not-run', 'timed-out']),
+);
 
-const label = ({ file, test }: Pick<ObservedTest, 'file' | 'test'>): string => `${file} > ${test}`;
+export const judgmentSchema = Schema.Union([
+  Schema.Struct({
+    outcome: Schema.Literal('caught'),
+    detail: Schema.String,
+    runs: Schema.Struct({
+      clean: passedRun,
+      edited: runOf(['assertion-failed']),
+      restored: passedRun,
+    }),
+  }),
+  Schema.Struct({
+    outcome: Schema.Literal('survived'),
+    detail: Schema.String,
+    runs: Schema.Struct({ clean: passedRun, edited: passedRun, restored: passedRun }),
+  }),
+  Schema.Struct({
+    outcome: Schema.Literal('inconclusive'),
+    detail: Schema.String,
+    runs: Schema.Struct({ clean: anyRun, edited: anyRun, restored: anyRun }),
+  }),
+]);
 
-const named = ({ file, test }: MistakeCase['assertion']) => {
-  const wanted = label({ file, test });
-  return (entry: ObservedTest): boolean => label(entry) === wanted;
-};
+export type RunRecord = NonNullable<
+  Extract<typeof judgmentSchema.Type, { outcome: 'inconclusive' }>['runs']['clean']
+>;
+
+const entriesOf = (report: TestReport, { file }: MistakeCase['assertion'], test: string) =>
+  report.tests.filter((entry) => entry.file === file && entry.test === test);
 
 export function testOutcome(
   observation: Observation,
   assertion: MistakeCase['assertion'],
-): {
-  readonly outcome: 'passed' | 'assertion-failed' | 'error' | 'skipped' | 'not-run' | 'timed-out';
-  readonly failures: ObservedTest['failures'];
-} {
+  test = assertion.test,
+): Pick<RunRecord, 'outcome' | 'failures'> {
   if (observation.kind === 'timed-out') return { outcome: 'timed-out', failures: [] };
   if (observation.kind === 'no-report') return { outcome: 'not-run', failures: [] };
-  const matches = observation.report.tests.filter(named(assertion));
-  const entry = matches.length === 1 ? matches[0] : undefined;
-  if (!entry) return { outcome: 'not-run', failures: [] };
-  if (entry.state === 'passed') return { outcome: 'passed', failures: [] };
-  if (entry.state !== 'failed') return { outcome: 'skipped', failures: [] };
+  const entries = entriesOf(observation.report, assertion, test);
+  const entry = entries.length === 1 ? entries[0] : undefined;
+  if (!entry || entry.state === 'pending') return { outcome: 'not-run', failures: [] };
+  if (entry.state !== 'failed') return { outcome: entry.state, failures: [] };
   return {
     outcome: entry.failures.every(({ name }) => name === 'AssertionError')
       ? 'assertion-failed'
@@ -67,58 +95,13 @@ export function testOutcome(
   };
 }
 
-const interrupted = (phase: Phase, observation: Observation): string | undefined => {
-  if (observation.kind === 'timed-out')
-    return `the ${phase} run passed its ${observation.seconds} second budget`;
-  if (observation.kind === 'no-report')
-    return `the ${phase} run exited ${observation.exitCode} without a test report`;
-  const [error] = observation.report.errors;
-  return error === undefined ? undefined : `the ${phase} run failed outside a test: ${error}`;
-};
-
-export function controlProblem(
-  phase: Exclude<Phase, 'edited'>,
-  observation: Observation,
-  { assertion, unaffected }: Pick<MistakeCase, 'assertion' | 'unaffected'>,
-): string | undefined {
-  const interruption = interrupted(phase, observation);
-  if (interruption !== undefined || observation.kind !== 'reported') return interruption;
-  for (const test of [assertion.test, ...unaffected]) {
-    const { outcome } = testOutcome(observation, { file: assertion.file, test });
-    if (outcome !== 'passed') return `${test} is ${outcome} in the ${phase} run`;
-  }
-  const failed = observation.report.tests.find(({ state }) => state === 'failed');
-  if (failed) return `an unrelated test fails in the ${phase} run: ${label(failed)}`;
-  if (observation.exitCode !== 0)
-    return `the ${phase} run exited ${observation.exitCode} with every test passing`;
-  return undefined;
-}
-
-const statesBesides = (observation: Observation, assertion: MistakeCase['assertion']) =>
-  new Map(
-    observation.kind === 'reported'
-      ? observation.report.tests
-          .filter((entry) => !named(assertion)(entry))
-          .map((entry) => [label(entry), entry.state])
-      : [],
-  );
-
-const otherTestThatDiffers = (
-  left: Observation,
-  right: Observation,
-  assertion: MistakeCase['assertion'],
-): string | undefined => {
-  const before = statesBesides(left, assertion);
-  const after = statesBesides(right, assertion);
-  return [...new Set([...before.keys(), ...after.keys()])].find(
-    (key) => before.get(key) !== after.get(key),
-  );
-};
-
 const showsDifference = (
-  { expected, actual }: ObservedTest['failures'][number],
+  failures: RunRecord['failures'],
   difference: MistakeCase['difference'],
 ): boolean => {
+  const [failure, ...moreFailures] = failures;
+  if (!failure || moreFailures.length > 0) return false;
+  const { expected, actual } = failure;
   if (expected === null || actual === null) return false;
   const [before, after, ...more] = actual.split(difference.actual);
   return (
@@ -129,40 +112,31 @@ const showsDifference = (
   );
 };
 
-export function judgeEdited(
-  { assertion, difference }: Pick<MistakeCase, 'assertion' | 'difference'>,
-  { clean, edited }: { readonly clean: Observation; readonly edited: Observation },
-): Judgment {
-  const interruption = interrupted('edited', edited);
-  if (interruption !== undefined) return inconclusive(interruption);
-  const other = otherTestThatDiffers(clean, edited, assertion);
-  if (other !== undefined)
-    return inconclusive(`the edit also changes the outcome of another test: ${other}`);
-  const { outcome, failures } = testOutcome(edited, assertion);
-  if (outcome === 'passed')
-    return edited.kind === 'reported' && edited.exitCode === 0
-      ? { outcome: 'survived', detail: 'the named test passes with the mistake in place' }
-      : inconclusive('the edited run failed with every test passing');
-  const [failure, ...more] = failures;
-  if (outcome !== 'assertion-failed' || !failure || more.length > 0)
-    return inconclusive(`the named test is ${outcome} in the edited run`);
-  if (!showsDifference(failure, difference))
-    return inconclusive('the named test fails on a different assertion than the registered one');
-  return {
-    outcome: 'caught',
-    detail: 'the named test fails with exactly the registered difference',
-  };
-}
-
-export function judgeRestored(
-  mistake: Pick<MistakeCase, 'assertion' | 'unaffected'>,
-  { clean, restored }: { readonly clean: Observation; readonly restored: Observation },
-  judged: Judgment,
-): Judgment {
-  const problem = controlProblem('restored', restored, mistake);
-  if (problem !== undefined) return inconclusive(problem);
-  const other = otherTestThatDiffers(clean, restored, mistake.assertion);
-  return other === undefined
-    ? judged
-    : inconclusive(`the clean and restored runs disagree about ${other}`);
+export function phaseProblem(
+  phase: Phase,
+  observation: Observation,
+  { assertion, difference, unaffected }: Named,
+): string | undefined {
+  if (observation.kind === 'timed-out')
+    return `the ${phase} run passed its ${observation.seconds} second budget`;
+  if (observation.kind === 'no-report')
+    return `the ${phase} run exited ${observation.exitCode} without a test report`;
+  const { exitCode, report } = observation;
+  const [error] = report.errors;
+  if (error !== undefined) return `the ${phase} run failed outside a test: ${error}`;
+  const failed = report.tests.filter(({ state }) => state === 'failed');
+  const finished = failed.length > 0 ? ['failed', 1] : ['passed', 0];
+  if (report.reason !== finished[0] || exitCode !== finished[1])
+    return `the ${phase} run did not finish: Vitest reported ${report.reason} and exited ${exitCode}`;
+  for (const test of unaffected) {
+    const { outcome } = testOutcome(observation, assertion, test);
+    if (outcome !== 'passed') return `${test} is ${outcome} in the ${phase} run`;
+  }
+  const { outcome, failures } = testOutcome(observation, assertion);
+  if (outcome === 'passed') return undefined;
+  if (phase !== 'edited' || outcome !== 'assertion-failed')
+    return `${assertion.test} is ${outcome} in the ${phase} run`;
+  return showsDifference(failures, difference)
+    ? undefined
+    : `${assertion.test} fails on a different assertion than the registered one`;
 }

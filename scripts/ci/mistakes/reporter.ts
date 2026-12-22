@@ -14,12 +14,14 @@ export default class MistakeReporter implements Reporter {
   onTestRunEnd(
     modules: readonly TestModule[],
     unhandled: readonly { readonly message: string }[],
+    reason: TestReport['reason'],
   ): void {
     const output = process.env[reportVariable];
     const tree = process.env[treeVariable];
     if (output === undefined || tree === undefined)
       throw new Error(`Expected ${reportVariable} and ${treeVariable}`);
     const report: TestReport = {
+      reason,
       tests: modules.flatMap((module) =>
         [...module.children.allTests()].map((entry) => {
           const { state, errors } = entry.result();
