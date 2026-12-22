@@ -6,7 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import Database from 'better-sqlite3';
 import { Effect } from 'effect';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   LineagePostureMismatch,
   type LineagePosture,
@@ -18,21 +18,19 @@ import {
 } from '@stendar/control/lifecycle/assembly';
 import {
   monotonicEpoch,
+  StorageOpenError,
   StorageTransactionError,
   type TrustedClockResource,
 } from '@stendar/control/resources';
-import {
-  readProductDatabaseIdentity,
-  storedLineagePosture,
-} from '../../src/adapters/product-database-identity.js';
+import { isolatedChildEnvironment } from '../../../../tests/isolated-home.js';
 import {
   initializeFreshSqliteProductDatabase,
   openSqliteProductDatabase,
   type SqliteProductDatabaseResource,
 } from '../../src/adapters/sqlite-product-database.js';
-import { acquireSqliteStateDirectoryOccupancy } from '../../src/adapters/sqlite-state-occupancy.js';
 import {
   activateLifecycle,
+  sqliteLifecycleActivationStorage,
   type LifecycleActivationStorage,
 } from '../../src/composition/lifecycle-activation.js';
 
@@ -43,6 +41,7 @@ const suffixes = ['', '-wal', '-shm', '-journal'] as const;
 const roots: string[] = [];
 
 afterEach(() => {
+  vi.unstubAllEnvs();
   for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true });
 });
 
@@ -74,7 +73,7 @@ const filesWhileOpen = (write: (database: Database.Database) => void): DatabaseF
 
 const place = (databasePath: string, files: DatabaseFiles): void => {
   for (const [suffix, bytes] of Object.entries(files)) {
-    fs.writeFileSync(`${databasePath}${suffix}`, bytes, { mode: 0o600 });
+    fs.writeFileSync(`${databasePath}${suffix}`, bytes, { mode: 0o644 });
   }
 };
 
@@ -85,8 +84,9 @@ const everythingAbout = (stateDirectory: string) =>
     .sort()
     .map((name) => {
       const file = path.join(stateDirectory, name);
-      const { ino, uid, gid, mode, size, mtimeNs } = fs.lstatSync(file, { bigint: true });
-      return { name, ino, uid, gid, mode, size, mtimeNs, bytes: fs.readFileSync(file, 'base64') };
+      const { ino, uid, gid, mode, size, mtimeNs, ctimeNs } = fs.lstatSync(file, { bigint: true });
+      const bytes = fs.lstatSync(file).isFile() ? fs.readFileSync(file, 'base64') : null;
+      return { name, ino, uid, gid, mode, size, mtimeNs, ctimeNs, bytes };
     });
 
 const migrations = (resource: SqliteProductDatabaseResource): readonly MigrationDefinition[] =>
@@ -216,6 +216,98 @@ const unusable: Readonly<Record<string, () => DatabaseFiles>> = {
   },
 };
 
+const changeDatabase = (
+  databasePath: string,
+  change: (database: Database.Database) => void,
+): void => {
+  const database = new Database(databasePath);
+  try {
+    change(database);
+    database.pragma('wal_checkpoint(TRUNCATE)');
+  } finally {
+    database.close();
+  }
+};
+
+const databaseFile = ({ stateDirectory, productDatabasePath }: ReturnType<typeof temporaryState>) =>
+  everythingAbout(stateDirectory).filter(({ name }) => name === path.basename(productDatabasePath));
+
+const inspectedStates: Readonly<
+  Record<string, (state: ReturnType<typeof temporaryState>) => Promise<unknown>>
+> = {
+  'a database in use': async (state) => {
+    expect((await start(state, 'ordinary'))._tag).toBe('Success');
+  },
+  'a database whose first start never finished': ({ productDatabasePath }) =>
+    Effect.runPromise(
+      initializeFreshSqliteProductDatabase({
+        databasePath: productDatabasePath,
+        busyTimeoutMs: 100,
+      }),
+    ),
+};
+
+const replacements: Readonly<Record<string, (databasePath: string) => void>> = {
+  'another file takes its place': (databasePath) => {
+    const replacement = `${databasePath}.replacement`;
+    fs.copyFileSync(databasePath, replacement);
+    fs.renameSync(replacement, databasePath);
+  },
+  'its identity is written over': (databasePath) => {
+    const identity = Buffer.alloc(4);
+    identity.writeInt32BE(1_398_036_038);
+    const descriptor = fs.openSync(databasePath, 'r+');
+    fs.writeSync(descriptor, identity, 0, identity.length, 68);
+    fs.closeSync(descriptor);
+  },
+};
+
+const unknownCreations: Readonly<Record<string, (creatingPath: string) => void>> = {
+  'a file of someone else': (creatingPath) => {
+    fs.writeFileSync(creatingPath, 'not a database');
+  },
+  'a larger file': (creatingPath) => {
+    fs.writeFileSync(creatingPath, noise);
+  },
+  'a database with tables': (creatingPath) => {
+    fs.writeFileSync(creatingPath, closed()[''] ?? empty);
+  },
+  'an empty file that has another name': (creatingPath) => {
+    fs.writeFileSync(`${creatingPath}.other`, empty);
+    fs.linkSync(`${creatingPath}.other`, creatingPath);
+  },
+  'a directory': (creatingPath) => {
+    fs.mkdirSync(creatingPath);
+  },
+};
+
+const creationStoppedBefore = async (databasePath: string, stopAt: number | 'environment') => {
+  const child = spawn(
+    process.execPath,
+    [
+      '--import',
+      'tsx',
+      fileURLToPath(new URL('product-database-creation-crash-child.ts', import.meta.url)),
+      databasePath,
+      String(stopAt),
+    ],
+    { env: isolatedChildEnvironment(), stdio: ['pipe', 'pipe', 'ignore'] },
+  );
+  const exited = once(child, 'exit');
+  const reached: readonly unknown[] = await Promise.race([once(child.stdout, 'data'), exited]);
+  return {
+    step: String(reached[0]),
+    kill: async () => {
+      child.kill('SIGKILL');
+      await exited;
+    },
+    resume: async () => {
+      child.stdin.end('\n');
+      await exited;
+    },
+  };
+};
+
 describe('product database identity', () => {
   it.each(Object.entries(recognized))(
     'a start for another lineage is refused and changes no file beside %s',
@@ -264,73 +356,246 @@ describe('product database identity', () => {
     }
   });
 
-  it('refuses a database that takes the place of the one it identified, and records nothing in it', async () => {
-    const fixture = temporaryState();
-    expect((await start(fixture, 'verification_fixture'))._tag).toBe('Success');
+  it.each(['ordinary', 'verification_fixture'] as const)(
+    'refuses a verification database of the retired format to a start as %s, and leaves its bytes and permissions',
+    async (posture) => {
+      const state = temporaryState();
+      expect((await start(state, 'ordinary'))._tag).toBe('Success');
+      changeDatabase(state.productDatabasePath, (database) => {
+        database.exec(
+          "UPDATE stendar_lifecycle_lineage_posture SET posture = 'verification_fixture'",
+        );
+      });
+      fs.chmodSync(state.productDatabasePath, 0o644);
+      const before = databaseFile(state);
+
+      const result = await start(state, posture);
+
+      expect(failureOf(result)).toBeInstanceOf(LineagePostureMismatch);
+      expect(databaseFile(state)).toEqual(before);
+    },
+  );
+
+  it('reports damage past the identity before it changes the bytes or permissions of the database', async () => {
     const state = temporaryState();
     expect((await start(state, 'ordinary'))._tag).toBe('Success');
-    const recorded = (databasePath: string) => {
-      const database = new Database(databasePath, { readonly: true });
-      try {
-        return {
-          epochs: database.prepare('SELECT * FROM stendar_lifecycle_admission_epochs').all(),
-          lineage: database.prepare('SELECT * FROM stendar_lifecycle_lineage_posture').all(),
-          migrations: database.prepare('SELECT * FROM stendar_lifecycle_migration_history').all(),
-        };
-      } finally {
-        database.close();
-      }
-    };
-    const before = recorded(fixture.productDatabasePath);
+    changeDatabase(state.productDatabasePath, () => undefined);
+    const bytes = fs.readFileSync(state.productDatabasePath);
+    fs.writeFileSync(state.productDatabasePath, bytes.fill('x', 100, 4_096));
+    fs.chmodSync(state.productDatabasePath, 0o644);
+    const before = databaseFile(state);
 
-    const result = await start(state, 'ordinary', {
-      acquireOccupancy: acquireSqliteStateDirectoryOccupancy,
-      productDatabaseExists: fs.existsSync,
-      inspectLegacyLayout: () => Effect.succeed(false),
-      inspectLineagePosture: ({ productDatabasePath }) =>
-        Effect.sync(() => {
-          const posture = storedLineagePosture(productDatabasePath);
-          for (const suffix of suffixes) {
-            fs.rmSync(`${productDatabasePath}${suffix}`, { force: true });
-          }
-          place(productDatabasePath, filesAt(fixture.productDatabasePath));
-          return posture;
-        }),
-      initializeProductDatabase: initializeFreshSqliteProductDatabase,
-      openProductDatabase: openSqliteProductDatabase,
-    });
+    const result = await start(state, 'ordinary');
 
-    expect(failureOf(result)).toBeInstanceOf(LineagePostureMismatch);
-    expect(recorded(state.productDatabasePath)).toEqual(before);
+    expect(failureOf(result)).toMatchObject({ message: 'product database is damaged' });
+    expect(databaseFile(state)).toEqual(before);
   });
 
-  it.each(['after application_id', 'before journal_mode', 'after journal_mode', 'before close'])(
-    'knows the lineage of a database whose creation was killed %s, and starts it',
-    async (moment) => {
+  it.each(
+    Object.entries(inspectedStates).flatMap(([name, prepare]) =>
+      Object.entries(replacements).map(([change, replace]) => ({ name, prepare, change, replace })),
+    ),
+  )(
+    'refuses $name when $change after the inspection, and changes nothing it finds',
+    async ({ prepare, replace }) => {
       const state = temporaryState();
-      const child = spawn(
-        process.execPath,
-        [
-          '--import',
-          'tsx',
-          fileURLToPath(new URL('product-database-creation-crash-child.ts', import.meta.url)),
-          state.productDatabasePath,
-          moment,
-        ],
-        { stdio: ['pipe', 'pipe', 'inherit'] },
-      );
-      const exited = once(child, 'exit');
-      const reached: readonly unknown[] = await Promise.race([once(child.stdout, 'data'), exited]);
-      expect(reached.map(String)).toEqual(['reached']);
-      child.kill('SIGKILL');
-      expect(await exited).toEqual([null, 'SIGKILL']);
+      await prepare(state);
+      let found: ReturnType<typeof databaseFile> | undefined;
 
-      expect(readProductDatabaseIdentity(state.productDatabasePath)).toBe('verification_fixture');
-      const before = everythingAbout(state.stateDirectory);
-      expect(failureOf(await start(state, 'ordinary'))).toBeInstanceOf(LineagePostureMismatch);
-      expect(everythingAbout(state.stateDirectory)).toEqual(before);
-      expect((await start(state, 'verification_fixture'))._tag).toBe('Success');
+      const result = await start(state, 'ordinary', {
+        ...sqliteLifecycleActivationStorage,
+        inspectStoredState: (input) =>
+          Effect.tap(sqliteLifecycleActivationStorage.inspectStoredState(input), () =>
+            Effect.sync(() => {
+              replace(state.productDatabasePath);
+              found = databaseFile(state);
+            }),
+          ),
+      });
+
+      expect(failureOf(result)).toBeInstanceOf(StorageOpenError);
+      expect(databaseFile(state)).toEqual(found);
     },
-    60_000,
+  );
+
+  it('refuses a database whose log gives it another identity, and leaves its bytes and permissions', async () => {
+    const state = temporaryState();
+    place(
+      state.productDatabasePath,
+      filesWhileOpen((database) => {
+        database.pragma('journal_mode = WAL');
+        database.pragma('wal_checkpoint(TRUNCATE)');
+        database.pragma('application_id = 1398036038');
+      }),
+    );
+    const before = databaseFile(state);
+
+    const result = await start(state, 'ordinary');
+
+    expect(failureOf(result)).toBeInstanceOf(StorageOpenError);
+    expect(databaseFile(state)).toEqual(before);
+  });
+
+  it.each(Object.entries(replacements))(
+    'refuses a database when %s after SQLite read it and before it opens for writing',
+    async (_change, replace) => {
+      const state = temporaryState();
+      expect((await start(state, 'ordinary'))._tag).toBe('Success');
+      let found: Buffer | undefined;
+
+      const result = await Effect.runPromise(
+        Effect.scoped(
+          Effect.result(
+            openSqliteProductDatabase({
+              databasePath: state.productDatabasePath,
+              busyTimeoutMs: 100,
+              refusalFrom: () => {
+                replace(state.productDatabasePath);
+                found = fs.readFileSync(state.productDatabasePath);
+                return undefined;
+              },
+            }),
+          ),
+        ),
+      );
+
+      expect(result._tag).toBe('Failure');
+      expect(fs.readFileSync(state.productDatabasePath)).toEqual(found);
+    },
+  );
+
+  it('creates the database in one step, whichever step its process is killed before', async () => {
+    const killedBefore: string[] = [];
+    const bystanders = ['notes.txt', '.product.sqlite.0011223344556677.tmp', 'product.sqlite.old'];
+    for (let stopAt = 1; killedBefore.at(-1) !== 'created'; stopAt += 1) {
+      const state = temporaryState();
+      for (const name of bystanders) {
+        fs.writeFileSync(path.join(state.stateDirectory, name), `kept ${name}`);
+      }
+      const kept = () =>
+        everythingAbout(state.stateDirectory).filter(({ name }) => bystanders.includes(name));
+      const keptBefore = kept();
+      const creation = await creationStoppedBefore(state.productDatabasePath, stopAt);
+      await creation.kill();
+      killedBefore.push(creation.step);
+
+      if (fs.existsSync(state.productDatabasePath)) {
+        const page = fs.readFileSync(state.productDatabasePath);
+        expect(page.toString('latin1', 0, 16)).toBe('SQLite format 3\0');
+        expect(page.readUInt16BE(16)).toBe(page.length);
+        expect(page.readInt32BE(68)).toBe(1_398_036_038);
+        const before = everythingAbout(state.stateDirectory);
+        expect(failureOf(await start(state, 'ordinary'))).toBeInstanceOf(LineagePostureMismatch);
+        expect(everythingAbout(state.stateDirectory)).toEqual(before);
+      } else {
+        expect(killedBefore).not.toContain('rm');
+      }
+      expect((await start(state, 'verification_fixture'))._tag).toBe('Success');
+      expect(
+        everythingAbout(state.stateDirectory)
+          .map(({ name }) => name)
+          .filter((name) => !bystanders.includes(name)),
+      ).toEqual(['product.sqlite', 'product.sqlite-shm', 'product.sqlite-wal']);
+      expect(kept()).toEqual(keptBefore);
+    }
+    expect(killedBefore).toEqual([
+      'chmod',
+      'open',
+      'write',
+      'write',
+      'write',
+      'fchmod',
+      'fsync',
+      'close',
+      'link',
+      'rm',
+      'open',
+      'fsync',
+      'close',
+      'created',
+    ]);
+  }, 120_000);
+
+  it('creates in a process that is given no variable it has no use for', async () => {
+    vi.stubEnv('STENDAR_UNRELATED_SECRET', 'unrelated');
+
+    const { step } = await creationStoppedBefore(
+      temporaryState().productDatabasePath,
+      'environment',
+    );
+
+    expect(step.split('\n')).toContain('HOME');
+    expect(step.split('\n')).not.toContain('STENDAR_UNRELATED_SECRET');
+  }, 60_000);
+
+  it('keeps a database that appears while another is created, and puts nothing in its place', async () => {
+    const state = temporaryState();
+    const stepBeforeItIsPutInPlace = 9;
+    const creation = await creationStoppedBefore(
+      state.productDatabasePath,
+      stepBeforeItIsPutInPlace,
+    );
+    place(state.productDatabasePath, closed());
+    const before = databaseFile(state);
+
+    await creation.resume();
+
+    expect(creation.step).toBe('link');
+    expect(databaseFile(state)).toEqual(before);
+    expect(fs.readdirSync(state.stateDirectory)).toEqual(['product.sqlite']);
+  }, 60_000);
+
+  it('takes up a creation that another SQLite version or lineage left unfinished', async () => {
+    const source = temporaryState();
+    await Effect.runPromise(
+      initializeFreshSqliteProductDatabase({
+        databasePath: source.productDatabasePath,
+        busyTimeoutMs: 100,
+      }),
+    );
+    const page = fs.readFileSync(source.productDatabasePath);
+    page.writeInt32BE(page.readInt32BE(96) - 1, 96);
+    const state = temporaryState();
+    fs.writeFileSync(`${state.productDatabasePath}.creating`, page);
+
+    expect((await start(state, 'verification_fixture'))._tag).toBe('Success');
+
+    expect(fs.existsSync(`${state.productDatabasePath}.creating`)).toBe(false);
+  });
+
+  it.each(Object.entries(unknownCreations))(
+    'leaves %s where a creation is prepared, refuses to create beside it and names it',
+    async (_name, prepare) => {
+      const state = temporaryState();
+      const creatingPath = `${state.productDatabasePath}.creating`;
+      prepare(creatingPath);
+      const before = everythingAbout(state.stateDirectory);
+
+      const result = await start(state, 'ordinary');
+
+      expect(failureOf(result)).toMatchObject({
+        _tag: 'StorageInitializationError',
+        reason: 'already-exists',
+        path: creatingPath,
+      });
+      expect(everythingAbout(state.stateDirectory)).toEqual(before);
+    },
+  );
+
+  it.each(Object.entries(unknownCreations))(
+    'leaves %s where a creation is prepared, and starts an existing database beside it',
+    async (_name, prepare) => {
+      const state = temporaryState();
+      expect((await start(state, 'ordinary'))._tag).toBe('Success');
+      const creatingPath = `${state.productDatabasePath}.creating`;
+      prepare(creatingPath);
+      const creation = () =>
+        everythingAbout(state.stateDirectory).filter(({ name }) => name.endsWith('.creating'));
+      const before = creation();
+
+      expect((await start(state, 'ordinary'))._tag).toBe('Success');
+
+      expect(creation()).toEqual(before);
+    },
   );
 });

@@ -1,4 +1,13 @@
-import { closeSync, constants, existsSync, fstatSync, openSync, readSync } from 'node:fs';
+import {
+  closeSync,
+  constants,
+  existsSync,
+  fstatSync,
+  lstatSync,
+  openSync,
+  readSync,
+  type BigIntStats,
+} from 'node:fs';
 import path from 'node:path';
 import type { LineagePosture } from '@stendar/control/lifecycle';
 
@@ -7,7 +16,13 @@ export const productDatabaseApplicationIds = {
   verification_fixture: 1_398_036_038,
 } as const satisfies Record<LineagePosture, number>;
 
-export type ProductDatabaseIdentity = 'absent' | 'empty' | 'unrecognized' | LineagePosture;
+type ProductDatabaseIdentity = 'absent' | 'empty' | 'unreadable' | 'unrecognized' | LineagePosture;
+
+export interface InspectedProductDatabase {
+  readonly identity: ProductDatabaseIdentity;
+  readonly isUnchanged: () => boolean;
+  readonly release: () => void;
+}
 
 const sqliteHeader = {
   length: 100,
@@ -16,6 +31,12 @@ const sqliteHeader = {
 } as const;
 
 const legacyFileNames = ['audit.v1.jsonl', 'runtime-state.v1.sqlite'] as const;
+
+const absentDatabase: InspectedProductDatabase = {
+  identity: 'absent',
+  isUnchanged: () => false,
+  release: () => undefined,
+};
 
 const openForReading = (databasePath: string): number | undefined => {
   try {
@@ -37,45 +58,45 @@ const identityOf = (applicationId: number): ProductDatabaseIdentity => {
   }
 };
 
-export const readProductDatabaseIdentity = (databasePath: string): ProductDatabaseIdentity => {
+const readIdentity = (descriptor: number): ProductDatabaseIdentity => {
+  const header = Buffer.alloc(sqliteHeader.length);
+  const length = readSync(descriptor, header, 0, header.length, 0);
+  if (length === 0) return 'empty';
+  const isSqlite =
+    length === header.length &&
+    header.subarray(0, sqliteHeader.signature.length).equals(sqliteHeader.signature);
+  return isSqlite ? identityOf(header.readInt32BE(sqliteHeader.applicationIdOffset)) : 'unreadable';
+};
+
+const sameFile = (left: BigIntStats, right: BigIntStats | undefined): boolean =>
+  right !== undefined && left.dev === right.dev && left.ino === right.ino;
+
+export const inspectProductDatabase = (databasePath: string): InspectedProductDatabase => {
   const descriptor = openForReading(databasePath);
-  if (descriptor === undefined) return 'absent';
-  try {
-    if (!fstatSync(descriptor).isFile()) {
-      throw new Error('the product database is not a regular file');
-    }
-    const header = Buffer.alloc(sqliteHeader.length);
-    const length = readSync(descriptor, header, 0, header.length, 0);
-    if (length === 0) return 'empty';
-    if (
-      length < header.length ||
-      !header.subarray(0, sqliteHeader.signature.length).equals(sqliteHeader.signature)
-    ) {
-      throw new Error('the product database has no SQLite header');
-    }
-    return identityOf(header.readInt32BE(sqliteHeader.applicationIdOffset));
-  } finally {
+  if (descriptor === undefined) return absentDatabase;
+  let held = true;
+  const release = (): void => {
+    if (!held) return;
+    held = false;
     closeSync(descriptor);
+  };
+  try {
+    const inspected = fstatSync(descriptor, { bigint: true });
+    if (!inspected.isFile()) throw new Error('the product database is not a regular file');
+    const identity = readIdentity(descriptor);
+    return {
+      identity,
+      isUnchanged: () =>
+        held &&
+        sameFile(inspected, lstatSync(databasePath, { bigint: true, throwIfNoEntry: false })) &&
+        readIdentity(descriptor) === identity,
+      release,
+    };
+  } catch (cause) {
+    release();
+    throw cause;
   }
 };
 
-export const legacyLayoutPresent = (input: {
-  readonly stateDirectory: string;
-  readonly productDatabasePath: string;
-}): boolean =>
-  readProductDatabaseIdentity(input.productDatabasePath) === 'unrecognized' ||
-  legacyFileNames.some((name) => existsSync(path.join(input.stateDirectory, name)));
-
-export const storedLineagePosture = (databasePath: string): 'fresh' | LineagePosture => {
-  const identity = readProductDatabaseIdentity(databasePath);
-  switch (identity) {
-    case 'absent':
-    case 'empty':
-      return 'fresh';
-    case 'unrecognized':
-      throw new Error('the product database changed while the start inspected it');
-    case 'ordinary':
-    case 'verification_fixture':
-      return identity;
-  }
-};
+export const legacyFilesPresent = (stateDirectory: string): boolean =>
+  legacyFileNames.some((name) => existsSync(path.join(stateDirectory, name)));

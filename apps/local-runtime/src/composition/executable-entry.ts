@@ -6,7 +6,12 @@ import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { getSystemErrorMap } from 'node:util';
 import { Effect } from 'effect';
-import { LegacyStateLayout, SYSTEM_INSTALLATION } from '@stendar/control/lifecycle';
+import {
+  FRESH_ISOLATED_STATE_PROCEDURE,
+  LegacyStateLayout,
+  LineagePostureMismatch,
+  SYSTEM_INSTALLATION,
+} from '@stendar/control/lifecycle';
 import {
   LOG_ERROR_CODES,
   logErrorTag,
@@ -63,6 +68,9 @@ const failureTag = (cause: unknown): LogErrorTag => {
 
 const failureText = (cause: unknown): string => {
   if (cause instanceof LegacyStateLayout) return `${cause._tag} ${cause.freshStateProcedure}`;
+  if (cause instanceof LineagePostureMismatch) {
+    return `${cause._tag} ${FRESH_ISOLATED_STATE_PROCEDURE}`;
+  }
   const detail = failureDetail(cause);
   return [failureTag(cause), ...(detail === undefined ? [] : [detail])].join(' ');
 };

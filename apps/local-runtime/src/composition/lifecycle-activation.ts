@@ -1,5 +1,3 @@
-import fs from 'node:fs';
-import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { Effect } from 'effect';
 import type { Scope } from 'effect/Scope';
@@ -28,7 +26,8 @@ import {
   clearInstallationIdentityStaging,
   readInstallationIdentityGenerations,
   readInstallationIdentityStaging,
-  readLineagePosture,
+  lineagePostureSelectStatement,
+  parseLineagePosture,
   recordLineagePosture,
   refreshTrustedTimeOnContext,
   stageInstallationIdentityGeneration,
@@ -45,10 +44,12 @@ import {
   initializeFreshSqliteProductDatabase,
   openSqliteProductDatabase,
   type SqliteProductDatabaseResource,
+  type SqliteReadAccess,
 } from '../adapters/sqlite-product-database.js';
 import {
-  legacyLayoutPresent,
-  storedLineagePosture,
+  inspectProductDatabase,
+  legacyFilesPresent,
+  type InspectedProductDatabase,
 } from '../adapters/product-database-identity.js';
 import { acquireSqliteStateDirectoryOccupancy } from '../adapters/sqlite-state-occupancy.js';
 import type { InstallationIdentityGenerationStore } from './installation-identity.js';
@@ -69,46 +70,93 @@ export interface LifecycleActivationResult {
   readonly resource: SqliteProductDatabaseResource;
 }
 
+export interface StoredState {
+  readonly legacyFiles: boolean;
+  readonly database: InspectedProductDatabase;
+}
+
 export interface LifecycleActivationStorage {
   readonly acquireOccupancy: (input: {
     readonly stateDirectory: string;
     readonly busyTimeoutMs: number;
   }) => Effect.Effect<unknown, unknown, Scope>;
-  readonly productDatabaseExists: (databasePath: string) => boolean;
-  readonly inspectLegacyLayout: (input: {
+  readonly inspectStoredState: (input: {
     readonly stateDirectory: string;
     readonly productDatabasePath: string;
-  }) => Effect.Effect<boolean, OccupancyUnavailable>;
-  readonly inspectLineagePosture: (input: {
-    readonly productDatabasePath: string;
-  }) => Effect.Effect<'fresh' | LineagePosture, OccupancyUnavailable>;
+  }) => Effect.Effect<StoredState, OccupancyUnavailable, Scope>;
   readonly initializeProductDatabase: typeof initializeFreshSqliteProductDatabase;
   readonly openProductDatabase: typeof openSqliteProductDatabase;
 }
 
-const sqliteLifecycleActivationStorage: LifecycleActivationStorage = {
+export const sqliteLifecycleActivationStorage: LifecycleActivationStorage = {
   acquireOccupancy: acquireSqliteStateDirectoryOccupancy,
-  productDatabaseExists: fs.existsSync,
-  inspectLegacyLayout: (input) =>
-    Effect.try({
-      try: () => legacyLayoutPresent(input),
-      catch: (cause) =>
-        new OccupancyUnavailable({
-          stateDirectory: input.stateDirectory,
-          cause,
+  inspectStoredState: (input) =>
+    Effect.acquireRelease(
+      Effect.try({
+        try: () => ({
+          legacyFiles: legacyFilesPresent(input.stateDirectory),
+          database: inspectProductDatabase(input.productDatabasePath),
         }),
-    }),
-  inspectLineagePosture: (input) =>
-    Effect.try({
-      try: () => storedLineagePosture(input.productDatabasePath),
-      catch: (cause) =>
-        new OccupancyUnavailable({
-          stateDirectory: path.dirname(input.productDatabasePath),
-          cause,
-        }),
-    }),
+        catch: (cause) => new OccupancyUnavailable({ stateDirectory: input.stateDirectory, cause }),
+      }),
+      ({ database }) => Effect.sync(database.release),
+    ),
   initializeProductDatabase: initializeFreshSqliteProductDatabase,
   openProductDatabase: openSqliteProductDatabase,
+};
+
+const startRefusal = (
+  { legacyFiles, database }: StoredState,
+  {
+    stateDirectory,
+    requested,
+  }: { readonly stateDirectory: string; readonly requested: LineagePosture | undefined },
+): unknown => {
+  const legacyLayout = new LegacyStateLayout({
+    stateDirectory,
+    freshStateProcedure: FRESH_ISOLATED_STATE_PROCEDURE,
+  });
+  switch (database.identity) {
+    case 'unreadable':
+      return new OccupancyUnavailable({
+        stateDirectory,
+        cause: new Error('the product database has no SQLite header'),
+      });
+    case 'unrecognized':
+      return legacyLayout;
+    case 'absent':
+      return legacyFiles ? legacyLayout : undefined;
+    case 'empty':
+      return legacyFiles ? legacyLayout : new Error('product database is damaged');
+    case 'ordinary':
+    case 'verification_fixture':
+      if (legacyFiles) return legacyLayout;
+      return requested === undefined || requested === database.identity
+        ? undefined
+        : new LineagePostureMismatch({ stateDirectory, requested, recorded: database.identity });
+  }
+};
+
+const recordedLineagePosture = (stored: SqliteReadAccess): LineagePosture | null => {
+  const tableCount = stored.queryValue(
+    "SELECT COUNT(*) FROM sqlite_schema WHERE type = 'table' AND name = ?",
+    [lineagePostureTableName],
+  );
+  const row = tableCount === 1 ? stored.queryRows(lineagePostureSelectStatement)[0] : undefined;
+  return row === undefined ? null : parseLineagePosture(row.posture);
+};
+
+const recordRefusal = (
+  stored: SqliteReadAccess,
+  { stateDirectory, identity }: { readonly stateDirectory: string; readonly identity: unknown },
+): LineagePostureMismatch | undefined => {
+  const recorded = recordedLineagePosture(stored);
+  if (recorded === null || recorded === identity) return undefined;
+  return new LineagePostureMismatch({
+    stateDirectory,
+    requested: parseLineagePosture(identity),
+    recorded,
+  });
 };
 
 const payloadDefinesLineagePosture = (payload: unknown): boolean =>
@@ -145,20 +193,6 @@ const lineagePostureTablePresent = (
         ]);
       return count === 1;
     }),
-  );
-
-const recordedLineagePosture = (
-  resource: SqliteProductDatabaseResource,
-): Effect.Effect<LineagePosture | null, StorageTransactionError> =>
-  resource.read((context) =>
-    Effect.sync(() =>
-      readLineagePosture(context, {
-        access: {
-          queryRows: (transactionContext, sql, parameters) =>
-            resource.readTransaction(transactionContext).queryRows(sql, parameters),
-        },
-      }),
-    ),
   );
 
 const makePersistence = (resource: SqliteProductDatabaseResource) =>
@@ -269,109 +303,68 @@ export const activateLifecycle = (input: {
 }): Effect.Effect<LifecycleActivationResult, unknown, Scope> =>
   Effect.suspend(() => {
     const storage = input.storage ?? sqliteLifecycleActivationStorage;
-    const exchangeLifecycle = input.exchangeLifecycle;
-    const openProductState = Effect.flatMap(
-      storage.productDatabaseExists(input.productDatabasePath)
-        ? Effect.void
-        : storage.initializeProductDatabase({
-            databasePath: input.productDatabasePath,
-            busyTimeoutMs: input.busyTimeoutMs,
-            ...(exchangeLifecycle === undefined
-              ? {}
-              : { lineagePosture: exchangeLifecycle.lineagePosture }),
-          }),
-      () =>
-        Effect.flatMap(
-          storage.openProductDatabase({
-            databasePath: input.productDatabasePath,
-            busyTimeoutMs: input.busyTimeoutMs,
-          }),
-          (resource) => {
-            if (resource.kind !== 'healthy') {
-              return Effect.fail(new Error('product database is damaged'));
-            }
-            const definitions = input.migrationDefinitions(resource);
-            const persistence = makePersistence(resource);
-            const sequence = defineMigrationSequence(definitions);
-            const activate = Effect.flatMap(
-              applyMigrationSequence({
-                resource: { write: resource.migrationWrite },
-                persistence,
-                sequence,
-                authorization: input.authorizeMigrations(sequence),
-              }),
-              (migration) =>
-                finishActivation({
-                  resource,
-                  migration,
-                  clock: input.clock,
-                  mintInstanceId: input.mintInstanceId ?? randomUUID,
-                  exchangeLifecycle,
-                }),
-            );
-            if (exchangeLifecycle === undefined) return activate;
-            return Effect.gen(function* () {
-              const present = yield* lineagePostureTablePresent(resource);
-              if (!present && !definitions.some(migrationDefinesLineagePosture)) {
-                return yield* Effect.fail(
-                  new LineagePostureUnprepared({ factId: LINEAGE_POSTURE_FACT_ID }),
-                );
-              }
-              const recorded = present ? yield* recordedLineagePosture(resource) : null;
-              if (recorded !== null && recorded !== exchangeLifecycle.lineagePosture) {
-                return yield* Effect.fail(
-                  new LineagePostureMismatch({
-                    stateDirectory: input.stateDirectory,
-                    requested: exchangeLifecycle.lineagePosture,
-                    recorded,
-                  }),
-                );
-              }
-              return yield* activate;
-            });
-          },
-        ),
+    const { stateDirectory, productDatabasePath, busyTimeoutMs, exchangeLifecycle } = input;
+    const requested = exchangeLifecycle?.lineagePosture;
+    const admitStoredState = Effect.flatMap(
+      storage.inspectStoredState({ stateDirectory, productDatabasePath }),
+      (stored) => {
+        const refusal = startRefusal(stored, { stateDirectory, requested });
+        return refusal === undefined ? Effect.succeed(stored.database) : Effect.fail(refusal);
+      },
     );
-    return Effect.flatMap(
-      storage.acquireOccupancy({
-        stateDirectory: input.stateDirectory,
-        busyTimeoutMs: input.busyTimeoutMs,
+    const openProductState = (inspected: InspectedProductDatabase) =>
+      Effect.flatMap(
+        storage.openProductDatabase({
+          databasePath: productDatabasePath,
+          busyTimeoutMs,
+          inspected,
+          refusalFrom: (stored) =>
+            recordRefusal(stored, { stateDirectory, identity: inspected.identity }),
+        }),
+        (resource) => {
+          if (resource.kind !== 'healthy') {
+            return Effect.fail(new Error('product database is damaged'));
+          }
+          const definitions = input.migrationDefinitions(resource);
+          const persistence = makePersistence(resource);
+          const sequence = defineMigrationSequence(definitions);
+          const activate = Effect.flatMap(
+            applyMigrationSequence({
+              resource: { write: resource.migrationWrite },
+              persistence,
+              sequence,
+              authorization: input.authorizeMigrations(sequence),
+            }),
+            (migration) =>
+              finishActivation({
+                resource,
+                migration,
+                clock: input.clock,
+                mintInstanceId: input.mintInstanceId ?? randomUUID,
+                exchangeLifecycle,
+              }),
+          );
+          if (exchangeLifecycle === undefined) return activate;
+          return Effect.flatMap(lineagePostureTablePresent(resource), (present) =>
+            present || definitions.some(migrationDefinesLineagePosture)
+              ? activate
+              : Effect.fail(new LineagePostureUnprepared({ factId: LINEAGE_POSTURE_FACT_ID })),
+          );
+        },
+      );
+    const createProductState = Effect.andThen(
+      storage.initializeProductDatabase({
+        databasePath: productDatabasePath,
+        busyTimeoutMs,
+        ...(requested === undefined ? {} : { lineagePosture: requested }),
       }),
-      () =>
-        Effect.flatMap(
-          storage.inspectLegacyLayout({
-            stateDirectory: input.stateDirectory,
-            productDatabasePath: input.productDatabasePath,
-          }),
-          (legacyLayout) =>
-            legacyLayout
-              ? Effect.fail(
-                  new LegacyStateLayout({
-                    stateDirectory: input.stateDirectory,
-                    freshStateProcedure: FRESH_ISOLATED_STATE_PROCEDURE,
-                  }),
-                )
-              : Effect.flatMap(
-                  exchangeLifecycle === undefined
-                    ? Effect.void
-                    : Effect.flatMap(
-                        storage.inspectLineagePosture({
-                          productDatabasePath: input.productDatabasePath,
-                        }),
-                        (inspection) =>
-                          inspection !== 'fresh' && inspection !== exchangeLifecycle.lineagePosture
-                            ? Effect.fail(
-                                new LineagePostureMismatch({
-                                  stateDirectory: input.stateDirectory,
-                                  requested: exchangeLifecycle.lineagePosture,
-                                  recorded: inspection,
-                                }),
-                              )
-                            : Effect.void,
-                      ),
-                  () => openProductState,
-                ),
-        ),
+      Effect.flatMap(admitStoredState, openProductState),
+    );
+    return Effect.andThen(
+      storage.acquireOccupancy({ stateDirectory, busyTimeoutMs }),
+      Effect.flatMap(admitStoredState, (inspected) =>
+        inspected.identity === 'absent' ? createProductState : openProductState(inspected),
+      ),
     );
   });
 

@@ -449,7 +449,6 @@ export class StorageInitializationError extends Data.TaggedError('StorageInitial
   readonly path: string;
   readonly reason: 'already-exists' | 'open-failed';
   readonly cause?: unknown;
-  readonly cleanupFailures?: readonly unknown[];
 }> {}
 
 export class StorageTransactionError extends Data.TaggedError('StorageTransactionError')<{

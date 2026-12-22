@@ -38,6 +38,7 @@ import {
 import {
   activateLifecycle,
   observeLifecycleTime,
+  sqliteLifecycleActivationStorage,
 } from '../../src/composition/lifecycle-activation.js';
 import {
   initializeFreshSqliteProductDatabase,
@@ -239,6 +240,7 @@ describe('lifecycle activation', () => {
     const state = temporaryState();
     const events: string[] = [];
     const storage = {
+      ...sqliteLifecycleActivationStorage,
       acquireOccupancy: (input: {
         readonly stateDirectory: string;
         readonly busyTimeoutMs: number;
@@ -246,14 +248,6 @@ describe('lifecycle activation', () => {
         Effect.tap(acquireSqliteStateDirectoryOccupancy(input), () =>
           Effect.sync(() => events.push('occupancy')),
         ),
-      productDatabaseExists: (databasePath: string) => fs.existsSync(databasePath),
-      inspectLegacyLayout: () => Effect.succeed(false),
-      inspectLineagePosture: () =>
-        Effect.sync(() => {
-          events.push('posture');
-          return 'fresh' as const;
-        }),
-      initializeProductDatabase: initializeFreshSqliteProductDatabase,
       openProductDatabase: (input: {
         readonly databasePath: string;
         readonly busyTimeoutMs: number;
@@ -334,11 +328,7 @@ describe('lifecycle activation', () => {
     };
     const { pause, wait, resume } = operationPause();
     const storage = {
-      acquireOccupancy: acquireSqliteStateDirectoryOccupancy,
-      productDatabaseExists: fs.existsSync,
-      inspectLegacyLayout: () => Effect.succeed(false),
-      inspectLineagePosture: () => Effect.succeed('ordinary' as const),
-      initializeProductDatabase: initializeFreshSqliteProductDatabase,
+      ...sqliteLifecycleActivationStorage,
       openProductDatabase: ((input) =>
         Effect.map(openSqliteProductDatabase(input), (resource) =>
           resource.kind === 'healthy'
@@ -1302,14 +1292,6 @@ describe('lifecycle activation', () => {
         authorizeMigrations: authorizationFor,
         clock: clock(Date.parse('2026-09-21T00:00:00.000Z'), 1_000),
         mintInstanceId: () => 'm2-instance',
-        storage: {
-          acquireOccupancy: acquireSqliteStateDirectoryOccupancy,
-          productDatabaseExists: (databasePath: string) => fs.existsSync(databasePath),
-          inspectLegacyLayout: () => Effect.succeed(false),
-          inspectLineagePosture: () => Effect.die(new Error('lineage posture was inspected')),
-          initializeProductDatabase: initializeFreshSqliteProductDatabase,
-          openProductDatabase: openSqliteProductDatabase,
-        },
       }),
     );
     const database = new Database(state.productDatabasePath, { readonly: true });
@@ -1595,7 +1577,7 @@ describe('lifecycle activation', () => {
     ]);
   });
 
-  it('inspects lineage posture after legacy layout and does not open product state on mismatch', async () => {
+  it('inspects stored state after occupancy and does not open product state on mismatch', async () => {
     const state = temporaryState();
     const events: string[] = [];
     const result = await runScoped(
@@ -1613,16 +1595,17 @@ describe('lifecycle activation', () => {
               Effect.tap(acquireSqliteStateDirectoryOccupancy(input), () =>
                 Effect.sync(() => events.push('occupancy')),
               ),
-            productDatabaseExists: (databasePath: string) => fs.existsSync(databasePath),
-            inspectLegacyLayout: () =>
+            inspectStoredState: () =>
               Effect.sync(() => {
-                events.push('legacy');
-                return false;
-              }),
-            inspectLineagePosture: () =>
-              Effect.sync(() => {
-                events.push('posture');
-                return 'verification_fixture' as const;
+                events.push('inspection');
+                return {
+                  legacyFiles: false,
+                  database: {
+                    identity: 'verification_fixture',
+                    isUnchanged: () => true,
+                    release: () => undefined,
+                  },
+                };
               }),
             initializeProductDatabase: initializeFreshSqliteProductDatabase,
             openProductDatabase: (input) =>
@@ -1638,7 +1621,7 @@ describe('lifecycle activation', () => {
     if (result._tag === 'Failure') {
       expect(result.failure).toBeInstanceOf(LineagePostureMismatch);
     }
-    expect(events).toEqual(['occupancy', 'legacy', 'posture']);
+    expect(events).toEqual(['occupancy', 'inspection']);
     expect(fs.existsSync(state.productDatabasePath)).toBe(false);
   });
 

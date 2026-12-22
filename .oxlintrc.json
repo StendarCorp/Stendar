@@ -200,7 +200,7 @@
       }
     },
     {
-      "files": ["apps/local-runtime/src/adapters/product-database-identity.ts"],
+      "files": ["apps/local-runtime/src/adapters/**/product-database-identity.ts"],
       "rules": {
         "no-restricted-imports": [
           "error",
@@ -209,10 +209,12 @@
               {
                 "name": "node:fs",
                 "allowImportNames": [
+                  "BigIntStats",
                   "closeSync",
                   "constants",
                   "existsSync",
                   "fstatSync",
+                  "lstatSync",
                   "openSync",
                   "readSync"
                 ],

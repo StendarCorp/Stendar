@@ -60,6 +60,12 @@ const restrictOwnerFileIfPresent = (filePath: string, tightenMode: boolean): voi
   if (tightenMode) fs.chmodSync(filePath, ownerFileMode);
 };
 
+export const requireOwnedSqliteArtifacts = (databasePath: string): void => {
+  for (const artifactPath of sqliteArtifactPaths(databasePath)) {
+    restrictOwnerFileIfPresent(artifactPath, false);
+  }
+};
+
 export const restrictSqliteArtifacts = (databasePath: string): void => {
   for (const artifactPath of sqliteArtifactPaths(databasePath)) {
     restrictOwnerFileIfPresent(artifactPath, true);

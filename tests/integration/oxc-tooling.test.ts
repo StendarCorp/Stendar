@@ -989,6 +989,90 @@ describe('integration: web push encryption through root lint', () => {
   });
 });
 
+describe('integration: product database decision through root lint', () => {
+  const lintDecision = (source: string) =>
+    lintWorkspaceFixture({
+      parent: 'apps/local-runtime/src/adapters',
+      files: { 'product-database-identity.ts': source },
+    });
+
+  it.each([
+    [
+      'a function that changes a file',
+      "import { chmodSync } from 'node:fs';\nexport const decide = chmodSync;",
+    ],
+    [
+      'a function that changes a file, under another name',
+      "import { writeFileSync as readSync } from 'node:fs';\nexport const decide = readSync;",
+    ],
+    ['every file function', "import * as fs from 'node:fs';\nexport const decide = fs.readSync;"],
+    ['the default file module', "import fs from 'node:fs';\nexport const decide = fs.readSync;"],
+    [
+      'the file module without its prefix',
+      "import { readSync } from 'fs';\nexport const decide = readSync;",
+    ],
+    [
+      'the promise file module',
+      "import { open } from 'node:fs/promises';\nexport const decide = open;",
+    ],
+    [
+      'the SQLite connection',
+      "import { openSqliteConnection } from '../sqlite-connection.js';\nexport const decide = openSqliteConnection;",
+    ],
+    [
+      'the SQLite package',
+      "import Database from 'better-sqlite3-multiple-ciphers';\nexport const decide = Database;",
+    ],
+    [
+      'the SQLite of Node',
+      "import { DatabaseSync } from 'node:sqlite';\nexport const decide = DatabaseSync;",
+    ],
+    [
+      'the state file helper',
+      "import { createStateFileSync } from '@stendar/control/resources/state-file';\nexport const decide = createStateFileSync;",
+    ],
+    [
+      'a process that could do either',
+      "import { execFileSync } from 'node:child_process';\nexport const decide = execFileSync;",
+    ],
+  ])('rejects a decision module that imports %s', (_label, source) => {
+    const result = lintDecision(source);
+    expect(result.status, result.output).not.toBe(0);
+    expect(result.output).toContain('no-restricted-imports');
+  });
+
+  it.each([
+    [
+      'opens a file for writing',
+      "import { constants, openSync } from 'node:fs';\nexport const decide = (path: string) => openSync(path, constants.O_RDWR);",
+    ],
+    [
+      'loads the file module while it runs',
+      "export const decide = async () => (await import('node:fs')).writeFileSync;",
+    ],
+  ])('rejects a decision module that %s', (_label, source) => {
+    const result = lintDecision(source);
+    expect(result.status, result.output).not.toBe(0);
+    expect(result.output).toContain('file-write-policy');
+  });
+
+  it.each([
+    [
+      'the functions that only read a file',
+      "import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readSync } from 'node:fs';\nexport const decide = (path: string, bytes: Uint8Array) => {\n  const descriptor = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW);\n  readSync(descriptor, bytes);\n  const inspected = [existsSync(path), lstatSync(path), fstatSync(descriptor)];\n  closeSync(descriptor);\n  return inspected;\n};",
+    ],
+    ['path names', "import path from 'node:path';\nexport const decide = path.join;"],
+    [
+      'the lineage postures',
+      "import type { LineagePosture } from '@stendar/control/lifecycle';\nexport type Decision = LineagePosture;",
+    ],
+  ])('accepts a decision module that imports %s', (_label, source) => {
+    const result = lintDecision(source);
+    expect(result.status, result.output).toBe(0);
+    expect(result.output).not.toContain('no-restricted-imports');
+  });
+});
+
 describe('integration: CLI test listeners through root lint', () => {
   const listenerModule =
     "'../../../../apps/local-runtime/src/adapters/client-protocol-listener.js'";

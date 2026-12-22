@@ -1,17 +1,26 @@
-import { lstatSync, unlinkSync } from 'node:fs';
+import { lstatSync, readFileSync, unlinkSync } from 'node:fs';
 import path from 'node:path';
 import { Effect, Semaphore } from 'effect';
 import type { Scope } from 'effect/Scope';
 import { createStateFileSync } from '@stendar/control/resources/state-file';
 import {
   ownerFileMode,
+  requireOwnedSqliteArtifacts,
   restrictOwnerDirectory,
   restrictSqliteArtifacts,
   sqliteArtifactPaths,
 } from './owner-restricted-sqlite.js';
-import type { LineagePosture } from '@stendar/control/lifecycle';
-import { productDatabaseApplicationIds } from './product-database-identity.js';
-import { openSqliteConnection, type SqliteConnection } from './sqlite-connection.js';
+import { LINEAGE_POSTURES, type LineagePosture } from '@stendar/control/lifecycle';
+import {
+  inspectProductDatabase,
+  productDatabaseApplicationIds,
+  type InspectedProductDatabase,
+} from './product-database-identity.js';
+import {
+  openSqliteConnection,
+  type SqliteConnection,
+  type SqliteOpenOptions,
+} from './sqlite-connection.js';
 import {
   StorageInitializationError,
   StorageOpenError,
@@ -31,22 +40,10 @@ import {
 const synchronousNames = new Map<number, 'full'>([[2, 'full']]);
 const minimumBusyTimeoutMs = 1;
 const maximumBusyTimeoutMs = 60_000;
-const knownApplicationIds: ReadonlySet<number> = new Set(
-  Object.values(productDatabaseApplicationIds),
-);
+const sqliteVersionField = { start: 96, end: 100 } as const;
 
 const isEnoent = (cause: unknown): boolean =>
   cause instanceof Error && 'code' in cause && cause.code === 'ENOENT';
-
-const removePathIfPresent = (artifactPath: string): void => {
-  try {
-    unlinkSync(artifactPath);
-  } catch (cause) {
-    if (!isEnoent(cause)) {
-      throw cause;
-    }
-  }
-};
 
 const pathEntryExists = (artifactPath: string): boolean => {
   try {
@@ -60,24 +57,40 @@ const pathEntryExists = (artifactPath: string): boolean => {
   }
 };
 
-const removeCreatedDatabaseUnit = (
-  databasePath: string,
-  createdSidecarPaths: readonly string[],
-): unknown[] => {
+const productDatabasePage = (lineagePosture: LineagePosture): Buffer => {
+  const database = openSqliteConnection(':memory:');
   try {
-    removePathIfPresent(databasePath);
-  } catch (cause) {
-    return [cause];
+    database.pragma(`application_id = ${productDatabaseApplicationIds[lineagePosture]}`);
+    return database.serialize();
+  } finally {
+    database.close();
   }
-  const cleanupFailures: unknown[] = [];
-  for (const sidecarPath of createdSidecarPaths) {
-    try {
-      removePathIfPresent(sidecarPath);
-    } catch (cause) {
-      cleanupFailures.push(cause);
-    }
-  }
-  return cleanupFailures;
+};
+
+const startsProductDatabasePage = (filePath: string, size: bigint): boolean =>
+  LINEAGE_POSTURES.some((lineagePosture) => {
+    const page = productDatabasePage(lineagePosture);
+    if (size > page.length) return false;
+    const bytes = readFileSync(filePath);
+    const expected = page.subarray(0, bytes.length);
+    const { start, end } = sqliteVersionField;
+    expected.subarray(start, end).set(bytes.subarray(start, end));
+    return expected.equals(bytes);
+  });
+
+const creatingDatabasePath = (databasePath: string): string => `${databasePath}.creating`;
+
+const leftByInterruptedCreation = (databasePath: string): 'nothing' | 'known' | 'unknown' => {
+  const options = { bigint: true, throwIfNoEntry: false } as const;
+  const creatingPath = creatingDatabasePath(databasePath);
+  const creating = lstatSync(creatingPath, options);
+  if (creating === undefined) return 'nothing';
+  if (!creating.isFile()) return 'unknown';
+  const database = lstatSync(databasePath, options);
+  if (database?.dev === creating.dev && database.ino === creating.ino) return 'known';
+  return creating.nlink === 1n && startsProductDatabasePage(creatingPath, creating.size)
+    ? 'known'
+    : 'unknown';
 };
 
 const restrictStateDirectory = (databasePath: string): void => {
@@ -131,7 +144,10 @@ const missingDatabaseError = (databasePath: string): StorageOpenError =>
     cause: new Error('database does not exist; initialize fresh state explicitly'),
   });
 
-interface SqliteProductDatabaseOpenOptions extends ProductDatabaseOpenOptions {}
+interface SqliteProductDatabaseOpenOptions<Refusal> extends ProductDatabaseOpenOptions {
+  readonly inspected?: InspectedProductDatabase;
+  readonly refusalFrom?: (stored: SqliteReadAccess) => Refusal | undefined;
+}
 
 export interface SqliteReadAccess {
   readonly queryValue: (sql: string, parameters?: readonly unknown[]) => unknown;
@@ -211,7 +227,7 @@ const verifySetting = (
 
 const configureConnection = (
   database: SqliteConnection,
-  options: SqliteProductDatabaseOpenOptions,
+  options: ProductDatabaseOpenOptions,
 ): VerifiedConnectionSettings => {
   database.pragma('journal_mode = WAL');
   database.pragma('synchronous = FULL');
@@ -537,114 +553,135 @@ const makeResource = (
   };
 };
 
-export const openSqliteProductDatabase = (
-  options: SqliteProductDatabaseOpenOptions,
+type OpenedProductDatabase<Refusal> =
+  | {
+      readonly kind: 'healthy';
+      readonly database: SqliteConnection;
+      readonly resource: SqliteProductDatabaseResource;
+    }
+  | { readonly kind: 'damaged'; readonly resource: DamagedProductDatabaseResource }
+  | { readonly kind: 'refused'; readonly refusal: Refusal };
+
+const damagedDatabase = (
+  detail: string,
+): { readonly kind: 'damaged'; readonly resource: DamagedProductDatabaseResource } => ({
+  kind: 'damaged',
+  resource: {
+    kind: 'damaged',
+    inspect: () => Effect.succeed({ integrity: 'damaged', detail } as const),
+  },
+});
+
+const isDamageReport = (cause: unknown): boolean =>
+  cause instanceof Error &&
+  /file is not a database|database disk image is malformed/iu.test(cause.message);
+
+const openInspected = (
+  databasePath: string,
+  inspected: InspectedProductDatabase,
+  options: SqliteOpenOptions,
+): SqliteConnection => {
+  const database = openSqliteConnection(databasePath, { ...options, fileMustExist: true });
+  if (inspected.isUnchanged()) return database;
+  database.close();
+  throw new Error('the product database was replaced or changed its identity during the start');
+};
+
+const requireApplicationId = (database: SqliteConnection, lineagePosture: LineagePosture): void => {
+  const applicationId: unknown = database.pragma('application_id', { simple: true });
+  if (applicationId !== productDatabaseApplicationIds[lineagePosture]) {
+    throw new Error('the product database changed its identity during the start');
+  }
+};
+
+const inspectReadOnly = <Refusal>(
+  options: SqliteProductDatabaseOpenOptions<Refusal>,
+  inspected: InspectedProductDatabase,
+  lineagePosture: LineagePosture,
+): Exclude<OpenedProductDatabase<Refusal>, { readonly kind: 'healthy' }> | undefined => {
+  const database = openInspected(options.databasePath, inspected, { readonly: true });
+  try {
+    const integrity = String(database.pragma('quick_check', { simple: true }));
+    if (integrity !== 'ok') return damagedDatabase(integrity);
+    requireApplicationId(database, lineagePosture);
+    const { queryValue, queryRows } = makeTransactionAccess(database);
+    const refusal = options.refusalFrom?.({ queryValue, queryRows });
+    return refusal === undefined ? undefined : { kind: 'refused', refusal };
+  } catch (cause) {
+    if (isDamageReport(cause)) return damagedDatabase('integrity-check-failed');
+    throw cause;
+  } finally {
+    database.close();
+  }
+};
+
+const openForWriting = (
+  options: ProductDatabaseOpenOptions,
+  inspected: InspectedProductDatabase,
+  lineagePosture: LineagePosture,
+): OpenedProductDatabase<never> => {
+  const { databasePath } = options;
+  restrictStateDirectory(databasePath);
+  restrictSqliteArtifacts(databasePath);
+  if (leftByInterruptedCreation(databasePath) === 'known') {
+    unlinkSync(creatingDatabasePath(databasePath));
+  }
+  const database = openInspected(databasePath, inspected, {});
+  inspected.release();
+  try {
+    requireApplicationId(database, lineagePosture);
+  } catch (cause) {
+    closeDatabasePreservingWal(databasePath, database);
+    throw cause;
+  }
+  try {
+    const settings = configureConnection(database, options);
+    restrictSqliteArtifacts(databasePath);
+    return { kind: 'healthy', database, resource: makeResource(database, settings) };
+  } catch (cause) {
+    database.close();
+    throw cause;
+  }
+};
+
+const openStored = <Refusal>(
+  options: SqliteProductDatabaseOpenOptions<Refusal>,
+  inspected: InspectedProductDatabase,
+): OpenedProductDatabase<Refusal> => {
+  switch (inspected.identity) {
+    case 'absent':
+      throw missingDatabaseError(options.databasePath);
+    case 'empty':
+    case 'unrecognized':
+      return damagedDatabase('product-database-identity-missing');
+    case 'unreadable':
+      return damagedDatabase('integrity-check-failed');
+    case 'ordinary':
+    case 'verification_fixture':
+      requireOwnedSqliteArtifacts(options.databasePath);
+      return (
+        inspectReadOnly(options, inspected, inspected.identity) ??
+        openForWriting(options, inspected, inspected.identity)
+      );
+  }
+};
+
+export const openSqliteProductDatabase = <Refusal = never>(
+  options: SqliteProductDatabaseOpenOptions<Refusal>,
 ): Effect.Effect<
   SqliteProductDatabaseResource | DamagedProductDatabaseResource,
-  StorageResourceError,
+  StorageResourceError | Refusal,
   Scope
 > =>
   Effect.acquireRelease(
     storageFailure(
       () => {
         validateOptions(options);
-        restrictStateDirectory(options.databasePath);
-        restrictSqliteArtifacts(options.databasePath);
-        let stats;
+        const inspected = options.inspected ?? inspectProductDatabase(options.databasePath);
         try {
-          stats = lstatSync(options.databasePath);
-        } catch (cause) {
-          if (isEnoent(cause)) {
-            throw missingDatabaseError(options.databasePath);
-          }
-          throw cause;
-        }
-        if (!stats.isFile()) {
-          throw missingDatabaseError(options.databasePath);
-        }
-        if (stats.size === 0) {
-          return {
-            database: null,
-            resource: {
-              kind: 'damaged',
-              inspect: () =>
-                Effect.succeed({
-                  integrity: 'damaged',
-                  detail: 'product-database-identity-missing',
-                } as const),
-            } satisfies DamagedProductDatabaseResource,
-          };
-        }
-        const inspectionDatabase = openSqliteConnection(options.databasePath, {
-          readonly: true,
-          fileMustExist: true,
-        });
-        try {
-          const integrity = String(inspectionDatabase.pragma('quick_check', { simple: true }));
-          if (integrity !== 'ok') {
-            inspectionDatabase.close();
-            return {
-              database: null,
-              resource: {
-                kind: 'damaged',
-                inspect: () => Effect.succeed({ integrity: 'damaged', detail: integrity } as const),
-              } satisfies DamagedProductDatabaseResource,
-            };
-          }
-          const applicationId = Number(
-            inspectionDatabase.pragma('application_id', { simple: true }),
-          );
-          if (!knownApplicationIds.has(applicationId)) {
-            inspectionDatabase.close();
-            return {
-              database: null,
-              resource: {
-                kind: 'damaged',
-                inspect: () =>
-                  Effect.succeed({
-                    integrity: 'damaged',
-                    detail: 'product-database-identity-missing',
-                  } as const),
-              } satisfies DamagedProductDatabaseResource,
-            };
-          }
-          inspectionDatabase.close();
-          const database = openSqliteConnection(options.databasePath, { fileMustExist: true });
-          try {
-            const settings = configureConnection(database, options);
-            restrictSqliteArtifacts(options.databasePath);
-            return { database, resource: makeResource(database, settings) };
-          } catch (cause) {
-            database.close();
-            if (cause instanceof StorageSettingError) {
-              throw cause;
-            }
-            throw new StorageOpenError({ path: options.databasePath, cause });
-          }
-        } catch (cause) {
-          if (inspectionDatabase.open) {
-            inspectionDatabase.close();
-          }
-          if (cause instanceof StorageSettingError || cause instanceof StorageOpenError) {
-            throw cause;
-          }
-          if (
-            cause instanceof Error &&
-            /file is not a database|database disk image is malformed/iu.test(cause.message)
-          ) {
-            return {
-              database: null,
-              resource: {
-                kind: 'damaged',
-                inspect: () =>
-                  Effect.succeed({
-                    integrity: 'damaged',
-                    detail: 'integrity-check-failed',
-                  } as const),
-              } satisfies DamagedProductDatabaseResource,
-            };
-          }
-          throw new StorageOpenError({ path: options.databasePath, cause });
+          return openStored(options, inspected);
+        } finally {
+          inspected.release();
         }
       },
       (cause) =>
@@ -652,89 +689,51 @@ export const openSqliteProductDatabase = (
           ? cause
           : new StorageOpenError({ path: options.databasePath, cause }),
     ),
-    ({ database, resource }) =>
+    (opened) =>
       Effect.sync(() => {
-        if (database?.open === true) {
-          if (resource.kind === 'healthy') {
-            closeDatabasePreservingWal(options.databasePath, database);
-          } else {
-            database.close();
-          }
+        if (opened.kind === 'healthy' && opened.database.open) {
+          closeDatabasePreservingWal(options.databasePath, opened.database);
         }
       }),
-  ).pipe(Effect.map(({ resource }) => resource));
+  ).pipe(
+    Effect.flatMap(
+      (
+        opened,
+      ): Effect.Effect<SqliteProductDatabaseResource | DamagedProductDatabaseResource, Refusal> =>
+        opened.kind === 'refused' ? Effect.fail(opened.refusal) : Effect.succeed(opened.resource),
+    ),
+  );
+
+const createProductDatabase = (databasePath: string, lineagePosture: LineagePosture): void => {
+  const alreadyExists = (existingPath: string): StorageInitializationError =>
+    new StorageInitializationError({ path: existingPath, reason: 'already-exists' });
+  const existingPath = sqliteArtifactPaths(databasePath).find(
+    (artifactPath) => artifactPath !== `${databasePath}-shm` && pathEntryExists(artifactPath),
+  );
+  if (existingPath !== undefined) throw alreadyExists(existingPath);
+  requireOwnedSqliteArtifacts(databasePath);
+  const creatingPath = creatingDatabasePath(databasePath);
+  const left = leftByInterruptedCreation(databasePath);
+  if (left === 'unknown') throw alreadyExists(creatingPath);
+  restrictStateDirectory(databasePath);
+  if (left === 'known') unlinkSync(creatingPath);
+  const created = createStateFileSync({
+    path: databasePath,
+    temporaryPath: creatingPath,
+    contents: productDatabasePage(lineagePosture),
+    mode: ownerFileMode,
+  });
+  if (created.kind === 'exists') throw alreadyExists(databasePath);
+  if (created.kind === 'not-created') throw created.cause;
+};
 
 export const initializeFreshSqliteProductDatabase = (
   options: ProductDatabaseOpenOptions & { readonly lineagePosture?: LineagePosture },
 ): Effect.Effect<void, StorageInitializationError> =>
   storageFailure(
     () => {
-      try {
-        validateOptions(options);
-      } catch (cause) {
-        throw new StorageInitializationError({
-          path: options.databasePath,
-          reason: 'open-failed',
-          cause,
-        });
-      }
-      const artifactPaths = sqliteArtifactPaths(options.databasePath);
-      const preexistingArtifactPaths = artifactPaths.filter(pathEntryExists);
-      const existingDatabasePath = preexistingArtifactPaths.find(
-        (artifactPath) => artifactPath !== `${options.databasePath}-shm`,
-      );
-      if (existingDatabasePath !== undefined) {
-        throw new StorageInitializationError({
-          path: existingDatabasePath,
-          reason: 'already-exists',
-        });
-      }
-      const createdSidecarPaths = artifactPaths.filter(
-        (artifactPath) =>
-          artifactPath !== options.databasePath && !preexistingArtifactPaths.includes(artifactPath),
-      );
-      restrictStateDirectory(options.databasePath);
-      const created = createStateFileSync({
-        path: options.databasePath,
-        contents: new Uint8Array(),
-        mode: ownerFileMode,
-      });
-      if (created.kind === 'exists') {
-        throw new StorageInitializationError({
-          path: options.databasePath,
-          reason: 'already-exists',
-        });
-      }
-      if (created.kind === 'not-created') {
-        throw new StorageInitializationError({
-          path: options.databasePath,
-          reason: 'open-failed',
-          cause: created.cause,
-        });
-      }
-      try {
-        const database = openSqliteConnection(options.databasePath);
-        try {
-          database.pragma(
-            `application_id = ${productDatabaseApplicationIds[options.lineagePosture ?? 'ordinary']}`,
-          );
-          configureConnection(database, options);
-          restrictSqliteArtifacts(options.databasePath);
-        } finally {
-          database.close();
-        }
-      } catch (cause) {
-        const cleanupFailures = removeCreatedDatabaseUnit(
-          options.databasePath,
-          createdSidecarPaths,
-        );
-        throw new StorageInitializationError({
-          path: options.databasePath,
-          reason: 'open-failed',
-          cause,
-          ...(cleanupFailures.length > 0 ? { cleanupFailures } : {}),
-        });
-      }
+      validateOptions(options);
+      createProductDatabase(options.databasePath, options.lineagePosture ?? 'ordinary');
     },
     (cause) =>
       cause instanceof StorageInitializationError
