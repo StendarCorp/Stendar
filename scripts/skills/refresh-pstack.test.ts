@@ -1,5 +1,14 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -361,6 +370,36 @@ describe('pstack vendoring', () => {
 
     expect(readFileSync(join(root, '.agents/skills/local/SKILL.md'), 'utf8')).toBe(
       'unsaved work\n',
+    );
+  });
+
+  it.each([
+    ['the manifest', '.agents/pstack.json', ''],
+    ['a vendored folder', '.agents/skills/alpha', '/SKILL.md'],
+    ['a folder above the vendored ones', '.agents/skills', '/alpha/SKILL.md'],
+  ])('refuses to start when %s is a link and leaves what it points at alone', (_, path, file) => {
+    const root = repository(upstream('1.2.3', '# Alpha\n'));
+    const target = join(directory(), 'kept');
+    renameSync(join(root, path), target);
+    symlinkSync(target, join(root, path));
+    commit(root);
+    const kept = readFileSync(`${target}${file}`, 'utf8');
+
+    expect(failure(() => refreshPstack(root, {}))).toContain(`${path} is a link`);
+
+    expect(readFileSync(`${target}${file}`, 'utf8')).toBe(kept);
+    expect(git(root, 'status', '--porcelain')).toBe('');
+  });
+
+  it('fails and names a Stendar file beside the vendored ones that holds a phrase forbidden there', () => {
+    const root = repository(upstream('1.2.3', '# Alpha\n'), undefined, [
+      { paths: ['skills'], phrases: ['Indent with tabs.'] },
+    ]);
+    write(root, '.agents/skills/local/SKILL.md', 'Indent with tabs.\n');
+    commit(root);
+
+    expect(() => refreshPstack(root, {})).toThrow(
+      '"Indent with tabs." in .agents/skills/local/SKILL.md',
     );
   });
 

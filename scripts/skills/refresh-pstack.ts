@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process';
 import {
   cpSync,
   existsSync,
+  lstatSync,
   mkdtempSync,
   readFileSync,
   readdirSync,
@@ -261,6 +262,14 @@ function uncommitted(root: string, paths: readonly string[]): string[] {
     .map((line) => line.slice(3));
 }
 
+function firstLink(root: string, paths: readonly string[]): string | undefined {
+  return paths
+    .flatMap((path) =>
+      path.split('/').map((_, index, parts) => parts.slice(0, index + 1).join('/')),
+    )
+    .find((path) => lstatSync(join(root, path), { throwIfNoEntry: false })?.isSymbolicLink());
+}
+
 function undoCommands(root: string, manifest: PstackManifest): string {
   const changed = uncommitted(root, rewrittenPaths(manifest));
   const touched = rewrittenPaths(manifest).filter((path) =>
@@ -351,6 +360,12 @@ export function refreshPstack(
   { repository, ref }: UpstreamOptions = {},
 ): RefreshResult {
   const manifest = readManifest(root);
+  const link = firstLink(root, rewrittenPaths(manifest));
+  if (link !== undefined) {
+    throw new Error(
+      `${link} is a link, so the refresh could change files that it does not manage. Put a regular file or folder there and commit it first.`,
+    );
+  }
   const unsaved = uncommitted(root, [...rewrittenPaths(manifest), patchDirectory]);
   if (unsaved.length > 0) {
     throw new Error(
