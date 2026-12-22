@@ -161,6 +161,34 @@ export interface LogRedactor {
   readonly value: (value: unknown) => unknown;
 }
 
+const isListedText = (entry: unknown): entry is string | number =>
+  typeof entry === 'string' || typeof entry === 'number';
+
+const redactedList = (list: readonly unknown[]): readonly unknown[] => {
+  const asText = Array.from(list, (entry) => (isListedText(entry) ? String(entry) : 'entry'));
+  if (asText.length < 2 || !list.some((entry) => typeof entry === 'string')) return list;
+  let read: unknown;
+  try {
+    read = JSON.parse(sanitizeErrorText(JSON.stringify(asText)));
+  } catch {
+    read = undefined;
+  }
+  const entries: readonly unknown[] =
+    Array.isArray(read) && read.length === list.length ? read : asText.map(() => REDACTED_VALUE);
+  return Array.from(list, (entry, index) =>
+    entries[index] === asText[index] ? entry : entries[index],
+  );
+};
+
+const VALUE_MEMBER_PATTERN = /^value$/iu;
+const NAMING_MEMBER_PATTERN = /^(?:key|name)$/iu;
+
+const namesItsValue = (members: readonly (readonly [string, unknown])[]): boolean =>
+  members.some(
+    ([member, name]) =>
+      NAMING_MEMBER_PATTERN.test(member) && typeof name === 'string' && isSensitiveContextKey(name),
+  );
+
 const distinctKey = (key: string, nextCopy: Map<string, number>): string => {
   let copy = nextCopy.get(key);
   if (copy === undefined) {
@@ -188,9 +216,10 @@ export const logRedactor = (pathPlaceholders: readonly PathPlaceholder[] = []): 
         throw new TypeError('Circular log context');
       }
       visiting.add(value);
+      const listed = redactedList(value);
       const sanitized: unknown[] = [];
-      for (let index = 0; index < value.length; index += 1) {
-        sanitized.push(redactValue(value[index], visiting));
+      for (let index = 0; index < listed.length; index += 1) {
+        sanitized.push(redactValue(listed[index], visiting));
       }
       visiting.delete(value);
       return sanitized;
@@ -204,20 +233,24 @@ export const logRedactor = (pathPlaceholders: readonly PathPlaceholder[] = []): 
       visiting.add(value);
       const holder: ContextKeyHolder = 'kty' in value ? 'json-web-key' : 'plain';
       const nextCopy = new Map<string, number>();
+      const members = Object.entries(
+        value instanceof Error
+          ? {
+              ...value,
+              name: value.name,
+              message: value.message,
+              stack: value.stack,
+              cause: value.cause,
+            }
+          : value,
+      );
+      const valueIsNamed = namesItsValue(members);
       const sanitized = Object.fromEntries(
-        Object.entries(
-          value instanceof Error
-            ? {
-                ...value,
-                name: value.name,
-                message: value.message,
-                stack: value.stack,
-                cause: value.cause,
-              }
-            : value,
-        ).map(([key, entryValue]) => [
+        members.map(([key, entryValue]) => [
           distinctKey(redactText(key), nextCopy),
-          isSensitiveContextKey(key, holder) ? REDACTED_VALUE : redactValue(entryValue, visiting),
+          isSensitiveContextKey(key, holder) || (valueIsNamed && VALUE_MEMBER_PATTERN.test(key))
+            ? REDACTED_VALUE
+            : redactValue(entryValue, visiting),
         ]),
       );
       visiting.delete(value);
