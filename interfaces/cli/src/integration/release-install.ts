@@ -510,16 +510,6 @@ const entryOnDisk = (entry: string): Stats | undefined => {
   }
 };
 
-const realFileOnDisk = (file: string): string | undefined => {
-  try {
-    const real = realpathSync.native(file);
-    return lstatSync(real).isFile() ? real : undefined;
-  } catch (cause) {
-    if (missingOnDisk(cause)) return undefined;
-    throw cause;
-  }
-};
-
 const sameEntry = (left: Stats, right: Stats): boolean =>
   left.dev === right.dev && left.ino === right.ino;
 
@@ -996,28 +986,41 @@ const movedBack = (runtime: IntegrationRuntime, done: readonly SetAsideMove[]): 
   }
 };
 
-const oldSecretFileSentence = (realFile: string): string =>
-  entryOnDisk(realFile) === undefined
-    ? 'The file that the settings name as the encrypted secret file moved with them.'
-    : `The file that the settings name as the encrypted secret file is still at ${realFile}. It did not move.`;
+interface FileOnDisk {
+  readonly path: string;
+  readonly info: Stats;
+}
 
-const setAsideNote = (
-  env: NodeJS.ProcessEnv,
-  installation: LocatedInstallation,
-  oldSecretFile: string | undefined,
-): string => {
-  const newSecretFile = encryptedCustodyFilePath({
-    env,
-    configDirectory: installation.configDirectory,
-    realStateDirectory: walkOf(installation.stateDirectory).realLocation,
-  });
-  return [
-    'The old directories hold the agent credential files.',
-    ...(oldSecretFile === undefined ? [] : [oldSecretFileSentence(oldSecretFile)]),
-    `With these settings, setup will use ${newSecretFile} for the encrypted secret file. A file that is already there can stop setup. If there is one, or if setup cannot use that path, set ${encryptedCustodyFileVariable} to another path before you run setup.`,
-    'When you no longer need the old directories, revoke the old Coinbase API key at Coinbase and delete them.',
-  ].join(' ');
+const realFileOnDisk = (file: string): FileOnDisk | undefined => {
+  try {
+    const real = realpathSync.native(file);
+    const info = lstatSync(real);
+    return info.isFile() ? { path: real, info } : undefined;
+  } catch (cause) {
+    if (missingOnDisk(cause)) return undefined;
+    throw cause;
+  }
 };
+
+const oldSecretFileSentences = (oldSecretFile: FileOnDisk): string => {
+  const named = `The settings named the file at ${oldSecretFile.path} as the encrypted secret file.`;
+  const now = entryOnDisk(oldSecretFile.path);
+  return now !== undefined && sameEntry(now, oldSecretFile.info)
+    ? `${named} It is still there. Keep it while a setting names it.`
+    : `${named} Stendar no longer finds that file there, so look for it in the old directories before you delete them.`;
+};
+
+const setAsideNote = (env: NodeJS.ProcessEnv, oldSecretFile: FileOnDisk | undefined): string =>
+  [
+    'The old directories hold the agent credential files.',
+    ...(oldSecretFile === undefined ? [] : [oldSecretFileSentences(oldSecretFile)]),
+    ...(env[encryptedCustodyFileVariable] === undefined
+      ? []
+      : [
+          `A secret file from an earlier install can stop setup. To avoid one, set ${encryptedCustodyFileVariable} to an absolute path where nothing exists before you run setup.`,
+        ]),
+    'When you no longer need the old files, revoke the old Coinbase API key at Coinbase and delete them.',
+  ].join(' ');
 
 const moveAside = async (
   runtime: IntegrationRuntime,
@@ -1258,7 +1261,7 @@ const installUnderLock = async (
       if (moving.kind === 'refused') return moving;
       const oldSecretFile = realFileOnDisk(retainedData.secretFile);
       const moved = await moveAside(runtime, change, moving.present, () =>
-        setAsideNote(runtime.env, installation, oldSecretFile),
+        setAsideNote(runtime.env, oldSecretFile),
       );
       if (moved.kind === 'refused') return moved;
       mkdirSync(layout.releases, { recursive: true, mode: 0o755 });
