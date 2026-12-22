@@ -619,6 +619,14 @@ const listCaller = (principal: VerifiedPrincipalContext) =>
         workspaceId: String(principal.workspaceId),
       };
 
+const listCursorBinding = (principal: VerifiedPrincipalContext): string =>
+  canonicalJsonSha256({
+    operationId: ACTION_LIST_OPERATION,
+    ...listCaller(principal),
+    ownerAssociationId:
+      principal.kind === 'human-session' ? null : (principal.representing?.associationId ?? null),
+  });
+
 const CursorClaimsSchema = z
   .object({
     binding: digest,
@@ -747,7 +755,7 @@ const actionsOperations = (
       const now = dependencies.now();
       if (!Number.isSafeInteger(now)) return invalid;
       const caller = listCaller(principal);
-      const binding = canonicalJsonSha256({ operationId: ACTION_LIST_OPERATION, ...caller });
+      const binding = listCursorBinding(principal);
       let cursor: ActionListCursor | null = null;
       if (input.cursor !== undefined) {
         const opened = cursors.open(input.cursor, now);
