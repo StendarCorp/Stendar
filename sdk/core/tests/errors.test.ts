@@ -1436,7 +1436,7 @@ describe('sanitizeErrorText on a value a quote or a word count bounds', () => {
     [
       'the members after a JSON member whose name ends in cookies',
       '{"acceptCookies":true,"orderId":"ord_123","status":"FILLED"}',
-      '{"acceptCookies":[REDACTED],"orderId":"ord_123","status":"FILLED"}',
+      '{"acceptCookies":"[REDACTED]","orderId":"ord_123","status":"FILLED"}',
     ],
     [
       'the words after flags that name where a secret is read from',
@@ -1969,10 +1969,13 @@ describe('sanitizeErrorText on two words that name no secret', () => {
     '{"order status": "filled"}',
     'password length: 12',
     'mnemonic length: 24',
-    '{"password length": 12}',
     'bypass word: hello',
     'max_tokens: 4096 prompt_tokens=12',
   ])('leaves %s unchanged', (text) => {
     expect(sanitizeErrorText(text)).toBe(text);
+  });
+
+  it('redacts them as a JSON member name, because a log context does the same', () => {
+    expect(sanitizeErrorText('{"password length": 12}')).toBe('{"password length":"[REDACTED]"}');
   });
 });
