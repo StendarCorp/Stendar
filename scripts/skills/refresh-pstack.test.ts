@@ -285,7 +285,7 @@ describe('pstack vendoring', () => {
     expect(entries(root)).toEqual(before);
   });
 
-  it('leaves links and folders as they were when an upstream file cannot be written', () => {
+  it('leaves files and folders as they were when an upstream file cannot be written', () => {
     const source = upstream('1.2.3', '# Alpha\n');
     commitUpstream(source, 'pstack/guide/start.md', '# Start\n');
     commitUpstream(source, 'pstack/docs/setup.md', '# Setup\n');
@@ -293,12 +293,103 @@ describe('pstack vendoring', () => {
     const files = ['LICENSE', 'guide/start.md', 'docs/setup.md'];
     write(root, '.agents/pstack.json', `${JSON.stringify({ ...readManifest(root), files })}\n`);
     write(root, '.agents/docs', 'a file where the refresh needs a folder\n');
-    symlinkSync('../missing-licence', join(root, '.agents/LICENSE'));
     mkdirSync(join(root, '.agents/skills/alpha/empty'));
     const before = entries(root);
 
     expect(() => refreshPstack(root, {})).toThrow(/ENOTDIR/);
     expect(entries(root)).toEqual(before);
+  });
+
+  it.each<[string, (root: string, source: string, outside: string) => void, string]>([
+    [
+      'a folder in the checkout',
+      (root, _source, outside) => {
+        rmSync(join(root, '.agents/skills'), { recursive: true });
+        symlinkSync(outside, join(root, '.agents/skills'));
+      },
+      '.agents/skills',
+    ],
+    [
+      'the whole .agents folder',
+      (root, _source, outside) => {
+        cpSync(join(root, '.agents'), outside, { recursive: true });
+        rmSync(join(root, '.agents'), { recursive: true });
+        symlinkSync(outside, join(root, '.agents'));
+      },
+      '.agents',
+    ],
+    [
+      'an upstream skill folder',
+      (_root, source, outside) => {
+        rmSync(join(source, 'pstack/skills/alpha'), { recursive: true });
+        symlinkSync(join(outside, 'alpha'), join(source, 'pstack/skills/alpha'));
+        git(source, 'add', '.');
+        git(source, 'commit', '--quiet', '-m', 'link');
+      },
+      '.agents/skills/alpha',
+    ],
+    [
+      'a file that a Stendar patch adds',
+      (root, _source, outside) => {
+        write(
+          root,
+          '.agents/patches/link.patch',
+          [
+            'diff --git a/.agents/skills/alpha/notes.md b/.agents/skills/alpha/notes.md',
+            'new file mode 120000',
+            '--- /dev/null',
+            '+++ b/.agents/skills/alpha/notes.md',
+            '@@ -0,0 +1 @@',
+            `+${outside}/notes.md`,
+            '\\ No newline at end of file',
+            '',
+          ].join('\n'),
+        );
+      },
+      '.agents/skills/alpha/notes.md',
+    ],
+  ])('stops without touching the link or its target when %s is a link', (_name, link, path) => {
+    const source = upstream('1.2.3', '# Alpha\n');
+    const root = repository(source);
+    const outside = directory();
+    write(outside, 'alpha/SKILL.md', 'Someone else  keeps this\n');
+    write(outside, 'notes.md', 'Someone else  keeps this too\n');
+    link(root, source, outside);
+    const before = [entries(root), entries(outside)];
+
+    expect.soft(() => refreshPstack(root, {})).toThrow(`these paths are links: ${path}.`);
+    expect([entries(root), entries(outside)]).toEqual(before);
+  });
+
+  it('stops without touching a file outside .agents that a manifest path leads to', () => {
+    const source = upstream('1.2.3', '# Alpha\n');
+    commitUpstream(source, 'pstack/README.md', '# Upstream\n');
+    const root = repository(source);
+    const paths = { subdirectory: 'pstack/skills/alpha', files: ['../../README.md'], skills: [] };
+    write(root, '.agents/pstack.json', `${JSON.stringify({ ...readManifest(root), ...paths })}\n`);
+    write(root, 'README.md', '# Stendar\n');
+    const before = entries(root);
+
+    expect.soft(() => refreshPstack(root, {})).toThrow(/lead out of \.agents: .*README\.md/);
+    expect(entries(root)).toEqual(before);
+  });
+
+  it.each([
+    ['a skill it does not manage', '.agents/skills/local/SKILL.md', '.agents.previous'],
+    ['a skill it manages', '.agents/skills/alpha/SKILL.md', '.agents.previous'],
+    ['the manifest', '.agents/pstack.json', '.agents.refresh-'],
+  ])('keeps an edit made to %s while it runs', (_name, path, moment) => {
+    const root = repository(upstream('1.2.3', '# Alpha\n'));
+    const edited = `${readFileSync(join(root, path), 'utf8')}\n`;
+    let edits = 0;
+    disk.refusesWrite = (target) => {
+      if (target.startsWith(join(root, moment)) && edits++ === 0) write(root, path, edited);
+      return false;
+    };
+
+    expect.soft(() => refreshPstack(root, {})).toThrow(`changed while the refresh ran: ${path}.`);
+    expect(readFileSync(join(root, path), 'utf8')).toBe(edited);
+    expect(readdirSync(root)).toEqual(['.agents']);
   });
 
   it('moves the original folder back when the new one cannot be moved in', () => {
