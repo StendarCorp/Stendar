@@ -658,6 +658,24 @@ describe('workflow security and required CI contracts', () => {
     );
   });
 
+  it('tests the declared build order in the fast lane for every pull request, whichever packages it changes', () => {
+    const jobs = parsedWorkflow('ci.yml').jobs['pull-request-static'];
+    const step = jobSteps('pull-request-static').find(({ run }) =>
+      run?.includes('workspace-dependencies'),
+    );
+
+    expect(step).toEqual({
+      name: 'Test that each package declares the built packages it reads',
+      run: 'corepack pnpm exec vitest run --config tests/integration/vitest.config.ts tests/integration/workspace-dependencies.test.ts',
+    });
+    expect(jobs?.if).toBe(
+      "github.event_name == 'pull_request' || github.event_name == 'merge_group'",
+    );
+    expect(parseWorkflowTriggers(workflow('ci.yml')).pull_request).toEqual({
+      types: ['opened', 'synchronize', 'reopened', 'ready_for_review'],
+    });
+  });
+
   it('checks for unused code in the fast lane, so a change that leaves a dead file, export or dependency fails its pull request', () => {
     expect(jobSteps('pull-request-static').map((step) => step.run)).toContain(
       'corepack pnpm check:unused-code',

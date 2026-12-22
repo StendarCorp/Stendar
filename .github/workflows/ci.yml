@@ -337,14 +337,14 @@ jobs:
       - name: Test the lockfile overrides and remediated release floors
         run: corepack pnpm exec vitest run --config tests/integration/vitest.config.ts tests/integration/pnpm-lockfile-overrides.test.ts
 
+      - name: Test that each package declares the built packages it reads
+        run: corepack pnpm exec vitest run --config tests/integration/vitest.config.ts tests/integration/workspace-dependencies.test.ts
+
       - name: Scan the repository for supply-chain IOCs
         run: corepack pnpm security:ioc
 
       - name: Check for unused files, exports and dependencies
         run: corepack pnpm check:unused-code
-
-      - name: Check that each package declares the built packages it reads
-        run: corepack pnpm check:workspace-dependencies
 
       - name: Lint workspace
         run: node scripts/ci/select-scope.ts --check lint
