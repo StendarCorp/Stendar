@@ -321,7 +321,7 @@ describe('the AI-agent marker confirmation on a terminal shrunk while it waits',
       expect(run.report).toEqual({
         kind: 'rejected',
         message:
-          'The terminal is too small to show the confirmation prompt with its answer. Make the terminal larger and run the command again.',
+          'The terminal is too small to show the confirmation prompt with its answer, or its window changed while the prompt was open. The prompt took no answer. Make the terminal larger and run the command again.',
       });
       expect(run.leftoverAfterExit, run.transcript).toBe('');
     },

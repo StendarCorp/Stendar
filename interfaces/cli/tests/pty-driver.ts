@@ -419,16 +419,23 @@ export interface TerminalSize {
 export const harnessTerminal = (transcript: string): string | undefined =>
   terminalPath.exec(transcript)?.[1];
 
+const setsRowsAndColumnsAtOnce = `
+import fcntl, os, struct, sys, termios
+terminal = os.open(sys.argv[1], os.O_RDWR | os.O_NOCTTY)
+size = struct.pack('HHHH', int(sys.argv[2]), int(sys.argv[3]), 0, 0)
+fcntl.ioctl(terminal, termios.TIOCSWINSZ, size)
+`;
+
 export const resizeTerminal = (terminal: string, size: TerminalSize): void => {
-  const stty = spawnSync('stty', [
-    '-F',
+  const resized = spawnSync('python3', [
+    '-I',
+    '-c',
+    setsRowsAndColumnsAtOnce,
     terminal,
-    'rows',
     String(size.rows),
-    'cols',
     String(size.columns),
   ]);
-  if (stty.status !== 0) throw new Error(`stty failed: ${String(stty.stderr)}`);
+  if (resized.status !== 0) throw new Error(`the resize failed: ${String(resized.stderr)}`);
 };
 
 export const typeAfterResize = (input: {

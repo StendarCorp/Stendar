@@ -726,6 +726,7 @@ const consentRules: readonly ConsentRule[] = [
       declinedWithoutConsent(site, run);
       expect(run.transcript).toContain(lastAnswerPrompt(site));
       expect(run.transcript).toContain(tooSmall);
+      expect(run.transcript).toContain('or its window changed while the prompt was open');
     },
   },
   {

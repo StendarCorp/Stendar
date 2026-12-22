@@ -105,7 +105,7 @@ import {
 const choiceNotOnTerminal =
   'The prompt is shown only on a terminal. Keep stderr on the terminal, not piped or redirected, and run the command again.';
 const choiceTooSmall =
-  'The terminal is too small to show the prompt with its longest answer. Make the terminal larger and run the command again.';
+  'The terminal is too small to show the prompt with its longest answer, or its window changed while the prompt was open. The prompt took no answer. Make the terminal larger and run the command again.';
 
 const harness = fileURLToPath(new URL('./integration-spawn-harness.ts', import.meta.url));
 const daemonDirectory = fileURLToPath(new URL('../../../apps/local-runtime/', import.meta.url));

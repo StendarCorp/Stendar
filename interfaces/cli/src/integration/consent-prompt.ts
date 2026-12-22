@@ -568,7 +568,7 @@ export const consentRefusalText = (refusal: ConsentRefusal | 'declined' | 'unrea
     case 'output-not-terminal':
       return 'The terms are shown only on a terminal. Keep stderr on the terminal, not piped or redirected, and run the command again.';
     case 'terminal-too-small':
-      return 'The terminal is too small to show the complete terms on one screen with the prompt. Make the terminal taller or wider and run the command again.';
+      return 'The terminal is too small to show the complete terms on one screen with the prompt, or its window changed while the prompt was open. The prompt took no answer. Make the terminal taller or wider and run the command again.';
     case 'input-still-arriving':
       return stillArrivingMessage;
     case 'answer-not-shown':

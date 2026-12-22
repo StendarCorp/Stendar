@@ -231,11 +231,11 @@ const declinedText = (
     case 'output-not-terminal':
       return 'The terms are shown only on a terminal. Keep stderr on the terminal, not piped or redirected, and run the command again.';
     case 'terminal-too-small':
-      return "The terminal is too small to show each rule's result and limits on one screen with the prompt. Make the terminal larger, such as 80 columns by 24 rows, and run the command again.";
+      return "The terminal is too small to show each rule's result and limits on one screen with the prompt, or its window changed while the prompt was open. The prompt took no answer. Make the terminal larger, such as 80 columns by 24 rows, and run the command again.";
     case 'emergency-terminal-too-small':
-      return 'The terminal is too small to show the complete emergency authority terms, with every ID in full, on one screen with the prompt. Make the terminal larger, such as 80 columns by 24 rows, and run the command again.';
+      return 'The terminal is too small to show the complete emergency authority terms, with every ID in full, on one screen with the prompt, or its window changed while the prompt was open. The prompt took no answer. Make the terminal larger, such as 80 columns by 24 rows, and run the command again.';
     case 'page-terminal-too-small':
-      return 'The terminal is too small to show a page of the terms with its prompt. Make the terminal larger, such as 80 columns by 24 rows, and run the command again.';
+      return 'The terminal is too small to show a page of the terms with its prompt, or its window changed while the prompt was open. The prompt took no answer. Make the terminal larger, such as 80 columns by 24 rows, and run the command again.';
     case 'terms-terminal-too-small':
       return consentRefusalText('terminal-too-small');
     case 'input-still-arriving':

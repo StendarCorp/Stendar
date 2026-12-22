@@ -253,7 +253,7 @@ const choiceRefusals: PromptRefusals = {
   outputNotTerminal:
     'The prompt is shown only on a terminal. Keep stderr on the terminal, not piped or redirected, and run the command again.',
   tooSmall:
-    'The terminal is too small to show the prompt with its longest answer. Make the terminal larger and run the command again.',
+    'The terminal is too small to show the prompt with its longest answer, or its window changed while the prompt was open. The prompt took no answer. Make the terminal larger and run the command again.',
 };
 
 export const readChoice = <T extends string>(

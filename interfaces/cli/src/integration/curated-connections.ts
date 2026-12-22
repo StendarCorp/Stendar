@@ -778,7 +778,7 @@ const settlementRefusals: PromptRefusals = {
   outputNotTerminal:
     'The settlement asset prompt is shown only on a terminal. Keep stderr on the terminal, not piped or redirected, or pass --settlement-asset USD, USDC, or detect.',
   tooSmall:
-    'The terminal is too small to show the settlement asset prompt with its longest answer. Make the terminal larger, or pass --settlement-asset USD, USDC, or detect.',
+    'The terminal is too small to show the settlement asset prompt with its longest answer, or its window changed while the prompt was open. The prompt took no answer. Make the terminal larger, or pass --settlement-asset USD, USDC, or detect.',
 };
 
 const settlementAnswer = (

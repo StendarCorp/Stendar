@@ -339,7 +339,7 @@ describe('the login passphrase terminal rule', () => {
         Object.assign(output.stream, { rows: 1, columns: 10 });
         return output;
       },
-      'The terminal is too small to show the confirmation prompt with its answer. Make the terminal larger and run the command again.',
+      'The terminal is too small to show the confirmation prompt with its answer, or its window changed while the prompt was open. The prompt took no answer. Make the terminal larger and run the command again.',
     ],
   ])(
     'refuses the confirmation without showing it when %s, and says so without naming terms',
