@@ -218,7 +218,7 @@ export const consentTerminalSites: readonly ConsentSiteCase[] = [
     answers: [{ after: confirmOwnerAsk, type: 'yes\r' }],
     consented: ['identity.owner.confirmation.confirm'],
     shortTerminal: { rows: 4, columns: 80 },
-    echoTerminal: { rows: 12, columns: 54 },
+    echoTerminal: { rows: 13, columns: 54 },
   },
   {
     site: 'proposal-review',

@@ -2,7 +2,10 @@ import { Buffer } from 'node:buffer';
 import { Effect } from 'effect';
 import { afterEach, describe, expect, it } from 'vitest';
 import { z } from 'zod';
-import { APPROVAL_SETTINGS_PERSISTENCE_DEFINITIONS } from '@stendar/control/authority/approval-settings/assembly';
+import {
+  APPROVAL_SETTINGS_PERSISTENCE_DEFINITIONS,
+  APPROVAL_SETTINGS_SETTER_ASSOCIATION_PERSISTENCE_DEFINITIONS,
+} from '@stendar/control/authority/approval-settings/assembly';
 import {
   makeFinancialAuthorityOperationComposition,
   type ProposalOperationDependencies,
@@ -117,7 +120,10 @@ interface OperationsHarness {
 const withOperations = <A>(run: (harness: OperationsHarness) => Promise<A>): Promise<A> =>
   withFinancialDatabase(async (financial) => {
     await financial.write((context) => {
-      for (const definition of APPROVAL_SETTINGS_PERSISTENCE_DEFINITIONS) {
+      for (const definition of [
+        ...APPROVAL_SETTINGS_PERSISTENCE_DEFINITIONS,
+        ...APPROVAL_SETTINGS_SETTER_ASSOCIATION_PERSISTENCE_DEFINITIONS,
+      ]) {
         financial.access.execute(context, definition.createStatement);
       }
     });

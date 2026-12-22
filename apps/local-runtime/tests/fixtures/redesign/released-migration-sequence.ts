@@ -800,7 +800,7 @@ export const FROZEN_MIGRATION_UNITS: readonly FrozenMigrationUnit[] = [
   {
     unitId: 'production-composition-135',
     factId: 'identity.owner-confirmations',
-    definitionChecksum: 'b68d7c297226711ddd9ae04f683a0587bfe1019afe9ff6c8c72e1b3097a615a3',
+    definitionChecksum: '035da0168de5e62c11b97aa68407bb0134a16f9fd00d4c8e51dfc555483c927e',
   },
   {
     unitId: 'production-composition-136',
@@ -810,7 +810,7 @@ export const FROZEN_MIGRATION_UNITS: readonly FrozenMigrationUnit[] = [
   {
     unitId: 'production-composition-137',
     factId: 'identity.owner-confirmations',
-    definitionChecksum: 'abf42e3a0e1e6431982bbce45bac54d7b7033ce99372d7d2ebc19043217ea62d',
+    definitionChecksum: '909d52d9465eef5c74dc6fbe74953a34eabba90a3e8750d7c3884f9c293ef13e',
   },
   {
     unitId: 'production-composition-138',
@@ -821,5 +821,35 @@ export const FROZEN_MIGRATION_UNITS: readonly FrozenMigrationUnit[] = [
     unitId: 'production-composition-139',
     factId: 'identity.owner-confirmations',
     definitionChecksum: '92590907f0da3ea1b9c9dfc356581814c1bc8e54904e729e2a095edaa95b9c75',
+  },
+  {
+    unitId: 'production-composition-140',
+    factId: 'identity.owner-confirmations',
+    definitionChecksum: 'f1c03bdd821c2bc6a10aecfce8fdb31b85ccca52ccf01fb055e9ebcd0025006f',
+  },
+  {
+    unitId: 'production-composition-141',
+    factId: 'authority.approval-settings',
+    definitionChecksum: '831e93a2f0fc76805608734045c0ecbdd26958c991fef0241341192738b4e83f',
+  },
+  {
+    unitId: 'production-composition-142',
+    factId: 'authority.card-approval-cap',
+    definitionChecksum: '5f785fd93ca9183c396085cdbf6b95d03c54daba0129c1913acff4d9b527b9c8',
+  },
+  {
+    unitId: 'production-composition-143',
+    factId: 'authority.agent-card-approvals',
+    definitionChecksum: '0465df0afe0f055b0e065c84ba9aab384afeaf4fa4a98a07c4536a05c401c67a',
+  },
+  {
+    unitId: 'production-composition-144',
+    factId: 'authority.emergency-grants',
+    definitionChecksum: '982bb473de6484d47a669769ecb7ccc93ca5a8c2a234130d76b4b03581215093',
+  },
+  {
+    unitId: 'production-composition-145',
+    factId: 'actions.restart-hold',
+    definitionChecksum: '23ddd6d152634f7f76b79cec74eb8cb3ca073e53ebd5c246f0bc4d85e25ecba2',
   },
 ];

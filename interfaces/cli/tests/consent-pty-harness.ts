@@ -332,6 +332,7 @@ const waitingOwnerAsk = {
   }),
   inputDigest: '9'.repeat(64),
   credentialId: issuedCredentialId,
+  agentId: 'agent-1',
   associationId: `cra_${'6'.repeat(32)}`,
   createdAt: '2026-12-21T00:00:00.000Z',
   expiresAt: '2026-12-21T00:10:00.000Z',
@@ -476,7 +477,7 @@ const answers = (operationId: string, input: unknown): unknown => {
         claim: { claimId: enrollmentClaimId, requestId: enrollmentRequestId },
       };
     case 'identity.owner.confirmations.list':
-      return { kind: 'listed', confirmations: [waitingOwnerAsk], more: false };
+      return { kind: 'listed', confirmations: [waitingOwnerAsk], nextAfter: null };
     case 'identity.owner.confirmation.confirm':
       return {
         kind: 'confirmed',

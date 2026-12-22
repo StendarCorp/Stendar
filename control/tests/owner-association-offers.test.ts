@@ -63,7 +63,7 @@ const ownerDecisions: readonly OwnerDecisionOperation[] = [
   {
     operationId: 'approvals.set',
     requiredScopes: ['action:read'],
-    ownerConfirms: 'when-input-credential-is-the-caller',
+    ownerConfirms: 'when-it-raises-the-caller',
   },
   { operationId: 'books.close', requiredScopes: ['books:write'], ownerConfirms: 'never' },
 ];
@@ -258,7 +258,7 @@ describe('owner association offers', () => {
             { operationId: 'action.clear-hold', ownerConfirms: 'never' },
             {
               operationId: 'approvals.set',
-              ownerConfirms: 'when-input-credential-is-the-caller',
+              ownerConfirms: 'when-it-raises-the-caller',
             },
             { operationId: 'emergency.resume', ownerConfirms: 'always' },
           ],

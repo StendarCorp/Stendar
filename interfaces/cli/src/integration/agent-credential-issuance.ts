@@ -94,11 +94,8 @@ export const ownerDecisionScopes: readonly string[] = Object.freeze(
     APPROVALS_SET_CARD_CAP_SCOPE,
     APPROVALS_SET_SETTINGS_SCOPE,
     EMERGENCY_ENABLE_SELF_STOP_SCOPE,
+    EMERGENCY_REQUEST_RESUME_SCOPE,
   ].sort(),
-);
-
-export const ownerDecisionNamedScopes: readonly string[] = Object.freeze(
-  [...ownerDecisionScopes, EMERGENCY_REQUEST_RESUME_SCOPE].sort(),
 );
 
 const dayMilliseconds = 86_400_000;

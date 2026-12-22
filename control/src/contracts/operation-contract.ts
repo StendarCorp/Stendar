@@ -149,11 +149,12 @@ export const OperationAccessSchema = z
     ownerDecisionThrough: z
       .object({
         association: z.literal('unrestricted'),
-        ownerConfirms: z.enum(['always', 'when-input-credential-is-the-caller']).optional(),
+        ownerConfirms: z.enum(['always', 'when-it-raises-the-caller']).optional(),
       })
       .strict()
       .optional(),
     ownerView: z.literal('workspace').optional(),
+    linkedAgentRead: z.literal('unrestricted').optional(),
   })
   .strict();
 
@@ -298,9 +299,48 @@ export interface OperationGrantEvidence {
   readonly throughAssociation?: {
     readonly requiredScopes: readonly string[];
     readonly ownerConfirms: boolean;
+    readonly listedAs: 'never' | 'always' | 'when-it-raises-the-caller';
   };
   readonly decidedForOwnerId?: string;
 }
+
+export interface OwnerDecidedThrough {
+  readonly associationId: string;
+  readonly decisionRecordId: string;
+}
+
+export const setterColumnCheck = (column: string): string =>
+  `CHECK (${column} IS NULL OR (length(${column}) = 36 AND ${column} GLOB 'cra_*' AND substr(${column}, 5) NOT GLOB '*[^0-9a-f]*'))`;
+
+export const decidedByEvidence = (
+  humanId: string,
+  through: OwnerDecidedThrough | null | undefined,
+): Readonly<Record<string, string>> =>
+  through === null || through === undefined
+    ? {}
+    : {
+        decidedForOwnerId: humanId,
+        throughAssociationId: through.associationId,
+        decisionRecordId: through.decisionRecordId,
+      };
+
+export class CallerAuthorityRaised extends Error {
+  constructor() {
+    super('the change raises what the linked agent itself may do, so the owner confirms it');
+    this.name = 'CallerAuthorityRaised';
+  }
+}
+
+export const raisesCallerAuthority = (thrown: unknown): boolean => {
+  const seen = new Set<unknown>();
+  let current = thrown;
+  while (typeof current === 'object' && current !== null && !seen.has(current)) {
+    if (current instanceof CallerAuthorityRaised) return true;
+    seen.add(current);
+    current = 'cause' in current ? current.cause : undefined;
+  }
+  return false;
+};
 
 export const grantDeciderId = (grant: OperationGrantEvidence): string => {
   if (grant.principal.kind === 'human-session') return String(grant.principal.humanId);

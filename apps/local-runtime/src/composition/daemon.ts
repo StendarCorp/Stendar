@@ -78,7 +78,12 @@ import {
   makeAuditVerifyOperation,
 } from '@stendar/control/audit/assembly';
 import { AUDIT_PERSISTENCE_DEFINITIONS } from '@stendar/control/audit/assembly';
-import { AGENT_CARD_APPROVALS_PERSISTENCE_DEFINITIONS } from '@stendar/control/authority/approval-settings/assembly';
+import {
+  AGENT_CARD_APPROVALS_PERSISTENCE_DEFINITIONS,
+  AGENT_CARD_APPROVALS_SETTER_ASSOCIATION_PERSISTENCE_DEFINITIONS,
+  APPROVAL_SETTINGS_SETTER_ASSOCIATION_PERSISTENCE_DEFINITIONS,
+  CARD_APPROVAL_CAP_SETTER_ASSOCIATION_PERSISTENCE_DEFINITIONS,
+} from '@stendar/control/authority/approval-settings/assembly';
 import {
   createAuthorityOwner,
   readApprovalsAdministrator,
@@ -90,7 +95,11 @@ import {
   createControlChangeOwner,
 } from '@stendar/control/authority/control-changes/assembly';
 import { createDecisionOwner } from '@stendar/control/authority/decisions/assembly';
-import { EMERGENCY_RESUME_INDEX_PERSISTENCE_DEFINITIONS } from '@stendar/control/authority/emergency/assembly';
+import {
+  EMERGENCY_RESUME_INDEX_PERSISTENCE_DEFINITIONS,
+  SELF_STOP_SETTER_ASSOCIATION_PERSISTENCE_DEFINITIONS,
+} from '@stendar/control/authority/emergency/assembly';
+import { RESTART_HOLD_SETTER_ASSOCIATION_PERSISTENCE_DEFINITIONS } from '@stendar/control/actions/assembly';
 import { PROPOSAL_REAL_INSTANT_PERSISTENCE_DEFINITIONS } from '@stendar/control/authority/proposals/assembly';
 import {
   MESSAGING_CHANNEL_RECORD_TYPE,
@@ -538,6 +547,11 @@ export const PRODUCTION_PERSISTENCE_DEFINITIONS = [
   ...ASSOCIATION_OFFER_PERSISTENCE_DEFINITIONS,
   ...PROPOSAL_REAL_INSTANT_PERSISTENCE_DEFINITIONS,
   ...OWNER_CONFIRMATION_PERSISTENCE_DEFINITIONS,
+  ...APPROVAL_SETTINGS_SETTER_ASSOCIATION_PERSISTENCE_DEFINITIONS,
+  ...CARD_APPROVAL_CAP_SETTER_ASSOCIATION_PERSISTENCE_DEFINITIONS,
+  ...AGENT_CARD_APPROVALS_SETTER_ASSOCIATION_PERSISTENCE_DEFINITIONS,
+  ...SELF_STOP_SETTER_ASSOCIATION_PERSISTENCE_DEFINITIONS,
+  ...RESTART_HOLD_SETTER_ASSOCIATION_PERSISTENCE_DEFINITIONS,
 ];
 
 type PersistenceDefinition =

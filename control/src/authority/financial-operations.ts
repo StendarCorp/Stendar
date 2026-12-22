@@ -561,7 +561,10 @@ export const EMERGENCY_REQUEST_RESUME_SCOPE = 'emergency:request-resume' as cons
 
 const ownerOrLinkedAgentAccessFor = (operationId: string, scope: string) => ({
   ...verifiedAccessFor(operationId, [scope]),
-  ownerDecisionThrough: { association: 'unrestricted' as const },
+  ownerDecisionThrough: {
+    association: 'unrestricted' as const,
+    ownerConfirms: 'when-it-raises-the-caller' as const,
+  },
 });
 
 const ownerConfirmsLinkedAgentAccessFor = (operationId: string, scope: string) => ({
@@ -731,7 +734,7 @@ export const emergencySelfStopEnableContract = {
     EMERGENCY_SELF_STOP_ENABLE_OPERATION,
     EMERGENCY_ENABLE_SELF_STOP_SCOPE,
   ),
-  lifecycle: immediateLifecycle('not-applicable'),
+  lifecycle: ownerConfirmedLifecycle,
 };
 
 export const emergencySelfStopDisableContract = {
@@ -800,7 +803,10 @@ export const approvalSettingsReadContract = {
   resultOutcomes: outcomesByKind({ settings: 'succeeded' as const }),
   stateEffect: { kind: 'read' as const },
   authorityEffect: { kind: 'neither' as const },
-  access: verifiedAccessFor(APPROVAL_SETTINGS_READ_OPERATION, [APPROVALS_SET_SETTINGS_SCOPE]),
+  access: {
+    ...verifiedAccessFor(APPROVAL_SETTINGS_READ_OPERATION, [APPROVALS_SET_SETTINGS_SCOPE]),
+    linkedAgentRead: 'unrestricted' as const,
+  },
   lifecycle: immediateLifecycle('not-applicable'),
 };
 
@@ -837,7 +843,7 @@ export const approvalSettingsSetContract = {
     APPROVAL_SETTINGS_SET_OPERATION,
     APPROVALS_SET_SETTINGS_SCOPE,
   ),
-  lifecycle: immediateLifecycle('not-applicable'),
+  lifecycle: ownerConfirmedLifecycle,
 };
 
 export const policyReadContract = {
@@ -1039,7 +1045,10 @@ export const cardApprovalCapReadContract = {
   resultOutcomes: outcomesByKind({ cap: 'succeeded' as const }),
   stateEffect: { kind: 'read' as const },
   authorityEffect: { kind: 'neither' as const },
-  access: verifiedAccessFor(CARD_APPROVAL_CAP_READ_OPERATION, [APPROVALS_SET_CARD_CAP_SCOPE]),
+  access: {
+    ...verifiedAccessFor(CARD_APPROVAL_CAP_READ_OPERATION, [APPROVALS_SET_CARD_CAP_SCOPE]),
+    linkedAgentRead: 'unrestricted' as const,
+  },
   lifecycle: immediateLifecycle('not-applicable'),
 };
 
@@ -1066,7 +1075,7 @@ export const cardApprovalCapSetContract = {
     CARD_APPROVAL_CAP_SET_OPERATION,
     APPROVALS_SET_CARD_CAP_SCOPE,
   ),
-  lifecycle: immediateLifecycle('not-applicable'),
+  lifecycle: ownerConfirmedLifecycle,
 };
 
 export const agentCardApprovalsListContract = {
@@ -1080,9 +1089,12 @@ export const agentCardApprovalsListContract = {
   resultOutcomes: outcomesByKind({ listed: 'succeeded' as const }),
   stateEffect: { kind: 'read' as const },
   authorityEffect: { kind: 'neither' as const },
-  access: verifiedAccessFor(AGENT_CARD_APPROVALS_LIST_OPERATION, [
-    APPROVALS_SET_AGENT_CARD_APPROVALS_SCOPE,
-  ]),
+  access: {
+    ...verifiedAccessFor(AGENT_CARD_APPROVALS_LIST_OPERATION, [
+      APPROVALS_SET_AGENT_CARD_APPROVALS_SCOPE,
+    ]),
+    linkedAgentRead: 'unrestricted' as const,
+  },
   lifecycle: immediateLifecycle('not-applicable'),
 };
 
@@ -1105,16 +1117,10 @@ export const agentCardApprovalsSetContract = {
   }),
   stateEffect: { kind: 'mutation' as const },
   authorityEffect: grantsReversedBy(reversedBySelf),
-  access: {
-    ...ownerOrLinkedAgentAccessFor(
-      AGENT_CARD_APPROVALS_SET_OPERATION,
-      APPROVALS_SET_AGENT_CARD_APPROVALS_SCOPE,
-    ),
-    ownerDecisionThrough: {
-      association: 'unrestricted' as const,
-      ownerConfirms: 'when-input-credential-is-the-caller' as const,
-    },
-  },
+  access: ownerOrLinkedAgentAccessFor(
+    AGENT_CARD_APPROVALS_SET_OPERATION,
+    APPROVALS_SET_AGENT_CARD_APPROVALS_SCOPE,
+  ),
   lifecycle: ownerConfirmedLifecycle,
 };
 

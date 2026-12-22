@@ -6,6 +6,11 @@ import {
   canonicalJsonStringify,
   parseJsonAnySpelling,
 } from '../../contracts/index.js';
+import {
+  decidedByEvidence,
+  setterColumnCheck,
+  type OwnerDecidedThrough,
+} from '../../contracts/operation-contract.js';
 import { generatedIdCheck, safeTokenCheck, sqlList } from '../../contracts/persistence-checks.js';
 import { DEFAULT_WORKSPACE_ID, humanId, type HumanId } from '../../identity/index.js';
 import type { TransactionContext } from '../../resources/index.js';
@@ -102,6 +107,15 @@ export const EMERGENCY_RESUME_INDEX_PERSISTENCE_DEFINITIONS: readonly EmergencyP
       factId: EMERGENCY_FACT_IDS.restrictions,
       tableName: resumeIndex,
       createStatement: `CREATE INDEX IF NOT EXISTS ${resumeIndex} ON ${restrictionsTable} (scope_key, sequence) WHERE event = 'resume'`,
+    },
+  ];
+
+export const SELF_STOP_SETTER_ASSOCIATION_PERSISTENCE_DEFINITIONS: readonly EmergencyPersistenceDefinition[] =
+  [
+    {
+      factId: EMERGENCY_FACT_IDS.grants,
+      tableName: selfStopSettingsTable,
+      createStatement: `ALTER TABLE ${selfStopSettingsTable} ADD COLUMN set_through_association_id TEXT ${setterColumnCheck('set_through_association_id')}`,
     },
   ];
 
@@ -268,8 +282,8 @@ export interface SelfStopSettingAuditRecord {
   readonly recordedAt: string;
   readonly scope: string;
   readonly eventType: typeof EMERGENCY_SELF_STOP_CONFIGURE_EVENT_TYPE;
-  readonly actorId: HumanId;
-  readonly evidence: ConfiguredSelfStopSetting;
+  readonly actorId: string;
+  readonly evidence: ConfiguredSelfStopSetting & Readonly<Record<string, unknown>>;
 }
 
 export interface EmergencyGrant {
@@ -961,6 +975,7 @@ export const configureSelfStop = (
     readonly principalId: string;
     readonly enabled: boolean;
     readonly expectedVersion: number;
+    readonly throughAssociation?: OwnerDecidedThrough | null;
     readonly recordedAt: string;
     readonly appendAudit: (context: TransactionContext, record: SelfStopSettingAuditRecord) => void;
   },
@@ -991,13 +1006,14 @@ export const configureSelfStop = (
   };
   access.execute(
     context,
-    `INSERT INTO ${selfStopSettingsTable} (principal_kind, principal_id, enabled, version, set_by_human_id, recorded_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (principal_kind, principal_id) DO UPDATE SET enabled = excluded.enabled, version = excluded.version, set_by_human_id = excluded.set_by_human_id, recorded_at = excluded.recorded_at WHERE version = ?`,
+    `INSERT INTO ${selfStopSettingsTable} (principal_kind, principal_id, enabled, version, set_by_human_id, set_through_association_id, recorded_at) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (principal_kind, principal_id) DO UPDATE SET enabled = excluded.enabled, version = excluded.version, set_by_human_id = excluded.set_by_human_id, set_through_association_id = excluded.set_through_association_id, recorded_at = excluded.recorded_at WHERE version = ?`,
     [
       principalKind,
       principalId,
       enabled ? 1 : 0,
       setting.version,
       input.humanId,
+      input.throughAssociation?.associationId ?? null,
       input.recordedAt,
       currentVersion,
     ],
@@ -1007,8 +1023,8 @@ export const configureSelfStop = (
     recordedAt: input.recordedAt,
     scope: workspace,
     eventType: EMERGENCY_SELF_STOP_CONFIGURE_EVENT_TYPE,
-    actorId: input.humanId,
-    evidence: setting,
+    actorId: input.throughAssociation?.associationId ?? input.humanId,
+    evidence: { ...setting, ...decidedByEvidence(input.humanId, input.throughAssociation) },
   });
   return { kind: 'set', setting };
 };

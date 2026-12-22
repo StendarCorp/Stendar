@@ -11,6 +11,7 @@ import {
 } from '@stendar/control/audit/assembly';
 import {
   ACTIONS_PERSISTENCE_DEFINITIONS,
+  RESTART_HOLD_SETTER_ASSOCIATION_PERSISTENCE_DEFINITIONS,
   checkWithdrawal,
   claimAction,
   createActionRecord,
@@ -159,6 +160,7 @@ const withDatabase = async <A>(operation: (database: Database) => Promise<A>): P
             for (const definition of [
               ...LIFECYCLE_PERSISTENCE_DEFINITIONS,
               ...ACTIONS_PERSISTENCE_DEFINITIONS,
+              ...RESTART_HOLD_SETTER_ASSOCIATION_PERSISTENCE_DEFINITIONS,
               ...AUDIT_PERSISTENCE_DEFINITIONS,
             ]) {
               access.execute(context, definition.createStatement);

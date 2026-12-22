@@ -4187,6 +4187,7 @@ describe('every CLI command in the command registry, classified by what a lost a
       'cao_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
     ),
     'owner confirmations list': read,
+    'owner confirmations show': read,
     'owner confirmations confirm': {
       kind: 'change',
       provedBy: {

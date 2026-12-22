@@ -389,6 +389,31 @@ describe('operation registry', () => {
     );
   });
 
+  it("accepts a read through the owner's unrestricted link only on a scoped read that the owner and an agent can call", () => {
+    const original = immediateRead();
+    const scoped = {
+      ...original.contract,
+      access: {
+        ...original.contract.access,
+        audience: 'any' as const,
+        principalClass: 'verified' as const,
+        requiredScopes: ['fixture:read'],
+        linkedAgentRead: 'unrestricted' as const,
+      },
+    };
+    expect(() =>
+      makeOperationRegistry([defineOperation({ contract: scoped, handler: original.handler })]),
+    ).not.toThrow();
+    expectRule('fixture.account.read', 'linked-agent-read-invalid', () =>
+      makeOperationRegistry([
+        defineOperation({
+          contract: { ...scoped, access: { ...scoped.access, requiredScopes: [] } },
+          handler: original.handler,
+        }),
+      ]),
+    );
+  });
+
   it('retains accepted handler and contract behavior after registration', async () => {
     const definition = immediateRead();
     const registry = makeOperationRegistry([definition]);

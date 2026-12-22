@@ -71,7 +71,11 @@ export type OwnerAssociationsCommand =
   | { readonly kind: 'owner-associations-offers-list'; readonly credentialId: string | undefined }
   | { readonly kind: 'owner-associations-offer-show'; readonly offerId: string }
   | { readonly kind: 'owner-associations-offer-withdraw'; readonly offerId: string }
-  | { readonly kind: 'owner-confirmations-list' }
+  | {
+      readonly kind: 'owner-confirmations-list';
+      readonly after?: { readonly createdAt: string; readonly confirmationId: string };
+    }
+  | { readonly kind: 'owner-confirmations-show'; readonly confirmationId: string }
   | { readonly kind: 'owner-confirmations-confirm'; readonly confirmationId: string }
   | { readonly kind: 'owner-confirmations-decline'; readonly confirmationId: string };
 
@@ -87,6 +91,7 @@ const commandKinds: ReadonlySet<string> = new Set<OwnerAssociationsCommand['kind
   'owner-associations-offer-show',
   'owner-associations-offer-withdraw',
   'owner-confirmations-list',
+  'owner-confirmations-show',
   'owner-confirmations-confirm',
   'owner-confirmations-decline',
 ]);
@@ -295,9 +300,42 @@ export const registerOwnerAssociationsCommands = (
   bind(
     confirmations
       .command('list')
-      .description('List the asks from your linked agents that wait for your answer, newest first')
+      .description(
+        'List the asks from your linked agents that wait for your answer, newest first, a page at a time. Pass the nextAfter position a page ends at to read the next page.',
+      )
+      .option('--after-created-at <time>')
+      .option('--after-confirmation <id>')
       .option('--secret-fd <fd>'),
-    (options) => ({ command: { kind: 'owner-confirmations-list' }, secretFd: secretFd(options) }),
+    (options) => {
+      const given = record(options) ?? {};
+      const createdAt = text(given.afterCreatedAt);
+      const confirmationId = text(given.afterConfirmation);
+      return {
+        command: {
+          kind: 'owner-confirmations-list',
+          ...(createdAt === undefined && confirmationId === undefined
+            ? {}
+            : { after: { createdAt: createdAt ?? '', confirmationId: confirmationId ?? '' } }),
+        },
+        secretFd: secretFd(options),
+      };
+    },
+  );
+  bind(
+    confirmations
+      .command('show')
+      .description(
+        'Show one ask from a linked agent and its state: pending, confirmed, declined, expired or withdrawn',
+      )
+      .requiredOption('--confirmation <id>')
+      .option('--secret-fd <fd>'),
+    (options) => ({
+      command: {
+        kind: 'owner-confirmations-show',
+        confirmationId: text((record(options) ?? {}).confirmation) ?? '',
+      },
+      secretFd: secretFd(options),
+    }),
   );
   bind(
     confirmations
@@ -457,6 +495,7 @@ const inputRows = (inputJson: string): readonly TermsText[] => {
 const confirmationTerms = (ask: OwnerConfirmationView): readonly TermsText[] => [
   literal('A linked agent asks you to confirm'),
   joined(literal('Operation: '), token(ask.operationId)),
+  joined(literal('Agent: '), token(ask.agentId)),
   joined(literal('Agent credential: '), token(ask.credentialId)),
   joined(literal('The ask ends at: '), escaped(ask.expiresAt)),
   literal('It runs exactly this input as your own decision:'),
@@ -474,7 +513,7 @@ const confirmWaitingAsk = (
       connection,
       succeededOrReported,
       ownerConfirmationsListContract.operationId,
-      {},
+      { confirmationId: command.confirmationId },
     );
     const list = record(listed);
     if (list === undefined || containsSecretField(listed)) return malformed(runtime);
@@ -485,12 +524,18 @@ const confirmWaitingAsk = (
     const answer = ownerConfirmationsListContract.output.safeParse(listed);
     if (!answer.success || answer.data.kind !== 'listed') return malformed(runtime);
     const ask = answer.data.confirmations.find(
-      (waiting) => waiting.confirmationId === command.confirmationId,
+      (found) => found.confirmationId === command.confirmationId,
     );
-    if (ask === undefined) {
-      output(runtime, { kind: 'not-waiting', confirmationId: command.confirmationId });
+    if (ask === undefined || ask.state !== 'pending') {
+      output(runtime, {
+        kind: 'not-waiting',
+        confirmationId: command.confirmationId,
+        state: ask?.state ?? 'unknown',
+      });
       runtime.afterOutput(
-        'No ask with this ID waits for your answer. See the asks that wait with: stendar owner confirmations list.\n',
+        ask === undefined
+          ? 'No ask with this ID is yours to answer. See the asks that wait with: stendar owner confirmations list.\n'
+          : `This ask is ${ask.state}, so it no longer waits for your answer.\n`,
       );
       return 2;
     }
@@ -568,7 +613,16 @@ export const runOwnerAssociationsCommand = (
         offerId: command.offerId,
       });
     case 'owner-confirmations-list':
-      return simple(runtime, connection, ownerConfirmationsListContract, {});
+      return simple(
+        runtime,
+        connection,
+        ownerConfirmationsListContract,
+        command.after === undefined ? {} : { after: command.after },
+      );
+    case 'owner-confirmations-show':
+      return simple(runtime, connection, ownerConfirmationsListContract, {
+        confirmationId: command.confirmationId,
+      });
     case 'owner-confirmations-confirm':
       return confirmWaitingAsk(command, runtime, connection);
     case 'owner-confirmations-decline':

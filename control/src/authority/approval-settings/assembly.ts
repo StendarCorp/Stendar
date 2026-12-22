@@ -2,6 +2,11 @@ import { Data } from 'effect';
 import { z } from 'zod';
 import { parseJsonAnySpelling } from '../../contracts/index.js';
 import {
+  decidedByEvidence,
+  setterColumnCheck,
+  type OwnerDecidedThrough,
+} from '../../contracts/operation-contract.js';
+import {
   canonicalDecimalCheck,
   safeTokenCheck,
   sqlList,
@@ -130,12 +135,27 @@ export type ApprovalSettingSetResult =
   | { readonly kind: 'version_conflict'; readonly setting: ApprovalSetting }
   | { readonly kind: 'invalid_key' };
 
+const setterAssociationColumn = (factId: string, table: string) =>
+  ({
+    factId,
+    tableName: table,
+    createStatement: `ALTER TABLE ${table} ADD COLUMN set_through_association_id TEXT ${setterColumnCheck('set_through_association_id')}`,
+  }) as const;
+
+export const APPROVAL_SETTINGS_SETTER_ASSOCIATION_PERSISTENCE_DEFINITIONS = [
+  setterAssociationColumn(APPROVAL_SETTINGS_FACT_ID, settingsTable),
+] as const;
+
+export const CARD_APPROVAL_CAP_SETTER_ASSOCIATION_PERSISTENCE_DEFINITIONS = [
+  setterAssociationColumn(CARD_APPROVAL_CAP_FACT_ID, cardCapTable),
+] as const;
+
 export interface ApprovalSettingsAuditRecord {
   readonly id: string;
   readonly recordedAt: string;
   readonly scope: string;
   readonly eventType: typeof APPROVAL_SETTINGS_SET_EVENT_TYPE;
-  readonly actorId: HumanId;
+  readonly actorId: string;
   readonly evidence: {
     readonly settingKey: ApprovalSettingKey;
     readonly validityKind: ApprovalValidityKind;
@@ -238,6 +258,7 @@ export const setApprovalSetting = (
     readonly settingKey: string;
     readonly value: ApprovalSettingValue;
     readonly expectedVersion: number;
+    readonly throughAssociation?: OwnerDecidedThrough | null;
     readonly recordedAt: string;
     readonly appendAudit: (
       context: TransactionContext,
@@ -266,13 +287,14 @@ export const setApprovalSetting = (
   const milliseconds = setting.value.kind === 'milliseconds' ? setting.value.milliseconds : null;
   input.access.execute(
     context,
-    `INSERT INTO ${settingsTable} (setting_key, validity_kind, milliseconds, version, set_by_human_id, recorded_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (setting_key) DO UPDATE SET validity_kind = excluded.validity_kind, milliseconds = excluded.milliseconds, version = excluded.version, set_by_human_id = excluded.set_by_human_id, recorded_at = excluded.recorded_at`,
+    `INSERT INTO ${settingsTable} (setting_key, validity_kind, milliseconds, version, set_by_human_id, set_through_association_id, recorded_at) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (setting_key) DO UPDATE SET validity_kind = excluded.validity_kind, milliseconds = excluded.milliseconds, version = excluded.version, set_by_human_id = excluded.set_by_human_id, set_through_association_id = excluded.set_through_association_id, recorded_at = excluded.recorded_at`,
     [
       setting.settingKey,
       setting.value.kind,
       milliseconds,
       setting.version,
       input.humanId,
+      input.throughAssociation?.associationId ?? null,
       input.recordedAt,
     ],
   );
@@ -281,12 +303,13 @@ export const setApprovalSetting = (
     recordedAt: input.recordedAt,
     scope: DEFAULT_WORKSPACE_ID,
     eventType: APPROVAL_SETTINGS_SET_EVENT_TYPE,
-    actorId: input.humanId,
+    actorId: input.throughAssociation?.associationId ?? input.humanId,
     evidence: {
       settingKey: setting.settingKey,
       validityKind: setting.value.kind,
       milliseconds,
       version: setting.version,
+      ...decidedByEvidence(input.humanId, input.throughAssociation),
     },
   });
   return { kind: 'set', setting };
@@ -297,7 +320,7 @@ export interface CardApprovalCapAuditRecord {
   readonly recordedAt: string;
   readonly scope: string;
   readonly eventType: typeof CARD_APPROVAL_CAP_SET_EVENT_TYPE;
-  readonly actorId: HumanId;
+  readonly actorId: string;
   readonly evidence: {
     readonly capKind: CardApprovalCap['kind'];
     readonly amount: string | null;
@@ -343,6 +366,7 @@ export const setCardApprovalCap = (
     readonly humanId: HumanId;
     readonly cap: CardApprovalCap;
     readonly expectedVersion: number;
+    readonly throughAssociation?: OwnerDecidedThrough | null;
     readonly recordedAt: string;
     readonly appendAudit: (context: TransactionContext, record: CardApprovalCapAuditRecord) => void;
   },
@@ -359,16 +383,28 @@ export const setCardApprovalCap = (
   const amount = cap.kind === 'bounded' ? cap.amount : null;
   input.access.execute(
     context,
-    `INSERT INTO ${cardCapTable} (singleton, cap_kind, amount, version, set_by_human_id, recorded_at) VALUES (1, ?, ?, ?, ?, ?) ON CONFLICT (singleton) DO UPDATE SET cap_kind = excluded.cap_kind, amount = excluded.amount, version = excluded.version, set_by_human_id = excluded.set_by_human_id, recorded_at = excluded.recorded_at`,
-    [cap.kind, amount, version, input.humanId, input.recordedAt],
+    `INSERT INTO ${cardCapTable} (singleton, cap_kind, amount, version, set_by_human_id, set_through_association_id, recorded_at) VALUES (1, ?, ?, ?, ?, ?, ?) ON CONFLICT (singleton) DO UPDATE SET cap_kind = excluded.cap_kind, amount = excluded.amount, version = excluded.version, set_by_human_id = excluded.set_by_human_id, set_through_association_id = excluded.set_through_association_id, recorded_at = excluded.recorded_at`,
+    [
+      cap.kind,
+      amount,
+      version,
+      input.humanId,
+      input.throughAssociation?.associationId ?? null,
+      input.recordedAt,
+    ],
   );
   input.appendAudit(context, {
     id: `authority-card-approval-cap-set-${String(version)}`,
     recordedAt: input.recordedAt,
     scope: DEFAULT_WORKSPACE_ID,
     eventType: CARD_APPROVAL_CAP_SET_EVENT_TYPE,
-    actorId: input.humanId,
-    evidence: { capKind: cap.kind, amount, version },
+    actorId: input.throughAssociation?.associationId ?? input.humanId,
+    evidence: {
+      capKind: cap.kind,
+      amount,
+      version,
+      ...decidedByEvidence(input.humanId, input.throughAssociation),
+    },
   });
   return { kind: 'set', setting: { kind: 'set', cap, version } };
 };
@@ -407,12 +443,23 @@ export const AGENT_CARD_APPROVALS_PERSISTENCE_DEFINITIONS: readonly AgentCardApp
     },
   ];
 
+export const AGENT_CARD_APPROVALS_SETTER_ASSOCIATION_PERSISTENCE_DEFINITIONS: readonly AgentCardApprovalsPersistenceDefinition[] =
+  [
+    {
+      factId: AGENT_CARD_APPROVALS_FACT_ID,
+      tableName: agentCardTable,
+      statements: [
+        setterAssociationColumn(AGENT_CARD_APPROVALS_FACT_ID, agentCardTable).createStatement,
+      ],
+    },
+  ];
+
 export interface AgentCardApprovalsAuditRecord {
   readonly id: string;
   readonly recordedAt: string;
   readonly scope: string;
   readonly eventType: typeof AGENT_CARD_APPROVALS_SET_EVENT_TYPE;
-  readonly actorId: HumanId;
+  readonly actorId: string;
   readonly subjectCredentialIds: readonly [string];
   readonly evidence: {
     readonly credentialId: string;
@@ -580,6 +627,7 @@ const writeAgentCardApprovals = (
     readonly humanId: HumanId;
     readonly credentialId: string;
     readonly setting: AgentCardApprovalsSetting;
+    readonly throughAssociation?: OwnerDecidedThrough | null;
     readonly recordedAt: string;
     readonly appendAudit: AgentCardAuditAppend;
   },
@@ -591,7 +639,7 @@ const writeAgentCardApprovals = (
   const endsAt = approvals.kind === 'on' ? approvals.endsAt : null;
   input.access.execute(
     context,
-    `INSERT INTO ${agentCardTable} (credential_id, state, cap_kind, amount, ends_at, version, set_by_human_id, recorded_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (credential_id) DO UPDATE SET state = excluded.state, cap_kind = excluded.cap_kind, amount = excluded.amount, ends_at = excluded.ends_at, version = excluded.version, set_by_human_id = excluded.set_by_human_id, recorded_at = excluded.recorded_at`,
+    `INSERT INTO ${agentCardTable} (credential_id, state, cap_kind, amount, ends_at, version, set_by_human_id, set_through_association_id, recorded_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (credential_id) DO UPDATE SET state = excluded.state, cap_kind = excluded.cap_kind, amount = excluded.amount, ends_at = excluded.ends_at, version = excluded.version, set_by_human_id = excluded.set_by_human_id, set_through_association_id = excluded.set_through_association_id, recorded_at = excluded.recorded_at`,
     [
       input.credentialId,
       approvals.kind,
@@ -600,6 +648,7 @@ const writeAgentCardApprovals = (
       endsAt,
       version,
       input.humanId,
+      input.throughAssociation?.associationId ?? null,
       input.recordedAt,
     ],
   );
@@ -608,7 +657,7 @@ const writeAgentCardApprovals = (
     recordedAt: input.recordedAt,
     scope: DEFAULT_WORKSPACE_ID,
     eventType: AGENT_CARD_APPROVALS_SET_EVENT_TYPE,
-    actorId: input.humanId,
+    actorId: input.throughAssociation?.associationId ?? input.humanId,
     subjectCredentialIds: [input.credentialId],
     evidence: {
       credentialId: input.credentialId,
@@ -617,6 +666,7 @@ const writeAgentCardApprovals = (
       amount,
       endsAt,
       version,
+      ...decidedByEvidence(input.humanId, input.throughAssociation),
     },
   });
 };
@@ -667,6 +717,7 @@ export const setAgentCardApprovals = (
     readonly request: AgentCardApprovalsRequest;
     readonly expectedVersion: number;
     readonly carriedFrom?: AgentCardApprovalsCarriedFrom;
+    readonly throughAssociation?: OwnerDecidedThrough | null;
     readonly clock: CardApprovalClock;
     readonly recordedAt: string;
     readonly appendAudit: AgentCardAuditAppend;

@@ -33,7 +33,7 @@ describe('association offer terms', () => {
           { operationId: 'action.restart-hold.clear', ownerConfirms: 'never' },
           {
             operationId: 'authority.agent-card-approvals.set',
-            ownerConfirms: 'when-input-credential-is-the-caller',
+            ownerConfirms: 'when-it-raises-the-caller',
           },
           { operationId: 'authority.emergency.resume', ownerConfirms: 'always' },
         ],
@@ -41,7 +41,7 @@ describe('association offer terms', () => {
     ).toEqual([
       'The agent could make owner decisions for you in 3 operations:',
       '  action.restart-hold.clear',
-      '  authority.agent-card-approvals.set, and asks you when it is about this agent',
+      '  authority.agent-card-approvals.set, and asks you if it raises its authority',
       '  authority.emergency.resume, and asks you each time',
       'Each one is recorded as your decision, made through this association.',
       'It cannot change who owns this installation.',

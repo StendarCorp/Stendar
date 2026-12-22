@@ -8,6 +8,13 @@ import { OWNER_PERSISTENCE_DEFINITIONS } from '@stendar/control/identity/owner/a
 import { ASSOCIATION_OFFER_PERSISTENCE_DEFINITIONS } from '@stendar/control/identity/owner/association-offers';
 import { CREDENTIAL_ASSOCIATION_PERSISTENCE_DEFINITIONS } from '@stendar/control/identity/owner/credential-associations';
 import { OWNER_CONFIRMATION_PERSISTENCE_DEFINITIONS } from '@stendar/control/identity/owner/confirmations';
+import { RESTART_HOLD_SETTER_ASSOCIATION_PERSISTENCE_DEFINITIONS } from '@stendar/control/actions/assembly';
+import {
+  AGENT_CARD_APPROVALS_SETTER_ASSOCIATION_PERSISTENCE_DEFINITIONS,
+  APPROVAL_SETTINGS_SETTER_ASSOCIATION_PERSISTENCE_DEFINITIONS,
+  CARD_APPROVAL_CAP_SETTER_ASSOCIATION_PERSISTENCE_DEFINITIONS,
+} from '@stendar/control/authority/approval-settings/assembly';
+import { SELF_STOP_SETTER_ASSOCIATION_PERSISTENCE_DEFINITIONS } from '@stendar/control/authority/emergency/assembly';
 import { z } from 'zod';
 
 import { delay } from '../bounded-io.js';
@@ -59,14 +66,19 @@ const evidence = (outcome: CommandOutcome): string =>
 
 const migrationUnitChecksum = (
   unitId: string,
-  definition: { readonly createStatement: string; readonly factId: string },
+  definition:
+    | { readonly createStatement: string; readonly factId: string }
+    | { readonly statements: readonly string[]; readonly factId: string },
 ): string =>
   canonicalJsonSha256({
     id: unitId,
     kind: 'transactional',
     compatibilityClass: 'backward_compatible',
     semantics: 'production-composition-v1',
-    definition: { createStatement: definition.createStatement, factId: definition.factId },
+    definition:
+      'createStatement' in definition
+        ? { createStatement: definition.createStatement, factId: definition.factId }
+        : { factId: definition.factId, statements: definition.statements },
   });
 
 const historyRowSchema = z.object({
@@ -75,15 +87,25 @@ const historyRowSchema = z.object({
   definition_checksum: z.string(),
 });
 
+const setterAssociationUnits = [
+  ...APPROVAL_SETTINGS_SETTER_ASSOCIATION_PERSISTENCE_DEFINITIONS,
+  ...CARD_APPROVAL_CAP_SETTER_ASSOCIATION_PERSISTENCE_DEFINITIONS,
+  ...AGENT_CARD_APPROVALS_SETTER_ASSOCIATION_PERSISTENCE_DEFINITIONS,
+  ...SELF_STOP_SETTER_ASSOCIATION_PERSISTENCE_DEFINITIONS,
+  ...RESTART_HOLD_SETTER_ASSOCIATION_PERSISTENCE_DEFINITIONS,
+] as const;
+
 const ownerAndLaterUnits = [
   ...OWNER_PERSISTENCE_DEFINITIONS,
   ...CREDENTIAL_ASSOCIATION_PERSISTENCE_DEFINITIONS,
   ...ASSOCIATION_OFFER_PERSISTENCE_DEFINITIONS,
   ...PROPOSAL_REAL_INSTANT_PERSISTENCE_DEFINITIONS,
   ...OWNER_CONFIRMATION_PERSISTENCE_DEFINITIONS,
+  ...setterAssociationUnits,
 ] as const;
 
 const ownerSchemaObjects = [
+  ['INDEX', 'stendar_identity_owner_confirmations_one_waiting'],
   ['INDEX', 'stendar_identity_owner_confirmations_owner_order'],
   ['TRIGGER', 'stendar_identity_owner_confirmations_kept'],
   ['TRIGGER', 'stendar_identity_owner_confirmations_settles_once'],
@@ -152,6 +174,9 @@ const seedBeforeOwners =
         database
           .prepare('DELETE FROM stendar_lifecycle_migration_history WHERE ordinal >= ?')
           .run(firstOrdinal);
+        for (const { tableName } of setterAssociationUnits) {
+          database.exec(`ALTER TABLE ${tableName} DROP COLUMN set_through_association_id`);
+        }
         for (const [kind, name] of ownerSchemaObjects) database.exec(`DROP ${kind} ${name}`);
         for (const edit of edits) edit(database);
         database.exec('COMMIT');

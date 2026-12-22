@@ -54,6 +54,7 @@ import {
   OWNER_CONFIRMATION_REJECTION_CODE,
   OperationContractBoundarySchema,
   invocationOutcome,
+  raisesCallerAuthority,
   recoversByIdempotencyKey,
   type InvocationOutcome,
   type OperationContract,
@@ -182,6 +183,7 @@ const CatalogRevisionSchema = z
 type CatalogRevision = z.infer<typeof CatalogRevisionSchema>;
 type OperationRegistryRule =
   | 'aliases-forbidden'
+  | 'linked-agent-read-invalid'
   | 'authority-change-must-grant'
   | 'compatibility-range-invalid'
   | 'duplicate-operation-id'
@@ -658,6 +660,20 @@ const validateCombination = (contract: OperationContract): void => {
     );
   }
   if (
+    contract.access.linkedAgentRead !== undefined &&
+    (contract.stateEffect.kind !== 'read' ||
+      contract.access.audience !== 'any' ||
+      contract.access.principalClass !== 'verified' ||
+      contract.access.requiredScopes.length === 0 ||
+      contract.access.ownerView !== undefined)
+  ) {
+    registryError(
+      contract.operationId,
+      'linked-agent-read-invalid',
+      "a read that an agent makes only through the owner's unrestricted association is a scoped read that both the owner and an agent can call",
+    );
+  }
+  if (
     contract.access.ownerDecision === 'required' &&
     (contract.access.audience !== 'human' || contract.access.principalClass !== 'human-session')
   ) {
@@ -1080,6 +1096,7 @@ export type GrantAuthorization = (
     readonly throughAssociation?: {
       readonly requiredScopes: readonly string[];
       readonly ownerConfirms: boolean;
+      readonly listedAs: 'never' | 'always' | 'when-it-raises-the-caller';
     };
   },
   invocation?: { readonly input: unknown },
@@ -1106,6 +1123,7 @@ export type OwnerRepresentationCheck = (request: {
   readonly principal: NonHumanCredentialPrincipalContext;
   readonly operationId: string;
   readonly requiredScopes: readonly string[];
+  readonly unrestrictedOnly?: boolean;
 }) => Promise<OwnerRepresentation | null>;
 
 const withoutRepresentation = (principal: VerifiedPrincipalContext): VerifiedPrincipalContext => {
@@ -1117,17 +1135,9 @@ const withoutRepresentation = (principal: VerifiedPrincipalContext): VerifiedPri
 };
 
 const ownerConfirms = (
-  rule: 'always' | 'when-input-credential-is-the-caller' | undefined,
-  input: unknown,
+  rule: 'always' | 'when-it-raises-the-caller' | undefined,
   principal: VerifiedPrincipalContext,
-): boolean =>
-  principal.kind === 'non-human-credential' &&
-  (rule === 'always' ||
-    (rule === 'when-input-credential-is-the-caller' &&
-      typeof input === 'object' &&
-      input !== null &&
-      'credentialId' in input &&
-      input.credentialId === principal.credentialId));
+): boolean => principal.kind === 'non-human-credential' && rule === 'always';
 
 const refuseEveryGrant: GrantAuthorization = () =>
   Promise.resolve({ kind: 'refused', reason: 'no-owner-decision' });
@@ -1350,9 +1360,9 @@ export const makeOperationDispatcher = (input: {
                 requiredScopes: Object.freeze([...definition.contract.access.requiredScopes]),
                 ownerConfirms: ownerConfirms(
                   definition.contract.access.ownerDecisionThrough.ownerConfirms,
-                  inputSnapshot,
                   request.principal,
                 ),
+                listedAs: definition.contract.access.ownerDecisionThrough.ownerConfirms ?? 'never',
               }),
             }),
       });
@@ -1360,6 +1370,33 @@ export const makeOperationDispatcher = (input: {
       if (typeof admitted === 'object') return admitted;
       if (grant.principal.kind === 'non-human-credential' && admitted !== undefined) {
         grant = Object.freeze({ ...grant, decidedForOwnerId: admitted });
+      }
+    }
+    if (
+      definition.contract.access.linkedAgentRead !== undefined &&
+      request.principal.kind === 'non-human-credential'
+    ) {
+      let linked: OwnerRepresentation | null = null;
+      try {
+        linked =
+          (await input.ownerRepresentation?.({
+            principal: withoutRepresentation(
+              request.principal,
+            ) as NonHumanCredentialPrincipalContext,
+            operationId: definition.contract.operationId,
+            requiredScopes: definition.contract.access.requiredScopes,
+            unrestrictedOnly: true,
+          })) ?? null;
+      } catch {
+        linked = null;
+      }
+      if (linked === null) {
+        return reject({
+          trace: request.trace,
+          code: 'OPERATION_UNAVAILABLE',
+          path: ['operation'],
+          message: "an agent reads this only through the owner's live unrestricted association",
+        });
       }
     }
     let principal = withoutRepresentation(request.principal);
@@ -1395,7 +1432,15 @@ export const makeOperationDispatcher = (input: {
       );
     } catch (thrown) {
       if (grant !== undefined) {
-        const withdrawn = await ownerRefusal(grant);
+        const raised = grant.throughAssociation;
+        const withdrawn = await ownerRefusal(
+          raised !== undefined && !raised.ownerConfirms && raisesCallerAuthority(thrown)
+            ? Object.freeze({
+                ...grant,
+                throughAssociation: Object.freeze({ ...raised, ownerConfirms: true }),
+              })
+            : grant,
+        );
         if (typeof withdrawn === 'object') return withdrawn;
       }
       return disclosureFailure({

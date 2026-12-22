@@ -39,12 +39,21 @@ const humanOnly = [
 
 const ownerDecidedThroughLink = {
   'authority.emergency.resume': { association: 'unrestricted', ownerConfirms: 'always' },
-  'authority.emergency.self-stop.enable': { association: 'unrestricted' },
-  'authority.approval-settings.set': { association: 'unrestricted' },
-  'authority.card-approval-cap.set': { association: 'unrestricted' },
+  'authority.emergency.self-stop.enable': {
+    association: 'unrestricted',
+    ownerConfirms: 'when-it-raises-the-caller',
+  },
+  'authority.approval-settings.set': {
+    association: 'unrestricted',
+    ownerConfirms: 'when-it-raises-the-caller',
+  },
+  'authority.card-approval-cap.set': {
+    association: 'unrestricted',
+    ownerConfirms: 'when-it-raises-the-caller',
+  },
   'authority.agent-card-approvals.set': {
     association: 'unrestricted',
-    ownerConfirms: 'when-input-credential-is-the-caller',
+    ownerConfirms: 'when-it-raises-the-caller',
   },
 } as const;
 
@@ -121,6 +130,21 @@ describe('financial authority operation contracts', () => {
       const decided: Readonly<Record<string, unknown>> = ownerDecidedThroughLink;
       expect(ownerDecisionOf(contract.access), contract.operationId).toStrictEqual(
         decided[contract.operationId],
+      );
+    }
+  });
+
+  it("let an agent read the settings behind the owner decisions only through the owner's unrestricted link", () => {
+    const linkedReads = [
+      'authority.approval-settings.read',
+      'authority.card-approval-cap.read',
+      'authority.agent-card-approvals.list',
+    ];
+    for (const contract of financialAuthorityOperationScopeSources) {
+      const linkedRead =
+        'linkedAgentRead' in contract.access ? contract.access.linkedAgentRead : undefined;
+      expect(linkedRead, contract.operationId).toBe(
+        linkedReads.includes(contract.operationId) ? 'unrestricted' : undefined,
       );
     }
   });

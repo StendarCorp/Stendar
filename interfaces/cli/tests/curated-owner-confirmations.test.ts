@@ -28,6 +28,7 @@ const waitingAsk = {
   }),
   inputDigest,
   credentialId,
+  agentId: 'agent-1',
   associationId: `cra_${'e'.repeat(32)}`,
   createdAt: '2026-12-22T03:00:00.000Z',
   expiresAt: '2026-12-22T03:10:00.000Z',
@@ -35,7 +36,7 @@ const waitingAsk = {
   resolvedAt: null,
 };
 
-const listed = { kind: 'listed', confirmations: [waitingAsk], more: false };
+const listed = { kind: 'listed', confirmations: [waitingAsk], nextAfter: null };
 
 const confirmed = {
   kind: 'confirmed',
@@ -161,7 +162,7 @@ describe('stendar owner confirmations confirm', () => {
       expect(shown).toContain(expected);
     }
     expect(calls).toEqual([
-      { operationId: 'identity.owner.confirmations.list', input: {} },
+      { operationId: 'identity.owner.confirmations.list', input: { confirmationId } },
       {
         operationId: 'identity.owner.confirmation.confirm',
         input: { confirmationId, inputDigest },
@@ -202,7 +203,7 @@ const stateChangingOwnerConfirmationCommands = [
     argv: ['confirm', '--confirmation', confirmationId],
     write: 'identity.owner.confirmation.confirm',
     next: told(
-      `It may have confirmed ask ${confirmationId} and run the change it asked for. An ask is confirmed at most once. Check with: stendar owner confirmations list. If ask ${confirmationId} still shows there, it was not confirmed and still waits for your answer. If it no longer shows, it was confirmed, declined or ended: check the state the change touches, such as stendar emergency list for an emergency resume or stendar credential list for card approvals.`,
+      `It may have confirmed ask ${confirmationId} and run the change it asked for. An ask is confirmed at most once. Check with: stendar owner confirmations show --confirmation ${confirmationId}. If its state is pending, it was not confirmed and still waits for your answer. If it is confirmed, check the state the change touches, such as stendar emergency list for an emergency resume or stendar credential list for card approvals. If it is declined, expired or withdrawn, nothing changed.`,
     ),
     answers: { 'identity.owner.confirmations.list': listed },
     typed: 'yes\r',
@@ -211,7 +212,7 @@ const stateChangingOwnerConfirmationCommands = [
     command: 'owner confirmations decline',
     argv: ['decline', '--confirmation', confirmationId],
     write: 'identity.owner.confirmation.decline',
-    next: checkWith('stendar owner confirmations list'),
+    next: checkWith(`stendar owner confirmations show --confirmation ${confirmationId}`),
     answers: {},
     typed: undefined,
   },

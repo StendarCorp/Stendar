@@ -27,6 +27,7 @@ import {
 import {
   OWNER_CONFIRMATION_RECORD_TYPE,
   requestOwnerConfirmation,
+  type OwnerConfirmationPosition,
 } from '../identity/owner/confirmations.js';
 import { canonicalJsonStringify } from '../contracts/canonical-json.js';
 import {
@@ -146,6 +147,7 @@ export const makeOwnerCredentialAssociations = (dependencies: Dependencies) => {
             operationId: request.operationId,
             requiredScopes: request.requiredScopes,
             ownerId: ownership.kind === 'confirmed' ? String(ownership.ownerId) : null,
+            ...(request.unrestrictedOnly === true ? { unrestrictedOnly: true } : {}),
           }),
         };
       }),
@@ -179,6 +181,7 @@ export const makeOwnerCredentialAssociations = (dependencies: Dependencies) => {
           ownerId: String(decision.ownerId),
           associationId: decision.credentialAssociation.associationId,
           credentialId: decision.credentialAssociation.credentialId,
+          credentialRevocationVersion: agent.revocationVersion,
           agentId: agent.principalId,
           operationId: decision.operationId,
           inputJson: canonicalJsonStringify(invocation.input),
@@ -304,7 +307,11 @@ export const makeOwnerCredentialAssociations = (dependencies: Dependencies) => {
         kind: 'listed' as const,
         ...listOwnerAssociationOffers(context, { ...input, access, now }),
       })),
-    listConfirmations: (input: { readonly grant: OperationGrantEvidence }) =>
+    listConfirmations: (input: {
+      readonly grant: OperationGrantEvidence;
+      readonly after: OwnerConfirmationPosition | null;
+      readonly confirmationId: string | null;
+    }) =>
       inTrustedWrite(dependencies, (context, now) => ({
         kind: 'listed' as const,
         ...listOwnerConfirmations(context, { ...input, access, now }),

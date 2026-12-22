@@ -1,5 +1,11 @@
 import type { OperationGrantEvidence } from '../contracts/operation-contract.js';
-import { confirmGrantInTransaction } from '../identity/owner/assembly.js';
+import { CallerAuthorityRaised } from '../contracts/operation-contract.js';
+import {
+  confirmGrantInTransaction,
+  recordOwnerDecidedThroughAssociation,
+} from '../identity/owner/assembly.js';
+import { auditId } from '../identity/owner/credential-associations.js';
+import { callerAuthorityRaised, effectTypesOf, readCallerAuthority } from './caller-authority.js';
 import { Effect } from 'effect';
 import type { SelfStopChange } from '../authority/financial-operations.js';
 import {
@@ -70,6 +76,7 @@ export type SingleOwnerWrite<A, Now extends FinancialNow = FinancialNow> = (
     readonly recordedAt: string;
     readonly appendAudit: AppendAudit;
     readonly now: Now;
+    readonly decider: OwnerDecider | null;
   },
 ) => A;
 
@@ -107,6 +114,23 @@ export interface SingleOwnerGrantWriteRunner {
   ): Effect.Effect<A, StorageTransactionError>;
 }
 
+export interface OwnerDecider {
+  readonly ownerId: string;
+  readonly throughAssociation: {
+    readonly associationId: string;
+    readonly credentialId: string;
+    readonly decisionRecordId: string;
+  } | null;
+}
+
+const outcomeOf = (result: unknown): string =>
+  typeof result === 'object' &&
+  result !== null &&
+  'kind' in result &&
+  typeof result.kind === 'string'
+    ? result.kind
+    : 'done';
+
 const makeOwnerWrite = ({ resource, access, clock }: FinancialCoordinationDependencies) => {
   const appendAudit = financialAuditAppender({ resource, access });
   return <A>(
@@ -116,36 +140,78 @@ const makeOwnerWrite = ({ resource, access, clock }: FinancialCoordinationDepend
     resource.write((context) =>
       Effect.gen(function* () {
         const now = yield* financialNow(context, { clock, access });
-        if (grant !== null) {
-          yield* Effect.try({
-            try: () =>
-              confirmGrantInTransaction(context, {
-                access,
-                grant,
-                throughAssociation: {
+        const decision =
+          grant === null
+            ? null
+            : yield* Effect.try({
+                try: () =>
+                  confirmGrantInTransaction(context, {
+                    access,
+                    grant,
+                    throughAssociation: {
+                      nowMilliseconds: now.kind === 'trusted' ? now.nowMilliseconds : null,
+                    },
+                  }),
+                catch: asStorageError,
+              });
+        const through = decision?.credentialAssociation ?? null;
+        const decider: OwnerDecider | null =
+          decision === null
+            ? null
+            : {
+                ownerId: String(decision.ownerId),
+                throughAssociation:
+                  through === null ? null : { ...through, decisionRecordId: auditId() },
+              };
+        const caller =
+          through !== null &&
+          grant?.principal.kind === 'non-human-credential' &&
+          grant.throughAssociation?.ownerConfirms === false
+            ? grant.principal
+            : null;
+        const run = (write: () => A): Effect.Effect<A, StorageTransactionError> =>
+          Effect.try({
+            try: () => {
+              const before =
+                caller === null ? null : readCallerAuthority(context, { access, caller });
+              const result = write();
+              if (before !== null && caller !== null) {
+                const after = readCallerAuthority(context, {
+                  access,
+                  caller,
+                  effectTypes: effectTypesOf(before),
+                });
+                if (callerAuthorityRaised(before, after)) throw new CallerAuthorityRaised();
+              }
+              const recorded = decider?.throughAssociation ?? null;
+              if (recorded !== null && grant !== null && decider !== null) {
+                recordOwnerDecidedThroughAssociation(context, {
                   appendAudit,
-                  now:
-                    now.kind === 'trusted'
-                      ? { milliseconds: now.nowMilliseconds, recordedAt: now.recordedAt }
-                      : null,
-                },
-              }),
+                  recordId: recorded.decisionRecordId,
+                  recordedAt: now.recordedAt,
+                  ownerId: decider.ownerId,
+                  operationId: grant.operationId,
+                  inputDigest: grant.inputDigest,
+                  associationId: recorded.associationId,
+                  credentialId: recorded.credentialId,
+                  outcome: outcomeOf(result),
+                });
+              }
+              return result;
+            },
             catch: asStorageError,
           });
-        }
         if (!request.requireTrustedTime) {
-          return yield* Effect.try({
-            try: () => request.write(context, { recordedAt: now.recordedAt, appendAudit, now }),
-            catch: asStorageError,
-          });
+          return yield* run(() =>
+            request.write(context, { recordedAt: now.recordedAt, appendAudit, now, decider }),
+          );
         }
         if (now.kind === 'clock_uncertain') {
           return { kind: 'clock_uncertain', clock: now.clock } satisfies SingleOwnerClockUncertain;
         }
-        return yield* Effect.try({
-          try: () => request.write(context, { recordedAt: now.recordedAt, appendAudit, now }),
-          catch: asStorageError,
-        });
+        return yield* run(() =>
+          request.write(context, { recordedAt: now.recordedAt, appendAudit, now, decider }),
+        );
       }),
     );
 };
@@ -212,13 +278,14 @@ export const makeRestartHoldPrograms = (
     set: (input) => {
       const write: SingleOwnerWrite<RestartHoldSetResult> = (
         context,
-        { recordedAt, appendAudit },
+        { recordedAt, appendAudit, decider },
       ) =>
         setRestartHold(context, {
           access,
           held: input.held,
           expectedVersion: input.expectedVersion,
           humanId: input.humanId,
+          throughAssociation: decider?.throughAssociation ?? null,
           recordedAt,
           appendAudit,
         });
@@ -280,8 +347,14 @@ export const makeFinancialAuthorityPrograms = (dependencies: FinancialCoordinati
       runSingleOwnerGrantWrite({
         requireTrustedTime: false,
         grant,
-        write: (context, { recordedAt, appendAudit }) =>
-          setCardApprovalCap(context, { access, ...input, recordedAt, appendAudit }),
+        write: (context, { recordedAt, appendAudit, decider }) =>
+          setCardApprovalCap(context, {
+            access,
+            ...input,
+            throughAssociation: decider?.throughAssociation ?? null,
+            recordedAt,
+            appendAudit,
+          }),
       }),
     listAgentCardApprovals: (input: AgentCardApprovalsListInput = {}) =>
       resource.read((context) =>
@@ -305,10 +378,11 @@ export const makeFinancialAuthorityPrograms = (dependencies: FinancialCoordinati
       runSingleOwnerGrantWrite({
         requireTrustedTime: false,
         grant,
-        write: (context, { recordedAt, appendAudit, now }) =>
+        write: (context, { recordedAt, appendAudit, now, decider }) =>
           setAgentCardApprovals(context, {
             access,
             ...input,
+            throughAssociation: decider?.throughAssociation ?? null,
             clock: now,
             recordedAt,
             appendAudit,
@@ -372,11 +446,12 @@ export const makeFinancialAuthorityPrograms = (dependencies: FinancialCoordinati
     ) => {
       const write: SingleOwnerWrite<ReturnType<typeof configureSelfStop>> = (
         context,
-        { recordedAt, appendAudit },
+        { recordedAt, appendAudit, decider },
       ) =>
         configureSelfStop(context, {
           access,
           humanId: input.humanId,
+          throughAssociation: decider?.throughAssociation ?? null,
           principalKind: input.principalKind,
           principalId: input.principalId,
           enabled: input.enabled,
@@ -415,8 +490,14 @@ export const makeFinancialAuthorityPrograms = (dependencies: FinancialCoordinati
       runSingleOwnerGrantWrite({
         requireTrustedTime: false,
         grant,
-        write: (context, { recordedAt, appendAudit }) =>
-          setApprovalSetting(context, { access, ...input, recordedAt, appendAudit }),
+        write: (context, { recordedAt, appendAudit, decider }) =>
+          setApprovalSetting(context, {
+            access,
+            ...input,
+            throughAssociation: decider?.throughAssociation ?? null,
+            recordedAt,
+            appendAudit,
+          }),
       }),
     readPolicy: (input: { readonly revision: number | undefined }) =>
       resource.read((context) =>

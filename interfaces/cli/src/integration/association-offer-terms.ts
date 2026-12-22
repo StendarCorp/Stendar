@@ -45,7 +45,7 @@ const fitsWith = (rows: readonly TermsText[], prompt: string, screen: TerminalSc
 const askedNote = {
   never: literal(''),
   always: literal(', and asks you each time'),
-  'when-input-credential-is-the-caller': literal(', and asks you when it is about this agent'),
+  'when-it-raises-the-caller': literal(', and asks you if it raises its authority'),
 } as const;
 
 const decisionRows = (terms: UnrestrictedAssociationTerms): readonly TermsText[] => {

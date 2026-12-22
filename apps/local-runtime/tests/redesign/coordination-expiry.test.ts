@@ -8,7 +8,10 @@ import {
   setRestartHold,
   type ActionRow,
 } from '@stendar/control/actions/assembly';
-import { APPROVAL_SETTINGS_PERSISTENCE_DEFINITIONS } from '@stendar/control/authority/approval-settings/assembly';
+import {
+  APPROVAL_SETTINGS_PERSISTENCE_DEFINITIONS,
+  APPROVAL_SETTINGS_SETTER_ASSOCIATION_PERSISTENCE_DEFINITIONS,
+} from '@stendar/control/authority/approval-settings/assembly';
 import type { ApprovalValidity } from '@stendar/control/authority/approval-settings';
 import { commitEnrollmentGlobalRoute } from '@stendar/control/authority/assembly';
 import { controlChangeRequestId } from '@stendar/control/authority/control-changes';
@@ -193,6 +196,7 @@ const prepareWorld = async (financial: FinancialHarness): Promise<Fence> => {
       AUTHENTICATION_SETTINGS_PERSISTENCE_DEFINITION,
       ...PROPOSAL_DECISION_TABLE_DEFINITIONS,
       ...APPROVAL_SETTINGS_PERSISTENCE_DEFINITIONS,
+      ...APPROVAL_SETTINGS_SETTER_ASSOCIATION_PERSISTENCE_DEFINITIONS,
     ]) {
       financial.access.execute(context, definition.createStatement);
     }

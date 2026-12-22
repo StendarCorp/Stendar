@@ -52,7 +52,6 @@ import {
 import {
   agentClientDefaultScopes,
   agentClientScopes,
-  ownerDecisionNamedScopes,
   ownerDecisionScopes,
   failure,
   issuedExitCode,
@@ -342,7 +341,7 @@ export const registerMcpCommands = (
       const asked = requestedScopes(
         source.scope,
         profileDefaultScopes(layout.profile),
-        [...agentClientScopes, ...ownerDecisionNamedScopes].sort(),
+        [...agentClientScopes, ...ownerDecisionScopes].sort(),
       );
       const ownerDecisions = source.ownerDecisions === true;
       const scopes = ownerDecisions
@@ -650,7 +649,7 @@ const ownerDecisionLines = (scopes: readonly string[]): readonly string[] => {
   return held.length === 0
     ? []
     : [
-        `Its credential holds these owner-decision scopes: ${held.join(', ')}. They let it make your decision only once you offer it an unrestricted association, and that offer lists each decision before you type yes.`,
+        `Its credential holds these owner-decision scopes: ${held.join(', ')}. They let it make your decision only once you offer it an unrestricted association, and that offer lists each decision before you type yes. It makes them with stendar invoke, not through its MCP tools.`,
       ];
 };
 

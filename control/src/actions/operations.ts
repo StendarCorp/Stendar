@@ -12,6 +12,7 @@ import {
   type RecordVersionWaitResult,
   requireGrantEvidence,
 } from '../contracts/assembly.js';
+import { grantDeciderId } from '../contracts/operation-contract.js';
 import {
   DurableRecordReferenceSchema,
   DurableRecordReferenceWireSchema,
@@ -454,9 +455,12 @@ export const actionRestartHoldReadContract = {
   resultOutcomes: outcomesByKind({ hold: 'succeeded' as const }),
   stateEffect: { kind: 'read' as const },
   authorityEffect: { kind: 'neither' as const },
-  access: accessFor(ACTION_RESTART_HOLD_READ_OPERATION, 'any', 'verified', [
-    ACTIONS_CLEAR_RESTART_HOLD_SCOPE,
-  ]),
+  access: {
+    ...accessFor(ACTION_RESTART_HOLD_READ_OPERATION, 'any', 'verified', [
+      ACTIONS_CLEAR_RESTART_HOLD_SCOPE,
+    ]),
+    linkedAgentRead: 'unrestricted' as const,
+  },
   lifecycle: immediateLifecycle('observed-at'),
 };
 
@@ -919,12 +923,12 @@ const actionsOperations = (
 
   const clearRestartHold = defineOperation({
     contract: actionRestartHoldClearContract,
-    handler: async (input, context, grant) =>
+    handler: async (input, _context, grant) =>
       restartHoldOutcome(
         'cleared',
         await Effect.runPromise(
           dependencies.restartHold.set({
-            humanId: String(humanSession(context).humanId),
+            humanId: grantDeciderId(requireGrantEvidence(grant)),
             held: false,
             expectedVersion: input.expectedVersion,
             grant: requireGrantEvidence(grant),

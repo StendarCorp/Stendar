@@ -40,7 +40,11 @@ import {
   OWNER_CONFIRMATION_LIST_MAXIMUM,
   type OwnerConfirmationRefusal,
 } from './confirmation-programs.js';
-import { OWNER_CONFIRMATION_STATES, type OwnerConfirmation } from './confirmations.js';
+import {
+  OWNER_CONFIRMATION_STATES,
+  type OwnerConfirmation,
+  type OwnerConfirmationPosition,
+} from './confirmations.js';
 
 export const OWNER_ASSOCIATION_CREATE_OPERATION = 'identity.owner.association.create';
 export const OWNER_ASSOCIATIONS_LIST_OPERATION = 'identity.owner.associations.list';
@@ -127,6 +131,7 @@ export const OwnerConfirmationViewSchema = z
     inputJson: z.string().min(2).max(16_384),
     inputDigest: digestSchema,
     credentialId: z.string().min(1).max(256),
+    agentId: z.string().min(1).max(256),
     associationId: associationIdSchema,
     createdAt: timestamp,
     expiresAt: timestamp,
@@ -143,6 +148,7 @@ export const ownerConfirmationView = (confirmation: OwnerConfirmation): OwnerCon
   inputJson: confirmation.inputJson,
   inputDigest: confirmation.inputDigest,
   credentialId: confirmation.credentialId,
+  agentId: confirmation.agentId,
   associationId: confirmation.associationId,
   createdAt: confirmation.createdAt,
   expiresAt: confirmation.expiresAt,
@@ -454,17 +460,26 @@ export const ownerAssociationOfferAcceptContract = contractFor({
   outcomes: { accepted: 'succeeded', rejected: 'refused' },
 });
 
+const confirmationIdSchema = z.string().regex(/^oco_[0-9a-f]{32}$/u);
+
+const OwnerConfirmationPositionSchema = z
+  .object({ createdAt: timestamp, confirmationId: confirmationIdSchema })
+  .strict();
+
 export const ownerConfirmationsListContract = contractFor({
   operationId: OWNER_CONFIRMATIONS_LIST_OPERATION,
   description:
-    "List the asks from the owner's linked agents that wait for the owner to confirm them, newest first",
-  input: z.object({}).strict(),
+    "List the asks from the owner's linked agents that wait for the owner to confirm them, newest first, each with the agent and credential it came from. Pass the position a page ends at as after for the next page. Given a confirmation ID, the list holds only that ask, in whatever state it is in",
+  input: z.union([
+    z.object({ after: OwnerConfirmationPositionSchema.optional() }).strict(),
+    z.object({ confirmationId: confirmationIdSchema }).strict(),
+  ]),
   output: z.discriminatedUnion('kind', [
     z
       .object({
         kind: z.literal('listed'),
         confirmations: z.array(OwnerConfirmationViewSchema).max(OWNER_CONFIRMATION_LIST_MAXIMUM),
-        more: z.boolean(),
+        nextAfter: OwnerConfirmationPositionSchema.nullable(),
       })
       .strict(),
     rejectedOutput,
@@ -619,11 +634,15 @@ export interface OwnerAssociationDependencies {
     | { readonly kind: 'refused'; readonly reason: AssociationOfferAcceptRefusal }
     | ClockUncertain
   >;
-  readonly listConfirmations: (input: { readonly grant: OperationGrantEvidence }) => Promise<
+  readonly listConfirmations: (input: {
+    readonly grant: OperationGrantEvidence;
+    readonly after: OwnerConfirmationPosition | null;
+    readonly confirmationId: string | null;
+  }) => Promise<
     | {
         readonly kind: 'listed';
         readonly confirmations: readonly OwnerConfirmation[];
-        readonly more: boolean;
+        readonly nextAfter: OwnerConfirmationPosition | null;
       }
     | ClockUncertain
   >;
@@ -863,14 +882,21 @@ export const createOwnerAssociationOperations = (dependencies: OwnerAssociationD
     }),
     defineOperation({
       contract: ownerConfirmationsListContract,
-      handler: async (_input, context, grant) => {
+      handler: async (input, context, grant) => {
         memberSession(context);
-        const listed = await dependencies.listConfirmations({ grant: requireGrantEvidence(grant) });
+        const listed = await dependencies.listConfirmations({
+          grant: requireGrantEvidence(grant),
+          after:
+            'after' in input && input.after !== undefined
+              ? { createdAt: input.after.createdAt, confirmationId: input.after.confirmationId }
+              : null,
+          confirmationId: 'confirmationId' in input ? input.confirmationId : null,
+        });
         return listed.kind === 'listed'
           ? {
               kind: 'listed' as const,
               confirmations: listed.confirmations.map(ownerConfirmationView),
-              more: listed.more,
+              nextAfter: listed.nextAfter,
             }
           : rejectedFor(listed);
       },

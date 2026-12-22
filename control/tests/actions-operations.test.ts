@@ -175,6 +175,8 @@ describe('actions operation contracts', () => {
     expect(ownerDecisionOf(set.access)).toBeUndefined();
     expect(ownerDecisionOf(read.access)).toBeUndefined();
     expect(ownerDecisionOf(clear.access)).toStrictEqual({ association: 'unrestricted' });
+    expect(read.access).toMatchObject({ linkedAgentRead: 'unrestricted' });
+    expect('linkedAgentRead' in clear.access).toBe(false);
     for (const contract of [read, clear]) {
       expect(contract.access).toMatchObject({
         audience: 'any',

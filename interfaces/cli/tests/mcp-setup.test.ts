@@ -75,6 +75,7 @@ const ownerDecisionScopeNames = [
   'approvals:set-card-cap',
   'approvals:set-settings',
   'emergency:enable-self-stop',
+  'emergency:request-resume',
 ];
 
 const oldId = credentialId('2');
@@ -676,7 +677,7 @@ describe('stendar mcp setup credential file', () => {
       input: { proposal: { kind: 'issue_credential', scopes } },
     });
     expect(stderr).toContain(
-      `Its credential holds these owner-decision scopes: ${ownerDecisionScopeNames.join(', ')}. They let it make your decision only once you offer it an unrestricted association, and that offer lists each decision before you type yes.`,
+      `Its credential holds these owner-decision scopes: ${ownerDecisionScopeNames.join(', ')}. They let it make your decision only once you offer it an unrestricted association, and that offer lists each decision before you type yes. It makes them with stendar invoke, not through its MCP tools.`,
     );
     expect((await setUp(commandFor('codex'))).stderr).not.toContain('owner-decision scopes');
   });
@@ -1997,7 +1998,7 @@ describe('stendar mcp setup options', () => {
 
     expect(command).toBeUndefined();
     expect(error).toBe(
-      `--scope must name scopes from this set: ${[...agentClientScopes, ...ownerDecisionScopeNames, 'emergency:request-resume'].sort().join(', ')}.`,
+      `--scope must name scopes from this set: ${[...agentClientScopes, ...ownerDecisionScopeNames].sort().join(', ')}.`,
     );
   });
 
@@ -2013,6 +2014,9 @@ describe('stendar mcp setup options', () => {
         ?.scopes,
     ).toEqual(['actions:read', 'emergency:request-resume']);
     expect((await parse(['codex'])).command?.scopes).not.toContain('emergency:request-resume');
+    expect((await parse(['codex', '--owner-decisions'])).command?.scopes).toContain(
+      'emergency:request-resume',
+    );
   });
 
   it('leaves messaging:read out by default outside the agent computer profile and grants it when --scope names it', async () => {

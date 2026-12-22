@@ -35,11 +35,7 @@ export interface OwnerViewOperation {
   readonly requiredScopes: readonly string[];
 }
 
-export const OWNER_CONFIRMS_CHOICES = [
-  'never',
-  'always',
-  'when-input-credential-is-the-caller',
-] as const;
+export const OWNER_CONFIRMS_CHOICES = ['never', 'always', 'when-it-raises-the-caller'] as const;
 
 export type OwnerConfirms = (typeof OWNER_CONFIRMS_CHOICES)[number];
 
@@ -435,6 +431,7 @@ export const resolveOwnerRepresentation = (
     readonly operationId: string;
     readonly requiredScopes: readonly string[];
     readonly ownerId: string | null;
+    readonly unrestrictedOnly?: boolean;
   },
 ): OwnerRepresentation | null => {
   if (input.ownerId === null || input.principal.principalKind !== 'agent') return null;
@@ -444,6 +441,7 @@ export const resolveOwnerRepresentation = (
     credentialRef: input.principal.credentialId,
   });
   if (association === null || association.principalId !== input.ownerId) return null;
+  if (input.unrestrictedOnly === true && association.access !== 'unrestricted') return null;
   if (
     association.expiresAt !== null &&
     millisecondsOf(association.expiresAt) <= input.now.milliseconds

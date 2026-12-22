@@ -110,9 +110,11 @@ export const decisionsShownBeforeOffer = (transcript: string): string[] => {
   if (prompt < 0) return ['the offer prompt was never shown'];
   const shown = transcript.slice(0, prompt);
   return [
-    ...(shown.includes(`  ${capOperation}\n`) || shown.includes(`  ${capOperation}\r\n`)
+    ...(shown.includes(`  ${capOperation}, and asks you if it raises its authority`)
       ? []
-      : [`the terms did not list ${capOperation} as a decision made without asking`]),
+      : [
+          `the terms did not list ${capOperation} as a decision that asks only when it raises the agent's own authority`,
+        ]),
     ...(shown.includes(`  ${resumeOperation}, and asks you each time`)
       ? []
       : [`the terms did not say that ${resumeOperation} asks the owner each time`]),
@@ -325,6 +327,13 @@ export const principalOwnerDecisionsScenario: ScenarioModule = {
           named(decidedEvent).every((record) => record.actorId === accepted.data.associationId)
             ? []
             : ['the decision made through the association was not attributed to it']),
+          ...(accepted.success &&
+          audit.some(
+            (record) =>
+              record.eventType === capOperation && record.actorId === accepted.data.associationId,
+          )
+            ? []
+            : ['the card cap change was not attributed to the association that made it']),
           ...(named(askedEvent).length === 1 ? [] : ["the agent's ask was not recorded once"]),
           ...(owners.length === 1 &&
           audit.filter(

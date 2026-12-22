@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { appendAuditRecord, makeAuditPersistence } from '@stendar/control/audit/assembly';
+import { canonicalJsonSha256, canonicalJsonStringify } from '@stendar/control/contracts';
 import {
   HumanSessionPrincipalContextSchema,
   NonHumanCredentialPrincipalContextSchema,
@@ -14,7 +14,6 @@ import {
   CREDENTIAL_ASSOCIATION_PERSISTENCE_DEFINITIONS,
   insertCredentialAssociation,
 } from '@stendar/control/identity/owner/credential-associations';
-import type { TransactionContext } from '@stendar/control/resources';
 import {
   enrolledHuman,
   financialStart,
@@ -32,6 +31,8 @@ const settingsScope = 'approvals:set-settings';
 const capScope = 'approvals:set-card-cap';
 const operationId = 'authority.approval-settings.set';
 const inputDigest = 'c'.repeat(64);
+const listedAs = 'when-it-raises-the-caller' as const;
+const offeredDecisions = [{ operationId, ownerConfirms: listedAs }];
 
 const agent = (credentialId: string, scopes: readonly string[] = [settingsScope]) =>
   NonHumanCredentialPrincipalContextSchema.parse({
@@ -81,13 +82,45 @@ const seedCredential = (
     );
   });
 
-const link = (
+const acceptOffer = (
+  harness: FinancialHarness,
+  input: {
+    readonly credentialId: string;
+    readonly associationId: string;
+    readonly terms: Readonly<Record<string, unknown>>;
+  },
+) =>
+  harness.write((context) => {
+    const id = `cao_${input.associationId.slice(4)}`;
+    harness.access.execute(
+      context,
+      "INSERT INTO stendar_identity_owner_association_offers (id, principal_id, credential_kind, credential_ref, access, expires_at, terms_json, terms_digest, confirmation, owner_authority_epoch, created_at, offer_expires_at, decision_operation_id, decision_input_digest, state, resolved_at, association_id) VALUES (?, ?, 'agent-credential', ?, 'unrestricted', NULL, ?, ?, 'same-computer', 1, ?, ?, 'identity.owner.association.offer.create', ?, 'pending', NULL, NULL)",
+      [
+        id,
+        enrolledHuman,
+        input.credentialId,
+        canonicalJsonStringify(input.terms),
+        canonicalJsonSha256(input.terms),
+        iso(financialStart - minute),
+        iso(financialStart + 9 * minute),
+        'b'.repeat(64),
+      ],
+    );
+    harness.access.execute(
+      context,
+      "UPDATE stendar_identity_owner_association_offers SET state = 'accepted', resolved_at = ?, association_id = ? WHERE id = ?",
+      [iso(financialStart), input.associationId, id],
+    );
+  });
+
+const link = async (
   harness: FinancialHarness,
   credentialId: string,
   access: 'unrestricted' | 'limited' = 'unrestricted',
   expiresAt: string | null = iso(financialStart + 30 * day),
-) =>
-  harness.write((context) =>
+  terms: Readonly<Record<string, unknown>> = { revision: 2, ownerDecisions: offeredDecisions },
+) => {
+  const association = await harness.write((context) =>
     insertCredentialAssociation(context, {
       access: harness.access,
       principalId: enrolledHuman,
@@ -101,6 +134,11 @@ const link = (
       decisionInputDigest: 'b'.repeat(64),
     }),
   );
+  if (access === 'unrestricted') {
+    await acceptOffer(harness, { credentialId, associationId: association.id, terms });
+  }
+  return association;
+};
 
 const withLinks = (run: (harness: FinancialHarness) => Promise<void>) =>
   withFinancialDatabase(async (harness) => {
@@ -123,6 +161,7 @@ const decide = (
     readonly ownerConfirms?: boolean;
     readonly through?: boolean;
     readonly now?: number | null;
+    readonly listedAs?: 'never' | 'always' | 'when-it-raises-the-caller';
   } = {},
 ) =>
   harness.write((context) =>
@@ -137,28 +176,15 @@ const decide = (
             throughAssociation: {
               requiredScopes: options.requiredScopes ?? [settingsScope],
               ownerConfirms: options.ownerConfirms ?? false,
+              listedAs: options.listedAs ?? listedAs,
             },
           }),
       nowMilliseconds: options.now === undefined ? financialStart + minute : options.now,
     }),
   );
 
-const appendAuditFor =
-  (harness: FinancialHarness) =>
-  (context: TransactionContext, record: Parameters<typeof appendAuditRecord>[1]['record']) => {
-    appendAuditRecord(context, {
-      persistence: makeAuditPersistence({ resource: harness.resource, access: harness.access }),
-      record,
-    });
-  };
-
-const decidedAudits = (harness: FinancialHarness) =>
-  harness.query(
-    "SELECT actor_id, evidence_json FROM stendar_audit_records WHERE event_type = 'identity.owner.association.decided' ORDER BY ordinal",
-  );
-
 describe('owner decisions through an unrestricted association', () => {
-  it("lets a linked agent decide for the owner only where the contract allows it, its stored and presented scopes hold the kind's scope, and the input doesn't name the agent itself", async () => {
+  it("lets a linked agent decide for the owner only where the contract allows it and its stored and presented scopes hold the kind's scope", async () => {
     await withLinks(async (harness) => {
       await seedCredential(harness, 'cred-linked');
       const association = await link(harness, 'cred-linked');
@@ -242,7 +268,36 @@ describe('owner decisions through an unrestricted association', () => {
     });
   });
 
-  it('rechecks the link in the committing write, records the decision under the association, and withdraws it when the link or the owner changed', async () => {
+  it('decides only what the offer the agent accepted listed, with the same rule for asking the owner', async () => {
+    await withLinks(async (harness) => {
+      for (const id of ['cred-first-terms', 'cred-other-decision', 'cred-listed']) {
+        await seedCredential(harness, id);
+      }
+      await link(harness, 'cred-first-terms', 'unrestricted', iso(financialStart + 30 * day), {
+        revision: 1,
+      });
+      await link(harness, 'cred-other-decision', 'unrestricted', iso(financialStart + 30 * day), {
+        revision: 2,
+        ownerDecisions: [
+          { operationId: 'authority.card-approval-cap.set', ownerConfirms: listedAs },
+        ],
+      });
+      await link(harness, 'cred-listed');
+      for (const id of ['cred-first-terms', 'cred-other-decision']) {
+        expect(await decide(harness, agent(id))).toEqual({
+          kind: 'refused',
+          reason: 'decision-not-offered',
+        });
+      }
+      expect(await decide(harness, agent('cred-listed'), { listedAs: 'never' })).toEqual({
+        kind: 'refused',
+        reason: 'decision-not-offered',
+      });
+      expect(await decide(harness, agent('cred-listed'))).toMatchObject({ kind: 'owner-decision' });
+    });
+  });
+
+  it('rechecks the link in the committing write and withdraws the decision when the link or the owner changed', async () => {
     await withLinks(async (harness) => {
       await seedCredential(harness, 'cred-linked');
       const association = await link(harness, 'cred-linked');
@@ -250,28 +305,17 @@ describe('owner decisions through an unrestricted association', () => {
         principal: agent('cred-linked'),
         operationId,
         inputDigest,
-        throughAssociation: { requiredScopes: [settingsScope], ownerConfirms: false },
+        throughAssociation: { requiredScopes: [settingsScope], ownerConfirms: false, listedAs },
         decidedForOwnerId: String(enrolledHuman),
       };
-      const now = {
-        milliseconds: financialStart + minute,
-        recordedAt: iso(financialStart + minute),
-      };
-      await harness.write((context) =>
-        confirmGrantInTransaction(context, {
-          access: harness.access,
-          grant,
-          throughAssociation: { appendAudit: appendAuditFor(harness), now },
-        }),
-      );
-      const audits = await decidedAudits(harness);
-      expect(audits.map((row) => row.actor_id)).toEqual([association.id]);
-      expect(JSON.parse(String(audits[0]?.evidence_json))).toMatchObject({
-        associationId: association.id,
-        credentialId: 'cred-linked',
+      const throughAssociation = { nowMilliseconds: financialStart + minute };
+      expect(
+        await harness.write((context) =>
+          confirmGrantInTransaction(context, { access: harness.access, grant, throughAssociation }),
+        ),
+      ).toMatchObject({
         ownerId: String(enrolledHuman),
-        operationId,
-        inputDigest,
+        credentialAssociation: { associationId: association.id, credentialId: 'cred-linked' },
       });
       await expect(
         harness.write((context) =>
@@ -283,7 +327,7 @@ describe('owner decisions through an unrestricted association', () => {
           confirmGrantInTransaction(context, {
             access: harness.access,
             grant: { ...grant, decidedForOwnerId: 'human-someone-else' },
-            throughAssociation: { appendAudit: appendAuditFor(harness), now },
+            throughAssociation,
           }),
         ),
       ).rejects.toBeInstanceOf(OwnerGrantWithdrawn);
@@ -293,14 +337,9 @@ describe('owner decisions through an unrestricted association', () => {
       );
       await expect(
         harness.write((context) =>
-          confirmGrantInTransaction(context, {
-            access: harness.access,
-            grant,
-            throughAssociation: { appendAudit: appendAuditFor(harness), now },
-          }),
+          confirmGrantInTransaction(context, { access: harness.access, grant, throughAssociation }),
         ),
       ).rejects.toBeInstanceOf(OwnerGrantWithdrawn);
-      expect(await decidedAudits(harness)).toHaveLength(1);
     });
   });
 });
