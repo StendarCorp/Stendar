@@ -5,7 +5,7 @@ const firstArgument = 2;
 
 const messages = {
   reservedName:
-    'Found the name {{name}} in {{where}}. Element 1 of process.argv is the invoked path, and a script that compares it with its own module to decide whether it is the entry point does nothing and exits 0 when it is run through a symlink, because Node loads the main module from its real path. In scripts and formal, the name argv may appear only as process.argv.slice(N) called with a literal N of 2 or more, process.argv[N] with a literal N of 2 or more, or process.argv.length, where process is written as that plain name. Decide the entry point with import.meta.main and give any other value another name. This rule reads names, not values, so it cannot see a property name built at run time, such as process[key], and it takes a plain name process to be the process object of Node. A suppression comment is not the fix.',
+    'Found the name {{name}} in {{where}}. Element 1 of process.argv is the invoked path, and a script that compares it with its own module to decide whether it is the entry point does nothing and exits 0 when it is run through a symlink, because Node loads the main module from its real path. In scripts and formal, the name argv may appear only as process.argv.slice(N) called with one argument, a literal N of 2 or more, process.argv[N] with a literal N of 2 or more, or process.argv.length, where process is written as that plain name. Decide the entry point with import.meta.main and give any other value another name. This rule reads names, not values, so it cannot see a property name built at run time, such as process[key], and it takes a plain name process to be the process object of Node. A suppression comment is not the fix.',
 };
 
 function argumentIndex(node: Node | undefined): boolean {
@@ -31,6 +31,7 @@ function plainRead(node: Node): boolean {
     use.property.name === 'slice' &&
     call?.type === 'CallExpression' &&
     call.callee === use &&
+    call.arguments.length === 1 &&
     argumentIndex(call.arguments[0])
   );
 }
