@@ -30,11 +30,12 @@ So on a VPS, you trust the hosting company with the exchange key and the Telegra
 
 ## Install and set up
 
-[Download and verify the Linux x64 tarball](/getting-started/#1-check-the-tarball), then unpack it on the server. From the directory that contains the unpacked release, run these commands with the version in your filename.
+[Download and verify the Linux x64 tarball](/getting-started/#1-check-the-tarball), then unpack it on the server. Go to the directory that contains the unpacked release. Put the version in your filename after `version=`, then run the block. Setup runs only when the install worked.
 
 ```sh
-sudo ./stendar-<version>/bin/stendar install --system
-sudo stendar setup --system
+version=
+sudo "./stendar-${version:?}/bin/stendar" install --system &&
+  sudo stendar setup --system
 ```
 
 Install creates the `stendar` account and the `stendar-clients` group. Setup enrolls you at the terminal, then enables and starts `stendar.service`. The service starts at every boot.
@@ -62,18 +63,27 @@ If you chose a passphrase at each start and the service is locked, run `sudo ste
 
 ## Give each agent its own account
 
-Create an OS account for each agent, outside `sudo`, `wheel`, `adm`, `docker` and `lxd`, then issue its credential:
+Create an OS account for each agent, outside `sudo`, `wheel`, `adm`, `docker` and `lxd`, then issue its credential. Put a new account name after `agent_account=`. For another client, name `codex`, `claude-desktop`, or `cursor` in place of `claude-code`. Setup runs only when `useradd` created the account:
 
 ```sh
-sudo useradd --create-home --shell /bin/bash <agent-user>
-sudo stendar mcp setup <client> --for-user <agent-user>
+agent_account=
+sudo useradd --create-home --shell /bin/bash "${agent_account:?}" &&
+  sudo stendar mcp setup claude-code --for-user "${agent_account:?}"
 ```
 
-`<client>` is `claude-code`, `codex`, `claude-desktop`, or `cursor`. Setup adds the account to `stendar-clients` and writes the credential into that account's home, readable by the account alone. The daemon binds the credential to the account and refuses it from any other. Setup always refuses root and the `stendar` account. It refuses an account in one of those groups, since an agent running as it can become root and read custody, unless you add `--accept-privileged-account`.
+For an agent account that you already created, put its name after `agent_account=` and the client after `client=`. When an earlier setup stopped, do what its message says first:
+
+```sh
+agent_account=
+client=
+sudo stendar mcp setup "${client:?}" --for-user "${agent_account:?}"
+```
+
+Setup adds the account to `stendar-clients` and writes the credential into that account's home, readable by the account alone. The daemon binds the credential to the account and refuses it from any other. Setup always refuses root and the `stendar` account. It refuses an account in one of those groups, since an agent running as it can become root and read custody, unless you add `--accept-privileged-account`.
 
 Setup then asks whether a person watches the client and answers its approval cards. Answer for each agent:
 
-- **Watched.** An app you watch, such as Claude Code or Claude Desktop on your own computer. It gets the approval card scope, and setup turns card approvals on for its credential, so your answer on the card counts as your approval. `--watched` answers without the question.
+- **Watched.** An app you watch, such as Claude Code or Claude Desktop on your own computer. It gets the approval card scope, and setup turns card approvals on for its credential, so your answer on the card counts as your approval. When the account had a credential for this client before, setup can keep a stricter setting or leave card approvals off, so check the setting it prints. `--watched` answers without the question.
 - **Unattended.** An agent nobody watches, such as a bot or a scheduled job on the server. It never gets the card scope, so a card answer from it decides nothing. Enter, `--unattended`, and a run with no terminal all choose this.
 
 Setup prints the client entry and changes no AI client file, because the client belongs to the agent's account. Add the entry to the agent's client as that account. Start the MCP server as the agent's account. Never start it with `sudo -u stendar`, which would give the agent every file the service holds. [Connect an AI client](/guides/mcp/#on-a-system-service) describes setup on a system service in full.
