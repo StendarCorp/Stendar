@@ -204,7 +204,7 @@ describe('the relay and paired phone doctor parts', () => {
         cause: 'phone_never_contacted',
         state: 'never',
         subjectLabel: 'Old phone',
-        step: matching.stringContaining('`stendar relay devices revoke <channelId>`'),
+        step: matching.stringContaining(`\`stendar relay devices revoke mch_${'b'.repeat(32)}\``),
       }),
     ]);
   });

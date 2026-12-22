@@ -83,10 +83,10 @@ const latchRows = [
     partKind: 'latch',
     cause: 'latch_set_by_human',
     step: {
-      text: 'Run `stendar latch release --scope <scope>` when you want work to continue.',
+      text: 'Run `stendar latch release --scope SCOPE` when you want work to continue.',
       secret: false,
       reverses: true,
-      placeholders: { '<scope>': 'subjectId' },
+      placeholders: { SCOPE: 'subjectId' },
     },
   }),
 ];
@@ -94,7 +94,7 @@ const bellRows = [
   row({
     partKind: 'bell',
     cause: 'bell_silent',
-    step: { text: 'Run `stendar bell setup <client>` again.', secret: false, reverses: false },
+    step: { text: 'Run `stendar bell setup CLIENT` again.', secret: false, reverses: false },
     agent: { kind: 'none' },
   }),
 ];
@@ -298,38 +298,38 @@ describe('doctor.read views', () => {
     });
   });
 
-  it("fills a step's declared placeholders from the part's own values and leaves <client> literal", async () => {
+  it("fills a step's declared placeholders from the part's own values and leaves CLIENT literal", async () => {
     const parts = partsOf(await readDoctor(humanPrincipal));
     expect(parts.find((part) => part.kind === 'latch')?.step).toBe(
       'Run `stendar latch release --scope global` when you want work to continue.',
     );
     expect(parts.find((part) => part.kind === 'bell')?.step).toBe(
-      'Run `stendar bell setup <client>` again.',
+      'Run `stendar bell setup CLIENT` again.',
     );
   });
 
-  it('inserts each placeholder value literally, without expanding replacement patterns or filling a token the value contains', async () => {
+  it('quotes each placeholder value for the shell, without expanding replacement patterns or filling a token the value contains', async () => {
     const tagRows = [
       row({
         partKind: 'tag',
         cause: 'tag_unnamed',
         step: {
-          text: 'Run `stendar tag rename --scope <scope> --label <label>`, then `stendar tag setup <client>`.',
+          text: 'Run `stendar tag rename --scope SCOPE --label LABEL`, then `stendar tag setup CLIENT`.',
           secret: false,
           reverses: false,
-          placeholders: { '<scope>': 'subjectId', '<label>': 'subjectLabel' },
+          placeholders: { SCOPE: 'subjectId', LABEL: 'subjectLabel' },
         },
       }),
     ];
     const tagObservation = {
       cause: 'tag_unnamed',
       state: 'unnamed',
-      subjectId: "a$&b$`c$'d$$e<label>",
+      subjectId: "a$&b$`c$'d$$eLABEL",
       subjectLabel: 'Front desk',
     };
     const [tag] = partsOf(await readDoctor(humanPrincipal, [source(tagRows, [tagObservation])]));
     expect(tag?.step).toBe(
-      "Run `stendar tag rename --scope a$&b$`c$'d$$e<label> --label Front desk`, then `stendar tag setup <client>`.",
+      "Run `stendar tag rename --scope 'a$&b$`c$'\\''d$$eLABEL' --label 'Front desk'`, then `stendar tag setup CLIENT`.",
     );
   });
 

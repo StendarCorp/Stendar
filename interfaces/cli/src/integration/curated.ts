@@ -91,7 +91,7 @@ import {
 } from './outcome-unknown.js';
 import { readValidatedStoredHumanId, rememberSelectedOwner } from './enrolled-human.js';
 import { installationPathsDetail, locateInstallationEndpoint } from './endpoints.js';
-import { unreadableProfileRecordText, type AgentCredentialName } from '@stendar/control/lifecycle';
+import { unreadableProfileRecordText } from '@stendar/control/lifecycle';
 import {
   installationLayoutOf,
   installationProfileOf,
@@ -210,7 +210,9 @@ import {
   integer,
   issuedCredentialDecision,
   malformed,
+  optionalDescriptor,
   output,
+  readOptions,
   record,
   type RecordValue,
   refused,
@@ -219,6 +221,7 @@ import {
   reportResult,
   type RequestDecision,
   revealIssuanceSecret,
+  secretFd,
   secretOutputFor,
   deliverSecret,
   type SecretOutput,
@@ -848,17 +851,17 @@ export const registerAuditCommands = (
       }
       return {
         command: { kind: 'audit-read', limit, cursor: text(source.cursor) },
-        secretFd: descriptor(text(source.secretFd)),
+        secretFd: secretFd(source),
       };
     },
   );
   bind(audit.command('verify').option('--secret-fd <fd>'), (options) => ({
     command: { kind: 'audit-verify' },
-    secretFd: descriptor(text(record(options)?.secretFd)),
+    secretFd: secretFd(options),
   }));
   bind(audit.command('export').option('--secret-fd <fd>'), (options) => ({
     command: { kind: 'audit-export', exportDirectory: auditExportDirectory() },
-    secretFd: descriptor(text(record(options)?.secretFd)),
+    secretFd: secretFd(options),
   }));
 };
 
@@ -1047,17 +1050,9 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
     ): CuratedBinder<C> =>
     (command, prepare) => {
       command.addOption(automationOption()).action(async (...args: unknown[]) => {
-        let prepared: ReturnType<typeof prepare>;
-        try {
-          prepared = prepare(...args);
-        } catch (cause) {
-          reportCommandFailure(
-            runtime,
-            integrationExitCodes.rejection,
-            cause instanceof Error ? cause.message : 'Invalid command.',
-          );
-          return;
-        }
+        const read = readOptions(runtime, () => prepare(...args));
+        if (read.kind === 'refused') return;
+        const prepared = read.options;
         const warned = (options.warning ?? noWarning)(prepared.command);
         if (warned !== undefined && onAgentComputer(runtime)) {
           runtime.stderr.write(`${warned}\n`);
@@ -1080,20 +1075,12 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
         .addOption(automationOption())
         .addOption(agentCredentialOption())
         .action(async (...args: unknown[]) => {
-          let prepared: ReturnType<typeof prepare>;
-          let credential: AgentCredentialName | undefined;
-          try {
-            prepared = prepare(...args);
-            credential = agentCredentialOf(command.opts());
-          } catch (cause) {
-            reportCommandFailure(
-              runtime,
-              integrationExitCodes.rejection,
-              cause instanceof Error ? cause.message : 'Invalid command.',
-            );
-            return;
-          }
-          const agentName = credential;
+          const read = readOptions(runtime, () => ({
+            prepared: prepare(...args),
+            agentName: agentCredentialOf(command.opts()),
+          }));
+          if (read.kind === 'refused') return;
+          const { prepared, agentName } = read.options;
           await runCurated(
             agentName === undefined
               ? asHuman(prepared, command.opts(), execute)
@@ -1169,31 +1156,31 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
             kind: 'apart-from-standard-streams',
           }),
         },
-        secretFd: descriptor(text(source.secretFd)),
+        secretFd: secretFd(source),
       };
     },
   );
   bind(credential.command('list').option('--secret-fd <fd>'), (options) => ({
     command: { kind: 'credential-list' },
-    secretFd: descriptor(text(record(options)?.secretFd)),
+    secretFd: secretFd(options),
   }));
   bind(credential.command('revoke <id>').option('--secret-fd <fd>'), (id, options) => ({
     command: { kind: 'credential-revoke', credentialId: text(id) ?? '' },
-    secretFd: descriptor(text(record(options)?.secretFd)),
+    secretFd: secretFd(options),
   }));
   registerAgentCardApprovalsCommands(credential, bind);
   const requests = program.command('requests').description('Manage control-change requests');
   bind(requests.command('list').option('--secret-fd <fd>'), (options) => ({
     command: { kind: 'requests-list' },
-    secretFd: descriptor(text(record(options)?.secretFd)),
+    secretFd: secretFd(options),
   }));
   bind(requests.command('show <id>').option('--secret-fd <fd>'), (id, options) => ({
     command: { kind: 'requests-show', requestId: text(id) ?? '' },
-    secretFd: descriptor(text(record(options)?.secretFd)),
+    secretFd: secretFd(options),
   }));
   bind(requests.command('receipt <id>').option('--secret-fd <fd>'), (id, options) => ({
     command: { kind: 'requests-receipt', requestId: text(id) ?? '' },
-    secretFd: descriptor(text(record(options)?.secretFd)),
+    secretFd: secretFd(options),
   }));
   bind(
     requests
@@ -1222,14 +1209,14 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
           }),
           confirmedNoLimit: confirmedNoLimitFields(source),
         },
-        secretFd: descriptor(text(source.secretFd)),
+        secretFd: secretFd(source),
       };
     },
   );
   const routes = program.command('routes').description('Manage approval routes');
   bind(routes.command('list').option('--secret-fd <fd>'), (options) => ({
     command: { kind: 'routes-list' },
-    secretFd: descriptor(text(record(options)?.secretFd)),
+    secretFd: secretFd(options),
   }));
   bind(
     routes
@@ -1242,22 +1229,22 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
       if (source.primary !== 'self') throw new Error('--primary must be self.');
       return {
         command: { kind: 'routes-set-global-self' },
-        secretFd: descriptor(text(source.secretFd)),
+        secretFd: secretFd(source),
       };
     },
   );
   bind(routes.command('history <selector>').option('--secret-fd <fd>'), (selector, options) => ({
     command: { kind: 'routes-history', selector: text(selector) ?? '' },
-    secretFd: descriptor(text(record(options)?.secretFd)),
+    secretFd: secretFd(options),
   }));
   const recoveryCodes = program.command('recovery-codes').description('Manage recovery codes');
   bind(recoveryCodes.command('show').option('--secret-fd <fd>'), (options) => ({
     command: { kind: 'recovery-codes-show' },
-    secretFd: descriptor(text(record(options)?.secretFd)),
+    secretFd: secretFd(options),
   }));
   bind(recoveryCodes.command('replace').option('--secret-fd <fd>'), (options) => ({
     command: { kind: 'recovery-codes-replace' },
-    secretFd: descriptor(text(record(options)?.secretFd)),
+    secretFd: secretFd(options),
   }));
   bind(
     recoveryCodes.command('invalidate').option('--set <set-id>').option('--secret-fd <fd>'),
@@ -1265,7 +1252,7 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
       const source = record(options) ?? {};
       return {
         command: { kind: 'recovery-codes-invalidate', setId: recoveryCodeSetOption(source.set) },
-        secretFd: descriptor(text(source.secretFd)),
+        secretFd: secretFd(source),
       };
     },
   );
@@ -1284,6 +1271,12 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
     .addOption(automationOption())
     .action(async (options) => {
       const source = record(options) ?? {};
+      const clientKey = readOptions(runtime, () => ({
+        read: optionalDescriptor(source.clientKeyFd, '--client-key-fd'),
+        write: optionalDescriptor(source.writeClientKeyFd, '--write-client-key-fd'),
+      }));
+      if (clientKey.kind === 'refused') return;
+      const { read: clientKeyFd, write: writeClientKeyFd } = clientKey.options;
       const receiptOnly = source.receipt === true;
       const codeFd = descriptor(text(source.codeFd));
       const replacementText = text(source.replacementFd);
@@ -1360,8 +1353,6 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
         ? source.revoke.filter((entry): entry is string => typeof entry === 'string')
         : [namedAuthenticatorId];
       const attemptId = text(source.attempt) ?? `recovery-${randomBytes(16).toString('hex')}`;
-      const clientKeyFd = descriptor(text(source.clientKeyFd));
-      const writeClientKeyFd = descriptor(text(source.writeClientKeyFd));
       const keyMaterial =
         clientKeyFd === undefined
           ? generateProcessSessionKeyPkcs8()
@@ -1549,17 +1540,12 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
     .addOption(automationOption())
     .action(async (options) => {
       const source = record(options) ?? {};
-      const secretText = text(source.secretFd);
-      const secretFd = descriptor(secretText);
-      if (secretText !== undefined && secretFd === undefined) {
-        reportCommandFailure(
-          runtime,
-          integrationExitCodes.rejection,
-          '--secret-fd must be a file descriptor number.',
-        );
-        return;
-      }
-      const codeFd = descriptor(text(source.codeFd));
+      const descriptors = readOptions(runtime, () => ({
+        login: secretFd(source),
+        code: optionalDescriptor(source.codeFd, '--code-fd'),
+      }));
+      if (descriptors.kind === 'refused') return;
+      const { login: loginFd, code: codeFd } = descriptors.options;
       const useStateProof = source.stateProof === true;
       if ((codeFd === undefined) === !useStateProof) {
         reportCommandFailure(
@@ -1603,7 +1589,7 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
             const connection = yield* connectCuratedRuntime(
               runtime,
               key,
-              secretFd,
+              loginFd,
               automationRequested(options),
               markerGate(),
               text(source.member),
@@ -2039,7 +2025,7 @@ const expiresAt = (duration: string | undefined): string | undefined => {
 const secretOutputUnavailable = (runtime: CuratedRuntime): number => {
   output(runtime, { kind: 'command-failed', code: 'SECRET_OUTPUT_UNAVAILABLE' });
   runtime.stderr.write(
-    'The credential secret is shown only on a terminal. Keep stderr on a terminal or pass --output-fd <fd>.\n',
+    'The credential secret is shown only on a terminal. Keep stderr on a terminal or pass --output-fd OUTPUT_FD.\n',
   );
   return integrationExitCodes.rejection;
 };

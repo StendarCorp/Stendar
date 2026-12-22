@@ -9,7 +9,7 @@ A connection links a provider account to your local Stendar daemon. Coinbase Adv
 
 An ordinary installation connects to your actual account with `live_rail`. The connection can read balances while live trading stays off. Stendar's own test installations use `verification_fixture`. They run against a test fixture. An ordinary installation rejects that option with `rail_not_allowed_in_lineage`.
 
-Every `stendar connections` command and `stendar books balances` needs a human login. Each command reads the login passphrase at the terminal, or with `--automation` from `--secret-fd <fd>`, as the other curated commands do and [Automation](/guides/cli/#automation) describes.
+Every `stendar connections` command and `stendar books balances` needs a human login. Each command reads the login passphrase at the terminal, or with `--automation` from `--secret-fd FD`, as the other curated commands do and [Automation](/guides/cli/#automation) describes.
 
 ## What Stendar stores
 
@@ -43,14 +43,21 @@ To answer an agent's request:
 
    ```bash
    stendar connections requests
-   stendar connections requests --limit 20 --cursor <cursor>
+   ```
+
+   Syntax:
+
+   ```bash
+   stendar connections requests --limit 20 --cursor CURSOR
    ```
 
 2. Fulfill the request, or decline it.
 
+   Syntax:
+
    ```bash
-   stendar connections fulfill <requestId>
-   stendar connections decline <requestId>
+   stendar connections fulfill REQUEST_ID
+   stendar connections decline REQUEST_ID
    ```
 
 `fulfill` takes the same key flags as `add coinbase`. The [Coinbase guide](/guides/coinbase/) lists them.
@@ -65,7 +72,7 @@ To connect an account yourself, run `stendar connections add coinbase`. It creat
 
 Fulfillment checks the key type, stores the key, and verifies it with the provider. On success, Stendar creates the connection and marks the request `fulfilled`. The command prints the connection, then each warning on its own line.
 
-On failure, the command prints the reason and exits non-zero. The request stays `pending` for a retry with `stendar connections fulfill <requestId>`. Stendar attempts to delete the stored key. If deletion fails, the key can remain in the secret store until cleanup succeeds. Stendar retries pending deletion at daemon startup and during periodic cleanup. The reasons are:
+On failure, the command prints the reason and exits non-zero. The request stays `pending` for a retry with `stendar connections fulfill REQUEST_ID`. Stendar attempts to delete the stored key. If deletion fails, the key can remain in the secret store until cleanup succeeds. Stendar retries pending deletion at daemon startup and during periodic cleanup. The reasons are:
 
 | Reason                      | Meaning                                                                        |
 | --------------------------- | ------------------------------------------------------------------------------ |
@@ -78,7 +85,7 @@ On failure, the command prints the reason and exits non-zero. The request stays 
 
 Each state-changing step retries once with the same idempotency key when its first try fails. When the daemon answers either try with `500 MALFORMED_RESPONSE` or `503 REQUEST_TIMEOUT`, the command prints `outcome-unknown` with that code and exits `6`, because the step may still complete. That holds even when the other try was refused or lost. When a try lost its connection after Stendar sent the step, and the other try was lost or refused too, for example with `429 RATE_LIMITED`, the command prints `outcome-unknown` with the code `CONNECTION_LOST` and exits `6`, because the lost try may have committed. Either way, stderr names the check for the step, such as `stendar connections requests`, and also prints the `stendar operation-recover` command that reads the step's record under its key. An answer of `record-unknown` there does not show that the step failed. Do not run the command again while the step may still complete.
 
-When `stendar connections add coinbase` loses the answer to its first step, it may have created an enrollment request that does not show yet. When a later step loses its answer, the result carries the request ID in `requestId`, and stderr names `stendar connections fulfill <request-id>` to finish that request.
+When `stendar connections add coinbase` loses the answer to its first step, it may have created an enrollment request that does not show yet. When a later step loses its answer, the result carries the request ID in `requestId`, and stderr names `stendar connections fulfill REQUEST_ID` to finish that request.
 
 ## Observation
 
@@ -86,7 +93,7 @@ An observation reads the account's key permissions and balances and publishes th
 
 - right after fulfillment
 - after each daemon start, once the listener is up
-- when you run `stendar connections refresh <connectionId>`
+- when you run `stendar connections refresh CONNECTION_ID`
 
 The beta has no observation schedule. Stendar runs at most one observation per connection at a time.
 
@@ -98,7 +105,12 @@ To read the published balances:
 
 ```bash
 stendar books balances
-stendar books balances --connection <connectionId> --limit 50 --cursor <cursor>
+```
+
+Syntax:
+
+```bash
+stendar books balances --connection CONNECTION_ID --limit 50 --cursor CURSOR
 ```
 
 Each row shows the account, asset, available amount, held amount, posture, and observed time. The posture is the connection's rail, so a live connection's balances carry `live_rail`. Balance reads are human-only.
@@ -107,8 +119,13 @@ Each row shows the account, asset, available amount, held amount, posture, and o
 
 ```bash
 stendar connections list
-stendar connections list --limit 20 --cursor <cursor>
-stendar connections show <connectionId>
+```
+
+Syntax:
+
+```bash
+stendar connections list --limit 20 --cursor CURSOR
+stendar connections show CONNECTION_ID
 ```
 
 `show` prints the state, rail, account, settlement asset, permissions, warnings, and the last observation. Observation health is `unobserved`, `healthy`, or `failing`. The observation status also records the last attempt, the last success, the last failure with its reason, and the count of consecutive failures.
@@ -124,14 +141,16 @@ An agent with the `connections:read` scope can read and list connections. `stend
 
 ## Replace a key
 
-Credential replacement is unavailable in the beta. `stendar connections fulfill` refuses a `credential_replacement` request with `CREDENTIAL_REPLACEMENT_UNAVAILABLE` and exits `2`. Decline that request with `stendar connections decline <requestId>`.
+Credential replacement is unavailable in the beta. `stendar connections fulfill` refuses a `credential_replacement` request with `CREDENTIAL_REPLACEMENT_UNAVAILABLE` and exits `2`. Decline that request with `stendar connections decline REQUEST_ID`.
 
 To change a connection's key, disconnect the connection and connect the account again with the new key.
 
 ## Disconnect
 
+Syntax:
+
 ```bash
-stendar connections disconnect <connectionId>
+stendar connections disconnect CONNECTION_ID
 ```
 
 Disconnection sets the connection to `disconnected` and stops every provider call for the connection. Stendar attempts to delete its copy of the key. If deletion fails, the key can remain in the secret store until cleanup succeeds. Stendar retries pending deletion at daemon startup and during periodic cleanup. Books keeps the balances that the connection already published.

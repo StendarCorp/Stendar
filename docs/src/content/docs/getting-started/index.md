@@ -170,10 +170,10 @@ For Codex, run `codex mcp list`. For Cursor, restart Cursor or reload its MCP se
 
 If the command cannot read the client's configuration, or finds no `claude` or `codex` program on PATH, it issues nothing, exits `2`, and says what to fix.
 
-To change the setting, run `stendar credential list` and replace `<credential-id>` in the commands below with the client's credential ID.
+To change the setting, run `stendar credential list` and replace `CREDENTIAL_ID` in the commands below with the client's credential ID.
 
-- Set a cap with `stendar credential card-approvals <credential-id> --on --cap 100`. A card can approve a trade only if its worst-case notional is at most 100 USD. Add `--for 8h` to end card approvals after eight hours.
-- Turn off card approvals with `stendar credential card-approvals <credential-id> --off`. You can still decide in the terminal.
+- Set a cap with `stendar credential card-approvals CREDENTIAL_ID --on --cap 100`. A card can approve a trade only if its worst-case notional is at most 100 USD. Add `--for 8h` to end card approvals after eight hours.
+- Turn off card approvals with `stendar credential card-approvals CREDENTIAL_ID --off`. You can still decide in the terminal.
 
 See [Turn card approvals on or off for one agent](/guides/financial-controls/#turn-card-approvals-on-or-off-for-one-agent) for how setup carries the setting over when it replaces a credential.
 

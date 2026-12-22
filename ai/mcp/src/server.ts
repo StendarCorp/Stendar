@@ -779,7 +779,7 @@ const secretHumanCommand = (command: string): NextStep => ({
   command,
   secretGuidance: DOCTOR_SECRET_STEP_TEXT,
 });
-const SETUP_STEP = humanCommand('stendar mcp setup <client>');
+const SETUP_STEP = humanCommand('stendar mcp setup CLIENT');
 const DAEMON_START_STEP = secretHumanCommand('stendar daemon start');
 const DOCTOR_STEP = secretHumanCommand('stendar doctor');
 const SYSTEM_DAEMON_UNLOCK_STEP = secretHumanCommand('sudo stendar daemon unlock');

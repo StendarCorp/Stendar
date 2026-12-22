@@ -16,8 +16,6 @@ import { requireLane } from '../../tests/applicability.js';
 import { isolatedChildEnvironment } from '../../tests/isolated-home.js';
 import { trackTestPhases } from '../../tests/test-phases.js';
 import {
-  placeholder,
-  posixAdvice,
   posixCommand,
   posixWords,
   powerShellCommand,
@@ -273,24 +271,6 @@ describe('POSIX shell words', () => {
     ['no program', '  '],
   ])('refuse to split a line with %s', (_, line) => {
     expect(posixWords(line).kind).toBe('unsupported');
-  });
-
-  it('advise a command with each value quoted and each placeholder left for the reader to fill', () => {
-    expect(
-      posixAdvice([
-        'stendar',
-        'connections',
-        'fulfill',
-        "it's",
-        placeholder('key fd'),
-        '--automation',
-      ]),
-    ).toBe("stendar connections fulfill 'it'\\''s' <key fd> --automation");
-  });
-
-  it('refuse a placeholder name that a reader could take for shell syntax', () => {
-    expect(() => placeholder('key fd>; rm')).toThrow(RangeError);
-    expect(() => placeholder('key  fd')).toThrow(RangeError);
   });
 
   it('refuse to build a command line for a program whose name bash would read as a job', () => {

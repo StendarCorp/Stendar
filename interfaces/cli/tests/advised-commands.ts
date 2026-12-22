@@ -13,6 +13,7 @@ export interface AdvisedText {
 export interface AdvisedCommand {
   readonly kind: 'code' | 'cued' | 'bare';
   readonly toRun: boolean;
+  readonly written: string;
   readonly words: readonly string[];
 }
 
@@ -23,7 +24,12 @@ type ParseResult =
 
 const hole = '\u0001';
 const placeholderPart = /<[^<>]*>|\{[^{}]*\}|\u0001/gu;
-const placeholder = /<[^<>]*>|\{[^{}]*\}|\u0001/u;
+const suppliedName = /(?<![A-Za-z0-9_${%])[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)*(?![A-Za-z0-9_=%])/gu;
+const assets: ReadonlySet<string> = new Set(['BTC', 'ETH', 'USD', 'USDC']);
+const suppliedNames = (text: string): readonly string[] =>
+  (text.match(suppliedName) ?? []).filter((name) => !assets.has(name));
+const isPlaceholder = (token: string): boolean =>
+  token.search(placeholderPart) !== -1 || suppliedNames(token).length > 0;
 const word = /"[^"]*"|'[^']*'|(?:<[^<>]*>|[^\s<])+/gu;
 const mention = /(?:(?<=\/\.?bin\/)|(?<![\w@./-]))stendar(?= )/gu;
 const commandPrefix = /(?:\$ )?(?:[A-Z_][A-Z0-9_]*=\S* )*(?:sudo(?: -[A-Za-z]+)* )?(?:\S*\/)?$/u;
@@ -138,6 +144,84 @@ export const documentTexts = (document: string): readonly AdvisedText[] => {
   return [...prose, ...shell].sort((left, right) => left.line - right.line);
 };
 
+const redirection = /<[A-Za-z][^<>]*>/u;
+const flagRedirection = /--[a-z][a-z-]*[ =]<[A-Za-z][^<>]*>/gu;
+const flagDeclaration = /^(?:-[A-Za-z], )?--[a-z][a-z-]*[ =]<[^<>]+>$/u;
+const redirectionProblem = (written: string): string =>
+  `${written} marks a value to supply with < and >, which a shell reads as redirections`;
+
+export const flagTextProblems = (text: string): readonly string[] =>
+  flagDeclaration.test(text) ? [] : (text.match(flagRedirection) ?? []).map(redirectionProblem);
+
+const shellLanguage = /^(?:(?:ba|z)?sh|shell)$/u;
+const otherProgram = /^(?:sudo|git|ssh|ssh-keygen|claude|codex|systemctl|wsl\.exe) /u;
+const stendarProgram = /(?:(?<=\/\.?bin\/)|(?<![\w@./-]))stendar(?:-mcp-(?:stdio|http))? /u;
+const pipedChoice = /^(?:[^'"]|'[^']*'|"[^"]*")*?[^\s|]\|[^\s|]/u;
+const syntaxLabel = /(?:^|\s)Syntax:$/u;
+
+const statements = (lines: readonly string[]): readonly string[] => {
+  const joined: string[] = [];
+  let continued = '';
+  for (const line of lines) {
+    const statement = `${continued}${line.trim()}`;
+    continued = statement.endsWith('\\') ? statement.slice(0, -1) : '';
+    if (continued === '') joined.push(statement);
+  }
+  if (continued !== '') joined.push(continued);
+  return joined.filter((line) => line !== '' && !line.startsWith('#'));
+};
+
+export interface SyntaxProblem {
+  readonly line: number;
+  readonly problem: string;
+}
+
+export const syntaxProblems = (document: string): readonly SyntaxProblem[] => {
+  const written = sourceLines(document);
+  const code = markdownCode(document);
+  const spans = code
+    .filter(({ block, lines }) => block !== true && otherProgram.test(lines[0] ?? ''))
+    .flatMap(({ line, lines }) =>
+      lines
+        .filter((text) => redirection.test(text))
+        .map((text) => ({
+          line,
+          problem: redirectionProblem(text),
+        })),
+    );
+  const blocks = code
+    .filter(({ language }) => shellLanguage.test(language ?? ''))
+    .flatMap(({ line, lines }) => {
+      const label = written
+        .slice(0, line - 2)
+        .findLast((text) => text.trim() !== '')
+        ?.trim();
+      const labelled = syntaxLabel.test(label ?? '');
+      return statements(lines).flatMap((statement): readonly SyntaxProblem[] => {
+        if (redirection.test(statement)) return [{ line, problem: redirectionProblem(statement) }];
+        if (pipedChoice.test(statement)) {
+          return [
+            {
+              line,
+              problem: `${statement} separates choices with |, which a shell reads as a pipe`,
+            },
+          ];
+        }
+        const names = stendarProgram.test(statement) ? suppliedNames(statement) : [];
+        if (labelled === names.length > 0) return [];
+        return [
+          {
+            line,
+            problem: labelled
+              ? `${statement} runs as written, so it belongs outside the block labelled Syntax:`
+              : `${statement} leaves ${names.join(', ')} to supply, so its block needs the label Syntax:`,
+          },
+        ];
+      });
+    });
+  return [...spans, ...blocks];
+};
+
 const kindOf = (before: string): AdvisedCommand['kind'] => {
   if (codeStart.test(before)) return 'code';
   return runCue.test(before) ? 'cued' : 'bare';
@@ -162,7 +246,12 @@ export const advisedCommands = (text: string, shell = false): readonly AdvisedCo
         (kind === 'code' ? token : token.replace(/[.,;:)*]+$/u, '')).replace(/^\[|\]$/gu, ''),
       )
       .filter((token) => token !== '');
-    return { kind, toRun: toRunAfter(before, kind, shell), words: words ?? [] };
+    return {
+      kind,
+      toRun: toRunAfter(before, kind, shell),
+      written: `stendar ${command ?? ''}`.trimEnd(),
+      words: words ?? [],
+    };
   });
 
 class ParsedBeforeAction extends Error {}
@@ -230,14 +319,19 @@ const isFlag = (token: string): boolean => /^--?[A-Za-z]/u.test(token);
 const optionIn = (
   commands: readonly Command[],
   token: string,
-): { readonly takesValue: boolean } | undefined => {
+): { readonly takesValue: boolean; readonly valueName: string } | undefined => {
   const name = token.split('=')[0] ?? token;
-  if (name === '--help' || name === '-h') return { takesValue: false };
+  if (name === '--help' || name === '-h') return { takesValue: false, valueName: '' };
   for (const command of commands) {
     const option = command.options.find(
       (candidate) => candidate.long === name || candidate.short === name,
     );
-    if (option !== undefined) return { takesValue: option.required && !token.includes('=') };
+    if (option !== undefined) {
+      return {
+        takesValue: option.required && !token.includes('='),
+        valueName: valueName(option),
+      };
+    }
   }
   return undefined;
 };
@@ -264,6 +358,45 @@ const flagProblems = (
   return problems;
 };
 
+const valueName = (option: { readonly flags: string }): string =>
+  /[<[]([^\]>]+)[\]>]/u.exec(option.flags)?.[1] ?? '';
+
+const anyTextNames: ReadonlySet<string> = new Set(['file', 'path', 'manifest', 'text']);
+
+const takesAnyText = (command: Command, name: string, flag?: string): boolean =>
+  anyTextNames.has(name) ||
+  (name === 'name' &&
+    flag !== '--credential' &&
+    command.parent?.name() !== 'mcp' &&
+    command.parent?.parent?.name() !== 'mcp');
+
+const acceptedNameProblems = (
+  path: readonly Command[],
+  words: readonly string[],
+): readonly string[] => {
+  const command = path.at(-1);
+  if (command === undefined) return [];
+  const supplied: { readonly names: readonly string[]; readonly accepted: boolean }[] = [];
+  let position = 0;
+  for (let index = 0; index < words.length; index += 1) {
+    const token = words[index] ?? '';
+    const option = isFlag(token) ? optionIn(path, token) : undefined;
+    if (isFlag(token) && option?.takesValue !== true) continue;
+    if (option !== undefined) index += 1;
+    const names = suppliedNames(unquoted(words[index] ?? ''));
+    const name = option?.valueName ?? command.registeredArguments[position]?.name() ?? '';
+    if (option === undefined) position += 1;
+    if (names.length > 0) {
+      supplied.push({ names, accepted: takesAnyText(command, name, option && token) });
+    }
+  }
+  return supplied.length > 0 && supplied.every(({ accepted }) => accepted)
+    ? [
+        `${commandLine([...path.slice(1).map((step) => step.name()), ...words])} would take ${supplied.flatMap(({ names }) => names).join(', ')} as a real value`,
+      ]
+    : [];
+};
+
 const behindPlaceholder = (
   path: readonly Command[],
   advised: AdvisedCommand,
@@ -273,7 +406,7 @@ const behindPlaceholder = (
   let index = start;
   for (; index < advised.words.length; index += 1) {
     const token = unquoted(advised.words[index] ?? '');
-    if (isFlag(token) || placeholder.test(token)) break;
+    if (isFlag(token) || isPlaceholder(token)) break;
     const takers = candidates.filter(
       (command) => command.commands.length > 0 || command.registeredArguments.length > 0,
     );
@@ -298,6 +431,9 @@ export const advisedCommandChecker = (createCli: () => Command): AdvisedCommandC
     if (advised.kind !== 'bare' && advised.words[0] === 'help') {
       return check({ ...advised, words: advised.words.slice(1) });
     }
+    if (advised.words.some((token) => redirection.test(token))) {
+      return [redirectionProblem(commandLine(advised.words))];
+    }
     const path: Command[] = [program];
     const problems: string[] = [];
     let index = 0;
@@ -305,7 +441,7 @@ export const advisedCommandChecker = (createCli: () => Command): AdvisedCommandC
       const token = unquoted(advised.words[index] ?? '');
       const current = path.at(-1) ?? program;
       if (current.commands.length === 0 || isFlag(token)) break;
-      if (placeholder.test(token)) {
+      if (isPlaceholder(token)) {
         return [...problems, ...behindPlaceholder(path, advised, index + 1)];
       }
       const child = subcommand(current, token);
@@ -329,6 +465,9 @@ export const advisedCommandChecker = (createCli: () => Command): AdvisedCommandC
       if (retired && advised.toRun) problems.push(`${pathText(path)} is retired`);
     }
     problems.push(...flagProblems([...path].reverse(), pathText(path), advised.words.slice(index)));
+    if (advised.kind !== 'bare') {
+      problems.push(...acceptedNameProblems(path, advised.words.slice(index)));
+    }
     if (advised.kind === 'code' && advised.toRun && problems.length === 0) {
       const result = await parseWith(createCli, advised.words);
       if (result.kind === 'rejected') {

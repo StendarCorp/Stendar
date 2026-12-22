@@ -22,6 +22,7 @@ export interface MarkdownCode {
   readonly line: number;
   readonly lines: string[];
   readonly block?: true;
+  readonly language?: string;
 }
 
 const htmlLinkAttribute =
@@ -107,7 +108,12 @@ export function markdownCode(source: string): MarkdownCode[] {
       const position = positionOf(node);
       const spanned = position.end.line - position.start.line + 1;
       const first = position.start.line + (spanned > lines.length ? 1 : 0);
-      code.push({ line: first, lines, block: true });
+      code.push({
+        line: first,
+        lines,
+        block: true,
+        ...(typeof node.lang === 'string' ? { language: node.lang } : {}),
+      });
     }
   });
   return code.sort((left, right) => left.line - right.line);

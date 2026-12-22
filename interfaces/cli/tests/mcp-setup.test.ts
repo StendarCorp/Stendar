@@ -1066,7 +1066,7 @@ describe('stendar mcp setup credential file', () => {
       replacedCredentials: [{ kind: 'revoked', credentialId: oldId }],
     });
     expect(stderr).toContain(
-      `Stendar could not read a credential from what ${credentialPath('codex')} held before (unrecognized). It revoked ${oldId}, which the daemon lists under the name codex. If ${credentialPath('codex')} held a credential that the daemon does not list under the name codex, find it with: stendar credential list, and revoke it with: stendar credential revoke <credential id>`,
+      `Stendar could not read a credential from what ${credentialPath('codex')} held before (unrecognized). It revoked ${oldId}, which the daemon lists under the name codex. If ${credentialPath('codex')} held a credential that the daemon does not list under the name codex, find it with: stendar credential list, and revoke it with: stendar credential revoke CREDENTIAL_ID`,
     );
     expect(stderr).not.toContain('could not revoke');
   });
@@ -1843,7 +1843,7 @@ describe('stendar mcp setup replaced credentials', () => {
       expect(cardSets(setup.daemon)).toEqual([]);
       expect(revokeInputs(setup.daemon)).toEqual([]);
       expect(setup.stderr).toContain(
-        `Stendar could not list the credentials under the name codex, so it may have left some of them unrevoked, and it did not revoke ${oldId}, which ${path} held. Check them with: stendar credential list, and revoke each one this credential replaces with: stendar credential revoke <credential id>`,
+        `Stendar could not list the credentials under the name codex, so it may have left some of them unrevoked, and it did not revoke ${oldId}, which ${path} held. Check them with: stendar credential list, and revoke each one this credential replaces with: stendar credential revoke CREDENTIAL_ID`,
       );
       expect(setup.stderr).toContain(
         `Card approvals stay off for codex, because Stendar could not read from the daemon which credentials this one replaces, so it carried no setting over. To turn them on, run: stendar credential card-approvals ${newId} --on`,
@@ -1859,7 +1859,7 @@ describe('stendar mcp setup replaced credentials', () => {
       expect(setup.exitCode).toBe(3);
       expect(revokeInputs(setup.daemon)).toEqual([]);
       expect(setup.stderr).toContain(
-        'Stendar could not list the credentials under the name codex, so it may have left some of them unrevoked. Check them with: stendar credential list, and revoke each one this credential replaces with: stendar credential revoke <credential id>',
+        'Stendar could not list the credentials under the name codex, so it may have left some of them unrevoked. Check them with: stendar credential list, and revoke each one this credential replaces with: stendar credential revoke CREDENTIAL_ID',
       );
     },
   );
@@ -1945,7 +1945,7 @@ describe('stendar mcp setup options', () => {
     const { command, error } = await parse(['vscode']);
 
     expect(command).toBeUndefined();
-    expect(error).toBe('<client> must be claude-desktop, claude-code, cursor, or codex.');
+    expect(error).toBe('CLIENT must be claude-desktop, claude-code, cursor, or codex.');
   });
 
   it('rejects a --name that breaks the credential naming rule', async () => {
@@ -2172,7 +2172,7 @@ describe('stendar mcp setup options', () => {
     const named = await parse(['claude-code', '--for-user', 'grok'], { systemInstallation: true });
 
     expect(missing.error).toBe(
-      'On a system install, run sudo stendar mcp setup <client> --for-user <account>, so the credential goes to the account the agent runs as.',
+      'On a system install, run sudo stendar mcp setup CLIENT --for-user ACCOUNT, so the credential goes to the account the agent runs as.',
     );
     expect(named.command).toMatchObject({
       launcher: '/usr/local/bin/stendar-mcp-stdio',
@@ -2202,7 +2202,7 @@ const lostAfterBegin = createdRequestTold(
 );
 
 const lostSetupCreate = told(
-  'No file was written, and this command sent no accept, so no credential was issued. It may have created a request that does not show yet. Check with: stendar requests list. If it shows a pending request to issue a credential that this command created just now, reject it with: stendar requests decide <request-id> --reject. Do not run stendar mcp setup claude-code again while this one may still complete: a second request would issue a second agent credential. A list without the request does not show that it failed, because Stendar cannot yet show that a lost request never arrived.',
+  'No file was written, and this command sent no accept, so no credential was issued. It may have created a request that does not show yet. Check with: stendar requests list. If it shows a pending request to issue a credential that this command created just now, reject it with: stendar requests decide REQUEST_ID --reject. Do not run stendar mcp setup claude-code again while this one may still complete: a second request would issue a second agent credential. A list without the request does not show that it failed, because Stendar cannot yet show that a lost request never arrived.',
 );
 
 const lostSetupSteps: readonly {
@@ -2916,10 +2916,10 @@ describe('stendar mcp setup watched, unattended and ssh options', () => {
       ['--unattended', '--scope', 'actions:approve-on-card'],
       'An unattended client never holds actions:approve-on-card, because no person sees its cards. Drop that scope from --scope, or set the client up with --watched.',
     ],
-    [['--ssh', 'grok'], '--ssh must be <agent-user>@<host>, such as agent@vps.example.com.'],
+    [['--ssh', 'grok'], '--ssh must be AGENT_USER@HOST, such as agent@vps.example.com.'],
     [
       ['--ssh', 'grok@-oProxyCommand=x'],
-      '--ssh must be <agent-user>@<host>, such as agent@vps.example.com.',
+      '--ssh must be AGENT_USER@HOST, such as agent@vps.example.com.',
     ],
     [
       ['--ssh', 'other@vps.example.com'],

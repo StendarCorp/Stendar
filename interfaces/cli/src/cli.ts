@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 
-import { Command } from 'commander';
+import { type Argument, Command, Help, type Option } from 'commander';
 
 import {
   registerRetiredCommands,
@@ -75,6 +75,24 @@ const isPlainObject = (value: unknown): value is Record<string, unknown> => {
   return prototype === Object.prototype || prototype === null;
 };
 
+const syntaxNames = (text: string): string =>
+  text.replaceAll(/<([^<>]+)>|\[(?!options\])([a-z][A-Za-z-]*)\]/gu, (_, required, optional) => {
+    const name = String(required ?? optional);
+    const written = /[|,]/u.test(name)
+      ? name
+      : name.replaceAll(/(?<=[a-z])(?=[A-Z])|-/gu, '_').toUpperCase();
+    return required === undefined ? `[${written}]` : written;
+  });
+
+const commanderHelp = new Help();
+
+const syntaxHelp = {
+  commandUsage: (command: Command): string => syntaxNames(commanderHelp.commandUsage(command)),
+  subcommandTerm: (command: Command): string => syntaxNames(commanderHelp.subcommandTerm(command)),
+  argumentTerm: (argument: Argument): string => syntaxNames(`<${argument.name()}>`),
+  optionTerm: (option: Option): string => syntaxNames(commanderHelp.optionTerm(option)),
+} as const;
+
 export const createCli = (dependencies: CliDependencies = {}): Command => {
   const readTextFile = dependencies.readFile ?? readFile;
   const output = dependencies.output ?? cliOutput;
@@ -84,7 +102,7 @@ export const createCli = (dependencies: CliDependencies = {}): Command => {
   const releaseRoot = legalFilesRoot(runningReleaseSource());
   const resolvePath = (candidate: string): string => resolve(processLike.cwd(), candidate);
 
-  const program = new Command();
+  const program = new Command().configureHelp(syntaxHelp);
 
   program
     .name('stendar')
@@ -113,7 +131,7 @@ export const createCli = (dependencies: CliDependencies = {}): Command => {
     .action(async (manifestPath: string, options: EvidenceVerifyOptions) => {
       const manifest = parseJsonObjectContent(
         await readTextFile(resolvePath(manifestPath), 'utf8'),
-        '<manifest>',
+        'MANIFEST',
       );
       const publicKeyPem = await readTextFile(resolvePath(options.publicKey), 'utf8');
       const exportContents: unknown = await readTextFile(resolvePath(options.export));

@@ -362,7 +362,7 @@ const parseWithoutConnecting = async (argv: readonly string[]) => {
 };
 
 const scopeMessage =
-  '--scope must be global, workspace:<id>, connector:<bindingId>, or self:<agent|automation>:<principalId>.\n';
+  '--scope must be global, workspace:WORKSPACE_ID, connector:CONNECTION_ID, self:agent:PRINCIPAL_ID, or self:automation:PRINCIPAL_ID.\n';
 
 describe('stendar emergency scope text', () => {
   it.each([

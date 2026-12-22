@@ -11,7 +11,7 @@ A newly paired phone can show proposals and send an emergency stop. To approve a
 
 Before you start, [set up Stendar](/getting-started/#4-run-setup) and make sure the daemon is running. Use current Safari on an iPhone or iPad, or current Chrome on Android. The phone page needs a secure browser context, WebCrypto X25519, IndexedDB, and a built-in authenticator for its passkey.
 
-Every `stendar relay` command needs your login passphrase. Enter it at the prompt, or, with `--automation`, pass it on an inherited file descriptor with `--secret-fd <fd>`, as [Automation](/guides/cli/#automation) describes.
+Every `stendar relay` command needs your login passphrase. Enter it at the prompt, or, with `--automation`, pass it on an inherited file descriptor with `--secret-fd FD`, as [Automation](/guides/cli/#automation) describes.
 
 Choose and enable a relay, check the page it serves, and pair the phone. Then register the passkey and choose what the phone may decide. Notifications are optional.
 
@@ -39,7 +39,7 @@ For a relay that you choose and run, a user-operated relay, pass its `wss:` addr
 stendar relay enable --url wss://relay.example.com/relay
 ```
 
-If the relay needs a shared secret, add `--shared-secret` to enter it at a prompt, or `--shared-secret-fd <fd>` to read it from an inherited file descriptor. A `ws:` address works only on this computer, at `127.0.0.1`, `[::1]` or `localhost`, for a test relay. The address must be at most 1,024 characters and carry no user name, password, query or fragment. Stendar refuses an address that looks like a credential, key or recovery code, and an address whose page address would look like one, with `relay_url_invalid`.
+If the relay needs a shared secret, add `--shared-secret` to enter it at a prompt, or `--shared-secret-fd FD` to read it from an inherited file descriptor. A `ws:` address works only on this computer, at `127.0.0.1`, `[::1]` or `localhost`, for a test relay. The address must be at most 1,024 characters and carry no user name, password, query or fragment. Stendar refuses an address that looks like a credential, key or recovery code, and an address whose page address would look like one, with `relay_url_invalid`.
 
 For the Stendar-operated relay at `wss://relay.stendar.com/relay`, pass `--hosted`:
 
@@ -47,7 +47,7 @@ For the Stendar-operated relay at `wss://relay.stendar.com/relay`, pass `--hoste
 stendar relay enable --hosted
 ```
 
-Add `--admission-token` or `--admission-token-fd <fd>` when you have an admission token. Before it turns the relay on, the command prints this notice to stderr:
+Add `--admission-token` or `--admission-token-fd FD` when you have an admission token. Before it turns the relay on, the command prints this notice to stderr:
 
 ```text
 Stendar Corp. operates the Stendar-operated Relay.
@@ -75,7 +75,7 @@ The command prints `{"kind":"status","relay":{...},"phones":[...]}`. While the r
 
 Each entry of `phones` holds the phone's `channelId`, `name`, `lastContactAt`, and `connected`, which is true while the phone is on the relay. Stendar records `lastContactAt` at most once a minute for each phone.
 
-An agent credential that holds `messaging:read` can run `stendar relay status`, `stendar relay check-page` and `stendar relay devices list` with `--credential <name>`, without the login passphrase, as [Let the agent read status](/guides/agent-computer/#let-the-agent-read-status) describes.
+An agent credential that holds `messaging:read` can run `stendar relay status`, `stendar relay check-page` and `stendar relay devices list` with `--credential NAME`, without the login passphrase, as [Let the agent read status](/guides/agent-computer/#let-the-agent-read-status) describes.
 
 ## Check the page the relay serves
 
@@ -169,8 +169,10 @@ The page's Stop notifications button tells the daemon to delete the subscription
 
 ## Set what a phone may decide
 
+Syntax:
+
 ```bash
-stendar relay devices decisions <channelId> --mode <notify|reject|approve-and-reject> [--cap <usd|no-limit>] [--accept-weakness] [--confirm-no-per-action-limit]
+stendar relay devices decisions CHANNEL_ID --mode MODE [--cap AMOUNT] [--accept-weakness] [--confirm-no-per-action-limit]
 ```
 
 | Mode                 | What the phone offers on a proposal you open                 |
@@ -219,8 +221,13 @@ The stop covers everything, as `stendar emergency stop --scope global` does. Res
 
 ```bash
 stendar relay devices list
-stendar relay devices rename <channelId> "Work phone"
-stendar relay devices revoke <channelId>
+```
+
+Syntax:
+
+```bash
+stendar relay devices rename CHANNEL_ID "Work phone"
+stendar relay devices revoke CHANNEL_ID
 ```
 
 `stendar relay devices list` prints `{"kind":"devices","devices":[...]}` with each paired phone, its state, its name, its decision settings, and whether it registered a passkey. Rename and revoke print `{"kind":"changed","channelId","version"}`, or exit `2` with `not_active` for a revoked phone and `unknown` for a channel that is not one of your phones.
@@ -231,8 +238,10 @@ Revoking takes effect at once. The daemon closes the phone's relay connection an
 
 Revoke it from your computer:
 
+Syntax:
+
 ```bash
-stendar relay devices revoke <channelId>
+stendar relay devices revoke CHANNEL_ID
 ```
 
 `stendar relay devices list` gives the channel ID. Until you revoke it, whoever holds the phone needs its screen lock to open it. An approval also needs the passkey, which asks for Face ID, Touch ID, a fingerprint or the screen lock, and only up to the phone's cap. A rejection and an emergency stop need only the open page, so someone holding the unlocked phone can reject proposals or stop everything. The phone cannot unlock the daemon or change what it may decide.

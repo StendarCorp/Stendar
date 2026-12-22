@@ -1,12 +1,5 @@
 export type CommandWords = readonly [string, ...string[]];
 
-export interface Placeholder {
-  readonly kind: 'placeholder';
-  readonly name: string;
-}
-
-export type AdvisedWords = readonly [string, ...(string | Placeholder)[]];
-
 export type SplitCommand =
   | { readonly kind: 'words'; readonly words: CommandWords }
   | { readonly kind: 'unsupported'; readonly at: number };
@@ -61,21 +54,6 @@ export const posixCommand = ([program, ...args]: CommandWords): string => {
     ...args.map(posixWord),
   ].join(' ');
 };
-
-const placeholderName = /^[a-z]+(?: [a-z]+)*$/u;
-
-export const placeholder = (name: string): Placeholder => {
-  if (!placeholderName.test(name)) {
-    throw new RangeError('a placeholder name is lowercase words separated by single spaces');
-  }
-  return { kind: 'placeholder', name };
-};
-
-export const posixAdvice = ([program, ...args]: AdvisedWords): string =>
-  [
-    posixCommand([program]),
-    ...args.map((word) => (typeof word === 'string' ? posixWord(word) : `<${word.name}>`)),
-  ].join(' ');
 
 const posixPlainProgram = ({ text, lead, quoted }: ScannedWord): boolean => {
   if (!quoted && posixReservedWords.has(text)) return false;

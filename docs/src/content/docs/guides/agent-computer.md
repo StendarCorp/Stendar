@@ -55,12 +55,13 @@ A matching digest shows that the file arrived unchanged. It does not prove that 
 
 ## Install and set up
 
-Put the checked tarball in your home directory on the agent's computer. Unpack it there, replacing `<version>` with the version in its filename. Keep the unpacked directory in your home directory, because [Repair the install](#repair-the-install) runs it again.
+Put the checked tarball in your home directory on the agent's computer. Unpack it there, with `version` set to the version in its filename. Keep the unpacked directory in your home directory, because [Repair the install](#repair-the-install) runs it again.
 
 ```sh
 cd ~
-tar -xzf stendar-<version>-linux-x64.tar.gz
-./stendar-<version>/bin/stendar install
+version=0.1.0-beta.566
+tar -xzf "stendar-${version}-linux-x64.tar.gz"
+"./stendar-${version}/bin/stendar" install
 ```
 
 [Add `~/.local/bin` to PATH](/getting-started/#3-add-localbin-to-path) if the installer asks you to. While you control the computer, run setup and follow the prompts for the unlock and login passphrases.
@@ -73,7 +74,7 @@ Setup starts the daemon. Run `stendar daemon status` and check that its `runStat
 
 ## Connect the agent
 
-While you control the computer, run `stendar mcp setup <client>` for the agent's MCP client. It adds the `stendar` entry to Claude Code, Codex, or Cursor. For an app that setup cannot change, add `--print-only` and add the entry it prints to the app. The [Grok Bot example](#connect-grok-bot) shows the steps for one hosted agent.
+While you control the computer, run `stendar mcp setup CLIENT` for the agent's MCP client. It adds the `stendar` entry to Claude Code, Codex, or Cursor. For an app that setup cannot change, add `--print-only` and add the entry it prints to the app. The [Grok Bot example](#connect-grok-bot) shows the steps for one hosted agent.
 
 On this profile, Stendar asks for no approval card, because the credential lacks `actions:approve-on-card`. When your policy requires approval and no standing authorization covers a proposal, it waits for your decision until it expires.
 
@@ -81,23 +82,25 @@ On this profile, Stendar asks for no approval card, because the credential lacks
 
 On this profile, `stendar mcp setup` also gives the credential the `messaging:read` scope. With it, the agent can run these four commands without the login passphrase, naming the credential that setup wrote:
 
+Syntax:
+
 ```sh
-stendar relay status --credential <name>
-stendar relay check-page --credential <name>
-stendar relay devices list --credential <name>
-stendar messaging status --credential <name>
+stendar relay status --credential NAME
+stendar relay check-page --credential NAME
+stendar relay devices list --credential NAME
+stendar messaging status --credential NAME
 ```
 
 Each command reads as that agent credential and prints what the same command prints for you. An agent that parses the result adds `--json`, so it gets one JSON line even when its tool runs the command in a terminal. It shows your relay, your paired phones and your messaging channels, and it changes nothing. None of them prints the bot token, the relay secret or a phone's keys. Every command that changes the relay, a phone or a channel refuses `--credential` as an unknown option, and the daemon refuses those changes to every agent. `--credential` with `--secret-fd` is refused too.
 
-A credential without `messaging:read` gets `The agent credential <name> lacks the scope messaging:read. Run stendar mcp setup to write it again.` and exit `2`. Run `stendar mcp setup <client> --name <name>` again with the other flags you first gave it, such as `--print-only`, while you control the computer, as in [Connect the agent](#connect-the-agent).
+A credential without `messaging:read` gets `The agent credential <name> lacks the scope messaging:read. Run stendar mcp setup to write it again.` and exit `2`. Run `stendar mcp setup CLIENT --name NAME` again with the other flags you first gave it, such as `--print-only`, while you control the computer, as in [Connect the agent](#connect-the-agent).
 
 ## Unlock and approve while you control the computer
 
 Type the unlock passphrase and the login passphrase only while you control the computer, such as during Grok Bot's Take control. Stendar does not stop the agent from taking a screenshot or recording what you type. Ask the agent for a sensitive handoff first, so it knows not to watch. Stendar cannot tell whether it watches anyway.
 
 - Enter the unlock passphrase when `stendar daemon start` or `stendar daemon unlock` asks for it.
-- To approve one proposal, use `stendar proposals decide <actionId> --approve`.
+- To approve one proposal, use `stendar proposals decide ACTION_ID --approve`.
 - To review waiting proposals, use `stendar proposals review`.
 
 Both proposal commands ask for the login passphrase after they warn that an agent on the account could have replaced the launcher. `stendar daemon start` and both proposal commands require `--automation` for a piped passphrase. `stendar daemon unlock` reads the passphrase only from a terminal.
@@ -151,10 +154,11 @@ When the program files or launchers are gone, [repair the install](#repair-the-i
 
 ## Repair the install
 
-When the state and config directories are still there but the program files or the launchers are gone, run `stendar install` again from the unpacked release in your home directory:
+When the state and config directories are still there but the program files or the launchers are gone, run `stendar install` again from the unpacked release in your home directory, with `version` set to the version in its name:
 
 ```sh
-~/stendar-<version>/bin/stendar install
+version=0.1.0-beta.566
+~/"stendar-${version}/bin/stendar" install
 stendar daemon start
 ```
 

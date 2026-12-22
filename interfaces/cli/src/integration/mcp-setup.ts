@@ -42,12 +42,12 @@ import {
   changeState,
   type CuratedBinder,
   type CuratedConnection,
-  descriptor,
   durationText,
   output,
   record,
   type RecordValue,
   text,
+  secretFd,
 } from './curated-support.js';
 import {
   agentClientDefaultScopes,
@@ -188,7 +188,7 @@ const accountRequest = (
   }
   if (forUser === undefined) {
     throw new Error(
-      'On a system install, run sudo stendar mcp setup <client> --for-user <account>, so the credential goes to the account the agent runs as.',
+      'On a system install, run sudo stendar mcp setup CLIENT --for-user ACCOUNT, so the credential goes to the account the agent runs as.',
     );
   }
   if (!OS_ACCOUNT_NAME_PATTERN.test(forUser)) {
@@ -240,7 +240,7 @@ const requestedSsh = (
   const user = destination.slice(0, at);
   const host = destination.slice(at + 1);
   if (at < 1 || !OS_ACCOUNT_NAME_PATTERN.test(user) || !sshHostPattern.test(host)) {
-    throw new Error('--ssh must be <agent-user>@<host>, such as agent@vps.example.com.');
+    throw new Error('--ssh must be AGENT_USER@HOST, such as agent@vps.example.com.');
   }
   if (user !== account.name) {
     throw new Error(
@@ -293,7 +293,7 @@ export const registerMcpCommands = (
       .option('--secret-fd <fd>'),
     (client, options) => {
       if (!isMcpClient(client)) {
-        throw new Error('<client> must be claude-desktop, claude-code, cursor, or codex.');
+        throw new Error('CLIENT must be claude-desktop, claude-code, cursor, or codex.');
       }
       const source = record(options) ?? {};
       const name = parseAgentCredentialName(
@@ -361,7 +361,7 @@ export const registerMcpCommands = (
               : { kind: 'named-account', request: account },
           printOnly: source.printOnly === true,
         },
-        secretFd: descriptor(text(source.secretFd)),
+        secretFd: secretFd(source),
       };
     },
   );

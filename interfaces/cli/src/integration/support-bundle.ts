@@ -12,7 +12,7 @@ import {
 } from '@stendar/client-protocol/installation';
 import type { DoctorPart } from '@stendar/control/doctor';
 import type { InstallationLayout } from '@stendar/control/lifecycle';
-import { changeState, descriptor, record, reportResult, text } from './curated-support.js';
+import { changeState, readOptions, record, reportResult, secretFd } from './curated-support.js';
 import {
   doctorHostParts,
   doctorReportParts,
@@ -366,6 +366,8 @@ export const registerSupportBundleCommand = (
     .option('--secret-fd <fd>')
     .addOption(automationOption())
     .action(async (target: string, options: unknown) => {
+      const loginFd = readOptions(runtime, () => secretFd(options));
+      if (loginFd.kind === 'refused') return;
       const file = path.resolve(target);
       if (existsSync(file)) {
         reportCommandFailure(runtime, integrationExitCodes.rejection, existsMessage(file));
@@ -375,11 +377,7 @@ export const registerSupportBundleCommand = (
       const live = location.kind === 'located' && (await dependencies.daemonAnswers(runtime));
       const hostParts = await doctorHostParts(runtime, live);
       const sections = live
-        ? await readDaemonSections(
-            dependencies,
-            descriptor(text(record(options)?.secretFd)),
-            automationRequested(options),
-          )
+        ? await readDaemonSections(dependencies, loginFd.options, automationRequested(options))
         : {
             daemon: { kind: 'unread' } as const,
             audit: {

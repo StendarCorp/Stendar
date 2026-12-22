@@ -179,7 +179,7 @@ const windowFrom = (value: string, message: string): number => {
 };
 
 const windowed = (value: unknown, flag: string, unit: string) => {
-  const message = `${flag} must be unbounded or <${unit}>/<duration>, such as 500/1d.`;
+  const message = `${flag} must be unbounded or ${unit}/DURATION, such as 500/1d.`;
   const raw = text(value);
   if (raw === undefined) throw new Error(message);
   if (raw === 'unbounded') return { kind: 'unbounded' as const };
@@ -197,7 +197,7 @@ const perOrderFrom = (value: unknown): Limits['perOrderNotional'] => {
 };
 
 const rollingNotionalFrom = (value: unknown): Limits['rollingNotional'] => {
-  const limit = windowed(value, '--rolling-notional', 'amount');
+  const limit = windowed(value, '--rolling-notional', 'AMOUNT');
   if (limit.kind === 'unbounded') return limit;
   return {
     kind: 'value',
@@ -210,7 +210,7 @@ const rollingNotionalFrom = (value: unknown): Limits['rollingNotional'] => {
 };
 
 const rollingOrderCountFrom = (value: unknown): Limits['rollingOrderCount'] => {
-  const limit = windowed(value, '--rolling-orders', 'count');
+  const limit = windowed(value, '--rolling-orders', 'COUNT');
   if (limit.kind === 'unbounded') return limit;
   const count = /^[1-9][0-9]*$/u.test(limit.amount) ? Number(limit.amount) : undefined;
   if (count === undefined || !Number.isSafeInteger(count)) {
@@ -285,12 +285,12 @@ export const registerCapabilityControlsCommands = (
       .option('--order-types <limit,market>')
       .option('--instruments <BTC-USD,...>')
       .option('--any-instrument')
-      .option('--per-order <amount|unbounded>')
-      .option('--rolling-notional <amount/duration|unbounded>')
-      .option('--rolling-orders <count/duration|unbounded>')
+      .option('--per-order <AMOUNT|unbounded>')
+      .option('--rolling-notional <AMOUNT/DURATION|unbounded>')
+      .option('--rolling-orders <COUNT/DURATION|unbounded>')
       .option('--accept-weak-recovery', 'accept weak recovery; without it the controls refuse it')
       .option(
-        '--worst-price-margin <percent|decimal>',
+        '--worst-price-margin <PERCENT|DECIMAL>',
         'how far past the live price Stendar sets a market order worst price; without it the current margin stays',
       )
       .option('--secret-fd <fd>'),

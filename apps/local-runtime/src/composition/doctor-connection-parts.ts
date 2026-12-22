@@ -34,27 +34,27 @@ const stepNeedingLogin = (text: string): DoctorCauseRow['step'] => ({
 });
 
 const refreshStep = (lead: string): DoctorCauseRow['step'] => ({
-  text: `${lead}\`stendar connections refresh <connection ID>\`, then run \`stendar doctor\` again.`,
+  text: `${lead}\`stendar connections refresh CONNECTION_ID\`, then run \`stendar doctor\` again.`,
   secret: true,
   reverses: false,
-  placeholders: { '<connection ID>': 'subjectId' },
+  placeholders: { CONNECTION_ID: 'subjectId' },
 });
 
 const reconnectStep: DoctorCauseRow['step'] = {
-  text: 'Run `stendar connections disconnect <connection ID>`, then `stendar connections add coinbase` with a new key.',
+  text: 'Run `stendar connections disconnect CONNECTION_ID`, then `stendar connections add coinbase` with a new key.',
   secret: true,
   reverses: false,
-  placeholders: { '<connection ID>': 'subjectId' },
+  placeholders: { CONNECTION_ID: 'subjectId' },
 };
 
 const replaceTransferKeyText =
-  'create a key with only view and trade permission, on a dedicated portfolio. Then run `stendar connections disconnect <connection ID>` and `stendar connections add coinbase` with the new key.';
+  'create a key with only view and trade permission, on a dedicated portfolio. Then run `stendar connections disconnect CONNECTION_ID` and `stendar connections add coinbase` with the new key.';
 
 const replaceTransferKeyStep = (lead: string): DoctorCauseRow['step'] => ({
   text: `${lead}${replaceTransferKeyText}`,
   secret: true,
   reverses: false,
-  placeholders: { '<connection ID>': 'subjectId' },
+  placeholders: { CONNECTION_ID: 'subjectId' },
 });
 
 const keyPermissionCauses = {

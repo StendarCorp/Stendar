@@ -1,4 +1,5 @@
 import type { VerifiedPrincipalContext } from '../contracts/domain-envelopes.js';
+import { posixWord } from '../contracts/shell-words.js';
 import type { TrustedTimeObservation } from '../lifecycle/index.js';
 
 export const DOCTOR_READ_OPERATION = 'doctor.read' as const;
@@ -100,7 +101,7 @@ const filledStep = (cause: string, step: DoctorStep, part: DoctorPart): string =
       if (value === undefined) {
         throw new TypeError(`doctor cause ${cause} has no ${field} for its step`);
       }
-      return [token, String(value)];
+      return [token, posixWord(String(value))];
     }),
   );
   const tokens = [...values.keys()]

@@ -2,14 +2,7 @@ import { existsSync } from 'node:fs';
 import path from 'node:path';
 import type { Writable } from 'node:stream';
 import type { Command } from 'commander';
-import {
-  type CommandWords,
-  placeholder,
-  type Placeholder,
-  posixAdvice,
-  posixCommand,
-  posixWord,
-} from '@stendar/control/contracts/shell-words';
+import { type CommandWords, posixCommand, posixWord } from '@stendar/control/contracts/shell-words';
 import { holdsCardScope } from '@stendar/control/authority/proposals';
 import {
   DEFAULT_CREDENTIAL_LIFETIME_MILLISECONDS,
@@ -46,13 +39,13 @@ import { Effect } from 'effect';
 import {
   type CuratedBinder,
   deliverSecret,
-  descriptor,
   durationText,
   output,
   record,
   secretOutputFor,
   type SecretOutput,
   text,
+  secretFd,
 } from './curated-support.js';
 import { firstFailure, integrationExitCodes } from './execute.js';
 import { localWork, type LocalWorkError } from './local-work.js';
@@ -189,7 +182,7 @@ export interface McpRemoteRuntime extends AgentIssuanceRuntime {
 const nameOf = (value: unknown): AgentCredentialName => {
   const name = parseAgentCredentialName(text(value) ?? '');
   if (name === undefined) {
-    throw new Error('<name> must be 1 to 64 lowercase letters, digits, and hyphens.');
+    throw new Error('NAME must be 1 to 64 lowercase letters, digits, and hyphens.');
   }
   return name;
 };
@@ -205,7 +198,7 @@ const isSystemInstall = (facts: RemoteFacts): boolean =>
 
 const holderOf = (
   facts: RemoteFacts,
-  usage: readonly (string | Placeholder)[],
+  usage: readonly string[],
   source: Readonly<Record<string, unknown>>,
 ): RemoteHolder => {
   const forUser = source.forUser === undefined ? undefined : (text(source.forUser) ?? '');
@@ -233,7 +226,7 @@ const holderOf = (
   }
   if (forUser === undefined) {
     throw new Error(
-      `On a system install, run ${posixAdvice(['sudo', 'stendar', 'mcp', 'remote', ...usage, '--for-user', placeholder('account')])}, naming the account stendar-mcp-http runs as, so its credential and token go to that account. Nothing was changed.`,
+      `On a system install, run ${posixCommand(['sudo', 'stendar', 'mcp', 'remote', ...usage, '--for-user', 'ACCOUNT'])}, naming the account stendar-mcp-http runs as, so its credential and token go to that account. Nothing was changed.`,
     );
   }
   if (!OS_ACCOUNT_NAME_PATTERN.test(forUser))
@@ -290,7 +283,7 @@ const serverOptionsOf = (source: Readonly<Record<string, unknown>>): RemoteServe
     const target = parseCloudflareAccessTarget(cloudflare);
     if (target === undefined) {
       throw new Error(
-        "--cloudflare-access must be <team>/<aud>: your Cloudflare team name, a slash, and the Access application's AUD tag.",
+        "--cloudflare-access must be TEAM/AUD: your Cloudflare team name, a slash, and the Access application's AUD tag.",
       );
     }
     return {
@@ -379,7 +372,7 @@ export const registerMcpRemoteCommands = (
         command: {
           kind: 'mcp-remote-add',
           name: nameOf(name),
-          holder: holderOf(facts, ['add', placeholder('name')], source),
+          holder: holderOf(facts, ['add', 'NAME'], source),
           scopes,
           scopesRequested: source.scope !== undefined,
           cardApprovals: remoteCardApprovalsOf(source, scopes, onAgentComputer(facts)),
@@ -393,7 +386,7 @@ export const registerMcpRemoteCommands = (
             kind: 'standard-streams-allowed',
           }),
         },
-        secretFd: descriptor(text(source.secretFd)),
+        secretFd: secretFd(source),
       };
     },
   );
@@ -411,14 +404,14 @@ export const registerMcpRemoteCommands = (
         command: {
           kind: 'mcp-remote-rotate',
           name: nameOf(name),
-          holder: holderOf(facts, ['rotate', placeholder('name')], source),
+          holder: holderOf(facts, ['rotate', 'NAME'], source),
           lifetimeMilliseconds: requestedTokenLifetime(source.expiresIn),
           launcher: httpLauncher(facts),
           secretOutput: secretOutputFor(source.outputFd, facts.stderr, {
             kind: 'standard-streams-allowed',
           }),
         },
-        secretFd: descriptor(text(source.secretFd)),
+        secretFd: secretFd(source),
       };
     },
   );
@@ -434,9 +427,9 @@ export const registerMcpRemoteCommands = (
         command: {
           kind: 'mcp-remote-revoke',
           name: nameOf(name),
-          holder: holderOf(facts, ['revoke', placeholder('name')], source),
+          holder: holderOf(facts, ['revoke', 'NAME'], source),
         },
-        secretFd: descriptor(text(source.secretFd)),
+        secretFd: secretFd(source),
       };
     },
   );
@@ -450,7 +443,7 @@ export const registerMcpRemoteCommands = (
       const source = record(options) ?? {};
       return {
         command: { kind: 'mcp-remote-list', holder: holderOf(facts, ['list'], source) },
-        secretFd: descriptor(text(source.secretFd)),
+        secretFd: secretFd(source),
       };
     },
   );
@@ -522,7 +515,7 @@ const tokenOutputUnavailable = (runtime: McpRemoteRuntime): number =>
   failure(runtime, {
     result: { kind: 'command-failed', code: 'SECRET_OUTPUT_UNAVAILABLE' },
     message:
-      'The remote token is shown only on a terminal. Keep stderr on a terminal or pass --output-fd <fd>. Nothing was changed.',
+      'The remote token is shown only on a terminal. Keep stderr on a terminal or pass --output-fd OUTPUT_FD. Nothing was changed.',
     exitCode: integrationExitCodes.rejection,
   });
 
@@ -719,7 +712,7 @@ const showToken = (
         ? ['The server that serves it accepts the new token on its next request.']
         : server.allowedHosts.length === 0
           ? [
-              `It listens on ${listenUrl(server)}. Put your own tunnel in front of it, such as Cloudflare Tunnel or Tailscale Serve, and add --allowed-host <tunnel hostname> to the server command.`,
+              `It listens on ${listenUrl(server)}. Put your own tunnel in front of it, such as Cloudflare Tunnel or Tailscale Serve, and add --allowed-host TUNNEL_HOST to the server command.`,
             ]
           : [
               `It listens on ${listenUrl(server)}. Put your own tunnel in front of it, such as Cloudflare Tunnel or Tailscale Serve.`,
@@ -1195,7 +1188,7 @@ const runRevoke = (
             runtime.stderr.write(
               file.kind === 'absent'
                 ? `${tokenLead}, and ${remote.credentialFile.path} does not exist, so no credential was revoked.\n`
-                : `${tokenLead}. Stendar could not read a credential from ${remote.credentialFile.path} (${file.reason}), so it revoked none. Find it with: stendar credential list, and revoke it with: stendar credential revoke <credential id>\n`,
+                : `${tokenLead}. Stendar could not read a credential from ${remote.credentialFile.path} (${file.reason}), so it revoked none. Find it with: stendar credential list, and revoke it with: stendar credential revoke CREDENTIAL_ID\n`,
             );
             return file.kind === 'absent'
               ? integrationExitCodes.success

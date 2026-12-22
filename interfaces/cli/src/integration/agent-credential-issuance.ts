@@ -391,7 +391,7 @@ const unreadableFileNotice = (
 ): string => {
   const { path } = issuance.credentialFile;
   const lead = `Stendar could not read a credential from what ${path} held before (${reason})`;
-  const elsewhere = `If ${path} held a credential that the daemon does not list under ${nameText(issuance)}, find it with: stendar credential list, and revoke it with: stendar credential revoke <credential id>`;
+  const elsewhere = `If ${path} held a credential that the daemon does not list under ${nameText(issuance)}, find it with: stendar credential list, and revoke it with: stendar credential revoke CREDENTIAL_ID`;
   const lookup = issued.replacedLookup;
   switch (lookup.kind) {
     case 'lookup-failed':
@@ -450,7 +450,7 @@ const lookupFailedNotice = (issuance: AgentIssuance, issued: IssuedAgentCredenti
     file.kind === 'not-bound'
       ? `, and it did not revoke ${file.credentialId}, which ${issuance.credentialFile.path} held`
       : '';
-  return `Stendar could not list the credentials under ${nameText(issuance)}, so it may have left some of them unrevoked${fileLeft}. Check them with: stendar credential list, and revoke each one this credential replaces with: stendar credential revoke <credential id>`;
+  return `Stendar could not list the credentials under ${nameText(issuance)}, so it may have left some of them unrevoked${fileLeft}. Check them with: stendar credential list, and revoke each one this credential replaces with: stendar credential revoke CREDENTIAL_ID`;
 };
 
 type LookupOutcome =

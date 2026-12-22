@@ -796,7 +796,7 @@ describe('stendar doctor with the daemon down', () => {
     const { out, err } = await run(['doctor'], { env: installed.env, host: host() });
 
     const step =
-      "The HTTP server refuses this token. Run `stendar mcp remote rotate <name>` (with sudo and `--for-user <account>` on a system install), and give the new token to the agent's host.";
+      "The HTTP server refuses this token. Run `stendar mcp remote rotate NAME` (with sudo and `--for-user ACCOUNT` on a system install), and give the new token to the agent's host.";
     expect(partsOf(envelopeOf(out).result)).toContainEqual({
       kind: 'remote_token',
       subjectLabel: `grok-bot: token until ${isoDay(expired)}, credential ${remoteCredentialId('1')} not checked`,
@@ -1526,7 +1526,7 @@ describe('stendar doctor with a fake login against a live daemon', () => {
       );
 
       const step =
-        "The token expires within 7 days. Run `stendar mcp remote rotate <name>` (with sudo and `--for-user <account>` on a system install) before then, and give the new token to the agent's host.";
+        "The token expires within 7 days. Run `stendar mcp remote rotate NAME` (with sudo and `--for-user ACCOUNT` on a system install) before then, and give the new token to the agent's host.";
       expect(code).toBe(5);
       const parts = partsOf(envelopeOf(out).result);
       expect(parts.filter((part) => part.kind === 'remote_token')).toEqual([

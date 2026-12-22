@@ -47,7 +47,7 @@ import { matching } from '../../../tests/matchers.js';
 const MODERN = { versionNegotiation: { mode: { pin: '2026-07-28' } } } as const;
 const LEGACY = { supportedProtocolVersions: ['2025-06-18'] };
 const CREDENTIAL = 'claude-code';
-const SETUP = { kind: 'human-command', command: 'stendar mcp setup <client>' } as const;
+const SETUP = { kind: 'human-command', command: 'stendar mcp setup CLIENT' } as const;
 const SECRET_GUIDANCE =
   'Run this yourself in a terminal. Never give the login passphrase, the unlock passphrase, or a key to an agent.';
 const DAEMON_START = {

@@ -1230,7 +1230,7 @@ const stateChangingExchangeCommands = [
     argv: [...marketBuy, '--quote-notional', '100', '--posture', 'live_rail'],
     write: 'exchange.plan',
     next: told(
-      'The daemon may have stored a plan. A stored plan stays inert and moves no money, and no command lists stored plans. Running stendar exchange plan again stores another plan, so propose only a plan ID and digest that a command printed, with: stendar exchange propose <plan-id> --digest <plan-digest>.',
+      'The daemon may have stored a plan. A stored plan stays inert and moves no money, and no command lists stored plans. Running stendar exchange plan again stores another plan, so propose only a plan ID and digest that a command printed, with: stendar exchange propose PLAN_ID --digest PLAN_DIGEST.',
     ),
     answers: {},
   },

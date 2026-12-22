@@ -44,12 +44,17 @@ Look for an `allow` rule or an active grant that covers the agent's orders. Eith
 
 ```bash
 stendar proposals list
-stendar proposals decide <action-id> --approve
-stendar proposals decide <action-id> --approve --pin-policy --approval-validity 4h
-stendar proposals decide <action-id> --request-changes
-stendar proposals decide <action-id> --reject
-stendar proposals decide <action-id> --reject --cursor <cursor>
-stendar proposals retry-routing <action-id>
+```
+
+Syntax:
+
+```bash
+stendar proposals decide ACTION_ID --approve
+stendar proposals decide ACTION_ID --approve --pin-policy --approval-validity 4h
+stendar proposals decide ACTION_ID --request-changes
+stendar proposals decide ACTION_ID --reject
+stendar proposals decide ACTION_ID --reject --cursor CURSOR
+stendar proposals retry-routing ACTION_ID
 ```
 
 `proposals list` shows the pending proposals assigned to you. `proposals decide` takes exactly one of `--approve`, `--request-changes`, and `--reject`. It reads up to ten pages of your assignment list to find the proposal. When the tenth page still names another, it prints `not_in_first_pages` with the cursor of the page it stopped at and exits `2`, and decides nothing. Pass that cursor as `--cursor` to read the next ten pages from there.
@@ -105,16 +110,18 @@ Stendar shows a card only when all of these hold:
 - Card approvals are on for that credential, and their end time has not passed. [Turn card approvals on or off for one agent](#turn-card-approvals-on-or-off-for-one-agent) shows how.
 - The app declared, when it connected, that it shows MCP elicitation forms or MCP Apps. Claude Desktop shows Stendar's card as an MCP App. [Connect an AI client](/guides/mcp/#approve-on-a-card) lists which card each app gets.
 
-Otherwise the agent's result names `stendar proposals decide <action-id>` or your messaging channel, as before. Declining or dismissing the card decides nothing, and the action keeps waiting for you. You can decide a waiting proposal in the CLI. Telegram decisions follow the mode and cap you configured.
+Otherwise the agent's result names `stendar proposals decide ACTION_ID` or your messaging channel, as before. Declining or dismissing the card decides nothing, and the action keeps waiting for you. You can decide a waiting proposal in the CLI. Telegram decisions follow the mode and cap you configured.
 
 ### Turn card approvals on or off for one agent
 
 Each agent credential with `actions:approve-on-card` has its own card approval setting. The setting is on or off. While it is on, it can also hold a cap per card and an end time. Change it with the credential ID that `stendar credential list` shows:
 
+Syntax:
+
 ```bash
-stendar credential card-approvals <credentialId> --on
-stendar credential card-approvals <credentialId> --on --cap 100 --for 8h
-stendar credential card-approvals <credentialId> --off
+stendar credential card-approvals CREDENTIAL_ID --on
+stendar credential card-approvals CREDENTIAL_ID --on --cap 100 --for 8h
+stendar credential card-approvals CREDENTIAL_ID --off
 ```
 
 Before the setting turns on, the command prints a warning. The warning says what the credential's holder could then approve: any trade, or a trade up to the cap that applies. It also says until when. `--cap` sets this agent's cap per card. `--for` sets how long the setting stays on, in minutes, hours, or days, up to `365d`. Without `--for`, it stays on until you turn it off. After the end time, a card from that agent decides nothing, the same as off.
@@ -127,13 +134,13 @@ When you accept a scope change that adds or removes `actions:approve-on-card` fo
 
 These commands choose the setting for you when they issue the first credential for a name, which means the daemon lists no credential with that name for that OS account, revoked ones included. They print the setting they chose:
 
-| Command                                                                     | Card approvals                                                                                                |
-| --------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
-| `stendar mcp setup` for a watched client                                    | On, with no agent cap and no end time.                                                                        |
-| `stendar mcp setup` for an unattended client                                | No card scope, so no card.                                                                                    |
-| `stendar mcp setup` or `stendar mcp remote add` on the agent's own computer | No card scope, so no card.                                                                                    |
-| `stendar mcp remote add`                                                    | Off. `--allow-card-approvals` turns them on, with `--card-cap <amount>` and `--card-for <duration>` optional. |
-| `stendar credential issue` with `--scope actions:approve-on-card`           | Off.                                                                                                          |
+| Command                                                                     | Card approvals                                                                                            |
+| --------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| `stendar mcp setup` for a watched client                                    | On, with no agent cap and no end time.                                                                    |
+| `stendar mcp setup` for an unattended client                                | No card scope, so no card.                                                                                |
+| `stendar mcp setup` or `stendar mcp remote add` on the agent's own computer | No card scope, so no card.                                                                                |
+| `stendar mcp remote add`                                                    | Off. `--allow-card-approvals` turns them on, with `--card-cap AMOUNT` and `--card-for DURATION` optional. |
+| `stendar credential issue` with `--scope actions:approve-on-card`           | Off.                                                                                                      |
 
 When you run `stendar mcp setup` or `stendar mcp remote add` again for the same name, the command replaces every unrevoked credential that the daemon lists with that name for the same OS account, including an expired one, and revokes each. The agent's credential file is only a hint. The command revokes the credential the file names, and carries its setting over, only when the daemon lists it under that name and account. Before it revokes them, the command reads their card settings from the daemon. Without card flags, the new credential gets the strictest of those settings. If any was off, card approvals stay off. Otherwise the new credential gets the lowest agent cap and the earliest end time. If that end time has passed, card approvals stay off and the command exits `0`. Flags you give `remote add` win. When no flag applies and Stendar cannot read a replaced credential's setting from the daemon, card approvals stay off and the command exits `3`. The command names the version of each setting it read, and the daemon refuses the carry if one of those settings changed meanwhile, so the command leaves card approvals off, exits `3`, and asks you to run it again.
 
@@ -149,14 +156,14 @@ stendar approval-settings card-cap set --max 250
 stendar approval-settings card-cap set --none
 ```
 
-The shared card cap applies to every agent's cards. No shared cap is set by default. With `--max`, a card can approve only a trade whose worst-case notional is at most that amount. `--none` removes the shared cap. When an agent also has its own cap, the lower of the two applies. With neither cap set, a card can approve any trade the agent proposes. For a trade above the cap that applies, the card offers only Reject and names `stendar proposals decide <action-id>`, so you approve it in the CLI or your messaging channel.
+The shared card cap applies to every agent's cards. No shared cap is set by default. With `--max`, a card can approve only a trade whose worst-case notional is at most that amount. `--none` removes the shared cap. When an agent also has its own cap, the lower of the two applies. With neither cap set, a card can approve any trade the agent proposes. For a trade above the cap that applies, the card offers only Reject and names `stendar proposals decide ACTION_ID`, so you approve it in the CLI or your messaging channel.
 
 :::caution[Agents on your OS account share their credentials]
 On a same-user install, every agent runs as your OS account. An agent that can run shell commands could read another agent's credential file and answer cards with that agent's looser setting, such as one with no agent cap or no end time. The shared card cap applies to every card, whichever credential answers it. Set the shared cap to the most you would let any card approve.
 :::
 
 :::caution[What a card trusts]
-Stendar cannot see your screen. It trusts a card answer because the answer comes back through the agent's app, and the app reports its own name, which Stendar records but cannot check. An app can also answer a card without showing it to you, such as through a Claude Code `Elicitation` hook. An agent that runs shell commands as you, such as Claude Code, Cursor, or Codex, could start its own MCP client with its credential, claim to be any app, and answer the card itself. Stendar would record that answer as yours. Bound this the way you bound the agent: keep standing authorizations and the card cap small, and connect a trade-only exchange key on a portfolio that holds only what you are willing to lose. If that is not enough, turn card approvals off for the agent with `stendar credential card-approvals <credentialId> --off`, and decide in the CLI or Telegram.
+Stendar cannot see your screen. It trusts a card answer because the answer comes back through the agent's app, and the app reports its own name, which Stendar records but cannot check. An app can also answer a card without showing it to you, such as through a Claude Code `Elicitation` hook. An agent that runs shell commands as you, such as Claude Code, Cursor, or Codex, could start its own MCP client with its credential, claim to be any app, and answer the card itself. Stendar would record that answer as yours. Bound this the way you bound the agent: keep standing authorizations and the card cap small, and connect a trade-only exchange key on a portfolio that holds only what you are willing to lose. If that is not enough, turn card approvals off for the agent with `stendar credential card-approvals CREDENTIAL_ID --off`, and decide in the CLI or Telegram.
 :::
 
 ## Review and cancel actions
@@ -164,8 +171,13 @@ Stendar cannot see your screen. It trusts a card answer because the answer comes
 ```bash
 stendar actions list
 stendar actions list --state scheduled executing
-stendar actions show <action-id>
-stendar actions cancel <action-id>
+```
+
+Syntax:
+
+```bash
+stendar actions show ACTION_ID
+stendar actions cancel ACTION_ID
 ```
 
 An action is in one of these states: `awaiting_approval`, `scheduled`, `executing`, `succeeded`, `partially_succeeded`, `failed`, `denied`, `cancelled`, `reconciliation_required`, or `plan_stale`.
@@ -186,10 +198,15 @@ While the hold is set, unstarted work does not advance after a restart. Its rese
 
 ```bash
 stendar standing-authorizations list
-stendar standing-authorizations list --limit 20 --cursor <cursor>
 stendar standing-authorizations request --file grant.json
-stendar standing-authorizations revoke <id>
-stendar standing-authorizations revoke <id> --cursor <cursor>
+```
+
+Syntax:
+
+```bash
+stendar standing-authorizations list --limit 20 --cursor CURSOR
+stendar standing-authorizations revoke AUTHORIZATION_ID
+stendar standing-authorizations revoke AUTHORIZATION_ID --cursor CURSOR
 ```
 
 The list shows one page of grants, newest first, including revoked and expired ones. A page holds at most 50 grants unless you pass `--limit` from 1 to 100. The runtime returns fewer when a page would exceed its 64 KiB output bound. Pass the page's `nextCursor` as `--cursor` to read the next page. A cursor works only for the caller that received it, expires after ten minutes, and does not survive a daemon restart. `revoke` reads up to ten pages to find the grant. When the tenth page still names another, the command prints `not_in_first_pages` with the cursor of the page it stopped at, exits `2`, and revokes nothing. Pass that cursor as `--cursor` to `revoke` to read the next ten pages from there.
@@ -200,7 +217,7 @@ A grant applies only to proposals made after it is accepted. Every wildcard and 
 
 You choose every limit. The request file must name the per-action notional, the rolling notional, and the rolling count, each bounded or `unbounded`, and the CLI refuses a file that leaves one out. When the file has no expiry, the grant ends 30 days from now. A grant without an end needs `no_expiry` written in the file.
 
-Before the request is created, and again when you accept one with `stendar requests decide <id> --accept`, the CLI lists every limit and the expiry with its exact end date, time, and zone. It reminds you that any agent with a shell on this OS account can use the grant.
+Before the request is created, and again when you accept one with `stendar requests decide REQUEST_ID --accept`, the CLI lists every limit and the expiry with its exact end date, time, and zone. It reminds you that any agent with a shell on this OS account can use the grant.
 
 Stendar guards against an accidental duplicate of one document: while an active standing authorization has a byte-identical document, it refuses a second one. The request keeps its expiry as a UTC time to the millisecond, so an expiry written in another zone or without milliseconds is the same expiry, and digits past the millisecond are dropped.
 
@@ -212,13 +229,13 @@ When an active, unexpired grant already has the document of the request, `reques
 
 Names and IDs from the request, such as account and instrument IDs, appear in quotes, one per labelled row, with every character outside printable ASCII escaped. Each of those rows fits in 80 columns, so a value too long for its row is shortened to its start, `...`, and its end. A long list shows eight values and a count of the rest. Next to the prompt come a summary row for each list, such as `Accounts: 3 listed above`. After them come the sides, postures, limits, expiry, effect, subject, and workspace. So names and IDs in a request an agent wrote cannot add lines or hide them, and cannot push those terms off the screen.
 
-With long lists, scroll up to read the accounts, instruments, and bindings. `stendar requests show <id>` prints the full request, with every value in full, including those after the eighth in a list and those shortened on screen.
+With long lists, scroll up to read the accounts, instruments, and bindings. `stendar requests show REQUEST_ID` prints the full request, with every value in full, including those after the eighth in a list and those shortened on screen.
 
 At a terminal, each unbounded limit needs its own typed phrase unless you pass its `--confirm-no-*` flag. The command then asks for `yes`. The rows after the lists, each typed phrase, and the `yes` prompt must fit on one screen together. When they do not, the command says that the terminal is too small, exits `2`, and creates or accepts nothing. The [terminal prompt rules](/guides/cli/#answer-a-prompt-at-the-terminal) apply to each prompt.
 
 These commands show no terms in the following cases:
 
-- `stendar requests decide <id> --accept` needs a terminal for a standing authorization, because the agent may have written the request itself. Without one, the command shows no terms, says that a person must accept it at a terminal, exits `2` with `requests-decide-declined`, and leaves the request undecided, even when you pass `--confirm-no-*` flags. Stderr must be on the terminal too. When it is piped or redirected, the command shows no terms, says that the terms are shown only on a terminal, exits `2`, and leaves the request undecided.
+- `stendar requests decide REQUEST_ID --accept` needs a terminal for a standing authorization, because the agent may have written the request itself. Without one, the command shows no terms, says that a person must accept it at a terminal, exits `2` with `requests-decide-declined`, and leaves the request undecided, even when you pass `--confirm-no-*` flags. Stderr must be on the terminal too. When it is piped or redirected, the command shows no terms, says that the terms are shown only on a terminal, exits `2`, and leaves the request undecided.
 - `stendar standing-authorizations request` at a terminal also needs stderr on the terminal. When it is piped or redirected, the command shows no terms, says that the terms are shown only on a terminal, exits `2`, and creates no request.
 - When typed input keeps arriving before the terms or the prompt appear, both commands print `command-failed` with `STANDING_AUTHORIZATION_DECLINED` and exit `2`. `requests decide` leaves the request undecided, and `standing-authorizations request` creates no request.
 
@@ -249,12 +266,17 @@ stendar emergency authority --capability resume --scope global
 stendar emergency stop --scope global
 stendar emergency resume --scope global
 stendar emergency revoke-authority --capability resume --scope global
-stendar emergency self-stop --principal-kind agent --principal-id <principal-id> --disable
+```
+
+Syntax:
+
+```bash
+stendar emergency self-stop --principal-kind agent --principal-id PRINCIPAL_ID --disable
 ```
 
 The first human holds no emergency authority after enrollment. Obtain it with `stendar emergency authority`. Until you hold a stop or resume grant that covers the scope, `stendar emergency stop` and `stendar emergency resume` print `forbidden`, exit `2`, and name on stderr the `stendar emergency authority` command for that capability and scope. A resume where no stop is active prints `not_stopped`, exits `2`, and names `stendar emergency list` on stderr.
 
-When another human asks for emergency authority and the request comes to you, `stendar requests decide <id> --accept` shows the capability, the scope, and the human the grant goes to, then asks you to type `yes`. It shows every ID in full, never shortened. The [terminal prompt rules](/guides/cli/#answer-a-prompt-at-the-terminal) apply. The command exits `2` with `requests-decide-declined` and leaves the request undecided in these cases:
+When another human asks for emergency authority and the request comes to you, `stendar requests decide REQUEST_ID --accept` shows the capability, the scope, and the human the grant goes to, then asks you to type `yes`. It shows every ID in full, never shortened. The [terminal prompt rules](/guides/cli/#answer-a-prompt-at-the-terminal) apply. The command exits `2` with `requests-decide-declined` and leaves the request undecided in these cases:
 
 - The terminal is too small to show these terms with the prompt on one screen. The command says so.
 - The terminal is resized before you answer so that these terms no longer fit. The command says so and does not accept your `yes`.
@@ -265,11 +287,11 @@ A human holds at most one active emergency grant for each capability and scope. 
 
 `stendar emergency authority` reads which grants the human already holds before it creates anything. That read writes nothing. When the human already holds an active grant with the capability and scope asked for, the command creates no request, names that grant, and exits `2` with `same-terms-grant-active` and the grant's ID in `sameTermsActive`. Other pending requests with the same capability and scope appear on stderr before it creates the request. A grant that becomes active between that read and the acceptance still stops the acceptance: the command then withdraws the request it created, names that grant, and exits `2` with `requests-decide-declined`. When the withdrawal does not take, it prints the `stendar requests decide` command that rejects the request it created.
 
-`stendar emergency revoke-authority` revokes the active emergency grant that a human holds for the capability and exact scope you name. The grant is your own unless `--human <human-id>` names another human. Any human can revoke any human's grant, and the revocation takes effect at once without a request. The audit log records who revoked which grant. The command prints `revoked` and exits `0`, or prints `none_active` and exits `2` when that human holds no active grant with that capability and scope. For your own grant, stderr then names `stendar emergency list`, which shows the grants you hold. A grant with another capability or scope stays active, so a human who also holds a broader grant, such as one at `global`, can still stop or resume inside the revoked scope. Revoke that grant too to end the authority. To hold that authority again, ask for it with `stendar emergency authority`.
+`stendar emergency revoke-authority` revokes the active emergency grant that a human holds for the capability and exact scope you name. The grant is your own unless `--human HUMAN_ID` names another human. Any human can revoke any human's grant, and the revocation takes effect at once without a request. The audit log records who revoked which grant. The command prints `revoked` and exits `0`, or prints `none_active` and exits `2` when that human holds no active grant with that capability and scope. For your own grant, stderr then names `stendar emergency list`, which shows the grants you hold. A grant with another capability or scope stays active, so a human who also holds a broader grant, such as one at `global`, can still stop or resume inside the revoked scope. Revoke that grant too to end the authority. To hold that authority again, ask for it with `stendar emergency authority`.
 
-Without `--expected-version`, `stendar emergency self-stop` first tries at version `0`. When Stendar answers with another current version, the command tries once more at that version, so the setting ends as you asked unless another change lands between the two tries. With `--expected-version <n>`, it changes the setting only at version `n`. When the setting is at another version, or another change lands between the two tries, the command prints `version_conflict` with the current setting and exits `2`. Stderr then says whether self-stop is on, and names the command that changes it from the current version, or says that it is already as you asked.
+Without `--expected-version`, `stendar emergency self-stop` first tries at version `0`. When Stendar answers with another current version, the command tries once more at that version, so the setting ends as you asked unless another change lands between the two tries. With `--expected-version N`, it changes the setting only at version `n`. When the setting is at another version, or another change lands between the two tries, the command prints `version_conflict` with the current setting and exits `2`. Stderr then says whether self-stop is on, and names the command that changes it from the current version, or says that it is already as you asked.
 
-A stop applies to one scope: self, workspace, connector, or global. `--scope` takes `global`, `workspace:<id>`, `connector:<bindingId>`, or `self:<agent|automation>:<principalId>`.
+A stop applies to one scope: self, workspace, connector, or global. `--scope` takes `global`, `workspace:WORKSPACE_ID`, `connector:BINDING_ID`, or `self:agent:PRINCIPAL_ID` or `self:automation:PRINCIPAL_ID`.
 
 A stop cancels in-scope work that has no submission attempt. It also durably denies new proposals in its scope. Resume runs no work and revives nothing the stop cancelled.
 
@@ -292,9 +314,14 @@ The setting applies globally or per effect type. It never extends a plan, policy
 ```bash
 stendar books orders
 stendar books fills --limit 10
-stendar books acquisitions --cursor <cursor>
 stendar books fees
 stendar books observations
+```
+
+Syntax:
+
+```bash
+stendar books acquisitions --cursor CURSOR
 ```
 
 A human reads every books fact in the workspace. An agent reads only facts linked to its own actions. An order is not settlement, and a fill is not a tax lot.
@@ -305,15 +332,20 @@ An agent uses the generic protocol commands with an issued credential. Each comm
 
 ```bash
 stendar describe exchange.plan --secret-fd 3
-stendar invoke exchange.plan --secret-fd 3 --input '<plan-input-json>' --contract-version <version> --input-digest <input-digest> --output-digest <output-digest> --contract-digest <contract-digest>
-stendar invoke action.propose --secret-fd 3 --idempotency-key <key> --request-id <request-id> --input '{"idempotencyKey":"<key>","callerRequestId":"<request-id>","planId":"<plan-id>","planDigest":"<plan-digest>"}' --contract-version <version> --input-digest <input-digest> --output-digest <output-digest> --contract-digest <contract-digest>
-stendar wait action:<action-id> --secret-fd 3 --after <version> --for 15s
-stendar query action.read --secret-fd 3 --contract-version <version> --contract-digest <contract-digest> --arguments '{"actionId":"<action-id>"}'
-stendar operation-recover action.propose <key> --secret-fd 3
-stendar invoke authority.emergency.stop --secret-fd 3 --input '<stop-input-json>' --contract-version <version> --input-digest <input-digest> --output-digest <output-digest> --contract-digest <contract-digest> --idempotency-key <key> --request-id <request-id>
 ```
 
-`stendar describe` returns the contract version and the three digests that `invoke` and `query` need. `exchange.plan` returns a plan ID and a plan digest. `action.propose` turns that plan into one action. `stendar wait action:<action-id>` returns when the action record changes after the version you give.
+Syntax:
+
+```bash
+stendar invoke exchange.plan --secret-fd 3 --input 'PLAN_INPUT_JSON' --contract-version VERSION --input-digest INPUT_DIGEST --output-digest OUTPUT_DIGEST --contract-digest CONTRACT_DIGEST
+stendar invoke action.propose --secret-fd 3 --idempotency-key KEY --request-id REQUEST_ID --input '{"idempotencyKey":"KEY","callerRequestId":"REQUEST_ID","planId":"PLAN_ID","planDigest":"PLAN_DIGEST"}' --contract-version VERSION --input-digest INPUT_DIGEST --output-digest OUTPUT_DIGEST --contract-digest CONTRACT_DIGEST
+stendar wait action:ACTION_ID --secret-fd 3 --after VERSION --for 15s
+stendar query action.read --secret-fd 3 --contract-version VERSION --contract-digest CONTRACT_DIGEST --arguments '{"actionId":"ACTION_ID"}'
+stendar operation-recover action.propose KEY --secret-fd 3
+stendar invoke authority.emergency.stop --secret-fd 3 --input 'STOP_INPUT_JSON' --contract-version VERSION --input-digest INPUT_DIGEST --output-digest OUTPUT_DIGEST --contract-digest CONTRACT_DIGEST --idempotency-key KEY --request-id REQUEST_ID
+```
+
+`stendar describe` returns the contract version and the three digests that `invoke` and `query` need. `exchange.plan` returns a plan ID and a plan digest. `action.propose` turns that plan into one action. `stendar wait action:ACTION_ID` returns when the action record changes after the version you give.
 
 A repeat of `action.propose` with the same idempotency key and the same plan returns the same action. The same key with a different plan fails, and so does the same key after a Stendar upgrade changed the `action.propose` contract digest, so a retry across an upgrade makes no second action. A plan makes at most one action: proposing a plan that already has an action under a new key returns that action with `replayed: true` and binds the new key to it, without evaluating policy again. `operation-recover` finds the action that a key is bound to, whichever contract digest the key was first used with.
 

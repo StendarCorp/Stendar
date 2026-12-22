@@ -36,7 +36,13 @@ import {
   type HostFacts,
   type WslConfigReport,
 } from './host-platform.js';
-import { changeState, commandResultLine, descriptor, record, text } from './curated-support.js';
+import {
+  changeState,
+  commandResultLine,
+  readOptions,
+  record,
+  secretFd,
+} from './curated-support.js';
 import { answersLiveness, blockedMigrationStep } from './daemon-launch.js';
 import { locateInstallationEndpoint } from './endpoints.js';
 import { automationOption, automationRequested } from './login-passphrase.js';
@@ -86,7 +92,7 @@ const keepAliveStep = plainStep(
 );
 
 const rotateRemoteToken =
-  'Run `stendar mcp remote rotate <name>` (with sudo and `--for-user <account>` on a system install)';
+  'Run `stendar mcp remote rotate NAME` (with sudo and `--for-user ACCOUNT` on a system install)';
 
 const loginRefusedRow = hostRow({
   partKind: 'login',
@@ -242,7 +248,7 @@ export const doctorHostRows: readonly DoctorCauseRow[] = [
     cause: 'agent_account_root',
     needsAction: true,
     step: plainStep(
-      'An agent running as root can read custody and every credential. Take root out of the stendar-clients group, and run the agent as its own account with `sudo stendar mcp setup <client> --for-user <account>`.',
+      'An agent running as root can read custody and every credential. Take root out of the stendar-clients group, and run the agent as its own account with `sudo stendar mcp setup CLIENT --for-user ACCOUNT`.',
     ),
   }),
   hostRow({
@@ -294,7 +300,7 @@ export const doctorHostRows: readonly DoctorCauseRow[] = [
     cause: 'remote_token_credential_expiring',
     needsAction: true,
     step: plainStep(
-      "The credential behind this token expires within 7 days, and a rotated token cannot outlive it. Run `stendar mcp remote add <name>` again, with sudo and `--for-user <account>` on a system install and the flags you first gave it, for a new credential and token, and give the new token to the agent's host.",
+      "The credential behind this token expires within 7 days, and a rotated token cannot outlive it. Run `stendar mcp remote add NAME` again, with sudo and `--for-user ACCOUNT` on a system install and the flags you first gave it, for a new credential and token, and give the new token to the agent's host.",
     ),
   }),
   hostRow({
@@ -302,7 +308,7 @@ export const doctorHostRows: readonly DoctorCauseRow[] = [
     cause: 'remote_token_credential_inactive',
     needsAction: true,
     step: plainStep(
-      'The token has no active credential behind it. Run `stendar mcp remote add <name>` to issue a new one, or `stendar mcp remote revoke <name>` if the agent no longer needs it. On a system install, run either with sudo and `--for-user <account>`.',
+      'The token has no active credential behind it. Run `stendar mcp remote add NAME` to issue a new one, or `stendar mcp remote revoke NAME` if the agent no longer needs it. On a system install, run either with sudo and `--for-user ACCOUNT`.',
     ),
   }),
   hostRow({
@@ -999,13 +1005,15 @@ export const registerDoctorCommand = (
     .option('--secret-fd <fd>')
     .addOption(automationOption())
     .action(async (options: unknown) => {
+      const loginFd = readOptions(runtime, () => secretFd(options));
+      if (loginFd.kind === 'refused') return;
       const live = await daemonAnswersLiveness(runtime);
       const hostParts = await doctorHostParts(runtime, live);
       const survey = await surveyOf(runtime);
       const { daemon, credentials, relay }: DaemonRead = live
         ? await readDaemonParts(
             login,
-            descriptor(text(record(options)?.secretFd)),
+            loginFd.options,
             automationRequested(options),
             survey.kind === 'read' && survey.entries.length > 0,
           )

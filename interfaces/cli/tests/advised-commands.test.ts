@@ -3,6 +3,7 @@ import { dirname, join } from 'node:path';
 import { Writable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 
+import type { Command } from 'commander';
 import { describe, expect, it } from 'vitest';
 
 import { createCli } from '../src/cli.js';
@@ -11,7 +12,9 @@ import {
   advisedCommands,
   commandLine,
   documentTexts,
+  flagTextProblems,
   sourceTexts,
+  syntaxProblems,
   type AdvisedText,
 } from './advised-commands.js';
 
@@ -72,6 +75,8 @@ const failuresIn = async (
 ): Promise<readonly Failure[]> => {
   const failures: Failure[] = [];
   for (const { text, line, shell } of texts) {
+    const problems = flagTextProblems(text);
+    if (problems.length > 0) failures.push({ file, line, command: text, problems });
     for (const advised of advisedCommands(text, shell)) {
       const problems = await advisedCommandProblems(advised);
       if (problems.length > 0) {
@@ -112,11 +117,38 @@ describe('commands that Stendar tells a person to run', () => {
     expect(failures).toEqual([]);
   }, 60_000);
 
+  it('separate syntax from runnable examples in every documentation block', () => {
+    const problems = documents.flatMap((file) =>
+      syntaxProblems(readFileSync(join(repository, file), 'utf8')).map((found) => ({
+        file,
+        ...found,
+      })),
+    );
+
+    expect(problems).toEqual([]);
+  });
+
   it.each([
+    [
+      'Run `stendar doctor --secret-fd <fd>`.',
+      'stendar doctor --secret-fd <fd> marks a value to supply with < and >, which a shell reads as redirections',
+    ],
+    [
+      'Pass the key with --key-fd <fd>.',
+      '--key-fd <fd> marks a value to supply with < and >, which a shell reads as redirections',
+    ],
+    [
+      'Run `stendar support-bundle FILE`.',
+      'stendar support-bundle FILE would take FILE as a real value',
+    ],
+    [
+      'Run `stendar credential issue --kind agent --name NAME --scope audit:read`.',
+      'stendar credential issue --kind agent --name NAME --scope audit:read would take NAME as a real value',
+    ],
     ['Run `stendar doctor --live`.', 'stendar doctor has no option --live'],
     ['Run stendar doctor\t--no-such-flag.', 'stendar doctor has no option --no-such-flag'],
     [
-      'Retry with: stendar connections fulfill <request-id> --key-file key.pem',
+      'Retry with: stendar connections fulfill REQUEST_ID --key-file key.pem',
       'stendar connections fulfill has no option --key-file',
     ],
     ['Run stendar unlock with the passphrase.', 'stendar has no command unlock'],
@@ -126,13 +158,13 @@ describe('commands that Stendar tells a person to run', () => {
       'Run `stendar doctor --secret-fd=3`.',
       'stendar doctor --secret-fd=3 does not parse: refused before the parser ran',
     ],
-    ['Run `stendar local <x>`.', 'stendar local is retired'],
+    ['Run `stendar local X`.', 'stendar local is retired'],
     [
-      'Run `stendar messaging <provider> frobnicate`.',
+      'Run `stendar messaging PROVIDER frobnicate`.',
       'stendar messaging <value> has no command frobnicate',
     ],
     [
-      'Run `stendar messaging <provider> connect --mode decisions`.',
+      'Run `stendar messaging PROVIDER connect --mode decisions`.',
       'no stendar messaging command has no option --mode',
     ],
     ['Run `stendar "daemon" restart`.', 'stendar daemon has no command restart'],
@@ -148,14 +180,14 @@ describe('commands that Stendar tells a person to run', () => {
     ['Run `stendar doctor --colour | grep x`.', 'stendar doctor has no option --colour'],
     ['Run `stendar help daemon restart`.', 'stendar daemon has no command restart'],
     [
-      'Run `stendar messaging <provider> decisions --acept`.',
+      'Run `stendar messaging PROVIDER decisions --acept`.',
       'no stendar messaging command has no option --acept',
     ],
     ['Run sudo stendar \u0001 --sytem again.', 'no stendar command has no option --sytem'],
     ['Run `$ STENDAR_LOG=debug stendar doctor --live`.', 'stendar doctor has no option --live'],
     ['Run **stendar doctor --live**.', 'stendar doctor has no option --live'],
     [
-      'Run `stendar wait <recordType>:<recordId> --for <duration> --nope`.',
+      'Run `stendar wait RECORD_TYPE:RECORD_ID --for DURATION --nope`.',
       'stendar wait has no option --nope',
     ],
     [
@@ -168,8 +200,8 @@ describe('commands that Stendar tells a person to run', () => {
 
   it.each([
     'Run `stendar doctor`.',
-    'Check the request with: stendar requests show <request-id>. If it is pending, accept it with: stendar requests decide <request-id> --accept or --reject.',
-    'Run `stendar connections refresh <connection ID>`, then run `stendar doctor` again.',
+    'Check the request with: stendar requests show REQUEST_ID. If it is pending, accept it with: stendar requests decide REQUEST_ID --accept or --reject.',
+    'Run `stendar connections refresh CONNECTION_ID`, then run `stendar doctor` again.',
     'The daemon is running. Stop the daemon with stendar daemon stop, then run stendar uninstall again.',
     'Another stendar install or uninstall is running.',
     'This version of stendar cannot show the terms of this kind of request.',
@@ -179,15 +211,52 @@ describe('commands that Stendar tells a person to run', () => {
     'The retired stendar local setup exits 2.',
     'Run `stendar mcp setup` for each client.',
     'Run `sudo stendar setup --system --unlock-source unattended`.',
-    'Use `stendar <command>`.',
-    'Run `stendar messaging telegram decisions --mode <mode> [--accept-weakness]`.',
+    'Use `stendar COMMAND`.',
+    'Run `stendar messaging telegram decisions --mode MODE [--accept-weakness]`.',
     'Run `stendar doctor | jq .` or `stendar doctor && stendar daemon status`.',
     'Run `stendar help doctor`.',
     'Run sudo stendar \u0001 --system again when it finishes.',
     'The `stendar local mcp` commands report that `stendar mcp setup` replaced them.',
-    'Run `stendar wait <recordType>:<recordId> --after <version> --for <duration>`.',
+    'Run `stendar wait RECORD_TYPE:RECORD_ID --after VERSION --for DURATION`.',
   ])('accepts %s', async (text) => {
     expect(await problemsOf(text)).toEqual([]);
+  });
+
+  it('writes every value to supply in help as an uppercase name', () => {
+    const helpOf = (command: Command): readonly string[] => [
+      command.helpInformation(),
+      ...command.commands.flatMap(helpOf),
+    ];
+    const help = helpOf(quietCli());
+
+    expect(help.filter((text) => /<[^<>]+>/u.test(text))).toEqual([]);
+    expect(help.join('')).toContain('Usage: stendar connections fulfill [options] REQUEST_ID\n');
+    expect(help.join('')).toContain('  --capability stop|resume\n');
+  });
+
+  it.each([
+    [
+      'a value to supply in a block with no label',
+      ['Run:', '', '```bash', 'stendar actions show ACTION_ID', '```'],
+      'stendar actions show ACTION_ID leaves ACTION_ID to supply, so its block needs the label Syntax:',
+    ],
+    [
+      'a runnable example in a block labelled as syntax',
+      ['Syntax:', '', '```bash', 'stendar actions show ACTION_ID', 'stendar doctor', '```'],
+      'stendar doctor runs as written, so it belongs outside the block labelled Syntax:',
+    ],
+    [
+      'a value marked for redirection to any program',
+      ['```sh', 'tar -xzf stendar-<version>.tar.gz', '```'],
+      'tar -xzf stendar-<version>.tar.gz marks a value to supply with < and >, which a shell reads as redirections',
+    ],
+    [
+      'choices that a shell reads as a pipe',
+      ['Syntax:', '', '```sh', 'stendar mcp setup CLIENT --watched|--unattended', '```'],
+      'stendar mcp setup CLIENT --watched|--unattended separates choices with |, which a shell reads as a pipe',
+    ],
+  ])('reports %s', (_, lines, problem) => {
+    expect(syntaxProblems(lines.join('\n')).map((found) => found.problem)).toEqual([problem]);
   });
 
   it('reads advice that source code builds by joining an array or adding strings', async () => {

@@ -45,14 +45,12 @@ const rows: readonly DoctorCauseRow[] = [
     ),
   ),
   row('paired_phone', 'phone_contacted', false, null),
-  row(
-    'paired_phone',
-    'phone_never_contacted',
-    false,
-    secretStep(
-      'Open the phone page on the phone while the relay is on. If it was paired on a browser whose storage was cleared, revoke it with `stendar relay devices revoke <channelId>` and pair it again with `stendar relay pair`.',
-    ),
-  ),
+  row('paired_phone', 'phone_never_contacted', false, {
+    text: 'Open the phone page on the phone while the relay is on. If it was paired on a browser whose storage was cleared, revoke it with `stendar relay devices revoke CHANNEL_ID` and pair it again with `stendar relay pair`.',
+    secret: true,
+    reverses: false,
+    placeholders: { CHANNEL_ID: 'subjectId' },
+  }),
 ];
 
 const relayConnectionCause: Readonly<Record<RelayConnectionState, string>> = {

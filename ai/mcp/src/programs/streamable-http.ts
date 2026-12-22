@@ -26,7 +26,7 @@ import { describeError, logger } from './logger.js';
 const DEFAULT_HOST = AGENT_REMOTE_DEFAULT_HOST;
 const DEFAULT_PORT = AGENT_REMOTE_DEFAULT_PORT;
 const USAGE =
-  'Usage: stendar-mcp-http --credential <name> [--listen <host:port>] [--allowed-host <name>]... [--allow-origin <hostname>]... [--allow-non-loopback] [--max-tool-input-elements <count>] [--cloudflare-access <team>/<aud> | --tailscale-login <login>...]';
+  'Usage: stendar-mcp-http --credential NAME [--listen HOST:PORT] [--allowed-host HOST]... [--allow-origin HOST]... [--allow-non-loopback] [--max-tool-input-elements COUNT] [--cloudflare-access TEAM/AUD | --tailscale-login LOGIN...]';
 
 const isLoopback = (host: string): boolean =>
   host === 'localhost' || host === '::1' || (isIP(host) === 4 && host.split('.')[0] === '127');
@@ -37,7 +37,7 @@ const parseListen = (value: string): { readonly host: string; readonly port: num
   const port = Number(match?.groups?.port);
   if (host === undefined || !Number.isInteger(port) || port < 0 || port > 65_535) {
     throw new Error(
-      `--listen must be <host:port>, for example ${DEFAULT_HOST}:${String(DEFAULT_PORT)}.`,
+      `--listen must be HOST:PORT, for example ${DEFAULT_HOST}:${String(DEFAULT_PORT)}.`,
     );
   }
   return { host, port };
@@ -90,7 +90,7 @@ const chooseSecondLock = (
     const target = parseCloudflareAccessTarget(cloudflare);
     if (target === undefined) {
       return fail(
-        "--cloudflare-access must be <team>/<aud>: your Cloudflare team name, a slash, and the Access application's AUD tag.",
+        "--cloudflare-access must be TEAM/AUD: your Cloudflare team name, a slash, and the Access application's AUD tag.",
       );
     }
     const logKeysFailure = oncePerMinute((line) => {
@@ -149,9 +149,8 @@ function main(): void {
   const credentialName =
     values.credential === undefined ? undefined : parseCredentialName(values.credential);
   if (credentialName === undefined) {
-    fail(
-      `--credential <name> is required: 1 to 64 lowercase letters, digits, and hyphens.\n${USAGE}`,
-    );
+    process.stderr.write(`${USAGE}\n`);
+    fail('Name the agent credential: 1 to 64 lowercase letters, digits, and hyphens.');
     return;
   }
   const limitArgument = values['max-tool-input-elements'];

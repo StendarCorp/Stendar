@@ -696,7 +696,7 @@ describe('stendar mcp remote add over the credentials the daemon lists under the
       expect(revokeInputs(added.daemon)).toEqual([]);
       expect(cardSets(added.daemon)).toEqual([]);
       expect(added.stderr).toContain(
-        'Stendar could not list the credentials under the name grok-bot, so it may have left some of them unrevoked. Check them with: stendar credential list, and revoke each one this credential replaces with: stendar credential revoke <credential id>',
+        'Stendar could not list the credentials under the name grok-bot, so it may have left some of them unrevoked. Check them with: stendar credential list, and revoke each one this credential replaces with: stendar credential revoke CREDENTIAL_ID',
       );
       if (lookup.scopes === 'card') {
         expect(added.stderr).toContain(
@@ -1101,16 +1101,16 @@ describe('stendar mcp remote arguments', () => {
 
   it('asks for --for-user on a system install before anything runs', async () => {
     for (const [verb, argv] of [
-      ['add <name>', ['add', 'grok-bot', '--output-fd', '2']],
-      ['rotate <name>', ['rotate', 'grok-bot', '--output-fd', '2']],
-      ['revoke <name>', ['revoke', 'grok-bot']],
+      ['add NAME', ['add', 'grok-bot', '--output-fd', '2']],
+      ['rotate NAME', ['rotate', 'grok-bot', '--output-fd', '2']],
+      ['revoke NAME', ['revoke', 'grok-bot']],
       ['list', ['list']],
     ] as const) {
       const { command, error } = await parse(argv, { systemInstallation: true });
 
       expect(command).toBeUndefined();
       expect(error).toBe(
-        `On a system install, run sudo stendar mcp remote ${verb} --for-user <account>, naming the account stendar-mcp-http runs as, so its credential and token go to that account. Nothing was changed.`,
+        `On a system install, run sudo stendar mcp remote ${verb} --for-user ACCOUNT, naming the account stendar-mcp-http runs as, so its credential and token go to that account. Nothing was changed.`,
       );
     }
   });

@@ -58,7 +58,7 @@ const cardCapFromOptions = (source: Readonly<Record<string, unknown>>): CardAppr
     if (cap.success) return cap.data;
   }
   throw new Error(
-    'Give exactly one of --max <amount>, a decimal amount such as 100 or 0.5, or --none.',
+    'Give exactly one of --max AMOUNT, a decimal amount such as 100 or 0.5, or --none.',
   );
 };
 

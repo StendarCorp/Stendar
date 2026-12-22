@@ -116,7 +116,7 @@ const scopeFromText = (value: unknown): EmergencyScope => {
   const scope = typeof value === 'string' ? parsedScope(value) : undefined;
   if (scope !== undefined) return scope;
   throw new Error(
-    '--scope must be global, workspace:<id>, connector:<bindingId>, or self:<agent|automation>:<principalId>.',
+    '--scope must be global, workspace:WORKSPACE_ID, connector:CONNECTION_ID, self:agent:PRINCIPAL_ID, or self:automation:PRINCIPAL_ID.',
   );
 };
 
