@@ -219,23 +219,20 @@ describe('sanitizeErrorText on a sensitive key whose value has a secret shape', 
   });
 });
 
-const colonRunThatExtendsTheEqualsSign = /^[:\uff1a][:=\uff1a]*(?:\\*`|$)/u;
-const leadingColonRun = /^[:\uff1a][:=\uff1a]*/u;
+const secretWordKeys: ReadonlySet<string> = new Set([
+  'token',
+  'password',
+  'config.password',
+  'secret',
+  'apiKey',
+  'privateKey',
+  'mnemonic',
+  'seed',
+]);
+const colonRun = /^[:\uff1a][:=\uff1a]*$/u;
+const colonRunBeforeQuote = /^([:\uff1a][:=\uff1a]*)(\\*`[\s\S]*)$/u;
 const usagePlaceholder = /^<[a-z][a-z-]*>$/u;
-const redactionMarker = String.raw`\[REDACTED\]`;
-const redactedValue = String.raw`(?:\\*${'`'})?${redactionMarker}(?:\\*${'`'})?`;
-const escapedForPattern = (text: string): string => text.replace(/[\\^$.*+?()[\]{}|]/gu, '\\$&');
-
-const expectedAssignment = (value: string): RegExp => {
-  const run = colonRunThatExtendsTheEqualsSign.test(value)
-    ? leadingColonRun.exec(value)?.[0]
-    : undefined;
-  if (run === undefined) return new RegExp(`^>?${redactedValue}(?: next1)?$`, 'u');
-  const operator = `(?:${escapedForPattern(run)}|${redactionMarker})`;
-  return run === value
-    ? new RegExp(`^${operator} ${redactionMarker}$`, 'u')
-    : new RegExp(`^${operator}?${redactedValue}(?: next1)?$`, 'u');
-};
+const colonRuns = fc.stringMatching(/^[:\uff1a][:=\uff1a]{0,15}$/);
 
 describe('sanitizeErrorText on any unquoted value', () => {
   it('leaves no character of the value, whatever brackets, quotes or slashes it holds', () => {
@@ -249,58 +246,94 @@ describe('sanitizeErrorText on any unquoted value', () => {
               value !== '//' &&
               !/^[)\]}]+$/u.test(value) &&
               !value.startsWith('>') &&
+              !colonRun.test(value) &&
+              !colonRunBeforeQuote.test(value) &&
               !usagePlaceholder.test(value),
           ),
         (key, value) => {
           const sanitized = sanitizeErrorText(`${key}=${value} next1`);
           expect(sanitized.slice(0, key.length + 1)).toBe(`${key}=`);
-          expect(sanitized.slice(key.length + 1)).toMatch(expectedAssignment(value));
-        },
-      ),
-      undefined,
-      [
-        ['token', ':'],
-        ['seedPhrase', '::`x'],
-      ],
-    );
-  });
-
-  it('reads a colon glued to the equals sign as part of the operator and removes the word after it', () => {
-    expect(sanitizeErrorText('token=: next1')).toBe('token=[REDACTED] [REDACTED]');
-    expect(sanitizeErrorText('passphrase=: next1')).toBe('passphrase=: [REDACTED]');
-  });
-
-  it('reads any colon run glued to the equals sign as part of the operator and removes the word after it', () => {
-    assertProperty(
-      fc.property(
-        fc.constantFrom(...sensitiveKeys),
-        fc.stringMatching(/^[:\uff1a][:=\uff1a]{0,3}$/),
-        fc.constantFrom(' ', '\t', '\u3000'),
-        (key, run, between) => {
-          expect(sanitizeErrorText(`${key}=${run}${between}after1 next1`)).toMatch(
-            new RegExp(
-              `^${escapedForPattern(key)}=(?:${escapedForPattern(run)}|${redactionMarker})${between}${redactionMarker} next1$`,
-              'u',
-            ),
+          expect(sanitized.slice(key.length + 1)).toMatch(
+            /^>?(?:\\*`)?\[REDACTED\](?:\\*`)?(?: next1)?$/,
           );
         },
       ),
     );
   });
 
-  it.each(['passphrase=<name> is required', 'seedPhrase=<recovery-phrase> next1'])(
-    'leaves a usage placeholder assigned to a key: %s',
-    (text) => {
-      expect(sanitizeErrorText(text)).toBe(text);
-    },
-  );
+  it('reads a colon run glued to the equals sign as part of the operator and removes the word after it', () => {
+    assertProperty(
+      fc.property(
+        fc.constantFrom(...sensitiveKeys),
+        colonRuns,
+        fc.constantFrom(' ', '\t', '\u3000'),
+        (key, run, between) => {
+          const operatorRun = secretWordKeys.has(key) ? '[REDACTED]' : run;
+          expect(sanitizeErrorText(`${key}=${run}${between}after1 next1`)).toBe(
+            `${key}=${operatorRun}${between}[REDACTED] next1`,
+          );
+        },
+      ),
+      undefined,
+      [['token', ':', ' ']],
+    );
+  });
 
-  it.each(['<name>x', '<Name>', '<name1>', '<secret-value-9>'])(
-    'removes an angle-bracketed value that is not a usage placeholder: %s',
-    (value) => {
-      expect(sanitizeErrorText(`passphrase=${value} next1`)).toBe('passphrase=[REDACTED] next1');
-    },
-  );
+  it('redacts a quoted value after a colon run glued to the equals sign as it does after the equals sign alone', () => {
+    assertProperty(
+      fc.property(
+        fc.constantFrom(...sensitiveKeys),
+        fc
+          .tuple(colonRuns, fc.stringMatching(/^\\{0,3}$/), fc.stringMatching(/^[^\s&;,"']{0,12}$/))
+          .map(([run, escapes, rest]) => `${run}${escapes}\`${rest}`),
+        (key, value) => {
+          const [, run = '', quoted = ''] = colonRunBeforeQuote.exec(value) ?? [];
+          const withoutRun = sanitizeErrorText(`${key}=${quoted} next1`);
+          expect(sanitizeErrorText(`${key}=${value} next1`)).toBe(
+            secretWordKeys.has(key)
+              ? withoutRun
+              : `${key}=${run}${withoutRun.slice(key.length + 1)}`,
+          );
+        },
+      ),
+      undefined,
+      [['seedPhrase', '::`x']],
+    );
+  });
+
+  it('leaves a usage placeholder assigned to a key that is not itself a secret word, and removes it under one that is', () => {
+    assertProperty(
+      fc.property(
+        fc.constantFrom(...sensitiveKeys),
+        fc.stringMatching(/^<[a-z][a-z-]{0,15}>$/),
+        (key, placeholder) => {
+          expect(sanitizeErrorText(`${key}=${placeholder} next1`)).toBe(
+            secretWordKeys.has(key) ? `${key}=[REDACTED] next1` : `${key}=${placeholder} next1`,
+          );
+        },
+      ),
+    );
+  });
+
+  it.each([
+    ['token=: next1', 'token=[REDACTED] [REDACTED]'],
+    ['passphrase=: next1', 'passphrase=: [REDACTED]'],
+    ['token=:`after1 next1', 'token=[REDACTED]'],
+    ['passphrase=:`after1 next1', 'passphrase=:`[REDACTED]'],
+    ['token=: `after1 next1', 'token=[REDACTED] `[REDACTED]'],
+    ['passphrase=: `after1 next1', 'passphrase=: `[REDACTED]'],
+    ['token=:\\`after1 next1', 'token=[REDACTED]'],
+    ['passphrase=:\\`after1 next1', 'passphrase=:\\`[REDACTED]'],
+    ['token=::`after1` next1', 'token=[REDACTED] next1'],
+    ['passphrase=::`after1` next1', 'passphrase=::[REDACTED] next1'],
+    ['passphrase=<name> is required', 'passphrase=<name> is required'],
+    ['passphrase=<name>x next1', 'passphrase=[REDACTED] next1'],
+    ['passphrase=<Name> next1', 'passphrase=[REDACTED] next1'],
+    ['passphrase=<name1> next1', 'passphrase=[REDACTED] next1'],
+    ['passphrase=<secret-value-9> next1', 'passphrase=[REDACTED] next1'],
+  ])('turns %j into %j', (text, sanitized) => {
+    expect(sanitizeErrorText(text)).toBe(sanitized);
+  });
 
   it('leaves a value that is only the two slashes that open a comment', () => {
     expect(sanitizeErrorText('token=// next1')).toBe('token=// next1');
