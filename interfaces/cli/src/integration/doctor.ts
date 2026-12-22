@@ -4,11 +4,14 @@ import { Cause, Effect, type Scope } from 'effect';
 import {
   createInstallationTrustRecordReader,
   daemonLogPath,
+  openPrivateDirectories,
+  privateDirectories,
   readDaemonRunRecord,
   readInstallationProfileRecord,
   ownRuntimeLockMarker,
   reportDaemonRun,
   runtimeLockMarkerPath,
+  type PrivateDirectoryName,
   type ReadDaemonRunRecord,
 } from '@stendar/client-protocol/installation';
 import {
@@ -49,6 +52,7 @@ import {
   systemRuntimeLockedOn,
   systemServiceState,
   unlockKeySealing,
+  type SystemPaths,
   type SystemServiceState,
 } from './system-install.js';
 import type { UnlockSource } from './execute.js';
@@ -148,6 +152,28 @@ export const doctorHostRows: readonly DoctorCauseRow[] = [
     cause: 'windows_mounted_directory',
     needsAction: true,
     step: linuxDirectoryStep,
+  }),
+  hostRow({
+    partKind: 'directory',
+    cause: 'directory_open',
+    needsAction: true,
+    step: {
+      ...plainStep(
+        'Run `chmod 700` on this directory: `<directory>`. The daemon also closes it to other accounts each time it starts.',
+      ),
+      placeholders: { '<directory>': 'subjectLabel' },
+    },
+  }),
+  hostRow({
+    partKind: 'directory',
+    cause: 'service_directory_open',
+    needsAction: true,
+    step: {
+      ...plainStep(
+        'Run `sudo stendar daemon stop`, then `sudo stendar daemon start`. When the service starts, it closes this directory to other accounts: `<directory>`.',
+      ),
+      placeholders: { '<directory>': 'subjectLabel' },
+    },
   }),
   hostRow({
     partKind: 'wsl_distribution',
@@ -497,6 +523,7 @@ interface HostCheckContext {
   readonly env: NodeJS.ProcessEnv;
   readonly host: HostFacts;
   readonly layout: InstallationLayout;
+  readonly servicePaths: SystemPaths;
   readonly live: boolean;
   readonly nodeEngineRange: string | undefined;
   readonly serviceState: () => Promise<SystemServiceState>;
@@ -587,10 +614,13 @@ const reported = (fact: { readonly cause: string; readonly value: string | null 
     ? { cause: fact.cause, state: 'unknown' }
     : { cause: fact.cause, state: 'reported', subjectLabel: fact.value };
 
-const homeRelative = (input: { readonly directory: string; readonly home: string }): string =>
+const homeRelative = (input: {
+  readonly directory: string;
+  readonly home: string;
+}): string | undefined =>
   input.directory.startsWith(`${input.home}/`)
     ? `~/${input.directory.slice(input.home.length + 1)}`
-    : 'a directory outside the home directory';
+    : undefined;
 
 const profileObservation = (
   layout: Extract<InstallationLayout, { readonly kind: 'located' }>,
@@ -602,7 +632,7 @@ const profileObservation = (
       return {
         cause: 'profile_agent_computer',
         state: 'agent_computer',
-        subjectLabel: `state in ${homeRelative({ directory: layout.stateDirectory, home: layout.homeDirectory })}`,
+        subjectLabel: `state in ${homeRelative({ directory: layout.stateDirectory, home: layout.homeDirectory }) ?? 'a directory outside the home directory'}`,
       };
     case 'same-user':
       return { cause: 'profile_same_user', state: 'same_user' };
@@ -650,6 +680,37 @@ const layoutCheck: HostCheck = (context) => {
   return context.env.STENDAR_LOCAL_RUNTIME_CONFIG_DIR === undefined
     ? [{ cause: 'layout_default', state: 'default' }]
     : [{ cause: 'layout_override', state: 'override' }];
+};
+
+const directoryNames: Readonly<Record<PrivateDirectoryName, string>> = {
+  state: 'state directory',
+  config: 'config directory',
+  'agent-credentials': 'agent credentials directory',
+  'audit-exports': 'audit export directory',
+  socket: 'socket directory',
+};
+
+const directoryCheck: HostCheck = ({ layout, servicePaths }) => {
+  if (layout.kind !== 'located') return [];
+  if (layout.profile === 'system') {
+    const directories = privateDirectories({ ...servicePaths, profile: layout.profile });
+    return openPrivateDirectories(directories).map(({ name }) => ({
+      cause: 'service_directory_open',
+      state: 'open',
+      subjectLabel: directoryNames[name],
+    }));
+  }
+  return openPrivateDirectories(privateDirectories(layout)).map((directory) => {
+    const shown = homeRelative({ directory: directory.path, home: layout.homeDirectory });
+    return {
+      cause: 'directory_open',
+      state: 'open',
+      subjectLabel:
+        shown === undefined
+          ? directoryNames[directory.name]
+          : `${directoryNames[directory.name]} (${shown})`,
+    };
+  });
 };
 
 const keepAliveObservation = (config: WslConfigReport): DoctorPartObservation => {
@@ -752,6 +813,7 @@ const hostChecks: readonly HostCheck[] = [
   platformCheck,
   trustRecordCheck,
   layoutCheck,
+  directoryCheck,
   wslChecks,
   runStateCheck,
   unlockCheck,
@@ -937,6 +999,7 @@ export const doctorHostParts = async (
     env: runtime.env,
     host: hostFactsOf(runtime),
     layout: installationLayoutOf(runtime),
+    servicePaths: systemHostOf(runtime).paths,
     live,
     nodeEngineRange: runtime.nodeEngineRange,
     serviceState: () => systemServiceState(systemHostOf(runtime)),

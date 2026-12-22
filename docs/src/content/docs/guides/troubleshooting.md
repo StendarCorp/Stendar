@@ -124,7 +124,7 @@ The run state comes from the record that `stendar setup`, `stendar daemon start`
 
 ## Causes and next steps
 
-Each table lists every cause that a part can report. The next step is the exact text that doctor prints. When the step needs a secret, doctor adds the secret text after it. In a connection step, doctor fills `<connection ID>` with the connection's ID.
+Each table lists every cause that a part can report. The next step is the exact text that doctor prints. When the step needs a secret, doctor adds the secret text after it. In a connection step, doctor fills `<connection ID>` with the connection's ID. In a directory step, it fills `<directory>` with the directory's name, and its path when it is in your home directory.
 
 ### Host
 
@@ -151,6 +151,15 @@ Each table lists every cause that a part can report. The next step is the exact 
 | `keep_alive_unverified`     | No           | Run `wsl --version` in Windows. If WSL is older than 2.5.4, run `wsl --update`, then `wsl --shutdown`, because older versions ignore `instanceIdleTimeout`.                                                                                                           | No             |
 
 A trust record that does not exist yet needs no action, because the run state gives the step. The keep-alive setting keeps every WSL distribution running until `wsl --shutdown` or a Windows restart. Without it, WSL can shut down an idle distribution, and the daemon with it. WSL does not promise that a running daemon keeps the distribution from going idle. The setting needs WSL 2.5.4 or later, and older versions ignore it. When `.wslconfig` has the setting, doctor runs `wsl.exe --version` from the `C:` drive through WSL interop to check the version. It reports `keep_alive_set` only for 2.5.4 or later, `keep_alive_unsupported` with the version in `subjectLabel` for an older one, and `keep_alive_unverified` when it cannot read the version.
+
+### Directories
+
+| Cause                    | Needs action | Next step                                                                                                                                             | Needs a secret |
+| ------------------------ | ------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------- | -------------- |
+| `directory_open`         | Yes          | Run `chmod 700` on this directory: `<directory>`. The daemon also closes it to other accounts each time it starts.                                    | No             |
+| `service_directory_open` | Yes          | Run `sudo stendar daemon stop`, then `sudo stendar daemon start`. When the service starts, it closes this directory to other accounts: `<directory>`. | No             |
+
+Only the account that runs Stendar needs its directories, but restoring a backup can leave them open to every account on the computer. Doctor reports a `directory` part for each state, config, agent credentials, audit export or socket directory that other accounts can open, and none when all are closed. `subjectLabel` names the directory. On the system service profile, members of `stendar-clients` may open the socket directory, so doctor reports it only when other accounts can. An open directory never stops the daemon from starting.
 
 ### Install profile
 
