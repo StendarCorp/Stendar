@@ -24,7 +24,8 @@ CONSTANTS
   PhoneApprovalNeedsPasskey,
   Events,
   InitPolicies,
-  InitGrantLive
+  InitGrantLive,
+  ResendAfterRestart
 
 ASSUME SharedPlan \in BOOLEAN
 ASSUME OneActionPerPlan \in BOOLEAN
@@ -35,6 +36,7 @@ ASSUME MaxGeneration \in Nat \ {0}
 ASSUME DecisionRoutes \subseteq {"terminal", "paired_phone"}
 ASSUME PhonePasskey \in BOOLEAN
 ASSUME PhoneApprovalNeedsPasskey \in BOOLEAN
+ASSUME ResendAfterRestart \in BOOLEAN
 ASSUME Events \subseteq {"policy", "revoke", "stop", "resume", "decide", "reject",
                          "cancel", "plan_expiry", "approval_expiry", "grace",
                          "restart"}
@@ -73,7 +75,7 @@ VARIABLES
   claim, sub, attOpen, creq,
   rsv, alw, used, ucount, charged, graceOver,
   policy, grantLive, stopped, halted, gen,
-  vst, vfill, vpend, vacc,
+  vst, vfill, vpend, vacc, vsubmits,
   proc, procGen,
   step, emitted, authorizedSends
 
@@ -81,7 +83,7 @@ kernel == <<st, cov, humanOk, approvedVia, shown, pinned, pinnedPolicy, apprLive
             claim, sub, attOpen, creq>>
 ledger == <<rsv, alw, used, ucount, charged, graceOver>>
 world == <<policy, grantLive, stopped, halted, gen>>
-venue == <<vst, vfill, vpend, vacc>>
+venue == <<vst, vfill, vpend, vacc, vsubmits>>
 memory == <<proc, procGen>>
 trace == <<step, emitted, authorizedSends>>
 vars == <<kernel, ledger, world, venue, memory, trace>>
@@ -211,6 +213,7 @@ Init ==
   /\ vfill = [a \in Actions |-> 0]
   /\ vpend = [a \in Actions |-> 0]
   /\ vacc = [a \in Actions |-> "unopened"]
+  /\ vsubmits = [a \in Actions |-> 0]
   /\ proc = [a \in Actions |-> "idle"]
   /\ procGen = [a \in Actions |-> 0]
   /\ step = <<"Init">>
@@ -365,7 +368,9 @@ RequestCancel(a) ==
 
 -----------------------------------------------------------------------------
 
-Send(a) == vpend' = [vpend EXCEPT ![a] = @ + 1]
+Send(a) ==
+  /\ vpend' = [vpend EXCEPT ![a] = @ + 1]
+  /\ vsubmits' = [vsubmits EXCEPT ![a] = @ + 1]
 
 VenueLands(a) ==
   /\ vpend[a] > 0
@@ -375,14 +380,14 @@ VenueLands(a) ==
      ELSE \E s \in {"open", "rejected"} : vst' = [vst EXCEPT ![a] = s]
   /\ step' = <<"VenueLands", a>>
   /\ Emit({})
-  /\ UNCHANGED <<vfill, vacc, kernel, ledger, world, memory, authorizedSends>>
+  /\ UNCHANGED <<vfill, vacc, vsubmits, kernel, ledger, world, memory, authorizedSends>>
 
 VenueDrops(a) ==
   /\ vpend[a] > 0
   /\ vpend' = [vpend EXCEPT ![a] = @ - 1]
   /\ step' = <<"VenueDrops", a>>
   /\ Emit({})
-  /\ UNCHANGED <<vst, vfill, vacc, kernel, ledger, world, memory,
+  /\ UNCHANGED <<vst, vfill, vacc, vsubmits, kernel, ledger, world, memory,
                  authorizedSends>>
 
 VenueFills(a) ==
@@ -390,7 +395,7 @@ VenueFills(a) ==
   /\ \E f \in (vfill[a] + 1)..Worst : vfill' = [vfill EXCEPT ![a] = f]
   /\ step' = <<"VenueFills", a>>
   /\ Emit({})
-  /\ UNCHANGED <<vst, vpend, vacc, kernel, ledger, world, memory,
+  /\ UNCHANGED <<vst, vpend, vacc, vsubmits, kernel, ledger, world, memory,
                  authorizedSends>>
 
 VenueCloses(a) ==
@@ -398,7 +403,7 @@ VenueCloses(a) ==
   /\ vst' = [vst EXCEPT ![a] = "closed"]
   /\ step' = <<"VenueCloses", a>>
   /\ Emit({})
-  /\ UNCHANGED <<vfill, vpend, vacc, kernel, ledger, world, memory,
+  /\ UNCHANGED <<vfill, vpend, vacc, vsubmits, kernel, ledger, world, memory,
                  authorizedSends>>
 
 AcceptanceCloses(a) ==
@@ -406,7 +411,7 @@ AcceptanceCloses(a) ==
   /\ vacc' = [vacc EXCEPT ![a] = "closed"]
   /\ step' = <<"AcceptanceCloses", a>>
   /\ Emit({})
-  /\ UNCHANGED <<vst, vfill, vpend, kernel, ledger, world, memory,
+  /\ UNCHANGED <<vst, vfill, vpend, vsubmits, kernel, ledger, world, memory,
                  authorizedSends>>
 
 -----------------------------------------------------------------------------
@@ -567,7 +572,7 @@ Commit(a) ==
 
   /\ vacc' = [vacc EXCEPT ![a] = IF sub'[a] > sub[a] THEN "open" ELSE @]
   /\ UNCHANGED <<humanOk, approvedVia, shown, pinned, pinnedPolicy, apprLive, planLive, creq, used,
-                 ucount, graceOver, world, vst, vfill, vpend, procGen>>
+                 ucount, graceOver, world, vst, vfill, vpend, vsubmits, procGen>>
 
 Submit(a) ==
   /\ proc[a] = "committed" /\ procGen[a] = gen
@@ -727,15 +732,18 @@ CancelReturns(a) ==
           ELSE RecordOutcome(a, r)
   /\ proc' = [proc EXCEPT ![a] = "idle"]
   /\ UNCHANGED <<cov, humanOk, approvedVia, shown, pinned, pinnedPolicy, apprLive, planLive, sub,
-                 charged, graceOver, world, vfill, vpend, vacc, procGen,
+                 charged, graceOver, world, vfill, vpend, vacc, vsubmits, procGen,
                  authorizedSends>>
 
 -----------------------------------------------------------------------------
 
+Resends(a) == ResendAfterRestart /\ st[a] = "executing" /\ vsubmits[a] > 0
+
 Restart ==
   /\ gen < MaxGeneration
   /\ gen' = gen + 1
-  /\ proc' = [a \in Actions |-> "idle"]
+  /\ proc' = [a \in Actions |-> IF Resends(a) THEN "committed" ELSE "idle"]
+  /\ procGen' = [a \in Actions |-> IF Resends(a) THEN gen + 1 ELSE procGen[a]]
   /\ st' = [a \in Actions |-> IF st[a] = "executing" THEN "reconciliation_required"
                               ELSE st[a]]
   /\ claim' = [a \in Actions |-> 0]
@@ -744,7 +752,7 @@ Restart ==
               a \in {b \in Actions : st[b] = "executing"}})
   /\ UNCHANGED <<cov, humanOk, approvedVia, shown, pinned, pinnedPolicy, apprLive, planLive, sub,
                  attOpen, creq, ledger, policy, grantLive, stopped, halted, venue,
-                 procGen, authorizedSends>>
+                 authorizedSends>>
 
 -----------------------------------------------------------------------------
 Kernel(a) ==
@@ -796,6 +804,9 @@ Fairness ==
 
 Spec == Init /\ [][Next]_vars /\ Fairness
 
+RestartOnlyWithSubmissionOutstanding ==
+  step'[1] = "Restart" => \E a \in Actions : proc[a] = "submitted"
+
 -----------------------------------------------------------------------------
 
 TypeOK ==
@@ -807,6 +818,7 @@ TypeOK ==
   /\ creq \in [Actions -> CancelStates]
   /\ rsv \in [Actions -> [Caps -> {"none", "active", "consumed", "released"}]]
   /\ vst \in [Actions -> {"none", "open", "closed", "rejected"}]
+  /\ vsubmits \in [Actions -> Nat]
   /\ proc \in [Actions -> Procs]
   /\ halted \subseteq Actions
 
@@ -841,6 +853,8 @@ OrdersWithinGrantCount ==
 EndedHoldsNothing ==
   \A a \in Actions : st[a] \in Terminal =>
     \A c \in Caps : ~Active(a, c)
+
+AtMostOneSubmit == \A a \in Actions : vsubmits[a] <= 1
 
 NoOrderWithoutAttempt ==
   \A a \in Actions : (vst[a] # "none" \/ vpend[a] > 0) => sub[a] > 0

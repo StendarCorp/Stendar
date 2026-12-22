@@ -35,13 +35,16 @@
       "repro-early-close",
       "repro-phone-approval",
       "repro-plan-twice",
-      "repro-weak-close"
+      "repro-resend-after-restart",
+      "repro-weak-close",
+      "restart-submit"
     ],
     "violations": {
       "repro-allowance-count": "OrdersWithinGrantCount",
       "repro-early-close": "LedgerCoversVenue",
       "repro-phone-approval": "ApprovalNeedsConfirmingRoute",
       "repro-plan-twice": "PlanOrderedOnce",
+      "repro-resend-after-restart": "AtMostOneSubmit",
       "repro-weak-close": "LedgerCoversVenue"
     }
   },

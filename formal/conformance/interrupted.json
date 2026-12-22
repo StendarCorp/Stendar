@@ -1,0 +1,75 @@
+{
+  "seed": "20261123",
+  "walk": [
+    {
+      "step": ["Propose"],
+      "state": "awaiting_approval",
+      "budget": "none"
+    },
+    {
+      "step": ["ShowTerms"],
+      "state": "awaiting_approval",
+      "budget": "none"
+    },
+    {
+      "step": ["Decide", "approve", "terminal"],
+      "state": "scheduled",
+      "budget": "none"
+    },
+    {
+      "step": ["Start", "reserved"],
+      "state": "scheduled",
+      "budget": "active"
+    },
+    {
+      "step": ["Commit", "committed"],
+      "state": "executing",
+      "budget": "active"
+    },
+    {
+      "step": ["Submit"],
+      "state": "executing",
+      "budget": "active"
+    },
+    {
+      "step": ["Restart"],
+      "state": "reconciliation_required",
+      "budget": "active"
+    },
+    {
+      "step": ["Lookup", ["not_found", "open"]],
+      "state": "reconciliation_required",
+      "budget": "active"
+    },
+    {
+      "step": ["VenueLands"],
+      "state": "reconciliation_required",
+      "budget": "active"
+    },
+    {
+      "step": ["VenueFills"],
+      "state": "reconciliation_required",
+      "budget": "active"
+    },
+    {
+      "step": ["VenueCloses"],
+      "state": "reconciliation_required",
+      "budget": "active"
+    },
+    {
+      "step": ["Lookup", ["found", "uncertain"]],
+      "state": "reconciliation_required",
+      "budget": "active"
+    },
+    {
+      "step": ["AcceptanceCloses"],
+      "state": "reconciliation_required",
+      "budget": "active"
+    },
+    {
+      "step": ["Lookup", ["found", "partially_succeeded"]],
+      "state": "partially_succeeded",
+      "budget": "consumed"
+    }
+  ]
+}
