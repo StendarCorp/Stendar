@@ -4,7 +4,7 @@ import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { onTestFinished, vi } from 'vitest';
-import { stopChild } from '../control/src/resources/process-signal.js';
+import { childGroup, stopChildGroup } from '../control/src/resources/process-signal.js';
 
 const browserExecutables = [
   'google-chrome',
@@ -110,6 +110,7 @@ const launchBrowser = (
     detached: true,
     env: browserEnvironment(),
   });
+  const group = childGroup(browser);
   let stderr = '';
   const output = (): string => stderr;
   const listening = new Promise<string>((settle, fail) => {
@@ -131,7 +132,7 @@ const launchBrowser = (
     listening,
     stop: async () => {
       if (browser.pid === undefined) return;
-      await stopChild(browser, { group: true, signal: 'SIGKILL' });
+      await stopChildGroup(group, { signal: 'SIGKILL' });
     },
   };
 };

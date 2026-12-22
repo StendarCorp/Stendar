@@ -14,7 +14,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { expect, it } from 'vitest';
-import { stopChild } from '../../control/src/resources/process-signal.ts';
+import { childGroup, stopChildGroup } from '../../control/src/resources/process-signal.ts';
 import { requireLane } from '../applicability.ts';
 
 const repository = fileURLToPath(new URL('../../', import.meta.url));
@@ -88,6 +88,7 @@ async function serve(
       detached: true,
     },
   );
+  const group = childGroup(child);
   let stdout = '';
   let stderr = '';
   child.stderr.setEncoding('utf8').on('data', (chunk: string) => {
@@ -114,7 +115,7 @@ async function serve(
     onReady?.({ origin: new URL(url).origin, env: serverEnv });
   } finally {
     timing?.[Symbol.dispose]();
-    if (child.pid !== undefined) await stopChild(child, { group: true });
+    if (child.pid !== undefined) await stopChildGroup(group);
   }
 }
 

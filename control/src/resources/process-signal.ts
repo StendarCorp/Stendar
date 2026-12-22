@@ -22,8 +22,16 @@ export interface ChildExit {
 
 export interface StopOptions {
   readonly signal?: NodeJS.Signals;
-  readonly group?: boolean;
   readonly graceMilliseconds?: number;
+}
+
+export interface ProcessStopOptions extends StopOptions {
+  readonly group?: boolean;
+}
+
+export interface ChildGroup {
+  readonly child: ChildProcess;
+  readonly running: () => boolean;
 }
 
 export type SignalOutcome = 'sent' | 'gone';
@@ -150,20 +158,49 @@ const groupMembers = (groupId: number): readonly ProcessStat[] => {
     .filter((stat): stat is ProcessStat => live(stat) && stat.processGroup === groupId);
 };
 
-const groupIsOurs = (groupId: number, leaderStartTime: string | undefined): boolean => {
-  const leader = processStat(groupId);
-  if (leader === undefined) requireProcfs(groupId);
-  if (leader !== undefined && leader.startTime !== leaderStartTime) return false;
-  if (leader !== undefined && leader.processGroup !== groupId)
-    throw new Error(`process ${String(groupId)} leads no process group`);
-  return groupMembers(groupId).length > 0;
+const sameProcess = (first: RecordedProcess, second: RecordedProcess): boolean =>
+  first.pid === second.pid && first.startTime === second.startTime;
+
+interface WatchedGroup {
+  readonly running: () => boolean;
+  readonly leaderReaped: () => void;
+}
+
+const watchGroup = (leader: RecordedProcess): WatchedGroup => {
+  let recorded: readonly RecordedProcess[] = [];
+  const running = (): boolean => {
+    const stat = processStat(leader.pid);
+    if (stat === undefined) requireProcfs(leader.pid);
+    if (stat !== undefined && stat.startTime !== leader.startTime) return false;
+    if (stat !== undefined && stat.processGroup !== leader.pid)
+      throw new Error(`process ${String(leader.pid)} leads no process group`);
+    const members = groupMembers(leader.pid);
+    const continues =
+      stat !== undefined ||
+      members.some((member) => recorded.some((known) => sameProcess(known, member)));
+    if (members.length > 0 && !continues)
+      throw new Error(
+        `process group ${String(leader.pid)} lost its leader and every process recorded in it, so Stendar cannot tell whose processes it holds now and left them running`,
+      );
+    recorded = members;
+    return members.length > 0;
+  };
+  return {
+    running,
+    leaderReaped: () => {
+      try {
+        recorded = groupMembers(leader.pid);
+      } catch {
+        return;
+      }
+    },
+  };
 };
 
 export const signalProcessGroup = (
   leader: RecordedProcess,
   signal: NodeJS.Signals,
-): SignalOutcome =>
-  groupIsOurs(leader.pid, leader.startTime) ? send(-leader.pid, signal) : 'gone';
+): SignalOutcome => (watchGroup(leader).running() ? send(-leader.pid, signal) : 'gone');
 
 const settled = (done: () => boolean, milliseconds: number): Promise<boolean> =>
   new Promise((resolve, reject) => {
@@ -195,16 +232,14 @@ const stopping = async (
 
 export const stopProcess = (
   target: RecordedProcess,
-  options: StopOptions = {},
+  options: ProcessStopOptions = {},
 ): Promise<boolean> => {
-  const group = options.group === true;
-  const done = (): boolean =>
-    group ? !groupIsOurs(target.pid, target.startTime) : !processRunning(target);
+  const group = options.group === true ? watchGroup(target) : undefined;
+  const running = group?.running ?? ((): boolean => processRunning(target));
   return stopping(
-    done,
+    () => !running(),
     (signal) => {
-      if (group) signalProcessGroup(target, signal);
-      else signalProcess(target, signal);
+      if (running()) send(group === undefined ? target.pid : -target.pid, signal);
     },
     options,
   );
@@ -226,31 +261,50 @@ export const childExit = (child: ChildProcess): Promise<ChildExit> =>
       })
     : Promise.resolve({ code: child.exitCode, signal: child.signalCode });
 
-const childGroup = (child: ChildProcess, pid: number): (() => boolean) => {
-  requireProcfs(pid);
-  const leader = childRunning(child) ? processStat(pid) : undefined;
-  if (leader !== undefined && leader.processGroup !== pid)
+export const childGroup = (child: ChildProcess): ChildGroup => {
+  const { pid } = child;
+  if (pid === undefined) return { child, running: () => false };
+  if (!childRunning(child))
+    throw new Error(`child ${String(pid)} already exited; record its group when it starts`);
+  const stat = processStat(pid);
+  if (stat !== undefined && stat.processGroup !== pid)
     throw new Error(`child ${String(pid)} leads no process group; spawn it with detached: true`);
-  return () => groupIsOurs(pid, leader?.startTime);
+  const group = watchGroup({ pid, startTime: stat?.startTime ?? '' });
+  child.once('exit', group.leaderReaped);
+  return { child, running: group.running };
 };
 
-export const stopChild = async (
+const stopUntilExit = async (
   child: ChildProcess,
-  options: StopOptions = {},
+  running: () => boolean,
+  signal: (signal: NodeJS.Signals) => void,
+  options: StopOptions,
 ): Promise<ChildExit> => {
   const exited = childExit(child);
-  const { pid } = child;
-  const groupIsLive =
-    options.group === true && pid !== undefined ? childGroup(child, pid) : undefined;
-  const stopped = await stopping(
-    () => !childRunning(child) && groupIsLive?.() !== true,
+  if (!(await stopping(() => !running(), signal, options)))
+    throw new Error(`child ${String(child.pid)} still runs after SIGKILL`);
+  return exited;
+};
+
+export const stopChild = (child: ChildProcess, options: StopOptions = {}): Promise<ChildExit> =>
+  stopUntilExit(
+    child,
+    () => childRunning(child),
     (signal) => {
-      if (groupIsLive === undefined) {
-        if (childRunning(child)) child.kill(signal);
-      } else if (pid !== undefined && groupIsLive()) send(-pid, signal);
+      if (childRunning(child)) child.kill(signal);
     },
     options,
   );
-  if (!stopped) throw new Error(`child ${String(pid)} still runs after SIGKILL`);
-  return exited;
-};
+
+export const stopChildGroup = (
+  { child, running }: ChildGroup,
+  options: StopOptions = {},
+): Promise<ChildExit> =>
+  stopUntilExit(
+    child,
+    () => childRunning(child) || running(),
+    (signal) => {
+      if (child.pid !== undefined && running()) send(-child.pid, signal);
+    },
+    options,
+  );

@@ -4,10 +4,10 @@ import { StringDecoder } from 'node:string_decoder';
 
 import { holdsSecretFragment, redactText } from './evidence-redaction.js';
 import { posixCommand } from '@stendar/control/contracts/shell-words';
-import { processStat } from '@stendar/control/resources/process-signal';
+import { childGroup, processStat } from '@stendar/control/resources/process-signal';
 
 import { waitingOrGone, type ProcessIdentity } from './process-ownership.js';
-import { terminateChild, terminateOwnedProcess, terminationGraceMs } from './product-command.js';
+import { terminateGroup, terminateOwnedProcess, terminationGraceMs } from './product-command.js';
 
 const maximumStreamBytes = 1_048_576;
 const minimumTypedSecretLength = 16;
@@ -73,6 +73,7 @@ export async function driveTerminal(options: {
     stdio: ['pipe', 'pipe', 'pipe', 'pipe', 'pipe'],
     detached: true,
   });
+  const group = childGroup(child);
   let terminal = '';
   let terminalBytes = 0;
   const stdout: Buffer[] = [];
@@ -112,7 +113,7 @@ export async function driveTerminal(options: {
     const first = failure === undefined;
     failure ??= error;
     stops.push(
-      terminateChild(child, (stopFailure) => {
+      terminateGroup(group, (stopFailure) => {
         signalFailure ??= stopFailure;
       }),
     );

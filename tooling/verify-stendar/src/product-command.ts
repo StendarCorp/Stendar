@@ -1,25 +1,32 @@
 import { addAbortListener } from 'node:events';
-import { spawn, type ChildProcess } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import type { Readable, Writable } from 'node:stream';
 
-import { stopChild, stopProcess } from '@stendar/control/resources/process-signal';
+import {
+  childGroup,
+  stopChildGroup,
+  stopProcess,
+  type ChildGroup,
+} from '@stendar/control/resources/process-signal';
 
 import type { ProcessIdentity } from './process-ownership.js';
 
 export const terminationGraceMs = 2_000;
 
-const stoppingChildren = new WeakSet<ChildProcess>();
+const stoppingGroups = new WeakSet<ChildGroup>();
 
-export function terminateChild(
-  child: ChildProcess,
+export function terminateGroup(
+  group: ChildGroup,
   onFailure: (error: Error) => void,
 ): Promise<void> {
-  if (stoppingChildren.has(child)) return Promise.resolve();
-  stoppingChildren.add(child);
-  return stopChild(child, { group: true, graceMilliseconds: terminationGraceMs }).then(
+  if (stoppingGroups.has(group)) return Promise.resolve();
+  stoppingGroups.add(group);
+  return stopChildGroup(group, { graceMilliseconds: terminationGraceMs }).then(
     () => undefined,
     (error: unknown) => {
-      onFailure(new Error(`child ${String(child.pid)} could not be stopped`, { cause: error }));
+      onFailure(
+        new Error(`child ${String(group.child.pid)} could not be stopped`, { cause: error }),
+      );
     },
   );
 }
@@ -85,6 +92,7 @@ export async function runProductCommand(options: {
     stdio: ['pipe', 'pipe', 'pipe', options.descriptor === undefined ? 'ignore' : 'pipe'],
     detached: true,
   });
+  const group = childGroup(child);
   const stdout: Buffer[] = [];
   const stderr: Buffer[] = [];
   const descriptor: Buffer[] = [];
@@ -96,7 +104,7 @@ export async function runProductCommand(options: {
   const stops: Promise<void>[] = [];
   const terminate = () => {
     stops.push(
-      terminateChild(child, (error) => {
+      terminateGroup(group, (error) => {
         termination.failure ??= error;
       }),
     );

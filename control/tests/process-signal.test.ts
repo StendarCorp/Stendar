@@ -1,5 +1,5 @@
 import { spawn, type ChildProcess } from 'node:child_process';
-import { mkdtempSync, rmSync, symlinkSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -7,6 +7,7 @@ import { requireLane } from '../../tests/applicability.js';
 import { matching } from '../../tests/matchers.js';
 import {
   childExit,
+  childGroup,
   processMayRun,
   processRunning,
   processStat,
@@ -15,7 +16,9 @@ import {
   signalProcess,
   signalProcessGroup,
   stopChild,
+  stopChildGroup,
   stopProcess,
+  type ChildGroup,
   type RecordedProcess,
 } from '../src/resources/process-signal.js';
 
@@ -46,11 +49,46 @@ const printedPid = (child: ChildProcess): Promise<number> =>
     child.once('close', () => reject(new Error(`closed before printing a pid: ${text}`)));
   });
 
+const scratch = (): string => {
+  const directory = mkdtempSync(path.join(tmpdir(), 'process-signal-'));
+  directories.push(directory);
+  return directory;
+};
+
+const pidWrittenTo = async (file: string): Promise<number> => {
+  await vi.waitFor(() => {
+    expect(existsSync(file) && readFileSync(file, 'utf8').endsWith('\n')).toBe(true);
+  });
+  return Number(readFileSync(file, 'utf8'));
+};
+
 const remembered = (pid: number | undefined): RecordedProcess => {
   const owned = pid === undefined ? undefined : recordProcess(pid);
   if (owned === undefined) throw new Error(`process ${String(pid)} is not running`);
   leftover.push(owned);
   return owned;
+};
+
+const groupThatStartsLate = (
+  afterwards: string,
+): {
+  readonly child: ChildProcess;
+  readonly group: ChildGroup;
+  readonly startLate: () => Promise<number>;
+} => {
+  const directory = scratch();
+  const release = path.join(directory, 'release');
+  const pidFile = path.join(directory, 'late.pid');
+  const left = `echo $$; while [ ! -e "$1" ]; do sleep 0.01; done; sleep 30 & echo $! > "$2"; ${afterwards}`;
+  const child = start(`sh -c '${left}' sh '${release}' '${pidFile}' & exit 0`, true);
+  return {
+    child,
+    group: childGroup(child),
+    startLate: () => {
+      writeFileSync(release, '');
+      return pidWrittenTo(pidFile);
+    },
+  };
 };
 
 afterEach(async () => {
@@ -91,9 +129,7 @@ describe('processRunning', () => {
 
   it('reads the state of a process whose name holds spaces and parentheses', async (context) => {
     requireLane(context, { lane: 'ubuntu-latest', condition: procfs, reason: procfsReason });
-    const directory = mkdtempSync(path.join(tmpdir(), 'process-signal-'));
-    directories.push(directory);
-    const command = path.join(directory, 'a) (b c');
+    const command = path.join(scratch(), 'a) (b c');
     symlinkSync('/bin/sh', command);
     const pid = await printedPid(start('echo $$; while :; do sleep 1; done', false, command));
 
@@ -202,13 +238,14 @@ describe('signalProcessGroup', () => {
   });
 });
 
-describe('stopChild', () => {
+describe('stopChildGroup', () => {
   it('stops an orphaned grandchild that ignores SIGTERM when it stops the group', async (context) => {
     requireLane(context, { lane: 'ubuntu-latest', condition: procfs, reason: procfsReason });
     const child = start(`${ignoringTerm} & wait`, true);
+    const group = childGroup(child);
     const grandchild = remembered(await printedPid(child));
 
-    await expect(stopChild(child, { group: true, graceMilliseconds: 100 })).resolves.toEqual({
+    await expect(stopChildGroup(group, { graceMilliseconds: 100 })).resolves.toEqual({
       code: null,
       signal: 'SIGTERM',
     });
@@ -218,11 +255,12 @@ describe('stopChild', () => {
   it('stops the group an exited child left behind', async (context) => {
     requireLane(context, { lane: 'ubuntu-latest', condition: procfs, reason: procfsReason });
     const child = start(`${ignoringTerm} & exit 0`, true);
+    const group = childGroup(child);
     const grandchild = remembered(await printedPid(child));
     await childExit(child);
     const childKill = vi.spyOn(child, 'kill');
 
-    await expect(stopChild(child, { group: true, graceMilliseconds: 100 })).resolves.toEqual({
+    await expect(stopChildGroup(group, { graceMilliseconds: 100 })).resolves.toEqual({
       code: 0,
       signal: null,
     });
@@ -230,6 +268,55 @@ describe('stopChild', () => {
     expect(processRunning(grandchild)).toBe(false);
   });
 
+  it('stops a process started after the child exited while one the child left behind still runs', async (context) => {
+    requireLane(context, { lane: 'ubuntu-latest', condition: procfs, reason: procfsReason });
+    const { child, group, startLate } = groupThatStartsLate('exec sleep 30');
+    const left = remembered(await printedPid(child));
+    await childExit(child);
+    const late = remembered(await startLate());
+
+    await expect(stopChildGroup(group)).resolves.toEqual({ code: 0, signal: null });
+    expect([processRunning(left), processRunning(late)]).toEqual([false, false]);
+  });
+
+  it('leaves a process running and says so once every process the child left behind is gone', async (context) => {
+    requireLane(context, { lane: 'ubuntu-latest', condition: procfs, reason: procfsReason });
+    const { child, group, startLate } = groupThatStartsLate('exit 0');
+    const left = remembered(await printedPid(child));
+    await childExit(child);
+    const late = remembered(await startLate());
+    await vi.waitFor(() => {
+      expect(processRunning(left)).toBe(false);
+    });
+
+    await expect(stopChildGroup(group, { signal: 'SIGKILL' })).rejects.toThrow(
+      /left them running/u,
+    );
+    expect(processRunning(late)).toBe(true);
+  });
+
+  it('sends no signal once the child exited and left nothing behind', async (context) => {
+    requireLane(context, { lane: 'ubuntu-latest', condition: procfs, reason: procfsReason });
+    const child = start('exit 3', true);
+    const group = childGroup(child);
+    await childExit(child);
+    const childKill = vi.spyOn(child, 'kill');
+
+    await expect(stopChildGroup(group)).resolves.toEqual({ code: 3, signal: null });
+    expect(childKill).not.toHaveBeenCalled();
+  });
+
+  it('refuses a child that leads no process group and one that already exited', async (context) => {
+    requireLane(context, { lane: 'ubuntu-latest', condition: procfs, reason: procfsReason });
+    const child = start('exit 0');
+
+    expect(() => childGroup(child)).toThrow(/detached: true/u);
+    await childExit(child);
+    expect(() => childGroup(child)).toThrow(/already exited/u);
+  });
+});
+
+describe('stopChild', () => {
   it('escalates to SIGKILL after the grace period', async (context) => {
     requireLane(context, { lane: 'ubuntu-latest', condition: procfs, reason: procfsReason });
     const child = start('trap "" TERM; echo $$; while :; do sleep 1; done');
@@ -241,21 +328,12 @@ describe('stopChild', () => {
     });
   });
 
-  it('refuses group mode for a child that leads no process group', async (context) => {
-    requireLane(context, { lane: 'ubuntu-latest', condition: procfs, reason: procfsReason });
-    const child = start('echo $$; exec sleep 30');
-    await printedPid(child);
-
-    await expect(stopChild(child, { group: true })).rejects.toThrow(/detached: true/u);
-  });
-
   it('sends no signal to a child whose exit was already seen', async (context) => {
     requireLane(context, { lane: 'ubuntu-latest', condition: procfs, reason: procfsReason });
-    const child = start('exit 3', true);
+    const child = start('exit 3');
     await childExit(child);
     const childKill = vi.spyOn(child, 'kill');
 
-    await expect(stopChild(child, { group: true })).resolves.toEqual({ code: 3, signal: null });
     await expect(stopChild(child)).resolves.toEqual({ code: 3, signal: null });
     expect(childKill).not.toHaveBeenCalled();
   });

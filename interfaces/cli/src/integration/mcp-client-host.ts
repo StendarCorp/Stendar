@@ -3,7 +3,7 @@ import { accessSync, constants, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { nodeStateFileSystem } from '@stendar/control/resources/state-file';
-import { stopChild } from '@stendar/control/resources/process-signal';
+import { childGroup, stopChildGroup } from '@stendar/control/resources/process-signal';
 import { holdTermination, receivedSignal } from '@stendar/control/resources/termination';
 import type { WindowsMounts } from './host-platform.js';
 import { cursorConfigInHome, type ClientRun, type McpClientHost } from './mcp-client-config.js';
@@ -75,6 +75,7 @@ const spawnClient =
         detached: true,
         windowsHide: true,
       });
+      const group = childGroup(child);
       let stdout = '';
       let stderr = '';
       let stopping = false;
@@ -91,7 +92,7 @@ const spawnClient =
         stopping = true;
         child.stdout.destroy();
         child.stderr.destroy();
-        stopChild(child, { group: true, signal: 'SIGKILL' }).then(
+        stopChildGroup(group, { signal: 'SIGKILL' }).then(
           (exit) => {
             settle(
               exit.code === null
