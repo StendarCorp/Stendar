@@ -1,3 +1,5 @@
+export const EMERGENCY_STOP_TOOL = 'stendar_emergency_stop';
+
 export const SUPPORTED_PROTOCOL_VERSIONS = ['2026-07-28', '2025-11-25', '2025-06-18', '2025-03-26'];
 
 const ONE_HOUR_PRIVATE = { ttlMs: 3_600_000, cacheScope: 'private' } as const;

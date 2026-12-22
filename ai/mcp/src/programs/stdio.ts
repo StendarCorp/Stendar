@@ -1,5 +1,6 @@
 import { holdTermination } from '@stendar/control/resources/termination';
-import { createListedServer, loadTools } from '../listed-server.js';
+import { createListedServer } from '../listed-server.js';
+import { toolLoader } from '../tool-loader.js';
 import { connectStdio, stdioTransportThatReports } from '../transports/stdio.js';
 import { describeError, logger } from './logger.js';
 
@@ -18,16 +19,16 @@ const credentialArgument = (args: readonly string[]): string | undefined => {
 
 function main(): void {
   const requested = credentialArgument(process.argv.slice(2));
+  const loadTools = toolLoader((error) => {
+    logger.error(`The code that runs Stendar's tools could not load: ${describeError(error)}`);
+  });
   const handle = connectStdio(
     () =>
-      createListedServer(async () => {
-        const { parseCredentialName } = await import('../credential.js');
-        return {
-          credentialName: requested === undefined ? undefined : parseCredentialName(requested),
-          platform: process.platform,
-          env: process.env,
-        };
-      }),
+      createListedServer(loadTools, ({ parseCredentialName }) => ({
+        credentialName: requested === undefined ? undefined : parseCredentialName(requested),
+        platform: process.platform,
+        env: process.env,
+      })),
     stdioTransportThatReports(() => {
       void loadTools();
     }),

@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { posix } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
@@ -59,7 +59,7 @@ interface SurfaceRoots {
 }
 
 interface Revision {
-  readonly reader: ReviewReader;
+  readonly reader: Pick<ReviewReader, 'file'>;
   readonly commit: string;
 }
 
@@ -295,6 +295,25 @@ function stdioLauncherFlags(source: ts.SourceFile): string[] {
   return flags;
 }
 
+function launcherFlags(path: string, source: ts.SourceFile): string[] {
+  if (path === policy.launcherPaths.http) return httpLauncherFlags(source);
+  if (path === policy.launcherPaths.stdio) return stdioLauncherFlags(source);
+  return [];
+}
+
+function declarationsIn(source: ts.SourceFile, rules: readonly DeclarationRule[]): string[] {
+  const found: string[] = [];
+  const visit = (node: ts.Node): void => {
+    for (const rule of rules) {
+      const text = declarationOf(node, rule, source);
+      if (text !== undefined) found.push(text);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(source);
+  return found;
+}
+
 function interfaceDeclarations({
   path,
   source,
@@ -307,21 +326,10 @@ function interfaceDeclarations({
   const counts = new Map<string, number>();
   const parsed = source === undefined ? undefined : parseScript(path, source);
   if (parsed === undefined) return counts;
-  const visit = (node: ts.Node): void => {
-    for (const rule of declarations) {
-      const text = declarationOf(node, rule, parsed);
-      if (text !== undefined) counts.set(text, (counts.get(text) ?? 0) + 1);
-    }
-    ts.forEachChild(node, visit);
-  };
-  visit(parsed);
-  const flags =
-    path === policy.launcherPaths.http
-      ? httpLauncherFlags(parsed)
-      : path === policy.launcherPaths.stdio
-        ? stdioLauncherFlags(parsed)
-        : [];
-  for (const flag of flags) counts.set(`${launcherFlagPrefix}${flag}`, 1);
+  for (const text of declarationsIn(parsed, declarations)) {
+    counts.set(text, (counts.get(text) ?? 0) + 1);
+  }
+  for (const flag of launcherFlags(path, parsed)) counts.set(`${launcherFlagPrefix}${flag}`, 1);
   return counts;
 }
 
@@ -471,6 +479,50 @@ function registeredScenarios(revision: Revision): ReadonlyMap<string, string> {
     }
   }
   return included;
+}
+
+const ruleTitle = (kind: string, rule: DeclarationRule): string =>
+  `${kind} ${rule.kind} ${[
+    ...('names' in rule ? rule.names : []),
+    ...('suffixes' in rule ? rule.suffixes.map((suffix) => `*${suffix}`) : []),
+  ].join(', ')}`;
+
+export function declarationsByRule(repo: string): ReadonlyMap<string, readonly string[]> {
+  const worktree: Revision = {
+    commit: 'worktree',
+    reader: {
+      file: (_commit, path) => {
+        const file = posix.join(repo, path);
+        return existsSync(file) ? readFileSync(file, 'utf8') : undefined;
+      },
+    },
+  };
+  const modules = modulesAt(worktree) ?? [];
+  const found = new Map<string, readonly string[]>();
+  for (const { kind, moduleIds, declarations } of policy.interfaceSurfaces) {
+    const roots = modules
+      .filter(({ id }) => moduleIds.includes(id))
+      .flatMap((module) => module.roots);
+    const sources = git(repo, 'ls-files', '-z', '--', ...roots)
+      .split('\0')
+      .filter((path) => path !== '' && isProductSource(path))
+      .flatMap((path) => parseScript(path, readAt(worktree, path) ?? '') ?? []);
+    for (const rule of declarations) {
+      found.set(
+        ruleTitle(kind, rule),
+        sources.flatMap((source) => declarationsIn(source, [rule])),
+      );
+    }
+  }
+  for (const [launcher, path] of Object.entries(policy.launcherPaths)) {
+    const source = parseScript(path, readAt(worktree, path) ?? '');
+    found.set(
+      `${launcher} launcher flags`,
+      source === undefined ? [] : launcherFlags(path, source),
+    );
+  }
+  found.set('registered runtime scenarios', [...registeredScenarios(worktree).keys()]);
+  return found;
 }
 
 function phaseProgram(revision: Revision, root: string, files: readonly string[]): ts.Program {

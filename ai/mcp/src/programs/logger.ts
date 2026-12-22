@@ -1,9 +1,29 @@
-import { ConsoleLogger, type Logger } from '@stendar/core/logger';
+import { realpathSync } from 'node:fs';
+import { homedir } from 'node:os';
+
+import { ConsoleLogger, type Logger, type PathPlaceholder } from '@stendar/core/logger';
 import { writeDiagnosticLine } from '@stendar/core/logger-node';
+
+const spellingsOfHome = (): readonly string[] => {
+  const spellings = [];
+  try {
+    spellings.push(homedir());
+    spellings.push(...spellings.map((home) => realpathSync(home)));
+  } catch {
+    return spellings;
+  }
+  return spellings;
+};
+
+const homePlaceholders: readonly PathPlaceholder[] = spellingsOfHome().map((prefix) => ({
+  prefix,
+  placeholder: '<home>',
+}));
 
 export const logger: Logger = new ConsoleLogger(
   { service: 'stendar-mcp' },
   {
+    pathPlaceholders: homePlaceholders,
     write: (_level, payload) => {
       writeDiagnosticLine(payload);
     },

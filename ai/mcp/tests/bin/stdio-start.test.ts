@@ -56,7 +56,7 @@ const codeLoadedBeforeTheToolList = () =>
 const packageOf = (file: string): string | undefined =>
   /\/node_modules\/((?:@[^/]+\/)?[^/]+)\/(?!.*\/node_modules\/)/u.exec(file)?.[1];
 
-it('answers with its tools before it loads the code that runs them, because Codex starts a conversation without a server that takes over a second', async () => {
+it('answers with its tools after loading less than 100 kB of its own code, because Codex starts a conversation without a server that takes over a second', async () => {
   const loaded = await codeLoadedBeforeTheToolList();
 
   const own = loaded.filter(({ file }) => packageOf(file) === undefined && file.endsWith('.js'));

@@ -104,7 +104,7 @@ import {
   type CredentialName,
 } from './credential.js';
 import { retryableProtocolCode, sendChange, settleRead } from './lost-answer.js';
-import { serverIdentity, serverOptions } from './server-options.js';
+import { EMERGENCY_STOP_TOOL, serverIdentity, serverOptions } from './server-options.js';
 import { defineTool, type ToolDefinition } from './tool-definition.js';
 import type { MaxToolInputElements } from './tool-input-limit.js';
 import type { ToolListing } from './tool-listing.js';
@@ -152,7 +152,6 @@ const PLAN_PROPOSE_TOOL = 'stendar_plan_propose';
 const CONTROL_REQUEST_TOOL = 'stendar_control_request_create';
 const CONNECTION_REQUEST_TOOL = 'stendar_connection_request_create';
 const ACTION_CANCEL_TOOL = 'stendar_action_cancel';
-const EMERGENCY_STOP_TOOL = 'stendar_emergency_stop';
 const OWNER_OFFER_ACCEPT_TOOL = 'stendar_owner_association_accept';
 const TRUST_FAILURE_CODES: readonly unknown[] = [
   'INSTALLATION_TRUST_UNAVAILABLE',

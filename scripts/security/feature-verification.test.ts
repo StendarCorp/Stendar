@@ -4,7 +4,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
-import { featureChanges, runFeatureVerificationCheck } from '../ci/feature-verification.ts';
+import {
+  declarationsByRule,
+  featureChanges,
+  runFeatureVerificationCheck,
+} from '../ci/feature-verification.ts';
+
 import { matching } from '../../tests/matchers.js';
 import { isolatedChildEnvironment } from '../../tests/isolated-home.js';
 
@@ -16,8 +21,8 @@ const originalScenario =
 const scenario = 'tooling/verify-stendar/src/scenarios/demo.ts';
 const featureMap = '.agents/skills/verify-stendar/features/demo.md';
 const repositories: string[] = [];
-const httpLauncher = 'ai/mcp/src/bin/streamable-http.ts';
-const stdioLauncher = 'ai/mcp/src/bin/stdio.ts';
+const httpLauncher = 'ai/mcp/src/programs/streamable-http.ts';
+const stdioLauncher = 'ai/mcp/src/programs/stdio.ts';
 const httpFixture = [
   "import { parseArgs } from 'node:util';",
   "parseArgs({ strict: true, options: { credential: { type: 'string' } } });",
@@ -104,6 +109,13 @@ function repository(
     });
   return { cwd, base, write, commit, check };
 }
+
+it.each([...declarationsByRule(process.cwd())])(
+  'finds what it looks for in the real code: %s',
+  (_rule, found) => {
+    expect(found).not.toEqual([]);
+  },
+);
 
 describe('feature changes the runtime verifier must cover', () => {
   it('fails a new CLI command that adds no executable scenario change', () => {

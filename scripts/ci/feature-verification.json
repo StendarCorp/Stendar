@@ -5,8 +5,8 @@
   "excludedRoots": ["tooling"],
   "excludedSegments": ["tests"],
   "launcherPaths": {
-    "http": "ai/mcp/src/bin/streamable-http.ts",
-    "stdio": "ai/mcp/src/bin/stdio.ts"
+    "http": "ai/mcp/src/programs/streamable-http.ts",
+    "stdio": "ai/mcp/src/programs/stdio.ts"
   },
   "interfaceSurfaces": [
     {
@@ -27,7 +27,7 @@
         {
           "kind": "call",
           "callee": "method-or-function",
-          "names": ["registerTool"],
+          "names": ["registerTool", "defineTool"],
           "arguments": 1
         },
         {
