@@ -108,6 +108,15 @@ export const expectedTools = [
   { name: 'stendar_action_cancel', annotations: destructiveClosedWorldAnnotations },
   { name: 'stendar_emergency_stop', annotations: destructiveClosedWorldAnnotations },
   {
+    name: 'stendar_owner_association_accept',
+    annotations: {
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
+  },
+  {
     name: 'stendar_approval_card_answer',
     annotations: {
       readOnlyHint: false,
@@ -327,6 +336,7 @@ const principalFailures = (observed: McpStdioSliceObservation): string[] =>
         ['stendar_connection_request_create', 'limited'],
         ['stendar_action_cancel', 'available'],
         ['stendar_emergency_stop', 'available'],
+        ['stendar_owner_association_accept', 'available'],
       ])
     ) {
       failures.push(`${protocol} reported tool entries ${JSON.stringify(tools)}`);

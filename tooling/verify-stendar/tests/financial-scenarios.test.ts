@@ -1390,6 +1390,18 @@ const stopTool = {
   annotations: destructiveClosedWorldAnnotations,
   ui: null,
 };
+const offerAcceptTool = {
+  name: 'stendar_owner_association_accept',
+  description: "Accept the owner's pending offer of an unrestricted owner association.",
+  inputSchema: unkeyedInput,
+  annotations: {
+    readOnlyHint: false,
+    destructiveHint: false,
+    idempotentHint: true,
+    openWorldHint: false,
+  },
+  ui: null,
+};
 const cardAnswerTool = {
   name: 'stendar_approval_card_answer',
   description: "Stendar's approval card app calls this tool when the human answers the card.",
@@ -1411,6 +1423,7 @@ const listedTools = [
   connectionRequestTool,
   cancelTool,
   stopTool,
+  offerAcceptTool,
   cardAnswerTool,
 ];
 const agentPrincipal = { principalId: mcpPrincipalId, principalKind: 'agent' };
@@ -1450,6 +1463,11 @@ const capabilitiesEnvelope = ({
       },
       { tool: 'stendar_action_cancel', operation: 'action.cancel', availability },
       { tool: 'stendar_emergency_stop', operation: 'authority.emergency.stop', availability },
+      {
+        tool: 'stendar_owner_association_accept',
+        operation: 'identity.owner.association.offer.accept',
+        availability,
+      },
     ],
     families: [{ family: 'identity', status: 'active' }],
   },
@@ -3026,7 +3044,7 @@ const failingMcp: readonly {
 ];
 
 describe('mcp stdio slice invariants', () => {
-  it('passes all thirty-one invariants, in declaration order, for both revisions listing the eight tools, reporting the issued agent, reading and waiting on its action, refusing a human-only kind, planning, proposing, deciding through the named command, following, and submitting once, requesting a standing authorization that the human accepts through the named command, seeing it, executing inside it, and waiting above it, then cancelling the waiting proposal, stopping the self scope, being denied, resuming through the named commands, and routing to the human again, then refusing a connection request without connections:request, creating a pending verification fixture request that names the fulfill command and the Coinbase setup guide, reading and listing it, and reading a request of another principal as unknown, with every tool that tools/list shows taking an idempotencyKey answering a repeat with the same arguments and key with the record of the first call, and no secret in any artifact', () => {
+  it('passes all thirty-one invariants, in declaration order, for both revisions listing the nine tools, reporting the issued agent, reading and waiting on its action, refusing a human-only kind, planning, proposing, deciding through the named command, following, and submitting once, requesting a standing authorization that the human accepts through the named command, seeing it, executing inside it, and waiting above it, then cancelling the waiting proposal, stopping the self scope, being denied, resuming through the named commands, and routing to the human again, then refusing a connection request without connections:request, creating a pending verification fixture request that names the fulfill command and the Coinbase setup guide, reading and listing it, and reading a request of another principal as unknown, with every tool that tools/list shows taking an idempotencyKey answering a repeat with the same arguments and key with the record of the first call, and no secret in any artifact', () => {
     expect(mcpStdioSliceInvariants(passingMcp)).toEqual(
       mcpInvariantIds.map((id) => ({ id, status: 'passed' })),
     );
