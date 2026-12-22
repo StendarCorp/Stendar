@@ -2,26 +2,24 @@ import { execFileSync } from 'node:child_process';
 import {
   cpSync,
   existsSync,
-  lstatSync,
   mkdtempSync,
   readFileSync,
   readdirSync,
-  renameSync,
   rmSync,
   statSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { createRequire } from 'node:module';
-import { dirname, join, normalize, relative, resolve } from 'node:path';
+import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { withoutRepositoryEnvironment } from '../security/git-environment.ts';
 
 const manifestFile = '.agents/pstack.json';
 const vendorRoot = '.agents';
-const previousRoot = '.agents.previous';
 const patchDirectory = '.agents/patches';
+const formatterConfig = '.oxfmtrc.json';
 const formatter = (): string =>
   join(dirname(createRequire(import.meta.url).resolve('oxfmt/package.json')), 'bin', 'oxfmt');
 
@@ -189,34 +187,14 @@ export function findForbiddenNames(
   );
 }
 
-function discard(folder: string): void {
-  try {
-    rmSync(folder, { recursive: true, force: true });
-  } catch (error) {
-    process.stderr.write(
-      `${folder} is no longer needed but could not be removed. Delete it. ${String(error)}\n`,
-    );
-  }
-}
-
-function withTemporaryFolder<Result>(
-  parent: string,
-  prefix: string,
-  work: (folder: string) => Result,
-): Result {
-  const folder = mkdtempSync(join(parent, prefix));
-  try {
-    return work(folder);
-  } finally {
-    discard(folder);
-  }
-}
-
 function withUpstream<Result>(repository: string, work: (checkout: string) => Result): Result {
-  return withTemporaryFolder(tmpdir(), 'pstack-upstream-', (checkout) => {
+  const checkout = mkdtempSync(join(tmpdir(), 'pstack-upstream-'));
+  try {
     git(['clone', '--quiet', '--filter=blob:none', '--no-checkout', repository, checkout]);
     return work(checkout);
-  });
+  } finally {
+    rmSync(checkout, { recursive: true, force: true });
+  }
 }
 
 function upstreamTree(checkout: string, revision: string, subdirectory: string): string {
@@ -251,101 +229,34 @@ function patchFiles(root: string): string[] {
     .map((file) => join(directory, file));
 }
 
-type Snapshot = ReadonlyMap<string, string>;
-
-function snapshot(folder: string): Snapshot {
-  return new Map(
-    readdirSync(folder, { recursive: true, withFileTypes: true }).map((entry) => {
-      const path = join(entry.parentPath, entry.name);
-      const content = entry.isFile() ? readFileSync(path, 'base64') : '';
-      return [join(vendorRoot, relative(folder, path)), `${lstatSync(path).mode} ${content}`];
-    }),
-  );
-}
-
-function refuseChanges(before: Snapshot, after: Snapshot): void {
-  const changed = [...new Set([...before.keys(), ...after.keys()])].filter(
-    (path) => before.get(path) !== after.get(path),
-  );
-  if (changed.length > 0) {
-    throw new Error(
-      `These paths changed while the refresh ran: ${changed.join(', ')}. The refresh kept them and replaced nothing. Run it again.`,
-    );
-  }
-}
-
-function refuseLinks(staged: string): void {
-  const links = readdirSync(staged, { recursive: true, withFileTypes: true })
-    .filter((entry) => entry.isSymbolicLink())
-    .map((entry) => relative(staged, join(entry.parentPath, entry.name)));
-  if (links.length > 0) {
-    throw new Error(
-      `The refresh never writes through a link, and these paths are links: ${links.join(', ')}. Replace each with a regular file or folder, or leave it out of the manifest or the patch, then run the refresh again.`,
-    );
-  }
-}
-
-function swapIn(root: string, staged: string, before: Snapshot): void {
-  const current = join(root, vendorRoot);
-  const previous = join(root, previousRoot);
-  renameSync(current, previous);
-  try {
-    refuseChanges(before, snapshot(previous));
-    renameSync(join(staged, vendorRoot), current);
-  } catch (error) {
-    try {
-      renameSync(previous, current);
-    } catch (restoreError) {
-      throw new Error(
-        `The new ${vendorRoot} could not be moved in, and the original could not be moved back. The original is complete in ${previous}. Rename it to ${current}. The first failure was: ${String(error)}`,
-        { cause: restoreError },
-      );
-    }
-    throw error;
-  }
-  discard(previous);
-}
-
 export interface RefreshResult {
   readonly commit: string;
   readonly version: string;
   readonly patches: string[];
 }
 
-export function refreshPstack(checkout: string, options: UpstreamOptions = {}): RefreshResult {
-  const root = resolve(checkout);
-  if (existsSync(join(root, previousRoot))) {
-    throw new Error(
-      `${previousRoot} is left from an earlier refresh. If ${vendorRoot} is missing, rename ${previousRoot} to ${vendorRoot}. Otherwise delete ${previousRoot}. Then run the refresh again.`,
-    );
-  }
-  return withTemporaryFolder(root, '.agents.refresh-', (staged) => {
-    const before = snapshot(join(root, vendorRoot));
-    const result = buildVendoredTree(root, staged, options);
-    swapIn(root, staged, before);
+export function refreshPstack(root: string, options: UpstreamOptions = {}): RefreshResult {
+  const staged = mkdtempSync(join(tmpdir(), 'pstack-staged-'));
+  try {
+    for (const path of [manifestFile, patchDirectory, formatterConfig]) {
+      if (existsSync(join(root, path))) {
+        cpSync(join(root, path), join(staged, path), { recursive: true });
+      }
+    }
+    git(['init', '--quiet'], staged);
+    const result = refreshInPlace(staged, options);
+    for (const path of [...vendoredPaths(readManifest(staged)), manifestFile]) {
+      rmSync(join(root, path), { recursive: true, force: true });
+      cpSync(join(staged, path), join(root, path), { recursive: true });
+    }
     return result;
-  });
+  } finally {
+    rmSync(staged, { recursive: true, force: true });
+  }
 }
 
-function buildVendoredTree(
-  root: string,
-  staged: string,
-  { repository, ref }: UpstreamOptions,
-): RefreshResult {
+function refreshInPlace(root: string, { repository, ref }: UpstreamOptions): RefreshResult {
   const manifest = readManifest(root);
-  const outside = vendoredPaths(manifest).filter(
-    (path) => !normalize(path).startsWith(`${vendorRoot}/`),
-  );
-  if (outside.length > 0) {
-    throw new Error(
-      `${manifestFile} lists paths that lead out of ${vendorRoot}: ${outside.join(', ')}. Correct them, then run the refresh again.`,
-    );
-  }
-  cpSync(join(root, vendorRoot), join(staged, vendorRoot), {
-    recursive: true,
-    verbatimSymlinks: true,
-  });
-  refuseLinks(staged);
   return withUpstream(repository ?? manifest.repository, (checkout) => {
     const revision = ref ?? `origin/${manifest.ref}`;
     git(['checkout', '--quiet', '--detach', revision], checkout);
@@ -360,7 +271,7 @@ function buildVendoredTree(
       );
     }
     for (const path of vendoredPaths(manifest)) {
-      const target = join(staged, path);
+      const target = join(root, path);
       rmSync(target, { recursive: true, force: true });
       cpSync(join(upstream, relative(vendorRoot, path)), target, {
         recursive: true,
@@ -369,16 +280,14 @@ function buildVendoredTree(
             (exclude) => resolve(source) === exclude || resolve(source).startsWith(`${exclude}/`),
           ),
       });
-      refuseLinks(staged);
     }
     execFileSync(process.execPath, [formatter(), ...vendoredPaths(manifest)], {
-      cwd: staged,
+      cwd: root,
       stdio: 'ignore',
     });
-    git(['init', '--quiet'], staged);
     for (const patch of patchFiles(root)) {
       try {
-        git(['apply', '--whitespace=nowarn', patch], staged);
+        git(['apply', '--whitespace=nowarn', patch], root);
       } catch (error) {
         throw new Error(
           `${relative(root, patch)} no longer applies to upstream ${revision}. Rewrite the patch against the new text, then run the refresh again.`,
@@ -386,14 +295,13 @@ function buildVendoredTree(
         );
       }
     }
-    refuseLinks(staged);
-    const hits = findForbiddenText(staged);
+    const hits = findForbiddenText(root);
     if (hits.length > 0) {
       throw new Error(
         `Upstream ${revision} brings back text that clashes with Stendar's delivery rules: ${hits.map(({ file, phrase }) => `"${phrase}" in ${file}`).join(', ')}. Extend the patch in ${patchDirectory} that tailors that file, then run the refresh again.`,
       );
     }
-    const names = findForbiddenNames(staged);
+    const names = findForbiddenNames(root);
     if (names.length > 0) {
       throw new Error(
         `Upstream ${revision} names another agent tool or its review bot: ${names.map(({ file, name }) => `"${name}" in ${file}`).join(', ')}. Extend the wording patch in ${patchDirectory} so that file describes the step for any agent tool, then run the refresh again.`,
@@ -402,10 +310,10 @@ function buildVendoredTree(
     const commit = git(['rev-parse', 'HEAD'], checkout);
     const version = versionOf(JSON.parse(readFileSync(join(upstream, 'plugin.json'), 'utf8')));
     writeFileSync(
-      join(staged, manifestFile),
+      join(root, manifestFile),
       `${JSON.stringify({ ...manifest, commit, version }, null, 2)}\n`,
     );
-    execFileSync(process.execPath, [formatter(), manifestFile], { cwd: staged, stdio: 'ignore' });
+    execFileSync(process.execPath, [formatter(), manifestFile], { cwd: root, stdio: 'ignore' });
     return { commit, version, patches: patchFiles(root).map((file) => relative(root, file)) };
   });
 }
