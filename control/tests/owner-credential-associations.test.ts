@@ -1,4 +1,5 @@
 import { Buffer } from 'node:buffer';
+import { Effect } from 'effect';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   appendAuditRecord,
@@ -17,6 +18,7 @@ import {
   restrictCredentialAssociation,
   revokeOwnerCredentialAssociation,
 } from '@stendar/control/identity/owner/credential-association-programs';
+import { ASSOCIATION_OFFER_PERSISTENCE_DEFINITIONS } from '@stendar/control/identity/owner/association-offers';
 import { CREDENTIAL_ASSOCIATION_PERSISTENCE_DEFINITIONS } from '@stendar/control/identity/owner/credential-associations';
 import { makeAuditReadOperation } from '@stendar/control/audit/operations';
 import { makeOwnerCredentialAssociations } from '@stendar/control/coordination/owner-credential-associations';
@@ -108,7 +110,10 @@ const seedCredential = (
 const withAssociations = (run: (harness: FinancialHarness) => Promise<void>) =>
   withFinancialDatabase(async (harness) => {
     await harness.write((context) => {
-      for (const definition of CREDENTIAL_ASSOCIATION_PERSISTENCE_DEFINITIONS) {
+      for (const definition of [
+        ...CREDENTIAL_ASSOCIATION_PERSISTENCE_DEFINITIONS,
+        ...ASSOCIATION_OFFER_PERSISTENCE_DEFINITIONS,
+      ]) {
         harness.access.execute(context, definition.createStatement);
       }
     });
@@ -175,6 +180,13 @@ const listPage = (harness: FinancialHarness) => {
     create: unused,
     restrict: unused,
     revoke: unused,
+    previewOffer: unused,
+    createOffer: unused,
+    readOffer: unused,
+    listOffers: unused,
+    withdrawOffer: unused,
+    inspectOffer: unused,
+    acceptOffer: unused,
     list: (input) =>
       harness.write((context) => ({
         kind: 'listed' as const,
@@ -402,6 +414,53 @@ describe('owner credential associations', () => {
         associationId: created.association.associationId,
       });
       await expect(read('cred-unassociated')).resolves.toBeNull();
+    });
+  });
+
+  it('needs trusted time to answer an agent in its own view after its association expires, until the owner revokes the association', async () => {
+    await withAssociations(async (harness) => {
+      await seedCredential(harness, 'cred-agent', { scopes: ['audit:read'] });
+      const created = await create(harness, {
+        credentialId: 'cred-agent',
+        scopes: ['audit:read'],
+        expiresAt: financialStart + minute,
+      });
+      if (created.kind !== 'created') throw new Error('expected an association');
+      const associations = makeOwnerCredentialAssociations({
+        resource: harness.resource,
+        access: harness.access,
+        clock: harness.clock,
+        ownerViewOperations: () => ownerView,
+      });
+      const read = () =>
+        associations.representation({
+          principal: agentPrincipal('cred-agent', ['audit:read']),
+          operationId: 'audit.read',
+          requiredScopes: ['audit:read'],
+        });
+
+      const expired = financialStart + 5 * minute;
+      harness.readings.wallClockMilliseconds = expired;
+      harness.readings.monotonicMilliseconds += 5 * minute;
+      await recordTrustedCheckpoint(harness);
+      await expect(read()).resolves.toBeNull();
+
+      await markTrustedTimeBehind(harness);
+      await expect(read()).rejects.toMatchObject({ name: 'CredentialAssociationClockUncertain' });
+
+      harness.readings.wallClockMilliseconds = expired;
+      await recordTrustedCheckpoint(harness);
+      expect(
+        await Effect.runPromise(
+          associations.revoke({
+            grant: grantFor('identity.owner.association.revoke'),
+            associationId: created.association.associationId,
+            expectedVersion: 1,
+          }),
+        ),
+      ).toMatchObject({ kind: 'revoked' });
+      await markTrustedTimeBehind(harness);
+      await expect(read()).resolves.toBeNull();
     });
   });
 

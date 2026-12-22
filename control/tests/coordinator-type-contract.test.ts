@@ -1,6 +1,7 @@
 import { spawnSync } from 'node:child_process';
-import { dirname, resolve } from 'node:path';
+import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import ts from 'typescript';
 import { beforeAll, describe, expect, it } from 'vitest';
 
 const packageRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -53,5 +54,84 @@ describe('coordinator transaction context type contract', () => {
     expect(compilerOutput).toContain(
       "Property 'exportPrivateMaterial' does not exist on type 'ProtectedSecretCustodyResource'",
     );
+  });
+});
+
+const sourceRoot = join(packageRoot, 'src');
+const probePath = join(sourceRoot, 'coordination', 'dropped-clock-refusal-probe.ts');
+const probeSource = [
+  "import { Effect } from 'effect';",
+  "import type { OutcomeRecording, OutcomeRecordingInput } from './outcome-recording.js';",
+  'declare const recording: OutcomeRecording;',
+  'declare const outcome: OutcomeRecordingInput;',
+  'export const dropped = Effect.gen(function* () {',
+  '  yield* recording.commitOutcome(outcome);',
+  '});',
+  'export const read = Effect.gen(function* () {',
+  '  const committed = yield* recording.commitOutcome(outcome);',
+  '  return committed.kind;',
+  '});',
+  '',
+].join('\n');
+
+const controlProgram = (): ts.Program => {
+  const configPath = join(packageRoot, 'tsconfig.json');
+  const config = ts.readConfigFile(configPath, ts.sys.readFile);
+  const parsed = ts.parseJsonConfigFileContent(config.config, ts.sys, dirname(configPath));
+  const options = { ...parsed.options, noEmit: true };
+  const host = ts.createCompilerHost(options, true);
+  const getSourceFile = host.getSourceFile.bind(host);
+  host.getSourceFile = (fileName, languageVersion, onError, shouldCreate) =>
+    fileName === probePath
+      ? ts.createSourceFile(fileName, probeSource, languageVersion, true)
+      : getSourceFile(fileName, languageVersion, onError, shouldCreate);
+  return ts.createProgram([...parsed.fileNames, probePath], options, host);
+};
+
+const program = controlProgram();
+const checker = program.getTypeChecker();
+
+const canRefuseForTheClock = (type: ts.Type): boolean =>
+  (type.isUnion() ? type.types : [type]).some((member) => {
+    const kind = member.getProperty('kind');
+    if (kind === undefined) return false;
+    const kindType = checker.getTypeOfSymbol(kind);
+    return (kindType.isUnion() ? kindType.types : [kindType]).some(
+      (part) => part.isStringLiteral() && part.value === 'clock_uncertain',
+    );
+  });
+
+const droppedRefusals = (sourceFile: ts.SourceFile): string[] => {
+  const found: string[] = [];
+  const visit = (node: ts.Node): void => {
+    if (
+      ts.isExpressionStatement(node) &&
+      canRefuseForTheClock(checker.getTypeAtLocation(node.expression))
+    ) {
+      const { line } = sourceFile.getLineAndCharacterOfPosition(node.getStart(sourceFile));
+      found.push(`${relative(packageRoot, sourceFile.fileName)}:${String(line + 1)}`);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sourceFile);
+  return found;
+};
+
+const controlSourceFiles = program
+  .getSourceFiles()
+  .filter(({ fileName }) => fileName.startsWith(sourceRoot) && fileName !== probePath);
+
+const probe = program.getSourceFile(probePath);
+const probeFindings = probe === undefined ? [] : droppedRefusals(probe);
+const controlFindings = controlSourceFiles.flatMap(droppedRefusals);
+
+describe('a control result that can be refused because the clock is uncertain', () => {
+  it('is reported when a bare statement drops it and not when the code reads it', () => {
+    expect(probeFindings).toEqual(['src/coordination/dropped-clock-refusal-probe.ts:6']);
+  });
+
+  it('is never dropped in the control source, so every caller decides what happens to the refused write', () => {
+    expect(controlSourceFiles.length).toBeGreaterThan(0);
+    expect(controlFindings).toEqual([]);
   });
 });

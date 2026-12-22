@@ -222,6 +222,18 @@ function selectorParts(selector: string): { name: string; version: string } {
     : { name: selector, version: '' };
 }
 
+function overrideSelectorParts(selector: string) {
+  return selector.split(/>(?=[@a-z])/i).map(selectorParts);
+}
+
+function rangedOverridesWithoutCaretFloor(overrides: Readonly<Record<string, string>>): string[] {
+  return Object.entries(overrides).flatMap(([selector, replacement]) => {
+    const selectsRange = overrideSelectorParts(selector).some(({ version }) => version !== '');
+    const caretFloor = replacement.startsWith('^') && valid(replacement.slice(1)) !== null;
+    return selectsRange && !caretFloor ? [`${selector}: ${replacement}`] : [];
+  });
+}
+
 function dependencySpecifier(name: string, range: unknown) {
   if (typeof range !== 'string' || !range.startsWith('npm:')) {
     return { name, range };
@@ -253,13 +265,15 @@ const securityFloors = new Map([
   ['axios', '>=1.18.1'],
   ['astro', '>=7.4.7'],
   ['cross-spawn', '>=7.1.0'],
+  ['css-what', '>=8.1.0'],
   ['devalue', '>=5.9.3'],
   ['dompurify', '>=3.4.11'],
   ['form-data', '>=4.0.6'],
   ['hono', '>=4.12.25'],
   ['i18next', '>=26.3.4'],
   ['lodash', '>=4.18.1'],
-  ['minimatch', '>=11.0.8'],
+  ['minimatch', '>=11.0.10'],
+  ['parse5', '>=8.1.1'],
   ['qs', '>=6.16.1'],
   ['sharp', '>=0.35.5'],
   ['smol-toml', '>=1.9.0'],
@@ -425,7 +439,7 @@ describe('integration: pnpm lockfile overrides', () => {
 
   it('names only lockfile-resolved packages in every workspace override selector', () => {
     const selectorPackages = Object.keys(overrides).flatMap((selector) =>
-      selector.split(/>(?=[@a-z])/i).map((part) => selectorParts(part).name),
+      overrideSelectorParts(selector).map(({ name }) => name),
     );
 
     expect(unresolvedPackages(lockfile, new Set(selectorPackages))).toEqual([]);
@@ -506,6 +520,29 @@ describe('integration: pnpm lockfile overrides', () => {
     }
   });
 
+  it('gives every override that selects a version range a caret floor so later fixes reach the lockfile', () => {
+    expect(rangedOverridesWithoutCaretFloor(overrides)).toEqual([]);
+  });
+
+  it('reports exact and open-ended targets of ranged overrides and accepts pins for the whole graph', () => {
+    expect(
+      rangedOverridesWithoutCaretFloor({
+        'direct@<1.2.3': '1.2.3',
+        'direct@>=2.0.0 <2.3.4': '>=2.3.4',
+        'parent@^7 || ^8>child@<1.2.3': '1.2.3',
+        'parent@^9>child': '1.2.3',
+        '@scope/parent>child@<1.2.3': '^1.2.3',
+        '@scope/everywhere': '1.2.3',
+        everywhere: '1.2.3',
+      }),
+    ).toEqual([
+      'direct@<1.2.3: 1.2.3',
+      'direct@>=2.0.0 <2.3.4: >=2.3.4',
+      'parent@^7 || ^8>child@<1.2.3: 1.2.3',
+      'parent@^9>child: 1.2.3',
+    ]);
+  });
+
   it('replaces vulnerable Vite 7 releases with a floor that keeps later compatible releases', () => {
     const viteOverrides = Object.entries(overrides).filter(
       ([selector]) => selectorParts(selector).name === 'vite',
@@ -566,11 +603,13 @@ describe('integration: pnpm lockfile overrides', () => {
     ['@vitest/mocker', '4.1.11', '4.1.12'],
     ['@vitest/mocker', '5.0.2', '5.0.3'],
     ['cross-spawn', '7.0.6', '7.1.0'],
+    ['css-what', '8.0.0', '8.1.0'],
     ['happy-dom', '21.0.3', '21.0.4'],
     ['i18next', '26.3.3', '26.3.4'],
     ['js-yaml', '3.15.1', '3.15.2'],
     ['js-yaml', '4.3.1', '4.3.2'],
-    ['minimatch', '10.2.6', '11.0.8'],
+    ['minimatch', '11.0.9', '11.0.10'],
+    ['parse5', '8.1.0', '8.1.1'],
     ['qs', '6.16.0', '6.16.1'],
     ['source-map-js', '1.2.1', '1.2.2'],
     ['terser', '5.51.2', '5.51.3'],
@@ -596,7 +635,7 @@ describe('integration: pnpm lockfile overrides', () => {
 
   it.each([
     ['cross-spawn', `7.0.${Number.MAX_SAFE_INTEGER}`],
-    ['minimatch', '11.0.7'],
+    ['css-what', `8.0.${Number.MAX_SAFE_INTEGER}`],
     ['ws', `8.22.${Number.MAX_SAFE_INTEGER}`],
   ])('excludes %s %s at the last stable version below the cutoff', (packageName, version) => {
     const floor = securityFloors.get(packageName);

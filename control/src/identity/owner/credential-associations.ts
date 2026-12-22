@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { parseJsonAnySpelling } from '../../contracts/canonical-json.js';
-import { sqlList } from '../../contracts/persistence-checks.js';
+import { canonicalTimestampCheck, sqlList } from '../../contracts/persistence-checks.js';
 import type { TransactionContext } from '../../resources/index.js';
 import type { IdentityPersistenceAccess } from '../assembly.js';
 import type { HumanId } from '../index.js';
@@ -12,6 +12,8 @@ export type CredentialAssociationAccess = (typeof CREDENTIAL_ASSOCIATION_ACCESS)
 export const AGENT_CREDENTIAL_KIND = 'agent-credential' as const;
 export const CREDENTIAL_ASSOCIATION_SCOPES_MAXIMUM = 128;
 
+export const auditId = () => `aud_${randomBytes(16).toString('hex')}`;
+
 export const CREDENTIAL_ASSOCIATION_EVENTS = {
   created: 'identity.owner.association.created',
   restricted: 'identity.owner.association.restricted',
@@ -22,8 +24,6 @@ export const CREDENTIAL_ASSOCIATION_EVENTS = {
 const table = CREDENTIAL_ASSOCIATION_TABLE;
 const humansTable = 'stendar_identity_humans';
 const credentialsTable = 'stendar_identity_credentials';
-const canonicalTimestamp = (column: string) =>
-  `(length(${column}) = 24 AND ${column} GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9].[0-9][0-9][0-9]Z' AND substr(${column}, 12, 2) <= '23' AND strftime('%Y-%m-%dT%H:%M:%fZ', ${column}) IS ${column})`;
 const scopeArray = (column: string) =>
   `(json_valid(${column}) AND json_type(${column}) = 'array' AND json_array_length(${column}) BETWEEN 1 AND ${String(CREDENTIAL_ASSOCIATION_SCOPES_MAXIMUM)})`;
 const widensScopes = `EXISTS (SELECT 1 FROM json_each(NEW.scopes_json) n WHERE n.value NOT IN (SELECT o.value FROM json_each(OLD.scopes_json) o))`;
@@ -44,13 +44,13 @@ export const CREDENTIAL_ASSOCIATION_PERSISTENCE_DEFINITIONS = [
       'credential_ref TEXT NOT NULL CHECK (length(credential_ref) BETWEEN 1 AND 256)',
       `access TEXT NOT NULL CHECK (access IN (${sqlList(CREDENTIAL_ASSOCIATION_ACCESS)}))`,
       `scopes_json TEXT CHECK (scopes_json IS NULL OR ${scopeArray('scopes_json')})`,
-      `expires_at TEXT CHECK (expires_at IS NULL OR ${canonicalTimestamp('expires_at')})`,
-      `created_at TEXT NOT NULL CHECK ${canonicalTimestamp('created_at')}`,
+      `expires_at TEXT CHECK (expires_at IS NULL OR ${canonicalTimestampCheck('expires_at')})`,
+      `created_at TEXT NOT NULL CHECK ${canonicalTimestampCheck('created_at')}`,
       'decision_operation_id TEXT NOT NULL CHECK (length(decision_operation_id) BETWEEN 1 AND 256)',
       "decision_input_digest TEXT NOT NULL CHECK (length(decision_input_digest) = 64 AND decision_input_digest NOT GLOB '*[^0-9a-f]*')",
       'version INTEGER NOT NULL CHECK (version > 0)',
-      `updated_at TEXT NOT NULL CHECK ${canonicalTimestamp('updated_at')}`,
-      `revoked_at TEXT CHECK (revoked_at IS NULL OR ${canonicalTimestamp('revoked_at')})`,
+      `updated_at TEXT NOT NULL CHECK ${canonicalTimestampCheck('updated_at')}`,
+      `revoked_at TEXT CHECK (revoked_at IS NULL OR ${canonicalTimestampCheck('revoked_at')})`,
       "CHECK ((access = 'limited') = (scopes_json IS NOT NULL))",
       "CHECK (access <> 'limited' OR expires_at IS NOT NULL)",
     ].join(', ')})`,
