@@ -428,19 +428,28 @@ describe('stendar emergency scope text', () => {
 
 describe('stendar emergency stop and resume durability', () => {
   it.each([
-    ['stop', 'authority.emergency.stop', /^emergency-stop-[0-9a-f]{32}$/u, { kind: 'stopped' }],
+    [
+      'stop',
+      'authority.emergency.stop',
+      /^emergency-stop-[0-9a-f]{32}$/u,
+      { kind: 'stopped', restrictionId: `emr_${'2'.repeat(32)}` },
+    ],
     [
       'resume',
       'authority.emergency.resume',
       /^emergency-resume-[0-9a-f]{32}$/u,
-      { kind: 'resumed' },
+      {
+        kind: 'resumed',
+        resumeId: `emr_${'3'.repeat(32)}`,
+        liftedRestrictionIds: [`emr_${'2'.repeat(32)}`],
+        liftedRestrictionCount: 1,
+      },
     ],
   ])(
     '%s sends one fresh idempotency key and request id in both the input and the durable identity',
     async (subcommand, operationId, keyPattern, response) => {
       const durable = world(() => ({
         ...response,
-        restrictionId: `emr_${'2'.repeat(32)}`,
         scopeKey: 'workspace-key',
       }));
 

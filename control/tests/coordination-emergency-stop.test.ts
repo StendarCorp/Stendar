@@ -1276,7 +1276,7 @@ const modelCall = (
 };
 
 describe('emergency stop and resume replays', () => {
-  it('answers every stop and resume as a reference model that replays a reused resume key while its scope is not stopped now does, holds the stops the model holds, and writes only when the model records an event, over any order of stops and resumes with fresh and reused keys', async () => {
+  it('answers every stop and resume as a reference model that replays a reused resume key while its scope is not stopped now does, holds the stops the model holds, names every stop each resume lifted, and writes only when the model records an event, over any order of stops and resumes with fresh and reused keys', async () => {
     await withFinancialDatabase(async (harness) => {
       await grantHumanStop(harness, globalScope);
       await grantHumanResume(harness, globalScope);
@@ -1292,16 +1292,19 @@ describe('emergency stop and resume replays', () => {
           async (calls) => {
             run += 1;
             const model = emptyReplayModel();
+            const waiting = new Map<string, string[]>();
+            const liftedBy = new Map<string, readonly string[]>();
             const bindingIds = ['a', 'b'].map((binding) => `run-${run}-binding-${binding}`);
             for (const { change, binding, key } of calls) {
               const bindingId = `run-${run}-binding-${binding}`;
               const scope: EmergencyScope = { kind: 'connector', bindingId };
               const idempotencyKey = `run-${run}-${key}`;
               const before = await restrictionRows(harness);
-              const answer =
+              const result =
                 change === 'stop'
-                  ? (await stop(harness, stopInput(human, scope, idempotencyKey))).kind
-                  : (await resumeAnswer(harness, scope, idempotencyKey)).kind;
+                  ? await stop(harness, stopInput(human, scope, idempotencyKey))
+                  : await resumeAnswer(harness, scope, idempotencyKey);
+              const answer = result.kind;
               const expected = modelCall(model, { change, scope: bindingId, key: idempotencyKey });
               const stopped = (
                 await harness.write((context) =>
@@ -1315,6 +1318,17 @@ describe('emergency stop and resume replays', () => {
               const after = await restrictionRows(harness);
               expect(after.length - before.length).toBe(expected.writes ? 1 : 0);
               if (!expected.writes) expect(after).toStrictEqual(before);
+              if (result.kind === 'stopped' && expected.writes) {
+                waiting.set(bindingId, [result.restriction.id, ...(waiting.get(bindingId) ?? [])]);
+              }
+              if (result.kind === 'resumed') {
+                if (expected.writes) {
+                  liftedBy.set(idempotencyKey, waiting.get(bindingId) ?? []);
+                  waiting.delete(bindingId);
+                }
+                const newestIds = liftedBy.get(idempotencyKey);
+                expect(result.lifted).toStrictEqual({ newestIds, count: newestIds?.length });
+              }
               expect(bindingIds.filter((id) => stopped.includes(id))).toStrictEqual(
                 bindingIds.filter((id) => modelStopped(model, id)),
               );
@@ -1339,6 +1353,17 @@ describe('emergency stop and resume replays', () => {
                 ],
               ];
             }),
+            [
+              [
+                { change: 'stop', binding: 'a', key: 'k0' },
+                { change: 'stop', binding: 'b', key: 'k2' },
+                { change: 'stop', binding: 'a', key: 'k1' },
+                { change: 'resume', binding: 'a', key: 'k0' },
+                { change: 'stop', binding: 'a', key: 'k1' },
+                { change: 'resume', binding: 'a', key: 'k1' },
+                { change: 'resume', binding: 'a', key: 'k0' },
+              ],
+            ],
             [
               [
                 { change: 'stop', binding: 'a', key: 'k0' },
