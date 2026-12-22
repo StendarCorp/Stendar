@@ -1302,17 +1302,28 @@ export const isUnstartedState = (
   state: ActionState,
 ): state is (typeof UNSTARTED_ACTION_STATES)[number] => unstartedStates.has(state);
 
+const startedOrEndedStates = ACTION_STATES.filter((state) => !isUnstartedState(state));
+
 const UnstartedActionSchema = z
   .object({
     id: ActionRecordSchema.shape.id,
     workspaceId: ActionRowSchema.shape.workspaceId,
     principalKind: ActionRowSchema.shape.principalKind,
     principalId: ActionRowSchema.shape.principalId,
-    bindingId: z.string().nullable(),
+    bindingId: z.union([z.string(), z.object({ kind: z.literal('unreadable') }).strict()]),
   })
   .strict();
 
 export type UnstartedAction = z.infer<typeof UnstartedActionSchema>;
+
+const storedBindingId = (effectFacts: unknown): UnstartedAction['bindingId'] => {
+  if (typeof effectFacts !== 'string') return { kind: 'unreadable' };
+  try {
+    return EffectFactsSchema.parse(parseJsonAnySpelling(effectFacts)).bindingId;
+  } catch {
+    return { kind: 'unreadable' };
+  }
+};
 
 export const listUnstartedActions = (
   context: TransactionContext,
@@ -1321,7 +1332,7 @@ export const listUnstartedActions = (
   input.access
     .queryRows(
       context,
-      `SELECT r.id AS id, r.workspace_id AS workspace_id, r.principal_kind AS principal_kind, r.principal_id AS principal_id, CASE WHEN json_valid(p.effect_facts_json) THEN json_extract(p.effect_facts_json, '$.bindingId') END AS binding_id FROM ${recordsTable} AS r LEFT JOIN ${plansTable} AS p ON p.id = r.plan_id WHERE r.state IN (${sqlList(UNSTARTED_ACTION_STATES)}) ORDER BY r.id ASC`,
+      `SELECT r.id AS id, r.workspace_id AS workspace_id, r.principal_kind AS principal_kind, r.principal_id AS principal_id, p.effect_facts_json AS effect_facts_json FROM ${recordsTable} AS r LEFT JOIN ${plansTable} AS p ON p.id = r.plan_id WHERE r.rowid IN (SELECT rowid FROM ${recordsTable} WHERE state NOT IN (${sqlList(startedOrEndedStates)})) ORDER BY r.id ASC`,
     )
     .map((row) =>
       parseStored('action', typeof row.id === 'string' ? row.id : '', UnstartedActionSchema, {
@@ -1329,7 +1340,7 @@ export const listUnstartedActions = (
         workspaceId: row.workspace_id,
         principalKind: row.principal_kind,
         principalId: row.principal_id,
-        bindingId: typeof row.binding_id === 'string' ? row.binding_id : null,
+        bindingId: storedBindingId(row.effect_facts_json),
       }),
     );
 

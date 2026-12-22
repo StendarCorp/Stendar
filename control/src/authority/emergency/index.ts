@@ -147,8 +147,12 @@ export type EmergencyResumeOutput = z.infer<typeof EmergencyResumeOutputSchema>;
 export type EmergencySelfStopOutput = z.infer<typeof EmergencySelfStopOutputSchema>;
 export type EmergencyGrantRevokeOutput = z.infer<typeof EmergencyGrantRevokeOutputSchema>;
 
+export interface UnreadableBinding {
+  readonly kind: 'unreadable';
+}
+
 export type EmergencyActionSubject = Pick<EffectFacts, 'workspaceId'> & {
-  readonly bindingId: EffectFacts['bindingId'] | null;
+  readonly bindingId: EffectFacts['bindingId'] | UnreadableBinding;
   readonly principalKind: 'human' | EmergencySelfScope['principalKind'];
   readonly principalId: string;
 };
@@ -220,7 +224,7 @@ export const restrictionAppliesTo = (
     case 'workspace':
       return scope.workspaceId === action.workspaceId;
     case 'connector':
-      return action.bindingId === null || scope.bindingId === action.bindingId;
+      return typeof action.bindingId !== 'string' || scope.bindingId === action.bindingId;
     case 'self':
       return isSelfScopeOf(scope, action);
     default: {

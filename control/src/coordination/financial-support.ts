@@ -119,7 +119,7 @@ export const FINANCIAL_AUDIT_EVENTS = {
   expired: 'action.expired',
   uncertaintyAllowanceApplied: 'authority.uncertainty-allowance.applied',
   emergencyStopped: 'authority.emergency.stopped',
-  emergencyWorkHeld: 'authority.emergency.work-held',
+  emergencyCancellationCompleted: 'authority.emergency.cancellation-completed',
   restartClassified: 'action.restart.classified',
   restartReconciliationRequired: 'action.restart.reconciliation-required',
   startupObservationPublished: 'books.startup-observation.published',

@@ -1373,6 +1373,7 @@ describe('financial authority operations over the coordination programs and SQLi
           unstartedActionIds: waiting.toSorted().slice(0, 100),
           unstartedActionCount: 101,
         });
+        await invoke(human, 'authority.emergency.stop', stopRequest(globalScope, 'stop-1'));
         expect(
           await invoke(human, 'authority.emergency.resume', stopRequest(globalScope, 'resume-1')),
         ).toMatchObject({ kind: 'resumed' });

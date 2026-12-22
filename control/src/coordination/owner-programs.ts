@@ -1,6 +1,6 @@
 import type { OperationGrantEvidence } from '../contracts/operation-contract.js';
 import { confirmGrantInTransaction } from '../identity/owner/assembly.js';
-import { Effect } from 'effect';
+import { Data, Effect } from 'effect';
 import type { SelfStopChange } from '../authority/financial-operations.js';
 import {
   readRestartHoldSetting,
@@ -23,10 +23,11 @@ import type {
   ApprovalSettingValue,
   CardApprovalCap,
 } from '../authority/approval-settings/index.js';
-import type {
-  EmergencyCapability,
-  EmergencyScope,
-  EmergencySelfScope,
+import {
+  emergencyScopeKey,
+  type EmergencyCapability,
+  type EmergencyScope,
+  type EmergencySelfScope,
 } from '../authority/emergency/index.js';
 import {
   configureSelfStop,
@@ -35,6 +36,7 @@ import {
   readSelfStopSetting,
   resumeScope,
   revokeEmergencyGrants,
+  type EmergencyResumeResult,
 } from '../authority/emergency/assembly.js';
 import { readActivePolicy, readPolicyRevision } from '../authority/policy/assembly.js';
 import {
@@ -58,7 +60,7 @@ import {
   type TrustedFinancialNow,
 } from './financial-support.js';
 import { makeProposalCards } from './card-decision.js';
-import { makeStoppedWork, unstartedUnderStops } from './stopped-work.js';
+import { unstartedUnderStops } from './stopped-work.js';
 
 export interface SingleOwnerClockUncertain {
   readonly kind: 'clock_uncertain';
@@ -237,11 +239,22 @@ const visibleToNonHuman = (
   }
 };
 
+class UnreadableStoppedWork extends Data.TaggedError('UnreadableStoppedWork')<{
+  readonly cause: unknown;
+}> {}
+
+type EmergencyResumeAnswer =
+  | EmergencyResumeResult
+  | {
+      readonly kind: 'work_held';
+      readonly scopeKey: string;
+      readonly unstartedActionIds: null;
+    };
+
 export const makeFinancialAuthorityPrograms = (dependencies: FinancialCoordinationDependencies) => {
   const { resource, access, clock } = dependencies;
   const runSingleOwnerWrite = makeSingleOwnerWrite(dependencies);
   const runSingleOwnerGrantWrite = makeSingleOwnerGrantWrite(dependencies);
-  const { cancelStoppedWork, readStoppedWork } = makeStoppedWork(dependencies);
   const readCards = (
     context: TransactionContext,
     now: FinancialNow,
@@ -444,32 +457,42 @@ export const makeFinancialAuthorityPrograms = (dependencies: FinancialCoordinati
       readonly operationContractDigest: string;
       readonly grant: OperationGrantEvidence;
     }) =>
-      Effect.gen(function* () {
-        const { scope } = input;
-        const waiting = yield* readStoppedWork(scope);
-        if (waiting !== null) yield* cancelStoppedWork(waiting, { stopId: null });
-        return yield* runSingleOwnerGrantWrite({
-          requireTrustedTime: false,
-          grant: input.grant,
-          write: (context, { recordedAt, appendAudit }) =>
-            resumeScope(context, {
-              access,
-              principal: emergencyPrincipal(input.principal),
-              scope,
-              idempotency: {
-                workspaceId: input.principal.workspaceId,
-                operationContractDigest: input.operationContractDigest,
-                idempotencyKey: input.idempotencyKey,
-                callerRequestId: input.callerRequestId,
-              },
-              recordedAt,
-              appendAudit,
-              readUnstarted: () =>
-                waiting === null
-                  ? null
-                  : unstartedUnderStops(context, access, scope).map((action) => action.id),
-            }),
-        });
-      }),
+      runSingleOwnerGrantWrite({
+        requireTrustedTime: false,
+        grant: input.grant,
+        write: (context, { recordedAt, appendAudit }): EmergencyResumeAnswer =>
+          resumeScope(context, {
+            access,
+            principal: emergencyPrincipal(input.principal),
+            scope: input.scope,
+            idempotency: {
+              workspaceId: input.principal.workspaceId,
+              operationContractDigest: input.operationContractDigest,
+              idempotencyKey: input.idempotencyKey,
+              callerRequestId: input.callerRequestId,
+            },
+            recordedAt,
+            appendAudit,
+            readUnstarted: () => {
+              try {
+                return unstartedUnderStops(context, access, input.scope).map((action) => action.id);
+              } catch (cause) {
+                throw new UnreadableStoppedWork({ cause });
+              }
+            },
+          }),
+      }).pipe(
+        Effect.catchTag('StorageTransactionError', (failure) =>
+          failure.cause instanceof UnreadableStoppedWork
+            ? Effect.logWarning('stopped actions were not read, so the stop stays', failure).pipe(
+                Effect.as<EmergencyResumeAnswer>({
+                  kind: 'work_held',
+                  scopeKey: emergencyScopeKey(input.scope),
+                  unstartedActionIds: null,
+                }),
+              )
+            : Effect.fail(failure),
+        ),
+      ),
   };
 };

@@ -555,10 +555,10 @@ const stopAudits = (harness: FinancialHarness) =>
     "SELECT scope, event_type, actor_id, evidence_json FROM stendar_audit_records WHERE event_type = 'authority.emergency.stopped' ORDER BY ordinal",
   );
 
-const heldCounts = async (harness: FinancialHarness) =>
+const completions = async (harness: FinancialHarness) =>
   (
     await harness.query(
-      "SELECT evidence_json FROM stendar_audit_records WHERE event_type = 'authority.emergency.work-held' ORDER BY ordinal",
+      "SELECT evidence_json FROM stendar_audit_records WHERE event_type = 'authority.emergency.cancellation-completed' ORDER BY ordinal",
     )
   ).map((row) => auditEvidence(row));
 
@@ -652,8 +652,8 @@ describe('emergency stop transition', () => {
         authoritySource: 'emergency_grant',
         stendarAttribution: { actorId: 'human-1', subjectCredentialIds: [] },
       });
-      expect(await heldCounts(harness)).toMatchObject([
-        { restrictionId: result.restriction.id, scopeKey: 'global', unstartedActionCount: 2 },
+      expect(await completions(harness)).toMatchObject([
+        { restrictionId: result.restriction.id, scopeKey: 'global', cancelledActionCount: 2 },
       ]);
       expect(await endedAudits(harness)).toStrictEqual(
         expectedIds.map((actionId) => ({
@@ -708,7 +708,7 @@ describe('emergency stop transition', () => {
         await snapshot(executing.record.id),
         await snapshot(reconciling.record.id),
       ]).toStrictEqual(before);
-      expect(await heldCounts(harness)).toMatchObject([{ unstartedActionCount: 0 }]);
+      expect(await completions(harness)).toMatchObject([{ cancelledActionCount: 0 }]);
     });
   });
 
@@ -1470,22 +1470,23 @@ describe('work held by a stop', () => {
     return { ...dependencies(harness), resource };
   };
 
-  const interruptedStop = async (harness: FinancialHarness) => {
+  const interruptedStop = async (
+    harness: FinancialHarness,
+    input = stopInput(human, globalScope, 'stop-key-1'),
+  ) => {
     const stopped = await Effect.runPromise(
-      makeEmergencyStop(withWrites(harness, 1)).emergencyStop(
-        stopInput(human, globalScope, 'stop-key-1'),
-      ),
+      makeEmergencyStop(withWrites(harness, 1)).emergencyStop(input),
     );
     if (stopped.kind !== 'stopped') throw new Error(`expected a stop ${stopped.kind}`);
     return stopped;
   };
 
-  const resumeAll = (harness: FinancialHarness, over = dependencies(harness)) =>
+  const resumeWith = (over: ReturnType<typeof dependencies>, scope: EmergencyScope) =>
     Effect.runPromise(
       Effect.result(
         makeFinancialAuthorityPrograms(over).resumeScope({
           principal: human,
-          scope: globalScope,
+          scope,
           idempotencyKey: 'resume-key-1',
           callerRequestId: 'caller-resume-key-1',
           operationContractDigest,
@@ -1493,6 +1494,8 @@ describe('work held by a stop', () => {
         }),
       ),
     );
+
+  const resumeAll = (harness: FinancialHarness) => resumeWith(dependencies(harness), globalScope);
 
   const activeScopes = async (harness: FinancialHarness) =>
     (
@@ -1518,8 +1521,8 @@ describe('work held by a stop', () => {
         const { restrictionId } = z
           .object({ restrictionId: z.string() })
           .parse(auditEvidence(stops[0]));
-        expect(await heldCounts(harness)).toMatchObject([
-          { restrictionId, unstartedActionCount: 1_000 },
+        expect(await completions(harness)).toMatchObject([
+          { restrictionId, cancelledActionCount: 1_000 },
         ]);
         expect(await endedAudits(harness)).toMatchObject(
           waiting.map((action) => ({ actionId: action.record.id, restrictionId })),
@@ -1602,10 +1605,7 @@ describe('work held by a stop', () => {
       ]);
       expect(await activeScopes(harness)).toStrictEqual(['global', 'self:agent:agent-1']);
       expect(await stopAudits(harness)).toHaveLength(2);
-      expect(await heldCounts(harness)).toMatchObject([
-        { unstartedActionCount: null },
-        { unstartedActionCount: null },
-      ]);
+      expect(await completions(harness)).toStrictEqual([]);
       expect(await resumeAll(harness)).toMatchObject({
         _tag: 'Success',
         success: { kind: 'work_held', scopeKey: 'global', unstartedActionIds: null },
@@ -1674,7 +1674,7 @@ describe('work held by a stop', () => {
       });
       expect(await activeScopes(harness)).toStrictEqual(['global']);
       expect(await stopAudits(harness)).toHaveLength(1);
-      expect(await heldCounts(harness)).toMatchObject([{ unstartedActionCount: null }]);
+      expect(await completions(harness)).toStrictEqual([]);
     });
   });
 
@@ -1737,15 +1737,6 @@ describe('work held by a stop', () => {
         });
       },
     ],
-    [
-      'a resume, before it lifts the stop',
-      async (harness: FinancialHarness) => {
-        expect(await resumeAll(harness)).toMatchObject({
-          _tag: 'Success',
-          success: { kind: 'resumed' },
-        });
-      },
-    ],
   ])('finishes interrupted cancellations with %s', async (_name, finish) => {
     await withWaitingWork(120, async (harness, waiting) => {
       const stopped = await interruptedStop(harness);
@@ -1767,7 +1758,9 @@ describe('work held by a stop', () => {
   it('refuses a resume by someone without resume authority before it names held work', async () => {
     await withFinancialDatabase(async (harness) => {
       await grantHumanStop(harness, globalScope);
+      const fence = await startWorker(harness);
       const damaged = await scheduledAction(harness, await createStandingGrant(harness));
+      await claimScheduled(harness, fence, damaged);
       await harness.execute(
         "UPDATE stendar_authority_reservations SET created_at = 'unreadable' WHERE action_id = ?",
         [damaged.record.id],
@@ -1781,11 +1774,15 @@ describe('work held by a stop', () => {
     });
   });
 
-  it('holds an action whose connector cannot be read under a stop of any connector', async () => {
+  it.each([
+    ['is missing', "json_remove(effect_facts_json, '$.bindingId')"],
+    ['is empty', "json_set(effect_facts_json, '$.bindingId', '')"],
+    ['is not text', "json_set(effect_facts_json, '$.bindingId', 7)"],
+  ])('holds an action whose connector %s under a stop of any connector', async (_name, facts) => {
     await withWaitingWork(2, async (harness, waiting) => {
       const unreadable = String(waiting[0]?.record.id);
       await harness.execute(
-        "UPDATE stendar_actions_plans SET effect_facts_json = json_remove(effect_facts_json, '$.bindingId') WHERE id = ?",
+        `UPDATE stendar_actions_plans SET effect_facts_json = ${facts} WHERE id = ?`,
         [String(waiting[0]?.record.planId)],
       );
 
@@ -1796,6 +1793,151 @@ describe('work held by a stop', () => {
 
       expect(stopped).toMatchObject({ cancelledActionIds: [unreadable] });
       expect(await actionStates(harness)).toStrictEqual(['cancelled', 'awaiting_approval']);
+    });
+  });
+
+  it.each([
+    ['a new stop by a human', human, globalScope, 'stop-key-2'],
+    ['the same stop by a human sent again', human, globalScope, 'stop-key-1'],
+    ['a new stop by an agent', agent, selfScope('agent-1'), 'stop-key-2'],
+    ['the same stop by an agent sent again', agent, selfScope('agent-1'), 'stop-key-1'],
+  ])('keeps %s in force when it follows a resume', async (_name, by, scope, key) => {
+    await withWaitingWork(120, async (harness) => {
+      await interruptedStop(harness, stopInput(by, scope, 'stop-key-1'));
+
+      const resumed = resumeWith(dependencies(harness), scope);
+      const stopped = stop(harness, stopInput(by, scope, key));
+      await resumed;
+
+      expect(await stopped).toMatchObject({ kind: 'stopped', cancellationComplete: true });
+      expect(await activeScopes(harness)).toHaveLength(1);
+    });
+  });
+
+  it('refuses a resume while work waits, ends none of it, and lifts the stop once a pass has', async () => {
+    await withWaitingWork(120, async (harness, waiting) => {
+      await interruptedStop(harness);
+
+      expect(await resumeAll(harness)).toMatchObject({
+        success: {
+          kind: 'work_held',
+          unstartedActionIds: waiting.map((action) => action.record.id),
+        },
+      });
+      expect(await activeScopes(harness)).toStrictEqual(['global']);
+      expect(new Set(await actionStates(harness))).toStrictEqual(new Set(['awaiting_approval']));
+
+      await Effect.runPromise(makeExpiry(dependencies(harness)).expireOnce());
+      expect(await resumeAll(harness)).toMatchObject({ success: { kind: 'resumed' } });
+      expect(await activeScopes(harness)).toStrictEqual([]);
+    });
+  });
+
+  it('refuses a resume and keeps the stop when the waiting work cannot be read as it would lift', async () => {
+    await withWaitingWork(1, async (harness) => {
+      await stop(harness, stopInput(human, globalScope, 'stop-key-1'));
+      let lifting = false;
+      const resource: FinancialHarness['resource'] = {
+        ...harness.resource,
+        write: (operation) => {
+          lifting = true;
+          return harness.resource.write(operation);
+        },
+      };
+      const access: FinancialHarness['access'] = {
+        ...harness.access,
+        queryRows: (context, sql, parameters) => {
+          if (lifting && sql.includes('LEFT JOIN')) throw storageFailure();
+          return harness.access.queryRows(context, sql, parameters);
+        },
+      };
+
+      expect(
+        await resumeWith({ ...dependencies(harness), resource, access }, globalScope),
+      ).toMatchObject({
+        success: { kind: 'work_held', scopeKey: 'global', unstartedActionIds: null },
+      });
+      expect(await activeScopes(harness)).toStrictEqual(['global']);
+    });
+  });
+
+  it('answers each of two stops with the actions whose audit records name it', async () => {
+    await withWaitingWork(120, async (harness, waiting) => {
+      const stops = await Promise.all([
+        stop(harness, stopInput(human, globalScope, 'stop-key-1')),
+        stop(harness, stopInput(human, { kind: 'connector', bindingId: venueA }, 'stop-key-2')),
+      ]);
+
+      const ended = z
+        .array(z.object({ actionId: z.string(), restrictionId: z.string() }))
+        .parse(await endedAudits(harness));
+      expect(ended).toHaveLength(waiting.length);
+      for (const stopped of stops) {
+        if (stopped.kind !== 'stopped') throw new Error(`expected a stop ${stopped.kind}`);
+        const named = ended
+          .filter((record) => record.restrictionId === stopped.restriction.id)
+          .map((record) => record.actionId);
+        expect(stopped.cancelledActionIds).toStrictEqual(named);
+        expect(named.length).toBeGreaterThan(0);
+      }
+      expect(await completions(harness)).toHaveLength(2);
+    });
+  });
+
+  it('records the end of the cancelling in the next pass when the stop could not, once', async () => {
+    await withWaitingWork(120, async (harness) => {
+      const stopped = await Effect.runPromise(
+        makeEmergencyStop(withWrites(harness, 4)).emergencyStop(
+          stopInput(human, globalScope, 'stop-key-1'),
+        ),
+      );
+      expect(stopped).toMatchObject({ cancellationComplete: true });
+      expect(await completions(harness)).toStrictEqual([]);
+      await resumeAll(harness);
+
+      for (const restart of [
+        makeExpiry(dependencies(harness)),
+        makeExpiry(dependencies(harness)),
+      ]) {
+        await Effect.runPromise(restart.expireOnce());
+        await Effect.runPromise(restart.expireOnce());
+      }
+
+      expect(await completions(harness)).toMatchObject([
+        { scopeKey: 'global', cancelledActionCount: 120 },
+      ]);
+    });
+  });
+
+  it('records no end for a stop from before ends were recorded', async () => {
+    await withWaitingWork(1, async (harness) => {
+      await interruptedStop(harness);
+      await harness.execute(
+        "UPDATE stendar_audit_records SET id = 'aud_1' WHERE event_type = 'authority.emergency.stopped'",
+      );
+
+      await Effect.runPromise(makeExpiry(dependencies(harness)).expireOnce());
+
+      expect(await actionStates(harness)).toStrictEqual(['cancelled']);
+      expect(await completions(harness)).toStrictEqual([]);
+    });
+  });
+
+  it('holds a resume back for an action whose state cannot be read', async () => {
+    await withWaitingWork(2, async (harness, waiting) => {
+      const unreadable = String(waiting[0]?.record.id);
+      await harness.execute('PRAGMA ignore_check_constraints = ON');
+      await harness.execute("UPDATE stendar_actions_records SET state = 'unknown' WHERE id = ?", [
+        unreadable,
+      ]);
+
+      expect(await stop(harness, stopInput(human, globalScope, 'stop-key-1'))).toMatchObject({
+        cancelledActionIds: [String(waiting[1]?.record.id)],
+        cancellationComplete: false,
+      });
+      expect(await resumeAll(harness)).toMatchObject({
+        success: { kind: 'work_held', unstartedActionIds: [unreadable] },
+      });
     });
   });
 
@@ -1830,6 +1972,7 @@ describe('work held by a stop', () => {
       );
       expect(second).toMatchObject({ kind: 'stopped', cancellationComplete: false });
 
+      await Effect.runPromise(makeExpiry(dependencies(harness)).expireOnce());
       expect(await resumeAll(harness)).toMatchObject({ success: { kind: 'resumed' } });
 
       expect(await activeScopes(harness)).toStrictEqual([`connector:${venueA}`]);

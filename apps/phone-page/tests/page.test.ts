@@ -965,7 +965,7 @@ describe('the phone page in headless Chrome', () => {
     await harness.page.click('#ask-stop');
     await harness.page.click('#stop');
     await harness.page.waitForText(
-      'Stendar is stopped. No action that was waiting can start. No action was cancelled.',
+      'Stendar is stopped. No action that was waiting can start. It has recorded no cancelled action yet.',
     );
 
     expect(harness.stendar.stops()).toBe(1);

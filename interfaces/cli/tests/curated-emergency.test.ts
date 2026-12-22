@@ -516,7 +516,7 @@ describe('stendar emergency stop and resume durability', () => {
       expect(result.exitCode).toBe(2);
       expect(JSON.parse(result.stdout)).toEqual(failureEnvelope(held));
       expect(result.stderr).toBe(
-        `The stop at scope global is still in force, because Stendar could not cancel all the work it holds. None of that work can start. ${inTheWay} Run the resume again to retry.\n`,
+        `The stop at scope global is still in force, because Stendar has not yet ended all the work it holds. None of that work can start. ${inTheWay} Run the resume again to retry.\n`,
       );
     },
   );

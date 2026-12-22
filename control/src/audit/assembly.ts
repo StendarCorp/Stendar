@@ -1036,6 +1036,13 @@ export const makeAuditPersistence = ({
   };
 };
 
+const evidencePath = (field: string): string => {
+  if (!/^[a-zA-Z]+$/u.test(field)) {
+    throw new TypeError('evidence field must be a plain field name');
+  }
+  return `$.${field}`;
+};
+
 export const auditRecordNames = (
   context: TransactionContext,
   input: {
@@ -1045,17 +1052,49 @@ export const auditRecordNames = (
     readonly value: string;
   },
 ): boolean => {
-  if (!/^[a-zA-Z]+$/u.test(input.evidenceField)) {
-    throw new TypeError('evidence field must be a plain field name');
-  }
   return (
     input.access.queryRows(
       context,
-      `SELECT 1 AS found FROM stendar_audit_records WHERE event_type = ? AND json_extract(evidence_json, '$.${input.evidenceField}') = ? LIMIT 1`,
+      `SELECT 1 AS found FROM stendar_audit_records WHERE event_type = ? AND json_extract(evidence_json, '${evidencePath(input.evidenceField)}') = ? LIMIT 1`,
       [input.eventType, input.value],
     ).length > 0
   );
 };
+
+export const readAuditPosition = (
+  context: TransactionContext,
+  input: { readonly access: AuditPersistenceAccess; readonly id: string },
+): Pick<AuditRecord, 'ordinal' | 'scope'> | null => {
+  const row = input.access.queryRows(
+    context,
+    'SELECT ordinal, scope FROM stendar_audit_records WHERE id = ?',
+    [input.id],
+  )[0];
+  if (row === undefined) return null;
+  if (!Number.isSafeInteger(row.ordinal)) throw new TypeError('invalid audit ordinal');
+  return { ordinal: Number(row.ordinal), scope: rowString(row.scope, 'scope') };
+};
+
+export const listAuditEvidence = (
+  context: TransactionContext,
+  input: {
+    readonly access: AuditPersistenceAccess;
+    readonly eventType: string;
+    readonly afterOrdinal: number;
+    readonly where: { readonly field: string; readonly value: string };
+    readonly field: string;
+  },
+): readonly string[] =>
+  input.access
+    .queryRows(
+      context,
+      `SELECT json_extract(evidence_json, '${evidencePath(input.field)}') AS value FROM stendar_audit_records WHERE ordinal > ? AND event_type = ? AND json_extract(evidence_json, '${evidencePath(input.where.field)}') = ? ORDER BY ordinal`,
+      [input.afterOrdinal, input.eventType, input.where.value],
+    )
+    .map((row) => {
+      if (typeof row.value !== 'string') throw new AuditInputError({ field: 'evidence' });
+      return row.value;
+    });
 
 export const appendAuditRecord = (
   context: TransactionContext,

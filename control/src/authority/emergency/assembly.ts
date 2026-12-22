@@ -205,7 +205,7 @@ export type EmergencyResumeResult =
   | {
       readonly kind: 'work_held';
       readonly scopeKey: string;
-      readonly unstartedActionIds: readonly string[] | null;
+      readonly unstartedActionIds: readonly string[];
     }
   | { readonly kind: 'not_stopped' }
   | { readonly kind: 'idempotency_conflict' }
@@ -900,7 +900,7 @@ export const resumeScope = (
     readonly idempotency: EmergencyIdempotency;
     readonly recordedAt: string;
     readonly appendAudit: (context: TransactionContext, record: EmergencyResumeAuditRecord) => void;
-    readonly readUnstarted: () => readonly string[] | null;
+    readonly readUnstarted: () => readonly string[];
   },
 ): EmergencyResumeResult => {
   const { access, principal, scope, idempotency } = input;
@@ -936,7 +936,7 @@ export const resumeScope = (
     return { kind: 'not_stopped' };
   }
   const unstartedActionIds = input.readUnstarted();
-  if (unstartedActionIds === null || unstartedActionIds.length > 0) {
+  if (unstartedActionIds.length > 0) {
     return { kind: 'work_held', scopeKey, unstartedActionIds };
   }
   const restriction: EmergencyResumeEvent = {
@@ -1031,6 +1031,18 @@ export const listActiveRestrictions = (
     input.access.queryRows(
       context,
       `SELECT ${eventColumns} FROM ${restrictionsTable} AS latest WHERE latest.event = 'stop' AND latest.sequence = (SELECT max(sequence) FROM ${restrictionsTable} WHERE scope_key = latest.scope_key) ORDER BY latest.sequence`,
+    ),
+  );
+
+export const listStopsAfter = (
+  context: TransactionContext,
+  input: { readonly access: EmergencyPersistenceAccess; readonly sequence: number },
+): readonly EmergencyRestriction[] =>
+  restrictions(
+    input.access.queryRows(
+      context,
+      `SELECT ${eventColumns} FROM ${restrictionsTable} WHERE event = 'stop' AND sequence > ? ORDER BY sequence`,
+      [input.sequence],
     ),
   );
 
