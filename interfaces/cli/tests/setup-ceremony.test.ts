@@ -4857,6 +4857,43 @@ describe('setup custody and the unlock passphrase', () => {
     }
   }, 180_000);
 
+  it('leaves the typing waiting at a terminal that an earlier setup in the same process read, when this setup took both passphrases from descriptors, so a later read still finds it', async () => {
+    const paths = await layout();
+    const stdin = new AnsweringTerminal([unlockPassphrase, unlockPassphrase]);
+    const setup = async (unlock: readonly string[]) =>
+      run(
+        [
+          'setup',
+          '--route',
+          'global',
+          '--recovery-codes',
+          'decline',
+          '--automation',
+          ...unlock,
+          '--secret-fd',
+          await descriptorFor(paths.root, 'equal.passphrase', unlockPassphrase),
+        ],
+        { env: paths.env, stdin, stdinIsTTY: true },
+      );
+    try {
+      const typed = await setup([]);
+      expect(typed.err).toContain('The unlock passphrase must differ from the login passphrase.');
+      const rawModes = vi.spyOn(stdin, 'setRawMode');
+      stdin.push(Buffer.from(`${typedAfterAnAnswer}\r`));
+
+      const supplied = await setup(['--unlock-secret-fd', unlockFd()]);
+
+      expect(supplied.code, supplied.err).toBe(2);
+      expect(supplied.err).toContain(
+        'The unlock passphrase must differ from the login passphrase.',
+      );
+      expect(rawModes).not.toHaveBeenCalled();
+      expect(leftUnread(stdin)).toBe(`${typedAfterAnAnswer}\r`);
+    } finally {
+      await release(paths);
+    }
+  }, 180_000);
+
   it('refuses an equal passphrase on a first setup before it starts a daemon, so a retry with the same passphrase is refused again and a new unlock passphrase enrolls', async () => {
     const paths = await layout();
     try {
