@@ -337,9 +337,6 @@ jobs:
       - name: Test the lockfile overrides and remediated release floors
         run: corepack pnpm exec vitest run --config tests/integration/vitest.config.ts tests/integration/pnpm-lockfile-overrides.test.ts
 
-      - name: Test that each package declares the built packages it reads
-        run: corepack pnpm exec vitest run --config tests/integration/vitest.config.ts tests/integration/workspace-dependencies.test.ts
-
       - name: Scan the repository for supply-chain IOCs
         run: corepack pnpm security:ioc
 
@@ -357,6 +354,9 @@ jobs:
           CI_AFFECTED: ${{ steps.scope.outputs.affected }}
           CI_PACKAGES: ${{ steps.scope.outputs.packages }}
         run: node scripts/ci/select-scope.ts --turbo typecheck
+
+      - name: Check that each typecheck waits for the builds it reads
+        run: corepack pnpm check:build-order
 
       - name: Test the Doctor and MCP documentation against the workspace
         run: |

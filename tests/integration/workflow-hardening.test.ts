@@ -658,16 +658,16 @@ describe('workflow security and required CI contracts', () => {
     );
   });
 
-  it('tests the declared build order in the fast lane for every pull request, whichever packages it changes', () => {
+  it('checks the build order after the typecheck of every pull request, whichever packages it changes', () => {
     const jobs = parsedWorkflow('ci.yml').jobs['pull-request-static'];
-    const step = jobSteps('pull-request-static').find(({ run }) =>
-      run?.includes('workspace-dependencies'),
-    );
+    const steps = jobSteps('pull-request-static');
+    const step = steps.findIndex(({ run }) => run?.includes('check:build-order'));
 
-    expect(step).toEqual({
-      name: 'Test that each package declares the built packages it reads',
-      run: 'corepack pnpm exec vitest run --config tests/integration/vitest.config.ts tests/integration/workspace-dependencies.test.ts',
+    expect(steps[step]).toEqual({
+      name: 'Check that each typecheck waits for the builds it reads',
+      run: 'corepack pnpm check:build-order',
     });
+    expect(steps[step - 1]?.run).toBe('node scripts/ci/select-scope.ts --turbo typecheck');
     expect(jobs?.if).toBe(
       "github.event_name == 'pull_request' || github.event_name == 'merge_group'",
     );
