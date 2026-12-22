@@ -23,7 +23,7 @@ Setup enrolls you as the human who decides. You prove that you are that human wi
 
 An AI client is the program you work in, such as Claude Code, Codex CLI, Cursor, Claude Desktop, or the ChatGPT desktop app. The agent is the model working inside it on your behalf.
 
-`stendar mcp setup <client>` gives the client an agent credential. The credential is a secret in an owner-only file on your computer. The daemon ties it to the agent and to the scopes the agent holds, such as planning and proposing orders. The client's configuration names the credential and never holds the secret. The agent never needs your exchange key or either passphrase. [Connect an AI client](/guides/mcp/) covers each client.
+`stendar mcp setup CLIENT` gives the client an agent credential. The credential is a secret in an owner-only file on your computer. The daemon ties it to the agent and to the scopes the agent holds, such as planning and proposing orders. The client's configuration names the credential and never holds the secret. The agent never needs your exchange key or either passphrase. [Connect an AI client](/guides/mcp/) covers each client.
 
 ### The MCP server and its tools
 

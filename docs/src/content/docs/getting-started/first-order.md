@@ -24,7 +24,12 @@ The agent needs two identifiers from you. Run these commands at your terminal:
 
 ```bash
 stendar connections list
-stendar books balances --connection <connection-id>
+```
+
+Syntax:
+
+```bash
+stendar books balances --connection CONNECTION_ID
 ```
 
 `stendar connections list` shows each connection with its ID, which starts with `con_`. `stendar books balances` shows the portfolio's balances. Each row names the books account, in the form `coinbase:live:<portfolio-uuid>`, and the available amount of each asset. Check that the USD or USDC balance covers the order and its fee.
@@ -33,8 +38,10 @@ stendar books balances --connection <connection-id>
 
 Turn on live trading for BTC-USD market orders only, with small limits:
 
+Syntax:
+
 ```bash
-stendar capability-controls enable-live <connection-id> \
+stendar capability-controls enable-live CONNECTION_ID \
   --order-types market \
   --instruments BTC-USD \
   --per-order 25 \
@@ -90,7 +97,7 @@ When the preview matches what you asked for, tell the agent to propose the plan.
 Under the default policy, the action waits for you as `awaiting_approval`. The result's `next` field carries this guidance, with the real action ID:
 
 ```text
-A human decides with `stendar proposals decide <action-id>`, or in a messaging channel if one offers this decision.
+A human decides with `stendar proposals decide ACTION_ID`, or in a messaging channel if one offers this decision.
 ```
 
 If `next` names `stendar proposals retry-routing` instead, no approval route assigns the proposal to you. Run `stendar routes set global --primary self`, then the `retry-routing` command that `next` names.
@@ -103,7 +110,12 @@ List what waits for you, then approve the order by its action ID:
 
 ```bash
 stendar proposals list
-stendar proposals decide <action-id> --approve
+```
+
+Syntax:
+
+```bash
+stendar proposals decide ACTION_ID --approve
 ```
 
 The command asks `Login passphrase: `. It then shows the proposed action:
@@ -114,7 +126,7 @@ The command asks `Login passphrase: `. It then shows the proposed action:
 
 When the terms do not fit on one screen, the command asks `Press Enter to see more of the proposal, or type no to stop: `. Press Enter to read on. Check that the quantity, the worst price, and the worst-case notional match the plan you saw. The command then asks `Approve this proposal? Type yes to continue: `. Type `yes`.
 
-The command prints a result whose `kind` is `decided`. To refuse the order instead, run `stendar proposals decide <action-id> --reject`.
+The command prints a result whose `kind` is `decided`. To refuse the order instead, run `stendar proposals decide ACTION_ID --reject`.
 
 Approve before the plan expires. An approval never extends the plan.
 
@@ -122,8 +134,10 @@ Approve before the plan expires. An approval never extends the plan.
 
 The daemon checks the capability controls again and reserves the worst-case notional against your limits. It then asks Coinbase for the price, and for the fee rate when the plan names one. If the order no longer fits a bound you approved, such as your worst price, the fee limit, or the worst-case total, the daemon does not send the order. Otherwise it records a submission attempt, moves the action from `scheduled` to `executing`, and then sends one market order to Coinbase. If Coinbase does not answer the price or fee request, the action stays `scheduled` and the daemon asks again. Read the action:
 
+Syntax:
+
 ```bash
-stendar actions show <action-id>
+stendar actions show ACTION_ID
 ```
 
 The result shows the action's `state`, its `terminalCause`, and its `attempts`. Stendar records a submission attempt before it sends an order, so an empty `attempts` list means Stendar sent nothing to Coinbase. A recorded attempt means only that Stendar may have sent the order. [What an order's record proves](/guides/live-controls/#what-an-orders-record-proves) says what each state shows.
@@ -155,9 +169,11 @@ stendar books fees
 
 The books show the order, each fill with its quantity and price, and each fee. Stendar reads balances right after you connect an account, after each daemon start, and when you run `stendar connections refresh`. Refresh before you read the new balance:
 
+Syntax:
+
 ```bash
-stendar connections refresh <connection-id>
-stendar books balances --connection <connection-id>
+stendar connections refresh CONNECTION_ID
+stendar books balances --connection CONNECTION_ID
 ```
 
 ## 8) Check the audit record

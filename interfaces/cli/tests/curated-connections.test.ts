@@ -80,7 +80,7 @@ const keyCanTransferLine =
 const keyTransferUnknownLine =
   "Coinbase did not report whether this key can move funds out of Coinbase. Check the key's permissions in your Coinbase Developer Platform settings. A view-and-trade key limits exposure.";
 const transferRefusalLine = (id: string, name: string) =>
-  `This key can move funds out of Coinbase, so Stendar did not connect it. The request stays pending. Connect a view-and-trade key with: stendar connections fulfill ${id} --key-name <key name> ${descriptorAdvice}. To connect this key anyway, run: stendar connections fulfill ${id} --key-name ${name} ${descriptorAdvice} --accept-withdrawal-risk`;
+  `This key can move funds out of Coinbase, so Stendar did not connect it. The request stays pending. Connect a view-and-trade key with: stendar connections fulfill ${id} --key-name KEY_NAME ${descriptorAdvice}. To connect this key anyway, run: stendar connections fulfill ${id} --key-name ${name} ${descriptorAdvice} --accept-withdrawal-risk`;
 const settlementUnknownLine =
   'Coinbase showed no USD or USDC account in this portfolio. Run the command again with --settlement-asset USD or --settlement-asset USDC.';
 const settlementNotice = 'Canadian Coinbase accounts settle USD markets in USDC.\n';
@@ -103,7 +103,7 @@ const connectionId = `con_${'c'.repeat(32)}`;
 const keyFd = 7;
 const loginFd = 3;
 const descriptorArgs = ['--key-fd', String(keyFd), '--secret-fd', String(loginFd)];
-const descriptorAdvice = '--key-fd <key fd> --secret-fd <passphrase fd>';
+const descriptorAdvice = '--key-fd KEY_FD --secret-fd PASSPHRASE_FD';
 
 const syntheticPem = (): string =>
   generateKeyPairSync('ec', { namedCurve: 'prime256v1' })
@@ -1812,7 +1812,7 @@ describe('stendar connections fulfill', () => {
     const advised = /To connect this key anyway, run: stendar (.+)$/mu.exec(refused.stderr)?.[1];
     const retried = await runOnKeyDescriptor(
       adviceWords(
-        advised?.replace('<key fd>', String(keyFd)).replace('<passphrase fd>', String(loginFd)),
+        advised?.replace('KEY_FD', String(keyFd)).replace('PASSPHRASE_FD', String(loginFd)),
       ),
       replacing('new_connection'),
       pem,
@@ -1842,7 +1842,7 @@ describe('stendar connections fulfill', () => {
     );
 
     expect(result.stderr).toContain(
-      `run: stendar connections fulfill ${requestId} --key-name <key name> ${descriptorAdvice} --accept-withdrawal-risk`,
+      `run: stendar connections fulfill ${requestId} --key-name KEY_NAME ${descriptorAdvice} --accept-withdrawal-risk`,
     );
   });
 
@@ -1859,7 +1859,7 @@ describe('stendar connections fulfill', () => {
     );
 
     expect(result.stderr).toContain(
-      `Retry with: stendar connections fulfill ${requestId} --key-name <key name> ${descriptorAdvice}`,
+      `Retry with: stendar connections fulfill ${requestId} --key-name KEY_NAME ${descriptorAdvice}`,
     );
     expect(result.stderr).not.toContain(name);
   });
@@ -1874,7 +1874,7 @@ describe('stendar connections fulfill', () => {
     );
 
     expect(result.stderr).toContain(
-      `Connect a view-and-trade key with: stendar connections fulfill ${requestId} --key-name <key name> --settlement-asset USDC ${descriptorAdvice}.`,
+      `Connect a view-and-trade key with: stendar connections fulfill ${requestId} --key-name KEY_NAME --settlement-asset USDC ${descriptorAdvice}.`,
     );
   });
 
@@ -2367,7 +2367,7 @@ describe('stendar connections piped key', () => {
       'stdin fails after one chunk',
       () => [Buffer.from(randomBytes(32).toString('hex'))],
       'fail',
-      'The private key could not be read. Pass the private key with --key-fd <fd>.',
+      'The private key could not be read. Pass the private key with --key-fd KEY_FD.',
     ],
   ] as const)(
     'refuses the key when %s, sends no fulfillment, zeroes every stdin chunk, and leaves no copy of it',
@@ -2426,7 +2426,7 @@ describe('stendar connections command recognition', () => {
       keyFd: undefined,
       loginFromDescriptor: true,
       acceptWithdrawalRisk: false,
-      inputArguments: ['--secret-fd', '<passphrase fd>'],
+      inputArguments: ['--secret-fd', 'PASSPHRASE_FD'],
     } as const;
     const connectionsCommands: readonly ConnectionsCommand[] = [
       { kind: 'connections-add', label: undefined, rail: 'live_rail', key },
@@ -2938,7 +2938,7 @@ describe('stendar connections terminal failures', () => {
 
     expect(result.exitCode).toBe(2);
     expect(result.stderr).toContain(
-      'A protected terminal is required. Pass the private key with --key-fd <fd>.',
+      'A protected terminal is required. Pass the private key with --key-fd KEY_FD.',
     );
     expect(result.stderr).not.toContain(keyPrompt);
     expect(terminal.reads).toBe(0);
@@ -3070,7 +3070,7 @@ describe('stendar connections interrupted piped key read', () => {
             keyFd: undefined,
             loginFromDescriptor: true,
             acceptWithdrawalRisk: false,
-            inputArguments: ['--secret-fd', '<passphrase fd>'],
+            inputArguments: ['--secret-fd', 'PASSPHRASE_FD'],
           },
         },
         {

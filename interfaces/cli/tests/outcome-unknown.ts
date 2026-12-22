@@ -69,7 +69,7 @@ const notShownYet = (record: string, attempt: string): string =>
 
 export const lostRequest = (issuesCredential = false): NextStep =>
   told(
-    `${issuesCredential ? 'This command sent no accept, so it issued no credential. ' : ''}It may have created a request that does not show yet. Check with: stendar requests list. If it shows a pending request for this change, accept or reject that request with: stendar requests decide <request-id> --accept or --reject, and accept only one request for the same change. Do not run the command again while this one may still complete: that creates a second request, and accepting both makes the change twice. ${notShownYet('request', 'request')}`,
+    `${issuesCredential ? 'This command sent no accept, so it issued no credential. ' : ''}It may have created a request that does not show yet. Check with: stendar requests list. If it shows a pending request for this change, accept or reject that request with: stendar requests decide REQUEST_ID --accept or --reject, and accept only one request for the same change. Do not run the command again while this one may still complete: that creates a second request, and accepting both makes the change twice. ${notShownYet('request', 'request')}`,
   );
 
 export const lostAction: NextStep = told(
@@ -77,7 +77,7 @@ export const lostAction: NextStep = told(
 );
 
 export const lostEnrollment: NextStep = told(
-  `It may have created an enrollment request that does not show yet. Check with: stendar connections requests. If it shows a pending request that this command created just now, finish it with: stendar connections fulfill <request-id>. Do not run stendar connections add coinbase again while this one may still complete: that creates a second enrollment request. A request is fulfilled at most once. ${notShownYet('request', 'request')}`,
+  `It may have created an enrollment request that does not show yet. Check with: stendar connections requests. If it shows a pending request that this command created just now, finish it with: stendar connections fulfill REQUEST_ID. Do not run stendar connections add coinbase again while this one may still complete: that creates a second enrollment request. A request is fulfilled at most once. ${notShownYet('request', 'request')}`,
 );
 
 export const enrollmentRequest = (requestId: string, createdHere: boolean): NextStep =>
@@ -96,7 +96,7 @@ export const decideCreatedRequest = (requestId: string, also?: string): NextStep
   );
 
 export const credentialReceiptSteps = (requestId: string): string =>
-  `Read the exact ID of that credential with: stendar requests receipt ${requestId}. If it says issued, revoke that credential with: stendar credential revoke <credential-id>. While it says pending, revoke nothing.`;
+  `Read the exact ID of that credential with: stendar requests receipt ${requestId}. If it says issued, revoke that credential with: stendar credential revoke CREDENTIAL_ID. While it says pending, revoke nothing.`;
 
 export const credentialReceiptCheck = (requestId: string): string =>
   `If request ${requestId} issued a credential, this command did not print its secret, and that secret cannot be shown again. ${credentialReceiptSteps(requestId)}`;

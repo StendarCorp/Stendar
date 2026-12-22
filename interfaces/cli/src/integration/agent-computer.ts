@@ -49,7 +49,7 @@ export const agentComputerMarkerQuestion =
 
 export const agentComputerApprovalNotice = [
   'With the default policy, an eligible proposal waits for your approval unless a standing authorization covers it. Decide with stendar proposals decide at a terminal you control, such as during Grok Bot\u2019s Take control, or on Telegram. If you do not decide in time, it expires.',
-  'To approve on Telegram, run stendar messaging telegram connect next, then stendar messaging telegram decisions --mode approve-and-reject --cap <usd>.',
+  'To approve on Telegram, run stendar messaging telegram connect next, then stendar messaging telegram decisions --mode approve-and-reject --cap AMOUNT.',
 ].join('\n');
 
 export const agentComputerApproveWarning =

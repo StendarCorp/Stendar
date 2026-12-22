@@ -46,8 +46,8 @@ Follow these patterns:
 - `random`, as in the nightly run: a new seed each run, so the nightly run explores new inputs.
 - An integer: that seed.
 
-A failing property prints its seed, its path, and the shrunk counterexample. Replay it with that seed. The tests import the built package, so this command builds it first:
+A failing property prints its seed, its path, and the shrunk counterexample. Replay it with that seed, here `42`. The tests import the built package, so this command builds it first:
 
 ```bash
-STENDAR_PROPERTY_SEED=<seed> corepack pnpm turbo test --filter=@stendar/control
+STENDAR_PROPERTY_SEED=42 corepack pnpm turbo test --filter=@stendar/control
 ```

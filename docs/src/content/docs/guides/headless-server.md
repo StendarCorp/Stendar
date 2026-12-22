@@ -30,10 +30,11 @@ So on a VPS, you trust the hosting company with the exchange key and the Telegra
 
 ## Install and set up
 
-[Download and verify the Linux x64 tarball](/getting-started/#1-check-the-tarball), then unpack it on the server. From the directory that contains the unpacked release, run these commands with the version in your filename.
+[Download and verify the Linux x64 tarball](/getting-started/#1-check-the-tarball), then unpack it on the server. From the directory that contains the unpacked release, run these commands with `version` set to the version in your filename.
 
 ```sh
-sudo ./stendar-<version>/bin/stendar install --system
+version=0.1.0-beta.566
+sudo "./stendar-${version}/bin/stendar" install --system
 sudo stendar setup --system
 ```
 
@@ -55,21 +56,21 @@ Setup refuses, before it asks, when `/etc/credstore.encrypted/stendar.unlock-key
 Run human commands, such as `stendar proposals decide` and `stendar messaging telegram connect`, from your own account. Add it to the group once, then log in again. Doctor treats every member of the group as an agent account, so when your account is in `sudo`, `sudo stendar doctor` reports it as `agent_account_privileged`. That warning is about an agent that would run as your account.
 
 ```sh
-sudo usermod -aG stendar-clients <your-account>
+sudo usermod -aG stendar-clients "$USER"
 ```
 
 If you chose a passphrase at each start and the service is locked, run `sudo stendar daemon unlock` first. Then [connect Coinbase](/guides/coinbase/) from your own account and check the install with `sudo stendar doctor`. Check for the `system` profile and an active service. [Troubleshooting](/guides/troubleshooting/#install-profile) explains the rest of the report.
 
 ## Give each agent its own account
 
-Create an OS account for each agent, outside `sudo`, `wheel`, `adm`, `docker` and `lxd`, then issue its credential:
+Create an OS account for each agent, outside `sudo`, `wheel`, `adm`, `docker` and `lxd`, then issue its credential. This example creates the account `agent` and sets up Claude Code for it:
 
 ```sh
-sudo useradd --create-home --shell /bin/bash <agent-user>
-sudo stendar mcp setup <client> --for-user <agent-user>
+sudo useradd --create-home --shell /bin/bash agent
+sudo stendar mcp setup claude-code --for-user agent
 ```
 
-`<client>` is `claude-code`, `codex`, `claude-desktop`, or `cursor`. Setup adds the account to `stendar-clients` and writes the credential into that account's home, readable by the account alone. The daemon binds the credential to the account and refuses it from any other. Setup always refuses root and the `stendar` account. It refuses an account in one of those groups, since an agent running as it can become root and read custody, unless you add `--accept-privileged-account`.
+For another client, name `codex`, `claude-desktop`, or `cursor`. Setup adds the account to `stendar-clients` and writes the credential into that account's home, readable by the account alone. The daemon binds the credential to the account and refuses it from any other. Setup always refuses root and the `stendar` account. It refuses an account in one of those groups, since an agent running as it can become root and read custody, unless you add `--accept-privileged-account`.
 
 Setup then asks whether a person watches the client and answers its approval cards. Answer for each agent:
 
@@ -82,20 +83,20 @@ For a hosted agent that connects to MCP by URL, follow [Remote agents](/guides/r
 
 ## Approve from a computer you watch, over SSH
 
-An app on your own computer can start Stendar's MCP server on the server over SSH. MCP passes through SSH unchanged, so the approval card appears on your screen. Run setup with `--ssh`, naming the agent's account and the server:
+An app on your own computer can start Stendar's MCP server on the server over SSH. MCP passes through SSH unchanged, so the approval card appears on your screen. Run setup with `--ssh`, naming the agent's account and the server, here `agent` and `vps.example.com`:
 
 ```sh
-sudo stendar mcp setup claude-code --for-user <agent-user> --watched --ssh <agent-user>@<host>
+sudo stendar mcp setup claude-code --for-user agent --watched --ssh agent@vps.example.com
 ```
 
-It prints the client entries for your computer, which run `ssh -T <agent-user>@<host> /usr/local/bin/stendar-mcp-stdio --credential <name>`, and one line for `authorized_keys`:
+It prints the client entries for your computer, which run `ssh -T agent@vps.example.com /usr/local/bin/stendar-mcp-stdio --credential claude-code`, and one line for `authorized_keys`:
 
 ```text
-restrict,command="/usr/local/bin/stendar-mcp-stdio --credential <name>" <public key>
+restrict,command="/usr/local/bin/stendar-mcp-stdio --credential claude-code" PUBLIC_KEY
 ```
 
-1. On your computer, make an SSH key for this agent, such as `ssh-keygen -t ed25519 -f ~/.ssh/stendar-<agent-user>`. If it is not your default key, add a `Host <host>` block with `IdentityFile ~/.ssh/stendar-<agent-user>` to `~/.ssh/config`, so the printed entry finds it.
-2. On the server, put the printed line in `/home/<agent-user>/.ssh/authorized_keys`, with the contents of the `.pub` file in place of `<public key>`. Keep the `.ssh` directory owned by the agent's account with mode `0700`, and the file with mode `0600`, since sshd ignores a key file that others can write. Keep the account's login shell, because sshd runs the forced command through it.
+1. On your computer, make an SSH key for this agent, such as `ssh-keygen -t ed25519 -f ~/.ssh/stendar-agent`. If it is not your default key, add a `Host vps.example.com` block with `IdentityFile ~/.ssh/stendar-agent` to `~/.ssh/config`, so the printed entry finds it.
+2. On the server, put the printed line in `/home/agent/.ssh/authorized_keys`, with the contents of the `.pub` file in place of `PUBLIC_KEY`. Keep the `.ssh` directory owned by the agent's account with mode `0700`, and the file with mode `0600`, since sshd ignores a key file that others can write. Keep the account's login shell, because sshd runs the forced command through it.
 3. On your computer, add the printed entry to the app. For Claude Code, run the printed `claude mcp add` command, then check that `claude mcp list` lists `stendar`.
 
 `restrict` turns off forwarding and the terminal for this key, and `command` runs the MCP server whatever command the client sends, as [sshd(8)](https://man.openbsd.org/sshd.8#AUTHORIZED_KEYS_FILE_FORMAT) describes under AUTHORIZED_KEYS FILE FORMAT. The key can start Stendar's server and nothing else. Stendar edits no app file and no SSH file.
@@ -110,10 +111,15 @@ An unattended agent gets no approval card. When a proposal needs your decision, 
 
 ```sh
 stendar messaging telegram connect
-stendar messaging telegram decisions --mode approve-and-reject --cap <usd>
 ```
 
-[Telegram decisions](/guides/telegram-decisions/) explains each step and the weakness of a tap. Telegram adds protection only while it is not signed in on the server, so keep it on your phone. To decide a proposal that is waiting for you, run `stendar proposals decide <action-id>` in an interactive SSH session.
+Syntax:
+
+```sh
+stendar messaging telegram decisions --mode approve-and-reject --cap AMOUNT
+```
+
+[Telegram decisions](/guides/telegram-decisions/) explains each step and the weakness of a tap. Telegram adds protection only while it is not signed in on the server, so keep it on your phone. To decide a proposal that is waiting for you, run `stendar proposals decide ACTION_ID` in an interactive SSH session.
 
 Setup and `stendar doctor` warn when you have no place to decide away from the terminal. You can still decide from the server's terminal over SSH. A proposal that still needs your decision waits until it expires. [Off-host approvals](/guides/troubleshooting/#off-host-approvals) lists what counts as a place to decide away from the terminal.
 
@@ -125,7 +131,7 @@ Setup and `stendar doctor` warn when you have no place to decide away from the t
 - **Telegram unreachable.** Proposals keep waiting, and a plan whose expiry passes fails closed. `stendar messaging status` and doctor show the time since the last successful poll. [Sleep and restart](/guides/telegram-decisions/#sleep-and-restart) says when earlier buttons stop working.
 - **The SSH connection drops before you answer a card.** The card decides nothing, and the proposal keeps waiting for you to decide in another place.
 
-Stopping never waits for an approval. Obtain the authority to stop once, right after setup, with `stendar emergency authority --capability stop --scope global`, so that `stendar emergency stop --scope global` works from the CLI over SSH when you need it. [Emergency stop and resume](/guides/financial-controls/#emergency-stop-and-resume) lists the commands. `stendar credential revoke <credential-id>` cuts off one agent.
+Stopping never waits for an approval. Obtain the authority to stop once, right after setup, with `stendar emergency authority --capability stop --scope global`, so that `stendar emergency stop --scope global` works from the CLI over SSH when you need it. [Emergency stop and resume](/guides/financial-controls/#emergency-stop-and-resume) lists the commands. `stendar credential revoke CREDENTIAL_ID` cuts off one agent.
 
 ## Move to a new build
 

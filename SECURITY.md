@@ -109,7 +109,7 @@ The server stops a token in these ways:
 - A second lock, the Cloudflare Access token or the Tailscale login of the request, makes a request need a second secret that the tunnel adds.
 - `stendar mcp remote rotate` replaces the token, `stendar mcp remote revoke` deletes it before it revokes the credential, and stopping the server or the tunnel closes the endpoint. `stendar doctor` warns about a token that expires within 7 days.
 
-On a system service, the server runs as the agent's own OS account, never as `stendar`, and `sudo stendar mcp remote add --for-user <account>` writes the credential and the token into that account's home. The credential is bound to that account, as for a local agent.
+On a system service, the server runs as the agent's own OS account, never as `stendar`, and `sudo stendar mcp remote add --for-user ACCOUNT` writes the credential and the token into that account's home. The credential is bound to that account, as for a local agent.
 
 Stendar accepts these limits:
 
@@ -124,7 +124,7 @@ The Stendar-operated phone relay is the app's only built-in Stendar Corp. servic
 
 If a relay is on, `stendar doctor` and `stendar relay check-page` fetch the phone page files from its host. The daemon log, disclosure diagnostics, audit log, and doctor report stay on your machine until you choose to share them. Stendar has no telemetry, crash reporting, update check, analytics, or upload.
 
-`stendar support-bundle <file>` collects what a bug report needs into one owner-only local file: the version, the platform, the doctor report, the newest daemon log lines after the shared log redaction, and the event types and times of the newest audit records among the oldest 5,000, without amounts, addresses, or account identifiers. It never replaces an existing file. It prints what the file holds, says that nothing was sent, and leaves sending to the user. When the daemon answers, it logs in the way `stendar doctor` does, so the login passphrase terminal rule applies: the passphrase comes from the terminal the user opened unless the command carries `--automation`. The terminal-rule inventory in `interfaces/cli/tests/login-passphrase-commands.test.ts` lists the command. Audit reads disclose no outcome field, so the bundle carries each record's event type and time, not a separate outcome.
+`stendar support-bundle ./support-bundle.json` collects what a bug report needs into one owner-only local file: the version, the platform, the doctor report, the newest daemon log lines after the shared log redaction, and the event types and times of the newest audit records among the oldest 5,000, without amounts, addresses, or account identifiers. It never replaces an existing file. It prints what the file holds, says that nothing was sent, and leaves sending to the user. When the daemon answers, it logs in the way `stendar doctor` does, so the login passphrase terminal rule applies: the passphrase comes from the terminal the user opened unless the command carries `--automation`. The terminal-rule inventory in `interfaces/cli/tests/login-passphrase-commands.test.ts` lists the command. Audit reads disclose no outcome field, so the bundle carries each record's event type and time, not a separate outcome.
 
 Checks enforce the rule:
 

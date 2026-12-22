@@ -16,14 +16,7 @@ import {
   enrollmentReceiptSigningBytes,
 } from '@stendar/control/identity/enrollment/assembly';
 import { OperationIdSchema } from '@stendar/control/contracts/domain-envelopes';
-import {
-  placeholder,
-  posixAdvice,
-  posixCommand,
-  posixWord,
-  type CommandWords,
-  type Placeholder,
-} from '@stendar/control/contracts/shell-words';
+import { posixCommand, posixWord, type CommandWords } from '@stendar/control/contracts/shell-words';
 import {
   agentComputerStateDirectory,
   agentComputerStateLabel,
@@ -552,24 +545,21 @@ export type SetupAgainInput = Pick<
 > &
   Pick<PreparedCommand, 'secretFd' | 'automation'>;
 
-const descriptorOption = (
-  flag: string,
-  fd: number | undefined,
-  name: string,
-): readonly (string | Placeholder)[] => (fd === undefined ? [] : [flag, placeholder(name)]);
+const descriptorOption = (flag: string, fd: number | undefined, name: string): readonly string[] =>
+  fd === undefined ? [] : [flag, name];
 
 export const setupAgainFor = (profile: 'user' | 'system', given: SetupAgainInput): SetupAgain => {
   const program: CommandWords = profile === 'system' ? ['sudo', 'stendar'] : ['stendar'];
   return {
-    setup: posixAdvice([
+    setup: posixCommand([
       ...program,
       'setup',
       ...(given.route === undefined ? [] : ['--route', given.route]),
       ...(given.recoveryCodes === undefined ? [] : ['--recovery-codes', given.recoveryCodes]),
       ...(profile === 'system' ? ['--system'] : []),
       ...(given.unlockSource === undefined ? [] : ['--unlock-source', given.unlockSource]),
-      ...descriptorOption('--secret-fd', given.secretFd, 'passphrase fd'),
-      ...descriptorOption('--unlock-secret-fd', given.unlockSecretFd, 'unlock fd'),
+      ...descriptorOption('--secret-fd', given.secretFd, 'PASSPHRASE_FD'),
+      ...descriptorOption('--unlock-secret-fd', given.unlockSecretFd, 'UNLOCK_FD'),
       ...(given.automation ? ['--automation'] : []),
     ]),
     daemonStop: posixCommand([...program, 'daemon', 'stop']),
@@ -1702,7 +1692,7 @@ const profileStateDirectory = (input: {
 };
 
 const enrolledCredentialAdvice =
-  'Credentials issued before this change keep their scopes, and some may approve on a card. Run stendar credential list, then stendar mcp setup <client> again for each client.';
+  'Credentials issued before this change keep their scopes, and some may approve on a card. Run stendar credential list, then stendar mcp setup CLIENT again for each client.';
 
 const stateOverrideVariable = 'STENDAR_LOCAL_RUNTIME_STATE_DIR';
 

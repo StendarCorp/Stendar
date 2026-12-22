@@ -44,8 +44,10 @@ Coinbase gives Stendar no reliable way to look up an order after a lost response
 
 ### Turn on live trading
 
+Syntax:
+
 ```bash
-stendar capability-controls enable-live <connection-id> \
+stendar capability-controls enable-live CONNECTION_ID \
   --order-types market \
   --instruments BTC-USD,ETH-USD \
   --per-order 250 \
@@ -90,8 +92,10 @@ It then asks `Type enable to continue: `. The outcomes are:
 
 ### Read the controls
 
+Syntax:
+
 ```bash
-stendar capability-controls show <connection-id>
+stendar capability-controls show CONNECTION_ID
 ```
 
 `show` prints the document, then one line for the binding, the version, and each field. The `worstPriceMargin` line gives the margin as a percent, so the document's `0.01` reads `1%`. Agents can read the controls through the `authority.capability-controls.read` operation.
@@ -100,9 +104,11 @@ stendar capability-controls show <connection-id>
 
 Narrowing and turning off take effect immediately, with no request and no confirmation.
 
+Syntax:
+
 ```bash
-stendar capability-controls disable <connection-id>
-stendar capability-controls narrow <connection-id> --document controls.json
+stendar capability-controls disable CONNECTION_ID
+stendar capability-controls narrow CONNECTION_ID --document controls.json
 ```
 
 `disable` sets `liveExecutionEnabled` and `allowLiveTrading` to `false` and keeps the other fields. `narrow` replaces the document with the one in the file. The file holds a whole document, for example:
@@ -140,9 +146,11 @@ A proposal that the narrowed controls no longer permit is denied with `CAPABILIT
 
 To widen a field after `enable-live`, request the new document and accept it at a terminal:
 
+Syntax:
+
 ```bash
-stendar capability-controls request <connection-id> --document controls.json
-stendar requests decide <request-id> --accept
+stendar capability-controls request CONNECTION_ID --document controls.json
+stendar requests decide REQUEST_ID --accept
 ```
 
 `request` prints `capability-controls-requested` with the request ID. An agent can also create this request. When you accept, `requests decide` does this:
@@ -208,13 +216,13 @@ stendar valuation parity request-on
 
 `parity request-on` prints the warning, then creates a control-change request to turn the rule back on and accepts it in the same session. It prints `valuation-parity-pending` when another human must decide the request. When the rule is already on, it prints `USDC parity valuation is already on. Nothing changed.`
 
-An agent can also create this request. When you accept one with `stendar requests decide <request-id> --accept`, the command first prints the proposed setting: the asset, the connector, `Parity valuation: on`, and a line saying that every plan on this connector then values USDC at one US dollar until you turn it off. Then it asks you to type `yes`. Anything else, or input that ends before you answer, leaves the request undecided. The [terminal prompt rules](/guides/cli/#answer-a-prompt-at-the-terminal) apply. When typed input keeps arriving before the terms appear, the command exits `2` with `requests-decide-declined` and leaves the request undecided.
+An agent can also create this request. When you accept one with `stendar requests decide REQUEST_ID --accept`, the command first prints the proposed setting: the asset, the connector, `Parity valuation: on`, and a line saying that every plan on this connector then values USDC at one US dollar until you turn it off. Then it asks you to type `yes`. Anything else, or input that ends before you answer, leaves the request undecided. The [terminal prompt rules](/guides/cli/#answer-a-prompt-at-the-terminal) apply. When typed input keeps arriving before the terms appear, the command exits `2` with `requests-decide-declined` and leaves the request undecided.
 
 Stderr must be a terminal. When it is piped or redirected, as with `2>&1 | tee accept.log` or `2>/dev/null`, the command shows no terms. It says that the terms are shown only on a terminal, exits `2` with `requests-decide-declined`, and leaves the request undecided. Stdin must be a terminal too. When it comes from a pipe or a file, as with `echo yes |` or `< /dev/null`, the command shows no terms. It says that a person must accept it at a terminal, exits `2` with `requests-decide-declined`, and leaves the request undecided.
 
 ## What an order's record proves
 
-`stendar actions show <action-id>` shows an action's `state` and its `attempts`. Stendar sends a live order in four steps, and the record shows the last step the order reached. A recorded attempt alone does not prove that Coinbase has the order.
+`stendar actions show ACTION_ID` shows an action's `state` and its `attempts`. Stendar sends a live order in four steps, and the record shows the last step the order reached. A recorded attempt alone does not prove that Coinbase has the order.
 
 1. **The final checks.** When a scheduled order starts, Stendar reads the price from Coinbase with read-only access. When the plan names a fee rate, it also reads the current fee rate. A quote places no order. Stendar sends the order only if it still fits every bound you approved: the plan's worst price, its fee limit, its worst-case total, and the connection the plan was made for. If the order no longer fits one of them, the action ends as `plan_stale`. If Coinbase gives no price or no fee rate, the action stays `scheduled`.
 2. **The recorded attempt.** Stendar checks the capability controls again. It then records a submission attempt and moves the action to `executing` in one write to its database. It sends the order to Coinbase only after that write. So a recorded attempt means that Stendar may have sent one order. It does not prove that the request left your computer or that Coinbase received it.
@@ -253,7 +261,7 @@ Two things restore that capacity: provider evidence, such as the order a later s
 
 Accepting weak recovery means accepting that an uncertain order may have executed. Stendar never records a made-up outcome for it, and no command lets you declare that an order was never submitted.
 
-If the connection has open actions, `stendar connections disconnect` refuses, lists them, and prints the command to run with `--acknowledge-outstanding <acknowledgment>`. That gives up automatic recovery for those actions, and their exposure stays reserved until provider evidence or the uncertainty allowance restores it.
+If the connection has open actions, `stendar connections disconnect` refuses, lists them, and prints the command to run with `--acknowledge-outstanding ACKNOWLEDGMENT`. That gives up automatic recovery for those actions, and their exposure stays reserved until provider evidence or the uncertainty allowance restores it.
 
 ## No paper mode on Coinbase
 
@@ -271,10 +279,12 @@ If you have already accepted weak recovery for a connection, you can turn live t
 
 Plan an order first. The plan checks the controls and shows a worst-case estimate. Planning places no order.
 
+Syntax:
+
 ```bash
 stendar exchange plan \
-  --binding <connection-id> \
-  --account coinbase:live:<portfolio-uuid> \
+  --binding CONNECTION_ID \
+  --account coinbase:live:PORTFOLIO_UUID \
   --side buy \
   --base BTC \
   --quote USD \
@@ -295,10 +305,12 @@ A planned result prints the plan ID, the digest, the quantity, the price bound, 
 
 When you intend to submit the plan for possible execution, propose it with the ID and digest the CLI printed.
 
+Syntax:
+
 ```bash
-stendar exchange propose <plan-id> --digest <plan-digest> --explanation "Buy BTC for the monthly allocation"
+stendar exchange propose PLAN_ID --digest PLAN_DIGEST --explanation "Buy BTC for the monthly allocation"
 ```
 
-The proposal goes through your policy and your standing authorizations. When it needs your approval, decide it at a terminal with `stendar proposals decide <action-id> --approve`, which shows the order's terms and asks you to type `yes`, or with `--reject`. Follow the order with `stendar actions show <action-id>`, and read its fills and fees with `stendar books orders`, `stendar books fills`, and `stendar books fees`.
+The proposal goes through your policy and your standing authorizations. When it needs your approval, decide it at a terminal with `stendar proposals decide ACTION_ID --approve`, which shows the order's terms and asks you to type `yes`, or with `--reject`. Follow the order with `stendar actions show ACTION_ID`, and read its fills and fees with `stendar books orders`, `stendar books fills`, and `stendar books fees`.
 
 Agents plan and propose through the `exchange.plan` and `action.propose` operations, with the `exchange:plan` and `actions:propose` scopes. With `exchange:plan`, an agent also reads the bid and ask through `exchange.quote.read`. Only a human can turn on, narrow, or accept a change to the capability controls or the USDC rule, and you decide a proposal that still needs your decision in one of the [places to decide](/guides/financial-controls/#how-approvals-work).

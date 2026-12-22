@@ -113,7 +113,7 @@ it('tells a member refused as not the approvals administrator who can select, an
 
   expect(refused.exit).toBe(2);
   expect(refused.err).toBe(
-    'Only the member who manages approval routes can become the owner. If you know who that is, they run `stendar owner select` themselves. `stendar routes list` names them when a route is set. With no route set, or if you are unsure, ask for support with `stendar support-bundle <file>`.\n',
+    'Only the member who manages approval routes can become the owner. If you know who that is, they run `stendar owner select` themselves. `stendar routes list` names them when a route is set. With no route set, or if you are unsure, run `stendar support-bundle ./support-bundle.json`, which writes that new file, and ask for support.\n',
   );
 });
 

@@ -91,7 +91,10 @@ describe('stendar-mcp-http binary', () => {
     const result = run([]);
 
     expect(result.status).toBe(2);
-    expect(result.stderr).toContain('--credential <name> is required');
+    expect(result.stderr).toContain(
+      'Usage: stendar-mcp-http --credential NAME [--listen HOST:PORT]',
+    );
+    expect(result.stderr).toContain('Name the agent credential');
   });
 
   it('refuses a non-loopback address unless the user accepts the risk', () => {
@@ -121,7 +124,7 @@ describe('stendar-mcp-http binary', () => {
     const malformed = run(['--credential', 'grok-bot', '--cloudflare-access', 'team-only']);
 
     expect(malformed.status).toBe(2);
-    expect(malformed.stderr).toContain('--cloudflare-access must be <team>/<aud>');
+    expect(malformed.stderr).toContain('--cloudflare-access must be TEAM/AUD');
   });
 
   it('refuses an allowed host that is not a host name, as stendar mcp remote add does', () => {

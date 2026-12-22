@@ -52,6 +52,7 @@ import { Effect } from 'effect';
 import {
   generatedRequestId,
   integrationExitCodes,
+  reportCommandFailure,
   type IntegrationRuntime,
   type NotPromise,
 } from './execute.js';
@@ -164,8 +165,30 @@ export const descriptor = (value: string | undefined): number | undefined => {
   return Number.isSafeInteger(parsed) ? parsed : undefined;
 };
 
+export const optionalDescriptor = (value: unknown, flag: string): number | undefined => {
+  if (value === undefined) return undefined;
+  const fd = descriptor(text(value));
+  if (fd === undefined) throw new Error(`${flag} must be a file descriptor number.`);
+  return fd;
+};
+
+type OptionsRead<T> = { readonly kind: 'read'; readonly options: T } | { readonly kind: 'refused' };
+
+export const readOptions = <T>(runtime: IntegrationRuntime, read: () => T): OptionsRead<T> => {
+  try {
+    return { kind: 'read', options: read() };
+  } catch (cause) {
+    reportCommandFailure(
+      runtime,
+      integrationExitCodes.rejection,
+      cause instanceof Error ? cause.message : 'Invalid command.',
+    );
+    return { kind: 'refused' };
+  }
+};
+
 export const secretFd = (options: unknown): number | undefined =>
-  descriptor(text(record(options)?.secretFd));
+  optionalDescriptor(record(options)?.secretFd, '--secret-fd');
 
 export const listLimit = (value: unknown): number | undefined => {
   if (value === undefined) return undefined;

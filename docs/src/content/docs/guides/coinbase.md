@@ -36,7 +36,7 @@ Coinbase's [Coinbase App API Key Authentication](https://docs.cdp.coinbase.com/c
 3. Give the key the view and trade permissions, or only the view permission if Stendar should only read. Do not give it the transfer permission. Stendar refuses a key that can transfer funds unless you pass `--accept-withdrawal-risk`.
 4. Save the key name and the private key that Coinbase shows you.
 
-The key name has the form `organizations/<org-id>/apiKeys/<key-id>`. Coinbase issues the private key as a PEM block labelled `EC PRIVATE KEY`. Coinbase's [Best Practices: API Security](https://docs.cdp.coinbase.com/get-started/authentication/security-best-practices) page covers the key's API restrictions, including its IP allowlist.
+The key name has the form `organizations/ORG_ID/apiKeys/KEY_ID`. Coinbase issues the private key as a PEM block labelled `EC PRIVATE KEY`. Coinbase's [Best Practices: API Security](https://docs.cdp.coinbase.com/get-started/authentication/security-best-practices) page covers the key's API restrictions, including its IP allowlist.
 
 ### Why Stendar rejects Ed25519 and legacy keys
 
@@ -53,7 +53,7 @@ Stendar signs Coinbase requests with ES256, which is ECDSA on the P-256 curve. C
    stendar connections add coinbase --label "Coinbase main"
    ```
 
-   `--label <text>` is optional. Stendar refuses a label that looks like a credential, key, or recovery code, and the command exits `2`.
+   `--label TEXT` is optional. Stendar refuses a label that looks like a credential, key, or recovery code, and the command exits `2`.
 
 2. Enter your Stendar login passphrase when the command asks for it.
 3. At a terminal, the command prints this advice before its first Coinbase prompt. It asks nothing and blocks nothing:
@@ -67,13 +67,13 @@ Stendar signs Coinbase requests with ES256, which is ECDSA on the P-256 curve. C
 5. At the settlement prompt, [choose `USD`, `USDC`, or `detect`](#choose-the-settlement-asset) after the prompt appears. The command discards anything typed before the prompt, including a block pasted at the key name prompt, and shows what you type. To skip this prompt, pass `--settlement-asset USD`, `--settlement-asset USDC`, or `--settlement-asset detect`.
 6. At `Coinbase EC private key:`, paste the whole PEM block, from its BEGIN line to its END line. The terminal does not show the key. A one-line copy that holds literal `\n` sequences also works. When an [AI client started the command](/guides/cli/#when-an-ai-client-started-the-command), the notice line `An AI agent may have started this command. Type your passphrase only if you started it yourself.` appears above this prompt, and the command discards anything pasted before the prompt appeared.
 
-To answer an agent's request instead, run `stendar connections fulfill <requestId>`. It takes the same `--key-name`, `--settlement-asset`, `--accept-withdrawal-risk`, `--key-fd`, and `--secret-fd` flags.
+To answer an agent's request instead, run `stendar connections fulfill REQUEST_ID`. It takes the same `--key-name`, `--settlement-asset`, `--accept-withdrawal-risk`, `--key-fd`, and `--secret-fd` flags.
 
 ### Enter the key without a terminal
 
 Stendar reads the key from the first source that applies:
 
-1. `--key-fd <fd>`: an inherited file descriptor, at most 8,192 bytes.
+1. `--key-fd FD`: an inherited file descriptor, at most 8,192 bytes.
 2. stdin, when stdin is not a terminal and the login passphrase comes from `--secret-fd` with `--automation`. Stendar reads at most 8,192 bytes.
 3. The protected terminal prompt, when stdin is a terminal.
 
@@ -81,7 +81,7 @@ Otherwise the command stops and names `--key-fd`. `--key-fd` and `--secret-fd` m
 
 ```bash
 stendar connections add coinbase \
-  --key-name organizations/<org-id>/apiKeys/<key-id> \
+  --key-name "${COINBASE_KEY_NAME:?}" \
   --settlement-asset USDC \
   --secret-fd 3 --key-fd 4 --automation \
   3<login-passphrase.txt 4<coinbase-key.pem
@@ -96,12 +96,12 @@ No flag, argument, or environment variable carries the key. The command refuses 
 Stendar refuses a key when Coinbase reports that it has the transfer permission. The command prints the following message, with your request ID, and exits `2`:
 
 ```text
-This key can move funds out of Coinbase, so Stendar did not connect it. The request stays pending. Connect a view-and-trade key with: stendar connections fulfill <requestId>. To connect this key anyway, run: stendar connections fulfill <requestId> --accept-withdrawal-risk
+This key can move funds out of Coinbase, so Stendar did not connect it. The request stays pending. Connect a view-and-trade key with: stendar connections fulfill REQUEST_ID. To connect this key anyway, run: stendar connections fulfill REQUEST_ID --accept-withdrawal-risk
 ```
 
-Stendar removes its copy of the refused key. To connect a view-and-trade key instead, create one at Coinbase and run `stendar connections fulfill <requestId>` with it. Delete the refused key at Coinbase if you no longer need it.
+Stendar removes its copy of the refused key. To connect a view-and-trade key instead, create one at Coinbase and run `stendar connections fulfill REQUEST_ID` with it. Delete the refused key at Coinbase if you no longer need it.
 
-To connect the key anyway, run `stendar connections fulfill <requestId> --accept-withdrawal-risk`. `stendar connections add coinbase` takes the same flag. Stendar records that you accepted the risk, and `stendar doctor` reports the connection with the cause `key_connected_with_transfer_override` until you replace the key. Only a logged-in human can pass the flag. An agent can request a connection but cannot fulfill one.
+To connect the key anyway, run `stendar connections fulfill REQUEST_ID --accept-withdrawal-risk`. `stendar connections add coinbase` takes the same flag. Stendar records that you accepted the risk, and `stendar doctor` reports the connection with the cause `key_connected_with_transfer_override` until you replace the key. Only a logged-in human can pass the flag. An agent can request a connection but cannot fulfill one.
 
 A trade-only key still lets a thief trade the portfolio at bad prices. Someone who steals the key cannot move funds out of Coinbase, but can sell your assets cheaply or buy at inflated prices, for example in a thin market where the thief trades on the other side. A key without the transfer permission limits the loss to what such trades can take. It does not reduce the loss to zero.
 
@@ -154,7 +154,7 @@ If detection finds neither account, the command prints the following message and
 Coinbase showed no USD or USDC account in this portfolio. Run the command again with --settlement-asset USD or --settlement-asset USDC.
 ```
 
-The request stays pending. Find it with `stendar connections requests`, then run `stendar connections fulfill <requestId> --settlement-asset USD` or `--settlement-asset USDC`.
+The request stays pending. Find it with `stendar connections requests`, then run `stendar connections fulfill REQUEST_ID --settlement-asset USD` or `--settlement-asset USDC`.
 
 The connection output shows the recorded settlement asset. Check it. Stendar keeps the recorded value for the life of the connection. Stendar books the fees of fills on USD markets in the recorded asset, so a wrong value books those fees in the wrong asset until you disconnect the connection and connect the account again. Credential replacement is unavailable in the beta, so only a new enrollment changes the recorded value.
 
@@ -162,8 +162,10 @@ The connection output shows the recorded settlement asset. Check it. Stendar kee
 
 The [connections guide](/guides/connections/#observation) explains when Stendar observes the portfolio.
 
+Syntax:
+
 ```bash
-stendar books balances --connection <connectionId>
+stendar books balances --connection CONNECTION_ID
 ```
 
 Each row shows the account, the asset as Coinbase's currency code, such as `BTC` or `USDC`, the available and held amounts, the posture, and the observed time. A live connection's balances carry the `live_rail` posture and the books account `coinbase:live:<portfolio-uuid>`.
@@ -172,8 +174,10 @@ Each row shows the account, the asset as Coinbase's currency code, such as `BTC`
 
 1. Disconnect the connection.
 
+   Syntax:
+
    ```bash
-   stendar connections disconnect <connectionId>
+   stendar connections disconnect CONNECTION_ID
    ```
 
    Stendar stops provider calls for the connection and attempts to delete its copy of the key. If deletion fails, the key can remain in the secret store until cleanup succeeds. Stendar retries pending deletion at daemon startup and during periodic cleanup. The command prints a reminder that the key still works at Coinbase, even if local deletion is still pending.

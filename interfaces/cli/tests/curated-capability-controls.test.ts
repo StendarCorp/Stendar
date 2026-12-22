@@ -884,12 +884,12 @@ describe('stendar capability-controls enable-live', () => {
     [
       'a rolling notional without a window',
       ['--rolling-notional', '500'],
-      '--rolling-notional must be unbounded or <amount>/<duration>',
+      '--rolling-notional must be unbounded or AMOUNT/DURATION',
     ],
     [
       'a rolling notional with a bad window',
       ['--rolling-notional', '500/1w'],
-      '--rolling-notional must be unbounded or <amount>/<duration>',
+      '--rolling-notional must be unbounded or AMOUNT/DURATION',
     ],
     [
       'a zero rolling order count',

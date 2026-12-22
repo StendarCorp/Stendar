@@ -839,7 +839,7 @@ const jsonField = (value: unknown, key: string): unknown =>
   typeof value === 'object' && value !== null ? new Map(Object.entries(value)).get(key) : undefined;
 
 const setupAgain =
-  'stendar setup --route global --recovery-codes decline --unlock-secret-fd <unlock fd> --automation';
+  'stendar setup --route global --recovery-codes decline --unlock-secret-fd UNLOCK_FD --automation';
 
 const setupArgs = (extra: readonly string[] = []): string[] => [
   'setup',
@@ -3302,7 +3302,7 @@ describe('setup and login ceremonies', () => {
     const recordPath = join(paths.config, 'enrollment-receipt.json');
     const unseen =
       'Enrollment completed, but the recovery codes it created were in the lost answer, so replace them with: stendar recovery-codes replace. Those codes were never shown, and the set stays active until you replace it.';
-    const unwritable = `The enrollment record ${recordPath} could not be written (EISDIR). Repair or remove it, then run \`stendar setup --route global --recovery-codes create --unlock-secret-fd <unlock fd> --automation\` again.`;
+    const unwritable = `The enrollment record ${recordPath} could not be written (EISDIR). Repair or remove it, then run \`stendar setup --route global --recovery-codes create --unlock-secret-fd UNLOCK_FD --automation\` again.`;
     try {
       const lost = await run(
         [
@@ -3611,7 +3611,7 @@ describe('setup and login ceremonies', () => {
           operationId: 'identity.enrollment.complete',
         });
         expect(ended.err).toContain(
-          'Stendar did not get an answer to identity.enrollment.complete, so the change may still complete. Run stendar setup --route global --recovery-codes decline --unlock-secret-fd <unlock fd> --automation again to see whether it completed',
+          'Stendar did not get an answer to identity.enrollment.complete, so the change may still complete. Run stendar setup --route global --recovery-codes decline --unlock-secret-fd UNLOCK_FD --automation again to see whether it completed',
         );
         expect({
           results: ended.out.split('\n').filter((line) => line.includes('"outcome-unknown"'))
@@ -3846,7 +3846,7 @@ describe('setup and login ceremonies', () => {
           });
           expect(methods).toContain('identity.enrollment.receipt');
           expect(lost.err).toContain(
-            `${lostAnswerStatement(lostAnswer, 'identity.enrollment.complete')} Run stendar setup --route global --recovery-codes ${recovery} --unlock-secret-fd <unlock fd> --automation again to see whether it completed: when it did, setup answers Already initialized and enrolls no second human.`,
+            `${lostAnswerStatement(lostAnswer, 'identity.enrollment.complete')} Run stendar setup --route global --recovery-codes ${recovery} --unlock-secret-fd UNLOCK_FD --automation again to see whether it completed: when it did, setup answers Already initialized and enrolls no second human.`,
           );
           if (codes === undefined) {
             expect(lost.err).not.toContain('stendar recovery-codes replace');
@@ -3857,7 +3857,7 @@ describe('setup and login ceremonies', () => {
             lost.err,
           );
 
-          const again = await run(adviceWords(advised?.[1]?.replace('<unlock fd>', unlockFd())), {
+          const again = await run(adviceWords(advised?.[1]?.replace('UNLOCK_FD', unlockFd())), {
             env: paths.env,
             stdin: secretStdin(`${strongPassphrase}\n`),
           });
@@ -4597,8 +4597,8 @@ describe('setup advice to run setup again', () => {
       });
       const words = adviceWords(
         again.setup
-          .replace('<passphrase fd>', String(given.secretFd))
-          .replace('<unlock fd>', String(given.unlockSecretFd)),
+          .replace('PASSPHRASE_FD', String(given.secretFd))
+          .replace('UNLOCK_FD', String(given.unlockSecretFd)),
       );
 
       expect(words.slice(0, prefix.length + 1)).toEqual([...prefix, 'stendar']);

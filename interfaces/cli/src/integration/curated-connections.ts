@@ -13,12 +13,7 @@ import {
 } from '@stendar/connections/assembly';
 import type { Command } from 'commander';
 import { Effect } from 'effect';
-import {
-  placeholder,
-  type Placeholder,
-  posixAdvice,
-  posixWord,
-} from '@stendar/control/contracts/shell-words';
+import { posixCommand, posixWord } from '@stendar/control/contracts/shell-words';
 import {
   cancelledAnswerMessage,
   cancelledSecretMessage,
@@ -78,7 +73,7 @@ interface KeyInputChoice {
   readonly acceptWithdrawalRisk: boolean;
   readonly keyFd: number | undefined;
   readonly loginFromDescriptor: boolean;
-  readonly inputArguments: readonly (string | Placeholder)[];
+  readonly inputArguments: readonly string[];
 }
 
 export type ConnectionsCommand =
@@ -167,8 +162,8 @@ const keyInputChoice = (source: Readonly<Record<string, unknown>>): KeyInputChoi
     keyFd,
     loginFromDescriptor: loginFd !== undefined,
     inputArguments: [
-      ...(keyFd === undefined ? [] : ['--key-fd', placeholder('key fd')]),
-      ...(loginFd === undefined ? [] : ['--secret-fd', placeholder('passphrase fd')]),
+      ...(keyFd === undefined ? [] : ['--key-fd', 'KEY_FD']),
+      ...(loginFd === undefined ? [] : ['--secret-fd', 'PASSPHRASE_FD']),
       ...(automationRequested(source) ? ['--automation'] : []),
     ],
   };
@@ -375,28 +370,32 @@ const printableKeyName =
 interface FulfillmentRetry {
   readonly requestId: string;
   readonly answers: EnrollmentAnswers;
-  readonly inputArguments: readonly (string | Placeholder)[];
+  readonly inputArguments: readonly string[];
 }
 
-const fulfillCommand = (requestId: string, options: readonly (string | Placeholder)[]): string =>
-  posixAdvice(['stendar', 'connections', 'fulfill', requestId, ...options]);
+const fulfillCommand = (requestId: string, options: readonly string[]): string =>
+  posixCommand(['stendar', 'connections', 'fulfill', requestId, ...options]);
 
 const settlementArguments = ({ settlement }: EnrollmentAnswers): readonly string[] =>
   settlement === 'detect' ? [] : ['--settlement-asset', settlement];
 
-const sameKeyCommand = ({ requestId, answers, inputArguments }: FulfillmentRetry): string =>
-  fulfillCommand(requestId, [
-    '--key-name',
-    printableKeyName.test(answers.keyName) ? answers.keyName : placeholder('key name'),
-    ...settlementArguments(answers),
-    ...inputArguments,
+const keyNameToGive = ({ inputArguments }: FulfillmentRetry): readonly string[] =>
+  inputArguments.length === 0 ? [] : ['--key-name', 'KEY_NAME'];
+
+const sameKeyCommand = (retry: FulfillmentRetry): string =>
+  fulfillCommand(retry.requestId, [
+    ...(printableKeyName.test(retry.answers.keyName)
+      ? ['--key-name', retry.answers.keyName]
+      : keyNameToGive(retry)),
+    ...settlementArguments(retry.answers),
+    ...retry.inputArguments,
   ]);
 
-const otherKeyCommand = ({ requestId, answers, inputArguments }: FulfillmentRetry): string =>
-  fulfillCommand(requestId, [
-    ...(inputArguments.length === 0 ? [] : ['--key-name', placeholder('key name')]),
-    ...settlementArguments(answers),
-    ...inputArguments,
+const otherKeyCommand = (retry: FulfillmentRetry): string =>
+  fulfillCommand(retry.requestId, [
+    ...keyNameToGive(retry),
+    ...settlementArguments(retry.answers),
+    ...retry.inputArguments,
   ]);
 
 const transferRefusalLine = (retry: FulfillmentRetry): string =>
@@ -435,7 +434,7 @@ const keyNameByteLimit = 1_024;
 const settlementByteLimit = 16;
 
 const missingKeySourceMessage =
-  'Pass the private key with --key-fd <fd>, on stdin when the passphrase comes from --secret-fd, or at the terminal prompt.';
+  'Pass the private key with --key-fd KEY_FD, on stdin when the passphrase comes from --secret-fd, or at the terminal prompt.';
 
 const missingKeySource = (): SettledRefusal =>
   refusedWithNothingUnread({
@@ -517,14 +516,14 @@ const descriptorKey = (
   } catch {
     return refusedWithNothingUnread({
       nothingUnread,
-      message: 'The key descriptor could not be read. Pass the private key with --key-fd <fd>.',
+      message: 'The key descriptor could not be read. Pass the private key with --key-fd KEY_FD.',
     });
   }
   return keyOffTheTerminal({ read: keyFromBytes(bytes, []), nothingUnread });
 };
 
 const unreadableKeyMessage =
-  'The private key could not be read. Pass the private key with --key-fd <fd>.';
+  'The private key could not be read. Pass the private key with --key-fd KEY_FD.';
 
 const pipedKey = (stdin: SecretInputStream, nothingUnread: NothingRead): Effect.Effect<KeyRead> =>
   Effect.callback<KeyRead>((resume) => {
@@ -544,7 +543,7 @@ const pipedKey = (stdin: SecretInputStream, nothingUnread: NothingRead): Effect.
   });
 
 const unreadableAnswer = {
-  message: 'The terminal input could not be read. Pass the private key with --key-fd <fd>.',
+  message: 'The terminal input could not be read. Pass the private key with --key-fd KEY_FD.',
 } as const;
 
 type OwnedLine = ProtectedLineResult | { readonly kind: 'unreadable' };
@@ -705,7 +704,8 @@ const terminalKey = (runtime: CuratedRuntime, input: ConnectionsInput): Effect.E
             prompt: keyPrompt,
             refusal: refusedWithNothingUnread({
               nothingUnread: nothingReadBeforeThePrompt(),
-              message: 'A protected terminal is required. Pass the private key with --key-fd <fd>.',
+              message:
+                'A protected terminal is required. Pass the private key with --key-fd KEY_FD.',
             }),
             typedAhead: clearance.typedAhead,
             read: (held) => terminalPemLines(input.stdin, held),
@@ -947,7 +947,7 @@ const claimAndFulfill = (
     readonly answers: EnrollmentAnswers;
     readonly source: KeySource;
     readonly acceptWithdrawalRisk: boolean;
-    readonly inputArguments: readonly (string | Placeholder)[];
+    readonly inputArguments: readonly string[];
   },
 ): Effect.Effect<number, unknown> =>
   Effect.gen(function* () {

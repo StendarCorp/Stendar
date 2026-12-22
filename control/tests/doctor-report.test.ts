@@ -54,10 +54,10 @@ const placeholderRow = {
   cause: 'latch_set_by_human',
   needsAction: false,
   step: {
-    text: 'Run `stendar latch release --scope <scope>`.',
+    text: 'Run `stendar latch release --scope SCOPE`.',
     secret: false,
     reverses: true,
-    placeholders: { '<scope>': 'subjectId' },
+    placeholders: { SCOPE: 'subjectId' },
   },
   agent: { kind: 'any' },
 } as const satisfies DoctorCauseRow;

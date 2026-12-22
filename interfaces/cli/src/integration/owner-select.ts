@@ -86,13 +86,13 @@ const OWNER_SELECT_REFUSALS: Readonly<Record<string, string>> = {
   'admission-limited':
     'Too many owner selection attempts in the last hour. Wait, then run `stendar owner select` again.',
   'recovery-codes-exist':
-    'You still have unused recovery codes, so the selection proof cannot be used. Run `stendar owner select --code-fd <fd>` with one of your codes instead.',
+    'You still have unused recovery codes, so the selection proof cannot be used. Run `stendar owner select --code-fd CODE_FD` with one of your codes instead.',
   'wrong-proof':
     'The selection proof does not match the one the daemon issued. Restart the daemon to issue a new proof, then run `stendar owner select --state-proof` again.',
   'malformed-code': 'The recovery code is not in the form `stendar recovery-codes` shows.',
   'clock-uncertain': 'The daemon cannot trust its clock yet. Wait a minute, then try again.',
   'not-approvals-administrator':
-    'Only the member who manages approval routes can become the owner. If you know who that is, they run `stendar owner select` themselves. `stendar routes list` names them when a route is set. With no route set, or if you are unsure, ask for support with `stendar support-bundle <file>`.',
+    'Only the member who manages approval routes can become the owner. If you know who that is, they run `stendar owner select` themselves. `stendar routes list` names them when a route is set. With no route set, or if you are unsure, run `stendar support-bundle ./support-bundle.json`, which writes that new file, and ask for support.',
   'approvals-administrator-missing':
     'No active member holds the right to manage approval routes, so nobody can be selected. Recover the installation directly instead, as the Installation owner section of the troubleshooting guide describes.',
   'approvals-administrator-not-eligible':

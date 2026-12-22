@@ -23,8 +23,10 @@ The agent's host holds the remote token, and with Cloudflare also a service toke
 
 After you set up your tunnel, use its hostname and authentication settings to issue a credential and a token for the agent. This example uses Cloudflare Access.
 
+Syntax:
+
 ```sh
-stendar mcp remote add grok-bot --allowed-host agent.example.com --cloudflare-access <team>/<aud> --service
+stendar mcp remote add grok-bot --allowed-host agent.example.com --cloudflare-access TEAM/AUD --service
 ```
 
 The command shows the token once and prints the server command. The flags in this example do these things:
@@ -41,8 +43,10 @@ The credential holds the `actions:approve-on-card` scope, but card approvals sta
 
 When a person watches the agent's app and it shows Stendar's card, turn card approvals on in the same step. This example adds an agent named `desk-agent` whose app shows the card:
 
+Syntax:
+
 ```sh
-stendar mcp remote add desk-agent --allowed-host agent.example.com --cloudflare-access <team>/<aud> --service --allow-card-approvals --card-cap 100 --card-for 8h
+stendar mcp remote add desk-agent --allowed-host agent.example.com --cloudflare-access TEAM/AUD --service --allow-card-approvals --card-cap 100 --card-for 8h
 ```
 
 `add` prints a warning that says what a card from the agent could approve, and until when, before it turns them on. `--card-cap` and `--card-for` are optional. [Turn card approvals on or off for one agent](/guides/financial-controls/#turn-card-approvals-on-or-off-for-one-agent) shows how to change the setting later with `stendar credential card-approvals`. The change needs no new token.
@@ -53,8 +57,10 @@ On a same-user install, every agent on your machine runs as your OS account, and
 
 On a [headless Linux server](/guides/headless-server/) with a system install, run the server as the agent's own account:
 
+Syntax:
+
 ```sh
-sudo stendar mcp remote add grok-bot --for-user grok --allowed-host agent.example.com --cloudflare-access <team>/<aud> --service
+sudo stendar mcp remote add grok-bot --for-user grok --allowed-host agent.example.com --cloudflare-access TEAM/AUD --service
 ```
 
 The agent account writes the credential and the token into its own home, and the credential is bound to that account. `--service` writes `/etc/systemd/system/stendar-mcp-http-grok-bot_grok.service`, which runs the server as `grok`, never as `stendar`. `add` refuses root and the `stendar` account, and an account in `sudo`, `wheel`, `adm`, `docker` or `lxd` unless you add `--accept-privileged-account`. Pass `--for-user grok` to `rotate`, `revoke` and `list` too.
@@ -84,7 +90,7 @@ You need `cloudflared` on the Stendar machine and a hostname in a domain you man
      - service: http_status:404
    ```
 
-   Check it with `cloudflared tunnel ingress validate`, and run the tunnel with `cloudflared tunnel run stendar-agent`. To keep it running, `sudo cloudflared --config /home/<you>/.cloudflared/config.yml service install` installs it as a systemd service.
+   Check it with `cloudflared tunnel ingress validate`, and run the tunnel with `cloudflared tunnel run stendar-agent`. To keep it running, `sudo cloudflared --config "$HOME/.cloudflared/config.yml" service install` installs it as a systemd service.
 
 3. In Cloudflare Zero Trust, go to **Access controls** > **Service credentials** > **Service Tokens** and choose **Create Service Token**. Copy the Client ID and the Client Secret. Cloudflare shows the secret only this once.
 
@@ -92,8 +98,10 @@ You need `cloudflared` on the Stendar machine and a hostname in a domain you man
 
 5. Issue the Stendar token with the AUD tag and your Cloudflare team name, the part of the team domain before `.cloudflareaccess.com`.
 
+   Syntax:
+
    ```sh
-   stendar mcp remote add grok-bot --allowed-host agent.example.com --cloudflare-access <team>/<aud> --service
+   stendar mcp remote add grok-bot --allowed-host agent.example.com --cloudflare-access TEAM/AUD --service
    ```
 
    Run the printed commands to start the MCP server. Configure the agent's MCP client with `https://agent.example.com/mcp` and the headers below.
@@ -110,12 +118,14 @@ Use this when the Stendar machine and the agent's host can join the same Tailsca
 tailscale serve --bg 7341
 ```
 
-Serve answers on your machine's tailnet name, such as `stendar-host.<tailnet>.ts.net`, over HTTPS, and keeps running in the background until you turn it off. Name that host with `--allowed-host`.
+Serve answers on your machine's tailnet name, such as `stendar-host.TAILNET_NAME.ts.net`, over HTTPS, and keeps running in the background until you turn it off. Name that host with `--allowed-host`.
 
 Issue the Stendar token using the Tailscale login that the agent's host signs in with.
 
+Syntax:
+
 ```sh
-stendar mcp remote add grok-bot --allowed-host stendar-host.<tailnet>.ts.net --tailscale-login agent@example.com --service
+stendar mcp remote add grok-bot --allowed-host stendar-host.TAILNET_NAME.ts.net --tailscale-login agent@example.com --service
 ```
 
 Run the printed commands to start the MCP server. Configure the agent's MCP client with `https://stendar-host.<tailnet>.ts.net/mcp` and `Authorization: Bearer <remote token>`.
@@ -130,7 +140,7 @@ Serve sets the `Tailscale-User-Login` header for traffic from your tailnet and r
 
 Grok Bot runs on a hosted computer. This example uses Cloudflare Tunnel with Access. If you have configured Grok Bot to reach your tailnet, you can use Tailscale Serve instead. See [Grok Bot's private network setup](https://docs.grok.com/grok-bot/private-networks).
 
-1. Set up the tunnel and the Access application, then run `stendar mcp remote add grok-bot --allowed-host agent.example.com --cloudflare-access <team>/<aud> --service` on your machine. Start the service it wrote, and keep the token it shows for step 4.
+1. Set up the tunnel and the Access application, then run `stendar mcp remote add grok-bot --allowed-host agent.example.com --cloudflare-access TEAM/AUD --service` on your machine. Start the service it wrote, and keep the token it shows for step 4.
 2. In Grok Bot, open **Connect apps** and choose **Add a custom connector**.
 3. Enter a name, choose the type **Remote HTTPS**, and set the **Server URL** to `https://agent.example.com/mcp`.
 4. Under **HTTP headers**, add `Authorization: Bearer <remote token>`, `CF-Access-Client-Id: <client ID>` and `CF-Access-Client-Secret: <client secret>`. Leave the OAuth fields empty.
@@ -148,15 +158,15 @@ Anyone who presents the remote token and passes the tunnel's authentication chec
 - The token gives no access to your human session or Telegram decisions. If card approvals are on for the agent credential, its holder can answer its own approval card, up to the card cap that applies. [Approve on a card in your agent's app](/guides/financial-controls/#approve-on-a-card-in-your-agents-app) explains what the card trusts.
 - Coinbase enforces the API key's portfolio restriction and trade and transfer permissions.
 
-The token lasts 30 days by default and never outlives the credential, which lasts 90 days. `stendar doctor` lists each remote token with its credential and its expiry, lists each agent's card setting, and asks you to run `stendar mcp remote rotate <name>` once a token expires within 7 days. Once the credential itself expires within 7 days, a rotated token would expire with it, so doctor asks you to run `stendar mcp remote add <name>` again, with the flags you first gave it, for a new credential and token. Give the new token to the agent's host.
+The token lasts 30 days by default and never outlives the credential, which lasts 90 days. `stendar doctor` lists each remote token with its credential and its expiry, lists each agent's card setting, and asks you to run `stendar mcp remote rotate NAME` once a token expires within 7 days. Once the credential itself expires within 7 days, a rotated token would expire with it, so doctor asks you to run `stendar mcp remote add NAME` again, with the flags you first gave it, for a new credential and token. Give the new token to the agent's host.
 
 ## Turn the endpoint off
 
 Each of these stops the remote agent. The first two take effect on the next request:
 
-- **Revoke it.** `stendar mcp remote revoke <name>` deletes the token file, so the server refuses the token at once, then revokes the credential and deletes its file.
-- **Replace the token.** `stendar mcp remote rotate <name>` writes a new token, and the old one stops working.
-- **Stop the server.** For the unit `--service` wrote, run `systemctl --user disable --now stendar-mcp-http-<name>.service`, or `sudo systemctl disable --now stendar-mcp-http-<name>_<account>.service` on a system install. `stendar mcp remote revoke` names a service file it finds still in place.
+- **Revoke it.** `stendar mcp remote revoke NAME` deletes the token file, so the server refuses the token at once, then revokes the credential and deletes its file.
+- **Replace the token.** `stendar mcp remote rotate NAME` writes a new token, and the old one stops working.
+- **Stop the server.** For the unit `--service` wrote, run `systemctl --user disable --now stendar-mcp-http-NAME.service`, or `sudo systemctl disable --now stendar-mcp-http-NAME_ACCOUNT.service` on a system install. `stendar mcp remote revoke` names a service file it finds still in place.
 - **Stop the tunnel.** Stop `cloudflared`, or remove the hostname's ingress rule or DNS route. For the Tailscale Serve example above, run `tailscale serve --bg 7341 off`. If you chose a different port, use the port from your setup.
 - **Remove the agent's tunnel access.** Revoke its Cloudflare service token or remove its access from the application's policy. For Tailscale, run `stendar mcp remote add` with a different `--tailscale-login`, then restart the MCP server with the printed commands. This also replaces the Stendar token.
 - **Stop what the agent is doing.** An [emergency stop](/guides/financial-controls/#emergency-stop-and-resume) halts the agent's actions until you lift it.

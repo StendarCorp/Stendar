@@ -60,7 +60,7 @@ After pairing, and each time it opens, the page joins its permanent mailbox and 
 
 When the page holds a pairing and opens at a link that it did not pair with, it keeps running that pairing. For a new link it offers to pair with the link instead. For a link made for another relay it names that relay.
 
-When the browser cleared the page storage, or the page holds a record that it cannot use, the page says that the key is gone, whether or not it opens at a link. It tells the person to revoke the old phone with `stendar relay devices revoke <channel ID>` and pair again. When pairing fails after the page sent a code, Stendar may count the phone as paired, so the page gives the same advice.
+When the browser cleared the page storage, or the page holds a record that it cannot use, the page says that the key is gone, whether or not it opens at a link. It tells the person to revoke the old phone with `stendar relay devices revoke CHANNEL_ID` and pair again. When pairing fails after the page sent a code, Stendar may count the phone as paired, so the page gives the same advice.
 
 A failed pairing offers the same paste box as an unpaired page. A Home Screen app reopens at the link it was added with, and a new link opened on iOS or iPadOS may go to Safari instead of that app. So when the saved link was already used or has expired, the paste box is how the app gets a new one. After the page tried the link it opened at and then paired from a pasted link, it remembers both, so the app resumes that pairing instead of offering the used link again.
 

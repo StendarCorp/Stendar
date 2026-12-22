@@ -182,7 +182,7 @@ const button = (
 const revokeAndPairAgain = (): HTMLElement =>
   paragraph(
     'At the terminal, revoke the old phone with ',
-    command('stendar relay devices revoke <channel ID>'),
+    command('stendar relay devices revoke CHANNEL_ID'),
     ', then pair again.',
   );
 

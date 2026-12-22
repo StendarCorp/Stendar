@@ -28,7 +28,7 @@ export const makeDoctorOwnerPart = (input: {
       cause: 'owner_unresolved',
       needsAction: true,
       step: {
-        text: 'Run `stendar owner select --code-fd <fd>` with one of your recovery codes, or `--state-proof` with none.',
+        text: 'Run `stendar owner select --code-fd CODE_FD` with one of your recovery codes, or `--state-proof` with none.',
         secret: true,
         reverses: false,
       },
@@ -39,7 +39,7 @@ export const makeDoctorOwnerPart = (input: {
       cause: 'owner_unreachable',
       needsAction: true,
       step: {
-        text: 'Run `stendar support-bundle <file>` and ask for support.',
+        text: 'Run `stendar support-bundle ./support-bundle.json`, which writes that new file, and ask for support.',
         secret: false,
         reverses: false,
       },

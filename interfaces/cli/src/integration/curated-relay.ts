@@ -48,7 +48,7 @@ import {
   contractExitCode,
   type CuratedBinder,
   type CuratedConnection,
-  descriptor,
+  optionalDescriptor,
   integer,
   record,
   type OutcomeContract,
@@ -135,13 +135,6 @@ const protocolErrorExitCode = integrationExitCodes.protocolError;
 const lightOnDark = '\u001b[97;40m';
 const resetColors = '\u001b[0m';
 
-const optionalDescriptor = (value: unknown, flag: string): number | undefined => {
-  if (value === undefined) return undefined;
-  const fd = descriptor(text(value));
-  if (fd === undefined) throw new Error(`${flag} must be a file descriptor number.`);
-  return fd;
-};
-
 const admissionInput = (
   source: RecordValue,
   flags: {
@@ -182,7 +175,7 @@ const enableCommand = (
   const hosted = source.hosted === true;
   if ((url === undefined) === !hosted) {
     throw new Error(
-      'Pass --url <wss URL> for a user-operated relay or --hosted for the Stendar-operated relay: --url or --hosted, not both.',
+      'Pass --url RELAY_URL for a user-operated relay or --hosted for the Stendar-operated relay: --url or --hosted, not both.',
     );
   }
   const sharedSecret = admissionInput(source, sharedSecretFlags);

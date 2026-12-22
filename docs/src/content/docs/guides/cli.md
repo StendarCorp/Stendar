@@ -7,7 +7,7 @@ sidebar:
 
 This page lists what the `stendar` command does, from setup to the audit log, and how it behaves at a prompt or when an answer is lost. You need Stendar installed. Follow the [quick start](/getting-started/) to install it. A user install links the command into `~/.local/bin`. A system install links it into `/usr/local/bin`.
 
-Use `--help` with any command to see its options. A mistyped option or command prints `error: unknown option.` or `error: unknown command.`, the closest name the command accepts when one is close, and the `--help` command that lists the rest. The error never repeats what you typed, so a value written after `=` stays off the screen. Replace values in angle brackets with your own values before running example commands.
+Use `--help` with any command to see its options. A mistyped option or command prints `error: unknown option.` or `error: unknown command.`, the closest name the command accepts when one is close, and the `--help` command that lists the rest. The error never repeats what you typed, so a value written after `=` stays off the screen. In a block labelled Syntax, replace each uppercase name, such as `REQUEST_ID`, with your own value. The other command blocks run as written.
 
 ```bash
 stendar --help
@@ -40,7 +40,7 @@ Setup starts the composed daemon and enrolls you through the descriptor it hands
 
 While a daemon already runs, setup reads no passphrase. It reports `Already initialized.` for an installation that is set up. Otherwise it refuses with `daemon_running` and exit `2` and tells you to run `stendar daemon stop`, then `stendar setup`.
 
-Each time setup starts the daemon, it asks for an unlock passphrase twice. With `--automation`, it reads the passphrase from `--unlock-secret-fd <fd>` instead. It records encrypted-file custody in the installation's configuration. The unlock passphrase decrypts the stored secrets each time the daemon starts. It is not your login passphrase and proves nothing about you.
+Each time setup starts the daemon, it asks for an unlock passphrase twice. With `--automation`, it reads the passphrase from `--unlock-secret-fd FD` instead. It records encrypted-file custody in the installation's configuration. The unlock passphrase decrypts the stored secrets each time the daemon starts. It is not your login passphrase and proves nothing about you.
 
 Setup refuses a login passphrase equal to the unlock passphrase before it sends the login passphrase. On a first setup it asks for the login passphrase before it starts the daemon, so that refusal leaves nothing behind.
 
@@ -59,7 +59,7 @@ Setup does this when it stops early or gets a signal:
 
 `stendar status` reports whether the daemon is reachable. Before enrollment it prints the enrollment state, writes `not enrolled` on stderr, and asks for no passphrase. After enrollment it asks for the login passphrase and also reports the clock state.
 
-A command that needs a human session asks for your login passphrase, or reads it from `--secret-fd <fd>`, and logs in for that command. Sessions are bound to an in-memory client key and expire after ten minutes by default. A daemon restart invalidates them.
+A command that needs a human session asks for your login passphrase, or reads it from `--secret-fd FD`, and logs in for that command. Sessions are bound to an in-memory client key and expire after ten minutes by default. A daemon restart invalidates them.
 
 The member who finishes setup becomes the installation's owner, and only the owner can grant authority. When doctor reports `owner_unresolved`, the member who should own the installation runs:
 
@@ -67,7 +67,7 @@ The member who finishes setup becomes the installation's owner, and only the own
 stendar owner select --code-fd 3
 ```
 
-Open descriptor 3 on a file that holds one of your unused recovery codes, for example with `3< recovery-code.txt` in a POSIX shell. The command logs in with that member's passphrase, uses up that recovery code, and records them as the owner. Add `--member <id>` when the installation has more than one member.
+Open descriptor 3 on a file that holds one of your unused recovery codes, for example with `3< recovery-code.txt` in a POSIX shell. The command logs in with that member's passphrase, uses up that recovery code, and records them as the owner. Add `--member MEMBER_ID` when the installation has more than one member.
 
 A member with no unused recovery codes runs `stendar owner select --state-proof` instead, as the operating-system account that runs Stendar. While ownership is unresolved, the daemon writes a one-time selection proof to `owner-selection-proof` in its state directory, readable only by that account, and the command reads it from there. It never prints the proof. The daemon writes the proof when it starts or when `stendar doctor` runs, removes it once it's used, and removes it again once ownership resolves.
 
@@ -81,10 +81,15 @@ After a selection, this client logs in as the new owner by default. If the clien
 stendar credential issue --kind agent --name audit-reader --scope audit:read
 stendar credential issue --kind agent --name audit-reader --scope audit:read --expires-in 30d
 stendar credential list
-stendar credential revoke <credential-id>
 ```
 
-`--expires-in <duration>` is optional. The duration is a positive whole number followed by `m` for minutes, `h` for hours, or `d` for days. The CLI turns it into an expiry date when it sends the request. For any other value, the CLI exits `2` with `INVALID_DURATION` and creates no request.
+Syntax:
+
+```bash
+stendar credential revoke CREDENTIAL_ID
+```
+
+`--expires-in DURATION` is optional. The duration is a positive whole number followed by `m` for minutes, `h` for hours, or `d` for days. The CLI turns it into an expiry date when it sends the request. For any other value, the CLI exits `2` with `INVALID_DURATION` and creates no request.
 
 Without `--expires-in`, the runtime sets the expiry to the time it creates the request plus 90 days:
 
@@ -93,54 +98,66 @@ Without `--expires-in`, the runtime sets the expiry to the time it creates the r
 - A request that no one decides within 24 hours expires.
 - The runtime refuses to issue a credential that expires more than 365 days after issue.
 
-Stendar never refuses a second credential with the same terms, so it names the twins instead. When an active credential already has the kind, name, scopes and OS account asked for, or another pending request asks for one, `stendar credential issue` names each of them on stderr before it creates the request, says that accepting issues another credential with those terms, and then creates and accepts it. `stendar requests decide <id> --accept` names them above the prompt.
+Stendar never refuses a second credential with the same terms, so it names the twins instead. When an active credential already has the kind, name, scopes and OS account asked for, or another pending request asks for one, `stendar credential issue` names each of them on stderr before it creates the request, says that accepting issues another credential with those terms, and then creates and accepts it. `stendar requests decide REQUEST_ID --accept` names them above the prompt.
 
 Credential issuance creates a control-change request and asks the assigned human to decide it. If no route exists, the command reports the pending request. Configure the route and decide the request:
 
 ```bash
 stendar routes set global --primary self
 stendar requests list
-stendar requests show <request-id>
-stendar requests receipt <request-id>
-stendar requests decide <request-id> --accept
 ```
 
-`stendar requests receipt <request-id>` prints the exact credential that an accepted credential request issued, as `{"kind": "issued", "credentialId"}`. It prints `{"kind": "pending"}` while the request can still be decided. It prints `{"kind": "not-issued", "state"}` for a decided request that issued no credential, such as one that was rejected, withdrawn or expired, or an accepted request of another kind. Only the human who made the request or the human it is assigned to gets an answer. Anyone else gets `{"kind": "unknown"}`, and the command exits `2`.
+Syntax:
 
-The issued secret appears once, on stderr when stderr is a terminal or on the descriptor that `--output-fd <fd>` names. `credential issue` and `requests decide --accept` both accept `--output-fd`. Stderr names the credential ID and says that Stendar shows the secret only this once and keeps only its SHA-256 digest. On a terminal that line comes just before the secret. With `--output-fd`, the descriptor receives the secret alone, and the line on stderr, written once the descriptor has it, names the descriptor.
+```bash
+stendar requests show REQUEST_ID
+stendar requests receipt REQUEST_ID
+stendar requests decide REQUEST_ID --accept
+```
+
+`stendar requests receipt REQUEST_ID` prints the exact credential that an accepted credential request issued, as `{"kind": "issued", "credentialId"}`. It prints `{"kind": "pending"}` while the request can still be decided. It prints `{"kind": "not-issued", "state"}` for a decided request that issued no credential, such as one that was rejected, withdrawn or expired, or an accepted request of another kind. Only the human who made the request or the human it is assigned to gets an answer. Anyone else gets `{"kind": "unknown"}`, and the command exits `2`.
+
+The issued secret appears once, on stderr when stderr is a terminal or on the descriptor that `--output-fd FD` names. `credential issue` and `requests decide --accept` both accept `--output-fd`. Stderr names the credential ID and says that Stendar shows the secret only this once and keeps only its SHA-256 digest. On a terminal that line comes just before the secret. With `--output-fd`, the descriptor receives the secret alone, and the line on stderr, written once the descriptor has it, names the descriptor.
 
 - When stderr is not a terminal and no `--output-fd` is given, both commands exit `2` before the request is created or decided.
 - An `--output-fd` that is not open for writing also exits `2` before anything changes.
 - An `--output-fd` of `1` or `2`, or a descriptor open on the same file, pipe, or terminal as stdout or stderr, exits `2` before anything changes, because the command prints its result and messages there.
 - `requests decide --accept` also needs stderr on a terminal to show the terms, so `--output-fd` does not let it accept with stderr redirected.
-- If the secret cannot be shown after acceptance, or the daemon's answer names another credential, the command exits `3` and prints the credential ID and `stendar credential revoke <credential-id>`. Revoke it and issue a new credential.
+- If the secret cannot be shown after acceptance, or the daemon's answer names another credential, the command exits `3` and prints the credential ID and `stendar credential revoke CREDENTIAL_ID`. Revoke it and issue a new credential.
 
 Command results and audit records contain the credential ID, not the secret.
 
 ### Turn card approvals on or off
 
+Syntax:
+
 ```bash
-stendar credential card-approvals <credential-id> --on
-stendar credential card-approvals <credential-id> --on --cap 100 --for 8h
-stendar credential card-approvals <credential-id> --off
+stendar credential card-approvals CREDENTIAL_ID --on
+stendar credential card-approvals CREDENTIAL_ID --on --cap 100 --for 8h
+stendar credential card-approvals CREDENTIAL_ID --off
 ```
 
-The command changes whether an approval card in the agent's app can decide for one agent credential. Give exactly one of `--on` and `--off`. `--cap <amount>` and `--for <duration>` go only with `--on`. `--for` takes the same durations as `--expires-in`, up to `365d`. Before the setting turns on, the command prints a warning that says what the credential's holder could approve and until when. It prints `{"kind": "set"}` with the new setting and exits `0`. `--off` works for any unrevoked, unexpired credential, with or without the card scope, and whatever the daemon's clock says. The command reads only that credential's setting from the daemon, so it works however many agent credentials the daemon lists. When card approvals are already off, `--off` prints the stored setting with no new version. `--on` for a credential without the card scope gets `not_eligible`. A revoked, expired, or unknown credential gets `unknown_credential`, and a change made by another command in between gets `version_conflict`. While the daemon's clock is not trusted, `--on` reads `clock_uncertain` and says when to run it again. Each of these exits `2` and changes nothing. [Turn card approvals on or off for one agent](/guides/financial-controls/#turn-card-approvals-on-or-off-for-one-agent) explains the setting.
+The command changes whether an approval card in the agent's app can decide for one agent credential. Give exactly one of `--on` and `--off`. `--cap AMOUNT` and `--for DURATION` go only with `--on`. `--for` takes the same durations as `--expires-in`, up to `365d`. Before the setting turns on, the command prints a warning that says what the credential's holder could approve and until when. It prints `{"kind": "set"}` with the new setting and exits `0`. `--off` works for any unrevoked, unexpired credential, with or without the card scope, and whatever the daemon's clock says. The command reads only that credential's setting from the daemon, so it works however many agent credentials the daemon lists. When card approvals are already off, `--off` prints the stored setting with no new version. `--on` for a credential without the card scope gets `not_eligible`. A revoked, expired, or unknown credential gets `unknown_credential`, and a change made by another command in between gets `version_conflict`. While the daemon's clock is not trusted, `--on` reads `clock_uncertain` and says when to run it again. Each of these exits `2` and changes nothing. [Turn card approvals on or off for one agent](/guides/financial-controls/#turn-card-approvals-on-or-off-for-one-agent) explains the setting.
 
 `stendar credential list` adds `cardApprovals` to each unrevoked credential, except an expired credential that holds the card scope. Its `state` is `not_eligible` for a credential without the card scope. Otherwise `state` is `on`, `off`, `ended`, or `unknown`, and `approvals` and `version` hold the stored setting. `approvals` is either `{"kind": "off"}`, or `on` with the agent's `cap` and its `endsAt` time. The state is `unknown` when the setting is on and the daemon's clock is not trusted, because the daemon cannot tell whether the end time has passed. When the CLI cannot read the settings, the state is `not_checked` and stderr says so.
 
 ### Let an agent credential read the owner's view
 
 ```bash
-stendar owner associations add --credential <credential-id> --scopes audit:read,actions:read --expires 2027-01-31T17:00:00Z
 stendar owner associations list
-stendar owner associations restrict --association <association-id> --scopes audit:read
-stendar owner associations revoke --association <association-id>
+```
+
+Syntax:
+
+```bash
+stendar owner associations add --credential CREDENTIAL_ID --scopes audit:read,actions:read --expires 2027-01-31T17:00:00Z
+stendar owner associations restrict --association ASSOCIATION_ID --scopes audit:read
+stendar owner associations revoke --association ASSOCIATION_ID
 ```
 
 The owner can associate one agent credential with themselves. The credential then reads the owner's view on the `audit.read`, `action.list` and `action.read` operations: the whole workspace instead of only its own records. It does so only within the scopes given, which must be scopes the credential holds, and only until the expiry or the credential's own, whichever comes first. Everything else, such as proposing or cancelling an action, still runs as the agent itself. An association never lets the credential make an owner decision, so it can't grant authority.
 
-`add` needs a login from the last two minutes. `list`, `restrict` and `revoke` need only the owner's login. A credential has at most one live association, and `restrict` can only narrow the scopes or bring the expiry forward. `revoke` is final and takes effect on the credential's next request. `list` shows each association's effective scopes and expiry, its state, and `sharedAccess`, the operations it covers. It lists them oldest first, a page at a time: when a page has a `nextCursor`, `list --cursor <cursor>` reads the next page. A cursor works for ten minutes and only for the member who got it. `restrict` and `revoke` look up only the association they change. Each read made for the owner is recorded in the audit log as `identity.owner.association.used`, with the association as the actor and no person named. The owner sees those records. The associated credential's own audit reads leave them out, so paging through the log reaches its end.
+`add` needs a login from the last two minutes. `list`, `restrict` and `revoke` need only the owner's login. A credential has at most one live association, and `restrict` can only narrow the scopes or bring the expiry forward. `revoke` is final and takes effect on the credential's next request. `list` shows each association's effective scopes and expiry, its state, and `sharedAccess`, the operations it covers. It lists them oldest first, a page at a time: when a page has a `nextCursor`, `list --cursor CURSOR` reads the next page. A cursor works for ten minutes and only for the member who got it. `restrict` and `revoke` look up only the association they change. Each read made for the owner is recorded in the audit log as `identity.owner.association.used`, with the association as the actor and no person named. The owner sees those records. The associated credential's own audit reads leave them out, so paging through the log reaches its end.
 
 `add` refuses with `presence-not-fresh`, `credential-unknown`, `credential-not-an-agent`, `credential-ended`, `scopes-not-held-by-credential`, `expiry-not-in-future` or `already-associated`. `restrict` and `revoke` refuse with `unknown`, `revoked` or `version-mismatch`, and `restrict` with `not-narrower` when the new scopes and expiry don't narrow the association at all. `list --cursor` refuses an expired or altered cursor with `invalid-cursor`. While the daemon's clock is not trusted, each refuses with `clock-uncertain`, and a read for the owner is refused rather than answered in the agent's own view. Each refusal exits `2` and changes nothing. Only the owner can run these commands; anyone else gets `OPERATION_UNAVAILABLE`.
 
@@ -166,7 +183,7 @@ When the summary and the rows after it do not fit on one screen, the command sho
 
 A screen is the terminal's size, up to 80 columns and 24 rows. When the terminal reports no usable size, the command uses 80 columns and 24 rows. It chooses the screens for the terminal's size when it shows the first one.
 
-At a terminal, the command then asks you to type `yes`, and anything else leaves the request undecided. The prompt follows [Answer a prompt at the terminal](#answer-a-prompt-at-the-terminal). `--reject` needs no terminal. `stendar requests show <request-id>` prints the full request.
+At a terminal, the command then asks you to type `yes`, and anything else leaves the request undecided. The prompt follows [Answer a prompt at the terminal](#answer-a-prompt-at-the-terminal). `--reject` needs no terminal. `stendar requests show REQUEST_ID` prints the full request.
 
 In each of these cases, the command exits `2` with `requests-decide-declined` and leaves the request undecided:
 
@@ -183,27 +200,37 @@ In each of these cases, the command exits `2` with `requests-decide-declined` an
 ## Connect an AI client
 
 ```bash
-stendar mcp setup <client>
-stendar mcp remote add <name>
 stendar mcp remote list
-stendar mcp remote rotate <name>
-stendar mcp remote revoke <name>
 ```
 
-`stendar mcp setup` connects an AI client that starts `stendar-mcp-stdio` on this machine. It issues the client's credential and adds the `stendar` entry to Claude Code, Codex, or Cursor, and `--print-only` prints the entry instead, as [What the setup command changes](/guides/mcp/#what-the-setup-command-changes) describes. `stendar mcp remote` gives an agent that runs elsewhere a credential and a token for `stendar-mcp-http`, and `--service` writes a service file that runs the server. When `setup` or `remote add` runs again for a name, it revokes every unrevoked credential that the daemon lists with that name for the same OS account. Its result lists the ones other than the credential file's in `replacedCredentials`. It revokes the credential file's credential only when the daemon lists it under that name and account, and it exits `3` when it cannot list them. On a system install, run it with `sudo` and `--for-user <account>`. [Connect an AI client](/guides/mcp/#reach-stendar-from-an-agent-that-runs-elsewhere) describes both, and the [remote agents guide](/guides/remote-agents/) walks through the tunnel.
+Syntax:
+
+```bash
+stendar mcp setup CLIENT
+stendar mcp remote add NAME
+stendar mcp remote rotate NAME
+stendar mcp remote revoke NAME
+```
+
+`stendar mcp setup` connects an AI client that starts `stendar-mcp-stdio` on this machine. It issues the client's credential and adds the `stendar` entry to Claude Code, Codex, or Cursor, and `--print-only` prints the entry instead, as [What the setup command changes](/guides/mcp/#what-the-setup-command-changes) describes. `stendar mcp remote` gives an agent that runs elsewhere a credential and a token for `stendar-mcp-http`, and `--service` writes a service file that runs the server. When `setup` or `remote add` runs again for a name, it revokes every unrevoked credential that the daemon lists with that name for the same OS account. Its result lists the ones other than the credential file's in `replacedCredentials`. It revokes the credential file's credential only when the daemon lists it under that name and account, and it exits `3` when it cannot list them. On a system install, run it with `sudo` and `--for-user ACCOUNT`. [Connect an AI client](/guides/mcp/#reach-stendar-from-an-agent-that-runs-elsewhere) describes both, and the [remote agents guide](/guides/remote-agents/) walks through the tunnel.
 
 ## Connect a provider account
 
 ```bash
 stendar connections add coinbase --label "Coinbase main"
 stendar connections requests
-stendar connections fulfill <requestId>
-stendar connections decline <requestId>
 stendar connections list
-stendar connections show <connectionId>
-stendar connections refresh <connectionId>
-stendar connections disconnect <connectionId>
-stendar books balances --connection <connectionId>
+```
+
+Syntax:
+
+```bash
+stendar connections fulfill REQUEST_ID
+stendar connections decline REQUEST_ID
+stendar connections show CONNECTION_ID
+stendar connections refresh CONNECTION_ID
+stendar connections disconnect CONNECTION_ID
+stendar books balances --connection CONNECTION_ID
 ```
 
 These commands do the following:
@@ -213,7 +240,7 @@ These commands do the following:
 - `list`, `show`, `refresh`, and `disconnect` manage the connections you have.
 - `stendar books balances` lists the balances that observations publish.
 
-Each command needs a human login and accepts `--secret-fd <fd>` for the login passphrase. The key comes from the terminal prompt, stdin, or `--key-fd <fd>`, never from a flag or an environment variable.
+Each command needs a human login and accepts `--secret-fd FD` for the login passphrase. The key comes from the terminal prompt, stdin, or `--key-fd FD`, never from a flag or an environment variable.
 
 [Connections](/guides/connections/) explains requests, claims, observation, health, and disconnection. [Connect Coinbase](/guides/coinbase/) explains the key Stendar accepts, the warnings, and the settlement asset.
 
@@ -239,20 +266,30 @@ See [Financial controls](/guides/financial-controls/) for each command and what 
 ```bash
 stendar recovery-codes show
 stendar recovery-codes replace
-stendar recovery-codes invalidate --set <set-id>
 stendar recover
 ```
 
-`stendar recovery-codes show` prints the active set's ID, version and remaining code count, and changes nothing. With no active set, it prints `active: null`. `stendar recovery-codes invalidate` invalidates whichever set is active when it runs. With `--set <set-id>`, it invalidates that set only if it is still the active set. When it is not, or no set is active, the command changes nothing, prints `not-active` with the active set's ID or `null`, says that the named set is already invalid, and exits `2`.
+Syntax:
 
-Replacing the set invalidates every prior recovery code. `replace` and `invalidate` each sign a fresh decision challenge, and only the login session that began it can present it. When the daemon refuses the change after it verifies that challenge, for example because the set changed in the meantime, the challenge is spent, and running the command again begins a new one. Authenticator recovery consumes one valid code, replaces the named login passphrase authenticator, and invalidates outstanding sessions. `stendar recover` asks for the replacement login passphrase twice at the terminal, or, with `--automation`, reads it once from `--replacement-fd <fd>`.
+```bash
+stendar recovery-codes invalidate --set SET_ID
+```
+
+`stendar recovery-codes show` prints the active set's ID, version and remaining code count, and changes nothing. With no active set, it prints `active: null`. `stendar recovery-codes invalidate` invalidates whichever set is active when it runs. With `--set SET_ID`, it invalidates that set only if it is still the active set. When it is not, or no set is active, the command changes nothing, prints `not-active` with the active set's ID or `null`, says that the named set is already invalid, and exits `2`.
+
+Replacing the set invalidates every prior recovery code. `replace` and `invalidate` each sign a fresh decision challenge, and only the login session that began it can present it. When the daemon refuses the change after it verifies that challenge, for example because the set changed in the meantime, the challenge is spent, and running the command again begins a new one. Authenticator recovery consumes one valid code, replaces the named login passphrase authenticator, and invalidates outstanding sessions. `stendar recover` asks for the replacement login passphrase twice at the terminal, or, with `--automation`, reads it once from `--replacement-fd FD`.
 
 ## Read and export audit evidence
 
 ```bash
-stendar audit read --limit 10 --cursor <cursor>
 stendar audit verify
 stendar audit export
+```
+
+Syntax:
+
+```bash
+stendar audit read --limit 10 --cursor CURSOR
 ```
 
 `stendar audit read` reads one page of audit records. A control-change record's `actorId` names the human, agent or automation that created, routed, withdrew or decided the request, and is `null` when the request expired. `--limit` accepts 1 to 50 and defaults to 50. Any other limit exits `2` before the command connects. Pass the page's `nextCursor` as `--cursor` to read the next page. A cursor works only for the caller that received it and expires after ten minutes.
@@ -283,11 +320,16 @@ The offline check covers the records in your workspace's export. To check the fu
 
 ## Look up a disclosure failure
 
-When the runtime refuses to return an operation's output, `stendar invoke` and `stendar query` print `Disclosure failed. Run: stendar diagnostics show <reference>` on stderr and exit `2`. The stdout envelope holds the `DISCLOSURE_FAILED` result and its `diagnosticReference`, without the refused record.
+When the runtime refuses to return an operation's output, `stendar invoke` and `stendar query` print `Disclosure failed. Run: stendar diagnostics show REFERENCE` on stderr and exit `2`. The stdout envelope holds the `DISCLOSURE_FAILED` result and its `diagnosticReference`, without the refused record.
 
 ```bash
-stendar diagnostics show <reference>
 stendar diagnostics clear
+```
+
+Syntax:
+
+```bash
+stendar diagnostics show REFERENCE
 ```
 
 `stendar diagnostics show` reads the local diagnostics file and prints the entry for that reference. The entry holds the operation, its contract version, the disclosure profile, the output schema digest, the failure phase, and the output field paths that held secret material.
@@ -310,7 +352,7 @@ stendar daemon stop
 
 `stendar daemon start` refuses an installation that setup has not enrolled. It exits `2` with `not_set_up`, tells you to run `stendar setup`, and reads no passphrase. It refuses the same way when the enrollment record `enrollment-receipt.json` in the config directory cannot be read or holds no completed enrollment receipt. For a record that cannot be read, it names the file's path and tells you to repair or remove it first.
 
-Otherwise it asks for the unlock passphrase without echo at the `Unlock passphrase: ` prompt, or, with `--automation`, reads it from `--unlock-secret-fd <fd>`. Without a terminal and without that descriptor, it exits `2` with `terminal-required` and starts nothing. The CLI hands the unlock passphrase to the daemon on an inherited file descriptor. No argument, environment variable, or log line carries it.
+Otherwise it asks for the unlock passphrase without echo at the `Unlock passphrase: ` prompt, or, with `--automation`, reads it from `--unlock-secret-fd FD`. Without a terminal and without that descriptor, it exits `2` with `terminal-required` and starts nothing. The CLI hands the unlock passphrase to the daemon on an inherited file descriptor. No argument, environment variable, or log line carries it.
 
 The command watches the daemon it starts. A daemon that exits before it becomes reachable is reported at once. A wrong unlock passphrase reports `unlock passphrase rejected` and exits `2`. Any other failed start exits `3` and names a typed reason, such as `custody_unavailable`, `installation_occupied`, or `readiness_timeout`. Run `stendar doctor` to see the reason's next step.
 
@@ -475,8 +517,8 @@ Some commands name their own check or carry an ID:
 - `stendar exchange propose` names `stendar actions list` the same way, and `stendar connections add coinbase` names `stendar connections requests`. A plan makes at most one action, so for `stendar exchange propose` stderr warns instead against storing a new plan for the same trade while the proposal may still complete.
 - `stendar requests decide`, `stendar connections fulfill` and `stendar connections decline` carry the request ID they acted on in `requestId`, and stderr names it.
 - `stendar recover` carries its attempt ID and names `stendar recover --receipt` as the check when it kept the client key.
-- `stendar recovery-codes invalidate` names the set ID and version it asked to invalidate and `stendar recovery-codes show` as the check. If that shows the same set, invalidate it with `stendar recovery-codes invalidate --set <set-id>`, which acts only on that set. If it shows no set or another set, the named set is already invalid. Do not run `stendar recovery-codes invalidate` without `--set` to find out, because after a replace it invalidates the new set.
-- `stendar connections add coinbase` carries the enrollment request ID it created in `requestId` when a later step loses its answer, and stderr names `stendar connections fulfill <request-id>` to finish it.
+- `stendar recovery-codes invalidate` names the set ID and version it asked to invalidate and `stendar recovery-codes show` as the check. If that shows the same set, invalidate it with `stendar recovery-codes invalidate --set SET_ID`, which acts only on that set. If it shows no set or another set, the named set is already invalid. Do not run `stendar recovery-codes invalidate` without `--set` to find out, because after a replace it invalidates the new set.
+- `stendar connections add coinbase` carries the enrollment request ID it created in `requestId` when a later step loses its answer, and stderr names `stendar connections fulfill REQUEST_ID` to finish it.
 
 Stderr says to run the command again only when a second run cannot make the change twice. A second run of each of these commands does this:
 
@@ -489,9 +531,9 @@ Stderr says to run the command again only when a second run cannot make the chan
 
 Do not run `stendar exchange plan` again. A stored plan stays inert and moves no money, and running the command again stores another plan, so propose only a plan ID and digest that a command printed.
 
-When the lost answer belongs to accepting a request the command created itself, as in `stendar credential issue`, `stendar emergency authority` or `stendar standing-authorizations request`, the result also carries `requestId`. Do not run that command again, because it would create a second request, and accepting both makes the change twice. Check the request with `stendar requests show <request-id>`, and if it is still pending, accept it with `stendar requests decide <request-id> --accept`. The first accept can still complete for up to 2 minutes, while the request's decision challenge lives, and a request is accepted at most once.
+When the lost answer belongs to accepting a request the command created itself, as in `stendar credential issue`, `stendar emergency authority` or `stendar standing-authorizations request`, the result also carries `requestId`. Do not run that command again, because it would create a second request, and accepting both makes the change twice. Check the request with `stendar requests show REQUEST_ID`, and if it is still pending, accept it with `stendar requests decide REQUEST_ID --accept`. The first accept can still complete for up to 2 minutes, while the request's decision challenge lives, and a request is accepted at most once.
 
-When the lost answer belonged to the accept of a credential request, in `stendar credential issue` or `stendar requests decide --accept`, the credential's secret was not printed. Stderr names `stendar requests receipt <request-id>`, which prints the exact credential ID to revoke with `stendar credential revoke <credential-id>`. While the receipt says `pending`, revoke nothing. A lost answer from an earlier step, such as the routing retry in `stendar requests decide --accept`, or from the accept of a request that issues no credential, names only the request check.
+When the lost answer belonged to the accept of a credential request, in `stendar credential issue` or `stendar requests decide --accept`, the credential's secret was not printed. Stderr names `stendar requests receipt REQUEST_ID`, which prints the exact credential ID to revoke with `stendar credential revoke CREDENTIAL_ID`. While the receipt says `pending`, revoke nothing. A lost answer from an earlier step, such as the routing retry in `stendar requests decide --accept`, or from the accept of a request that issues no credential, names only the request check.
 
 `stendar mcp setup`, `stendar messaging telegram connect`, `stendar messaging telegram decisions`, `stendar messaging telegram token replace` and `stendar messaging telegram disconnect` report a lost answer the same way. The last two keep their `replace-unconfirmed` and `disconnect-unconfirmed` results. [Connect an AI client](/guides/mcp/) and [Telegram decisions](/guides/telegram-decisions/) give their checks.
 
@@ -503,9 +545,9 @@ A command can fail at a later step after an earlier step changed state. Then a f
 
 ## Automation
 
-Every command that logs you in reads the login passphrase at the terminal you opened. A login passphrase piped on standard input or passed with `--secret-fd <fd>` is refused with `terminal-required` and exit `2`, unless the command also carries `--automation`. `stendar doctor` reports that refusal as its `login_refused` part instead. Use `--automation` only for a script you wrote and run yourself. The flag is hidden from `--help`, and no refusal names it.
+Every command that logs you in reads the login passphrase at the terminal you opened. A login passphrase piped on standard input or passed with `--secret-fd FD` is refused with `terminal-required` and exit `2`, unless the command also carries `--automation`. `stendar doctor` reports that refusal as its `login_refused` part instead. Use `--automation` only for a script you wrote and run yourself. The flag is hidden from `--help`, and no refusal names it.
 
-`stendar relay status`, `stendar relay check-page`, `stendar relay devices list` and `stendar messaging status` also take `--credential <name>`. They then read as the agent credential that `stendar mcp setup` wrote under that name and ask for no passphrase. The credential needs `messaging:read`, as [Let the agent read status](/guides/agent-computer/#let-the-agent-read-status) describes.
+`stendar relay status`, `stendar relay check-page`, `stendar relay devices list` and `stendar messaging status` also take `--credential NAME`. They then read as the agent credential that `stendar mcp setup` wrote under that name and ask for no passphrase. The credential needs `messaging:read`, as [Let the agent read status](/guides/agent-computer/#let-the-agent-read-status) describes.
 
 Every flag that reads a secret from a descriptor, such as `--secret-fd`, `--unlock-secret-fd`, or `--key-fd`, reads only a file, pipe, or socket. On Linux, that descriptor must also have been open when the command started. The flag refuses a terminal, a pipe the command can also write, and a descriptor other than standard input that names the command's own standard output or standard error. A mistaken descriptor fails at once instead of waiting for input that never comes.
 
@@ -526,7 +568,7 @@ The confirmation, the notice line, and the passphrase prompts at a marked termin
 
 ### The unlock passphrase
 
-Setup and `stendar daemon start` read the unlock passphrase under the same rule. `sudo stendar daemon unlock` has no descriptor option and refuses a piped passphrase. `--unlock-secret-fd <fd>` works only with `--automation`. Without it, the option is refused with `terminal-required` and exit `2`, and so is a start with neither a terminal nor `--unlock-secret-fd`.
+Setup and `stendar daemon start` read the unlock passphrase under the same rule. `sudo stendar daemon unlock` has no descriptor option and refuses a piped passphrase. `--unlock-secret-fd FD` works only with `--automation`. Without it, the option is refused with `terminal-required` and exit `2`, and so is a start with neither a terminal nor `--unlock-secret-fd`.
 
 Never give the login passphrase, the unlock passphrase, or a key to an agent. When an agent asks for one, run the command yourself in a terminal you opened.
 
@@ -534,10 +576,15 @@ Never give the login passphrase, the unlock passphrase, or a key to an agent. Wh
 
 ```bash
 stendar doctor
-stendar doctor --secret-fd <fd>
 ```
 
-`stendar doctor` reports each part of the installation that can stop work. It runs host checks that need no daemon, including the daemon's run state. When the daemon answers, it logs in as the enrolled human and adds the daemon's parts. The login passphrase comes from the terminal prompt. A login passphrase on `--secret-fd <fd>` or standard input needs `--automation`, as [Automation](#automation) describes.
+Syntax:
+
+```bash
+stendar doctor --secret-fd FD
+```
+
+`stendar doctor` reports each part of the installation that can stop work. It runs host checks that need no daemon, including the daemon's run state. When the daemon answers, it logs in as the enrolled human and adds the daemon's parts. The login passphrase comes from the terminal prompt. A login passphrase on `--secret-fd FD` or standard input needs `--automation`, as [Automation](#automation) describes.
 
 When the relay is on, doctor also [fetches the phone page files from the relay](/guides/troubleshooting/#phone-page). Doctor keeps the report on your machine. The login records its usual state, such as the login throttle. Doctor applies no fixes.
 
@@ -552,8 +599,13 @@ Doctor exits `0` only when it read the daemon's parts and no part needs action. 
 ## Write a support bundle
 
 ```bash
-stendar support-bundle <file>
-stendar support-bundle <file> --secret-fd <fd>
+stendar support-bundle ./support-bundle.json
+```
+
+Syntax:
+
+```bash
+stendar support-bundle ./support-bundle.json --secret-fd FD
 ```
 
 `stendar support-bundle` writes one new owner-only file. It holds the Stendar version, the platform, the doctor report without its remote token rows, the newest 200 daemon log lines after redaction, and the event types and times of the newest 50 audit records. It reads at most the oldest 5,000 audit records, so in a larger audit log those 50 are the last of the first 5,000, and stderr says so. It logs in the way doctor does, and it sends nothing.

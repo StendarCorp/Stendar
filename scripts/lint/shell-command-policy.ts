@@ -6,7 +6,6 @@ const helperModule = '@stendar/control/contracts/shell-words';
 const helperCalls: ReadonlySet<string> = new Set([
   'posixWord',
   'posixCommand',
-  'posixAdvice',
   'powerShellWord',
   'powerShellCommand',
 ]);
@@ -24,7 +23,7 @@ const programElement = /^(?:sudo|stendar)(?: |$)/u;
 
 const quotingMessage = `Quote shell words only with posixWord, posixCommand, powerShellWord or powerShellCommand from ${helperModule}. A hand-written quoting rule misses characters that the shell treats as special.`;
 const splittingMessage = `Split a command line only with posixWords or powerShellWords from ${helperModule}. Splitting at blanks breaks a quoted word apart and keeps the quotes in it.`;
-const concatenationMessage = `Build a command from its words with posixCommand, posixAdvice or powerShellCommand from ${helperModule}, or pass each value through posixWord or powerShellWord. A value placed in a command unquoted splits at a blank and runs any shell syntax it holds.`;
+const concatenationMessage = `Build a command from its words with posixCommand or powerShellCommand from ${helperModule}, or pass each value through posixWord or powerShellWord. A value placed in a command unquoted splits at a blank and runs any shell syntax it holds.`;
 
 const literalString = (node: Node | null | undefined): string | undefined => {
   const current = unwrapped(node);

@@ -22,10 +22,10 @@ const causes = {
 } as const satisfies Readonly<Record<PlacedBy, string>>;
 
 const resume: DoctorStep = {
-  text: 'Run `stendar emergency resume --scope <scope>` when you want work to continue.',
+  text: 'Run `stendar emergency resume --scope SCOPE` when you want work to continue.',
   secret: false,
   reverses: true,
-  placeholders: { '<scope>': 'subjectId' },
+  placeholders: { SCOPE: 'subjectId' },
 };
 
 const row = (placedBy: PlacedBy): DoctorCauseRow => ({

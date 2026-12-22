@@ -7,7 +7,7 @@ The terms below appear across the Stendar docs. Each entry links the page that c
 
 ## Action
 
-The record Stendar keeps for one proposed order, from the proposal to its outcome. An action has a state, such as `awaiting_approval`, `executing`, `succeeded`, or `denied`. `stendar actions show <action-id>` reads it. See [Financial controls](/guides/financial-controls/).
+The record Stendar keeps for one proposed order, from the proposal to its outcome. An action has a state, such as `awaiting_approval`, `executing`, `succeeded`, or `denied`. `stendar actions show ACTION_ID` reads it. See [Financial controls](/guides/financial-controls/).
 
 ## Agent
 

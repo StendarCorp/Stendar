@@ -374,7 +374,7 @@ const connect = (
   Effect.gen(function* () {
     if (command.confirmAccount === undefined && !runtime.interactive) {
       runtime.stderr.write(
-        'No terminal can confirm the Telegram account. Pass --confirm-account <Telegram user ID>.\n',
+        'No terminal can confirm the Telegram account. Pass --confirm-account TELEGRAM_USER_ID.\n',
       );
       line(runtime, { kind: 'command-failed', code: 'CONFIRMATION_REQUIRED' });
       return rejectedExitCode;

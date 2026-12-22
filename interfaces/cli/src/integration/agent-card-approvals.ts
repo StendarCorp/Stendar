@@ -37,7 +37,6 @@ import {
   type CuratedBinder,
   type CuratedConnection,
   type CuratedOutput,
-  descriptor,
   durationMilliseconds,
   durationText,
   malformed,
@@ -45,6 +44,7 @@ import {
   record,
   succeededOrReported,
   text,
+  secretFd,
 } from './curated-support.js';
 import { integrationExitCodes } from './execute.js';
 import type { ReplacedCredential, ReplacedLookup } from './agent-credential-issuance.js';
@@ -149,7 +149,7 @@ export const registerAgentCardApprovalsCommands = (
           credentialId: text(id) ?? '',
           request: requestOf(source),
         },
-        secretFd: descriptor(text(source.secretFd)),
+        secretFd: secretFd(source),
       };
     },
   );
