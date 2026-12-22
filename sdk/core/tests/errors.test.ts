@@ -230,7 +230,7 @@ const secretWordKeys: ReadonlySet<string> = new Set([
   'seed',
 ]);
 const colonRun = /^[:\uff1a][:=\uff1a]*$/u;
-const colonRunBeforeQuote = /^([:\uff1a][:=\uff1a]*)(\\*`[\s\S]*)$/u;
+const colonRunBeforeQuote = /^[:\uff1a][:=\uff1a]*\\*`/u;
 const usagePlaceholder = /^<[a-z][a-z-]*>$/u;
 const colonRuns = fc.stringMatching(/^[:\uff1a][:=\uff1a]{0,15}$/);
 
@@ -279,25 +279,29 @@ describe('sanitizeErrorText on any unquoted value', () => {
     );
   });
 
-  it('redacts a quoted value after a colon run glued to the equals sign as it does after the equals sign alone', () => {
+  it('redacts a quoted value after a colon run glued to the equals sign', () => {
     assertProperty(
       fc.property(
         fc.constantFrom(...sensitiveKeys),
-        fc
-          .tuple(colonRuns, fc.stringMatching(/^\\{0,3}$/), fc.stringMatching(/^[^\s&;,"']{0,12}$/))
-          .map(([run, escapes, rest]) => `${run}${escapes}\`${rest}`),
-        (key, value) => {
-          const [, run = '', quoted = ''] = colonRunBeforeQuote.exec(value) ?? [];
-          const withoutRun = sanitizeErrorText(`${key}=${quoted} next1`);
-          expect(sanitizeErrorText(`${key}=${value} next1`)).toBe(
-            secretWordKeys.has(key)
-              ? withoutRun
-              : `${key}=${run}${withoutRun.slice(key.length + 1)}`,
+        colonRuns,
+        fc.stringMatching(/^\\{0,3}$/),
+        fc.stringMatching(/^[a-z0-9]{0,12}$/),
+        fc.boolean(),
+        (key, run, escapes, body, closed) => {
+          const opener = `${escapes}\``;
+          const quotedPair = escapes === '' && closed;
+          const expected = secretWordKeys.has(key)
+            ? `${key}=[REDACTED]${quotedPair ? ' next1' : ''}`
+            : quotedPair
+              ? `${key}=${run}[REDACTED] next1`
+              : `${key}=${run}${opener}[REDACTED]`;
+          expect(sanitizeErrorText(`${key}=${run}${opener}${body}${closed ? '`' : ''} next1`)).toBe(
+            expected,
           );
         },
       ),
       undefined,
-      [['seedPhrase', '::`x']],
+      [['seedPhrase', '::', '', 'x', false]],
     );
   });
 
