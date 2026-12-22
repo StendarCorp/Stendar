@@ -6,6 +6,7 @@ import { Schema } from 'effect';
 
 import { markdownCode, markdownProse, markdownTree } from '../security/markdown.ts';
 import { compareReviewPlans } from './compare-review-plans.ts';
+import { assessDecision, parseDecision } from './review-decision.ts';
 import { requireReviewFixProof } from './prove-fix.ts';
 import { reviewGitText } from './review-git.ts';
 import { planChange, planCheckNames } from './review-plan.ts';
@@ -82,13 +83,7 @@ const findingSchema = Schema.Struct({
 });
 
 const pairSchema = Schema.Struct({ base: text, head: text });
-const readyVerdicts = ['primary-ready', 'both-ready'] as const;
-const decisionSchema = Schema.Struct({
-  run: Schema.Int,
-  verdict: Schema.Literals([...readyVerdicts, 'hold', 'emergency']),
-  head: text,
-  round: Schema.Int,
-});
+const decisionSchema = Schema.Struct({ run: Schema.Int, recorded: Schema.Unknown });
 const planSchema = Schema.Struct({
   version: Schema.Literal(2),
   base: text,
@@ -353,18 +348,6 @@ function checkDemonstration(record: ReviewRecord, demonstration: Demonstration):
     problems.push(at('faulty', 'the faulty revision is the corrected head'));
   if (demonstration.expected.length === 0)
     problems.push(at('expected', 'name the finding and expected failure this demonstrates'));
-  const failures = demonstration.expected.map((claim) => claim.failure);
-  if (new Set(failures).size !== failures.length)
-    problems.push(
-      at('expected', 'a shared demonstration needs a distinct expected failure for each finding'),
-    );
-  if (demonstration.expected.length > 1 && !judgmentComplete(demonstration.judgment))
-    problems.push(
-      at(
-        'judgment',
-        'one observation supports several findings: record why it proves each, who checked it and how',
-      ),
-    );
   if (demonstration.judgment !== undefined && !judgmentComplete(demonstration.judgment))
     problems.push(at('judgment', 'record why judgment was needed, who checked it and how'));
   demonstration.expected.forEach((claim, index) => {
@@ -406,16 +389,24 @@ function checkObservations(record: ReviewRecord): Problem[] {
     observations.set(key, [...(observations.get(key) ?? []), demonstration]);
   }
   return [...observations.values()].flatMap((group) => {
-    const findings = new Set(group.flatMap((item) => item.expected.map((claim) => claim.finding)));
-    if (group.length < 2 || findings.size < 2) return [];
-    return group
-      .filter((item) => !judgmentComplete(item.judgment))
-      .map((item) => ({
+    const claims = group.flatMap((item) => item.expected);
+    if (new Set(claims.map((claim) => claim.finding)).size < 2) return [];
+    return group.flatMap((item): Problem[] => {
+      const at = (field: string, problem: string): Problem => ({
         demonstration: item.id,
-        field: 'judgment',
-        problem:
-          'records the same observation as another demonstration for another finding: record why it proves each, who checked it and how',
-      }));
+        field,
+        problem: `one observation supports several findings: ${problem}`,
+      });
+      const shared = item.expected.some((claim) =>
+        claims.some((other) => other.finding !== claim.finding && other.failure === claim.failure),
+      );
+      return [
+        ...(shared ? [at('expected', 'give each finding its own expected failure')] : []),
+        ...(judgmentComplete(item.judgment)
+          ? []
+          : [at('judgment', 'record why it proves each, who checked it and how')]),
+      ];
+    });
   });
 }
 
@@ -474,6 +465,12 @@ function checkFinding(record: ReviewRecord, finding: Finding): Problem[] {
   return problems;
 }
 
+const requiredSlots = (record: ReviewRecord): 1 | 2 =>
+  record.plan.reviewerCount === 2 || record.escalation !== null ? 2 : 1;
+
+const slots = (record: ReviewRecord) =>
+  requiredSlots(record) === 2 ? '2 reviewer slots' : '1 reviewer slot';
+
 function checkReviewers(record: ReviewRecord): Problem[] {
   const problems: Problem[] = [];
   const at = (field: string, problem: string) => problems.push({ field, problem });
@@ -487,7 +484,7 @@ function checkReviewers(record: ReviewRecord): Problem[] {
       : !assigned.includes('primary')
   )
     at('reviewers', 'assign the primary slot, or both split primary sessions');
-  const second = record.plan.reviewerCount === 2 || record.escalation !== null;
+  const second = requiredSlots(record) === 2;
   if (second !== assigned.includes('second'))
     at(
       'reviewers',
@@ -536,15 +533,29 @@ function checkAssignments(record: ReviewRecord): Problem[] {
       return;
     }
     if (decision.run <= 0) at(`${field}.decision.run`, 'expected the review decision run');
-    if (!(readyVerdicts as readonly string[]).includes(decision.verdict))
-      at(`${field}.decision`, 'the latest review decision is not ready: assign a counted round');
-    if (decision.head !== entry.refreshOf)
-      at(
-        `${field}.decision`,
-        'the latest review decision covers another head: assign a counted round',
+    let recorded: ReturnType<typeof parseDecision>;
+    try {
+      recorded = parseDecision(decision.recorded);
+    } catch {
+      at(`${field}.decision.recorded`, 'record the review decision exactly as it was recorded');
+      return;
+    }
+    const decided = (problem: string) => at(`${field}.decision.recorded`, problem);
+    if (recorded.pullRequest !== record.pullRequest)
+      decided('the latest review decision is for another pull request');
+    if (
+      !previous ||
+      recorded.base !== previous.comparison.base ||
+      recorded.head !== previous.comparison.head ||
+      (recorded.refreshOf ?? null) !== previous.refreshOf
+    )
+      decided('the latest review decision covers another comparison: assign a counted round');
+    if (recorded.round !== countedRound(record, index))
+      decided('the latest review decision is for another round');
+    if (!succeeds(() => assessDecision(recorded, requiredSlots(record), undefined, 0)))
+      decided(
+        `the latest review decision is not ready for ${slots(record)}: assign a counted round`,
       );
-    if (decision.round !== countedRound(record, index))
-      at(`${field}.decision`, 'the latest review decision is for another round');
   });
   if (countedRound(record) > maxCountedRounds)
     at('assignments', 'more than three counted rounds: escalate instead of assigning another');
@@ -689,9 +700,6 @@ function assignmentOf(record: ReviewRecord, role: Role) {
   return { role, session: reviewer?.session ?? '', duty: roleDuty[role] };
 }
 
-const slots = (record: ReviewRecord) =>
-  record.plan.reviewerCount === 2 || record.escalation ? '2 reviewer slots' : '1 reviewer slot';
-
 function proseOf(record: ReviewRecord, role: Role): string[] {
   const evidence = evidenceOf(record);
   const comparison = evidence.currentComparison;
@@ -743,7 +751,7 @@ function publicSummary(record: ReviewRecord): string {
 
 type Copy =
   | { readonly kind: 'read'; readonly prose: readonly string[]; readonly body: unknown }
-  | { readonly kind: 'unreadable' | 'extra-block' };
+  | { readonly kind: 'unreadable' | 'extra-block' | 'reformatted' };
 
 const paragraphs = (source: string) =>
   markdownProse(source).map(({ segments }) =>
@@ -759,12 +767,11 @@ function readCopy(copy: string): Copy {
   const [block] = blocks;
   if (!block) return { kind: 'unreadable' };
   if (blocks.length > 1) return { kind: 'extra-block' };
+  const source = block.lines.join('\n');
   try {
-    return {
-      kind: 'read',
-      prose: paragraphs(copy),
-      body: JSON.parse(block.lines.join('\n')) as unknown,
-    };
+    const body = JSON.parse(source) as unknown;
+    if (source !== JSON.stringify(body, null, 2)) return { kind: 'reformatted' };
+    return { kind: 'read', prose: paragraphs(copy), body };
   } catch (error) {
     if (error instanceof SyntaxError) return { kind: 'unreadable' };
     throw error;
@@ -795,51 +802,18 @@ function listing(value: unknown): Listing {
   return { kind: 'listed', items, duplicates };
 }
 
-const byIdOrder = (value: unknown) =>
-  Array.isArray(value)
-    ? [...(value as unknown[])].sort((left, right) =>
-        String(field(left, 'id')).localeCompare(String(field(right, 'id'))),
-      )
-    : value;
-
-function normalized(body: unknown) {
-  const evidence = field(body, 'evidence');
-  if (!isObject(body) || !isObject(evidence)) return body;
-  return {
-    ...body,
-    evidence: {
-      ...evidence,
-      findings: byIdOrder(evidence['findings']),
-      demonstrations: byIdOrder(evidence['demonstrations']),
-    },
-  };
+function fenceTags(node: unknown): unknown[] {
+  if (Array.isArray(node)) return (node as unknown[]).flatMap(fenceTags);
+  if (!isObject(node)) return [];
+  return [
+    ...(node['type'] === 'code' ? [node['lang']] : []),
+    ...Object.values(node).flatMap(fenceTags),
+  ];
 }
 
-function parsedJson(value: string): unknown {
-  try {
-    return JSON.parse(value) as unknown;
-  } catch (error) {
-    if (error instanceof SyntaxError) return value;
-    throw error;
-  }
-}
-
-function outline(source: string) {
-  const tags: unknown[] = [];
-  const visit = (node: unknown): unknown => {
-    if (Array.isArray(node)) return (node as unknown[]).map(visit);
-    if (!isObject(node)) return node;
-    const copy = Object.fromEntries(Object.entries(node).map(([key, item]) => [key, visit(item)]));
-    if (copy['type'] !== 'code') return copy;
-    tags.push(copy['lang']);
-    return copy['lang'] === blockTag && typeof copy['value'] === 'string'
-      ? { ...copy, value: normalized(parsedJson(copy['value'])) }
-      : copy;
-  };
-  return { tree: visit(markdownTree(source)), tags };
-}
-
-function restoreAction(demonstration: Demonstration, delivered: unknown) {
+function restoreAction(demonstration: Demonstration, delivered: unknown, validated: boolean) {
+  if (!validated)
+    return 'repair the record before restoring this copy: its results are not validated';
   const results = [demonstration.faultyResult, demonstration.correctedResult];
   if (results.some((result) => result.status === 'pending'))
     return 'update this copy in place when the pending result is recorded';
@@ -870,6 +844,7 @@ function compareListed(
   record: ReviewRecord,
   evidence: unknown,
   add: (repair: Omit<Repair, 'copy'>) => void,
+  validated: boolean,
 ) {
   const wanted = evidenceOf(record);
   const known = new Set<string>([
@@ -903,6 +878,18 @@ function compareListed(
         problem: 'unexpected',
         action: 'remove entries the record does not hold',
       });
+    const order = wanted[name].map((item) => item.id);
+    if (
+      !listed.duplicates.length &&
+      listed.items.size === order.length &&
+      order.every((id) => listed.items.has(id)) &&
+      !isDeepStrictEqual([...listed.items.keys()], order)
+    )
+      add({
+        field: `evidence.${name}`,
+        problem: 'differs',
+        action: 'restore the entries in the order of the record',
+      });
   }
   if (findings.kind === 'listed')
     for (const finding of wanted.findings) {
@@ -932,12 +919,17 @@ function compareListed(
           demonstration: demonstration.id,
           field: `evidence.demonstrations.${differing.join(',') || (got === undefined ? 'demonstration' : 'other')}`,
           problem: absent ? 'missing' : 'differs',
-          action: restoreAction(demonstration, got),
+          action: restoreAction(demonstration, got, validated),
         });
     }
 }
 
-function compareCopy(record: ReviewRecord, role: Role, copy: string | undefined): Repair[] {
+function compareCopy(
+  record: ReviewRecord,
+  role: Role,
+  copy: string | undefined,
+  validated: boolean,
+): Repair[] {
   if (copy === undefined)
     return [
       {
@@ -948,6 +940,16 @@ function compareCopy(record: ReviewRecord, role: Role, copy: string | undefined)
       },
     ];
   const parsed = readCopy(copy);
+  if (parsed.kind === 'reformatted')
+    return [
+      {
+        copy: role,
+        field: 'evidence',
+        problem: 'differs',
+        action:
+          'deliver the evidence block exactly as prepared: it is not in the form the prepare command writes',
+      },
+    ];
   if (parsed.kind === 'extra-block') {
     return [
       {
@@ -971,8 +973,8 @@ function compareCopy(record: ReviewRecord, role: Role, copy: string | undefined)
   const add = (repair: Omit<Repair, 'copy'>) => {
     repairs.push({ copy: role, ...repair });
   };
-  const delivered = outline(copy);
-  if (!isDeepStrictEqual(delivered.tags, [blockTag]))
+  const delivered = markdownTree(copy);
+  if (!isDeepStrictEqual(fenceTags(delivered), [blockTag]))
     add({ field: 'text', problem: 'differs', action: 'restore the evidence fence and its tag' });
   const rendered = renderAssignment(record, role);
   const expectedProse = new Set(paragraphs(rendered));
@@ -1024,10 +1026,10 @@ function compareCopy(record: ReviewRecord, role: Role, copy: string | undefined)
         action: 'restore it from the record',
       });
   }
-  compareListed(record, evidence, add);
-  if (!repairs.length && !isDeepStrictEqual(normalized(expected), normalized(body)))
+  compareListed(record, evidence, add, validated);
+  if (!repairs.length && !isDeepStrictEqual(expected, body))
     add({ field: 'copy', problem: 'differs', action: 'deliver the prepared assignment unchanged' });
-  if (!repairs.length && !isDeepStrictEqual(delivered.tree, outline(rendered).tree))
+  if (!repairs.length && !isDeepStrictEqual(delivered, markdownTree(rendered)))
     add({
       field: 'text',
       problem: 'differs',
@@ -1051,9 +1053,11 @@ function summarize(
       problem.demonstration === undefined &&
       problem.field === 'disposition.demonstrations',
   ).length;
-  const omitted = repairs.filter(
-    (repair) => repair.demonstration !== undefined && repair.problem === 'missing',
-  );
+  const omitted = problems.length
+    ? []
+    : repairs.filter(
+        (repair) => repair.demonstration !== undefined && repair.problem === 'missing',
+      );
   return {
     status,
     pullRequest: record.pullRequest,
@@ -1256,7 +1260,7 @@ function checkCopies(cwd: string, record: ReviewRecord, copies: ReadonlyMap<Role
   const problems = recordProblems(cwd, record);
   const repairs = [
     ...record.reviewers.flatMap((reviewer) =>
-      compareCopy(record, reviewer.role, copies.get(reviewer.role)),
+      compareCopy(record, reviewer.role, copies.get(reviewer.role), !problems.length),
     ),
     ...[...copies.keys()]
       .filter((role) => !record.reviewers.some((reviewer) => reviewer.role === role))

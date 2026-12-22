@@ -278,13 +278,25 @@ function record(c: Checkout, options: { reviewers?: Role[]; findings?: string[] 
   };
 }
 
+function decided(c: Checkout, change: Record<string, unknown> = {}) {
+  return {
+    pullRequest: 300,
+    base: c.base,
+    head: c.head,
+    prRun: 502,
+    round: 2,
+    verdict: 'primary-ready',
+    ...change,
+  };
+}
+
 function refresh(c: Checkout, value: Input) {
   const comparison = { base: c.mainTip, head: c.refreshed, mergeBase: c.mainTip };
   const entry: Input['assignments'][number] = {
     kind: 'refresh-only',
     comparison,
     refreshOf: c.head,
-    decision: { run: 505, verdict: 'primary-ready', head: c.head, round: 2 },
+    decision: { run: 505, recorded: decided(c) },
   };
   value.assignments.push(entry);
   value.plan = plan(c, comparison);
@@ -473,7 +485,8 @@ describe('proof for each correction', { timeout: 60_000 }, () => {
       {
         demonstration: 'D1',
         field: 'expected',
-        problem: 'a shared demonstration needs a distinct expected failure for each finding',
+        problem:
+          'one observation supports several findings: give each finding its own expected failure',
       },
     ]);
 
@@ -1007,14 +1020,17 @@ describe('round 2 corrections', { timeout: 60_000 }, () => {
     };
     value.demonstrations = [first, second];
     const sameObservation =
-      'records the same observation as another demonstration for another finding: record why it proves each, who checked it and how';
-    expect(problemsOf(prepare(c, value))).toEqual([
-      { demonstration: 'D1', field: 'judgment', problem: sameObservation },
-      { demonstration: 'D2', field: 'judgment', problem: sameObservation },
-    ]);
+      'one observation supports several findings: record why it proves each, who checked it and how';
+    expect(problemsOf(prepare(c, value))).toContainEqual({
+      demonstration: 'D2',
+      field: 'judgment',
+      problem: sameObservation,
+    });
 
     first.judgment = { ...judgment };
     second.judgment = { ...judgment };
+    at(second.expected, 0).failure = 'limit B was skipped';
+    observed(second.faultyResult).message = 'AssertionError: limit B was skipped';
     expect(prepare(c, value).report?.status).toBe('complete');
   });
 
@@ -1035,43 +1051,30 @@ describe('round 2 corrections', { timeout: 60_000 }, () => {
     const c = checkout();
     const value = record(c);
     const entry = refresh(c, value);
-    const decision = { run: 505, verdict: 'primary-ready' as const, head: c.head, round: 2 };
     const refused = (change: () => void) => {
       entry.refreshOf = c.head;
-      entry.decision = { ...decision };
+      entry.decision = { run: 505, recorded: decided(c) };
       change();
       return problemsOf(prepare(c, value));
     };
+    const at = (problem: string) => [{ field: 'assignments[2].decision.recorded', problem }];
     expect(
       refused(() => {
-        entry.decision = { ...decision, verdict: 'hold' };
+        entry.decision = { run: 505, recorded: decided(c, { verdict: 'hold' }) };
       }),
-    ).toEqual([
-      {
-        field: 'assignments[2].decision',
-        problem: 'the latest review decision is not ready: assign a counted round',
-      },
-    ]);
+    ).toEqual(
+      at('the latest review decision is not ready for 1 reviewer slot: assign a counted round'),
+    );
     expect(
       refused(() => {
-        entry.decision = { ...decision, head: c.faulty };
+        entry.decision = { run: 505, recorded: decided(c, { head: c.faulty }) };
       }),
-    ).toEqual([
-      {
-        field: 'assignments[2].decision',
-        problem: 'the latest review decision covers another head: assign a counted round',
-      },
-    ]);
+    ).toEqual(at('the latest review decision covers another comparison: assign a counted round'));
     expect(
       refused(() => {
-        entry.decision = { ...decision, round: 1 };
+        entry.decision = { run: 505, recorded: decided(c, { round: 1 }) };
       }),
-    ).toEqual([
-      {
-        field: 'assignments[2].decision',
-        problem: 'the latest review decision is for another round',
-      },
-    ]);
+    ).toEqual(at('the latest review decision is for another round'));
     expect(
       refused(() => {
         entry.decision = null;
@@ -1085,7 +1088,6 @@ describe('round 2 corrections', { timeout: 60_000 }, () => {
     expect(
       refused(() => {
         entry.refreshOf = c.faulty;
-        entry.decision = { ...decision, head: c.faulty };
       }),
     ).toContainEqual({
       field: 'assignments[2].refreshOf',
@@ -1113,5 +1115,106 @@ describe('round 2 corrections', { timeout: 60_000 }, () => {
           'the protected candidate comparison does not carry the reviewed change to this candidate',
       },
     ]);
+  });
+});
+
+describe('round 3 corrections', { timeout: 60_000 }, () => {
+  it('accepts the evidence block only in the form the prepare command writes', () => {
+    const c = checkout();
+    const value = record(c, { findings: ['A', 'B'] });
+    const copy = prepared(c, value).primary;
+    const { lines, start, end, body } = blockOf(copy);
+    const withBlock = (json: string) =>
+      [...lines.slice(0, start + 1), json, ...lines.slice(end)].join('\n');
+    const canonical = JSON.stringify(body, null, 2);
+    const reordered = structuredClone(body);
+    reordered.evidence.demonstrations.reverse();
+    const ambiguous = canonical.replace(
+      '"status": "observed"',
+      '"status": "pending",\n"status": "observed"',
+    );
+    const refusal = {
+      copy: 'primary',
+      field: 'evidence',
+      problem: 'differs',
+      action:
+        'deliver the evidence block exactly as prepared: it is not in the form the prepare command writes',
+    };
+    for (const text of [withBlock(ambiguous), withBlock(JSON.stringify(body))]) {
+      const checked = check(c, value, { primary: text });
+      expect(checked.status).toBe(1);
+      expect(checked.report).toMatchObject({ status: 'needs-repair', repairs: [refusal] });
+    }
+    expect(
+      check(c, value, { primary: withBlock(JSON.stringify(reordered, null, 2)) }).report?.repairs,
+    ).toEqual([
+      {
+        copy: 'primary',
+        field: 'evidence.demonstrations',
+        problem: 'differs',
+        action: 'restore the entries in the order of the record',
+      },
+    ]);
+  });
+
+  it('holds observations shared across demonstrations to the proof a shared demonstration needs', () => {
+    const c = checkout();
+    const value = record(c, { findings: ['A', 'B'] });
+    const [first, second] = [at(value.demonstrations, 0), at(value.demonstrations, 1)];
+    second.assertion = first.assertion;
+    observed(second.faultyResult).assertion = first.assertion;
+    observed(second.correctedResult).assertion = first.assertion;
+    second.expected = [{ finding: 'B', failure: 'limit A was skipped' }];
+    observed(second.faultyResult).message = 'AssertionError: limit A was skipped';
+    first.judgment = { ...judgment };
+    second.judgment = { ...judgment };
+    const distinct =
+      'one observation supports several findings: give each finding its own expected failure';
+    expect(problemsOf(prepare(c, value))).toEqual([
+      { demonstration: 'D1', field: 'expected', problem: distinct },
+      { demonstration: 'D2', field: 'expected', problem: distinct },
+    ]);
+  });
+
+  it('carries a decision only when it covers the reviewer slots the review requires', () => {
+    const c = checkout();
+    const value = record(c, { reviewers: ['primary', 'second'] });
+    const entry = refresh(c, value);
+    expect(problemsOf(prepare(c, value))).toEqual([
+      {
+        field: 'assignments[2].decision.recorded',
+        problem:
+          'the latest review decision is not ready for 2 reviewer slots: assign a counted round',
+      },
+    ]);
+    entry.decision = { run: 505, recorded: decided(c, { verdict: 'both-ready' }) };
+    expect(prepare(c, value).report?.status).toBe('complete');
+    entry.decision = { run: 505, recorded: decided(c, { verdict: 'both-ready', base: c.mainTip }) };
+    expect(problemsOf(prepare(c, value))).toEqual([
+      {
+        field: 'assignments[2].decision.recorded',
+        problem: 'the latest review decision covers another comparison: assign a counted round',
+      },
+    ]);
+  });
+
+  it('gives restore advice and counts results only from a validated record', () => {
+    const c = checkout();
+    const value = record(c);
+    const copies = prepared(c, value);
+    observed(at(value.demonstrations, 0).faultyResult).confirmedBy = null;
+    const checked = check(c, value, { primary: omitResult(copies.primary, 'D1', 'faultyResult') });
+    expect(checked.report).toMatchObject({
+      status: 'needs-repair',
+      omittedResults: 0,
+      rerunsAvoided: 0,
+    });
+    expect(checked.report?.repairs).toContainEqual(
+      matching.objectContaining({
+        demonstration: 'D1',
+        action: 'repair the record before restoring this copy: its results are not validated',
+      }),
+    );
+    expect(checked.stdout).not.toContain('do not rerun');
   });
 });
