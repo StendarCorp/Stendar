@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runInNewContext } from 'node:vm';
@@ -2498,6 +2498,30 @@ describe('stendar_capabilities when the recorded process cannot be looked up', (
       }),
     });
     writeRunRecord(ready.world.state, { end: { kind: 'started' } });
+    const { client } = await connect(ready.config);
+
+    const result = await callCapabilities(client);
+
+    expect(result.structuredContent).toEqual(blocked(RUN_STATE_UNKNOWN, DOCTOR));
+  });
+
+  it('names no start step while a daemon from before the last start may still run', async () => {
+    const ready = readyServer({
+      connect: refusingConnector(),
+      host: hostFacts({ processStartTime: () => undefined }),
+    });
+    writeRunRecord(ready.world.state, { end: { kind: 'stopped' } });
+    const latest: unknown = JSON.parse(
+      readFileSync(join(ready.world.state, 'daemon-process.json'), 'utf8'),
+    );
+    writeFileSync(
+      join(ready.world.state, 'daemon-unsettled.json'),
+      JSON.stringify({
+        version: 'daemon-unsettled.v1',
+        runs: [Object.assign({}, latest, { pid: process.pid, end: { kind: 'started' } })],
+        choices: [],
+      }),
+    );
     const { client } = await connect(ready.config);
 
     const result = await callCapabilities(client);

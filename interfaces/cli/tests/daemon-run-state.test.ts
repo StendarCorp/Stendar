@@ -5,7 +5,7 @@ import { Readable, Writable } from 'node:stream';
 import { afterEach, describe, expect, it } from 'vitest';
 import { publicRunState } from '@stendar/client-protocol/installation';
 import cliPackage from '../package.json' with { type: 'json' };
-import { recordedDaemonRun } from '../src/integration/daemon-launch.js';
+import { checkRecordedDaemon } from '../src/integration/daemon-launch.js';
 import type { HostFacts } from '../src/integration/host-platform.js';
 import { runIntegrationArgv, type SecretInputStream } from '../src/integration/index.js';
 import { matching } from '../../../tests/matchers.js';
@@ -545,7 +545,11 @@ describe('the run state when looking up the recorded process fails', () => {
       end: { kind: 'started' },
     });
 
-    const report = recordedDaemonRun(installed, { kind: 'responding' }, host(failingLookup)).report;
+    const { report } = await checkRecordedDaemon(
+      { ...installed, trustRecordPath: path.join(installed.configDirectory, 'trust.json') },
+      host(failingLookup),
+      async () => ({ kind: 'responding' }),
+    );
 
     expect(publicRunState(report)).toEqual({ runState: 'running' });
   });

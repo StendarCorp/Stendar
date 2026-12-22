@@ -16,7 +16,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Readable, Writable } from 'node:stream';
 import { createServer as createTlsServer, type Server as TlsServer } from 'node:tls';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   CeremonyMethodSchema,
   ClientProtocolError,
@@ -5318,6 +5318,28 @@ const runBuilt = async (
   return { code, out, err };
 };
 
+const withUnwritableRunRecord = async (paths: {
+  readonly root: string;
+  readonly env: NodeJS.ProcessEnv;
+}): Promise<NodeJS.ProcessEnv> => {
+  const preload = join(paths.root, 'unwritable-run-record.mjs');
+  await writeFile(
+    preload,
+    `import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+const { renameSync } = fs;
+fs.renameSync = (from, to) => {
+  if (String(to).endsWith('/daemon-process.json')) {
+    throw Object.assign(new Error('no space left on device'), { code: 'ENOSPC' });
+  }
+  renameSync(from, to);
+};
+syncBuiltinESMExports();
+`,
+  );
+  return { ...paths.env, NODE_OPTIONS: `--import=${pathToFileURL(preload).href}` };
+};
+
 const stackFrame = /^\s+at /mu;
 
 const processesWorkingIn = async (directory: string): Promise<RecordedProcess[]> => {
@@ -5379,8 +5401,11 @@ describe('built stendar failure output', () => {
     const paths = await layout();
     const state = await realpath(paths.state);
     try {
-      await mkdir(join(state, 'daemon-process.json', 'occupied'), { recursive: true });
-      const setup = await runBuilt(paths, spawnedSetupArgs(), `${strongPassphrase}\n`);
+      const setup = await runBuilt(
+        { root: paths.root, env: await withUnwritableRunRecord(paths) },
+        spawnedSetupArgs(),
+        `${strongPassphrase}\n`,
+      );
       expect(setup.code, setup.err).toBe(4);
       expect(JSON.parse(setup.out)).toEqual({
         requestId: matching.stringMatching(/^req_[0-9a-f]{32}$/u),
@@ -5434,8 +5459,11 @@ describe('built stendar failure output', () => {
     const paths = await layout();
     const state = await realpath(paths.state);
     try {
-      await mkdir(join(state, 'daemon-process.json', 'occupied'), { recursive: true });
-      const setup = await runBuilt(paths, spawnedSetupArgs(), `${strongPassphrase}\n`);
+      const setup = await runBuilt(
+        { root: paths.root, env: await withUnwritableRunRecord(paths) },
+        spawnedSetupArgs(),
+        `${strongPassphrase}\n`,
+      );
       expect(setup.code, setup.err).not.toBe(0);
       expect(await processesStillWorkingIn(state)).toEqual([]);
     } finally {

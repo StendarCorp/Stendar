@@ -831,7 +831,11 @@ describe('stendar uninstall --system', () => {
     system.stopsTo = 'reloading';
 
     const outcome = await run(['uninstall', '--system'], { system });
-    expect(outcome.result).toEqual({ kind: 'system-uninstall-refused', reason: 'service-running' });
+    expect(outcome.result).toEqual({
+      kind: 'system-uninstall-refused',
+      reason: 'daemon-unsettled',
+      findings: ['service:unknown'],
+    });
     expect(existsSync(system.paths.unitPath)).toBe(true);
     expect(existsSync(path.join(system.paths.programDirectory, 'current'))).toBe(true);
   });
@@ -1038,6 +1042,112 @@ describe('stendar daemon status on the system service', () => {
       expect(outcome.code).toBe(code);
     },
   );
+});
+
+describe('system commands when systemd does not settle whether the service runs', () => {
+  it.each([
+    { state: 'activating', finding: 'service:activating' },
+    { state: 'deactivating', finding: 'service:deactivating' },
+    { state: 'reloading', finding: 'service:unknown' },
+  ])(
+    'install says so while systemd reports $state, changes nothing, and goes on only for that finding',
+    async ({ state, finding }) => {
+      const system = fakeSystem();
+      const base = path.dirname(system.paths.programDirectory);
+      const release = unpackedRelease(base, 1);
+      await run(['install', '--system'], { system, release });
+      rmSync(path.join(system.paths.launcherDirectory, 'stendar'));
+      system.service = state;
+      const before = treeSnapshot(base);
+
+      const refused = await run(['install', '--system'], { system, release });
+
+      expect(refused.result).toEqual({
+        kind: 'system-install-refused',
+        reason: 'daemon-unsettled',
+        findings: [finding],
+      });
+      expect(refused.stderr).toContain(`sudo stendar install --system --despite ${finding}`);
+      expect(treeSnapshot(base)).toEqual(before);
+      expect(
+        (await run(['install', '--system', '--despite', 'socket'], { system, release })).result,
+      ).toMatchObject({ reason: 'daemon-unsettled' });
+      expect(
+        (await run(['install', '--system', '--despite', finding], { system, release })).result,
+      ).toMatchObject({ kind: 'system-installed' });
+    },
+  );
+
+  it.each(['deactivating', 'reloading'])(
+    'daemon start goes on with a warning while systemd reports %s',
+    async (state) => {
+      const system = installedSystem();
+      system.service = state;
+
+      const outcome = await run(['daemon', 'start'], { system });
+
+      expect(system.calls).toContain('systemctl start stendar.service');
+      expect(outcome.result).toEqual({ kind: 'system-started' });
+      expect(outcome.stderr).toContain('systemd reports the Stendar service as');
+    },
+  );
+
+  it.each([
+    { stopsTo: 'inactive', code: 0, result: { kind: 'system-stopped', state: 'inactive' } },
+    { stopsTo: 'failed', code: 0, result: { kind: 'system-stopped', state: 'failed' } },
+    { stopsTo: 'deactivating', code: 3, result: { code: 'run_state_unknown' } },
+    { stopsTo: 'reloading', code: 3, result: { code: 'run_state_unknown' } },
+    { stopsTo: 'active', code: 3, result: { code: 'service_running' } },
+  ])(
+    'daemon stop always sends the stop and reports what it can prove when the service becomes $stopsTo',
+    async ({ stopsTo, code, result }) => {
+      const system = installedSystem();
+      system.service = 'active';
+      system.stopsTo = stopsTo;
+
+      const outcome = await run(['daemon', 'stop'], { system });
+
+      expect(system.calls).toContain('systemctl stop stendar.service');
+      expect(outcome).toMatchObject({ code, result });
+      expect(outcome.result?.kind === 'system-stopped').toBe(code === 0);
+    },
+  );
+
+  it('daemon stop does not say that the system stopped while a daemon that setup started may still run', async () => {
+    const system = installedSystem();
+    mkdirSync(system.paths.stateDirectory, { recursive: true });
+    writeFileSync(
+      path.join(system.paths.stateDirectory, 'daemon-process.json'),
+      `${JSON.stringify({
+        version: 'daemon-process.v1',
+        boot: { kind: 'unknown' },
+        pid: process.pid,
+        startTimeTicks: '100',
+        startedAt: '2026-11-15T06:00:00.000Z',
+        end: { kind: 'started' },
+      })}\n`,
+    );
+
+    const outcome = await run(['daemon', 'stop'], { system });
+
+    expect(outcome).toMatchObject({ code: 3, result: { code: 'run_state_unknown' } });
+    expect(outcome.stderr).toContain(
+      `sudo stendar daemon stop --despite process:${String(process.pid)}`,
+    );
+  });
+
+  it('daemon stop claims nothing while another command holds the system service lock', async () => {
+    const system = installedSystem();
+    const lock = await heldLock(path.join(system.paths.programDirectory, '.install.lock'));
+    try {
+      const outcome = await run(['daemon', 'stop'], { system });
+
+      expect(system.calls).toContain('systemctl stop stendar.service');
+      expect(outcome).toMatchObject({ code: 3, result: { code: 'run_state_unknown' } });
+    } finally {
+      await lock.release();
+    }
+  });
 });
 
 describe('sudo stendar daemon unlock', () => {
@@ -1700,7 +1810,8 @@ describe('sudo stendar setup --system once the setup ceremony finishes', () => {
     expect(await setup.finished).toBe(integrationExitCodes.protocolError);
     expect(serviceTurnedOn(system)).toEqual([]);
     expect(daemon.child.exitCode).toBeNull();
-    expect(setup.stderr()).toContain(`could not read the daemon run record ${record}`);
+    expect(setup.stderr()).toContain(`the run record ${record} cannot be read`);
+    expect(setup.stderr()).toContain('move the run record aside');
     expect(setup.stderr()).toContain('pgrep -a -u stendar');
   });
 });

@@ -9,6 +9,7 @@ export const codesOf = (found: readonly CompileDiagnostic[]): number[] =>
 export const diagnosticCodes = {
   typeNotAssignable: 2322,
   argumentNotAssignable: 2345,
+  propertyMissing: 2741,
   uncheckedConversion: 2352,
   missingProperty: 2339,
   unexportedLocal: 2459,

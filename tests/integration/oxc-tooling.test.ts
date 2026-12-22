@@ -989,6 +989,55 @@ describe('integration: web push encryption through root lint', () => {
   });
 });
 
+describe('integration: whether a daemon runs, through root lint', () => {
+  const lintCliSource = (file: string, source: string) =>
+    lintWorkspaceFixture({
+      parent: 'interfaces/cli/src/integration',
+      files: { [file]: source },
+    });
+
+  it.each([
+    [
+      'the socket',
+      "import { observeListenerAt } from '@stendar/client-protocol';\nexport const look = observeListenerAt;",
+    ],
+    [
+      'one run record',
+      "import { leftoverRun } from '@stendar/client-protocol/installation';\nexport const look = leftoverRun;",
+    ],
+    [
+      'the process table',
+      "import { readProcessStartTime } from '@stendar/client-protocol/installation';\nexport const look = readProcessStartTime;",
+    ],
+    [
+      'the installation module as a whole',
+      "import * as installation from '@stendar/client-protocol/installation';\nexport const look = installation.leftoverRun;",
+    ],
+  ])('rejects a CLI command that decides it from %s alone', (_label, source) => {
+    const result = lintCliSource('new-command.ts', source);
+    expect(result.status, result.output).not.toBe(0);
+    expect(result.output).toContain('no-restricted-imports');
+  });
+
+  it('rejects a CLI command that replaces the run record without the ledger', () => {
+    const result = lintCliSource(
+      'new-command.ts',
+      "import { writeDaemonRunRecord } from '@stendar/client-protocol/installation';\nexport const write = writeDaemonRunRecord;",
+    );
+    expect(result.status, result.output).not.toBe(0);
+    expect(result.output).toContain('no-restricted-imports');
+  });
+
+  it('accepts a CLI command that settles it from every source', () => {
+    const result = lintCliSource(
+      'new-command.ts',
+      "import { settleDaemon } from './daemon-presence.js';\nexport const settle = settleDaemon;",
+    );
+    expect(result.status, result.output).toBe(0);
+    expect(result.output).not.toContain('no-restricted-imports');
+  });
+});
+
 describe('integration: CLI test listeners through root lint', () => {
   const listenerModule =
     "'../../../../apps/local-runtime/src/adapters/client-protocol-listener.js'";

@@ -899,6 +899,28 @@ describe('stendar support-bundle output', () => {
     ]);
   });
 
+  it('logs in to the installation whose daemon answered', async () => {
+    const installed = installation();
+    const loggedInTo: unknown[] = [];
+
+    await bundleWith({
+      env: installed.env,
+      file: installed.bundle,
+      login: (...login) => {
+        loggedInTo.push(login[3]);
+        return answering({})(...login);
+      },
+      daemonAnswers: true,
+    });
+
+    expect(loggedInTo).toEqual([
+      matching.objectContaining({
+        configDirectory: installed.env.STENDAR_LOCAL_RUNTIME_CONFIG_DIR,
+        stateDirectory: installed.env.STENDAR_LOCAL_RUNTIME_STATE_DIR,
+      }),
+    ]);
+  });
+
   it('refuses a file that already exists with exit 2, leaves it unchanged, and logs in to nothing', async () => {
     const installed = installation();
     writeFileSync(installed.bundle, 'notes the user keeps');
@@ -907,9 +929,9 @@ describe('stendar support-bundle output', () => {
     const result = await bundleWith({
       env: installed.env,
       file: installed.bundle,
-      login: (key, fd, automation) => {
+      login: (...login) => {
         loggedIn = true;
-        return answering({})(key, fd, automation);
+        return answering({})(...login);
       },
       daemonAnswers: true,
     });

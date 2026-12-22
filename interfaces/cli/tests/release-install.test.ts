@@ -879,14 +879,14 @@ describe('stendar install', () => {
   });
 });
 
-const runRecord = (stateDirectory: string, end: unknown): void => {
+const runRecord = (stateDirectory: string, end: unknown, pid = recordedPid): void => {
   mkdirSync(stateDirectory, { recursive: true, mode: 0o700 });
   writeFileSync(
     path.join(stateDirectory, 'daemon-process.json'),
     `${JSON.stringify({
       version: 'daemon-process.v1',
       boot: { kind: 'known', id: recordedBoot },
-      pid: recordedPid,
+      pid,
       startTimeTicks: recordedTicks,
       startedAt: '2026-11-15T06:00:00.000Z',
       end,
@@ -914,6 +914,8 @@ const installedHome = async () => {
 const runningDaemonHost = host({
   processStartTime: (pid) => (pid === recordedPid ? recordedTicks : undefined),
 });
+
+const exitedDaemonHost = host({ processStartTime: () => `${recordedTicks}1` });
 
 const agentComputerHome = async () => {
   const installed = await installedHome();
@@ -1735,6 +1737,14 @@ const daemonHolds = {
     host: runningDaemonHost,
     refusal: { reason: 'daemon-running', pid: recordedPid },
   },
+  'the recorded daemon runs although its record says that it stopped': {
+    hold: async (state: string) => {
+      runRecord(state, { kind: 'stopped' });
+      return async () => undefined;
+    },
+    host: runningDaemonHost,
+    refusal: { reason: 'daemon-running', pid: recordedPid },
+  },
   'a daemon start holds the state': {
     hold: async (state: string) => {
       const lock = await heldStartLock(state);
@@ -1768,6 +1778,8 @@ describe('a change to the installed release', () => {
             stateDirectory: path.join(home, 'state'),
             socketPath: path.join(home, 'runtime.sock'),
             host: host(),
+            command: 'install',
+            despite: [],
           },
           advice: testAdvice,
           warn: () => undefined,
@@ -1806,6 +1818,8 @@ describe('a change to the installed release', () => {
             stateDirectory: state,
             socketPath: path.join(home, 'runtime.sock'),
             host: host(),
+            command: 'install',
+            despite: [],
           },
           advice: testAdvice,
           warn: () => undefined,
@@ -1849,6 +1863,8 @@ describe('a change to the installed release', () => {
             stateDirectory: state,
             socketPath: path.join(home, 'runtime.sock'),
             host: host(),
+            command: 'install',
+            despite: [],
           },
           advice: testAdvice,
           warn: () => undefined,
@@ -1950,6 +1966,66 @@ describe('stendar install and uninstall while a daemon holds the kept state', ()
   );
 });
 
+describe('stendar install and uninstall when they cannot tell whether a daemon runs', () => {
+  const unchecked = `process:${String(process.pid)}`;
+
+  it.each(['install', 'uninstall'] as const)(
+    'refuses stendar %s, names what it could not check and how to go on, and changes nothing',
+    async (command) => {
+      const { home, release, state } = await installedHome();
+      runRecord(state, { kind: 'started' }, process.pid);
+      const before = treeSnapshot(home);
+
+      const refused = await run([command], { env: baseEnv(home), release });
+
+      expect(refused.code).toBe(2);
+      expect(refused.result).toEqual({
+        kind: `${command}-refused`,
+        reason: 'daemon-unsettled',
+        findings: [unchecked],
+      });
+      expect(refused.stderr).toContain(`stendar ${command} --despite ${unchecked}`);
+      expect(treeSnapshot(home)).toEqual(before);
+    },
+  );
+
+  it.each(['install', 'uninstall'] as const)(
+    'refuses stendar %s when the daemon socket cannot be checked',
+    async (command) => {
+      const { home, release, state } = await installedHome();
+      writeFileSync(path.join(state, 'ipc'), '');
+
+      const refused = await run([command], { env: baseEnv(home), release });
+
+      expect(refused.result).toEqual({
+        kind: `${command}-refused`,
+        reason: 'daemon-unsettled',
+        findings: ['socket'],
+      });
+    },
+  );
+
+  it.each(['install', 'uninstall'] as const)(
+    'goes on with stendar %s for exactly the finding that --despite names, and records the choice',
+    async (command) => {
+      const { home, release, state } = await installedHome();
+      runRecord(state, { kind: 'started' }, process.pid);
+
+      const other = await run([command, '--despite', 'socket'], { env: baseEnv(home), release });
+      const chosen = await run([command, '--despite', unchecked], { env: baseEnv(home), release });
+
+      expect(other.result).toMatchObject({ reason: 'daemon-unsettled', findings: [unchecked] });
+      expect(chosen.code, chosen.stderr).toBe(0);
+      expect(
+        JSON.parse(readFileSync(path.join(state, 'daemon-unsettled.json'), 'utf8')),
+      ).toMatchObject({
+        runs: [{ pid: process.pid }],
+        choices: [{ command, despite: unchecked }],
+      });
+    },
+  );
+});
+
 describe('stendar uninstall', () => {
   it('removes the release directories, current, and both links, keeps state and config, prints the retained paths, and tells the user to remove the stendar entry from each AI client', async () => {
     const { home, state, config, paths } = await installedHome();
@@ -1957,7 +2033,7 @@ describe('stendar uninstall', () => {
     const stateBefore = treeEntries(state);
     const configBefore = treeEntries(config);
 
-    const removed = await run(['uninstall'], { env: baseEnv(home), host: runningDaemonHost });
+    const removed = await run(['uninstall'], { env: baseEnv(home), host: exitedDaemonHost });
 
     expect(removed.code).toBe(0);
     expect(removed.result).toMatchObject({

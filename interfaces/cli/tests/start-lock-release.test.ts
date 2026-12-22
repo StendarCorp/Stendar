@@ -28,6 +28,8 @@ import {
   type SpawnDaemon,
   type StopDaemonDependencies,
 } from '../src/integration/daemon-launch.js';
+import { detailsOf, type SomeUnsettled } from '../src/integration/daemon-presence.js';
+import { HeldProcessLock } from '../src/integration/process-lock.js';
 import type { HostFacts } from '../src/integration/host-platform.js';
 import { runIntegrationArgv, type SecretInputStream } from '../src/integration/index.js';
 import { matching } from '../../../tests/matchers.js';
@@ -104,6 +106,15 @@ const host = (overrides: Partial<HostFacts> = {}): HostFacts => ({
   processStartTime: (pid) => (pid === 4321 ? '100' : undefined),
   ...overrides,
 });
+
+const placeOf = (installed: { readonly stateDirectory: string; readonly root: string }) => ({
+  stateDirectory: installed.stateDirectory,
+  socketPath: path.join(installed.root, 'daemon.sock'),
+});
+
+const unexpectedWarning = (unsettled: SomeUnsettled): never => {
+  throw new Error(`unexpected warning: ${detailsOf(unsettled)}`);
+};
 
 const installation = () => {
   const root = mkdtempSync(path.join(tmpdir(), 'stendar-start-lock-release-'));
@@ -320,13 +331,14 @@ describe('daemon lifecycle when releasing the start lock fails', () => {
 
     const started = await Effect.runPromise(
       startRecordedDaemon({
+        warnUnsettled: unexpectedWarning,
         readUnlockPassphrase: unlocked,
         platform: 'linux',
         env: installed.env,
         host: host(),
         dependencies: {
           spawnDaemon: () => Effect.succeed(startCollectingStartupFailure(child)),
-          probeSocket: () => Effect.succeed(false),
+          observeListener: async () => ({ kind: 'absent' }),
           waitForReady: () => Effect.succeed(true),
         },
       }),
@@ -350,11 +362,11 @@ describe('daemon lifecycle when releasing the start lock fails', () => {
 
     const stopped = await Effect.runPromise(
       stopRecordedDaemon({
-        stateDirectory: installed.stateDirectory,
+        place: placeOf(installed),
         dependencies: {
           bootIdentity: () => ({ kind: 'known', id: recordedBoot }),
           readStartTimeTicks: () => {
-            rmSync(installed.lockPath);
+            rmSync(installed.lockPath, { recursive: true });
             mkdirSync(installed.lockPath);
             return undefined;
           },
@@ -376,9 +388,7 @@ describe('daemon lifecycle when releasing the start lock fails', () => {
     const installed = installation();
     lockRemoval.fault = new TypeError('release received an invalid path');
 
-    const stopped = await Effect.runPromise(
-      stopRecordedDaemon({ stateDirectory: installed.stateDirectory }),
-    );
+    const stopped = await Effect.runPromise(stopRecordedDaemon({ place: placeOf(installed) }));
 
     expect(stopped).toMatchObject({
       kind: 'start-lock-release-failed',
@@ -392,7 +402,7 @@ describe('daemon lifecycle when releasing the start lock fails', () => {
     lockRemoval.fault = ioError();
     const failedRelease = await Effect.runPromise(
       stopRecordedDaemon({
-        stateDirectory: installed.stateDirectory,
+        place: placeOf(installed),
         dependencies: {
           readStartTimeTicks: () => undefined,
           signal: vi.fn<StopDaemonDependencies['signal']>(),
@@ -404,11 +414,10 @@ describe('daemon lifecycle when releasing the start lock fails', () => {
 
     const stopped = await Effect.runPromise(
       stopRecordedDaemon({
-        stateDirectory: installed.stateDirectory,
+        place: placeOf(installed),
         dependencies: {
           bootIdentity: () => ({ kind: 'known', id: recordedBoot }),
           readStartTimeTicks: (pid) => (pid === 4321 ? '100' : undefined),
-          alive: () => true,
           signal,
         },
       }),
@@ -428,6 +437,7 @@ describe('daemon lifecycle when releasing the start lock fails', () => {
 
     const prepared = await Effect.runPromise(
       prepareDaemonAdmission({
+        warnUnsettled: unexpectedWarning,
         readUnlockPassphrase: Effect.succeed(refusedWithoutAPrompt('refused')),
         platform: 'linux',
         env: installed.env,
@@ -452,6 +462,7 @@ describe('daemon lifecycle when releasing the start lock fails', () => {
 
     const prepared = await Effect.runPromise(
       prepareDaemonAdmission({
+        warnUnsettled: unexpectedWarning,
         readUnlockPassphrase: unlocked,
         platform: 'linux',
         env: installed.env,
@@ -469,7 +480,7 @@ describe('daemon lifecycle when releasing the start lock fails', () => {
       detail: releaseFailedDetail(installed),
       retainedStartLock: {
         stateDirectory: installed.stateDirectory,
-        release: matching.any(Function),
+        lock: matching.any(HeldProcessLock),
       },
     });
     expect(prepared.spawned).toBe(true);
@@ -486,7 +497,7 @@ describe('daemon lifecycle when another holder replaced the start lock', () => {
 
     const stopped = await Effect.runPromise(
       stopRecordedDaemon({
-        stateDirectory: installed.stateDirectory,
+        place: placeOf(installed),
         dependencies: {
           bootIdentity: () => ({ kind: 'known', id: recordedBoot }),
           readStartTimeTicks: () => {
@@ -686,6 +697,7 @@ const failedReleaseRetainedLock = async (
   lockRemoval.failuresLeft = 1;
   const prepared = await Effect.runPromise(
     prepareDaemonAdmission({
+      warnUnsettled: unexpectedWarning,
       readUnlockPassphrase: unlocked,
       platform: 'linux',
       env: installed.env,
@@ -714,11 +726,10 @@ const stopUnderRetainedLock = async (
   const stopped = await Effect.runPromise(
     stopRecordedDaemonUnderRetainedLock(
       {
-        stateDirectory: installed.stateDirectory,
+        place: placeOf(installed),
         dependencies: {
           bootIdentity: () => ({ kind: 'known', id: recordedBoot }),
           readStartTimeTicks: (pid) => (pid === 4321 && running ? '100' : undefined),
-          alive: () => running,
           signal,
         },
       },
