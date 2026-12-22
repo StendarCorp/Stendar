@@ -54,6 +54,19 @@ class CoverageStop extends Error {
   }
 }
 
+export const stopCoverage = {
+  admission: 'Review coverage was confirmed.',
+  changed: 'Review coverage could not be confirmed.',
+  'old-request': 'Review coverage could not be confirmed.',
+  unconfirmed: 'Review coverage could not be confirmed.',
+  mismatch: 'Review coverage could not be confirmed.',
+  missing: 'Review coverage could not be confirmed.',
+  stale: 'Review coverage could not be confirmed.',
+  hold: 'Review coverage could not be confirmed.',
+  'second-review': 'Review coverage could not be confirmed.',
+  other: 'Review coverage could not be confirmed.',
+} as const satisfies Record<Stop['kind'], string>;
+
 const admissionStop = (reasons: readonly [Refusal, ...Refusal[]]) =>
   new CoverageStop({ kind: 'admission', reasons }, notAdmitted(reasons));
 
@@ -539,7 +552,9 @@ function handoffReport(facts: HandoffFacts, outcome: string, stop?: Stop) {
     stop === undefined
       ? `hand off PR ${pullRequest} at ${expected?.head ?? 'its expected head'}, and whoever queues it runs this check again just before queueing`
       : nextStep(facts, stop);
-  return `${stop === undefined ? 'Ready to hand off' : 'Not ready to hand off'}: ${outcome} Repository ${repository ?? 'unknown'}, PR ${pullRequest ?? 'unknown'}, expected ${pair(expected)}${now ? `, current ${pair(current)}` : ''}, recorded ${recorded}${runs}. Next step: ${next}.`;
+  const verdict =
+    stop === undefined ? 'Ready to hand off:' : `Not ready to hand off: ${stopCoverage[stop.kind]}`;
+  return `${verdict} ${outcome} Repository ${repository ?? 'unknown'}, PR ${pullRequest ?? 'unknown'}, expected ${pair(expected)}${now ? `, current ${pair(current)}` : ''}, recorded ${recorded}${runs}. Next step: ${next}.`;
 }
 
 const annotation = (level: 'notice' | 'error', title: string, text: string) =>
@@ -567,10 +582,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
           '.',
         stopOf(error, evidence),
       );
-      appendFileSync(
-        summary,
-        'Observation only. Review coverage could not be confirmed. ' + line + '\n',
-      );
+      appendFileSync(summary, 'Observation only. ' + line + '\n');
       process.stdout.write(annotation('error', 'Not ready to hand off', line));
     }
     if (evidence) process.stderr.write('Unable to read Git or GitHub evidence.\n');
