@@ -69,7 +69,7 @@ const openDaemonLogIfSameFile = (
   return undefined;
 };
 
-const newestWholeLines = (reader: number): Uint8Array => {
+const newestLines = (reader: number): Uint8Array => {
   const size = fstatSync(reader).size;
   const overLimit = size > daemonLogByteLimit;
   const start = overLimit ? size - daemonLogByteLimit - 1 : 0;
@@ -86,6 +86,9 @@ const newestWholeLines = (reader: number): Uint8Array => {
   return firstLineEnd === -1 ? new Uint8Array() : kept.subarray(firstLineEnd + 1);
 };
 
+const finishedLines = (lines: Uint8Array): Uint8Array =>
+  lines.subarray(0, lines.lastIndexOf(0x0a) + 1);
+
 export type DaemonLogText =
   | { readonly kind: 'read'; readonly text: string }
   | { readonly kind: 'unreadable'; readonly code: string };
@@ -100,7 +103,7 @@ export const readDaemonLogText = (file: string): DaemonLogText => {
   }
   try {
     return fstatSync(reader).isFile()
-      ? { kind: 'read', text: new TextDecoder().decode(newestWholeLines(reader)) }
+      ? { kind: 'read', text: new TextDecoder().decode(newestLines(reader)) }
       : { kind: 'unreadable', code: 'not a regular file' };
   } catch (cause) {
     return { kind: 'unreadable', code: fileErrorCode(cause) ?? 'unknown error' };
@@ -133,7 +136,7 @@ const rotateDaemonLog = (log: DaemonLogDescriptor, incomingBytes: number): void 
       return;
     }
     try {
-      const newest = newestWholeLines(reader);
+      const newest = finishedLines(newestLines(reader));
       if (newest.length > 0)
         replaceOwnerOnlyFile(previousDaemonLogPath(log.stateDirectory), newest);
     } finally {

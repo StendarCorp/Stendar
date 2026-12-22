@@ -6,12 +6,14 @@ import {
   readTrustedClockCheckpoint,
   type LifecyclePersistenceAccess,
 } from '../src/lifecycle/assembly.js';
-import { observeTrustedTime } from '../src/lifecycle/index.js';
-import { writeTrustedClockCheckpoint } from '../src/lifecycle/trusted-clock-checkpoint.js';
 import {
   isObservedTrustedClockCheckpoint,
-  monotonicEpoch,
+  observeTrustedTime,
   type ObservedTrustedClockCheckpoint,
+} from '../src/lifecycle/index.js';
+import { writeTrustedClockCheckpoint } from '../src/lifecycle/trusted-clock-checkpoint.js';
+import {
+  monotonicEpoch,
   type TransactionContext,
   type TrustedClockCheckpoint,
 } from '../src/resources/index.js';
