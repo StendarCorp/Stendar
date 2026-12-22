@@ -37,6 +37,11 @@ describe('integration: lost answers classified only by the shared classifier', (
       "export const lost = (code: string) => { switch (code) { case 'MALFORMED_RESPONSE': return true; default: return false; } };",
     ],
     [
+      'a storage failure check in a command',
+      'interfaces/cli/src/integration',
+      "export const lost = (code: string) => code === 'STORAGE_UNAVAILABLE';",
+    ],
+    [
       'a socket code set in an MCP tool',
       'ai/mcp/src',
       "const lossCodes = new Set(['EPIPE']); export const lost = (code: string) => lossCodes.has(code);",

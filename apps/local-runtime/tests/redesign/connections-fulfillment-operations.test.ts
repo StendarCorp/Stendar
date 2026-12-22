@@ -1,5 +1,5 @@
 import { createHash, generateKeyPairSync } from 'node:crypto';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { inspect } from 'node:util';
@@ -175,6 +175,7 @@ interface Harness {
   readonly resource: SqliteProductDatabaseResource;
   readonly access: ConnectionsPersistenceAccess;
   readonly custody: ProtectedSecretHandleCustody;
+  readonly custodyPath: string;
   readonly unavailableCustody: Set<CustodyCall>;
   readonly verifierCalls: VerifierCall[];
   readonly setVerifierOutcome: (outcome: EnrollmentVerification) => void;
@@ -237,8 +238,9 @@ const withHarness = async <A>(operation: (harness: Harness) => Promise<A>): Prom
   await Effect.runPromise(
     initializeFreshSqliteProductDatabase({ databasePath, busyTimeoutMs: 250 }),
   );
+  const custodyPath = join(directory, 'secrets.enc.json');
   const configured = encryptedFileProtectedSecretCustody({
-    filePath: join(directory, 'secrets.enc.json'),
+    filePath: custodyPath,
     passphrase: Secret.fromText(passphrase),
     installationScope: 'installation-connections-fulfillment-operations',
   });
@@ -393,6 +395,7 @@ const withHarness = async <A>(operation: (harness: Harness) => Promise<A>): Prom
             resource,
             access,
             custody: configured.custody,
+            custodyPath,
             unavailableCustody,
             verifierCalls,
             setVerifierOutcome: (next) => {
@@ -999,6 +1002,52 @@ describe('connections enrollment request fulfillment operation', () => {
       });
       expect(await listedHandles(harness)).toEqual([]);
       expect(harness.verifierCalls).toEqual([]);
+    });
+  });
+
+  const refuseKeyWhileReplacingCustody = async (
+    harness: Harness,
+    replaceCustody: () => void,
+  ): Promise<InvocationDispatchResult> => {
+    const { requestId, claimId } = await claimedRequest(harness);
+    harness.setVerifierOutcome({ kind: 'failed', reason: 'credential_rejected' });
+    harness.duringVerification(
+      Effect.sync(() => {
+        renameSync(harness.custodyPath, `${harness.custodyPath}.aside`);
+        replaceCustody();
+      }),
+    );
+    return harness.invoke(
+      human,
+      operationIds.fulfill,
+      fulfillInput({ requestId, claimId, privateKeyPem: generatedP256Key().pem }),
+    );
+  };
+
+  it('reports unavailable storage when the custody file cannot be read to remove a refused key, and keeps the key listed for a later removal', async () => {
+    await withHarness(async (harness) => {
+      await expect(
+        refuseKeyWhileReplacingCustody(harness, () => {
+          mkdirSync(harness.custodyPath);
+        }),
+      ).rejects.toMatchObject({
+        _tag: 'ResourceUnavailable',
+        resource: 'protected-secret-custody',
+      });
+      rmSync(harness.custodyPath, { recursive: true });
+      renameSync(`${harness.custodyPath}.aside`, harness.custodyPath);
+      expect(await listedHandles(harness)).toHaveLength(1);
+      expect(await rows(harness, 'stendar_connections_records')).toEqual([]);
+    });
+  });
+
+  it('keeps the disclosure failure when the custody file can be read but its contents are not a custody record', async () => {
+    await withHarness(async (harness) => {
+      expect(
+        await refuseKeyWhileReplacingCustody(harness, () => {
+          writeFileSync(harness.custodyPath, 'not a custody record');
+        }),
+      ).toMatchObject({ kind: 'disclosure-failure', code: 'DISCLOSURE_FAILED' });
     });
   });
 

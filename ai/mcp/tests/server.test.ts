@@ -5672,6 +5672,7 @@ describe('stendar_connection_request_create failures', () => {
 const listenerPostHandlerErrors = [
   { code: 'MALFORMED_RESPONSE', status: 500 },
   { code: 'REQUEST_TIMEOUT', status: 503 },
+  { code: 'STORAGE_UNAVAILABLE', status: 503 },
 ] as const satisfies readonly { readonly code: ProtocolErrorCode; readonly status: number }[];
 
 const rowForEveryCode = <Row extends { readonly code: string }>(
@@ -5690,6 +5691,11 @@ const postHandlerProtocolErrors = rowForEveryCode(
   OUTCOME_UNKNOWN_PROTOCOL_CODES,
   'outcome-unknown protocol',
 );
+
+type LostReason = { readonly reason?: 'STORAGE_UNAVAILABLE' };
+
+const lostReasonOf = (code: ProtocolErrorCode): LostReason =>
+  code === 'STORAGE_UNAVAILABLE' ? { reason: code } : {};
 
 const SAME_KEY_REPEAT = [
   "A repeat with the same arguments and the same idempotencyKey returns the first call's record when that call took effect, and makes no second change.",
@@ -5993,8 +5999,12 @@ describe.each(stateChangingTools)(
 
         const result = await call(client);
 
+        const expected = lost(ready.daemon.requests);
         expect(result.isError).toBe(true);
-        expect(result.structuredContent).toEqual(lost(ready.daemon.requests));
+        expect(result.structuredContent).toEqual({
+          ...expected,
+          error: { ...expected.error, ...lostReasonOf(code) },
+        });
       },
     );
 
@@ -6097,12 +6107,13 @@ const protocolErrorAnswer =
   });
 
 describe('stendar_exchange_plan when the plan may have been stored before its answer was lost', () => {
-  it.each<readonly [string, () => ClientProtocolTransportResponse]>([
+  it.each<readonly [string, () => ClientProtocolTransportResponse, LostReason]>([
     [
       'the socket resets after the request was written',
       (): ClientProtocolTransportResponse => {
         throw lostAfterWrite();
       },
+      {},
     ],
     [
       'the connection closes before a complete response',
@@ -6113,20 +6124,26 @@ describe('stendar_exchange_plan when the plan may have been stored before its an
           message: 'protocol response did not contain HTTP framing',
         });
       },
+      {},
     ],
     ...postHandlerProtocolErrors.map(
       ({ code, status }) =>
-        [`the runtime answers ${status} ${code}`, protocolErrorAnswer(status, code)] as const,
+        [
+          `the runtime answers ${status} ${code}`,
+          protocolErrorAnswer(status, code),
+          lostReasonOf(code),
+        ] as const,
     ),
     ...[408, 500].map(
       (status) =>
         [
           `the answer arrives as a bodiless ${status}`,
           (): ClientProtocolTransportResponse => ({ status, body: undefined }),
+          {},
         ] as const,
     ),
-    ['the response body is not an invocation result', () => ok({ unexpected: true })],
-    ['the planned output does not match the contract', () => normalized({ kind: 'planned' })],
+    ['the response body is not an invocation result', () => ok({ unexpected: true }), {}],
+    ['the planned output does not match the contract', () => normalized({ kind: 'planned' }), {}],
     [
       'the runtime answers a disclosure failure after the handler ran',
       () =>
@@ -6137,6 +6154,7 @@ describe('stendar_exchange_plan when the plan may have been stored before its an
           diagnosticReference: 'diagnostic_01',
           trace,
         }),
+      {},
     ],
     ...postHandlerRejectionRows.map(
       ({ code, message }) =>
@@ -6160,19 +6178,24 @@ describe('stendar_exchange_plan when the plan may have been stored before its an
               nextActions: [],
               trace,
             }),
+          {},
         ] as const,
     ),
   ])(
     'reports an unknown outcome that is not retryable and names no retry, and never retries itself, when %s',
-    async (_case, fail) => {
+    async (_case, fail, reason) => {
       const ready = invokedOperation('exchange.plan', fail);
       const { client } = await connect(ready.config);
+      const expected = {
+        ...PLAN_OUTCOME_UNKNOWN,
+        error: { ...PLAN_OUTCOME_UNKNOWN.error, ...reason },
+      };
 
       const result = await callPlan(client);
 
       expect(result.isError).toBe(true);
-      expect(result.structuredContent).toEqual(PLAN_OUTCOME_UNKNOWN);
-      expect(JSON.parse(textOf(result))).toEqual(PLAN_OUTCOME_UNKNOWN);
+      expect(result.structuredContent).toEqual(expected);
+      expect(JSON.parse(textOf(result))).toEqual(expected);
       expect(invocationsOf(ready.daemon.requests)).toHaveLength(1);
     },
   );

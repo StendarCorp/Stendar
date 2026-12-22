@@ -20,6 +20,7 @@ import {
   fixtureDurableOperation,
   fixtureOperation,
 } from '../fixtures/redesign/client-protocol-fixture.js';
+import { StorageTransactionError } from '@stendar/control/resources';
 import { listenerTestOptions } from '../fixtures/redesign/client-protocol-listener.js';
 import {
   startTlsLocalIpcTestListener,
@@ -509,11 +510,18 @@ describe('the client protocol listener call record', () => {
     ]);
   });
 
-  it('records failed and marks that the client received MALFORMED_RESPONSE when the facility throws', async () => {
+  it.each([
+    ['MALFORMED_RESPONSE', 'the facility throws', new Error('the facility failed')],
+    [
+      'STORAGE_UNAVAILABLE',
+      'storage is unavailable to the facility',
+      new StorageTransactionError({ kind: 'unavailable' }),
+    ],
+  ])('records failed and marks that the client received %s when %s', async (code, _case, cause) => {
     const { calls } = await recordingListener(
       {
         invoke: async () => {
-          throw new Error('the facility failed');
+          throw cause;
         },
       },
       async (server, recorded) => {
@@ -523,7 +531,7 @@ describe('the client protocol listener call record', () => {
             input: {},
             requestId: 'request-failed',
           }),
-        ).rejects.toMatchObject({ name: 'ClientProtocolError', code: 'MALFORMED_RESPONSE' });
+        ).rejects.toMatchObject({ name: 'ClientProtocolError', code });
         await expect.poll(() => recorded.length).toBe(1);
       },
     );
@@ -537,7 +545,7 @@ describe('the client protocol listener call record', () => {
         durationMs: anyDuration,
         requestId: 'request-failed',
         traceId: null,
-        clientReceived: 'MALFORMED_RESPONSE',
+        clientReceived: code,
       },
     ]);
   });

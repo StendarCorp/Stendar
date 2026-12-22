@@ -14,6 +14,7 @@ import { requestedByAgent } from './request-requester-fixture.js';
 const listenerStatus = {
   MALFORMED_RESPONSE: 500,
   REQUEST_TIMEOUT: 503,
+  STORAGE_UNAVAILABLE: 503,
 } as const satisfies Record<OutcomeUnknownProtocolCode, number>;
 
 export const postHandlerAnswers = OUTCOME_UNKNOWN_PROTOCOL_CODES.map((code) => ({

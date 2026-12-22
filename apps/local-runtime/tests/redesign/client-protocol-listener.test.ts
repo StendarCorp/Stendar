@@ -63,6 +63,7 @@ import {
   otherFixturePrincipal,
 } from '../fixtures/redesign/client-protocol-fixture.js';
 import { encodeInstallationCertificate } from '../../src/adapters/installation-certificate.js';
+import { StorageTransactionError } from '@stendar/control/resources';
 import { createProtectedSecretCustodyResource } from '@stendar/control/resources/protected-secret-custody';
 import {
   largeAnswerOverrides,
@@ -4194,6 +4195,16 @@ describe('client protocol listener answers after the invocation handler ran', ()
       },
     },
     {
+      failure: 'the handler throws a failure that the storage layer classified',
+      overrides: {},
+      invoke: async () => {
+        throw new StorageTransactionError({
+          kind: 'unavailable',
+          cause: new Error('fixture storage detail'),
+        });
+      },
+    },
+    {
       failure: 'the handler answer exceeds the response limit',
       overrides: {},
       invoke: async () => invocationResult({ padding: 'x'.repeat(4096) }),
@@ -4244,6 +4255,11 @@ describe('client protocol listener answers after the invocation handler ran', ()
     }
     expect(answered).toEqual([
       { failure: 'the handler throws', status: 500, code: 'MALFORMED_RESPONSE' },
+      {
+        failure: 'the handler throws a failure that the storage layer classified',
+        status: 503,
+        code: 'STORAGE_UNAVAILABLE',
+      },
       {
         failure: 'the handler answer exceeds the response limit',
         status: 500,

@@ -1077,8 +1077,41 @@ describe('SQLite product database resource', () => {
     expect(outcome.result._tag).toBe('Failure');
     if (outcome.result._tag === 'Failure') {
       expect(outcome.result.failure).toBeInstanceOf(StorageTransactionError);
+      expect(outcome.result.failure.kind).toBe('operation-failed');
     }
     expect(outcome.count).toBe(0);
+  });
+
+  it('reports storage that has no room left as unavailable, for the write that met it and the next read', async () => {
+    const outcome = await withResource(createDatabasePath(), (resource) =>
+      Effect.gen(function* () {
+        yield* resource.write((context) =>
+          Effect.sync(() => {
+            const access = resource.writeTransaction(context);
+            access.execute('CREATE TABLE fixture_values (value TEXT NOT NULL)');
+            access.queryValue('PRAGMA max_page_count = 1');
+          }),
+        );
+        const result = yield* Effect.result(
+          resource.write((context) =>
+            Effect.sync(() => {
+              resource
+                .writeTransaction(context)
+                .execute('INSERT INTO fixture_values (value) VALUES (?)', ['x'.repeat(65_536)]);
+            }),
+          ),
+        );
+        const laterRead = yield* Effect.result(resource.read(() => Effect.succeed('read')));
+        return { result, laterRead };
+      }),
+    );
+
+    expect(outcome.result._tag === 'Failure' ? outcome.result.failure : undefined).toMatchObject({
+      kind: 'unavailable',
+    });
+    expect(
+      outcome.laterRead._tag === 'Failure' ? outcome.laterRead.failure : undefined,
+    ).toMatchObject({ kind: 'unavailable' });
   });
 
   it('serializes overlapping writes on one resource so both commits remain visible', async () => {
@@ -1261,6 +1294,7 @@ describe('SQLite product database resource', () => {
     expect(outcome.subsequentResult._tag).toBe('Failure');
     if (outcome.subsequentResult._tag === 'Failure') {
       expect(outcome.subsequentResult.failure).toBeInstanceOf(StorageTransactionError);
+      expect(outcome.subsequentResult.failure.kind).toBe('unavailable');
     }
     const verifier = new Database(databasePath, { readonly: true });
     try {
