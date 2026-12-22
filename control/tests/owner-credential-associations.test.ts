@@ -17,6 +17,7 @@ import {
   restrictCredentialAssociation,
   revokeOwnerCredentialAssociation,
 } from '@stendar/control/identity/owner/credential-association-programs';
+import { ASSOCIATION_OFFER_PERSISTENCE_DEFINITIONS } from '@stendar/control/identity/owner/association-offers';
 import { CREDENTIAL_ASSOCIATION_PERSISTENCE_DEFINITIONS } from '@stendar/control/identity/owner/credential-associations';
 import { makeAuditReadOperation } from '@stendar/control/audit/operations';
 import { makeOwnerCredentialAssociations } from '@stendar/control/coordination/owner-credential-associations';
@@ -108,7 +109,10 @@ const seedCredential = (
 const withAssociations = (run: (harness: FinancialHarness) => Promise<void>) =>
   withFinancialDatabase(async (harness) => {
     await harness.write((context) => {
-      for (const definition of CREDENTIAL_ASSOCIATION_PERSISTENCE_DEFINITIONS) {
+      for (const definition of [
+        ...CREDENTIAL_ASSOCIATION_PERSISTENCE_DEFINITIONS,
+        ...ASSOCIATION_OFFER_PERSISTENCE_DEFINITIONS,
+      ]) {
         harness.access.execute(context, definition.createStatement);
       }
     });
@@ -175,6 +179,13 @@ const listPage = (harness: FinancialHarness) => {
     create: unused,
     restrict: unused,
     revoke: unused,
+    previewOffer: unused,
+    createOffer: unused,
+    readOffer: unused,
+    listOffers: unused,
+    withdrawOffer: unused,
+    inspectOffer: unused,
+    acceptOffer: unused,
     list: (input) =>
       harness.write((context) => ({
         kind: 'listed' as const,
