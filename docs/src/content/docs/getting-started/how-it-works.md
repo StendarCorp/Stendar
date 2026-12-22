@@ -27,7 +27,7 @@ An AI client is the program you work in, such as Claude Code, Codex CLI, Cursor,
 
 ### The MCP server and its tools
 
-The AI client starts `stendar-mcp-stdio`, Stendar's server for the Model Context Protocol, or MCP. The server reads the agent credential and passes the agent's tool calls to the daemon. It registers nine tools. Every agent gets the same eight:
+The AI client starts `stendar-mcp-stdio`, Stendar's server for the Model Context Protocol, or MCP. The server reads the agent credential and passes the agent's tool calls to the daemon. It registers ten tools. Every agent gets the same nine:
 
 - `stendar_capabilities` reports which tools the agent can use now.
 - `stendar_query` reads records the agent may see, such as its own actions.
@@ -37,8 +37,9 @@ The AI client starts `stendar-mcp-stdio`, Stendar's server for the Model Context
 - `stendar_connection_request_create` asks you to connect an account.
 - `stendar_action_cancel` asks to cancel an action that has not ended.
 - `stendar_emergency_stop` stops work at a scope the agent may stop, such as its own. Only a human lifts a stop.
+- `stendar_owner_association_accept` accepts an association you offered the agent's credential.
 
-Through these tools, the agent cannot decide a proposal, accept its own request, or move funds out of an account. The ninth tool, `stendar_approval_card_answer`, carries your answer from an approval card. The card in your AI client calls it when you press Approve or Reject, and an AI client that follows MCP Apps does not list it to the agent. [Approve on a card](/guides/mcp/#approve-on-a-card) says what happens in other clients.
+Through these tools, the agent cannot decide a proposal, accept its own request, or move funds out of an account. The tenth tool, `stendar_approval_card_answer`, carries your answer from an approval card. The card in your AI client calls it when you press Approve or Reject, and an AI client that follows MCP Apps does not list it to the agent. [Approve on a card](/guides/mcp/#approve-on-a-card) says what happens in other clients.
 
 ### The Coinbase connection
 

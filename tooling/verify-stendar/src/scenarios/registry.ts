@@ -15,6 +15,7 @@ import { pairedPhoneScenario } from './paired-phone.js';
 import { performanceBudgetsScenario } from './performance-budgets.js';
 import { principalOwnerAssociationScenario } from './principal-owner-association.js';
 import { principalOwnerEnrollmentScenario } from './principal-owner-enrollment.js';
+import { principalOwnerUnrestrictedScenario } from './principal-owner-unrestricted.js';
 import { principalOwnerUpgradeScenario } from './principal-owner-upgrade.js';
 import { proposalDecisionScenario } from './proposal-decision.js';
 import { quickStartScenario } from './quick-start.js';
@@ -32,6 +33,7 @@ export const productionScenarios: readonly ScenarioModule[] = [
   principalOwnerEnrollmentScenario,
   principalOwnerUpgradeScenario,
   principalOwnerAssociationScenario,
+  principalOwnerUnrestrictedScenario,
   requestDecisionScenario,
   unavailableCapabilitiesScenario,
   pairedPhoneScenario,

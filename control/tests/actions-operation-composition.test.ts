@@ -79,6 +79,7 @@ import {
   createCredentialAssociation,
   revokeOwnerCredentialAssociation,
 } from '@stendar/control/identity/owner/credential-association-programs';
+import { ASSOCIATION_OFFER_PERSISTENCE_DEFINITIONS } from '@stendar/control/identity/owner/association-offers';
 import { CREDENTIAL_ASSOCIATION_PERSISTENCE_DEFINITIONS } from '@stendar/control/identity/owner/credential-associations';
 
 const sha256 = (text: string): string => createHash('sha256').update(text, 'utf8').digest('hex');
@@ -999,7 +1000,10 @@ describe('actions operation composition over SQLite', () => {
       const associated = readerFor('agent-reader', 'c');
       const unrelated = readerFor('agent-other', 'd');
       await harness.write((context) => {
-        for (const definition of CREDENTIAL_ASSOCIATION_PERSISTENCE_DEFINITIONS) {
+        for (const definition of [
+          ...CREDENTIAL_ASSOCIATION_PERSISTENCE_DEFINITIONS,
+          ...ASSOCIATION_OFFER_PERSISTENCE_DEFINITIONS,
+        ]) {
           harness.access.execute(context, definition.createStatement);
         }
         for (const [principalId, letter] of [
