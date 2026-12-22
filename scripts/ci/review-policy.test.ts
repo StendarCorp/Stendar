@@ -521,4 +521,47 @@ describe('protected review policy judge', { timeout: 120_000 }, () => {
     );
     expect(passed(exact.candidate(exact.queue()))).toContain('Emergency exception for PR 7');
   });
+
+  it.each([
+    ['shares a module', 'docs/src/other.md'],
+    ['changes a repository-wide input', '.github/workflows/other.yml'],
+  ])('accepts a pull request reviewed on top of one ahead that %s', (_case, path) => {
+    const fixture = reviewPolicyFixture();
+    const group = fixture.queue({ ahead: true, path });
+    fixture.decide('primary-ready', fixture.head, 3, group.tree);
+    const outcome = fixture.candidate(group);
+    expect(outcome.summary + outcome.stderr).toContain(
+      `Primary review reported ready. PR 7, current ${group.next}..${fixture.head}`,
+    );
+    expect(outcome.status).toBe(0);
+  });
+
+  it('refuses a pull request behind others that nobody reviewed together', () => {
+    const fixture = reviewPolicyFixture();
+    const group = fixture.queue({ ahead: true });
+    const reviewed = fixture.queue({ ahead: true, text: 'reviewed' });
+    for (const tree of [undefined, reviewed.tree]) {
+      fixture.decide('primary-ready', fixture.head, 3, tree);
+      expect(refused(fixture.candidate(group))).toContain('was not reviewed on top of');
+    }
+    fixture.decide('hold', fixture.head, 3);
+    expect(refused(fixture.candidate(group))).toContain('is on hold');
+  });
+
+  it.each([
+    [
+      'a file both change',
+      false,
+      'docs/src/content/docs/reference/demo.md',
+      'change',
+      'overlaps the reviewed paths',
+    ],
+    ['money code ahead', false, 'control/src/other.ts', 'other', 'touches money'],
+    ['money code of its own', true, 'docs/src/other.md', 'other', 'touches money'],
+  ])('refuses a group reviewed together over %s', (_case, dual, path, text, reason) => {
+    const fixture = reviewPolicyFixture({ dual });
+    const group = fixture.queue({ ahead: true, path, text });
+    fixture.decide(dual ? 'both-ready' : 'primary-ready', fixture.head, 3, group.tree);
+    expect(refused(fixture.candidate(group))).toContain(reason);
+  });
 });

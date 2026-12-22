@@ -242,6 +242,7 @@ fi
     verdict: 'primary-ready' | 'both-ready' | 'hold' | 'emergency',
     decided = head,
     id = 3,
+    groupTree?: string,
   ) {
     write(
       join(root, 'review-decision.json'),
@@ -252,6 +253,7 @@ fi
         prRun: 2,
         round: verdict === 'emergency' ? 0 : 1,
         verdict,
+        groupTree,
       }),
     );
     api(pilotHistory, {
@@ -284,6 +286,7 @@ fi
     const result = spawnSync(process.execPath, [resolve(script), ...args], {
       cwd: repo,
       encoding: 'utf8',
+      timeout: 60_000,
       env: {
         ...isolatedChildEnvironment(),
         PATH: `${root}:${process.env.PATH}`,
@@ -375,9 +378,10 @@ fi
     publishEmergency();
   }
 
-  function queue({ advance = false, path = 'notes/other.md' } = {}) {
+  function queue({ advance = false, path = 'notes/other.md', text = 'other', ahead = false } = {}) {
     git('switch', '--detach', base);
-    const next = advance ? commit(path, 'other') : base;
+    const next = advance || ahead ? commit(path, text) : base;
+    const main = ahead ? base : next;
     git('merge', '--no-ff', '-q', '-m', 'queue', head);
     const candidate = git(
       'commit-tree',
@@ -414,15 +418,24 @@ fi
       jobs: [
         {
           name: 'Plan change verification and review',
-          status: 'completed',
-          conclusion: 'success',
+          status: 'in_progress',
+          conclusion: null,
+          steps: [
+            { name: 'Save the plan', status: 'completed', conclusion: 'success' },
+            {
+              name: 'Verify the models in the protected plan',
+              status: 'in_progress',
+              conclusion: null,
+            },
+          ],
         },
       ],
     });
-    plan(5, next, candidate);
+    plan(5, main, candidate);
     return {
       next,
       candidate,
+      tree: git('rev-parse', `${next}^{tree}`),
       env: {
         GITHUB_EVENT_NAME: 'merge_group',
         GROUP_REF: 'gh-readonly-queue/main/pr-7-' + next,
@@ -431,7 +444,7 @@ fi
         GITHUB_SHA: candidate,
         GITHUB_WORKFLOW_REF: `org/app/${judgeWorkflow}@refs/heads/gh-readonly-queue/main/pr-7-${next}`,
         GITHUB_WORKFLOW_SHA: candidate,
-        REVIEW_POLICY_SHA: next,
+        REVIEW_POLICY_SHA: main,
       },
     };
   }
