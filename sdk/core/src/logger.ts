@@ -57,17 +57,31 @@ const characterSource = (character: string): string =>
     ? escapedForPattern(character)
     : `(?:${escapedForPattern(character)}|${percentEncodedSource(character)})`;
 
-const sourceAsGiven = (segment: string): string => [...segment].map(characterSource).join('');
+const spelledSource = (text: string): string => [...text].map(characterSource).join('');
 
-const sourceInEitherForm = (segment: string): string =>
-  [...segment.normalize('NFC')]
-    .map((composed) => {
-      const decomposed = composed.normalize('NFD');
-      return decomposed === composed
-        ? characterSource(composed)
-        : `(?:${characterSource(composed)}|${sourceAsGiven(decomposed)})`;
-    })
-    .join('');
+const letters = new Intl.Segmenter('en', { granularity: 'grapheme' });
+const lettersOf = (text: string): readonly string[] =>
+  Array.from(letters.segment(text), ({ segment }) => segment);
+
+const segmentSourceFor = (prefixes: readonly string[]): ((segment: string) => string) => {
+  const given = Map.groupBy(
+    new Set(
+      prefixes.flatMap((prefix) => prefix.split(WINDOWS_SEPARATOR_PATTERN)).flatMap(lettersOf),
+    ),
+    (letter) => letter.normalize('NFC'),
+  );
+  const letterSource = (letter: string): string => {
+    const composed = letter.normalize('NFC');
+    const spellings = new Set([
+      composed,
+      composed.normalize('NFD'),
+      ...(given.get(composed) ?? []),
+    ]);
+    const sources = [...spellings].map(spelledSource);
+    return sources.length === 1 ? sources.join('') : `(?:${sources.join('|')})`;
+  };
+  return (segment) => lettersOf(segment).map(letterSource).join('');
+};
 
 interface Spelling {
   readonly prefix: string;
@@ -99,17 +113,24 @@ const spellingsOf = (
   return { exact: [], anyCase: [{ prefix, source, placeholder }] };
 };
 
+const LOCAL_HOST_IN_ANY_CASE = [...'localhost']
+  .map((letter) => `[${letter}${letter.toUpperCase()}]`)
+  .join('');
+const LOCAL_FILE_URL = String.raw`(?<![\p{L}\p{N}+.-])[Ff][Ii][Ll][Ee]:\/\/${LOCAL_HOST_IN_ANY_CASE}`;
+const PATH_START = String.raw`(?:(?<!${PATH_NAME_CHARACTER})|(?<=${LOCAL_FILE_URL})(?=\/))`;
+
 const spellingReplacer = (
   spellings: readonly Spelling[],
   flags: string,
-  start = `(?<!${PATH_NAME_CHARACTER})`,
 ): ((text: string) => string) => {
   const ordered = [
     ...new Map(spellings.map((spelling) => [spelling.source, spelling] as const)).values(),
-  ].toSorted((left, right) => right.prefix.length - left.prefix.length);
+  ].toSorted(
+    (left, right) => right.prefix.normalize('NFC').length - left.prefix.normalize('NFC').length,
+  );
   if (ordered.length === 0) return (text) => text;
   const alternatives = ordered.map(({ source }) => `(${source})`).join('|');
-  const pattern = new RegExp(`${start}(?:${alternatives})(?!${PATH_NAME_CHARACTER})`, flags);
+  const pattern = new RegExp(`${PATH_START}(?:${alternatives})(?!${PATH_NAME_CHARACTER})`, flags);
   return (text) =>
     text.replace(pattern, (found: string, ...groups: unknown[]) => {
       const matched = groups.slice(0, ordered.length).findIndex((group) => group !== undefined);
@@ -117,39 +138,21 @@ const spellingReplacer = (
     });
 };
 
-const replacerOf = (
+const pathPlaceholderReplacer = (
   placeholders: readonly PathPlaceholder[],
-  segmentSource: (segment: string) => string,
-  start?: string,
 ): ((text: string) => string) => {
-  const spellings = placeholders
-    .filter(({ prefix }) => prefix.length > 0)
-    .map((placeholder) => spellingsOf(placeholder, segmentSource));
+  const named = placeholders.filter(({ prefix }) => prefix.length > 0);
+  const segmentSource = segmentSourceFor(named.map(({ prefix }) => prefix));
+  const spellings = named.map((placeholder) => spellingsOf(placeholder, segmentSource));
   const anyCase = spellingReplacer(
     spellings.flatMap((spelling) => spelling.anyCase),
     'giu',
-    start,
   );
   const exact = spellingReplacer(
     spellings.flatMap((spelling) => spelling.exact),
     'gu',
-    start,
   );
   return (text) => exact(anyCase(text));
-};
-
-const LOCAL_HOST_IN_ANY_CASE = [...'localhost']
-  .map((letter) => `[${letter}${letter.toUpperCase()}]`)
-  .join('');
-const AFTER_LOCAL_FILE_HOST = String.raw`(?<=file:\/\/${LOCAL_HOST_IN_ANY_CASE})`;
-
-const pathPlaceholderReplacer = (
-  placeholders: readonly PathPlaceholder[],
-): ((text: string) => string) => {
-  const asGiven = replacerOf(placeholders, sourceAsGiven);
-  const inEitherForm = replacerOf(placeholders, sourceInEitherForm);
-  const afterLocalHost = replacerOf(placeholders, sourceInEitherForm, AFTER_LOCAL_FILE_HOST);
-  return (text) => afterLocalHost(inEitherForm(asGiven(text)));
 };
 
 const writeToConsole = (level: LogLevel, payload: string): void => {
