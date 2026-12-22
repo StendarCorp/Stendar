@@ -78,6 +78,7 @@ import { codesOf, diagnosticCodes } from './diagnostic-codes.js';
 import { compileDiagnostics } from './type-probe.js';
 
 const testAdvice: OccupantAdvice = {
+  stopRecorded: () => 'Stop it',
   starter: 'A start',
   afterStart: 'When it finishes, stop the daemon',
   stopAny: 'Stop any running daemon',
@@ -1632,37 +1633,93 @@ describe('stendar install with no kept state', () => {
 });
 
 describe('stendar install and uninstall on a computer that runs the system service', () => {
-  it.each(['install', 'uninstall'] as const)(
-    'refuses %s, points to the command for the service, and changes nothing',
-    async (command) => {
-      const { home, release } = await installedHome();
-      const before = treeSnapshot(home);
+  const serviceComputer = () => {
+    const touched: string[] = [];
+    const systemHost: SystemHost = {
+      processesOf: () => ({ kind: 'listed', pids: [] }),
+      installed: () => true,
+      uid: () => 0,
+      superuser: 0,
+      arch: 'x64',
+      glibc: true,
+      paths: systemPaths,
+      run: async (command) => {
+        touched.push(command);
+        return { code: 0, stdout: '' };
+      },
+      chown: (entry) => {
+        touched.push(entry);
+      },
+    };
+    return { systemHost, touched };
+  };
 
-      const refused = await run([command], {
+  it('refuses to install, points to the command for the service, and changes nothing', async () => {
+    const { home, release } = await installedHome();
+    const { systemHost } = serviceComputer();
+    const before = treeSnapshot(home);
+
+    const refused = await run(['install'], { env: baseEnv(home), release, systemHost });
+
+    expect(refused.code).toBe(2);
+    expect(refused.result).toEqual({ kind: 'install-refused', reason: 'system-installation' });
+    expect(refused.stderr).toContain('sudo stendar install --system');
+    expect(treeSnapshot(home)).toEqual(before);
+  });
+
+  it("uninstalls the program files in the user's home, keeps their state and config, and says that the system installation stays", async () => {
+    const { home, state, config, paths } = await installedHome();
+    const { systemHost, touched } = serviceComputer();
+    const kept = [treeSnapshot(state), treeSnapshot(config)];
+
+    const removed = await run(['uninstall'], { env: baseEnv(home), systemHost });
+
+    expect(removed.code, removed.stderr).toBe(0);
+    expect(removed.result).toMatchObject({
+      kind: 'uninstalled',
+      removed: matching.arrayContaining([paths.current, paths.releases]),
+      retained: { state, config },
+      systemInstallation: 'kept',
+    });
+    expect(existsSync(paths.releases)).toBe(false);
+    expect([treeSnapshot(state), treeSnapshot(config)]).toEqual(kept);
+    expect(removed.stderr).toContain(
+      'The system installation stays on this computer. To remove it, run sudo stendar uninstall --system.',
+    );
+    expect(touched).toEqual([]);
+  });
+
+  it("removes nothing while a daemon uses the user's own state, and names a step that does not reach the service", async () => {
+    const { home, state } = await installedHome();
+    const { systemHost } = serviceComputer();
+    const uninstall = (host?: HostFacts) =>
+      run(['uninstall'], {
         env: baseEnv(home),
-        release,
-        systemHost: {
-          processesOf: () => ({ kind: 'listed', pids: [] }),
-          installed: () => true,
-          uid: () => 0,
-          superuser: 0,
-          arch: 'x64',
-          glibc: true,
-          paths: systemPaths,
-          run: async () => ({ code: 0, stdout: '' }),
-          chown: () => undefined,
-        },
+        systemHost,
+        ...(host === undefined ? {} : { host }),
       });
+    runRecord(state, { kind: 'started' });
+    const before = treeSnapshot(home);
 
-      expect(refused.code).toBe(2);
-      expect(refused.result).toEqual({
-        kind: `${command}-refused`,
-        reason: 'system-installation',
-      });
-      expect(refused.stderr).toContain(`sudo stendar ${command} --system`);
-      expect(treeSnapshot(home)).toEqual(before);
-    },
-  );
+    const recorded = await uninstall(runningDaemonHost);
+    const holder = await holdDaemonLock(state);
+    const locked = await uninstall();
+    await holder.end();
+    for (const file of ['occupancy.sqlite', 'occupancy.sqlite-journal']) {
+      rmSync(path.join(state, file));
+    }
+
+    expect(recorded.result).toMatchObject({ reason: 'daemon-running', pid: recordedPid });
+    expect(recorded.stderr).toContain(`kill ${String(recordedPid)}`);
+    expect(locked.result).toMatchObject({ reason: 'daemon-lock-held' });
+    expect(locked.stderr).toContain(`kill ${String(holder.pid)}`);
+    for (const { code, stderr } of [recorded, locked]) {
+      expect(code).toBe(2);
+      expect(stderr).not.toContain('stendar daemon stop');
+    }
+    expect(treeSnapshot(home)).toEqual(before);
+    expect((await uninstall()).code).toBe(0);
+  });
 });
 
 describe('stendar install over state that another build set up', () => {

@@ -19,6 +19,7 @@ import {
   readSetupReleaseRecord,
   type DaemonLockHolders,
   resolveRunningInstallationLayout,
+  systemInstallationPresent,
 } from '@stendar/client-protocol/installation';
 import { posixWord } from '@stendar/control/contracts/shell-words';
 import {
@@ -695,8 +696,7 @@ type UninstallRefusal =
   | { readonly reason: 'in-progress'; readonly path: string }
   | UnusableLock
   | ReportedOccupant
-  | { readonly reason: 'data-inside-program'; readonly path: string }
-  | { readonly reason: 'system-installation' };
+  | { readonly reason: 'data-inside-program'; readonly path: string };
 
 type CommandRefusal =
   | ({
@@ -781,19 +781,11 @@ const underInstallLock = async (
   }
 };
 
-const systemInstallationSteps = {
-  install: 'Run sudo stendar install --system from the unpacked release to replace its release.',
-  uninstall: 'Run sudo stendar uninstall --system to remove it.',
-};
-
-const refuseOnSystemInstallation = (
-  runtime: IntegrationRuntime,
-  command: 'install' | 'uninstall',
-): void => {
+const refuseOnSystemInstallation = (runtime: IntegrationRuntime): void => {
   refuse(
     runtime,
-    { kind: `${command}-refused`, reason: 'system-installation' },
-    `This computer runs Stendar as a system service, and every stendar command here uses it. ${systemInstallationSteps[command]}`,
+    { kind: 'install-refused', reason: 'system-installation' },
+    'This computer runs Stendar as a system service, and every stendar command here uses it. Run sudo stendar install --system from the unpacked release to replace its release.',
   );
 };
 
@@ -835,7 +827,7 @@ const install = async (
   }
   const daemon = daemonScopeOf(runtime, installation);
   if (daemon === undefined) {
-    refuseOnSystemInstallation(runtime, 'install');
+    refuseOnSystemInstallation(runtime);
     return;
   }
   await underInstallLock(runtime, 'install', layout, (lock) =>
@@ -1135,6 +1127,7 @@ export const warnOn =
   };
 
 export interface OccupantAdvice {
+  readonly stopRecorded: (pid: number) => string;
   readonly starter: string;
   readonly afterStart: string;
   readonly stopAny: string;
@@ -1159,7 +1152,7 @@ export const occupiedMessage = (
   const again = `run ${input.again} again`;
   switch (occupant.kind) {
     case 'runs':
-      return `The daemon, process ${String(occupant.run.pid)}, runs on the state in ${state}, so Stendar ${nothing}. Stop it with stendar daemon stop, then ${again}.`;
+      return `The daemon, process ${String(occupant.run.pid)}, runs on the state in ${state}, so Stendar ${nothing}. ${advice.stopRecorded(occupant.run.pid)}, then ${again}.`;
     case 'daemon-starting':
       return `${advice.starter} is starting a daemon on the state in ${state}, so Stendar ${nothing}. ${advice.afterStart}, then ${again}.`;
     case 'lock-held':
@@ -1179,10 +1172,18 @@ export const occupiedMessage = (
 };
 
 const ownAccountAdvice: OccupantAdvice = {
+  stopRecorded: () => 'Stop it with stendar daemon stop',
   starter: 'A stendar daemon start',
   afterStart: 'When it finishes, stop the daemon with stendar daemon stop',
   stopAny: 'Stop any running daemon with stendar daemon stop',
   startLockRefuses: daemonStartLockRefuses,
+};
+
+const besideSystemAdvice: OccupantAdvice = {
+  ...ownAccountAdvice,
+  stopRecorded: (pid) => `End it with \`kill ${String(pid)}\``,
+  afterStart: 'When it finishes, end that daemon',
+  stopAny: 'End any stendar daemon that runs as your account',
 };
 
 const setupAgainStep = (installation: LocatedInstallation): string =>
@@ -1377,37 +1378,40 @@ export const removeInstalled = (change: ReleaseChange, entry: string): void => {
 };
 
 const uninstall = async (runtime: IntegrationRuntime): Promise<void> => {
+  const besideSystem =
+    runtime.platform === 'linux' && (runtime.systemHost?.installed ?? systemInstallationPresent)();
   const installation = resolveRunningInstallationLayout({
     build: 'release',
     platform: runtime.platform,
     env: runtime.env,
-    systemInstallation: runtime.systemHost?.installed,
+    systemInstallation: () => false,
   });
   if (installation.kind === 'unreadable-profile-record') {
     throw unreadableProfileRecord(installation.path);
   }
   const layout = releaseLayout(runtime.env);
-  if (installation.kind !== 'located' || layout === undefined) {
+  const daemon = installation.kind === 'located' ? daemonScopeOf(runtime, installation) : undefined;
+  if (installation.kind !== 'located' || layout === undefined || daemon === undefined) {
     invalidInstallationPaths(runtime, 'uninstall');
     return;
   }
-  const daemon = daemonScopeOf(runtime, installation);
-  if (daemon === undefined) {
-    refuseOnSystemInstallation(runtime, 'uninstall');
-    return;
-  }
   await underInstallLock(runtime, 'uninstall', layout, (lock) =>
-    uninstallUnderLock(runtime, lock, layout, installation, daemon),
+    uninstallUnderLock(runtime, lock, { layout, installation, daemon, besideSystem }),
   );
 };
 
 const uninstallUnderLock = async (
   runtime: IntegrationRuntime,
   lock: HeldProcessLock,
-  layout: ReleaseLayout,
-  installation: LocatedInstallation,
-  daemon: DaemonScope,
+  input: {
+    readonly layout: ReleaseLayout;
+    readonly installation: LocatedInstallation;
+    readonly daemon: DaemonScope;
+    readonly besideSystem: boolean;
+  },
 ): Promise<void> => {
+  const { layout, installation, daemon, besideSystem } = input;
+  const advice = besideSystem ? besideSystemAdvice : ownAccountAdvice;
   const retainedData = retainedDataRefusal(layout, installation, runtime.env, 'uninstall');
   if (retainedData !== undefined) {
     refuse(
@@ -1425,7 +1429,7 @@ const uninstallUnderLock = async (
       lock,
       layout,
       daemon,
-      advice: ownAccountAdvice,
+      advice,
       warn: warnOn(runtime),
     },
     (change) => {
@@ -1456,7 +1460,7 @@ const uninstallUnderLock = async (
         state: installation.stateDirectory,
         again: 'stendar uninstall',
         nothing: 'removed nothing',
-        advice: ownAccountAdvice,
+        advice,
         platform: runtime.platform,
       }),
     );
@@ -1471,11 +1475,17 @@ const uninstallUnderLock = async (
     kind: 'uninstalled',
     removed: changed.value,
     retained,
+    ...(besideSystem ? { systemInstallation: 'kept' } : {}),
   });
   runtime.stderr.write(
     [
       `Kept Stendar state in ${retained.state} and config in ${retained.config}.`,
       'Remove the stendar entry from each AI client that you configured.',
+      ...(besideSystem
+        ? [
+            'The system installation stays on this computer. To remove it, run sudo stendar uninstall --system.',
+          ]
+        : []),
       '',
     ].join('\n'),
   );

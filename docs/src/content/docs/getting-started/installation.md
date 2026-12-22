@@ -473,7 +473,7 @@ Each refuses, and changes nothing, in these cases:
 - With `socket-in-use` while a process answers on the state's socket.
 - With `start-lock-unavailable` when it cannot take the daemon start lock, for example because the lock file is damaged.
 
-Each message names the process or file in the way and the step that clears it, as [When a process is in the way](/guides/cli/#when-a-process-is-in-the-way) lists. On a computer with the system installation, `stendar uninstall` without `--system` refuses with `system-installation`. Run `sudo stendar uninstall --system` there.
+Each message names the process or file in the way and the step that clears it, as [When a process is in the way](/guides/cli/#when-a-process-is-in-the-way) lists. On a computer with the system installation, `stendar uninstall` without `--system` removes only the program files in your home directory and says that the system installation stays.
 
 When the command cannot release the start lock after it changed the program files, it still finishes, names the lock file, says that `stendar daemon start`, `stendar daemon stop`, `stendar setup`, `stendar install` and `stendar uninstall` refuse while that file is there, and says to remove it once no `stendar` command runs on the state. When it cannot release the install lock `~/.stendar-install.lock`, it finishes in the same way, names that file, and says to remove it once no `stendar install` or `stendar uninstall` runs.
 

@@ -534,6 +534,7 @@ const servicePresence = async (host: SystemHost): Promise<ServicePresence> => {
 const stopServiceAccountDaemon = `List the processes of the ${SYSTEM_INSTALLATION.serviceAccount} account with pgrep -a -u ${SYSTEM_INSTALLATION.serviceAccount}, and stop any stendar daemon among them with sudo kill and its process ID`;
 
 const serviceAccountAdvice: OccupantAdvice = {
+  stopRecorded: (pid) => `Stop it with sudo kill ${String(pid)}`,
   starter: `A ${sudoStendarCommand} that has not exited`,
   afterStart: 'Wait for that command to exit',
   stopAny: stopServiceAccountDaemon,
