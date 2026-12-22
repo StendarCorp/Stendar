@@ -299,7 +299,7 @@ describe('askConsent on a terminal', () => {
     expect(outcome).toBe('confirmed');
   });
 
-  it('declines a yes after a second window-change signal that brought no size change, even when the first came with a resize', async () => {
+  it('confirms a yes when one resize that still shows the terms arrives as two window-change signals', async () => {
     const stdin = new PromptedTerminal(['yes']);
     const stderr = new TerminalOutput(standard, (output, chunk) => {
       if (isAnswerEcho(chunk)) return;
@@ -313,7 +313,7 @@ describe('askConsent on a terminal', () => {
       askConsent({ stderr, input: terminalOf(stdin) }, () => yesScreen(literal('Type yes: '))),
     );
 
-    expect(outcome).toBe('terminal-too-small');
+    expect(outcome).toBe('confirmed');
   });
 
   it('stops listening for window-change signals once it has the answer', async () => {
@@ -649,7 +649,7 @@ class NodeTerminalOutput extends TerminalOutput {
   override getWindowSize(): [number, number] {
     return [this.shownSize.columns, this.shownSize.rows];
   }
-  shrinkWithoutSignal(size: Size): void {
+  resizeWithoutSignal(size: Size): void {
     this.actualSize = size;
   }
   _refreshSize(): void {
@@ -658,6 +658,10 @@ class NodeTerminalOutput extends TerminalOutput {
 }
 
 describe('askConsent and askProtectedLine read the terminal size fresh when they check it', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   it('relies on the refresh that Node terminal streams provide', () => {
     expect(typeof Reflect.get(WriteStream.prototype, '_refreshSize')).toBe('function');
   });
@@ -667,7 +671,7 @@ describe('askConsent and askProtectedLine read the terminal size fresh when they
     const stderr = new NodeTerminalOutput(standard, (output, chunk) => {
       if (isAnswerEcho(chunk)) return;
       if (output instanceof NodeTerminalOutput)
-        output.shrinkWithoutSignal({ rows: 2, columns: 80 });
+        output.resizeWithoutSignal({ rows: 2, columns: 80 });
       stdin.answerPrompt();
     });
 
@@ -680,11 +684,48 @@ describe('askConsent and askProtectedLine read the terminal size fresh when they
     expect(outcome).toBe('terminal-too-small');
   });
 
+  it('confirms a yes when the signal for a resize made while the terms were laid out arrives after the prompt', async () => {
+    const stdin = new PromptedTerminal(['yes']);
+    const stderr = new NodeTerminalOutput(standard, (_output, chunk) => {
+      if (isAnswerEcho(chunk)) return;
+      process.emit('SIGWINCH', 'SIGWINCH');
+      stdin.answerPrompt();
+    });
+
+    const outcome = await Effect.runPromise(
+      askConsent({ stderr, input: terminalOf(stdin) }, () => {
+        stderr.resizeWithoutSignal({ rows: 30, columns: 80 });
+        return yesScreen(literal('Type yes: '));
+      }),
+    );
+
+    expect(outcome).toBe('confirmed');
+  });
+
+  it('declines a yes after a window-change signal that brought no size change, when an earlier resize is too old to have sent it', async () => {
+    vi.useFakeTimers({ toFake: ['performance'] });
+    const stdin = new PromptedTerminal(['yes']);
+    const stderr = new TerminalOutput(standard, (output, chunk) => {
+      if (isAnswerEcho(chunk)) return;
+      output.resize({ rows: 30, columns: 80 });
+      process.emit('SIGWINCH', 'SIGWINCH');
+      vi.advanceTimersByTime(200);
+      process.emit('SIGWINCH', 'SIGWINCH');
+      stdin.answerPrompt();
+    });
+
+    const outcome = await Effect.runPromise(
+      askConsent({ stderr, input: terminalOf(stdin) }, () => yesScreen(literal('Type yes: '))),
+    );
+
+    expect(outcome).toBe('terminal-too-small');
+  });
+
   it('refuses a choice when the terminal shrank with no signal and the cached size is stale', async () => {
     const stdin = new PromptedTerminal(['global']);
     const stderr = new NodeTerminalOutput(standard, (output) => {
       if (output instanceof NodeTerminalOutput)
-        output.shrinkWithoutSignal({ rows: 1, columns: 30 });
+        output.resizeWithoutSignal({ rows: 1, columns: 30 });
       stdin.answerPrompt();
     });
 

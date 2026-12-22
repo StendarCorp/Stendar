@@ -450,10 +450,9 @@ export const holdSignal = 'SIGUSR2';
 export const heldMarker = '<<HELD>>';
 export const resumedMarker = '<<RESUMED>>';
 
-export const typeAfterHeldShrinkAndRestore = (input: {
+export const typeAfterHeldResizes = (input: {
   readonly waitsAt: (transcript: string) => boolean;
-  readonly size: TerminalSize;
-  readonly restoreTo: TerminalSize;
+  readonly sizes: readonly TerminalSize[];
   readonly typed: string;
 }): ((transcript: string, type: TypeAtTerminal) => void) => {
   let phase: 'waiting' | 'holding' | 'resized' = 'waiting';
@@ -469,8 +468,7 @@ export const typeAfterHeldShrinkAndRestore = (input: {
     }
     if (phase === 'holding' && transcript.includes(heldMarker)) {
       phase = 'resized';
-      resizeTerminal(terminal, input.size);
-      resizeTerminal(terminal, input.restoreTo);
+      for (const size of input.sizes) resizeTerminal(terminal, size);
       type(input.typed);
     }
   };
