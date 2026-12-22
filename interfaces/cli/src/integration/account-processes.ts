@@ -16,10 +16,27 @@ const belongsTo = (status: string, uid: number): boolean =>
   !exitedState.test(status) &&
   (userIds.exec(status)?.[1] ?? '').trim().split(/\s+/u).includes(String(uid));
 
+const hidingMount = /[\s,]hidepid=(?!0\b|off\b)/u;
+const effectiveCapabilities = /^CapEff:\s+([0-9a-f]+)$/mu;
+const inspectAnyProcess = 1n << 19n;
+
+const listsEveryProcess = (processTable: string, entries: readonly string[]): boolean => {
+  if (!entries.includes(firstProcess)) return false;
+  const own = path.join(processTable, 'self');
+  const mounts = readProcessFile(path.join(own, 'mountinfo'))?.split('\n');
+  if (mounts === undefined) return false;
+  const hides = mounts.some(
+    (mount) => mount.includes(` ${processTable} `) && hidingMount.test(mount),
+  );
+  if (!hides) return true;
+  const held = effectiveCapabilities.exec(readProcessFile(path.join(own, 'status')) ?? '')?.[1];
+  return held !== undefined && (BigInt(`0x${held}`) & inspectAnyProcess) !== 0n;
+};
+
 export const accountProcesses = (uid: number, processTable = '/proc'): AccountProcesses => {
   try {
     const entries = readdirSync(processTable).filter((entry) => processDirectory.test(entry));
-    if (!entries.includes(firstProcess)) {
+    if (!listsEveryProcess(processTable, entries)) {
       return { kind: 'hidden', detail: `${processTable} does not list every process` };
     }
     const pids = entries.filter((entry) => {

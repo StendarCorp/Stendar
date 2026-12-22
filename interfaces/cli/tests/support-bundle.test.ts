@@ -202,6 +202,7 @@ const systemService = (state: string): SystemHost => {
   const root = mkdtempSync(path.join(tmpdir(), 'stendar-support-bundle-system-'));
   roots.push(root);
   return {
+    systemdRuns: () => true,
     processesOf: () => ({ kind: 'listed', pids: [] }),
     installed: () => true,
     uid: () => 0,
@@ -215,10 +216,16 @@ const systemService = (state: string): SystemHost => {
       configDirectory: path.join(root, 'etc-stendar'),
       stateDirectory: path.join(root, 'var-lib-stendar'),
     },
-    run: async (command, args) =>
-      [command, ...args].join(' ') === 'systemctl is-active stendar.service'
-        ? { code: state === 'active' ? 0 : 3, stdout: `${state}\n` }
-        : { code: 127, stdout: '' },
+    run: async (command, args) => {
+      switch ([command, ...args].join(' ')) {
+        case 'systemctl is-active stendar.service':
+          return { code: state === 'active' ? 0 : 3, stdout: `${state}\n` };
+        case 'getent passwd stendar':
+          return { code: 0, stdout: 'stendar:x:990:990::/var/lib/stendar:/usr/sbin/nologin\n' };
+        default:
+          return { code: 127, stdout: '' };
+      }
+    },
     chown: () => undefined,
   };
 };

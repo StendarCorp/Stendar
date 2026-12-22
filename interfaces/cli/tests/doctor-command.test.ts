@@ -493,6 +493,7 @@ describe('stendar doctor install profile', () => {
       writeFileSync(path.join(paths.encryptedCredentialDirectory, 'stendar.unlock-key'), 'sealed');
     }
     return {
+      systemdRuns: () => true,
       processesOf: () => ({ kind: 'listed', pids: [] }),
       installed: () => true,
       uid: () => 0,
@@ -504,6 +505,9 @@ describe('stendar doctor install profile', () => {
         const line = [command, ...args].join(' ');
         if (line === 'systemctl is-active stendar.service') {
           return { code: serviceState === 'active' ? 0 : 3, stdout: `${serviceState}\n` };
+        }
+        if (line === 'getent passwd stendar') {
+          return { code: 0, stdout: 'stendar:x:990:990::/var/lib/stendar:/usr/sbin/nologin\n' };
         }
         if (line === 'getent group stendar-clients') {
           return { code: 0, stdout: `stendar-clients:x:990:${Object.keys(accounts).join(',')}\n` };
@@ -656,7 +660,7 @@ describe('stendar doctor install profile', () => {
         state: 'unknown',
         cause: 'service_unknown',
         needsAction: true,
-        step: 'Run `systemctl status stendar.service`, then send this report to support.',
+        step: 'Run `sudo stendar daemon status`. It names what is in the way and what to do about it.',
       },
     ]);
   });

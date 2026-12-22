@@ -46,10 +46,15 @@ import {
   type IntegrationRuntime,
   type UnlockSource,
 } from './execute.js';
-import { NoDaemon, type OccupiedService, type ServicePresence } from './daemon-presence.js';
+import {
+  NoDaemon,
+  type OccupiedService,
+  type ServiceAnswers,
+  type ServicePresence,
+} from './daemon-presence.js';
 import { explainOccupied } from './daemon-occupied.js';
 import { accountProcesses, type AccountProcesses } from './account-processes.js';
-import { hostFactsOf, isWsl } from './host-platform.js';
+import { hostFactsOf, isMissingFile, isWsl } from './host-platform.js';
 import {
   HeldProcessLock,
   unreleasedLockAdvice,
@@ -120,6 +125,7 @@ interface CommandOutcome {
 
 export interface SystemHost {
   readonly installed: () => boolean;
+  readonly systemdRuns: () => boolean;
   readonly uid: () => number;
   readonly superuser: number;
   readonly arch: string;
@@ -165,8 +171,20 @@ const runtimeHasGlibc = (): boolean => {
   );
 };
 
+const systemdRuntimeDirectory = '/run/systemd/system';
+
+export const systemdRunsAt = (directory = systemdRuntimeDirectory): boolean => {
+  try {
+    lstatSync(directory);
+    return true;
+  } catch (cause) {
+    return !isMissingFile(cause);
+  }
+};
+
 const defaultSystemHost = (): SystemHost => ({
   installed: systemInstallationPresent,
+  systemdRuns: () => systemdRunsAt(),
   uid: () => process.getuid?.() ?? -1,
   superuser: 0,
   arch: process.arch,
@@ -517,18 +535,44 @@ const releaseRefusal = (
   return undefined;
 };
 
-const accountUid = async (host: SystemHost): Promise<number | undefined> => {
-  const user = await host.run('getent', ['passwd', SYSTEM_INSTALLATION.serviceAccount]);
-  return user.code === 0 ? accountField(user.stdout, 2) : undefined;
+const noSuchAccount = 2;
+
+const accountAnswer = async (host: SystemHost): Promise<ServiceAnswers['account']> => {
+  const name = SYSTEM_INSTALLATION.serviceAccount;
+  const user = await host.run('getent', ['passwd', name]);
+  if (user.code === noSuchAccount) return { kind: 'no' };
+  const uid = user.code === 0 ? accountField(user.stdout, 2) : undefined;
+  if (uid === undefined) {
+    return {
+      kind: 'account-unsettled',
+      detail: `getent passwd ${name} exited ${String(user.code)} and named no user ID`,
+    };
+  }
+  if (uid === 0) return { kind: 'account-shares-root' };
+  const processes = host.processesOf(uid);
+  if (processes.kind === 'hidden') return { kind: 'processes-hidden', detail: processes.detail };
+  return processes.pids.length === 0
+    ? { kind: 'no' }
+    : { kind: 'account-processes', processes: processes.pids };
+};
+
+const unitAnswer = (state: ServiceState): ServiceAnswers['unit'] => {
+  switch (state) {
+    case 'inactive':
+    case 'failed':
+      return { kind: 'no' };
+    case 'active':
+      return { kind: 'service-runs', state };
+    case 'activating':
+    case 'deactivating':
+    case 'unknown':
+      return { kind: 'service-unsettled', state };
+  }
 };
 
 const servicePresence = async (host: SystemHost): Promise<ServicePresence> => {
-  const uid = await accountUid(host);
-  return NoDaemon.onService({
-    processes:
-      uid === undefined || uid === 0 ? { kind: 'listed', pids: [] } : host.processesOf(uid),
-    state: await systemServiceState(host),
-  });
+  const account = await accountAnswer(host);
+  return NoDaemon.onService({ unit: unitAnswer(await systemServiceState(host)), account });
 };
 
 const stopServiceAccountDaemon = `List the processes of the ${SYSTEM_INSTALLATION.serviceAccount} account with pgrep -a -u ${SYSTEM_INSTALLATION.serviceAccount}, and stop any stendar daemon among them with sudo kill and its process ID`;
@@ -693,7 +737,7 @@ export type SystemServiceRun =
   | {
       readonly kind: 'unknown';
       readonly reported: ServiceState;
-      readonly outside?: OccupiedService;
+      readonly inTheWay: OccupiedService;
     };
 
 const reportedServiceState = (state: string): ServiceState =>
@@ -701,10 +745,11 @@ const reportedServiceState = (state: string): ServiceState =>
 
 const systemServiceState = async (host: SystemHost): Promise<ServiceState> => {
   const outcome = await host.run('systemctl', ['is-active', SYSTEM_INSTALLATION.unitName]);
-  return reportedServiceState(outcome.stdout.trim());
+  const state = reportedServiceState(outcome.stdout.trim());
+  return state === 'unknown' && !host.systemdRuns() ? 'inactive' : state;
 };
 
-const serviceRunOf = (state: ServiceState): SystemServiceRun => {
+const unitRunOf = (state: ServiceState): SystemServiceRun => {
   switch (state) {
     case 'active':
       return { kind: 'runs', service: state };
@@ -714,12 +759,16 @@ const serviceRunOf = (state: ServiceState): SystemServiceRun => {
     case 'activating':
     case 'deactivating':
     case 'unknown':
-      return { kind: 'unknown', reported: state };
+      return {
+        kind: 'unknown',
+        reported: state,
+        inTheWay: { kind: 'service-unsettled', state },
+      };
   }
 };
 
 const systemUnitRun = async (host: SystemHost): Promise<SystemServiceRun> =>
-  serviceRunOf(await systemServiceState(host));
+  unitRunOf(await systemServiceState(host));
 
 export const systemServiceRun = async (host: SystemHost): Promise<SystemServiceRun> => {
   const unit = await systemUnitRun(host);
@@ -727,7 +776,7 @@ export const systemServiceRun = async (host: SystemHost): Promise<SystemServiceR
   const presence = await servicePresence(host);
   return presence.kind === 'absent'
     ? unit
-    : { kind: 'unknown', reported: unit.service, outside: presence };
+    : { kind: 'unknown', reported: unit.service, inTheWay: presence };
 };
 
 export const uninstallSystem = async (runtime: IntegrationRuntime): Promise<void> => {
@@ -1150,25 +1199,26 @@ export const runSystemDaemonStop = async (runtime: IntegrationRuntime): Promise<
     return;
   }
   const presence = await servicePresence(host);
-  if (presence.kind !== 'absent' || service.kind !== 'does-not-run') {
-    const { found, step } = explainOccupied(
-      presence.kind === 'absent'
-        ? { kind: 'service-unsettled', state: service.kind === 'unknown' ? service.reported : '' }
-        : presence,
-      'linux',
-    );
-    reportCommandFailure(
-      runtime,
-      integrationExitCodes.protocolError,
-      `Stendar stopped the service, but a daemon may still run: ${found}. ${step}, then run sudo stendar daemon stop again.`,
-      { failureCode: 'run_state_unknown' },
-    );
+  if (presence.kind !== 'absent') {
+    const { found, step } = explainOccupied(presence, 'linux');
+    const again = 'run sudo stendar daemon stop again';
+    const unit = presence.kind === 'service-runs' || presence.kind === 'service-unsettled';
+    const next = unit
+      ? `Read the reason with systemctl status ${SYSTEM_INSTALLATION.unitName}, or restart this computer`
+      : step;
+    const message = `Stendar asked systemd to stop the service, but a daemon may still run: ${found}. ${next}, then ${again}.`;
+    reportCommandFailure(runtime, integrationExitCodes.protocolError, message, {
+      failureCode: 'run_state_unknown',
+    });
     return;
   }
   reportResult(
     runtime,
     integrationExitCodes.success,
-    presence.proof.vouch({ kind: 'system-stopped', state: service.service }),
+    presence.proof.vouch({
+      kind: 'system-stopped',
+      state: service.kind === 'does-not-run' ? service.service : 'inactive',
+    }),
   );
 };
 
@@ -1517,17 +1567,21 @@ export const reportSystemDaemonStatus = async (runtime: IntegrationRuntime): Pro
         locked: false,
       });
       return;
-    case 'unknown':
+    case 'unknown': {
+      const { reported, inTheWay } = service;
+      const settling = inTheWay.kind === 'service-unsettled' && reported !== 'unknown';
       reportResult(
         runtime,
-        service.reported === 'unknown' || service.outside !== undefined
-          ? integrationExitCodes.protocolError
-          : integrationExitCodes.success,
-        { ...status, service: service.reported, ...(lockHeld ? { locked: true } : {}) },
+        settling ? integrationExitCodes.success : integrationExitCodes.protocolError,
+        { ...status, service: reported, ...(lockHeld ? { locked: true } : {}) },
       );
-      if (service.outside !== undefined) {
-        const { found, step } = explainOccupied(service.outside, 'linux');
-        runtime.stderr.write(`A daemon may still run: ${found}. ${step}.\n`);
-      }
+      if (settling) return;
+      const { found, step } = explainOccupied(inTheWay, 'linux');
+      const next =
+        inTheWay.kind === 'processes-hidden' && host.uid() !== host.superuser
+          ? 'Run `sudo stendar daemon status`, because root can list them'
+          : step;
+      runtime.stderr.write(`A daemon may still run: ${found}. ${next}.\n`);
+    }
   }
 };

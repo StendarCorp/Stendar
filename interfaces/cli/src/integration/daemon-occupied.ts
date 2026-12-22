@@ -1,4 +1,5 @@
 import { posixWord } from '@stendar/control/contracts/shell-words';
+import { SYSTEM_INSTALLATION } from '@stendar/control/lifecycle';
 import type { OccupiedInstallation, OccupiedService } from './daemon-presence.js';
 
 export interface OccupiedExplanation {
@@ -29,7 +30,7 @@ export const explainOccupied = (
       return holders.kind === 'unlisted'
         ? {
             found: `a process holds the daemon lock ${path}, and Stendar cannot confirm that it is the daemon it started`,
-            step: `Find that process with ${findProcess(path, platform)} and end it`,
+            step: `Find that process with ${findProcess(path, platform)} and end it. If that shows none, restart this computer`,
           }
         : {
             found: `${listed(holders.processes, 'holds', 'hold')} the daemon lock ${path}, and Stendar cannot confirm that it is the daemon it started`,
@@ -39,27 +40,52 @@ export const explainOccupied = (
     case 'lock-unreadable':
       return {
         found: `the daemon lock ${occupied.path} could not be opened (${occupied.detail})`,
-        step: `Let this account read and write that file. If it is damaged, check with ${findProcess(occupied.path, platform)} that no process has it open, then remove it`,
+        step: `Let this account read and write that file, on a disk that supports file locks. If it is damaged, check with ${findProcess(occupied.path, platform)} that no process has it open, then remove it`,
       };
     case 'socket-answers':
       return {
         found: `a process answers on the daemon socket ${occupied.path}`,
         step: `Find that process with ${findProcess(occupied.path, platform)} and end it`,
       };
-    case 'service-unsettled':
+    case 'socket-unsettled':
+      return {
+        found: `Stendar could not tell whether a process answers on the daemon socket ${occupied.path} (${occupied.detail})`,
+        step: `If ${findProcess(occupied.path, platform)} shows a process, end it. If it shows none, remove that file`,
+      };
+    case 'service-runs':
       return {
         found: `systemd reports the Stendar service as ${occupied.state}`,
         step: 'Run `sudo stendar daemon stop`',
       };
+    case 'service-unsettled':
+      return occupied.state === 'unknown'
+        ? {
+            found: 'systemd gave no state that Stendar knows for its service',
+            step: `Run \`sudo stendar daemon stop\`. If the state stays unclear, repair what \`systemctl status ${SYSTEM_INSTALLATION.unitName}\` shows or restart this computer`,
+          }
+        : {
+            found: `systemd reports the Stendar service as ${occupied.state}`,
+            step: 'Run `sudo stendar daemon stop`',
+          };
     case 'account-processes':
       return {
         found: `${listed(occupied.processes, 'runs', 'run')} as the stendar account outside the service`,
         step: `End ${occupied.processes.length === 1 ? 'it' : 'them'} with \`sudo kill ${occupied.processes.join(' ')}\``,
       };
+    case 'account-unsettled':
+      return {
+        found: `the ${SYSTEM_INSTALLATION.serviceAccount} account could not be looked up: ${occupied.detail}`,
+        step: `Repair what \`getent passwd ${SYSTEM_INSTALLATION.serviceAccount}\` shows`,
+      };
+    case 'account-shares-root':
+      return {
+        found: `the ${SYSTEM_INSTALLATION.serviceAccount} account has the user ID of root, so its processes cannot be told from the processes of root`,
+        step: `Give it a user ID of its own with \`sudo usermod --uid\``,
+      };
     case 'processes-hidden':
       return {
-        found: `the processes of the stendar account cannot be listed: ${occupied.detail}`,
-        step: 'Let root list every process in /proc',
+        found: `the processes of the ${SYSTEM_INSTALLATION.serviceAccount} account cannot be listed: ${occupied.detail}`,
+        step: 'Let root list every process with `sudo mount -o remount,hidepid=0 /proc`',
       };
   }
 };

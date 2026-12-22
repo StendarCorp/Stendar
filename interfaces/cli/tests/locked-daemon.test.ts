@@ -9,6 +9,7 @@ import {
   readFileSync,
   rmSync,
   writeFileSync,
+  symlinkSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -555,6 +556,7 @@ describe('stendar daemon start --locked', () => {
   it('refuses --locked on the system profile and points to the system service', async () => {
     const installed = installation();
     const systemHost: SystemHost = {
+      systemdRuns: () => true,
       processesOf: () => ({ kind: 'listed', pids: [] }),
       installed: () => true,
       uid: () => 0,
@@ -964,6 +966,29 @@ describe('stendar daemon unlock on a user profile', () => {
     180_000,
   );
 
+  it('says that it stopped the locked daemon when something gets in the way before the unlocked one starts', async () => {
+    const installed = await startedAndStopped();
+    expect((await startLocked(installed)).code).toBe(0);
+    class InterruptedTerminal extends TypedTerminal {
+      override setRawMode(mode: boolean): this {
+        if (mode) symlinkSync(installed.socketPath, installed.socketPath);
+        return super.setRawMode(mode);
+      }
+    }
+
+    const unlocked = await run(['daemon', 'unlock'], {
+      env: installed.env,
+      stdin: new InterruptedTerminal([unlockPassphrase]),
+      stdinIsTTY: true,
+    });
+
+    expect(unlocked.code).toBe(3);
+    expect(unlocked.err).toContain('Stendar stopped the locked daemon first');
+    expect(unlocked.err).toContain('then run `stendar daemon start` again');
+    rmSync(installed.socketPath);
+    expect(await runStateOf(installed)).toMatchObject({ runState: 'stopped' });
+  });
+
   it.each([{ locked: 'still runs' }, { locked: 'exited' }] as const)(
     'when the process table does not show the locked daemon to stop and that daemon $locked, says nothing runs only once it is gone and otherwise starts no other daemon',
     async ({ locked: target }) => {
@@ -1007,7 +1032,7 @@ describe('stendar daemon unlock on a user profile', () => {
                   kind: 'lock-held',
                   holders: { kind: 'listed', processes: [locked.pid] },
                 },
-                signalled: false,
+                lockedDaemonStopped: false,
               },
         );
         expect(await startLockIsFree(installed)).toBe(true);

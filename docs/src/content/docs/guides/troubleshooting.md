@@ -121,7 +121,7 @@ The run state comes from the record that `stendar setup`, `stendar daemon start`
 - `locked`: `stendar daemon start --locked` started the daemon, and it waits for `stendar daemon unlock`.
 - `not_responding`: the recorded daemon process exists but does not answer liveness. When the check itself was inconclusive, status gives the reason in `runStateDetail`, and doctor reports the cause as `liveness_inconclusive`.
 - `record_unreadable`: the run record cannot be read.
-- `unknown`: Stendar could not tell whether a daemon runs. A process that the run record does not name holds the daemon lock, the lock file cannot be opened, or something may hold the daemon socket without answering the liveness check. `stendar daemon status` gives the reason in `runStateDetail`. Doctor reports the cause as `run_state_unknown`, also when the installation changed during the check. [When a process is in the way](/guides/cli/#when-a-process-is-in-the-way) says what each command does then and how to go on.
+- `unknown`: Stendar could not tell whether a daemon runs. A process that the run record does not name holds the daemon lock, the lock file cannot be opened or locked, or something may hold the daemon socket without answering the liveness check. An old lock marker does not count as a locked daemon. `stendar daemon status` gives the reason in `runStateDetail`. Doctor reports the cause as `run_state_unknown`, also when the installation changed during the check. [When a process is in the way](/guides/cli/#when-a-process-is-in-the-way) says what each command does then and how to go on.
 
 ## Causes and next steps
 
@@ -172,7 +172,7 @@ The `profile` part says whether Stendar runs as your own user, as the `stendar` 
 | `service_locked`   | Yes          | Run `sudo stendar daemon unlock` and type the unlock passphrase.                                                         | Yes            |
 | `service_inactive` | Yes          | Run `sudo stendar daemon start`.                                                                                         | No             |
 | `service_failed`   | Yes          | Run `sudo stendar daemon start`. If it fails again, read the reason with `sudo tail /var/lib/stendar/daemon-stderr.log`. | No             |
-| `service_unknown`  | Yes          | Run `systemctl status stendar.service`, then send this report to support.                                                | No             |
+| `service_unknown`  | Yes          | Run `sudo stendar daemon status`. It names what is in the way and what to do about it.                                   | No             |
 
 The `service` part reports what `systemctl is-active stendar.service` says, in `state`. An active service that waits for its unlock passphrase reports `service_locked` instead.
 

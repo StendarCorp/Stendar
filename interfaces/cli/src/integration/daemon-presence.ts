@@ -1,16 +1,19 @@
 import { observeListenerAt, type ListenerObservation } from '@stendar/client-protocol';
 import {
   confirmedDaemonProcess,
-  daemonLockHolders,
+  firstInTheWay,
   HeldDaemonLock,
+  lockAnswer,
   readDaemonRunRecord,
-  type DaemonLockHolders,
+  socketAnswer,
+  type Answer,
   type DaemonRunHost,
+  type InstallationAnswers,
+  type InstallationInTheWay,
   type LaunchedDaemonRunRecord,
 } from '@stendar/client-protocol/installation';
 import type { InstallationLayout } from '@stendar/control/lifecycle';
 import { signalProcess, type RecordedProcess } from '@stendar/control/resources/process-signal';
-import type { AccountProcesses } from './account-processes.js';
 
 type InstallationPlace = Pick<
   Extract<InstallationLayout, { readonly kind: 'located' }>,
@@ -39,14 +42,21 @@ export class UserInstallation {
 
 export type OccupiedInstallation =
   | { readonly kind: 'runs'; readonly run: LaunchedDaemonRunRecord }
-  | { readonly kind: 'lock-held'; readonly path: string; readonly holders: DaemonLockHolders }
-  | { readonly kind: 'lock-unreadable'; readonly path: string; readonly detail: string }
-  | { readonly kind: 'socket-answers'; readonly path: string };
+  | InstallationInTheWay;
 
-export type OccupiedService =
-  | { readonly kind: 'service-unsettled'; readonly state: string }
+type UnitInTheWay = { readonly kind: 'service-runs' | 'service-unsettled'; readonly state: string };
+
+type AccountInTheWay =
   | { readonly kind: 'account-processes'; readonly processes: readonly number[] }
-  | { readonly kind: 'processes-hidden'; readonly detail: string };
+  | { readonly kind: 'account-unsettled' | 'processes-hidden'; readonly detail: string }
+  | { readonly kind: 'account-shares-root' };
+
+export type OccupiedService = UnitInTheWay | AccountInTheWay;
+
+export type ServiceAnswers = Readonly<{
+  unit: Answer<UnitInTheWay>;
+  account: Answer<AccountInTheWay>;
+}>;
 
 type DaemonAbsent = { readonly kind: 'absent'; readonly proof: NoDaemon };
 
@@ -71,8 +81,6 @@ const vouchedFor = new WeakSet<object>();
 const isVouchedFor = <T extends object>(value: T): value is T & NothingRuns =>
   vouchedFor.has(value);
 
-const settledServiceStates: ReadonlySet<string> = new Set(['inactive', 'failed']);
-
 export class NoDaemon {
   readonly #lock: HeldDaemonLock | undefined;
   #released = false;
@@ -89,36 +97,29 @@ export class NoDaemon {
     const { installation, host } = input;
     const { stateDirectory, socketPath } = installation;
     const attempt = HeldDaemonLock.take(stateDirectory);
-    const run = confirmedDaemonProcess(readDaemonRunRecord(stateDirectory), host);
-    if (attempt.kind !== 'taken') {
-      if (run !== undefined) return { kind: 'runs', run };
-      return attempt.kind === 'held'
-        ? { kind: 'lock-held', path: attempt.path, holders: daemonLockHolders(attempt.path) }
-        : { kind: 'lock-unreadable', path: attempt.path, detail: attempt.detail };
-    }
-    const { lock } = attempt;
+    const lock = attempt.kind === 'taken' ? attempt.lock : undefined;
     let proof: NoDaemon | undefined;
     try {
+      const run = confirmedDaemonProcess(readDaemonRunRecord(stateDirectory), host);
       if (run !== undefined) return { kind: 'runs', run };
-      const listener = await (input.observeListener ?? observeListener)(socketPath);
-      if (listener.kind === 'answers') return { kind: 'socket-answers', path: socketPath };
+      const answers: InstallationAnswers = {
+        lock: attempt.kind === 'taken' ? { kind: 'no' } : lockAnswer(attempt),
+        socket: socketAnswer(
+          socketPath,
+          await (input.observeListener ?? observeListener)(socketPath),
+        ),
+      };
+      const inTheWay = firstInTheWay<InstallationInTheWay>(answers);
+      if (inTheWay !== undefined) return inTheWay;
       proof = new NoDaemon(lock);
       return { kind: 'absent', proof };
     } finally {
-      if (proof === undefined) lock.release();
+      if (proof === undefined) lock?.release();
     }
   }
 
-  static onService(input: {
-    readonly state: string;
-    readonly processes: AccountProcesses;
-  }): ServicePresence {
-    const { state, processes } = input;
-    if (!settledServiceStates.has(state)) return { kind: 'service-unsettled', state };
-    if (processes.kind === 'hidden') return { kind: 'processes-hidden', detail: processes.detail };
-    return processes.pids.length > 0
-      ? { kind: 'account-processes', processes: processes.pids }
-      : { kind: 'absent', proof: new NoDaemon() };
+  static onService(answers: ServiceAnswers): ServicePresence {
+    return firstInTheWay<OccupiedService>(answers) ?? { kind: 'absent', proof: new NoDaemon() };
   }
 
   requireHeld(): void {

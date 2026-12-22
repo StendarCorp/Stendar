@@ -240,7 +240,9 @@ export const doctorHostRows: readonly DoctorCauseRow[] = [
     partKind: 'service',
     cause: 'service_unknown',
     needsAction: true,
-    step: plainStep('Run `systemctl status stendar.service`, then send this report to support.'),
+    step: plainStep(
+      'Run `sudo stendar daemon status`. It names what is in the way and what to do about it.',
+    ),
   }),
   hostRow({
     partKind: 'agent_account',
@@ -658,7 +660,7 @@ const serviceObservation = (run: SystemServiceRun, locked: boolean): DoctorPartO
         ? { cause: 'service_failed', state: run.service }
         : { cause: 'service_inactive', state: run.service };
     case 'unknown':
-      return run.reported === 'unknown' || run.outside !== undefined
+      return run.reported === 'unknown' || run.inTheWay.kind !== 'service-unsettled'
         ? { cause: 'service_unknown', state: run.reported }
         : { cause: 'service_starting', state: run.reported };
   }

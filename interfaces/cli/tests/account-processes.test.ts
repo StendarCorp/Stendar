@@ -9,10 +9,20 @@ const tables: string[] = [];
 
 const processTable = (
   processes: Readonly<Record<number, { readonly uid: string; readonly state: string }>>,
+  own: { readonly options: string; readonly capabilities: string } = {
+    options: 'rw',
+    capabilities: '0000000000000000',
+  },
 ): string => {
   const table = mkdtempSync(path.join(tmpdir(), 'stendar-process-table-'));
   tables.push(table);
   mkdirSync(path.join(table, 'sys'));
+  mkdirSync(path.join(table, 'self'));
+  writeFileSync(
+    path.join(table, 'self', 'mountinfo'),
+    `22 29 0:20 / /sys rw - sysfs sysfs rw,hidepid=2\n23 29 0:21 / ${table} rw,relatime - proc proc ${own.options}\n`,
+  );
+  writeFileSync(path.join(table, 'self', 'status'), `CapEff:\t${own.capabilities}\n`);
   for (const [pid, { uid, state }] of Object.entries(processes)) {
     mkdirSync(path.join(table, pid));
     writeFileSync(
@@ -56,5 +66,26 @@ describe('the processes of the service account', () => {
       kind: 'hidden',
       detail: matching.stringContaining('ENOENT'),
     });
+  });
+
+  it.each([
+    ['rw,hidepid=2', '0000000000000000', 'hidden'],
+    ['rw,hidepid=invisible', '0000000000000000', 'hidden'],
+    ['rw,hidepid=2', '0000000000080000', 'listed'],
+    ['rw,hidepid=0', '0000000000000000', 'listed'],
+  ])('with a table mounted %s and the capabilities %s are %s', (options, capabilities, kind) => {
+    const table = processTable(
+      { 1: { uid: '0\t0\t0\t0', state: 'S (sleeping)' } },
+      { options, capabilities },
+    );
+
+    expect(accountProcesses(990, table).kind).toBe(kind);
+  });
+
+  it('are hidden when Stendar cannot read how the table is mounted', () => {
+    const table = processTable({ 1: { uid: '0\t0\t0\t0', state: 'S (sleeping)' } });
+    rmSync(path.join(table, 'self', 'mountinfo'));
+
+    expect(accountProcesses(990, table).kind).toBe('hidden');
   });
 });

@@ -935,6 +935,7 @@ const daemonRunGiven = (
   reportDaemonRun({
     lock: observeDaemonLock(runtime.stateDirectory),
     record: readDaemonRunRecord(runtime.stateDirectory),
+    socketPath: runtime.socketPath,
     endpoint,
     host: runtime.host,
     runtimeLocked: () => ownRuntimeLockMarker(runtimeLockMarkerPath(runtime.socketPath)),

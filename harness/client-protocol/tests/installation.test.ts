@@ -666,6 +666,7 @@ describe('daemon run state', () => {
           reportDaemonRun({
             record,
             lock: freeLock,
+            socketPath: '/state/runtime.sock',
             endpoint: { kind: 'responding' },
             host: restartedHost,
             runtimeLocked: () => true,
@@ -703,6 +704,7 @@ describe('daemon run state', () => {
         reportDaemonRun({
           record,
           lock: freeLock,
+          socketPath: '/state/runtime.sock',
           endpoint: { kind: 'absent' },
           host: sameBoot,
           runtimeLocked: () => true,
@@ -714,6 +716,7 @@ describe('daemon run state', () => {
         reportDaemonRun({
           record,
           lock: freeLock,
+          socketPath: '/state/runtime.sock',
           endpoint: { kind: 'absent' },
           host: laterBoot,
           runtimeLocked: () => true,
@@ -737,6 +740,7 @@ describe('daemon run state', () => {
         reportDaemonRun({
           record,
           lock: freeLock,
+          socketPath: '/state/runtime.sock',
           endpoint: { kind: 'absent' },
           host,
           runtimeLocked: () => locked,
@@ -748,12 +752,13 @@ describe('daemon run state', () => {
     expect(stateOf(recordedProcessGone, true)).toBe('exited_unexpectedly');
   });
 
-  it('takes a held lock with its marker as a locked daemon, also when the run record names no process', () => {
+  it('never takes a held lock as a locked daemon when the run record names no process, whatever an old marker says', () => {
     const stateOf = (record: ReadDaemonRunRecord, locked: boolean) =>
       publicRunState(
         reportDaemonRun({
           record,
           lock: heldLock,
+          socketPath: '/state/runtime.sock',
           endpoint: { kind: 'absent' },
           host: { bootIdentity: () => ({ kind: 'unknown' }), processStartTime: () => undefined },
           runtimeLocked: () => locked,
@@ -761,11 +766,12 @@ describe('daemon run state', () => {
       );
 
     for (const record of [{ kind: 'absent' }, { kind: 'unreadable' }] as const) {
-      expect(stateOf(record, true)).toEqual({ runState: 'locked' });
-      expect(stateOf(record, false)).toEqual({
-        runState: 'unknown',
-        runStateDetail: matching.stringContaining(heldLock.path),
-      });
+      for (const locked of [true, false]) {
+        expect(stateOf(record, locked)).toEqual({
+          runState: 'unknown',
+          runStateDetail: matching.stringContaining(heldLock.path),
+        });
+      }
     }
   });
 
@@ -806,21 +812,25 @@ describe('daemon run state', () => {
 
     const cases = records.flatMap(({ process: found, record, startTime }) =>
       endpoints.flatMap((endpoint) =>
-        [freeLock, heldLock, unreadableLock].map((lock) => ({
-          process: found,
-          endpoint: endpoint.kind,
-          lock: lock.kind,
-          kind: reportDaemonRun({
-            record,
-            lock,
-            endpoint,
-            host: {
-              bootIdentity: () => ({ kind: 'known', id: '3aefaee4-d987-42b5-9c93-5f2f9627b829' }),
-              processStartTime: startTime,
-            },
-            runtimeLocked: () => false,
-          }).kind,
-        })),
+        [freeLock, heldLock, unreadableLock].flatMap((lock) =>
+          [true, false].map((marker) => ({
+            process: found,
+            marker,
+            endpoint: endpoint.kind,
+            lock: lock.kind,
+            kind: reportDaemonRun({
+              record,
+              lock,
+              socketPath: '/state/runtime.sock',
+              endpoint,
+              host: {
+                bootIdentity: () => ({ kind: 'known', id: '3aefaee4-d987-42b5-9c93-5f2f9627b829' }),
+                processStartTime: startTime,
+              },
+              runtimeLocked: () => marker,
+            }).kind,
+          })),
+        ),
       ),
     );
 

@@ -55,6 +55,7 @@ import {
   type SystemHost,
   type SystemPaths,
   type UnlockSourceChoice,
+  systemdRunsAt,
 } from '../src/integration/system-install.js';
 import type { SealingHost } from '../src/integration/unlock-key.js';
 import { adviceWords } from './advised-commands.js';
@@ -121,6 +122,8 @@ interface FakeSystem {
   service: string;
   outside: AccountProcesses;
   accountUid: number;
+  accountLookup: 'works' | 'finds none' | 'fails';
+  systemdRuns: boolean;
   stopsTo: string;
   installed: boolean;
   starts: (credential: string | undefined) => StartResult;
@@ -194,10 +197,13 @@ const fakeSystem = (
     service: 'inactive',
     outside: { kind: 'listed', pids: [] },
     accountUid: serviceUid,
+    accountLookup: 'works',
+    systemdRuns: true,
     stopsTo: 'inactive',
     installed: false,
     starts: () => 'ready',
     host: {
+      systemdRuns: () => system.systemdRuns,
       processesOf: (uid) =>
         uid === system.accountUid ? system.outside : { kind: 'listed', pids: [] },
       installed: () => system.installed,
@@ -232,6 +238,8 @@ const fakeSystem = (
           return { code: 0, stdout: '' };
         }
         if (line === 'getent passwd stendar') {
+          if (system.accountLookup === 'fails') return { code: 127, stdout: '' };
+          if (system.accountLookup === 'finds none') return { code: 2, stdout: '' };
           return created.has('useradd')
             ? {
                 code: 0,
@@ -2087,5 +2095,144 @@ describe('the unlock key that a system setup seals', () => {
 
     expect(code).toBe(integrationExitCodes.rejection);
     expect(existsSync(sealedKey(system))).toBe(true);
+  });
+});
+
+describe('every combination of what Stendar can learn about the system service', () => {
+  const units: Readonly<Record<string, (system: FakeSystem) => void>> = {
+    inactive: () => undefined,
+    active: (system) => {
+      system.stopsTo = 'active';
+    },
+    activating: (system) => {
+      system.stopsTo = 'activating';
+    },
+    deactivating: (system) => {
+      system.stopsTo = 'deactivating';
+    },
+    'not told': (system) => {
+      system.stopsTo = '';
+    },
+    'not told, because systemd does not run': (system) => {
+      system.stopsTo = '';
+      system.systemdRuns = false;
+    },
+  };
+  const accounts: Readonly<Record<string, (system: FakeSystem) => void>> = {
+    'has no process': () => undefined,
+    'does not exist': (system) => {
+      system.accountLookup = 'finds none';
+    },
+    'has a process': (system) => {
+      system.outside = { kind: 'listed', pids: [4711] };
+    },
+    'has hidden processes': (system) => {
+      system.outside = { kind: 'hidden', detail: 'the table is partial' };
+    },
+    'cannot be looked up': (system) => {
+      system.accountLookup = 'fails';
+    },
+    'shares the user ID of root': (system) => {
+      system.accountUid = 0;
+    },
+  };
+  const combinations = Object.keys(units).flatMap((unit) =>
+    Object.keys(accounts).map((account) => ({ unit, account })),
+  );
+  const noUnit = ['inactive', 'not told, because systemd does not run'];
+  const noProcess = ['has no process', 'does not exist'];
+  const usableAccount = ['has no process', 'has a process', 'has hidden processes'];
+  const changed: string[] = [];
+
+  it.each(combinations)('unit $unit, account $account', async ({ unit, account }) => {
+    const system = fakeSystem();
+    const release = unpackedRelease(path.dirname(system.paths.programDirectory), 1);
+    expect((await run(['install', '--system'], { system, release })).code).toBe(0);
+    system.installed = true;
+    units[unit]?.(system);
+    accounts[account]?.(system);
+    system.service = system.stopsTo;
+    const clear = noUnit.includes(unit) && noProcess.includes(account);
+
+    const status = await run(['daemon', 'status'], { system });
+    const stop = await run(['daemon', 'stop'], { system });
+    const install = await run(['install', '--system'], { system, release });
+    const uninstall = await run(['uninstall', '--system'], { system });
+
+    expect(stop.code).toBe(clear ? 0 : 3);
+    expect(stop.result?.kind === 'system-stopped').toBe(clear);
+    expect(install.code).toBe(clear && usableAccount.includes(account) ? 0 : 2);
+    expect(uninstall.code).toBe(clear ? 0 : 2);
+    expect(existsSync(path.join(system.paths.programDirectory, 'current'))).toBe(!clear);
+    if (clear) return;
+    const told = [status, stop, install, uninstall].map(({ stderr }) => stderr).join('');
+    expect(told).not.toMatch(/stendar daemon start|nothing runs|service stopped/iu);
+    const settling = ['active', 'activating', 'deactivating'].includes(unit);
+    expect(status.code).toBe(settling ? 0 : 3);
+
+    const mainWentOn = {
+      install: !settling && usableAccount.includes(account),
+      uninstall: unit === 'inactive',
+      stop: !settling,
+    };
+    for (const [command, wentOn] of Object.entries(mainWentOn)) {
+      if (wentOn) changed.push(`${command}: unit ${unit}, account ${account}`);
+    }
+  });
+
+  it('stops where main went on only in the cases that are listed as changed', () => {
+    const cases = (command: string, unit: string, accountsThen: readonly string[]) =>
+      accountsThen.map((account) => `${command}: unit ${unit}, account ${account}`);
+    const all = Object.keys(accounts);
+    const unsettled = all.filter((account) => !noProcess.includes(account));
+    const inTheWay = ['has a process', 'has hidden processes'];
+
+    expect(changed.toSorted()).toEqual(
+      [
+        ...cases('install', 'inactive', inTheWay),
+        ...cases('install', 'not told', usableAccount),
+        ...cases('install', 'not told, because systemd does not run', inTheWay),
+        ...cases('uninstall', 'inactive', unsettled),
+        ...cases('stop', 'inactive', unsettled),
+        ...cases('stop', 'not told', all),
+        ...cases('stop', 'not told, because systemd does not run', unsettled),
+      ].toSorted(),
+    );
+  });
+
+  it.each([
+    ['starts', 'inactive', 'active'],
+    ['stops', 'active', 'inactive'],
+  ])(
+    'never says that nothing runs when the service %s between the look at its processes and the look at its unit',
+    async (_label, before, after) => {
+      const system = fakeSystem();
+      const release = unpackedRelease(path.dirname(system.paths.programDirectory), 1);
+      await run(['install', '--system'], { system, release });
+      system.installed = true;
+      system.stopsTo = before;
+      system.service = before;
+      Object.defineProperty(system, 'outside', {
+        get: () => {
+          const pids = system.service === 'active' ? [4711] : [];
+          system.service = after;
+          return { kind: 'listed', pids };
+        },
+      });
+
+      expect(await run(['daemon', 'stop'], { system })).toMatchObject({ code: 3 });
+      system.service = before;
+      expect(await run(['uninstall', '--system'], { system })).toMatchObject({ code: 2 });
+    },
+  );
+
+  it('asks systemd for the service unless the directory that systemd makes is certainly absent', () => {
+    const directory = path.dirname(fakeSystem().paths.unitPath);
+    const loop = path.join(directory, 'loop');
+    symlinkSync(loop, loop);
+
+    expect(systemdRunsAt(path.join(directory, 'absent'))).toBe(false);
+    expect(systemdRunsAt(directory)).toBe(true);
+    expect(systemdRunsAt(path.join(loop, 'system'))).toBe(true);
   });
 });

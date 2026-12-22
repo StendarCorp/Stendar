@@ -1876,8 +1876,10 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
           reportOccupied({
             runtime,
             occupied: result.occupied,
-            outcome: 'Nothing was unlocked.',
-            again: 'stendar daemon unlock',
+            outcome: result.lockedDaemonStopped
+              ? 'Stendar stopped the locked daemon first, and started no unlocked one.'
+              : 'Nothing was unlocked.',
+            again: result.lockedDaemonStopped ? 'stendar daemon start' : 'stendar daemon unlock',
           });
           return;
         case 'unlock-failed':

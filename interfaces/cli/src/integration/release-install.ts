@@ -211,14 +211,23 @@ interface UnavailableStartLock {
 
 export type ReportedOccupant =
   | { readonly reason: 'daemon-running'; readonly pid: number }
-  | { readonly reason: 'daemon-starting' | 'processes-hidden' }
-  | { readonly reason: 'daemon-lock-unreadable' | 'socket-in-use'; readonly path: string }
+  | {
+      readonly reason:
+        | 'daemon-starting'
+        | 'processes-hidden'
+        | 'account-unsettled'
+        | 'account-shares-root';
+    }
+  | {
+      readonly reason: 'daemon-lock-unreadable' | 'socket-in-use' | 'socket-unsettled';
+      readonly path: string;
+    }
   | {
       readonly reason: 'daemon-lock-held';
       readonly path: string;
       readonly holders: DaemonLockHolders;
     }
-  | { readonly reason: 'service-unsettled'; readonly state: string }
+  | { readonly reason: 'service-runs' | 'service-unsettled'; readonly state: string }
   | { readonly reason: 'account-processes'; readonly processes: readonly number[] }
   | UnavailableStartLock;
 
@@ -241,12 +250,17 @@ export const reportedOccupant = (occupant: DaemonOccupant): ReportedOccupant => 
       return { reason: 'daemon-lock-unreadable', path: occupant.path };
     case 'socket-answers':
       return { reason: 'socket-in-use', path: occupant.path };
+    case 'socket-unsettled':
+      return { reason: occupant.kind, path: occupant.path };
+    case 'service-runs':
     case 'service-unsettled':
       return { reason: occupant.kind, state: occupant.state };
     case 'account-processes':
       return { reason: occupant.kind, processes: occupant.processes };
     case 'daemon-starting':
     case 'processes-hidden':
+    case 'account-unsettled':
+    case 'account-shares-root':
       return { reason: occupant.kind };
     case 'start-lock-unavailable':
       return { reason: occupant.kind, path: occupant.path, detail: occupant.detail };
@@ -1158,8 +1172,12 @@ export const occupiedMessage = (
     case 'lock-held':
     case 'lock-unreadable':
     case 'socket-answers':
+    case 'socket-unsettled':
+    case 'service-runs':
     case 'service-unsettled':
     case 'account-processes':
+    case 'account-unsettled':
+    case 'account-shares-root':
     case 'processes-hidden': {
       const { found, step } = explainOccupied(occupant, input.platform);
       return `A daemon may still use the state in ${state}, so Stendar ${nothing}: ${found}. ${step}, then ${again}.`;
