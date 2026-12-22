@@ -14,7 +14,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { expect, it } from 'vitest';
-import { childGroup, stopChildGroup } from '../../control/src/resources/process-signal.ts';
+import { startChildGroup, stopChildGroup } from '../../control/src/resources/process-signal.ts';
 import { requireLane } from '../applicability.ts';
 
 const repository = fileURLToPath(new URL('../../', import.meta.url));
@@ -78,17 +78,19 @@ async function serve(
   onReady?: (running: { readonly origin: string; readonly env: NodeJS.ProcessEnv }) => void,
 ): Promise<void> {
   const serverEnv = { ...env, ASTRO_DEV_BACKGROUND: '0', ASTRO_PREVIEW_BACKGROUND: '0' };
-  const child = spawn(
-    'corepack',
-    ['pnpm', ...docs, command, '--json', '--host', '127.0.0.1', '--port', '0', ...project],
-    {
-      cwd: repository,
-      env: serverEnv,
-      stdio: ['ignore', 'pipe', 'pipe'],
-      detached: true,
-    },
+  const group = startChildGroup((mark) =>
+    spawn(
+      'corepack',
+      ['pnpm', ...docs, command, '--json', '--host', '127.0.0.1', '--port', '0', ...project],
+      {
+        cwd: repository,
+        env: { ...serverEnv, ...mark },
+        stdio: ['ignore', 'pipe', 'pipe'],
+        detached: true,
+      },
+    ),
   );
-  const group = childGroup(child);
+  const { child } = group;
   let stdout = '';
   let stderr = '';
   child.stderr.setEncoding('utf8').on('data', (chunk: string) => {

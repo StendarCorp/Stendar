@@ -203,4 +203,40 @@ describe('runProductCommand input channels', () => {
       running: startedProcesses.map((owned) => processRunning(owned)),
     }).toEqual({ status: 0, started: 1, running: [false] });
   });
+
+  it.each([
+    { left: 'stays quiet', print: '', reason: 'did not finish within 300 ms' },
+    {
+      left: 'prints too much',
+      print: "process.stdout.write('x'.repeat(2 * 1_048_576));",
+      reason: 'output exceeded the byte limit',
+    },
+  ])(
+    'reports why it stopped the command, and what it left running, when a process it cannot recognize $left and holds stdout',
+    async ({ print, reason }) => {
+      const background = `
+        function announceAfterExit() {
+          if (process.ppid === Number(process.argv[1])) return setTimeout(announceAfterExit, 10);
+          console.log('pid', process.pid);
+          setTimeout(() => { ${print} }, 50);
+        }
+        announceAfterExit();
+        setInterval(() => {}, 1000);
+      `;
+      const command = run(
+        [
+          'const env = { ...process.env };',
+          'delete env.STENDAR_PROCESS_GROUP;',
+          `require('node:child_process').spawn(process.execPath, ['-e', ${JSON.stringify(background)}, String(process.pid)], { env, stdio: ['ignore', 'inherit', 'ignore'] });`,
+          'process.exit(0);',
+        ].join(' '),
+        { timeoutMs: 300 },
+      );
+
+      await expect(command).rejects.toThrow(
+        new RegExp(`${reason}.*could not be stopped.*left them running`, 'u'),
+      );
+      expect(startedProcesses.map((owned) => processRunning(owned))).toEqual([true]);
+    },
+  );
 });

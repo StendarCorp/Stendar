@@ -4,7 +4,7 @@ import { StringDecoder } from 'node:string_decoder';
 
 import { holdsSecretFragment, redactText } from './evidence-redaction.js';
 import { posixCommand } from '@stendar/control/contracts/shell-words';
-import { childGroup, processStat } from '@stendar/control/resources/process-signal';
+import { processStat, startChildGroup } from '@stendar/control/resources/process-signal';
 
 import { waitingOrGone, type ProcessIdentity } from './process-ownership.js';
 import { terminateGroup, terminateOwnedProcess, terminationGraceMs } from './product-command.js';
@@ -67,13 +67,15 @@ export async function driveTerminal(options: {
   const promptTimeoutMs = options.promptTimeoutMs ?? defaultPromptTimeoutMs;
   const exitTimeoutMs = options.exitTimeoutMs ?? promptTimeoutMs;
   const shellCommand = `printf '%s\\n' "$$" >&4; exec ${posixCommand([options.command, ...options.args])} 1>&3 3>&- 4>&-`;
-  const child = spawn(options.scriptCommand, ['-q', '-e', '-c', shellCommand, '/dev/null'], {
-    cwd: options.cwd,
-    env: { ...options.env, SHELL: '/bin/sh' },
-    stdio: ['pipe', 'pipe', 'pipe', 'pipe', 'pipe'],
-    detached: true,
-  });
-  const group = childGroup(child);
+  const group = startChildGroup((mark) =>
+    spawn(options.scriptCommand, ['-q', '-e', '-c', shellCommand, '/dev/null'], {
+      cwd: options.cwd,
+      env: { ...options.env, SHELL: '/bin/sh', ...mark },
+      stdio: ['pipe', 'pipe', 'pipe', 'pipe', 'pipe'],
+      detached: true,
+    }),
+  );
+  const { child } = group;
   let terminal = '';
   let terminalBytes = 0;
   const stdout: Buffer[] = [];
@@ -99,9 +101,13 @@ export async function driveTerminal(options: {
   const terminateOwnedCommand = () => {
     if (ownedCommand === undefined) return;
     stops.push(
-      terminateOwnedProcess(ownedCommand, { group: ownedCommandLeadsGroup }, (error) => {
-        signalFailure ??= error;
-      }),
+      terminateOwnedProcess(
+        ownedCommand,
+        ownedCommandLeadsGroup ? group.mark : undefined,
+        (error) => {
+          signalFailure ??= error;
+        },
+      ),
     );
   };
   const releaseStreams = () => {

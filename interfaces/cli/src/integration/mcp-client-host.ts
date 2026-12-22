@@ -3,7 +3,7 @@ import { accessSync, constants, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { nodeStateFileSystem } from '@stendar/control/resources/state-file';
-import { childGroup, stopChildGroup } from '@stendar/control/resources/process-signal';
+import { startChildGroup, stopChildGroup } from '@stendar/control/resources/process-signal';
 import { holdTermination, receivedSignal } from '@stendar/control/resources/termination';
 import type { WindowsMounts } from './host-platform.js';
 import { cursorConfigInHome, type ClientRun, type McpClientHost } from './mcp-client-config.js';
@@ -68,14 +68,16 @@ const spawnClient =
         resolve({ kind: 'failed', message: `Stendar did not start it after ${signal}` });
         return;
       }
-      const child = spawn(file, args, {
-        env,
-        shell: false,
-        stdio: ['ignore', 'pipe', 'pipe'],
-        detached: true,
-        windowsHide: true,
-      });
-      const group = childGroup(child);
+      const group = startChildGroup((mark) =>
+        spawn(file, args, {
+          env: { ...env, ...mark },
+          shell: false,
+          stdio: ['ignore', 'pipe', 'pipe'],
+          detached: true,
+          windowsHide: true,
+        }),
+      );
+      const { child } = group;
       let stdout = '';
       let stderr = '';
       let stopping = false;
