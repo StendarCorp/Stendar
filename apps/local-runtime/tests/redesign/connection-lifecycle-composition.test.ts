@@ -22,8 +22,11 @@ import {
 import { EnrollmentRequestIdSchema, type ConnectionsTrustedNow } from '@stendar/connections';
 import {
   CONNECTIONS_PERSISTENCE_DEFINITIONS,
+  createConnection,
+  generateConnectionId,
   generateCredentialHandle,
   generateSecretEffectId,
+  markSecretEffectAbandoned,
   readSecretEffect,
   recordSecretEffectIntent,
   type ConnectionsPersistenceAccess,
@@ -48,6 +51,7 @@ import {
 import { recoverConnectionSecretEffects } from '../../src/connections/startup.js';
 import { createPostM3Lineage } from '../fixtures/redesign/m2-lineage.js';
 import {
+  authenticateHuman,
   cleanupCompositionHarness,
   recordOf,
   startInProcessDaemon,
@@ -91,6 +95,7 @@ const M4_MIGRATION_UNIT_IDS = Array.from(
 const COINBASE_CONNECTOR_ID = 'coinbase-advanced-trade';
 const REVISION_RECORDED_EVENT = 'connectors.revision.recorded';
 const SECRET_EFFECT_RECOVERED_EVENT = 'connections.secret-effect.recovered';
+const SECRET_EFFECTS_UNRECOVERED_EVENT = 'connections.secret-effects.unrecovered';
 const DEFAULT_WORKSPACE = 'default';
 const PROVIDER_CREDENTIAL_PURPOSE = 'provider-credential';
 const kernelAttribution = { actorId: null, subjectCredentialIds: [] };
@@ -398,6 +403,93 @@ describe('connection lifecycle composition', () => {
     ]);
   }, 180_000);
 
+  it('startup keeps a key that a connection still uses, warns that the connection is unaffected without naming the key handle, and then admits requests', async () => {
+    const layout = temporaryLayout();
+    await runOnce(layout);
+    const credentialHandle = generateCredentialHandle();
+    const connectionId = generateConnectionId();
+    const custody = await daemonCustody(layout);
+    await Effect.runPromise(
+      custody.importSigningKey({
+        purpose: PROVIDER_CREDENTIAL_PURPOSE,
+        handle: credentialHandle,
+        privateKeyPem: freshPrivateKeyPem(),
+      }),
+    );
+    const secretEffectId = await writeUnfinishedImport(
+      productDatabasePath(layout),
+      credentialHandle,
+    );
+    await withProductDatabase(productDatabasePath(layout), (resource, access) =>
+      resource.write((context) =>
+        Effect.sync(() => {
+          const recordedAt = '2026-10-30T09:00:00.000Z';
+          const portfolioUuid = '8f1b0c2e-3d4a-4b5c-9d6e-7f8a9b0c1d2e';
+          markSecretEffectAbandoned(context, { access, secretEffectId, recordedAt });
+          createConnection(context, {
+            access,
+            connection: {
+              connectionId,
+              workspaceId: DEFAULT_WORKSPACE,
+              connectorId: COINBASE_CONNECTOR_ID,
+              connectorRevision: 1,
+              rail: 'live_rail',
+              label: null,
+              accountBinding: {
+                providerAccountRef: portfolioUuid,
+                accountKind: 'DEFAULT',
+                booksAccountId: `coinbase:live:${portfolioUuid}`,
+              },
+              settlementAsset: 'USD',
+              credential: {
+                handle: credentialHandle,
+                keyName: 'organizations/org-1/apiKeys/key-1',
+                fingerprint: 'e'.repeat(64),
+                algorithm: 'ecdsa-p256',
+              },
+              permissions: {
+                canView: true,
+                canTrade: true,
+                canTransfer: false,
+                observedAt: recordedAt,
+              },
+              warnings: [],
+              transferOverride: false,
+            },
+            recordedAt,
+          });
+        }),
+      ),
+    );
+    writeRows(
+      layout,
+      `UPDATE stendar_connections_records SET state = 'blocked', blocked_reason = 'credential_rejected' WHERE connection_id = '${connectionId}'`,
+    );
+
+    const daemon = await startInProcessDaemon({ layout });
+    const human = await authenticateHuman(daemon);
+    const logLines = daemon.logLines();
+    await daemon.stop();
+
+    expect(human.session.sessionId).not.toBe('');
+    const warnings = logLines.filter((line) => line.includes(secretEffectId));
+    expect(warnings).toHaveLength(1);
+    expect(recordOf(JSON.parse(warnings[0] ?? ''))).toMatchObject({
+      level: 'warn',
+      msg: `connection secret effect recovery left 1 record unrecovered: ${secretEffectId} (import, abandoned, handle_referenced) kept its key, no key was deleted, and the connections that use it are unaffected: ${connectionId}`,
+    });
+    expect(
+      auditRecordsOfType(layout, SECRET_EFFECTS_UNRECOVERED_EVENT).map((record) => record.scope),
+    ).toEqual([DEFAULT_WORKSPACE]);
+    expect(auditRecordsOfType(layout, SECRET_EFFECT_RECOVERED_EVENT)).toEqual([]);
+    expect(
+      await Effect.runPromise(
+        (await daemonCustody(layout)).listHandles({ purpose: PROVIDER_CREDENTIAL_PURPOSE }),
+      ),
+    ).toContain(credentialHandle);
+    expect(logLines.join('\n')).not.toContain(credentialHandle);
+  }, 180_000);
+
   it('a verification transport map in an ordinary lineage fails startup with VerificationTransportNotAllowed and leaves the directory unchanged', async () => {
     const layout = temporaryLayout();
     await runOnce(layout);
@@ -527,7 +619,7 @@ describe('connection lifecycle assembly', () => {
     expect(connectionLineageRails('verification_fixture')).toEqual(['verification_fixture']);
   });
 
-  it('startup secret-effect recovery that cannot reach custody logs one warning naming the failed count, keeps the records unfinished, and completes', async () => {
+  it('startup secret-effect recovery that cannot reach custody logs one warning naming each record and its retry, keeps the records unfinished, and completes', async () => {
     const directory = mkdtempSync(path.join(tmpdir(), 'stendar-connection-recovery-'));
     scratchDirectories.push(directory);
     const databasePath = path.join(directory, 'product.sqlite');
@@ -590,10 +682,26 @@ describe('connection lifecycle assembly', () => {
       ),
     );
 
-    expect(report).toEqual({ applied: 0, removed: 0, failed: 2 });
+    expect(report).toEqual({
+      applied: 0,
+      removed: 0,
+      unrecovered: matching.arrayContaining(
+        secretEffectIds.map((secretEffectId) => ({
+          secretEffectId,
+          kind: 'import',
+          state: 'intended',
+          reason: 'custody_failed',
+        })),
+      ),
+    });
     const warnings = logs.entries.filter((entry) => entry.level === 'warn');
     expect(warnings).toHaveLength(1);
-    expect(warnings[0]?.message).toContain('2 failed');
+    expect(warnings[0]?.message).toContain('left 2 records unrecovered');
+    for (const secretEffectId of secretEffectIds) {
+      expect(warnings[0]?.message).toContain(
+        `${secretEffectId} (import, intended, custody_failed) is retried at the next start`,
+      );
+    }
     expect(states).toEqual(['intended', 'intended']);
   });
 });
