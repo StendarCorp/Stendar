@@ -15,3 +15,7 @@ export const openSqliteConnection = (
     nativeBinding === undefined ? options : { ...options, nativeBinding },
   );
 };
+
+export const keepSqliteTemporaryFilesIn = (directory: string): void => {
+  process.env.SQLITE_TMPDIR = directory;
+};

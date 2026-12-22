@@ -1,18 +1,15 @@
-import {
-  chmodSync,
-  mkdirSync,
-  readdirSync,
-  statSync,
-  symlinkSync,
-  watch,
-  writeFileSync,
-} from 'node:fs';
+import { chmodSync, mkdirSync, readdirSync, watch } from 'node:fs';
 import path from 'node:path';
 import Database from 'better-sqlite3';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { PRODUCTION_PERSISTENCE_DEFINITIONS } from '../../src/composition/daemon.js';
 import { activateBuild } from '../fixtures/redesign/m2-lineage.js';
-import { cleanupCompositionHarness, startDaemon, temporaryLayout } from './composition-harness.js';
+import {
+  cleanupCompositionHarness,
+  spawnUnlockedDaemon,
+  startDaemon,
+  temporaryLayout,
+} from './composition-harness.js';
 
 const watching: (() => void)[] = [];
 
@@ -29,14 +26,12 @@ const layoutWithOutsideDirectories = () => {
   const layout = temporaryLayout();
   const systemTemporaryDirectory = path.join(layout.root, 'system-temporary');
   const namedByTheCaller = path.join(layout.root, 'named-by-the-caller');
-  const sqliteDirectory = path.join(layout.stateDirectory, 'sqlite-temporary');
   mkdirSync(systemTemporaryDirectory);
   mkdirSync(namedByTheCaller);
   return {
     ...layout,
     systemTemporaryDirectory,
     namedByTheCaller,
-    sqliteDirectory,
     productDatabasePath: path.join(layout.stateDirectory, 'product.sqlite'),
     env: { ...layout.env, TMPDIR: systemTemporaryDirectory },
   };
@@ -70,9 +65,15 @@ const databaseBeforeTheAgentNameIndex = async (layout: Layout): Promise<void> =>
   }
 };
 
-const directoriesWithSqliteTemporaryFiles = (directories: readonly string[]) => {
+const directoriesOf = (layout: Layout): readonly string[] => [
+  layout.systemTemporaryDirectory,
+  layout.namedByTheCaller,
+  layout.stateDirectory,
+];
+
+const watchSqliteTemporaryFiles = (layout: Layout): ReadonlySet<string> => {
   const used = new Set<string>();
-  for (const directory of directories) {
+  for (const directory of directoriesOf(layout)) {
     const watcher = watch(directory, (_event, name) => {
       if (name?.startsWith(sqliteTemporaryFilePrefix) === true) used.add(directory);
     });
@@ -81,80 +82,49 @@ const directoriesWithSqliteTemporaryFiles = (directories: readonly string[]) => 
   return used;
 };
 
-const start = (layout: Layout, env: NodeJS.ProcessEnv = {}) =>
-  startDaemon(
-    { ...layout.env, ...env },
-    path.join(layout.configDirectory, 'installation-trust.json'),
-    { admission: 'deferred' },
+const sqliteTemporaryFilesLeft = (layout: Layout): readonly string[] =>
+  directoriesOf(layout).flatMap((directory) =>
+    readdirSync(directory).filter((name) => name.startsWith(sqliteTemporaryFilePrefix)),
   );
 
-describe('the files SQLite writes while it sorts', () => {
+describe('the files SQLite writes while an upgrade sorts', () => {
   it.each([
     ['the environment names no directory for them', false],
-    ['the environment names a directory for them', true],
+    ['the environment names another directory for them', true],
   ])(
-    'stay in an owner-only directory in the state directory when %s',
+    'stay in the state directory when %s',
     async (_name, redirected) => {
       const layout = layoutWithOutsideDirectories();
       await databaseBeforeTheAgentNameIndex(layout);
-      mkdirSync(layout.sqliteDirectory);
-      const used = directoriesWithSqliteTemporaryFiles([
-        layout.systemTemporaryDirectory,
-        layout.namedByTheCaller,
-        layout.sqliteDirectory,
-      ]);
+      const used = watchSqliteTemporaryFiles(layout);
 
-      await start(layout, redirected ? { SQLITE_TMPDIR: layout.namedByTheCaller } : {});
+      await startDaemon(
+        { ...layout.env, ...(redirected ? { SQLITE_TMPDIR: layout.namedByTheCaller } : {}) },
+        path.join(layout.configDirectory, 'installation-trust.json'),
+        { admission: 'deferred' },
+      );
 
       await vi.waitFor(() => expect([...used]).not.toEqual([]));
-      expect([...used]).toEqual([layout.sqliteDirectory]);
-      expect(statSync(layout.sqliteDirectory).mode & 0o777).toBe(0o700);
+      expect([...used]).toEqual([layout.stateDirectory]);
+      expect(sqliteTemporaryFilesLeft(layout)).toEqual([]);
     },
     60_000,
   );
 
-  it.each([
-    [
-      'a file',
-      (layout: Layout) => {
-        writeFileSync(layout.sqliteDirectory, '');
-      },
-    ],
-    [
-      'a link to a directory elsewhere',
-      (layout: Layout) => {
-        symlinkSync(layout.namedByTheCaller, layout.sqliteDirectory);
-      },
-    ],
-  ])(
-    'stop the start with a named reason when %s takes the place of their directory',
-    async (_name, occupy) => {
-      const layout = layoutWithOutsideDirectories();
-      occupy(layout);
-
-      await expect(start(layout)).rejects.toThrow(
-        /^daemon exited 1 before ready\n[^]*DaemonStartupFailed sqlite-temporary-directory/u,
-      );
-      expect(readdirSync(layout.stateDirectory)).toEqual(['sqlite-temporary']);
-    },
-    60_000,
-  );
-
-  it('are removed at the next start when a crash kept SQLite from removing one, and nothing else is', async () => {
+  it('are gone from the state directory when the daemon is killed during the sort', async () => {
     const layout = layoutWithOutsideDirectories();
-    mkdirSync(layout.sqliteDirectory);
-    const abandoned = `${sqliteTemporaryFilePrefix}5c1907c8da833271`;
-    writeFileSync(path.join(layout.sqliteDirectory, abandoned), '');
-    writeFileSync(path.join(layout.sqliteDirectory, `${abandoned}.txt`), 'kept');
-    writeFileSync(path.join(layout.systemTemporaryDirectory, abandoned), 'kept');
-    mkdirSync(path.join(layout.sqliteDirectory, `${sqliteTemporaryFilePrefix}a1`));
+    await databaseBeforeTheAgentNameIndex(layout);
+    const used = watchSqliteTemporaryFiles(layout);
+    const child = spawnUnlockedDaemon(layout.env);
+    const exited = new Promise((resolve) => {
+      child.once('exit', (_code, signal) => resolve(signal));
+    });
 
-    await start(layout);
+    await vi.waitFor(() => expect([...used]).not.toEqual([]), { timeout: 30_000, interval: 1 });
+    child.kill('SIGKILL');
 
-    expect(readdirSync(layout.sqliteDirectory).sort()).toEqual([
-      `${abandoned}.txt`,
-      `${sqliteTemporaryFilePrefix}a1`,
-    ]);
-    expect(readdirSync(layout.systemTemporaryDirectory)).toContain(abandoned);
+    await expect(exited).resolves.toBe('SIGKILL');
+    expect([...used]).toEqual([layout.stateDirectory]);
+    expect(sqliteTemporaryFilesLeft(layout)).toEqual([]);
   }, 60_000);
 });
