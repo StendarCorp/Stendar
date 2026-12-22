@@ -905,12 +905,16 @@ const restrictionsLiftedBy = (
 ): LiftedRestrictions => {
   const lifted = `FROM ${restrictionsTable} WHERE scope_key = ? AND event = 'stop' AND sequence < ? AND sequence > coalesce((SELECT max(sequence) FROM ${restrictionsTable} INDEXED BY ${resumeIndex} WHERE scope_key = ? AND event = 'resume' AND sequence < ?), 0)`;
   const range = [resume.scopeKey, resume.sequence, resume.scopeKey, resume.sequence];
-  const newestIds = restrictions(
-    access.queryRows(context, `SELECT ${eventColumns} ${lifted} ORDER BY sequence DESC LIMIT ?`, [
+  const newestIds = access
+    .queryRows(context, `SELECT id ${lifted} ORDER BY sequence DESC LIMIT ?`, [
       ...range,
       MAXIMUM_LISTED_LIFTED_RESTRICTIONS,
-    ]),
-  ).map((restriction) => restriction.id);
+    ])
+    .map((row) => {
+      const parsed = storedEventSchema.pick({ id: true }).safeParse(row);
+      if (!parsed.success) throw storedFactError('restriction', row, 'id');
+      return emergencyRestrictionId(parsed.data.id);
+    });
   const count = access.queryRows(context, `SELECT count(*) AS count ${lifted}`, range)[0]?.count;
   if (typeof count !== 'number' || count < 1) {
     throw new EmergencyStoredFactError({ fact: 'restriction', id: resume.id });

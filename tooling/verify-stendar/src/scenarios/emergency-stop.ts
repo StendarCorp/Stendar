@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
 import { posixCommand } from '@stendar/control/contracts/shell-words';
 
@@ -11,6 +12,7 @@ import {
   commandEvidence,
   createAgentSession,
   enroll,
+  exportedAudit,
   freshIdentity,
   invokeGuessed,
   issueAgent,
@@ -66,6 +68,14 @@ export interface EmergencyStopObservation {
       readonly liftedRestrictionCount: number;
     };
     readonly list: { readonly kind: string; readonly restrictionScopeKeys: readonly string[] };
+  };
+  readonly exported: {
+    readonly stops: readonly { readonly restrictionId: string; readonly scopeKey: string }[];
+    readonly resumes: readonly {
+      readonly scopeKey: string;
+      readonly liftedRestrictionIds: readonly string[];
+      readonly liftedRestrictionCount: number;
+    }[];
   };
   readonly p3: { readonly proposed: ProposedDetail; readonly listedActionIds: readonly string[] };
   readonly revocation: { readonly revokeKind: string; readonly resumeAfterKind: string };
@@ -158,7 +168,13 @@ const agentResumeFailures = ({ agentResumeRejection }: EmergencyStopObservation)
     ? []
     : [`agent resume returned ${rejectionText(agentResumeRejection)}, expected OPERATION_UNKNOWN`];
 
-const humanResumeFailures = ({ human, stop, eventTypes }: EmergencyStopObservation): string[] => {
+const humanResumeFailures = ({
+  human,
+  stop,
+  eventTypes,
+  exported,
+  principalId,
+}: EmergencyStopObservation): string[] => {
   const failures: string[] = [];
   if (
     human.authority.kind !== 'emergency-authority-granted' ||
@@ -187,6 +203,20 @@ const humanResumeFailures = ({ human, stop, eventTypes }: EmergencyStopObservati
   for (const eventType of ['authority.emergency.stopped', 'authority.emergency.resume']) {
     const count = occurrences(eventTypes, eventType);
     if (count !== 1) failures.push(`audit held ${eventType} ${count} times, expected 1`);
+  }
+  const scopeKey = selfScopeKey(principalId);
+  const { liftedRestrictionIds, liftedRestrictionCount } = human.resume;
+  const expectedResumes = [{ scopeKey, liftedRestrictionIds, liftedRestrictionCount }];
+  if (!isDeepStrictEqual(exported.resumes, expectedResumes)) {
+    failures.push(
+      `audit export held the resumes ${JSON.stringify(exported.resumes)}, expected what the command printed ${JSON.stringify(expectedResumes)}`,
+    );
+  }
+  const exportedStops = exported.stops.filter((exportedStop) => exportedStop.scopeKey === scopeKey);
+  if (exportedStops.map(({ restrictionId }) => restrictionId).join() !== stop.restrictionId) {
+    failures.push(
+      `audit export held the stops ${JSON.stringify(exportedStops)} at ${scopeKey}, expected only ${String(stop.restrictionId)}`,
+    );
   }
   return failures;
 };
@@ -330,6 +360,12 @@ const resumeOutputSchema = z.object({
   liftedRestrictionIds: z.array(z.string()),
   liftedRestrictionCount: z.number(),
 });
+const exportedStopSchema = z.object({ restrictionId: z.string(), scopeKey: z.string() });
+const exportedResumeSchema = z.object({
+  scopeKey: z.string(),
+  liftedRestrictionIds: z.array(z.string()),
+  liftedRestrictionCount: z.number(),
+});
 const authorityOutputSchema = z.object({
   kind: z.string(),
   capability: z.string().optional(),
@@ -392,6 +428,21 @@ const resumeView = (
   return parsed.success
     ? parsed.data
     : { kind: commandOutputKind(resumed), liftedRestrictionIds: [], liftedRestrictionCount: 0 };
+};
+
+const exportedView = (
+  audit: Awaited<ReturnType<typeof exportedAudit>>,
+): EmergencyStopObservation['exported'] => {
+  const evidenceOf = (eventType: string) =>
+    audit.filter((record) => record.eventType === eventType).map(({ evidence }) => evidence);
+  return {
+    stops: evidenceOf('authority.emergency.stopped').map((evidence) =>
+      exportedStopSchema.parse(evidence),
+    ),
+    resumes: evidenceOf('authority.emergency.resume').map((evidence) =>
+      exportedResumeSchema.parse(evidence),
+    ),
+  };
 };
 
 const authorityView = (
@@ -544,6 +595,7 @@ const runEmergencyStop = async (context: ScenarioContext): Promise<InvariantResu
     'emergency-23-audit-final.json',
     JSON.stringify({ verified: finalAuditVerified }),
   );
+  const exported = exportedView(await exportedAudit(context, 'emergency-24-audit-export.json'));
 
   return emergencyStopInvariants({
     initialAuditVerified,
@@ -558,6 +610,7 @@ const runEmergencyStop = async (context: ScenarioContext): Promise<InvariantResu
       resume: resumeView(resumed),
       list: restrictionView(listed),
     },
+    exported,
     p3: { proposed: p3.proposed, listedActionIds: proposals.actionIds },
     revocation: {
       revokeKind: commandOutputKind(revoked),
@@ -620,6 +673,7 @@ export const emergencyStopScenario: ScenarioModule = {
     'emergency-21-global-stop.json',
     'emergency-22-list-after-global-stop.json',
     'emergency-23-audit-final.json',
+    'emergency-24-audit-export.json',
   ],
   ownedProcess: 'runner-daemon',
   daemon: { kind: 'verification-entry', venueConfiguration: baseVenueConfiguration() },

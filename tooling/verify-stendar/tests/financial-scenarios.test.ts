@@ -681,6 +681,19 @@ const passingEmergency: EmergencyStopObservation = {
     },
     list: { kind: 'emergency', restrictionScopeKeys: [] },
   },
+  exported: {
+    stops: [
+      { restrictionId: selfStopId, scopeKey: selfScopeKey },
+      { restrictionId: `emr_${'6'.repeat(32)}`, scopeKey: 'global' },
+    ],
+    resumes: [
+      {
+        scopeKey: selfScopeKey,
+        liftedRestrictionIds: [selfStopId],
+        liftedRestrictionCount: 1,
+      },
+    ],
+  },
   p3: {
     proposed: { kind: 'accepted', action: detailedAction(emergencyP3, 'awaiting_approval') },
     listedActionIds: [emergencyP3],
@@ -860,6 +873,31 @@ const failingEmergency: readonly {
       },
     },
     detail: `expected only the self-stop ${selfStopId}`,
+  },
+  {
+    id: 'emergency-human-resumes',
+    observation: {
+      ...passingEmergency,
+      exported: {
+        ...passingEmergency.exported,
+        resumes: [
+          {
+            scopeKey: selfScopeKey,
+            liftedRestrictionIds: ['emr_unrelated'],
+            liftedRestrictionCount: 1,
+          },
+        ],
+      },
+    },
+    detail: 'expected what the command printed',
+  },
+  {
+    id: 'emergency-human-resumes',
+    observation: {
+      ...passingEmergency,
+      exported: { ...passingEmergency.exported, stops: [] },
+    },
+    detail: `audit export held the stops [] at ${selfScopeKey}`,
   },
   {
     id: 'emergency-human-resumes',

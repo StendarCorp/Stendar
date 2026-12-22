@@ -2,13 +2,18 @@ import { createHash } from 'node:crypto';
 import { Effect } from 'effect';
 import * as fc from 'fast-check';
 import { afterEach, describe, expect, it } from 'vitest';
+import { z } from 'zod';
 import type { ActionClaim, ActionCoverage, PlanDraft } from '@stendar/control/actions';
 import {
   createActionRecord,
   transitionAction,
   type ActionRow,
 } from '@stendar/control/actions/assembly';
-import { appendAuditRecord, makeAuditPersistence } from '@stendar/control/audit/assembly';
+import {
+  appendAuditRecord,
+  makeAuditPersistence,
+  makeAuditService,
+} from '@stendar/control/audit/assembly';
 import { commitEnrollmentGlobalRoute } from '@stendar/control/authority/assembly';
 import { controlChangeRequestId } from '@stendar/control/authority/control-changes';
 import {
@@ -72,6 +77,15 @@ const runtime = 'runtime-emergency-stop';
 const operationContractDigest = 'c'.repeat(64);
 const planValidUntil = iso(financialStart + 900_000);
 const globalScope: EmergencyScope = { kind: 'global' };
+
+const exportedRecordSchema = z.object({
+  eventType: z.string(),
+  evidence: z.object({
+    scopeKey: z.string().optional(),
+    restrictionId: z.string().optional(),
+    resumeId: z.string().optional(),
+  }),
+});
 
 const agentPrincipal = (principalId: string): NonHumanCredentialPrincipalContext =>
   NonHumanCredentialPrincipalContextSchema.parse({
@@ -1225,64 +1239,135 @@ describe('stops lifted by one resume', () => {
   const connectorA: EmergencyScope = { kind: 'connector', bindingId: 'binding-a' };
   const connectorB: EmergencyScope = { kind: 'connector', bindingId: 'binding-b' };
 
-  it('leaves the audit record of every lifted stop between the previous resume of the scope and this one, with the listed 100 as the newest of them', async () => {
+  const otherWorkspace = { kind: 'workspace', workspaceId: 'workspace-beta' } as const;
+
+  const auditedResume =
+    (harness: FinancialHarness) => async (scope: EmergencyScope, idempotencyKey: string) => {
+      const persistence = makeAuditPersistence(harness);
+      const result = await resumeAnswer(harness, scope, idempotencyKey, (context, record) => {
+        appendAuditRecord(context, { persistence, record });
+      });
+      if (result.kind !== 'resumed') throw new Error(`expected a resume ${result.kind}`);
+      return result;
+    };
+
+  const exportedFor = async (harness: FinancialHarness, workspaceId: string) => {
+    const chunks: Buffer[] = [];
+    await Effect.runPromise(
+      makeAuditService({
+        resource: harness.resource,
+        persistence: makeAuditPersistence(harness),
+      }).deriveJsonl({
+        scope: workspaceId,
+        write: (bytes) =>
+          Effect.sync(() => {
+            chunks.push(bytes);
+          }),
+      }),
+    );
+    return Buffer.concat(chunks)
+      .toString('utf8')
+      .split('\n')
+      .filter((line) => line.length > 0)
+      .map((line) => exportedRecordSchema.parse(JSON.parse(line)));
+  };
+
+  const stopsBefore = (
+    exported: Awaited<ReturnType<typeof exportedFor>>,
+    resumed: Awaited<ReturnType<ReturnType<typeof auditedResume>>>,
+  ) => {
+    const ofScope = exported.filter(
+      ({ evidence }) => evidence.scopeKey === resumed.resume.scopeKey,
+    );
+    const end = ofScope.findIndex(({ evidence }) => evidence.resumeId === resumed.resume.id);
+    expect(end).toBeGreaterThan(-1);
+    const start = ofScope.findLastIndex(
+      ({ eventType }, index) => index < end && eventType === 'authority.emergency.resume',
+    );
+    return ofScope.slice(start + 1, end).map(({ evidence }) => evidence.restrictionId);
+  };
+
+  it('leaves every lifted stop in the audit export between the previous resume of the scope and this one, with the listed 100 as the newest of them', async () => {
     await withFinancialDatabase(async (harness) => {
       await grantHumanStop(harness, globalScope);
       await grantHumanResume(harness, globalScope);
-      const persistence = makeAuditPersistence(harness);
-      const resumeAudited = async (idempotencyKey: string) => {
-        const result = await resumeAnswer(
-          harness,
-          connectorA,
-          idempotencyKey,
-          (context, record) => {
-            appendAuditRecord(context, { persistence, record });
-          },
-        );
-        if (result.kind !== 'resumed') throw new Error(`expected a resume ${result.kind}`);
-        return result;
-      };
+      const resumeAudited = auditedResume(harness);
       const stopTimes = async (count: number, round: string) => {
+        const placed: string[] = [];
         for (let index = 0; index < count; index += 1) {
           const key = `${round}-${String(index)}`;
-          await stop(harness, stopInput(human, connectorA, key));
+          const stopped = await stop(harness, stopInput(human, connectorA, key));
+          if (stopped.kind !== 'stopped') throw new Error(`expected a stop ${stopped.kind}`);
+          placed.push(stopped.restriction.id);
           expect(await stop(harness, stopInput(human, connectorA, key))).toMatchObject({
             replayed: true,
           });
           await stop(harness, stopInput(human, connectorB, `${key}-other`));
         }
+        return placed;
       };
       await stopTimes(3, 'first');
-      const previous = await resumeAudited('resume-first');
-      await stopTimes(130, 'second');
+      await resumeAudited(connectorA, 'resume-first');
+      const placed = await stopTimes(130, 'second');
 
-      const latest = await resumeAudited('resume-second');
+      const latest = await resumeAudited(connectorA, 'resume-second');
 
-      const audits = (
-        await harness.query(
-          'SELECT id, event_type, evidence_json FROM stendar_audit_records ORDER BY ordinal',
-        )
-      ).map((row) => ({
-        id: row.id,
-        eventType: row.event_type,
-        evidence: auditEvidence(row) as { scopeKey?: string; restrictionId?: string },
-      }));
-      const positionOf = (resumed: { readonly resume: { readonly id: string } }) =>
-        audits.findIndex(({ id }) => id === `authority-emergency-resume-${resumed.resume.id}`);
-      const recovered = audits
-        .slice(positionOf(previous) + 1, positionOf(latest))
-        .filter(
-          ({ eventType, evidence }) =>
-            eventType === 'authority.emergency.stopped' &&
-            evidence.scopeKey === latest.resume.scopeKey,
-        )
-        .map(({ evidence }) => evidence.restrictionId);
-      expect(positionOf(previous)).toBeGreaterThan(-1);
-      expect(new Set(recovered).size).toBe(130);
-      expect(recovered).toHaveLength(latest.lifted.count);
-      expect(latest.lifted.newestIds).toStrictEqual(recovered.slice(-100).reverse());
+      expect(stopsBefore(await exportedFor(harness, 'default'), latest)).toStrictEqual(placed);
+      expect(latest.lifted).toStrictEqual({
+        newestIds: placed.slice(-100).reverse(),
+        count: 130,
+      });
     });
   }, 60_000);
+
+  it("records a stop at another workspace and its resume in that workspace's audit export only", async () => {
+    await withFinancialDatabase(async (harness) => {
+      await seedAgentInWorkspace(harness, 'agent-beta', otherWorkspace.workspaceId);
+      await grantHumanStop(harness, globalScope);
+      await grantHumanResume(harness, globalScope);
+      const placed: string[] = [];
+      for (const key of ['stop-older', 'stop-newer']) {
+        const stopped = await stop(harness, stopInput(human, otherWorkspace, key));
+        if (stopped.kind !== 'stopped') throw new Error(`expected a stop ${stopped.kind}`);
+        placed.push(stopped.restriction.id);
+      }
+      await stop(harness, stopInput(human, connectorA, 'stop-connector'));
+
+      const resumed = await auditedResume(harness)(otherWorkspace, 'resume-workspace');
+
+      expect(resumed.lifted.count).toBe(2);
+      expect(
+        stopsBefore(await exportedFor(harness, otherWorkspace.workspaceId), resumed),
+      ).toStrictEqual(placed);
+      expect(
+        (await exportedFor(harness, 'default')).map(({ evidence }) => evidence.scopeKey),
+      ).toStrictEqual(['connector:binding-a']);
+    });
+  });
+
+  it('resumes and names both stops when the older one holds a scope that no longer matches its key', async () => {
+    await withFinancialDatabase(async (harness) => {
+      await grantHumanStop(harness, globalScope);
+      await grantHumanResume(harness, globalScope);
+      const placed: string[] = [];
+      for (const key of ['stop-older', 'stop-newer']) {
+        const stopped = await stop(harness, stopInput(human, connectorA, key));
+        if (stopped.kind !== 'stopped') throw new Error(`expected a stop ${stopped.kind}`);
+        placed.push(stopped.restriction.id);
+      }
+      await harness.execute(
+        'UPDATE stendar_authority_emergency_restrictions SET scope_json = ? WHERE id = ?',
+        [JSON.stringify(connectorB), placed[0]],
+      );
+
+      const result = await resumeAnswer(harness, connectorA, 'resume-key');
+
+      expect(result).toMatchObject({
+        kind: 'resumed',
+        lifted: { newestIds: [...placed].reverse(), count: 2 },
+      });
+    });
+  });
 });
 
 type ReplayChange = 'stop' | 'resume';

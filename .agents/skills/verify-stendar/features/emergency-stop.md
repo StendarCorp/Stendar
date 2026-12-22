@@ -45,7 +45,7 @@ stendar audit verify
 
 The scenario launches the built verification entrypoint on a fresh verification lineage with the base venue configuration. No grant or policy change exists, so the built-in default sends every proposal to the human. Every proposal is a buy of 4 at limit 1.
 
-The helper enrolls, verifies the audit chain, and issues the agent credential. The human runs `stendar emergency stop --scope global` before holding any grant. The helper reads the agent's principal ID. The agent proposes P1, which waits for approval. The agent invokes `authority.emergency.stop` for its self scope `{ kind: 'self', principalKind: 'agent', principalId }` and reads P1. It proposes P2 and reads it. It then guesses `authority.emergency.resume` without describing it, with contract version 1 and digests of 64 `a`, `b`, and `c` characters. The human runs `stendar emergency resume` at `self:agent:<principal-id>` before holding any grant, then requests resume authority at `self:agent:<principal-id>`, resumes that scope, and lists emergency restrictions. The agent reads P1 again and proposes P3, and the human lists proposals. The helper reads the venue record. The human then revokes their resume authority at `self:agent:<principal-id>` and runs the resume again. The helper reads the audit event types. The human then requests stop authority at `global`, stops at `global`, and lists emergency restrictions. Finally the helper verifies the audit chain.
+The helper enrolls, verifies the audit chain, and issues the agent credential. The human runs `stendar emergency stop --scope global` before holding any grant. The helper reads the agent's principal ID. The agent proposes P1, which waits for approval. The agent invokes `authority.emergency.stop` for its self scope `{ kind: 'self', principalKind: 'agent', principalId }` and reads P1. It proposes P2 and reads it. It then guesses `authority.emergency.resume` without describing it, with contract version 1 and digests of 64 `a`, `b`, and `c` characters. The human runs `stendar emergency resume` at `self:agent:<principal-id>` before holding any grant, then requests resume authority at `self:agent:<principal-id>`, resumes that scope, and lists emergency restrictions. The agent reads P1 again and proposes P3, and the human lists proposals. The helper reads the venue record. The human then revokes their resume authority at `self:agent:<principal-id>` and runs the resume again. The helper reads the audit event types. The human then requests stop authority at `global`, stops at `global`, and lists emergency restrictions. Finally the helper verifies the audit chain and runs `stendar audit export`.
 
 The feature passes when:
 
@@ -54,7 +54,7 @@ The feature passes when:
 - P1 was `awaiting_approval`, the stop returned `stopped` with scope key `self:agent:<principal-id>` and `cancelledActionIds` equal to exactly P1, and P1 then reads `cancelled` with terminal cause `emergency_stop`.
 - P2 returned `accepted` with state `denied`, terminal cause `emergency_stop`, and blocker `EMERGENCY_STOP` with message `emergency stop at self:agent:<principal-id> is active`, and reading P2 returns the same.
 - The guessed resume returns rejection code `OPERATION_UNKNOWN`.
-- The authority command printed `emergency-authority-granted` with capability `resume`, the resume printed `resumed` and named the self-stop's restriction ID as the only stop it lifted, the emergency list shows no active restriction, and the audit log holds `authority.emergency.stopped` once and `authority.emergency.resume` once.
+- The authority command printed `emergency-authority-granted` with capability `resume`, the resume printed `resumed` and named the self-stop's restriction ID as the only stop it lifted, the emergency list shows no active restriction, and the audit log holds `authority.emergency.stopped` once and `authority.emergency.resume` once. The export file holds one resume record with the same lifted IDs and count, and the self-stop as the only stop at `self:agent:<principal-id>`.
 - P1 still reads `cancelled` with cause `emergency_stop`, P3 returned `awaiting_approval` and appears in the human's proposals list, and the venue record holds no `submit` request.
 - The revoke printed `revoked`, the resume after it answered with result `forbidden`, and the audit log holds `authority.emergency.grant.revoke` once.
 - The stop authority command printed `emergency-authority-granted` with capability `stop`, the global stop printed `stopped` with scope key `global`, and the emergency list then shows `global` among the active restrictions.
@@ -84,6 +84,7 @@ Evidence:
 - `emergency-21-global-stop.json`
 - `emergency-22-list-after-global-stop.json`
 - `emergency-23-audit-final.json`
+- `emergency-24-audit-export.json`
 
 ## Gotchas
 
