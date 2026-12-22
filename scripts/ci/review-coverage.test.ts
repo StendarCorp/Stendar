@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { describe, expect, it, onTestFinished } from 'vitest';
 import { isolatedChildEnvironment } from '../../tests/isolated-home.ts';
-import { parseDecision } from './review-decision.ts';
+import { parseDecision, parsePublishedDecision } from './review-decision.ts';
 import { enforcementFile } from './review-enforcement.ts';
 import { reviewGitText } from './review-git.ts';
 import { planChange } from './review-plan.ts';
@@ -1471,6 +1471,27 @@ describe('review handoff check', { timeout: 60_000 }, () => {
     expect(expectNotReady(observe('handoff'), unreadableNext('decision run 4'))).toContain(
       `Main moved from ${base} to ${original} when the check started, so the comparison for PR 7 cannot be confirmed.`,
     );
+  });
+
+  it('publishes the decision it verified when the pull request is ready, and none otherwise', () => {
+    const { observe, publish, writeDecision, decisionFile } = fixture();
+    const published = ({ stdout }: ReturnType<typeof observe>) =>
+      [...stdout.matchAll(/^::notice title=Review decision::(.+)$/gm)].map(([, text = '']) =>
+        parsePublishedDecision(JSON.parse(text)),
+      );
+    writeDecision();
+    publish();
+    const ready = observe('handoff');
+    expectReady(ready);
+    expect(published(ready)).toEqual([
+      { decisionRun: 3, decision: parseDecision(JSON.parse(readFileSync(decisionFile, 'utf8'))) },
+    ]);
+
+    writeDecision({ verdict: 'hold' });
+    publish();
+    const held = observe('handoff');
+    expectNotReady(held);
+    expect(published(held)).toEqual([]);
   });
 
   it('reports the private proof requirement without the proof, and leaves no decision behind', () => {

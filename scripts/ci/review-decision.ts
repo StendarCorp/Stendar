@@ -10,6 +10,13 @@ export type ReviewDecision = {
   verdict: 'primary-ready' | 'both-ready' | 'hold' | 'emergency';
 };
 
+export const decisionNotice = 'Review decision';
+
+export type PublishedDecision = {
+  readonly decisionRun: number;
+  readonly decision: ReviewDecision;
+};
+
 function hasFields(value: unknown, fields: string[]): value is Record<string, unknown> {
   return (
     typeof value === 'object' &&
@@ -90,6 +97,12 @@ export function parseDecision(value: unknown): ReviewDecision {
     decision.refreshOf = value.refreshOf;
   }
   return decision;
+}
+
+export function parsePublishedDecision(value: unknown): PublishedDecision {
+  if (!hasFields(value, ['decisionRun', 'decision']) || !positiveId(value.decisionRun))
+    throw new Error('Invalid published review decision');
+  return { decisionRun: value.decisionRun, decision: parseDecision(value.decision) };
 }
 
 export function describeRound({ round, goAhead, refreshOf }: ReviewDecision): string {

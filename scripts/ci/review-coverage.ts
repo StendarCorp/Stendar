@@ -7,9 +7,11 @@ import { admit, ghReader, readQueueFacts } from './queue-admission.ts';
 import { githubJson } from './review-artifacts.ts';
 import {
   assessDecision,
+  decisionNotice,
   describeRound,
   simulateEmergency,
   parseDecision,
+  type PublishedDecision,
   type ReviewDecision,
 } from './review-decision.ts';
 import { readEnforcement } from './review-enforcement.ts';
@@ -514,6 +516,12 @@ function handoffReport(facts: HandoffFacts, outcome: string, stop?: CoverageStop
 const annotation = (level: 'notice' | 'error', title: string, text: string) =>
   `::${level} title=${title}::${text.replaceAll('%', '%25').replaceAll('\r', '%0D').replaceAll('\n', '%0A')}\n`;
 
+function publishedDecision({ decision, decisionRun }: HandoffFacts) {
+  if (!decision || !decisionRun) return '';
+  const published: PublishedDecision = { decisionRun, decision };
+  return annotation('notice', decisionNotice, JSON.stringify(published));
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const summary = required('GITHUB_STEP_SUMMARY');
   const handoff = process.env.REVIEW_PHASE === 'handoff';
@@ -522,7 +530,10 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     const result = await observe(facts);
     const line = handoff ? handoffReport(facts, result) : result;
     appendFileSync(summary, 'Observation only. ' + line + '\n');
-    if (handoff) process.stdout.write(annotation('notice', 'Ready to hand off', line));
+    if (handoff)
+      process.stdout.write(
+        annotation('notice', 'Ready to hand off', line) + publishedDecision(facts),
+      );
   } catch (error) {
     const evidence = error instanceof Error && 'stderr' in error;
     if (!handoff) {

@@ -15,7 +15,10 @@ import type { FixProof, ProveFixInput } from './prove-fix.ts';
 import { verifyChange } from './verify-change.ts';
 
 type Pair = { readonly base: string; readonly head: string };
-type Summary = { evidence: Record<string, string | null> } & Record<string, unknown>;
+type Summary = {
+  evidence: Record<string, string | null>;
+  digests: Record<string, string>;
+} & Record<string, unknown>;
 
 const pullRequest = 7;
 const repositoryName = 'StendarCorp/Stendar';
@@ -30,39 +33,80 @@ function handoffHistory(root: string) {
   writeFileSync(
     join(bin, 'gh'),
     `#!/bin/sh
+cd "$(dirname "$0")" || exit 1
 case "$*" in
-  'api --method GET repos/${repositoryName}/actions/workflows/review-handoff.yml/runs?'*)
-    cat "$(dirname "$0")/runs.json" ;;
+  'api --method GET repos/${repositoryName}/actions/workflows/review-handoff.yml/runs?'*) cat runs.json ;;
+  'api --method GET repos/${repositoryName}/actions/runs/21/attempts/1/jobs?'*) cat jobs.json ;;
+  'api --method GET repos/${repositoryName}/check-runs/22/annotations?'*) cat notices.json ;;
   *) exit 1 ;;
 esac
 `,
     { mode: 0o700 },
   );
   vi.stubEnv('PATH', `${bin}:${process.env.PATH}`);
-  return ({ base, head }: Pair, change: object = {}) =>
-    writeFileSync(
-      join(bin, 'runs.json'),
-      JSON.stringify({
-        total_count: 1,
-        workflow_runs: [
-          {
-            id: 21,
-            display_title: `Review handoff PR ${pullRequest} ${head} decision 20`,
-            path: '.github/workflows/review-handoff.yml',
-            event: 'workflow_dispatch',
-            run_attempt: 1,
-            status: 'completed',
-            conclusion: 'success',
-            head_branch: 'main',
-            head_sha: base,
-            actor: { login: 'operator' },
-            repository: { full_name: repositoryName },
-            head_repository: { full_name: repositoryName },
-            ...change,
+  const answer = (name: string, value: unknown) =>
+    writeFileSync(join(bin, name), JSON.stringify(value));
+  return (
+    { base, head }: Pair,
+    {
+      run = {},
+      earlier = [],
+      job = {},
+      decision = {},
+      decisionRun = 20,
+      notices = (notice: object) => [notice],
+    }: {
+      run?: object;
+      earlier?: readonly object[];
+      job?: object;
+      decision?: object;
+      decisionRun?: number;
+      notices?: (notice: object) => readonly object[];
+    } = {},
+  ) => {
+    const passed = {
+      id: 21,
+      display_title: `Review handoff PR ${pullRequest} ${head} decision 20`,
+      path: '.github/workflows/review-handoff.yml',
+      event: 'workflow_dispatch',
+      run_attempt: 1,
+      status: 'completed',
+      conclusion: 'success',
+      head_branch: 'main',
+      head_sha: base,
+      actor: { login: 'operator' },
+      repository: { full_name: repositoryName },
+      head_repository: { full_name: repositoryName },
+    };
+    const runs = [
+      { ...passed, ...run },
+      ...earlier.map((row, index) => ({ ...passed, id: 11 + index, ...row })),
+    ];
+    answer('runs.json', { total_count: runs.length, workflow_runs: runs });
+    answer('jobs.json', {
+      total_count: 1,
+      jobs: [{ id: 22, run_id: 21, conclusion: 'success', ...job }],
+    });
+    answer('notices.json', [
+      { title: 'Ready to hand off', annotation_level: 'notice', message: 'Ready to hand off' },
+      ...notices({
+        title: 'Review decision',
+        annotation_level: 'notice',
+        message: JSON.stringify({
+          decisionRun,
+          decision: {
+            pullRequest,
+            base,
+            head,
+            prRun: 19,
+            round: 1,
+            verdict: 'primary-ready',
+            ...decision,
           },
-        ],
+        }),
       }),
-    );
+    ]);
+  };
 }
 
 function verifiedPullRequest({ subject = 'feat: name the label', path = label } = {}) {
@@ -212,7 +256,12 @@ describe('refresh of a verified change', { timeout: 60_000 }, () => {
       refresh: {
         kind: 'carried',
         verified: { base: pull.base, head: pull.head },
-        handoff: 21,
+        handoff: {
+          run: 21,
+          decisionRun: 20,
+          decision: { base: pull.base, head: pull.head, prRun: 19, verdict: 'primary-ready' },
+        },
+        evidence: pull.evidence,
       },
     });
     expect(pull.fullVerifier).not.toHaveBeenCalled();
@@ -271,8 +320,8 @@ describe('refresh of a verified change', { timeout: 60_000 }, () => {
       },
     ],
     [
-      'main newly selects a check for the change',
-      /has no integration evidence/,
+      'main newly selects integration tests for the change',
+      /selects integration tests/,
       (pull) =>
         pull.refresh(
           'scripts/ci/integration-selection.json',
@@ -288,6 +337,15 @@ describe('refresh of a verified change', { timeout: 60_000 }, () => {
     const pair = refresh(pull);
     expect(pull.verify(pair, pull.summary)).toMatchObject(fullRunBecause(why));
     expect(pull.fullVerifier).toHaveBeenCalledOnce();
+  });
+
+  it('runs the full verifier when the change selects integration tests that the earlier run passed', () => {
+    const pull = verifiedPullRequest({ path: 'tooling/verification-venue/src/venue.ts' });
+    expect(pull.evidence.integration).not.toBeNull();
+    expect(pull.verify(pull.refresh(), pull.summary)).toMatchObject({
+      ...fullRunBecause(/selects integration tests/),
+      integrationFiles: ['tests/integration/exchange-lifecycle-fixture.test.ts'],
+    });
   });
 
   it('runs the full verifier when main changed a path of the pull request', () => {
@@ -356,22 +414,44 @@ describe('refresh of a verified change', { timeout: 60_000 }, () => {
     ],
     [
       'lost the evidence of a check',
-      /has no typecheck evidence/,
+      /evidence of the earlier run cannot be read/,
       ({ evidence }) => rmSync(evidencePath(evidence.typecheck)),
     ],
     [
+      'has a log that was written after it',
+      /typecheck evidence is not what the earlier run recorded/,
+      ({ evidence }) => writeFileSync(evidencePath(evidence.typecheck), 'a later run\n'),
+    ],
+    [
+      'names the evidence of another run',
+      /verifier evidence is not what the earlier run recorded/,
+      ({ editSummary, evidenceParent }) => {
+        const verifier = join(evidenceParent, 'verifier-later');
+        mkdirSync(verifier);
+        writeFileSync(join(verifier, 'manifest.json'), '{"result":"passed","runId":"later"}');
+        editSummary(({ evidence }) => ({ evidence: { ...evidence, verifier } }));
+      },
+    ],
+    [
+      'gained an end-state file',
+      /verifier evidence is not what the earlier run recorded/,
+      ({ evidence }) => writeFileSync(join(evidencePath(evidence.verifier), '99-later.json'), '{}'),
+    ],
+    [
       'lost its end-state manifest',
-      /end-state manifest of the earlier run cannot be read/,
+      /verifier evidence is not what the earlier run recorded/,
       ({ evidence }) => rmSync(join(evidencePath(evidence.verifier), 'manifest.json')),
     ],
     [
-      'has a failed end-state manifest',
-      /end states of the earlier run did not pass/,
-      ({ evidence }) =>
-        writeFileSync(
-          join(evidencePath(evidence.verifier), 'manifest.json'),
-          '{"result":"failed"}',
-        ),
+      'recorded no digest for a check',
+      /format evidence is not what the earlier run recorded/,
+      ({ editSummary }) =>
+        editSummary(({ digests: { format: _format, ...digests } }) => ({ digests })),
+    ],
+    [
+      'recorded no digests',
+      /does not record a passing full verifier run/,
+      ({ editSummary }) => editSummary(() => ({ digests: null })),
     ],
   ])('runs the full verifier when the earlier run %s', (_name, why, change) => {
     const pull = verifiedPullRequest();
@@ -380,26 +460,112 @@ describe('refresh of a verified change', { timeout: 60_000 }, () => {
     expect(pull.fullVerifier).toHaveBeenCalledOnce();
   });
 
-  it.each<[string, (pull: PullRequest) => void]>([
-    ['failed', ({ handoff, base, head }) => handoff({ base, head }, { conclusion: 'failure' })],
-    ['covered another head', ({ handoff, base }) => handoff({ base, head: base })],
-    ['covered another base', ({ handoff, head }) => handoff({ base: head, head })],
+  it.each<[string, RegExp, (pull: PullRequest) => void]>([
+    [
+      'failed',
+      /successful first attempt/,
+      ({ handoff, base, head }) => handoff({ base, head }, { run: { conclusion: 'failure' } }),
+    ],
+    [
+      'failed after it had passed',
+      /successful first attempt/,
+      ({ handoff, base, head }) =>
+        handoff({ base, head }, { run: { conclusion: 'failure' }, earlier: [{}] }),
+    ],
+    [
+      'was rerun',
+      /successful first attempt/,
+      ({ handoff, base, head }) => handoff({ base, head }, { run: { run_attempt: 2 } }),
+    ],
+    [
+      'covered another head',
+      /No handoff check ran for PR 7 at/,
+      ({ handoff, base }) => handoff({ base, head: base }),
+    ],
+    [
+      'covered another base',
+      /No handoff check ran for PR 7 at/,
+      ({ handoff, head }) => handoff({ base: head, head }),
+    ],
     [
       'was a diagnostic',
+      /No handoff check ran for PR 7 at/,
       ({ handoff, base, head }) =>
-        handoff({ base, head }, { display_title: `Review diagnostic PR 7 ${head} decision 20` }),
+        handoff(
+          { base, head },
+          { run: { display_title: `Review diagnostic PR 7 ${head} decision 20` } },
+        ),
     ],
     [
       'ran for another pull request',
+      /No handoff check ran for PR 7 at/,
       ({ handoff, base, head }) =>
-        handoff({ base, head }, { display_title: `Review handoff PR 77 ${head} decision 20` }),
+        handoff(
+          { base, head },
+          { run: { display_title: `Review handoff PR 77 ${head} decision 20` } },
+        ),
     ],
-  ])('runs the full verifier when the handoff check %s', (_name, change) => {
+    [
+      'has no successful job',
+      /Expected one successful job/,
+      ({ handoff, base, head }) => handoff({ base, head }, { job: { conclusion: 'skipped' } }),
+    ],
+    [
+      'passed without publishing a decision, as for an emergency exception',
+      /Expected one published decision/,
+      ({ handoff, base, head }) => handoff({ base, head }, { notices: () => [] }),
+    ],
+    [
+      'published two decisions',
+      /Expected one published decision/,
+      ({ handoff, base, head }) =>
+        handoff({ base, head }, { notices: (notice) => [notice, notice] }),
+    ],
+    [
+      'published an unreadable decision',
+      /published an invalid decision/,
+      ({ handoff, base, head }) =>
+        handoff({ base, head }, { notices: (notice) => [{ ...notice, message: '{"decision' }] }),
+    ],
+    [
+      'published a decision for another base',
+      /published a decision for another comparison/,
+      ({ handoff, base, head }) => handoff({ base, head }, { decision: { base: head } }),
+    ],
+    [
+      'published a decision for another head',
+      /published a decision for another comparison/,
+      ({ handoff, base, head }) => handoff({ base, head }, { decision: { head: base } }),
+    ],
+    [
+      'published a decision for another pull request',
+      /published a decision for another comparison/,
+      ({ handoff, base, head }) => handoff({ base, head }, { decision: { pullRequest: 77 } }),
+    ],
+    [
+      'published another decision than it was asked about',
+      /published a decision for another comparison/,
+      ({ handoff, base, head }) => handoff({ base, head }, { decisionRun: 18 }),
+    ],
+    [
+      'published a hold',
+      /does not report PR 7 at .* ready/,
+      ({ handoff, base, head }) => handoff({ base, head }, { decision: { verdict: 'hold' } }),
+    ],
+    [
+      'published an emergency',
+      /does not report PR 7 at .* ready/,
+      ({ handoff, base, head }) => handoff({ base, head }, { decision: { verdict: 'emergency' } }),
+    ],
+    [
+      'published a pass carried from another comparison',
+      /carries a review of another comparison/,
+      ({ handoff, base, head }) => handoff({ base, head }, { decision: { reviewedRun: 12 } }),
+    ],
+  ])('runs the full verifier when the handoff check %s', (_name, why, change) => {
     const pull = verifiedPullRequest();
     change(pull);
-    expect(pull.verify(pull.refresh(), pull.summary)).toMatchObject(
-      fullRunBecause(/No handoff check passed for PR 7 at/),
-    );
+    expect(pull.verify(pull.refresh(), pull.summary)).toMatchObject(fullRunBecause(why));
     expect(pull.fullVerifier).toHaveBeenCalledOnce();
   });
 

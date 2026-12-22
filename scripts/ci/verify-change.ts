@@ -33,6 +33,8 @@ import { ownerRecord, removeStaleCheckouts, withoutImplicitInstall } from './run
 import { fieldOf } from './unknown-fields.ts';
 import {
   carryVerification,
+  evidenceDigests,
+  type EvidenceDigests,
   type RefreshRequest,
   type VerifiedRefresh,
 } from './verified-refresh.ts';
@@ -116,6 +118,7 @@ export interface ChangeResult {
   status: 'failed' | 'passed' | 'skipped';
   reason: string;
   evidence: ChangeEvidence;
+  digests: EvidenceDigests | null;
   failure?: string;
 }
 
@@ -524,6 +527,7 @@ export function verifyChange(options: VerifyChangeOptions): ChangeResult {
       staticChecks: null,
       fixProof: null,
     },
+    digests: null,
   };
   const git = (...args: string[]): string => gitIn(cwd, ...args);
   let scratch: string | null = null;
@@ -665,15 +669,13 @@ export function verifyChange(options: VerifyChangeOptions): ChangeResult {
     if (refresh && !plainDocumentationOnly) {
       const outsideFullRun = new Set([
         'fixProof',
-        ...(integration.selected ? [] : ['integration']),
+        'integration',
         ...(touchesRoots(paths, scriptTestTargets) ? [] : ['scriptTests']),
       ]);
-      result.refresh = carryVerification(
-        cwd,
-        { base: result.base, head: result.head },
-        refresh,
-        Object.keys(result.evidence).filter((step) => !outsideFullRun.has(step)),
-      );
+      result.refresh = carryVerification(cwd, { base: result.base, head: result.head }, refresh, {
+        steps: Object.keys(result.evidence).filter((step) => !outsideFullRun.has(step)),
+        selectsIntegration: integration.selected,
+      });
       if (result.refresh.kind === 'refused')
         process.stderr.write(
           `verify:change: running the full verifier. ${result.refresh.problem}.\n`,
@@ -828,6 +830,7 @@ export function verifyChange(options: VerifyChangeOptions): ChangeResult {
       );
       if (fieldOf(manifest, 'result') !== 'passed')
         throw new Error('Expected passing verifier manifest');
+      result.digests = evidenceDigests({ ...result.evidence });
       result.status = 'passed';
       result.reason = 'full-verifier-passed';
     }

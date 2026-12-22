@@ -2067,7 +2067,9 @@ describe('nightly and stable release contracts', () => {
         excepted.admission(),
       ])
         expect(outcome.status === 0 ? outcome.summary : notReady(outcome)).toContain(exception);
-      expect(ready(excepted.handoff())).toContain('exception run 40');
+      const withoutReview = excepted.handoff();
+      expect(ready(withoutReview)).toContain('exception run 40');
+      expect(withoutReview.stdout).not.toContain('title=Review decision');
       expect(notReady(excepted.handoff({ REVIEW_EXPECTED_DECISION: '3' }))).toContain(
         'Expected decision run 3 for PR 7',
       );
@@ -2082,7 +2084,9 @@ describe('nightly and stable release contracts', () => {
         expect(outcome.status === 0 ? outcome.summary : notReady(outcome)).toContain(
           'Primary review reported ready',
         );
-      expect(ready(single.handoff())).toContain('decision run 3');
+      const reviewedOnce = single.handoff();
+      expect(ready(reviewedOnce)).toContain('decision run 3');
+      expect(reviewedOnce.stdout).toContain('title=Review decision::{"decisionRun":3,');
 
       const dual = enforced({ dual: true });
       dual.decide('primary-ready');
