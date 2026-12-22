@@ -11,6 +11,7 @@ const estimatedSeconds = new Map<string, number>([
   ['coinbase-exchange-disclosure', 70],
   ['connection-lifecycle-disclosure', 70],
   ['verify-change', 65],
+  ['test-limits', 60],
   ['exchange-lifecycle-faults', 55],
   ['time-policy', 55],
   ['verify-stendar-credential-enrollment', 50],
