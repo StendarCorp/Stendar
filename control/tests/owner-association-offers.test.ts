@@ -6,6 +6,7 @@ import {
   NonHumanCredentialPrincipalContextSchema,
 } from '@stendar/control/contracts/domain-envelopes';
 import {
+  ASSOCIATION_OFFER_LIST_MAXIMUM,
   acceptOfferForCredential,
   createAssociationOffer,
   inspectOfferForCredential,
@@ -572,6 +573,48 @@ describe('owner association offers', () => {
       ).rejects.toBeInstanceOf(OwnerGrantWithdrawn);
     });
   });
+
+  it('fills a page of waiting offers past expired ones and says more only when another waiting offer exists', async () => {
+    await withOffers(async (harness) => {
+      const offeredAt = async (credentialId: string, milliseconds: number) => {
+        await seedCredential(harness, credentialId);
+        const previewed = await preview(harness, credentialId);
+        if (previewed.kind !== 'previewed') throw new Error('expected terms');
+        const created = await offer(harness, {
+          credentialId,
+          termsDigest: previewed.termsDigest,
+          principal: ownerSession(milliseconds - minute),
+          when: at(milliseconds),
+        });
+        if (created.kind !== 'offered') throw new Error('expected an offer');
+        return created.offer.offerId;
+      };
+      const listedAt = (milliseconds: number) =>
+        harness.write((context) =>
+          listOwnerAssociationOffers(context, {
+            access: harness.access,
+            grant: grantFor('identity.owner.association.offers.list'),
+            now: at(milliseconds),
+          }),
+        );
+      await offeredAt('cred-expiring', financialStart);
+      const waiting: string[] = [];
+      for (let index = 0; index < ASSOCIATION_OFFER_LIST_MAXIMUM; index += 1) {
+        waiting.push(await offeredAt(`cred-waiting-${String(index)}`, financialStart + 5 * minute));
+      }
+      const afterFirstExpired = financialStart + 11 * minute;
+      const full = await listedAt(afterFirstExpired);
+      expect(full.offers.map((entry) => entry.offerId).toSorted()).toEqual(waiting.toSorted());
+      expect(full.more).toBe(false);
+
+      const extra = await offeredAt('cred-waiting-extra', financialStart + 6 * minute);
+      const paged = await listedAt(afterFirstExpired);
+      expect(paged.offers).toHaveLength(ASSOCIATION_OFFER_LIST_MAXIMUM);
+      expect(paged.offers[0]?.offerId).toBe(extra);
+      expect(paged.offers.every((entry) => entry.state === 'pending')).toBe(true);
+      expect(paged.more).toBe(true);
+    });
+  }, 60_000);
 
   it('returns the first acceptance when the credential repeats it, and makes no second association', async () => {
     await withOffers(async (harness) => {

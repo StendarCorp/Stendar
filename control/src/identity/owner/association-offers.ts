@@ -225,17 +225,19 @@ export const listPendingAssociationOffers = (
     readonly access: IdentityPersistenceAccess;
     readonly principalId: string;
     readonly credentialRef?: string;
+    readonly waitingAt: string;
     readonly limit: number;
   },
 ): readonly AssociationOffer[] =>
   input.access
     .queryRows(
       context,
-      `SELECT ${columns} FROM ${table} WHERE principal_id = ? AND state = 'pending'${
+      `SELECT ${columns} FROM ${table} WHERE principal_id = ? AND state = 'pending' AND offer_expires_at > ?${
         input.credentialRef === undefined ? '' : ' AND credential_ref = ?'
       } ORDER BY created_at DESC, id DESC LIMIT ?`,
       [
         input.principalId,
+        input.waitingAt,
         ...(input.credentialRef === undefined ? [] : [input.credentialRef]),
         input.limit,
       ],

@@ -383,12 +383,12 @@ export const listOwnerAssociationOffers = (
     access: input.access,
     principalId: String(ownerId),
     ...(input.credentialId === undefined ? {} : { credentialRef: input.credentialId }),
+    waitingAt: new Date(input.now.milliseconds).toISOString(),
     limit: ASSOCIATION_OFFER_LIST_MAXIMUM + 1,
   });
   return {
     offers: waiting
       .slice(0, ASSOCIATION_OFFER_LIST_MAXIMUM)
-      .filter((offer) => !offerExpired(offer, input.now))
       .map((offer) => offerView(offer, input.now)),
     more: waiting.length > ASSOCIATION_OFFER_LIST_MAXIMUM,
   };

@@ -2833,15 +2833,7 @@ const outcomeCheck = (command: CuratedCommand): LostAnswerAdvice | undefined => 
     case 'owner-associations-revoke':
       return checkState(['stendar', 'owner', 'associations', 'list']);
     case 'owner-associations-offer':
-      return checkState([
-        'stendar',
-        'owner',
-        'associations',
-        'offers',
-        'list',
-        '--credential',
-        command.credentialId,
-      ]);
+      return { kind: 'association-offer', credentialId: command.credentialId };
     case 'owner-associations-offer-withdraw':
       return checkState([
         'stendar',

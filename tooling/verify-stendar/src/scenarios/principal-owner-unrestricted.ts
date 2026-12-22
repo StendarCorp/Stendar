@@ -229,6 +229,8 @@ export const principalOwnerUnrestrictedScenario: ScenarioModule = {
     '74-unrestricted-offers-waiting.json',
     '75-unrestricted-wrong-digest.json',
     '76-unrestricted-accept.json',
+    '76-unrestricted-offers-after-accept.json',
+    '76-unrestricted-list-after-accept.json',
     '77-unrestricted-read-after.json',
     '78-unrestricted-member-audit.json',
   ],
@@ -362,12 +364,46 @@ export const principalOwnerUnrestrictedScenario: ScenarioModule = {
       });
       context.writeEvidence('76-unrestricted-accept.json', commandEvidence(accept));
       const accepted = acceptedSchema.safeParse(outputOf(accept));
+      const offersAfter = await context.runCliResult(
+        ['owner', 'associations', 'offers', 'list', '--credential', credentialId, '--automation'],
+        `${context.passphrase}\n`,
+      );
+      context.writeEvidence(
+        '76-unrestricted-offers-after-accept.json',
+        commandEvidence(offersAfter),
+      );
+      const waitingAfter = offersListedSchema.safeParse(
+        offersAfter.status === 0 ? lastJson(offersAfter.stdout) : undefined,
+      );
+      const listedAfter = await context.runCliResult(
+        ['owner', 'associations', 'list', '--automation'],
+        `${context.passphrase}\n`,
+      );
+      context.writeEvidence('76-unrestricted-list-after-accept.json', commandEvidence(listedAfter));
+      const listingAfter = listedSchema.safeParse(
+        listedAfter.status === 0 ? lastJson(listedAfter.stdout) : undefined,
+      );
       const after = await invokeAs(context, secret, 'audit.read', { limit: 50 });
       context.writeEvidence('77-unrestricted-read-after.json', commandEvidence(after));
       const afterRecords = recordsOf(after);
       results.push(
         verdictOf('owner-unrestricted-owner-view', [
           ...(accepted.success ? [] : ['the agent could not accept the offer']),
+          ...(waitingAfter.success && waitingAfter.data.offers.length === 0
+            ? []
+            : ['the owner still found a waiting offer for the credential after it was accepted']),
+          ...(accepted.success &&
+          listingAfter.success &&
+          listingAfter.data.associations.filter((entry) => entry.credentialId === credentialId)
+            .length === 1 &&
+          listingAfter.data.associations.some(
+            (entry) =>
+              entry.credentialId === credentialId &&
+              entry.associationId === accepted.data.associationId &&
+              entry.access === 'unrestricted',
+          )
+            ? []
+            : ['the owner could not find the accepted offer as an unrestricted association']),
           ...(afterRecords === undefined
             ? ['the credential could not read after accepting']
             : ownerViewFailures(afterRecords, credentialId)),
