@@ -258,7 +258,6 @@ import {
   daemonStartupFailureFrame,
   enrollmentAdmissionClockWaitMilliseconds,
   enrollmentClientPath,
-  privateDirectories,
   type DaemonStartupFailureReason,
   resolveRunningInstallationLayout,
 } from '@stendar/client-protocol/installation';
@@ -1396,12 +1395,16 @@ export const productionDaemon = (
     if (layout.kind !== 'located') {
       return yield* Effect.fail(new DaemonPathsInvalid({ reason: layout.kind, cause: null }));
     }
-    for (const closing of closePrivateDirectories(privateDirectories(layout))) {
+    const startAccounts = { ownerUid: process.getuid?.(), clientGid: process.getegid?.() };
+    for (const closing of closePrivateDirectories(layout, startAccounts)) {
       input.logger?.warn(
         closing.kind === 'closed'
           ? 'closed a directory that other accounts could open'
-          : 'could not close a directory that other accounts can open',
-        { directory: closing.name, ...(closing.kind === 'closed' ? {} : { code: closing.code }) },
+          : 'left a directory as it is, because it is not one Stendar can close',
+        {
+          directory: closing.name,
+          ...(closing.kind === 'closed' ? {} : { reason: closing.reason }),
+        },
       );
     }
     if (startsLocked(input.env ?? process.env, layout.profile)) {

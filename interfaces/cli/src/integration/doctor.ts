@@ -1,17 +1,20 @@
 import { statSync } from 'node:fs';
+import path from 'node:path';
 import type { Command } from 'commander';
 import { Cause, Effect, type Scope } from 'effect';
 import {
   createInstallationTrustRecordReader,
   daemonLogPath,
-  openPrivateDirectories,
-  privateDirectories,
+  inspectPrivateDirectories,
   readDaemonRunRecord,
   readInstallationProfileRecord,
   ownRuntimeLockMarker,
   reportDaemonRun,
   runtimeLockMarkerPath,
+  type InspectedDirectory,
+  type InstallationAccounts,
   type PrivateDirectoryName,
+  type UnsupportedDirectory,
   type ReadDaemonRunRecord,
 } from '@stendar/client-protocol/installation';
 import {
@@ -47,6 +50,7 @@ import { agentComputerShortStatements } from './agent-computer.js';
 import { withProcessSessionKey, type ProcessSessionKey } from './session-key.js';
 import {
   installationLayoutOf,
+  lookupAccounts,
   recordedUnlockSource,
   systemHostOf,
   systemRuntimeLockedOn,
@@ -171,6 +175,28 @@ export const doctorHostRows: readonly DoctorCauseRow[] = [
     step: {
       ...plainStep(
         'Run `sudo stendar daemon stop`, then `sudo stendar daemon start`. When the service starts, it closes this directory to other accounts: `<directory>`.',
+      ),
+      placeholders: { '<directory>': 'subjectLabel' },
+    },
+  }),
+  hostRow({
+    partKind: 'directory',
+    cause: 'directory_unsupported',
+    needsAction: true,
+    step: {
+      ...plainStep(
+        'Move this away and put a directory that the account Stendar runs as owns in its place: `<directory>`. Stendar changes nothing there until you do.',
+      ),
+      placeholders: { '<directory>': 'subjectLabel' },
+    },
+  }),
+  hostRow({
+    partKind: 'directory',
+    cause: 'directory_unverified',
+    needsAction: false,
+    step: {
+      ...plainStep(
+        'Doctor could not check this directory: `<directory>`. Run `stendar doctor` as the account Stendar runs as, or `sudo stendar doctor` on a system install.',
       ),
       placeholders: { '<directory>': 'subjectLabel' },
     },
@@ -524,6 +550,7 @@ interface HostCheckContext {
   readonly host: HostFacts;
   readonly layout: InstallationLayout;
   readonly servicePaths: SystemPaths;
+  readonly serviceAccounts: () => Promise<InstallationAccounts>;
   readonly live: boolean;
   readonly nodeEngineRange: string | undefined;
   readonly serviceState: () => Promise<SystemServiceState>;
@@ -617,10 +644,12 @@ const reported = (fact: { readonly cause: string; readonly value: string | null 
 const homeRelative = (input: {
   readonly directory: string;
   readonly home: string;
-}): string | undefined =>
-  input.directory.startsWith(`${input.home}/`)
-    ? `~/${input.directory.slice(input.home.length + 1)}`
-    : undefined;
+}): string | undefined => {
+  const steps = [input.home, input.directory].flatMap((entry) => entry.split(path.sep));
+  if (steps.includes('..') || path.dirname(input.home) === input.home) return undefined;
+  const inside = path.relative(input.home, input.directory);
+  return inside === '' || inside.startsWith('..') ? undefined : `~/${inside}`;
+};
 
 const profileObservation = (
   layout: Extract<InstallationLayout, { readonly kind: 'located' }>,
@@ -690,26 +719,63 @@ const directoryNames: Readonly<Record<PrivateDirectoryName, string>> = {
   socket: 'socket directory',
 };
 
-const directoryCheck: HostCheck = ({ layout, servicePaths }) => {
+const unsupportedDirectoryStates: Readonly<
+  Record<Exclude<UnsupportedDirectory, 'unsupported-enclosing-directory'>, string>
+> = {
+  link: 'link',
+  'not-a-directory': 'not_a_directory',
+  'other-owner': 'other_owner',
+};
+
+const directoryObservations = (
+  { inspection }: InspectedDirectory,
+  input: { readonly subjectLabel: string; readonly openCause: string },
+): readonly DoctorPartObservation[] => {
+  const { subjectLabel } = input;
+  switch (inspection.kind) {
+    case 'missing':
+    case 'closed':
+      return [];
+    case 'open':
+      return [{ cause: input.openCause, state: 'open', subjectLabel }];
+    case 'unverified':
+      return [{ cause: 'directory_unverified', state: 'unverified', subjectLabel }];
+    case 'unsupported':
+      return inspection.reason === 'unsupported-enclosing-directory'
+        ? []
+        : [
+            {
+              cause: 'directory_unsupported',
+              state: unsupportedDirectoryStates[inspection.reason],
+              subjectLabel,
+            },
+          ];
+  }
+};
+
+const directoryCheck: HostCheck = async ({ layout, servicePaths, serviceAccounts }) => {
   if (layout.kind !== 'located') return [];
   if (layout.profile === 'system') {
-    const directories = privateDirectories({ ...servicePaths, profile: layout.profile });
-    return openPrivateDirectories(directories).map(({ name }) => ({
-      cause: 'service_directory_open',
-      state: 'open',
-      subjectLabel: directoryNames[name],
-    }));
+    return inspectPrivateDirectories(
+      { ...servicePaths, profile: layout.profile },
+      await serviceAccounts(),
+    ).flatMap((directory) =>
+      directoryObservations(directory, {
+        subjectLabel: directoryNames[directory.name],
+        openCause: 'service_directory_open',
+      }),
+    );
   }
-  return openPrivateDirectories(privateDirectories(layout)).map((directory) => {
+  return inspectPrivateDirectories(layout, {
+    ownerUid: process.getuid?.(),
+    clientGid: undefined,
+  }).flatMap((directory) => {
     const shown = homeRelative({ directory: directory.path, home: layout.homeDirectory });
-    return {
-      cause: 'directory_open',
-      state: 'open',
-      subjectLabel:
-        shown === undefined
-          ? directoryNames[directory.name]
-          : `${directoryNames[directory.name]} (${shown})`,
-    };
+    const named = directoryNames[directory.name];
+    return directoryObservations(directory, {
+      subjectLabel: shown === undefined ? named : `${named} (${shown})`,
+      openCause: 'directory_open',
+    });
   });
 };
 
@@ -1000,6 +1066,10 @@ export const doctorHostParts = async (
     host: hostFactsOf(runtime),
     layout: installationLayoutOf(runtime),
     servicePaths: systemHostOf(runtime).paths,
+    serviceAccounts: async () => {
+      const accounts = await lookupAccounts(systemHostOf(runtime));
+      return { ownerUid: accounts?.serviceUid, clientGid: accounts?.clientGid };
+    },
     live,
     nodeEngineRange: runtime.nodeEngineRange,
     serviceState: () => systemServiceState(systemHostOf(runtime)),

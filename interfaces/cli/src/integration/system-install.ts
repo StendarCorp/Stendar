@@ -293,7 +293,7 @@ const accountField = (line: string, index: number): number | undefined => {
   return field !== undefined && /^\d+$/u.test(field) ? Number(field) : undefined;
 };
 
-const lookupAccounts = async (host: SystemHost): Promise<ServiceAccounts | undefined> => {
+export const lookupAccounts = async (host: SystemHost): Promise<ServiceAccounts | undefined> => {
   const user = await host.run('getent', ['passwd', SYSTEM_INSTALLATION.serviceAccount]);
   const group = await host.run('getent', ['group', SYSTEM_INSTALLATION.clientGroup]);
   if (user.code !== 0 || group.code !== 0) return undefined;

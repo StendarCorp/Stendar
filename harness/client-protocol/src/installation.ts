@@ -67,10 +67,11 @@ export { callRecordPath, clearCallRecord, previousCallRecordPath } from './call-
 
 export {
   closePrivateDirectories,
-  openPrivateDirectories,
-  privateDirectories,
-  type PrivateDirectory,
+  inspectPrivateDirectories,
+  type InspectedDirectory,
+  type InstallationAccounts,
   type PrivateDirectoryName,
+  type UnsupportedDirectory,
 } from './private-directories.js';
 
 export {

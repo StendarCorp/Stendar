@@ -154,12 +154,16 @@ A trust record that does not exist yet needs no action, because the run state gi
 
 ### Directories
 
-| Cause                    | Needs action | Next step                                                                                                                                             | Needs a secret |
-| ------------------------ | ------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------- | -------------- |
-| `directory_open`         | Yes          | Run `chmod 700` on this directory: `<directory>`. The daemon also closes it to other accounts each time it starts.                                    | No             |
-| `service_directory_open` | Yes          | Run `sudo stendar daemon stop`, then `sudo stendar daemon start`. When the service starts, it closes this directory to other accounts: `<directory>`. | No             |
+| Cause                    | Needs action | Next step                                                                                                                                                | Needs a secret |
+| ------------------------ | ------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------- |
+| `directory_open`         | Yes          | Run `chmod 700` on this directory: `<directory>`. The daemon also closes it to other accounts each time it starts.                                       | No             |
+| `service_directory_open` | Yes          | Run `sudo stendar daemon stop`, then `sudo stendar daemon start`. When the service starts, it closes this directory to other accounts: `<directory>`.    | No             |
+| `directory_unsupported`  | Yes          | Move this away and put a directory that the account Stendar runs as owns in its place: `<directory>`. Stendar changes nothing there until you do.        | No             |
+| `directory_unverified`   | No           | Doctor could not check this directory: `<directory>`. Run `stendar doctor` as the account Stendar runs as, or `sudo stendar doctor` on a system install. | No             |
 
-Only the account that runs Stendar needs its directories, but restoring a backup can leave them open to every account on the computer. Doctor reports a `directory` part for each state, config, agent credentials, audit export or socket directory that other accounts can open, and none when all are closed. `subjectLabel` names the directory. On the system service profile, members of `stendar-clients` may open the socket directory, so doctor reports it only when other accounts can. An open directory never stops the daemon from starting.
+Only the account that runs Stendar needs its directories, but restoring a backup can leave them open to every account on the computer. Doctor checks the state, config, agent credentials, audit export and socket directories, and reports a `directory` part for each one that needs a look. It reports none for a directory that is missing or already closed. On the system service profile, members of `stendar-clients` may open the socket directory, so that access alone is not reported.
+
+`directory_unsupported` means that a link, a file or another account's directory is in the place of one of Stendar's own. Its `state` says which: `link`, `not_a_directory` or `other_owner`. An open directory never stops the daemon from starting.
 
 ### Install profile
 
