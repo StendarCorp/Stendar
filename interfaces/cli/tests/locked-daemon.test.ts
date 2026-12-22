@@ -1,7 +1,6 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { randomUUID } from 'node:crypto';
-import { createServer, type Socket } from 'node:net';
 import { createServer as createTlsServer } from 'node:tls';
 import {
   chmodSync,
@@ -45,6 +44,7 @@ import { matching } from '../../../tests/matchers.js';
 import { CLIENT_PROTOCOL_TLS_APPLICATION_PROTOCOL } from '@stendar/client-protocol';
 import { codesOf, diagnosticCodes } from './diagnostic-codes.js';
 import { tlsIdentity, writeTrust } from './owned-human-harness.js';
+import { leaveStaleSocket, listenOnSocket, type SocketListener } from './daemon-socket-listener.js';
 import { TypedTerminal } from './passphrase-terminal-harness.js';
 import { compileDiagnostics } from './type-probe.js';
 
@@ -410,41 +410,6 @@ const removeSecretFile = (installed: Installation): void => {
 const trustRecordOf = (installed: Installation): string =>
   path.join(installed.env.STENDAR_LOCAL_RUNTIME_CONFIG_DIR, 'installation-trust.json');
 
-interface SocketListener {
-  readonly contacts: () => number;
-  readonly close: () => Promise<void>;
-}
-
-const listenOnDaemonSocket = (
-  installed: Installation,
-  answer: 'silent' | 'closes',
-  onContact: () => Promise<void> = async () => undefined,
-): Promise<SocketListener> =>
-  new Promise((resolve, reject) => {
-    rmSync(installed.socketPath, { force: true });
-    const held: Socket[] = [];
-    let contacts = 0;
-    const server = createServer((socket) => {
-      contacts += 1;
-      if (answer === 'closes') socket.destroy();
-      else held.push(socket);
-      void onContact();
-    });
-    server.once('error', reject);
-    server.listen(installed.socketPath, () => {
-      resolve({
-        contacts: () => contacts,
-        close: () =>
-          new Promise((closed) => {
-            for (const socket of held) socket.destroy();
-            server.close(() => {
-              closed();
-            });
-          }),
-      });
-    });
-  });
-
 const protocolErrorMessage = 'the installation trust is unavailable to this test daemon';
 
 interface ProtocolErrorListener {
@@ -494,29 +459,6 @@ const answerWithProtocolError = async (installed: Installation): Promise<Protoco
         });
       }),
   };
-};
-
-const leaveStaleDaemonSocket = async (installed: Installation): Promise<void> => {
-  rmSync(installed.socketPath, { force: true });
-  const holder = spawn(
-    process.execPath,
-    [
-      '-e',
-      `require('node:net').createServer().listen(${JSON.stringify(installed.socketPath)}, () => process.stdout.write('up'))`,
-    ],
-    { stdio: ['ignore', 'pipe', 'ignore'] },
-  );
-  await new Promise<void>((resolve) => {
-    holder.stdout.once('data', () => {
-      resolve();
-    });
-  });
-  holder.kill('SIGKILL');
-  await new Promise<void>((resolve) => {
-    holder.once('exit', () => {
-      resolve();
-    });
-  });
 };
 
 const unstartableLaunch = (
@@ -980,7 +922,7 @@ describe('stendar daemon unlock on a user profile', () => {
         installed,
         unstartableLaunch(installed, async () => {
           rmSync(trustRecordOf(installed));
-          listener = await listenOnDaemonSocket(installed, 'silent');
+          listener = await listenOnSocket(installed.socketPath, 'silent');
         }),
       );
 
@@ -1047,7 +989,7 @@ describe('stendar daemon unlock on a user profile', () => {
           unstartableLaunch(installed, async () => {
             if (trust === 'missing') rmSync(trustRecordOf(installed));
             if (trust === 'malformed') writeFileSync(trustRecordOf(installed), 'not a record\n');
-            listener = await listenOnDaemonSocket(installed, answer);
+            listener = await listenOnSocket(installed.socketPath, answer);
           }),
         );
 
@@ -1089,7 +1031,7 @@ describe('stendar daemon unlock on a user profile', () => {
       const failed = await unlockAtTerminalAndRelock(
         installed,
         unstartableLaunch(installed, async () => {
-          listener = await listenOnDaemonSocket(installed, 'silent', async () => {
+          listener = await listenOnSocket(installed.socketPath, 'silent', async () => {
             const attempt = await attemptComposedDaemonStartLock(installed.state);
             lockDuringCheck.push(attempt.kind);
             if (attempt.kind === 'held') await attempt.lock.release();
@@ -1277,8 +1219,8 @@ describe('stendar daemon unlock on a user profile', () => {
   );
 
   it.each([
-    { socket: 'no socket file', leave: (_installed: Installation) => undefined },
-    { socket: 'a socket file nothing listens on', leave: leaveStaleDaemonSocket },
+    { socket: 'no socket file', leave: (_socketPath: string) => undefined },
+    { socket: 'a socket file nothing listens on', leave: leaveStaleSocket },
   ])(
     'after the relock fails and the daemon socket holds $socket, says nothing runs and how to start again',
     async ({ leave }) => {
@@ -1289,7 +1231,7 @@ describe('stendar daemon unlock on a user profile', () => {
         installed,
         unstartableLaunch(installed, async () => {
           rmSync(installed.socketPath, { force: true });
-          await leave(installed);
+          await leave(installed.socketPath);
         }),
       );
 

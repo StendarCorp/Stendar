@@ -7,6 +7,9 @@ import cliPackage from '../package.json' with { type: 'json' };
 import type { HostFacts } from '../src/integration/host-platform.js';
 import { runIntegrationArgv, type SecretInputStream } from '../src/integration/index.js';
 import { matching } from '../../../tests/matchers.js';
+import { leaveStaleSocket, listenOnSocket } from './daemon-socket-listener.js';
+import { tlsIdentity, writeTrust } from './owned-human-harness.js';
+import { TypedTerminal } from './passphrase-terminal-harness.js';
 import { whileStartLockHeld } from './start-lock.js';
 
 const roots: string[] = [];
@@ -17,7 +20,7 @@ afterEach(() => {
 
 const recordedBoot = '3aefaee4-d987-42b5-9c93-5f2f9627b829';
 const laterBoot = '9b1c2d3e-4f50-4a6b-8c7d-8e9fa0b1c2d3';
-const recordedPid = 4321;
+const recordedPid = 4_194_304;
 const recordedTicks = '100';
 
 const installation = () => {
@@ -25,9 +28,11 @@ const installation = () => {
   roots.push(root);
   const stateDirectory = path.join(root, 'state');
   mkdirSync(path.join(root, 'home'), { mode: 0o700 });
-  mkdirSync(stateDirectory, { mode: 0o700 });
+  mkdirSync(path.join(stateDirectory, 'ipc'), { mode: 0o700, recursive: true });
   return {
     stateDirectory,
+    configDirectory: path.join(root, 'config'),
+    socketPath: path.join(stateDirectory, 'ipc', 'runtime.sock'),
     recordPath: path.join(stateDirectory, 'daemon-process.json'),
     env: {
       HOME: path.join(root, 'home'),
@@ -39,12 +44,12 @@ const installation = () => {
 
 const writeRecord = (
   recordPath: string,
-  input: { readonly boot: unknown; readonly end: unknown },
+  input: { readonly boot: unknown; readonly end: unknown; readonly pid?: number },
 ): string => {
   const contents = `${JSON.stringify({
     version: 'daemon-process.v1',
     boot: input.boot,
-    pid: recordedPid,
+    pid: input.pid ?? recordedPid,
     startTimeTicks: recordedTicks,
     startedAt: '2026-10-26T12:00:00.000Z',
     end: input.end,
@@ -67,7 +72,11 @@ const host = (overrides: Partial<HostFacts> = {}): HostFacts => ({
 
 const runWithStderr = async (
   argv: readonly string[],
-  input: { readonly env: NodeJS.ProcessEnv; readonly host: HostFacts },
+  input: {
+    readonly env: NodeJS.ProcessEnv;
+    readonly host: HostFacts;
+    readonly terminal?: TypedTerminal;
+  },
 ) => {
   let out = '';
   let err = '';
@@ -79,7 +88,7 @@ const runWithStderr = async (
       },
     });
   const code = await runIntegrationArgv(argv, {
-    stdin: Readable.from([]) as SecretInputStream,
+    stdin: input.terminal ?? (Readable.from([]) as SecretInputStream),
     stdout: sink((chunk) => {
       out += chunk;
     }),
@@ -88,7 +97,7 @@ const runWithStderr = async (
     }),
     env: input.env,
     platform: 'linux',
-    stdinIsTTY: false,
+    stdinIsTTY: input.terminal !== undefined,
     host: input.host,
     nodeEngineRange: cliPackage.engines.node,
   });
@@ -341,6 +350,169 @@ describe('stendar daemon status with the daemon down', () => {
       runState: 'exited_unexpectedly',
       bootIdentity: 'unknown',
     });
+  });
+});
+
+interface Told {
+  readonly env: NodeJS.ProcessEnv;
+  readonly host: HostFacts;
+}
+
+const everyRunStateCommand = async (input: Told) => {
+  const terminal = new TypedTerminal(['an-unlock-passphrase-nobody-should-read']);
+  const [status, doctor, unlock] = await Promise.all([
+    runWithStderr(['daemon', 'status'], input),
+    runWithStderr(['doctor'], input),
+    runWithStderr(['daemon', 'unlock'], { ...input, terminal }),
+  ]);
+  return { status, doctor, unlock, passphraseReads: terminal.rawModes };
+};
+
+const expectUnknownEverywhere = (
+  told: Awaited<ReturnType<typeof everyRunStateCommand>>,
+  runStateDetail: unknown,
+) => {
+  const { status, doctor, unlock } = told;
+  expect(status.result).toEqual({
+    kind: 'daemon-status',
+    runState: 'unknown',
+    runStateDetail,
+    bootIdentity: 'known',
+  });
+  expect(status.code).toBe(3);
+  expect(doctor.code).toBe(5);
+  expect(doctor.result).toMatchObject({
+    parts: matching.arrayContaining([
+      {
+        kind: 'run_state',
+        state: 'unknown',
+        cause: 'run_state_unknown',
+        needsAction: true,
+        step: 'Run `stendar daemon status` to see why Stendar could not tell whether the daemon runs. If the run state stays `unknown`, send this report to support.',
+      },
+    ]),
+  });
+  expect(unlock.code).toBe(3);
+  expect(unlock.result).toMatchObject({ kind: 'command-failed', code: 'run_state_unknown' });
+  expect(unlock.err).toContain('stendar doctor');
+  expect(unlock.err).not.toContain('Unlock passphrase: ');
+  for (const { result, err } of [status, doctor, unlock]) {
+    const said = `${JSON.stringify(result)}${err}`;
+    expect(said).not.toContain('never_started');
+    expect(said).not.toContain('not running');
+    expect(said).not.toMatch(/stendar daemon (?:start|stop)|stendar setup/u);
+  }
+};
+
+describe('the run state when the liveness check cannot tell', () => {
+  const answers = [
+    {
+      socket: 'a listener it cannot identify because the trust record is missing',
+      answer: 'silent',
+      trusted: false,
+      detail:
+        'the installation trust record could not be read (ENOENT), so the daemon socket could not be identified',
+    },
+    {
+      socket: 'a listener that never answers',
+      answer: 'silent',
+      trusted: true,
+      detail: 'the daemon socket did not answer within 5 seconds',
+    },
+    {
+      socket: 'a listener that closes at once',
+      answer: 'closes',
+      trusted: true,
+      detail: matching.stringMatching(/^the daemon socket gave no answer: \S/u),
+    },
+  ] as const;
+
+  it.each(answers)(
+    'is unknown to stendar daemon status, stendar doctor and stendar daemon unlock, with no advice to start, when no run record exists and the daemon socket holds $socket',
+    async ({ answer, trusted, detail }) => {
+      const installed = installation();
+      if (trusted) await writeTrust(installed.configDirectory, await tlsIdentity());
+      const listener = await listenOnSocket(installed.socketPath, answer);
+
+      try {
+        const told = await everyRunStateCommand({ env: installed.env, host: host() });
+
+        expectUnknownEverywhere(told, detail);
+        expect(told.passphraseReads).toEqual([]);
+        expect(listener.contacts()).toBe(3);
+      } finally {
+        await listener.close();
+      }
+    },
+    30_000,
+  );
+
+  it.each([
+    { record: 'a deliberate stop', bootId: recordedBoot, end: { kind: 'stopped' } },
+    {
+      record: 'a start that a wrong unlock passphrase failed',
+      bootId: recordedBoot,
+      end: { kind: 'failed_to_start', reason: 'unlock_passphrase_rejected' },
+    },
+    { record: 'a process that exited', bootId: recordedBoot, end: { kind: 'started' } },
+    { record: 'a daemon from an earlier boot', bootId: laterBoot, end: { kind: 'started' } },
+  ])(
+    'is unknown rather than what the run record says when the record names $record and the daemon socket closes at once',
+    async ({ bootId, end }) => {
+      const installed = installation();
+      await writeTrust(installed.configDirectory, await tlsIdentity());
+      writeRecord(installed.recordPath, { boot: { kind: 'known', id: bootId }, end });
+      const listener = await listenOnSocket(installed.socketPath, 'closes');
+
+      try {
+        const told = await everyRunStateCommand({ env: installed.env, host: host() });
+
+        expectUnknownEverywhere(
+          told,
+          matching.stringMatching(/^the daemon socket gave no answer: \S/u),
+        );
+        expect(told.passphraseReads).toEqual([]);
+      } finally {
+        await listener.close();
+      }
+    },
+  );
+
+  it.each([{ trusted: true }, { trusted: false }])(
+    'stays never_started when nothing listens on the socket file a daemon left behind (trust record present: $trusted)',
+    async ({ trusted }) => {
+      const installed = installation();
+      if (trusted) await writeTrust(installed.configDirectory, await tlsIdentity());
+      await leaveStaleSocket(installed.socketPath);
+
+      const told = await everyRunStateCommand({ env: installed.env, host: host() });
+
+      expect(told.status).toMatchObject({ code: 0, result: { runState: 'never_started' } });
+      expect(told.doctor.err).toContain('run_state never_started');
+      expect(told.unlock).toMatchObject({ code: 2, result: { code: 'not_running' } });
+    },
+  );
+});
+
+describe('the run state when the start time of the recorded process cannot be read', () => {
+  it('is unknown to stendar daemon status, stendar doctor and stendar daemon unlock while the kernel still knows the process ID', async () => {
+    const installed = installation();
+    writeRecord(installed.recordPath, {
+      boot: { kind: 'known', id: recordedBoot },
+      end: { kind: 'started' },
+      pid: process.pid,
+    });
+
+    const told = await everyRunStateCommand({
+      env: installed.env,
+      host: host({ processStartTime: () => undefined }),
+    });
+
+    expectUnknownEverywhere(
+      told,
+      `the process table could not show whether daemon process ${String(process.pid)} from the run record still runs`,
+    );
+    expect(told.passphraseReads).toEqual([]);
   });
 });
 
