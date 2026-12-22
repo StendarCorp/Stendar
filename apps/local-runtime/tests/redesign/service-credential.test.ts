@@ -371,20 +371,30 @@ describe('locked user runtime', () => {
     await Effect.runPromise(Fiber.interrupt(fiber));
   });
 
-  it.each(['/', '/.'])(
-    'starts with a linked config directory configured with a trailing %s and leaves its target as it is',
-    async (suffix) => {
+  it.each([
+    { spelled: 'config/../config', modes: { config: 0o700, target: 0o755, beside: 0o755 } },
+    { spelled: 'linked/', modes: { config: 0o755, target: 0o755, beside: 0o755 } },
+    { spelled: 'linked/.', modes: { config: 0o755, target: 0o755, beside: 0o755 } },
+    { spelled: 'linked/../config', modes: { config: 0o755, target: 0o755, beside: 0o755 } },
+  ])(
+    'starts with the config directory configured as $spelled and changes only a directory it can confirm',
+    async ({ spelled, modes }) => {
       const root = temporaryDirectory();
-      const elsewhere = path.join(root, 'elsewhere');
-      const config = path.join(root, 'config');
-      mkdirSync(elsewhere);
-      chmodSync(elsewhere, 0o755);
-      symlinkSync(elsewhere, config);
+      const directories = {
+        config: path.join(root, 'config'),
+        target: path.join(root, 'elsewhere', 'target'),
+        beside: path.join(root, 'elsewhere', 'config'),
+      };
+      for (const directory of Object.values(directories)) {
+        mkdirSync(directory, { recursive: true });
+        chmodSync(directory, 0o755);
+      }
+      symlinkSync(directories.target, path.join(root, 'linked'));
       const layout = resolveDaemonLayout({
         platform: process.platform,
         env: {
           HOME: root,
-          STENDAR_LOCAL_RUNTIME_CONFIG_DIR: `${config}${suffix}`,
+          STENDAR_LOCAL_RUNTIME_CONFIG_DIR: `${root}/${spelled}`,
           STENDAR_LOCAL_RUNTIME_STATE_DIR: path.join(root, 'state'),
         },
       });
@@ -397,7 +407,14 @@ describe('locked user runtime', () => {
         expect(existsSync(layout.lockMarkerPath)).toBe(true);
       });
 
-      expect(statSync(elsewhere).mode & 0o777).toBe(0o755);
+      expect(
+        Object.fromEntries(
+          Object.entries(directories).map(([name, directory]) => [
+            name,
+            statSync(directory).mode & 0o777,
+          ]),
+        ),
+      ).toEqual(modes);
 
       await Effect.runPromise(Fiber.interrupt(fiber));
     },

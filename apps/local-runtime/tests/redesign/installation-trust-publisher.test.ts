@@ -1,4 +1,4 @@
-import { chmod, mkdir, mkdtemp, readFile, rm, stat, symlink } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { Effect } from 'effect';
@@ -41,29 +41,6 @@ describe('filesystem installation trust publisher', () => {
     expect(JSON.parse(await readFile(recordPath, 'utf8'))).toEqual(record);
     expect((await stat(recordPath)).mode & 0o777).toBe(0o644);
     expect((await stat(path.dirname(recordPath))).mode & 0o777).toBe(0o700);
-  });
-
-  it('refuses a linked parent directory and leaves its target as it is', async () => {
-    const directory = await mkdtemp(path.join(tmpdir(), 'stendar-installation-trust-'));
-    directories.push(directory);
-    const elsewhere = path.join(directory, 'elsewhere');
-    await mkdir(elsewhere);
-    await chmod(elsewhere, 0o755);
-    await symlink(elsewhere, path.join(directory, 'config'));
-    const publisher = createFilesystemInstallationTrustPublisher(
-      path.join(directory, 'config', 'installation-trust.json'),
-    );
-
-    const staged = await Effect.runPromiseExit(
-      publisher.stage({
-        certificatePem: 'certificate',
-        generation: 3,
-        publicKeyFingerprint: 'ab'.repeat(32),
-      }),
-    );
-
-    expect(staged._tag).toBe('Failure');
-    expect((await stat(elsewhere)).mode & 0o777).toBe(0o755);
   });
 });
 

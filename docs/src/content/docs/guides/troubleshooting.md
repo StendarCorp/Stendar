@@ -124,7 +124,7 @@ The run state comes from the record that `stendar setup`, `stendar daemon start`
 
 ## Causes and next steps
 
-Each table lists every cause that a part can report. The next step is the exact text that doctor prints. When the step needs a secret, doctor adds the secret text after it. In a connection step, doctor fills `<connection ID>` with the connection's ID. In a directory step, it fills `<directory>` with the directory's name, and its path when it is in your home directory.
+Each table lists every cause that a part can report. The next step is the exact text that doctor prints. When the step needs a secret, doctor adds the secret text after it. In a connection step, doctor fills `<connection ID>` with the connection's ID.
 
 ### Host
 
@@ -151,23 +151,6 @@ Each table lists every cause that a part can report. The next step is the exact 
 | `keep_alive_unverified`     | No           | Run `wsl --version` in Windows. If WSL is older than 2.5.4, run `wsl --update`, then `wsl --shutdown`, because older versions ignore `instanceIdleTimeout`.                                                                                                           | No             |
 
 A trust record that does not exist yet needs no action, because the run state gives the step. The keep-alive setting keeps every WSL distribution running until `wsl --shutdown` or a Windows restart. Without it, WSL can shut down an idle distribution, and the daemon with it. WSL does not promise that a running daemon keeps the distribution from going idle. The setting needs WSL 2.5.4 or later, and older versions ignore it. When `.wslconfig` has the setting, doctor runs `wsl.exe --version` from the `C:` drive through WSL interop to check the version. It reports `keep_alive_set` only for 2.5.4 or later, `keep_alive_unsupported` with the version in `subjectLabel` for an older one, and `keep_alive_unverified` when it cannot read the version.
-
-### Directories
-
-| Cause                           | Needs action | Next step                                                                                                                                                                                                                                                                                                                                                | Needs a secret |
-| ------------------------------- | ------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------- |
-| `directory_open`                | Yes          | Run `chmod 700` on this directory: `<directory>`. The daemon also closes it to other accounts each time it starts.                                                                                                                                                                                                                                       | No             |
-| `service_directory_open`        | Yes          | Run `sudo stendar daemon stop`, replace any directory that doctor says to replace, then run `sudo stendar daemon start`. When the service starts, it closes this directory to other accounts: `<directory>`.                                                                                                                                             | No             |
-| `directory_unsupported`         | Yes          | Stendar cannot close this to other accounts, because it is not a directory that your account owns: `<directory>`. Run `stendar daemon stop`, put a directory that your account owns in its place, move into it what Stendar keeps there, then run `stendar daemon start`. If another account runs Stendar, run `stendar doctor` as that account instead. | No             |
-| `service_directory_unsupported` | Yes          | Stendar cannot close this to other accounts, because it is not a directory that the `stendar` account owns: `<directory>`. Run `sudo stendar daemon stop`, put a directory that the `stendar` account owns in its place, move into it what Stendar keeps there, then run `sudo stendar daemon start`.                                                    | No             |
-| `directory_unverified`          | No           | Doctor could not check this directory: `<directory>`. Run `stendar doctor` as the account that runs Stendar.                                                                                                                                                                                                                                             | No             |
-| `service_directory_unverified`  | No           | Doctor could not check this directory: `<directory>`. Run `sudo stendar doctor`. If it still cannot, run `sudo stendar install --system` again, which checks the `stendar` account and the `stendar-clients` group.                                                                                                                                      | No             |
-
-Only the account that runs Stendar needs its directories, but restoring a backup can leave them open to every account on the computer. Doctor checks the state, config, agent credentials, audit export and socket directories, and reports a `directory` part for each one that needs a look. It reports none for a directory that is missing or already closed. On the system service profile, members of `stendar-clients` may open the socket directory, so that access alone is not reported.
-
-`directory_unsupported` and `service_directory_unsupported` mean that a link, a file or another account's directory is in the place of one of Stendar's own. The `state` says which: `link`, `not_a_directory` or `other_owner`. When it starts, the daemon does not change who can open such an entry. An open directory never stops the daemon from starting.
-
-`directory_unverified` can also mean that `STENDAR_LOCAL_RUNTIME_STATE_DIR` or `STENDAR_LOCAL_RUNTIME_CONFIG_DIR` goes through a link and then `..`. Set the variable to the path that the link leads to.
 
 ### Install profile
 

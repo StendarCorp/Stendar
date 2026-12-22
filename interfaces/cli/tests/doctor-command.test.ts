@@ -1,13 +1,12 @@
 import { createHash, generateKeyPairSync, sign, X509Certificate } from 'node:crypto';
 import {
   chmodSync,
-  lchownSync,
+  chownSync,
   mkdirSync,
   mkdtempSync,
   openSync,
   readdirSync,
   readFileSync,
-  renameSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -467,132 +466,105 @@ describe('stendar doctor directory check', () => {
     };
   };
 
-  const openDirectories = (directories: readonly string[], mode: number): void => {
+  const openDirectories = (...directories: readonly string[]): void => {
     for (const directory of directories) {
       mkdirSync(directory, { recursive: true });
-      chmodSync(directory, mode);
+      chmodSync(directory, 0o755);
     }
   };
 
-  it('names each Stendar directory in the home directory that other accounts can open, with the step to close it', async () => {
+  const open = (named: string) => ({
+    kind: 'directory',
+    state: 'open',
+    cause: 'directory_open',
+    subjectLabel: named,
+    needsAction: true,
+    step: `Run \`stendar daemon stop\`, then \`stendar daemon start\`. When the daemon starts, it closes this directory to other accounts: \`${named}\`.`,
+  });
+
+  const unconfirmedConfig = {
+    kind: 'directory',
+    state: 'unconfirmed',
+    cause: 'directory_unconfirmed',
+    subjectLabel: 'config directory',
+    needsAction: false,
+    step: 'Doctor could not confirm that the account that runs Stendar owns this directory: `config directory`. Run `stendar doctor` as that account, or with `sudo` on a system install. If doctor still says this, check yourself who can open the directory.',
+  };
+
+  it('names each Stendar directory that other accounts can open, with the step that closes it and no path', async () => {
     const root = mkdtempSync(path.join(tmpdir(), 'stendar-cli-doctor-open-'));
     roots.push(root);
     const config = path.join(root, '.config', 'stendar-dev');
     const state = path.join(root, '.local', 'state', 'stendar-dev');
     openDirectories(
-      [
-        config,
-        path.join(config, 'agent-credentials'),
-        state,
-        path.join(state, 'audit-exports'),
-        path.join(state, 'ipc'),
-      ],
-      0o755,
+      config,
+      path.join(config, 'agent-credentials'),
+      state,
+      path.join(state, 'audit-exports'),
+      path.join(state, 'ipc'),
     );
 
     const { said, parts } = await directoryParts({ HOME: root });
 
-    const step = (named: string) =>
-      `Run \`chmod 700\` on this directory: \`${named}\`. The daemon also closes it to other accounts each time it starts.`;
     expect(parts).toEqual(
       [
-        'state directory (~/.local/state/stendar-dev)',
-        'config directory (~/.config/stendar-dev)',
-        'agent credentials directory (~/.config/stendar-dev/agent-credentials)',
-        'audit export directory (~/.local/state/stendar-dev/audit-exports)',
-        'socket directory (~/.local/state/stendar-dev/ipc)',
-      ].map((named) => ({
-        kind: 'directory',
-        state: 'open',
-        cause: 'directory_open',
-        subjectLabel: named,
-        needsAction: true,
-        step: step(named),
-      })),
+        'state directory',
+        'audit export directory',
+        'socket directory',
+        'config directory',
+        'agent credentials directory',
+      ].map(open),
     );
-    expect(said).not.toContain(root);
+    expect(said).not.toContain('stendar-dev');
   });
 
-  it('names a directory outside the home directory without its path', async () => {
+  it('says that it could not confirm a linked config directory, and does not say that a start closes it', async () => {
     const installed = installation();
-    openDirectories([path.join(installed.root, 'config')], 0o710);
+    const elsewhere = path.join(installed.root, 'elsewhere');
+    openDirectories(elsewhere, path.join(elsewhere, 'agent-credentials'));
+    symlinkSync(elsewhere, path.join(installed.root, 'config'));
 
-    const { said, parts } = await directoryParts(installed.env);
-
-    expect(parts).toMatchObject([{ cause: 'directory_open', subjectLabel: 'config directory' }]);
-    expect(said).not.toContain(installed.root);
+    expect((await directoryParts(installed.env)).parts).toEqual([unconfirmedConfig]);
   });
 
-  it('names a directory without its path when the configured path does not show where it is', async () => {
-    const root = mkdtempSync(path.join(tmpdir(), 'stendar-cli-doctor-named-'));
-    roots.push(root);
-    const home = path.join(root, 'home');
-    openDirectories([home, path.join(root, 'elsewhere')], 0o755);
-
-    const { said, parts } = await directoryParts({
-      HOME: home,
-      STENDAR_LOCAL_RUNTIME_CONFIG_DIR: `${home}/../elsewhere`,
-    });
-
-    expect(parts).toMatchObject([{ cause: 'directory_open', subjectLabel: 'config directory' }]);
-    expect(said).not.toContain('elsewhere');
-  });
-
-  const replaceStep = (named: string) =>
-    `Stendar cannot close this to other accounts, because it is not a directory that your account owns: \`${named}\`. Run \`stendar daemon stop\`, put a directory that your account owns in its place, move into it what Stendar keeps there, then run \`stendar daemon start\`. If another account runs Stendar, run \`stendar doctor\` as that account instead.`;
-
-  it.each(['', '/'])(
-    'says how to replace a linked config directory configured with the ending "%s"',
-    async (suffix) => {
+  it.each([
+    { spelled: 'config/../config', causes: ['directory_open'] },
+    { spelled: 'linked/../config', causes: ['directory_unconfirmed'] },
+  ])(
+    'reports $causes for an open config directory configured as $spelled',
+    async ({ spelled, causes }) => {
       const installed = installation();
       const elsewhere = path.join(installed.root, 'elsewhere');
-      const config = path.join(installed.root, 'config');
-      openDirectories([elsewhere, path.join(elsewhere, 'agent-credentials')], 0o755);
-      symlinkSync(elsewhere, config);
+      openDirectories(
+        path.join(installed.root, 'config'),
+        path.join(elsewhere, 'target'),
+        path.join(elsewhere, 'config'),
+      );
+      symlinkSync(path.join(elsewhere, 'target'), path.join(installed.root, 'linked'));
 
       const { parts } = await directoryParts({
         ...installed.env,
-        STENDAR_LOCAL_RUNTIME_CONFIG_DIR: `${config}${suffix}`,
+        STENDAR_LOCAL_RUNTIME_CONFIG_DIR: `${installed.root}/${spelled}`,
       });
 
-      expect(parts).toEqual([
-        {
-          kind: 'directory',
-          state: 'link',
-          cause: 'directory_unsupported',
-          subjectLabel: 'config directory',
-          needsAction: true,
-          step: replaceStep('config directory'),
-        },
-      ]);
+      expect(parts.map(({ cause }) => cause)).toEqual(causes);
     },
   );
 
-  it('says that the config path is not a directory, beside the profile record it cannot read', async () => {
-    const installed = installation();
-    writeFileSync(path.join(installed.root, 'config'), '');
+  it('checks the config directory when it cannot read the profile record there', async () => {
+    const opened = installation();
+    openDirectories(path.join(opened.root, 'config'));
+    writeFileSync(path.join(opened.root, 'config', 'install-profile.json'), '{');
+    const replaced = installation();
+    writeFileSync(path.join(replaced.root, 'config'), '');
 
-    const { out } = await run(['doctor'], { env: installed.env, host: host() });
-    const parts = partsOf(envelopeOf(out).result);
-
-    expect(parts.filter((part) => part.kind === 'directory')).toEqual([
-      {
-        kind: 'directory',
-        state: 'not_a_directory',
-        cause: 'directory_unsupported',
-        subjectLabel: 'config directory',
-        needsAction: true,
-        step: replaceStep('config directory'),
-      },
-    ]);
-    expect(parts.find((part) => part.kind === 'layout')).toMatchObject({
-      cause: 'profile_record_unreadable',
-    });
+    expect((await directoryParts(opened.env)).parts).toEqual([open('config directory')]);
+    expect((await directoryParts(replaced.env)).parts).toEqual([unconfirmedConfig]);
   });
 
   it('reports nothing for directories that only their owner can open', async () => {
     const installed = installation();
-    openDirectories([path.join(installed.root, 'config'), installed.stateDirectory], 0o700);
+    mkdirSync(path.join(installed.root, 'config'), { mode: 0o700 });
 
     expect((await directoryParts(installed.env)).parts).toEqual([]);
   });
@@ -886,113 +858,38 @@ describe('stendar doctor install profile', () => {
     ]);
   });
 
-  describe('service directories', () => {
-    const thisUid = process.getuid?.() ?? -1;
-    const thisGid = process.getegid?.() ?? -1;
-    const serviceUid = thisUid === 0 ? 991 : thisUid;
-
-    const serviceDirectoryParts = async (input: {
-      readonly socketMode: number;
-      readonly clientGid: number;
-      readonly serviceUid: number | 'missing';
-      readonly linkedConfig?: boolean;
-    }) => {
+  it.each([
+    { account: 'the owner', causes: ['service_directory_open'] },
+    { account: 'missing', causes: ['directory_unconfirmed', 'directory_unconfirmed'] },
+    { account: 'the superuser', causes: ['directory_unconfirmed', 'directory_unconfirmed'] },
+  ])(
+    'reports $causes for an open service state directory when the service account is $account',
+    async ({ account, causes }) => {
       const service = systemHost('active', { openServiceFiles: true });
-      const runtimeDirectory = path.join(path.dirname(service.paths.stateDirectory), 'run-stendar');
-      mkdirSync(runtimeDirectory);
-      chmodSync(runtimeDirectory, input.socketMode);
-      if (input.linkedConfig === true) {
-        renameSync(service.paths.configDirectory, `${service.paths.configDirectory}-moved`);
-        symlinkSync(`${service.paths.configDirectory}-moved`, service.paths.configDirectory);
+      const thisUid = process.getuid?.() ?? -1;
+      const ownerUid = thisUid === 0 ? 991 : thisUid;
+      for (const directory of [service.paths.stateDirectory, service.paths.configDirectory]) {
+        chownSync(directory, ownerUid, process.getgid?.() ?? -1);
       }
-      for (const directory of [
-        runtimeDirectory,
-        service.paths.stateDirectory,
-        service.paths.configDirectory,
-      ]) {
-        lchownSync(directory, serviceUid, thisGid);
-      }
+
       const parts = await partsFor({
         systemHost: {
           ...service,
-          paths: { ...service.paths, socketPath: path.join(runtimeDirectory, 'runtime.sock') },
-          run: async (command, args) => {
-            const line = [command, ...args].join(' ');
-            if (line === 'getent passwd stendar' && input.serviceUid !== 'missing') {
-              return {
-                code: 0,
-                stdout: `stendar:x:${String(input.serviceUid)}:991::/var/lib/stendar:/usr/sbin/nologin\n`,
-              };
-            }
-            return line === 'getent group stendar-clients'
-              ? { code: 0, stdout: `stendar-clients:x:${String(input.clientGid)}:\n` }
-              : service.run(command, args);
-          },
+          run: async (command, args) =>
+            [command, ...args].join(' ') === 'getent passwd stendar' && account !== 'missing'
+              ? {
+                  code: 0,
+                  stdout: `stendar:x:${String(account === 'the superuser' ? 0 : ownerUid)}:991::/var/lib/stendar:/usr/sbin/nologin\n`,
+                }
+              : service.run(command, args),
         },
       });
-      return parts.filter((part) => part.kind === 'directory');
-    };
-    const open = (named: string) => ({
-      kind: 'directory',
-      state: 'open',
-      cause: 'service_directory_open',
-      subjectLabel: named,
-      needsAction: true,
-      step: `Run \`sudo stendar daemon stop\`, replace any directory that doctor says to replace, then run \`sudo stendar daemon start\`. When the service starts, it closes this directory to other accounts: \`${named}\`.`,
-    });
 
-    it.each([
-      { socketMode: 0o750, clientGid: thisGid, named: ['state directory'] },
-      { socketMode: 0o755, clientGid: thisGid, named: ['state directory', 'socket directory'] },
-      { socketMode: 0o750, clientGid: thisGid + 1, named: ['state directory', 'socket directory'] },
-    ])(
-      'names $named for socket mode $socketMode and client group $clientGid',
-      async ({ socketMode, clientGid, named }) => {
-        expect(await serviceDirectoryParts({ socketMode, clientGid, serviceUid })).toEqual(
-          named.map(open),
-        );
-      },
-    );
-
-    it('asks to replace a linked directory before the restart that closes an open one', async () => {
-      const parts = await serviceDirectoryParts({
-        socketMode: 0o750,
-        clientGid: thisGid,
-        serviceUid,
-        linkedConfig: true,
-      });
-
-      expect(parts).toEqual([
-        open('state directory'),
-        {
-          kind: 'directory',
-          state: 'link',
-          cause: 'service_directory_unsupported',
-          subjectLabel: 'config directory',
-          needsAction: true,
-          step: 'Stendar cannot close this to other accounts, because it is not a directory that the `stendar` account owns: `config directory`. Run `sudo stendar daemon stop`, put a directory that the `stendar` account owns in its place, move into it what Stendar keeps there, then run `sudo stendar daemon start`.',
-        },
-      ]);
-    });
-
-    it.each(['missing', 0] as const)(
-      'says it could not check them when the service account is %s',
-      async (uid) => {
-        const parts = await serviceDirectoryParts({
-          socketMode: 0o755,
-          clientGid: thisGid,
-          serviceUid: uid,
-        });
-
-        expect(parts.map(({ cause, needsAction }) => ({ cause, needsAction }))).toEqual(
-          ['state', 'config', 'socket'].map(() => ({
-            cause: 'service_directory_unverified',
-            needsAction: false,
-          })),
-        );
-      },
-    );
-  });
+      expect(parts.filter(({ kind }) => kind === 'directory').map(({ cause }) => cause)).toEqual(
+        causes,
+      );
+    },
+  );
 
   it.each([
     [true, 'unattended_tpm2'],

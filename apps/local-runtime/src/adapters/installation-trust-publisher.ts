@@ -1,4 +1,3 @@
-import type { Stats } from 'node:fs';
 import { chmod, lstat } from 'node:fs/promises';
 import path from 'node:path';
 import { createInstallationTrustRecordReader } from '@stendar/client-protocol/installation';
@@ -16,22 +15,16 @@ const unavailable = (cause: unknown): ResourceUnavailable =>
     cause,
   });
 
-const requireOwnDirectory = async (directoryPath: string): Promise<Stats> => {
+const verifyProtectedParent = async (trustRecordPath: string): Promise<void> => {
+  const directoryPath = path.dirname(trustRecordPath);
+  await chmod(directoryPath, 0o700);
   const metadata = await lstat(directoryPath);
   if (
     !metadata.isDirectory() ||
-    (typeof process.getuid === 'function' && metadata.uid !== process.getuid())
+    metadata.isSymbolicLink() ||
+    (typeof process.getuid === 'function' && metadata.uid !== process.getuid()) ||
+    (metadata.mode & 0o777) !== 0o700
   ) {
-    throw new Error('installation trust parent directory is not owner-protected');
-  }
-  return metadata;
-};
-
-const verifyProtectedParent = async (trustRecordPath: string): Promise<void> => {
-  const directoryPath = path.dirname(trustRecordPath);
-  await requireOwnDirectory(directoryPath);
-  await chmod(directoryPath, 0o700);
-  if (((await requireOwnDirectory(directoryPath)).mode & 0o777) !== 0o700) {
     throw new Error('installation trust parent directory is not owner-protected');
   }
 };

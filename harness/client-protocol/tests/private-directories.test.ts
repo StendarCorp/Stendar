@@ -10,12 +10,7 @@ import {
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import {
-  closePrivateDirectories,
-  inspectPrivateDirectories,
-  installationAccounts,
-  type InstallationAccounts,
-} from '../src/installation.js';
+import { closePrivateDirectories, inspectPrivateDirectories } from '../src/installation.js';
 
 const roots: string[] = [];
 
@@ -23,196 +18,202 @@ afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 
-const layoutUnder = (profile: 'same-user' | 'system') => {
+const temporaryRoot = (): string => {
   const root = mkdtempSync(path.join(tmpdir(), 'stendar-private-directories-'));
   roots.push(root);
-  return {
-    profile,
-    stateDirectory: path.join(root, 'state'),
-    configDirectory: path.join(root, 'config'),
-    socketPath: path.join(root, 'run', 'runtime.sock'),
-  };
+  return root;
 };
 
-type Layout = ReturnType<typeof layoutUnder>;
+const layoutOf = (stateDirectory: string, configDirectory: string) => ({
+  profile: 'same-user' as const,
+  stateDirectory,
+  configDirectory,
+  socketPath: path.join(stateDirectory, 'ipc', 'runtime.sock'),
+});
 
-const madeWithMode = (directory: string, mode: number): string => {
-  mkdirSync(directory);
-  chmodSync(directory, mode);
+const made = (directory: string): string => {
+  mkdirSync(directory, { recursive: true });
+  chmodSync(directory, 0o755);
   return directory;
 };
 
-const modeOf = (directory: string): number => statSync(directory).mode & 0o777;
+const madeInstallation = (root: string) => {
+  const state = made(path.join(root, 'state'));
+  const config = made(path.join(root, 'config'));
+  return {
+    state,
+    config,
+    credentials: made(path.join(config, 'agent-credentials')),
+    exports: made(path.join(state, 'audit-exports')),
+    socket: made(path.join(state, 'ipc')),
+  };
+};
 
-const thisUid = process.getuid?.() ?? -1;
-const thisGid = process.getegid?.() ?? -1;
-const thisAccount: InstallationAccounts = { ownerUid: thisUid, clientGid: thisGid };
-
-const inspectionsOf = (layout: Layout, accounts: InstallationAccounts = thisAccount) =>
+const modesOf = (directories: Readonly<Record<string, string>>) =>
   Object.fromEntries(
-    inspectPrivateDirectories(layout, accounts).map(({ name, inspection }) => [name, inspection]),
+    Object.entries(directories).map(([name, directory]) => [
+      name,
+      (statSync(directory).mode & 0o777).toString(8),
+    ]),
   );
 
-const missing = { kind: 'missing' };
+const thisUid = process.getuid?.();
 
 describe('the directories Stendar keeps private', () => {
-  it('closes only what inspection reports as open, and leaves the rest as it is', () => {
-    const layout = layoutUnder('same-user');
-    madeWithMode(layout.stateDirectory, 0o755);
-    const elsewhere = madeWithMode(path.join(path.dirname(layout.stateDirectory), 'shared'), 0o755);
-    const credentials = madeWithMode(path.join(elsewhere, 'agent-credentials'), 0o755);
-    symlinkSync(elsewhere, layout.configDirectory);
-    writeFileSync(path.join(layout.stateDirectory, 'audit-exports'), '', { mode: 0o644 });
+  it('closes each one that other accounts can open, once', () => {
+    const root = temporaryRoot();
+    const directories = madeInstallation(root);
+    const layout = layoutOf(directories.state, directories.config);
 
-    expect(inspectionsOf(layout)).toEqual({
-      state: { kind: 'open' },
-      config: { kind: 'unsupported', reason: 'link' },
-      'agent-credentials': { kind: 'unsupported', reason: 'unsupported-enclosing-directory' },
-      'audit-exports': { kind: 'unsupported', reason: 'not-a-directory' },
-      socket: missing,
-    });
-    expect(closePrivateDirectories(layout, thisAccount)).toEqual([
-      { kind: 'closed', name: 'state' },
-      { kind: 'left', name: 'config', reason: 'link' },
-      { kind: 'left', name: 'agent-credentials', reason: 'unsupported-enclosing-directory' },
-      { kind: 'left', name: 'audit-exports', reason: 'not-a-directory' },
-    ]);
-    expect([layout.stateDirectory, elsewhere, credentials].map(modeOf)).toEqual([
-      0o700, 0o755, 0o755,
-    ]);
-    expect(inspectionsOf(layout).state).toEqual({ kind: 'closed' });
-  });
-
-  it.each([
-    [{ ownerUid: thisUid + 1, clientGid: thisGid }, 'unsupported', 'other-owner'],
-    [{ ownerUid: undefined, clientGid: undefined }, 'unverified', 'owner-unknown'],
-  ] as const)('leaves a state directory as it is for %o', (accounts, kind, reason) => {
-    const layout = layoutUnder('same-user');
-    madeWithMode(layout.stateDirectory, 0o755);
-    madeWithMode(path.join(layout.stateDirectory, 'audit-exports'), 0o755);
-
-    expect(closePrivateDirectories(layout, accounts)).toEqual([
-      { kind: 'left', name: 'state', reason },
-      { kind: 'left', name: 'audit-exports', reason: 'unsupported-enclosing-directory' },
-    ]);
-    expect(inspectionsOf(layout, accounts).state).toEqual({ kind, reason });
-    expect(modeOf(layout.stateDirectory)).toBe(0o755);
-    expect(modeOf(path.join(layout.stateDirectory, 'audit-exports'))).toBe(0o755);
-  });
-
-  it.each([
-    { group: 'the client group', clientGid: thisGid, found: 'open', left: 0o750 },
-    { group: 'another group', clientGid: thisGid + 1, found: 'open', left: 0o700 },
-    { group: 'a group it cannot tell', clientGid: undefined, found: 'unverified', left: 0o775 },
-  ])(
-    'leaves the service socket directory of $group at mode $left',
-    ({ clientGid, found, left }) => {
-      const layout = layoutUnder('system');
-      const socketDirectory = madeWithMode(path.dirname(layout.socketPath), 0o775);
-      const accounts = { ownerUid: thisUid, clientGid };
-
-      expect(inspectionsOf(layout, accounts).socket).toMatchObject({ kind: found });
-      closePrivateDirectories(layout, accounts);
-
-      expect(modeOf(socketDirectory)).toBe(left);
-    },
-  );
-
-  it('names a directory once when state and config share it', () => {
-    const layout = layoutUnder('same-user');
-    madeWithMode(layout.stateDirectory, 0o755);
-    madeWithMode(path.join(layout.stateDirectory, 'agent-credentials'), 0o755);
-
-    expect(
-      closePrivateDirectories({ ...layout, configDirectory: layout.stateDirectory }, thisAccount),
-    ).toEqual([
-      { kind: 'closed', name: 'state' },
-      { kind: 'closed', name: 'agent-credentials' },
-    ]);
-  });
-
-  it('names a directory once when two paths lead to it', () => {
-    const layout = layoutUnder('same-user');
-    madeWithMode(layout.stateDirectory, 0o755);
-    const alias = `${path.dirname(layout.stateDirectory)}-alias`;
-    symlinkSync(path.dirname(layout.stateDirectory), alias);
-    roots.push(alias);
-
-    const inspected = inspectPrivateDirectories(
-      { ...layout, configDirectory: path.join(alias, 'state') },
-      thisAccount,
+    expect(closePrivateDirectories(layout)).toEqual(
+      ['state', 'audit-exports', 'socket', 'config', 'agent-credentials'].map((name) => ({
+        name,
+        outcome: 'closed',
+      })),
     );
-
-    expect(
-      inspected.filter(({ inspection }) => inspection.kind === 'open').map(({ name }) => name),
-    ).toEqual(['state']);
+    expect(new Set(Object.values(modesOf(directories)))).toEqual(new Set(['700']));
+    expect(closePrivateDirectories(layout)).toEqual([]);
   });
 
-  it.each(['by the same path', 'by another path'])(
-    'leaves a config directory as it is when it is reached %s inside a state directory Stendar cannot close',
-    (reached) => {
-      const layout = layoutUnder('same-user');
-      const root = path.dirname(layout.stateDirectory);
-      const target = madeWithMode(path.join(root, 'target'), 0o755);
-      const config = madeWithMode(path.join(target, 'config'), 0o755);
-      symlinkSync(target, layout.stateDirectory);
-      const alias = `${root}-alias`;
-      symlinkSync(root, alias);
-      roots.push(alias);
-      const configDirectory = path.join(
-        reached === 'by the same path' ? root : alias,
-        'state',
-        'config',
-      );
+  it('closes a shared state and config directory, and what both hold, once', () => {
+    const root = made(path.join(temporaryRoot(), 'shared'));
+    made(path.join(root, 'agent-credentials'));
+    made(path.join(root, 'audit-exports'));
 
-      expect(closePrivateDirectories({ ...layout, configDirectory }, thisAccount)).toEqual([
-        { kind: 'left', name: 'state', reason: 'link' },
-        { kind: 'left', name: 'config', reason: 'unsupported-enclosing-directory' },
-      ]);
-      expect(modeOf(config)).toBe(0o755);
-    },
-  );
-
-  it.each(['/', '//', '/.', '/./'])(
-    'finds the link itself when the configured path ends in "%s"',
-    (ending) => {
-      const layout = layoutUnder('same-user');
-      const elsewhere = madeWithMode(`${layout.configDirectory}-elsewhere`, 0o755);
-      symlinkSync(elsewhere, layout.configDirectory);
-      const spelled = { ...layout, configDirectory: `${layout.configDirectory}${ending}` };
-
-      expect(inspectionsOf(spelled).config).toEqual({ kind: 'unsupported', reason: 'link' });
-      closePrivateDirectories(spelled, thisAccount);
-      expect(modeOf(elsewhere)).toBe(0o755);
-    },
-  );
-
-  it('leaves an agent credentials directory as it is when the config path leads somewhere else', () => {
-    const layout = layoutUnder('same-user');
-    const root = path.dirname(layout.stateDirectory);
-    const far = madeWithMode(path.join(root, 'far'), 0o755);
-    madeWithMode(path.join(far, 'inner'), 0o755);
-    const config = madeWithMode(path.join(far, 'config'), 0o755);
-    const named = madeWithMode(path.join(root, 'config'), 0o755);
-    const credentials = madeWithMode(path.join(named, 'agent-credentials'), 0o755);
-    symlinkSync(path.join(far, 'inner'), path.join(root, 'link'));
-    const configDirectory = `${root}/link/../config`;
-
-    expect(closePrivateDirectories({ ...layout, configDirectory }, thisAccount)).toEqual([
-      { kind: 'closed', name: 'config' },
-      { kind: 'left', name: 'agent-credentials', reason: 'outside-its-directory' },
+    expect(closePrivateDirectories(layoutOf(root, root)).map(({ name }) => name)).toEqual([
+      'state',
+      'agent-credentials',
+      'audit-exports',
     ]);
-    expect([config, named, credentials].map(modeOf)).toEqual([0o700, 0o755, 0o755]);
   });
 
-  it('takes no account for the system service when it is the superuser', () => {
-    const superuser = { uid: 0, gid: 990 };
+  it('leaves the socket directory of the system service to the service manager', () => {
+    const root = temporaryRoot();
+    const socket = made(path.join(root, 'run'));
+    const layout = {
+      ...layoutOf(path.join(root, 'state'), path.join(root, 'config')),
+      profile: 'system' as const,
+      socketPath: path.join(socket, 'runtime.sock'),
+    };
 
-    expect(installationAccounts('system', superuser).ownerUid).toBeUndefined();
-    expect(installationAccounts('same-user', superuser).ownerUid).toBe(0);
-    expect(installationAccounts('system', { uid: 991, gid: 990 })).toEqual({
-      ownerUid: 991,
-      clientGid: 990,
-    });
+    expect(closePrivateDirectories(layout)).toEqual([]);
+    expect(modesOf({ socket })).toEqual({ socket: '755' });
   });
+
+  it('confirms no directory of an account other than the one that runs Stendar', () => {
+    const { state, config } = madeInstallation(temporaryRoot());
+
+    for (const ownerUid of [(thisUid ?? 0) + 1, undefined]) {
+      expect(inspectPrivateDirectories(layoutOf(state, config), ownerUid)).toEqual([
+        { name: 'state', access: 'unconfirmed' },
+        { name: 'config', access: 'unconfirmed' },
+      ]);
+    }
+  });
+
+  it.each([
+    { spelled: 'plainly', config: (root: string) => `${root}/config`, outcome: 'closed' },
+    {
+      spelled: 'with a "/" at its end',
+      config: (root: string) => `${root}/config/`,
+      outcome: 'closed',
+    },
+    {
+      spelled: 'with "//" and "/."',
+      config: (root: string) => `${root}//config/.`,
+      outcome: 'closed',
+    },
+    {
+      spelled: 'with a ".." that stays',
+      config: (root: string) => `${root}/config/../config`,
+      outcome: 'closed',
+    },
+    {
+      spelled: 'through a linked parent',
+      config: (root: string) => `${root}/alias/config`,
+      outcome: 'closed',
+    },
+    { spelled: 'as a link', config: (root: string) => `${root}/linked`, outcome: 'left' },
+    { spelled: 'as a link and "/"', config: (root: string) => `${root}/linked/`, outcome: 'left' },
+    {
+      spelled: 'as a link and "/."',
+      config: (root: string) => `${root}/linked/.`,
+      outcome: 'left',
+    },
+    {
+      spelled: 'through a link and ".."',
+      config: (root: string) => `${root}/away/../config`,
+      outcome: 'left',
+    },
+    { spelled: 'as a file', config: (root: string) => `${root}/file`, outcome: 'left' },
+  ])(
+    'finds the config directory configured $spelled and it is $outcome, at start and in doctor alike',
+    ({ config, outcome }) => {
+      const root = temporaryRoot();
+      const { state, ...inConfig } = madeInstallation(root);
+      const other = madeInstallation(made(path.join(root, 'other')));
+      made(path.join(root, 'other', 'inner'));
+      symlinkSync(root, path.join(root, 'alias'));
+      symlinkSync(other.config, path.join(root, 'linked'));
+      symlinkSync(path.join(root, 'other', 'inner'), path.join(root, 'away'));
+      writeFileSync(path.join(root, 'file'), '', { mode: 0o644 });
+      const layout = layoutOf(state, config(root));
+      const configOf = <Entry extends { readonly name: string }>(entries: readonly Entry[]) =>
+        entries.filter(({ name }) => name === 'config' || name === 'agent-credentials');
+
+      const inspection = configOf(inspectPrivateDirectories(layout, thisUid));
+      const closing = configOf(closePrivateDirectories(layout));
+
+      expect(closing).toEqual(
+        outcome === 'closed'
+          ? [
+              { name: 'config', outcome },
+              { name: 'agent-credentials', outcome },
+            ]
+          : [{ name: 'config', outcome }],
+      );
+      expect(inspection).toEqual(
+        closing.map(({ name }) => ({
+          name,
+          access: outcome === 'closed' ? 'open' : 'unconfirmed',
+        })),
+      );
+      expect(new Set(Object.values(modesOf(other)))).toEqual(new Set(['755']));
+      expect(modesOf({ config: inConfig.config, credentials: inConfig.credentials })).toEqual(
+        outcome === 'closed'
+          ? { config: '700', credentials: '700' }
+          : { config: '755', credentials: '755' },
+      );
+    },
+  );
+
+  it.each([
+    {
+      inside: 'state',
+      layout: (root: string) => layoutOf(`${root}/linked`, `${root}/linked/config`),
+    },
+    {
+      inside: 'config',
+      layout: (root: string) => layoutOf(`${root}/linked/state`, `${root}/linked`),
+    },
+  ])(
+    'judges a directory by itself when it is kept inside the linked $inside directory',
+    ({ inside, layout }) => {
+      const root = temporaryRoot();
+      const target = made(path.join(root, 'target'));
+      const { state, config } = madeInstallation(target);
+      symlinkSync(target, path.join(root, 'linked'));
+      const kept =
+        inside === 'state' ? { name: 'config', at: config } : { name: 'state', at: state };
+
+      const inspection = inspectPrivateDirectories(layout(root), thisUid);
+      const closing = closePrivateDirectories(layout(root));
+
+      expect(inspection).toContainEqual({ name: inside, access: 'unconfirmed' });
+      expect(inspection).toContainEqual({ name: kept.name, access: 'open' });
+      expect(closing).toContainEqual({ name: inside, outcome: 'left' });
+      expect(closing).toContainEqual({ name: kept.name, outcome: 'closed' });
+      expect(modesOf({ target, kept: kept.at })).toEqual({ target: '755', kept: '700' });
+    },
+  );
 });

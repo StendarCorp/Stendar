@@ -53,7 +53,6 @@ import {
   type ClientProtocolClient,
   type ClientProtocolCredential,
 } from './index.js';
-import { isServiceUid } from './private-directories.js';
 
 export {
   CredentialFileReasonSchema,
@@ -65,17 +64,6 @@ export {
 } from './agent-credential-files.js';
 
 export { callRecordPath, clearCallRecord, previousCallRecordPath } from './call-record-file.js';
-
-export {
-  closePrivateDirectories,
-  inspectPrivateDirectories,
-  installationAccounts,
-  isServiceUid,
-  type InspectedDirectory,
-  type InstallationAccounts,
-  type PrivateDirectoryName,
-  type UnsupportedDirectory,
-} from './private-directories.js';
 
 export {
   clearDaemonLog,
@@ -197,7 +185,7 @@ export const requireSystemEndpointOwner = (input: {
       endpointEntryTypes[kind](facts) && facts.uid === serviceUid && (facts.mode & 0o002) === 0
     );
   };
-  if (!isServiceUid(serviceUid)) throw new SystemEndpointUntrusted(input.socketPath);
+  if (serviceUid === 0) throw new SystemEndpointUntrusted(input.socketPath);
   for (const [entry, kind] of [
     [dirname(input.socketPath), 'directory'],
     [input.socketPath, 'socket'],
@@ -794,7 +782,7 @@ export const systemRuntimeLocked = (
     const serviceUid = lstatSync(input.serviceDirectory ?? SYSTEM_INSTALLATION.stateDirectory).uid;
     const marker = lstatSync(input.markerPath ?? SYSTEM_INSTALLATION.lockMarkerPath);
     return (
-      isServiceUid(serviceUid, input.superuser) &&
+      serviceUid !== (input.superuser ?? 0) &&
       marker.isFile() &&
       marker.uid === serviceUid &&
       (marker.mode & 0o002) === 0

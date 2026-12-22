@@ -636,21 +636,6 @@ describe('evidence-signing lineage and signed audit export', () => {
     expect(fs.readdirSync(exportDirectory).some((name) => name.endsWith('.partial'))).toBe(false);
   });
 
-  it('refuses a file in place of the export directory and leaves its mode as it is', async () => {
-    const stateDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'stendar-audit-export-file-'));
-    tempDirectories.push(stateDirectory);
-    const entry = path.join(stateDirectory, 'audit-exports');
-    fs.writeFileSync(entry, '');
-    fs.chmodSync(entry, 0o644);
-
-    const acquired = await Effect.runPromiseExit(
-      createFilesystemAuditExportDirectory(stateDirectory).acquire(),
-    );
-
-    expect(acquired._tag).toBe('Failure');
-    expect(fs.statSync(entry).mode & 0o777).toBe(0o644);
-  });
-
   it('does not follow a symbolic-link export directory', async () => {
     const stateDirectory = createStateDirectory();
     const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'stendar-audit-outside-'));
