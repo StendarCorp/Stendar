@@ -12,6 +12,7 @@ import {
   type ConsentScreens,
   type ConsentTerminal,
 } from '../src/integration/consent-prompt.js';
+import { matching } from '../../../tests/matchers.js';
 import { readChoice } from '../src/integration/ceremony.js';
 import { readProtectedLine } from '../src/integration/secret-input.js';
 import {
@@ -266,56 +267,6 @@ describe('askConsent on a terminal', () => {
     expect(outcome).toBe('terminal-too-small');
   });
 
-  it('declines a yes after a window-change signal that brought no size change, since a shrink and restore may have coalesced', async () => {
-    const stdin = new PromptedTerminal(['yes']);
-    const stderr = new TerminalOutput(standard, (_output, chunk) => {
-      if (isAnswerEcho(chunk)) return;
-      process.emit('SIGWINCH', 'SIGWINCH');
-      stdin.answerPrompt();
-    });
-
-    const outcome = await Effect.runPromise(
-      askConsent({ stderr, input: terminalOf(stdin) }, () => yesScreen(literal('Type yes: '))),
-    );
-
-    expect(outcome).toBe('terminal-too-small');
-  });
-
-  it('confirms a yes after a resize that still shows the terms', async () => {
-    const stdin = new PromptedTerminal(['yes']);
-    const stderr = new TerminalOutput(standard, (output, chunk) => {
-      if (isAnswerEcho(chunk)) return;
-      output.resize({ rows: 30, columns: 80 });
-      process.emit('SIGWINCH', 'SIGWINCH');
-      stdin.answerPrompt();
-    });
-
-    const outcome = await Effect.runPromise(
-      askConsent({ stderr, input: terminalOf(stdin) }, () =>
-        yesScreen(literal('A\nB\n\nType yes: ')),
-      ),
-    );
-
-    expect(outcome).toBe('confirmed');
-  });
-
-  it('declines a yes after a second window-change signal that brought no size change, even when the first came with a resize', async () => {
-    const stdin = new PromptedTerminal(['yes']);
-    const stderr = new TerminalOutput(standard, (output, chunk) => {
-      if (isAnswerEcho(chunk)) return;
-      output.resize({ rows: 30, columns: 80 });
-      process.emit('SIGWINCH', 'SIGWINCH');
-      process.emit('SIGWINCH', 'SIGWINCH');
-      stdin.answerPrompt();
-    });
-
-    const outcome = await Effect.runPromise(
-      askConsent({ stderr, input: terminalOf(stdin) }, () => yesScreen(literal('Type yes: '))),
-    );
-
-    expect(outcome).toBe('terminal-too-small');
-  });
-
   it('stops listening for window-change signals once it has the answer', async () => {
     const listening = process.listenerCount('SIGWINCH');
     const stdin = new PromptedTerminal(['yes']);
@@ -376,7 +327,11 @@ const choiceRefusals = {
   tooSmall: 'the choice does not fit',
 };
 
-const protectedChoice = (stdin: PromptedTerminal | StreamingTerminal, output: Writable) =>
+const protectedChoice = (
+  stdin: PromptedTerminal | StreamingTerminal,
+  output: Writable,
+  wait?: { readonly milliseconds: number; readonly message: string },
+) =>
   Effect.runPromise(
     askProtectedLine({
       stream: stdin,
@@ -384,7 +339,7 @@ const protectedChoice = (stdin: PromptedTerminal | StreamingTerminal, output: Wr
       prompt: choicePrompt,
       echo: 'decline',
       limit: 65,
-      wait: undefined,
+      wait,
       refusals: choiceRefusals,
     }),
   );
@@ -638,6 +593,403 @@ describe('askConsent and askProtectedLine take no input that reached the termina
   });
 });
 
+const shownAgain = 'The terminal window changed, so this is shown again. Type the answer again.\n';
+
+const windowSignal = (): void => {
+  process.emit('SIGWINCH', 'SIGWINCH');
+};
+
+const atEachShowing = (
+  prompt: string,
+  act: (output: TerminalOutput, showing: number) => void,
+): ((output: TerminalOutput, chunk: string) => void) => {
+  let showing = 0;
+  return (output, chunk) => {
+    if (!chunk.endsWith(prompt)) return;
+    showing += 1;
+    act(output, showing);
+  };
+};
+
+const typingAtEachShowing = (
+  stdin: TypingTerminal,
+  prompt: string,
+  typed: readonly ((output: TerminalOutput) => void)[],
+) =>
+  new TerminalOutput(
+    standard,
+    atEachShowing(prompt, (output, showing) => {
+      onceTheCommandReads(stdin, () => typed[showing - 1]?.(output));
+    }),
+  );
+
+const signalled = (signals: number) => (): void => {
+  for (let sent = 0; sent < signals; sent += 1) windowSignal();
+};
+
+const resizedThenSignalled =
+  (signals: number) =>
+  (output: TerminalOutput): void => {
+    output.resize({ rows: 30, columns: 90 });
+    signalled(signals)();
+  };
+
+describe('askConsent and askProtectedLine show the terms again whenever the terminal window changed', () => {
+  it.each([
+    { change: 'a resize that arrives as one signal', changed: resizedThenSignalled(1) },
+    { change: 'a resize that arrives as two signals', changed: resizedThenSignalled(2) },
+    { change: 'one signal with no visible size change', changed: signalled(1) },
+    { change: 'three signals with no visible size change', changed: signalled(3) },
+    {
+      change: 'a resize that no signal reported',
+      changed: (output: TerminalOutput) => output.resizeSilently({ rows: 30, columns: 90 }),
+    },
+  ])(
+    'takes no yes typed before $change was noticed, and confirms the yes typed after',
+    async ({ changed }) => {
+      const stdin = new TypingTerminal([]);
+      const listening = process.listenerCount('SIGWINCH');
+      const prompt = 'Terms\n\nType yes: ';
+      const stderr = typingAtEachShowing(stdin, prompt, [
+        (output) => {
+          stdin.typeNow('yes\r');
+          changed(output);
+        },
+        () => stdin.typeNow('yes\r'),
+      ]);
+
+      const outcome = await Effect.runPromise(
+        askConsent({ stderr, input: terminalOf(stdin) }, () => yesScreen(literal(prompt))),
+      );
+
+      expect({
+        outcome,
+        shown: stderr.text.replace(`${prompt}yes\n${shownAgain}`, `${prompt}\n${shownAgain}`),
+        listening: process.listenerCount('SIGWINCH'),
+      }).toEqual({
+        outcome: 'confirmed',
+        shown: `${prompt}\n${shownAgain}${prompt}yes\n`,
+        listening,
+      });
+    },
+  );
+
+  it('takes the no typed after the terms were shown again, not the yes typed before', async () => {
+    const stdin = new TypingTerminal([]);
+    const stderr = typingAtEachShowing(stdin, 'Type yes: ', [
+      () => {
+        stdin.typeNow('yes\r');
+        windowSignal();
+      },
+      () => stdin.typeNow('no\r'),
+    ]);
+
+    expect(await askedOnce(stdin, stderr)).toBe('declined');
+  });
+
+  it('does not join what was typed before the change to what is typed after the terms were shown again', async () => {
+    const stdin = new TypingTerminal([]);
+    const stderr = typingAtEachShowing(stdin, 'Type yes: ', [
+      () => {
+        stdin.typeNow('ye');
+        setImmediate(windowSignal);
+      },
+      () => stdin.typeNow('s\r'),
+    ]);
+
+    expect({ outcome: await askedOnce(stdin, stderr), shown: stderr.text }).toEqual({
+      outcome: 'declined',
+      shown: `Type yes: ye\n${shownAgain}Type yes: s\n`,
+    });
+  });
+
+  it('takes no answer from a paste of several answers that spans the change', async () => {
+    const stdin = new TypingTerminal([]);
+    const stderr = typingAtEachShowing(stdin, 'Type yes: ', [
+      () => {
+        stdin.typeNow('yes\ryes\r');
+        windowSignal();
+        setImmediate(() => stdin.typeNow('yes\ryes\r'));
+        onceTheCommandReads(stdin, () => stdin.typeNow('yes\ryes\r'));
+      },
+      () => stdin.typeNow('no\r'),
+    ]);
+
+    expect(await askedOnce(stdin, stderr)).toBe('declined');
+    expect(stderr.text.endsWith(`\n${shownAgain}Type yes: no\n`)).toBe(true);
+  });
+
+  it.each([
+    { ends: 'Ctrl-C while they still arrive', typed: '\u0003', outcome: 'declined', showings: 1 },
+    { ends: 'a yes once they stop', typed: 'yes\r', outcome: 'confirmed', showings: 2 },
+  ])(
+    'shows the terms again only once a flood of signals stops, and $ends ends the prompt',
+    async ({ typed, outcome, showings }) => {
+      const stdin = new TypingTerminal([]);
+      let flooding = true;
+      const flood = (): void => {
+        if (!flooding) return;
+        windowSignal();
+        setImmediate(flood);
+      };
+      let shown = 0;
+      const stderr = new TerminalOutput(
+        standard,
+        atEachShowing('Type yes: ', (_output, showing) => {
+          shown = showing;
+          if (showing === 2) {
+            onceTheCommandReads(stdin, () => stdin.typeNow(typed));
+            return;
+          }
+          flood();
+          onceTheCommandReads(stdin, () => {
+            onceTheCommandReads(stdin, () => {
+              onceTheCommandReads(stdin, () => {
+                if (typed === '\u0003') stdin.typeNow(typed);
+                else flooding = false;
+              });
+            });
+          });
+        }),
+      );
+
+      try {
+        expect({ outcome: await askedOnce(stdin, stderr), showings: shown }).toEqual({
+          outcome,
+          showings,
+        });
+      } finally {
+        flooding = false;
+      }
+    },
+  );
+
+  it.each([
+    { name: 'Ctrl-C just before the signal', key: '\u0003', signalFirst: false },
+    { name: 'Ctrl-C right after the signal', key: '\u0003', signalFirst: true },
+    { name: 'Ctrl-C after an Enter and before the signal', key: 'yes\r\u0003', signalFirst: false },
+    { name: 'Ctrl-D just before the signal', key: '\u0004', signalFirst: false },
+  ])('ends the prompt at $name, and shows nothing again', async ({ key, signalFirst }) => {
+    const answers = [];
+    for (const prompt of ['Type yes: ', choicePrompt]) {
+      const stdin = new TypingTerminal([]);
+      const stderr = typingAtEachShowing(stdin, prompt, [
+        () => {
+          if (signalFirst) windowSignal();
+          stdin.typeNow(key);
+          setImmediate(windowSignal);
+        },
+      ]);
+      answers.push(
+        prompt === choicePrompt
+          ? typedText(await protectedChoice(stdin, stderr))
+          : await askedOnce(stdin, stderr),
+      );
+      expect(stderr.text).not.toContain(shownAgain);
+    }
+
+    expect(answers).toEqual(['declined', cancelledAnswerText]);
+  });
+
+  const linkedSteps = (stdin: PromptedTerminal, stderr: TerminalOutput, accepted: string[]) =>
+    Effect.runPromise(
+      askConsent({ stderr, input: terminalOf(stdin) }, () => [
+        {
+          above: literal('Above\n'),
+          steps: ['first', 'yes'].map((phrase) => ({
+            shown: phrase === 'first' ? literal('Terms\n\nType first: ') : literal('Type yes: '),
+            echo: phrase,
+            accepts: (answer: string) => {
+              accepted.push(answer);
+              return answer === phrase;
+            },
+          })),
+        },
+      ]),
+    );
+
+  it('shows the whole screen again when the window changes at a later step, and keeps the earlier answer without asking for it twice', async () => {
+    const stdin = new TypingTerminal([]);
+    const accepted: string[] = [];
+    let yesShown = 0;
+    const stderr = new TerminalOutput(standard, (_output, chunk) => {
+      if (chunk.endsWith('Type first: '))
+        onceTheCommandReads(stdin, () => stdin.typeNow('first\r'));
+      if (!chunk.endsWith('Type yes: ')) return;
+      yesShown += 1;
+      if (yesShown === 1) windowSignal();
+      else onceTheCommandReads(stdin, () => stdin.typeNow('yes\r'));
+    });
+
+    expect({
+      outcome: await linkedSteps(stdin, stderr, accepted),
+      shown: stderr.text,
+      accepted,
+    }).toEqual({
+      outcome: 'confirmed',
+      shown: `Above\nTerms\n\nType first: first\nType yes: \n${shownAgain}Above\nTerms\n\nType first: first\nType yes: yes\n`,
+      accepted: ['first', 'yes'],
+    });
+  });
+
+  it('shows the whole screen with the later step when the window changes between two steps', async () => {
+    const stdin = new TypingTerminal([]);
+    const accepted: string[] = [];
+    const stderr = new TerminalOutput(standard, (_output, chunk) => {
+      if (chunk.endsWith('Type first: ')) {
+        onceTheCommandReads(stdin, () => {
+          stdin.typeNow('first\r');
+          onceTheCommandReads(stdin, windowSignal);
+        });
+      }
+      if (chunk.endsWith('Type yes: ')) onceTheCommandReads(stdin, () => stdin.typeNow('yes\r'));
+    });
+
+    expect({
+      outcome: await linkedSteps(stdin, stderr, accepted),
+      shown: stderr.text,
+      accepted,
+    }).toEqual({
+      outcome: 'confirmed',
+      shown: `Above\nTerms\n\nType first: first\n${shownAgain}Above\nTerms\n\nType first: first\nType yes: yes\n`,
+      accepted: ['first', 'yes'],
+    });
+  });
+
+  it('refuses, and shows nothing again, once the terms no longer fit, even after the window grows back', async () => {
+    const stdin = new TypingTerminal([]);
+    const stderr = typingAtEachShowing(stdin, 'Type yes: ', [
+      (output) => {
+        output.resize({ rows: 2, columns: 80 });
+        windowSignal();
+        output.resize(standard);
+        windowSignal();
+        stdin.typeNow('yes\r');
+      },
+    ]);
+
+    const outcome = await Effect.runPromise(
+      askConsent({ stderr, input: terminalOf(stdin) }, () =>
+        yesScreen(literal('A\nB\nC\n\nType yes: ')),
+      ),
+    );
+
+    expect(outcome).toBe('terminal-too-small');
+    expect(stderr.text).not.toContain(shownAgain);
+  });
+
+  it('refuses when the terms stop fitting while it waits to show them again', async () => {
+    const stdin = new TypingTerminal([]);
+    const stderr = typingAtEachShowing(stdin, 'Type yes: ', [
+      (output) => {
+        windowSignal();
+        onceTheCommandReads(stdin, () => {
+          output.resizeSilently({ rows: 2, columns: 80 });
+          onceTheCommandReads(stdin, () => stdin.typeNow('yes\r'));
+        });
+      },
+    ]);
+
+    const outcome = await Effect.runPromise(
+      askConsent({ stderr, input: terminalOf(stdin) }, () =>
+        yesScreen(literal('A\nB\nC\n\nType yes: ')),
+      ),
+    );
+
+    expect(outcome).toBe('terminal-too-small');
+    expect(stderr.text).not.toContain(shownAgain);
+  });
+
+  it('takes only the choice typed after the question was shown again, and leaves no copy of what was typed before', async () => {
+    const stdin = new TypingTerminal([]);
+    const before = 'qzxwv';
+    const stderr = typingAtEachShowing(stdin, choicePrompt, [
+      () => {
+        stdin.typeNow(before);
+        setImmediate(windowSignal);
+      },
+      () => stdin.typeNow('decline\r'),
+    ]);
+    const tracking = trackSecretBuffers(before);
+    let typed: Buffer | { readonly message: string };
+    try {
+      typed = await protectedChoice(stdin, stderr);
+    } finally {
+      tracking.stop();
+    }
+
+    expect({ typed: typedText(typed), shown: stderr.text, holding: tracking.holding() }).toEqual({
+      typed: 'decline',
+      shown: `${choicePrompt}${before}\n${shownAgain}${choicePrompt}decline\n`,
+      holding: 0,
+    });
+  });
+});
+
+describe('askConsent and askProtectedLine bound the wait for a quiet keyboard after the terminal window changed', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('refuses with the still-arriving reason when input never stops for a second after the change', async () => {
+    fakeStreamingTimers();
+    const said = [];
+    for (const prompt of ['Type yes: ', choicePrompt]) {
+      const stdin = new TypingTerminal([]);
+      const stream = streamedInto(stdin, 'yes\r');
+      const stderr = typingAtEachShowing(stdin, prompt, [
+        () => {
+          windowSignal();
+          stream.start();
+        },
+      ]);
+      try {
+        said.push(
+          prompt === choicePrompt
+            ? typedText(await advancedPastDrainLimit(protectedChoice(stdin, stderr)))
+            : await advancedPastDrainLimit(askedOnce(stdin, stderr)),
+        );
+      } finally {
+        stream.stop();
+      }
+      expect(stderr.text).not.toContain(shownAgain);
+    }
+
+    expect(said).toEqual(['input-still-arriving', stillArrivingText]);
+  });
+
+  it('ends a choice at its one wait, however often the question was shown again', async () => {
+    fakeStreamingTimers();
+    const stdin = new TypingTerminal([]);
+    let now = 0;
+    const shownAt: number[] = [];
+    const stderr = new TerminalOutput(
+      standard,
+      atEachShowing(choicePrompt, () => {
+        shownAt.push(now);
+      }),
+    );
+    const ended: { readonly at: number; readonly said: string }[] = [];
+
+    const pending = protectedChoice(stdin, stderr, {
+      milliseconds: drainLimitMilliseconds,
+      message: 'no choice in time',
+    }).then((typed) => {
+      ended.push({ at: now, said: typedText(typed) });
+    });
+    while (ended.length === 0 && now < drainLimitMilliseconds * 2) {
+      now += 1;
+      if (now === (shownAt.at(-1) ?? now) + 30) windowSignal();
+      await vi.advanceTimersByTimeAsync(1);
+    }
+    await pending;
+
+    expect(ended[0]?.said).toBe('no choice in time');
+    expect(shownAt.length).toBeGreaterThan(5);
+    expect((ended[0]?.at ?? 0) - (shownAt[0] ?? 0)).toBeLessThan(drainLimitMilliseconds * 1.1);
+  });
+});
+
 class NodeTerminalOutput extends TerminalOutput {
   private shownSize: Size;
   private actualSize: Size;
@@ -649,7 +1001,7 @@ class NodeTerminalOutput extends TerminalOutput {
   override getWindowSize(): [number, number] {
     return [this.shownSize.columns, this.shownSize.rows];
   }
-  shrinkWithoutSignal(size: Size): void {
+  resizeWithoutEvent(size: Size): void {
     this.actualSize = size;
   }
   _refreshSize(): void {
@@ -666,10 +1018,34 @@ describe('askConsent and askProtectedLine read the terminal size fresh when they
     const stdin = new PromptedTerminal(['yes']);
     const stderr = new NodeTerminalOutput(standard, (output, chunk) => {
       if (isAnswerEcho(chunk)) return;
-      if (output instanceof NodeTerminalOutput)
-        output.shrinkWithoutSignal({ rows: 2, columns: 80 });
+      if (output instanceof NodeTerminalOutput) output.resizeWithoutEvent({ rows: 2, columns: 80 });
       stdin.answerPrompt();
     });
+
+    const outcome = await Effect.runPromise(
+      askConsent({ stderr, input: terminalOf(stdin) }, () =>
+        yesScreen(literal('A\nB\nC\n\nType yes: ')),
+      ),
+    );
+
+    expect(outcome).toBe('terminal-too-small');
+  });
+
+  it('declines a yes when a signal finds the terminal shrunk and only the cached size is stale, even after the window grows back', async () => {
+    const stdin = new TypingTerminal([]);
+    const stderr = new NodeTerminalOutput(
+      standard,
+      atEachShowing('Type yes: ', (output) => {
+        if (!(output instanceof NodeTerminalOutput)) return;
+        onceTheCommandReads(stdin, () => {
+          output.resizeWithoutEvent({ rows: 2, columns: 80 });
+          windowSignal();
+          output.resizeWithoutEvent(standard);
+          windowSignal();
+          stdin.typeNow('yes\r');
+        });
+      }),
+    );
 
     const outcome = await Effect.runPromise(
       askConsent({ stderr, input: terminalOf(stdin) }, () =>
@@ -683,8 +1059,7 @@ describe('askConsent and askProtectedLine read the terminal size fresh when they
   it('refuses a choice when the terminal shrank with no signal and the cached size is stale', async () => {
     const stdin = new PromptedTerminal(['global']);
     const stderr = new NodeTerminalOutput(standard, (output) => {
-      if (output instanceof NodeTerminalOutput)
-        output.shrinkWithoutSignal({ rows: 1, columns: 30 });
+      if (output instanceof NodeTerminalOutput) output.resizeWithoutEvent({ rows: 1, columns: 30 });
       stdin.answerPrompt();
     });
 
@@ -827,22 +1202,32 @@ describe('askProtectedLine on a terminal', () => {
     expect(await correctedChoiceAt('declinX\u007fe', edge + 1)).toBe('decline');
   });
 
-  const correctedAfterResize = async (resizedAt: (chunk: string) => boolean) => {
-    const stdin = new PromptedTerminal(['declinX\u007fe']);
-    const stderr = new TerminalOutput(standard, (output, chunk) => {
-      if (resizedAt(chunk)) output.resize({ rows: 24, columns: 120 });
-      if (!isAnswerEcho(chunk)) stdin.answerPrompt();
-    });
-    return typedText(await protectedChoice(stdin, stderr));
-  };
+  it.each([
+    { when: 'while it was typed', resizedAt: 'd' },
+    { when: 'between showing the prompt and reading the answer', resizedAt: choicePrompt },
+  ])(
+    'asks for the choice again after the terminal width changed $when, and takes the choice corrected with backspace at the new width',
+    async ({ resizedAt }) => {
+      const stdin = new PromptedTerminal(['declinX\u007fe', 'globaX\u007fl']);
+      let resized = false;
+      const stderr = new TerminalOutput(standard, (output, chunk) => {
+        if (!resized && chunk === resizedAt) {
+          resized = true;
+          output.resize({ rows: 24, columns: 120 });
+        }
+        if (!isAnswerEcho(chunk)) stdin.answerPrompt();
+      });
 
-  it('refuses a choice corrected with backspace after the terminal width changed while it was typed', async () => {
-    expect(await correctedAfterResize((chunk) => chunk === 'd')).toBe(unshownAnswerText);
-  });
+      const typed = await protectedChoice(stdin, stderr);
 
-  it('refuses a choice corrected with backspace after the terminal width changed between showing the prompt and reading the answer', async () => {
-    expect(await correctedAfterResize((chunk) => chunk === choicePrompt)).toBe(unshownAnswerText);
-  });
+      expect({ typed: typedText(typed), shown: stderr.text }).toEqual({
+        typed: 'global',
+        shown: matching.stringContaining(
+          `\n${shownAgain}${choicePrompt}globaX\r\u001b[K${choicePrompt}global\n`,
+        ),
+      });
+    },
+  );
 
   it('refuses an answer when the terminal shrank silently before the answer was checked', async () => {
     const stdin = new PromptedTerminal(['global']);

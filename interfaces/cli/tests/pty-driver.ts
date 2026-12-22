@@ -404,6 +404,37 @@ export const answerInOrder = (
   };
 };
 
+export const shownAgainNotice = 'The terminal window changed, so this is shown again.';
+
+type AnswerTranscript = (transcript: string, type: TypeAtTerminal) => void;
+
+export const againWheneverShownAgain = (answering: () => AnswerTranscript): AnswerTranscript => {
+  let noticeAt = -1;
+  let answer = answering();
+  return (transcript, type) => {
+    const latest = transcript.lastIndexOf(shownAgainNotice);
+    if (latest !== noticeAt) {
+      noticeAt = latest;
+      answer = answering();
+    }
+    answer(transcript.slice(Math.max(noticeAt, 0)), type);
+  };
+};
+
+const typeOnceShown =
+  (input: {
+    readonly waitsAt: (transcript: string) => boolean;
+    readonly typed: string;
+  }): (() => AnswerTranscript) =>
+  () => {
+    let typed = false;
+    return (transcript, type) => {
+      if (typed || !input.waitsAt(transcript)) return;
+      typed = true;
+      type(input.typed);
+    };
+  };
+
 const terminalPath = /<<TTY:(\/dev\/pts\/\d+)>>/u;
 const processId = /<<PID:(\d+)>>/u;
 
@@ -419,37 +450,34 @@ export interface TerminalSize {
 export const harnessTerminal = (transcript: string): string | undefined =>
   terminalPath.exec(transcript)?.[1];
 
-const setsRowsAndColumnsAtOnce = `
-import fcntl, os, struct, sys, termios
-terminal = os.open(sys.argv[1], os.O_RDWR | os.O_NOCTTY)
-size = struct.pack('HHHH', int(sys.argv[2]), int(sys.argv[3]), 0, 0)
-fcntl.ioctl(terminal, termios.TIOCSWINSZ, size)
-`;
-
 export const resizeTerminal = (terminal: string, size: TerminalSize): void => {
-  const resized = spawnSync('python3', [
-    '-I',
-    '-c',
-    setsRowsAndColumnsAtOnce,
+  const stty = spawnSync('stty', [
+    '-F',
     terminal,
+    'rows',
     String(size.rows),
+    'cols',
     String(size.columns),
   ]);
-  if (resized.status !== 0) throw new Error(`the resize failed: ${String(resized.stderr)}`);
+  if (stty.status !== 0) throw new Error(`stty failed: ${String(stty.stderr)}`);
 };
 
 export const typeAfterResize = (input: {
   readonly waitsAt: (transcript: string) => boolean;
   readonly size: TerminalSize;
   readonly typed: string;
-}): ((transcript: string, type: TypeAtTerminal) => void) => {
+}): AnswerTranscript => {
   let resized = false;
+  const typeAtEachShowing = againWheneverShownAgain(typeOnceShown(input));
   return (transcript, type) => {
     const terminal = harnessTerminal(transcript);
-    if (resized || terminal === undefined || !input.waitsAt(transcript)) return;
-    resized = true;
-    resizeTerminal(terminal, input.size);
-    type(input.typed);
+    if (terminal === undefined) return;
+    if (!resized) {
+      if (!input.waitsAt(transcript)) return;
+      resized = true;
+      resizeTerminal(terminal, input.size);
+    }
+    typeAtEachShowing(transcript, type);
   };
 };
 
@@ -457,12 +485,18 @@ export const holdSignal = 'SIGUSR2';
 export const heldMarker = '<<HELD>>';
 export const resumedMarker = '<<RESUMED>>';
 
-export const typeAfterHeldShrinkAndRestore = (input: {
+export const typeAfterHeldResizes = (input: {
   readonly waitsAt: (transcript: string) => boolean;
-  readonly size: TerminalSize;
-  readonly restoreTo: TerminalSize;
+  readonly sizes: readonly TerminalSize[];
   readonly typed: string;
-}): ((transcript: string, type: TypeAtTerminal) => void) => {
+  readonly typedWhenShownAgain: string;
+}): AnswerTranscript => {
+  const typeAtTheNextShowing = againWheneverShownAgain(
+    typeOnceShown({
+      waitsAt: (transcript) => transcript.startsWith(shownAgainNotice) && input.waitsAt(transcript),
+      typed: input.typedWhenShownAgain,
+    }),
+  );
   let phase: 'waiting' | 'holding' | 'resized' = 'waiting';
   return (transcript, type) => {
     const terminal = harnessTerminal(transcript);
@@ -476,10 +510,10 @@ export const typeAfterHeldShrinkAndRestore = (input: {
     }
     if (phase === 'holding' && transcript.includes(heldMarker)) {
       phase = 'resized';
-      resizeTerminal(terminal, input.size);
-      resizeTerminal(terminal, input.restoreTo);
+      for (const size of input.sizes) resizeTerminal(terminal, size);
       type(input.typed);
     }
+    typeAtTheNextShowing(transcript, type);
   };
 };
 

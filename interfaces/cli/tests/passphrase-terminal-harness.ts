@@ -273,7 +273,7 @@ export const cancelledAnswerText = 'The answer was cancelled, so nothing was tak
 export const mismatchedLoginPassphraseText = 'The login passphrase entries did not match.';
 
 export const confirmationTooSmallText =
-  'The terminal is too small to show the confirmation prompt with its answer, or its window changed while the prompt was open. The prompt took no answer. Make the terminal larger and run the command again.';
+  'The terminal is too small to show the confirmation prompt with its answer. Make the terminal larger and run the command again.';
 
 export const inputEndedText = 'The terminal input ended before the answer was complete.';
 
@@ -286,10 +286,10 @@ export const outputNotTerminalText =
   'The terms are shown only on a terminal. Keep stderr on the terminal, not piped or redirected, and run the command again.';
 
 export const terminalTooSmallText =
-  'The terminal is too small to show the complete terms on one screen with the prompt, or its window changed while the prompt was open. The prompt took no answer. Make the terminal taller or wider and run the command again.';
+  'The terminal is too small to show the complete terms on one screen with the prompt. Make the terminal taller or wider and run the command again.';
 
 export const stillArrivingText =
-  'Typed input kept arriving at the prompt, so none of it was taken as the answer. Run the command again and type the answer after the prompt appears.';
+  'Typed input kept arriving at the prompt, so none of it was taken as the answer. A key may be held down. Run the command again and type the answer after the prompt appears.';
 
 export const forbiddenSecretText =
   'Pass the secret on stdin or with --secret-fd. Flags and environment variables are not accepted.';

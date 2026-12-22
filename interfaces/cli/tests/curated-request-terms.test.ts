@@ -9,6 +9,7 @@ import { humanId } from '@stendar/control/identity';
 import { Schema } from 'effect';
 import { describe, expect, it, vi } from 'vitest';
 import { onceTheCommandReads, unshownAnswerText } from './passphrase-terminal-harness.js';
+import { shownAgainNotice } from '../src/integration/watched-screen.js';
 import { executeCuratedCommand, type CuratedConnection } from '../src/integration/curated.js';
 import type { ConnectionsRuntime } from '../src/integration/curated-connections.js';
 import { markerGate } from '../src/integration/login-passphrase.js';
@@ -263,6 +264,7 @@ const terminal = (
     };
   }
   let prompted = false;
+  let showings = 0;
   let answeredPageAt = 0;
   let latest = '';
   const screens: (readonly string[])[] = [];
@@ -293,7 +295,14 @@ const terminal = (
         });
         return;
       }
-      if (prompted || !written.endsWith(prompt)) return;
+      if (!written.endsWith(prompt) || written.split(shownAgainNotice).length === showings) return;
+      showings = written.split(shownAgainNotice).length;
+      if (prompted) {
+        onceTheCommandReads(stdin, () => {
+          if (afterPrompt !== undefined) stdin.write(afterPrompt);
+        });
+        return;
+      }
       prompted = true;
       transcripts.push(written);
       screens.push(visibleOnScreen(written, delayedWrapRows, screen));
@@ -1348,7 +1357,7 @@ describe('stendar requests decide --accept shows the proposed terms before it ac
           failureEnvelope({ kind: 'requests-decide-declined', requestId }),
         );
         expect(result.stderr).toBe(
-          "The request was not accepted. The terminal is too small to show each rule's result and limits on one screen with the prompt, or its window changed while the prompt was open. The prompt took no answer. Make the terminal larger, such as 80 columns by 24 rows, and run the command again.\n",
+          "The request was not accepted. The terminal is too small to show each rule's result and limits on one screen with the prompt. Make the terminal larger, such as 80 columns by 24 rows, and run the command again.\n",
         );
       },
     );
@@ -1452,7 +1461,7 @@ describe('stendar requests decide --accept shows the proposed terms before it ac
 
     describe('when the terminal is resized', () => {
       const policyTooSmall =
-        "The request was not accepted. The terminal is too small to show each rule's result and limits on one screen with the prompt, or its window changed while the prompt was open. The prompt took no answer. Make the terminal larger, such as 80 columns by 24 rows, and run the command again.\n";
+        "The request was not accepted. The terminal is too small to show each rule's result and limits on one screen with the prompt. Make the terminal larger, such as 80 columns by 24 rows, and run the command again.\n";
       const shortScreen = { rows: 13, columns: 80 };
       const narrowScreen = { rows: 24, columns: 40 };
       const fourRules = () => requestWorld(policyChange);
@@ -2008,7 +2017,7 @@ describe('stendar requests decide --accept shows the proposed terms before it ac
           failureEnvelope({ kind: 'requests-decide-declined', requestId }),
         );
         expect(result.stderr).toBe(
-          "The request was not accepted. The terminal is too small to show each rule's result and limits on one screen with the prompt, or its window changed while the prompt was open. The prompt took no answer. Make the terminal larger, such as 80 columns by 24 rows, and run the command again.\n",
+          "The request was not accepted. The terminal is too small to show each rule's result and limits on one screen with the prompt. Make the terminal larger, such as 80 columns by 24 rows, and run the command again.\n",
         );
       },
     );
@@ -2444,7 +2453,7 @@ describe('stendar requests decide --accept shows the proposed terms before it ac
       expect(tooSmall.exitCode).toBe(2);
       expect(decisionCalls(withPending.calls)).toEqual([]);
       expect(tooSmall.stderr).toBe(
-        'The request was not accepted. The terminal is too small to show the complete emergency authority terms, with every ID in full, on one screen with the prompt, or its window changed while the prompt was open. The prompt took no answer. Make the terminal larger, such as 80 columns by 24 rows, and run the command again.\n',
+        'The request was not accepted. The terminal is too small to show the complete emergency authority terms, with every ID in full, on one screen with the prompt. Make the terminal larger, such as 80 columns by 24 rows, and run the command again.\n',
       );
     });
 
@@ -2492,14 +2501,14 @@ describe('stendar requests decide --accept shows the proposed terms before it ac
           failureEnvelope({ kind: 'requests-decide-declined', requestId }),
         );
         expect(result.stderr).toBe(
-          'The request was not accepted. The terminal is too small to show the complete emergency authority terms, with every ID in full, on one screen with the prompt, or its window changed while the prompt was open. The prompt took no answer. Make the terminal larger, such as 80 columns by 24 rows, and run the command again.\n',
+          'The request was not accepted. The terminal is too small to show the complete emergency authority terms, with every ID in full, on one screen with the prompt. Make the terminal larger, such as 80 columns by 24 rows, and run the command again.\n',
         );
       },
     );
 
     describe('when the terminal is resized', () => {
       const emergencyTooSmall =
-        'The request was not accepted. The terminal is too small to show the complete emergency authority terms, with every ID in full, on one screen with the prompt, or its window changed while the prompt was open. The prompt took no answer. Make the terminal larger, such as 80 columns by 24 rows, and run the command again.\n';
+        'The request was not accepted. The terminal is too small to show the complete emergency authority terms, with every ID in full, on one screen with the prompt. Make the terminal larger, such as 80 columns by 24 rows, and run the command again.\n';
       const longestScope = { kind: 'workspace', workspaceId: longestToken('ws-') } as const;
       const longestScopeRow = `Scope: workspace "${longestToken('ws-')}"`;
       const termsBeforePrompt = (stderr: string): readonly string[] =>

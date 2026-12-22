@@ -432,9 +432,12 @@ These rules hold for every prompt that asks you to accept terms, confirm an acco
 
 - The terms, the prompt, and the row your answer is typed onto must fit on the terminal. The AI client confirmation and setup's choice prompts need the prompt and the longest answer to fit.
 - The command watches for resizes until you answer, and reads the terminal size again when you answer.
+- When the terminal window changes, the command discards what you typed at the prompt, waits until typing stops for 50 milliseconds, says `The terminal window changed, so this is shown again. Type the answer again.`, and shows the terms and the prompt again. Answers you already gave to earlier questions on that screen stay, and a prompt's time limit keeps running.
+- It does the same when the terminal sent a resize signal but the size looks the same, because a shrink and a restore can arrive as one signal.
+- When typing keeps arriving for one second after the change, such as when a key is held down, it declines and says that typed input kept arriving. Let go of the key, run the command again, and type the answer.
 - It declines when a resize leaves the terms or the prompt unable to fit, even when the terminal is later resized back.
-- It also declines when the terminal sent a resize signal while the prompt waited, even when the size looks the same, because a shrink and a restore can arrive as one signal.
-- When the terms and the prompt do not fit, or a resize leaves them unable to fit, or that resize signal arrives, the command says that the terminal is too small or its window changed, takes no answer, and exits `2`.
+- When the terms and the prompt do not fit, or a resize leaves them unable to fit, the command says that the terminal is too small and exits `2`.
+- A hidden passphrase prompt and the private key prompt show no terms and nothing you type, so they keep what you typed through a resize.
 
 ### Without a terminal
 

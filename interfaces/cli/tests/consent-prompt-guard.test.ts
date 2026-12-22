@@ -340,6 +340,19 @@ describe('every consent and accept prompt in the CLI reads its answer through th
   });
 });
 
+describe('every typed line reads its keys through one input that watches the window', () => {
+  it('takes keys from the terminal only in typedInput, and past a byte limit where every key is discarded', () => {
+    const taking = sites
+      .filter((site) => site.called === 'readOwnedChunk')
+      .map(({ file, scope }) => ({ file, scope }));
+
+    expect(taking).toEqual([
+      { file: 'integration/secret-input.ts', scope: 'typedUntil' },
+      { file: 'integration/secret-input.ts', scope: 'discardedPastLimit' },
+    ]);
+  });
+});
+
 describe('every consent screen and page layout decides fit with one predicate', () => {
   it('counts rows against the screen only inside readableAfterResize', () => {
     const counting = sites

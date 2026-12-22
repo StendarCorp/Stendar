@@ -1371,7 +1371,7 @@ describe('stendar connections settlement prompts at the terminal', () => {
     [
       'the terminal is too small for the prompt and its longest answer',
       { isTTY: true, rows: 1, columns: 30 },
-      'The terminal is too small to show the settlement asset prompt with its longest answer, or its window changed while the prompt was open. The prompt took no answer. Make the terminal larger, or pass --settlement-asset USD, USDC, or detect.',
+      'The terminal is too small to show the settlement asset prompt with its longest answer. Make the terminal larger, or pass --settlement-asset USD, USDC, or detect.',
     ],
   ])(
     'refuses the settlement prompt without showing it when %s, names --settlement-asset and not the terms, before any call',

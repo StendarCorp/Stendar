@@ -17,6 +17,7 @@ import { Secret } from '@stendar/control/resources';
 import { recordedInstallationProfiles } from '@stendar/control/lifecycle';
 import { exitingOnTermination } from '@stendar/control/resources/termination';
 import { Effect, type Exit } from 'effect';
+import type { WatchedScreen } from './watched-screen.js';
 
 export const secretReadLimit = 12289;
 export const forbiddenSecretMessage =
@@ -837,7 +838,7 @@ export const cancelledSecretMessage = 'The secret input was cancelled.';
 export const cancelledAnswerMessage = 'The answer was cancelled, so nothing was taken.';
 
 export const stillArrivingMessage =
-  'Typed input kept arriving at the prompt, so none of it was taken as the answer. Run the command again and type the answer after the prompt appears.';
+  'Typed input kept arriving at the prompt, so none of it was taken as the answer. A key may be held down. Run the command again and type the answer after the prompt appears.';
 
 const unreadTerminalBytes = new WeakMap<Readable, Buffer>();
 
@@ -1021,18 +1022,23 @@ export const readOwnedChunk = (input: {
 
 export interface EchoLayout {
   readonly limit: number;
-  readonly laidOutWidth: number;
-  readonly currentWidth: () => number;
+  readonly screen: WatchedScreen;
 }
 
-type TypedLine = { readonly kind: 'hidden' } | ({ readonly kind: 'echoed' } & EchoLayout);
+type TypedLine =
+  | { readonly kind: 'hidden' }
+  | ({ readonly kind: 'echoed'; readonly tooSmall: string } & EchoLayout);
+
+type LineRuling = 'answered' | 'answer-not-shown' | 'terminal-too-small';
 
 interface TypedKeys {
   readonly declines: (byte: number) => boolean;
   readonly cancelledMessage: string;
   readonly typed: (key: { readonly byte: number; readonly collected: number }) => void;
   readonly erased: (length: number) => void;
-  readonly showedAll: (length: number) => boolean;
+  readonly rulingOn: (length: number) => LineRuling;
+  readonly shownAgain: () => void;
+  readonly screen: WatchedScreen | undefined;
 }
 
 const endLine = (output: Writable): Effect.Effect<void> =>
@@ -1045,7 +1051,9 @@ const hiddenKeys: TypedKeys = {
   cancelledMessage: cancelledSecretMessage,
   typed: () => undefined,
   erased: () => undefined,
-  showedAll: () => true,
+  rulingOn: () => 'answered',
+  shownAgain: () => undefined,
+  screen: undefined,
 };
 
 const clearedRow = '\r\u001b[K';
@@ -1055,10 +1063,12 @@ const shownKeys = (
   place: EchoLayout & { readonly prompt: string },
 ): TypedKeys => {
   const promptRow = place.prompt.slice(place.prompt.lastIndexOf('\n') + 1);
-  const cursorRow = promptRow.slice(promptRow.length - (promptRow.length % place.laidOutWidth));
+  const { screen } = place;
+  const cursorRow = (): string =>
+    promptRow.slice(promptRow.length - (promptRow.length % screen.laidOutWidth()));
   const redrawable = (): boolean =>
-    place.currentWidth() === place.laidOutWidth &&
-    cursorRow.length + place.limit < place.laidOutWidth;
+    screen.currentWidth() === screen.laidOutWidth() &&
+    cursorRow().length + place.limit < screen.laidOutWidth();
   let shown = '';
   let unerasable = false;
   return {
@@ -1082,9 +1092,17 @@ const shownKeys = (
         return;
       }
       shown = shown.slice(0, length);
-      output.write(`${clearedRow}${cursorRow}${shown}`);
+      output.write(`${clearedRow}${cursorRow()}${shown}`);
     },
-    showedAll: (length) => !unerasable && shown.length === length,
+    rulingOn: (length) => {
+      if (screen.standing() === 'unreadable') return 'terminal-too-small';
+      return !unerasable && shown.length === length ? 'answered' : 'answer-not-shown';
+    },
+    shownAgain: () => {
+      shown = '';
+      unerasable = false;
+    },
+    screen,
   };
 };
 
@@ -1161,6 +1179,72 @@ const discardedUntilQuiet = (input: {
     const stopping = addAbortListener(input.interrupted, abandon);
   });
 
+type TypedChunk =
+  | OwnedChunk
+  | { readonly kind: 'shown-again' }
+  | { readonly kind: 'still-arriving'; readonly nothingUnread: NothingRead };
+
+interface TypedInput {
+  readonly next: () => Promise<TypedChunk>;
+  readonly lineStands: (after: { readonly interrupted: boolean }) => Promise<boolean>;
+}
+
+const typedInput = (input: {
+  readonly stream: SecretInputStream;
+  readonly waiting: AbortSignal;
+  readonly screen: WatchedScreen | undefined;
+}): TypedInput => {
+  const { stream, waiting, screen } = input;
+  const typedUntil = (stopped: AbortSignal): Promise<OwnedChunk> =>
+    readOwnedChunk({ stream, signal: stopped });
+  if (screen === undefined) {
+    return {
+      next: () => typedUntil(waiting),
+      lineStands: () => Promise.resolve(true),
+    };
+  }
+  const interruptKey = (): TypedChunk => ({ kind: 'chunk', bytes: Buffer.of(interruptByte) });
+  let interruptedAfterLine = false;
+  const askedAgain = async (): Promise<TypedChunk> => {
+    let changes: number;
+    do {
+      changes = screen.changes();
+      const drained = await discardedUntilQuiet({
+        stream,
+        interrupted: waiting,
+        seenInterrupt: interruptedAfterLine,
+      });
+      if (drained === 'abandoned') return { kind: 'abandoned' };
+      if (drained.kind === 'interrupted') return interruptKey();
+      if (drained.kind === 'still-arriving') {
+        return { kind: 'still-arriving', nothingUnread: drained.nothingUnread };
+      }
+    } while (changes !== screen.changes());
+    screen.showAgain();
+    await Effect.runPromise(loopTurn);
+    return zeroedBuffered(stream) === 'interrupted' ? interruptKey() : { kind: 'shown-again' };
+  };
+  return {
+    next: async () => {
+      while (screen.standing() !== 'changed') {
+        const changed = new AbortController();
+        const stopListening = screen.onChange(() => changed.abort());
+        const chunk = await typedUntil(AbortSignal.any([waiting, changed.signal])).finally(
+          stopListening,
+        );
+        if (chunk.kind !== 'abandoned' || waiting.aborted) return chunk;
+      }
+      return askedAgain();
+    },
+    lineStands: async ({ interrupted }) => {
+      interruptedAfterLine = interrupted;
+      await Effect.runPromise(loopTurn);
+      screen.remeasure();
+      return screen.standing() !== 'changed';
+    },
+  };
+};
+
 const discardedPastLimit = async (input: {
   readonly stream: SecretInputStream;
   readonly bytes: Buffer;
@@ -1202,6 +1286,7 @@ const scanProtectedLine = async (
   echo: TypedKeys,
 ): Promise<ProtectedLineResult> => {
   const collected: number[] = [];
+  const input = typedInput({ stream, waiting: watch.waiting, screen: echo.screen });
   let bytes = unreadTerminalBytes.get(stream) ?? Buffer.alloc(0);
   unreadTerminalBytes.delete(stream);
   try {
@@ -1214,6 +1299,8 @@ const scanProtectedLine = async (
           return { kind: 'cancelled' };
         }
         if (lineEndBytes.has(value)) {
+          const interrupted = bytes.includes(interruptByte, index + 1);
+          if (!(await input.lineStands({ interrupted }))) break;
           watch.lineEnded();
           keepUnread(stream, bytes, index + 1);
           const line = Buffer.from(collected);
@@ -1240,12 +1327,27 @@ const scanProtectedLine = async (
         }
       }
       bytes.fill(0);
-      const next = await readOwnedChunk({ stream, signal: watch.waiting });
-      if (next.kind !== 'chunk') {
-        collected.fill(0);
-        return next.kind === 'abandoned' ? { kind: 'cancelled' } : readEnded;
+      const next = await input.next();
+      switch (next.kind) {
+        case 'chunk':
+          bytes = next.bytes;
+          break;
+        case 'shown-again':
+          collected.fill(0);
+          collected.length = 0;
+          echo.shownAgain();
+          bytes = Buffer.alloc(0);
+          break;
+        case 'abandoned':
+          collected.fill(0);
+          return { kind: 'cancelled' };
+        case 'still-arriving':
+          collected.fill(0);
+          return next;
+        case 'ended':
+          collected.fill(0);
+          return readEnded;
       }
-      bytes = next.bytes;
     }
   } catch (cause) {
     bytes.fill(0);
@@ -1425,6 +1527,7 @@ const settledTerminalLine = (
     readonly echo: TypedKeys;
     readonly held: ProtectedTerminalMode;
     readonly unreadableMessage: string;
+    readonly tooSmallMessage: string;
   },
 ): Effect.Effect<TerminalLine> => {
   const refused = (message: string): Effect.Effect<SettledRefusal> =>
@@ -1436,10 +1539,14 @@ const settledTerminalLine = (
       return refused(line.message);
     case 'unreadable':
       return refused(input.unreadableMessage);
-    case 'line':
-      if (input.echo.showedAll(line.bytes.byteLength)) return Effect.succeed(line);
+    case 'line': {
+      const ruling = input.echo.rulingOn(line.bytes.byteLength);
+      if (ruling === 'answered') return Effect.succeed(line);
       line.bytes.fill(0);
-      return refused(unshownAnswerMessage);
+      return refused(
+        ruling === 'terminal-too-small' ? input.tooSmallMessage : unshownAnswerMessage,
+      );
+    }
     case 'ended':
     case 'limit':
     case 'still-arriving':
@@ -1464,6 +1571,8 @@ const readTerminalLine = (input: {
         echo,
         held: input.held,
         unreadableMessage: input.unreadableMessage,
+        tooSmallMessage:
+          input.shownAs.kind === 'echoed' ? input.shownAs.tooSmall : input.unreadableMessage,
       }),
     );
   });
@@ -1795,18 +1904,21 @@ const protectedTerminalPrompt = <A, B>(input: {
 
 export type EchoedAnswer =
   | { readonly kind: 'answered'; readonly answer: string }
+  | { readonly kind: 'terminal-too-small' }
   | {
       readonly kind: 'declined' | 'answer-not-shown' | 'input-still-arriving' | 'unreadable';
       readonly nothingUnread: NothingRead;
     };
 
-const echoedRefusal = (kind: Exclude<EchoedAnswer['kind'], 'answered'>): EchoedAnswer => ({
+type EchoedRefusal = Extract<EchoedAnswer, { readonly nothingUnread: NothingRead }>['kind'];
+
+const echoedRefusal = (kind: EchoedRefusal): EchoedAnswer => ({
   kind,
   nothingUnread: nothingUnreadByTheRead,
 });
 
 export const echoedRefusalWithNothingUnread = (input: {
-  readonly kind: Exclude<EchoedAnswer['kind'], 'answered'>;
+  readonly kind: EchoedRefusal;
   readonly nothingUnread: NothingRead;
 }): EchoedAnswer => ({ kind: input.kind, nothingUnread: input.nothingUnread });
 
@@ -1838,12 +1950,14 @@ const echoedLine = (input: {
     const collected: number[] = [];
     const echo = shownKeys(input.output, { ...input.echo, prompt: input.prompt });
     const finished = async (seenInterrupt: boolean): Promise<EchoedAnswer> => {
-      if (echo.showedAll(collected.length)) {
+      const ruling = echo.rulingOn(collected.length);
+      if (ruling === 'answered') {
         const answer = Buffer.from(collected).toString('utf8').trim();
         collected.fill(0);
         return { kind: 'answered', answer };
       }
       collected.fill(0);
+      if (ruling === 'terminal-too-small') return { kind: ruling };
       return echoedPastLimit(
         pastLimitAfterLineEnd(
           await discardedUntilQuiet({
@@ -1864,12 +1978,25 @@ const echoedLine = (input: {
           }),
         ),
       );
+    const typed = typedInput({
+      stream: input.stream,
+      waiting: controller.signal,
+      screen: input.echo.screen,
+    });
     const read = (async (): Promise<EchoedAnswer> => {
       for (;;) {
-        const next = await readOwnedChunk({ stream: input.stream, signal: controller.signal });
+        const next = await typed.next();
+        if (next.kind === 'shown-again') {
+          collected.fill(0);
+          collected.length = 0;
+          echo.shownAgain();
+          continue;
+        }
         if (next.kind !== 'chunk') {
           collected.fill(0);
-          return echoedRefusal('declined');
+          return echoedRefusal(
+            next.kind === 'still-arriving' ? 'input-still-arriving' : 'declined',
+          );
         }
         const { bytes } = next;
         for (let index = 0; index < bytes.byteLength; index += 1) {
@@ -1882,7 +2009,8 @@ const echoedLine = (input: {
           if (lineEndBytes.has(value)) {
             const interrupted = bytes.includes(interruptByte, index + 1);
             bytes.fill(0);
-            return finished(interrupted);
+            if (await typed.lineStands({ interrupted })) return finished(interrupted);
+            break;
           }
           if (backspaceBytes.has(value)) {
             dropLastUtf8Character(collected);

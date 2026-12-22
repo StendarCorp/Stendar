@@ -859,7 +859,7 @@ describe('curated proposals commands', () => {
 
     expect(result.exitCode).toBe(2);
     expect(result.stderr).toContain(
-      'The proposal was not approved. The terminal is too small to show a page of the terms with its prompt, or its window changed while the prompt was open.',
+      'The proposal was not approved. The terminal is too small to show a page of the terms with its prompt.',
     );
     expect(decisionCall(world)).toBeUndefined();
   });
