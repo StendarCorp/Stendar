@@ -153,7 +153,7 @@ const keychainBackend = async (
       env: { STENDAR_LOCAL_RUNTIME_SECRET_SERVICE: keychainService },
       configDirectory: keychainConfigDirectory(),
       stateDirectory: temporaryDirectory(),
-      unlockPassphraseDescriptor: undefined,
+      unlockPassphrase: undefined,
       installationScope,
       loadKeychain: async () => ({ default: keychain.module }),
     }),

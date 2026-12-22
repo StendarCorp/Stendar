@@ -406,6 +406,10 @@
       "types": "./dist/resources/assembly.d.ts",
       "import": "./dist/resources/assembly.js"
     },
+    "./resources/caller-descriptors": {
+      "types": "./dist/resources/caller-descriptors.d.ts",
+      "import": "./dist/resources/caller-descriptors.js"
+    },
     "./resources/packaged": {
       "types": "./dist/resources/packaged.d.ts",
       "import": "./dist/resources/packaged.js"

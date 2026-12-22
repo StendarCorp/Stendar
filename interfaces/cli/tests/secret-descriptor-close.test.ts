@@ -1,49 +1,45 @@
 import { randomBytes } from 'node:crypto';
-import {
-  closeSync,
-  mkdtempSync,
-  openSync,
-  type ReadPosition,
-  rmSync,
-  writeFileSync,
-} from 'node:fs';
+import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import {
   claimCallerDescriptors,
   type DescriptorFacts,
   type DescriptorStats,
   readOpenedFile,
-} from '../src/integration/secret-input.js';
+} from '@stendar/control/resources/caller-descriptors';
 import { trackSecretBuffers } from './passphrase-terminal-harness.js';
 
-const descriptors = vi.hoisted(() => ({
+const descriptors = {
   failingCloses: new Set<number>(),
   served: new Map<number, Buffer>(),
   closed: [] as number[],
-}));
+};
 
-vi.mock('node:fs', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('node:fs')>();
-  return {
-    ...actual,
-    closeSync: (fd: number): void => {
-      if (descriptors.failingCloses.delete(fd)) {
-        throw new Error('the descriptor could not be closed');
-      }
-      if (descriptors.served.has(fd)) {
-        descriptors.closed.push(fd);
-        return;
-      }
-      actual.closeSync(fd);
-    },
-    readSync: (
+const actual = { closeSync: fs.closeSync, readSync: fs.readSync };
+
+beforeAll(() => {
+  fs.closeSync = (fd) => {
+    if (descriptors.failingCloses.delete(fd)) {
+      throw new Error('the descriptor could not be closed');
+    }
+    if (descriptors.served.has(fd)) {
+      descriptors.closed.push(fd);
+      return;
+    }
+    actual.closeSync(fd);
+  };
+  Reflect.set(
+    fs,
+    'readSync',
+    (
       fd: number,
       buffer: Buffer,
       offset: number,
       length: number,
-      position: ReadPosition | null,
+      position: fs.ReadPosition | null,
     ): number => {
       const served = descriptors.served.get(fd);
       if (served === undefined) return actual.readSync(fd, buffer, offset, length, position);
@@ -51,7 +47,13 @@ vi.mock('node:fs', async (importOriginal) => {
       descriptors.served.set(fd, served.subarray(count));
       return count;
     },
-  };
+  );
+  syncBuiltinESMExports();
+});
+
+afterAll(() => {
+  Object.assign(fs, actual);
+  syncBuiltinESMExports();
 });
 
 afterEach(() => {
@@ -61,17 +63,17 @@ afterEach(() => {
 });
 
 describe('a secret read from an opened file whose descriptor fails to close', () => {
-  const directory = mkdtempSync(join(tmpdir(), 'stendar-secret-close-'));
+  const directory = fs.mkdtempSync(join(tmpdir(), 'stendar-secret-close-'));
 
   afterAll(() => {
-    rmSync(directory, { recursive: true, force: true });
+    fs.rmSync(directory, { recursive: true, force: true });
   });
 
   it('refuses the read with the close failure and leaves no copy of the secret it read', () => {
     const secret = randomBytes(16).toString('hex');
     const path = join(directory, 'secret');
-    writeFileSync(path, secret);
-    const fd = openSync(path, 'r');
+    fs.writeFileSync(path, secret);
+    const fd = fs.openSync(path, 'r');
     descriptors.failingCloses.add(fd);
     const tracking = trackSecretBuffers(secret);
     let failure: unknown;
@@ -83,7 +85,7 @@ describe('a secret read from an opened file whose descriptor fails to close', ()
     } finally {
       holding = tracking.holding();
       tracking.stop();
-      closeSync(fd);
+      fs.closeSync(fd);
     }
 
     expect({ failure: String(failure), holding }).toEqual({

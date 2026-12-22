@@ -193,6 +193,11 @@ import {
 } from '@stendar/control/resources';
 import { StorageTransactionError } from '@stendar/control/resources';
 import {
+  claimCallerDescriptors,
+  readOpenedFile,
+  type ReadFileDescriptor,
+} from '@stendar/control/resources/caller-descriptors';
+import {
   replaceStateFileSync,
   requireReplaced,
   writeAllSync,
@@ -251,6 +256,7 @@ import {
   EncryptedSecretFileOccupied,
   installationCustodyScope,
   UnlockPassphraseRejected,
+  type UnlockPassphraseSource,
 } from '../adapters/configured-protected-secret-custody.js';
 import {
   createDaemonLogBound,
@@ -1072,15 +1078,19 @@ const serviceCredentialDescriptor = (env: NodeJS.ProcessEnv, name: string): numb
   }
 };
 
-export const unlockPassphraseDescriptor = (
+export const unlockPassphraseSource = (
   env: NodeJS.ProcessEnv,
   profile: InstallationProfile,
-): number | undefined =>
-  inheritedDescriptor(env.STENDAR_UNLOCK_PASSPHRASE_FD) ??
-  (profile === 'system'
-    ? (serviceCredentialDescriptor(env, SYSTEM_INSTALLATION.unlockKeyCredential) ??
-      serviceCredentialDescriptor(env, SYSTEM_INSTALLATION.unlockCredential))
-    : undefined);
+  readCallerDescriptor: ReadFileDescriptor,
+): UnlockPassphraseSource | undefined => {
+  const inherited = inheritedDescriptor(env.STENDAR_UNLOCK_PASSPHRASE_FD);
+  if (inherited !== undefined) return { descriptor: inherited, read: readCallerDescriptor };
+  if (profile !== 'system') return undefined;
+  const opened =
+    serviceCredentialDescriptor(env, SYSTEM_INSTALLATION.unlockKeyCredential) ??
+    serviceCredentialDescriptor(env, SYSTEM_INSTALLATION.unlockCredential);
+  return opened === undefined ? undefined : { descriptor: opened, read: readOpenedFile };
+};
 
 const serviceCredentialPresent = (env: NodeJS.ProcessEnv, name: string): boolean => {
   const directory = env.CREDENTIALS_DIRECTORY;
@@ -1380,6 +1390,7 @@ export const productionDaemon = (
   input: ProductionDaemonInput = {},
 ): Effect.Effect<void, unknown, Scope> =>
   Effect.gen(function* () {
+    const readCallerDescriptor = claimCallerDescriptors();
     const exchangeLifecycle: ExchangeLifecycleInput = {
       lineagePosture: input.lineagePosture ?? 'ordinary',
       executionBindings: input.executionBindings ?? [],
@@ -1478,7 +1489,7 @@ export const productionDaemon = (
       env: effectiveEnv,
       configDirectory: layout.configDirectory,
       stateDirectory: layout.stateDirectory,
-      unlockPassphraseDescriptor: unlockPassphraseDescriptor(effectiveEnv, layout.profile),
+      unlockPassphrase: unlockPassphraseSource(effectiveEnv, layout.profile, readCallerDescriptor),
       installationScope,
       encryptedFileExpected: publishedIdentity,
     }).pipe(Effect.mapError(custodyStartupFailure));

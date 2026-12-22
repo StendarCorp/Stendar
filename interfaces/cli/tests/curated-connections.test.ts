@@ -346,7 +346,7 @@ describe('protected descriptor close failures', () => {
         `
       import fs from 'node:fs';
       import { syncBuiltinESMExports } from 'node:module';
-      import { claimCallerDescriptors } from ${JSON.stringify(new URL('../src/integration/secret-input.ts', import.meta.url).href)};
+      import { claimCallerDescriptors } from ${JSON.stringify(import.meta.resolve('@stendar/control/resources/caller-descriptors'))};
       const readFileDescriptor = claimCallerDescriptors();
       const bytes = Buffer.alloc(64);
       const expected = fs.openSync(process.env.SYNTHETIC_INPUT, 'r');

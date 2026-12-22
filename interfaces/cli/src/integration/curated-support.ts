@@ -78,7 +78,11 @@ import {
   type LostAnswerReporting,
   outcomeUnknownStatement,
 } from './outcome-unknown.js';
-import { descriptorSharesAny, outputDescriptorWritable, readOpenedFile } from './secret-input.js';
+import {
+  descriptorSharesAny,
+  outputDescriptorWritable,
+  readOpenedFile,
+} from '@stendar/control/resources/caller-descriptors';
 import type { AcceptanceProof } from './terms-confirmation.js';
 
 interface CuratedSession {

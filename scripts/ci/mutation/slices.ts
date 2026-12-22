@@ -101,8 +101,6 @@ const secretInput = 'interfaces/cli/src/integration/secret-input.ts';
 const secretInputBoundaries = [
   'inlineValueOutsideCommandOptions',
   'rejectsSecretChannel',
-  'tracksOpenDescriptors',
-  'ReadFileDescriptor',
   'readOwnedChunk',
   'readOwnedChunk.take',
   'EchoLayout',
@@ -174,6 +172,13 @@ export const mutationSlices: ReadonlyMap<string, MutationSlice> = new Map([
   ['cli-terms-confirmation', cliSlice(['interfaces/cli/src/integration/terms-confirmation.ts'])],
   ['cli-request-terms', cliSlice(['interfaces/cli/src/integration/curated-request-terms.ts'])],
   ...secretInputSlices,
+  [
+    'cli-caller-descriptors',
+    {
+      ...cliSlice(['control/src/resources/caller-descriptors.ts']),
+      sourcePackages: ['control'],
+    },
+  ],
   [
     'listener',
     {

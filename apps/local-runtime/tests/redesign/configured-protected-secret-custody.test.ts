@@ -17,7 +17,9 @@ import {
   UnlockPassphraseRejected,
   type ConfiguredProtectedSecretCustody,
   type EncryptedCustodyKeyDerivation,
+  type UnlockPassphraseSource,
 } from '../../src/adapters/configured-protected-secret-custody.js';
+import { readOpenedFile } from '@stendar/control/resources/caller-descriptors';
 import type { IsolatedHome } from '../../../../tests/isolated-home.js';
 import { matching } from '../../../../tests/matchers.js';
 
@@ -50,6 +52,9 @@ const unlockDescriptor = (contents: string | Buffer): number => {
   return fs.openSync(file, 'r');
 };
 
+const handedOver = (descriptor: number | undefined): UnlockPassphraseSource | undefined =>
+  descriptor === undefined ? undefined : { descriptor, read: readOpenedFile };
+
 const descriptorIsOpen = (descriptor: number): boolean => {
   try {
     fs.fstatSync(descriptor);
@@ -75,7 +80,7 @@ const configuring = (
     env: input.env ?? {},
     configDirectory,
     stateDirectory: input.stateDirectory ?? temporaryDirectory(),
-    unlockPassphraseDescriptor: unlockDescriptor(passphrase),
+    unlockPassphrase: handedOver(unlockDescriptor(passphrase)),
     installationScope: input.scope ?? installationScope,
     ...(input.deriveKey === undefined ? {} : { deriveKey: input.deriveKey }),
   });
@@ -462,7 +467,7 @@ describe('configured protected secret custody', () => {
         env: { STENDAR_LOCAL_RUNTIME_SECRET_SERVICE: 'stendar-fixture-service' },
         configDirectory: recordMode('keychain'),
         stateDirectory: temporaryDirectory(),
-        unlockPassphraseDescriptor: undefined,
+        unlockPassphrase: undefined,
         installationScope: 'installation-keychain',
         loadKeychain: async () => keychain.module,
       }),
@@ -489,7 +494,7 @@ describe('configured protected secret custody', () => {
         env: process.env,
         configDirectory: recordMode('keychain'),
         stateDirectory: temporaryDirectory(),
-        unlockPassphraseDescriptor: undefined,
+        unlockPassphrase: undefined,
         installationScope: 'installation-keychain',
         loadKeychain: async () => keychain.module,
       }),
@@ -508,7 +513,7 @@ describe('configured protected secret custody', () => {
         env: {},
         configDirectory: recordMode('keychain'),
         stateDirectory: temporaryDirectory(),
-        unlockPassphraseDescriptor: undefined,
+        unlockPassphrase: undefined,
         installationScope,
         loadKeychain: async () => {
           throw new Error('libsecret-1.so.0: cannot open shared object file');
@@ -566,7 +571,7 @@ describe('configured protected secret custody', () => {
         env: {},
         configDirectory: recordedConfigDirectory(),
         stateDirectory: temporaryDirectory(),
-        unlockPassphraseDescriptor: descriptor,
+        unlockPassphrase: handedOver(descriptor),
         installationScope,
       }),
     );
@@ -584,7 +589,7 @@ describe('configured protected secret custody', () => {
         env: {},
         configDirectory,
         stateDirectory: temporaryDirectory(),
-        unlockPassphraseDescriptor: unlockDescriptor('descriptor-unlock-passphrase'),
+        unlockPassphrase: handedOver(unlockDescriptor('descriptor-unlock-passphrase')),
         installationScope,
         encryptedFileExpected: true,
       }),
@@ -601,7 +606,7 @@ describe('configured protected secret custody', () => {
         env: {},
         configDirectory: temporaryDirectory(),
         stateDirectory: temporaryDirectory(),
-        unlockPassphraseDescriptor: unlockDescriptor('descriptor-unlock-passphrase'),
+        unlockPassphrase: handedOver(unlockDescriptor('descriptor-unlock-passphrase')),
         installationScope,
       }),
     );
@@ -635,7 +640,7 @@ describe('configured protected secret custody', () => {
           env: { STENDAR_LOCAL_RUNTIME_SECRET_STORE: 'encrypted-file' },
           configDirectory: configDirectory(),
           stateDirectory: temporaryDirectory(),
-          unlockPassphraseDescriptor: descriptor,
+          unlockPassphrase: handedOver(descriptor),
           installationScope,
         }),
       );
@@ -655,7 +660,7 @@ describe('configured protected secret custody', () => {
         env: {},
         configDirectory: recordMode('keychain'),
         stateDirectory: temporaryDirectory(),
-        unlockPassphraseDescriptor: descriptor,
+        unlockPassphrase: handedOver(descriptor),
         installationScope,
         loadKeychain: async () => recordingKeychain().module,
       }),
@@ -673,7 +678,7 @@ describe('configured protected secret custody', () => {
         env: {},
         configDirectory: recordedConfigDirectory(),
         stateDirectory: temporaryDirectory(),
-        unlockPassphraseDescriptor: descriptor,
+        unlockPassphrase: handedOver(descriptor),
         installationScope,
       }),
     );
@@ -689,7 +694,7 @@ describe('configured protected secret custody', () => {
         env: {},
         configDirectory: recordMode('keychain'),
         stateDirectory: temporaryDirectory(),
-        unlockPassphraseDescriptor: descriptor,
+        unlockPassphrase: handedOver(descriptor),
         installationScope,
         loadKeychain: async () => {
           throw new Error('keytar is not in the release');
@@ -712,7 +717,7 @@ describe('configured protected secret custody', () => {
         env: { STENDAR_LOCAL_RUNTIME_SECRET_STORE_PASSPHRASE: 'environment-custody-passphrase' },
         configDirectory: recordedConfigDirectory(),
         stateDirectory: temporaryDirectory(),
-        unlockPassphraseDescriptor: descriptor(),
+        unlockPassphrase: handedOver(descriptor()),
         installationScope,
       }),
     );
@@ -744,7 +749,7 @@ describe('configured protected secret custody', () => {
           env: {},
           configDirectory: recordedConfigDirectory(),
           stateDirectory: temporaryDirectory(),
-          unlockPassphraseDescriptor: descriptor(),
+          unlockPassphrase: handedOver(descriptor()),
           installationScope,
         }),
       );

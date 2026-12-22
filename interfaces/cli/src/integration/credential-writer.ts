@@ -19,11 +19,10 @@ import {
   type RemoteCredentialStore,
 } from './credential-store.js';
 import {
-  answerCallerRequestLines,
   claimCallerDescriptors,
-  stripOneNewline,
   type ReadFileDescriptor,
-} from './secret-input.js';
+} from '@stendar/control/resources/caller-descriptors';
+import { answerCallerRequestLines, stripOneNewline } from './secret-input.js';
 
 const secretDescriptor = 3;
 const secretLimit = 1024;

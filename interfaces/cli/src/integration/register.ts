@@ -20,13 +20,13 @@ import { withProcessSessionKey, type ProcessSessionKey } from './session-key.js'
 import { invalidUnlockDescriptorMessage } from './unlock-passphrase.js';
 import { automationOption } from './login-passphrase.js';
 import { jsonFlag, requestsJson, resultOutput } from './result-view.js';
+import { claimCallerDescriptors } from '@stendar/control/resources/caller-descriptors';
 import {
   commandTokens,
   forbiddenSecretMessage,
   integrationCommandOptions,
   integrationCommands,
   integrationOptionDefinitions,
-  claimCallerDescriptors,
   discardUnreadTerminalBytes,
   processSecretInput,
   processStdinIsTerminal,

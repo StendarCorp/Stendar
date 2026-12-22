@@ -14,7 +14,7 @@ import {
   outputDescriptorWritable,
   type DescriptorFacts,
   type DescriptorStats,
-} from '../src/integration/secret-input.js';
+} from '@stendar/control/resources/caller-descriptors';
 import { builtCliProcessesAtOnce, mapWithAtMost } from './limited-concurrency.js';
 import { trackSecretBuffers } from './passphrase-terminal-harness.js';
 import { isolatedChildEnvironment } from '../../../tests/isolated-home.js';

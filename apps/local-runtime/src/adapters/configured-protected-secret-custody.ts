@@ -1,5 +1,5 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
-import { closeSync, readSync, realpathSync } from 'node:fs';
+import { realpathSync } from 'node:fs';
 import { mkdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { Effect, Semaphore } from 'effect';
@@ -7,6 +7,10 @@ import type { Scope } from 'effect/Scope';
 import { readCustodyRecord } from '@stendar/client-protocol/installation';
 import { encryptedCustodyFilePath } from '@stendar/control/lifecycle';
 import { ResourceUnavailable, Secret } from '@stendar/control/resources';
+import {
+  CallerDescriptorRefused,
+  type ReadFileDescriptor,
+} from '@stendar/control/resources/caller-descriptors';
 import {
   createStateFile,
   replaceStateFile,
@@ -86,6 +90,15 @@ export class CustodyUnavailable extends Error {
   }
 }
 
+export class UnlockDescriptorRefused extends CustodyUnavailable {
+  constructor(descriptor: number, cause: CallerDescriptorRefused) {
+    super(`The unlock passphrase descriptor ${String(descriptor)} was not used: ${cause.message}`, {
+      cause,
+    });
+    this.name = 'UnlockDescriptorRefused';
+  }
+}
+
 export class EncryptedSecretFileOccupied extends Error {
   constructor(options: ErrorOptions) {
     super('encrypted secret file is already in use', options);
@@ -119,64 +132,42 @@ const unlockFailure = (cause: unknown): ResourceUnavailable =>
     ? custodyFailure(cause)
     : unavailableCustody('Encrypted protected custody could not be unlocked', cause);
 
-const closeUnlockDescriptor = (descriptor: number): void => {
-  try {
-    closeSync(descriptor);
-  } catch (cause) {
-    if (!(cause instanceof Error && 'code' in cause && cause.code === 'EBADF')) throw cause;
-  }
-};
+export interface UnlockPassphraseSource {
+  readonly descriptor: number;
+  readonly read: ReadFileDescriptor;
+}
 
-const passphraseFrom = (descriptor: number): Secret | undefined => {
-  const buffer = Buffer.alloc(unlockPassphraseReadLimit + 1);
-  let length = 0;
-  try {
-    for (;;) {
-      const read = readSync(descriptor, buffer, length, buffer.length - length, null);
-      if (read === 0) break;
-      length += read;
-      if (length > unlockPassphraseReadLimit)
-        throw new RangeError(
-          `The unlock passphrase is longer than ${String(unlockPassphraseReadLimit)} bytes`,
-        );
-    }
-    return length === 0 ? undefined : Secret.adopt(Uint8Array.from(buffer.subarray(0, length)));
-  } finally {
-    buffer.fill(0);
+const readUnlockPassphrase = ({ descriptor, read }: UnlockPassphraseSource): Secret | undefined => {
+  const bytes = read({ fd: descriptor, limit: unlockPassphraseReadLimit + 1 });
+  if (bytes.byteLength > unlockPassphraseReadLimit) {
+    bytes.fill(0);
+    throw new RangeError(
+      `The unlock passphrase is longer than ${String(unlockPassphraseReadLimit)} bytes`,
+    );
   }
-};
-
-const readUnlockPassphrase = (descriptor: number): Secret | undefined => {
-  let secret: Secret | undefined;
-  try {
-    secret = passphraseFrom(descriptor);
-  } catch (cause) {
-    closeUnlockDescriptor(descriptor);
-    throw cause;
-  }
-  try {
-    closeUnlockDescriptor(descriptor);
-  } catch (cause) {
-    secret?.wipe();
-    throw cause;
-  }
-  return secret;
+  return bytes.byteLength === 0 ? undefined : Secret.adopt(bytes);
 };
 
 type UnlockPassphrase =
   | { readonly kind: 'given'; readonly secret: Secret }
   | { readonly kind: 'not-given' }
-  | { readonly kind: 'unreadable'; readonly cause: unknown };
+  | { readonly kind: 'unreadable'; readonly failure: CustodyUnavailable };
 
 const notGiven: UnlockPassphrase = { kind: 'not-given' };
 
-const unlockPassphraseFrom = (descriptor: number | undefined): UnlockPassphrase => {
-  if (descriptor === undefined) return notGiven;
+const unlockPassphraseFrom = (source: UnlockPassphraseSource | undefined): UnlockPassphrase => {
+  if (source === undefined) return notGiven;
   try {
-    const secret = readUnlockPassphrase(descriptor);
+    const secret = readUnlockPassphrase(source);
     return secret === undefined ? notGiven : { kind: 'given', secret };
   } catch (cause) {
-    return { kind: 'unreadable', cause };
+    return {
+      kind: 'unreadable',
+      failure:
+        cause instanceof CallerDescriptorRefused
+          ? new UnlockDescriptorRefused(source.descriptor, cause)
+          : new CustodyUnavailable('The unlock passphrase could not be read', { cause }),
+    };
   }
 };
 
@@ -514,14 +505,14 @@ export const configuredProtectedSecretCustody = (input: {
   readonly env: NodeJS.ProcessEnv;
   readonly configDirectory: string;
   readonly stateDirectory: string;
-  readonly unlockPassphraseDescriptor: number | undefined;
+  readonly unlockPassphrase: UnlockPassphraseSource | undefined;
   readonly installationScope: string;
   readonly loadKeychain?: () => Promise<unknown>;
   readonly deriveKey?: EncryptedCustodyKeyDerivation;
   readonly encryptedFileExpected?: boolean;
 }): Effect.Effect<ConfiguredProtectedSecretCustody, ResourceUnavailable> =>
   Effect.acquireUseRelease(
-    Effect.sync(() => unlockPassphraseFrom(input.unlockPassphraseDescriptor)),
+    Effect.sync(() => unlockPassphraseFrom(input.unlockPassphrase)),
     (unlock) =>
       Effect.gen(function* () {
         const recorded = readCustodyRecord(input.configDirectory);
@@ -537,9 +528,7 @@ export const configuredProtectedSecretCustody = (input: {
         }
         if (recorded.mode === 'encrypted-file') {
           if (unlock.kind === 'unreadable') {
-            return yield* Effect.fail(
-              unavailableCustody('The unlock passphrase could not be read', unlock.cause),
-            );
+            return yield* Effect.fail(custodyFailure(unlock.failure));
           }
           if (unlock.kind === 'not-given') {
             return yield* Effect.fail(

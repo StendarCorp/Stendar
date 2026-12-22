@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { fstatSync } from 'node:fs';
 import { PassThrough } from 'node:stream';
 import { Effect } from 'effect';
-import { claimCallerDescriptors } from '../src/integration/secret-input.ts';
+import { claimCallerDescriptors } from '@stendar/control/resources/caller-descriptors';
 import { readUnlockPassphrase } from '../src/integration/unlock-passphrase.ts';
 
 const fd = Number(process.argv[2]);

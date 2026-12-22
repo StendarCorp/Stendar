@@ -94,20 +94,21 @@ describe('the unlock passphrase descriptor a launcher names', () => {
     }
 
     expect(
-      starts.filter(
-        ({ ended, custody }) => ended.code !== 1 || ended.signal !== null || custody,
-      ),
+      starts.filter(({ ended, custody }) => ended.code !== 1 || ended.signal !== null || custody),
     ).toEqual([]);
     for (const { descriptor, ended } of starts) {
       expect(ended.stderr, `descriptor ${String(descriptor)}`).toContain(
-        'The unlock passphrase descriptor was not used: ',
+        `The unlock passphrase descriptor ${String(descriptor)} was not used: `,
       );
     }
   }, 300_000);
 
   it.each([
     { source: 'a regular file', script: 'file=${@: -1}; exec "${@:1:$#-1}" 7<"$file"' },
-    { source: 'a pipe', script: 'file=${@: -1}; cat "$file" | exec "${@:1:$#-1}" 7<&0 0</dev/null' },
+    {
+      source: 'a pipe',
+      script: 'file=${@: -1}; cat "$file" | exec "${@:1:$#-1}" 7<&0 0</dev/null',
+    },
   ])(
     'reads the passphrase the launcher hands over on $source',
     async ({ script }) => {

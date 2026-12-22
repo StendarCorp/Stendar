@@ -1,6 +1,7 @@
 import { writeFileSync } from 'node:fs';
 import type { Writable } from 'node:stream';
 import { Effect } from 'effect';
+import { readOpenedFile } from '@stendar/control/resources/caller-descriptors';
 import {
   discardUnreadTerminalBytes,
   echoedAnswerAfterPrompt,
@@ -11,7 +12,6 @@ import {
   processSecretInput,
   rawTerminalAvailable,
   readCommandSecret,
-  readOpenedFile,
   readOwnedChunk,
   readOwnedProtectedLine,
   readProtectedLine,

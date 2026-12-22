@@ -41,6 +41,7 @@ const allowedIntegrationImports = new Set([
   '@stendar/control/lifecycle',
   '@stendar/control/lifecycle/assembly',
   '@stendar/control/resources',
+  '@stendar/control/resources/caller-descriptors',
   '@stendar/control/resources/packaged',
   '@stendar/control/resources/process-signal',
   '@stendar/control/resources/state-file',

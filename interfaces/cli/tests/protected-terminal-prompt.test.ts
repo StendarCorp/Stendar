@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { requireLane } from '../../../tests/applicability.js';
 import { matching } from '../../../tests/matchers.js';
 import { Secret } from '@stendar/control/resources';
+import type { ReadFileDescriptor } from '@stendar/control/resources/caller-descriptors';
 import {
   echoedAnswerAfterPrompt,
   inRawTerminalMode,
@@ -16,7 +17,6 @@ import {
   wipedOnFailure,
   withProtectedTerminalPrompt,
   type ProtectedTerminalMode,
-  type ReadFileDescriptor,
   type SecretInputStream,
   type SecretRead,
   widenTerminalQuietWindow,

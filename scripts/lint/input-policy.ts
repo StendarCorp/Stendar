@@ -228,14 +228,15 @@ function restrictedImportCheck(context: Context): CheckModule {
   const importer = repositoryPath(context.filename);
   const restrictions = restrictedImports(firstOption(context)?.restrictedImports);
   return (source, specifiers) => {
-    const target = importedFile(staticString(source, context.sourceCode), context.filename);
+    const specifier = staticString(source, context.sourceCode);
+    const target = importedFile(specifier, context.filename) ?? specifier;
     const applying = restrictions.filter(
       (restriction) => restriction.from === target && !restriction.importers.includes(importer),
     );
     if (applying.length === 0) return;
     for (const { node, name } of specifiers) {
       if (name === undefined) {
-        context.report({ node, messageId: 'wholeModule' });
+        context.report({ node, messageId: 'wholeModule', data: { from: target } });
         continue;
       }
       const restriction = applying.find((candidate) => candidate.names.includes(name));
@@ -246,7 +247,7 @@ function restrictedImportCheck(context: Context): CheckModule {
           : `only ${restriction.importers.join(', ')}`;
       switch (restriction.fix.kind) {
         case 'primitive':
-          context.report({ node, messageId: 'primitive', data: { name, importers } });
+          context.report({ node, messageId: 'primitive', data: { name, from: target, importers } });
           break;
         case 'reserved':
           context.report({
@@ -254,6 +255,7 @@ function restrictedImportCheck(context: Context): CheckModule {
             messageId: 'reserved',
             data: {
               name,
+              from: target,
               owners: restriction.importers.join(', '),
               instead: restriction.fix.instead,
             },
@@ -422,10 +424,10 @@ function concatenatedText(node: NodeOf<'BinaryExpression'>): string {
 }
 
 const reservedMessage =
-  'Found an import of {{name}} from interfaces/cli/src/integration/secret-input.ts, which only {{owners}} may import. {{instead}}; a suppression comment is not the fix.';
+  'Found an import of {{name}} from {{from}}, which only {{owners}} may import. {{instead}}; a suppression comment is not the fix.';
 
 const wholeModuleMessage =
-  'Found a whole-module import of interfaces/cli/src/integration/secret-input.ts. Import only the named helpers you use, so the lint can check each one; a suppression comment is not the fix.';
+  'Found a whole-module import of {{from}}. Import only the named helpers you use, so the lint can check each one; a suppression comment is not the fix.';
 
 const plugin: Plugin = {
   meta: { name: 'input-policy' },
@@ -466,7 +468,7 @@ const plugin: Plugin = {
           direct:
             'Found {{what}} outside the shared terminal helpers. Ask a person through askConsent or askProtectedLine in interfaces/cli/src/integration/consent-prompt.ts. Those helpers check that the terms fit the terminal and drain typed-ahead input. The process terminal and /dev/tty are opened only in interfaces/cli/src/integration/secret-input.ts. Move the read into the helper or call the helper; a suppression comment is not the fix.',
           primitive:
-            'Found an import of {{name}} from interfaces/cli/src/integration/secret-input.ts. It is a raw terminal primitive for {{importers}}. Ask a person through askConsent or askProtectedLine in interfaces/cli/src/integration/consent-prompt.ts instead; a suppression comment is not the fix.',
+            'Found an import of {{name}} from {{from}}. It is a raw terminal primitive for {{importers}}. Ask a person through askConsent or askProtectedLine in interfaces/cli/src/integration/consent-prompt.ts instead; a suppression comment is not the fix.',
           reserved: reservedMessage,
           wholeModule: wholeModuleMessage,
         },
@@ -606,7 +608,7 @@ const plugin: Plugin = {
           direct:
             'Found {{what}} outside the shared secret reader. Read a passphrase, key or token with readCommandSecret in interfaces/cli/src/integration/secret-input.ts, or through the runtime readFileDescriptor port, which checks the descriptor; then wipe every copy you make. Move the read into the reader or call the reader; a suppression comment is not the fix.',
           primitive:
-            'Found an import of {{name}} from interfaces/cli/src/integration/secret-input.ts. It is a low-level secret-reading primitive for {{importers}}. Read the secret with readCommandSecret instead; a suppression comment is not the fix.',
+            'Found an import of {{name}} from {{from}}. It is a low-level secret-reading primitive for {{importers}}. Read the secret with readCommandSecret instead; a suppression comment is not the fix.',
           reserved: reservedMessage,
           wholeModule: wholeModuleMessage,
         },
