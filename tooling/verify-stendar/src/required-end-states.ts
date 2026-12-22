@@ -10,6 +10,11 @@ export const requiredEndStates: readonly RequiredEndState[] = [
     builds: ['workspace', 'installed'],
     platforms: ['linux'],
   },
+  {
+    name: 'principal-owner-unrestricted',
+    builds: ['workspace', 'installed'],
+    platforms: ['linux'],
+  },
   { name: 'exchange-lifecycle', builds: ['workspace'], platforms: ['linux'] },
   { name: 'coinbase-exchange-lifecycle', builds: ['workspace'], platforms: ['linux'] },
   { name: 'coinbase-market-order', builds: ['workspace', 'installed'], platforms: ['linux'] },
