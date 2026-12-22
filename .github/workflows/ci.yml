@@ -343,6 +343,9 @@ jobs:
       - name: Check for unused files, exports and dependencies
         run: corepack pnpm check:unused-code
 
+      - name: Check that each package declares the built packages it reads
+        run: corepack pnpm check:workspace-dependencies
+
       - name: Lint workspace
         run: node scripts/ci/select-scope.ts --check lint
 
