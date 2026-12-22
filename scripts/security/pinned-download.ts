@@ -1,10 +1,9 @@
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
-import { setGlobalProxyFromEnv } from 'node:http';
 import { setTimeout as pause } from 'node:timers/promises';
-import { getCACertificates, setDefaultCACertificates } from 'node:tls';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { useNetworkSettings } from './network-settings.ts';
 
 export interface PinnedFile {
   readonly url: string;
@@ -187,42 +186,13 @@ export const savePinned = async (
   });
 };
 
-const proxyFor = (env: NodeJS.ProcessEnv, scheme: 'http' | 'https'): string | undefined => {
-  const names = [`${scheme}_proxy`, `${scheme.toUpperCase()}_PROXY`, 'all_proxy', 'ALL_PROXY'];
-  const name = names.find((candidate) => env[candidate]);
-  if (name === undefined) return undefined;
-  const value = String(env[name]);
-  const proxy = (value.includes('://') ? value : `http://${value}`).replace(
-    /^socks5h:/iu,
-    'socks5:',
-  );
-  if (!/^(?:https?|socks5):/iu.test(proxy) || !URL.canParse(proxy)) {
-    throw new Error(
-      `${name} names a proxy that cannot be used here. Set it to an http://, https:// or socks5:// address`,
-    );
-  }
-  return proxy;
-};
-
-const useNetworkSettings = (env: NodeJS.ProcessEnv): void => {
-  setGlobalProxyFromEnv({
-    http_proxy: proxyFor(env, 'http'),
-    https_proxy: proxyFor(env, 'https'),
-    no_proxy: env.no_proxy || env.NO_PROXY,
-  });
-  setDefaultCACertificates([
-    ...new Set([...getCACertificates('default'), ...getCACertificates('system')]),
-    ...(env.CURL_CA_BUNDLE ? [readFileSync(env.CURL_CA_BUNDLE, 'utf8')] : []),
-  ]);
-};
-
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const [url, sha256, destination] = process.argv.slice(2);
   if (url === undefined || sha256 === undefined || destination === undefined) {
     throw new Error('Usage: pinned-download.ts <url> <sha256> <destination>');
   }
   try {
-    useNetworkSettings(process.env);
+    useNetworkSettings();
     writeFileSync(destination, await downloadPinned({ url, sha256 }), { flag: 'wx' });
   } catch (failure) {
     process.stderr.write(`${failure instanceof Error ? failure.message : String(failure)}\n`);

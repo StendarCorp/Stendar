@@ -123,6 +123,7 @@ if (models.length === 0) {
     for (const driver of [
       'formal/check.ts',
       'formal/drift.ts',
+      'scripts/security/network-settings.ts',
       'scripts/security/pinned-download.ts',
       'scripts/security/download-limits.json',
     ])
