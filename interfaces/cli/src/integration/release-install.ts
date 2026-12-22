@@ -1001,15 +1001,6 @@ const oldSecretFileSentence = (realFile: string): string =>
     ? 'The file that the settings name as the encrypted secret file moved with them.'
     : `The file that the settings name as the encrypted secret file is still at ${realFile}. It did not move.`;
 
-const nothingAt = (entry: string): boolean => {
-  try {
-    lstatSync(entry);
-    return false;
-  } catch (cause) {
-    return isMissingFile(cause);
-  }
-};
-
 const setAsideNote = (
   env: NodeJS.ProcessEnv,
   installation: LocatedInstallation,
@@ -1023,12 +1014,8 @@ const setAsideNote = (
   return [
     'The old directories hold the agent credential files.',
     ...(oldSecretFile === undefined ? [] : [oldSecretFileSentence(oldSecretFile)]),
-    ...(nothingAt(newSecretFile)
-      ? []
-      : [
-          `Setup will use ${newSecretFile} for the new encrypted secret file, and something is in the way there. Move it aside before you run setup, or set ${encryptedCustodyFileVariable} to another path.`,
-        ]),
-    'When you no longer need the old files, revoke the old Coinbase API key at Coinbase and delete them.',
+    `With these settings, setup will use ${newSecretFile} for the encrypted secret file. A file that is already there can stop setup. If there is one, or if setup cannot use that path, set ${encryptedCustodyFileVariable} to another path before you run setup.`,
+    'When you no longer need the old directories, revoke the old Coinbase API key at Coinbase and delete them.',
   ].join(' ');
 };
 
