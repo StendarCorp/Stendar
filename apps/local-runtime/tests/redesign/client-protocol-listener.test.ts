@@ -3921,6 +3921,60 @@ describe('installation-authenticated TLS local IPC listener', () => {
   });
 });
 
+describe('client protocol listener unfinished TLS handshakes', () => {
+  const connectWithoutHandshake = (server: TlsLocalIpcTestListener) =>
+    rawSocketExchange(new Socket().connect(server.socketPath));
+
+  const livenessStatus = async (server: TlsLocalIpcTestListener): Promise<number> =>
+    (await server.fetch('/stendar/v1/live', { headers: { 'stendar-protocol-major': '1' } })).status;
+
+  it('closes a connection that has not finished the TLS handshake after 10 seconds, even while it keeps sending', async () => {
+    await withListener(listenerTestOptions(), async (server) => {
+      const silent = connectWithoutHandshake(server);
+      const sending = connectWithoutHandshake(server);
+      sending.write('\u0016\u0003\u0001\u0002');
+      const keepSending = setInterval(() => {
+        sending.write('\u0000');
+      }, 500);
+      try {
+        const closedAfter = await Promise.all([
+          silent.closedWithin(15_000),
+          sending.closedWithin(15_000),
+        ]);
+        expect(closedAfter).toEqual([matching.any(Number), matching.any(Number)]);
+        expect(Math.min(...closedAfter.map(Number))).toBeGreaterThan(9_500);
+      } finally {
+        clearInterval(keepSending);
+        silent.close();
+        sending.close();
+      }
+    });
+  });
+
+  it('refuses a connection while 32 others are still in the TLS handshake, and serves clients that finished theirs', async () => {
+    await withListener(listenerTestOptions(), async (server) => {
+      await expect(livenessStatus(server)).resolves.toBe(200);
+      const connected = rawHttpExchange(server);
+      connected.write(ceremonyRequest());
+      await expect(connected.statuses(1, 2000)).resolves.toEqual([200]);
+      const unfinished = Array.from({ length: 32 }, () => connectWithoutHandshake(server));
+      const refused = connectWithoutHandshake(server);
+      try {
+        await expect(refused.closedWithin(2000)).resolves.toEqual(matching.any(Number));
+        await expect(
+          Promise.all(unfinished.map((connection) => connection.closedWithin(100))),
+        ).resolves.toEqual(unfinished.map(() => undefined));
+        connected.write(ceremonyRequest());
+        await expect(connected.statuses(2, 2000)).resolves.toEqual([200, 200]);
+        unfinished[0]?.close();
+        await expect.poll(() => livenessStatus(server).catch(() => 'refused')).toBe(200);
+      } finally {
+        for (const connection of [connected, refused, ...unfinished]) connection.close();
+      }
+    });
+  });
+});
+
 describe('client protocol listener handling time over pinned TLS', () => {
   const slowCeremony =
     (milliseconds: number, finished: { count: number }) =>
