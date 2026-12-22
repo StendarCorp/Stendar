@@ -1367,6 +1367,7 @@ interface UnlockDaemonInput {
   readonly readUnlockPassphrase: Effect.Effect<UnlockPassphraseRead>;
   readonly host?: HostFacts;
   readonly despite?: readonly string[];
+  readonly warnUnsettled: WarnUnsettled;
   readonly dependencies?: Pick<LaunchDependencies, 'spawnDaemon' | 'spawnLockedDaemon'>;
 }
 
@@ -1560,6 +1561,7 @@ const unlockHoldingStartLock = (
         (message): UnlockDaemonResult => ({ kind: 'rejected', message }),
         (unlockPassphrase) =>
           Effect.gen(function* () {
+            let stoppedLocked = false;
             if (report.kind === 'runs') {
               const stopped = yield* stopRecordedProcesses({
                 lock: held,
@@ -1575,25 +1577,30 @@ const unlockHoldingStartLock = (
                   detail: 'the locked daemon did not stop, so it is still locked',
                 };
               }
+              stoppedLocked =
+                stopped.kind === 'stopped' || (stopped.kind === 'unsettled' && stopped.signalled);
             }
             const ground = groundOf(yield* settle());
             if (ground.kind === 'unsettled') {
-              if (!covers(despite, ground.unsettled)) {
+              if (covers(despite, ground.unsettled)) {
+                yield* keepingRecord(() =>
+                  recordGoOn({
+                    lock: held,
+                    stateDirectory: layout.stateDirectory,
+                    command: 'unlock',
+                    despite: ground.unsettled,
+                    left: ground.unsettled,
+                  }),
+                );
+              } else if (stoppedLocked) {
+                input.warnUnsettled(ground.unsettled);
+              } else {
                 return {
                   kind: 'run-state-unknown' as const,
                   detail: ground.unsettled[0].detail,
                   unsettled: ground.unsettled,
                 };
               }
-              yield* keepingRecord(() =>
-                recordGoOn({
-                  lock: held,
-                  stateDirectory: layout.stateDirectory,
-                  command: 'unlock',
-                  despite: ground.unsettled,
-                  left: ground.unsettled,
-                }),
-              );
             }
             const unlocked = yield* launch({ kind: 'unlocked', unlockPassphrase }, ground);
             if (unlocked.result.kind === 'started') {

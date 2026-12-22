@@ -21,6 +21,7 @@ import {
   readHostBootIdentity,
   readProcessStartTime,
   recordEncryptedFileCustody,
+  writeDaemonLeftovers,
   writeDaemonRunRecord,
   writeEnrollmentClient,
   type LaunchedDaemonRunRecord,
@@ -37,6 +38,7 @@ import {
   type SpawnInput,
   type SpawnLockedDaemon,
 } from '../src/integration/daemon-launch.js';
+import { findingsOf } from '../src/integration/daemon-presence.js';
 import { defaultHostFacts, type HostFacts } from '../src/integration/host-platform.js';
 import { runIntegrationArgv, type SecretInputStream } from '../src/integration/index.js';
 import { systemPaths, type SystemHost } from '../src/integration/system-install.js';
@@ -47,6 +49,7 @@ import { tlsIdentity, writeTrust } from './owned-human-harness.js';
 import { leaveStaleSocket, listenOnSocket, type SocketListener } from './daemon-socket-listener.js';
 import { TypedTerminal } from './passphrase-terminal-harness.js';
 import { compileDiagnostics } from './type-probe.js';
+import { unexpectedWarning } from './unexpected-warning.js';
 
 const unlockFailures = compileDiagnostics(
   `import type { Effect } from 'effect';
@@ -306,6 +309,7 @@ const unlockWithWrongPassphrase = (
 ) =>
   Effect.runPromise(
     unlockRecordedDaemon({
+      warnUnsettled: unexpectedWarning,
       platform: 'linux',
       env: installed.env,
       readUnlockPassphrase: Effect.succeed({
@@ -849,6 +853,7 @@ describe('stendar daemon unlock on a user profile', () => {
 
     const result = await Effect.runPromise(
       unlockRecordedDaemon({
+        warnUnsettled: unexpectedWarning,
         platform: 'linux',
         env: installed.env,
         readUnlockPassphrase: readAfterTheLockedDaemonExits,
@@ -869,6 +874,7 @@ describe('stendar daemon unlock on a user profile', () => {
 
     const result = await Effect.runPromise(
       unlockRecordedDaemon({
+        warnUnsettled: unexpectedWarning,
         platform: 'linux',
         env: installed.env,
         readUnlockPassphrase: Effect.succeed({
@@ -1098,6 +1104,7 @@ describe('stendar daemon unlock on a user profile', () => {
       try {
         const result = await Effect.runPromise(
           unlockRecordedDaemon({
+            warnUnsettled: unexpectedWarning,
             platform: 'linux',
             env: installed.env,
             host,
@@ -1161,6 +1168,7 @@ describe('stendar daemon unlock on a user profile', () => {
       try {
         const result = await Effect.runPromise(
           unlockRecordedDaemon({
+            warnUnsettled: unexpectedWarning,
             platform: 'linux',
             env: installed.env,
             host,
@@ -1253,6 +1261,7 @@ describe('stendar daemon unlock on a user profile', () => {
 
       const result = await Effect.runPromise(
         unlockRecordedDaemon({
+          warnUnsettled: unexpectedWarning,
           platform: 'linux',
           env: installed.env,
           readUnlockPassphrase: Effect.succeed({
@@ -1322,6 +1331,7 @@ describe('stendar daemon unlock on a user profile', () => {
     try {
       const result = await Effect.runPromise(
         unlockRecordedDaemon({
+          warnUnsettled: unexpectedWarning,
           platform: 'linux',
           env: installed.env,
           readUnlockPassphrase: Effect.succeed({
@@ -1368,6 +1378,7 @@ describe('stendar daemon unlock on a user profile', () => {
 
       const result = await Effect.runPromise(
         unlockRecordedDaemon({
+          warnUnsettled: unexpectedWarning,
           platform: 'linux',
           env: installed.env,
           readUnlockPassphrase: Effect.sync(() => ({
@@ -1406,6 +1417,7 @@ describe('stendar daemon unlock on a user profile', () => {
     const unlock = (despite: readonly string[]) =>
       Effect.runPromise(
         unlockRecordedDaemon({
+          warnUnsettled: unexpectedWarning,
           platform: 'linux',
           env: installed.env,
           host,
@@ -1436,6 +1448,55 @@ describe('stendar daemon unlock on a user profile', () => {
       });
     } finally {
       standIn.kill('SIGKILL');
+    }
+  });
+
+  it('goes on with a warning, and keeps that process on record, when it finds a process that it cannot check only after it stopped the locked daemon', async () => {
+    const installed = installation();
+    const locked = await runningProcess();
+    const leftover = await runningProcess();
+    const { host, hide } = hostThatCannotReadAProcess();
+    const kept = recordNaming(leftover);
+    mkdirSync(path.dirname(installed.markerPath), { recursive: true, mode: 0o700 });
+    writeFileSync(installed.markerPath, '{"version":"runtime-lock.v1"}\n', { mode: 0o600 });
+    writeDaemonRunRecord(installed.state, recordNaming(locked));
+    writeDaemonLeftovers(installed.state, { runs: [kept], choices: [] });
+    hide(kept.pid);
+    const warned: string[] = [];
+    let unlocks = 0;
+
+    try {
+      const result = await Effect.runPromise(
+        unlockRecordedDaemon({
+          warnUnsettled: (unsettled) => {
+            warned.push(...findingsOf(unsettled));
+          },
+          platform: 'linux',
+          env: installed.env,
+          host,
+          readUnlockPassphrase: Effect.sync(() => ({
+            kind: 'unlock' as const,
+            bytes: Buffer.from(unlockPassphrase, 'utf8'),
+          })),
+          dependencies: {
+            spawnDaemon: unstartableLaunch(installed, () => {
+              unlocks += 1;
+            }),
+            spawnLockedDaemon: unstartableLaunch(installed, () => undefined),
+          },
+        }),
+      );
+
+      expect(locked.signalCode).toBe('SIGTERM');
+      expect(unlocks).toBe(1);
+      expect(warned).toEqual([`process:${String(kept.pid)}`]);
+      expect(result).toMatchObject({ kind: 'unlock-failed', nothingRuns: false });
+      expect(
+        JSON.parse(readFileSync(path.join(installed.state, 'daemon-unsettled.json'), 'utf8')),
+      ).toMatchObject({ runs: [{ pid: kept.pid }] });
+    } finally {
+      locked.kill('SIGKILL');
+      leftover.kill('SIGKILL');
     }
   });
 
@@ -1518,6 +1579,7 @@ describe('stendar daemon unlock on a user profile', () => {
 
     const result = await Effect.runPromise(
       unlockRecordedDaemon({
+        warnUnsettled: unexpectedWarning,
         platform: 'linux',
         env: installed.env,
         host,

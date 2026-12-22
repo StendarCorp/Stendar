@@ -388,7 +388,7 @@ Detached start and enrollment refuse platforms other than Linux or WSL before sp
 Stendar says that no daemon runs only when it confirmed three things: every process it recorded is gone, the run record is readable, and nothing answers on the daemon socket. When it could not check one of them, it names each finding, such as `process:4711`, `record` or `socket`.
 
 - `stendar daemon stop` exits `3` with `run_state_unknown`. It still stops each recorded process whose start ticks match.
-- `stendar daemon unlock` exits `3` with `run_state_unknown` and unlocks nothing.
+- `stendar daemon unlock` exits `3` with `run_state_unknown` and unlocks nothing. Once it has stopped the locked daemon, it prints a warning about anything else that it cannot check and goes on.
 - `stendar install` and `stendar uninstall` refuse with `daemon-unsettled` and list the findings. A socket that something answers on gives `socket-in-use`, and a run record that cannot be read gives `daemon-record-unreadable`.
 - `stendar daemon start` and `stendar setup` print a warning and go on.
 

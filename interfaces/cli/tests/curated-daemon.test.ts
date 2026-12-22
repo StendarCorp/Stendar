@@ -38,15 +38,12 @@ vi.mock('node:child_process', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:child_process')>();
   return { ...actual, spawn: vi.fn(actual.spawn) };
 });
-import {
-  detailsOf,
-  type ObserveListener,
-  type SomeUnsettled,
-} from '../src/integration/daemon-presence.js';
+import type { ObserveListener } from '../src/integration/daemon-presence.js';
 import { attemptComposedDaemonStartLock } from '../src/integration/child-env.js';
 import type { HostFacts } from '../src/integration/host-platform.js';
 import { whileStartLockHeld } from './start-lock.js';
 import { refusedWithoutAPrompt } from './settled-refusals.ts';
+import { unexpectedWarning } from './unexpected-warning.js';
 
 const roots: string[] = [];
 
@@ -152,10 +149,6 @@ const placeOf = (root: string) => ({
 const noListener: ObserveListener = async () => ({ kind: 'absent' });
 
 const answeringListener: ObserveListener = async () => ({ kind: 'answers' });
-
-const unexpectedWarning = (unsettled: SomeUnsettled): never => {
-  throw new Error(`unexpected warning: ${detailsOf(unsettled)}`);
-};
 
 const launchedChild = (): ChildProcess => {
   const child = Object.assign(new EventEmitter(), {

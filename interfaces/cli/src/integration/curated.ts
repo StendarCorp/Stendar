@@ -1830,6 +1830,9 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
       const result = await Effect.runPromise(
         unlockRecordedDaemon({
           despite,
+          warnUnsettled: (unsettled) => {
+            runtime.stderr.write(`${startUnsettledWarning(unsettled)}\n`);
+          },
           platform: runtime.platform,
           env: runtime.env,
           host: hostFactsOf(runtime),

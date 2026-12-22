@@ -28,13 +28,13 @@ import {
   type SpawnDaemon,
   type StopDaemonDependencies,
 } from '../src/integration/daemon-launch.js';
-import { detailsOf, type SomeUnsettled } from '../src/integration/daemon-presence.js';
 import { HeldProcessLock } from '../src/integration/process-lock.js';
 import type { HostFacts } from '../src/integration/host-platform.js';
 import { runIntegrationArgv, type SecretInputStream } from '../src/integration/index.js';
 import { matching } from '../../../tests/matchers.js';
 import { processRunning, signalProcess } from '@stendar/control/resources/process-signal';
 import { refusedWithoutAPrompt } from './settled-refusals.ts';
+import { unexpectedWarning } from './unexpected-warning.js';
 
 const lockRemoval = vi.hoisted(() => ({
   lockFileName: 'composed-daemon-start.lock',
@@ -111,10 +111,6 @@ const placeOf = (installed: { readonly stateDirectory: string; readonly root: st
   stateDirectory: installed.stateDirectory,
   socketPath: path.join(installed.root, 'daemon.sock'),
 });
-
-const unexpectedWarning = (unsettled: SomeUnsettled): never => {
-  throw new Error(`unexpected warning: ${detailsOf(unsettled)}`);
-};
 
 const installation = () => {
   const root = mkdtempSync(path.join(tmpdir(), 'stendar-start-lock-release-'));
