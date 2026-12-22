@@ -194,24 +194,81 @@ const writeCredential = (id: string) => {
   writeFileSync(files().credentialFile.path, `${secretFor(id)}\n`, { mode: 0o600 });
 };
 
-const throwingWrite = () => Promise.reject(new Error('EIO: i/o error, write'));
+const ioFailure = 'EIO: i/o error, write';
+const throwingIo = () => Promise.reject(new Error(ioFailure));
+
+const readdWhoseTokenWriteThrows = async (removal: Partial<RemoteCredentialStore> = {}) => {
+  const first = await run(add());
+  const reissuedId = credentialId('9');
+  const again = await run(
+    add(),
+    fakeDaemon({
+      ...daemonAgentCredentials([{ id: newId, name: 'grok-bot' }]),
+      issued: [reissuedId],
+    }),
+    { overStore: (store) => ({ ...store, replaceToken: throwingIo, ...removal }) },
+  ).catch(() => undefined);
+  return { oldToken: first.shown[0], reissuedId, again };
+};
 
 describe('stendar mcp remote add', () => {
-  it.each([
-    { file: 'credential', overStore: (store) => ({ ...store, write: throwingWrite }) },
-    { file: 'remote token', overStore: (store) => ({ ...store, replaceToken: throwingWrite }) },
-  ] satisfies readonly (Required<Pick<RunOptions, 'overStore'>> & { readonly file: string })[])(
-    'names the credential it was issued when the write of the $file file throws',
-    async ({ file, overStore }) => {
-      const thrown = await run(add(), fakeDaemon(), { overStore }).then(
-        () => undefined,
-        (cause: unknown) => readFailure(cause),
-      );
+  it('names the credential it was issued when the write of the credential file throws', async () => {
+    const thrown = await run(add(), fakeDaemon(), {
+      overStore: (store) => ({ ...store, write: throwingIo }),
+    }).then(
+      () => undefined,
+      (cause: unknown) => readFailure(cause),
+    );
 
-      expect(thrown?.failure).toMatchObject({
-        message: `Writing the ${file} file failed: EIO: i/o error, write`,
-      });
-      expect(thrown?.told('')).toContain(`stendar credential revoke ${newId}`);
+    expect(thrown?.failure).toMatchObject({
+      message: `Writing the credential file failed: ${ioFailure}`,
+    });
+    expect(thrown?.told('')).toContain(`stendar credential revoke ${newId}`);
+  });
+
+  it('retires the old token and names the new credential when the write of the remote token file throws', async () => {
+    const { oldToken, reissuedId, again } = await readdWhoseTokenWriteThrows();
+
+    expect(again).toMatchObject({ exitCode: 3, shown: [] });
+    expect(oldToken).toBeDefined();
+    expect(existsSync(files().tokenFile.path)).toBe(false);
+    expect(again?.stderr).toContain(ioFailure);
+    expect(again?.stderr).toContain(
+      `The credential ${reissuedId} is in ${files().credentialFile.path}, but no remote token works for it.`,
+    );
+    const told = `${again?.stdout}${again?.stderr}`;
+    expect(told.match(tokenPattern)).toBeNull();
+    expect(told).not.toContain(secretFor(reissuedId));
+  });
+
+  it.each([
+    {
+      how: 'answers that it failed',
+      removeFile: () => Promise.resolve({ kind: 'failed', code: 'EPERM' }),
+      reason: 'EPERM',
+    },
+    {
+      how: 'throws',
+      removeFile: () => Promise.reject(new Error('EACCES: permission denied, unlink')),
+      reason: 'EACCES: permission denied, unlink',
+    },
+  ] satisfies readonly (Pick<RemoteCredentialStore, 'removeFile'> & {
+    readonly how: string;
+    readonly reason: string;
+  })[])(
+    'warns that the old token may still work when the token write throws and its removal $how',
+    async ({ removeFile, reason }) => {
+      const { oldToken, reissuedId, again } = await readdWhoseTokenWriteThrows({ removeFile });
+
+      expect(again).toMatchObject({ exitCode: 3, shown: [] });
+      expect(accepts(oldToken)).toBe(true);
+      expect(again?.stderr).toContain(ioFailure);
+      expect(again?.stderr).toContain(reason);
+      expect(again?.stderr).toContain(`The credential ${reissuedId} is in`);
+      expect(again?.stderr).toContain('the old token may still work with the new credential');
+      const told = `${again?.stdout}${again?.stderr}`;
+      expect(told.match(tokenPattern)).toBeNull();
+      expect(told).not.toContain(secretFor(reissuedId));
     },
   );
 

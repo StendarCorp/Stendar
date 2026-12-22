@@ -55,7 +55,7 @@ import {
   text,
 } from './curated-support.js';
 import { firstFailure, integrationExitCodes } from './execute.js';
-import { localWork, type LocalWorkError } from './local-work.js';
+import { answeredLocalWork, localWork, type LocalWorkError } from './local-work.js';
 import {
   agentClientDefaultScopes,
   approveOnCardScope,
@@ -88,6 +88,7 @@ import {
   credentialFileState,
   errorCode,
   type DirectorySync,
+  type FileRemoval,
   type RemoteCredentialStore,
 } from './credential-store.js';
 import { mcpLauncherLink, requireReleaseLauncherConfig } from './release-install.js';
@@ -892,9 +893,17 @@ const writeAddedToken = (
 ): Effect.Effect<number, LocalWorkError> =>
   localWork('Writing the remote token file', async () => {
     const expiresAt = tokenExpiry(runtime.now(), command.lifetimeMilliseconds, issued.expiresAt);
-    const written = await writeToken(runtime, store, expiresAt);
+    const written = await answeredLocalWork<TokenWrite>(
+      'Writing the remote token file',
+      () => writeToken(runtime, store, expiresAt),
+      (reason) => ({ kind: 'unwritable', reason }),
+    );
     if (written.kind === 'unwritable') {
-      const stale = await store.removeFile('token');
+      const stale = await answeredLocalWork<FileRemoval>(
+        'Removing the old remote token file',
+        () => store.removeFile('token'),
+        (code) => ({ kind: 'failed', code }),
+      );
       const unwritable = fileUnwritable(
         runtime,
         remote.tokenFile.path,

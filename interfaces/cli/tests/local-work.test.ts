@@ -1,7 +1,7 @@
 import { TerminationReceived } from '@stendar/control/resources/termination';
 import { Effect } from 'effect';
 import { describe, expect, it } from 'vitest';
-import { LocalWorkFailed, localWork } from '../src/integration/local-work.js';
+import { answeredLocalWork, LocalWorkFailed, localWork } from '../src/integration/local-work.js';
 
 const failureOf = (rejection: unknown) =>
   Effect.runPromise(Effect.flip(localWork('Reading the record', () => Promise.reject(rejection))));
@@ -29,5 +29,17 @@ describe('local work that fails', () => {
     const failure = await failureOf(stopped);
 
     expect(failure).toBe(stopped);
+  });
+
+  it('stops on a stop signal instead of answering it as a failure of the step', async () => {
+    const stopped = new TerminationReceived('SIGINT');
+
+    await expect(
+      answeredLocalWork(
+        'Reading the record',
+        () => Promise.reject(stopped),
+        () => 'answered',
+      ),
+    ).rejects.toBe(stopped);
   });
 });
