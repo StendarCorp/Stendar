@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rename, rm } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { downloadPinned } from '../scripts/security/pinned-download.ts';
+import { savePinned } from '../scripts/security/pinned-download.ts';
 import { MODELS } from './drift.ts';
 
 const TLA2TOOLS = {
@@ -44,10 +44,9 @@ export const cachedJar = async (env: NodeJS.ProcessEnv = process.env): Promise<s
     return path;
   }
   if (override !== undefined) throw new Error(`STENDAR_TLA2TOOLS_JAR names a missing file`);
-  const bytes = await downloadPinned(TLA2TOOLS);
   await mkdir(dirname(path), { recursive: true });
   const partial = `${path}.${process.pid}.partial`;
-  await writeFile(partial, bytes);
+  await savePinned(TLA2TOOLS, partial, env);
   await rename(partial, path);
   return path;
 };

@@ -1,13 +1,11 @@
-import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { createServer, type ServerResponse } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { describe, expect, it, onTestFinished } from 'vitest';
 import { isolatedChildEnvironment } from '../../tests/isolated-home.ts';
-import { type DownloadLimits, downloadPinned } from './pinned-download.ts';
+import { type DownloadLimits, downloadPinned, savePinned } from './pinned-download.ts';
 
 const release = 'the pinned release';
 const sha256 = createHash('sha256').update(release).digest('hex');
@@ -140,25 +138,30 @@ describe('pinned download', () => {
     expect(server.requests()).toBe(1);
   });
 
-  it.each([
-    ['writes the release once it matches', sha256, 0, release],
-    ['writes nothing when it does not match', '0'.repeat(64), 1, undefined],
-  ] as const)('as a command, %s', async (_name, expected, exitCode, written) => {
+  const savedTo = async (expected: string) => {
     const server = await serve(giveRelease);
     const directory = mkdtempSync(join(tmpdir(), 'stendar-pinned-download-'));
     onTestFinished(() => rmSync(directory, { recursive: true, force: true }));
     const destination = join(directory, 'release');
-    const command = fileURLToPath(new URL('./pinned-download.ts', import.meta.url));
+    const env = { ...isolatedChildEnvironment(), PATH: process.env.PATH };
+    return {
+      destination,
+      saving: savePinned({ url: server.url, sha256: expected }, destination, env),
+    };
+  };
 
-    const child = spawn(process.execPath, [command, server.url, expected, destination], {
-      env: { ...isolatedChildEnvironment(), PATH: process.env.PATH },
-      stdio: 'ignore',
-    });
-    const code = await new Promise((resolve) => {
-      child.once('close', resolve);
-    });
+  it('saves the release once it matches', async () => {
+    const { destination, saving } = await savedTo(sha256);
 
-    expect(code).toBe(exitCode);
-    expect(existsSync(destination) ? readFileSync(destination, 'utf8') : undefined).toBe(written);
+    await saving;
+
+    expect(readFileSync(destination, 'utf8')).toBe(release);
+  });
+
+  it('saves nothing when the release does not match, and says why', async () => {
+    const { destination, saving } = await savedTo('0'.repeat(64));
+
+    await expect(saving).rejects.toThrow(`not the pinned ${'0'.repeat(64)}`);
+    expect(existsSync(destination)).toBe(false);
   });
 });

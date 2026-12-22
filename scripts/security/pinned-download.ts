@@ -1,9 +1,11 @@
+import { execFile, type ExecFileException } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { setGlobalProxyFromEnv } from 'node:http';
 import { setTimeout as pause } from 'node:timers/promises';
 import { getCACertificates, setDefaultCACertificates } from 'node:tls';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { promisify } from 'node:util';
 
 export interface PinnedFile {
   readonly url: string;
@@ -135,6 +137,20 @@ export const downloadPinned = async (
     );
   }
   return received;
+};
+
+export const savePinned = async (
+  { url, sha256 }: PinnedFile,
+  destination: string,
+  env: NodeJS.ProcessEnv,
+): Promise<void> => {
+  await promisify(execFile)(
+    process.execPath,
+    [fileURLToPath(import.meta.url), url, sha256, destination],
+    { env },
+  ).catch((cause: ExecFileException) => {
+    throw new Error(String(cause.stderr || cause.message).trim(), { cause });
+  });
 };
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
