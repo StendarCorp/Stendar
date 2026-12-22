@@ -98,31 +98,51 @@ export function reviewTree(repo: string, revision: string): ReadonlyMap<string, 
   });
 }
 
+function refuseUnreadable(repo: string, object: string): never {
+  reviewGit(repo, 'cat-file', '-e', object);
+  throw new Error(`Git object ${object} changed while it was read`);
+}
+
+const askGit = (repo: string, form: '--batch' | '--batch-check', objects: readonly string[]) =>
+  runGit(repo, ['cat-file', form], `${objects.join('\n')}\n`);
+
+export function requireObjects(repo: string, revisions: readonly string[]): void {
+  const objects = new Set<string>();
+  for (const revision of revisions)
+    for (const { type, object } of reviewTree(repo, revision).values())
+      if (type !== 'commit') objects.add(object);
+  const answers = askGit(repo, '--batch-check', [...objects])
+    .toString('utf8')
+    .split('\n');
+  const missing = answers.find((answer) => answer.endsWith(' missing'));
+  if (missing) refuseUnreadable(repo, missing.slice(0, missing.indexOf(' ')));
+}
+
 const blobs = new Map<string, string>();
 
 export function loadBlobs(repo: string, objects: Iterable<string>): void {
   const unread = [...new Set(objects)].filter((object) => !blobs.has(object));
   if (!unread.length) return;
-  const output = runGit(repo, ['cat-file', '--batch'], unread.join('\n') + '\n');
+  const output = askGit(repo, '--batch', unread);
   let offset = 0;
   for (const object of unread) {
     const start = output.indexOf('\n', offset) + 1;
     const [, type, size] = output.toString('utf8', offset, start - 1).split(' ');
-    if (type !== 'blob') {
-      reviewGit(repo, 'cat-file', 'blob', object);
-      throw new Error(`Git object ${object} changed while it was read`);
-    }
+    if (type !== 'blob') refuseUnreadable(repo, object);
     const end = start + Number(size);
     blobs.set(object, output.toString('utf8', start, end));
     offset = end + 1;
   }
 }
 
+export function reviewBlob(repo: string, object: string): string | undefined {
+  loadBlobs(repo, [object]);
+  return blobs.get(object);
+}
+
 export function reviewFile(repo: string, revision: string, path: string): string | undefined {
   const entry = reviewTree(repo, revision).get(path);
-  if (!entry) return undefined;
-  loadBlobs(repo, [entry.object]);
-  return blobs.get(entry.object);
+  return entry && entry.type !== 'tree' ? reviewBlob(repo, entry.object) : undefined;
 }
 
 export function reason(error: unknown) {

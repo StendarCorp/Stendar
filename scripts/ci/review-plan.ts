@@ -6,8 +6,8 @@ import ts from 'typescript';
 import { MONEY_SPECIFICATION, relevantSpecifications } from '../../formal/check.ts';
 import { selectChangeIntegration } from './exchange-integration.ts';
 import { isPolicyRootPath } from '../security/policy-root.ts';
-import { modulesAt, runFeatureVerificationCheck } from './feature-verification.ts';
-import { contains, modulesPath } from './modules.ts';
+import { runFeatureVerificationCheck } from './feature-verification.ts';
+import { contains, readModules } from './modules.ts';
 import {
   isImportScanned,
   markedModules,
@@ -16,7 +16,14 @@ import {
   type CreateImportResolver,
 } from './money-path.ts';
 import { fixProofScope } from './prove-fix.ts';
-import { changedPaths, reviewDiff, reviewFile, reviewGitText, reviewTree } from './review-git.ts';
+import {
+  changedPaths,
+  requireObjects,
+  reviewDiff,
+  reviewFile,
+  reviewGitText,
+  reviewTree,
+} from './review-git.ts';
 import { isPlainDocumentPath, isPrivilegedOperatorGuide } from './verify-change.ts';
 
 type Side = 'base' | 'target' | 'head' | 'candidate' | 'reviewed' | 'prospective' | 'change';
@@ -471,6 +478,10 @@ function classify(
       ['prospective', trees.after, treeEntries(repo, trees.after)],
     );
   }
+  requireObjects(
+    repo,
+    views.map(([, revision]) => revision),
+  );
   for (const [side, revision, tree] of views) {
     if (side === 'candidate' || side === 'reviewed' || side === 'prospective') {
       const testPrefixes = integration.testPrefixesAt(revision);
@@ -483,20 +494,17 @@ function classify(
         )
           add('existing-protected-proof', path, side, 4, 'invariant-proof');
       }
-    }
-    const modules = modulesAt({ cwd: repo, commit: revision });
-    if (!modules) throw new Error(`${modulesPath} is missing at ${revision}`);
+      git(repo, 'read-tree', '--reset', '-u', revision);
+    } else git(repo, 'checkout', '--quiet', '--detach', revision);
+    const modules = readModules(repo);
     const marked = markedModules(modules);
     let resolver: ReturnType<typeof repositoryImports> | undefined;
     const uncertain = new Set<string>();
     const importsOf: DependencyFiles = (file, runtimeOnly) => {
-      if (!resolver) {
-        git(repo, 'read-tree', '--reset', '-u', revision);
-        resolver = repositoryImports(repo, {
-          dependencyRoot: fileURLToPath(new URL('../../', import.meta.url)),
-          createResolver,
-        });
-      }
+      resolver ??= repositoryImports(repo, {
+        dependencyRoot: fileURLToPath(new URL('../../', import.meta.url)),
+        createResolver,
+      });
       const imports = resolver(file, runtimeOnly);
       if (imports.uncertain && !uncertain.has(file)) {
         uncertain.add(file);

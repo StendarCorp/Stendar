@@ -7,7 +7,13 @@ import ts from 'typescript';
 
 import { changeMessages, changeRanges, changeWaivers } from './change-trailers.ts';
 import { contains, modulesPath, parseModules } from './modules.ts';
-import { loadBlobs, reviewFile, reviewGitText as git, reviewTree } from './review-git.ts';
+import {
+  loadBlobs,
+  reviewBlob,
+  reviewFile,
+  reviewGitText as git,
+  reviewTree,
+} from './review-git.ts';
 import { parseScript } from './typescript-source.ts';
 
 const policySchema = Schema.Struct({
@@ -90,12 +96,16 @@ function isProductSource(path: string): boolean {
   );
 }
 
-export function readAt({ cwd, commit }: Revision, path: string): string | undefined {
-  return reviewFile(cwd, commit, path);
+const sourceAt = ({ cwd, commit }: Revision, path: string) => reviewFile(cwd, commit, path);
+
+export function policyAt({ cwd, commit }: Revision, path: string): string | undefined {
+  const entry = reviewTree(cwd, commit).get(path);
+  if (entry?.type === 'tree') throw new Error(`${path} must be a regular file at ${commit}`);
+  return entry && reviewBlob(cwd, entry.object);
 }
 
 export function modulesAt(revision: Revision): readonly ModuleRecord[] | undefined {
-  const source = readAt(revision, modulesPath);
+  const source = policyAt(revision, modulesPath);
   return source === undefined ? undefined : parseModules(source);
 }
 
@@ -356,7 +366,7 @@ function interfacesAt(
       kind: surface.kind,
       declarations: interfaceDeclarations({
         path,
-        source: readAt(revision, path),
+        source: sourceAt(revision, path),
         declarations: surface.declarations,
       }),
     });
@@ -439,7 +449,7 @@ export function featureChanges({
 
 function registeredScenarios(revision: Revision): ReadonlyMap<string, string> {
   const file = policy.scenarioRoot + '/registry.ts';
-  const source = parseScript(file, readAt(revision, file) ?? '');
+  const source = parseScript(file, sourceAt(revision, file) ?? '');
   const modules = new Map<string, { path: string; exported: string }>();
   const included = new Map<string, string>();
   if (!source) return included;
@@ -487,7 +497,7 @@ function phaseProgram(revision: Revision, root: string, files: readonly string[]
   const getSourceFile = (path: string) => {
     if (!contains(root, path)) return undefined;
     if (sources.has(path)) return sources.get(path);
-    const text = readAt(revision, path);
+    const text = sourceAt(revision, path);
     const source =
       text === undefined
         ? undefined
@@ -761,7 +771,7 @@ export function runFeatureVerificationCheck({
   const changedScenarios = updated.map(({ path }) => path);
   const documented = updated.some(({ name }) => {
     const map = policy.featureMapRoot + '/' + name + '.md';
-    return changedPaths.includes(map) && Boolean(readAt({ cwd, commit: head }, map)?.trim());
+    return changedPaths.includes(map) && Boolean(sourceAt({ cwd, commit: head }, map)?.trim());
   });
   const { values: exemptions, problem } =
     changes.length > 0 && !documented

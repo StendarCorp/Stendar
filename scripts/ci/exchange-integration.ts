@@ -1,5 +1,5 @@
 import { fileURLToPath } from 'node:url';
-import { modulesAt, readAt } from './feature-verification.ts';
+import { modulesAt, policyAt } from './feature-verification.ts';
 import { custodySourceRoots, modulesPath, moneyPathSourceRoots, readModules } from './modules.ts';
 import { changedPaths, reviewTree } from './review-git.ts';
 import { decodeExchangePolicy, readIntegrationSelection } from './select-scope.ts';
@@ -59,7 +59,7 @@ export function selectIntegrationFiles({
 }
 
 function policyInputs(cwd: string, commit: string) {
-  const source = readAt({ cwd, commit }, selectionFile);
+  const source = policyAt({ cwd, commit }, selectionFile);
   return {
     modules: modulesAt({ cwd, commit }),
     policy: source === undefined ? undefined : decodeExchangePolicy(JSON.parse(source)),
