@@ -439,17 +439,32 @@ export const nothingListensAt = (socketPath: string, cause: unknown): boolean =>
 
 type ExchangePhase = 'connecting' | 'handshaking' | 'sent';
 
-export const nothingAcceptsAt = (socketPath: string, signal: AbortSignal): Promise<boolean> =>
+export type ListenerObservation =
+  | { readonly kind: 'answers' }
+  | { readonly kind: 'absent' }
+  | { readonly kind: 'unknown'; readonly detail: string };
+
+export const observeListenerAt = (
+  socketPath: string,
+  signal: AbortSignal,
+): Promise<ListenerObservation> =>
   new Promise((resolve) => {
     const socket = connectNet({ path: socketPath, signal });
     socket.once('connect', () => {
       socket.destroy();
-      resolve(false);
+      resolve({ kind: 'answers' });
     });
     socket.once('error', (cause) => {
-      resolve(nothingListensAt(socketPath, transportFailure('connecting', cause)));
+      resolve(
+        nothingListensAt(socketPath, transportFailure('connecting', cause))
+          ? { kind: 'absent' }
+          : { kind: 'unknown', detail: cause.message },
+      );
     });
   });
+
+export const nothingAcceptsAt = async (socketPath: string, signal: AbortSignal): Promise<boolean> =>
+  (await observeListenerAt(socketPath, signal)).kind === 'absent';
 
 const transportFailure = (
   phase: ExchangePhase,

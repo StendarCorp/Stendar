@@ -1,3 +1,4 @@
+import { startUnsettledWarning } from './unsettled-message.js';
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import {
@@ -732,7 +733,7 @@ const stopUnenrolledDaemon = (
     if (endpoint.kind !== 'located' || layout.kind !== 'located') return;
     const running = yield* readRunningEnrollment(runtime, endpoint);
     if (running.kind === 'read' && running.state !== 'uninitialized') return;
-    const stopInput = { stateDirectory: layout.stateDirectory };
+    const stopInput = { place: layout };
     const stopped = yield* retainedStartLock === undefined
       ? stopRecordedDaemon(stopInput)
       : stopRecordedDaemonUnderRetainedLock(stopInput, retainedStartLock);
@@ -1222,6 +1223,9 @@ const executeSetup = (
       return fail(runtime, releaseRecorded.code, requestId, releaseRecorded.message);
     }
     const admitted = yield* prepareDaemonAdmission({
+      warnUnsettled: (unsettled) => {
+        runtime.stderr.write(`${startUnsettledWarning(unsettled)}\n`);
+      },
       platform: runtime.platform,
       env: runtime.env,
       readUnlockPassphrase: readSecretsBeforeDaemonStart({

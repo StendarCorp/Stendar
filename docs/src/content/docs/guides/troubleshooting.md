@@ -110,7 +110,7 @@ Doctor exits `5` whenever the daemon is down, even when you stopped it on purpos
 
 ## Run states
 
-The run state comes from the record that `stendar setup`, `stendar daemon start`, and `stendar daemon stop` write, and from a liveness check. `stendar daemon status` reports the same run state. No command deletes the record.
+The run state comes from the record that `stendar setup`, `stendar daemon start`, and `stendar daemon stop` write, and from a liveness check. `stendar daemon status` reports the same run state. No command deletes the record. Processes that a start could not check stay in `daemon-unsettled.json` beside it until they are confirmed gone.
 
 - `running`: the daemon answers liveness, whatever the record says.
 - `never_started`: no run record exists.
@@ -121,7 +121,7 @@ The run state comes from the record that `stendar setup`, `stendar daemon start`
 - `locked`: `stendar daemon start --locked` started the recorded daemon process, and it waits for `stendar daemon unlock`.
 - `not_responding`: the recorded daemon process exists but does not answer liveness. When the check itself was inconclusive, status gives the reason in `runStateDetail`, and doctor reports the cause as `liveness_inconclusive`.
 - `record_unreadable`: the run record cannot be read.
-- `unknown`: Stendar could not tell whether a daemon runs. Something may hold the daemon socket without answering the liveness check, the recorded process may still exist but cannot be checked, or a process still runs that the run record says stopped or failed to start. `stendar daemon status` gives the reason in `runStateDetail`. Doctor reports the cause as `run_state_unknown`.
+- `unknown`: Stendar could not tell whether a daemon runs. Something may hold the daemon socket without answering the liveness check, the recorded process may still exist but cannot be checked, or a process still runs that the run record says stopped or failed to start. `stendar daemon status` gives the reason in `runStateDetail`. Doctor reports the cause as `run_state_unknown`. Doctor also reports it when the installation changed during the check. [When Stendar cannot tell whether a daemon runs](/guides/cli/#when-stendar-cannot-tell-whether-a-daemon-runs) says what each command does then and how to go on.
 
 ## Causes and next steps
 

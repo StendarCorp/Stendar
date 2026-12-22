@@ -1,4 +1,5 @@
 import { statSync } from 'node:fs';
+import { isDeepStrictEqual } from 'node:util';
 import type { Command } from 'commander';
 import { Cause, Effect, type Scope } from 'effect';
 import {
@@ -21,7 +22,11 @@ import {
   RelayStatusViewSchema,
   type RelayEndpoint,
 } from '@stendar/control/authority/messaging';
-import { SYSTEM_INSTALLATION, type InstallationLayout } from '@stendar/control/lifecycle';
+import {
+  SYSTEM_INSTALLATION,
+  type InstallationLayout,
+  type InstallationLayoutRefusal,
+} from '@stendar/control/lifecycle';
 import { generatedRequestId, integrationExitCodes, type IntegrationRuntime } from './execute.js';
 import {
   hostFactsOf,
@@ -36,10 +41,9 @@ import { changeState, commandResultLine, descriptor, record, text } from './cura
 import {
   blockedMigrationStep,
   observeDaemonEndpoint,
-  recordedDaemonRun,
+  checkRecordedDaemon,
   type RecordedDaemonRun,
 } from './daemon-launch.js';
-import { locateInstallationEndpoint } from './endpoints.js';
 import { automationOption, automationRequested } from './login-passphrase.js';
 import { agentComputerShortStatements } from './agent-computer.js';
 import { withProcessSessionKey, type ProcessSessionKey } from './session-key.js';
@@ -510,17 +514,26 @@ const phonePageObservation = (
   subjectLabel: endpointKind,
 });
 
-export type InstalledDaemonRun =
-  | { readonly kind: 'not_located' }
-  | { readonly kind: 'service'; readonly run: SystemServiceRun; readonly locked: boolean }
-  | ({ readonly kind: 'recorded' } & RecordedDaemonRun);
+type LocatedLayout = Extract<InstallationLayout, { readonly kind: 'located' }>;
+
+export type InstalledDaemon =
+  | { readonly kind: 'not_located'; readonly layout: InstallationLayoutRefusal }
+  | { readonly kind: 'changed'; readonly layout: LocatedLayout }
+  | {
+      readonly kind: 'service';
+      readonly layout: LocatedLayout;
+      readonly endpoint: DaemonEndpointObservation;
+      readonly run: SystemServiceRun;
+      readonly locked: boolean;
+    }
+  | ({ readonly kind: 'recorded'; readonly layout: LocatedLayout } & RecordedDaemonRun);
 
 interface HostCheckContext {
   readonly platform: NodeJS.Platform;
   readonly env: NodeJS.ProcessEnv;
   readonly host: HostFacts;
   readonly layout: InstallationLayout;
-  readonly run: InstalledDaemonRun;
+  readonly run: InstalledDaemon;
   readonly nodeEngineRange: string | undefined;
   readonly runtimeLocked: () => boolean;
   readonly unlockSource: () => UnlockSource | 'unknown';
@@ -747,6 +760,8 @@ const runStateCheck: HostCheck = ({ run }) => {
       return [serviceObservation(run.run, run.locked)];
     case 'recorded':
       return recordedRunObservations(run);
+    case 'changed':
+      return [{ cause: 'run_state_unknown', state: 'unknown' }];
     case 'not_located':
       return [];
   }
@@ -821,6 +836,7 @@ export type DoctorLogin = (
   key: ProcessSessionKey,
   secretFd: number | undefined,
   automation: boolean,
+  installation: LocatedLayout,
 ) => Effect.Effect<DoctorConnection, unknown, Scope.Scope>;
 
 export const doctorLoginTerminalRequired = Symbol('doctor login requires a terminal');
@@ -938,12 +954,13 @@ const readDaemonParts = (
   login: DoctorLogin,
   secretFd: number | undefined,
   automation: boolean,
+  installation: LocatedLayout,
   wantsCredentials: boolean,
 ) =>
   Effect.runPromise(
     withProcessSessionKey((key) =>
       Effect.scoped(
-        Effect.matchCauseEffect(login(key, secretFd, automation), {
+        Effect.matchCauseEffect(login(key, secretFd, automation, installation), {
           onFailure: (cause) => {
             const [failure] = cause.reasons;
             const terminalRequired =
@@ -970,41 +987,57 @@ const readDaemonParts = (
     ),
   );
 
-export const observeInstalledDaemon = async (
+export type ObserveDaemon = (layout: LocatedLayout) => Promise<DaemonEndpointObservation>;
+
+export const checkInstalledDaemon = async (
   runtime: IntegrationRuntime,
-): Promise<DaemonEndpointObservation> => {
-  const endpoint = locateInstallationEndpoint({ platform: runtime.platform, env: runtime.env });
-  return endpoint.kind === 'located'
-    ? observeDaemonEndpoint(endpoint)
-    : { kind: 'unknown', detail: 'the installation could not be located' };
+  observe: ObserveDaemon = observeDaemonEndpoint,
+): Promise<InstalledDaemon> => {
+  const layout = installationLayoutOf(runtime);
+  if (layout.kind !== 'located') return { kind: 'not_located', layout };
+  const found = await checkDaemonAt(runtime, layout, observe);
+  return isDeepStrictEqual(installationLayoutOf(runtime), layout)
+    ? found
+    : { kind: 'changed', layout };
 };
 
-export const installedDaemonRun = async (
+const checkDaemonAt = async (
   runtime: IntegrationRuntime,
-  endpoint: DaemonEndpointObservation,
-): Promise<InstalledDaemonRun> => {
-  const layout = installationLayoutOf(runtime);
-  if (layout.kind !== 'located') return { kind: 'not_located' };
+  layout: LocatedLayout,
+  observe: ObserveDaemon,
+): Promise<InstalledDaemon> => {
   if (layout.profile !== 'system') {
-    return { kind: 'recorded', ...recordedDaemonRun(layout, endpoint, hostFactsOf(runtime)) };
+    return {
+      kind: 'recorded',
+      layout,
+      ...(await checkRecordedDaemon(layout, hostFactsOf(runtime), observe)),
+    };
   }
   const host = systemHostOf(runtime);
   return {
     kind: 'service',
+    layout,
+    endpoint: await observe(layout),
     run: await systemServiceRun(host),
     locked: systemRuntimeLockedOn(host.paths),
   };
 };
 
+export const answeringInstallation = (installed: InstalledDaemon): LocatedLayout | undefined =>
+  (installed.kind === 'recorded' || installed.kind === 'service') &&
+  installed.endpoint.kind === 'responding'
+    ? installed.layout
+    : undefined;
+
 export const doctorHostParts = async (
   runtime: IntegrationRuntime,
-  run: InstalledDaemonRun,
+  run: InstalledDaemon,
 ): Promise<DoctorPart[]> => {
   const context: HostCheckContext = {
     platform: runtime.platform,
     env: runtime.env,
     host: hostFactsOf(runtime),
-    layout: installationLayoutOf(runtime),
+    layout: run.layout,
     run,
     nodeEngineRange: runtime.nodeEngineRange,
     runtimeLocked: () => systemRuntimeLockedOn(systemHostOf(runtime).paths),
@@ -1026,8 +1059,10 @@ export const doctorHostParts = async (
   return parts;
 };
 
-const surveyOf = async (runtime: IntegrationRuntime): Promise<RemoteTokenSurvey> => {
-  const layout = installationLayoutOf(runtime);
+const surveyOf = async (
+  runtime: IntegrationRuntime,
+  layout: InstallationLayout,
+): Promise<RemoteTokenSurvey> => {
   if (layout.kind !== 'located') return { kind: 'read', entries: [] };
   if (layout.profile !== 'system') {
     return surveyRemoteTokens([{ configDirectory: layout.configDirectory }]);
@@ -1066,15 +1101,16 @@ export const registerDoctorCommand = (
     .option('--secret-fd <fd>')
     .addOption(automationOption())
     .action(async (options: unknown) => {
-      const endpoint = await observeInstalledDaemon(runtime);
-      const live = endpoint.kind === 'responding';
-      const hostParts = await doctorHostParts(runtime, await installedDaemonRun(runtime, endpoint));
-      const survey = await surveyOf(runtime);
-      const { daemon, credentials, relay }: DaemonRead = live
+      const installed = await checkInstalledDaemon(runtime);
+      const answering = answeringInstallation(installed);
+      const hostParts = await doctorHostParts(runtime, installed);
+      const survey = await surveyOf(runtime, installed.layout);
+      const { daemon, credentials, relay }: DaemonRead = answering
         ? await readDaemonParts(
             login,
             descriptor(text(record(options)?.secretFd)),
             automationRequested(options),
+            answering,
             survey.kind === 'read' && survey.entries.length > 0,
           )
         : { daemon: { kind: 'unread' }, credentials: undefined, relay: unreadRelay };

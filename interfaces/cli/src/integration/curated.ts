@@ -4,6 +4,13 @@ import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import type { Command } from 'commander';
 import { WaitRequestSchema } from '@stendar/client-protocol';
+import type { SomeUnsettled } from './daemon-presence.js';
+import {
+  despiteOption,
+  despiteRequested,
+  startUnsettledWarning,
+  stopUnsettledMessage,
+} from './unsettled-message.js';
 import { daemonLogPath, publicRunState } from '@stendar/client-protocol/installation';
 import {
   encodePassphrase,
@@ -90,7 +97,11 @@ import {
   type LostCreate,
 } from './outcome-unknown.js';
 import { readValidatedStoredHumanId, rememberSelectedOwner } from './enrolled-human.js';
-import { installationPathsDetail, locateInstallationEndpoint } from './endpoints.js';
+import {
+  installationPathsDetail,
+  locateInstallationEndpoint,
+  type InstallationEndpoint,
+} from './endpoints.js';
 import { unreadableProfileRecordText, type AgentCredentialName } from '@stendar/control/lifecycle';
 import {
   installationLayoutOf,
@@ -116,7 +127,11 @@ import {
   type StartLockReleaseFailed,
   type StartLockUnavailable,
 } from './daemon-launch.js';
-import { unlockFailedStopped, unlockRunStateUnknown } from './unlock-failure.js';
+import {
+  unlockFailedStopped,
+  unlockRecordUnreadable,
+  unlockRunStateUnknown,
+} from './unlock-failure.js';
 import { invalidUnlockDescriptorMessage, readUnlockPassphrase } from './unlock-passphrase.js';
 import { registerDiagnosticsCommands } from './diagnostics.js';
 import { describeMountRefusal, hostFactsOf, windowsMountedLocations } from './host-platform.js';
@@ -133,12 +148,7 @@ import {
   accountRemoteStore,
   systemAgentAccounts,
 } from './agent-account.js';
-import {
-  observeInstalledDaemon,
-  doctorLoginTerminalRequired,
-  registerDoctorCommand,
-  type DoctorLogin,
-} from './doctor.js';
+import { doctorLoginTerminalRequired, registerDoctorCommand, type DoctorLogin } from './doctor.js';
 import { registerSupportBundleCommand } from './support-bundle.js';
 import {
   registerMessagingCommands,
@@ -468,9 +478,11 @@ export const connectCuratedRuntime = (
   automation: boolean,
   gate: MarkerGate,
   namedMember?: string,
+  installation?: InstallationEndpoint,
 ): Effect.Effect<MessagingConnection, unknown, Scope.Scope> =>
   Effect.gen(function* () {
-    const endpoint = locateInstallationEndpoint({ platform: runtime.platform, env: runtime.env });
+    const endpoint =
+      installation ?? locateInstallationEndpoint({ platform: runtime.platform, env: runtime.env });
     if (endpoint.kind !== 'located') {
       return yield* Effect.fail(new Error(installationPathsDetail(endpoint)));
     }
@@ -970,9 +982,6 @@ const unlockFailedRelocked =
 
 const unlockNotResponding =
   'The recorded daemon process runs but neither answers nor holds the lock, so nothing was unlocked. Run `stendar doctor` for the next step.';
-
-const unlockRecordUnreadable =
-  'The daemon run record cannot be read, so nothing was unlocked. Run `stendar doctor` for the next step.';
 
 const daemonLogAdvice = (runtime: IntegrationRuntime): string => {
   const layout = installationLayoutOf(runtime);
@@ -1664,10 +1673,18 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
         ),
       );
     });
-  const humanLogin: DoctorLogin = (key, secretFd, automation) =>
-    connectCuratedRuntime(runtime, key, secretFd, automation, markerGate());
-  registerDoctorCommand(program, runtime, (key, secretFd, automation) =>
-    Effect.mapError(humanLogin(key, secretFd, automation), (error) =>
+  const humanLogin: DoctorLogin = (key, secretFd, automation, installation) =>
+    connectCuratedRuntime(
+      runtime,
+      key,
+      secretFd,
+      automation,
+      markerGate(),
+      undefined,
+      installation,
+    );
+  registerDoctorCommand(program, runtime, (key, secretFd, automation, installation) =>
+    Effect.mapError(humanLogin(key, secretFd, automation, installation), (error) =>
       !runtime.stdinIsTTY &&
       error instanceof CuratedLoginRejected &&
       error.message === loginPassphraseRefusals.terminalRequired
@@ -1677,7 +1694,6 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
   );
   registerSupportBundleCommand(program, runtime, {
     login: humanLogin,
-    observeDaemon: observeInstalledDaemon,
   });
   const daemon =
     program.commands.find((command) => command.name() === 'daemon') ??
@@ -1714,7 +1730,14 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
         await startSystemDaemon(runtime, unlockSecretFd);
         return;
       }
-      const base = { platform: runtime.platform, env: runtime.env, host: hostFactsOf(runtime) };
+      const base = {
+        platform: runtime.platform,
+        env: runtime.env,
+        host: hostFactsOf(runtime),
+        warnUnsettled: (unsettled: SomeUnsettled) => {
+          runtime.stderr.write(`${startUnsettledWarning(unsettled)}\n`);
+        },
+      };
       const result = await Effect.runPromise(
         startRecordedDaemon(
           locked
@@ -1797,13 +1820,16 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
   daemon
     .command('unlock')
     .description('Type the unlock passphrase at the terminal to unlock a daemon that runs locked')
-    .action(async () => {
+    .addOption(despiteOption())
+    .action(async (options) => {
+      const despite = despiteRequested(options);
       if (installationProfileOf(runtime) === 'system') {
-        await unlockSystemDaemon(runtime);
+        await unlockSystemDaemon(runtime, despite);
         return;
       }
       const result = await Effect.runPromise(
         unlockRecordedDaemon({
+          despite,
           platform: runtime.platform,
           env: runtime.env,
           host: hostFactsOf(runtime),
@@ -1844,7 +1870,7 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
           reportCommandFailure(
             runtime,
             integrationExitCodes.protocolError,
-            unlockRecordUnreadable,
+            unlockRecordUnreadable(result.unsettled),
             { failureCode: 'record_unreadable' },
           );
           return;
@@ -1852,7 +1878,7 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
           reportCommandFailure(
             runtime,
             integrationExitCodes.protocolError,
-            unlockRunStateUnknown(result.detail),
+            unlockRunStateUnknown(result.detail, result.unsettled),
             { failureCode: 'run_state_unknown' },
           );
           return;
@@ -1873,41 +1899,54 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
           return result satisfies never;
       }
     });
-  daemon.command('stop').action(async () => {
-    const layout = installationLayoutOf(runtime);
-    if (layout.kind === 'located' && layout.profile === 'system') {
-      const refused = await refusedSystemCommand(runtime, 'daemon stop');
-      if (!refused) await runSystemDaemonStop(runtime);
-      return;
-    }
-    if (layout.kind !== 'located') {
-      reportInvalidInstallationPaths(runtime, layout);
-      return;
-    }
-    const host = hostFactsOf(runtime);
-    const result = await Effect.runPromise(
-      stopRecordedDaemon({
-        stateDirectory: layout.stateDirectory,
-        dependencies: {
-          bootIdentity: host.bootIdentity,
-          readStartTimeTicks: host.processStartTime,
-        },
-      }),
-    );
-    if (result.kind === 'start-lock-unavailable' || result.kind === 'start-lock-release-failed') {
-      reportStartLockFailure(runtime, result);
-      return;
-    }
-    reportResult(
-      runtime,
-      result.kind === 'stopped' || result.kind === 'not-running'
-        ? integrationExitCodes.success
-        : result.kind === 'unavailable'
-          ? integrationExitCodes.protocolError
-          : integrationExitCodes.rejection,
-      result,
-    );
-  });
+  daemon
+    .command('stop')
+    .addOption(despiteOption())
+    .action(async (options) => {
+      const layout = installationLayoutOf(runtime);
+      if (layout.kind === 'located' && layout.profile === 'system') {
+        const refused = await refusedSystemCommand(runtime, 'daemon stop');
+        if (!refused) await runSystemDaemonStop(runtime, despiteRequested(options));
+        return;
+      }
+      if (layout.kind !== 'located') {
+        reportInvalidInstallationPaths(runtime, layout);
+        return;
+      }
+      const host = hostFactsOf(runtime);
+      const result = await Effect.runPromise(
+        stopRecordedDaemon({
+          place: layout,
+          despite: despiteRequested(options),
+          dependencies: {
+            bootIdentity: host.bootIdentity,
+            readStartTimeTicks: host.processStartTime,
+          },
+        }),
+      );
+      if (result.kind === 'start-lock-unavailable' || result.kind === 'start-lock-release-failed') {
+        reportStartLockFailure(runtime, result);
+        return;
+      }
+      if (result.kind === 'unsettled') {
+        reportCommandFailure(
+          runtime,
+          integrationExitCodes.protocolError,
+          stopUnsettledMessage(result),
+          { failureCode: 'run_state_unknown' },
+        );
+        return;
+      }
+      reportResult(
+        runtime,
+        result.kind === 'stopped' || result.kind === 'not-running'
+          ? integrationExitCodes.success
+          : result.kind === 'unavailable'
+            ? integrationExitCodes.protocolError
+            : integrationExitCodes.rejection,
+        result,
+      );
+    });
   daemon.command('status').action(async () => {
     if (installationProfileOf(runtime) === 'system') {
       await reportSystemDaemonStatus(runtime);

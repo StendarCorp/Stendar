@@ -377,9 +377,22 @@ When setup cannot write the record, for example because it is a directory, setup
 
 ### The run record
 
-The launcher records the process ID, the Linux `/proc` start ticks, the host boot ID, and how the daemon last ended. `stendar daemon status` reports the run state from that record and a liveness check, such as `stopped`, `exited_unexpectedly`, or `not_started_since_restart` after a reboot. When the check cannot tell whether a daemon runs, status reports `unknown`, gives the reason in `runStateDetail`, and exits `3`. No command deletes the record.
+The launcher records the process ID, the Linux `/proc` start ticks, the host boot ID, and how the daemon last ended. `stendar daemon status` reports the run state from that record and a liveness check, such as `stopped`, `exited_unexpectedly`, or `not_started_since_restart` after a reboot. When the check cannot tell whether a daemon runs, status reports `unknown`, gives the reason in `runStateDetail`, and exits `3`. No command deletes the record. A start that cannot read it moves it aside, to the same name with `.unreadable-` and a number added.
+
+A start replaces the record. When the old one names a process that Stendar could not confirm gone, the start first copies it to `daemon-unsettled.json` in the state directory. Status, doctor and stop keep checking that process until it is confirmed gone.
 
 Detached start and enrollment refuse platforms other than Linux or WSL before spawn. They also fail closed when those ticks are missing. Stop sends no signal when the recorded process is gone or its process ID now has different start ticks. It then reports `not-running`, exits `0`, and keeps the record, so status still shows the crash.
+
+### When Stendar cannot tell whether a daemon runs
+
+Stendar says that no daemon runs only when it confirmed three things: every process it recorded is gone, the run record is readable, and nothing answers on the daemon socket. When it could not check one of them, it names each finding, such as `process:4711`, `record` or `socket`.
+
+- `stendar daemon stop` exits `3` with `run_state_unknown`. It still stops each recorded process whose start ticks match.
+- `stendar daemon unlock` exits `3` with `run_state_unknown` and unlocks nothing.
+- `stendar install` and `stendar uninstall` refuse with `daemon-unsettled` and list the findings. A socket that something answers on gives `socket-in-use`, and a run record that cannot be read gives `daemon-record-unreadable`.
+- `stendar daemon start` and `stendar setup` print a warning and go on.
+
+To go on anyway, run the same command with `--despite <finding>`, once for each finding it named. For example, `stendar daemon stop --despite process:4711` sends the stop signal to process 4711 without comparing its start ticks, so first make sure that the process is a Stendar daemon. The choice covers only the findings you name. When the command finds something else that it cannot check, it names that and stops again. Stendar records each choice with its time in `daemon-unsettled.json`.
 
 The daemon uses owner-restricted local IPC and installation-authenticated TLS. These controls do not protect against malicious code running as the installation owner.
 
@@ -387,8 +400,9 @@ The daemon uses owner-restricted local IPC and installation-authenticated TLS. T
 
 On the [system service](/getting-started/installation/#a-headless-linux-server), run these commands with `sudo`:
 
-- `sudo stendar daemon start` starts `stendar.service` and reads no secret, and it refuses `--unlock-secret-fd`. A service set up for a passphrase at each start then waits locked.
-- `sudo stendar daemon unlock` reads the unlock passphrase from the terminal only and restarts the service with it. It reports `system-unlocked`, or `system-unlock-failed` when the service did not become ready, in which case the service is locked again. It refuses on a service that starts unattended. While systemd reports a unit state other than running, stopped or failed and the service holds no lock, it exits `3` with `run_state_unknown`, reads no passphrase and changes nothing.
+- `sudo stendar daemon start` starts `stendar.service` and reads no secret, and it refuses `--unlock-secret-fd`. A service set up for a passphrase at each start then waits locked. When systemd reports any unit state but `active`, it starts the service, and it prints a warning when that state does not show whether the service runs.
+- `sudo stendar daemon stop` always asks systemd to stop the service. It reports `system-stopped` only when systemd reports `inactive` or `failed`, the state directory names no process that may still run, and nothing answers on the service socket. Otherwise it exits `3` with `run_state_unknown`, or with `service_running` while the service still runs.
+- `sudo stendar daemon unlock` reads the unlock passphrase from the terminal only and restarts the service with it. It reports `system-unlocked`, or `system-unlock-failed` when the service did not become ready, in which case the service is locked again. It refuses on a service that starts unattended. While systemd reports a unit state other than running, stopped or failed and the service holds no lock, it exits `3` with `run_state_unknown`, reads no passphrase and changes nothing. `--despite` with the finding it names, such as `service:activating`, goes on.
 - `stendar daemon status` reports the unit state and `locked`. It leaves `locked` out while the unit state cannot tell whether the daemon runs, such as `activating`, unless the service holds the lock.
 
 ## Answer a prompt at the terminal

@@ -9,7 +9,6 @@ import {
   daemonLogPath,
   previousDaemonLogPath,
   readDaemonLogText,
-  type DaemonEndpointObservation,
 } from '@stendar/client-protocol/installation';
 import type { DoctorPart } from '@stendar/control/doctor';
 import type { InstallationLayout } from '@stendar/control/lifecycle';
@@ -17,24 +16,25 @@ import { changeState, descriptor, record, reportResult, text } from './curated-s
 import {
   doctorHostParts,
   doctorReportParts,
-  installedDaemonRun,
+  answeringInstallation,
+  checkInstalledDaemon,
   readDoctorDaemonParts,
   type DaemonParts,
   type DoctorConnection,
   type DoctorLogin,
-  type InstalledDaemonRun,
+  type InstalledDaemon,
+  type ObserveDaemon,
 } from './doctor.js';
 import { integrationExitCodes, reportCommandFailure, type IntegrationRuntime } from './execute.js';
 import { hostFactsOf, isWsl } from './host-platform.js';
 import { automationOption, automationRequested } from './login-passphrase.js';
 import { readReleaseStamp, releaseVersionLine } from './release-stamp.js';
 import { withProcessSessionKey } from './session-key.js';
-import { installationLayoutOf } from './system-install.js';
 import { AUDIT_READ_OPERATION } from '@stendar/control/audit';
 
 export interface SupportBundleDependencies {
   readonly login: DoctorLogin;
-  readonly observeDaemon: (runtime: IntegrationRuntime) => Promise<DaemonEndpointObservation>;
+  readonly observeDaemon?: ObserveDaemon;
 }
 
 const newestLogLines = 200;
@@ -166,11 +166,12 @@ const readDaemonSections = (
   dependencies: SupportBundleDependencies,
   secretFd: number | undefined,
   automation: boolean,
+  installation: LocatedLayout,
 ): Promise<{ readonly daemon: DaemonParts; readonly audit: AuditSection }> =>
   Effect.runPromise(
     withProcessSessionKey((key) =>
       Effect.scoped(
-        Effect.matchCauseEffect(dependencies.login(key, secretFd, automation), {
+        Effect.matchCauseEffect(dependencies.login(key, secretFd, automation, installation), {
           onFailure: () =>
             Effect.succeed({
               daemon: { kind: 'refused' } as const,
@@ -370,10 +371,12 @@ const reasonsByRun: Readonly<Record<'runs' | 'does-not-run' | 'unknown', AuditNo
   unknown: 'daemon_state_unknown',
 };
 
-const unansweredReason = (installed: InstalledDaemonRun): AuditNotReadReason => {
+const unansweredReason = (installed: InstalledDaemon): AuditNotReadReason => {
   switch (installed.kind) {
     case 'not_located':
       return 'installation_not_located';
+    case 'changed':
+      return 'daemon_state_unknown';
     case 'service':
       return reasonsByRun[installed.run.kind];
     case 'recorded':
@@ -397,22 +400,22 @@ export const registerSupportBundleCommand = (
         reportCommandFailure(runtime, integrationExitCodes.rejection, existsMessage(file));
         return;
       }
-      const location = locatedLayout(installationLayoutOf(runtime));
-      const endpoint = await dependencies.observeDaemon(runtime);
-      const live = location.kind === 'located' && endpoint.kind === 'responding';
-      const run = await installedDaemonRun(runtime, endpoint);
-      const hostParts = await doctorHostParts(runtime, run);
-      const sections = live
+      const installed = await checkInstalledDaemon(runtime, dependencies.observeDaemon);
+      const location = locatedLayout(installed.layout);
+      const answering = answeringInstallation(installed);
+      const hostParts = await doctorHostParts(runtime, installed);
+      const sections = answering
         ? await readDaemonSections(
             dependencies,
             descriptor(text(record(options)?.secretFd)),
             automationRequested(options),
+            answering,
           )
         : {
             daemon: { kind: 'unread' } as const,
             audit: {
               kind: 'not_read',
-              reason: unansweredReason(run),
+              reason: unansweredReason(installed),
             } as const,
           };
       const parts: readonly DoctorPart[] = doctorReportParts(hostParts, sections.daemon);

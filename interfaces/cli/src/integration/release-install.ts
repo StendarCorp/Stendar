@@ -16,11 +16,9 @@ import {
 import path from 'node:path';
 import {
   installationHoldsState,
-  daemonRunRecordPath,
-  readDaemonRunRecord,
   readSetupReleaseRecord,
-  recordedDaemonIsRunning,
   resolveRunningInstallationLayout,
+  type DaemonRunHost,
 } from '@stendar/client-protocol/installation';
 import { posixWord } from '@stendar/control/contracts/shell-words';
 import {
@@ -32,7 +30,6 @@ import {
   type SetupReleaseRecord,
 } from '@stendar/control/lifecycle';
 import { Option, type Command } from 'commander';
-import { Effect } from 'effect';
 import {
   attemptComposedDaemonStartLock,
   composedDaemonStartLockPath,
@@ -40,7 +37,21 @@ import {
   daemonStartLockRefuses,
 } from './child-env.js';
 import { reportResult } from './curated-support.js';
-import { probeSocket } from './daemon-launch.js';
+import {
+  acceptUnsettled,
+  despiteOptions,
+  detailsOf,
+  findingsOf,
+  settleDaemon,
+  spendGround,
+  type AcceptedUnsettled,
+  type DaemonPlace,
+  type NoDaemon,
+  type ObserveListener,
+  type SomeUnsettled,
+  type Unsettled,
+} from './daemon-presence.js';
+import { despiteOption, despiteRequested } from './unsettled-message.js';
 import { integrationExitCodes, type IntegrationRuntime } from './execute.js';
 import { errnoCodeOf } from './errno.js';
 import { hostFactsOf, isMissingFile, resolvedLocation } from './host-platform.js';
@@ -207,21 +218,40 @@ export type ReportedOccupant =
   | { readonly reason: 'daemon-running'; readonly pid: number }
   | { readonly reason: 'daemon-starting' }
   | { readonly reason: 'daemon-record-unreadable' | 'socket-in-use'; readonly path: string }
+  | { readonly reason: 'daemon-unsettled'; readonly findings: readonly string[] }
   | UnavailableStartLock;
 
+type UnsettledOccupant = Extract<
+  ReportedOccupant,
+  { readonly reason: 'daemon-record-unreadable' | 'socket-in-use' | 'daemon-unsettled' }
+>;
+
 export type DaemonOccupant =
-  | Exclude<ReportedOccupant, UnavailableStartLock>
+  | Exclude<ReportedOccupant, UnavailableStartLock | UnsettledOccupant>
+  | (UnsettledOccupant & { readonly unsettled: SomeUnsettled })
   | (UnavailableStartLock & { readonly entry: LockEntryPresence });
 
-export const reportedOccupant = (occupant: DaemonOccupant): ReportedOccupant =>
-  occupant.reason === 'start-lock-unavailable'
-    ? { reason: occupant.reason, path: occupant.path, detail: occupant.detail }
-    : occupant;
+export const reportedOccupant = (occupant: DaemonOccupant): ReportedOccupant => {
+  switch (occupant.reason) {
+    case 'start-lock-unavailable':
+      return { reason: occupant.reason, path: occupant.path, detail: occupant.detail };
+    case 'daemon-record-unreadable':
+    case 'socket-in-use':
+      return { reason: occupant.reason, path: occupant.path };
+    case 'daemon-unsettled':
+      return { reason: occupant.reason, findings: occupant.findings };
+    case 'daemon-running':
+    case 'daemon-starting':
+      return occupant;
+  }
+};
 
-export interface DaemonScope {
-  readonly stateDirectory: string;
-  readonly socketPath: string;
-  readonly host: Parameters<typeof recordedDaemonIsRunning>[1];
+export interface DaemonScope extends DaemonPlace {
+  readonly host: DaemonRunHost;
+  readonly command: 'install' | 'uninstall';
+  readonly despite: readonly string[];
+  readonly observeListener?: ObserveListener;
+  readonly alsoUnsettled?: readonly Unsettled[];
 }
 
 export type ReleaseChangeOutcome<T> =
@@ -234,23 +264,45 @@ export type UnusableLock = {
   readonly detail: string;
 };
 
-const recordedOccupant = (daemon: DaemonScope): DaemonOccupant | undefined => {
-  const stored = readDaemonRunRecord(daemon.stateDirectory);
-  if (stored.kind === 'unreadable') {
-    return {
-      reason: 'daemon-record-unreadable',
-      path: daemonRunRecordPath(daemon.stateDirectory),
-    };
+const occupantOf = (unsettled: SomeUnsettled): DaemonOccupant => {
+  for (const item of unsettled) {
+    if (item.what === 'process' && item.evidence === 'there') {
+      return { reason: 'daemon-running', pid: item.run.pid };
+    }
   }
-  return stored.kind === 'present' && recordedDaemonIsRunning(stored.record, daemon.host)
-    ? { reason: 'daemon-running', pid: stored.record.pid }
-    : undefined;
+  const [first, ...others] = unsettled;
+  if (others.length === 0 && first.what === 'record') {
+    return { reason: 'daemon-record-unreadable', path: first.path, unsettled };
+  }
+  if (others.length === 0 && first.what === 'socket' && first.evidence === 'answers') {
+    return { reason: 'socket-in-use', path: first.path, unsettled };
+  }
+  return { reason: 'daemon-unsettled', findings: findingsOf(unsettled), unsettled };
 };
 
-const socketOccupant = async (socketPath: string): Promise<DaemonOccupant | undefined> =>
-  (await Effect.runPromise(probeSocket(socketPath)))
-    ? { reason: 'socket-in-use', path: socketPath }
-    : undefined;
+type QuietDaemon =
+  | { readonly kind: 'quiet'; readonly ground: NoDaemon | AcceptedUnsettled }
+  | { readonly kind: 'occupied'; readonly occupant: DaemonOccupant };
+
+const quietDaemon = async (lock: HeldProcessLock, daemon: DaemonScope): Promise<QuietDaemon> => {
+  const { despite, command } = daemon;
+  const presence = await settleDaemon({
+    lock,
+    place: daemon,
+    host: daemon.host,
+    observeListener: daemon.observeListener,
+    ...(daemon.alsoUnsettled === undefined ? {} : { alsoUnsettled: daemon.alsoUnsettled }),
+  });
+  if (presence.kind === 'absent') return { kind: 'quiet', ground: presence.proof };
+  if (presence.kind === 'runs') {
+    return { kind: 'occupied', occupant: { reason: 'daemon-running', pid: presence.run.pid } };
+  }
+  const { unsettled } = presence;
+  const occupant = occupantOf(unsettled);
+  if (occupant.reason === 'daemon-running') return { kind: 'occupied', occupant };
+  const ground = acceptUnsettled({ lock, place: daemon, unsettled, despite, command });
+  return ground === undefined ? { kind: 'occupied', occupant } : { kind: 'quiet', ground };
+};
 
 type StateSetAside =
   | { readonly kind: 'moved' }
@@ -283,7 +335,10 @@ export class ReleaseChange {
     readonly layout: ReleaseLayout;
     readonly made: ReadonlySet<string>;
     readonly daemon: DaemonScope;
+    readonly daemonLock: HeldProcessLock;
+    readonly ground: NoDaemon | AcceptedUnsettled;
   }) {
+    spendGround(input.daemonLock, input.ground, input.daemon);
     this.#lock = input.lock;
     this.#layout = input.layout;
     this.#made = input.made;
@@ -325,25 +380,29 @@ export class ReleaseChange {
       removeMadeDirectories();
       return { kind: 'occupied', occupant: untakenStartLock(startLock, startLockPath) };
     }
-    const change = new ReleaseChange({
-      lock: input.lock,
-      layout: input.layout,
-      made: new Set(madeDirectories),
-      daemon,
-    });
+    const daemonLock = startLock.kind === 'held' ? startLock.lock : input.lock;
+    let change: ReleaseChange | undefined;
     try {
-      const occupant =
-        (startLock.kind === 'held' ? recordedOccupant(daemon) : undefined) ??
-        (await socketOccupant(daemon.socketPath));
-      if (occupant !== undefined) return { kind: 'occupied', occupant };
+      const found = await quietDaemon(daemonLock, daemon);
+      if (found.kind === 'occupied') return found;
+      change = new ReleaseChange({
+        lock: input.lock,
+        layout: input.layout,
+        made: new Set(madeDirectories),
+        daemon,
+        daemonLock,
+        ground: found.ground,
+      });
       return { kind: 'changed', value: await work(change) };
     } finally {
-      change.#open = false;
-      for (const retaken of change.#retaken) {
-        const released = await retaken.release();
-        if (released.kind === 'failed') warnUnreleased(released.detail);
+      if (change !== undefined) {
+        change.#open = false;
+        for (const retaken of change.#retaken) {
+          const released = await retaken.release();
+          if (released.kind === 'failed') warnUnreleased(released.detail);
+        }
+        if (change.#stateMoved) removeEmptyDirectory(daemon.stateDirectory);
       }
-      if (change.#stateMoved) removeEmptyDirectory(daemon.stateDirectory);
       if (startLock.kind === 'held') {
         const released = await startLock.lock.release();
         if (released.kind === 'failed') warnUnreleased(released.detail);
@@ -357,7 +416,7 @@ export class ReleaseChange {
     onMoved: () => void,
   ): Promise<StateSetAside> {
     this.requireOpen();
-    const { stateDirectory, socketPath } = this.#daemon;
+    const { stateDirectory } = this.#daemon;
     if (path.resolve(move.from) !== path.resolve(stateDirectory)) {
       throw new TypeError(`${move.from} is not the state directory ${stateDirectory}`);
     }
@@ -373,8 +432,10 @@ export class ReleaseChange {
       };
     }
     this.#retaken.push(attempt.lock);
-    const occupant = recordedOccupant(this.#daemon) ?? (await socketOccupant(socketPath));
-    return occupant === undefined ? { kind: 'moved' } : { kind: 'occupied', occupant };
+    const found = await quietDaemon(attempt.lock, this.#daemon);
+    if (found.kind === 'occupied') return found;
+    spendGround(attempt.lock, found.ground, this.#daemon);
+    return { kind: 'moved' };
   }
 
   madeHere(directory: string): boolean {
@@ -754,7 +815,7 @@ const underInstallLock = async (
 
 const install = async (
   runtime: IntegrationRuntime,
-  options: { readonly setAsideOldData: boolean },
+  options: { readonly setAsideOldData: boolean; readonly despite: readonly string[] },
 ): Promise<void> => {
   const release = unpackedRelease(releaseSourceOf(runtime));
   if (release.kind !== 'release') {
@@ -804,6 +865,7 @@ const install = async (
       layout,
       installation,
       setAsideOldData: options.setAsideOldData,
+      despite: options.despite,
     }),
   );
 };
@@ -1074,7 +1136,9 @@ const secretFileNote = (
 const daemonScopeOf = (
   runtime: IntegrationRuntime,
   installation: LocatedInstallation,
+  going: Pick<DaemonScope, 'command' | 'despite'>,
 ): DaemonScope => ({
+  ...going,
   stateDirectory: installation.stateDirectory,
   socketPath: installation.socketPath,
   host: hostFactsOf(runtime),
@@ -1111,15 +1175,19 @@ export const occupiedMessage = (
 ): string => {
   const { state, nothing, advice } = input;
   const again = `run ${input.again} again`;
+  const goOn = (unsettled: SomeUnsettled): string =>
+    ` To go on anyway, run ${input.again} ${despiteOptions(unsettled)}.`;
   switch (occupant.reason) {
     case 'daemon-running':
       return `${advice.daemon}, process ${String(occupant.pid)}, runs on the state in ${state}, so Stendar ${nothing}. ${advice.stopDaemon(occupant.pid)}, then ${again}.`;
     case 'daemon-starting':
       return `${advice.starter} is starting a daemon on the state in ${state}, so Stendar ${nothing}. ${advice.afterStart}, then ${again}.`;
     case 'daemon-record-unreadable':
-      return `${occupant.path} could not be read, so Stendar cannot tell whether a daemon still runs on the state in ${state}, and it ${nothing}. ${advice.stopAny}, remove that file, then ${again}.`;
+      return `${occupant.path} could not be read, so Stendar cannot tell whether a daemon still runs on the state in ${state}, and it ${nothing}. ${advice.stopAny}, remove that file, then ${again}.${goOn(occupant.unsettled)}`;
     case 'socket-in-use':
-      return `A process answers on the Stendar socket ${occupant.path}, so a daemon may still use the state in ${state}, and Stendar ${nothing}. ${advice.stopSocket}, then ${again}.`;
+      return `A process answers on the Stendar socket ${occupant.path}, so a daemon may still use the state in ${state}, and Stendar ${nothing}. ${advice.stopSocket}, then ${again}.${goOn(occupant.unsettled)}`;
+    case 'daemon-unsettled':
+      return `Stendar cannot tell whether a daemon still runs on the state in ${state} (${detailsOf(occupant.unsettled)}), so it ${nothing}. ${advice.stopAny}, then ${again}.${goOn(occupant.unsettled)}`;
     case 'start-lock-unavailable':
       return `Stendar could not take the daemon start lock ${occupant.path} (${occupant.detail}), so it cannot tell whether a daemon starts on the state in ${state}, and it ${nothing}. ${advice.stopAny}, ${damagedLockRepair(
         { lock: occupant.path, entry: occupant.entry, holder: daemonStartLockHolder },
@@ -1152,6 +1220,7 @@ const installUnderLock = async (
     readonly layout: ReleaseLayout;
     readonly installation: LocatedInstallation;
     readonly setAsideOldData: boolean;
+    readonly despite: readonly string[];
   },
 ): Promise<void> => {
   const { releaseRoot, version, beta, layout, installation } = input;
@@ -1222,7 +1291,7 @@ const installUnderLock = async (
     {
       lock,
       layout,
-      daemon: daemonScopeOf(runtime, installation),
+      daemon: daemonScopeOf(runtime, installation, { command: 'install', despite: input.despite }),
       advice: ownAccountAdvice,
       warn: warnOn(runtime),
     },
@@ -1326,7 +1395,10 @@ export const removeInstalled = (change: ReleaseChange, entry: string): void => {
   rmSync(entry, { recursive: true, force: true });
 };
 
-const uninstall = async (runtime: IntegrationRuntime): Promise<void> => {
+const uninstall = async (
+  runtime: IntegrationRuntime,
+  despite: readonly string[],
+): Promise<void> => {
   const installation = resolveRunningInstallationLayout({
     build: 'release',
     platform: runtime.platform,
@@ -1341,7 +1413,7 @@ const uninstall = async (runtime: IntegrationRuntime): Promise<void> => {
     return;
   }
   await underInstallLock(runtime, 'uninstall', layout, (lock) =>
-    uninstallUnderLock(runtime, lock, layout, installation),
+    uninstallUnderLock(runtime, lock, layout, installation, despite),
   );
 };
 
@@ -1350,6 +1422,7 @@ const uninstallUnderLock = async (
   lock: HeldProcessLock,
   layout: ReleaseLayout,
   installation: LocatedInstallation,
+  despite: readonly string[],
 ): Promise<void> => {
   const retainedData = retainedDataRefusal(layout, installation, runtime.env, 'uninstall');
   if (retainedData !== undefined) {
@@ -1367,7 +1440,7 @@ const uninstallUnderLock = async (
     {
       lock,
       layout,
-      daemon: daemonScopeOf(runtime, installation),
+      daemon: daemonScopeOf(runtime, installation, { command: 'uninstall', despite }),
       advice: ownAccountAdvice,
       warn: warnOn(runtime),
     },
@@ -1442,8 +1515,8 @@ const runReleaseCommand = async (
 };
 
 export interface SystemReleaseCommands {
-  readonly install: (runtime: IntegrationRuntime) => Promise<void>;
-  readonly uninstall: (runtime: IntegrationRuntime) => Promise<void>;
+  readonly install: (runtime: IntegrationRuntime, despite: readonly string[]) => Promise<void>;
+  readonly uninstall: (runtime: IntegrationRuntime, despite: readonly string[]) => Promise<void>;
 }
 
 const flagRequested = (options: unknown, name: 'system' | 'setAsideOldData'): boolean =>
@@ -1464,25 +1537,34 @@ export const registerReleaseCommands = (
         'Move the old state and config directories aside, then install fresh',
       ).conflicts('system'),
     )
+    .addOption(despiteOption())
     .action(async (options: unknown) => {
+      const despite = despiteRequested(options);
       await runReleaseCommand(
         runtime,
         'install',
         flagRequested(options, 'system')
-          ? system.install
+          ? (current) => system.install(current, despite)
           : (current) =>
-              install(current, { setAsideOldData: flagRequested(options, 'setAsideOldData') }),
+              install(current, {
+                setAsideOldData: flagRequested(options, 'setAsideOldData'),
+                despite,
+              }),
       );
     });
   program
     .command('uninstall')
     .description('Remove the installed program and keep state and config')
     .option('--system', 'Remove the system service install, as root')
+    .addOption(despiteOption())
     .action(async (options: unknown) => {
+      const despite = despiteRequested(options);
       await runReleaseCommand(
         runtime,
         'uninstall',
-        flagRequested(options, 'system') ? system.uninstall : uninstall,
+        flagRequested(options, 'system')
+          ? (current) => system.uninstall(current, despite)
+          : (current) => uninstall(current, despite),
       );
     });
 };

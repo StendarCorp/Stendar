@@ -594,6 +594,108 @@ export const removeInstallationProfileRecord = (configDirectory: string): void =
   rmSync(installationProfileRecordPath(configDirectory), { force: true });
 };
 
+export const daemonLeftoversFileName = 'daemon-unsettled.json';
+export const daemonLeftoversByteLimit = 65_536;
+const keptChoices = 50;
+
+export const goOnCommands = ['stop', 'unlock', 'install', 'uninstall'] as const;
+
+export interface GoOnChoice {
+  readonly at: string;
+  readonly command: (typeof goOnCommands)[number];
+  readonly despite: string;
+}
+
+export interface DaemonLeftovers {
+  readonly version: 'daemon-unsettled.v1';
+  readonly runs: readonly LaunchedDaemonRunRecord[];
+  readonly choices: readonly GoOnChoice[];
+}
+
+export type ReadDaemonLeftovers =
+  | { readonly kind: 'absent' }
+  | { readonly kind: 'present'; readonly leftovers: DaemonLeftovers }
+  | { readonly kind: 'unreadable' };
+
+export interface DaemonRunHistory {
+  readonly latest: ReadDaemonRunRecord;
+  readonly leftovers: ReadDaemonLeftovers;
+}
+
+export const daemonLeftoversPath = (stateDirectory: string): string =>
+  join(stateDirectory, daemonLeftoversFileName);
+
+const parseGoOnChoice = (value: unknown): GoOnChoice | undefined => {
+  if (!hasExactly(value, ['at', 'command', 'despite'])) return undefined;
+  const command = goOnCommands.find((known) => known === value.command);
+  return command !== undefined && isRecordedStartTime(value.at) && typeof value.despite === 'string'
+    ? { at: value.at, command, despite: value.despite }
+    : undefined;
+};
+
+const parseLeftoverRun = (value: unknown): LaunchedDaemonRunRecord | undefined => {
+  const record = daemonRunRecordOf(value);
+  return record !== undefined && 'pid' in record ? record : undefined;
+};
+
+const everyParsed = <T>(
+  value: unknown,
+  parse: (item: unknown) => T | undefined,
+): readonly T[] | undefined => {
+  if (!Array.isArray(value)) return undefined;
+  const parsed = value.map(parse);
+  return parsed.every((item) => item !== undefined) ? parsed : undefined;
+};
+
+const parseDaemonLeftovers = (text: string): ReadDaemonLeftovers => {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return { kind: 'unreadable' };
+  }
+  if (
+    !hasExactly(parsed, ['version', 'runs', 'choices']) ||
+    parsed.version !== 'daemon-unsettled.v1'
+  ) {
+    return { kind: 'unreadable' };
+  }
+  const runs = everyParsed(parsed.runs, parseLeftoverRun);
+  const choices = everyParsed(parsed.choices, parseGoOnChoice);
+  return runs === undefined || choices === undefined
+    ? { kind: 'unreadable' }
+    : { kind: 'present', leftovers: { version: 'daemon-unsettled.v1', runs, choices } };
+};
+
+const readDaemonLeftovers = (stateDirectory: string): ReadDaemonLeftovers => {
+  const contents = readBounded(daemonLeftoversPath(stateDirectory), daemonLeftoversByteLimit);
+  return contents.kind === 'read'
+    ? parseDaemonLeftovers(contents.bytes.toString('utf8'))
+    : contents;
+};
+
+export const readDaemonRunHistory = (stateDirectory: string): DaemonRunHistory => ({
+  latest: readDaemonRunRecord(stateDirectory),
+  leftovers: readDaemonLeftovers(stateDirectory),
+});
+
+export const writeDaemonLeftovers = (
+  stateDirectory: string,
+  leftovers: Pick<DaemonLeftovers, 'runs' | 'choices'>,
+): void => {
+  const record: DaemonLeftovers = {
+    version: 'daemon-unsettled.v1',
+    runs: leftovers.runs,
+    choices: leftovers.choices.slice(-keptChoices),
+  };
+  if (Buffer.byteLength(JSON.stringify(record), 'utf8') >= daemonLeftoversByteLimit) {
+    throw new Error(
+      `the record would exceed ${String(daemonLeftoversByteLimit)} bytes, so a later read could not use it`,
+    );
+  }
+  writeOwnerOnlyRecord(stateDirectory, daemonLeftoversPath(stateDirectory), record);
+};
+
 export const writeDaemonRunRecord = (stateDirectory: string, record: DaemonRunRecord): void => {
   writeOwnerOnlyRecord(stateDirectory, daemonRunRecordPath(stateDirectory), record);
 };
@@ -677,16 +779,7 @@ export const recordEncryptedFileCustody = (configDirectory: string): void => {
 const bootChanged = (recorded: HostBootIdentity, current: HostBootIdentity): boolean =>
   recorded.kind === 'known' && current.kind === 'known' && recorded.id !== current.id;
 
-export const recordedDaemonIsRunning = (
-  record: DaemonRunRecord,
-  host: DaemonRunHost,
-): record is LaunchedDaemonRunRecord =>
-  'pid' in record &&
-  record.end.kind === 'started' &&
-  !bootChanged(record.boot, host.bootIdentity()) &&
-  host.processStartTime(record.pid) === record.startTimeTicks;
-
-export type RecordedDaemonProcess =
+type RecordedDaemonProcess =
   | { readonly kind: 'runs' }
   | { readonly kind: 'does-not-run' }
   | { readonly kind: 'unknown'; readonly detail: string };
@@ -705,35 +798,68 @@ const failedLookupDetail = (cause: unknown): string => {
   return code === undefined ? cause.message : `${cause.message} (${code})`;
 };
 
-export const recordedDaemonProcess = (
-  record: DaemonRunRecord,
-  host: DaemonRunHost,
-): RecordedDaemonProcess => {
-  if (!('pid' in record) || bootChanged(record.boot, currentBootOf(host))) {
-    return { kind: 'does-not-run' };
-  }
+type ProcessEvidence =
+  | { readonly kind: 'there' }
+  | { readonly kind: 'gone' }
+  | { readonly kind: 'unconfirmed'; readonly detail: string };
+
+const recordedProcessEvidence = (record: DaemonRunRecord, host: DaemonRunHost): ProcessEvidence => {
+  if (!('pid' in record) || bootChanged(record.boot, currentBootOf(host))) return { kind: 'gone' };
   const { pid } = record;
   try {
     const startTime = host.processStartTime(pid);
-    if (startTime === record.startTimeTicks) {
-      return record.end.kind === 'started'
-        ? { kind: 'runs' }
-        : {
-            kind: 'unknown',
-            detail:
-              record.end.kind === 'stopped'
-                ? `daemon process ${String(pid)} still runs, though the run record says that it stopped`
-                : `daemon process ${String(pid)} from the last failed start has not exited`,
-          };
-    }
-    if (startTime !== undefined || !processMayRun(pid)) return { kind: 'does-not-run' };
+    if (startTime === record.startTimeTicks) return { kind: 'there' };
+    if (startTime !== undefined || !processMayRun(pid)) return { kind: 'gone' };
   } catch (cause) {
-    return { kind: 'unknown', detail: failedLookupDetail(cause) };
+    return { kind: 'unconfirmed', detail: failedLookupDetail(cause) };
   }
   return {
-    kind: 'unknown',
+    kind: 'unconfirmed',
     detail: `the process table could not show whether daemon process ${String(pid)} from the run record still runs`,
   };
+};
+
+const leftoverDetail = (record: LaunchedDaemonRunRecord): string => {
+  const pid = String(record.pid);
+  switch (record.end.kind) {
+    case 'started':
+      return `daemon process ${pid} from an earlier start still runs`;
+    case 'stopped':
+      return `daemon process ${pid} still runs, though the run record says that it stopped`;
+    case 'failed_to_start':
+      return `daemon process ${pid} from the last failed start has not exited`;
+  }
+};
+
+export type LeftoverRun =
+  | { readonly kind: 'gone' }
+  | {
+      readonly kind: 'left';
+      readonly run: LaunchedDaemonRunRecord;
+      readonly evidence: 'there' | 'unconfirmed';
+      readonly detail: string;
+    };
+
+export const leftoverRun = (record: DaemonRunRecord, host: DaemonRunHost): LeftoverRun => {
+  const evidence = recordedProcessEvidence(record, host);
+  if (evidence.kind === 'gone' || !('pid' in record)) return { kind: 'gone' };
+  return {
+    kind: 'left',
+    run: record,
+    evidence: evidence.kind,
+    detail: evidence.kind === 'there' ? leftoverDetail(record) : evidence.detail,
+  };
+};
+
+const recordedDaemonProcess = (
+  record: DaemonRunRecord,
+  host: DaemonRunHost,
+): RecordedDaemonProcess => {
+  const left = leftoverRun(record, host);
+  if (left.kind === 'gone') return { kind: 'does-not-run' };
+  return left.evidence === 'there' && record.end.kind === 'started'
+    ? { kind: 'runs' }
+    : { kind: 'unknown', detail: left.detail };
 };
 
 const endedRunStates: Readonly<Record<DaemonRunEnd['kind'], NoProcessRunState>> = {
@@ -763,7 +889,7 @@ const recordedRunState = (input: {
   }
 };
 
-const unansweredRunState = (input: {
+const latestRunState = (input: {
   readonly record: ReadDaemonRunRecord;
   readonly currentBoot: HostBootIdentity;
   readonly host: DaemonRunHost;
@@ -774,8 +900,31 @@ const unansweredRunState = (input: {
   return recordedRunState({ ...input, record: input.record.record });
 };
 
+const unansweredRunState = (input: {
+  readonly history: DaemonRunHistory;
+  readonly currentBoot: HostBootIdentity;
+  readonly host: DaemonRunHost;
+  readonly runtimeLocked: () => boolean;
+}): DaemonRunFinding => {
+  const { history, ...observed } = input;
+  const latest = latestRunState({ ...observed, record: history.latest });
+  if (latest.kind !== 'does-not-run' || history.leftovers.kind === 'absent') return latest;
+  if (history.leftovers.kind === 'unreadable') {
+    return {
+      kind: 'unknown',
+      why: 'inconclusive',
+      detail: 'the list of daemon processes that Stendar could not check earlier cannot be read',
+    };
+  }
+  for (const run of history.leftovers.leftovers.runs) {
+    const left = leftoverRun(run, input.host);
+    if (left.kind === 'left') return { kind: 'unknown', why: 'inconclusive', detail: left.detail };
+  }
+  return latest;
+};
+
 export const reportDaemonRun = (input: {
-  readonly record: ReadDaemonRunRecord;
+  readonly history: DaemonRunHistory;
   readonly endpoint: DaemonEndpointObservation;
   readonly host: DaemonRunHost;
   readonly runtimeLocked: () => boolean;
@@ -784,7 +933,7 @@ export const reportDaemonRun = (input: {
   const currentBoot = currentBootOf(input.host);
   const bootIdentity =
     currentBoot.kind === 'known' &&
-    (input.record.kind !== 'present' || input.record.record.boot.kind === 'known')
+    (input.history.latest.kind !== 'present' || input.history.latest.record.boot.kind === 'known')
       ? 'known'
       : 'unknown';
   if (endpoint.kind === 'responding') return { kind: 'runs', runState: 'running', bootIdentity };
