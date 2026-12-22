@@ -2107,6 +2107,23 @@ describe('exchange interpretation of a not-found lookup followed by other eviden
   );
 
   it.each(orderings)(
+    'an order that finished before a lookup found nothing stays unsettled when its filled status is reported again, under $facts.ordering ordering',
+    ({ facts, at }) => {
+      const evidence = [
+        at('submission_accepted', 1, acceptance),
+        at('fill', 2, wholeFill),
+        at('order_status', 2, filledStatus),
+        at('lookup_not_found', 3, { acceptanceClosed: true }),
+        at('order_status', 5, filledStatus),
+      ];
+
+      const interpretation = interpret(exactTen, evidence, facts);
+      expect(interpretation.status).toBe('uncertain');
+      expect(interpretation.exposure).toStrictEqual({ kind: 'open' });
+    },
+  );
+
+  it.each(orderings)(
     'a newer acceptance settles a lookup that found nothing as a working order under $facts.ordering ordering',
     ({ facts, at }) => {
       const evidence = [
