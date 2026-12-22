@@ -681,10 +681,28 @@ describe('logRedactor on other spellings of the same directory', () => {
       'open <home>/x',
     ],
     [
+      'marks in the order of the other form',
+      '/home/\u00e5\u0327',
+      'open /home/a\u0327\u030a/x',
+      'open <home>/x',
+    ],
+    [
+      'the spelling it was given, which is neither form',
+      '/home/a\u030a\u0327',
+      'open /home/a\u030a\u0327/x',
+      'open <home>/x',
+    ],
+    [
+      'a Hangul syllable given partly composed',
+      '/home/\ud558\u11ab',
+      'open /home/\ud558\u11ab/\ud55c/x',
+      'open <home>/\ud55c/x',
+    ],
+    [
       'a Windows file URL that names the local host',
       'C:\\Users\\Zo\u00eb',
       'at file://localhost/c:/users/zoe\u0308/x',
-      'at file://localhost/<home>/x',
+      'at file://localhost<home>/x',
     ],
   ])('replaces a directory written in %s with its placeholder', (_form, prefix, text, expected) => {
     expect(homeAt(prefix).text(text)).toBe(expected);
@@ -714,9 +732,73 @@ describe('logRedactor on other spellings of the same directory', () => {
   });
 
   it.each([
+    ['decomposed letters in both', `open ${decomposed}/e\u0301tat/x`],
+    ['composed letters above decomposed ones', `open ${composed}/e\u0301tat/x`],
+    ['decomposed letters above composed ones', `open ${decomposed}/\u00e9tat/x`],
+  ])('names the innermost directory when the text writes %s', (_form, text) => {
+    const nested = [
+      { prefix: decomposed, placeholder: '<home>' },
+      { prefix: `${composed}/\u00e9tat`, placeholder: '<state>' },
+    ];
+
+    expect(logRedactor(nested).text(text)).toBe('open <state>/x');
+  });
+
+  it.each([
+    [
+      'reordered marks, below the local host',
+      'at file://LocalHost/home/a\u0327\u030a/e\u0301tat/x',
+      'at file://LocalHost<state>/x',
+    ],
+    [
+      'percent-encoded reordered marks, below the local host',
+      'at file://localhost/home/a%CC%A7%CC%8A/%C3%A9tat/x',
+      'at file://localhost<state>/x',
+    ],
+    [
+      'reordered marks above a sibling of the inner directory',
+      'open /home/a\u0327\u030a/e\u0301tats/x',
+      'open <home>/e\u0301tats/x',
+    ],
+    [
+      'reordered marks after a scheme that only ends in file',
+      'kept profile://localhost/home/a\u0327\u030a/e\u0301tat/x',
+      'kept profile://localhost/home/a\u0327\u030a/e\u0301tat/x',
+    ],
+  ])('names the innermost directory in %s', (_form, text, expected) => {
+    const nested = [
+      { prefix: '/home/\u00e5\u0327', placeholder: '<home>' },
+      { prefix: '/home/a\u030a\u0327/\u00e9tat', placeholder: '<state>' },
+    ];
+
+    expect(logRedactor(nested).text(text)).toBe(expected);
+  });
+
+  it('names the innermost directory when only the outer one was given in the spelling of the text', () => {
+    const outer = '/home/a\u030a\u0327';
+    const nested = [
+      { prefix: outer, placeholder: '<home>' },
+      { prefix: `${outer.normalize('NFC')}/state`, placeholder: '<state>' },
+    ];
+
+    expect(logRedactor(nested).text(`open ${outer}/state/x`)).toBe('open <state>/x');
+  });
+
+  it('replaces a deep accented directory in time that stays near the length of the text', () => {
+    const deep = `/home${'/a\u030a\u0327\u00e9'.repeat(200)}`;
+    const text = `${deep}x `.repeat(200);
+    const startedAt = performance.now();
+
+    expect(homeAt(deep).text(text)).toBe(text);
+    expect(performance.now() - startedAt).toBeLessThan(5_000);
+  });
+
+  it.each([
     ['a longer decomposed name', `kept ${decomposed}s/x`],
     ['the directory without its accent', 'kept /home/zoe/x'],
     ['a host that only ends in the local host name', `kept file://notlocalhost${composed}/x`],
+    ['a scheme that only ends in file', `kept profile://localhost${composed}/x`],
+    ['another scheme on the local host', `kept http://localhost${composed}/x`],
   ])('leaves %s unchanged', (_form, text) => {
     expect(homeAt(composed).text(text)).toBe(text);
   });
