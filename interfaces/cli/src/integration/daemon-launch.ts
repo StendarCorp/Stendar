@@ -2,7 +2,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { closeSync, existsSync, mkdirSync, openSync, rmSync } from 'node:fs';
 import { connect, Socket } from 'node:net';
 import { Readable } from 'node:stream';
-import { ClientProtocolError, nothingAcceptsAt, nothingListensAt } from '@stendar/client-protocol';
+import { ClientProtocolError, nothingListensAt } from '@stendar/client-protocol';
 import {
   createInstallationClient,
   daemonLogOpenFlags,
@@ -10,6 +10,7 @@ import {
   daemonStartupFailureByteLimit,
   enrollmentClientPath,
   hasEnrolledReceipt,
+  nothingAcceptsAtUserSocket,
   ownRuntimeLockMarker,
   parseDaemonStartupFailure,
   readDaemonRunRecord,
@@ -912,10 +913,10 @@ export const observeDaemonEndpoint = (
     async (cause: unknown): Promise<DaemonEndpointObservation> => {
       const trustUnread = trustReadFailure(cause);
       if (trustUnread === undefined) return unansweredEndpoint(endpoint, cause);
-      const absent = await nothingAcceptsAt(
-        endpoint.socketPath,
-        AbortSignal.timeout(livenessTimeoutMs),
-      );
+      const absent = await nothingAcceptsAtUserSocket({
+        socketPath: endpoint.socketPath,
+        signal: AbortSignal.timeout(livenessTimeoutMs),
+      });
       return absent
         ? { kind: 'absent' }
         : {
@@ -924,6 +925,26 @@ export const observeDaemonEndpoint = (
           };
     },
   );
+
+export interface RecordedDaemonRun {
+  readonly record: ReadDaemonRunRecord;
+  readonly report: DaemonRunReport;
+}
+
+export const recordedDaemonRun = (
+  layout: { readonly stateDirectory: string; readonly socketPath: string },
+  endpoint: DaemonEndpointObservation,
+  host: DaemonRunHost,
+): RecordedDaemonRun => {
+  const record = readDaemonRunRecord(layout.stateDirectory);
+  const report = reportDaemonRun({
+    record,
+    endpoint,
+    host,
+    runtimeLocked: () => ownRuntimeLockMarker(runtimeLockMarkerPath(layout.socketPath)),
+  });
+  return { record, report };
+};
 
 export const reportRecordedDaemonRun = async (input: {
   readonly platform: NodeJS.Platform;
@@ -934,13 +955,7 @@ export const reportRecordedDaemonRun = async (input: {
   if (layout.kind !== 'located') {
     return { runState: 'record_unreadable', bootIdentity: input.host.bootIdentity().kind };
   }
-  const endpoint = await observeDaemonEndpoint(layout);
-  return reportDaemonRun({
-    record: readDaemonRunRecord(layout.stateDirectory),
-    endpoint,
-    host: input.host,
-    runtimeLocked: () => ownRuntimeLockMarker(runtimeLockMarkerPath(layout.socketPath)),
-  });
+  return recordedDaemonRun(layout, await observeDaemonEndpoint(layout), input.host).report;
 };
 
 type WaitForReady = (input: {
@@ -1289,7 +1304,7 @@ type UnlockDaemonResult =
   | { readonly kind: 'unlocked'; readonly pid: number }
   | { readonly kind: 'already-unlocked'; readonly pid?: number }
   | { readonly kind: 'not-running' }
-  | { readonly kind: 'not-responding'; readonly pid?: number }
+  | { readonly kind: 'not-responding' }
   | { readonly kind: 'record-unreadable' }
   | { readonly kind: 'run-state-unknown'; readonly detail: string }
   | { readonly kind: 'rejected'; readonly message: string }
@@ -1306,29 +1321,17 @@ type UnlockDaemonResult =
   | StartLockReleaseFailed
   | { readonly kind: 'unavailable'; readonly detail: string };
 
-const confirmedRunState = (
-  layout: LocatedLayout,
-  host: HostFacts,
-  stored: ReturnType<typeof readDaemonRunRecord>,
-): Effect.Effect<DaemonRunReport> =>
-  Effect.gen(function* () {
-    const endpoint = yield* defectOnRejection(() => observeDaemonEndpoint(layout));
-    return reportDaemonRun({
-      record: stored,
-      endpoint,
-      host,
-      runtimeLocked: () => runsLocked(layout),
-    });
-  });
-
 export type AfterFailedRelock =
   | { readonly runState: NoProcessRunState; readonly nothingRuns: true }
   | { readonly runState: KnownDaemonRunState; readonly nothingRuns: false }
   | { readonly runState: 'unknown'; readonly runStateDetail: string; readonly nothingRuns: false };
 
-const recordedProcessOf = (stored: ReadDaemonRunRecord, host: HostFacts): RecordedDaemonProcess => {
+const recordedProcessOf = (
+  stored: ReadDaemonRunRecord,
+  host: HostFacts,
+): RecordedDaemonProcess | { readonly kind: 'record-unreadable' } => {
   if (stored.kind === 'absent') return { kind: 'none' };
-  if (stored.kind === 'unreadable') return { kind: 'may-run' };
+  if (stored.kind === 'unreadable') return { kind: 'record-unreadable' };
   return recordedDaemonProcess(stored.record, host);
 };
 
@@ -1420,23 +1423,23 @@ const unlockHoldingStartLock = (
         return { kind: 'unavailable' as const, detail: startInProgressDetail };
       }
       if (lock.kind === 'start-lock-unavailable') return lock;
-      const stored = readDaemonRunRecord(layout.stateDirectory);
-      const report = yield* confirmedRunState(layout, host, stored);
-      const pid =
-        stored.kind === 'present' && recordedDaemonIsRunning(stored.record, host)
-          ? { pid: stored.record.pid }
-          : {};
+      const endpoint = yield* defectOnRejection(() => observeDaemonEndpoint(layout));
+      const { record: stored, report } = recordedDaemonRun(layout, endpoint, host);
       switch (report.runState) {
         case 'locked':
           break;
         case 'unknown':
           return { kind: 'run-state-unknown' as const, detail: report.runStateDetail };
-        case 'running':
-          return { kind: 'already-unlocked' as const, ...pid };
+        case 'running': {
+          const recorded = recordedProcessOf(stored, host);
+          return recorded.kind === 'runs'
+            ? { kind: 'already-unlocked' as const, pid: recorded.pid }
+            : { kind: 'already-unlocked' as const };
+        }
         case 'record_unreadable':
           return { kind: 'record-unreadable' as const };
         case 'not_responding':
-          return { kind: 'not-responding' as const, ...pid };
+          return { kind: 'not-responding' as const };
         case 'never_started':
         case 'stopped':
         case 'failed_to_start':

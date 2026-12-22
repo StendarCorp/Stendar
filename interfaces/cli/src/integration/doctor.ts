@@ -4,13 +4,8 @@ import { Cause, Effect, type Scope } from 'effect';
 import {
   createInstallationTrustRecordReader,
   daemonLogPath,
-  readDaemonRunRecord,
   readInstallationProfileRecord,
-  ownRuntimeLockMarker,
-  reportDaemonRun,
-  runtimeLockMarkerPath,
   type DaemonEndpointObservation,
-  type ReadDaemonRunRecord,
 } from '@stendar/client-protocol/installation';
 import {
   DOCTOR_READ_OPERATION,
@@ -38,7 +33,12 @@ import {
   type WslConfigReport,
 } from './host-platform.js';
 import { changeState, commandResultLine, descriptor, record, text } from './curated-support.js';
-import { blockedMigrationStep, observeDaemonEndpoint } from './daemon-launch.js';
+import {
+  blockedMigrationStep,
+  observeDaemonEndpoint,
+  recordedDaemonRun,
+  type RecordedDaemonRun,
+} from './daemon-launch.js';
 import { locateInstallationEndpoint } from './endpoints.js';
 import { automationOption, automationRequested } from './login-passphrase.js';
 import { agentComputerShortStatements } from './agent-computer.js';
@@ -367,6 +367,14 @@ export const doctorHostRows: readonly DoctorCauseRow[] = [
       'Run `stendar daemon status` to see why Stendar could not tell whether the daemon runs. If the run state stays `unknown`, send this report to support.',
     ),
   }),
+  hostRow({
+    partKind: 'run_state',
+    cause: 'liveness_inconclusive',
+    needsAction: true,
+    step: plainStep(
+      'The recorded daemon process runs. Run `stendar daemon status` to see why its liveness check failed. If it keeps failing, send this report to support.',
+    ),
+  }),
   loginRefusedRow,
   hostRow({
     partKind: 'start_failure',
@@ -501,14 +509,18 @@ const phonePageObservation = (
   subjectLabel: endpointKind,
 });
 
+export type InstalledDaemonRun =
+  | { readonly kind: 'not_located' }
+  | { readonly kind: 'service'; readonly state: SystemServiceState; readonly locked: boolean }
+  | ({ readonly kind: 'recorded' } & RecordedDaemonRun);
+
 interface HostCheckContext {
   readonly platform: NodeJS.Platform;
   readonly env: NodeJS.ProcessEnv;
   readonly host: HostFacts;
   readonly layout: InstallationLayout;
-  readonly endpoint: DaemonEndpointObservation;
+  readonly run: InstalledDaemonRun;
   readonly nodeEngineRange: string | undefined;
-  readonly serviceState: () => Promise<SystemServiceState>;
   readonly runtimeLocked: () => boolean;
   readonly unlockSource: () => UnlockSource | 'unknown';
   readonly unlockKeySealing: () => Promise<'tpm2' | 'host-key'>;
@@ -690,22 +702,18 @@ const wslChecks: HostCheck = async (context) => {
   ];
 };
 
-const runStateCheck: HostCheck = async (context) => {
-  if (context.layout.kind === 'located' && context.layout.profile === 'system') {
-    const state = await context.serviceState();
-    return state === 'active' && context.runtimeLocked()
-      ? [{ cause: 'service_locked', state: 'locked' }]
-      : [{ cause: serviceCauses[state], state }];
-  }
-  if (context.layout.kind !== 'located') return [];
-  const record: ReadDaemonRunRecord = readDaemonRunRecord(context.layout.stateDirectory);
-  const { socketPath } = context.layout;
-  const report = reportDaemonRun({
-    record,
-    endpoint: context.endpoint,
-    host: context.host,
-    runtimeLocked: () => ownRuntimeLockMarker(runtimeLockMarkerPath(socketPath)),
-  });
+const serviceObservations = (run: {
+  readonly state: SystemServiceState;
+  readonly locked: boolean;
+}): DoctorPartObservation[] =>
+  run.state === 'active' && run.locked
+    ? [{ cause: 'service_locked', state: 'locked' }]
+    : [{ cause: serviceCauses[run.state], state: run.state }];
+
+const recordedRunObservations = ({
+  record,
+  report,
+}: RecordedDaemonRun): DoctorPartObservation[] => {
   const { runState } = report;
   const startFailure =
     record.kind === 'present' && record.record.end.kind === 'failed_to_start'
@@ -715,10 +723,24 @@ const runStateCheck: HostCheck = async (context) => {
     const unknownPart = { cause: 'run_state_unknown', state: runState };
     return startFailure?.cause === 'socket_in_use' ? [unknownPart, startFailure] : [unknownPart];
   }
+  if (report.runState === 'not_responding' && report.runStateDetail !== undefined) {
+    return [{ cause: 'liveness_inconclusive', state: runState }];
+  }
   const runStatePart = { cause: runState, state: runState };
   return runState === 'failed_to_start' && startFailure !== undefined
     ? [runStatePart, startFailure]
     : [runStatePart];
+};
+
+const runStateCheck: HostCheck = ({ run }) => {
+  switch (run.kind) {
+    case 'service':
+      return serviceObservations(run);
+    case 'recorded':
+      return recordedRunObservations(run);
+    case 'not_located':
+      return [];
+  }
 };
 
 const unlockCheck: HostCheck = async (context) => {
@@ -948,18 +970,31 @@ export const observeInstalledDaemon = async (
     : { kind: 'unknown', detail: 'the installation could not be located' };
 };
 
-export const doctorHostParts = async (
+export const installedDaemonRun = async (
   runtime: IntegrationRuntime,
   endpoint: DaemonEndpointObservation,
+): Promise<InstalledDaemonRun> => {
+  const layout = installationLayoutOf(runtime);
+  if (layout.kind !== 'located') return { kind: 'not_located' };
+  if (layout.profile !== 'system') {
+    return { kind: 'recorded', ...recordedDaemonRun(layout, endpoint, hostFactsOf(runtime)) };
+  }
+  const host = systemHostOf(runtime);
+  const state = await systemServiceState(host);
+  return { kind: 'service', state, locked: systemRuntimeLockedOn(host.paths) };
+};
+
+export const doctorHostParts = async (
+  runtime: IntegrationRuntime,
+  run: InstalledDaemonRun,
 ): Promise<DoctorPart[]> => {
   const context: HostCheckContext = {
     platform: runtime.platform,
     env: runtime.env,
     host: hostFactsOf(runtime),
     layout: installationLayoutOf(runtime),
-    endpoint,
+    run,
     nodeEngineRange: runtime.nodeEngineRange,
-    serviceState: () => systemServiceState(systemHostOf(runtime)),
     runtimeLocked: () => systemRuntimeLockedOn(systemHostOf(runtime).paths),
     unlockSource: () => recordedUnlockSource(systemHostOf(runtime).paths),
     unlockKeySealing: () => unlockKeySealing(systemHostOf(runtime)),
@@ -1021,7 +1056,7 @@ export const registerDoctorCommand = (
     .action(async (options: unknown) => {
       const endpoint = await observeInstalledDaemon(runtime);
       const live = endpoint.kind === 'responding';
-      const hostParts = await doctorHostParts(runtime, endpoint);
+      const hostParts = await doctorHostParts(runtime, await installedDaemonRun(runtime, endpoint));
       const survey = await surveyOf(runtime);
       const { daemon, credentials, relay }: DaemonRead = live
         ? await readDaemonParts(

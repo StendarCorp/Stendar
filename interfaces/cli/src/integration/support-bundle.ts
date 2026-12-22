@@ -9,6 +9,7 @@ import {
   daemonLogPath,
   previousDaemonLogPath,
   readDaemonLogText,
+  showsNoProcess,
   type DaemonEndpointObservation,
 } from '@stendar/client-protocol/installation';
 import type { DoctorPart } from '@stendar/control/doctor';
@@ -17,17 +18,19 @@ import { changeState, descriptor, record, reportResult, text } from './curated-s
 import {
   doctorHostParts,
   doctorReportParts,
+  installedDaemonRun,
   readDoctorDaemonParts,
   type DaemonParts,
   type DoctorConnection,
   type DoctorLogin,
+  type InstalledDaemonRun,
 } from './doctor.js';
 import { integrationExitCodes, reportCommandFailure, type IntegrationRuntime } from './execute.js';
 import { hostFactsOf, isWsl } from './host-platform.js';
 import { automationOption, automationRequested } from './login-passphrase.js';
 import { readReleaseStamp, releaseVersionLine } from './release-stamp.js';
 import { withProcessSessionKey } from './session-key.js';
-import { installationLayoutOf } from './system-install.js';
+import { installationLayoutOf, type SystemServiceState } from './system-install.js';
 import { AUDIT_READ_OPERATION } from '@stendar/control/audit';
 
 export interface SupportBundleDependencies {
@@ -42,6 +45,14 @@ const auditPageLimit = 100;
 const plainEventType = /^[a-z][a-z0-9-]*(?:\.[a-z][a-z0-9-]*){0,7}$/u;
 const isoInstant = /^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,9})?Z$/u;
 
+type AuditNotReadReason =
+  | 'daemon_not_running'
+  | 'daemon_not_answering'
+  | 'daemon_state_unknown'
+  | 'installation_not_located'
+  | 'login_refused'
+  | 'read_failed';
+
 type AuditSection =
   | {
       readonly kind: 'read';
@@ -50,12 +61,7 @@ type AuditSection =
     }
   | {
       readonly kind: 'not_read';
-      readonly reason:
-        | 'daemon_not_running'
-        | 'daemon_state_unknown'
-        | 'installation_not_located'
-        | 'login_refused'
-        | 'read_failed';
+      readonly reason: AuditNotReadReason;
     };
 
 type LogLine =
@@ -100,6 +106,7 @@ const locatedLayout = (
 
 const auditReasonText = {
   daemon_not_running: 'the daemon is not running',
+  daemon_not_answering: 'the daemon runs but did not answer',
   daemon_state_unknown: 'Stendar could not tell whether the daemon runs',
   installation_not_located: 'Stendar could not locate this installation',
   login_refused: 'the login was refused',
@@ -358,6 +365,31 @@ const holdsLines = (daemonLog: DaemonLogSection, audit: AuditSection): readonly 
   ...auditLines(audit),
 ];
 
+const serviceReasons: Readonly<Record<SystemServiceState, AuditNotReadReason>> = {
+  active: 'daemon_not_answering',
+  activating: 'daemon_not_answering',
+  deactivating: 'daemon_not_answering',
+  inactive: 'daemon_not_running',
+  failed: 'daemon_not_running',
+  unknown: 'daemon_state_unknown',
+};
+
+const unansweredReason = (run: InstalledDaemonRun): AuditNotReadReason => {
+  switch (run.kind) {
+    case 'not_located':
+      return 'installation_not_located';
+    case 'service':
+      return serviceReasons[run.state];
+    case 'recorded': {
+      const { runState } = run.report;
+      if (showsNoProcess(runState)) return 'daemon_not_running';
+      return runState === 'unknown' || runState === 'record_unreadable'
+        ? 'daemon_state_unknown'
+        : 'daemon_not_answering';
+    }
+  }
+};
+
 export const registerSupportBundleCommand = (
   program: Command,
   runtime: IntegrationRuntime,
@@ -377,7 +409,8 @@ export const registerSupportBundleCommand = (
       const location = locatedLayout(installationLayoutOf(runtime));
       const endpoint = await dependencies.observeDaemon(runtime);
       const live = location.kind === 'located' && endpoint.kind === 'responding';
-      const hostParts = await doctorHostParts(runtime, endpoint);
+      const run = await installedDaemonRun(runtime, endpoint);
+      const hostParts = await doctorHostParts(runtime, run);
       const sections = live
         ? await readDaemonSections(
             dependencies,
@@ -388,12 +421,7 @@ export const registerSupportBundleCommand = (
             daemon: { kind: 'unread' } as const,
             audit: {
               kind: 'not_read',
-              reason:
-                location.kind !== 'located'
-                  ? 'installation_not_located'
-                  : endpoint.kind === 'unknown'
-                    ? 'daemon_state_unknown'
-                    : 'daemon_not_running',
+              reason: unansweredReason(run),
             } as const,
           };
       const parts: readonly DoctorPart[] = doctorReportParts(hostParts, sections.daemon);
