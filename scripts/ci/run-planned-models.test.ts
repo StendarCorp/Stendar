@@ -55,7 +55,13 @@ function fixture(proposedConfig = 'new-configuration') {
   write(money.model, 'money model');
   for (const cfg of money.configurations)
     write('formal/configs/' + cfg + '.cfg', 'money configuration');
-  for (const name of ['generate.ts', 'traces.json', 'replay.cfg'])
+  for (const name of [
+    'generate.ts',
+    'traces.json',
+    'replay.cfg',
+    'interrupted.cfg',
+    'interrupted.json',
+  ])
     write('formal/conformance/' + name, '');
   write(target.model, 'old specification');
   for (const cfg of target.configurations)
