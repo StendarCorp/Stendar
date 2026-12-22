@@ -40,9 +40,9 @@ import {
   loginRefusalTexts,
   separateTerminal,
   StuckTerminal,
+  unreadAfterTheCommand,
   trackSecretAllocations,
   TypedTerminal,
-  unreadAfterTheCommand,
 } from './passphrase-terminal-harness.js';
 
 const unlockPassphrase = 'login-rule-table-unlock-passphrase-5530';
