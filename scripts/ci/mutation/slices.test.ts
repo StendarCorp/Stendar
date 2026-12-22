@@ -1,6 +1,10 @@
+import { spawnSync } from 'node:child_process';
 import { globSync, readFileSync } from 'node:fs';
+import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { describe, expect, it, onTestFinished, vi } from 'vitest';
+import { Schema } from 'effect';
+import { describe, expect, it } from 'vitest';
+import { isolatedChildEnvironment } from '../../../tests/isolated-home.js';
 import { matching } from '../../../tests/matchers.js';
 import {
   mutatePattern,
@@ -9,6 +13,8 @@ import {
   reloadsModules,
   sliceSetting,
 } from './slices.ts';
+
+const fileListSchema = Schema.fromJsonString(Schema.Array(Schema.Struct({ file: Schema.String })));
 
 describe('the test files a mutation slice leaves out because they reload modules', () => {
   it('counts a test file that calls vi.resetModules', () => {
@@ -25,23 +31,58 @@ describe('the test files a mutation slice leaves out because they reload modules
   });
 });
 
-describe('the test files a mutation slice leaves out because they run the TypeScript compiler', () => {
-  it('are every CLI test that compiles a fixture, because Stryker turns type checks off in the files it copies', async () => {
-    vi.stubEnv(sliceSetting, 'cli-request-terms');
-    onTestFinished(() => {
-      vi.unstubAllEnvs();
-    });
+describe('the test files Vitest finds for a CLI mutation slice', () => {
+  const root = fileURLToPath(new URL('../../../', import.meta.url));
 
-    const { default: config } = await import('./vitest.config.ts');
+  const foundFiles = (slice: string): readonly string[] => {
+    const listed = spawnSync(
+      process.execPath,
+      [
+        join(root, 'node_modules/vitest/vitest.mjs'),
+        'list',
+        '--filesOnly',
+        '--json',
+        '--config',
+        'scripts/ci/mutation/vitest.config.ts',
+      ],
+      {
+        cwd: root,
+        env: { ...isolatedChildEnvironment(), PATH: process.env.PATH, [sliceSetting]: slice },
+        encoding: 'utf8',
+      },
+    );
+    expect(listed.status, listed.stderr).toBe(0);
+    return Schema.decodeUnknownSync(fileListSchema)(listed.stdout).map(({ file }) =>
+      relative(root, file),
+    );
+  };
 
-    expect(config.test?.exclude).toEqual(
+  it('keep the tests that exercise the mutated prompts and the ones that only read source, and leave out the ones that cannot pass in the copy Stryker makes', () => {
+    const found = foundFiles('cli-request-terms');
+    const leftOut = globSync('interfaces/cli/tests/*.test.ts', { cwd: root }).filter(
+      (file) => !found.includes(file),
+    );
+
+    expect(found).toEqual(
       matching.arrayContaining([
+        'interfaces/cli/tests/consent-prompt-terminal.test.ts',
+        'interfaces/cli/tests/discarded-outcomes.test.ts',
+        'interfaces/cli/tests/hidden-flag-text.test.ts',
+        'interfaces/cli/tests/proposal-terms.test.ts',
+        'interfaces/cli/tests/protected-terminal-prompt.test.ts',
+        'interfaces/cli/tests/type-ahead-terminal.test.ts',
+      ]),
+    );
+    expect(leftOut).toEqual(
+      matching.arrayContaining([
+        'interfaces/cli/tests/curated-signal.test.ts',
         'interfaces/cli/tests/exchange-plan-type-contract.test.ts',
         'interfaces/cli/tests/outcome-unknown-type-contract.test.ts',
+        'interfaces/cli/tests/release-version.test.ts',
         'interfaces/cli/tests/settled-refusal-type-contract.test.ts',
       ]),
     );
-  });
+  }, 60_000);
 });
 
 describe('the line range a mutation slice takes from a split file', () => {
