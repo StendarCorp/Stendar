@@ -1,11 +1,10 @@
 import type { OperationGrantEvidence } from '../contracts/operation-contract.js';
-import { CallerAuthorityRaised } from '../contracts/operation-contract.js';
+import { LinkedAuthorityWidened } from '../contracts/operation-contract.js';
 import {
   confirmGrantInTransaction,
   recordOwnerDecidedThroughAssociation,
 } from '../identity/owner/assembly.js';
-import { auditId } from '../identity/owner/credential-associations.js';
-import { callerAuthorityRaised, effectTypesOf, readCallerAuthority } from './caller-authority.js';
+import { decidesDirectly, type Order } from '../contracts/fact-order.js';
 import { Effect } from 'effect';
 import type { SelfStopChange } from '../authority/financial-operations.js';
 import {
@@ -15,19 +14,25 @@ import {
   type RestartHoldSetting,
 } from '../actions/assembly.js';
 import {
+  approvalValidityGovernedBy,
+  approvalValidityOrder,
+  cardApprovalCapOrder,
   listAgentCardApprovals,
+  readAgentCardApprovals,
   readApprovalSettings,
   readCardApprovalCap,
   setAgentCardApprovals,
   setApprovalSetting,
   setCardApprovalCap,
 } from '../authority/approval-settings/assembly.js';
-import type {
-  AgentCardApprovalsCarriedFrom,
-  AgentCardApprovalsListInput,
-  AgentCardApprovalsRequest,
-  ApprovalSettingValue,
-  CardApprovalCap,
+import {
+  agentCardApprovalsOrder,
+  effectiveAgentCardApprovals,
+  type AgentCardApprovalsCarriedFrom,
+  type AgentCardApprovalsListInput,
+  type AgentCardApprovalsRequest,
+  type ApprovalSettingValue,
+  type CardApprovalCap,
 } from '../authority/approval-settings/index.js';
 import type {
   EmergencyCapability,
@@ -41,7 +46,13 @@ import {
   readSelfStopSetting,
   resumeScope,
   revokeEmergencyGrants,
+  selfStopOrder,
 } from '../authority/emergency/assembly.js';
+import {
+  auditId,
+  credentialPrincipalHoldsOwnerLink,
+  principalHoldsOwnerLink,
+} from '../identity/owner/credential-associations.js';
 import { readActivePolicy, readPolicyRevision } from '../authority/policy/assembly.js';
 import {
   listStandingAuthorizationsForPrincipal,
@@ -80,6 +91,34 @@ export type SingleOwnerWrite<A, Now extends FinancialNow = FinancialNow> = (
   },
 ) => A;
 
+export type DecisionJudge =
+  | { readonly kind: 'owner-session-only' }
+  | { readonly kind: 'owner-confirms-each-time' }
+  | {
+      readonly kind: 'written-fact';
+      readonly begin: (
+        context: TransactionContext,
+        now: FinancialNow,
+      ) => (after: TransactionContext) => boolean;
+    };
+
+export const OWNER_CONFIRMS_EACH_TIME = { kind: 'owner-confirms-each-time' } as const;
+
+const OWNER_SESSION_ONLY = { kind: 'owner-session-only' } as const;
+
+export const judgedByWrittenFact = <T>(fact: {
+  readonly reachesLinkedCredential: (context: TransactionContext) => boolean;
+  readonly read: (context: TransactionContext, now: FinancialNow) => T;
+  readonly order: Order<T>;
+}): Extract<DecisionJudge, { readonly kind: 'written-fact' }> => ({
+  kind: 'written-fact',
+  begin: (context, now) => {
+    const reaches = fact.reachesLinkedCredential(context);
+    const before = fact.read(context, now);
+    return (after) => reaches && !decidesDirectly(fact.order(before, fact.read(after, now)));
+  },
+});
+
 interface TrustedTimeWriteRequest<A> {
   readonly requireTrustedTime: true;
   readonly grant?: never;
@@ -96,6 +135,13 @@ type WithoutGrant<Request> = Request extends unknown ? Omit<Request, 'grant'> : 
 
 type GrantWriteRequest<Request> = Request extends unknown
   ? Omit<Request, 'grant'> & { readonly grant: OperationGrantEvidence }
+  : never;
+
+type DecisionWriteRequest<Request> = Request extends unknown
+  ? Omit<Request, 'grant'> & {
+      readonly grant: OperationGrantEvidence;
+      readonly judge: Exclude<DecisionJudge, { readonly kind: 'owner-session-only' }>;
+    }
   : never;
 
 export interface SingleOwnerWriteRunner {
@@ -135,11 +181,12 @@ const makeOwnerWrite = ({ resource, access, clock }: FinancialCoordinationDepend
   const appendAudit = financialAuditAppender({ resource, access });
   return <A>(
     request: WithoutGrant<TrustedTimeWriteRequest<A> | AnyTimeWriteRequest<A>>,
-    grant: OperationGrantEvidence | null,
+    decided: { readonly grant: OperationGrantEvidence; readonly judge: DecisionJudge } | null,
   ): Effect.Effect<A | SingleOwnerClockUncertain, StorageTransactionError> =>
     resource.write((context) =>
       Effect.gen(function* () {
         const now = yield* financialNow(context, { clock, access });
+        const grant = decided?.grant ?? null;
         const decision =
           grant === null
             ? null
@@ -163,26 +210,24 @@ const makeOwnerWrite = ({ resource, access, clock }: FinancialCoordinationDepend
                 throughAssociation:
                   through === null ? null : { ...through, decisionRecordId: auditId() },
               };
-        const caller =
-          through !== null &&
-          grant?.principal.kind === 'non-human-credential' &&
-          grant.throughAssociation?.ownerConfirms === false
-            ? grant.principal
+        const judge =
+          through !== null && grant?.throughAssociation?.ownerConfirms === false
+            ? (decided?.judge ?? OWNER_SESSION_ONLY)
             : null;
         const run = (write: () => A): Effect.Effect<A, StorageTransactionError> =>
           Effect.try({
             try: () => {
-              const before =
-                caller === null ? null : readCallerAuthority(context, { access, caller });
-              const result = write();
-              if (before !== null && caller !== null) {
-                const after = readCallerAuthority(context, {
-                  access,
-                  caller,
-                  effectTypes: effectTypesOf(before),
-                });
-                if (callerAuthorityRaised(before, after)) throw new CallerAuthorityRaised();
+              if (judge?.kind === 'owner-session-only') {
+                throw new TypeError('a linked credential cannot make this decision for the owner');
               }
+              const ownerConfirms =
+                judge === null
+                  ? null
+                  : judge.kind === 'written-fact'
+                    ? judge.begin(context, now)
+                    : () => true;
+              const result = write();
+              if (ownerConfirms?.(context) === true) throw new LinkedAuthorityWidened();
               const recorded = decider?.throughAssociation ?? null;
               if (recorded !== null && grant !== null && decider !== null) {
                 recordOwnerDecidedThroughAssociation(context, {
@@ -247,9 +292,36 @@ export const makeSingleOwnerGrantWrite = (
   function runSingleOwnerGrantWrite<A>(
     request: GrantWriteRequest<TrustedTimeWriteRequest<A> | AnyTimeWriteRequest<A>>,
   ): Effect.Effect<A | SingleOwnerClockUncertain, StorageTransactionError> {
-    return run(request, request.grant);
+    return run(request, { grant: request.grant, judge: OWNER_SESSION_ONLY });
   }
   return runSingleOwnerGrantWrite;
+};
+
+export interface OwnerDecisionWriteRunner {
+  <A>(
+    request: DecisionWriteRequest<TrustedTimeWriteRequest<A>>,
+  ): Effect.Effect<A | SingleOwnerClockUncertain, StorageTransactionError>;
+  <A>(
+    request: DecisionWriteRequest<AnyTimeWriteRequest<A>>,
+  ): Effect.Effect<A, StorageTransactionError>;
+}
+
+export const makeOwnerDecisionWrite = (
+  dependencies: FinancialCoordinationDependencies,
+): OwnerDecisionWriteRunner => {
+  const run = makeOwnerWrite(dependencies);
+  function runOwnerDecisionWrite<A>(
+    request: DecisionWriteRequest<TrustedTimeWriteRequest<A>>,
+  ): Effect.Effect<A | SingleOwnerClockUncertain, StorageTransactionError>;
+  function runOwnerDecisionWrite<A>(
+    request: DecisionWriteRequest<AnyTimeWriteRequest<A>>,
+  ): Effect.Effect<A, StorageTransactionError>;
+  function runOwnerDecisionWrite<A>(
+    request: DecisionWriteRequest<TrustedTimeWriteRequest<A> | AnyTimeWriteRequest<A>>,
+  ): Effect.Effect<A | SingleOwnerClockUncertain, StorageTransactionError> {
+    return run(request, { grant: request.grant, judge: request.judge });
+  }
+  return runOwnerDecisionWrite;
 };
 
 export type RestartHoldChange =
@@ -271,7 +343,7 @@ export const makeRestartHoldPrograms = (
 ): RestartHoldPrograms => {
   const { resource, access } = dependencies;
   const runSingleOwnerWrite = makeSingleOwnerWrite(dependencies);
-  const runSingleOwnerGrantWrite = makeSingleOwnerGrantWrite(dependencies);
+  const runOwnerDecisionWrite = makeOwnerDecisionWrite(dependencies);
   return {
     read: () =>
       resource.read((context) => Effect.sync(() => readRestartHoldSetting(context, { access }))),
@@ -291,7 +363,12 @@ export const makeRestartHoldPrograms = (
         });
       return input.held
         ? runSingleOwnerWrite({ requireTrustedTime: false, write })
-        : runSingleOwnerGrantWrite({ requireTrustedTime: false, grant: input.grant, write });
+        : runOwnerDecisionWrite({
+            requireTrustedTime: false,
+            grant: input.grant,
+            judge: OWNER_CONFIRMS_EACH_TIME,
+            write,
+          });
     },
   };
 };
@@ -317,7 +394,7 @@ const visibleToNonHuman = (
 export const makeFinancialAuthorityPrograms = (dependencies: FinancialCoordinationDependencies) => {
   const { resource, access, clock } = dependencies;
   const runSingleOwnerWrite = makeSingleOwnerWrite(dependencies);
-  const runSingleOwnerGrantWrite = makeSingleOwnerGrantWrite(dependencies);
+  const runOwnerDecisionWrite = makeOwnerDecisionWrite(dependencies);
   const readCards = (
     context: TransactionContext,
     now: FinancialNow,
@@ -344,9 +421,14 @@ export const makeFinancialAuthorityPrograms = (dependencies: FinancialCoordinati
       readonly expectedVersion: number;
       readonly grant: OperationGrantEvidence;
     }) =>
-      runSingleOwnerGrantWrite({
+      runOwnerDecisionWrite({
         requireTrustedTime: false,
         grant,
+        judge: judgedByWrittenFact({
+          reachesLinkedCredential: () => true,
+          read: (context) => readCardApprovalCap(context, { access }),
+          order: cardApprovalCapOrder,
+        }),
         write: (context, { recordedAt, appendAudit, decider }) =>
           setCardApprovalCap(context, {
             access,
@@ -375,9 +457,22 @@ export const makeFinancialAuthorityPrograms = (dependencies: FinancialCoordinati
       readonly carriedFrom?: AgentCardApprovalsCarriedFrom;
       readonly grant: OperationGrantEvidence;
     }) =>
-      runSingleOwnerGrantWrite({
+      runOwnerDecisionWrite({
         requireTrustedTime: false,
         grant,
+        judge: judgedByWrittenFact({
+          reachesLinkedCredential: (context) =>
+            credentialPrincipalHoldsOwnerLink(context, access, input.credentialId),
+          read: (context, now) =>
+            effectiveAgentCardApprovals({
+              approvals: readAgentCardApprovals(context, {
+                access,
+                credentialId: input.credentialId,
+              }).approvals,
+              clock: now,
+            }),
+          order: agentCardApprovalsOrder,
+        }),
         write: (context, { recordedAt, appendAudit, now, decider }) =>
           setAgentCardApprovals(context, {
             access,
@@ -460,7 +555,22 @@ export const makeFinancialAuthorityPrograms = (dependencies: FinancialCoordinati
           appendAudit,
         });
       return input.enabled
-        ? runSingleOwnerGrantWrite({ requireTrustedTime: false, grant: input.grant, write })
+        ? runOwnerDecisionWrite({
+            requireTrustedTime: false,
+            grant: input.grant,
+            judge: judgedByWrittenFact({
+              reachesLinkedCredential: (context) =>
+                principalHoldsOwnerLink(context, access, input.principalId),
+              read: (context) =>
+                readSelfStopSetting(context, {
+                  access,
+                  principalKind: input.principalKind,
+                  principalId: input.principalId,
+                }).enabled,
+              order: selfStopOrder,
+            }),
+            write,
+          })
         : runSingleOwnerWrite({ requireTrustedTime: false, write });
     },
     revokeEmergencyGrants: (input: {
@@ -487,9 +597,15 @@ export const makeFinancialAuthorityPrograms = (dependencies: FinancialCoordinati
       readonly expectedVersion: number;
       readonly grant: OperationGrantEvidence;
     }) =>
-      runSingleOwnerGrantWrite({
+      runOwnerDecisionWrite({
         requireTrustedTime: false,
         grant,
+        judge: judgedByWrittenFact({
+          reachesLinkedCredential: () => true,
+          read: (context) =>
+            approvalValidityGovernedBy(context, { access, settingKey: input.settingKey }),
+          order: approvalValidityOrder,
+        }),
         write: (context, { recordedAt, appendAudit, decider }) =>
           setApprovalSetting(context, {
             access,
@@ -534,9 +650,10 @@ export const makeFinancialAuthorityPrograms = (dependencies: FinancialCoordinati
       readonly operationContractDigest: string;
       readonly grant: OperationGrantEvidence;
     }) =>
-      runSingleOwnerGrantWrite({
+      runOwnerDecisionWrite({
         requireTrustedTime: false,
         grant: input.grant,
+        judge: OWNER_CONFIRMS_EACH_TIME,
         write: (context, { recordedAt, appendAudit }) =>
           resumeScope(context, {
             access,

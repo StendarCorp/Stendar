@@ -110,10 +110,10 @@ export const decisionsShownBeforeOffer = (transcript: string): string[] => {
   if (prompt < 0) return ['the offer prompt was never shown'];
   const shown = transcript.slice(0, prompt);
   return [
-    ...(shown.includes(`  ${capOperation}, and asks you if it raises its authority`)
+    ...(shown.includes(`  ${capOperation}, and asks you if it gives more authority`)
       ? []
       : [
-          `the terms did not list ${capOperation} as a decision that asks only when it raises the agent's own authority`,
+          `the terms did not list ${capOperation} as a decision that asks only when it gives a linked credential more authority`,
         ]),
     ...(shown.includes(`  ${resumeOperation}, and asks you each time`)
       ? []

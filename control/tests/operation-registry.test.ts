@@ -344,7 +344,7 @@ describe('operation registry', () => {
     expect(error.rule).toBe('missing-dispatcher-rejection-code');
   });
 
-  it('accepts the owner-confirmation rejection code exactly on a contract whose owner confirms it through a linked agent', () => {
+  it('accepts the owner-confirmation rejection code exactly on a contract whose owner confirms it through a linked credential', () => {
     const unused = async (): Promise<never> => {
       throw new Error('handler not invoked');
     };
@@ -404,7 +404,7 @@ describe('operation registry', () => {
     expect(() =>
       makeOperationRegistry([defineOperation({ contract: scoped, handler: original.handler })]),
     ).not.toThrow();
-    expectRule('fixture.account.read', 'linked-agent-read-invalid', () =>
+    expectRule('fixture.account.read', 'linked-credential-read-invalid', () =>
       makeOperationRegistry([
         defineOperation({
           contract: { ...scoped, access: { ...scoped.access, requiredScopes: [] } },

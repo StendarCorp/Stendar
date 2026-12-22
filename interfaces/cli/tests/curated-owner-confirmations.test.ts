@@ -6,6 +6,7 @@ import { onceTheCommandReads } from './passphrase-terminal-harness.js';
 import { executeCuratedCommand, type CuratedConnection } from '../src/integration/curated.js';
 import type { ConnectionsRuntime } from '../src/integration/curated-connections.js';
 import {
+  ownerAskTerms,
   ownerConfirmationPrompt,
   registerOwnerAssociationsCommands,
 } from '../src/integration/curated-owner-associations.js';
@@ -140,6 +141,31 @@ const world = (answers: Readonly<Record<string, unknown>>) => {
   return { calls, client };
 };
 
+describe('the terms of a waiting ask', () => {
+  it('shows a long ask a page at a time on an ordinary terminal, every input field in order, with the prompt on the last page', () => {
+    const carriedFrom = Array.from(
+      { length: 64 },
+      (_, index) => `carried-${String(index)}-${'x'.repeat(32)}`,
+    );
+    const shown = ownerAskTerms({
+      ...waitingAsk,
+      operationId: 'authority.agent-card-approvals.set',
+      inputJson: JSON.stringify({ credentialId, carriedFrom, expectedVersion: 3 }),
+    } as Parameters<typeof ownerAskTerms>[0]);
+    if (shown.kind !== 'paged') throw new Error(`a long ask is paged, not ${shown.kind}`);
+    const screens = shown.screensFor({ rows: 24, columns: 80 });
+    if (screens === 'terminal-too-small') throw new Error('an ordinary terminal fits a long ask');
+    expect(screens.pages.length).toBeGreaterThan(0);
+    const rows = [...screens.pages.flatMap((page) => page.terms), ...screens.last].map(String);
+    const shownText = rows.join('');
+    expect(shownText).toContain('authority.agent-card-approvals.set');
+    expect(shownText).toContain('carried-0');
+    expect(shownText.indexOf('carried-63')).toBeGreaterThan(shownText.indexOf('carried-0'));
+    expect(shownText).toContain('expectedVersion');
+    expect(rows.at(-1)).toBe('Nothing changes unless you confirm.');
+  });
+});
+
 describe('stendar owner confirmations confirm', () => {
   it('shows the operation, the agent credential, when the ask ends and every input field before the prompt, and sends the digest of the shown ask once yes is typed', async () => {
     const { calls, client } = world({
@@ -152,9 +178,9 @@ describe('stendar owner confirmations confirm', () => {
     expect(result.exitCode).toBe(0);
     const shown = result.stderr.slice(0, result.stderr.lastIndexOf(prompt));
     for (const expected of [
-      'A linked agent asks you to confirm',
+      'A linked credential asks you to confirm',
       'Operation: authority.emergency.resume',
-      `Agent credential: ${credentialId}`,
+      `Linked credential: ${credentialId}`,
       'The ask ends at: 2026-12-22T03:10:00.000Z',
       'scope: {\\"kind\\":\\"global\\"}',
       'idempotencyKey: \\"resume-1\\"',

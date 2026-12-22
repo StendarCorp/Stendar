@@ -1,21 +1,7 @@
 import type { UnrestrictedAssociationTerms } from '@stendar/control/identity/owner/operations';
-import {
-  confirmationPhrase,
-  stopPagingAnswer,
-  type ShownTerms,
-  type SummaryScreens,
-} from './terms-confirmation.js';
-import {
-  brokenRows,
-  counted,
-  escaped,
-  fitsLaidOut,
-  joined,
-  literal,
-  token,
-  type TermsText,
-  type TerminalScreen,
-} from './terminal-terms.js';
+import { pagedTerms } from './paged-terms.js';
+import { confirmationPhrase, stopPagingAnswer, type ShownTerms } from './terms-confirmation.js';
+import { counted, escaped, joined, literal, token, type TermsText } from './terminal-terms.js';
 
 export const offerPrompt = literal(
   `Offer this association to the agent? Type ${confirmationPhrase} to continue: `,
@@ -35,17 +21,11 @@ const nextPagePrompt = literal(
   `Press Enter to see more of what the agent could do, or type ${stopPagingAnswer} to stop: `,
 );
 
-const pageEcho = `${nextPagePrompt}${stopPagingAnswer}`;
-
 const lastEcho = `${offerPrompt}${confirmationPhrase}`;
 
-const fitsWith = (rows: readonly TermsText[], prompt: string, screen: TerminalScreen): boolean =>
-  fitsLaidOut([...rows, '', prompt], screen);
-
 const askedNote = {
-  never: literal(''),
   always: literal(', and asks you each time'),
-  'when-it-raises-the-caller': literal(', and asks you if it raises its authority'),
+  'when-it-widens': literal(', and asks you if it gives more authority'),
 } as const;
 
 const decisionRows = (terms: UnrestrictedAssociationTerms): readonly TermsText[] => {
@@ -64,7 +44,7 @@ const decisionRows = (terms: UnrestrictedAssociationTerms): readonly TermsText[]
   }
   return [
     joined(
-      literal('The agent could make owner decisions for you in '),
+      literal('The credential could make owner decisions for you in '),
       counted(terms.ownerDecisions.length, 'operation'),
       literal(':'),
     ),
@@ -91,7 +71,7 @@ const termsRows = (terms: UnrestrictedAssociationTerms): readonly TermsText[] =>
     terms.expiresAt === null ? literal('never, until you revoke it') : escaped(terms.expiresAt),
   ),
   joined(
-    literal('The agent could use your owner view in '),
+    literal('The credential could use your owner view in '),
     counted(terms.ownerView.length, 'operation'),
     literal(':'),
   ),
@@ -99,34 +79,5 @@ const termsRows = (terms: UnrestrictedAssociationTerms): readonly TermsText[] =>
   ...decisionRows(terms),
 ];
 
-const offerScreens = (
-  terms: UnrestrictedAssociationTerms,
-  screen: TerminalScreen,
-): SummaryScreens | 'terminal-too-small' => {
-  const rows = brokenRows(termsRows(terms), screen);
-  let lastFirst = rows.length;
-  while (lastFirst > 0 && fitsWith(rows.slice(lastFirst - 1), lastEcho, screen)) {
-    lastFirst -= 1;
-  }
-  const last = rows.slice(lastFirst);
-  if (!fitsWith(last, lastEcho, screen)) return 'terminal-too-small';
-  const pages: (readonly TermsText[])[] = [];
-  let first = 0;
-  while (first < lastFirst) {
-    let end = first;
-    while (end < lastFirst && fitsWith(rows.slice(first, end + 1), pageEcho, screen)) end += 1;
-    if (end === first) return 'terminal-too-small';
-    pages.push(rows.slice(first, end));
-    first = end;
-  }
-  return {
-    above: [],
-    pages: pages.map((page) => ({ terms: page, next: nextPagePrompt })),
-    last,
-  };
-};
-
-export const associationOfferTerms = (terms: UnrestrictedAssociationTerms): ShownTerms => ({
-  kind: 'paged',
-  screensFor: (screen) => offerScreens(terms, screen),
-});
+export const associationOfferTerms = (terms: UnrestrictedAssociationTerms): ShownTerms =>
+  pagedTerms(termsRows(terms), { next: nextPagePrompt, lastEcho });

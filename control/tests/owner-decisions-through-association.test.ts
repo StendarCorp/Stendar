@@ -37,7 +37,7 @@ const settingsScope = 'approvals:set-settings';
 const capScope = 'approvals:set-card-cap';
 const operationId = 'authority.approval-settings.set';
 const inputDigest = 'c'.repeat(64);
-const listedAs = 'when-it-raises-the-caller' as const;
+const listedAs = 'when-it-widens' as const;
 const offeredDecisions = [{ operationId, ownerConfirms: listedAs }];
 
 const agent = (credentialId: string, scopes: readonly string[] = [settingsScope]) =>
@@ -168,7 +168,7 @@ const decide = (
     readonly ownerConfirms?: boolean;
     readonly through?: boolean;
     readonly now?: number | null;
-    readonly listedAs?: 'never' | 'always' | 'when-it-raises-the-caller';
+    readonly listedAs?: 'always' | 'when-it-widens';
   } = {},
 ) =>
   harness.write((context) =>
@@ -191,7 +191,7 @@ const decide = (
   );
 
 describe('owner decisions through an unrestricted association', () => {
-  it("lets a linked agent decide for the owner only where the contract allows it and its stored and presented scopes hold the kind's scope", async () => {
+  it("lets a linked credential decide for the owner only where the contract allows it and its stored and presented scopes hold the kind's scope", async () => {
     await withLinks(async (harness) => {
       await seedCredential(harness, 'cred-linked');
       const association = await link(harness, 'cred-linked');
@@ -296,7 +296,7 @@ describe('owner decisions through an unrestricted association', () => {
           reason: 'decision-not-offered',
         });
       }
-      expect(await decide(harness, agent('cred-listed'), { listedAs: 'never' })).toEqual({
+      expect(await decide(harness, agent('cred-listed'), { listedAs: 'always' })).toEqual({
         kind: 'refused',
         reason: 'decision-not-offered',
       });
@@ -351,7 +351,7 @@ describe('owner decisions through an unrestricted association', () => {
   });
 });
 
-describe('asks a linked agent makes of the owner', () => {
+describe('asks a linked credential makes of the owner', () => {
   it('returns the waiting ask for the same request, and once it has expired settles it expired and starts a new one', async () => {
     await withLinks(async (harness) => {
       await seedCredential(harness, 'cred-asking');

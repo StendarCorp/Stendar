@@ -563,7 +563,7 @@ const ownerOrLinkedAgentAccessFor = (operationId: string, scope: string) => ({
   ...verifiedAccessFor(operationId, [scope]),
   ownerDecisionThrough: {
     association: 'unrestricted' as const,
-    ownerConfirms: 'when-it-raises-the-caller' as const,
+    ownerConfirms: 'when-it-widens' as const,
   },
 });
 

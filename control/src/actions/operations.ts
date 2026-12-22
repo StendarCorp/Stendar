@@ -26,6 +26,7 @@ import { signedCursors } from '../contracts/signed-cursor.js';
 import {
   outcomesByKind,
   DISPATCHER_INVOCATION_REJECTION_CODES,
+  OWNER_CONFIRMATION_REJECTION_CODE,
   defineOperation,
   grantsReversedBy,
   reversedBy,
@@ -509,9 +510,18 @@ export const actionRestartHoldClearContract = {
     ...accessFor(ACTION_RESTART_HOLD_CLEAR_OPERATION, 'any', 'verified', [
       ACTIONS_CLEAR_RESTART_HOLD_SCOPE,
     ]),
-    ownerDecisionThrough: { association: 'unrestricted' as const },
+    ownerDecisionThrough: {
+      association: 'unrestricted' as const,
+      ownerConfirms: 'always' as const,
+    },
   },
-  lifecycle: immediateLifecycle('not-applicable'),
+  lifecycle: {
+    ...immediateLifecycle('not-applicable'),
+    stableInvocationRejectionCodes: [
+      ...invocationRejectionCodes,
+      OWNER_CONFIRMATION_REJECTION_CODE,
+    ],
+  },
 };
 
 export const actionsOperationScopeSources = [

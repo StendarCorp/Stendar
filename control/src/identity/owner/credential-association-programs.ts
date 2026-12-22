@@ -35,7 +35,7 @@ export interface OwnerViewOperation {
   readonly requiredScopes: readonly string[];
 }
 
-export const OWNER_CONFIRMS_CHOICES = ['never', 'always', 'when-it-raises-the-caller'] as const;
+export const OWNER_CONFIRMS_CHOICES = ['always', 'when-it-widens'] as const;
 
 export type OwnerConfirms = (typeof OWNER_CONFIRMS_CHOICES)[number];
 

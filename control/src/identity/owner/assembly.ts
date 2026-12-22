@@ -331,7 +331,7 @@ const decideThroughAssociation = (
     readonly inputDigest: string;
     readonly requiredScopes: readonly string[];
     readonly ownerConfirms: boolean;
-    readonly listedAs: 'never' | 'always' | 'when-it-raises-the-caller';
+    readonly listedAs: 'always' | 'when-it-widens';
     readonly nowMilliseconds: number | null;
   },
 ): OwnerDecisionOrConfirmation => {
@@ -403,7 +403,7 @@ type OwnerDecisionRequest = {
   readonly throughAssociation?: {
     readonly requiredScopes: readonly string[];
     readonly ownerConfirms: boolean;
-    readonly listedAs: 'never' | 'always' | 'when-it-raises-the-caller';
+    readonly listedAs: 'always' | 'when-it-widens';
   };
   readonly nowMilliseconds?: number | null;
 };

@@ -1,5 +1,5 @@
-import { Buffer } from 'node:buffer';
 import { Effect } from 'effect';
+import { fitPageToBytes } from '../contracts/page-budget.js';
 import { z } from 'zod';
 import { canonicalJsonSha256 } from '../contracts/index.js';
 import { signedCursors } from '../contracts/signed-cursor.js';
@@ -171,24 +171,18 @@ const fitOutputBudget = <Item, Position>(
   items: readonly Item[],
   nextPosition: Position | null,
   positionOf: (item: Item) => Position,
-): { readonly items: Item[]; readonly continuation: Position | null } => {
-  const encodedBytes = (count: number, continued: boolean): number =>
-    Buffer.byteLength(
-      JSON.stringify({
-        kind: 'listed',
-        items: items.slice(0, count),
-        nextCursor: continued ? 'x'.repeat(cursorCharacters) : null,
-      }),
-    );
-  let count = items.length;
-  let continuation = nextPosition;
-  while (count > 1 && encodedBytes(count, continuation !== null) > outputByteBudget) {
-    count -= 1;
-    const last = items[count - 1];
-    continuation = last === undefined ? null : positionOf(last);
-  }
-  return { items: items.slice(0, count), continuation };
-};
+): { readonly items: Item[]; readonly continuation: Position | null } =>
+  fitPageToBytes({
+    items,
+    nextPosition,
+    positionOf,
+    encode: (page, continuation) => ({
+      kind: 'listed',
+      items: page,
+      nextCursor: continuation === null ? null : 'x'.repeat(cursorCharacters),
+    }),
+    byteBudget: outputByteBudget,
+  });
 
 export const createBooksOperations = (dependencies: {
   readonly reads: BooksReader;

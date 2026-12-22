@@ -166,7 +166,6 @@ export const listPendingOwnerConfirmations = (
   input: {
     readonly access: IdentityPersistenceAccess;
     readonly ownerId: string;
-    readonly waitingAt: string;
     readonly after: OwnerConfirmationPosition | null;
     readonly limit: number;
   },
@@ -175,13 +174,12 @@ export const listPendingOwnerConfirmations = (
     .queryRows(
       context,
       input.after === null
-        ? `SELECT ${columns} FROM ${table} WHERE owner_id = ? AND state = 'pending' AND expires_at > ? ORDER BY created_at DESC, id DESC LIMIT ?`
-        : `SELECT ${columns} FROM ${table} WHERE owner_id = ? AND state = 'pending' AND expires_at > ? AND (created_at < ? OR (created_at = ? AND id < ?)) ORDER BY created_at DESC, id DESC LIMIT ?`,
+        ? `SELECT ${columns} FROM ${table} WHERE owner_id = ? AND state = 'pending' ORDER BY created_at DESC, id DESC LIMIT ?`
+        : `SELECT ${columns} FROM ${table} WHERE owner_id = ? AND state = 'pending' AND (created_at < ? OR (created_at = ? AND id < ?)) ORDER BY created_at DESC, id DESC LIMIT ?`,
       input.after === null
-        ? [input.ownerId, input.waitingAt, input.limit]
+        ? [input.ownerId, input.limit]
         : [
             input.ownerId,
-            input.waitingAt,
             input.after.createdAt,
             input.after.createdAt,
             input.after.confirmationId,

@@ -1,3 +1,4 @@
+import { Buffer } from 'node:buffer';
 import { afterEach, describe, expect, it } from 'vitest';
 import { matching } from '../../tests/matchers.js';
 import { canonicalJsonSha256, canonicalJsonStringify } from '@stendar/control/contracts';
@@ -58,14 +59,14 @@ const ownerView = [
 ];
 
 const ownerDecisions: readonly OwnerDecisionOperation[] = [
-  { operationId: 'action.clear-hold', requiredScopes: ['action:read'], ownerConfirms: 'never' },
+  { operationId: 'action.clear-hold', requiredScopes: ['action:read'], ownerConfirms: 'always' },
   { operationId: 'emergency.resume', requiredScopes: ['audit:read'], ownerConfirms: 'always' },
   {
     operationId: 'approvals.set',
     requiredScopes: ['action:read'],
-    ownerConfirms: 'when-it-raises-the-caller',
+    ownerConfirms: 'when-it-widens',
   },
-  { operationId: 'books.close', requiredScopes: ['books:write'], ownerConfirms: 'never' },
+  { operationId: 'books.close', requiredScopes: ['books:write'], ownerConfirms: 'always' },
 ];
 
 const ownerSession = (authenticatedAt = financialStart - minute, humanId = String(enrolledHuman)) =>
@@ -255,10 +256,10 @@ describe('owner association offers', () => {
           expiresAt: iso(financialStart + 30 * day),
           ownerView: ['action.list', 'audit.read'],
           ownerDecisions: [
-            { operationId: 'action.clear-hold', ownerConfirms: 'never' },
+            { operationId: 'action.clear-hold', ownerConfirms: 'always' },
             {
               operationId: 'approvals.set',
-              ownerConfirms: 'when-it-raises-the-caller',
+              ownerConfirms: 'when-it-widens',
             },
             { operationId: 'emergency.resume', ownerConfirms: 'always' },
           ],
@@ -561,6 +562,7 @@ describe('owner association offers', () => {
             access: harness.access,
             grant: grantFor('identity.owner.association.offers.list'),
             now: when,
+            after: null,
             ...(credentialId === undefined ? {} : { credentialId }),
           }),
         );
@@ -581,11 +583,11 @@ describe('owner association offers', () => {
       );
       expect(await listed()).toEqual({
         offers: [matching.objectContaining({ offerId: second.offerId, state: 'pending' })],
-        more: false,
+        nextAfter: null,
       });
       expect(await listed(undefined, at(financialStart + 10 * minute))).toEqual({
         offers: [],
-        more: false,
+        nextAfter: null,
       });
       await expect(
         harness.write((context) =>
@@ -596,13 +598,14 @@ describe('owner association offers', () => {
               ownerSession(financialStart - minute, 'human-not-the-owner'),
             ),
             now,
+            after: null,
           }),
         ),
       ).rejects.toBeInstanceOf(OwnerGrantWithdrawn);
     });
   });
 
-  it('fills a page of waiting offers past expired ones and says more only when another waiting offer exists', async () => {
+  it('fills a page of waiting offers past expired ones, and a reader who follows nextAfter sees each waiting offer once', async () => {
     await withOffers(async (harness) => {
       const offeredAt = async (credentialId: string, milliseconds: number) => {
         await seedCredential(harness, credentialId);
@@ -617,12 +620,16 @@ describe('owner association offers', () => {
         if (created.kind !== 'offered') throw new Error('expected an offer');
         return created.offer.offerId;
       };
-      const listedAt = (milliseconds: number) =>
+      const listedAt = (
+        milliseconds: number,
+        after: { readonly createdAt: string; readonly offerId: string } | null = null,
+      ) =>
         harness.write((context) =>
           listOwnerAssociationOffers(context, {
             access: harness.access,
             grant: grantFor('identity.owner.association.offers.list'),
             now: at(milliseconds),
+            after,
           }),
         );
       await offeredAt('cred-expiring', financialStart);
@@ -633,14 +640,18 @@ describe('owner association offers', () => {
       const afterFirstExpired = financialStart + 11 * minute;
       const full = await listedAt(afterFirstExpired);
       expect(full.offers.map((entry) => entry.offerId).toSorted()).toEqual(waiting.toSorted());
-      expect(full.more).toBe(false);
+      expect(full.nextAfter).toBeNull();
 
       const extra = await offeredAt('cred-waiting-extra', financialStart + 6 * minute);
       const paged = await listedAt(afterFirstExpired);
       expect(paged.offers).toHaveLength(ASSOCIATION_OFFER_LIST_MAXIMUM);
       expect(paged.offers[0]?.offerId).toBe(extra);
       expect(paged.offers.every((entry) => entry.state === 'pending')).toBe(true);
-      expect(paged.more).toBe(true);
+      expect(paged.nextAfter).not.toBeNull();
+      const rest = await listedAt(afterFirstExpired, paged.nextAfter);
+      expect(rest.nextAfter).toBeNull();
+      const seen = [...paged.offers, ...rest.offers].map((entry) => entry.offerId);
+      expect(seen.toSorted()).toEqual([...waiting, extra].toSorted());
     });
   }, 60_000);
 
@@ -734,7 +745,7 @@ describe('owner association offers', () => {
           principal: agentPrincipal('cred-decide'),
           decisions: ownerDecisions.map((decision) =>
             decision.operationId === 'emergency.resume'
-              ? { ...decision, ownerConfirms: 'never' }
+              ? { ...decision, ownerConfirms: 'when-it-widens' }
               : decision,
           ),
         }),
@@ -956,6 +967,95 @@ describe('owner association offers', () => {
       );
       expect(restricted).toEqual({ kind: 'refused', reason: 'not-narrower' });
     });
+  });
+
+  it('cuts the list of waiting asks to fit the output limit, and a reader who follows nextAfter reads every ask once', async () => {
+    const unused = () => Promise.reject(new Error('not used'));
+    const asks = Array.from({ length: 150 }, (_, index) => ({
+      id: `oco_${index.toString(16).padStart(32, '0')}`,
+      ownerId: String(enrolledHuman),
+      associationId: `cra_${'a'.repeat(32)}`,
+      credentialId: 'cred-agent',
+      credentialRevocationVersion: 1,
+      agentId: 'principal-cred-agent',
+      operationId: 'authority.approval-settings.set',
+      inputJson: JSON.stringify({ note: 'x'.repeat(15_000) }),
+      inputDigest: 'd'.repeat(64),
+      createdAt: iso(financialStart + Math.floor(index / 3) * 1000),
+      expiresAt: iso(financialStart + 10 * minute),
+      state: 'pending' as const,
+      resolvedAt: null,
+    }));
+    const newestFirst = asks.toSorted((left, right) =>
+      left.createdAt === right.createdAt
+        ? right.id.localeCompare(left.id)
+        : right.createdAt.localeCompare(left.createdAt),
+    );
+    const operations = createOwnerAssociationOperations({
+      create: unused,
+      list: unused,
+      restrict: unused,
+      revoke: unused,
+      previewOffer: unused,
+      createOffer: unused,
+      readOffer: unused,
+      listOffers: unused,
+      withdrawOffer: unused,
+      inspectOffer: unused,
+      acceptOffer: unused,
+      listConfirmations: ({ after }) => {
+        const remaining =
+          after === null
+            ? newestFirst
+            : newestFirst.filter(
+                (ask) =>
+                  ask.createdAt < after.createdAt ||
+                  (ask.createdAt === after.createdAt && ask.id < after.confirmationId),
+              );
+        const page = remaining.slice(0, 100);
+        const last = page.at(-1);
+        return Promise.resolve({
+          kind: 'listed' as const,
+          confirmations: page,
+          nextAfter:
+            remaining.length > 100 && last !== undefined
+              ? { createdAt: last.createdAt, confirmationId: last.id }
+              : null,
+        });
+      },
+      settleConfirmation: unused,
+      invokeAsOwner: unused,
+      now: () => financialStart,
+    });
+    const listing = operations.find(
+      (entry) => entry.contract.operationId === 'identity.owner.confirmations.list',
+    );
+    if (listing === undefined) throw new Error('expected the asks list');
+    const handler = listing.handler as (
+      input: unknown,
+      context: unknown,
+      grant: unknown,
+    ) => Promise<{
+      readonly confirmations: readonly { readonly confirmationId: string }[];
+      readonly nextAfter: unknown;
+    }>;
+    const seen: string[] = [];
+    let after: unknown;
+    let pages = 0;
+    do {
+      const page = await handler(
+        after === undefined ? {} : { after },
+        ownerSession(),
+        grantFor('identity.owner.confirmations.list'),
+      );
+      expect(Buffer.byteLength(JSON.stringify(page))).toBeLessThanOrEqual(240_000);
+      expect(page.confirmations.length).toBeGreaterThan(0);
+      seen.push(...page.confirmations.map((ask) => ask.confirmationId));
+      after = page.nextAfter ?? undefined;
+      pages += 1;
+    } while (after !== undefined);
+    expect(pages).toBeGreaterThan(2);
+    expect(seen).toEqual(newestFirst.map((ask) => ask.id));
   });
 
   it('serves the offer and its acceptance only to agent credentials, and never to a human session', async () => {

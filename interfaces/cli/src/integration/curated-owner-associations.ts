@@ -38,10 +38,13 @@ import {
   noExpiryPrompt,
   sameComputerDisclosure,
 } from './association-offer-terms.js';
+import { pagedTerms } from './paged-terms.js';
 import {
   confirmationPhrase,
   confirmTerms,
   reportDeclined,
+  stopPagingAnswer,
+  type ShownTerms,
   type TermsConfirmationRuntime,
 } from './terms-confirmation.js';
 import { escaped, joined, literal, token, type TermsText } from './terminal-terms.js';
@@ -68,7 +71,11 @@ export type OwnerAssociationsCommand =
         | { readonly kind: 'at'; readonly expiresAt: string }
         | { readonly kind: 'never' };
     }
-  | { readonly kind: 'owner-associations-offers-list'; readonly credentialId: string | undefined }
+  | {
+      readonly kind: 'owner-associations-offers-list';
+      readonly credentialId: string | undefined;
+      readonly after?: { readonly createdAt: string; readonly offerId: string };
+    }
   | { readonly kind: 'owner-associations-offer-show'; readonly offerId: string }
   | { readonly kind: 'owner-associations-offer-withdraw'; readonly offerId: string }
   | {
@@ -252,17 +259,27 @@ export const registerOwnerAssociationsCommands = (
     offers
       .command('list')
       .description(
-        'List your offers that still wait for the agent to accept them, newest first, optionally for one agent credential',
+        'List your offers that still wait for the credential to accept them, newest first, a page at a time, optionally for one credential. Pass the nextAfter position a page ends at to read the next page.',
       )
       .option('--credential <id>')
+      .option('--after-created-at <time>')
+      .option('--after-offer <id>')
       .option('--secret-fd <fd>'),
-    (options) => ({
-      command: {
-        kind: 'owner-associations-offers-list',
-        credentialId: text((record(options) ?? {}).credential),
-      },
-      secretFd: secretFd(options),
-    }),
+    (options) => {
+      const given = record(options) ?? {};
+      const createdAt = text(given.afterCreatedAt);
+      const offerId = text(given.afterOffer);
+      return {
+        command: {
+          kind: 'owner-associations-offers-list',
+          credentialId: text(given.credential),
+          ...(createdAt === undefined && offerId === undefined
+            ? {}
+            : { after: { createdAt: createdAt ?? '', offerId: offerId ?? '' } }),
+        },
+        secretFd: secretFd(options),
+      };
+    },
   );
   bind(
     offers
@@ -295,13 +312,13 @@ export const registerOwnerAssociationsCommands = (
   const confirmations = owner
     .command('confirmations')
     .description(
-      'Answer what a linked agent asked you to confirm: lifting an emergency stop, or raising its own authority',
+      'Answer what a linked credential asked you to confirm: lifting an emergency stop, or raising its own authority',
     );
   bind(
     confirmations
       .command('list')
       .description(
-        'List the asks from your linked agents that wait for your answer, newest first, a page at a time. Pass the nextAfter position a page ends at to read the next page.',
+        'List the asks from your linked credentials that wait for your answer, newest first, a page at a time. Pass the nextAfter position a page ends at to read the next page.',
       )
       .option('--after-created-at <time>')
       .option('--after-confirmation <id>')
@@ -325,7 +342,7 @@ export const registerOwnerAssociationsCommands = (
     confirmations
       .command('show')
       .description(
-        'Show one ask from a linked agent and its state: pending, confirmed, declined, expired or withdrawn',
+        'Show one ask from a linked credential and its state: pending, confirmed, declined, expired or withdrawn',
       )
       .requiredOption('--confirmation <id>')
       .option('--secret-fd <fd>'),
@@ -484,6 +501,10 @@ export const ownerConfirmationPrompt = literal(
   `Run this as your own decision? Type ${confirmationPhrase} to continue: `,
 );
 
+const nextAskPagePrompt = literal(
+  `Press Enter to see more of the ask, or type ${stopPagingAnswer} to stop: `,
+);
+
 const inputRows = (inputJson: string): readonly TermsText[] => {
   const parsed: unknown = JSON.parse(inputJson);
   const fields = record(parsed) ?? {};
@@ -492,16 +513,22 @@ const inputRows = (inputJson: string): readonly TermsText[] => {
   );
 };
 
-const confirmationTerms = (ask: OwnerConfirmationView): readonly TermsText[] => [
-  literal('A linked agent asks you to confirm'),
+const askRows = (ask: OwnerConfirmationView): readonly TermsText[] => [
+  literal('A linked credential asks you to confirm'),
   joined(literal('Operation: '), token(ask.operationId)),
-  joined(literal('Agent: '), token(ask.agentId)),
-  joined(literal('Agent credential: '), token(ask.credentialId)),
+  joined(literal('Principal: '), token(ask.agentId)),
+  joined(literal('Linked credential: '), token(ask.credentialId)),
   joined(literal('The ask ends at: '), escaped(ask.expiresAt)),
   literal('It runs exactly this input as your own decision:'),
   ...inputRows(ask.inputJson),
   literal('Nothing changes unless you confirm.'),
 ];
+
+export const ownerAskTerms = (ask: OwnerConfirmationView): ShownTerms =>
+  pagedTerms(askRows(ask), {
+    next: nextAskPagePrompt,
+    lastEcho: `${ownerConfirmationPrompt}${confirmationPhrase}`,
+  });
 
 const confirmWaitingAsk = (
   command: Extract<OwnerAssociationsCommand, { readonly kind: 'owner-confirmations-confirm' }>,
@@ -540,8 +567,7 @@ const confirmWaitingAsk = (
       return 2;
     }
     const confirmed = yield* confirmTerms(runtime, {
-      kind: 'one-screen',
-      terms: confirmationTerms(ask),
+      ...ownerAskTerms(ask),
       disclosures: [],
       prompt: ownerConfirmationPrompt,
       phrase: confirmationPhrase,
@@ -598,12 +624,10 @@ export const runOwnerAssociationsCommand = (
     case 'owner-associations-offer':
       return offerAssociation(command, runtime, connection);
     case 'owner-associations-offers-list':
-      return simple(
-        runtime,
-        connection,
-        ownerAssociationOffersListContract,
-        command.credentialId === undefined ? {} : { credentialId: command.credentialId },
-      );
+      return simple(runtime, connection, ownerAssociationOffersListContract, {
+        ...(command.credentialId === undefined ? {} : { credentialId: command.credentialId }),
+        ...(command.after === undefined ? {} : { after: command.after }),
+      });
     case 'owner-associations-offer-show':
       return simple(runtime, connection, ownerAssociationOfferReadContract, {
         offerId: command.offerId,

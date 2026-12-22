@@ -1,5 +1,6 @@
 import Database from 'better-sqlite3';
 import path from 'node:path';
+import * as fc from 'fast-check';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   authenticateHuman,
@@ -179,12 +180,14 @@ const waitingConfirmation = (asked: unknown): string => {
   return textField(record, 'recordId');
 };
 
-describe('owner confirmations for a linked agent', () => {
-  it("turns a linked agent's resume into a waiting ask that changes nothing, and resumes exactly as asked only when the owner confirms it", async () => {
+describe('owner confirmations for a linked credential', () => {
+  it("turns a linked credential's resume into a waiting ask that changes nothing, and resumes exactly as asked only when the owner confirms it", async () => {
     const layout = temporaryLayout();
     const daemon = await startInProcessDaemon({ layout });
     const owner = await authenticateHuman(daemon, 'global');
-    const agent = await issueAgent(daemon, owner, 'linked-agent', ['emergency:request-resume']);
+    const agent = await issueAgent(daemon, owner, 'linked-credential', [
+      'emergency:request-resume',
+    ]);
     await linkUnrestricted(daemon, owner, agent);
     await stopEverything(daemon, owner);
 
@@ -250,11 +253,11 @@ describe('owner confirmations for a linked agent', () => {
     await daemon.stop();
   }, 180_000);
 
-  it("asks the owner when a linked agent turns on card approvals for its own credential, and turns on another eligible agent's card approvals itself, attributed to its link", async () => {
+  it("asks the owner when a linked credential turns on card approvals for its own credential, and turns on another eligible agent's card approvals itself, attributed to its link", async () => {
     const layout = temporaryLayout();
     const daemon = await startInProcessDaemon({ layout });
     const owner = await authenticateHuman(daemon, 'global');
-    const linked = await issueAgent(daemon, owner, 'linked-agent', [
+    const linked = await issueAgent(daemon, owner, 'linked-credential', [
       'approvals:set-agent-card-approvals',
       'actions:approve-on-card',
     ]);
@@ -353,23 +356,23 @@ describe('owner confirmations for a linked agent', () => {
     expect(await termsFor(deciding.credentialId)).toMatchObject({
       revision: 2,
       ownerDecisions: [
-        { operationId: 'action.restart-hold.clear', ownerConfirms: 'never' },
+        { operationId: 'action.restart-hold.clear', ownerConfirms: 'always' },
         {
           operationId: 'authority.agent-card-approvals.set',
-          ownerConfirms: 'when-it-raises-the-caller',
+          ownerConfirms: 'when-it-widens',
         },
         {
           operationId: 'authority.approval-settings.set',
-          ownerConfirms: 'when-it-raises-the-caller',
+          ownerConfirms: 'when-it-widens',
         },
         {
           operationId: 'authority.card-approval-cap.set',
-          ownerConfirms: 'when-it-raises-the-caller',
+          ownerConfirms: 'when-it-widens',
         },
         { operationId: 'authority.emergency.resume', ownerConfirms: 'always' },
         {
           operationId: 'authority.emergency.self-stop.enable',
-          ownerConfirms: 'when-it-raises-the-caller',
+          ownerConfirms: 'when-it-widens',
         },
       ],
     });
@@ -381,10 +384,12 @@ describe('owner confirmations for a linked agent', () => {
     const layout = temporaryLayout();
     const daemon = await startInProcessDaemon({ layout });
     const owner = await authenticateHuman(daemon, 'global');
-    const unlinked = await issueAgent(daemon, owner, 'unlinked-agent', [
+    const unlinked = await issueAgent(daemon, owner, 'unlinked-credential', [
       'emergency:request-resume',
     ]);
-    const linked = await issueAgent(daemon, owner, 'linked-agent', ['emergency:request-resume']);
+    const linked = await issueAgent(daemon, owner, 'linked-credential', [
+      'emergency:request-resume',
+    ]);
     await linkUnrestricted(daemon, owner, linked);
     await stopEverything(daemon, owner);
 
@@ -515,7 +520,7 @@ const decisionCases: Readonly<
       });
     },
     input: ({ layout }) => ({ expectedVersion: holdVersion(layout) }),
-    asks: false,
+    asks: true,
     changeEvent: 'action.restart-hold.set',
     setterTable: 'stendar_actions_restart_hold',
   },
@@ -582,7 +587,7 @@ const startDecisionSetting = async (): Promise<DecisionSetting> => {
   const layout = temporaryLayout();
   const daemon = await startInProcessDaemon({ layout });
   const owner = await authenticateHuman(daemon, 'global');
-  const linked = await issueAgent(daemon, owner, 'linked-agent', [
+  const linked = await issueAgent(daemon, owner, 'linked-credential', [
     ...allOwnerDecisionScopes,
     'actions:approve-on-card',
   ]);
@@ -598,8 +603,8 @@ const startDecisionSetting = async (): Promise<DecisionSetting> => {
   return { layout, daemon, owner, linked, other };
 };
 
-describe('owner decisions a linked agent makes, judged by their effect', () => {
-  it('runs every contract with an owner decision as a linked agent: each commits under the association, or asks the owner', async () => {
+describe('owner decisions a linked credential makes, judged by their effect', () => {
+  it('runs every contract with an owner decision as a linked credential: each commits under the association, or asks the owner and commits as the owner once confirmed', async () => {
     expect([...ownerDecisionOperationIds()].sort()).toEqual(Object.keys(decisionCases).sort());
     const setting = await startDecisionSetting();
     const association = associationOf(setting.layout, setting.linked.credentialId);
@@ -612,7 +617,30 @@ describe('owner decisions a linked agent makes, judged by their effect', () => {
         `every-${operationId}`,
       );
       if (decision.asks) {
-        waitingConfirmation(answered);
+        const confirmationId = waitingConfirmation(answered);
+        if (decision.changeEvent === undefined) continue;
+        const before = lastChangeRecord(setting.layout, String(decision.changeEvent));
+        const listed = outputOf(
+          await owned(setting.daemon, setting.owner, 'identity.owner.confirmations.list', {
+            confirmationId,
+          }),
+        );
+        const inputDigest = textField(
+          (listed?.confirmations as readonly unknown[] | undefined)?.[0],
+          'inputDigest',
+        );
+        expect(
+          outputOf(
+            await owned(setting.daemon, setting.owner, 'identity.owner.confirmation.confirm', {
+              confirmationId,
+              inputDigest,
+            }),
+          ),
+          operationId,
+        ).toMatchObject({ kind: 'confirmed', invocation: { kind: 'succeeded' } });
+        const after = lastChangeRecord(setting.layout, String(decision.changeEvent));
+        expect(after, operationId).not.toEqual(before);
+        expect(after.actorId, operationId).toBe(setting.owner.humanId);
         continue;
       }
       expect(recordOf(answered)?.kind, `${operationId} ${JSON.stringify(answered)}`).toBe(
@@ -644,7 +672,7 @@ describe('owner decisions a linked agent makes, judged by their effect', () => {
     await setting.daemon.stop();
   }, 300_000);
 
-  it('asks the owner, and changes nothing, when a change would raise what the linked agent itself may do, and decides directly when it lowers it', async () => {
+  it('asks the owner, and changes nothing, when a change would widen what a linked credential may do, even with an effect type set apart, and decides directly when it narrows it', async () => {
     const setting = await startDecisionSetting();
     const { layout, daemon, owner, linked } = setting;
     const linkedPrincipal = principalOf(layout, linked.credentialId);
@@ -661,6 +689,11 @@ describe('owner decisions a linked agent makes, judged by their effect', () => {
       principalKind: 'agent',
       principalId: linkedPrincipal,
       expectedVersion: selfStopVersion(layout, linkedPrincipal),
+    });
+    await owned(daemon, owner, 'authority.approval-settings.set', {
+      settingKey: 'effect_type:any_other_effect_type',
+      value: { kind: 'milliseconds', milliseconds: 60_000 },
+      expectedVersion: settingVersion(layout, 'effect_type:any_other_effect_type'),
     });
     const raises = [
       [
@@ -847,7 +880,7 @@ describe('owner decisions a linked agent makes, judged by their effect', () => {
   it("lets an agent read the settings behind these decisions only through the owner's unrestricted link", async () => {
     const setting = await startDecisionSetting();
     const { daemon, owner, linked } = setting;
-    const unlinked = await issueAgent(daemon, owner, 'unlinked-agent', allOwnerDecisionScopes);
+    const unlinked = await issueAgent(daemon, owner, 'unlinked-credential', allOwnerDecisionScopes);
     const reads = [
       ['action.restart-hold.read', {}],
       ['authority.approval-settings.read', {}],
@@ -869,4 +902,363 @@ describe('owner decisions a linked agent makes, judged by their effect', () => {
     }
     await daemon.stop();
   }, 300_000);
+});
+
+type Validity =
+  | { readonly kind: 'milliseconds'; readonly milliseconds: number }
+  | { readonly kind: 'no_expiry' };
+type SettingValue = Validity | { readonly kind: 'default' };
+type CardCap =
+  | { readonly kind: 'bounded'; readonly amount: string }
+  | { readonly kind: 'unbounded' };
+type AgentCap = { readonly kind: 'none' } | { readonly kind: 'bounded'; readonly amount: string };
+type CardApprovals =
+  | { readonly kind: 'off' }
+  | { readonly kind: 'on'; readonly cap: AgentCap; readonly endsAt: string | null };
+type Member = 'a' | 'b' | 'limited' | 'unlinked';
+type Actor = 'a' | 'b';
+
+type Decision =
+  | { readonly kind: 'cap'; readonly cap: CardCap }
+  | { readonly kind: 'setting'; readonly settingKey: string; readonly value: SettingValue }
+  | { readonly kind: 'card'; readonly target: Member; readonly approvals: CardApprovals }
+  | { readonly kind: 'self-stop'; readonly target: Member; readonly enabled: boolean }
+  | { readonly kind: 'restart-hold' };
+
+interface Model {
+  readonly cap: CardCap;
+  readonly settings: Readonly<Record<string, Validity>>;
+  readonly cards: Readonly<Record<Member, CardApprovals>>;
+  readonly selfStops: Readonly<Record<Member, boolean>>;
+  readonly holdVersion: number;
+}
+
+const members: readonly Member[] = ['a', 'b', 'limited', 'unlinked'];
+const linkedMembers: readonly Member[] = ['a', 'b', 'limited'];
+const judgedEffectTypes = ['trade', 'any_other_effect_type', 'custody'] as const;
+const defaultValidityMilliseconds = 900_000;
+const cardEnds = [
+  null,
+  new Date(Date.now() + 2 * 24 * 60 * 60 * 1000).toISOString(),
+  new Date(Date.now() + 4 * 24 * 60 * 60 * 1000).toISOString(),
+] as const;
+
+const decisionArbitrary: fc.Arbitrary<Decision> = fc.oneof(
+  fc.record({
+    kind: fc.constant('cap' as const),
+    cap: fc.oneof(
+      fc.constantFrom('50', '100', '200').map((amount) => ({ kind: 'bounded' as const, amount })),
+      fc.constant({ kind: 'unbounded' as const }),
+    ),
+  }),
+  fc.record({
+    kind: fc.constant('setting' as const),
+    settingKey: fc.constantFrom('global', 'effect_type:trade', 'effect_type:any_other_effect_type'),
+    value: fc.oneof(
+      fc
+        .constantFrom(30_000, 60_000, 3_600_000)
+        .map((milliseconds) => ({ kind: 'milliseconds' as const, milliseconds })),
+      fc.constant({ kind: 'no_expiry' as const }),
+      fc.constant({ kind: 'default' as const }),
+    ),
+  }),
+  fc.record({
+    kind: fc.constant('card' as const),
+    target: fc.constantFrom(...members),
+    approvals: fc.oneof(
+      fc.constant({ kind: 'off' as const }),
+      fc.record({
+        kind: fc.constant('on' as const),
+        cap: fc.oneof(
+          fc.constant({ kind: 'none' as const }),
+          fc.constantFrom('5', '10').map((amount) => ({ kind: 'bounded' as const, amount })),
+        ),
+        endsAt: fc.constantFrom(...cardEnds),
+      }),
+    ),
+  }),
+  fc.record({
+    kind: fc.constant('self-stop' as const),
+    target: fc.constantFrom(...members),
+    enabled: fc.constant(true),
+  }),
+  fc.constant({ kind: 'restart-hold' as const }),
+);
+
+const capRank = (cap: CardCap) =>
+  cap.kind === 'unbounded' ? Number.POSITIVE_INFINITY : Number(cap.amount);
+const validityRank = (validity: Validity) =>
+  validity.kind === 'no_expiry' ? Number.POSITIVE_INFINITY : validity.milliseconds;
+const effectiveValidity = (model: Model, effectType: string): number => {
+  const own = model.settings[`effect_type:${effectType}`] ?? model.settings.global;
+  return own === undefined ? defaultValidityMilliseconds : validityRank(own);
+};
+const agentCapRank = (cap: AgentCap) =>
+  cap.kind === 'none' ? Number.POSITIVE_INFINITY : Number(cap.amount);
+const endRank = (endsAt: string | null) =>
+  endsAt === null ? Number.POSITIVE_INFINITY : Date.parse(endsAt);
+const cardAtMost = (after: CardApprovals, before: CardApprovals) =>
+  after.kind === 'off' ||
+  (before.kind === 'on' &&
+    agentCapRank(after.cap) <= agentCapRank(before.cap) &&
+    endRank(after.endsAt) <= endRank(before.endsAt));
+
+const linkedAtMost = (after: Model, before: Model) =>
+  capRank(after.cap) <= capRank(before.cap) &&
+  judgedEffectTypes.every(
+    (effectType) => effectiveValidity(after, effectType) <= effectiveValidity(before, effectType),
+  ) &&
+  linkedMembers.every(
+    (member) =>
+      cardAtMost(after.cards[member], before.cards[member]) &&
+      (!after.selfStops[member] || before.selfStops[member]),
+  );
+
+const applied = (model: Model, decision: Decision): Model => {
+  switch (decision.kind) {
+    case 'cap':
+      return { ...model, cap: decision.cap };
+    case 'setting': {
+      const { [decision.settingKey]: _replaced, ...others } = model.settings;
+      return {
+        ...model,
+        settings:
+          decision.value.kind === 'default'
+            ? others
+            : { ...others, [decision.settingKey]: decision.value },
+      };
+    }
+    case 'card':
+      return { ...model, cards: { ...model.cards, [decision.target]: decision.approvals } };
+    case 'self-stop':
+      return { ...model, selfStops: { ...model.selfStops, [decision.target]: decision.enabled } };
+    case 'restart-hold':
+      return { ...model, holdVersion: model.holdVersion + 1 };
+  }
+};
+
+interface SequenceSetting {
+  readonly layout: CompositionLayout;
+  readonly daemon: Awaited<ReturnType<typeof startInProcessDaemon>>;
+  readonly owner: Human;
+  readonly credentials: Readonly<Record<Member, LinkedAgent>>;
+  readonly principals: Readonly<Record<Member, string>>;
+}
+
+const observed = (setting: SequenceSetting): Model => {
+  const { layout } = setting;
+  const capRow = readRows(
+    layout,
+    'SELECT cap_kind, amount FROM stendar_authority_card_approval_cap WHERE singleton = 1',
+  )[0];
+  const settings = Object.fromEntries(
+    readRows(
+      layout,
+      'SELECT setting_key, validity_kind, milliseconds FROM stendar_authority_approval_settings',
+    )
+      .filter((row) => row.validity_kind !== 'default')
+      .map((row) => [
+        String(row.setting_key),
+        row.validity_kind === 'no_expiry'
+          ? ({ kind: 'no_expiry' } as const)
+          : ({ kind: 'milliseconds', milliseconds: Number(row.milliseconds) } as const),
+      ]),
+  );
+  const card = (member: Member): CardApprovals => {
+    const row = readRows(
+      layout,
+      'SELECT state, cap_kind, amount, ends_at FROM stendar_authority_agent_card_approvals WHERE credential_id = ?',
+      setting.credentials[member].credentialId,
+    )[0];
+    if (row?.state !== 'on') return { kind: 'off' };
+    return {
+      kind: 'on',
+      cap:
+        row.cap_kind === 'none'
+          ? { kind: 'none' }
+          : { kind: 'bounded', amount: String(row.amount) },
+      endsAt: typeof row.ends_at === 'string' ? new Date(row.ends_at).toISOString() : null,
+    };
+  };
+  const selfStop = (member: Member) =>
+    Number(
+      readRows(
+        layout,
+        "SELECT enabled FROM stendar_authority_self_stop_settings WHERE principal_kind = 'agent' AND principal_id = ?",
+        setting.principals[member],
+      )[0]?.enabled ?? 1,
+    ) === 1;
+  return {
+    cap:
+      capRow?.cap_kind === 'bounded'
+        ? { kind: 'bounded', amount: String(capRow.amount) }
+        : { kind: 'unbounded' },
+    settings,
+    cards: Object.fromEntries(members.map((member) => [member, card(member)])) as Record<
+      Member,
+      CardApprovals
+    >,
+    selfStops: Object.fromEntries(members.map((member) => [member, selfStop(member)])) as Record<
+      Member,
+      boolean
+    >,
+    holdVersion: holdVersion(layout),
+  };
+};
+
+const decisionRequest = (
+  setting: SequenceSetting,
+  decision: Decision,
+): readonly [string, unknown] => {
+  const { layout } = setting;
+  switch (decision.kind) {
+    case 'cap':
+      return [
+        'authority.card-approval-cap.set',
+        { cap: decision.cap, expectedVersion: capVersion(layout) },
+      ];
+    case 'setting':
+      return [
+        'authority.approval-settings.set',
+        {
+          settingKey: decision.settingKey,
+          value: decision.value,
+          expectedVersion: settingVersion(layout, decision.settingKey),
+        },
+      ];
+    case 'card': {
+      const { credentialId } = setting.credentials[decision.target];
+      return [
+        'authority.agent-card-approvals.set',
+        {
+          credentialId,
+          approvals:
+            decision.approvals.kind === 'off'
+              ? { kind: 'off' }
+              : {
+                  kind: 'on',
+                  cap: decision.approvals.cap,
+                  duration:
+                    decision.approvals.endsAt === null
+                      ? { kind: 'no_end' }
+                      : { kind: 'until', endsAt: decision.approvals.endsAt },
+                },
+          expectedVersion: cardVersion(layout, credentialId),
+        },
+      ];
+    }
+    case 'self-stop': {
+      const principalId = setting.principals[decision.target];
+      return [
+        decision.enabled
+          ? 'authority.emergency.self-stop.enable'
+          : 'authority.emergency.self-stop.disable',
+        {
+          principalKind: 'agent',
+          principalId,
+          expectedVersion: selfStopVersion(layout, principalId),
+        },
+      ];
+    }
+    case 'restart-hold':
+      return ['action.restart-hold.clear', { expectedVersion: holdVersion(layout) }];
+  }
+};
+
+const startSequenceSetting = async (): Promise<SequenceSetting> => {
+  const layout = temporaryLayout();
+  const daemon = await startInProcessDaemon({ layout });
+  const owner = await authenticateHuman(daemon, 'global');
+  const deciding = [...allOwnerDecisionScopes, 'actions:approve-on-card'];
+  const credentials: Record<Member, LinkedAgent> = {
+    a: await issueAgent(daemon, owner, 'linked-a', deciding),
+    b: await issueAgent(daemon, owner, 'linked-b', deciding),
+    limited: await issueAgent(daemon, owner, 'linked-limited', [
+      'audit:read',
+      'actions:approve-on-card',
+    ]),
+    unlinked: await issueAgent(daemon, owner, 'unlinked', ['actions:approve-on-card']),
+  };
+  await linkUnrestricted(daemon, owner, credentials.a);
+  await linkUnrestricted(daemon, owner, credentials.b);
+  expect(
+    outputOf(
+      await owned(daemon, owner, 'identity.owner.association.create', {
+        credentialId: credentials.limited.credentialId,
+        scopes: ['audit:read'],
+        expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
+      }),
+    )?.kind,
+  ).toBe('created');
+  const principals = Object.fromEntries(
+    members.map((member) => [member, principalOf(layout, credentials[member].credentialId)]),
+  ) as Record<Member, string>;
+  const setting = { layout, daemon, owner, credentials, principals };
+  const start: readonly Decision[] = [
+    { kind: 'cap', cap: { kind: 'bounded', amount: '100' } },
+    {
+      kind: 'setting',
+      settingKey: 'global',
+      value: { kind: 'milliseconds', milliseconds: 60_000 },
+    },
+    ...members.flatMap((target): Decision[] => [
+      { kind: 'card', target, approvals: { kind: 'off' } },
+      { kind: 'self-stop', target, enabled: false },
+    ]),
+  ];
+  for (const decision of start) {
+    const [operationId, input] = decisionRequest(setting, decision);
+    expect(recordOf(await owned(daemon, owner, operationId, input))?.kind, operationId).toBe(
+      'normalized-result',
+    );
+  }
+  await owned(daemon, owner, 'action.restart-hold.set', { expectedVersion: holdVersion(layout) });
+  return setting;
+};
+
+describe('decisions by several linked credentials, with no answer from the owner', () => {
+  it('never leave a linked credential able to do more than before: a widening asks and changes nothing, anything else is decided directly', async () => {
+    await fc.assert(
+      fc.asyncProperty(
+        fc.array(fc.tuple(fc.constantFrom<Actor>('a', 'b'), decisionArbitrary), {
+          minLength: 1,
+          maxLength: 8,
+        }),
+        async (steps) => {
+          const setting = await startSequenceSetting();
+          try {
+            const initial = observed(setting);
+            let before = initial;
+            for (const [index, [actor, decision]] of steps.entries()) {
+              const intended = applied(before, decision);
+              const asks = decision.kind === 'restart-hold' || !linkedAtMost(intended, before);
+              const [operationId, input] = decisionRequest(setting, decision);
+              const answered = await invokeSecret(
+                setting.daemon,
+                setting.credentials[actor].credentialSecret,
+                operationId,
+                input,
+              );
+              const step = `${String(index)} ${actor} ${JSON.stringify(decision)}`;
+              const after = observed(setting);
+              if (asks) {
+                waitingConfirmation(answered);
+                expect(after, step).toEqual(before);
+              } else {
+                expect(recordOf(answered)?.kind, `${step} ${JSON.stringify(answered)}`).toBe(
+                  'normalized-result',
+                );
+                expect(after, step).toEqual(intended);
+              }
+              before = after;
+            }
+            expect(linkedAtMost(before, initial)).toBe(true);
+          } finally {
+            await setting.daemon.stop();
+          }
+        },
+      ),
+      { numRuns: 20 },
+    );
+  }, 900_000);
 });

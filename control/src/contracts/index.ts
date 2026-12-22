@@ -44,7 +44,7 @@ export {
   secretMaterialPaths,
 } from './secret-material.js';
 export {
-  CallerAuthorityRaised,
+  LinkedAuthorityWidened,
   DISPATCHER_INVOCATION_REJECTION_CODES,
   DisclosureProfileSchema,
   OperationAccessSchema,
@@ -66,7 +66,7 @@ export {
   outcomesAlwaysSucceeded,
   outcomesByAcceptedFlag,
   outcomesByKind,
-  raisesCallerAuthority,
+  widensLinkedAuthority,
   recoversByIdempotencyKey,
   reversedBy,
   requireGrantEvidence,

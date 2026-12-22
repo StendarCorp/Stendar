@@ -19,6 +19,7 @@ import {
   type OperationContract,
   type OperationGrantEvidence,
 } from '../../contracts/operation-contract.js';
+import { fitPageToBytes } from '../../contracts/page-budget.js';
 import { signedCursors } from '../../contracts/signed-cursor.js';
 import {
   ASSOCIATION_OFFER_ACCEPT_REFUSALS,
@@ -30,7 +31,7 @@ import {
 } from './association-offer-programs.js';
 
 export type { UnrestrictedAssociationTerms };
-import { ASSOCIATION_OFFER_STATES } from './association-offers.js';
+import { ASSOCIATION_OFFER_STATES, type AssociationOfferPosition } from './association-offers.js';
 import type {
   CredentialAssociationListEntry,
   CredentialAssociationView,
@@ -381,17 +382,26 @@ export const ownerAssociationOfferReadContract = contractFor({
   outcomes: { found: 'succeeded', rejected: 'refused' },
 });
 
+const AssociationOfferPositionSchema = z
+  .object({ createdAt: timestamp, offerId: offerIdSchema })
+  .strict();
+
 export const ownerAssociationOffersListContract = contractFor({
   operationId: OWNER_ASSOCIATION_OFFERS_LIST_OPERATION,
   description:
-    "List the owner's association offers that still wait for the agent credential to accept them, newest first, optionally for one credential",
-  input: z.object({ credentialId: z.string().regex(CREDENTIAL_ID_PATTERN).optional() }).strict(),
+    "List the owner's association offers that still wait for the credential to accept them, newest first, a page at a time, optionally for one credential. Pass the position a page ends at as after for the next page",
+  input: z
+    .object({
+      credentialId: z.string().regex(CREDENTIAL_ID_PATTERN).optional(),
+      after: AssociationOfferPositionSchema.optional(),
+    })
+    .strict(),
   output: z.discriminatedUnion('kind', [
     z
       .object({
         kind: z.literal('listed'),
         offers: z.array(AssociationOfferViewSchema).max(ASSOCIATION_OFFER_LIST_MAXIMUM),
-        more: z.boolean(),
+        nextAfter: AssociationOfferPositionSchema.nullable(),
       })
       .strict(),
     rejectedOutput,
@@ -469,7 +479,7 @@ const OwnerConfirmationPositionSchema = z
 export const ownerConfirmationsListContract = contractFor({
   operationId: OWNER_CONFIRMATIONS_LIST_OPERATION,
   description:
-    "List the asks from the owner's linked agents that wait for the owner to confirm them, newest first, each with the agent and credential it came from. Pass the position a page ends at as after for the next page. Given a confirmation ID, the list holds only that ask, in whatever state it is in",
+    "List the asks from the owner's linked credentials that wait for the owner to confirm them, newest first, each with the principal and credential it came from. Pass the position a page ends at as after for the next page. Given a confirmation ID, the list holds only that ask, in whatever state it is in",
   input: z.union([
     z.object({ after: OwnerConfirmationPositionSchema.optional() }).strict(),
     z.object({ confirmationId: confirmationIdSchema }).strict(),
@@ -493,7 +503,7 @@ export const ownerConfirmationsListContract = contractFor({
 export const ownerConfirmationConfirmContract = contractFor({
   operationId: OWNER_CONFIRMATION_CONFIRM_OPERATION,
   description:
-    "Confirm a linked agent's waiting ask, which then runs exactly as recorded as the owner's own decision",
+    "Confirm a linked credential's waiting ask, which then runs exactly as recorded as the owner's own decision",
   input: z
     .object({ confirmationId: z.string().regex(/^oco_[0-9a-f]{32}$/u), inputDigest: digestSchema })
     .strict(),
@@ -508,14 +518,14 @@ export const ownerConfirmationConfirmContract = contractFor({
     rejectedOutput,
   ]),
   stateEffect: 'mutation',
-  authorityEffect: { kind: 'neither' },
+  authorityEffect: { kind: 'uses' },
   access: accessFor('identity.owner.confirmation.confirmed', true, 'none'),
   outcomes: { confirmed: 'succeeded', rejected: 'refused' },
 });
 
 export const ownerConfirmationDeclineContract = contractFor({
   operationId: OWNER_CONFIRMATION_DECLINE_OPERATION,
-  description: "Decline a linked agent's waiting ask, so that nothing it asked for changes",
+  description: "Decline a linked credential's waiting ask, so that nothing it asked for changes",
   input: z.object({ confirmationId: z.string().regex(/^oco_[0-9a-f]{32}$/u) }).strict(),
   output: z.discriminatedUnion('kind', [
     z.object({ kind: z.literal('declined'), confirmation: OwnerConfirmationViewSchema }).strict(),
@@ -602,11 +612,12 @@ export interface OwnerAssociationDependencies {
   readonly listOffers: (input: {
     readonly grant: OperationGrantEvidence;
     readonly credentialId?: string;
+    readonly after: AssociationOfferPosition | null;
   }) => Promise<
     | {
         readonly kind: 'listed';
         readonly offers: readonly AssociationOfferView[];
-        readonly more: boolean;
+        readonly nextAfter: AssociationOfferPosition | null;
       }
     | ClockUncertain
   >;
@@ -836,8 +847,20 @@ export const createOwnerAssociationOperations = (dependencies: OwnerAssociationD
         const listed = await dependencies.listOffers({
           ...(input.credentialId === undefined ? {} : { credentialId: input.credentialId }),
           grant: requireGrantEvidence(grant),
+          after:
+            input.after === undefined
+              ? null
+              : { createdAt: input.after.createdAt, offerId: input.after.offerId },
         });
-        return listed.kind === 'listed' ? listed : rejectedFor(listed);
+        if (listed.kind !== 'listed') return rejectedFor(listed);
+        const fitted = fitPageToBytes({
+          items: listed.offers,
+          nextPosition: listed.nextAfter,
+          positionOf: (offer) => ({ createdAt: offer.createdAt, offerId: offer.offerId }),
+          encode: (offers, nextAfter) => ({ kind: 'listed', offers, nextAfter }),
+          byteBudget: LIST_OUTPUT_BYTE_BUDGET,
+        });
+        return { kind: 'listed' as const, offers: fitted.items, nextAfter: fitted.continuation };
       },
     }),
     defineOperation({
@@ -892,13 +915,19 @@ export const createOwnerAssociationOperations = (dependencies: OwnerAssociationD
               : null,
           confirmationId: 'confirmationId' in input ? input.confirmationId : null,
         });
-        return listed.kind === 'listed'
-          ? {
-              kind: 'listed' as const,
-              confirmations: listed.confirmations.map(ownerConfirmationView),
-              nextAfter: listed.nextAfter,
-            }
-          : rejectedFor(listed);
+        if (listed.kind !== 'listed') return rejectedFor(listed);
+        const fitted = fitPageToBytes({
+          items: listed.confirmations.map(ownerConfirmationView),
+          nextPosition: listed.nextAfter,
+          positionOf: (ask) => ({ createdAt: ask.createdAt, confirmationId: ask.confirmationId }),
+          encode: (confirmations, nextAfter) => ({ kind: 'listed', confirmations, nextAfter }),
+          byteBudget: LIST_OUTPUT_BYTE_BUDGET,
+        });
+        return {
+          kind: 'listed' as const,
+          confirmations: fitted.items,
+          nextAfter: fitted.continuation,
+        };
       },
     }),
     defineOperation({

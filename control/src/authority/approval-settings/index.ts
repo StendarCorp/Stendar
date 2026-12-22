@@ -9,6 +9,7 @@ import {
   ClockUncertaintyReportSchema,
   type ClockUncertaintyReport,
 } from '../../lifecycle/index.js';
+import { fieldsOrder, rankOrder, type Order } from '../../contracts/fact-order.js';
 
 export const APPROVAL_SETTINGS_READ_OPERATION = 'authority.approval-settings.read' as const;
 export const APPROVAL_SETTINGS_SET_OPERATION = 'authority.approval-settings.set' as const;
@@ -291,6 +292,46 @@ export const agentCardApprovalsState = (input: {
   return approvals.endsAt !== null && Date.parse(approvals.endsAt) <= clock.nowMilliseconds
     ? 'ended'
     : 'on';
+};
+
+type AgentCardApprovalsOn = Omit<Extract<AgentCardApprovals, { readonly kind: 'on' }>, 'kind'>;
+
+export type EffectiveAgentCardApprovals =
+  | { readonly kind: 'off' }
+  | { readonly kind: 'unknown' }
+  | ({ readonly kind: 'on' } & AgentCardApprovalsOn);
+
+export const effectiveAgentCardApprovals = (input: {
+  readonly approvals: AgentCardApprovals;
+  readonly clock: CardApprovalClock;
+}): EffectiveAgentCardApprovals => {
+  const state = agentCardApprovalsState(input);
+  if (state === 'unknown') return { kind: 'unknown' };
+  return state === 'on' && input.approvals.kind === 'on' ? input.approvals : { kind: 'off' };
+};
+
+const agentCapOrder: Order<AgentCardCap> = (before, after) => {
+  if (before.kind === 'none') return after.kind === 'none' ? 'unchanged' : 'narrows';
+  if (after.kind === 'none') return 'widens';
+  const compared = compareDecimal(after.amount, before.amount);
+  if (compared > 0) return 'widens';
+  return compared < 0 ? 'narrows' : 'unchanged';
+};
+
+const agentCardEndOrder = rankOrder<string | null>((endsAt) =>
+  endsAt === null ? Number.POSITIVE_INFINITY : Date.parse(endsAt),
+);
+
+const agentCardApprovalsOnOrder = fieldsOrder<AgentCardApprovalsOn>({
+  cap: agentCapOrder,
+  endsAt: agentCardEndOrder,
+});
+
+export const agentCardApprovalsOrder: Order<EffectiveAgentCardApprovals> = (before, after) => {
+  if (before.kind === 'unknown' || after.kind === 'unknown') return 'unknown';
+  if (after.kind === 'off') return before.kind === 'off' ? 'unchanged' : 'narrows';
+  if (before.kind === 'off') return 'widens';
+  return agentCardApprovalsOnOrder(before, after);
 };
 
 export const agentCardApprovalsText = (input: {

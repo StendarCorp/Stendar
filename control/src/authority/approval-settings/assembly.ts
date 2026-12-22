@@ -1,6 +1,8 @@
 import { Data } from 'effect';
 import { z } from 'zod';
 import { parseJsonAnySpelling } from '../../contracts/index.js';
+import { compareDecimal } from '../../contracts/decimal.js';
+import { rankOrder, type Order } from '../../contracts/fact-order.js';
 import {
   decidedByEvidence,
   setterColumnCheck,
@@ -228,17 +230,17 @@ export const resolveApprovalValidity = (
   },
 ): ResolvedApprovalValidity => {
   if (input.override !== null) return { validity: input.override, source: 'approval' };
-  const levels = [
-    { source: 'effect_type', settingKey: `${effectTypeKeyPrefix}${input.effectType}` },
-    { source: 'global', settingKey: 'global' },
-  ] as const satisfies readonly {
-    readonly source: ApprovalValiditySource;
-    readonly settingKey: ApprovalSettingKey;
-  }[];
-  for (const level of levels) {
-    const { value } = readSetting(context, input.access, level.settingKey);
-    if (value.kind !== 'default') return { validity: value, source: level.source };
-  }
+  const { value } = readSetting(context, input.access, `${effectTypeKeyPrefix}${input.effectType}`);
+  if (value.kind !== 'default') return { validity: value, source: 'effect_type' };
+  return resolveGlobalApprovalValidity(context, { access: input.access });
+};
+
+const resolveGlobalApprovalValidity = (
+  context: TransactionContext,
+  input: { readonly access: ApprovalSettingsPersistenceAccess },
+): ResolvedApprovalValidity => {
+  const { value } = readSetting(context, input.access, 'global');
+  if (value.kind !== 'default') return { validity: value, source: 'global' };
   return {
     validity: {
       kind: 'milliseconds',
@@ -246,6 +248,41 @@ export const resolveApprovalValidity = (
     },
     source: 'default',
   };
+};
+
+export type GovernedApprovalValidity = ApprovalValidity | { readonly kind: 'invalid-key' };
+
+export const approvalValidityGovernedBy = (
+  context: TransactionContext,
+  input: { readonly access: ApprovalSettingsPersistenceAccess; readonly settingKey: string },
+): GovernedApprovalValidity => {
+  if (input.settingKey === 'global') {
+    return resolveGlobalApprovalValidity(context, { access: input.access }).validity;
+  }
+  const parsed = ApprovalSettingKeySchema.safeParse(input.settingKey);
+  if (!parsed.success) return { kind: 'invalid-key' };
+  return resolveApprovalValidity(context, {
+    access: input.access,
+    effectType: input.settingKey.slice(effectTypeKeyPrefix.length),
+    override: null,
+  }).validity;
+};
+
+export const approvalValidityOrder = rankOrder<GovernedApprovalValidity>((validity) => {
+  if (validity.kind === 'invalid-key') return Number.NaN;
+  return validity.kind === 'no_expiry' ? Number.POSITIVE_INFINITY : validity.milliseconds;
+});
+
+export const cardApprovalCapOrder: Order<CardApprovalCapSetting> = (before, after) => {
+  const capOf = (setting: CardApprovalCapSetting): CardApprovalCap =>
+    setting.kind === 'set' ? setting.cap : { kind: 'unbounded' };
+  const earlier = capOf(before);
+  const later = capOf(after);
+  if (earlier.kind === 'unbounded') return later.kind === 'unbounded' ? 'unchanged' : 'narrows';
+  if (later.kind === 'unbounded') return 'widens';
+  const compared = compareDecimal(later.amount, earlier.amount);
+  if (compared > 0) return 'widens';
+  return compared < 0 ? 'narrows' : 'unchanged';
 };
 
 const recordedAtSchema = z.iso.datetime({ offset: true });

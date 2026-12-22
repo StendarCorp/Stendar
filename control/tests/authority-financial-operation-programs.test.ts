@@ -366,7 +366,7 @@ describe('financial authority operations over the coordination programs and SQLi
     });
   });
 
-  it('shows each operation the owner decides through a linked agent as limited to an agent without its scope, refuses its call for the missing scope, and changes nothing', async () => {
+  it('shows each operation the owner decides through a linked credential as limited to an agent without its scope, refuses its call for the missing scope, and changes nothing', async () => {
     await withOperations(async ({ describe: describeFor, dispatch, financial }) => {
       const before = await financial.query(
         'SELECT (SELECT count(*) FROM stendar_authority_emergency_restrictions) AS restrictions, (SELECT count(*) FROM stendar_audit_records) AS audits',

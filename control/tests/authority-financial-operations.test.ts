@@ -41,19 +41,19 @@ const ownerDecidedThroughLink = {
   'authority.emergency.resume': { association: 'unrestricted', ownerConfirms: 'always' },
   'authority.emergency.self-stop.enable': {
     association: 'unrestricted',
-    ownerConfirms: 'when-it-raises-the-caller',
+    ownerConfirms: 'when-it-widens',
   },
   'authority.approval-settings.set': {
     association: 'unrestricted',
-    ownerConfirms: 'when-it-raises-the-caller',
+    ownerConfirms: 'when-it-widens',
   },
   'authority.card-approval-cap.set': {
     association: 'unrestricted',
-    ownerConfirms: 'when-it-raises-the-caller',
+    ownerConfirms: 'when-it-widens',
   },
   'authority.agent-card-approvals.set': {
     association: 'unrestricted',
-    ownerConfirms: 'when-it-raises-the-caller',
+    ownerConfirms: 'when-it-widens',
   },
 } as const;
 
@@ -119,7 +119,7 @@ describe('financial authority operation contracts', () => {
     });
   });
 
-  it('restrict self-stop disable and revocation to a human session and the card operations to an agent, let a linked agent make exactly the five owner decisions, and admit any verified principal to every other operation', () => {
+  it('restrict self-stop disable and revocation to a human session and the card operations to an agent, let a linked credential make exactly the five owner decisions, and admit any verified principal to every other operation', () => {
     for (const contract of financialAuthorityOperationScopeSources) {
       const access = humanOnly.includes(contract.operationId)
         ? { audience: 'human', principalClass: 'human-session' }

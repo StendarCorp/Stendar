@@ -10,6 +10,7 @@ import {
   settleOwnerConfirmation,
   type OwnerConfirmation,
   type OwnerConfirmationPosition,
+  type OwnerConfirmationState,
 } from './confirmations.js';
 import { readAssociatedCredential, readCredentialAssociation } from './credential-associations.js';
 
@@ -57,6 +58,19 @@ const stillLinked = (
   );
 };
 
+const standingOf = (
+  context: TransactionContext,
+  input: {
+    readonly access: IdentityPersistenceAccess;
+    readonly confirmation: OwnerConfirmation;
+    readonly now: TrustedNow;
+  },
+): OwnerConfirmationState => {
+  if (input.confirmation.state !== 'pending') return input.confirmation.state;
+  if (expired(input.confirmation, input.now)) return 'expired';
+  return stillLinked(context, input) ? 'pending' : 'withdrawn';
+};
+
 export const listOwnerConfirmations = (
   context: TransactionContext,
   input: {
@@ -73,29 +87,32 @@ export const listOwnerConfirmations = (
   const ownerId = String(
     confirmGrantInTransaction(context, { access: input.access, grant: input.grant }).ownerId,
   );
+  const standing = (confirmation: OwnerConfirmation): OwnerConfirmation => ({
+    ...confirmation,
+    state: standingOf(context, { access: input.access, confirmation, now: input.now }),
+  });
   if (input.confirmationId !== null) {
     const one = readOwnerConfirmation(context, {
       access: input.access,
       confirmationId: input.confirmationId,
     });
     return {
-      confirmations: one === null || one.ownerId !== ownerId ? [] : [one],
+      confirmations: one === null || one.ownerId !== ownerId ? [] : [standing(one)],
       nextAfter: null,
     };
   }
   const scanned = listPendingOwnerConfirmations(context, {
     access: input.access,
     ownerId,
-    waitingAt: new Date(input.now.milliseconds).toISOString(),
     after: input.after,
     limit: OWNER_CONFIRMATION_LIST_MAXIMUM + 1,
   });
-  const page = scanned.slice(0, OWNER_CONFIRMATION_LIST_MAXIMUM);
-  const last = page.at(-1);
+  const examined = scanned.slice(0, OWNER_CONFIRMATION_LIST_MAXIMUM);
+  const last = examined.at(-1);
   return {
-    confirmations: page.filter((confirmation) =>
-      stillLinked(context, { access: input.access, confirmation, now: input.now }),
-    ),
+    confirmations: examined
+      .map(standing)
+      .filter((confirmation) => confirmation.state === 'pending'),
     nextAfter:
       scanned.length > OWNER_CONFIRMATION_LIST_MAXIMUM && last !== undefined
         ? { createdAt: last.createdAt, confirmationId: last.id }
@@ -129,7 +146,7 @@ export const settleOwnConfirmation = (
   if (confirmation === null || confirmation.ownerId !== String(decision.ownerId)) {
     return { kind: 'refused', reason: 'unknown-confirmation' };
   }
-  if (confirmation.state !== 'pending') return { kind: 'refused', reason: 'not-pending' };
+  const standing = standingOf(context, { access: input.access, confirmation, now: input.now });
   const settle = (state: 'confirmed' | 'declined' | 'expired' | 'withdrawn') =>
     settleOwnerConfirmation(context, {
       access: input.access,
@@ -139,11 +156,12 @@ export const settleOwnConfirmation = (
       actorId: String(decision.ownerId),
       recordedAt: input.now.recordedAt,
     });
-  if (expired(confirmation, input.now)) {
+  if (confirmation.state !== 'pending') return { kind: 'refused', reason: 'not-pending' };
+  if (standing === 'expired') {
     settle('expired');
     return { kind: 'refused', reason: 'expired' };
   }
-  if (!stillLinked(context, { access: input.access, confirmation, now: input.now })) {
+  if (standing === 'withdrawn') {
     settle('withdrawn');
     return { kind: 'refused', reason: 'link-ended' };
   }

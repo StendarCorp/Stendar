@@ -224,6 +224,7 @@ export const listPendingAssociationOffers = (
     readonly principalId: string;
     readonly credentialRef?: string;
     readonly waitingAt: string;
+    readonly after: AssociationOfferPosition | null;
     readonly limit: number;
   },
 ): readonly AssociationOffer[] =>
@@ -232,15 +233,25 @@ export const listPendingAssociationOffers = (
       context,
       `SELECT ${columns} FROM ${table} WHERE principal_id = ? AND state = 'pending' AND offer_expires_at > ?${
         input.credentialRef === undefined ? '' : ' AND credential_ref = ?'
+      }${
+        input.after === null ? '' : ' AND (created_at < ? OR (created_at = ? AND id < ?))'
       } ORDER BY created_at DESC, id DESC LIMIT ?`,
       [
         input.principalId,
         input.waitingAt,
         ...(input.credentialRef === undefined ? [] : [input.credentialRef]),
+        ...(input.after === null
+          ? []
+          : [input.after.createdAt, input.after.createdAt, input.after.offerId]),
         input.limit,
       ],
     )
     .map(offerOf);
+
+export interface AssociationOfferPosition {
+  readonly createdAt: string;
+  readonly offerId: string;
+}
 
 export const insertAssociationOffer = (
   context: TransactionContext,

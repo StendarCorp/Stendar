@@ -24,6 +24,7 @@ import {
   type AssociationOffer,
   type AssociationOfferConfirmation,
   type AssociationOfferEnding,
+  type AssociationOfferPosition,
   type AssociationOfferState,
 } from './association-offers.js';
 import {
@@ -402,8 +403,12 @@ export const listOwnerAssociationOffers = (
     readonly grant: OperationGrantEvidence;
     readonly now: TrustedNow;
     readonly credentialId?: string;
+    readonly after: AssociationOfferPosition | null;
   },
-): { readonly offers: readonly AssociationOfferView[]; readonly more: boolean } => {
+): {
+  readonly offers: readonly AssociationOfferView[];
+  readonly nextAfter: AssociationOfferPosition | null;
+} => {
   const ownerId = confirmGrantInTransaction(context, {
     access: input.access,
     grant: input.grant,
@@ -413,13 +418,17 @@ export const listOwnerAssociationOffers = (
     principalId: String(ownerId),
     ...(input.credentialId === undefined ? {} : { credentialRef: input.credentialId }),
     waitingAt: new Date(input.now.milliseconds).toISOString(),
+    after: input.after,
     limit: ASSOCIATION_OFFER_LIST_MAXIMUM + 1,
   });
+  const page = waiting.slice(0, ASSOCIATION_OFFER_LIST_MAXIMUM);
+  const last = page.at(-1);
   return {
-    offers: waiting
-      .slice(0, ASSOCIATION_OFFER_LIST_MAXIMUM)
-      .map((offer) => offerView(offer, input.now)),
-    more: waiting.length > ASSOCIATION_OFFER_LIST_MAXIMUM,
+    offers: page.map((offer) => offerView(offer, input.now)),
+    nextAfter:
+      waiting.length > ASSOCIATION_OFFER_LIST_MAXIMUM && last !== undefined
+        ? { createdAt: last.createdAt, offerId: last.id }
+        : null,
   };
 };
 

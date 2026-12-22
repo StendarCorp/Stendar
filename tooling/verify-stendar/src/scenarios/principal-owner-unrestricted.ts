@@ -59,7 +59,7 @@ const rejectedSchema = z.object({
 const offersListedSchema = z.object({
   kind: z.literal('listed'),
   offers: z.array(offerSchema),
-  more: z.boolean(),
+  nextAfter: z.object({ createdAt: z.string(), offerId: z.string() }).nullable(),
 });
 const listedSchema = z.object({
   kind: z.literal('listed'),

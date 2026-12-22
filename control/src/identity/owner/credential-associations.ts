@@ -351,3 +351,25 @@ export const readAssociatedCredential = (
     revocationVersion: Number(row.revocation_version),
   };
 };
+
+export const principalHoldsOwnerLink = (
+  context: TransactionContext,
+  access: IdentityPersistenceAccess,
+  principalId: string,
+): boolean =>
+  access.queryRows(
+    context,
+    `SELECT 1 AS linked FROM ${table} a JOIN stendar_identity_credentials c ON c.id = a.credential_ref WHERE a.credential_kind = ? AND a.revoked_at IS NULL AND c.principal_id = ? LIMIT 1`,
+    [AGENT_CREDENTIAL_KIND, principalId],
+  ).length > 0;
+
+export const credentialPrincipalHoldsOwnerLink = (
+  context: TransactionContext,
+  access: IdentityPersistenceAccess,
+  credentialId: string,
+): boolean =>
+  access.queryRows(
+    context,
+    `SELECT 1 AS linked FROM ${table} a JOIN stendar_identity_credentials c ON c.id = a.credential_ref JOIN stendar_identity_credentials target ON target.principal_id = c.principal_id WHERE a.credential_kind = ? AND a.revoked_at IS NULL AND target.id = ? LIMIT 1`,
+    [AGENT_CREDENTIAL_KIND, credentialId],
+  ).length > 0;

@@ -306,7 +306,7 @@ export const consentSites: readonly ConsentSite[] = [
   {
     site: 'owner-confirmation-confirm',
     row: 'A20',
-    asks: 'owner confirmations confirm, for an ask a linked agent made',
+    asks: 'owner confirmations confirm, for an ask a linked credential made',
     route: [
       { file: 'integration/curated-owner-associations.ts', scope: 'runOwnerAssociationsCommand' },
       { file: 'integration/curated-owner-associations.ts', scope: 'confirmWaitingAsk' },

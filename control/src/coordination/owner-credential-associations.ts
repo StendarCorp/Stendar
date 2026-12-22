@@ -18,7 +18,10 @@ import {
   readOwnerAssociationOffer,
   withdrawAssociationOffer,
 } from '../identity/owner/association-offer-programs.js';
-import type { AssociationOfferConfirmation } from '../identity/owner/association-offers.js';
+import type {
+  AssociationOfferConfirmation,
+  AssociationOfferPosition,
+} from '../identity/owner/association-offers.js';
 import { decideAsOwner, decideOrAskOwner, readOwnership } from '../identity/owner/assembly.js';
 import {
   listOwnerConfirmations,
@@ -302,6 +305,7 @@ export const makeOwnerCredentialAssociations = (dependencies: Dependencies) => {
     listOffers: (input: {
       readonly grant: OperationGrantEvidence;
       readonly credentialId?: string;
+      readonly after: AssociationOfferPosition | null;
     }) =>
       inTrustedWrite(dependencies, (context, now) => ({
         kind: 'listed' as const,

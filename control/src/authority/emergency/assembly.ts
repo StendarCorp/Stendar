@@ -1,3 +1,4 @@
+import { rankOrder } from '../../contracts/fact-order.js';
 import { randomBytes } from 'node:crypto';
 import { Data } from 'effect';
 import { z } from 'zod';
@@ -1166,3 +1167,5 @@ export const revokeEmergencyGrants = (
   }
   return { kind: 'revoked', revokedCount: grants.length };
 };
+
+export const selfStopOrder = rankOrder<boolean>((enabled) => (enabled ? 1 : 0));

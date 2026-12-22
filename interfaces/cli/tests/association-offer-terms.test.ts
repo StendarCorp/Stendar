@@ -24,25 +24,25 @@ const shownRows = (terms: UnrestrictedAssociationTerms): readonly string[] => {
 };
 
 describe('association offer terms', () => {
-  it('lists each owner decision the agent could make, and says which ones still ask the owner', () => {
+  it('lists each owner decision the credential could make, and says which ones still ask the owner', () => {
     expect(
       shownRows({
         ...earlierTerms,
         revision: 2,
         ownerDecisions: [
-          { operationId: 'action.restart-hold.clear', ownerConfirms: 'never' },
+          { operationId: 'authority.card-approval-cap.set', ownerConfirms: 'when-it-widens' },
           {
             operationId: 'authority.agent-card-approvals.set',
-            ownerConfirms: 'when-it-raises-the-caller',
+            ownerConfirms: 'when-it-widens',
           },
-          { operationId: 'authority.emergency.resume', ownerConfirms: 'always' },
+          { operationId: 'action.restart-hold.clear', ownerConfirms: 'always' },
         ],
       }).slice(-6),
     ).toEqual([
-      'The agent could make owner decisions for you in 3 operations:',
-      '  action.restart-hold.clear',
-      '  authority.agent-card-approvals.set, and asks you if it raises its authority',
-      '  authority.emergency.resume, and asks you each time',
+      'The credential could make owner decisions for you in 3 operations:',
+      '  authority.card-approval-cap.set, and asks you if it gives more authority',
+      '  authority.agent-card-approvals.set, and asks you if it gives more authority',
+      '  action.restart-hold.clear, and asks you each time',
       'Each one is recorded as your decision, made through this association.',
       'It cannot change who owns this installation.',
     ]);

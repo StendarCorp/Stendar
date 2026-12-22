@@ -153,7 +153,7 @@ describe('actions operation contracts', () => {
     ).toEqual(['actions:cancel', 'actions:clear-restart-hold', 'actions:propose', 'actions:read']);
   });
 
-  it('setting the restart hold stays human-only, while reading and clearing it need actions:clear-restart-hold and clearing is an owner decision through an unrestricted link', () => {
+  it('setting the restart hold stays human-only, while reading and clearing it need actions:clear-restart-hold and clearing through an unrestricted link asks the owner each time', () => {
     const holdContracts = actionsOperationScopeSources.filter((contract) =>
       contract.operationId.startsWith('action.restart-hold.'),
     );
@@ -174,7 +174,10 @@ describe('actions operation contracts', () => {
     });
     expect(ownerDecisionOf(set.access)).toBeUndefined();
     expect(ownerDecisionOf(read.access)).toBeUndefined();
-    expect(ownerDecisionOf(clear.access)).toStrictEqual({ association: 'unrestricted' });
+    expect(ownerDecisionOf(clear.access)).toStrictEqual({
+      association: 'unrestricted',
+      ownerConfirms: 'always',
+    });
     expect(read.access).toMatchObject({ linkedAgentRead: 'unrestricted' });
     expect('linkedAgentRead' in clear.access).toBe(false);
     for (const contract of [read, clear]) {

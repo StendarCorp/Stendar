@@ -317,7 +317,7 @@ const offerTerms = {
   expiresAt: site === 'owner-association-no-expiry' ? null : '2027-01-20T00:00:00.000Z',
   ownerView: ['action.list', 'audit.read'],
   ownerDecisions: [
-    { operationId: 'action.restart-hold.clear', ownerConfirms: 'never' },
+    { operationId: 'action.restart-hold.clear', ownerConfirms: 'always' },
     { operationId: 'authority.emergency.resume', ownerConfirms: 'always' },
   ],
 };

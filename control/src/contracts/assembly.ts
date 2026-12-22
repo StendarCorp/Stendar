@@ -54,7 +54,7 @@ import {
   OWNER_CONFIRMATION_REJECTION_CODE,
   OperationContractBoundarySchema,
   invocationOutcome,
-  raisesCallerAuthority,
+  widensLinkedAuthority,
   recoversByIdempotencyKey,
   type InvocationOutcome,
   type OperationContract,
@@ -183,7 +183,7 @@ const CatalogRevisionSchema = z
 type CatalogRevision = z.infer<typeof CatalogRevisionSchema>;
 type OperationRegistryRule =
   | 'aliases-forbidden'
-  | 'linked-agent-read-invalid'
+  | 'linked-credential-read-invalid'
   | 'authority-change-must-grant'
   | 'compatibility-range-invalid'
   | 'duplicate-operation-id'
@@ -568,7 +568,7 @@ const validateCombination = (contract: OperationContract): void => {
       `stable invocation rejection codes must include ${missingDispatcherCode}`,
     );
   }
-  const asksOwner = contract.access.ownerDecisionThrough?.ownerConfirms !== undefined;
+  const asksOwner = contract.access.ownerDecisionThrough !== undefined;
   if (
     asksOwner !==
     contract.lifecycle.stableInvocationRejectionCodes.includes(OWNER_CONFIRMATION_REJECTION_CODE)
@@ -576,7 +576,7 @@ const validateCombination = (contract: OperationContract): void => {
     registryError(
       contract.operationId,
       'owner-confirmation-code-mismatch',
-      `stable invocation rejection codes include ${OWNER_CONFIRMATION_REJECTION_CODE} exactly when the owner confirms the operation through a linked agent`,
+      `stable invocation rejection codes include ${OWNER_CONFIRMATION_REJECTION_CODE} exactly when the owner confirms the operation through a linked credential`,
     );
   }
   if (
@@ -656,7 +656,7 @@ const validateCombination = (contract: OperationContract): void => {
     registryError(
       contract.operationId,
       'owner-decision-through-association-invalid',
-      'an owner decision through an unrestricted association is declared only on a grant that needs no fresh presence and that both the owner and an agent can call',
+      'an owner decision through an unrestricted association is declared only on a grant that needs no fresh presence and that both the owner and a linked credential can call',
     );
   }
   if (
@@ -669,8 +669,8 @@ const validateCombination = (contract: OperationContract): void => {
   ) {
     registryError(
       contract.operationId,
-      'linked-agent-read-invalid',
-      "a read that an agent makes only through the owner's unrestricted association is a scoped read that both the owner and an agent can call",
+      'linked-credential-read-invalid',
+      "a read that a linked credential makes only through the owner's unrestricted association is a scoped read that both the owner and a linked credential can call",
     );
   }
   if (
@@ -749,7 +749,7 @@ const AUTHORITY_EFFECT_RULES: readonly {
   {
     rule: 'grant-requires-human-audience',
     message:
-      'only a human-audience operation, or one the owner decides through a linked agent, may declare the authority effect grants',
+      'only a human-audience operation, or one the owner decides through a linked credential, may declare the authority effect grants',
     breaks: (contract, authority) =>
       authority === 'grants' &&
       contract.access.audience !== 'human' &&
@@ -1096,7 +1096,7 @@ export type GrantAuthorization = (
     readonly throughAssociation?: {
       readonly requiredScopes: readonly string[];
       readonly ownerConfirms: boolean;
-      readonly listedAs: 'never' | 'always' | 'when-it-raises-the-caller';
+      readonly listedAs: 'always' | 'when-it-widens';
     };
   },
   invocation?: { readonly input: unknown },
@@ -1138,7 +1138,7 @@ const withoutRepresentation = (principal: VerifiedPrincipalContext): VerifiedPri
   principal.kind === 'non-human-credential' ? ownCredential(principal) : principal;
 
 const ownerConfirms = (
-  rule: 'always' | 'when-it-raises-the-caller' | undefined,
+  rule: 'always' | 'when-it-widens',
   principal: VerifiedPrincipalContext,
 ): boolean => principal.kind === 'non-human-credential' && rule === 'always';
 
@@ -1365,7 +1365,7 @@ export const makeOperationDispatcher = (input: {
                   definition.contract.access.ownerDecisionThrough.ownerConfirms,
                   request.principal,
                 ),
-                listedAs: definition.contract.access.ownerDecisionThrough.ownerConfirms ?? 'never',
+                listedAs: definition.contract.access.ownerDecisionThrough.ownerConfirms,
               }),
             }),
       });
@@ -1396,7 +1396,8 @@ export const makeOperationDispatcher = (input: {
           trace: request.trace,
           code: 'OPERATION_UNAVAILABLE',
           path: ['operation'],
-          message: "an agent reads this only through the owner's live unrestricted association",
+          message:
+            "a linked credential reads this only through the owner's live unrestricted association",
         });
       }
     }
@@ -1435,7 +1436,7 @@ export const makeOperationDispatcher = (input: {
       if (grant !== undefined) {
         const raised = grant.throughAssociation;
         const withdrawn = await ownerRefusal(
-          raised !== undefined && !raised.ownerConfirms && raisesCallerAuthority(thrown)
+          raised !== undefined && !raised.ownerConfirms && widensLinkedAuthority(thrown)
             ? Object.freeze({
                 ...grant,
                 throughAssociation: Object.freeze({ ...raised, ownerConfirms: true }),

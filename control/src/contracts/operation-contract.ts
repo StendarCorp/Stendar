@@ -149,7 +149,7 @@ export const OperationAccessSchema = z
     ownerDecisionThrough: z
       .object({
         association: z.literal('unrestricted'),
-        ownerConfirms: z.enum(['always', 'when-it-raises-the-caller']).optional(),
+        ownerConfirms: z.enum(['always', 'when-it-widens']),
       })
       .strict()
       .optional(),
@@ -299,7 +299,7 @@ export interface OperationGrantEvidence {
   readonly throughAssociation?: {
     readonly requiredScopes: readonly string[];
     readonly ownerConfirms: boolean;
-    readonly listedAs: 'never' | 'always' | 'when-it-raises-the-caller';
+    readonly listedAs: 'always' | 'when-it-widens';
   };
   readonly decidedForOwnerId?: string;
 }
@@ -324,18 +324,18 @@ export const decidedByEvidence = (
         decisionRecordId: through.decisionRecordId,
       };
 
-export class CallerAuthorityRaised extends Error {
+export class LinkedAuthorityWidened extends Error {
   constructor() {
-    super('the change raises what the linked agent itself may do, so the owner confirms it');
-    this.name = 'CallerAuthorityRaised';
+    super('the change widens what a linked credential may do, so the owner confirms it');
+    this.name = 'LinkedAuthorityWidened';
   }
 }
 
-export const raisesCallerAuthority = (thrown: unknown): boolean => {
+export const widensLinkedAuthority = (thrown: unknown): boolean => {
   const seen = new Set<unknown>();
   let current = thrown;
   while (typeof current === 'object' && current !== null && !seen.has(current)) {
-    if (current instanceof CallerAuthorityRaised) return true;
+    if (current instanceof LinkedAuthorityWidened) return true;
     seen.add(current);
     current = 'cause' in current ? current.cause : undefined;
   }
@@ -345,7 +345,7 @@ export const raisesCallerAuthority = (thrown: unknown): boolean => {
 export const grantDeciderId = (grant: OperationGrantEvidence): string => {
   if (grant.principal.kind === 'human-session') return String(grant.principal.humanId);
   if (grant.decidedForOwnerId === undefined) {
-    throw new TypeError('a linked agent decides only for the owner its association names');
+    throw new TypeError('a linked credential decides only for the owner its association names');
   }
   return grant.decidedForOwnerId;
 };

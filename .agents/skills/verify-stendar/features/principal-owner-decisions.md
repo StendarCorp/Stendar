@@ -1,10 +1,10 @@
 # Owner decisions through an unrestricted association
 
-An agent credential with an unrestricted owner association can make the owner's decision in the operations that allow it, when its own scopes reach them. The offer lists each such decision before the owner types `yes`, and says which ones still ask the owner each time. A resume after an emergency stop is one of those: the agent's resume becomes an ask that changes nothing, and the stop lifts only when the owner confirms the ask.
+A credential with an unrestricted owner association can make the owner's decision in the operations that allow it, when its own scopes reach them. The offer lists each such decision before the owner types `yes`, and says when each one asks the owner: clearing the restart hold and resuming after an emergency stop ask each time, and the settings ask whenever the change would give a linked credential more. The credential's resume becomes an ask that changes nothing, and the stop lifts only when the owner confirms the ask.
 
 ## Sub-features
 
-- `stendar owner associations add --unrestricted` listing `authority.card-approval-cap.set` as a decision the agent makes without asking, and `authority.emergency.resume` as one that asks the owner each time, before the prompt
+- `stendar owner associations add --unrestricted` listing `authority.card-approval-cap.set` as a decision that asks only when it gives more authority, and `authority.emergency.resume` as one that asks the owner each time, before the prompt
 - The agent setting the card approval cap through `authority.card-approval-cap.set` as the owner's decision, which the owner then sees with `stendar approval-settings card-cap show`
 - The agent's `authority.emergency.resume` at its own self scope refused with `OWNER_CONFIRMATION_REQUIRED`, naming an ask, while the stop stays in place
 - `stendar owner confirmations list` showing that ask, and `stendar owner confirmations confirm` running the resume once after the owner types `yes`
@@ -33,7 +33,7 @@ After the runner's own setup, the helper issues an agent credential with `approv
 
 The feature passes when all of these hold:
 
-- The transcript lists `authority.card-approval-cap.set` with no note and `authority.emergency.resume` with `, and asks you each time` before the prompt.
+- The transcript lists `authority.card-approval-cap.set` with `, and asks you if it gives more authority` and `authority.emergency.resume` with `, and asks you each time` before the prompt.
 - The agent accepts, reads the cap, and sets it as `set` with an `unbounded` cap, and the owner's `card-cap show` shows that cap.
 - The owner's authority and stop commands exit `0`. The agent's resume is rejected with `OWNER_CONFIRMATION_REQUIRED` and an `oco_` ask, the stop at `self:agent:<principal-id>` is still listed, and the owner's waiting list holds that ask for `authority.emergency.resume`.
 - The confirm exits `0` with `confirmed` and an invocation that `succeeded` with result `resumed`, the stop is no longer listed, and a second confirm exits `2` with `not-waiting`.
@@ -54,7 +54,7 @@ Evidence:
 
 ## Focused coverage
 
-Focused tests in [owner-confirmations.test.ts](../../../../apps/local-runtime/tests/redesign/owner-confirmations.test.ts) check the ask against a wrong input digest, a decline, an agent with no unrestricted association, an agent turning on card approvals for its own credential and for another agent, and the decisions an offer lists for a credential with every owner-decision scope and with none. [owner-association-offers.test.ts](../../../../control/tests/owner-association-offers.test.ts) checks that a change to the listed decisions voids an offer, and that an offer written before decisions were listed still reads and ends when accepted.
+Focused tests in [owner-confirmations.test.ts](../../../../apps/local-runtime/tests/redesign/owner-confirmations.test.ts) check the ask against a wrong input digest, a decline, a credential with no unrestricted association, card approvals turned on for a linked and an unlinked credential, every contract with an owner decision (the ones that ask confirmed by the owner), and the decisions an offer lists for a credential with every owner-decision scope and with none. A property test there runs random sequences of decisions by two linked credentials, with no answer from the owner, and checks that each one that would give any linked credential more asks and changes nothing, and that the rest commit exactly. [owner-association-offers.test.ts](../../../../control/tests/owner-association-offers.test.ts) checks that a change to the listed decisions voids an offer, and that an offer written before decisions were listed still reads and ends when accepted.
 
 ## Gotchas
 
