@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -73,6 +74,29 @@ describe('policy-root inventory', () => {
       expect(isPolicyRootPath(file)).toBe(true);
     },
   );
+
+  it('refuses a path where it expects the filename of a protected instruction file', () => {
+    const directory = mkdtempSync(path.join(tmpdir(), 'policy-root-filename-'));
+    try {
+      const inventory = JSON.parse(readRepoFile('scripts/security/policy-root.json')) as {
+        protectedInstructionFiles: { basenames: string[] };
+      };
+      inventory.protectedInstructionFiles.basenames.push('docs/AGENTS.md');
+      writeFileSync(path.join(directory, 'policy-root.json'), JSON.stringify(inventory));
+      writeFileSync(
+        path.join(directory, 'policy-root.ts'),
+        readRepoFile('scripts/security/policy-root.ts'),
+      );
+      symlinkSync(path.join(REPO_ROOT, 'node_modules'), path.join(directory, 'node_modules'));
+      const loaded = spawnSync(process.execPath, [path.join(directory, 'policy-root.ts')], {
+        encoding: 'utf8',
+      });
+      expect(loaded.status).toBe(1);
+      expect(loaded.stderr).toContain('["protectedInstructionFiles"]["basenames"][2]');
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
 
   it('classifies every pnpm patch applied at install as a policy-sensitive path', () => {
     const patchPaths = stringEntriesOf(
