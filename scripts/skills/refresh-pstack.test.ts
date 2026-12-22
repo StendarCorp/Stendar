@@ -329,6 +329,17 @@ describe('pstack vendoring', () => {
       '.agents/skills/alpha',
     ],
     [
+      'an upstream folder that holds another listed path',
+      (root, source, outside) => {
+        symlinkSync(outside, join(source, 'pstack/docs'));
+        git(source, 'add', '.');
+        git(source, 'commit', '--quiet', '-m', 'link');
+        const files = ['docs', 'docs/notes.md'];
+        write(root, '.agents/pstack.json', `${JSON.stringify({ ...readManifest(root), files })}\n`);
+      },
+      '.agents/docs',
+    ],
+    [
       'a file that a Stendar patch adds',
       (root, _source, outside) => {
         write(

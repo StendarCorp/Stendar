@@ -369,8 +369,8 @@ function buildVendoredTree(
             (exclude) => resolve(source) === exclude || resolve(source).startsWith(`${exclude}/`),
           ),
       });
+      refuseLinks(staged);
     }
-    refuseLinks(staged);
     execFileSync(process.execPath, [formatter(), ...vendoredPaths(manifest)], {
       cwd: staged,
       stdio: 'ignore',
