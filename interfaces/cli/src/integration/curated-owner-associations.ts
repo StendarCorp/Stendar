@@ -9,6 +9,10 @@ import {
   ownerAssociationRestrictContract,
   ownerAssociationRevokeContract,
   ownerAssociationsListContract,
+  ownerConfirmationConfirmContract,
+  ownerConfirmationDeclineContract,
+  ownerConfirmationsListContract,
+  type OwnerConfirmationView,
 } from '@stendar/control/identity/owner/operations';
 import { Effect } from 'effect';
 import {
@@ -40,6 +44,7 @@ import {
   reportDeclined,
   type TermsConfirmationRuntime,
 } from './terms-confirmation.js';
+import { escaped, joined, literal, token, type TermsText } from './terminal-terms.js';
 
 export type OwnerAssociationsCommand =
   | { readonly kind: 'owner-associations-list'; readonly cursor: string | undefined }
@@ -65,7 +70,10 @@ export type OwnerAssociationsCommand =
     }
   | { readonly kind: 'owner-associations-offers-list'; readonly credentialId: string | undefined }
   | { readonly kind: 'owner-associations-offer-show'; readonly offerId: string }
-  | { readonly kind: 'owner-associations-offer-withdraw'; readonly offerId: string };
+  | { readonly kind: 'owner-associations-offer-withdraw'; readonly offerId: string }
+  | { readonly kind: 'owner-confirmations-list' }
+  | { readonly kind: 'owner-confirmations-confirm'; readonly confirmationId: string }
+  | { readonly kind: 'owner-confirmations-decline'; readonly confirmationId: string };
 
 const DEFAULT_UNRESTRICTED_ASSOCIATION_DAYS = 30;
 
@@ -78,6 +86,9 @@ const commandKinds: ReadonlySet<string> = new Set<OwnerAssociationsCommand['kind
   'owner-associations-offers-list',
   'owner-associations-offer-show',
   'owner-associations-offer-withdraw',
+  'owner-confirmations-list',
+  'owner-confirmations-confirm',
+  'owner-confirmations-decline',
 ]);
 
 export const isOwnerAssociationsCommand = (command: {
@@ -276,6 +287,48 @@ export const registerOwnerAssociationsCommands = (
       secretFd: secretFd(options),
     }),
   );
+  const confirmations = owner
+    .command('confirmations')
+    .description(
+      'Answer what a linked agent asked you to confirm: lifting an emergency stop, or raising its own authority',
+    );
+  bind(
+    confirmations
+      .command('list')
+      .description('List the asks from your linked agents that wait for your answer, newest first')
+      .option('--secret-fd <fd>'),
+    (options) => ({ command: { kind: 'owner-confirmations-list' }, secretFd: secretFd(options) }),
+  );
+  bind(
+    confirmations
+      .command('confirm')
+      .description(
+        `Read a waiting ask and type ${confirmationPhrase} to run exactly what it asks as your own decision. Needs a terminal.`,
+      )
+      .requiredOption('--confirmation <id>')
+      .option('--secret-fd <fd>'),
+    (options) => ({
+      command: {
+        kind: 'owner-confirmations-confirm',
+        confirmationId: text((record(options) ?? {}).confirmation) ?? '',
+      },
+      secretFd: secretFd(options),
+    }),
+  );
+  bind(
+    confirmations
+      .command('decline')
+      .description('Decline a waiting ask, so that nothing it asked for changes')
+      .requiredOption('--confirmation <id>')
+      .option('--secret-fd <fd>'),
+    (options) => ({
+      command: {
+        kind: 'owner-confirmations-decline',
+        confirmationId: text((record(options) ?? {}).confirmation) ?? '',
+      },
+      secretFd: secretFd(options),
+    }),
+  );
 };
 
 const changeListed = (
@@ -389,6 +442,79 @@ const offerAssociation = (
     return contractExitCode(ownerAssociationOfferCreateContract, offered);
   });
 
+export const ownerConfirmationPrompt = literal(
+  `Run this as your own decision? Type ${confirmationPhrase} to continue: `,
+);
+
+const inputRows = (inputJson: string): readonly TermsText[] => {
+  const parsed: unknown = JSON.parse(inputJson);
+  const fields = record(parsed) ?? {};
+  return Object.entries(fields).map(([name, value]) =>
+    joined(literal('  '), token(name), literal(': '), escaped(JSON.stringify(value))),
+  );
+};
+
+const confirmationTerms = (ask: OwnerConfirmationView): readonly TermsText[] => [
+  literal('A linked agent asks you to confirm'),
+  joined(literal('Operation: '), token(ask.operationId)),
+  joined(literal('Agent credential: '), token(ask.credentialId)),
+  joined(literal('The ask ends at: '), escaped(ask.expiresAt)),
+  literal('It runs exactly this input as your own decision:'),
+  ...inputRows(ask.inputJson),
+  literal('Nothing changes unless you confirm.'),
+];
+
+const confirmWaitingAsk = (
+  command: Extract<OwnerAssociationsCommand, { readonly kind: 'owner-confirmations-confirm' }>,
+  runtime: TermsConfirmationRuntime,
+  connection: CuratedConnection,
+): Effect.Effect<number, unknown> =>
+  Effect.gen(function* () {
+    const listed = yield* changeState(
+      connection,
+      succeededOrReported,
+      ownerConfirmationsListContract.operationId,
+      {},
+    );
+    const list = record(listed);
+    if (list === undefined || containsSecretField(listed)) return malformed(runtime);
+    if (list.kind !== 'listed') {
+      output(runtime, listed);
+      return contractExitCode(ownerConfirmationsListContract, listed);
+    }
+    const answer = ownerConfirmationsListContract.output.safeParse(listed);
+    if (!answer.success || answer.data.kind !== 'listed') return malformed(runtime);
+    const ask = answer.data.confirmations.find(
+      (waiting) => waiting.confirmationId === command.confirmationId,
+    );
+    if (ask === undefined) {
+      output(runtime, { kind: 'not-waiting', confirmationId: command.confirmationId });
+      runtime.afterOutput(
+        'No ask with this ID waits for your answer. See the asks that wait with: stendar owner confirmations list.\n',
+      );
+      return 2;
+    }
+    const confirmed = yield* confirmTerms(runtime, {
+      kind: 'one-screen',
+      terms: confirmationTerms(ask),
+      disclosures: [],
+      prompt: ownerConfirmationPrompt,
+      phrase: confirmationPhrase,
+    });
+    if (confirmed !== 'confirmed') {
+      return reportDeclined(runtime, {
+        result: { kind: 'not-confirmed', confirmationId: ask.confirmationId },
+        notDone: 'Nothing was confirmed, and the ask still waits.',
+        confirmation: confirmed,
+        phrase: confirmationPhrase,
+      });
+    }
+    return yield* simple(runtime, connection, ownerConfirmationConfirmContract, {
+      confirmationId: ask.confirmationId,
+      inputDigest: ask.inputDigest,
+    });
+  });
+
 export const runOwnerAssociationsCommand = (
   command: OwnerAssociationsCommand,
   runtime: TermsConfirmationRuntime,
@@ -440,6 +566,14 @@ export const runOwnerAssociationsCommand = (
     case 'owner-associations-offer-withdraw':
       return simple(runtime, connection, ownerAssociationOfferWithdrawContract, {
         offerId: command.offerId,
+      });
+    case 'owner-confirmations-list':
+      return simple(runtime, connection, ownerConfirmationsListContract, {});
+    case 'owner-confirmations-confirm':
+      return confirmWaitingAsk(command, runtime, connection);
+    case 'owner-confirmations-decline':
+      return simple(runtime, connection, ownerConfirmationDeclineContract, {
+        confirmationId: command.confirmationId,
       });
   }
 };

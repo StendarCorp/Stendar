@@ -14,6 +14,7 @@ import {
   outcomesByKind,
   DISPATCHER_INVOCATION_REJECTION_CODES,
   defineOperation,
+  grantDeciderId,
   grantsReversedBy,
   kindsWithShape,
   reversedBy,
@@ -545,6 +546,23 @@ const verifiedAccessFor = (operationId: string, requiredScopes: string[] = []) =
   requiredScopes,
 });
 
+export const APPROVALS_SET_SETTINGS_SCOPE = 'approvals:set-settings' as const;
+export const APPROVALS_SET_CARD_CAP_SCOPE = 'approvals:set-card-cap' as const;
+export const APPROVALS_SET_AGENT_CARD_APPROVALS_SCOPE =
+  'approvals:set-agent-card-approvals' as const;
+export const EMERGENCY_ENABLE_SELF_STOP_SCOPE = 'emergency:enable-self-stop' as const;
+export const EMERGENCY_REQUEST_RESUME_SCOPE = 'emergency:request-resume' as const;
+
+const ownerOrLinkedAgentAccessFor = (operationId: string, scope: string) => ({
+  ...verifiedAccessFor(operationId, [scope]),
+  ownerDecisionThrough: { association: 'unrestricted' as const },
+});
+
+const ownerConfirmsLinkedAgentAccessFor = (operationId: string, scope: string) => ({
+  ...verifiedAccessFor(operationId, [scope]),
+  ownerDecisionThrough: { association: 'unrestricted' as const, ownerConfirms: 'always' as const },
+});
+
 const durableExecution = {
   kind: 'durable' as const,
   idempotencyKey: 'required' as const,
@@ -636,7 +654,10 @@ export const emergencyResumeContract = {
   }),
   stateEffect: { kind: 'mutation' as const },
   authorityEffect: grantsReversedBy(reversedBy(EMERGENCY_STOP_OPERATION)),
-  access: accessFor(EMERGENCY_RESUME_OPERATION, 'none'),
+  access: ownerConfirmsLinkedAgentAccessFor(
+    EMERGENCY_RESUME_OPERATION,
+    EMERGENCY_REQUEST_RESUME_SCOPE,
+  ),
   lifecycle: immediateLifecycle('not-applicable'),
 };
 
@@ -700,7 +721,10 @@ export const emergencySelfStopEnableContract = {
   }),
   stateEffect: { kind: 'mutation' as const },
   authorityEffect: grantsReversedBy(reversedBy(EMERGENCY_SELF_STOP_DISABLE_OPERATION)),
-  access: accessFor(EMERGENCY_SELF_STOP_ENABLE_OPERATION, 'none'),
+  access: ownerOrLinkedAgentAccessFor(
+    EMERGENCY_SELF_STOP_ENABLE_OPERATION,
+    EMERGENCY_ENABLE_SELF_STOP_SCOPE,
+  ),
   lifecycle: immediateLifecycle('not-applicable'),
 };
 
@@ -770,7 +794,7 @@ export const approvalSettingsReadContract = {
   resultOutcomes: outcomesByKind({ settings: 'succeeded' as const }),
   stateEffect: { kind: 'read' as const },
   authorityEffect: { kind: 'neither' as const },
-  access: accessFor(APPROVAL_SETTINGS_READ_OPERATION, 'none'),
+  access: verifiedAccessFor(APPROVAL_SETTINGS_READ_OPERATION, [APPROVALS_SET_SETTINGS_SCOPE]),
   lifecycle: immediateLifecycle('not-applicable'),
 };
 
@@ -803,7 +827,10 @@ export const approvalSettingsSetContract = {
   }),
   stateEffect: { kind: 'mutation' as const },
   authorityEffect: grantsReversedBy(reversedBySelf),
-  access: accessFor(APPROVAL_SETTINGS_SET_OPERATION, 'none'),
+  access: ownerOrLinkedAgentAccessFor(
+    APPROVAL_SETTINGS_SET_OPERATION,
+    APPROVALS_SET_SETTINGS_SCOPE,
+  ),
   lifecycle: immediateLifecycle('not-applicable'),
 };
 
@@ -1006,7 +1033,7 @@ export const cardApprovalCapReadContract = {
   resultOutcomes: outcomesByKind({ cap: 'succeeded' as const }),
   stateEffect: { kind: 'read' as const },
   authorityEffect: { kind: 'neither' as const },
-  access: accessFor(CARD_APPROVAL_CAP_READ_OPERATION, 'none'),
+  access: verifiedAccessFor(CARD_APPROVAL_CAP_READ_OPERATION, [APPROVALS_SET_CARD_CAP_SCOPE]),
   lifecycle: immediateLifecycle('not-applicable'),
 };
 
@@ -1029,7 +1056,10 @@ export const cardApprovalCapSetContract = {
   }),
   stateEffect: { kind: 'mutation' as const },
   authorityEffect: grantsReversedBy(reversedBySelf),
-  access: accessFor(CARD_APPROVAL_CAP_SET_OPERATION, 'none'),
+  access: ownerOrLinkedAgentAccessFor(
+    CARD_APPROVAL_CAP_SET_OPERATION,
+    APPROVALS_SET_CARD_CAP_SCOPE,
+  ),
   lifecycle: immediateLifecycle('not-applicable'),
 };
 
@@ -1044,7 +1074,9 @@ export const agentCardApprovalsListContract = {
   resultOutcomes: outcomesByKind({ listed: 'succeeded' as const }),
   stateEffect: { kind: 'read' as const },
   authorityEffect: { kind: 'neither' as const },
-  access: accessFor(AGENT_CARD_APPROVALS_LIST_OPERATION, 'none'),
+  access: verifiedAccessFor(AGENT_CARD_APPROVALS_LIST_OPERATION, [
+    APPROVALS_SET_AGENT_CARD_APPROVALS_SCOPE,
+  ]),
   lifecycle: immediateLifecycle('not-applicable'),
 };
 
@@ -1067,7 +1099,16 @@ export const agentCardApprovalsSetContract = {
   }),
   stateEffect: { kind: 'mutation' as const },
   authorityEffect: grantsReversedBy(reversedBySelf),
-  access: accessFor(AGENT_CARD_APPROVALS_SET_OPERATION, 'none'),
+  access: {
+    ...ownerOrLinkedAgentAccessFor(
+      AGENT_CARD_APPROVALS_SET_OPERATION,
+      APPROVALS_SET_AGENT_CARD_APPROVALS_SCOPE,
+    ),
+    ownerDecisionThrough: {
+      association: 'unrestricted' as const,
+      ownerConfirms: 'when-input-credential-is-the-caller' as const,
+    },
+  },
   lifecycle: immediateLifecycle('not-applicable'),
 };
 
@@ -1715,7 +1756,10 @@ const configureSelfStopWith = async (
   const result = await Effect.runPromise(
     dependencies.configureSelfStop({
       ...change,
-      humanId: humanCallerId(context),
+      humanId:
+        change.enabled && change.grant.principal.kind === 'non-human-credential'
+          ? humanId(grantDeciderId(change.grant))
+          : humanCallerId(context),
       principalKind: input.principalKind,
       principalId: input.principalId,
       expectedVersion: input.expectedVersion,
@@ -1852,11 +1896,11 @@ export const createFinancialAuthorityOperations = (
   }),
   defineOperation({
     contract: approvalSettingsSetContract,
-    handler: async (input, context, grant) => {
+    handler: async (input, _context, grant) => {
       const result = await Effect.runPromise(
         dependencies.setApprovalSetting({
           grant: requireGrantEvidence(grant),
-          humanId: humanCallerId(context),
+          humanId: humanId(grantDeciderId(requireGrantEvidence(grant))),
           settingKey: input.settingKey,
           value: input.value,
           expectedVersion: input.expectedVersion,
@@ -1939,18 +1983,18 @@ export const createFinancialAuthorityOperations = (
   defineOperation({
     contract: cardApprovalCapReadContract,
     handler: async (_input, context) => {
-      humanCallerId(context);
+      verifiedCaller(context);
       const setting = await Effect.runPromise(dependencies.readCardApprovalCap());
       return { kind: 'cap' as const, setting };
     },
   }),
   defineOperation({
     contract: cardApprovalCapSetContract,
-    handler: async (input, context, grant) => {
+    handler: async (input, _context, grant) => {
       const result = await Effect.runPromise(
         dependencies.setCardApprovalCap({
           grant: requireGrantEvidence(grant),
-          humanId: humanCallerId(context),
+          humanId: humanId(grantDeciderId(requireGrantEvidence(grant))),
           cap: input.cap,
           expectedVersion: input.expectedVersion,
         }),
@@ -1961,7 +2005,7 @@ export const createFinancialAuthorityOperations = (
   defineOperation({
     contract: agentCardApprovalsListContract,
     handler: async (input, context) => {
-      humanCallerId(context);
+      verifiedCaller(context);
       const result = await Effect.runPromise(dependencies.listAgentCardApprovals(input));
       const entryView = (agent: AgentCardApprovalsEntry) => ({
         credentialId: agent.credentialId,
@@ -1979,11 +2023,11 @@ export const createFinancialAuthorityOperations = (
   }),
   defineOperation({
     contract: agentCardApprovalsSetContract,
-    handler: async (input, context, grant) => {
+    handler: async (input, _context, grant) => {
       const result = await Effect.runPromise(
         dependencies.setAgentCardApprovals({
           grant: requireGrantEvidence(grant),
-          humanId: humanCallerId(context),
+          humanId: humanId(grantDeciderId(requireGrantEvidence(grant))),
           credentialId: input.credentialId,
           request: input.approvals,
           expectedVersion: input.expectedVersion,

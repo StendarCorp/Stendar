@@ -42,6 +42,40 @@ const lastEcho = `${offerPrompt}${confirmationPhrase}`;
 const fitsWith = (rows: readonly TermsText[], prompt: string, screen: TerminalScreen): boolean =>
   fitsLaidOut([...rows, '', prompt], screen);
 
+const askedNote = {
+  never: literal(''),
+  always: literal(', and asks you each time'),
+  'when-input-credential-is-the-caller': literal(', and asks you when it is about this agent'),
+} as const;
+
+const decisionRows = (terms: UnrestrictedAssociationTerms): readonly TermsText[] => {
+  if (terms.revision === 1) {
+    return [
+      literal('It cannot change who owns this installation or make owner decisions for you.'),
+    ];
+  }
+  if (terms.ownerDecisions.length === 0) {
+    return [
+      literal(
+        'It could make no owner decisions for you: its credential holds none of the scopes they need.',
+      ),
+      literal('It cannot change who owns this installation.'),
+    ];
+  }
+  return [
+    joined(
+      literal('The agent could make owner decisions for you in '),
+      counted(terms.ownerDecisions.length, 'operation'),
+      literal(':'),
+    ),
+    ...terms.ownerDecisions.map((decision) =>
+      joined(literal('  '), token(decision.operationId), askedNote[decision.ownerConfirms]),
+    ),
+    literal('Each one is recorded as your decision, made through this association.'),
+    literal('It cannot change who owns this installation.'),
+  ];
+};
+
 const termsRows = (terms: UnrestrictedAssociationTerms): readonly TermsText[] => [
   literal('Unrestricted owner association'),
   joined(literal('Agent: '), token(terms.agentId)),
@@ -62,7 +96,7 @@ const termsRows = (terms: UnrestrictedAssociationTerms): readonly TermsText[] =>
     literal(':'),
   ),
   ...terms.ownerView.map((operation) => joined(literal('  '), token(operation))),
-  literal('It cannot change who owns this installation or make owner decisions for you.'),
+  ...decisionRows(terms),
 ];
 
 const offerScreens = (

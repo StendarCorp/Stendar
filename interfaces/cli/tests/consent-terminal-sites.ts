@@ -14,6 +14,7 @@ const recoveryChoice = 'Create recovery codes? [create/decline] ';
 const attendanceChoice = '[watched/unattended] (Enter for unattended) ';
 const settlementChoice = 'Settlement asset for USD markets (USD, USDC, or detect) [detect]: ';
 const offerAssociation = 'Offer this association to the agent? Type yes to continue: ';
+const confirmOwnerAsk = 'Run this as your own decision? Type yes to continue: ';
 const noExpiry =
   'This association never ends by itself. It lasts until you revoke it. Type no expiry to allow it: ';
 
@@ -210,6 +211,14 @@ export const consentTerminalSites: readonly ConsentSiteCase[] = [
     consented: ['identity.owner.association.offer.create'],
     shortTerminal: { rows: 2, columns: 40 },
     echoTerminal: { rows: 8, columns: 46 },
+  },
+  {
+    site: 'owner-confirmation-confirm',
+    row: 'A20',
+    answers: [{ after: confirmOwnerAsk, type: 'yes\r' }],
+    consented: ['identity.owner.confirmation.confirm'],
+    shortTerminal: { rows: 4, columns: 80 },
+    echoTerminal: { rows: 12, columns: 54 },
   },
   {
     site: 'proposal-review',

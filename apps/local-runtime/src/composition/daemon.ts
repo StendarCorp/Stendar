@@ -36,6 +36,7 @@ import {
   OperationReferenceSchema,
   TraceCorrelationSchema,
   type DisclosureDiagnostic,
+  type HumanSessionPrincipalContext,
   type OperationReference,
   type VerifiedPrincipalContext,
 } from '@stendar/control/contracts/domain-envelopes';
@@ -120,7 +121,6 @@ import { humanId } from '@stendar/control/identity';
 import { IDENTITY_PERSISTENCE_DEFINITIONS } from '@stendar/control/identity/assembly';
 import {
   OWNER_PERSISTENCE_DEFINITIONS,
-  decideAsOwner,
   ownerSelectionCandidacy,
   readOwnership,
   type Ownership,
@@ -130,9 +130,16 @@ import {
   type OwnerSelectionProofFiles,
 } from './owner-selection-proof.js';
 import { ASSOCIATION_OFFER_PERSISTENCE_DEFINITIONS } from '@stendar/control/identity/owner/association-offers';
+import { OWNER_CONFIRMATION_PERSISTENCE_DEFINITIONS } from '@stendar/control/identity/owner/confirmations';
 import { CREDENTIAL_ASSOCIATION_PERSISTENCE_DEFINITIONS } from '@stendar/control/identity/owner/credential-associations';
-import type { OwnerViewOperation } from '@stendar/control/identity/owner/credential-association-programs';
-import { createOwnerAssociationOperations } from '@stendar/control/identity/owner/operations';
+import type {
+  OwnerDecisionOperation,
+  OwnerViewOperation,
+} from '@stendar/control/identity/owner/credential-association-programs';
+import {
+  createOwnerAssociationOperations,
+  type OwnerConfirmedInvocation,
+} from '@stendar/control/identity/owner/operations';
 import { makeOwnerCredentialAssociations } from '@stendar/control/coordination/owner-credential-associations';
 import { makeUpgradeOwnerRecording } from '@stendar/control/coordination/owner-upgrade-record';
 import {
@@ -528,6 +535,7 @@ export const PRODUCTION_PERSISTENCE_DEFINITIONS = [
   ...OWNER_PERSISTENCE_DEFINITIONS,
   ...CREDENTIAL_ASSOCIATION_PERSISTENCE_DEFINITIONS,
   ...ASSOCIATION_OFFER_PERSISTENCE_DEFINITIONS,
+  ...OWNER_CONFIRMATION_PERSISTENCE_DEFINITIONS,
 ];
 
 type PersistenceDefinition =
@@ -1796,16 +1804,23 @@ export const productionDaemon = (
       }),
     ];
     let ownerViewOperations: readonly OwnerViewOperation[] = [];
+    let ownerDecisionOperations: readonly OwnerDecisionOperation[] = [];
     const ownerAssociations = makeOwnerCredentialAssociations({
       resource,
       access,
       clock: clocks.disclosed,
       ownerViewOperations: () => ownerViewOperations,
+      ownerDecisionOperations: () => ownerDecisionOperations,
     });
     const ownerAssociationOperation =
       <Input, Result>(program: (input: Input) => Effect.Effect<Result, unknown>) =>
       (input: Input) =>
         Effect.runPromise(program(input));
+    let invokeAsOwner = (_request: {
+      readonly authenticatedOwner: HumanSessionPrincipalContext;
+      readonly operationId: string;
+      readonly input: unknown;
+    }): Promise<OwnerConfirmedInvocation> => Promise.resolve({ kind: 'failed' });
     const candidates: readonly unknown[] = [
       ...registeredOperations(sessionsForAuthority.registry),
       ...createOwnerAssociationOperations({
@@ -1820,6 +1835,9 @@ export const productionDaemon = (
         withdrawOffer: ownerAssociationOperation(ownerAssociations.withdrawOffer),
         inspectOffer: ownerAssociationOperation(ownerAssociations.inspectOffer),
         acceptOffer: ownerAssociationOperation(ownerAssociations.acceptOffer),
+        listConfirmations: ownerAssociationOperation(ownerAssociations.listConfirmations),
+        settleConfirmation: ownerAssociationOperation(ownerAssociations.settleConfirmation),
+        invokeAsOwner: (request) => invokeAsOwner(request),
         now: () => Date.now(),
       }),
       ...registeredOperations(authorityComposition.registry),
@@ -1930,6 +1948,18 @@ export const productionDaemon = (
         operationId: definition.contract.operationId,
         requiredScopes: definition.contract.access.requiredScopes,
       }));
+    ownerDecisionOperations = registeredDefinitions.flatMap((definition) => {
+      const through = definition.contract.access.ownerDecisionThrough;
+      return through === undefined
+        ? []
+        : [
+            {
+              operationId: definition.contract.operationId,
+              requiredScopes: definition.contract.access.requiredScopes,
+              ownerConfirms: through.ownerConfirms ?? 'never',
+            },
+          ];
+    });
     const disclosureProfiles = Object.fromEntries(
       registry.snapshot.operations.flatMap((operation) => {
         const resolved = registry.resolve(operation.operationId);
@@ -1943,14 +1973,38 @@ export const productionDaemon = (
       registry,
       disclosureProfiles,
       capabilityActivations,
-      grantAuthorization: (request) =>
-        Effect.runPromise(
-          resource.read((context) =>
-            Effect.sync(() => decideAsOwner(context, { access, ...request })),
-          ),
-        ),
+      grantAuthorization: ownerAssociations.decideGrant,
       ownerRepresentation: ownerAssociations.representation,
     });
+    invokeAsOwner = async (request) => {
+      const published = registry.describe(request.operationId);
+      if (published === undefined) return { kind: 'rejected', code: 'OPERATION_UNAVAILABLE' };
+      const dispatched = await runWithDaemonLogging(
+        dispatcher.dispatch({
+          principal: request.authenticatedOwner,
+          operation: operationReference(published),
+          input: request.input,
+          trace: traceFor(undefined),
+        }),
+      );
+      if (dispatched.kind === 'invocation-rejected') {
+        return { kind: 'rejected', code: dispatched.code };
+      }
+      if (dispatched.kind !== 'normalized-result') return { kind: 'failed' };
+      const outcome = dispatcher.invocationOutcome(request.operationId, dispatched.output);
+      if (outcome.kind !== 'succeeded') return { kind: 'refused', code: outcome.code };
+      const output = dispatched.output;
+      return {
+        kind: 'succeeded',
+        resultKind:
+          typeof output === 'object' &&
+          output !== null &&
+          'kind' in output &&
+          typeof output.kind === 'string'
+            ? output.kind
+            : null,
+      };
+    };
     const { executionGeneration } = activated;
     if (executionGeneration === null) {
       return yield* Effect.fail(

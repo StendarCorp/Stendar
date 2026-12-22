@@ -76,7 +76,12 @@ const human = HumanSessionPrincipalContextSchema.parse({
   authenticatedAt: iso(financialStart),
   authorityEpoch: 1,
   workspaceId: 'default',
-  scopes: ['standing-authorizations:read'],
+  scopes: [
+    'standing-authorizations:read',
+    'emergency:request-resume',
+    'emergency:enable-self-stop',
+    'approvals:set-settings',
+  ],
 });
 
 const selfScope = (principalId: string) => ({
@@ -317,20 +322,23 @@ const makeTimeUncertain = async (financial: FinancialHarness) => {
 
 afterEach(removeFinancialDatabases);
 
-const humanOnlyCalls = [
+const ownerDecidedCalls = [
   ['authority.emergency.resume', stopRequest(globalScope, 'agent-resume')],
   [
     'authority.emergency.self-stop.enable',
-    { principalKind: 'agent', principalId: 'agent-1', expectedVersion: 0 },
-  ],
-  [
-    'authority.emergency.self-stop.disable',
     { principalKind: 'agent', principalId: 'agent-1', expectedVersion: 0 },
   ],
   ['authority.approval-settings.read', {}],
   [
     'authority.approval-settings.set',
     { settingKey: 'global', value: { kind: 'no_expiry' }, expectedVersion: 0 },
+  ],
+] as const;
+
+const humanOnlyCalls = [
+  [
+    'authority.emergency.self-stop.disable',
+    { principalKind: 'agent', principalId: 'agent-1', expectedVersion: 0 },
   ],
   ['authority.standing-authorization.revoke', { id: `sta_${'0'.repeat(32)}`, expectedVersion: 1 }],
   ['authority.emergency.grant.revoke', { capability: 'resume', scope: globalScope }],
@@ -349,6 +357,31 @@ describe('financial authority operations over the coordination programs and SQLi
           availability: 'available',
         });
       }
+    });
+  });
+
+  it('shows each operation the owner decides through a linked agent as limited to an agent without its scope, refuses its call for the missing scope, and changes nothing', async () => {
+    await withOperations(async ({ describe: describeFor, dispatch, financial }) => {
+      const before = await financial.query(
+        'SELECT (SELECT count(*) FROM stendar_authority_emergency_restrictions) AS restrictions, (SELECT count(*) FROM stendar_audit_records) AS audits',
+      );
+      for (const [operationId, input] of ownerDecidedCalls) {
+        expect(describeFor(agent, operationId), operationId).toMatchObject({
+          availability: 'limited',
+        });
+        expect(await dispatch(agent, operationId, input), operationId).toMatchObject({
+          kind: 'invocation-rejected',
+          code: 'MISSING_SCOPE',
+        });
+        expect(describeFor(human, operationId), operationId).toMatchObject({
+          availability: 'available',
+        });
+      }
+      expect(
+        await financial.query(
+          'SELECT (SELECT count(*) FROM stendar_authority_emergency_restrictions) AS restrictions, (SELECT count(*) FROM stendar_audit_records) AS audits',
+        ),
+      ).toEqual(before);
     });
   });
 
@@ -1267,14 +1300,6 @@ describe('financial authority operations over the coordination programs and SQLi
         expect(resumed).not.toMatchObject({
           restrictionId: (stopped as { restrictionId: string }).restrictionId,
         });
-      });
-    });
-
-    it('hides resume from an agent so its call is indistinguishable from an unknown operation', async () => {
-      await withOperations(async ({ dispatch }) => {
-        expect(
-          await dispatch(agent, 'authority.emergency.resume', stopRequest(globalScope, 'resume-1')),
-        ).toMatchObject({ kind: 'invocation-rejected', code: 'OPERATION_UNKNOWN' });
       });
     });
 

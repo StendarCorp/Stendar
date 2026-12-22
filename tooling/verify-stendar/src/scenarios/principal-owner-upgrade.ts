@@ -6,6 +6,7 @@ import { canonicalJsonSha256 } from '@stendar/control/contracts';
 import { OWNER_PERSISTENCE_DEFINITIONS } from '@stendar/control/identity/owner/assembly';
 import { ASSOCIATION_OFFER_PERSISTENCE_DEFINITIONS } from '@stendar/control/identity/owner/association-offers';
 import { CREDENTIAL_ASSOCIATION_PERSISTENCE_DEFINITIONS } from '@stendar/control/identity/owner/credential-associations';
+import { OWNER_CONFIRMATION_PERSISTENCE_DEFINITIONS } from '@stendar/control/identity/owner/confirmations';
 import { z } from 'zod';
 
 import { delay } from '../bounded-io.js';
@@ -77,9 +78,15 @@ const ownerAndLaterUnits = [
   ...OWNER_PERSISTENCE_DEFINITIONS,
   ...CREDENTIAL_ASSOCIATION_PERSISTENCE_DEFINITIONS,
   ...ASSOCIATION_OFFER_PERSISTENCE_DEFINITIONS,
+  ...OWNER_CONFIRMATION_PERSISTENCE_DEFINITIONS,
 ] as const;
 
 const ownerSchemaObjects = [
+  ['INDEX', 'stendar_identity_owner_confirmations_owner_order'],
+  ['TRIGGER', 'stendar_identity_owner_confirmations_kept'],
+  ['TRIGGER', 'stendar_identity_owner_confirmations_settles_once'],
+  ['TRIGGER', 'stendar_identity_owner_confirmations_pending_insert'],
+  ['TABLE', 'stendar_identity_owner_confirmations'],
   ['TRIGGER', 'stendar_identity_owner_association_offers_ends_before_association'],
   ['TRIGGER', 'stendar_identity_owner_association_offers_kept'],
   ['TRIGGER', 'stendar_identity_owner_association_offers_settles_once'],

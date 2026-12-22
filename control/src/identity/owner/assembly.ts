@@ -1,13 +1,22 @@
 import { randomBytes } from 'node:crypto';
 import { sqlList } from '../../contracts/persistence-checks.js';
+import type { AuditRecordInput } from '../../audit/index.js';
 import type {
   HumanSessionPrincipalContext,
+  NonHumanCredentialPrincipalContext,
   VerifiedPrincipalContext,
 } from '../../contracts/domain-envelopes.js';
 import type { OperationGrantEvidence } from '../../contracts/operation-contract.js';
 import type { TransactionContext } from '../../resources/index.js';
 import type { IdentityPersistenceAccess } from '../assembly.js';
 import { DEFAULT_WORKSPACE_ID, humanId, type HumanId } from '../index.js';
+import {
+  AGENT_CREDENTIAL_KIND,
+  CREDENTIAL_ASSOCIATION_FACT_ID,
+  auditId,
+  readAssociatedCredential,
+  readLiveCredentialAssociation,
+} from './credential-associations.js';
 
 export const OWNER_FACT_ID = 'identity.owner' as const;
 export const OWNER_ESTABLISHED_EVENT_TYPE = 'identity.owner.established' as const;
@@ -233,6 +242,10 @@ export interface OwnerDecision {
   readonly associationId: string;
   readonly operationId: string;
   readonly inputDigest: string;
+  readonly credentialAssociation: {
+    readonly associationId: string;
+    readonly credentialId: string;
+  } | null;
 }
 
 const mintOwnerDecision = (
@@ -245,28 +258,151 @@ export type OwnerDecisionRefusal =
   | 'ownership-unresolved'
   | 'not-the-owner'
   | 'authority-stale'
-  | 'credential-not-associated';
+  | 'credential-not-associated'
+  | 'decided-only-by-the-owner'
+  | 'owner-confirms-each-time'
+  | 'no-unrestricted-association'
+  | 'scope-not-held'
+  | 'clock-uncertain';
+
+export interface OwnerConfirmsEachTime {
+  readonly kind: 'owner-confirms';
+  readonly ownerId: HumanId;
+  readonly operationId: string;
+  readonly inputDigest: string;
+  readonly credentialAssociation: { readonly associationId: string; readonly credentialId: string };
+}
 
 export type OwnerDecisionResult =
   | OwnerDecision
   | { readonly kind: 'refused'; readonly reason: OwnerDecisionRefusal };
+
+export type OwnerDecisionOrConfirmation = OwnerDecisionResult | OwnerConfirmsEachTime;
 
 const sessionCredentialKind = (
   principal: HumanSessionPrincipalContext,
 ): OwnerCredentialKind | null =>
   principal.authenticator.methodClass === 'secret-knowledge' ? 'passphrase' : null;
 
+const decideThroughAssociation = (
+  context: TransactionContext,
+  input: {
+    readonly access: IdentityPersistenceAccess;
+    readonly principal: NonHumanCredentialPrincipalContext;
+    readonly ownerId: HumanId;
+    readonly ownerAssociationId: string;
+    readonly operationId: string;
+    readonly inputDigest: string;
+    readonly requiredScopes: readonly string[];
+    readonly ownerConfirms: boolean;
+    readonly nowMilliseconds: number | null;
+  },
+): OwnerDecisionOrConfirmation => {
+  const refused = (reason: OwnerDecisionRefusal) => ({ kind: 'refused' as const, reason });
+  if (input.principal.principalKind !== 'agent') return refused('no-unrestricted-association');
+  if (input.nowMilliseconds === null) return refused('clock-uncertain');
+  const now = input.nowMilliseconds;
+  const association = readLiveCredentialAssociation(context, {
+    access: input.access,
+    credentialKind: AGENT_CREDENTIAL_KIND,
+    credentialRef: input.principal.credentialId,
+  });
+  if (
+    association === null ||
+    association.access !== 'unrestricted' ||
+    association.principalId !== String(input.ownerId) ||
+    (association.expiresAt !== null && Date.parse(association.expiresAt) <= now)
+  ) {
+    return refused('no-unrestricted-association');
+  }
+  const credential = readAssociatedCredential(context, input.access, input.principal.credentialId);
+  if (
+    credential === null ||
+    credential.principalKind !== 'agent' ||
+    credential.revoked ||
+    credential.revocationVersion !== input.principal.revocationVersion ||
+    Date.parse(credential.expiresAt) <= now
+  ) {
+    return refused('no-unrestricted-association');
+  }
+  const held = (scopes: readonly string[]) =>
+    input.requiredScopes.every((scope) => scopes.includes(scope));
+  if (!held(credential.scopes) || !held(input.principal.scopes)) return refused('scope-not-held');
+  const credentialAssociation = { associationId: association.id, credentialId: credential.id };
+  if (input.ownerConfirms) {
+    return {
+      kind: 'owner-confirms',
+      ownerId: input.ownerId,
+      operationId: input.operationId,
+      inputDigest: input.inputDigest,
+      credentialAssociation,
+    };
+  }
+  return mintOwnerDecision({
+    kind: 'owner-decision',
+    ownerId: input.ownerId,
+    associationId: input.ownerAssociationId,
+    operationId: input.operationId,
+    inputDigest: input.inputDigest,
+    credentialAssociation,
+  });
+};
+
+type OwnerDecisionRequest = {
+  readonly access: IdentityPersistenceAccess;
+  readonly principal: VerifiedPrincipalContext;
+  readonly operationId: string;
+  readonly inputDigest: string;
+  readonly throughAssociation?: {
+    readonly requiredScopes: readonly string[];
+    readonly ownerConfirms: boolean;
+  };
+  readonly nowMilliseconds?: number | null;
+};
+
 export const decideAsOwner = (
+  context: TransactionContext,
+  input: OwnerDecisionRequest,
+): OwnerDecisionResult => {
+  const decided = decideOrAskOwner(context, input);
+  return decided.kind === 'owner-confirms'
+    ? { kind: 'refused', reason: 'owner-confirms-each-time' }
+    : decided;
+};
+
+export const decideOrAskOwner = (
   context: TransactionContext,
   input: {
     readonly access: IdentityPersistenceAccess;
     readonly principal: VerifiedPrincipalContext;
     readonly operationId: string;
     readonly inputDigest: string;
+    readonly throughAssociation?: {
+      readonly requiredScopes: readonly string[];
+      readonly ownerConfirms: boolean;
+    };
+    readonly nowMilliseconds?: number | null;
   },
-): OwnerDecisionResult => {
+): OwnerDecisionOrConfirmation => {
   const refused = (reason: OwnerDecisionRefusal) => ({ kind: 'refused' as const, reason });
   const principal = input.principal;
+  if (principal.kind === 'non-human-credential') {
+    if (input.throughAssociation === undefined) return refused('decided-only-by-the-owner');
+    const ownership = readOwnership(context, input.access);
+    if (ownership.kind === 'not-enrolled') return refused('not-enrolled');
+    if (ownership.kind === 'unresolved') return refused('ownership-unresolved');
+    return decideThroughAssociation(context, {
+      access: input.access,
+      principal,
+      ownerId: ownership.ownerId,
+      ownerAssociationId: ownership.association.id,
+      operationId: input.operationId,
+      inputDigest: input.inputDigest,
+      requiredScopes: input.throughAssociation.requiredScopes,
+      ownerConfirms: input.throughAssociation.ownerConfirms,
+      nowMilliseconds: input.nowMilliseconds ?? null,
+    });
+  }
   if (principal.kind !== 'human-session') return refused('not-a-member-session');
   const ownership = readOwnership(context, input.access);
   if (ownership.kind === 'not-enrolled') return refused('not-enrolled');
@@ -289,6 +425,7 @@ export const decideAsOwner = (
     associationId: ownership.association.id,
     operationId: input.operationId,
     inputDigest: input.inputDigest,
+    credentialAssociation: null,
   });
 };
 
@@ -301,11 +438,18 @@ export class OwnerGrantWithdrawn extends Error {
   }
 }
 
+export const OWNER_DECIDED_THROUGH_ASSOCIATION_EVENT_TYPE =
+  'identity.owner.association.decided' as const;
+
 export const confirmGrantInTransaction = (
   context: TransactionContext,
   input: {
     readonly access: IdentityPersistenceAccess;
     readonly grant: OperationGrantEvidence;
+    readonly throughAssociation?: {
+      readonly appendAudit: (context: TransactionContext, record: AuditRecordInput) => void;
+      readonly now: { readonly milliseconds: number; readonly recordedAt: string } | null;
+    };
   },
 ): OwnerDecision => {
   const decision = decideAsOwner(context, {
@@ -313,7 +457,42 @@ export const confirmGrantInTransaction = (
     principal: input.grant.principal,
     operationId: input.grant.operationId,
     inputDigest: input.grant.inputDigest,
+    ...(input.grant.throughAssociation === undefined || input.throughAssociation === undefined
+      ? {}
+      : {
+          throughAssociation: input.grant.throughAssociation,
+          nowMilliseconds: input.throughAssociation.now?.milliseconds ?? null,
+        }),
   });
   if (decision.kind === 'refused') throw new OwnerGrantWithdrawn(decision.reason);
+  if (
+    input.grant.decidedForOwnerId !== undefined &&
+    input.grant.decidedForOwnerId !== String(decision.ownerId)
+  ) {
+    throw new OwnerGrantWithdrawn('not-the-owner');
+  }
+  if (decision.credentialAssociation !== null) {
+    const recorded = input.throughAssociation;
+    if (recorded === undefined || recorded.now === null) {
+      throw new OwnerGrantWithdrawn('clock-uncertain');
+    }
+    recorded.appendAudit(context, {
+      id: auditId(),
+      recordedAt: recorded.now.recordedAt,
+      scope: 'default',
+      eventType: OWNER_DECIDED_THROUGH_ASSOCIATION_EVENT_TYPE,
+      actorId: decision.credentialAssociation.associationId,
+      subjectCredentialIds: [decision.credentialAssociation.credentialId],
+      evidence: {
+        fact: CREDENTIAL_ASSOCIATION_FACT_ID,
+        associationId: decision.credentialAssociation.associationId,
+        credentialId: decision.credentialAssociation.credentialId,
+        ownerId: String(decision.ownerId),
+        operationId: decision.operationId,
+        inputDigest: decision.inputDigest,
+        representing: 'owner',
+      },
+    });
+  }
   return decision;
 };

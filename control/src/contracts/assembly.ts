@@ -199,6 +199,7 @@ type OperationRegistryRule =
   | 'owner-conflict'
   | 'owner-decision-requires-human-session'
   | 'owner-view-requires-scoped-agent-read'
+  | 'owner-decision-through-association-invalid'
   | 'presence-requires-human-audience'
   | 'read-must-be-immediate'
   | 'read-must-declare-neither'
@@ -629,6 +630,21 @@ const validateCombination = (contract: OperationContract): void => {
     );
   }
   if (
+    contract.access.ownerDecisionThrough !== undefined &&
+    (contract.authorityEffect.kind !== 'grants' ||
+      contract.access.presence !== 'none' ||
+      contract.access.audience !== 'any' ||
+      contract.access.principalClass !== 'verified' ||
+      contract.access.requiredScopes.length !== 1 ||
+      contract.access.ownerView !== undefined)
+  ) {
+    registryError(
+      contract.operationId,
+      'owner-decision-through-association-invalid',
+      'an owner decision through an unrestricted association is declared only on a grant that needs no fresh presence and that both the owner and an agent can call',
+    );
+  }
+  if (
     contract.access.ownerDecision === 'required' &&
     (contract.access.audience !== 'human' || contract.access.principalClass !== 'human-session')
   ) {
@@ -703,8 +719,12 @@ const AUTHORITY_EFFECT_RULES: readonly {
   },
   {
     rule: 'grant-requires-human-audience',
-    message: 'only a human-audience operation may declare the authority effect grants',
-    breaks: (contract, authority) => authority === 'grants' && contract.access.audience !== 'human',
+    message:
+      'only a human-audience operation, or one the owner decides through a linked agent, may declare the authority effect grants',
+    breaks: (contract, authority) =>
+      authority === 'grants' &&
+      contract.access.audience !== 'human' &&
+      contract.access.ownerDecisionThrough === undefined,
   },
 ];
 
@@ -903,6 +923,7 @@ const reject = (input: {
   readonly path: readonly (string | number)[];
   readonly message: string;
   readonly currentContract?: OperationReference;
+  readonly inspect?: { readonly recordType: string; readonly recordId: string };
 }): InvocationDispatchResult =>
   InvocationRejectedSchema.parse({
     revision: 'invocation-rejected.v1',
@@ -919,8 +940,8 @@ const reject = (input: {
       },
     ],
     currentContract: input.currentContract,
-    nextActions:
-      input.currentContract === undefined
+    nextActions: [
+      ...(input.currentContract === undefined
         ? []
         : [
             {
@@ -928,7 +949,22 @@ const reject = (input: {
               kind: 'refresh-contract',
               operation: input.currentContract,
             },
-          ],
+          ]),
+      ...(input.inspect === undefined
+        ? []
+        : [
+            {
+              revision: 'safe-next-action.v1',
+              kind: 'inspect-record',
+              record: {
+                revision: 'durable-record-reference.v1',
+                kind: 'durable-record-reference',
+                recordType: input.inspect.recordType,
+                recordId: input.inspect.recordId,
+              },
+            },
+          ]),
+    ],
     trace: input.trace,
   });
 
@@ -1023,15 +1059,30 @@ const asVersion = (value: number | RecordVersion): RecordVersion =>
       }
     : value;
 
-export type GrantAuthorization = (request: {
-  readonly principal: VerifiedPrincipalContext;
-  readonly operationId: string;
-  readonly inputDigest: string;
-}) => Promise<
+export type GrantAuthorization = (
+  request: {
+    readonly principal: VerifiedPrincipalContext;
+    readonly operationId: string;
+    readonly inputDigest: string;
+    readonly throughAssociation?: {
+      readonly requiredScopes: readonly string[];
+      readonly ownerConfirms: boolean;
+    };
+  },
+  invocation?: { readonly input: unknown },
+) => Promise<
   | {
       readonly kind: 'owner-decision';
       readonly operationId: string;
       readonly inputDigest: string;
+      readonly ownerId?: string;
+    }
+  | {
+      readonly kind: 'owner-confirmation-requested';
+      readonly operationId: string;
+      readonly inputDigest: string;
+      readonly record: { readonly recordType: string; readonly recordId: string };
+      readonly expiresAt: string;
     }
   | { readonly kind: 'refused'; readonly reason: string }
 >;
@@ -1051,6 +1102,19 @@ const withoutRepresentation = (principal: VerifiedPrincipalContext): VerifiedPri
   const { representing: _ignored, ...own } = principal;
   return own;
 };
+
+const ownerConfirms = (
+  rule: 'always' | 'when-input-credential-is-the-caller' | undefined,
+  input: unknown,
+  principal: VerifiedPrincipalContext,
+): boolean =>
+  principal.kind === 'non-human-credential' &&
+  (rule === 'always' ||
+    (rule === 'when-input-credential-is-the-caller' &&
+      typeof input === 'object' &&
+      input !== null &&
+      'credentialId' in input &&
+      input.credentialId === principal.credentialId));
 
 const refuseEveryGrant: GrantAuthorization = () =>
   Promise.resolve({ kind: 'refused', reason: 'no-owner-decision' });
@@ -1220,16 +1284,32 @@ export const makeOperationDispatcher = (input: {
     const ownerRefusal = async (evidence: GrantEvidence) => {
       let authorized: Awaited<ReturnType<GrantAuthorization>>;
       try {
-        authorized = await (input.grantAuthorization ?? refuseEveryGrant)(evidence);
+        authorized = await (input.grantAuthorization ?? refuseEveryGrant)(evidence, {
+          input: inputSnapshot,
+        });
       } catch {
         authorized = { kind: 'refused', reason: 'owner-decision-unavailable' };
       }
       if (
-        authorized.kind === 'owner-decision' &&
+        authorized.kind === 'owner-confirmation-requested' &&
         authorized.operationId === evidence.operationId &&
         authorized.inputDigest === evidence.inputDigest
       ) {
-        return undefined;
+        return reject({
+          trace: request.trace,
+          code: 'OWNER_CONFIRMATION_REQUIRED',
+          path: ['operation'],
+          message: `the installation owner confirms this each time: ask ${authorized.record.recordId} waits for their answer until ${authorized.expiresAt}, and nothing changes unless they confirm it`,
+          inspect: authorized.record,
+        });
+      }
+      if (
+        authorized.kind === 'owner-decision' &&
+        authorized.operationId === evidence.operationId &&
+        authorized.inputDigest === evidence.inputDigest &&
+        (evidence.principal.kind !== 'non-human-credential' || authorized.ownerId !== undefined)
+      ) {
+        return authorized.ownerId;
       }
       return reject({
         trace: request.trace,
@@ -1250,9 +1330,24 @@ export const makeOperationDispatcher = (input: {
         principal: request.principal,
         operationId: definition.contract.operationId,
         inputDigest: canonicalJsonSha256(inputSnapshot),
+        ...(definition.contract.access.ownerDecisionThrough === undefined
+          ? {}
+          : {
+              throughAssociation: Object.freeze({
+                requiredScopes: Object.freeze([...definition.contract.access.requiredScopes]),
+                ownerConfirms: ownerConfirms(
+                  definition.contract.access.ownerDecisionThrough.ownerConfirms,
+                  inputSnapshot,
+                  request.principal,
+                ),
+              }),
+            }),
       });
-      const refused = await ownerRefusal(grant);
-      if (refused !== undefined) return refused;
+      const admitted = await ownerRefusal(grant);
+      if (typeof admitted === 'object') return admitted;
+      if (grant.principal.kind === 'non-human-credential' && admitted !== undefined) {
+        grant = Object.freeze({ ...grant, decidedForOwnerId: admitted });
+      }
     }
     let principal = withoutRepresentation(request.principal);
     if (
@@ -1288,7 +1383,7 @@ export const makeOperationDispatcher = (input: {
     } catch (thrown) {
       if (grant !== undefined) {
         const withdrawn = await ownerRefusal(grant);
-        if (withdrawn !== undefined) return withdrawn;
+        if (typeof withdrawn === 'object') return withdrawn;
       }
       return disclosureFailure({
         request,

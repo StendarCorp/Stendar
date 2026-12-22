@@ -94,6 +94,10 @@
       "types": "./dist/identity/owner/association-offers.d.ts",
       "import": "./dist/identity/owner/association-offers.js"
     },
+    "./identity/owner/confirmations": {
+      "types": "./dist/identity/owner/confirmations.d.ts",
+      "import": "./dist/identity/owner/confirmations.js"
+    },
     "./identity/owner/credential-association-programs": {
       "types": "./dist/identity/owner/credential-association-programs.d.ts",
       "import": "./dist/identity/owner/credential-association-programs.js"

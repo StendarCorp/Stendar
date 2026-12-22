@@ -455,6 +455,7 @@ export type LostAnswerAdvice =
   | { readonly kind: 'unnamed-state' }
   | { readonly kind: 'revoke-if-listed'; readonly credentialId: string }
   | { readonly kind: 'association-offer'; readonly credentialId: string }
+  | { readonly kind: 'owner-confirmation'; readonly confirmationId: string }
   | { readonly kind: 'issued-credential'; readonly credentialId: string }
   | {
       readonly kind: 'agent-credential';
@@ -564,7 +565,9 @@ const adviceSteps = (advice: LostAnswerAdvice): string => {
     case 'revoke-if-listed':
       return `If stendar credential list still lists ${advice.credentialId}, revoke it with: stendar credential revoke ${posixWord(advice.credentialId)}.`;
     case 'association-offer':
-      return `It may have made an offer that still waits, or one that the agent has already accepted, so check both. An offer that still waits shows in: stendar owner associations offers list --credential ${posixWord(advice.credentialId)}. End it with: stendar owner associations offers withdraw --offer <offer-id>. An accepted offer shows as an unrestricted association with credentialId ${advice.credentialId} in: stendar owner associations list. End it with: stendar owner associations revoke --association <association-id>. ${notShownYet('offer', 'offer')}`;
+      return `It may have made an offer that still waits, or one that the agent has already accepted, so check both. An offer that still waits shows in: stendar owner associations offers list --credential ${posixWord(advice.credentialId)}. End it with: stendar owner associations offers withdraw --offer <offer-id>. An accepted offer shows in: stendar owner associations list, as the association with credentialId ${advice.credentialId}, access unrestricted and state active. That list comes a page at a time, oldest first: while a page has a nextCursor, read the next one with: stendar owner associations list --cursor <cursor>. End it with: stendar owner associations revoke --association <association-id>. ${notShownYet('offer', 'offer')}`;
+    case 'owner-confirmation':
+      return `It may have confirmed ask ${advice.confirmationId} and run the change it asked for. An ask is confirmed at most once. Check with: stendar owner confirmations list. If ask ${advice.confirmationId} still shows there, it was not confirmed and still waits for your answer. If it no longer shows, it was confirmed, declined or ended: check the state the change touches, such as stendar emergency list for an emergency resume or stendar credential list for card approvals.`;
     case 'issued-credential':
       return `This command was issued credential ${advice.credentialId}, and it may have stopped before it delivered that credential's secret, which cannot be shown again. If the secret is not where this command delivers it, revoke the credential with: stendar credential revoke ${posixWord(advice.credentialId)}.`;
     case 'agent-credential':

@@ -80,6 +80,7 @@ const consentSites = [
   'coinbase-settlement',
   'owner-association-offer',
   'owner-association-no-expiry',
+  'owner-confirmation-confirm',
 ] as const;
 
 type ConsentSite = (typeof consentSites)[number];
@@ -305,7 +306,7 @@ let routed = false;
 
 const offerDigest = 'd'.repeat(64);
 const offerTerms = {
-  revision: 1,
+  revision: 2,
   ownerId: 'human-1',
   ownerAuthorityEpoch: 1,
   credentialId: issuedCredentialId,
@@ -315,6 +316,27 @@ const offerTerms = {
   access: 'unrestricted',
   expiresAt: site === 'owner-association-no-expiry' ? null : '2027-01-20T00:00:00.000Z',
   ownerView: ['action.list', 'audit.read'],
+  ownerDecisions: [
+    { operationId: 'action.restart-hold.clear', ownerConfirms: 'never' },
+    { operationId: 'authority.emergency.resume', ownerConfirms: 'always' },
+  ],
+};
+
+const waitingOwnerAsk = {
+  confirmationId: `oco_${'8'.repeat(32)}`,
+  operationId: 'authority.emergency.resume',
+  inputJson: JSON.stringify({
+    idempotencyKey: 'resume-1',
+    callerRequestId: 'caller-1',
+    scope: { kind: 'global' },
+  }),
+  inputDigest: '9'.repeat(64),
+  credentialId: issuedCredentialId,
+  associationId: `cra_${'6'.repeat(32)}`,
+  createdAt: '2026-12-21T00:00:00.000Z',
+  expiresAt: '2026-12-21T00:10:00.000Z',
+  state: 'pending',
+  resolvedAt: null,
 };
 
 const answers = (operationId: string, input: unknown): unknown => {
@@ -452,6 +474,18 @@ const answers = (operationId: string, input: unknown): unknown => {
       return {
         kind: 'accepted',
         claim: { claimId: enrollmentClaimId, requestId: enrollmentRequestId },
+      };
+    case 'identity.owner.confirmations.list':
+      return { kind: 'listed', confirmations: [waitingOwnerAsk], more: false };
+    case 'identity.owner.confirmation.confirm':
+      return {
+        kind: 'confirmed',
+        confirmation: {
+          ...waitingOwnerAsk,
+          state: 'confirmed',
+          resolvedAt: '2026-12-21T00:01:00.000Z',
+        },
+        invocation: { kind: 'succeeded', resultKind: 'resumed' },
       };
     case 'identity.owner.association.offer.preview':
       return {
@@ -750,6 +784,7 @@ const attendanceAsked = async (): Promise<number> => {
           name,
           scopes: agentClientDefaultScopes,
           scopesRequested: false,
+          ownerDecisions: false,
           attendance: { kind: 'ask' },
           lifetimeMilliseconds: 86_400_000,
           credentialFile,
@@ -809,6 +844,11 @@ const exitCodeOf = (current: ConsentSite): Promise<number> => {
               ? { kind: 'never' }
               : { kind: 'at', expiresAt: '2027-01-20T00:00:00.000Z' },
         },
+        curatedRuntime,
+      );
+    case 'owner-confirmation-confirm':
+      return executeCuratedCommand(
+        { kind: 'owner-confirmations-confirm', confirmationId: waitingOwnerAsk.confirmationId },
         curatedRuntime,
       );
     case 'standing-authorization-request':

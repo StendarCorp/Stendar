@@ -4186,6 +4186,23 @@ describe('every CLI command in the command registry, classified by what a lost a
       '--offer',
       'cao_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
     ),
+    'owner confirmations list': read,
+    'owner confirmations confirm': {
+      kind: 'change',
+      provedBy: {
+        file: 'curated-owner-confirmations.test.ts',
+        row: 'owner confirmations confirm',
+        because:
+          'The owner reads the ask and types yes at a terminal before the confirmation is sent, and this listener run has no terminal.',
+      },
+    },
+    'owner confirmations decline': fixed(
+      'owner',
+      'confirmations',
+      'decline',
+      '--confirmation',
+      'oco_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+    ),
     'messaging telegram connect': {
       kind: 'change',
       argv: async (root, descriptors) => [
@@ -4726,6 +4743,7 @@ describe('every CLI command in the command registry, classified by what a lost a
     },
     'owner associations add': { change: 'identity.owner.association.create' },
     'owner associations offers withdraw': { change: 'identity.owner.association.offer.withdraw' },
+    'owner confirmations decline': { change: 'identity.owner.confirmation.decline' },
     'owner associations restrict': {
       change: 'identity.owner.association.restrict',
       reads: {

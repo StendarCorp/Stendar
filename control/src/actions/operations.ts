@@ -64,6 +64,7 @@ export const ACTION_LIST_OPERATION = 'action.list' as const;
 export const ACTION_RESTART_HOLD_READ_OPERATION = 'action.restart-hold.read' as const;
 export const ACTION_RESTART_HOLD_SET_OPERATION = 'action.restart-hold.set' as const;
 export const ACTION_RESTART_HOLD_CLEAR_OPERATION = 'action.restart-hold.clear' as const;
+export const ACTIONS_CLEAR_RESTART_HOLD_SCOPE = 'actions:clear-restart-hold' as const;
 export const ACTIONS_PROPOSE_SCOPE = 'actions:propose';
 export const ACTIONS_READ_SCOPE = 'actions:read';
 export const ACTIONS_CANCEL_SCOPE = 'actions:cancel';
@@ -453,7 +454,9 @@ export const actionRestartHoldReadContract = {
   resultOutcomes: outcomesByKind({ hold: 'succeeded' as const }),
   stateEffect: { kind: 'read' as const },
   authorityEffect: { kind: 'neither' as const },
-  access: accessFor(ACTION_RESTART_HOLD_READ_OPERATION, 'human', 'human-session', []),
+  access: accessFor(ACTION_RESTART_HOLD_READ_OPERATION, 'any', 'verified', [
+    ACTIONS_CLEAR_RESTART_HOLD_SCOPE,
+  ]),
   lifecycle: immediateLifecycle('observed-at'),
 };
 
@@ -498,7 +501,12 @@ export const actionRestartHoldClearContract = {
   }),
   stateEffect: { kind: 'mutation' as const },
   authorityEffect: grantsReversedBy(reversedBy(ACTION_RESTART_HOLD_SET_OPERATION)),
-  access: accessFor(ACTION_RESTART_HOLD_CLEAR_OPERATION, 'human', 'human-session', []),
+  access: {
+    ...accessFor(ACTION_RESTART_HOLD_CLEAR_OPERATION, 'any', 'verified', [
+      ACTIONS_CLEAR_RESTART_HOLD_SCOPE,
+    ]),
+    ownerDecisionThrough: { association: 'unrestricted' as const },
+  },
   lifecycle: immediateLifecycle('not-applicable'),
 };
 
@@ -872,7 +880,7 @@ const actionsOperations = (
   const readRestartHold = defineOperation({
     contract: actionRestartHoldReadContract,
     handler: async (_input, context) => {
-      humanSession(context);
+      VerifiedPrincipalContextSchema.parse(context);
       const hold = await Effect.runPromise(dependencies.restartHold.read());
       return {
         kind: 'hold' as const,

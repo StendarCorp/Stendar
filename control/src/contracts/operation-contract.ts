@@ -34,6 +34,7 @@ export const DISPATCHER_INVOCATION_REJECTION_CODES = [
   'OPERATION_VERSION_STALE',
   'OUTPUT_INVALID',
   'OUTPUT_TOO_LARGE',
+  'OWNER_CONFIRMATION_REQUIRED',
 ] as const;
 
 export const POST_HANDLER_INVOCATION_REJECTION_CODES = [
@@ -144,6 +145,13 @@ export const OperationAccessSchema = z
       .refine((names) => new Set(names).size === names.length)
       .optional(),
     ownerDecision: z.literal('required').optional(),
+    ownerDecisionThrough: z
+      .object({
+        association: z.literal('unrestricted'),
+        ownerConfirms: z.enum(['always', 'when-input-credential-is-the-caller']).optional(),
+      })
+      .strict()
+      .optional(),
     ownerView: z.literal('workspace').optional(),
   })
   .strict();
@@ -286,7 +294,20 @@ export interface OperationGrantEvidence {
   readonly principal: VerifiedPrincipalContext;
   readonly operationId: string;
   readonly inputDigest: string;
+  readonly throughAssociation?: {
+    readonly requiredScopes: readonly string[];
+    readonly ownerConfirms: boolean;
+  };
+  readonly decidedForOwnerId?: string;
 }
+
+export const grantDeciderId = (grant: OperationGrantEvidence): string => {
+  if (grant.principal.kind === 'human-session') return String(grant.principal.humanId);
+  if (grant.decidedForOwnerId === undefined) {
+    throw new TypeError('a linked agent decides only for the owner its association names');
+  }
+  return grant.decidedForOwnerId;
+};
 
 export const requireGrantEvidence = (
   grant: OperationGrantEvidence | undefined,

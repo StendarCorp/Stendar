@@ -767,4 +767,29 @@ export const FROZEN_MIGRATION_UNITS: readonly FrozenMigrationUnit[] = [
     factId: 'identity.owner-association-offers',
     definitionChecksum: 'f74f3e57a69f89a0564e7695837b282dec06e9c54c8243b9073dcda845b3425c',
   },
+  {
+    unitId: 'production-composition-129',
+    factId: 'identity.owner-confirmations',
+    definitionChecksum: 'a4fc951e375193df6d27a371da4767948479fd679baf6a5a045fcc591d8a803a',
+  },
+  {
+    unitId: 'production-composition-130',
+    factId: 'identity.owner-confirmations',
+    definitionChecksum: 'b43091ddf0bc55cf2501dcb1795ff391c85fb0850777d6b223141a804643c686',
+  },
+  {
+    unitId: 'production-composition-131',
+    factId: 'identity.owner-confirmations',
+    definitionChecksum: '67a47f4ccfe24f407591666203963c4850b0191f8c7166b97daa880d7e79ad24',
+  },
+  {
+    unitId: 'production-composition-132',
+    factId: 'identity.owner-confirmations',
+    definitionChecksum: '692e8d11bcf7da551a14aa4441a45174f6eb5540359f7baaec4cc346c554f83f',
+  },
+  {
+    unitId: 'production-composition-133',
+    factId: 'identity.owner-confirmations',
+    definitionChecksum: '251aa08d42ad13bc165c607ed29c0d3605cc0ed762f2e12aa20f105f5789c8bb',
+  },
 ];

@@ -103,7 +103,7 @@ The member who owns the installation. Setup records the member who finishes it, 
 
 ## Owner association
 
-A link from the owner to one agent credential that lets the credential read the owner's view of records, such as the whole audit log, instead of only its own. A limited association covers the scopes the owner lists. An unrestricted one covers every owner-view operation the credential's own scopes reach, and takes effect only when the agent accepts the owner's offer within ten minutes. Neither lets the agent make an owner decision. See [Let an agent credential read the owner's view](/guides/cli/#let-an-agent-credential-read-the-owners-view).
+A link from the owner to one agent credential that lets the credential read the owner's view of records, such as the whole audit log, instead of only its own. A limited association covers the scopes the owner lists. An unrestricted one covers every owner-view operation the credential's own scopes reach, and takes effect only when the agent accepts the owner's offer within ten minutes. An unrestricted one also lets the agent make the owner's decision in a few operations its scopes reach, and two of those still ask the owner each time. A limited one never makes an owner decision. See [Let an agent credential read the owner's view](/guides/cli/#let-an-agent-credential-read-the-owners-view) and [Let a linked agent decide for you](/guides/cli/#let-a-linked-agent-decide-for-you).
 
 ## Paired phone
 

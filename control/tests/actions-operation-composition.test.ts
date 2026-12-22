@@ -117,7 +117,7 @@ const human = HumanSessionPrincipalContextSchema.parse({
   authenticatedAt: iso(financialStart),
   authorityEpoch: 1,
   workspaceId: 'default',
-  scopes: [],
+  scopes: ['actions:clear-restart-hold'],
 });
 
 const orders = {
@@ -1071,6 +1071,7 @@ describe('actions operation composition over SQLite', () => {
           access: harness.access,
           clock: harness.clock,
           ownerViewOperations: () => ownerViewOperations,
+          ownerDecisionOperations: () => [],
         }).representation,
         owner: createActionsOwner({ resource: harness.resource, access: harness.access }),
         acceptProposal: makeProposalAcceptance({

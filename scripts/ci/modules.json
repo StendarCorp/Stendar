@@ -192,6 +192,7 @@
         "control/tests/identity-operations.test.ts",
         "control/tests/identity-sessions.test.ts",
         "control/tests/owner-association-offers.test.ts",
+        "control/tests/owner-decisions-through-association.test.ts",
         "control/tests/owner-credential-associations.test.ts",
         "control/tests/support/enrolled-passphrase.ts"
       ],
@@ -289,6 +290,24 @@
         },
         {
           "namespace": "identity.owner.association.offers.list",
+          "sourcePath": "control/src/identity/owner/operations.ts",
+          "targetInterface": "control/src/identity/index.ts",
+          "registeredByModuleId": "local-runtime-composition"
+        },
+        {
+          "namespace": "identity.owner.confirmations.list",
+          "sourcePath": "control/src/identity/owner/operations.ts",
+          "targetInterface": "control/src/identity/index.ts",
+          "registeredByModuleId": "local-runtime-composition"
+        },
+        {
+          "namespace": "identity.owner.confirmation.confirm",
+          "sourcePath": "control/src/identity/owner/operations.ts",
+          "targetInterface": "control/src/identity/index.ts",
+          "registeredByModuleId": "local-runtime-composition"
+        },
+        {
+          "namespace": "identity.owner.confirmation.decline",
           "sourcePath": "control/src/identity/owner/operations.ts",
           "targetInterface": "control/src/identity/index.ts",
           "registeredByModuleId": "local-runtime-composition"

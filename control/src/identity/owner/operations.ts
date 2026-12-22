@@ -4,9 +4,10 @@ import { requireGrantEvidence } from '../../contracts/assembly.js';
 import {
   OperationIdSchema,
   VerifiedPrincipalContextSchema,
+  type HumanSessionPrincipalContext,
   type NonHumanCredentialPrincipalContext,
 } from '../../contracts/domain-envelopes.js';
-import { CREDENTIAL_ID_PATTERN } from '../../contracts/index.js';
+import { CREDENTIAL_ID_PATTERN, parseCanonicalJson } from '../../contracts/index.js';
 import {
   DISPATCHER_INVOCATION_REJECTION_CODES,
   defineOperation,
@@ -35,6 +36,11 @@ import type {
   CredentialAssociationView,
 } from './credential-association-programs.js';
 import { CREDENTIAL_ASSOCIATION_SCOPES_MAXIMUM } from './credential-associations.js';
+import {
+  OWNER_CONFIRMATION_LIST_MAXIMUM,
+  type OwnerConfirmationRefusal,
+} from './confirmation-programs.js';
+import { OWNER_CONFIRMATION_STATES, type OwnerConfirmation } from './confirmations.js';
 
 export const OWNER_ASSOCIATION_CREATE_OPERATION = 'identity.owner.association.create';
 export const OWNER_ASSOCIATIONS_LIST_OPERATION = 'identity.owner.associations.list';
@@ -49,6 +55,9 @@ export const OWNER_ASSOCIATION_OFFER_WITHDRAW_OPERATION =
 export const OWNER_ASSOCIATION_OFFER_INSPECT_OPERATION = 'identity.owner.association.offer.inspect';
 export const OWNER_ASSOCIATION_OFFER_ACCEPT_OPERATION = 'identity.owner.association.offer.accept';
 export const OWNER_ASSOCIATION_OFFER_CONFIRMATIONS = ['same-computer'] as const;
+export const OWNER_CONFIRMATIONS_LIST_OPERATION = 'identity.owner.confirmations.list';
+export const OWNER_CONFIRMATION_CONFIRM_OPERATION = 'identity.owner.confirmation.confirm';
+export const OWNER_CONFIRMATION_DECLINE_OPERATION = 'identity.owner.confirmation.decline';
 
 const associationIdSchema = z.string().regex(/^cra_[0-9a-f]{32}$/u);
 const offerIdSchema = z.string().regex(/^cao_[0-9a-f]{32}$/u);
@@ -110,6 +119,47 @@ const accessFor = (
   sizeBounds: { inputBytes: 8192, outputBytes: 262144 },
   ...(ownerDecision ? { ownerDecision: 'required' as const } : {}),
 });
+
+export const OwnerConfirmationViewSchema = z
+  .object({
+    confirmationId: z.string().regex(/^oco_[0-9a-f]{32}$/u),
+    operationId: OperationIdSchema,
+    inputJson: z.string().min(2).max(16_384),
+    inputDigest: digestSchema,
+    credentialId: z.string().min(1).max(256),
+    associationId: associationIdSchema,
+    createdAt: timestamp,
+    expiresAt: timestamp,
+    state: z.enum(OWNER_CONFIRMATION_STATES),
+    resolvedAt: timestamp.nullable(),
+  })
+  .strict();
+
+export type OwnerConfirmationView = z.infer<typeof OwnerConfirmationViewSchema>;
+
+export const ownerConfirmationView = (confirmation: OwnerConfirmation): OwnerConfirmationView => ({
+  confirmationId: confirmation.id,
+  operationId: OperationIdSchema.parse(confirmation.operationId),
+  inputJson: confirmation.inputJson,
+  inputDigest: confirmation.inputDigest,
+  credentialId: confirmation.credentialId,
+  associationId: confirmation.associationId,
+  createdAt: confirmation.createdAt,
+  expiresAt: confirmation.expiresAt,
+  state: confirmation.state,
+  resolvedAt: confirmation.resolvedAt,
+});
+
+const OwnerConfirmedInvocationSchema = z.discriminatedUnion('kind', [
+  z
+    .object({ kind: z.literal('succeeded'), resultKind: z.string().min(1).max(64).nullable() })
+    .strict(),
+  z.object({ kind: z.literal('refused'), code: z.string().min(1).max(64) }).strict(),
+  z.object({ kind: z.literal('rejected'), code: z.string().min(1).max(64) }).strict(),
+  z.object({ kind: z.literal('failed') }).strict(),
+]);
+
+export type OwnerConfirmedInvocation = z.infer<typeof OwnerConfirmedInvocationSchema>;
 
 const agentAccessFor = (disclosureProfile: string) => ({
   ...accessFor(disclosureProfile, false, 'none'),
@@ -404,6 +454,64 @@ export const ownerAssociationOfferAcceptContract = contractFor({
   outcomes: { accepted: 'succeeded', rejected: 'refused' },
 });
 
+export const ownerConfirmationsListContract = contractFor({
+  operationId: OWNER_CONFIRMATIONS_LIST_OPERATION,
+  description:
+    "List the asks from the owner's linked agents that wait for the owner to confirm them, newest first",
+  input: z.object({}).strict(),
+  output: z.discriminatedUnion('kind', [
+    z
+      .object({
+        kind: z.literal('listed'),
+        confirmations: z.array(OwnerConfirmationViewSchema).max(OWNER_CONFIRMATION_LIST_MAXIMUM),
+        more: z.boolean(),
+      })
+      .strict(),
+    rejectedOutput,
+  ]),
+  stateEffect: 'read',
+  authorityEffect: { kind: 'neither' },
+  access: accessFor('identity.owner.confirmations.listed', true, 'none'),
+  outcomes: { listed: 'succeeded', rejected: 'refused' },
+});
+
+export const ownerConfirmationConfirmContract = contractFor({
+  operationId: OWNER_CONFIRMATION_CONFIRM_OPERATION,
+  description:
+    "Confirm a linked agent's waiting ask, which then runs exactly as recorded as the owner's own decision",
+  input: z
+    .object({ confirmationId: z.string().regex(/^oco_[0-9a-f]{32}$/u), inputDigest: digestSchema })
+    .strict(),
+  output: z.discriminatedUnion('kind', [
+    z
+      .object({
+        kind: z.literal('confirmed'),
+        confirmation: OwnerConfirmationViewSchema,
+        invocation: OwnerConfirmedInvocationSchema,
+      })
+      .strict(),
+    rejectedOutput,
+  ]),
+  stateEffect: 'mutation',
+  authorityEffect: { kind: 'neither' },
+  access: accessFor('identity.owner.confirmation.confirmed', true, 'none'),
+  outcomes: { confirmed: 'succeeded', rejected: 'refused' },
+});
+
+export const ownerConfirmationDeclineContract = contractFor({
+  operationId: OWNER_CONFIRMATION_DECLINE_OPERATION,
+  description: "Decline a linked agent's waiting ask, so that nothing it asked for changes",
+  input: z.object({ confirmationId: z.string().regex(/^oco_[0-9a-f]{32}$/u) }).strict(),
+  output: z.discriminatedUnion('kind', [
+    z.object({ kind: z.literal('declined'), confirmation: OwnerConfirmationViewSchema }).strict(),
+    rejectedOutput,
+  ]),
+  stateEffect: 'mutation',
+  authorityEffect: { kind: 'reduces' },
+  access: accessFor('identity.owner.confirmation.declined', true, 'none'),
+  outcomes: { declined: 'succeeded', rejected: 'refused' },
+});
+
 type Refused = { readonly kind: 'refused'; readonly reason: string };
 type ClockUncertain = { readonly kind: 'clock-uncertain' };
 
@@ -511,6 +619,30 @@ export interface OwnerAssociationDependencies {
     | { readonly kind: 'refused'; readonly reason: AssociationOfferAcceptRefusal }
     | ClockUncertain
   >;
+  readonly listConfirmations: (input: { readonly grant: OperationGrantEvidence }) => Promise<
+    | {
+        readonly kind: 'listed';
+        readonly confirmations: readonly OwnerConfirmation[];
+        readonly more: boolean;
+      }
+    | ClockUncertain
+  >;
+  readonly settleConfirmation: (input: {
+    readonly grant: OperationGrantEvidence;
+    readonly confirmationId: string;
+    readonly answer:
+      | { readonly kind: 'confirm'; readonly inputDigest: string }
+      | { readonly kind: 'decline' };
+  }) => Promise<
+    | { readonly kind: 'settled'; readonly confirmation: OwnerConfirmation }
+    | { readonly kind: 'refused'; readonly reason: OwnerConfirmationRefusal }
+    | ClockUncertain
+  >;
+  readonly invokeAsOwner: (input: {
+    readonly authenticatedOwner: HumanSessionPrincipalContext;
+    readonly operationId: string;
+    readonly input: unknown;
+  }) => Promise<OwnerConfirmedInvocation>;
 }
 
 const rejectedFor = (result: Refused | ClockUncertain) =>
@@ -525,6 +657,12 @@ const memberSession = (context: unknown) => {
     throw new TypeError('an owner association operation runs only for a member session');
   }
   return parsed.data;
+};
+
+const assertMemberSession: (context: unknown) => asserts context is HumanSessionPrincipalContext = (
+  context,
+) => {
+  memberSession(context);
 };
 
 const agentCredential = (context: unknown): NonHumanCredentialPrincipalContext => {
@@ -723,6 +861,57 @@ export const createOwnerAssociationOperations = (dependencies: OwnerAssociationD
             : ({ kind: 'rejected', reason: accepted.reason, retryable: false } as const);
       },
     }),
+    defineOperation({
+      contract: ownerConfirmationsListContract,
+      handler: async (_input, context, grant) => {
+        memberSession(context);
+        const listed = await dependencies.listConfirmations({ grant: requireGrantEvidence(grant) });
+        return listed.kind === 'listed'
+          ? {
+              kind: 'listed' as const,
+              confirmations: listed.confirmations.map(ownerConfirmationView),
+              more: listed.more,
+            }
+          : rejectedFor(listed);
+      },
+    }),
+    defineOperation({
+      contract: ownerConfirmationConfirmContract,
+      handler: async (input, context, grant) => {
+        assertMemberSession(context);
+        const authenticatedOwner = context;
+        const settled = await dependencies.settleConfirmation({
+          grant: requireGrantEvidence(grant),
+          confirmationId: input.confirmationId,
+          answer: { kind: 'confirm', inputDigest: input.inputDigest },
+        });
+        if (settled.kind !== 'settled') return rejectedFor(settled);
+        const invocation = await dependencies.invokeAsOwner({
+          authenticatedOwner,
+          operationId: settled.confirmation.operationId,
+          input: parseCanonicalJson(settled.confirmation.inputJson),
+        });
+        return {
+          kind: 'confirmed' as const,
+          confirmation: ownerConfirmationView(settled.confirmation),
+          invocation,
+        };
+      },
+    }),
+    defineOperation({
+      contract: ownerConfirmationDeclineContract,
+      handler: async (input, context, grant) => {
+        memberSession(context);
+        const settled = await dependencies.settleConfirmation({
+          grant: requireGrantEvidence(grant),
+          confirmationId: input.confirmationId,
+          answer: { kind: 'decline' },
+        });
+        return settled.kind === 'settled'
+          ? { kind: 'declined' as const, confirmation: ownerConfirmationView(settled.confirmation) }
+          : rejectedFor(settled);
+      },
+    }),
   ];
 };
 
@@ -738,4 +927,7 @@ export const ownerAssociationOperationScopeSources = [
   ownerAssociationOfferWithdrawContract,
   ownerAssociationOfferInspectContract,
   ownerAssociationOfferAcceptContract,
+  ownerConfirmationsListContract,
+  ownerConfirmationConfirmContract,
+  ownerConfirmationDeclineContract,
 ] as const;

@@ -115,13 +115,24 @@ const makeOwnerWrite = ({ resource, access, clock }: FinancialCoordinationDepend
   ): Effect.Effect<A | SingleOwnerClockUncertain, StorageTransactionError> =>
     resource.write((context) =>
       Effect.gen(function* () {
+        const now = yield* financialNow(context, { clock, access });
         if (grant !== null) {
           yield* Effect.try({
-            try: () => confirmGrantInTransaction(context, { access, grant }),
+            try: () =>
+              confirmGrantInTransaction(context, {
+                access,
+                grant,
+                throughAssociation: {
+                  appendAudit,
+                  now:
+                    now.kind === 'trusted'
+                      ? { milliseconds: now.nowMilliseconds, recordedAt: now.recordedAt }
+                      : null,
+                },
+              }),
             catch: asStorageError,
           });
         }
-        const now = yield* financialNow(context, { clock, access });
         if (!request.requireTrustedTime) {
           return yield* Effect.try({
             try: () => request.write(context, { recordedAt: now.recordedAt, appendAudit, now }),
