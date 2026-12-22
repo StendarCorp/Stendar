@@ -1,4 +1,4 @@
-import { addAbortListener } from 'node:events';
+import { addAbortListener, once } from 'node:events';
 import { createServer as createNetServer, Socket, type Server as NetServer } from 'node:net';
 import {
   createSecureContext,
@@ -4407,6 +4407,25 @@ describe('client protocol listener disconnect and close', () => {
       clearTimeout(bound);
     }
   };
+
+  it('reports the failed check and releases every connection when a check fails while the listener is closing', async () => {
+    const pipesBefore = await settledOpenPipes();
+    const failedCheck = new Error('fixture check failed');
+    let socketPath = '';
+    await expect(
+      withListener(
+        listenerTestOptions({ requestTimeoutMs: 60_000, handlerDeadlineMs: 120_000 }),
+        async (server) => {
+          socketPath = server.socketPath;
+          await once(server.connect(), 'secureConnect');
+          void server.close();
+          throw failedCheck;
+        },
+      ),
+    ).rejects.toBe(failedCheck);
+    await expect(lstat(socketPath)).rejects.toMatchObject({ code: 'ENOENT' });
+    await expect.poll(openPipes).toBe(pipesBefore);
+  });
 
   it('aborts the wait it is serving once the waiting client disconnects', async () => {
     const dispatcher = createFixtureProtocolDispatcher();
