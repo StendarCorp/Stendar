@@ -1002,18 +1002,35 @@ const realFileOnDisk = (file: string): FileOnDisk | undefined => {
   }
 };
 
-const oldSecretFileSentences = (oldSecretFile: FileOnDisk): string => {
-  const named = `The settings named the file at ${oldSecretFile.path} as the encrypted secret file.`;
-  const now = entryOnDisk(oldSecretFile.path);
-  return now !== undefined && sameEntry(now, oldSecretFile.info)
-    ? `${named} It is still there. Keep it while a setting names it.`
-    : `${named} Stendar no longer finds that file there, so look for it in the old directories before you delete them.`;
+const isFileAt = (file: FileOnDisk, location: string): boolean => {
+  const found = entryOnDisk(location);
+  return found !== undefined && sameEntry(found, file.info);
 };
 
-const setAsideNote = (env: NodeJS.ProcessEnv, oldSecretFile: FileOnDisk | undefined): string =>
-  [
-    'The old directories hold the agent credential files.',
-    ...(oldSecretFile === undefined ? [] : [oldSecretFileSentences(oldSecretFile)]),
+const movedWith = (file: FileOnDisk, { from, to }: SetAsideMove): boolean => {
+  const realFrom = path.join(realpathSync.native(path.dirname(from)), path.basename(from));
+  return (
+    isWithin(file.path, realFrom) &&
+    isFileAt(file, path.join(to, path.relative(realFrom, file.path)))
+  );
+};
+
+const setAsideNote = (
+  env: NodeJS.ProcessEnv,
+  oldSecretFile: FileOnDisk | undefined,
+  moves: readonly SetAsideMove[],
+): string => {
+  const held = oldSecretFile !== undefined && moves.some((move) => movedWith(oldSecretFile, move));
+  return [
+    `The old directories hold ${held ? 'the encrypted secret file and ' : ''}the agent credential files.`,
+    ...(oldSecretFile === undefined || held
+      ? []
+      : [
+          `The settings named the file at ${oldSecretFile.path} as the encrypted secret file.`,
+          isFileAt(oldSecretFile, oldSecretFile.path)
+            ? 'It is still there. Keep it while a setting names it.'
+            : 'Stendar no longer finds that file there, so look for it before you delete anything.',
+        ]),
     ...(env[encryptedCustodyFileVariable] === undefined
       ? []
       : [
@@ -1021,12 +1038,13 @@ const setAsideNote = (env: NodeJS.ProcessEnv, oldSecretFile: FileOnDisk | undefi
         ]),
     'When you no longer need the old files, revoke the old Coinbase API key at Coinbase and delete them.',
   ].join(' ');
+};
 
 const moveAside = async (
   runtime: IntegrationRuntime,
   change: ReleaseChange,
   present: readonly { readonly directory: SetAsideMove['directory']; readonly from: string }[],
-  noteAfterMoves: () => string,
+  noteAfterMoves: (moves: readonly SetAsideMove[]) => string,
 ): Promise<SetAsideOutcome> => {
   change.requireOpen();
   const moves = present.map((entry) => ({ ...entry, to: freeSibling(entry.from) }));
@@ -1039,7 +1057,7 @@ const moveAside = async (
     done.push(move);
     runtime.stderr.write(`Moved the old ${move.directory} from ${move.from} to ${move.to}.\n`);
     if (done.length === moves.length) {
-      runtime.stderr.write(`${noteAfterMoves()}\n`);
+      runtime.stderr.write(`${noteAfterMoves(done)}\n`);
     }
   };
   try {
@@ -1260,8 +1278,8 @@ const installUnderLock = async (
         : { kind: 'present' as const, present: [] };
       if (moving.kind === 'refused') return moving;
       const oldSecretFile = realFileOnDisk(retainedData.secretFile);
-      const moved = await moveAside(runtime, change, moving.present, () =>
-        setAsideNote(runtime.env, oldSecretFile),
+      const moved = await moveAside(runtime, change, moving.present, (moves) =>
+        setAsideNote(runtime.env, oldSecretFile, moves),
       );
       if (moved.kind === 'refused') return moved;
       mkdirSync(layout.releases, { recursive: true, mode: 0o755 });

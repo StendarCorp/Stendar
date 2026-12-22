@@ -1098,14 +1098,20 @@ const secretFileStayed = (file: string): string =>
   `The settings named the file at ${file} as the encrypted secret file. It is still there. Keep it while a setting names it. `;
 
 const secretFileGone = (file: string): string =>
-  `The settings named the file at ${file} as the encrypted secret file. Stendar no longer finds that file there, so look for it in the old directories before you delete them. `;
+  `The settings named the file at ${file} as the encrypted secret file. Stendar no longer finds that file there, so look for it before you delete anything. `;
 
-const setAsideNote = (oldFile: string, setting: string | undefined): string => {
+const secretFileHeld = 'the encrypted secret file and ';
+
+const setAsideNote = (
+  oldFile: string,
+  setting: string | undefined,
+  held: '' | typeof secretFileHeld = '',
+): string => {
   const anotherPath =
     setting === undefined
       ? ''
       : 'A secret file from an earlier install can stop setup. To avoid one, set STENDAR_LOCAL_RUNTIME_SECRET_STORE_FILE to an absolute path where nothing exists before you run setup. ';
-  return `The old directories hold the agent credential files. ${oldFile}${anotherPath}When you no longer need the old files, revoke the old Coinbase API key at Coinbase and delete them.`;
+  return `The old directories hold ${held}the agent credential files. ${oldFile}${anotherPath}When you no longer need the old files, revoke the old Coinbase API key at Coinbase and delete them.`;
 };
 
 const setAsideNotes = (stderr: string): readonly string[] =>
@@ -1695,9 +1701,9 @@ describe('stendar install --set-aside-old-data', () => {
       );
 
       expect(code).toBe(0);
-      const oldFile =
-        file === undefined ? '' : (movedTo === undefined ? secretFileStayed : secretFileGone)(file);
-      expect(setAsideNotes(stderr)).toEqual([setAsideNote(oldFile, setting)]);
+      const held = movedTo === undefined ? '' : secretFileHeld;
+      const oldFile = file === undefined || movedTo !== undefined ? '' : secretFileStayed(file);
+      expect(setAsideNotes(stderr)).toEqual([setAsideNote(oldFile, setting, held)]);
       const now = movedTo ?? file;
       if (now !== undefined) expect(readFileSync(now, 'utf8')).toBe('sealed\n');
       if (movedTo !== undefined && file !== undefined) expect(existsSync(file)).toBe(false);
