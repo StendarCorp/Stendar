@@ -21,7 +21,8 @@ import {
   type KindOutcomes,
   type OperationContract,
 } from '../contracts/operation-contract.js';
-import type { TransactionContext } from '../resources/index.js';
+import { readTrustedTime, recordedInstant } from '../lifecycle/index.js';
+import type { TransactionContext, TrustedClockResource } from '../resources/index.js';
 import {
   humanId,
   IDENTITY_SELF_READ_OPERATION,
@@ -456,7 +457,7 @@ export interface IdentityOperationDependencies {
   ) => Promise<{ readonly displayName: string; readonly kind: 'agent' | 'automation' } | undefined>;
   readonly write: <Result>(run: (context: TransactionContext) => Result) => Promise<Result>;
   readonly read: <Result>(run: (context: TransactionContext) => Result) => Promise<Result>;
-  readonly now: () => string;
+  readonly clock: TrustedClockResource;
   readonly appendAudit: (
     context: TransactionContext,
     record: {
@@ -565,7 +566,9 @@ export const createIdentityOperations = (dependencies: IdentityOperationDependen
         const principal = principalOf(context);
         if (principal.kind === 'unverified')
           return { kind: 'rejected' as const, reason: 'forbidden' as const };
-        const revokedAt = dependencies.now();
+        const revokedAt = recordedInstant(
+          await Effect.runPromise(readTrustedTime(dependencies.clock)),
+        );
         return dependencies.write((transaction) => {
           const result = dependencies.credentials.revokeCredential(transaction, {
             credentialId: credentialId(input.credentialId),

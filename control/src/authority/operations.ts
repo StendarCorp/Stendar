@@ -61,7 +61,8 @@ import {
   type RevealedCredentialSecret,
 } from '../identity/credentials/assembly.js';
 import type { HumanSessionService } from '../identity/sessions/assembly.js';
-import type { TransactionContext } from '../resources/index.js';
+import { readTrustedTime, recordedInstant } from '../lifecycle/index.js';
+import type { TransactionContext, TrustedClockResource } from '../resources/index.js';
 import {
   CONTROL_CHANGE_CATEGORIES,
   CanonicalRouteSelectorSchema,
@@ -1153,9 +1154,7 @@ export interface AuthorityOperationDependencies {
     context: TransactionContext,
     record: ReturnType<typeof routeAuditRecord>,
   ) => void;
-  readonly now: () => number;
-  readonly monotonicNow: () => number | Promise<number>;
-  readonly readClock: () => 'trusted' | 'clock_uncertain' | Promise<'trusted' | 'clock_uncertain'>;
+  readonly clock: TrustedClockResource;
   readonly contractDigest: () => string;
   readonly appendIssuanceAudit: (record: {
     readonly id: string;
@@ -1190,6 +1189,7 @@ const authorityOperations = (dependencies: AuthorityOperationDependencies) => {
       readonly kind: 'already_revealed' | 'expired';
     }
   >();
+  const readTime = () => Effect.runPromise(readTrustedTime(dependencies.clock));
   let revealQueue: Promise<void> = Promise.resolve();
   const enqueueReveal = <T>(work: () => Promise<T>): Promise<T> => {
     const run = revealQueue.then(work, work);
@@ -1232,7 +1232,7 @@ const authorityOperations = (dependencies: AuthorityOperationDependencies) => {
   }): Promise<void> => {
     let revealedAt: number;
     try {
-      revealedAt = await dependencies.monotonicNow();
+      revealedAt = await Effect.runPromise(dependencies.clock.monotonicNow());
     } catch {
       discardSecret(input.secret);
       return;
@@ -1371,7 +1371,7 @@ const authorityOperations = (dependencies: AuthorityOperationDependencies) => {
       handler: async (input, context) => {
         const caller = principal(context);
         if (caller.kind === 'unverified') return { kind: 'invalid-request' as const };
-        const now = dependencies.now();
+        const now = (await readTime()).wallClockMilliseconds;
         if (!Number.isSafeInteger(now)) return { kind: 'invalid-request' as const };
         let position: {
           readonly phase: 'pending' | 'terminal';
@@ -1618,10 +1618,6 @@ const authorityOperations = (dependencies: AuthorityOperationDependencies) => {
       if (caller.kind !== 'human-session' || !(await holdsRoutingGrant(caller))) {
         return { kind: 'forbidden' as const };
       }
-      if ((await dependencies.readClock()) !== 'trusted')
-        return { kind: 'clock_uncertain' as const };
-      const now = dependencies.now();
-      if (!Number.isSafeInteger(now)) return { kind: 'clock_uncertain' as const };
       let fallback: RouteFallback;
       try {
         fallback =
@@ -1669,7 +1665,6 @@ const authorityOperations = (dependencies: AuthorityOperationDependencies) => {
               callerClock: 'transaction-only',
             }),
           appendAudit: dependencies.appendRouteAudit,
-          recordedAt: new Date(now).toISOString(),
         }),
       );
       if (result.kind === 'challenge-refused') {
@@ -1726,7 +1721,7 @@ const authorityOperations = (dependencies: AuthorityOperationDependencies) => {
       enqueueReveal(async () => {
         const caller = principal(context);
         if (caller.kind !== 'human-session') return { kind: 'unknown' as const };
-        const now = await dependencies.monotonicNow();
+        const now = await Effect.runPromise(dependencies.clock.monotonicNow());
         sweepExpiredIssuanceSecrets(now);
         const parked = pendingIssuanceSecrets.get(input.credentialId);
         const tombstone = issuanceTombstones.get(input.credentialId);
@@ -1770,7 +1765,7 @@ const authorityOperations = (dependencies: AuthorityOperationDependencies) => {
           try {
             await dependencies.appendIssuanceAudit({
               id: `ais_${randomBytes(16).toString('hex')}`,
-              recordedAt: new Date(dependencies.now()).toISOString(),
+              recordedAt: recordedInstant(await readTime()),
               scope: caller.workspaceId,
               eventType: ISSUANCE_SECRET_REVEALED_EVENT,
               evidence: {

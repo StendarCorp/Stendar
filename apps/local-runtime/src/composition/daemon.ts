@@ -152,10 +152,11 @@ import {
   MigrationHistoryBlocker,
   LIFECYCLE_STATUS_OPERATION,
   OccupancyHeld,
+  readTimeAfterFailedCheckpointRead,
   readTrustedTime,
+  recordedInstant,
   runtimeLockMarkerPath,
   SYSTEM_INSTALLATION,
-  trustedTimeAfterFailedCheckpointRead,
   type EnrollmentState,
   productDatabaseFile,
   type InstallationLayoutRefusal,
@@ -1419,6 +1420,7 @@ export const productionDaemon = (
       );
     const holder: { current: SqliteProductDatabaseResource | undefined } = { current: undefined };
     const clocks = createDaemonTrustedClocks(holder, input.clock);
+    const readWallClock = () => Effect.runSync(clocks.disclosed.wallClockNow());
     const publishObservation: {
       current: (observation: TrustedTimeObservation) => Effect.Effect<void>;
     } = { current: () => Effect.void };
@@ -1455,9 +1457,7 @@ export const productionDaemon = (
           clock: clocks.stored,
         }).pipe(
           Effect.catchTag('ResourceUnavailable', () =>
-            Effect.map(clocks.stored.monotonicEpoch(), (epoch) =>
-              trustedTimeAfterFailedCheckpointRead(epoch),
-            ),
+            readTimeAfterFailedCheckpointRead(clocks.stored),
           ),
         );
         yield* publishObservation.current(observation);
@@ -1494,7 +1494,7 @@ export const productionDaemon = (
       custody,
       generations,
       trust: createFilesystemInstallationTrustPublisher(layout.publishedTrustRecordPath),
-      now: new Date(),
+      now: new Date((yield* readTrustedTime(clocks.stored)).wallClockMilliseconds),
       randomSerial: () => randomBytes(8),
       mintStagingId: () => `staging-${randomUUID()}`,
     });
@@ -1537,7 +1537,7 @@ export const productionDaemon = (
         executionBindingAssembledRecord({
           binding,
           configurationDigest: assembly.configurationDigest,
-          recordedAt: new Date().toISOString(),
+          recordedAt: recordedInstant(yield* readTrustedTime(clocks.disclosed)),
         }),
       );
     }
@@ -1592,9 +1592,8 @@ export const productionDaemon = (
         epoch: activated.admissionEpoch.epoch,
         instanceId: String(activated.admissionEpoch.instanceId),
       },
-      now: () => new Date().toISOString(),
       prepareEvidenceSigningLineage: () =>
-        Effect.runPromise(prepareEvidenceSigningLineage({ custody, now: () => new Date() })),
+        Effect.runPromise(prepareEvidenceSigningLineage({ custody, clock: clocks.disclosed })),
       ...(configured.kind === 'encrypted-file'
         ? { matchesUnlockPassphrase: configured.matchesUnlockPassphrase }
         : {}),
@@ -1611,7 +1610,6 @@ export const productionDaemon = (
       clock: clocks.stored,
       readEnrollmentState: () => sessionsForAuthority.enrollment.readState(),
     });
-    const readLiveClock = statusReads.readClock;
     const decisions = createDecisionOwner({
       resource,
       sessions: sessionsForAuthority.sessions,
@@ -1632,9 +1630,7 @@ export const productionDaemon = (
       sessions: sessionsForAuthority.sessions,
       access,
       appendRouteAudit: append,
-      now: () => Date.now(),
-      monotonicNow: () => Effect.runPromise(clocks.disclosed.monotonicNow()),
-      readClock: readLiveClock,
+      clock: clocks.disclosed,
       appendIssuanceAudit: (record) => Effect.runPromise(audit.appendInformational(record)),
     });
     const coinbaseConnection = {
@@ -1784,12 +1780,12 @@ export const productionDaemon = (
       makeAuditReadOperation({
         service: audit,
         cursorKey: auditCursor,
-        now: () => Date.now(),
+        now: readWallClock,
       }),
       makeAuditVerifyOperation({ service: audit }),
       makeAuditExportOperation({
         service: audit,
-        now: () => Date.now(),
+        clock: clocks.disclosed,
         stateLineage: installationIdentity.installationId,
       }),
     ];
@@ -1811,7 +1807,7 @@ export const productionDaemon = (
         list: ownerAssociationOperation(ownerAssociations.list),
         restrict: ownerAssociationOperation(ownerAssociations.restrict),
         revoke: ownerAssociationOperation(ownerAssociations.revoke),
-        now: () => Date.now(),
+        now: readWallClock,
       }),
       ...registeredOperations(authorityComposition.registry),
       ...registeredOperations(messagingComposition.registry),
@@ -1832,7 +1828,7 @@ export const productionDaemon = (
     }
     const status = makeLifecycleStatusOperation({
       readEnrollment: statusReads.readEnrollment,
-      readClock: readLiveClock,
+      readClock: statusReads.readClock,
       occupancyHeld: () => true,
       activations: capabilityActivations,
     });
@@ -1941,6 +1937,7 @@ export const productionDaemon = (
           ),
         ),
       ownerRepresentation: ownerAssociations.representation,
+      now: readWallClock,
     });
     const { executionGeneration } = activated;
     if (executionGeneration === null) {

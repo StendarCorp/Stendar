@@ -27,6 +27,7 @@ import {
   readTrustedTimeOnContext,
   type LifecyclePersistenceAccess,
 } from '../lifecycle/assembly.js';
+import { recordedInstant } from '../lifecycle/index.js';
 import { asStorageError } from './execution-start.js';
 import type {
   ProductDatabaseResource,
@@ -78,12 +79,14 @@ const inTrustedWrite = <A>(
         if (observation.status !== 'trusted') {
           return Effect.succeed({ kind: 'clock-uncertain' as const });
         }
-        const milliseconds = observation.checkpoint.wallClockMilliseconds;
         return Effect.try({
           try: () =>
             program(
               context,
-              { milliseconds, recordedAt: new Date(milliseconds).toISOString() },
+              {
+                milliseconds: observation.wallClockMilliseconds,
+                recordedAt: recordedInstant(observation),
+              },
               appendAudit,
             ),
           catch: asStorageError,

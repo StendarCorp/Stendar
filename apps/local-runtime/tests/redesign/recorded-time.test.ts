@@ -16,7 +16,6 @@ import {
   recordOf,
   startInProcessDaemon,
   temporaryLayout,
-  textField,
   type DaemonEndpoints,
 } from './composition-harness.js';
 import { issueAgent, type Human } from './exchange-lifecycle-flow.js';
@@ -98,7 +97,8 @@ const exportedText = (stateDirectory: string) => {
   }));
 };
 
-const timestampPattern = /\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z|(?<![\w.])\d{13}(?![\w.])/gu;
+const timestampPattern =
+  /\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z|(?<![\w.])\d{13}(?![\w.])/gu;
 
 const readNearHostClock = (entries: readonly { source: string; text: string }[]) =>
   entries.flatMap(({ source, text }) =>

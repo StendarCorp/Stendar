@@ -88,12 +88,6 @@ export class RouteWriteRejected extends Error {
 
 const identityAccess = (access: AuthorityPersistenceAccess): IdentityPersistenceAccess => access;
 
-const recordedAtValue = (value: string): void => {
-  if (value.length === 0 || value.length > 64 || !Number.isFinite(Date.parse(value))) {
-    throw new RouteWriteRejected('invalid-recorded-at');
-  }
-};
-
 const brandedHuman = (value: string): HumanId | undefined => {
   try {
     return humanId(value);
@@ -797,7 +791,6 @@ export const runRouteChange = (input: {
     context: TransactionContext,
     record: ReturnType<typeof routeAuditRecord>,
   ) => void;
-  readonly recordedAt: string;
   readonly grant: OperationGrantEvidence;
 }): Effect.Effect<RouteChangeResult | RouteChallengeRefusal, Error> => {
   const shape = routeMutationShape(input.mutation);
@@ -807,7 +800,6 @@ export const runRouteChange = (input: {
       Effect.sync((): RouteChangeResult | RouteChallengeRefusal => {
         confirmGrantInTransaction(context, { access: input.access, grant: input.grant });
         try {
-          recordedAtValue(input.recordedAt);
           const consumed = input.consumeChallenge(context, input.challenge);
           if (consumed.kind === 'rejected') {
             return { kind: 'challenge-refused', reason: consumed.reason };
@@ -821,7 +813,7 @@ export const runRouteChange = (input: {
             result,
             actorHumanId: humanId(input.challenge.humanId),
             challengeId: input.challenge.challengeId,
-            recordedAt: input.recordedAt,
+            recordedAt: consumed.consumedAt,
           });
           appendAuthorityAuditWithWorkspaceCopy(context, {
             appendAudit: input.appendAudit,

@@ -35,7 +35,6 @@ if (databasePath === undefined || databasePath.length === 0) {
 
 const secret = 'abcdefghijklmno';
 const runtime = 'runtime-authority';
-const recordedAt = '2026-09-24T00:00:00.000Z';
 const wallClockMilliseconds = Date.UTC(2026, 8, 23);
 const enrolledHuman = humanId('human-1');
 
@@ -210,7 +209,6 @@ await Effect.runPromise(
           appendAuditRecord(context, { persistence, record });
           holdOpenTransaction();
         },
-        recordedAt,
       });
     }),
   ),

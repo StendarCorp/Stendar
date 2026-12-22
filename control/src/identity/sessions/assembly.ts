@@ -135,11 +135,15 @@ export type DecisionChallengeSpendInput = Omit<DecisionChallengeConsumption, 'ma
 };
 
 export type DecisionChallengeSpend =
-  | { readonly kind: 'spent'; readonly materialCanonical: string }
+  | {
+      readonly kind: 'spent';
+      readonly materialCanonical: string;
+      readonly spentAt: string;
+    }
   | { readonly kind: 'rejected'; readonly reason: SessionTransitionReason };
 
 export type DecisionChallengeConsumed =
-  | { readonly kind: 'consumed' }
+  | { readonly kind: 'consumed'; readonly consumedAt: string }
   | { readonly kind: 'rejected'; readonly reason: SessionTransitionReason };
 
 export interface SettlingDatabaseResource extends ProductDatabaseResource {
@@ -1042,7 +1046,11 @@ const createHumanSessions = (input: {
       sessionId: spend.sessionId,
       ...(spend.bindingDigest === undefined ? {} : { bindingDigest: spend.bindingDigest }),
     });
-    return { kind: 'spent', materialCanonical: canonicalJsonStringify(challenge.materialVersions) };
+    return {
+      kind: 'spent',
+      materialCanonical: canonicalJsonStringify(challenge.materialVersions),
+      spentAt: isoTime(transactionNow.now),
+    };
   };
   const consumeDecisionChallenge = (
     context: TransactionContext,
@@ -1052,7 +1060,7 @@ const createHumanSessions = (input: {
     const settled = spendDecisionChallenge(context, consumption);
     if (settled.kind === 'rejected') return settled;
     return stated !== undefined && stated === settled.materialCanonical
-      ? { kind: 'consumed' }
+      ? { kind: 'consumed', consumedAt: settled.spentAt }
       : { kind: 'rejected', reason: 'material' };
   };
   const readTransactionClock = (

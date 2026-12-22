@@ -9,6 +9,11 @@ import {
   parseJsonAnySpelling,
 } from '../../contracts/index.js';
 import {
+  readTrustedTime,
+  recordedInstant,
+  trustedWallClockMilliseconds,
+} from '../../lifecycle/index.js';
+import {
   PASSPHRASE_SCRYPT_PROFILE_ID,
   passphraseDerivationProfiles,
   StorageTransactionError,
@@ -1091,21 +1096,12 @@ export const createRecoveryCodeOwner = (input: {
   readonly appendAudit: (context: TransactionContext, record: RecoveryAuditRecord) => void;
 }) => {
   const readTrustedNow = Effect.gen(function* () {
-    const now = yield* input.clock.wallClockNow();
-    const checkpoint = yield* Effect.option(input.clock.readCheckpoint());
-    const recorded = checkpoint._tag === 'None' ? null : checkpoint.value;
-    if (
-      !Number.isSafeInteger(now) ||
-      now < 0 ||
-      now > maximumClockMilliseconds ||
-      recorded === null ||
-      recorded.status !== 'trusted'
-    ) {
+    const observation = yield* readTrustedTime(input.clock);
+    const now = trustedWallClockMilliseconds(observation);
+    if (now === null || !Number.isSafeInteger(now) || now > maximumClockMilliseconds) {
       return { kind: 'uncertain' as const };
     }
-    const recordedAt = new Date(now).toISOString();
-    if (!Number.isFinite(Date.parse(recordedAt))) return { kind: 'uncertain' as const };
-    return { kind: 'trusted' as const, now, recordedAt };
+    return { kind: 'trusted' as const, now, recordedAt: recordedInstant(observation) };
   });
   const challengeConsumption = (request: {
     readonly humanId: HumanId;

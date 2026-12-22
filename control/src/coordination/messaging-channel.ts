@@ -1106,7 +1106,7 @@ export const makeMessagingChannelPrograms = (
     Effect.flatMap(custody.listHandles(), (handles) =>
       resource.write((context) =>
         Effect.gen(function* () {
-          const recordedAt = new Date(yield* clock.wallClockNow()).toISOString();
+          const { recordedAt } = yield* financialNow(context, { clock, access });
           const record = yield* Effect.try({
             try: () => readMessagingSecretEffect(context, { access, secretEffectId }),
             catch: asStorageError,

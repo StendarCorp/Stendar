@@ -85,6 +85,7 @@ import type {
   TrustedClockCheckpoint,
   TrustedClockStatus,
   TrustedClockResource,
+  TrustedClockSource,
   TransactionContext,
 } from '../resources/index.js';
 
@@ -451,7 +452,9 @@ export const ClockUncertaintyReportSchema = z
 type TrustedTimeStates<
   Trusted extends TrustedClockCheckpoint<'trusted'>,
   Uncertain extends TrustedClockCheckpoint<'clock_uncertain'>,
-> =
+> = {
+  readonly wallClockMilliseconds: number;
+} & (
   | {
       readonly status: 'trusted';
       readonly checkpoint: Trusted;
@@ -478,7 +481,8 @@ type TrustedTimeStates<
       readonly sessionsAndChallengesValid: false;
       readonly uncertainty: TrustedTimeUncertainty;
       readonly retryAfterMilliseconds: number;
-    };
+    }
+);
 
 export type TrustedTimeObservation = TrustedTimeStates<
   TrustedClockCheckpoint<'trusted'>,
@@ -499,6 +503,9 @@ type ObservedUncertainTrustedTime = Extract<
   ObservedTrustedTime,
   { readonly status: 'clock_uncertain' }
 >;
+
+export const recordedInstant = (observation: TrustedTimeObservation): string =>
+  new Date(observation.wallClockMilliseconds).toISOString();
 
 export const trustedWallClockMilliseconds = (observation: TrustedTimeObservation): number | null =>
   observation.status === 'trusted' ? observation.checkpoint.wallClockMilliseconds : null;
@@ -537,6 +544,7 @@ const uncertainObservation = (input: {
   readonly highWater: number;
   readonly monotonicProgress: number;
 }): ObservedUncertainTrustedTime => ({
+  wallClockMilliseconds: input.wallClockMilliseconds,
   status: 'clock_uncertain',
   checkpoint: observedTrustedClockCheckpoint(
     currentCheckpoint({
@@ -578,6 +586,7 @@ const trustedObservation = (input: {
   );
   return input.hostResumed
     ? {
+        wallClockMilliseconds: input.wallClockMilliseconds,
         status: 'trusted',
         checkpoint,
         hostResumed: true,
@@ -587,6 +596,7 @@ const trustedObservation = (input: {
         retryAfterMilliseconds: 0,
       }
     : {
+        wallClockMilliseconds: input.wallClockMilliseconds,
         status: 'trusted',
         checkpoint,
         hostResumed: false,
@@ -597,14 +607,16 @@ const trustedObservation = (input: {
       };
 };
 
-export const trustedTimeAfterFailedCheckpointRead = (
-  monotonicEpoch: MonotonicEpoch,
-): UncertainTrustedTime => ({
+export const trustedTimeAfterFailedCheckpointRead = (reading: {
+  readonly monotonicEpoch: MonotonicEpoch;
+  readonly wallClockMilliseconds: number;
+}): UncertainTrustedTime => ({
+  wallClockMilliseconds: reading.wallClockMilliseconds,
   status: 'clock_uncertain',
   checkpoint: currentCheckpoint({
     wallClockMilliseconds: 0,
     monotonicMilliseconds: 0,
-    monotonicEpoch,
+    monotonicEpoch: reading.monotonicEpoch,
     status: 'clock_uncertain',
     lastTrustedWallClockMilliseconds: 0,
   }),
@@ -614,6 +626,17 @@ export const trustedTimeAfterFailedCheckpointRead = (
   uncertainty: 'stabilizing',
   retryAfterMilliseconds: TRUSTED_TIME_STABILITY_WINDOW_MILLISECONDS,
 });
+
+export const readTimeAfterFailedCheckpointRead = (
+  clock: TrustedClockSource,
+): Effect.Effect<UncertainTrustedTime> =>
+  Effect.map(
+    Effect.all({
+      monotonicEpoch: clock.monotonicEpoch(),
+      wallClockMilliseconds: clock.wallClockNow(),
+    }),
+    trustedTimeAfterFailedCheckpointRead,
+  );
 
 export const observeTrustedTime = (input: {
   readonly previous: TrustedClockCheckpoint | null;
@@ -747,7 +770,9 @@ export const readTrustedTime = (
       const wallClockMilliseconds = yield* clock.wallClockNow();
       const monotonicMilliseconds = yield* clock.monotonicNow();
       const monotonicEpoch = yield* clock.monotonicEpoch();
-      if (previous._tag === 'Failure') return trustedTimeAfterFailedCheckpointRead(monotonicEpoch);
+      if (previous._tag === 'Failure') {
+        return trustedTimeAfterFailedCheckpointRead({ monotonicEpoch, wallClockMilliseconds });
+      }
       return observeTrustedTime({
         previous: previous.success,
         wallClockMilliseconds,
@@ -756,9 +781,7 @@ export const readTrustedTime = (
       });
     });
   return Effect.suspend(() => clock.withCheckpoint(observe)).pipe(
-    Effect.catchTag('ResourceUnavailable', () =>
-      Effect.map(clock.monotonicEpoch(), trustedTimeAfterFailedCheckpointRead),
-    ),
+    Effect.catchTag('ResourceUnavailable', () => readTimeAfterFailedCheckpointRead(clock)),
   );
 };
 

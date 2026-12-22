@@ -14,6 +14,8 @@ import {
   type OperationContract,
   type ResultOutcomes,
 } from '../contracts/operation-contract.js';
+import { readTrustedTime, recordedInstant } from '../lifecycle/index.js';
+import type { TrustedClockResource } from '../resources/index.js';
 import {
   AUDIT_EXPORT_OPERATION,
   AUDIT_READ_OPERATION,
@@ -372,7 +374,7 @@ export const auditExportContract = {
 
 export interface AuditExportOperationDependencies {
   readonly service: AuditService;
-  readonly now: () => number;
+  readonly clock: TrustedClockResource;
   readonly stateLineage: string;
 }
 
@@ -388,13 +390,12 @@ export const makeAuditExportOperation = (dependencies: AuditExportOperationDepen
         return { kind: 'export-failed' as const };
       }
       const principal = parsedPrincipal.data;
-      const now = dependencies.now();
-      if (!Number.isFinite(now)) return { kind: 'export-failed' as const };
       try {
+        const time = await Effect.runPromise(readTrustedTime(dependencies.clock));
         const exported = await Effect.runPromise(
           dependencies.service.exportSignedEvidence({
             caller: { kind: 'human' },
-            createdAt: new Date(now).toISOString(),
+            createdAt: recordedInstant(time),
             runtimeInstance: principal.runtimeInstanceId,
             scope: principal.workspaceId,
             stateLineage: dependencies.stateLineage,

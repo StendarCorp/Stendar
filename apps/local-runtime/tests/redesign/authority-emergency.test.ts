@@ -93,6 +93,7 @@ import {
 import { commitEnrolledPassphrase } from '../../../../control/tests/support/enrolled-passphrase.js';
 import { matching } from '../../../../tests/matchers.js';
 import { noActiveGrants } from '../../../../control/tests/support/control-change-no-active-grants.js';
+import { settledClock } from '../../../../tests/fixtures/settled-clock.js';
 
 const directories: string[] = [];
 const secret = 'abcdefghijklmno';
@@ -341,10 +342,7 @@ const withDatabase = async <A>(run: (harness: Harness) => Promise<A>): Promise<A
   );
 };
 
-const ownerClock = {
-  wallClockNow: () => Effect.succeed(start),
-  readCheckpoint: () => Effect.succeed({ status: 'trusted' as const }),
-};
+const ownerClock = settledClock(() => start);
 
 const createRequest = async (
   harness: Harness,

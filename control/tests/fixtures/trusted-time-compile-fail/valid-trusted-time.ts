@@ -9,6 +9,7 @@ import { writeTrustedClockCheckpoint } from '../../../src/lifecycle/trusted-cloc
 const epoch = monotonicEpoch('epoch-one');
 
 export const continuousTrustedTime: TrustedTimeObservation = {
+  wallClockMilliseconds: 61_000,
   status: 'trusted',
   checkpoint: {
     wallClockMilliseconds: 61_000,
@@ -25,6 +26,7 @@ export const continuousTrustedTime: TrustedTimeObservation = {
 };
 
 export const trustedResume: TrustedTimeObservation = {
+  wallClockMilliseconds: 61_000,
   status: 'trusted',
   checkpoint: {
     wallClockMilliseconds: 61_001,
@@ -41,6 +43,7 @@ export const trustedResume: TrustedTimeObservation = {
 };
 
 export const uncertainTime: TrustedTimeObservation = {
+  wallClockMilliseconds: 61_000,
   status: 'clock_uncertain',
   checkpoint: {
     wallClockMilliseconds: 1_000,
@@ -56,7 +59,10 @@ export const uncertainTime: TrustedTimeObservation = {
   retryAfterMilliseconds: 1_000,
 };
 
-export const failedRead: TrustedTimeObservation = trustedTimeAfterFailedCheckpointRead(epoch);
+export const failedRead: TrustedTimeObservation = trustedTimeAfterFailedCheckpointRead({
+  monotonicEpoch: epoch,
+  wallClockMilliseconds: 61_000,
+});
 
 export const writeObservedCheckpoint = (context: TransactionContext) =>
   writeTrustedClockCheckpoint(context, {

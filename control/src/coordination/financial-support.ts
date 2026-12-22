@@ -34,6 +34,7 @@ import type { EffectFacts, ExecutionPosture } from '../contracts/index.js';
 import { readTrustedTimeOnContext } from '../lifecycle/assembly.js';
 import {
   clockUncertaintyReport,
+  recordedInstant,
   type ClockUncertaintyReport,
   type TrustedTimeObservation,
 } from '../lifecycle/index.js';
@@ -75,12 +76,11 @@ export type FinancialNow =
 export type TrustedFinancialNow = Extract<FinancialNow, { readonly kind: 'trusted' }>;
 
 export const financialTimeOf = (observation: TrustedTimeObservation): FinancialNow => {
-  const wallClockMilliseconds = observation.checkpoint.wallClockMilliseconds;
-  const recordedAt = new Date(wallClockMilliseconds).toISOString();
+  const recordedAt = recordedInstant(observation);
   return observation.status === 'trusted' && observation.timeDrivenAuthorityTransitionsAllowed
     ? {
         kind: 'trusted',
-        nowMilliseconds: wallClockMilliseconds,
+        nowMilliseconds: observation.wallClockMilliseconds,
         recordedAt,
         hostResumed: observation.hostResumed,
       }

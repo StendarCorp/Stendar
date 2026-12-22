@@ -36,6 +36,7 @@ import {
 } from '@stendar/control/lifecycle/assembly';
 import type { TransactionContext } from '@stendar/control/resources';
 import { startTlsLocalIpcTestListener } from '../fixtures/redesign/tls-local-ipc-listener.js';
+import { settledClock } from '../../../../tests/fixtures/settled-clock.js';
 
 const transactionContext = (value: unknown): TransactionContext => {
   if (typeof value !== 'object' || value === null) {
@@ -97,7 +98,11 @@ const catalogRegistry = () => {
       now: () => 0,
       service,
     }),
-    makeAuditExportOperation({ now: () => 0, service, stateLineage: 'lineage-1' }),
+    makeAuditExportOperation({
+      clock: settledClock(() => 0),
+      service,
+      stateLineage: 'lineage-1',
+    }),
     makeLifecycleStatusOperation({
       activations: LIFECYCLE_CAPABILITY_ACTIVATION,
       occupancyHeld: () => false,

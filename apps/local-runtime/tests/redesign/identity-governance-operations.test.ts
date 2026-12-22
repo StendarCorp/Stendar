@@ -243,7 +243,6 @@ const withSurface = async <A>(
           admission,
           runtimeInstanceId: runtime,
           admissionEpoch: { epoch: 1, instanceId: runtime },
-          now: () => new Date(wallClockMilliseconds).toISOString(),
           grantAuthorization: ownerDecidesEveryGrant,
           prepareEvidenceSigningLineage: async () => ({
             keyId: 'a'.repeat(64),

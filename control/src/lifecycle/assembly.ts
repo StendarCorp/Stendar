@@ -569,7 +569,11 @@ export const readTrustedTimeOnContext = (
           monotonicEpoch: epoch,
         }),
       ),
-      Effect.catch(() => Effect.succeed(trustedTimeAfterFailedCheckpointRead(epoch))),
+      Effect.catch(() =>
+        Effect.succeed(
+          trustedTimeAfterFailedCheckpointRead({ monotonicEpoch: epoch, wallClockMilliseconds }),
+        ),
+      ),
     );
   });
 
@@ -598,7 +602,7 @@ export const refreshTrustedTimeOnContext = (
           checkpoint: observation.checkpoint,
           previous,
         });
-        return { observation, wallClockMilliseconds };
+        return observation;
       },
       catch: (cause) => cause,
     });

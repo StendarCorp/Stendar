@@ -419,7 +419,6 @@ const withDecisions = async <A>(run: (harness: Harness) => Promise<A>): Promise<
               appendAudit: (context, record) => {
                 appendAuditRecord(context, { persistence, record });
               },
-              recordedAt: '2026-09-23T00:00:00.000Z',
             }),
           );
           if (replaced.kind !== 'replaced') {

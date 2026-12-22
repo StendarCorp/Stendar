@@ -196,6 +196,7 @@ interface Harness {
     current: ((credentialId: string) => RevealedCredentialSecret) | undefined;
   };
   readonly issuanceAudits: {
+    readonly recordedAt: string;
     readonly eventType: string;
     readonly evidence: unknown;
   }[];
@@ -503,23 +504,29 @@ const withOperations = async <A>(
           appendRouteAudit: (context, record) => {
             appendAuditRecord(context, { persistence, record });
           },
-          now: () => wall,
-          monotonicNow: async () => {
-            if (failMonotonicNow.current) {
-              failMonotonicNow.current = false;
-              throw new Error('monotonic clock failed');
-            }
-            if (duringMonotonicNow.current !== undefined) {
-              const run = duringMonotonicNow.current;
-              duringMonotonicNow.current = undefined;
-              await run();
-            }
-            return monotonic;
+          clock: {
+            ...clock,
+            monotonicNow: () =>
+              Effect.promise(async () => {
+                if (failMonotonicNow.current) {
+                  failMonotonicNow.current = false;
+                  throw new Error('monotonic clock failed');
+                }
+                if (duringMonotonicNow.current !== undefined) {
+                  const run = duringMonotonicNow.current;
+                  duringMonotonicNow.current = undefined;
+                  await run();
+                }
+                return monotonic;
+              }),
           },
-          readClock: () => Promise.resolve(status),
           appendIssuanceAudit: async (record) => {
             if (failIssuanceAudit.current) throw new Error('issuance audit failed');
-            issuanceAudits.push({ eventType: record.eventType, evidence: record.evidence });
+            issuanceAudits.push({
+              recordedAt: record.recordedAt,
+              eventType: record.eventType,
+              evidence: record.evidence,
+            });
             await Effect.runPromise(
               resource.write((context) =>
                 Effect.sync(() => {
@@ -601,7 +608,6 @@ const withOperations = async <A>(
                 appendAudit: (context, record) => {
                   appendAuditRecord(context, { persistence, record });
                 },
-                recordedAt: '2026-09-23T00:00:00.000Z',
               }),
             );
             if (replaced.kind !== 'replaced') {
@@ -1576,6 +1582,7 @@ describe('authority operations', () => {
       });
       expect(harness.issuanceAudits).toEqual([
         {
+          recordedAt: '2026-09-23T00:00:00.000Z',
           eventType: ISSUANCE_SECRET_REVEALED_EVENT,
           evidence: {
             credentialId,
@@ -1937,6 +1944,7 @@ describe('authority operations', () => {
       });
       expect(harness.issuanceAudits).toEqual([
         {
+          recordedAt: '2026-09-23T00:00:00.000Z',
           eventType: ISSUANCE_SECRET_REVEALED_EVENT,
           evidence: {
             credentialId,

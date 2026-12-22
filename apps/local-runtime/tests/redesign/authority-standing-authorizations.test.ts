@@ -115,6 +115,7 @@ import {
 import { commitEnrolledPassphrase } from '../../../../control/tests/support/enrolled-passphrase.js';
 import { matching } from '../../../../tests/matchers.js';
 import { noActiveGrants } from '../../../../control/tests/support/control-change-no-active-grants.js';
+import { settledClock } from '../../../../tests/fixtures/settled-clock.js';
 
 const directories: string[] = [];
 const secret = 'abcdefghijklmno';
@@ -535,10 +536,7 @@ const decideRequest = async (
     sessions: harness.sessions,
     access: harness.access,
     credentials: createCredentialOwner({ access: harness.access, scopes: ['books.read'] }),
-    clock: {
-      wallClockNow: () => Effect.succeed(start),
-      readCheckpoint: () => Effect.succeed({ status: 'trusted' as const }),
-    },
+    clock: settledClock(() => start),
     runtimeInstanceId: runtime,
     appendAudit: harness.append,
     acceptanceAppliers: m3AcceptanceAppliers(harness.append),
@@ -621,10 +619,7 @@ const createAgentRequest = async (
     proposalCompleters: {},
     resource: harness.resource,
     access: harness.access,
-    clock: {
-      wallClockNow: () => Effect.succeed(start),
-      readCheckpoint: () => Effect.succeed({ status: 'trusted' as const }),
-    },
+    clock: settledClock(() => start),
     runtimeInstanceId: runtime,
     appendAudit: harness.append,
   });
@@ -701,10 +696,7 @@ const previewSameTermsAs = (
       proposalCompleters: {},
       resource: harness.resource,
       access: harness.access,
-      clock: {
-        wallClockNow: () => Effect.succeed(start),
-        readCheckpoint: () => Effect.succeed({ status: 'trusted' as const }),
-      },
+      clock: settledClock(() => start),
       runtimeInstanceId: runtime,
       appendAudit: harness.append,
     }).sameTermsForProposal(principal, {
@@ -1182,10 +1174,7 @@ const readAsAgent = (harness: Harness, requestId: string) =>
       proposalCompleters: {},
       resource: harness.resource,
       access: harness.access,
-      clock: {
-        wallClockNow: () => Effect.succeed(start),
-        readCheckpoint: () => Effect.succeed({ status: 'trusted' as const }),
-      },
+      clock: settledClock(() => start),
       runtimeInstanceId: runtime,
       appendAudit: harness.append,
     }).read(agentPrincipal('agent-1'), requestId),

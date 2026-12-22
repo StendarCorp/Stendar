@@ -1526,6 +1526,9 @@ export const makeAuditService = ({
 export {
   AUDIT_READ_SCOPE,
   AUDIT_VERIFY_SCOPE,
+  auditExportContract,
+  auditReadContract,
+  auditVerifyContract,
   makeAuditExportOperation,
   makeAuditReadOperation,
   makeAuditVerifyOperation,

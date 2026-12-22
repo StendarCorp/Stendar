@@ -22,12 +22,12 @@ import { NonHumanCredentialPrincipalContextSchema } from '@stendar/control/contr
 import { IDENTITY_PERSISTENCE_DEFINITIONS } from '@stendar/control/identity/assembly';
 import { CREDENTIAL_PERSISTENCE_DEFINITIONS } from '@stendar/control/identity/credentials/assembly';
 import { AUTHENTICATION_SETTINGS_PERSISTENCE_DEFINITION } from '@stendar/control/identity/sessions/assembly';
-import { monotonicEpoch, type TrustedClockResource } from '@stendar/control/resources';
 import {
   initializeFreshSqliteProductDatabase,
   openSqliteProductDatabase,
 } from '../../src/adapters/sqlite-product-database.js';
 import { noActiveGrants } from '../../../../control/tests/support/control-change-no-active-grants.js';
+import { settledClock } from '../../../../tests/fixtures/settled-clock.js';
 
 const directories: string[] = [];
 const start = Date.UTC(2026, 8, 23);
@@ -58,19 +58,6 @@ const issueInput = (idempotencyKey: string, displayName: string) => ({
     expiresAt: '2027-01-01T00:00:00.000Z',
   },
 });
-
-const fixedClock = (epoch: string) =>
-  ({
-    wallClockNow: () => Effect.succeed(start),
-    readCheckpoint: () =>
-      Effect.succeed({
-        wallClockMilliseconds: start,
-        monotonicMilliseconds: start,
-        monotonicEpoch: monotonicEpoch(epoch),
-        status: 'trusted',
-        lastTrustedWallClockMilliseconds: start,
-      }),
-  }) satisfies Pick<TrustedClockResource, 'wallClockNow' | 'readCheckpoint'>;
 
 interface Harness {
   readonly databasePath: string;
@@ -116,7 +103,7 @@ const withControlChanges = async <A>(run: (harness: Harness) => Promise<A>): Pro
           proposalCompleters: {},
           resource,
           access,
-          clock: fixedClock('control-change-epoch'),
+          clock: settledClock(() => start),
           runtimeInstanceId: runtime,
           appendAudit: (context, record) => {
             appendAuditRecord(context, { persistence, record });
@@ -150,7 +137,7 @@ const reopen = async (databasePath: string) =>
             execute: (context, sql, parameters) =>
               resource.writeTransaction(context).execute(sql, parameters),
           },
-          clock: fixedClock('reopen-epoch'),
+          clock: settledClock(() => start),
           runtimeInstanceId: runtime,
           appendAudit: () => undefined,
         });

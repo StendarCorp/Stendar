@@ -67,7 +67,6 @@ const directories: string[] = [];
 const secret = 'abcdefghijklmno';
 const start = Date.UTC(2026, 8, 23);
 const runtime = 'runtime-authority';
-const recordedAt = '2026-09-24T00:00:00.000Z';
 const initialGrant = grantId('grant-initial');
 const enrolledHuman = humanId('human-1');
 
@@ -358,7 +357,6 @@ const withAuthority = async <A>(
                   if (audit === 'fail') throw new Error('audit failed');
                   appendAuditRecord(context, { persistence, record });
                 },
-                recordedAt,
               }),
           };
         };
@@ -962,7 +960,6 @@ describe('authority grants and routes', () => {
               appendAudit: (context, record) => {
                 appendAuditRecord(context, { persistence, record });
               },
-              recordedAt,
             }),
           ),
         ).toEqual({ kind: 'rejected', reason: 'challenge-mismatch' });

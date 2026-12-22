@@ -10,6 +10,7 @@ import {
   LineagePostureMismatch,
   LineagePostureUnprepared,
   OccupancyUnavailable,
+  recordedInstant,
   type AdmissionEpoch,
   type LifecycleCapabilityActivation,
   type LineagePosture,
@@ -256,7 +257,7 @@ const commitActivation = (input: {
         execute: (transactionContext, sql, parameters) =>
           input.resource.writeTransaction(transactionContext).execute(sql, parameters),
       };
-      const { observation, wallClockMilliseconds } = yield* refreshTrustedTimeOnContext(context, {
+      const observation = yield* refreshTrustedTimeOnContext(context, {
         access,
         clock: input.clock,
       }).pipe(
@@ -264,7 +265,7 @@ const commitActivation = (input: {
           (cause) => new StorageTransactionError({ kind: 'operation-failed', cause }),
         ),
       );
-      const activatedAt = new Date(wallClockMilliseconds).toISOString();
+      const activatedAt = recordedInstant(observation);
       return yield* Effect.try({
         try: () => {
           const capabilityActivations = input.exchangeLifecycle?.capabilityActivations;
@@ -431,7 +432,6 @@ export const observeLifecycleTime = (input: {
   input.resource
     .write((context) => Effect.orDie(refreshTrustedTimeOnContext(context, input)))
     .pipe(
-      Effect.map(({ observation }) => observation),
       Effect.mapError(
         (cause) => new ResourceUnavailable({ resource: 'trusted-clock-checkpoint', cause }),
       ),

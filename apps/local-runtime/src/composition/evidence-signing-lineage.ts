@@ -1,15 +1,17 @@
 import { Effect } from 'effect';
 import type { EvidenceSigningLineageRecord } from '@stendar/control/audit';
+import { readTrustedTime, recordedInstant } from '@stendar/control/lifecycle';
 import type {
   ProtectedSecretCustodyResource,
   ResourceUnavailable,
   ProtectedSecretMissing,
   ProtectedSecretProvenanceMissing,
+  TrustedClockResource,
 } from '@stendar/control/resources';
 
 export const prepareEvidenceSigningLineage = (input: {
   readonly custody: ProtectedSecretCustodyResource;
-  readonly now: () => Date;
+  readonly clock: TrustedClockResource;
 }): Effect.Effect<
   EvidenceSigningLineageRecord,
   ResourceUnavailable | ProtectedSecretMissing | ProtectedSecretProvenanceMissing
@@ -18,11 +20,12 @@ export const prepareEvidenceSigningLineage = (input: {
     Effect.catchTag('ProtectedSecretAlreadyExists', () =>
       input.custody.exportPublicMaterial('evidence-signing'),
     ),
-    Effect.map((material) => ({
+    Effect.zip(readTrustedTime(input.clock)),
+    Effect.map(([material, time]) => ({
       keyId: material.fingerprint,
       purpose: 'evidence-signing' as const,
       generation: 1 as const,
-      createdAt: input.now().toISOString(),
+      createdAt: recordedInstant(time),
       publicKeyPem: material.publicKeyPem,
     })),
   );

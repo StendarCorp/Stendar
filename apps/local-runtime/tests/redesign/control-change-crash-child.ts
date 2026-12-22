@@ -2,9 +2,9 @@ import { readSync, writeSync } from 'node:fs';
 import { Effect } from 'effect';
 import { createControlChangeOwner } from '@stendar/control/authority/control-changes/assembly';
 import { NonHumanCredentialPrincipalContextSchema } from '@stendar/control/contracts/domain-envelopes';
-import { monotonicEpoch, type TrustedClockResource } from '@stendar/control/resources';
 import { openSqliteProductDatabase } from '../../src/adapters/sqlite-product-database.js';
 import { noActiveGrants } from '../../../../control/tests/support/control-change-no-active-grants.js';
+import { settledClock } from '../../../../tests/fixtures/settled-clock.js';
 
 const databasePath = process.argv[2];
 if (databasePath === undefined || databasePath.length === 0) {
@@ -24,18 +24,6 @@ const agent = NonHumanCredentialPrincipalContextSchema.parse({
   workspaceId: 'default',
   scopes: ['credentials.issue'],
 });
-
-const clock = {
-  wallClockNow: () => Effect.succeed(wallClockMilliseconds),
-  readCheckpoint: () =>
-    Effect.succeed({
-      wallClockMilliseconds,
-      monotonicMilliseconds: wallClockMilliseconds,
-      monotonicEpoch: monotonicEpoch('control-change-epoch'),
-      status: 'trusted',
-      lastTrustedWallClockMilliseconds: wallClockMilliseconds,
-    }),
-} satisfies Pick<TrustedClockResource, 'wallClockNow' | 'readCheckpoint'>;
 
 const holdOpenTransaction = (): void => {
   writeSync(1, 'held\n');
@@ -57,7 +45,7 @@ await Effect.runPromise(
           execute: (context, sql, parameters) =>
             resource.writeTransaction(context).execute(sql, parameters),
         },
-        clock,
+        clock: settledClock(() => wallClockMilliseconds),
         runtimeInstanceId: runtime,
         appendAudit: () => {
           holdOpenTransaction();

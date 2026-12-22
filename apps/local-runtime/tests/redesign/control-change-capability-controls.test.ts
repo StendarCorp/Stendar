@@ -99,6 +99,7 @@ import {
   ownerGrant,
   recordFixtureOwnerOn,
 } from '../../../../control/tests/support/owner-decision.js';
+import { settledClock } from '../../../../tests/fixtures/settled-clock.js';
 
 const directories: string[] = [];
 const secret = 'abcdefghijklmno';
@@ -400,10 +401,7 @@ const withDatabase = async <A>(run: (harness: Harness) => Promise<A>): Promise<A
   );
 };
 
-const ownerClock = {
-  wallClockNow: () => Effect.succeed(start),
-  readCheckpoint: () => Effect.succeed({ status: 'trusted' as const }),
-};
+const ownerClock = settledClock(() => start);
 
 const controlChangeOwner = (harness: Harness) =>
   createControlChangeOwner({
@@ -1086,9 +1084,7 @@ describe('change_capability_controls through the authority operations', () => {
       sessions: harness.sessions,
       access: harness.access,
       appendRouteAudit: harness.append,
-      now: () => start,
-      monotonicNow: () => start,
-      readClock: () => 'trusted',
+      clock: settledClock(() => start),
       appendIssuanceAudit: () => Promise.resolve(),
     });
 
