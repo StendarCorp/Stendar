@@ -1294,19 +1294,50 @@ export const listActionsInStates = (
     )
     .map(parseActionRow);
 
-export const EXPIRING_ACTION_STATES = ['awaiting_approval', 'scheduled'] as const;
+export const UNSTARTED_ACTION_STATES = ['awaiting_approval', 'scheduled'] as const;
 
-const expiringStates: ReadonlySet<ActionState> = new Set(EXPIRING_ACTION_STATES);
+const unstartedStates: ReadonlySet<ActionState> = new Set(UNSTARTED_ACTION_STATES);
 
-export const isExpiringState = (
+export const isUnstartedState = (
   state: ActionState,
-): state is (typeof EXPIRING_ACTION_STATES)[number] => expiringStates.has(state);
+): state is (typeof UNSTARTED_ACTION_STATES)[number] => unstartedStates.has(state);
+
+const UnstartedActionSchema = z
+  .object({
+    id: ActionRecordSchema.shape.id,
+    workspaceId: ActionRowSchema.shape.workspaceId,
+    principalKind: ActionRowSchema.shape.principalKind,
+    principalId: ActionRowSchema.shape.principalId,
+    bindingId: z.string().nullable(),
+  })
+  .strict();
+
+export type UnstartedAction = z.infer<typeof UnstartedActionSchema>;
+
+export const listUnstartedActions = (
+  context: TransactionContext,
+  input: { readonly access: ActionsPersistenceAccess },
+): readonly UnstartedAction[] =>
+  input.access
+    .queryRows(
+      context,
+      `SELECT r.id AS id, r.workspace_id AS workspace_id, r.principal_kind AS principal_kind, r.principal_id AS principal_id, CASE WHEN json_valid(p.effect_facts_json) THEN json_extract(p.effect_facts_json, '$.bindingId') END AS binding_id FROM ${recordsTable} AS r LEFT JOIN ${plansTable} AS p ON p.id = r.plan_id WHERE r.state IN (${sqlList(UNSTARTED_ACTION_STATES)}) ORDER BY r.id ASC`,
+    )
+    .map((row) =>
+      parseStored('action', typeof row.id === 'string' ? row.id : '', UnstartedActionSchema, {
+        id: row.id,
+        workspaceId: row.workspace_id,
+        principalKind: row.principal_kind,
+        principalId: row.principal_id,
+        bindingId: typeof row.binding_id === 'string' ? row.binding_id : null,
+      }),
+    );
 
 const ExpiryCandidateSchema = z
   .object({
     id: ActionRecordSchema.shape.id,
     version: ActionRecordSchema.shape.version,
-    state: z.enum(EXPIRING_ACTION_STATES),
+    state: z.enum(UNSTARTED_ACTION_STATES),
     coverageKind: z.enum(ACTION_COVERAGE_KINDS),
     approvalValidity: ActionRowSchema.shape.approvalValidity,
   })
@@ -1352,7 +1383,7 @@ export const listExpiryCandidates = (
   input.access
     .queryRows(
       context,
-      `SELECT r.id AS id, r.plan_id AS plan_id, r.version AS version, r.state AS state, r.coverage_kind AS coverage_kind, r.approval_valid_until AS approval_valid_until, r.approval_no_expiry AS approval_no_expiry, p.valid_until AS plan_valid_until FROM ${recordsTable} AS r LEFT JOIN ${plansTable} AS p ON p.id = r.plan_id WHERE r.state IN (${sqlList(EXPIRING_ACTION_STATES)}) AND (${possiblyDueBy('p.valid_until')} OR (r.approval_valid_until IS NOT NULL AND ${possiblyDueBy('r.approval_valid_until')})) ORDER BY r.created_at ASC, r.id ASC`,
+      `SELECT r.id AS id, r.plan_id AS plan_id, r.version AS version, r.state AS state, r.coverage_kind AS coverage_kind, r.approval_valid_until AS approval_valid_until, r.approval_no_expiry AS approval_no_expiry, p.valid_until AS plan_valid_until FROM ${recordsTable} AS r LEFT JOIN ${plansTable} AS p ON p.id = r.plan_id WHERE r.state IN (${sqlList(UNSTARTED_ACTION_STATES)}) AND (${possiblyDueBy('p.valid_until')} OR (r.approval_valid_until IS NOT NULL AND ${possiblyDueBy('r.approval_valid_until')})) ORDER BY r.created_at ASC, r.id ASC`,
       [
         possiblyDueHorizonSeconds(input.nowMilliseconds),
         possiblyDueHorizonSeconds(input.nowMilliseconds),

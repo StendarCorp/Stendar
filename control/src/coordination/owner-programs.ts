@@ -35,6 +35,7 @@ import {
   readSelfStopSetting,
   resumeScope,
   revokeEmergencyGrants,
+  type EmergencyResumeResult,
 } from '../authority/emergency/assembly.js';
 import { readActivePolicy, readPolicyRevision } from '../authority/policy/assembly.js';
 import {
@@ -58,6 +59,7 @@ import {
   type TrustedFinancialNow,
 } from './financial-support.js';
 import { makeProposalCards } from './card-decision.js';
+import { makeStoppedWork, startableStoppedWork, type ResumeAttempt } from './stopped-work.js';
 
 export interface SingleOwnerClockUncertain {
   readonly kind: 'clock_uncertain';
@@ -240,6 +242,7 @@ export const makeFinancialAuthorityPrograms = (dependencies: FinancialCoordinati
   const { resource, access, clock } = dependencies;
   const runSingleOwnerWrite = makeSingleOwnerWrite(dependencies);
   const runSingleOwnerGrantWrite = makeSingleOwnerGrantWrite(dependencies);
+  const { afterStoppedWorkEnds } = makeStoppedWork(dependencies);
   const readCards = (
     context: TransactionContext,
     now: FinancialNow,
@@ -442,23 +445,29 @@ export const makeFinancialAuthorityPrograms = (dependencies: FinancialCoordinati
       readonly operationContractDigest: string;
       readonly grant: OperationGrantEvidence;
     }) =>
-      runSingleOwnerGrantWrite({
-        requireTrustedTime: false,
-        grant: input.grant,
-        write: (context, { recordedAt, appendAudit }) =>
-          resumeScope(context, {
-            access,
-            principal: emergencyPrincipal(input.principal),
-            scope: input.scope,
-            idempotency: {
-              workspaceId: input.principal.workspaceId,
-              operationContractDigest: input.operationContractDigest,
-              idempotencyKey: input.idempotencyKey,
-              callerRequestId: input.callerRequestId,
-            },
-            recordedAt,
-            appendAudit,
-          }),
-      }),
+      afterStoppedWorkEnds(
+        runSingleOwnerGrantWrite({
+          requireTrustedTime: false,
+          grant: input.grant,
+          write: (context, { recordedAt, appendAudit }): ResumeAttempt<EmergencyResumeResult> => {
+            const work = startableStoppedWork(context, access, input.scope);
+            if (work.length > 0) return { kind: 'work_waiting', work };
+            const answer = resumeScope(context, {
+              access,
+              principal: emergencyPrincipal(input.principal),
+              scope: input.scope,
+              idempotency: {
+                workspaceId: input.principal.workspaceId,
+                operationContractDigest: input.operationContractDigest,
+                idempotencyKey: input.idempotencyKey,
+                callerRequestId: input.callerRequestId,
+              },
+              recordedAt,
+              appendAudit,
+            });
+            return { kind: 'answered', answer };
+          },
+        }),
+      ),
   };
 };

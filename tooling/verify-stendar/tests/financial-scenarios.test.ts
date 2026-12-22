@@ -662,7 +662,13 @@ const passingEmergency: EmergencyStopObservation = {
     afterStop: cancelledByStop,
     afterResume: cancelledByStop,
   },
-  stop: { kind: 'stopped', scopeKey: selfScopeKey, cancelledActionIds: [emergencyP1] },
+  stop: {
+    kind: 'stopped',
+    scopeKey: selfScopeKey,
+    cancelledActionIds: [emergencyP1],
+    cancelledActionCount: 1,
+    cancellationComplete: true,
+  },
   p2: { proposed: { kind: 'accepted', action: deniedByStop }, read: deniedByStop },
   agentResumeRejection: { kind: 'rejected', code: 'OPERATION_UNKNOWN' },
   human: {
@@ -757,6 +763,22 @@ const failingEmergency: readonly {
       stop: { ...passingEmergency.stop, cancelledActionIds: [emergencyP1, emergencyP3] },
     },
     detail: emergencyP3,
+  },
+  {
+    id: 'emergency-self-stop-cancels-pending',
+    observation: {
+      ...passingEmergency,
+      stop: { ...passingEmergency.stop, cancelledActionCount: 2 },
+    },
+    detail: 'counted 2 cancelled actions',
+  },
+  {
+    id: 'emergency-self-stop-cancels-pending',
+    observation: {
+      ...passingEmergency,
+      stop: { ...passingEmergency.stop, cancellationComplete: false },
+    },
+    detail: 'not complete',
   },
   {
     id: 'emergency-self-stop-cancels-pending',

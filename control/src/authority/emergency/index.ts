@@ -17,6 +17,7 @@ const safeToken = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:@-]{0,127}$/u);
 
 export const EMERGENCY_SELF_PRINCIPAL_KINDS = ['agent', 'automation'] as const;
 export const EMERGENCY_CAPABILITIES = ['stop', 'resume'] as const;
+export const MAXIMUM_LISTED_CANCELLED_ACTIONS = 100;
 
 const selfScopeSchema = z
   .object({
@@ -92,7 +93,12 @@ export const EmergencyStopOutputSchema = z.union([
       kind: z.literal('stopped'),
       restrictionId: EmergencyRestrictionIdSchema,
       scopeKey: EmergencyScopeKeySchema,
-      cancelledActionIds: z.array(cancelledActionIdSchema).nullable(),
+      cancelledActionIds: z
+        .array(cancelledActionIdSchema)
+        .max(MAXIMUM_LISTED_CANCELLED_ACTIONS)
+        .nullable(),
+      cancelledActionCount: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).nullable(),
+      cancellationComplete: z.boolean(),
       replayed: z.boolean(),
     })
     .strict(),
@@ -132,7 +138,8 @@ export type EmergencyResumeOutput = z.infer<typeof EmergencyResumeOutputSchema>;
 export type EmergencySelfStopOutput = z.infer<typeof EmergencySelfStopOutputSchema>;
 export type EmergencyGrantRevokeOutput = z.infer<typeof EmergencyGrantRevokeOutputSchema>;
 
-export type EmergencyActionSubject = Pick<EffectFacts, 'workspaceId' | 'bindingId'> & {
+export type EmergencyActionSubject = Pick<EffectFacts, 'workspaceId'> & {
+  readonly bindingId: EffectFacts['bindingId'] | null;
   readonly principalKind: 'human' | EmergencySelfScope['principalKind'];
   readonly principalId: string;
 };

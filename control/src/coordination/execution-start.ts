@@ -33,6 +33,7 @@ import {
   type LiveControlFactsReader,
 } from '../authority/capability-controls/index.js';
 import { activeRestrictionsForAction } from '../authority/emergency/assembly.js';
+import type { EmergencyRestrictionId } from '../authority/emergency/index.js';
 import type { PolicyEvaluation } from '../authority/policy/index.js';
 import {
   invalidateProposalAssignments,
@@ -140,12 +141,16 @@ export interface StartContext<
   readonly recordedAt: string;
 }
 
-export type ExecutionEnding = Pick<ActionTransition, 'state' | 'terminalCause' | 'blocker'>;
+export type ExecutionEnding = Pick<ActionTransition, 'state' | 'terminalCause' | 'blocker'> & {
+  readonly restrictionId?: EmergencyRestrictionId;
+};
+
+type AuditedPlan = Pick<StoredPlan, 'workspaceId' | 'executionPosture'>;
 
 export type EndingStep = Pick<
   StartContext<FinancialCoordinationDependencies>,
-  'dependencies' | 'appendAudit' | 'action' | 'plan' | 'recordedAt'
->;
+  'dependencies' | 'appendAudit' | 'action' | 'recordedAt'
+> & { readonly plan: AuditedPlan };
 
 export interface EndedExecution {
   readonly kind: 'ended';
@@ -163,7 +168,7 @@ export const restartHoldBlocksUnstartedAction = (
 ): boolean => hold.held && !(Date.parse(createdAt) >= Date.parse(activatedAt));
 
 export const executionAudit = (
-  start: Pick<StartContext, 'appendAudit' | 'plan' | 'recordedAt'>,
+  start: Pick<StartContext, 'appendAudit' | 'recordedAt'> & { readonly plan: AuditedPlan },
   context: TransactionContext,
   eventType: FinancialAuditEvent,
   evidence: Readonly<Record<string, unknown>>,
@@ -217,6 +222,7 @@ export const endAction = (
     actionId,
     state: action.record.state,
     terminalCause: action.record.terminalCause,
+    ...(ending.restrictionId === undefined ? {} : { restrictionId: ending.restrictionId }),
   });
   return { kind: 'ended', action };
 };
@@ -451,6 +457,12 @@ export const blockExecution = (
   return { kind: 'blocked', action };
 };
 
+export const endedByStop = (restrictionId: EmergencyRestrictionId): ExecutionEnding => ({
+  state: 'cancelled',
+  terminalCause: 'emergency_stop',
+  restrictionId,
+});
+
 export const deadlineOrStopEnding = (
   context: TransactionContext,
   start: StartContext<FinancialCoordinationDependencies>,
@@ -466,14 +478,14 @@ export const deadlineOrStopEnding = (
   ) {
     return { state: 'cancelled', terminalCause: 'approval_expired' };
   }
-  const stops = activeRestrictionsForAction(context, {
+  const stop = activeRestrictionsForAction(context, {
     access: start.dependencies.access,
     workspaceId: action.workspaceId,
     bindingId: plan.effectFacts.bindingId,
     principalKind: action.principalKind,
     principalId: action.principalId,
-  });
-  return stops.length === 0 ? null : { state: 'cancelled', terminalCause: 'emergency_stop' };
+  })[0];
+  return stop === undefined ? null : endedByStop(stop.id);
 };
 
 export const policyDeniedEnding = (evaluation: PolicyEvaluation): ExecutionEnding => ({

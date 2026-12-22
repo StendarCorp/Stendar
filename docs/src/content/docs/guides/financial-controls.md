@@ -271,7 +271,9 @@ Without `--expected-version`, `stendar emergency self-stop` first tries at versi
 
 A stop applies to one scope: self, workspace, connector, or global. `--scope` takes `global`, `workspace:<id>`, `connector:<bindingId>`, or `self:<agent|automation>:<principalId>`.
 
-A stop cancels in-scope work that has no submission attempt. It also durably denies new proposals in its scope. Resume runs no work and revives nothing the stop cancelled.
+A stop is recorded first and takes effect at once: no in-scope work that has no submission attempt can start, and new proposals in its scope are durably denied. The daemon then cancels that waiting work, and finishes after a restart if it was interrupted. Resume runs no work and revives nothing the stop cancelled. When waiting work remains, a resume cancels it before it lifts the stop. If it cannot, the resume fails and the stop stays in force.
+
+The answer to a stop lists up to 100 of the actions it cancelled in `cancelledActionIds`, with the full number in `cancelledActionCount`. `cancellationComplete` is `false` while some of the waiting work is still to be cancelled. A stop repeated with the same key returns `null` for the list and the number. The audit log holds an `action.execution.ended` record for every cancelled action, and `restrictionId` in its evidence is the ID of the stop. `stendar audit export` writes them all.
 
 A resume repeated with the same idempotency key returns the same resume while its scope stays resumed. Once the scope is stopped again, that key is refused as reused and the scope stays stopped, so a late retry never lifts a stop it did not see. Resume again with a new key. A stop repeated with its key after a resume stops the scope again. `stendar emergency stop` and `stendar emergency resume` send a new key on each run. When Stendar refuses one as reused, the command prints `rejected`, exits `2`, and names `stendar emergency list` on stderr, so you can check the current stops before you run it again.
 

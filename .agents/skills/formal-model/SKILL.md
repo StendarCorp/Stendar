@@ -22,7 +22,9 @@ Each kernel step in the model is one storage transaction in `control/src/coordin
 | `Propose`                          | `proposal-acceptance.ts` `initialDecision` and `holdSchedule`. The proposer is an agent. A plan that already has an action is refused here; in the code that proposal answers the existing action as a replay. |
 | `Decide`                           | `proposal-decision.ts`. A human decides through an authenticated session.                                                                                                                                      |
 | `ShowTerms`                        | The CLI's terms confirmation and the trade-approval terminal rule: the terms for the action and plan digest are shown at a terminal and answered. An approval needs it.                                        |
-| `EmergencyStop`                    | `emergency-stop.ts` `stopOnContext`. Unstarted actions in scope end.                                                                                                                                           |
+| `EmergencyStop`                    | `emergency-stop.ts` `stopOnContext`. It ends no action: each unstarted action joins `halted`.                                                                                                                  |
+| `CancelStopped`                    | `stopped-work.ts` `cancelledByStop`, after the stop, in each `expiry.ts` pass or before a resume.                                                                                                              |
+| `Resume`                           | `owner-programs.ts` `resumeScope`. It waits until no stopped action could still start.                                                                                                                         |
 | `RequestCancel`                    | `cancellation.ts` `cancelOnContext`.                                                                                                                                                                           |
 | `Start`                            | `execution-start.ts` `startOnContext`, one transaction. Its `blocked` branch is an exhausted capability control: the action releases what it held and stays scheduled.                                         |
 | `StartCoverage`                    | `selectCoverage`: the coverage the start lands on, or `reroute` to human approval.                                                                                                                             |
@@ -48,6 +50,7 @@ Each kernel step in the model is one storage transaction in `control/src/coordin
 
 - `CancelStates`: `awaiting` and `attempted` are open (`OpenCancel`). A request is `ambiguous` when its cancel call gave no answer. It no longer counts as open, so a new request can be recorded, but an outcome can still answer it. `stopped` and `final` are resolved.
 - `proc` and `procGen` are the daemon's in-memory work. A restart loses all of it.
+- `halted` is every action that was unstarted when a stop was recorded. `Authorized` refuses it for good, so `SubmissionsAuthorized` fails if a resume lets one start.
 - `vacc` is whether the venue still accepts a request for the action's correlation. `AcceptanceCloses` is the recorded attempt's acceptance deadline passing, whether or not its request was ever sent. A conclusive venue rejects a request that lands after that. A `none` venue, such as Coinbase, may accept it at any time.
 - `Reports` is what the venue's state lets an honest port report. `uncertain` is always possible: a timeout, a defect or contradicting evidence.
 - `LookupResults`: a `not_found` carries what the binding says about acceptance. A conclusive binding tells the truth (`open` or `closed`). A `none` binding may claim anything when `NoneBindingClaims` is set.
@@ -113,7 +116,7 @@ An attempt closes as never accepted only on a proven absence. That needs a bindi
 
 These properties assume weak fairness for the following:
 
-- the kernel loops: start, commit, submit, submit outcome, expiry, the cancellation attempt and its outcome;
+- the kernel loops: start, commit, submit, submit outcome, expiry, the end of stopped work, the cancellation attempt and its outcome;
 - the venue landing or dropping a request in transit, and closing an open order;
 - the venue closing acceptance for a correlation;
 - plan and approval expiry, in configurations that include them.

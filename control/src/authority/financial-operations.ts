@@ -65,6 +65,7 @@ import {
   EmergencyScopeSchema,
   EmergencySelfStopOutputSchema,
   EmergencyStopOutputSchema,
+  MAXIMUM_LISTED_CANCELLED_ACTIONS,
   type EmergencyCapability,
   type EmergencyScope,
   type EmergencySelfScope,
@@ -604,6 +605,7 @@ export const emergencyStopContract = {
     emergencyRequestSchema,
     EmergencyStopOutputSchema,
     ['operation-reference.v1'],
+    2,
   ),
   execution: durableExecution,
   resultOutcomes: outcomesByKind({
@@ -1426,6 +1428,7 @@ export interface FinancialAuthorityOperationDependencies {
         readonly kind: 'stopped';
         readonly restriction: { readonly id: string; readonly scopeKey: string };
         readonly cancelledActionIds: readonly string[] | null;
+        readonly cancellationComplete: boolean;
         readonly replayed: boolean;
       }
     | { readonly kind: 'forbidden' }
@@ -1755,7 +1758,9 @@ export const createFinancialAuthorityOperations = (
         restrictionId: result.restriction.id,
         scopeKey: result.restriction.scopeKey,
         cancelledActionIds:
-          result.cancelledActionIds === null ? null : [...result.cancelledActionIds],
+          result.cancelledActionIds?.slice(0, MAXIMUM_LISTED_CANCELLED_ACTIONS) ?? null,
+        cancelledActionCount: result.cancelledActionIds?.length ?? null,
+        cancellationComplete: result.cancellationComplete,
         replayed: result.replayed,
       };
     },

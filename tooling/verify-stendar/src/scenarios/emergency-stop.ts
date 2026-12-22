@@ -51,6 +51,8 @@ export interface EmergencyStopObservation {
     readonly kind: string;
     readonly scopeKey: string | null;
     readonly cancelledActionIds: readonly string[] | null;
+    readonly cancelledActionCount: number | null;
+    readonly cancellationComplete: boolean;
   };
   readonly p2: { readonly proposed: ProposedDetail; readonly read: ActionDetail | null };
   readonly agentResumeRejection: Rejection;
@@ -112,6 +114,11 @@ const selfStopFailures = (observed: EmergencyStopObservation): string[] => {
   if (JSON.stringify(stop.cancelledActionIds) !== JSON.stringify([proposed.id])) {
     failures.push(
       `self-stop cancelled ${JSON.stringify(stop.cancelledActionIds)}, expected exactly P1 ${proposed.id}`,
+    );
+  }
+  if (stop.cancelledActionCount !== 1 || !stop.cancellationComplete) {
+    failures.push(
+      `self-stop counted ${String(stop.cancelledActionCount)} cancelled actions, ${stop.cancellationComplete ? 'complete' : 'not complete'}, expected 1, complete`,
     );
   }
   failures.push(...cancelledByStopFailures('P1 after the stop', afterStop));
@@ -310,6 +317,8 @@ const stopOutputSchema = z.object({
   kind: z.literal('stopped'),
   scopeKey: z.string(),
   cancelledActionIds: z.array(z.string()).nullable(),
+  cancelledActionCount: z.number().nullable(),
+  cancellationComplete: z.boolean(),
 });
 const authorityOutputSchema = z.object({
   kind: z.string(),
@@ -330,6 +339,8 @@ const stopView = (invoked: AgentInvocation): EmergencyStopObservation['stop'] =>
         : rejectionText(invoked.rejection),
     scopeKey: null,
     cancelledActionIds: null,
+    cancelledActionCount: null,
+    cancellationComplete: false,
   };
 };
 
