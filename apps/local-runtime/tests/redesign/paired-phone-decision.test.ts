@@ -276,9 +276,9 @@ const withHarness = <A>(test: (harness: Harness) => Promise<A>): Promise<A> =>
       phones,
       decisions: makePairedPhoneDecisionPrograms({
         ...dependencies,
-        stop: makeEmergencyStop(dependencies),
+        stop: makeEmergencyStop({ ...dependencies, cancelling: financial.scope }),
       }),
-      stop: makeEmergencyStop(dependencies),
+      stop: makeEmergencyStop({ ...dependencies, cancelling: financial.scope }),
       channelId,
       phone: await newPhoneAuthenticator(),
       propose: async (key, notional = '100.5'): Promise<ActionRow> => {
@@ -580,8 +580,13 @@ const resumeEverything = async (harness: Harness): Promise<void> => {
         callerRequestId: 'caller-phone-resume-1',
       },
       recordedAt: iso(financialStart),
-      appendAudit: () => undefined,
-      listHeld: () => ({ waitingActionIds: [], unreadableActionIds: [] }),
+      appendAudit: financialAuditAppender(harness.financial),
+      listHeld: () => ({
+        waitingActionIds: [],
+        unplacedActionIds: [],
+        unreadableActionIds: [],
+        unreadableActionCount: 0,
+      }),
     });
     if (resumed.kind !== 'resumed') throw new Error(`expected a resume ${resumed.kind}`);
   });
@@ -1504,7 +1509,7 @@ describe('stopping from a paired phone', () => {
     expect(result.states).toEqual([{ state: 'cancelled', count: 1_000 }]);
   }, 60_000);
 
-  it('says that it stopped, without a number, when a phone stop is interrupted, and refuses to resume until the phone sends it again', async () => {
+  it('says that it stopped, without a number, when a phone stop is interrupted, and refuses to resume until a new stop cancels what waits, which the same stop sent again does not', async () => {
     const result = await withHarness(async (harness) => {
       const { resource, access, clock } = harness.financial;
       const request = { channelId: harness.channelId, stopId: stopId() };
@@ -1527,6 +1532,7 @@ describe('stopping from a paired phone', () => {
         access,
         clock,
         stop: makeEmergencyStop({
+          cancelling: harness.financial.scope,
           access,
           clock,
           resource: {
@@ -1550,6 +1556,9 @@ describe('stopping from a paired phone', () => {
         first: await run(interrupted.stopFromPhone(request)),
         refused: await resume('resume-1'),
         again: await run(harness.decisions.stopFromPhone(request)),
+        afterRepeat: (await actionOf(harness, waiting)).record.state,
+        stillRefused: await resume('resume-1'),
+        fresh: await run(harness.decisions.stopFromPhone({ ...request, stopId: stopId() })),
         action: await actionOf(harness, waiting),
         resumed: await resume('resume-2'),
       };
@@ -1561,6 +1570,9 @@ describe('stopping from a paired phone', () => {
       waitingActionIds: [result.waiting],
     });
     expect(result.again).toEqual({ kind: 'already_stopped' });
+    expect(result.afterRepeat).toBe('awaiting_approval');
+    expect(result.stillRefused).toEqual(result.refused);
+    expect(result.fresh).toEqual({ kind: 'stopped', cancelledActionIds: [result.waiting] });
     expect(result.action.record.state).toBe('cancelled');
     expect(result.resumed).toMatchObject({ kind: 'resumed' });
   });
@@ -1572,6 +1584,7 @@ describe('stopping from a paired phone', () => {
       return {
         stopped: await run(
           makeEmergencyStop({
+            cancelling: harness.financial.scope,
             resource,
             access: readableOnly(access, [
               'stendar_authority_emergency_restrictions',
@@ -1598,29 +1611,36 @@ describe('stopping from a paired phone', () => {
     expect(result.events).toEqual([{ event: 'stop' }]);
   });
 
-  it('stops again on a stop id the person already resumed, rather than replaying it', async () => {
+  it('answers a stop ID that a person already lifted as stale and changes nothing, and stops on the next new one, hours later too', async () => {
     const result = await withHarness(async (harness) => {
-      const repeated = stopId();
-      const request = { channelId: harness.channelId, stopId: repeated };
-      await harness.propose('before-resume');
+      const request = { channelId: harness.channelId, stopId: stopId() };
       const first = await run(harness.decisions.stopFromPhone(request));
       await resumeEverything(harness);
       const waiting = await harness.propose('after-resume');
+      const events = () =>
+        harness.financial.query(
+          'SELECT event FROM stendar_authority_emergency_restrictions ORDER BY sequence',
+        );
+      harness.financial.readings.wallClockMilliseconds += 6 * 3_600_000;
+      harness.financial.readings.monotonicMilliseconds += 6 * 3_600_000;
 
       const again = await run(harness.decisions.stopFromPhone(request));
 
       return {
         first,
         again,
+        untouched: { action: await actionOf(harness, waiting), events: await events() },
+        fresh: await run(harness.decisions.stopFromPhone({ ...request, stopId: stopId() })),
         waiting: await actionOf(harness, waiting),
-        events: await harness.financial.query(
-          'SELECT event FROM stendar_authority_emergency_restrictions ORDER BY sequence',
-        ),
+        events: await events(),
       };
     });
 
     expect(result.first).toMatchObject({ kind: 'stopped' });
-    expect(result.again).toEqual({
+    expect(result.again).toEqual({ kind: 'stale' });
+    expect(result.untouched.action.record.state).toBe('awaiting_approval');
+    expect(result.untouched.events.map((row) => row.event)).toEqual(['stop', 'resume']);
+    expect(result.fresh).toEqual({
       kind: 'stopped',
       cancelledActionIds: [result.waiting.record.id],
     });

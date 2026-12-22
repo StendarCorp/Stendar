@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { RECOVERY_CODE_ALPHABET } from '@stendar/core/secret-forms';
 import { canonicalJsonSha256 } from '@stendar/control/contracts';
+import { AUDIT_EMERGENCY_INDEX_PERSISTENCE_DEFINITIONS } from '@stendar/control/audit/assembly';
 import { PROPOSAL_REAL_INSTANT_PERSISTENCE_DEFINITIONS } from '@stendar/control/authority/proposals/assembly';
 import { OWNER_PERSISTENCE_DEFINITIONS } from '@stendar/control/identity/owner/assembly';
 import { ASSOCIATION_OFFER_PERSISTENCE_DEFINITIONS } from '@stendar/control/identity/owner/association-offers';
@@ -79,9 +80,13 @@ const ownerAndLaterUnits = [
   ...CREDENTIAL_ASSOCIATION_PERSISTENCE_DEFINITIONS,
   ...ASSOCIATION_OFFER_PERSISTENCE_DEFINITIONS,
   ...PROPOSAL_REAL_INSTANT_PERSISTENCE_DEFINITIONS,
+  ...AUDIT_EMERGENCY_INDEX_PERSISTENCE_DEFINITIONS,
 ] as const;
 
 const ownerSchemaObjects = [
+  ...AUDIT_EMERGENCY_INDEX_PERSISTENCE_DEFINITIONS.map(
+    ({ tableName }) => ['INDEX', tableName] as const,
+  ),
   ...PROPOSAL_REAL_INSTANT_PERSISTENCE_DEFINITIONS.map(
     ({ tableName }) => ['TRIGGER', tableName] as const,
   ),

@@ -46,7 +46,7 @@ import {
   type AppendAudit,
   type BlockedExecution,
   type EndedExecution,
-  type EndingStep,
+  type PlannedEndingStep,
   type ExecutionEnding,
   type StartContext,
 } from './execution-start.js';
@@ -142,7 +142,7 @@ const readCurrentClaim = (
 
 const restartExecution = (
   context: TransactionContext,
-  step: EndingStep,
+  step: PlannedEndingStep,
   claim: ActionClaim,
 ): TransactionOutcome => {
   const { access } = step.dependencies;
@@ -356,7 +356,6 @@ const abandonOnContext = (
       dependencies,
       appendAudit: input.appendAudit,
       action: current.action,
-      plan: current.plan,
       recordedAt,
     },
     { state: 'plan_stale', terminalCause: 'plan_out_of_envelope' },

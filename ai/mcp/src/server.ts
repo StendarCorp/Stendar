@@ -410,8 +410,8 @@ const KEYED_CALLS = {
     emergencyStopContract,
     {
       sameKey: [
-        'A repeat with the same arguments and the same idempotencyKey returns the first stop when that call took effect.',
-        'After a human lifts the first stop, a repeat with the same idempotencyKey stops the scope again.',
+        'A repeat with the same arguments and the same idempotencyKey only reads when that call took effect: it answers stopped while the first stop is in force, and cancels nothing.',
+        'For a repeat with the same idempotencyKey, needs_new_stop means that the first stop is no longer in force and that nothing changed.',
       ],
       newKey: { kind: 'can-record-second', record: 'stop' },
     },

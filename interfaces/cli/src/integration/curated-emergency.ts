@@ -254,17 +254,26 @@ const emergencyCommand = (...words: readonly string[]): string =>
 const uncountedStop = (scope: EmergencyScope): string =>
   `The stop at scope ${emergencyScopeKey(scope)} is in force, and no action it covers can start. How many it cancelled is unknown, so some may still wait. The audit log holds a record of each one it cancelled. To cancel what still waits, run the stop again:\n  ${emergencyCommand('stop', '--scope', emergencyScopeKey(scope))}\n`;
 
+const neededNewStop = (scope: EmergencyScope): string =>
+  `The stop that this request recorded at scope ${emergencyScopeKey(scope)} is no longer in force, so nothing changed. ${listAdvice('stops')}To stop the scope, run the stop again. Each run sends a new stop:\n  ${emergencyCommand('stop', '--scope', emergencyScopeKey(scope))}\n`;
+
 type WorkWaiting = Extract<EmergencyResumeOutput, { readonly kind: 'work_waiting' }>;
 
 const waitingWork = (count: number, scopeKey: string): string => {
   const waiting = count === 1 ? '1 action still waits' : `${String(count)} actions still wait`;
-  return `${waiting} and could start after a resume. Sending the stop again cancels what it can read:\n  ${emergencyCommand('stop', '--scope', scopeKey)}\nThis cancels one action in waitingActionIds, also when the stop could not, and needs no stop authority:\n  stendar actions cancel <action-id>\n`;
+  return `${waiting} and could start after a resume. A new stop cancels what it can read:\n  ${emergencyCommand('stop', '--scope', scopeKey)}\nThis cancels one action in waitingActionIds and needs no stop authority:\n  stendar actions cancel <action-id>\n`;
 };
 
 const unreadableWork = (count: number): string => {
   const records =
     count === 1 ? 'The record of 1 action' : `The records of ${String(count)} actions`;
-  return `${records} cannot be read, so Stendar cannot tell what the stop covers there. Neither command cancels an action in unreadableActionIds. It cannot start, and the stop stays in force until the stored record is repaired.\n`;
+  return `${records}, or what it holds, cannot be read. No command cancels an action in unreadableActionIds. It cannot start, and the stop stays in force until the stored record is repaired.\n`;
+};
+
+const unplacedWork = (count: number): string => {
+  const plans =
+    count === 1 ? 'The stored plan of 1 action' : `The stored plans of ${String(count)} actions`;
+  return `${plans} cannot be read, so Stendar cannot tell whether this stop covers it. An action in unplacedActionIds cannot start, and Stendar refuses to lift this stop while it waits. Its stored plan needs repair.\n`;
 };
 
 const workWaiting = (result: WorkWaiting, scope: EmergencyScope): string => {
@@ -272,6 +281,7 @@ const workWaiting = (result: WorkWaiting, scope: EmergencyScope): string => {
   return [
     `The stop at scope ${scopeKey} is still in force.\n`,
     ...(result.waitingActionCount === 0 ? [] : [waitingWork(result.waitingActionCount, scopeKey)]),
+    ...(result.unplacedActionCount === 0 ? [] : [unplacedWork(result.unplacedActionCount)]),
     ...(result.unreadableActionCount === 0 ? [] : [unreadableWork(result.unreadableActionCount)]),
     'Once nothing holds it back, the resume lifts the stop.\n',
   ].join('');
@@ -281,6 +291,8 @@ const stopRefusal = (result: EmergencyStopOutput, scope: EmergencyScope): string
   switch (result.kind) {
     case 'stopped':
       return result.cancelledActionIds === null ? uncountedStop(scope) : null;
+    case 'needs_new_stop':
+      return neededNewStop(scope);
     case 'forbidden':
       return missingAuthority('stop', scope);
     case 'unknown':

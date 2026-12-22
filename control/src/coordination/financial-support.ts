@@ -7,7 +7,7 @@ import {
   makeAuditPersistence,
   type AuditPersistenceAccess,
 } from '../audit/assembly.js';
-import type { AuditRecordInput } from '../audit/index.js';
+import { AUDIT_EMERGENCY_EVENT_TYPES, type AuditRecordInput } from '../audit/index.js';
 import type { ApprovalSettingsPersistenceAccess } from '../authority/approval-settings/assembly.js';
 import type { EmergencyPersistenceAccess } from '../authority/emergency/assembly.js';
 import {
@@ -118,7 +118,7 @@ export const FINANCIAL_AUDIT_EVENTS = {
   withdrawn: 'action.withdrawn',
   expired: 'action.expired',
   uncertaintyAllowanceApplied: 'authority.uncertainty-allowance.applied',
-  emergencyStopped: 'authority.emergency.stopped',
+  emergencyStopped: AUDIT_EMERGENCY_EVENT_TYPES.stopped,
   restartClassified: 'action.restart.classified',
   restartReconciliationRequired: 'action.restart.reconciliation-required',
   startupObservationPublished: 'books.startup-observation.published',

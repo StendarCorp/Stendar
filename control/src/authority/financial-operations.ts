@@ -606,10 +606,12 @@ export const emergencyStopContract = {
     emergencyRequestSchema,
     EmergencyStopOutputSchema,
     ['operation-reference.v1'],
+    2,
   ),
   execution: durableExecution,
   resultOutcomes: outcomesByKind({
     stopped: 'succeeded' as const,
+    needs_new_stop: 'refused' as const,
     forbidden: 'refused' as const,
     unknown: 'refused' as const,
     rejected: 'refused' as const,
@@ -1432,6 +1434,7 @@ export interface FinancialAuthorityOperationDependencies {
         readonly cancelledActionIds: readonly string[] | null;
         readonly replayed: boolean;
       }
+    | { readonly kind: 'needs_new_stop' }
     | { readonly kind: 'forbidden' }
     | { readonly kind: 'unknown' }
     | { readonly kind: 'rejected'; readonly reason: 'idempotency-mismatch' }
@@ -1452,7 +1455,9 @@ export interface FinancialAuthorityOperationDependencies {
         readonly kind: 'work_waiting';
         readonly scopeKey: string;
         readonly waitingActionIds: readonly string[];
+        readonly unplacedActionIds: readonly string[];
         readonly unreadableActionIds: readonly string[];
+        readonly unreadableActionCount: number;
       }
     | { readonly kind: 'not_stopped' }
     | { readonly kind: 'idempotency_conflict' }
@@ -1799,11 +1804,13 @@ export const createFinancialAuthorityOperations = (
             scopeKey: result.scopeKey,
             waitingActionIds: result.waitingActionIds.slice(0, MAXIMUM_LISTED_ACTIONS),
             waitingActionCount: result.waitingActionIds.length,
+            unplacedActionIds: result.unplacedActionIds.slice(0, MAXIMUM_LISTED_UNREADABLE_ACTIONS),
+            unplacedActionCount: result.unplacedActionIds.length,
             unreadableActionIds: result.unreadableActionIds.slice(
               0,
               MAXIMUM_LISTED_UNREADABLE_ACTIONS,
             ),
-            unreadableActionCount: result.unreadableActionIds.length,
+            unreadableActionCount: result.unreadableActionCount,
           };
         case 'idempotency_conflict':
           return { kind: 'rejected' as const, reason: 'idempotency-mismatch' as const };

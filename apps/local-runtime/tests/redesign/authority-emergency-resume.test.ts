@@ -17,6 +17,7 @@ import {
 import {
   appendAuditRecord,
   makeAuditPersistence,
+  AUDIT_EMERGENCY_INDEX_PERSISTENCE_DEFINITIONS,
   AUDIT_PERSISTENCE_DEFINITIONS,
 } from '@stendar/control/audit/assembly';
 import { grantId } from '@stendar/control/authority';
@@ -230,6 +231,7 @@ const withDatabase = async <A>(run: (harness: Harness) => Promise<A>): Promise<A
               ...CREDENTIAL_PERSISTENCE_DEFINITIONS,
               ...CREDENTIAL_OS_ACCOUNT_PERSISTENCE_DEFINITIONS,
               ...AUDIT_PERSISTENCE_DEFINITIONS,
+              ...AUDIT_EMERGENCY_INDEX_PERSISTENCE_DEFINITIONS,
               ...CONTROL_CHANGE_V2_PERSISTENCE_DEFINITIONS,
               ...CONTROL_CHANGE_TERMS_DIGEST_PERSISTENCE_DEFINITIONS,
               ...EMERGENCY_PERSISTENCE_DEFINITIONS,
@@ -590,7 +592,12 @@ const resume = (
       },
       recordedAt,
       appendAudit: harness.append,
-      listHeld: () => ({ waitingActionIds: [], unreadableActionIds: [] }),
+      listHeld: () => ({
+        waitingActionIds: [],
+        unplacedActionIds: [],
+        unreadableActionIds: [],
+        unreadableActionCount: 0,
+      }),
     }),
   );
 

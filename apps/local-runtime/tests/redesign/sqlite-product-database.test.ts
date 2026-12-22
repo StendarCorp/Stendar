@@ -7,6 +7,7 @@ import { createHash } from 'node:crypto';
 import Database from 'better-sqlite3';
 import { Cause, Deferred, Effect, Fiber } from 'effect';
 import { afterEach, assert, describe, expect, it, onTestFinished } from 'vitest';
+import { describeInterruptedStops } from '../../../../control/tests/support/interrupted-stop-contract.js';
 import { requireLane } from '../../../../tests/applicability.js';
 import {
   StorageInitializationError,
@@ -1506,3 +1507,14 @@ describe('SQLite product database migration write', () => {
     expect(outcome.parents).toStrictEqual([{ id: 'parent' }]);
   });
 });
+
+describeInterruptedStops('the product database', (databasePath) =>
+  Effect.gen(function* () {
+    if (!fs.existsSync(databasePath)) {
+      yield* initializeFreshSqliteProductDatabase({ databasePath, busyTimeoutMs: 250 });
+    }
+    const resource = yield* openSqliteProductDatabase({ databasePath, busyTimeoutMs: 250 });
+    assert(resource.kind === 'healthy');
+    return resource;
+  }),
+);

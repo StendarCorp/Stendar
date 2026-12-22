@@ -509,27 +509,33 @@ describe('stendar emergency stop and resume durability', () => {
   const heldIds = (count: number) =>
     Array.from({ length: count }, (_, index) => `act_${String(index).repeat(32)}`);
   const onceMoreAndByAction =
-    " and could start after a resume. Sending the stop again cancels what it can read:\n  stendar emergency stop --scope 'workspace:team a'\nThis cancels one action in waitingActionIds, also when the stop could not, and needs no stop authority:\n  stendar actions cancel <action-id>\n";
+    " and could start after a resume. A new stop cancels what it can read:\n  stendar emergency stop --scope 'workspace:team a'\nThis cancels one action in waitingActionIds and needs no stop authority:\n  stendar actions cancel <action-id>\n";
+  const unplaced =
+    ' cannot be read, so Stendar cannot tell whether this stop covers it. An action in unplacedActionIds cannot start, and Stendar refuses to lift this stop while it waits. Its stored plan needs repair.\n';
   const untilRepaired =
-    ' cannot be read, so Stendar cannot tell what the stop covers there. Neither command cancels an action in unreadableActionIds. It cannot start, and the stop stays in force until the stored record is repaired.\n';
+    ', or what it holds, cannot be read. No command cancels an action in unreadableActionIds. It cannot start, and the stop stays in force until the stored record is repaired.\n';
 
   it.each([
-    { waiting: 1, unreadable: 0, held: `1 action still waits${onceMoreAndByAction}` },
-    { waiting: 2, unreadable: 0, held: `2 actions still wait${onceMoreAndByAction}` },
-    { waiting: 0, unreadable: 1, held: `The record of 1 action${untilRepaired}` },
+    { waiting: 1, held: `1 action still waits${onceMoreAndByAction}` },
+    { waiting: 2, held: `2 actions still wait${onceMoreAndByAction}` },
+    { unplaced: 1, held: `The stored plan of 1 action${unplaced}` },
+    { unreadable: 1, held: `The record of 1 action${untilRepaired}` },
     {
       waiting: 1,
+      unplaced: 3,
       unreadable: 2,
-      held: `1 action still waits${onceMoreAndByAction}The records of 2 actions${untilRepaired}`,
+      held: `1 action still waits${onceMoreAndByAction}The stored plans of 3 actions${unplaced}The records of 2 actions${untilRepaired}`,
     },
   ])(
-    'resume that $waiting waiting and $unreadable unreadable actions keep back says what helps for each, and exits 2',
-    async ({ waiting, unreadable, held }) => {
+    'resume that $waiting waiting, $unplaced unplaced and $unreadable unreadable actions keep back says what helps for each, and exits 2',
+    async ({ waiting = 0, unplaced: unplacedCount = 0, unreadable = 0, held }) => {
       const refusal = {
         kind: 'work_waiting',
         scopeKey: 'workspace:team a',
         waitingActionIds: heldIds(waiting),
         waitingActionCount: waiting,
+        unplacedActionIds: heldIds(unplacedCount),
+        unplacedActionCount: unplacedCount,
         unreadableActionIds: heldIds(unreadable),
         unreadableActionCount: unreadable,
       };
@@ -546,6 +552,18 @@ describe('stendar emergency stop and resume durability', () => {
       );
     },
   );
+
+  it('stop says that nothing changed when the stop its request recorded is no longer in force, names the stop as the next step, and exits 2', async () => {
+    const refused = world(() => ({ kind: 'needs_new_stop' }));
+
+    const result = await run(['emergency', 'stop', '--scope', 'global'], refused.client);
+
+    expect(result.exitCode).toBe(2);
+    expect(JSON.parse(result.stdout)).toEqual(failureEnvelope({ kind: 'needs_new_stop' }));
+    expect(result.stderr).toBe(
+      'The stop that this request recorded at scope global is no longer in force, so nothing changed. See the active stops with:\n  stendar emergency list\nTo stop the scope, run the stop again. Each run sends a new stop:\n  stendar emergency stop --scope global\n',
+    );
+  });
 
   it('resume prints a not_stopped refusal, names the command that lists active stops on stderr, and exits 2', async () => {
     const refused = world(() => ({ kind: 'not_stopped' }));

@@ -933,7 +933,9 @@
         "control/tests/messaging-decision.test.ts",
         "control/tests/paired-phone.test.ts",
         "control/tests/support/coordination-financial-harness.ts",
-        "control/tests/support/coordinator-participant.ts"
+        "control/tests/support/coordinator-participant.ts",
+        "control/tests/support/emergency-stop-fixtures.ts",
+        "control/tests/support/interrupted-stop-contract.ts"
       ],
       "moneyPath": true
     },

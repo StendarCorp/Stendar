@@ -181,7 +181,8 @@ const withOperations = <A>(run: (harness: OperationsHarness) => Promise<A>): Pro
     const { registry } = makeFinancialAuthorityOperationComposition({
       proposal: unusedProposalPrograms,
       financial: {
-        emergencyStop: makeEmergencyStop(dependencies).emergencyStop,
+        emergencyStop: makeEmergencyStop({ ...dependencies, cancelling: financial.scope })
+          .emergencyStop,
         ...makeFinancialAuthorityPrograms(dependencies),
         now: () => financial.readings.wallClockMilliseconds,
       },
@@ -459,6 +460,8 @@ describe('financial authority operations over the coordination programs and SQLi
           scopeKey: 'global',
           waitingActionIds: waiting.slice(0, 1_000),
           waitingActionCount: 1_001,
+          unplacedActionIds: [],
+          unplacedActionCount: 0,
           unreadableActionIds: [],
           unreadableActionCount: 0,
         });

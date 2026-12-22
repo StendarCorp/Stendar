@@ -1305,13 +1305,17 @@ export const isExpiringState = (
 export const listUnstartedActionIds = (
   context: TransactionContext,
   input: { readonly access: ActionsPersistenceAccess },
-): readonly ActionId[] =>
-  input.access
-    .queryRows(
-      context,
-      `SELECT id FROM ${recordsTable} WHERE state NOT IN (${sqlList(ACTION_STATES.filter((state) => !isExpiringState(state)))}) ORDER BY id ASC`,
-    )
-    .map((row) => requireIdentifier(row.id, 'actionId', actionId));
+): { readonly ids: readonly ActionId[]; readonly unnamedCount: number } => {
+  const rows = input.access.queryRows(
+    context,
+    `SELECT id FROM ${recordsTable} WHERE state NOT IN (${sqlList(ACTION_STATES.filter((state) => !isExpiringState(state)))}) ORDER BY id ASC`,
+  );
+  const named = rows.filter(({ id }) => ActionRecordSchema.shape.id.safeParse(id).success);
+  return {
+    ids: named.map(({ id }) => requireIdentifier(id, 'actionId', actionId)),
+    unnamedCount: rows.length - named.length,
+  };
+};
 
 const ExpiryCandidateSchema = z
   .object({

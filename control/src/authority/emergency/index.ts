@@ -99,7 +99,7 @@ export const EmergencyStopOutputSchema = z.union([
       replayed: z.boolean(),
     })
     .strict(),
-  bareResult(['forbidden', 'unknown']),
+  bareResult(['needs_new_stop', 'forbidden', 'unknown']),
   reusedKeySchema,
 ]);
 
@@ -117,6 +117,8 @@ export const EmergencyResumeOutputSchema = z.union([
       scopeKey: EmergencyScopeKeySchema,
       waitingActionIds: z.array(listedActionIdSchema).max(MAXIMUM_LISTED_ACTIONS),
       waitingActionCount: heldActionCountSchema,
+      unplacedActionIds: z.array(listedActionIdSchema).max(MAXIMUM_LISTED_UNREADABLE_ACTIONS),
+      unplacedActionCount: heldActionCountSchema,
       unreadableActionIds: z.array(listedActionIdSchema).max(MAXIMUM_LISTED_UNREADABLE_ACTIONS),
       unreadableActionCount: heldActionCountSchema,
     })
@@ -209,13 +211,20 @@ const isSelfScopeOf = (scope: EmergencyScope, principal: EmergencyPrincipal): bo
 
 type EmergencyConnectorScope = Extract<EmergencyScope, { readonly kind: 'connector' }>;
 
-export const restrictionAppliesTo = (
-  scope: EmergencyScope,
-  action: EmergencyActionSubject,
-): boolean =>
-  scope.kind === 'connector'
-    ? connectorRestrictionAppliesTo(scope, action)
-    : recordRestrictionAppliesTo(scope, action);
+export const scopesOver = (action: EmergencyActionSubject): readonly EmergencyScope[] => [
+  { kind: 'global' },
+  { kind: 'workspace', workspaceId: action.workspaceId },
+  { kind: 'connector', bindingId: action.bindingId },
+  ...(action.principalKind === 'human'
+    ? []
+    : [
+        {
+          kind: 'self' as const,
+          principalKind: action.principalKind,
+          principalId: action.principalId,
+        },
+      ]),
+];
 
 export const connectorRestrictionAppliesTo = (
   scope: EmergencyConnectorScope,

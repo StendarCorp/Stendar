@@ -8,13 +8,11 @@ import {
   lookupIdempotencyBinding,
   markCancellationAttemptRecorded,
   readActionRow,
-  readActiveClaim,
   readCancellationRequest,
   readStoredPlan,
   recordActionBlocker,
   recordCancellationAttempt,
   recordCancellationRequest,
-  releaseClaim,
   resolveCancellationRequest,
   transitionAction,
   type ActionRow,
@@ -37,8 +35,6 @@ import {
   type IdempotencyTarget,
   type StoredPlan,
 } from '../actions/index.js';
-import { invalidateProposalAssignments } from '../authority/proposals/assembly.js';
-import { releaseReservations } from '../authority/reservations/assembly.js';
 import { canonicalJsonSha256 } from '../contracts/index.js';
 import {
   VerifiedPrincipalContextSchema,
@@ -50,6 +46,7 @@ import {
   asStorageError,
   executionAudit,
   isBindingBlocker,
+  releaseHeldByAction,
   type AppendAudit,
 } from './execution-start.js';
 import {
@@ -234,10 +231,7 @@ const stopAction = (
     next: { state: 'cancelled', terminalCause: input.terminalCause, pendingReason: null },
     recordedAt,
   });
-  releaseReservations(context, { access, actionId, recordedAt });
-  invalidateProposalAssignments(context, { access, actionId, recordedAt });
-  const claim = readActiveClaim(context, { access, actionId });
-  if (claim !== null) releaseClaim(context, { access, claim, recordedAt });
+  releaseHeldByAction(context, { access, actionId, recordedAt });
   return action;
 };
 

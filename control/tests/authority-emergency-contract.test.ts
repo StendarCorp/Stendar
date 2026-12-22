@@ -3,12 +3,14 @@ import {
   EmergencyAuthorityProposalSchema,
   EmergencyCapabilitySchema,
   EmergencyScopeSchema,
+  connectorRestrictionAppliesTo,
   derivedSelfStopAllowed,
   emergencyGrantId,
   emergencyRestrictionId,
   emergencyScopeKey,
   grantCovers,
-  restrictionAppliesTo,
+  recordRestrictionAppliesTo,
+  scopesOver,
   type EmergencyActionSubject,
   type EmergencyScope,
 } from '@stendar/control/authority/emergency';
@@ -94,6 +96,16 @@ describe('emergency scopes', () => {
 });
 
 describe('emergency restriction applicability', () => {
+  const restrictionAppliesTo = (scope: EmergencyScope, subject: EmergencyActionSubject) => {
+    const isListed = scopesOver(subject).map(emergencyScopeKey).includes(emergencyScopeKey(scope));
+    expect(
+      scope.kind === 'connector'
+        ? connectorRestrictionAppliesTo(scope, subject)
+        : recordRestrictionAppliesTo(scope, subject),
+    ).toBe(isListed);
+    return isListed;
+  };
+
   it('a global restriction applies to every action', () => {
     expect(restrictionAppliesTo(globalScope, action())).toBe(true);
     expect(
