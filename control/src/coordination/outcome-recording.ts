@@ -444,6 +444,7 @@ const cancellationOutcome = (
     case 'rejected':
     case 'pending':
     case 'confirmed':
+    case 'ambiguous':
       return interpretation.cancellation;
     case 'irreversible':
       return 'too_late';
