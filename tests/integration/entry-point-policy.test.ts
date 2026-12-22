@@ -18,6 +18,14 @@ const refusedForms: readonly (readonly [string, string, string?])[] = [
     'const start = 1;\nexport const rest = process.argv.slice(start);',
   ],
   ['a slice started from the end', 'export const rest = process.argv.slice(-1);'],
+  ['a slice with an end as well as a start', 'export const rest = process.argv.slice(2, 4);'],
+  ['a slice with no start', 'export const all = process.argv.slice();'],
+  [
+    'an element read with a computed index',
+    'const index = 2;\nexport const value = process.argv[index];',
+  ],
+  ['an element read with a string index', "export const value = process.argv['2'];"],
+  ['a method other than slice', 'export const value = process.argv.at(2);'],
   ['the whole argument array', 'export const all = process.argv;'],
   [
     'argv on another object',
