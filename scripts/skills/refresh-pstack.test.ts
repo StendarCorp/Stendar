@@ -1,20 +1,23 @@
 import { execFileSync, spawnSync } from 'node:child_process';
 import {
-  existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   renameSync,
   rmSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { matching } from '../../tests/matchers.ts';
 import { withoutRepositoryEnvironment } from '../security/git-environment.ts';
 
 import {
@@ -23,6 +26,7 @@ import {
   findForbiddenText,
   namesIn,
   readManifest,
+  refreshInputs,
   refreshPstack,
 } from './refresh-pstack.ts';
 
@@ -71,6 +75,8 @@ function commitUpstream(root: string, path: string, content: string): string {
   return git(root, 'rev-parse', 'HEAD');
 }
 
+const formatterSettings = readFileSync(new URL('../../.oxfmtrc.json', import.meta.url), 'utf8');
+
 function repository(
   source: string,
   patch?: string,
@@ -100,35 +106,81 @@ function repository(
   );
   write(root, '.agents/skills/alpha/SKILL.md', '# Stale alpha\n');
   write(root, '.agents/skills/local/SKILL.md', '# Local\n');
-  if (patch) write(root, '.agents/patches/alpha.patch', patch);
+  write(root, '.oxfmtrc.json', formatterSettings);
+  write(root, 'README.md', '# Repository\n');
   write(root, '.gitignore', '*.log\n');
+  if (patch) write(root, '.agents/patches/alpha.patch', patch);
   git(root, 'init', '--quiet', '--initial-branch=main');
+  git(root, 'config', 'user.name', 'Local Name');
+  git(root, 'config', 'user.email', 'local@example.com');
   commit(root);
   return root;
 }
 
 function commit(root: string): string {
-  git(root, 'add', '--all');
+  git(root, 'add', '--all', '--force');
   git(root, 'commit', '--quiet', '--message', 'change');
   return git(root, 'rev-parse', 'HEAD');
 }
 
-function refreshed(patch?: string): { readonly root: string; readonly source: string } {
-  const source = upstream('1.2.3', '# Alpha\n\nIndent with tabs.\n');
-  const root = repository(source, patch);
-  refreshPstack(root, {});
-  commit(root);
-  return { root, source };
+function onBranch(root: string, branch: string | undefined, path: string): string {
+  return git(root, 'show', `${branch ?? 'no branch'}:${path}`);
 }
 
-function verify(root: string, ...args: string[]): { readonly status: number; output: string } {
-  const run = spawnSync(
-    process.execPath,
-    [fileURLToPath(new URL('./refresh-pstack.ts', import.meta.url)), '--verify', ...args],
-    { cwd: root, encoding: 'utf8', env: withoutRepositoryEnvironment(process.env) },
-  );
-  return { status: run.status ?? -1, output: `${run.stdout}${run.stderr}` };
+function merged(root: string): string {
+  const { branch } = refreshPstack(root, {});
+  git(root, 'merge', '--quiet', '--ff-only', branch ?? 'HEAD');
+  git(root, 'branch', '--delete', branch ?? 'no branch');
+  return root;
 }
+
+function run(
+  root: string,
+  args: readonly string[],
+  { preload = '', temporary = directory() }: { preload?: string; temporary?: string } = {},
+): { readonly status: number | null; readonly signal: string | null; readonly output: string } {
+  const result = spawnSync(
+    process.execPath,
+    [
+      '--import',
+      `data:text/javascript,${encodeURIComponent(preload)}`,
+      fileURLToPath(new URL('./refresh-pstack.ts', import.meta.url)),
+      ...args,
+    ],
+    {
+      cwd: root,
+      encoding: 'utf8',
+      env: { ...withoutRepositoryEnvironment(process.env), TMPDIR: temporary },
+    },
+  );
+  return {
+    status: result.status,
+    signal: result.signal,
+    output: `${result.stdout}${result.stderr}`,
+  };
+}
+
+const checkoutOf = (root: string): string[] =>
+  readdirSync(root, { recursive: true, withFileTypes: true })
+    .filter(
+      (entry) =>
+        !join(entry.parentPath, entry.name).startsWith(join(root, '.git')) ||
+        entry.name === '.gitignore',
+    )
+    .map((entry) => {
+      const path = join(entry.parentPath, entry.name);
+      const { mode } = lstatSync(path);
+      return `${path} ${mode} ${entry.isFile() ? readFileSync(path, 'utf8') : ''}`;
+    })
+    .sort();
+
+const stateOf = (root: string): string[] => [
+  ...checkoutOf(root),
+  git(root, 'status', '--porcelain', '--ignored'),
+  git(root, 'for-each-ref'),
+  git(root, 'rev-parse', '--symbolic-full-name', 'HEAD'),
+  git(root, 'worktree', 'list'),
+];
 
 function failure(work: () => unknown): string {
   try {
@@ -151,29 +203,70 @@ const stendarEdit = [
   '',
 ].join('\n');
 
+beforeEach(() => {
+  vi.stubEnv('TMPDIR', directory());
+});
+
 afterEach(() => {
   vi.unstubAllEnvs();
   for (const path of scratch.splice(0)) rmSync(path, { recursive: true, force: true });
 });
 
 describe('pstack vendoring', () => {
-  it('replaces the listed upstream paths and leaves excluded upstream files and unlisted skills out', () => {
+  it('puts the listed upstream paths on a new branch and leaves excluded upstream files and unlisted skills out', () => {
     const root = repository(upstream('1.2.3', '# Alpha\n'));
 
-    refreshPstack(root, {});
+    const { branch } = refreshPstack(root, {});
 
-    expect(readFileSync(join(root, '.agents/skills/alpha/SKILL.md'), 'utf8')).toBe('# Alpha\n');
-    expect(readFileSync(join(root, '.agents/LICENSE'), 'utf8')).toBe('MIT\n');
-    expect(existsSync(join(root, '.agents/skills/alpha/test/alpha.test.ts'))).toBe(false);
-    expect(existsSync(join(root, '.agents/skills/beta'))).toBe(false);
+    expect(onBranch(root, branch, '.agents/skills/alpha/SKILL.md')).toBe('# Alpha');
+    expect(git(root, 'ls-tree', '-r', '--name-only', branch ?? '').split('\n')).toEqual([
+      '.agents/LICENSE',
+      '.agents/pstack.json',
+      '.agents/skills/alpha/SKILL.md',
+      '.agents/skills/local/SKILL.md',
+      '.gitignore',
+      '.oxfmtrc.json',
+      'README.md',
+    ]);
   });
 
-  it('keeps Stendar skills that the manifest does not list', () => {
+  it('adds one commit on top of the last commit and changes nothing else in the checkout or its branches', () => {
+    const root = repository(upstream('1.2.3', '# Alpha\n'), undefined);
+    write(root, '.agents/skills/alpha/SKILL.md', 'unsaved work\n');
+    write(root, '.agents/skills/alpha/draft.md', 'unsaved file\n');
+    const before = checkoutOf(root);
+    const refs = git(root, 'for-each-ref');
+
+    const { branch } = refreshPstack(root, {});
+
+    expect(checkoutOf(root)).toEqual(before);
+    expect(git(root, 'log', '--format=%an %ae %s', `HEAD..${branch}`)).toBe(
+      'Local Name local@example.com chore(skills): refresh pstack to 1.2.3',
+    );
+    expect(git(root, 'rev-parse', `${branch}^`)).toBe(git(root, 'rev-parse', 'HEAD'));
+    git(root, 'branch', '--quiet', '--delete', '--force', branch ?? '');
+    expect(git(root, 'for-each-ref')).toBe(refs);
+  });
+
+  it('adds no branch when the last commit already holds the refresh', () => {
+    const root = merged(repository(upstream('1.2.3', '# Alpha\n')));
+    const before = stateOf(root);
+
+    expect(refreshPstack(root, {}).branch).toBeUndefined();
+
+    expect(stateOf(root)).toEqual(before);
+  });
+
+  it('leaves a branch from an earlier refresh as it is and names it', () => {
     const root = repository(upstream('1.2.3', '# Alpha\n'));
+    const { branch } = refreshPstack(root, {});
+    write(root, 'README.md', '# Changed\n');
+    git(root, 'commit', '--quiet', '--all', '--message', 'other work');
+    const before = stateOf(root);
 
-    refreshPstack(root, {});
+    expect(failure(() => refreshPstack(root, {}))).toContain(`${branch} could not be added`);
 
-    expect(readFileSync(join(root, '.agents/skills/local/SKILL.md'), 'utf8')).toBe('# Local\n');
+    expect(stateOf(root)).toEqual(before);
   });
 
   it('reapplies each Stendar patch to the fresh upstream text', () => {
@@ -181,8 +274,8 @@ describe('pstack vendoring', () => {
 
     const result = refreshPstack(root, {});
 
-    expect(readFileSync(join(root, '.agents/skills/alpha/SKILL.md'), 'utf8')).toBe(
-      '# Alpha\n\nIndent the way the repository formatter does.\n',
+    expect(onBranch(root, result.branch, '.agents/skills/alpha/SKILL.md')).toBe(
+      '# Alpha\n\nIndent the way the repository formatter does.',
     );
     expect(result.patches).toEqual(['.agents/patches/alpha.patch']);
   });
@@ -197,11 +290,11 @@ describe('pstack vendoring', () => {
     vi.stubEnv('GIT_INDEX_FILE', join(sentinel, '.git', 'index'));
     vi.stubEnv('GIT_WORK_TREE', sentinel);
 
-    refreshPstack(root, {});
+    const { branch } = refreshPstack(root, {});
 
     vi.unstubAllEnvs();
-    expect(readFileSync(join(root, '.agents/skills/alpha/SKILL.md'), 'utf8')).toBe(
-      '# Alpha\n\nIndent the way the repository formatter does.\n',
+    expect(onBranch(root, branch, '.agents/skills/alpha/SKILL.md')).toBe(
+      '# Alpha\n\nIndent the way the repository formatter does.',
     );
     expect(git(sentinel, 'ls-files')).toBe('keep.txt');
     expect(git(sentinel, 'status', '--porcelain')).toBe('A  keep.txt');
@@ -211,9 +304,9 @@ describe('pstack vendoring', () => {
     const source = upstream('1.2.3', '# Alpha\n');
     const root = repository(source);
 
-    refreshPstack(root, {});
+    const { branch } = refreshPstack(root, {});
 
-    expect(readManifest(root)).toMatchObject({
+    expect(JSON.parse(onBranch(root, branch, '.agents/pstack.json'))).toMatchObject({
       commit: git(source, 'rev-parse', 'HEAD'),
       version: '1.2.3',
     });
@@ -345,50 +438,142 @@ describe('pstack vendoring', () => {
     expect(checkUpstream(root, {})).toMatchObject({ moved: true, head });
   });
 
-  it.each([
-    ['an edited vendored file', '.agents/skills/alpha/SKILL.md'],
-    ['a new file in a vendored folder', '.agents/skills/alpha/draft.md'],
-    ['an ignored file in a vendored folder', '.agents/skills/alpha/run.log'],
-    ['an edited patch', '.agents/patches/alpha.patch'],
-    ['a new patch', '.agents/patches/beta.patch'],
-  ])('refuses to start over %s, names it and leaves it alone', (_, path) => {
+  it('names the later patch that no longer applies, keeps the half-patched files elsewhere and leaves the checkout and its branches as they were', () => {
     const root = repository(upstream('1.2.3', '# Alpha\n\nIndent with tabs.\n'), stendarEdit);
-    write(root, path, 'unsaved work\n');
+    write(
+      root,
+      '.agents/patches/later.patch',
+      stendarEdit.replace('-Indent with tabs.', '-Text upstream never had.'),
+    );
+    commit(root);
+    const before = stateOf(root);
 
-    expect(failure(() => refreshPstack(root, {}))).toContain(path);
+    const message = failure(() => refreshPstack(root, {}));
 
-    expect(readFileSync(join(root, path), 'utf8')).toBe('unsaved work\n');
-    expect(readFileSync(join(root, '.agents/skills/local/SKILL.md'), 'utf8')).toBe('# Local\n');
-    expect(existsSync(join(root, '.agents/LICENSE'))).toBe(false);
-  });
-
-  it('starts while a Stendar skill that the refresh does not touch has unsaved work', () => {
-    const root = repository(upstream('1.2.3', '# Alpha\n'));
-    write(root, '.agents/skills/local/SKILL.md', 'unsaved work\n');
-
-    refreshPstack(root, {});
-
-    expect(readFileSync(join(root, '.agents/skills/local/SKILL.md'), 'utf8')).toBe(
-      'unsaved work\n',
+    expect(stateOf(root)).toEqual(before);
+    expect(message).toContain('.agents/patches/later.patch no longer applies');
+    const kept = /The files as far as the refresh got are in (\S+)\. /u.exec(message)?.[1] ?? '';
+    expect(readFileSync(join(kept, '.agents/skills/alpha/SKILL.md'), 'utf8')).toBe(
+      '# Alpha\n\nIndent the way the repository formatter does.\n',
     );
   });
 
-  it.each([
-    ['the manifest', '.agents/pstack.json', ''],
-    ['a vendored folder', '.agents/skills/alpha', '/SKILL.md'],
-    ['a folder above the vendored ones', '.agents/skills', '/alpha/SKILL.md'],
-  ])('refuses to start when %s is a link and leaves what it points at alone', (_, path, file) => {
+  it('leaves the checkout and its branches as they were when it is stopped before any of its steps', () => {
+    const root = repository(upstream('1.2.3', '# Alpha\n\nIndent with tabs.\n'), stendarEdit);
+    write(root, '.agents/skills/alpha/SKILL.md', 'unsaved work\n');
+    const before = stateOf(root);
+    const temporary = directory();
+    const stopBefore = (step: number) => `
+      import childProcess from 'node:child_process';
+      import { syncBuiltinESMExports } from 'node:module';
+      const { execFileSync } = childProcess;
+      let steps = 0;
+      childProcess.execFileSync = (...call) => {
+        if (steps++ === ${step}) process.kill(process.pid, 'SIGKILL');
+        return execFileSync(...call);
+      };
+      syncBuiltinESMExports();
+    `;
+
+    let stops = 0;
+    let last = run(root, [], { preload: stopBefore(stops), temporary });
+    while (last.signal === 'SIGKILL') {
+      expect(stateOf(root), `stopped before step ${stops}`).toEqual(before);
+      stops += 1;
+      last = run(root, [], { preload: stopBefore(stops), temporary });
+    }
+
+    expect(stops).toBeGreaterThan(15);
+    expect(last).toMatchObject({ status: 0 });
+    const branch = /git merge (\S+)/u.exec(last.output)?.[1];
+    expect(onBranch(root, branch, '.agents/skills/alpha/SKILL.md')).toBe(
+      '# Alpha\n\nIndent the way the repository formatter does.',
+    );
+    git(root, 'branch', '--quiet', '--delete', '--force', branch ?? '');
+    expect(stateOf(root)).toEqual(before);
+  }, 120_000);
+
+  it('uses the committed patch and says which uncommitted changes it leaves out', () => {
+    const root = repository(upstream('1.2.3', '# Alpha\n\nIndent with tabs.\n'), stendarEdit);
+    git(root, 'config', 'status.showUntrackedFiles', 'no');
+    write(root, '.agents/patches/alpha.patch', 'half rewritten\n');
+    write(root, '.agents/patches/new.patch', 'half written\n');
+    write(root, '.agents/skills/alpha/run.log', 'ignored\n');
+    write(root, '.agents/skills/local/SKILL.md', 'other work\n');
+
+    const { status, output } = run(root, []);
+
+    expect(status).toBe(0);
+    expect(output).toContain(
+      'it leaves out these uncommitted changes: .agents/patches/alpha.patch, .agents/patches/new.patch, .agents/skills/alpha/run.log\n',
+    );
+  });
+
+  it('refreshes from the last commit while the manifest in the checkout cannot be read', () => {
     const root = repository(upstream('1.2.3', '# Alpha\n'));
+    write(root, '.agents/pstack.json', 'half written');
+
+    expect(run(root, [])).toMatchObject({ status: 0 });
+  });
+
+  it.each([
+    ['the manifest', '.agents/pstack.json'],
+    ['a vendored folder', '.agents/skills/alpha'],
+    ['a folder above the vendored ones', '.agents/skills'],
+    ['the patches', '.agents/patches'],
+    ['the formatter settings', '.oxfmtrc.json'],
+  ])('refuses to read %s through a committed link', (_, path) => {
+    const root = repository(upstream('1.2.3', '# Alpha\n\nIndent with tabs.\n'), stendarEdit);
     const target = join(directory(), 'kept');
     renameSync(join(root, path), target);
     symlinkSync(target, join(root, path));
     commit(root);
-    const kept = readFileSync(`${target}${file}`, 'utf8');
+    const before = [stateOf(root), checkoutOf(dirname(target))];
 
-    expect(failure(() => refreshPstack(root, {}))).toContain(`${path} is a link`);
+    expect(failure(() => refreshPstack(root, {}))).toContain(`at ${path}`);
 
-    expect(readFileSync(`${target}${file}`, 'utf8')).toBe(kept);
-    expect(git(root, 'status', '--porcelain')).toBe('');
+    expect([stateOf(root), checkoutOf(dirname(target))]).toEqual(before);
+  });
+
+  it.each([
+    ['a listed skill', 'pstack/skills/alpha', 'pstack/skills/alpha'],
+    ['a file in a listed skill', 'pstack/skills/alpha/SKILL.md', 'pstack/skills/alpha/SKILL.md'],
+    ['a folder above the listed skills', 'pstack/skills', 'skills/alpha'],
+  ])('refuses %s that is a link in upstream', (_, path, named) => {
+    const source = upstream('1.2.3', '# Alpha\n');
+    const root = repository(source);
+    const target = join(directory(), 'outside');
+    renameSync(join(source, path), target);
+    symlinkSync(target, join(source, path));
+    commit(source);
+    const before = [stateOf(root), checkoutOf(dirname(target))];
+
+    expect(failure(() => refreshPstack(root, {}))).toContain(named);
+
+    expect([stateOf(root), checkoutOf(dirname(target))]).toEqual(before);
+  });
+
+  it('accepts a link in an upstream folder that the manifest leaves out', () => {
+    const source = upstream('1.2.3', '# Alpha\n');
+    symlinkSync('alpha.test.ts', join(source, 'pstack/skills/alpha/test/link.ts'));
+    commit(source);
+
+    expect(refreshPstack(repository(source), {}).branch).toBeDefined();
+  });
+
+  it('refuses a patch that changes a Stendar file the refresh does not manage', () => {
+    const root = repository(
+      upstream('1.2.3', '# Alpha\n'),
+      stendarEdit
+        .replaceAll('skills/alpha', 'skills/local')
+        .replace('@@ -1,3 +1,3 @@', '@@ -1 +1 @@')
+        .replace(' # Alpha\n \n', '')
+        .replace('-Indent with tabs.', '-# Local'),
+    );
+
+    expect(failure(() => refreshPstack(root, {}))).toContain(
+      'changes files that the refresh does not manage: .agents/skills/local/SKILL.md',
+    );
   });
 
   it('fails and names a Stendar file beside the vendored ones that holds a phrase forbidden there', () => {
@@ -403,84 +588,81 @@ describe('pstack vendoring', () => {
     );
   });
 
-  it('gives commands that undo a refresh whose later patch fails and keep a rewritten patch and other work', () => {
-    const { root, source } = refreshed(stendarEdit);
-    write(
-      root,
-      '.agents/patches/later.patch',
-      stendarEdit
-        .replace('-Indent with tabs.', '-Text upstream never had.')
-        .replaceAll('Indent the way', 'Write the way'),
-    );
-    commit(root);
-    commitUpstream(source, 'pstack/skills/alpha/added.md', 'new upstream file\n');
-    commitUpstream(source, 'pstack/skills/alpha/ignored.log', 'new ignored file\n');
+  it.each([
+    ['reports the first error when a temporary folder cannot be removed', stendarEdit, 1],
+    ['succeeds and names a temporary folder that cannot be removed', undefined, 0],
+  ])('%s', (_, patch, status) => {
+    const root = repository(upstream('1.2.3', '# Alpha\n\nIndent with spaces.\n'), patch);
+    const preload = `
+      import fs from 'node:fs';
+      import { syncBuiltinESMExports } from 'node:module';
+      const { rmSync } = fs;
+      fs.rmSync = (path, options) => {
+        if (/pstack-(?:upstream|refresh)-[^/]*$/u.test(path)) throw new Error('the disk refused');
+        return rmSync(path, options);
+      };
+      syncBuiltinESMExports();
+    `;
 
-    const message = failure(() => refreshPstack(root, {}));
-    expect(message).toContain('.agents/patches/later.patch no longer applies');
-    expect(git(root, 'status', '--porcelain')).not.toBe('');
-    write(root, '.agents/patches/later.patch', 'rewritten patch\n');
-    write(root, '.agents/skills/local/SKILL.md', 'unsaved work\n');
-    const [, commands = 'exit 1'] = message.split('run:\n');
-    execFileSync('sh', ['-ec', commands], {
-      cwd: root,
-      env: withoutRepositoryEnvironment(process.env),
-    });
+    const result = run(root, [], { preload });
 
-    expect(git(root, 'status', '--porcelain', '--ignored').split('\n')).toEqual([
-      'M .agents/patches/later.patch',
-      ' M .agents/skills/local/SKILL.md',
-    ]);
+    expect(result.status).toBe(status);
+    expect(result.output).toContain('Could not remove the temporary folder');
+    expect(result.output).toContain(status === 0 ? 'Added the branch' : 'no longer applies');
+    expect(result.output).not.toContain('the disk refused');
   });
 
-  it('verifies a finished refresh and leaves the checkout as it was', () => {
-    const { root, source } = refreshed(stendarEdit);
+  it('verifies a finished refresh without touching the checkout', () => {
+    const source = upstream('1.2.3', '# Alpha\n\nIndent with tabs.\n');
+    const root = merged(repository(source, stendarEdit));
     commitUpstream(source, 'pstack/skills/alpha/SKILL.md', '# Alpha, revised\n');
+    write(root, '.agents/skills/alpha/SKILL.md', 'unsaved work\n');
+    const before = stateOf(root);
 
-    expect(verify(root)).toMatchObject({ status: 0 });
-    expect(git(root, 'status', '--porcelain', '--ignored')).toBe('');
+    expect(run(root, ['--verify'])).toMatchObject({ status: 0 });
+
+    expect(stateOf(root)).toEqual(before);
   });
 
   it.each([
-    [
-      'an edit that no patch records',
-      '.agents/skills/alpha/SKILL.md',
-      '# Alpha\n\nIndent somehow.\n',
-    ],
-    [
-      'a refresh that stopped before its patch',
-      '.agents/skills/alpha/SKILL.md',
-      '# Alpha\n\nIndent with tabs.\n',
-    ],
-    ['a file upstream does not have', '.agents/skills/alpha/extra.md', 'extra\n'],
-  ])('fails verification on %s and names the file', (_, path, content) => {
-    const { root } = refreshed(stendarEdit);
-    write(root, path, content);
+    ['an edit that no patch records', 'alpha/SKILL.md', '# Alpha\n\nIndent somehow.\n'],
+    ['a refresh without its patch', 'alpha/SKILL.md', '# Alpha\n\nIndent with tabs.\n'],
+    ['a file upstream does not have', 'alpha/extra ünï.md', 'extra\n'],
+  ])('fails verification on %s and shows the difference', (_, path, content) => {
+    const root = merged(
+      repository(upstream('1.2.3', '# Alpha\n\nIndent with tabs.\n'), stendarEdit),
+    );
+    write(root, `.agents/skills/${path}`, content);
     commit(root);
 
-    const { status, output } = verify(root);
+    const { status, output } = run(root, ['--verify']);
 
     expect(status).toBe(1);
     expect(output).toContain('The vendored pstack differs from upstream');
-    expect(output).toContain(path);
+    expect(output).toContain(`-${content.trim().split('\n').at(-1)}`);
   });
 
-  it('fails verification on an upstream file that the ignore rules kept out of the commit', () => {
-    const source = upstream('1.2.3', '# Alpha\n');
-    commitUpstream(source, 'pstack/skills/alpha/sample.log', 'sample\n');
-    const root = repository(source);
-    refreshPstack(root, {});
-    commit(root);
-    rmSync(join(root, '.agents/skills/alpha/sample.log'));
+  it.each([
+    ['is missing', true],
+    ['is there', false],
+  ])(
+    'fails verification only when an upstream file that the ignore rules match %s',
+    (_, missing) => {
+      const source = upstream('1.2.3', '# Alpha\n');
+      commitUpstream(source, 'pstack/skills/alpha/sample.log', 'sample\n');
+      const root = merged(repository(source));
+      if (missing) {
+        git(root, 'rm', '--quiet', '.agents/skills/alpha/sample.log');
+        commit(root);
+      }
 
-    const { status, output } = verify(root);
-
-    expect(status).toBe(1);
-    expect(output).toContain('.agents/skills/alpha/sample.log');
-  });
+      expect(run(root, ['--verify']).status).toBe(missing ? 1 : 0);
+    },
+  );
 
   it('refuses a recorded commit that is not on the upstream branch', () => {
-    const { root, source } = refreshed();
+    const source = upstream('1.2.3', '# Alpha\n');
+    const root = merged(repository(source));
     git(source, 'checkout', '--quiet', '-b', 'side');
     const side = commitUpstream(source, 'pstack/skills/alpha/SKILL.md', '# Side\n');
     const manifest = readManifest(root);
@@ -492,42 +674,47 @@ describe('pstack vendoring', () => {
     );
     commit(root);
 
-    const { status, output } = verify(root);
+    const { status, output } = run(root, ['--verify']);
 
     expect(status).toBe(1);
     expect(output).toContain(`${side} is not on the main branch`);
-    expect(git(root, 'status', '--porcelain')).toBe('');
   });
 
   it('says that upstream could not be read, not that the files differ', () => {
-    const { root, source } = refreshed();
+    const source = upstream('1.2.3', '# Alpha\n');
+    const root = merged(repository(source));
     rmSync(source, { recursive: true });
 
-    const { status, output } = verify(root);
+    const { status, output } = run(root, ['--verify']);
 
     expect(status).toBe(1);
     expect(output).toContain('Could not read the pstack upstream');
     expect(output).not.toContain('differs from upstream');
-    expect(git(root, 'status', '--porcelain')).toBe('');
   });
 
   it.each([
     ['a vendored file', '.agents/skills/alpha/SKILL.md', 1],
     ['a patch', '.agents/patches/alpha.patch', 1],
+    ['the formatter settings', '.oxfmtrc.json', 1],
+    ['the formatter version', 'pnpm-workspace.yaml', 1],
     ['the refresh script', 'scripts/skills/refresh-pstack.ts', 1],
+    ['a file the script imports', 'scripts/security/git-environment.ts', 1],
     ['a Stendar skill', '.agents/skills/local/SKILL.md', 0],
+    ['the ignore rules', '.gitignore', 0],
   ])('reads upstream for a change to %s only when it decides the result', (_, path, status) => {
-    const { root, source } = refreshed();
+    const source = upstream('1.2.3', '# Alpha\n');
+    const root = merged(repository(source));
     rmSync(source, { recursive: true });
     const base = git(root, 'rev-parse', 'HEAD');
     write(root, path, 'changed\n');
     commit(root);
 
-    expect(verify(root, '--since', base).status).toBe(status);
+    expect(run(root, ['--verify', '--since', base]).status).toBe(status);
   });
 
   it('reads upstream when a change drops a skill from the manifest', () => {
-    const { root, source } = refreshed();
+    const source = upstream('1.2.3', '# Alpha\n');
+    const root = merged(repository(source));
     rmSync(source, { recursive: true });
     const base = git(root, 'rev-parse', 'HEAD');
     write(
@@ -537,6 +724,66 @@ describe('pstack vendoring', () => {
     );
     commit(root);
 
-    expect(verify(root, '--since', base).status).toBe(1);
+    expect(run(root, ['--verify', '--since', base]).status).toBe(1);
+  });
+
+  it('fails verification when the formatter settings change what the refresh produces', () => {
+    const root = merged(repository(upstream('1.2.3', "# Alpha\n\n```ts\nconst a = 'b';\n```\n")));
+    write(root, '.oxfmtrc.json', '{ "singleQuote": false }\n');
+    commit(root);
+
+    expect(run(root, ['--verify']).status).toBe(1);
+  });
+
+  it.each([
+    ['.gitignore', '.agents/skills\n'],
+    ['.prettierignore', '.agents/skills\n'],
+    ['.editorconfig', '[*]\nindent_style = tab\nend_of_line = crlf\nquote_type = double\n'],
+    ['.agents/.oxfmtrc.json', '{ "proseWrap": "always", "printWidth": 20 }\n'],
+    ['.agents/.editorconfig', '[*]\nindent_style = tab\nend_of_line = crlf\n'],
+  ])(
+    'produces the same files when %s, which is not a listed input, asks for others',
+    (path, content) => {
+      const root = merged(
+        repository(
+          upstream('1.2.3', '# Alpha\n\nOne line that a narrow page would have to wrap.\n'),
+        ),
+      );
+      expect(refreshInputs(readManifest(root))).not.toContain(path);
+      write(root, path, content);
+      commit(root);
+
+      expect(run(root, ['--verify'])).toMatchObject({ status: 0 });
+    },
+  );
+
+  it('lists every repository file that the refresh script loads', () => {
+    const repositoryRoot = fileURLToPath(new URL('../..', import.meta.url));
+    const loaded = run(repositoryRoot, ['--verify', '--since', 'HEAD'], {
+      preload: `
+        import { registerHooks } from 'node:module';
+        registerHooks({
+          load(url, context, next) {
+            if (url.startsWith('file:')) process.stdout.write('loaded ' + url + '\\n');
+            return next(url, context);
+          },
+        });
+      `,
+    })
+      .output.split('\n')
+      .filter((line) => line.startsWith('loaded '))
+      .map((line) => fileURLToPath(line.slice('loaded '.length)).slice(repositoryRoot.length));
+
+    expect(loaded).toContain('scripts/skills/refresh-pstack.ts');
+    expect(refreshInputs(readManifest(repositoryRoot))).toEqual(matching.arrayContaining(loaded));
+  });
+
+  it('formats with the version that the listed workspace file pins', () => {
+    const workspace = readFileSync(new URL('../../pnpm-workspace.yaml', import.meta.url), 'utf8');
+    const installed: unknown = JSON.parse(
+      readFileSync(createRequire(import.meta.url).resolve('oxfmt/package.json'), 'utf8'),
+    );
+
+    expect(installed).toMatchObject({ version: /^ {2}oxfmt: (\S+)$/mu.exec(workspace)?.[1] });
   });
 });
