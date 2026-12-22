@@ -14,6 +14,7 @@ import {
   OccupancyHeld,
   OccupancyUnavailable,
   exchangeLifecycleCapabilityActivation,
+  isObservedTrustedClockCheckpoint,
   readTrustedTime,
   type MigrationDefinition,
   type MigrationHistoryAuthorization,
@@ -28,7 +29,6 @@ import {
   type LifecyclePersistenceAccess,
 } from '@stendar/control/lifecycle/assembly';
 import {
-  isObservedTrustedClockCheckpoint,
   monotonicEpoch,
   ResourceUnavailable,
   StorageInitializationError,
