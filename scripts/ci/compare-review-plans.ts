@@ -3,9 +3,9 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import { mainMergeProblem, refreshCoupling, repositoryWideInput } from './main-refresh.ts';
 import { repositoryImports } from './money-path.ts';
+import { requireReviewFixProof } from './prove-fix.ts';
 import { reviewDiff, reviewGit as git } from './review-git.ts';
 import { planChange, type ReviewPlan } from './review-plan.ts';
-import { requireRefreshedFixProof } from './verified-refresh.ts';
 
 type Pair = Pick<ReviewPlan, 'base' | 'head'>;
 type PlanRequest = Parameters<typeof planChange>[0];
@@ -228,8 +228,10 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       const json = process.env.STENDAR_REVIEW_FIX_PROOF;
       const cwd = args[1];
       if (!cwd || !json)
-        throw new Error('Provide the PR fix proof from verify:change in STENDAR_REVIEW_FIX_PROOF');
-      const fixProof = requireRefreshedFixProof(
+        throw new Error(
+          'Provide the current PR fix proof from verify:change in STENDAR_REVIEW_FIX_PROOF',
+        );
+      const fixProof = requireReviewFixProof(
         { cwd, base, head, comparison: `${mergeBase}..${head}` },
         json,
       );

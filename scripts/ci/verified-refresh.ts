@@ -1,16 +1,12 @@
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { Schema } from 'effect';
-import { mainMergeProblem, verifiedRefreshProblem } from './main-refresh.ts';
-import {
-  parseReviewFixProof,
-  requireReviewFixProof,
-  reviewProofSchema,
-  type FixProofComparison,
-} from './prove-fix.ts';
+import { verifiedRefreshProblem } from './main-refresh.ts';
 import { fullSha } from './review-decision.ts';
 import { repository } from './review-dispatch.ts';
 import { reason } from './review-git.ts';
 import { readyHandoff } from './review-record.ts';
+import { fieldOf } from './unknown-fields.ts';
 
 type Pair = { readonly base: string; readonly head: string };
 
@@ -20,73 +16,58 @@ export interface RefreshRequest {
 }
 
 export type VerifiedRefresh =
-  | {
-      readonly kind: 'carried';
-      readonly verified: Pair;
-      readonly ready: ReturnType<typeof readyHandoff>;
-      readonly fixProof: typeof reviewProofSchema.Type | null;
-    }
+  | { readonly kind: 'carried'; readonly verified: Pair; readonly handoff: number }
   | { readonly kind: 'refused'; readonly problem: string };
 
 const fullRunSchema = Schema.Struct({
   base: Schema.String,
   head: Schema.String,
+  comparison: Schema.String,
+  merged: Schema.String,
   status: Schema.Literal('passed'),
   reason: Schema.Literal('full-verifier-passed'),
-  reviewFixProof: Schema.NullOr(reviewProofSchema),
+  evidence: Schema.Record(Schema.String, Schema.NullOr(Schema.String)),
 });
 
-function readFullRun(path: string) {
+function readFullRun(summary: string, steps: readonly string[]): Pair {
   let run: typeof fullRunSchema.Type;
   try {
-    run = Schema.decodeUnknownSync(fullRunSchema)(JSON.parse(readFileSync(path, 'utf8')));
+    run = Schema.decodeUnknownSync(fullRunSchema)(JSON.parse(readFileSync(summary, 'utf8')));
   } catch {
     throw new Error('The earlier summary does not record a passing full verifier run');
   }
-  if (!fullSha(run.base) || !fullSha(run.head))
-    throw new Error('The earlier summary does not name full commit SHAs');
-  return run;
-}
-
-export function requireRefreshedFixProof(input: FixProofComparison, json: string) {
-  const { base, head } = parseReviewFixProof(json);
-  if (base === input.base && head === input.head) return requireReviewFixProof(input, json);
-  const { cwd } = input;
-  const problem =
-    fullSha(base) && fullSha(head)
-      ? verifiedRefreshProblem(cwd, { base, head }, input)
-      : 'It names no full commit SHAs';
-  if (problem) throw new Error(`The fix proof covers different commits. ${problem}`);
-  return requireReviewFixProof({ cwd, base, head, comparison: `${base}...${head}` }, json);
+  const { base, head, evidence } = run;
+  if (!fullSha(base) || !fullSha(head) || run.comparison !== `${base}..${head}`)
+    throw new Error('The earlier run did not verify one head that contains its base');
+  if (run.merged !== head) throw new Error('The earlier run verified another tree than its head');
+  const uncovered = steps.find((step) => !existsSync(evidence[step] ?? ''));
+  if (uncovered) throw new Error(`The earlier run has no ${uncovered} evidence`);
+  let endStates: unknown;
+  try {
+    endStates = JSON.parse(readFileSync(join(evidence.verifier ?? '', 'manifest.json'), 'utf8'));
+  } catch {
+    throw new Error('The end-state manifest of the earlier run cannot be read');
+  }
+  if (fieldOf(endStates, 'result') !== 'passed')
+    throw new Error('The end states of the earlier run did not pass');
+  return { base, head };
 }
 
 export function carryVerification(
   cwd: string,
   current: Pair,
   { summary, pullRequest }: RefreshRequest,
-  needsFixProof: boolean,
+  steps: readonly string[],
 ): VerifiedRefresh {
   try {
-    const { base, head, reviewFixProof: fixProof } = readFullRun(summary);
-    const verified = { base, head };
+    const verified = readFullRun(summary, steps);
     const problem = verifiedRefreshProblem(cwd, verified, current);
     if (problem) return { kind: 'refused', problem };
-    if (needsFixProof)
-      requireReviewFixProof(
-        { cwd, ...verified, comparison: `${base}...${head}` },
-        JSON.stringify(fixProof),
-      );
-    const ready = readyHandoff(repository, pullRequest);
-    const unreviewed =
-      ready.head === current.head
-        ? undefined
-        : mainMergeProblem(cwd, current.base, current.head, ready.head);
-    if (unreviewed)
-      return {
-        kind: 'refused',
-        problem: `The latest review of PR ${pullRequest} does not cover this change: ${unreviewed}`,
-      };
-    return { kind: 'carried', verified, ready, fixProof };
+    return {
+      kind: 'carried',
+      verified,
+      handoff: readyHandoff(repository, pullRequest, verified),
+    };
   } catch (error) {
     return { kind: 'refused', problem: reason(error) };
   }

@@ -7,7 +7,6 @@ import { isPolicyRootPath } from '../security/policy-root.ts';
 import { contains, readModules } from './modules.ts';
 import { moneyPathTouches, repositoryImports } from './money-path.ts';
 import { deriveWorkspacePackages } from './repository-facts.ts';
-import { fullSha } from './review-decision.ts';
 import { reviewDiff, reviewGit, reviewGitText } from './review-git.ts';
 import { createTypeScriptImportResolver } from './typescript-import-resolver.ts';
 
@@ -303,19 +302,14 @@ export function verifiedRefreshProblem(
 ): string | undefined {
   const merges = mainMergeProblem(repo, current.base, current.head, verified.head);
   if (merges) return merges;
-  if (
-    attempt(() => reviewGit(repo, 'merge-base', '--is-ancestor', verified.base, current.base)) ===
-    undefined
-  )
-    return `Main ${current.base} does not extend the verified base ${verified.base}`;
   const mergeBase = reviewGitText(repo, 'merge-base', '--all', verified.base, verified.head).trim();
-  if (!fullSha(mergeBase)) return 'The verified pair has no unique merge base';
-  const change = { base: mergeBase, head: verified.head };
+  if (mergeBase !== verified.base)
+    return `Head ${verified.head} did not contain the verified base ${verified.base}`;
   const landed = new Set(changedPaths(repo, { base: verified.base, head: current.base }));
-  const paths = changedPaths(repo, change);
+  const paths = changedPaths(repo, verified);
   const overlap = paths.find((path) => landed.has(path));
   if (overlap) return `Main also changed ${overlap}`;
-  if (!reviewDiff(repo, change, '--raw').equals(reviewDiff(repo, current, '--raw')))
+  if (!reviewDiff(repo, verified, '--raw').equals(reviewDiff(repo, current, '--raw')))
     return 'The refresh changed the paths, modes or contents of the verified change';
   const [touch] = inScratchClone(repo, (checkout) => {
     scratchGit(checkout, 'checkout', '--quiet', '--detach', current.head);

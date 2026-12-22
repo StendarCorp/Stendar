@@ -36,6 +36,8 @@ export const failureGuidance: Readonly<Record<string, string>> = {
     'Read static-checks.log in the evidence directory and fix each check it names as that check says. node scripts/ci/run-static-checks.ts <base-sha> <head-sha> repeats them: it runs every check step of the secret-scan, pull-request-static and pull-request-model jobs in .github/workflows/ci.yml that notChecks in that script does not list. Then commit and run again.',
   'integration-failed':
     'A changed path is under a money path root or a harness root in scripts/ci/integration-selection.json, so the exchange integration files ran. Read integration.log in the evidence directory, fix the product or the test, and rerun a file with pnpm test:integration <file>. When no file matched, fix the test prefixes in scripts/ci/integration-selection.json.',
+  'build-failed':
+    'Read build.log in the evidence directory, make pnpm build pass at the head commit, and run again.',
   'fix-proof-unavailable':
     'A fix commit changed source, and the check that its test fails on the base could not run. Read fix-proof-head.log and fix-proof-base.log in the evidence directory, fix the git, install or isolation error the cause names, and run again.',
   'fix-proof-failed':

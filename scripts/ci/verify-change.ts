@@ -22,7 +22,6 @@ import {
   proveFix,
   provedOrOutOfScope,
   reviewFixProof,
-  type reviewProofSchema,
   type FixProof,
   type ProveFixInput,
 } from './prove-fix.ts';
@@ -112,7 +111,7 @@ export interface ChangeResult {
   merged: string | null;
   integrationFiles: readonly string[] | null;
   fixProof: FixProof | null;
-  reviewFixProof: ReturnType<typeof reviewFixProof> | typeof reviewProofSchema.Type;
+  reviewFixProof: ReturnType<typeof reviewFixProof>;
   refresh: VerifiedRefresh | null;
   status: 'failed' | 'passed' | 'skipped';
   reason: string;
@@ -138,6 +137,7 @@ export interface VerifyChangeOptions {
   readonly formatRunner?: Step<StepInput, LoggedStepResult> | undefined;
   readonly lintRunner?: Step<StepInput, LoggedStepResult> | undefined;
   readonly typecheckRunner?: Step<TypecheckInput, LoggedStepResult> | undefined;
+  readonly buildRunner?: Step<StepInput, LoggedStepResult> | undefined;
   readonly typeAwareLintRunner?: Step<StepInput, LoggedStepResult> | undefined;
   readonly advisedCommandsRunner?: Step<StepInput, LoggedStepResult> | undefined;
   readonly logErrorNamesRunner?: Step<StepInput, LoggedStepResult> | undefined;
@@ -320,6 +320,13 @@ export function runLint({
   return runPackageScripts({ cwd, evidenceDirectory, name: 'lint', scripts: ['lint'] });
 }
 
+export function runBuild({
+  cwd,
+  evidenceDirectory,
+}: StepInput): StepResult & { readonly log: string } {
+  return runPackageScripts({ cwd, evidenceDirectory, name: 'build', scripts: ['build'] });
+}
+
 export function runTypeAwareLint({
   cwd,
   evidenceDirectory,
@@ -480,6 +487,7 @@ export function verifyChange(options: VerifyChangeOptions): ChangeResult {
     formatRunner = runFormat,
     lintRunner = runLint,
     typecheckRunner = runTypecheck,
+    buildRunner = runBuild,
     typeAwareLintRunner = runTypeAwareLint,
     advisedCommandsRunner = runAdvisedCommandsCheck,
     logErrorNamesRunner = runLogErrorNamesCheck,
@@ -530,6 +538,7 @@ export function verifyChange(options: VerifyChangeOptions): ChangeResult {
       throw new Error('Expected base and head');
     result.base = git('rev-parse', '--verify', '--end-of-options', `${base}^{commit}`).trim();
     result.head = git('rev-parse', '--verify', '--end-of-options', `${head}^{commit}`).trim();
+    const comparedBase = result.base;
     const headCommit = result.head;
     const mergeBase = git('merge-base', '--all', result.base, result.head).trim();
     if (!/^[a-f0-9]{40,64}$/.test(mergeBase)) throw new Error('Expected one merge base');
@@ -628,16 +637,46 @@ export function verifyChange(options: VerifyChangeOptions): ChangeResult {
       if (advisedCommands.status !== 0 || advisedCommands.error)
         throw new Error('Advised commands check failed');
     };
+    const prepareWorktrees = (): void => {
+      const repositoryRoot = realpathSync(git('rev-parse', '--show-toplevel').trim());
+      if (`${dirname(summaryPath)}/`.startsWith(`${repositoryRoot}/`))
+        throw new Error('Expected the merged checkout outside the repository');
+      removeStaleCheckouts(
+        cwd,
+        (directory) =>
+          (basename(directory) === 'merged' || basename(directory) === 'base') &&
+          dirname(dirname(directory)) === evidenceParent &&
+          basename(dirname(directory)).startsWith('change-'),
+      );
+      writeFileSync(join(dirname(summaryPath), 'owner'), ownerRecord(), { mode: 0o600 });
+    };
+    const runFixProof = (scope: ProveFixInput['scope'], tree: string, merged: string): FixProof => {
+      result.reason = 'fix-proof-unavailable';
+      return fixProofRunner({
+        cwd,
+        tree,
+        base: comparedBase,
+        head: headCommit,
+        merged,
+        scope,
+        evidenceDirectory: dirname(summaryPath),
+      });
+    };
     if (refresh && !plainDocumentationOnly) {
+      const outsideFullRun = new Set([
+        'fixProof',
+        ...(integration.selected ? [] : ['integration']),
+        ...(touchesRoots(paths, scriptTestTargets) ? [] : ['scriptTests']),
+      ]);
       result.refresh = carryVerification(
         cwd,
         { base: result.base, head: result.head },
         refresh,
-        fixScope.kind === 'applicable',
+        Object.keys(result.evidence).filter((step) => !outsideFullRun.has(step)),
       );
       if (result.refresh.kind === 'refused')
         process.stderr.write(
-          `verify:change: running the full verifier. ${result.refresh.problem.replace(/\.$/, '')}.\n`,
+          `verify:change: running the full verifier. ${result.refresh.problem}.\n`,
         );
     }
     if (plainDocumentationOnly) {
@@ -647,9 +686,17 @@ export function verifyChange(options: VerifyChangeOptions): ChangeResult {
       result.status = 'skipped';
       result.reason = 'plain-documentation-only';
     } else if (result.refresh?.kind === 'carried') {
+      result.merged = headCommit;
+      if (fixScope.kind === 'applicable') {
+        result.reason = 'merged-tree-unavailable';
+        prepareWorktrees();
+        result.reason = 'build-failed';
+        const build = buildRunner({ cwd, evidenceDirectory: dirname(summaryPath) });
+        if (build.status !== 0 || build.error) throw new Error('Workspace build failed');
+        recordFixProof(runFixProof(fixScope, cwd, headCommit));
+      }
       result.reason = 'checkout-not-clean';
       checkCheckout();
-      result.reviewFixProof = reviewFixProof(result.fixProof) ?? result.refresh.fixProof;
       result.status = 'skipped';
       result.reason = 'verified-refresh';
     } else {
@@ -662,19 +709,7 @@ export function verifyChange(options: VerifyChangeOptions): ChangeResult {
         throw new Error('Base and head conflict');
       }
       result.merged = merge.commit;
-      if (merge.kind === 'merged' || fixScope.kind === 'applicable') {
-        const repositoryRoot = realpathSync(git('rev-parse', '--show-toplevel').trim());
-        if (`${evidenceDirectory}/`.startsWith(`${repositoryRoot}/`))
-          throw new Error('Expected the merged checkout outside the repository');
-        removeStaleCheckouts(
-          cwd,
-          (directory) =>
-            (basename(directory) === 'merged' || basename(directory) === 'base') &&
-            dirname(dirname(directory)) === evidenceParent &&
-            basename(dirname(directory)).startsWith('change-'),
-        );
-        writeFileSync(join(evidenceDirectory, 'owner'), ownerRecord(), { mode: 0o600 });
-      }
+      if (merge.kind === 'merged' || fixScope.kind === 'applicable') prepareWorktrees();
       if (merge.kind === 'merged') {
         const checkout = join(evidenceDirectory, 'merged');
         git('worktree', 'add', '--detach', '--quiet', checkout, result.merged);
@@ -760,20 +795,8 @@ export function verifyChange(options: VerifyChangeOptions): ChangeResult {
         if (execution.status !== 0 || execution.error)
           throw new Error('Selected integration tests failed');
       }
-      if (fixScope.kind === 'applicable') {
-        result.reason = 'fix-proof-unavailable';
-        recordFixProof(
-          fixProofRunner({
-            cwd,
-            tree,
-            base: result.base,
-            head: result.head,
-            merged: result.merged,
-            scope: fixScope,
-            evidenceDirectory,
-          }),
-        );
-      }
+      if (fixScope.kind === 'applicable')
+        recordFixProof(runFixProof(fixScope, tree, result.merged));
       const existingEvidence = new Set(readdirSync(evidenceParent));
       result.reason = 'verifier-failed';
       const execution = runner({ cwd: tree, evidenceParent });
@@ -820,7 +843,7 @@ export function verifyChange(options: VerifyChangeOptions): ChangeResult {
       result.status = 'failed';
     }
   }
-  if (result.status === 'passed') result.reviewFixProof = reviewFixProof(result.fixProof);
+  if (result.status !== 'failed') result.reviewFixProof = reviewFixProof(result.fixProof);
   if (result.evidence.summary) {
     try {
       writeFileSync(result.evidence.summary, `${JSON.stringify(result, null, 2)}\n`, {

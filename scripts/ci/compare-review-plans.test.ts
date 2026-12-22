@@ -225,67 +225,6 @@ describe('protected plan comparison', { timeout: 30_000 }, () => {
     }
   });
 
-  it('accepts the verified fix proof after a clean refresh and refuses a stale one', () => {
-    const { repo, git, base, write, commit, artifact } = fixture();
-    git('switch', '--quiet', '--detach', base);
-    write('docs/label.ts', 'export const label = "order";');
-    const file = 'docs/label.test.ts';
-    write(file, 'import { label } from "./label.ts";');
-    const head = commit('fix: correct the label');
-    git('switch', '--quiet', '--detach', base);
-    write('notes/later.md', 'later\n');
-    const advanced = commit('docs: add later note');
-    git('switch', '--quiet', '--detach', head);
-    git('merge', '--quiet', '--no-ff', '-m', 'merge main', advanced);
-    const refreshed = git('rev-parse', 'HEAD');
-    write('docs/label.ts', 'export const label = "changed";');
-    const edited = commit('fix: change the label again');
-    const proof = JSON.stringify({
-      base,
-      head,
-      fixCommits: [head],
-      verdict: 'proven',
-      exemptions: [],
-      assertion: {
-        file,
-        test: 'names the order',
-        base: ['assertion-failed', 'assertion-failed'],
-        head: 'passed',
-      },
-    });
-    const compare = (current: string, json?: string) => {
-      const plan = artifact(`${current}.json`, planChange({ repo, base: advanced, head: current }));
-      const { status, stdout } = spawnSync(
-        process.execPath,
-        [resolve('scripts/ci/compare-review-plans.ts'), 'pr', repo, advanced, current, plan, plan],
-        {
-          encoding: 'utf8',
-          env: {
-            ...isolatedChildEnvironment(),
-            PATH: process.env.PATH,
-            STENDAR_REVIEW_FIX_PROOF: json,
-          },
-        },
-      );
-      return { status, output: JSON.parse(stdout) as unknown };
-    };
-    expect(compare(refreshed, proof)).toMatchObject({
-      status: 0,
-      output: { status: 'plans-match', fixProof: 'reported-assertion' },
-    });
-    expect(compare(refreshed)).toMatchObject({
-      status: 1,
-      output: { status: 'verification-required' },
-    });
-    expect(compare(edited, proof)).toMatchObject({
-      status: 1,
-      output: {
-        status: 'verification-required',
-        reason: matching.stringMatching(/covers different commits/),
-      },
-    });
-  });
-
   it('replays both artifacts in the supplied repository when the queue and PR have different merge bases', () => {
     const { subject, candidate, queue, reviewed, queued, ancestor, base, git, dir } = fixture();
     const callerRepo = join(dir, 'caller.git');

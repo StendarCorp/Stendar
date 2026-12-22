@@ -42,35 +42,29 @@ export function readDecision(repo: string, pullRequest: number, record: ReviewRe
   return { decision, actor: record.actor, recordId: record.id, record };
 }
 
-const handoffTitle =
-  /^Review (?:handoff|prequeue) PR ([1-9]\d*) ([a-f0-9]{40}) decision ([1-9]\d*)$/;
-
-export function readyHandoff(repo: string, pullRequest: number) {
-  const { id: decision } = currentRecord(repo, pullRequest);
-  const runs = fieldOf(
-    githubJson(
-      `repos/${repo}/actions/workflows/review-handoff.yml/runs?event=workflow_dispatch&branch=main&per_page=100`,
-    ),
-    'workflow_runs',
+export function readyHandoff(
+  repo: string,
+  pullRequest: number,
+  { base, head }: { readonly base: string; readonly head: string },
+) {
+  const listing = githubJson(
+    `repos/${repo}/actions/workflows/review-handoff.yml/runs?event=workflow_dispatch&branch=main&per_page=100`,
   );
-  for (const run of Array.isArray(runs) ? (runs as unknown[]) : []) {
-    const [, number, head, decided] =
-      handoffTitle.exec(String(fieldOf(run, 'display_title'))) ?? [];
-    const identity = runIdentity(run, repo, 'workflow_dispatch', 'review-handoff.yml');
-    if (
-      head &&
-      Number(number) === pullRequest &&
-      Number(decided) === decision &&
-      identity &&
+  const runs = fieldOf(listing, 'workflow_runs');
+  const title = new RegExp(
+    `^Review (?:handoff|prequeue) PR ${pullRequest} ${head} decision [1-9]\\d*$`,
+  );
+  const passed = (Array.isArray(runs) ? (runs as unknown[]) : []).find(
+    (run) =>
+      title.test(String(fieldOf(run, 'display_title'))) &&
       fieldOf(run, 'head_branch') === 'main' &&
+      fieldOf(run, 'head_sha') === base &&
       fieldOf(run, 'status') === 'completed' &&
-      fieldOf(run, 'conclusion') === 'success'
-    )
-      return { head, decision, handoff: identity.id };
-  }
-  throw new Error(
-    `No handoff check passed for PR ${pullRequest} under its latest decision ${decision}`,
+      fieldOf(run, 'conclusion') === 'success' &&
+      runIdentity(run, repo, 'workflow_dispatch', 'review-handoff.yml'),
   );
+  if (!passed) throw new Error(`No handoff check passed for PR ${pullRequest} at ${base}..${head}`);
+  return Number(fieldOf(passed, 'id'));
 }
 
 export function observedRecord(repo: string, pullRequest: number, openedAt?: string) {
