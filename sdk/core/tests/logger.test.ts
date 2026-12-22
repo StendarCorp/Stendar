@@ -642,6 +642,66 @@ describe('logRedactor on Windows and file URL spellings of a directory', () => {
   });
 });
 
+describe('logRedactor on Unicode and file URL host spellings of a home directory', () => {
+  const composed = '/home/zo\u00eb';
+  const decomposed = '/home/zoe\u0308';
+  const spellings = [
+    ['composed letters', composed],
+    ['decomposed letters', decomposed],
+    ['percent-encoded composed letters', '/home/zo%C3%AB'],
+    ['percent-encoded decomposed letters', '/home/zoe%cc%88'],
+  ] as const;
+
+  it.each(
+    [composed, decomposed].flatMap((prefix) =>
+      spellings.map(([name, written]) => ({ prefix, name, written })),
+    ),
+  )('replaces $name when the directory is given as $prefix', ({ prefix, written }) => {
+    const { text } = logRedactor([{ prefix, placeholder: '<home>' }]);
+
+    expect(text(`open ${written}/notes.txt`)).toBe('open <home>/notes.txt');
+    expect(text(`at file://${written}/x.js:9:1`)).toBe('at file://<home>/x.js:9:1');
+  });
+
+  it('replaces a directory whose given spelling no normal form keeps', () => {
+    const prefix = '/home/\u0958';
+
+    expect(logRedactor([{ prefix, placeholder: '<home>' }]).text(`open ${prefix}/x`)).toBe(
+      'open <home>/x',
+    );
+  });
+
+  it('leaves a directory whose name goes on with a combining mark', () => {
+    const { text } = logRedactor([{ prefix: '/home/zoe', placeholder: '<home>' }]);
+
+    expect(text(`open ${decomposed}/x`)).toBe(`open ${decomposed}/x`);
+  });
+
+  it.each([
+    ['localhost', 'at file://localhost/home/ada/x.js:9:1', 'at file://localhost<home>/x.js:9:1'],
+    [
+      'localhost and a Windows drive',
+      'at file://localhost/C:/Users/Ada/x.js',
+      'at file://localhost<profile>/x.js',
+    ],
+    ['another host', "open 'FILE://studio.local/home/ada'", "open 'FILE://studio.local<home>'"],
+  ])('replaces the directory in a file URL that names %s', (_host, text, expected) => {
+    const redactor = logRedactor([
+      { prefix: '/home/ada', placeholder: '<home>' },
+      { prefix: 'C:\\Users\\Ada', placeholder: '<profile>' },
+    ]);
+
+    expect(redactor.text(text)).toBe(expected);
+  });
+
+  it('leaves the same path under another URL scheme and deeper inside a file URL', () => {
+    const { text } = logRedactor([{ prefix: '/home/ada', placeholder: '<home>' }]);
+    const kept = 'https://example.com/home/ada/x file://localhost/mnt/home/ada/x';
+
+    expect(text(kept)).toBe(kept);
+  });
+});
+
 describe('logRedactor', () => {
   const placeholders = [{ prefix: '/home/ada', placeholder: '<home>' }];
 
