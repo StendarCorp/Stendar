@@ -389,6 +389,9 @@ jobs:
       - name: Check agent instructions for the names and phrases the pstack manifest forbids
         run: corepack pnpm skills:check-wording
 
+      - name: Rebuild the vendored pstack from upstream when its inputs change
+        run: node scripts/skills/refresh-pstack.ts --verify --since "$TURBO_SCM_BASE"
+
       - name: Test the agent skill sources check
         run: corepack pnpm exec vitest run --config tests/integration/vitest.config.ts scripts/skills/check-skill-sources.test.ts
 

@@ -19,7 +19,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
       - name: Start the job clock
         run: echo "STENDAR_JOB_STARTED_AT=$(date +%s)" >> "$GITHUB_ENV"
@@ -28,12 +28,21 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+      - name: Setup pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
       - name: Setup Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version-file: .nvmrc
+      - name: Install the pinned Corepack
+        run: node scripts/ci/install-corepack.ts
+      - name: Install the formatter
+        run: corepack pnpm install --frozen-lockfile --ignore-scripts
+      - name: Rebuild the vendored pstack from its recorded upstream commit
+        run: node scripts/skills/refresh-pstack.ts --verify
       - name: Compare the recorded pstack commit with upstream
+        if: ${{ !cancelled() }}
         run: node scripts/skills/refresh-pstack.ts --check
 
       - name: Check the job stayed inside its time budget
-        run: node scripts/ci/job-time-budget.ts 5
+        run: node scripts/ci/job-time-budget.ts 10

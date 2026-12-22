@@ -19,7 +19,7 @@ import { withoutRepositoryEnvironment } from '../security/git-environment.ts';
 const manifestFile = '.agents/pstack.json';
 const vendorRoot = '.agents';
 const patchDirectory = '.agents/patches';
-const formatterConfig = '.oxfmtrc.json';
+const refreshScript = 'scripts/skills/refresh-pstack.ts';
 const formatter = (): string =>
   join(dirname(createRequire(import.meta.url).resolve('oxfmt/package.json')), 'bin', 'oxfmt');
 
@@ -114,7 +114,7 @@ function git(args: readonly string[], cwd?: string): string {
     env: withoutRepositoryEnvironment(process.env),
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'pipe'],
-  }).trim();
+  }).trimEnd();
 }
 
 export function readManifest(root: string): PstackManifest {
@@ -187,10 +187,27 @@ export function findForbiddenNames(
   );
 }
 
+function fromUpstream(repository: string, args: readonly string[], cwd?: string): void {
+  try {
+    git([...args, '--quiet'], cwd);
+  } catch (error) {
+    throw new Error(
+      `Could not read the pstack upstream at ${repository}, so nothing was compared or changed. Try again once it can be reached.`,
+      { cause: error },
+    );
+  }
+}
+
 function withUpstream<Result>(repository: string, work: (checkout: string) => Result): Result {
   const checkout = mkdtempSync(join(tmpdir(), 'pstack-upstream-'));
   try {
-    git(['clone', '--quiet', '--filter=blob:none', '--no-checkout', repository, checkout]);
+    fromUpstream(repository, [
+      'clone',
+      '--filter=blob:none',
+      '--no-checkout',
+      repository,
+      checkout,
+    ]);
     return work(checkout);
   } finally {
     rmSync(checkout, { recursive: true, force: true });
@@ -229,93 +246,156 @@ function patchFiles(root: string): string[] {
     .map((file) => join(directory, file));
 }
 
-export interface RefreshResult {
+const rewrittenPaths = (manifest: PstackManifest): string[] => [
+  ...vendoredPaths(manifest),
+  manifestFile,
+];
+
+function uncommitted(root: string, paths: readonly string[]): string[] {
+  return git(
+    ['status', '--porcelain', '--no-renames', '--untracked-files=all', '--ignored', '--', ...paths],
+    root,
+  )
+    .split('\n')
+    .filter(Boolean)
+    .map((line) => line.slice(3));
+}
+
+function undoCommands(root: string, manifest: PstackManifest): string {
+  const changed = uncommitted(root, rewrittenPaths(manifest));
+  const touched = rewrittenPaths(manifest).filter((path) =>
+    changed.some((file) => file === path || file.startsWith(`${path}/`)),
+  );
+  const committed = git(['ls-tree', '--name-only', 'HEAD', '--', ...touched], root)
+    .split('\n')
+    .filter(Boolean);
+  return [
+    ...(committed.length > 0
+      ? [`git restore --source=HEAD --staged --worktree -- ${committed.join(' ')}`]
+      : []),
+    `git clean -fdx -- ${touched.join(' ')}`,
+  ].join('\n');
+}
+
+function vendor(
+  root: string,
+  manifest: PstackManifest,
+  checkout: string,
+  revision: string,
+): RefreshResult {
+  const upstream = join(checkout, manifest.subdirectory);
+  const excluded = manifest.exclude.map((path) => resolve(upstream, path));
+  const missing = vendoredPaths(manifest)
+    .map((path) => relative(vendorRoot, path))
+    .filter((path) => !existsSync(join(upstream, path)));
+  if (missing.length > 0) {
+    throw new Error(
+      `${manifestFile} lists paths that upstream no longer has: ${missing.join(', ')}. Remove them from the manifest or pick another ref.`,
+    );
+  }
+  for (const path of vendoredPaths(manifest)) {
+    const target = join(root, path);
+    rmSync(target, { recursive: true, force: true });
+    cpSync(join(upstream, relative(vendorRoot, path)), target, {
+      recursive: true,
+      filter: (source) =>
+        !excluded.some(
+          (exclude) => resolve(source) === exclude || resolve(source).startsWith(`${exclude}/`),
+        ),
+    });
+  }
+  execFileSync(process.execPath, [formatter(), ...vendoredPaths(manifest)], {
+    cwd: root,
+    stdio: 'ignore',
+  });
+  for (const patch of patchFiles(root)) {
+    try {
+      git(['apply', '--whitespace=nowarn', patch], root);
+    } catch (error) {
+      throw new Error(
+        `${relative(root, patch)} no longer applies to upstream ${revision}. Rewrite the patch against the new text, then run the refresh again.`,
+        { cause: error },
+      );
+    }
+  }
+  const hits = findForbiddenText(root);
+  if (hits.length > 0) {
+    throw new Error(
+      `Upstream ${revision} brings back text that clashes with Stendar's delivery rules: ${hits.map(({ file, phrase }) => `"${phrase}" in ${file}`).join(', ')}. Extend the patch in ${patchDirectory} that tailors that file, then run the refresh again.`,
+    );
+  }
+  const names = findForbiddenNames(root);
+  if (names.length > 0) {
+    throw new Error(
+      `Upstream ${revision} names another agent tool or its review bot: ${names.map(({ file, name }) => `"${name}" in ${file}`).join(', ')}. Extend the wording patch in ${patchDirectory} so that file describes the step for any agent tool, then run the refresh again.`,
+    );
+  }
+  const commit = git(['rev-parse', 'HEAD'], checkout);
+  const version = versionOf(JSON.parse(readFileSync(join(upstream, 'plugin.json'), 'utf8')));
+  writeFileSync(
+    join(root, manifestFile),
+    `${JSON.stringify({ ...manifest, commit, version }, null, 2)}\n`,
+  );
+  execFileSync(process.execPath, [formatter(), manifestFile], { cwd: root, stdio: 'ignore' });
+  return { commit, version, patches: patchFiles(root).map((file) => relative(root, file)) };
+}
+
+interface RefreshResult {
   readonly commit: string;
   readonly version: string;
   readonly patches: string[];
 }
 
-export function refreshPstack(root: string, options: UpstreamOptions = {}): RefreshResult {
-  const staged = mkdtempSync(join(tmpdir(), 'pstack-staged-'));
-  try {
-    for (const path of [manifestFile, patchDirectory, formatterConfig]) {
-      if (existsSync(join(root, path))) {
-        cpSync(join(root, path), join(staged, path), { recursive: true });
-      }
-    }
-    git(['init', '--quiet'], staged);
-    const result = refreshInPlace(staged, options);
-    for (const path of [...vendoredPaths(readManifest(staged)), manifestFile]) {
-      rmSync(join(root, path), { recursive: true, force: true });
-      cpSync(join(staged, path), join(root, path), { recursive: true });
-    }
-    return result;
-  } finally {
-    rmSync(staged, { recursive: true, force: true });
-  }
-}
-
-function refreshInPlace(root: string, { repository, ref }: UpstreamOptions): RefreshResult {
+export function refreshPstack(
+  root: string,
+  { repository, ref }: UpstreamOptions = {},
+): RefreshResult {
   const manifest = readManifest(root);
-  return withUpstream(repository ?? manifest.repository, (checkout) => {
+  const unsaved = uncommitted(root, [...rewrittenPaths(manifest), patchDirectory]);
+  if (unsaved.length > 0) {
+    throw new Error(
+      `The refresh starts only from committed files, so that Git can undo it. Commit, stash or remove these changes first: ${unsaved.join(', ')}`,
+    );
+  }
+  const source = repository ?? manifest.repository;
+  return withUpstream(source, (checkout) => {
     const revision = ref ?? `origin/${manifest.ref}`;
-    git(['checkout', '--quiet', '--detach', revision], checkout);
-    const upstream = join(checkout, manifest.subdirectory);
-    const excluded = manifest.exclude.map((path) => resolve(upstream, path));
-    const missing = vendoredPaths(manifest)
-      .map((path) => relative(vendorRoot, path))
-      .filter((path) => !existsSync(join(upstream, path)));
-    if (missing.length > 0) {
-      throw new Error(
-        `${manifestFile} lists paths that upstream no longer has: ${missing.join(', ')}. Remove them from the manifest or pick another ref.`,
-      );
-    }
-    for (const path of vendoredPaths(manifest)) {
-      const target = join(root, path);
-      rmSync(target, { recursive: true, force: true });
-      cpSync(join(upstream, relative(vendorRoot, path)), target, {
-        recursive: true,
-        filter: (source) =>
-          !excluded.some(
-            (exclude) => resolve(source) === exclude || resolve(source).startsWith(`${exclude}/`),
-          ),
+    try {
+      git(['merge-base', '--is-ancestor', revision, `origin/${manifest.ref}`], checkout);
+    } catch (error) {
+      throw new Error(`${revision} is not on the ${manifest.ref} branch of ${source}.`, {
+        cause: error,
       });
     }
-    execFileSync(process.execPath, [formatter(), ...vendoredPaths(manifest)], {
-      cwd: root,
-      stdio: 'ignore',
-    });
-    for (const patch of patchFiles(root)) {
-      try {
-        git(['apply', '--whitespace=nowarn', patch], root);
-      } catch (error) {
-        throw new Error(
-          `${relative(root, patch)} no longer applies to upstream ${revision}. Rewrite the patch against the new text, then run the refresh again.`,
-          { cause: error },
-        );
-      }
-    }
-    const hits = findForbiddenText(root);
-    if (hits.length > 0) {
+    fromUpstream(source, ['checkout', '--detach', revision], checkout);
+    try {
+      return vendor(root, manifest, checkout, revision);
+    } catch (error) {
+      if (uncommitted(root, rewrittenPaths(manifest)).length === 0) throw error;
       throw new Error(
-        `Upstream ${revision} brings back text that clashes with Stendar's delivery rules: ${hits.map(({ file, phrase }) => `"${phrase}" in ${file}`).join(', ')}. Extend the patch in ${patchDirectory} that tailors that file, then run the refresh again.`,
+        `${error instanceof Error ? error.message : String(error)}\nThe refresh stopped partway. To get back to where you started, run:\n${undoCommands(root, manifest)}`,
+        { cause: error },
       );
     }
-    const names = findForbiddenNames(root);
-    if (names.length > 0) {
-      throw new Error(
-        `Upstream ${revision} names another agent tool or its review bot: ${names.map(({ file, name }) => `"${name}" in ${file}`).join(', ')}. Extend the wording patch in ${patchDirectory} so that file describes the step for any agent tool, then run the refresh again.`,
-      );
-    }
-    const commit = git(['rev-parse', 'HEAD'], checkout);
-    const version = versionOf(JSON.parse(readFileSync(join(upstream, 'plugin.json'), 'utf8')));
-    writeFileSync(
-      join(root, manifestFile),
-      `${JSON.stringify({ ...manifest, commit, version }, null, 2)}\n`,
-    );
-    execFileSync(process.execPath, [formatter(), manifestFile], { cwd: root, stdio: 'ignore' });
-    return { commit, version, patches: patchFiles(root).map((file) => relative(root, file)) };
   });
+}
+
+export function pstackChangedSince(root: string, base: string): boolean {
+  const inputs = [...rewrittenPaths(readManifest(root)), patchDirectory, refreshScript];
+  return git(['diff', '--name-only', base, 'HEAD', '--', ...inputs], root) !== '';
+}
+
+export function rebuildPstack(
+  root: string,
+  { repository }: UpstreamOptions = {},
+): { readonly commit: string; readonly changed: string[]; readonly undo: string } {
+  const manifest = readManifest(root);
+  refreshPstack(root, { repository, ref: manifest.commit });
+  return {
+    commit: manifest.commit,
+    changed: uncommitted(root, rewrittenPaths(manifest)),
+    undo: undoCommands(root, manifest),
+  };
 }
 
 function option(args: readonly string[], name: string): string | undefined {
@@ -337,6 +417,28 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
       process.exitCode = 1;
     } else {
       process.stdout.write(`pstack ${result.version} at ${result.recorded} matches upstream.\n`);
+    }
+  } else if (args.includes('--verify')) {
+    const since = option(args, '--since');
+    if (since && !pstackChangedSince(root, since)) {
+      process.stdout.write(`Nothing that decides the vendored pstack changed since ${since}.\n`);
+    } else {
+      const { commit, changed, undo } = rebuildPstack(root, { repository });
+      if (changed.length > 0) {
+        execFileSync('git', ['--no-pager', 'diff', 'HEAD', '--', vendorRoot], {
+          cwd: root,
+          env: withoutRepositoryEnvironment(process.env),
+          stdio: 'inherit',
+        });
+        process.stderr.write(
+          `The vendored pstack differs from upstream ${commit} with the Stendar patches applied: ${changed.join(', ')}. The rebuilt files are now in the checkout. Commit them, or record the edit in ${patchDirectory} and undo the rebuild with:\n${undo}\n`,
+        );
+        process.exitCode = 1;
+      } else {
+        process.stdout.write(
+          `The vendored pstack equals upstream ${commit} with the Stendar patches applied.\n`,
+        );
+      }
     }
   } else {
     const result = refreshPstack(root, { repository, ref });

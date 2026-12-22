@@ -1,16 +1,8 @@
-import { execFileSync } from 'node:child_process';
-import {
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  readdirSync,
-  rmSync,
-  statSync,
-  writeFileSync,
-} from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -36,15 +28,6 @@ function directory(): string {
 function write(root: string, path: string, content: string): void {
   mkdirSync(dirname(join(root, path)), { recursive: true });
   writeFileSync(join(root, path), content);
-}
-
-function contents(root: string): Record<string, string> {
-  return Object.fromEntries(
-    readdirSync(root, { encoding: 'utf8', recursive: true })
-      .filter((path) => statSync(join(root, path)).isFile())
-      .sort()
-      .map((path) => [path, readFileSync(join(root, path), 'utf8')]),
-  );
 }
 
 function git(cwd: string, ...args: string[]): string {
@@ -109,7 +92,42 @@ function repository(
   write(root, '.agents/skills/alpha/SKILL.md', '# Stale alpha\n');
   write(root, '.agents/skills/local/SKILL.md', '# Local\n');
   if (patch) write(root, '.agents/patches/alpha.patch', patch);
+  write(root, '.gitignore', '*.log\n');
+  git(root, 'init', '--quiet', '--initial-branch=main');
+  commit(root);
   return root;
+}
+
+function commit(root: string): string {
+  git(root, 'add', '--all');
+  git(root, 'commit', '--quiet', '--message', 'change');
+  return git(root, 'rev-parse', 'HEAD');
+}
+
+function refreshed(patch?: string): { readonly root: string; readonly source: string } {
+  const source = upstream('1.2.3', '# Alpha\n\nIndent with tabs.\n');
+  const root = repository(source, patch);
+  refreshPstack(root, {});
+  commit(root);
+  return { root, source };
+}
+
+function verify(root: string, ...args: string[]): { readonly status: number; output: string } {
+  const run = spawnSync(
+    process.execPath,
+    [fileURLToPath(new URL('./refresh-pstack.ts', import.meta.url)), '--verify', ...args],
+    { cwd: root, encoding: 'utf8', env: withoutRepositoryEnvironment(process.env) },
+  );
+  return { status: run.status ?? -1, output: `${run.stdout}${run.stderr}` };
+}
+
+function failure(work: () => unknown): string {
+  try {
+    work();
+  } catch (error) {
+    return error instanceof Error ? error.message : String(error);
+  }
+  return 'it did not fail';
 }
 
 const stendarEdit = [
@@ -141,15 +159,6 @@ describe('pstack vendoring', () => {
     expect(existsSync(join(root, '.agents/skills/beta'))).toBe(false);
   });
 
-  it('removes a file from a listed skill once upstream no longer has it', () => {
-    const root = repository(upstream('1.2.3', '# Alpha\n'));
-    write(root, '.agents/skills/alpha/references/dropped.md', '# Dropped upstream\n');
-
-    refreshPstack(root, {});
-
-    expect(existsSync(join(root, '.agents/skills/alpha/references'))).toBe(false);
-  });
-
   it('keeps Stendar skills that the manifest does not list', () => {
     const root = repository(upstream('1.2.3', '# Alpha\n'));
 
@@ -167,19 +176,6 @@ describe('pstack vendoring', () => {
       '# Alpha\n\nIndent the way the repository formatter does.\n',
     );
     expect(result.patches).toEqual(['.agents/patches/alpha.patch']);
-  });
-
-  it('reapplies the Stendar patches when the temporary folder is inside another repository', () => {
-    const root = repository(upstream('1.2.3', '# Alpha\n\nIndent with tabs.\n'), stendarEdit);
-    const temporary = directory();
-    git(temporary, 'init', '--quiet');
-    vi.stubEnv('TMPDIR', temporary);
-
-    refreshPstack(root, {});
-
-    expect(readFileSync(join(root, '.agents/skills/alpha/SKILL.md'), 'utf8')).toBe(
-      '# Alpha\n\nIndent the way the repository formatter does.\n',
-    );
   });
 
   it("leaves the caller's repository alone when git's location variables point at it", () => {
@@ -221,21 +217,6 @@ describe('pstack vendoring', () => {
     expect(() => refreshPstack(root, {})).toThrow(
       /\.agents\/patches\/alpha\.patch no longer applies/,
     );
-  });
-
-  it('names the later patch that no longer applies and leaves the checkout as it was', () => {
-    const root = repository(upstream('1.2.3', '# Alpha\n\nIndent with tabs.\n'), stendarEdit);
-    write(
-      root,
-      '.agents/patches/wording.patch',
-      stendarEdit.replace('-Indent with tabs.', '-Indent with spaces.'),
-    );
-    const before = contents(root);
-
-    expect(() => refreshPstack(root, {})).toThrow(
-      /\.agents\/patches\/wording\.patch no longer applies/,
-    );
-    expect(contents(root)).toEqual(before);
   });
 
   it('fails and names the phrase and file when the patched text still holds a forbidden phrase', () => {
@@ -353,5 +334,170 @@ describe('pstack vendoring', () => {
 
     const head = commitUpstream(source, 'pstack/skills/alpha/SKILL.md', '# Alpha, revised\n');
     expect(checkUpstream(root, {})).toMatchObject({ moved: true, head });
+  });
+
+  it.each([
+    ['an edited vendored file', '.agents/skills/alpha/SKILL.md'],
+    ['a new file in a vendored folder', '.agents/skills/alpha/draft.md'],
+    ['an ignored file in a vendored folder', '.agents/skills/alpha/run.log'],
+    ['an edited patch', '.agents/patches/alpha.patch'],
+    ['a new patch', '.agents/patches/beta.patch'],
+  ])('refuses to start over %s, names it and leaves it alone', (_, path) => {
+    const root = repository(upstream('1.2.3', '# Alpha\n\nIndent with tabs.\n'), stendarEdit);
+    write(root, path, 'unsaved work\n');
+
+    expect(failure(() => refreshPstack(root, {}))).toContain(path);
+
+    expect(readFileSync(join(root, path), 'utf8')).toBe('unsaved work\n');
+    expect(readFileSync(join(root, '.agents/skills/local/SKILL.md'), 'utf8')).toBe('# Local\n');
+    expect(existsSync(join(root, '.agents/LICENSE'))).toBe(false);
+  });
+
+  it('starts while a Stendar skill that the refresh does not touch has unsaved work', () => {
+    const root = repository(upstream('1.2.3', '# Alpha\n'));
+    write(root, '.agents/skills/local/SKILL.md', 'unsaved work\n');
+
+    refreshPstack(root, {});
+
+    expect(readFileSync(join(root, '.agents/skills/local/SKILL.md'), 'utf8')).toBe(
+      'unsaved work\n',
+    );
+  });
+
+  it('gives commands that undo a refresh whose later patch fails and keep a rewritten patch and other work', () => {
+    const { root, source } = refreshed(stendarEdit);
+    write(
+      root,
+      '.agents/patches/later.patch',
+      stendarEdit
+        .replace('-Indent with tabs.', '-Text upstream never had.')
+        .replaceAll('Indent the way', 'Write the way'),
+    );
+    commit(root);
+    commitUpstream(source, 'pstack/skills/alpha/added.md', 'new upstream file\n');
+    commitUpstream(source, 'pstack/skills/alpha/ignored.log', 'new ignored file\n');
+
+    const message = failure(() => refreshPstack(root, {}));
+    expect(message).toContain('.agents/patches/later.patch no longer applies');
+    expect(git(root, 'status', '--porcelain')).not.toBe('');
+    write(root, '.agents/patches/later.patch', 'rewritten patch\n');
+    write(root, '.agents/skills/local/SKILL.md', 'unsaved work\n');
+    const [, commands = 'exit 1'] = message.split('run:\n');
+    execFileSync('sh', ['-ec', commands], {
+      cwd: root,
+      env: withoutRepositoryEnvironment(process.env),
+    });
+
+    expect(git(root, 'status', '--porcelain', '--ignored').split('\n')).toEqual([
+      'M .agents/patches/later.patch',
+      ' M .agents/skills/local/SKILL.md',
+    ]);
+  });
+
+  it('verifies a finished refresh and leaves the checkout as it was', () => {
+    const { root, source } = refreshed(stendarEdit);
+    commitUpstream(source, 'pstack/skills/alpha/SKILL.md', '# Alpha, revised\n');
+
+    expect(verify(root)).toMatchObject({ status: 0 });
+    expect(git(root, 'status', '--porcelain', '--ignored')).toBe('');
+  });
+
+  it.each([
+    [
+      'an edit that no patch records',
+      '.agents/skills/alpha/SKILL.md',
+      '# Alpha\n\nIndent somehow.\n',
+    ],
+    [
+      'a refresh that stopped before its patch',
+      '.agents/skills/alpha/SKILL.md',
+      '# Alpha\n\nIndent with tabs.\n',
+    ],
+    ['a file upstream does not have', '.agents/skills/alpha/extra.md', 'extra\n'],
+  ])('fails verification on %s and names the file', (_, path, content) => {
+    const { root } = refreshed(stendarEdit);
+    write(root, path, content);
+    commit(root);
+
+    const { status, output } = verify(root);
+
+    expect(status).toBe(1);
+    expect(output).toContain('The vendored pstack differs from upstream');
+    expect(output).toContain(path);
+  });
+
+  it('fails verification on an upstream file that the ignore rules kept out of the commit', () => {
+    const source = upstream('1.2.3', '# Alpha\n');
+    commitUpstream(source, 'pstack/skills/alpha/sample.log', 'sample\n');
+    const root = repository(source);
+    refreshPstack(root, {});
+    commit(root);
+    rmSync(join(root, '.agents/skills/alpha/sample.log'));
+
+    const { status, output } = verify(root);
+
+    expect(status).toBe(1);
+    expect(output).toContain('.agents/skills/alpha/sample.log');
+  });
+
+  it('refuses a recorded commit that is not on the upstream branch', () => {
+    const { root, source } = refreshed();
+    git(source, 'checkout', '--quiet', '-b', 'side');
+    const side = commitUpstream(source, 'pstack/skills/alpha/SKILL.md', '# Side\n');
+    const manifest = readManifest(root);
+    write(root, '.agents/skills/alpha/SKILL.md', '# Side\n');
+    write(
+      root,
+      '.agents/pstack.json',
+      `${JSON.stringify({ ...manifest, commit: side }, null, 2)}\n`,
+    );
+    commit(root);
+
+    const { status, output } = verify(root);
+
+    expect(status).toBe(1);
+    expect(output).toContain(`${side} is not on the main branch`);
+    expect(git(root, 'status', '--porcelain')).toBe('');
+  });
+
+  it('says that upstream could not be read, not that the files differ', () => {
+    const { root, source } = refreshed();
+    rmSync(source, { recursive: true });
+
+    const { status, output } = verify(root);
+
+    expect(status).toBe(1);
+    expect(output).toContain('Could not read the pstack upstream');
+    expect(output).not.toContain('differs from upstream');
+    expect(git(root, 'status', '--porcelain')).toBe('');
+  });
+
+  it.each([
+    ['a vendored file', '.agents/skills/alpha/SKILL.md', 1],
+    ['a patch', '.agents/patches/alpha.patch', 1],
+    ['the refresh script', 'scripts/skills/refresh-pstack.ts', 1],
+    ['a Stendar skill', '.agents/skills/local/SKILL.md', 0],
+  ])('reads upstream for a change to %s only when it decides the result', (_, path, status) => {
+    const { root, source } = refreshed();
+    rmSync(source, { recursive: true });
+    const base = git(root, 'rev-parse', 'HEAD');
+    write(root, path, 'changed\n');
+    commit(root);
+
+    expect(verify(root, '--since', base).status).toBe(status);
+  });
+
+  it('reads upstream when a change drops a skill from the manifest', () => {
+    const { root, source } = refreshed();
+    rmSync(source, { recursive: true });
+    const base = git(root, 'rev-parse', 'HEAD');
+    write(
+      root,
+      '.agents/pstack.json',
+      `${JSON.stringify({ ...readManifest(root), skills: [] }, null, 2)}\n`,
+    );
+    commit(root);
+
+    expect(verify(root, '--since', base).status).toBe(1);
   });
 });
