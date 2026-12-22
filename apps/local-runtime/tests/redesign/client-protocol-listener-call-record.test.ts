@@ -824,6 +824,46 @@ describe('the client protocol listener call record', () => {
     ]);
   });
 
+  it('keeps the REQUEST_TIMEOUT record of a wait whose client left after the handler deadline answered it during sign-in', async () => {
+    const signedIn = signalled();
+    const { result } = await watchServerConnections((watched) =>
+      recordingListener(
+        {
+          maximumWaitMs: 25,
+          requestTimeoutMs: 50,
+          handlerDeadlineMs: 100,
+          authenticate: async () => {
+            await signedIn.happened;
+            return fixturePrincipal;
+          },
+          wait: productionWait({ poll: () => undefined, cleanUp: () => undefined }),
+        },
+        async (server, recorded) => {
+          const response = await post(
+            server,
+            '/stendar/v1/waits',
+            JSON.stringify({
+              record: fixtureRecord,
+              lastObservedVersion: firstVersion,
+              durationMs: 25,
+              requestId: 'request-late-sign-in',
+            }),
+          );
+          expect(response.status).toBe(503);
+          await watched.firstClosedAt;
+          signedIn.signal();
+          await vi.waitFor(() => {
+            expect(recorded).toHaveLength(1);
+          });
+        },
+      ),
+    );
+
+    expect(result.calls).toMatchObject([
+      { outcome: { kind: 'answered', answer: 'wait-ended' }, clientReceived: 'REQUEST_TIMEOUT' },
+    ]);
+  });
+
   it('marks that the client of a failed call received REQUEST_TIMEOUT when the facility throws after the handler deadline answered it', async () => {
     const deadlineAnswered = signalled();
     const { calls } = await recordingListener(
