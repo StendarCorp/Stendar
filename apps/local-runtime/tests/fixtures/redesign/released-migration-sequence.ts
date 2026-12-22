@@ -769,27 +769,57 @@ export const FROZEN_MIGRATION_UNITS: readonly FrozenMigrationUnit[] = [
   },
   {
     unitId: 'production-composition-129',
-    factId: 'identity.owner-confirmations',
-    definitionChecksum: 'a4fc951e375193df6d27a371da4767948479fd679baf6a5a045fcc591d8a803a',
+    factId: 'authority.proposal-assignments',
+    definitionChecksum: '56931a0883b777cb8a5e8ad64ce2d68ac7bbdd5e0334dc0de10c3c6617492e84',
   },
   {
     unitId: 'production-composition-130',
-    factId: 'identity.owner-confirmations',
-    definitionChecksum: 'b43091ddf0bc55cf2501dcb1795ff391c85fb0850777d6b223141a804643c686',
+    factId: 'authority.proposal-assignments',
+    definitionChecksum: '809aaedef195a768d069154a06bbf2d21bd2cedb85a1810d20293ca9d871cee7',
   },
   {
     unitId: 'production-composition-131',
-    factId: 'identity.owner-confirmations',
-    definitionChecksum: '67a47f4ccfe24f407591666203963c4850b0191f8c7166b97daa880d7e79ad24',
+    factId: 'authority.proposal-decisions',
+    definitionChecksum: '5bfaa1bf819490ae243f852aaa7b5ff5a03c8e2c1d7422fae942fbc13fbab2c6',
   },
   {
     unitId: 'production-composition-132',
-    factId: 'identity.owner-confirmations',
-    definitionChecksum: '692e8d11bcf7da551a14aa4441a45174f6eb5540359f7baaec4cc346c554f83f',
+    factId: 'authority.proposal-decisions',
+    definitionChecksum: '50eca73018093707db0812ba1f5f55fd0c21f18439323e074cfd1e2a48a32959',
   },
   {
     unitId: 'production-composition-133',
+    factId: 'authority.proposal-card-decisions',
+    definitionChecksum: '9ee5ced0ec9c73adb255024cda29fabf76e93f28d1f634bf5d4f1ee9b9312fa3',
+  },
+  {
+    unitId: 'production-composition-134',
+    factId: 'authority.proposal-card-decisions',
+    definitionChecksum: '0a7de080c7571946f7f2e2cf9cbe0b12a2ccb9e0f09efa07156d3e829640085e',
+  },
+  {
+    unitId: 'production-composition-135',
     factId: 'identity.owner-confirmations',
-    definitionChecksum: '251aa08d42ad13bc165c607ed29c0d3605cc0ed762f2e12aa20f105f5789c8bb',
+    definitionChecksum: 'b68d7c297226711ddd9ae04f683a0587bfe1019afe9ff6c8c72e1b3097a615a3',
+  },
+  {
+    unitId: 'production-composition-136',
+    factId: 'identity.owner-confirmations',
+    definitionChecksum: '1382e96342b08e1e0ddcc8c6ec8b1e1ac9b1c3f94952f74fce76d26c5b26fd94',
+  },
+  {
+    unitId: 'production-composition-137',
+    factId: 'identity.owner-confirmations',
+    definitionChecksum: 'abf42e3a0e1e6431982bbce45bac54d7b7033ce99372d7d2ebc19043217ea62d',
+  },
+  {
+    unitId: 'production-composition-138',
+    factId: 'identity.owner-confirmations',
+    definitionChecksum: 'abda0a9923bb3906d23d5c574802cc92cddf9f192aeb696cc909fbb5912bda3b',
+  },
+  {
+    unitId: 'production-composition-139',
+    factId: 'identity.owner-confirmations',
+    definitionChecksum: '92590907f0da3ea1b9c9dfc356581814c1bc8e54904e729e2a095edaa95b9c75',
   },
 ];
