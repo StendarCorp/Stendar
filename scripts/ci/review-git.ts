@@ -24,25 +24,105 @@ export const reviewGitText = (cwd: string, ...args: string[]): string =>
 export const reviewGitTrailers = (cwd: string, message: string): string[] =>
   runGit(cwd, ['interpret-trailers', '--parse'], message).toString('utf8').split('\n');
 
-export function reviewDiff(
-  repo: string,
-  { base, head }: { readonly base: string; readonly head: string },
-  format: '--raw' | '--name-only',
-) {
-  return reviewGit(
-    repo,
-    'diff-tree',
-    '-r',
-    '--no-commit-id',
-    '--no-renames',
-    '--no-abbrev',
-    '--ignore-submodules=none',
-    '-z',
-    format,
-    base,
-    head,
-    '--',
+const objectId = /^[0-9a-f]{40}$/;
+
+function readOnce<Value>(
+  known: Map<string, Value>,
+  objects: readonly string[],
+  read: () => Value,
+): Value {
+  if (!objects.every((object) => objectId.test(object))) return read();
+  const key = objects.join(' ');
+  const earlier = known.get(key);
+  if (earlier !== undefined) return earlier;
+  const value = read();
+  known.set(key, value);
+  return value;
+}
+
+type Pair = { readonly base: string; readonly head: string };
+type DiffFormat = '--raw' | '--name-only';
+
+const diffs = { '--raw': new Map<string, Buffer>(), '--name-only': new Map<string, Buffer>() };
+
+export function reviewDiff(repo: string, { base, head }: Pair, format: DiffFormat) {
+  return readOnce(diffs[format], [base, head], () =>
+    reviewGit(
+      repo,
+      'diff-tree',
+      '-r',
+      '--no-commit-id',
+      '--no-renames',
+      '--no-abbrev',
+      '--ignore-submodules=none',
+      '-z',
+      format,
+      base,
+      head,
+      '--',
+    ),
   );
+}
+
+export function changedPaths(repo: string, comparison: Pair) {
+  const fields = reviewDiff(repo, comparison, '--raw').toString('utf8').split('\0');
+  const before: string[] = [];
+  const after: string[] = [];
+  for (let index = 0; index + 1 < fields.length; index += 2) {
+    const status = fields[index]!.at(-1);
+    const path = fields[index + 1]!;
+    if (status !== 'A') before.push(path);
+    if (status !== 'D') after.push(path);
+  }
+  return { before, after, all: [...new Set([...before, ...after])].sort() };
+}
+
+export interface TreeEntry {
+  readonly mode: string;
+  readonly type: string;
+  readonly object: string;
+}
+
+const trees = new Map<string, ReadonlyMap<string, TreeEntry>>();
+
+export function reviewTree(repo: string, revision: string): ReadonlyMap<string, TreeEntry> {
+  return readOnce(trees, [revision], () => {
+    const entries = new Map<string, TreeEntry>();
+    const listing = reviewGitText(repo, 'ls-tree', '-r', '-t', '-z', '--full-tree', revision);
+    for (const line of listing.split('\0').filter(Boolean)) {
+      const tab = line.indexOf('\t');
+      const [mode, type, object] = line.slice(0, tab).split(' ') as [string, string, string];
+      entries.set(line.slice(tab + 1), { mode, type, object });
+    }
+    return entries;
+  });
+}
+
+const blobs = new Map<string, string>();
+
+export function loadBlobs(repo: string, objects: Iterable<string>): void {
+  const unread = [...new Set(objects)].filter((object) => !blobs.has(object));
+  if (!unread.length) return;
+  const output = runGit(repo, ['cat-file', '--batch'], unread.join('\n') + '\n');
+  let offset = 0;
+  for (const object of unread) {
+    const start = output.indexOf('\n', offset) + 1;
+    const [, type, size] = output.toString('utf8', offset, start - 1).split(' ');
+    if (type !== 'blob') {
+      reviewGit(repo, 'cat-file', 'blob', object);
+      throw new Error(`Git object ${object} changed while it was read`);
+    }
+    const end = start + Number(size);
+    blobs.set(object, output.toString('utf8', start, end));
+    offset = end + 1;
+  }
+}
+
+export function reviewFile(repo: string, revision: string, path: string): string | undefined {
+  const entry = reviewTree(repo, revision).get(path);
+  if (!entry) return undefined;
+  loadBlobs(repo, [entry.object]);
+  return blobs.get(entry.object);
 }
 
 export function reason(error: unknown) {

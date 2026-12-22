@@ -6,8 +6,8 @@ import ts from 'typescript';
 import { MONEY_SPECIFICATION, relevantSpecifications } from '../../formal/check.ts';
 import { selectChangeIntegration } from './exchange-integration.ts';
 import { isPolicyRootPath } from '../security/policy-root.ts';
-import { runFeatureVerificationCheck } from './feature-verification.ts';
-import { contains, readModules } from './modules.ts';
+import { modulesAt, runFeatureVerificationCheck } from './feature-verification.ts';
+import { contains, modulesPath } from './modules.ts';
 import {
   isImportScanned,
   markedModules,
@@ -16,7 +16,7 @@ import {
   type CreateImportResolver,
 } from './money-path.ts';
 import { fixProofScope } from './prove-fix.ts';
-import { reviewDiff, reviewGitText } from './review-git.ts';
+import { changedPaths, reviewDiff, reviewFile, reviewGitText, reviewTree } from './review-git.ts';
 import { isPlainDocumentPath, isPrivilegedOperatorGuide } from './verify-change.ts';
 
 type Side = 'base' | 'target' | 'head' | 'candidate' | 'reviewed' | 'prospective' | 'change';
@@ -80,12 +80,11 @@ const git = (cwd: string, ...args: string[]): string =>
   );
 
 function treeEntries(repo: string, revision: string) {
-  const files = new Map<string, string>();
-  for (const line of git(repo, 'ls-tree', '-rz', revision).split('\0').filter(Boolean)) {
-    const tab = line.indexOf('\t');
-    files.set(line.slice(tab + 1), line.slice(0, 6));
-  }
-  return files;
+  return new Map(
+    [...reviewTree(repo, revision)]
+      .filter(([, { type }]) => type !== 'tree')
+      .map(([path, { mode }]) => [path, mode]),
+  );
 }
 
 function candidateTree(repo: string, base: string, head: string) {
@@ -165,9 +164,15 @@ function directRisk(path: string) {
   )?.[0];
 }
 
+function fileAt(repo: string, revision: string, path: string) {
+  const text = reviewFile(repo, revision, path);
+  if (text === undefined) throw new Error(`${path} is missing at ${revision}`);
+  return text;
+}
+
 function onlyListLimits(repo: string, base: string, head: string, path: string) {
   const normalize = (revision: string) =>
-    git(repo, 'show', `${revision}:${path}`).replace(
+    fileAt(repo, revision, path).replace(
       /^(export const ACTION_LIST_(?:DEFAULT|MAXIMUM)_LIMIT = )[1-9][0-9]*;$/gm,
       '$1;',
     );
@@ -232,8 +237,8 @@ const requiredRegistry = 'tooling/verify-stendar/src/required-end-states.ts';
 
 function onlyAddsTestCases(repo: string, base: string, head: string, path: string): boolean {
   if (!/\.test\.[cm]?[jt]sx?$/.test(path)) return false;
-  const previous = git(repo, 'show', `${base}:${path}`);
-  const current = git(repo, 'show', `${head}:${path}`);
+  const previous = fileAt(repo, base, path);
+  const current = fileAt(repo, head, path);
   const source = ts.createSourceFile(path, current, ts.ScriptTarget.Latest, true);
   const additions: ts.Statement[] = [];
   function visit(statements: readonly ts.Statement[]) {
@@ -268,8 +273,8 @@ function onlyAddsTestCases(repo: string, base: string, head: string, path: strin
 }
 
 function onlyAddsRegistrations(repo: string, base: string, head: string, path: string) {
-  const previous = git(repo, 'show', `${base}:${path}`).split('\n');
-  const current = git(repo, 'show', `${head}:${path}`).split('\n');
+  const previous = fileAt(repo, base, path).split('\n');
+  const current = fileAt(repo, head, path).split('\n');
   let oldLine = 0;
   for (const line of current) {
     if (line === previous[oldLine]) {
@@ -356,10 +361,7 @@ function classify(
   if (!/^[\da-f]{40}$/.test(mergeBase)) throw new Error('A unique merge base is required');
   if (targetContext && mergeBase !== base)
     throw new Error('The target interval must start at an ancestor of the live target');
-  const paths = git(repo, 'diff', '--no-renames', '--name-only', '-z', mergeBase, head, '--')
-    .split('\0')
-    .filter(Boolean)
-    .sort();
+  const { all: paths } = changedPaths(repo, { base: mergeBase, head });
   if (paths.some((path) => path.includes('\uFFFD')))
     throw new Error('Changed path has ambiguous encoding');
   if (!paths.length) throw new Error('No changed paths to classify');
@@ -481,17 +483,20 @@ function classify(
         )
           add('existing-protected-proof', path, side, 4, 'invariant-proof');
       }
-      git(repo, 'read-tree', '--reset', '-u', revision);
-    } else git(repo, 'checkout', '--quiet', '--detach', revision);
-    const modules = readModules(repo);
+    }
+    const modules = modulesAt({ cwd: repo, commit: revision });
+    if (!modules) throw new Error(`${modulesPath} is missing at ${revision}`);
     const marked = markedModules(modules);
     let resolver: ReturnType<typeof repositoryImports> | undefined;
     const uncertain = new Set<string>();
     const importsOf: DependencyFiles = (file, runtimeOnly) => {
-      resolver ??= repositoryImports(repo, {
-        dependencyRoot: fileURLToPath(new URL('../../', import.meta.url)),
-        createResolver,
-      });
+      if (!resolver) {
+        git(repo, 'read-tree', '--reset', '-u', revision);
+        resolver = repositoryImports(repo, {
+          dependencyRoot: fileURLToPath(new URL('../../', import.meta.url)),
+          createResolver,
+        });
+      }
       const imports = resolver(file, runtimeOnly);
       if (imports.uncertain && !uncertain.has(file)) {
         uncertain.add(file);
@@ -615,16 +620,16 @@ export function planChange(
   { repo, base, head, targetContext }: PlanRequest,
   { createResolver }: { readonly createResolver?: CreateImportResolver } = {},
 ): ReviewPlan {
-  for (const sha of new Set([
+  const commits = [
     base,
     head,
     ...(targetContext ? [targetContext.reviewed.head, targetContext.prospective.head] : []),
-  ]))
-    if (
-      !/^[\da-f]{40}$/.test(sha) ||
-      git(repo, 'rev-parse', '--verify', `${sha}^{commit}`).trim() !== sha
-    )
-      throw new Error('review:plan requires full commit SHAs present in the source repository');
+  ];
+  if (
+    !commits.every((sha) => /^[\da-f]{40}$/.test(sha)) ||
+    git(repo, 'rev-parse', ...commits.map((sha) => `${sha}^{commit}`)).trim() !== commits.join('\n')
+  )
+    throw new Error('review:plan requires full commit SHAs present in the source repository');
   const scratch = mkdtempSync(join(tmpdir(), 'stendar-review-plan-'));
   try {
     const checkout = join(scratch, 'source');

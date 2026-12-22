@@ -1,7 +1,7 @@
 import { fileURLToPath } from 'node:url';
 import { modulesAt, readAt } from './feature-verification.ts';
 import { custodySourceRoots, modulesPath, moneyPathSourceRoots, readModules } from './modules.ts';
-import { reviewGitText } from './review-git.ts';
+import { changedPaths, reviewTree } from './review-git.ts';
 import { decodeExchangePolicy, readIntegrationSelection } from './select-scope.ts';
 
 const selectionFile = 'scripts/ci/integration-selection.json';
@@ -88,12 +88,7 @@ export function selectChangeIntegration({
   };
   const before = integrationRoots(previous.modules, previous.policy);
   const after = checkedRoots(head);
-  const changed = (filter: string) =>
-    reviewGitText(cwd, 'diff', '--no-renames', '--name-only', '-z', filter, mergeBase, head, '--')
-      .split('\0')
-      .filter(Boolean);
-  const oldPaths = changed('--diff-filter=a');
-  const newPaths = changed('--diff-filter=d');
+  const { before: oldPaths, after: newPaths } = changedPaths(cwd, { base: mergeBase, head });
   const comparisons = [
     { roots: before, paths: oldPaths },
     { roots: after, paths: newPaths },
@@ -108,8 +103,8 @@ export function selectChangeIntegration({
     testPrefixes,
     testPrefixesAt: (revision: string) => {
       for (const file of [selectionFile, modulesPath]) {
-        const entry = reviewGitText(cwd, 'ls-tree', '-z', revision, '--', file);
-        if (entry && !/^100(?:644|755) blob /.test(entry))
+        const entry = reviewTree(cwd, revision).get(file);
+        if (entry && !['100644', '100755'].includes(entry.mode))
           throw new Error(`${file} must be a regular file at ${revision}`);
       }
       return checkedRoots(revision).testPrefixes;

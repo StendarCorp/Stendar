@@ -7,7 +7,7 @@ import ts from 'typescript';
 
 import { changeMessages, changeRanges, changeWaivers } from './change-trailers.ts';
 import { contains, modulesPath, parseModules } from './modules.ts';
-import { reviewGitText as git } from './review-git.ts';
+import { loadBlobs, reviewFile, reviewGitText as git, reviewTree } from './review-git.ts';
 import { parseScript } from './typescript-source.ts';
 
 const policySchema = Schema.Struct({
@@ -91,8 +91,7 @@ function isProductSource(path: string): boolean {
 }
 
 export function readAt({ cwd, commit }: Revision, path: string): string | undefined {
-  if (git(cwd, 'ls-tree', '-z', commit, '--', path) === '') return undefined;
-  return git(cwd, 'show', `${commit}:${path}`);
+  return reviewFile(cwd, commit, path);
 }
 
 export function modulesAt(revision: Revision): readonly ModuleRecord[] | undefined {
@@ -477,6 +476,13 @@ function registeredScenarios(revision: Revision): ReadonlyMap<string, string> {
 }
 
 function phaseProgram(revision: Revision, root: string, files: readonly string[]): ts.Program {
+  const { cwd, commit } = revision;
+  loadBlobs(
+    cwd,
+    [...reviewTree(cwd, commit)]
+      .filter(([path, { type }]) => type === 'blob' && contains(root, path) && path.endsWith('.ts'))
+      .map(([, { object }]) => object),
+  );
   const sources = new Map<string, ts.SourceFile | undefined>();
   const getSourceFile = (path: string) => {
     if (!contains(root, path)) return undefined;
