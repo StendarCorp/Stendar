@@ -2011,6 +2011,7 @@ describe('exchange interpretation of two different cancellation facts at the new
 
       expect(contested.status).toBe(closes);
       expect(contested.cancellation).toBe('ambiguous');
+      expect(contested.books?.order.cancellationPending).toBe(false);
       expect(interpret(exactTen, [other, one, ...order], facts)).toStrictEqual(contested);
       for (const alone of [one, other]) {
         expect(orderResult(contested)).toStrictEqual(
@@ -2027,21 +2028,93 @@ describe('exchange interpretation of two different cancellation facts at the new
   )(
     'keeps a rejected submission unresolved while $first and $second are both newest under $facts.ordering ordering',
     ({ facts, at, first, second }) => {
-      const interpretation = interpret(
-        exactTen,
-        [
-          at('submission_rejected', 1, {
-            correlationId: actionIdText,
-            reason: 'insufficient_cash',
-          }),
-          at(first, 4, kinds[first]),
-          at(second, 4, kinds[second]),
-        ],
-        facts,
-      );
+      const evidence = [
+        at('submission_rejected', 1, { correlationId: actionIdText, reason: 'insufficient_cash' }),
+        at(first, 4, kinds[first]),
+        at(second, 4, kinds[second]),
+      ];
 
-      expectUnresolvedOpenOrder(interpretation);
-      expect(interpretation.cancellation).toBe('ambiguous');
+      for (const arrival of arrivalOrders(evidence)) {
+        const interpretation = interpret(exactTen, arrival, facts);
+
+        expectUnresolvedOpenOrder(interpretation);
+        expect(interpretation.cancellation).toBe('ambiguous');
+      }
+    },
+  );
+});
+
+describe('exchange interpretation of a not-found lookup followed by other evidence', () => {
+  const orderings = [
+    { facts: venueFacts, at: item },
+    { facts: providerTimestampFacts, at: timedItem },
+  ] as const;
+  const acceptance = { orderRef: 'v-1', correlationId: actionIdText } as const;
+  const wholeFill = {
+    orderRef: 'v-1',
+    fillRef: 'v-1-f1',
+    quantity: '10',
+    price: '1',
+    fee: '0.01',
+    feeAsset: 'USD',
+  } as const;
+  const filledStatus = {
+    orderRef: 'v-1',
+    status: 'filled',
+    filledQuantity: '10',
+    remainingQuantity: '0',
+  } as const;
+  const answers = {
+    cancellation_rejected: { reason: 'venue_busy' },
+    cancellation_pending: {},
+    cancellation_confirmed: { cancelledQuantity: '0' },
+    cancellation_irreversible: {},
+  } as const;
+  const kinds = [
+    'cancellation_rejected',
+    'cancellation_pending',
+    'cancellation_confirmed',
+    'cancellation_irreversible',
+  ] as const;
+
+  it.each(
+    orderings.flatMap((ordering) =>
+      kinds.flatMap((kind) =>
+        [true, false].map((statusTied) => ({ ...ordering, kind, statusTied })),
+      ),
+    ),
+  )(
+    'a newer $kind leaves a not-found lookup unsettled until a filled status follows, with a filled status at the lookup $statusTied, under $facts.ordering ordering',
+    ({ facts, at, kind, statusTied }) => {
+      const doubted = [
+        at('submission_accepted', 1, acceptance),
+        at('fill', 2, wholeFill),
+        ...(statusTied ? [at('order_status', 4, filledStatus)] : []),
+        at('lookup_not_found', 4, { acceptanceClosed: true }),
+        at(kind, 5, answers[kind]),
+      ];
+
+      for (const arrival of arrivalOrders(doubted)) {
+        const interpretation = interpret(exactTen, arrival, facts);
+        expect(interpretation.status).toBe('uncertain');
+        expect(interpretation.exposure).toStrictEqual({ kind: 'open' });
+        expect(interpretation.books?.order.status).toBe('working');
+      }
+      expect(
+        interpret(exactTen, [...doubted, at('order_status', 6, filledStatus)], facts).status,
+      ).toBe('succeeded');
+    },
+  );
+
+  it.each(orderings)(
+    'a newer acceptance settles a lookup that found nothing as a working order under $facts.ordering ordering',
+    ({ facts, at }) => {
+      const evidence = [
+        at('lookup_not_found', 1, { acceptanceClosed: false }),
+        at('submission_accepted', 2, acceptance),
+      ];
+
+      expect(interpret(exactTen, evidence, facts).status).toBe('working');
     },
   );
 });

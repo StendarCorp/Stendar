@@ -303,19 +303,11 @@ const fullFillDisagreesWithTerminalStatus = (
   compareDecimal(filled, quantity) === 0 &&
   (latestStatus.value === 'cancelled' || latestStatus.value === 'partially_filled_terminal');
 
-const lookupNotFoundIsNewest = (
-  evidence: readonly ExchangeEvidence[],
-  order: EvidenceOrder,
-): boolean => topRanked(evidence, order.position).some((item) => item.kind === 'lookup_not_found');
-
-const uncertaintyNotSuperseded = (
-  uncertainties: readonly EvidenceOf<'uncertain'>[],
+const doubtNotSuperseded = (
+  doubts: readonly EvidenceOf<'lookup_not_found' | 'uncertain'>[],
   orderFacts: readonly ExchangeEvidence[],
   order: EvidenceOrder,
-): boolean =>
-  uncertainties.some((uncertainty) =>
-    orderFacts.every((item) => order.position(uncertainty, item) >= 0),
-  );
+): boolean => doubts.some((doubt) => orderFacts.every((item) => order.position(doubt, item) >= 0));
 
 const feeAssetAccepted = (envelope: ExchangeEnvelopeV2, asset: string): boolean => {
   if (envelope.feeRate === null) {
@@ -652,8 +644,11 @@ const interpretParsedEvidence = ({
     envelope.quantity,
   );
   const outcomeUnknown =
-    lookupNotFoundIsNewest(parsed, order) ||
-    uncertaintyNotSuperseded(ofKind(parsed, 'uncertain'), [...statuses, ...fills], order);
+    doubtNotSuperseded(
+      ofKind(parsed, 'lookup_not_found'),
+      [...accepted, ...rejected, ...statuses, ...fills],
+      order,
+    ) || doubtNotSuperseded(ofKind(parsed, 'uncertain'), [...statuses, ...fills], order);
   const finishedDisagree =
     finishedStatusReopened(latestStatus, statuses) ||
     (replayPrefixes &&
