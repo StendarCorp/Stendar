@@ -91,7 +91,7 @@ The secret that proves you are the human who decides. Commands that read your ac
 
 ## MCP
 
-The Model Context Protocol, which AI clients use to call tools. Stendar's MCP server, `stendar-mcp-stdio`, registers nine tools: eight that the agent calls and one that only the approval card calls. See [Connect an AI client](/guides/mcp/).
+The Model Context Protocol, which AI clients use to call tools. Stendar's MCP server, `stendar-mcp-stdio`, registers ten tools: nine that the agent calls and one that only the approval card calls. See [Connect an AI client](/guides/mcp/).
 
 ## Notional
 
@@ -100,6 +100,10 @@ The value of an order in money. `quoteNotional` sizes an order in the quote asse
 ## Owner
 
 The member who owns the installation. Setup records the member who finishes it, and only the owner can grant authority, such as accepting a control-change request or setting an approval route. An installation from before owners were recorded gets its owner on upgrade when the choice is certain, and otherwise reports it in [Troubleshooting](/guides/troubleshooting/#installation-owner) until a member selects themselves with `stendar owner select` and one of their recovery codes, or the daemon's selection proof when they have none.
+
+## Owner association
+
+A link from the owner to one agent credential that lets the credential read the owner's view of records, such as the whole audit log, instead of only its own. A limited association covers the scopes the owner lists. An unrestricted one covers every owner-view operation the credential's own scopes reach, and takes effect only when the agent accepts the owner's offer within ten minutes. Neither lets the agent make an owner decision. See [Let an agent credential read the owner's view](/guides/cli/#let-an-agent-credential-read-the-owners-view).
 
 ## Paired phone
 

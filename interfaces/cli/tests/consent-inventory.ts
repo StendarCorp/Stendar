@@ -282,6 +282,28 @@ export const consentSites: readonly ConsentSite[] = [
     ],
   },
   {
+    site: 'owner-association-offer',
+    row: 'A19',
+    asks: 'owner associations add --unrestricted',
+    route: [
+      { file: 'integration/curated-owner-associations.ts', scope: 'runOwnerAssociationsCommand' },
+      { file: 'integration/curated-owner-associations.ts', scope: 'offerAssociation' },
+      { file: 'integration/terms-confirmation.ts', scope: 'confirmTerms', when: 'offerPrompt' },
+      { file: 'integration/terms-confirmation.ts', scope: 'askTerms' },
+    ],
+  },
+  {
+    site: 'owner-association-no-expiry',
+    row: 'A19',
+    asks: 'owner associations add --unrestricted --no-expiry, after the offer is confirmed',
+    route: [
+      { file: 'integration/curated-owner-associations.ts', scope: 'runOwnerAssociationsCommand' },
+      { file: 'integration/curated-owner-associations.ts', scope: 'offerAssociation' },
+      { file: 'integration/terms-confirmation.ts', scope: 'confirmTerms', when: 'noExpiryPrompt' },
+      { file: 'integration/terms-confirmation.ts', scope: 'askTerms' },
+    ],
+  },
+  {
     site: 'proposal-review',
     row: 'A16',
     asks: 'proposals review, once for each waiting proposal',
@@ -317,6 +339,8 @@ export const preparatoryCalls: Readonly<Record<string, string>> = {
   'messaging.channel.connect': 'opens a pending connection that a refusal cancels',
   'messaging.channel.cancel': 'cancels that pending connection after a refusal',
   'authority.proposal-assignments.list': 'finds the proposal and its decision material',
+  'identity.owner.association.offer.preview':
+    'reads the terms of the association the prompt shows; it offers nothing',
   'authority.proposal-decision.begin':
     'begins the decision challenge whose prompt carries the terms the CLI shows; it decides nothing',
 };
