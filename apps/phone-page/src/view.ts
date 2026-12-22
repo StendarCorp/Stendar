@@ -653,7 +653,7 @@ const stopSection = (view: PairedView, actions: Actions): readonly Node[] => {
         heading('Emergency stop'),
         paragraph(
           stop.reason === 'unanswered'
-            ? 'Stendar did not answer the stop. Try again.'
+            ? 'Stendar did not answer, so this page does not know whether it stopped. Try again to send a new stop.'
             : 'Stendar refused the stop.',
         ),
         button(
