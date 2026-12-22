@@ -1,24 +1,24 @@
 import { Effect } from 'effect';
-import {
-  isUnstartedState,
-  listUnstartedActions,
-  readActionRow,
-  type UnstartedAction,
-} from '../actions/assembly.js';
+import { listUnstartedActions, readActionRow, readUnstartedAction } from '../actions/assembly.js';
 import { actionId, type ActionId } from '../actions/index.js';
 import { listAuditEvidence, readAuditPosition } from '../audit/assembly.js';
 import {
-  activeRestrictionsForAction,
   listActiveRestrictions,
   listStopsAfter,
   type EmergencyRestriction,
+  type RecordedStops,
 } from '../authority/emergency/assembly.js';
 import {
   emergencyScopeKey,
-  restrictionAppliesTo,
+  placeInScope,
   type EmergencyScope,
+  type ScopePlacement,
 } from '../authority/emergency/index.js';
-import type { StorageTransactionError, TransactionContext } from '../resources/index.js';
+import {
+  annotateLog,
+  type StorageTransactionError,
+  type TransactionContext,
+} from '../resources/index.js';
 import { asStorageError, endAction, endedByStop, type EndingStep } from './execution-start.js';
 import {
   FINANCIAL_AUDIT_EVENTS,
@@ -39,19 +39,25 @@ export const stopAuditRecordId = (stop: Pick<EmergencyRestriction, 'id'>): strin
 const completionAuditRecordId = (stop: Pick<EmergencyRestriction, 'id'>): string =>
   `authority-emergency-cancellation-completed-${stop.id}`;
 
+export interface WaitingAction {
+  readonly id: ActionId;
+  readonly placement: Exclude<ScopePlacement, 'outside'>;
+}
+
 export const unstartedUnderStops = (
   context: TransactionContext,
   access: FinancialCoordinationAccess,
   scope: EmergencyScope | 'every-scope',
-): readonly UnstartedAction[] => {
+): readonly WaitingAction[] => {
   const stops = listActiveRestrictions(context, { access }).filter(
     (stop) => scope === 'every-scope' || stop.scopeKey === emergencyScopeKey(scope),
   );
-  return stops.length === 0
-    ? []
-    : listUnstartedActions(context, { access }).filter((action) =>
-        stops.some((stop) => restrictionAppliesTo(stop.scope, action)),
-      );
+  if (stops.length === 0) return [];
+  return listUnstartedActions(context, { access }).flatMap((action): readonly WaitingAction[] => {
+    const placements = new Set(stops.map((stop) => placeInScope(stop.scope, action)));
+    if (placements.has('inside')) return [{ id: action.id, placement: 'inside' }];
+    return placements.has('unreadable') ? [{ id: action.id, placement: 'unreadable' }] : [];
+  });
 };
 
 type RestrictionId = EmergencyRestriction['id'];
@@ -59,14 +65,17 @@ type RestrictionId = EmergencyRestriction['id'];
 const cancelUnderStop = (
   context: TransactionContext,
   step: Pick<EndingStep, 'dependencies' | 'appendAudit' | 'recordedAt'>,
-  { waiting, stopId }: { readonly waiting: UnstartedAction; readonly stopId: RestrictionId | null },
+  { id, stopId }: { readonly id: ActionId; readonly stopId: RestrictionId | null },
 ): void => {
   const { access } = step.dependencies;
-  const action = readActionRow(context, access, waiting.id);
-  if (action === null || !isUnstartedState(action.record.state)) return;
-  const stops = activeRestrictionsForAction(context, { access, ...waiting });
-  const stop = stops.find(({ id }) => id === stopId) ?? stops[0];
-  if (stop === undefined) return;
+  const waiting = readUnstartedAction(context, { access, id });
+  if (waiting === null) return;
+  const stops = listActiveRestrictions(context, { access }).filter(
+    (stop) => placeInScope(stop.scope, waiting) === 'inside',
+  );
+  const stop = stops.find((active) => active.id === stopId) ?? stops[0];
+  const action = readActionRow(context, access, id);
+  if (stop === undefined || action === null) return;
   endAction(context, { ...step, action, plan: action }, endedByStop(stop.id));
 };
 
@@ -74,10 +83,10 @@ const actionsEndedBy = (
   context: TransactionContext,
   access: FinancialCoordinationAccess,
   stop: EmergencyRestriction,
-): readonly ActionId[] => {
+): readonly ActionId[] | null => {
   const stopped = readAuditPosition(context, { access, id: stopAuditRecordId(stop) });
   return stopped === null
-    ? []
+    ? null
     : listAuditEvidence(context, {
         access,
         eventType: FINANCIAL_AUDIT_EVENTS.executionEnded,
@@ -95,10 +104,12 @@ const hasUnrecordedCompletion = (
   readAuditPosition(context, { access, id: stopAuditRecordId(stop) }) !== null &&
   readAuditPosition(context, { access, id: completionAuditRecordId(stop) }) === null;
 
-interface EndedStoppedWork {
-  readonly cancelledActionIds: readonly ActionId[];
-  readonly complete: boolean;
+export interface EndedStoppedWork {
+  readonly cancelledActionIds: readonly ActionId[] | null;
+  readonly heldActionIds: readonly ActionId[] | null;
 }
+
+const UNREAD_WORK = 'stopped actions were not read; none can start while the stop is in force';
 
 export const makeStoppedWork = (dependencies: FinancialCoordinationDependencies) => {
   const { resource, access, clock } = dependencies;
@@ -108,41 +119,38 @@ export const makeStoppedWork = (dependencies: FinancialCoordinationDependencies)
     resource.read((context) => Effect.try({ try: () => read(context), catch: asStorageError }));
 
   const readUnstarted = (scope: EmergencyScope) =>
-    holdingFailures<readonly UnstartedAction[] | null, StorageTransactionError, never>(
+    holdingFailures<readonly WaitingAction[] | null, StorageTransactionError, never>(
       readOnce((context) => unstartedUnderStops(context, access, scope)),
-      {
-        whenHeld: null,
-        message: 'stopped actions were not read; none can start while the stop is in force',
-      },
+      { whenHeld: null, message: UNREAD_WORK },
     );
 
   const cancelWork = (
-    work: readonly UnstartedAction[],
+    work: readonly WaitingAction[],
     { stopId, report }: { readonly stopId: RestrictionId | null; readonly report: FailureReport },
   ): Effect.Effect<void, StorageTransactionError> => {
-    const cancelTogether = (batch: readonly UnstartedAction[]) =>
+    const cancelTogether = (batch: readonly ActionId[]) =>
       resource.write((context) =>
         Effect.gen(function* () {
           const { recordedAt } = yield* financialNow(context, { clock, access });
           const step = { dependencies, appendAudit, recordedAt };
           yield* Effect.try({
             try: () => {
-              for (const waiting of batch) cancelUnderStop(context, step, { waiting, stopId });
+              for (const id of batch) cancelUnderStop(context, step, { id, stopId });
             },
             catch: asStorageError,
           });
         }),
       );
 
-    const cancelAlone = (action: UnstartedAction) =>
-      holdingFailures(cancelTogether([action]), {
+    const cancelAlone = (id: ActionId) =>
+      holdingFailures(cancelTogether([id]), {
         report,
         whenHeld: undefined,
         message: 'a stopped action was not cancelled; it cannot start while the stop is in force',
-        annotations: { actionId: action.id },
+        annotations: { actionId: id },
       });
 
-    const cancelBatch = (batch: readonly UnstartedAction[]) =>
+    const cancelBatch = (batch: readonly ActionId[]) =>
       Effect.gen(function* () {
         const ended = yield* holdingFailures(Effect.as(cancelTogether(batch), true), {
           report,
@@ -153,12 +161,25 @@ export const makeStoppedWork = (dependencies: FinancialCoordinationDependencies)
         yield* Effect.yieldNow;
       });
 
+    const inside = work.filter(({ placement }) => placement === 'inside').map(({ id }) => id);
+    const unreadable = report === 'logged' ? work.filter((it) => it.placement !== 'inside') : [];
     return Effect.forEach(
-      Array.from({ length: Math.ceil(work.length / CANCELLATION_BATCH) }, (_, index) =>
-        work.slice(index * CANCELLATION_BATCH, (index + 1) * CANCELLATION_BATCH),
-      ),
-      cancelBatch,
+      unreadable,
+      ({ id }) =>
+        Effect.logWarning(
+          'an action does not show whether a stop covers it; it is held and not cancelled',
+        ).pipe(annotateLog({ actionId: id })),
       { discard: true },
+    ).pipe(
+      Effect.andThen(
+        Effect.forEach(
+          Array.from({ length: Math.ceil(inside.length / CANCELLATION_BATCH) }, (_, index) =>
+            inside.slice(index * CANCELLATION_BATCH, (index + 1) * CANCELLATION_BATCH),
+          ),
+          cancelBatch,
+          { discard: true },
+        ),
+      ),
     );
   };
 
@@ -170,7 +191,9 @@ export const makeStoppedWork = (dependencies: FinancialCoordinationDependencies)
           yield* Effect.try({
             try: () => {
               const stopped = readAuditPosition(context, { access, id: stopAuditRecordId(stop) });
-              if (stopped === null || !hasUnrecordedCompletion(context, access, stop)) return;
+              const ended = actionsEndedBy(context, access, stop);
+              if (stopped === null || ended === null) return;
+              if (!hasUnrecordedCompletion(context, access, stop)) return;
               appendAudit(context, {
                 ...financialAuditRecord({
                   scope: stopped.scope,
@@ -179,7 +202,7 @@ export const makeStoppedWork = (dependencies: FinancialCoordinationDependencies)
                   evidence: {
                     restrictionId: stop.id,
                     scopeKey: stop.scopeKey,
-                    cancelledActionCount: actionsEndedBy(context, access, stop).length,
+                    cancelledActionCount: ended.length,
                   },
                   recordedAt,
                 }),
@@ -205,78 +228,117 @@ export const makeStoppedWork = (dependencies: FinancialCoordinationDependencies)
       const work = yield* readUnstarted(stop.scope);
       if (work !== null) yield* cancelWork(work, { stopId: stop.id, report: 'logged' });
       const left = work === null ? null : yield* readUnstarted(stop.scope);
-      const complete = left?.length === 0;
-      if (complete) yield* recordCompletion(stop, 'logged');
-      return yield* holdingFailures(
-        Effect.map(
-          readOnce((context) => actionsEndedBy(context, access, stop)),
-          (cancelledActionIds): EndedStoppedWork => ({ cancelledActionIds, complete }),
-        ),
+      if (left?.length === 0) yield* recordCompletion(stop, 'logged');
+      const cancelledActionIds = yield* holdingFailures<
+        readonly ActionId[] | null,
+        StorageTransactionError,
+        never
+      >(
+        readOnce((context) => actionsEndedBy(context, access, stop)),
         {
-          whenHeld: { cancelledActionIds: [], complete: false },
+          whenHeld: null,
           message: 'the actions a stop cancelled were not read; the audit log names them',
         },
       );
+      const named =
+        stop.actor.principalKind === 'human' ||
+        left?.every(({ placement }) => placement === 'inside') === true;
+      return {
+        cancelledActionIds,
+        heldActionIds: named ? (left?.map(({ id }) => id) ?? null) : null,
+      };
     });
 
-  let settledThrough = 0;
-  let lastPass: string | null = '';
-
-  const readUnsettledStops = (context: TransactionContext): readonly EmergencyRestriction[] => {
-    const recent = listStopsAfter(context, { access, sequence: settledThrough });
-    const unsettled = recent.filter((stop) => hasUnrecordedCompletion(context, access, stop));
-    const [oldest] = unsettled;
-    settledThrough =
-      oldest === undefined ? (recent.at(-1)?.sequence ?? settledThrough) : oldest.sequence - 1;
-    return unsettled;
+  const passRead = <A>(read: (context: TransactionContext) => A, message: string) => {
+    let failed = false;
+    return Effect.suspend(() =>
+      holdingFailures<A | null, StorageTransactionError, never>(readOnce(read), {
+        report: failed ? 'unlogged' : 'logged',
+        whenHeld: null,
+        message,
+      }),
+    ).pipe(
+      Effect.tap((answer) =>
+        Effect.sync(() => {
+          failed = answer === null;
+        }),
+      ),
+    );
   };
 
-  const withoutWaitingWork = (
-    context: TransactionContext,
-    stops: readonly EmergencyRestriction[],
-  ): readonly EmergencyRestriction[] => {
-    const left = unstartedUnderStops(context, access, 'every-scope');
+  const reportOnce = () => {
+    let last = '';
+    return (state: string): FailureReport => {
+      const report = state === last ? 'unlogged' : 'logged';
+      last = state;
+      return report;
+    };
+  };
+
+  let settledThrough = 0;
+  const reportWork = reportOnce();
+  const reportUnsettled = reportOnce();
+  const reportUnreadable = reportOnce();
+
+  const readUnsettledStops = (context: TransactionContext): RecordedStops => {
+    const recent = listStopsAfter(context, { access, sequence: settledThrough });
+    const unsettled = recent.stops.filter((stop) => hasUnrecordedCompletion(context, access, stop));
+    const [oldest] = unsettled;
+    settledThrough =
+      oldest === undefined
+        ? (recent.stops.at(-1)?.sequence ?? settledThrough)
+        : oldest.sequence - 1;
+    return { stops: unsettled, unreadable: recent.unreadable };
+  };
+
+  const readSettledStops = (context: TransactionContext) => {
+    const { stops, unreadable } = readUnsettledStops(context);
+    if (stops.length === 0) return { settled: [], unreadable };
+    const waiting = listUnstartedActions(context, { access });
     const active = new Set(
       listActiveRestrictions(context, { access }).map(({ scopeKey }) => scopeKey),
     );
-    return stops.filter(
-      (stop) =>
-        !active.has(stop.scopeKey) ||
-        !left.some((action) => restrictionAppliesTo(stop.scope, action)),
-    );
+    return {
+      settled: stops.filter(
+        (stop) =>
+          !active.has(stop.scopeKey) ||
+          waiting.every((action) => placeInScope(stop.scope, action) === 'outside'),
+      ),
+      unreadable,
+    };
   };
 
-  const readPass = <A>(read: (context: TransactionContext) => A, report: FailureReport) =>
-    holdingFailures<A | null, StorageTransactionError, never>(readOnce(read), {
-      report,
-      whenHeld: null,
-      message: 'stopped actions were not read; none can start while the stop is in force',
-    });
+  const readWaiting = passRead(
+    (context) => unstartedUnderStops(context, access, 'every-scope'),
+    UNREAD_WORK,
+  );
+  const readSettled = passRead(
+    readSettledStops,
+    'recorded stops were not read; the next pass records the end of their cancelling',
+  );
 
   const finishStoppedWork = Effect.gen(function* () {
-    const pass = yield* readPass(
-      (context) => ({
-        unsettled: readUnsettledStops(context),
-        work: unstartedUnderStops(context, access, 'every-scope'),
-      }),
-      lastPass === null ? 'unlogged' : 'logged',
-    );
-    if (pass === null) {
-      lastPass = null;
-      return;
+    const work = yield* readWaiting;
+    if (work !== null) {
+      const report = reportWork(work.map(({ id }) => id).join());
+      yield* cancelWork(work, { stopId: null, report });
     }
-    const seen = [...pass.unsettled, ...pass.work].map(({ id }) => id).join();
-    const report = seen === lastPass ? 'unlogged' : 'logged';
-    lastPass = seen;
-    yield* cancelWork(pass.work, { stopId: null, report });
-    if (pass.unsettled.length === 0) return;
-    const settled = yield* readPass(
-      (context) => withoutWaitingWork(context, pass.unsettled),
-      report,
-    );
-    yield* Effect.forEach(settled ?? [], (stop) => recordCompletion(stop, report), {
-      discard: true,
-    });
+    const recorded = yield* readSettled;
+    if (recorded === null) return;
+    const { settled, unreadable } = recorded;
+    if (reportUnreadable(unreadable.map(({ id }) => id).join()) === 'logged') {
+      yield* Effect.forEach(
+        unreadable,
+        (failure) =>
+          Effect.logWarning(
+            'a recorded stop was not read, so the end of its cancelling is not recorded',
+            failure,
+          ),
+        { discard: true },
+      );
+    }
+    const report = reportUnsettled(settled.map(({ id }) => id).join());
+    yield* Effect.forEach(settled, (stop) => recordCompletion(stop, report), { discard: true });
   });
 
   return { endStoppedWork, finishStoppedWork };

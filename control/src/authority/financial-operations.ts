@@ -1430,7 +1430,7 @@ export interface FinancialAuthorityOperationDependencies {
         readonly kind: 'stopped';
         readonly restriction: { readonly id: string; readonly scopeKey: string };
         readonly cancelledActionIds: readonly string[] | null;
-        readonly cancellationComplete: boolean;
+        readonly heldActionIds: readonly string[] | null;
         readonly replayed: boolean;
       }
     | { readonly kind: 'forbidden' }
@@ -1766,7 +1766,9 @@ export const createFinancialAuthorityOperations = (
         scopeKey: result.restriction.scopeKey,
         cancelledActionIds: result.cancelledActionIds?.slice(0, MAXIMUM_LISTED_ACTIONS) ?? null,
         cancelledActionCount: result.cancelledActionIds?.length ?? null,
-        cancellationComplete: result.cancellationComplete,
+        cancellationComplete: result.heldActionIds?.length === 0,
+        heldActionIds: result.heldActionIds?.slice(0, MAXIMUM_LISTED_ACTIONS) ?? null,
+        heldActionCount: result.heldActionIds?.length ?? null,
         replayed: result.replayed,
       };
     },

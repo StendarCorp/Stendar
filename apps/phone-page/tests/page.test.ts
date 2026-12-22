@@ -1005,7 +1005,7 @@ describe('the phone page in headless Chrome', () => {
     expect(await buttonLabels(harness.page)).toContain('Try again');
   }, 60_000);
 
-  it('sends the same stop again when the person retries a stop whose answer never came, so Stendar stops once and says it already had', async (context) => {
+  it('sends the same stop again when the person retries a stop whose answer never came, so Stendar stops once', async (context) => {
     requireLane(context, {
       lane: 'ubuntu-latest',
       condition: browserPath !== undefined,
@@ -1023,7 +1023,7 @@ describe('the phone page in headless Chrome', () => {
     await harness.page.click('#ask-stop');
     await harness.page.click('#stop');
     await harness.page.waitForText(
-      'Stendar is stopped. It had already taken this stop. No action that was waiting can start.',
+      'Stendar is stopped. No action that was waiting can start. The audit log names each action',
     );
 
     const stopIds = harness.stendar

@@ -1304,26 +1304,43 @@ export const isUnstartedState = (
 
 const startedOrEndedStates = ACTION_STATES.filter((state) => !isUnstartedState(state));
 
+const unreadableField = { kind: 'unreadable' } as const;
+
+const orUnreadable = <Field extends z.ZodType>(field: Field) =>
+  field.or(z.object({ kind: z.literal('unreadable') }).strict()).catch(unreadableField);
+
 const UnstartedActionSchema = z
   .object({
     id: ActionRecordSchema.shape.id,
-    workspaceId: ActionRowSchema.shape.workspaceId,
-    principalKind: ActionRowSchema.shape.principalKind,
-    principalId: ActionRowSchema.shape.principalId,
-    bindingId: z.union([z.string(), z.object({ kind: z.literal('unreadable') }).strict()]),
+    workspaceId: orUnreadable(ActionRowSchema.shape.workspaceId),
+    principalKind: orUnreadable(ActionRowSchema.shape.principalKind),
+    principalId: orUnreadable(ActionRowSchema.shape.principalId),
+    bindingId: orUnreadable(EffectFactsSchema.shape.bindingId),
   })
   .strict();
 
 export type UnstartedAction = z.infer<typeof UnstartedActionSchema>;
 
-const storedBindingId = (effectFacts: unknown): UnstartedAction['bindingId'] => {
-  if (typeof effectFacts !== 'string') return { kind: 'unreadable' };
+const storedBindingId = (effectFacts: unknown): unknown => {
+  if (typeof effectFacts !== 'string') return unreadableField;
   try {
     return EffectFactsSchema.parse(parseJsonAnySpelling(effectFacts)).bindingId;
   } catch {
-    return { kind: 'unreadable' };
+    return unreadableField;
   }
 };
+
+const actionSubjects = `SELECT r.id AS id, r.workspace_id AS workspace_id, r.principal_kind AS principal_kind, r.principal_id AS principal_id, p.effect_facts_json AS effect_facts_json FROM ${recordsTable} AS r LEFT JOIN ${plansTable} AS p ON p.id = r.plan_id`;
+const unstarted = `state NOT IN (${sqlList(startedOrEndedStates)})`;
+
+const parseUnstartedAction = (row: Row): UnstartedAction =>
+  parseStored('action', typeof row.id === 'string' ? row.id : '', UnstartedActionSchema, {
+    id: row.id,
+    workspaceId: row.workspace_id,
+    principalKind: row.principal_kind,
+    principalId: row.principal_id,
+    bindingId: storedBindingId(row.effect_facts_json),
+  });
 
 export const listUnstartedActions = (
   context: TransactionContext,
@@ -1332,17 +1349,23 @@ export const listUnstartedActions = (
   input.access
     .queryRows(
       context,
-      `SELECT r.id AS id, r.workspace_id AS workspace_id, r.principal_kind AS principal_kind, r.principal_id AS principal_id, p.effect_facts_json AS effect_facts_json FROM ${recordsTable} AS r LEFT JOIN ${plansTable} AS p ON p.id = r.plan_id WHERE r.rowid IN (SELECT rowid FROM ${recordsTable} WHERE state NOT IN (${sqlList(startedOrEndedStates)})) ORDER BY r.id ASC`,
+      `${actionSubjects} WHERE r.rowid IN (SELECT rowid FROM ${recordsTable} WHERE ${unstarted}) ORDER BY r.id ASC`,
     )
-    .map((row) =>
-      parseStored('action', typeof row.id === 'string' ? row.id : '', UnstartedActionSchema, {
-        id: row.id,
-        workspaceId: row.workspace_id,
-        principalKind: row.principal_kind,
-        principalId: row.principal_id,
-        bindingId: storedBindingId(row.effect_facts_json),
-      }),
-    );
+    .map(parseUnstartedAction);
+
+export const readUnstartedAction = (
+  context: TransactionContext,
+  input: { readonly access: ActionsPersistenceAccess; readonly id: ActionId },
+): UnstartedAction | null => {
+  const row = singleRow(
+    input.access.queryRows(context, `${actionSubjects} WHERE r.id = ? AND r.${unstarted}`, [
+      input.id,
+    ]),
+    'action',
+    input.id,
+  );
+  return row === null ? null : parseUnstartedAction(row);
+};
 
 const ExpiryCandidateSchema = z
   .object({

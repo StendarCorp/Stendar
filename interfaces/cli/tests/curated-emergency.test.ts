@@ -382,6 +382,8 @@ describe('stendar emergency scope text', () => {
       cancelledActionIds: [],
       cancelledActionCount: 0,
       cancellationComplete: true,
+      heldActionIds: [],
+      heldActionCount: 0,
       replayed: false,
     }));
 
@@ -392,6 +394,39 @@ describe('stendar emergency scope text', () => {
     expect(stopped.calls[0]?.operationId).toBe('authority.emergency.stop');
     expect(stopped.calls[0]?.input).toMatchObject({ scope });
   });
+
+  it.each([
+    [1, '1 action that was waiting is'],
+    [2, '2 actions that were waiting are'],
+  ])(
+    'stop says what holds %i waiting action that it did not cancel, and exits 0',
+    async (count, waiting) => {
+      const held = {
+        kind: 'stopped',
+        restrictionId: `emr_${'1'.repeat(32)}`,
+        scopeKey: 'connector:venue-a',
+        cancelledActionIds: [],
+        cancelledActionCount: 0,
+        cancellationComplete: false,
+        heldActionIds: Array.from(
+          { length: count },
+          (_, index) => `act_${String(index).repeat(32)}`,
+        ),
+        heldActionCount: count,
+        replayed: false,
+      };
+
+      const result = await run(
+        ['emergency', 'stop', '--scope', 'connector:venue-a'],
+        world(() => held).client,
+      );
+
+      expect(result.exitCode).toBe(0);
+      expect(result.stderr).toBe(
+        `The stop at scope connector:venue-a is in force, and ${waiting} not cancelled yet. None can start. The daemon goes on cancelling the ones it can. It never cancels an action whose record does not show that it belongs to this scope. End such an action yourself with:\n  stendar actions cancel <action-id>\n`,
+      );
+    },
+  );
 
   it.each([
     'nowhere',
@@ -516,7 +551,7 @@ describe('stendar emergency stop and resume durability', () => {
       expect(result.exitCode).toBe(2);
       expect(JSON.parse(result.stdout)).toEqual(failureEnvelope(held));
       expect(result.stderr).toBe(
-        `The stop at scope global is still in force, because Stendar has not yet ended all the work it holds. None of that work can start. ${inTheWay} Run the resume again to retry.\n`,
+        `The stop at scope global is still in force, because Stendar has not yet ended all the work it holds. None of that work can start. ${inTheWay} Run the resume again to retry. If one stays, end it yourself with:\n  stendar actions cancel <action-id>\n`,
       );
     },
   );

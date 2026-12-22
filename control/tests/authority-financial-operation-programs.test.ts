@@ -431,6 +431,8 @@ describe('financial authority operations over the coordination programs and SQLi
           cancelledActionIds: [],
           cancelledActionCount: 0,
           cancellationComplete: true,
+          heldActionIds: [],
+          heldActionCount: 0,
           replayed: false,
         });
         expect(replay).toStrictEqual({
@@ -457,9 +459,36 @@ describe('financial authority operations over the coordination programs and SQLi
           cancelledActionIds: waiting.toSorted().slice(0, 100),
           cancelledActionCount: 1_700,
           cancellationComplete: true,
+          heldActionIds: [],
+          heldActionCount: 0,
         });
       });
     }, 60_000);
+
+    it('names the action that a stop holds without cancelling it', async () => {
+      await withOperations(async ({ financial, invoke }) => {
+        await grantEmergency(financial, 'stop', globalScope);
+        const held = await waitingAction(financial);
+        await financial.execute(
+          "UPDATE stendar_actions_plans SET effect_facts_json = json_remove(effect_facts_json, '$.bindingId')",
+        );
+
+        expect(
+          await invoke(
+            human,
+            'authority.emergency.stop',
+            stopRequest({ kind: 'connector', bindingId: 'venue-a' }, 'stop-1'),
+          ),
+        ).toMatchObject({
+          kind: 'stopped',
+          cancelledActionIds: [],
+          cancelledActionCount: 0,
+          cancellationComplete: false,
+          heldActionIds: [held],
+          heldActionCount: 1,
+        });
+      });
+    });
 
     it('rejects a stop key reused for a different scope as an idempotency mismatch', async () => {
       await withOperations(async ({ financial, invoke }) => {

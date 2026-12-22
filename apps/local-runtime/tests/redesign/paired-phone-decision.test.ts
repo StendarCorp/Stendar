@@ -1685,6 +1685,64 @@ describe('stopping from a paired phone', () => {
     expect(result.events[0]).toMatchObject({ authority_source: 'paired_phone' });
   });
 
+  it('gives the phone no number of cancelled actions when it cannot read them back', async () => {
+    const result = await withHarness(async (harness) => {
+      await harness.propose('unread');
+      const { resource, access, clock } = harness.financial;
+      let reads = 0;
+      const answer = await run(
+        makePairedPhoneDecisionPrograms({
+          resource,
+          access,
+          clock,
+          stop: makeEmergencyStop({
+            access,
+            clock,
+            resource: {
+              ...resource,
+              read: (operation) => {
+                reads += 1;
+                return reads === 3
+                  ? Effect.fail(
+                      new StorageTransactionError({ kind: 'operation-failed', cause: null }),
+                    )
+                  : resource.read(operation);
+              },
+            },
+          }),
+        }).stopFromPhone({ channelId: harness.channelId, stopId: stopId() }),
+      );
+      return {
+        answer,
+        states: await harness.financial.query('SELECT state FROM stendar_actions_records'),
+      };
+    });
+
+    expect(result.answer).toEqual({ kind: 'already_stopped' });
+    expect(result.states).toEqual([{ state: 'cancelled' }]);
+  });
+
+  it('logs an old stop that cannot be read once, not on every pass', async () => {
+    const passes = await withHarness(async ({ decisions, channelId, financial }) => {
+      await run(decisions.stopFromPhone({ channelId, stopId: stopId() }));
+      await financial.execute('PRAGMA ignore_check_constraints = ON');
+      await financial.execute(
+        "UPDATE stendar_authority_emergency_restrictions SET scope_json = '{}'",
+      );
+      await run(decisions.stopFromPhone({ channelId, stopId: stopId() }));
+      const { expireOnce } = makeExpiry(financial);
+      const logged: unknown[][] = [];
+      for (let pass = 0; pass < 3; pass += 1) {
+        const logs = daemonLogs();
+        await run(Effect.result(expireOnce()).pipe(Effect.provide(logs.layer)));
+        logged.push(logs.entries.map(({ level }) => level));
+      }
+      return logged;
+    });
+
+    expect(passes).toEqual([['warn'], [], []]);
+  });
+
   it('refuses a stop while the relay is off', async () => {
     const result = await withHarness(async (harness) => {
       await run(harness.phones.disableRelay({ humanId: enrolledHuman }));

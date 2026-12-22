@@ -4952,6 +4952,8 @@ const recordedStop = (overrides: Record<string, unknown> = {}) => ({
   cancelledActionIds: [ACTION_ID],
   cancelledActionCount: 1,
   cancellationComplete: true,
+  heldActionIds: [],
+  heldActionCount: 0,
   replayed: false,
   ...overrides,
 });

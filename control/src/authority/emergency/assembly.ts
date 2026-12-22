@@ -1034,17 +1034,31 @@ export const listActiveRestrictions = (
     ),
   );
 
+export interface RecordedStops {
+  readonly stops: readonly EmergencyRestriction[];
+  readonly unreadable: readonly EmergencyStoredFactError[];
+}
+
 export const listStopsAfter = (
   context: TransactionContext,
   input: { readonly access: EmergencyPersistenceAccess; readonly sequence: number },
-): readonly EmergencyRestriction[] =>
-  restrictions(
-    input.access.queryRows(
-      context,
-      `SELECT ${eventColumns} FROM ${restrictionsTable} WHERE event = 'stop' AND sequence > ? ORDER BY sequence`,
-      [input.sequence],
-    ),
-  );
+): RecordedStops => {
+  const stops: EmergencyRestriction[] = [];
+  const unreadable: EmergencyStoredFactError[] = [];
+  for (const row of input.access.queryRows(
+    context,
+    `SELECT ${eventColumns} FROM ${restrictionsTable} WHERE event = 'stop' AND sequence > ? ORDER BY sequence`,
+    [input.sequence],
+  )) {
+    try {
+      stops.push(...restrictions([row]));
+    } catch (error) {
+      if (!(error instanceof EmergencyStoredFactError)) throw error;
+      unreadable.push(error);
+    }
+  }
+  return { stops, unreadable };
+};
 
 export const activeRestrictionsForAction = (
   context: TransactionContext,

@@ -1,5 +1,4 @@
 import { Effect } from 'effect';
-import type { ActionId } from '../actions/index.js';
 import {
   emergencyScopeWorkspace,
   lookupStopEvent,
@@ -32,7 +31,7 @@ import {
   financialNow,
   type FinancialCoordinationDependencies,
 } from './financial-support.js';
-import { makeStoppedWork, stopAuditRecordId } from './stopped-work.js';
+import { makeStoppedWork, stopAuditRecordId, type EndedStoppedWork } from './stopped-work.js';
 
 export type EmergencyStopDependencies = FinancialCoordinationDependencies;
 
@@ -45,20 +44,11 @@ export interface EmergencyStopInput {
 }
 
 export type EmergencyStopResult =
-  | {
+  | ({
       readonly kind: 'stopped';
       readonly restriction: EmergencyRestriction;
-      readonly cancelledActionIds: readonly ActionId[];
-      readonly cancellationComplete: boolean;
-      readonly replayed: false;
-    }
-  | {
-      readonly kind: 'stopped';
-      readonly restriction: EmergencyRestriction;
-      readonly cancelledActionIds: null;
-      readonly cancellationComplete: boolean;
-      readonly replayed: true;
-    }
+      readonly replayed: boolean;
+    } & EndedStoppedWork)
   | { readonly kind: 'forbidden' }
   | { readonly kind: 'unknown' }
   | { readonly kind: 'rejected'; readonly reason: 'idempotency-mismatch' };
@@ -241,11 +231,14 @@ export const makeEmergencyStop = (dependencies: EmergencyStopDependencies): Emer
       );
       if (decision.kind !== 'in_force') return decision;
       const { restriction, replayed } = decision;
-      const { cancelledActionIds, complete } = yield* endStoppedWork(restriction);
-      const stopped = { kind: 'stopped', restriction, cancellationComplete: complete } as const;
-      return replayed
-        ? { ...stopped, cancelledActionIds: null, replayed }
-        : { ...stopped, cancelledActionIds, replayed };
+      const ended = yield* endStoppedWork(restriction);
+      return {
+        kind: 'stopped',
+        restriction,
+        replayed,
+        ...ended,
+        ...(replayed ? { cancelledActionIds: null } : {}),
+      };
     });
   const emergencyStop: EmergencyStop['emergencyStop'] = (request) => {
     const principal = VerifiedPrincipalContextSchema.safeParse(request.principal);

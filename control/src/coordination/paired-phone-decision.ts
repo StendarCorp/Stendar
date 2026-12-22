@@ -664,7 +664,7 @@ export const makePairedPhoneDecisionPrograms = (
         callerRequestId: key,
       });
       if (stopped.kind !== 'stopped') return refusedStop('not_found');
-      return stopped.replayed
+      return stopped.cancelledActionIds === null
         ? { kind: 'already_stopped' as const }
         : { kind: 'stopped' as const, cancelledActionIds: stopped.cancelledActionIds };
     });
