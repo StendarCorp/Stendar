@@ -9,6 +9,8 @@ import { lintWorkspaceFixture } from '../workspace-fixture.js';
 const repositoryRoot = resolve(import.meta.dirname, '../..');
 const rule = 'time-policy(owned-timers)';
 
+const clockRule = 'time-policy(owned-clock-readings)';
+
 const contexts = Schema.Literals(['source', 'test']);
 type Context = typeof contexts.Type;
 
@@ -133,6 +135,94 @@ describe('integration: timers only where time is owned', () => {
       'module.test.ts',
     );
     expect(faked.status, faked.output).toBe(1);
+  });
+});
+
+function lintClock(source: string, parent: string, name = 'module.ts') {
+  const result = lintWorkspaceFixture({ parent, files: { [name]: source } });
+  return { ...result, hits: result.output.split(clockRule).length - 1 };
+}
+
+const hostReadings = [
+  ['Date.now called', 'export const at = Date.now();'],
+  ['Date.now passed as a time source', 'export const dependencies = { now: Date.now };'],
+  ['Date.now by a computed name', "export const at = Date['now']();"],
+  ['Date.now through globalThis', 'export const at = globalThis.Date.now();'],
+  ['new Date without a time', 'export const at = new Date().toISOString();'],
+  ['Date called as a function', 'export const at = Date();'],
+] as const;
+
+const recordingRoots = [
+  'control/src',
+  'apps/local-runtime/src',
+  'features/exchange/src',
+  'harness/connections/src',
+  'sdk/provider-coinbase/src',
+];
+
+const wallReading = [
+  "import type { Effect } from 'effect';",
+  'export const at = (clock: { readonly wallClockNow: () => Effect.Effect<number> }) =>',
+  '  clock.wallClockNow();',
+  '',
+].join('\n');
+
+describe('integration: recorded time comes from the trusted clock', () => {
+  it.each(hostReadings)('rejects %s where the daemon records time', (_name, source) => {
+    const result = lintClock(`${source}\n`, 'control/src');
+    expect(result.status, result.output).toBe(1);
+    expect(result.hits, result.output).toBe(1);
+    expect(result.output).toContain('write recordedInstant of that observation');
+  });
+
+  it.each(recordingRoots)('rejects a host clock reading in %s', (root) => {
+    const result = lintClock('export const at = Date.now();\n', root);
+    expect(result.hits, result.output).toBe(1);
+  });
+
+  it('rejects a wall clock reading that control code takes without a trusted time observation', () => {
+    const result = lintClock(wallReading, 'control/src');
+    expect(result.status, result.output).toBe(1);
+    expect(result.hits, result.output).toBe(1);
+    expect(result.output).toContain('no trusted time observation checked');
+  });
+
+  it('accepts a converted time, a parsed time, a local Date and a declared clock port', () => {
+    const result = lintClock(
+      [
+        "import type { Effect } from 'effect';",
+        'export const iso = (milliseconds: number) => new Date(milliseconds).toISOString();',
+        "export const parsed = Date.parse('2026-01-01T00:00:00.000Z');",
+        'export const local = (Date: { readonly now: () => number }) => Date.now();',
+        'export interface Port {',
+        '  readonly wallClockNow: () => Effect.Effect<number>;',
+        '}',
+        '',
+      ].join('\n'),
+      'control/src',
+    );
+    expect(result.status, result.output).toBe(0);
+  });
+});
+
+describe('integration: the clock reading owners list', () => {
+  const owners = ruleSettings(
+    'time-policy/owned-clock-readings',
+    Schema.Struct({
+      observedReadings: Schema.optionalKey(Schema.Boolean),
+      owners: reasonedOwners,
+    }),
+  ).flatMap((setting) => setting.owners);
+
+  it.each(owners.map(({ path }) => path))('%s exists and still reads a clock', (path) => {
+    const absolute = join(repositoryRoot, path);
+    expect(existsSync(absolute), `${path} is listed but does not exist`).toBe(true);
+    const root = path.slice(0, path.indexOf('/src/') + '/src'.length);
+    const result = lintClock(readFileSync(absolute, 'utf8'), root, basename(path));
+    expect(
+      result.hits,
+      `${path} no longer reads a clock; remove it from the owners`,
+    ).toBeGreaterThan(0);
   });
 });
 

@@ -46,6 +46,18 @@ const messages = {
     'Found a timer outside the modules that own time: {{what}}. Take the wait from a module listed in the time-policy owners in .oxlintrc.json, or wait on the event the timer stands for. If this module must own a timer, add it to those owners with its reason in a reviewed change. A suppression comment is not the fix.',
 };
 
+const clockMessages = {
+  host: 'Found a host clock reading outside the modules that own it: {{what}}. A record, an audit entry or an expiry takes its time from the trusted clock. Accept a TrustedClockResource, observe it with readTrustedTime or readTrustedTimeOnContext, and write recordedInstant of that observation. If this module must read the host clock, add it to the owned-clock-readings owners in .oxlintrc.json with its reason in a reviewed change. A suppression comment is not the fix.',
+  unchecked:
+    'Found a wall clock reading that no trusted time observation checked: {{what}}. Observe the clock with readTrustedTime or readTrustedTimeOnContext, and take the time from that observation. If this module must take the reading itself, add it to the owned-clock-readings owners in .oxlintrc.json with its reason in a reviewed change. A suppression comment is not the fix.',
+};
+
+const clockSchema = {
+  type: 'object',
+  properties: { observedReadings: { type: 'boolean' }, owners: reasonedOwners },
+  additionalProperties: false,
+} as const;
+
 const ownerSchema = {
   type: 'object',
   properties: { context: { enum: ['test', 'source'] }, owners: reasonedOwners },
@@ -111,9 +123,47 @@ function importsTestClock(program: NodeOf<'Program'>): boolean {
   );
 }
 
+function hostDate(node: Node, sourceCode: SourceCode): boolean {
+  if (node.type === 'MemberExpression') {
+    return (
+      memberName(node) === 'Date' &&
+      node.object.type === 'Identifier' &&
+      globalObjects.has(node.object.name) &&
+      unbound(node.object, sourceCode)
+    );
+  }
+  return node.type === 'Identifier' && node.name === 'Date' && unbound(node, sourceCode);
+}
+
 const plugin: Plugin = {
   meta: { name: 'time-policy' },
   rules: {
+    'owned-clock-readings': {
+      meta: { type: 'problem', schema: [clockSchema], messages: clockMessages },
+      create(context) {
+        const options: JsonObject = firstOption(context) ?? {};
+        if (listedOwner(options.owners, context.filename)) return {};
+        const sourceCode = context.sourceCode;
+        const report = (node: Node, messageId: keyof typeof clockMessages, what: string) =>
+          context.report({ node, messageId, data: { what } });
+        return {
+          CallExpression(node) {
+            if (hostDate(node.callee, sourceCode)) report(node, 'host', 'Date()');
+          },
+          NewExpression(node) {
+            if (node.arguments.length === 0 && hostDate(node.callee, sourceCode))
+              report(node, 'host', 'new Date()');
+          },
+          MemberExpression(node) {
+            const name = memberName(node);
+            if (name === 'now' && hostDate(node.object, sourceCode))
+              report(node, 'host', 'Date.now');
+            else if (options.observedReadings === true && name === 'wallClockNow')
+              report(node, 'unchecked', 'wallClockNow');
+          },
+        };
+      },
+    },
     'owned-timers': {
       meta: { type: 'problem', schema: [ownerSchema], messages },
       create(context) {
