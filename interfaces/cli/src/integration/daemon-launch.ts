@@ -1326,7 +1326,10 @@ type UnlockDaemonResult =
 
 export type AfterFailedRelock =
   | { readonly runState: NoProcessRunState; readonly nothingRuns: true }
-  | { readonly runState: Exclude<DaemonRunState, 'unknown'>; readonly nothingRuns: false }
+  | {
+      readonly runState: Exclude<DaemonRunState, NoProcessRunState | 'unknown'>;
+      readonly nothingRuns: false;
+    }
   | { readonly runState: 'unknown'; readonly runStateDetail: string; readonly nothingRuns: false };
 
 const recordedProcessOf = (
@@ -1360,10 +1363,25 @@ const unlessInterrupted =
       ),
     );
 
+const leftByUnlock = (
+  recorded: readonly ReturnType<typeof recordedProcessOf>[],
+  attempts: readonly LaunchAttempt[],
+): string | undefined => {
+  if (recorded.some((named) => named.kind === 'runs')) {
+    return 'a process that an earlier run record named still runs';
+  }
+  if (recorded.some((named) => named.kind === 'record-unreadable')) {
+    return 'the run record could not be read after the failed unlock';
+  }
+  return attempts.some((attempt) => attempt.process === 'may-run')
+    ? 'a process that this command launched was not seen to exit'
+    : undefined;
+};
+
 const decideAfterFailedRelock = (input: {
   readonly layout: LocatedLayout;
   readonly host: HostFacts;
-  readonly afterUnlock: ReadDaemonRunRecord;
+  readonly earlierRecords: readonly [locked: ReadDaemonRunRecord, afterUnlock: ReadDaemonRunRecord];
   readonly attempts: readonly [LaunchAttempt, LaunchAttempt];
 }): Effect.Effect<AfterFailedRelock> =>
   Effect.gen(function* () {
@@ -1373,7 +1391,9 @@ const decideAfterFailedRelock = (input: {
       return { runState: 'unknown', runStateDetail: observed.detail, nothingRuns: false } as const;
     }
     const latest = readDaemonRunRecord(layout.stateDirectory);
-    const recorded = [input.afterUnlock, latest].map((stored) => recordedProcessOf(stored, host));
+    const recorded = [...input.earlierRecords, latest].map((stored) =>
+      recordedProcessOf(stored, host),
+    );
     const unconfirmed = recorded.find((named) => named.kind === 'unknown');
     if (observed.kind === 'absent' && unconfirmed !== undefined) {
       return {
@@ -1396,10 +1416,10 @@ const decideAfterFailedRelock = (input: {
       case 'runs':
         return { runState: report.runState, nothingRuns: false } as const;
       case 'does-not-run': {
-        const mayRun =
-          recorded.some((named) => named.kind !== 'does-not-run') ||
-          input.attempts.some((attempt) => attempt.process === 'may-run');
-        return { runState: report.runState, nothingRuns: !mayRun } as const;
+        const mayRun = leftByUnlock(recorded, input.attempts);
+        return mayRun === undefined
+          ? ({ runState: report.runState, nothingRuns: true } as const)
+          : ({ runState: 'unknown', runStateDetail: mayRun, nothingRuns: false } as const);
       }
     }
   }).pipe(
@@ -1427,7 +1447,7 @@ const unlockHoldingStartLock = (
       }
       if (lock.kind === 'start-lock-unavailable') return lock;
       const endpoint = yield* defectOnRejection(() => observeDaemonEndpoint(layout));
-      const { report } = recordedDaemonRun(layout, endpoint, host);
+      const { record: locked, report } = recordedDaemonRun(layout, endpoint, host);
       switch (report.kind) {
         case 'unknown':
           return report.why === 'record_unreadable'
@@ -1495,7 +1515,7 @@ const unlockHoldingStartLock = (
             const afterRelock = yield* decideAfterFailedRelock({
               layout,
               host,
-              afterUnlock,
+              earlierRecords: [locked, afterUnlock],
               attempts: [unlocked, relocked],
             });
             return {

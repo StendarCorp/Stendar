@@ -720,7 +720,10 @@ export const recordedDaemonProcess = (
         ? { kind: 'runs' }
         : {
             kind: 'unknown',
-            detail: `daemon process ${String(pid)} from the last ${record.end.kind === 'stopped' ? 'stopped daemon' : 'failed start'} has not exited`,
+            detail:
+              record.end.kind === 'stopped'
+                ? `daemon process ${String(pid)} still runs, though the run record says that it stopped`
+                : `daemon process ${String(pid)} from the last failed start has not exited`,
           };
     }
     if (startTime !== undefined || !processMayRun(pid)) return { kind: 'does-not-run' };
@@ -733,6 +736,12 @@ export const recordedDaemonProcess = (
   };
 };
 
+const endedRunStates: Readonly<Record<DaemonRunEnd['kind'], NoProcessRunState>> = {
+  started: 'exited_unexpectedly',
+  stopped: 'stopped',
+  failed_to_start: 'failed_to_start',
+};
+
 const recordedRunState = (input: {
   readonly record: DaemonRunRecord;
   readonly currentBoot: HostBootIdentity;
@@ -740,17 +749,13 @@ const recordedRunState = (input: {
   readonly runtimeLocked: () => boolean;
 }): DaemonRunFinding => {
   const { record, currentBoot } = input;
-  if (record.end.kind === 'stopped') return { kind: 'does-not-run', runState: 'stopped' };
-  if (bootChanged(record.boot, currentBoot)) {
+  if (record.end.kind !== 'stopped' && bootChanged(record.boot, currentBoot)) {
     return { kind: 'does-not-run', runState: 'not_started_since_restart' };
   }
   const recorded = recordedDaemonProcess(record, input.host);
   switch (recorded.kind) {
     case 'does-not-run':
-      return {
-        kind: 'does-not-run',
-        runState: record.end.kind === 'failed_to_start' ? 'failed_to_start' : 'exited_unexpectedly',
-      };
+      return { kind: 'does-not-run', runState: endedRunStates[record.end.kind] };
     case 'runs':
       return { kind: 'runs', runState: input.runtimeLocked() ? 'locked' : 'not_responding' };
     case 'unknown':

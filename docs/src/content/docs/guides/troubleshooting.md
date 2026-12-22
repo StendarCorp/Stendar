@@ -121,7 +121,7 @@ The run state comes from the record that `stendar setup`, `stendar daemon start`
 - `locked`: `stendar daemon start --locked` started the recorded daemon process, and it waits for `stendar daemon unlock`.
 - `not_responding`: the recorded daemon process exists but does not answer liveness. When the check itself was inconclusive, status gives the reason in `runStateDetail`, and doctor reports the cause as `liveness_inconclusive`.
 - `record_unreadable`: the run record cannot be read.
-- `unknown`: Stendar could not tell whether a daemon runs. Something may hold the daemon socket without answering the liveness check, the recorded process may still exist but cannot be checked, or a process from a failed start still runs. `stendar daemon status` gives the reason in `runStateDetail`. Doctor reports the cause as `run_state_unknown`.
+- `unknown`: Stendar could not tell whether a daemon runs. Something may hold the daemon socket without answering the liveness check, the recorded process may still exist but cannot be checked, or a process still runs that the run record says stopped or failed to start. `stendar daemon status` gives the reason in `runStateDetail`. Doctor reports the cause as `run_state_unknown`.
 
 ## Causes and next steps
 
