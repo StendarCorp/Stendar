@@ -510,6 +510,15 @@ const entryOnDisk = (entry: string): Stats | undefined => {
   }
 };
 
+const realFileOnDisk = (file: string): string | undefined => {
+  try {
+    return realpathSync.native(file);
+  } catch (cause) {
+    if (missingOnDisk(cause)) return undefined;
+    throw cause;
+  }
+};
+
 const sameEntry = (left: Stats, right: Stats): boolean =>
   left.dev === right.dev && left.ino === right.ino;
 
@@ -986,13 +995,13 @@ const movedBack = (runtime: IntegrationRuntime, done: readonly SetAsideMove[]): 
   }
 };
 
-const secretFileNote = (secretFile: string, presentBeforeMoves: boolean): string => {
-  if (!presentBeforeMoves) {
+const secretFileNote = (secretFile: string, realFileBeforeMoves: string | undefined): string => {
+  if (realFileBeforeMoves === undefined) {
     return `Stendar found no encrypted secret file at ${secretFile}, where the current settings put it. If the old install kept it outside the old directories, move it aside too before you run setup. The old directories hold the agent credential files. When you no longer need the old files, revoke the old Coinbase API key at Coinbase and delete them.`;
   }
-  return entryOnDisk(secretFile) === undefined
+  return entryOnDisk(realFileBeforeMoves) === undefined
     ? 'The old directories hold the encrypted secret file and the agent credential files. When you no longer need them, revoke the old Coinbase API key at Coinbase and delete them.'
-    : `The encrypted secret file at ${secretFile} did not move with the old directories. Move it aside too before you run setup. The old directories hold the agent credential files. When you no longer need the old files, revoke the old Coinbase API key at Coinbase and delete them.`;
+    : `The encrypted secret file at ${realFileBeforeMoves} did not move with the old directories. Move it aside too before you run setup. The old directories hold the agent credential files. When you no longer need the old files, revoke the old Coinbase API key at Coinbase and delete them.`;
 };
 
 const moveAside = async (
@@ -1002,7 +1011,7 @@ const moveAside = async (
   secretFile: string,
 ): Promise<SetAsideOutcome> => {
   change.requireOpen();
-  const secretFilePresent = entryOnDisk(secretFile) !== undefined;
+  const realSecretFile = realFileOnDisk(secretFile);
   const moves = present.map((entry) => ({ ...entry, to: freeSibling(entry.from) }));
   const stateLast = [
     ...moves.filter(({ directory }) => directory !== 'state'),
@@ -1013,7 +1022,7 @@ const moveAside = async (
     done.push(move);
     runtime.stderr.write(`Moved the old ${move.directory} from ${move.from} to ${move.to}.\n`);
     if (done.length === moves.length) {
-      runtime.stderr.write(`${secretFileNote(secretFile, secretFilePresent)}\n`);
+      runtime.stderr.write(`${secretFileNote(secretFile, realSecretFile)}\n`);
     }
   };
   try {
