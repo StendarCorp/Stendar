@@ -177,6 +177,21 @@ describe('signalProcessGroup', () => {
     expect(processRunning(owned)).toBe(true);
   });
 
+  it('leaves alone a live group once its leader is gone and nothing shows whose group it is', async (context) => {
+    requireLane(context, { lane: 'ubuntu-latest', condition: procfs, reason: procfsReason });
+    const child = start(`${ignoringTerm} & exit 0`, true);
+    const pid = child.pid ?? 0;
+    const leader = { pid, startTime: processStat(pid)?.startTime ?? '' };
+    const survivor = remembered(await printedPid(child));
+    await childExit(child);
+
+    expect(() => signalProcessGroup(leader, 'SIGKILL')).toThrow(/left them running/u);
+    await expect(
+      stopProcess(leader, { group: true, signal: 'SIGKILL', graceMilliseconds: 50 }),
+    ).rejects.toThrow(/left them running/u);
+    expect(processRunning(survivor)).toBe(true);
+  });
+
   it('refuses a recorded process that leads no process group', async (context) => {
     requireLane(context, { lane: 'ubuntu-latest', condition: procfs, reason: procfsReason });
     const owned = remembered(await printedPid(start('echo $$; exec sleep 30')));
