@@ -1943,7 +1943,7 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
       return;
     }
     const endpoint = locateInstallationEndpoint({ platform: runtime.platform, env: runtime.env });
-    const report = await reportRecordedDaemonRun({
+    const { report, step } = await reportRecordedDaemonRun({
       platform: runtime.platform,
       env: runtime.env,
       host: hostFactsOf(runtime),
@@ -1955,6 +1955,9 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
         : integrationExitCodes.success,
       { kind: 'daemon-status', ...publicRunState(report), bootIdentity: report.bootIdentity },
     );
+    if (report.kind === 'unknown' && step !== undefined) {
+      runtime.stderr.write(`A daemon may still run: ${report.detail}. ${step}.\n`);
+    }
     if (report.kind === 'runs' && report.runState === 'locked') {
       runtime.stderr.write(`The daemon is running locked and runs nothing. ${userUnlockStep}\n`);
     }

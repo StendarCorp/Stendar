@@ -225,7 +225,7 @@ Each remote token that `stendar mcp remote add` wrote gets a `remote_token` part
 | `failed_to_start`           | Yes          | None                                                                                                                                                  | No             |
 | `not_responding`            | Yes          | Run `stendar daemon stop`, then `stendar daemon start`.                                                                                               | Yes            |
 | `record_unreadable`         | Yes          | Send this report to support.                                                                                                                          | No             |
-| `run_state_unknown`         | Yes          | Run `stendar daemon stop`. When it cannot stop a daemon, it names the process or file in the way and what to do about it.                             | No             |
+| `run_state_unknown`         | Yes          | Run `stendar daemon status`. It names the process or file in the way and what to do about it.                                                         | No             |
 | `liveness_inconclusive`     | Yes          | The recorded daemon process runs. Run `stendar daemon status` to see why its liveness check failed. If it keeps failing, send this report to support. | No             |
 | `last_start_failed`         | No           | None                                                                                                                                                  | No             |
 

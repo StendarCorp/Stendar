@@ -377,7 +377,7 @@ When setup cannot write the record, for example because it is a directory, setup
 
 ### The run record
 
-The launcher records the process ID, the Linux `/proc` start ticks, the host boot ID, and how the daemon last ended. `stendar daemon status` reports the run state from that record and a liveness check, such as `stopped`, `exited_unexpectedly`, or `not_started_since_restart` after a reboot. When the check cannot tell whether a daemon runs, status reports `unknown`, gives the reason in `runStateDetail`, and exits `3`. No command deletes the record. The next start replaces it.
+The launcher records the process ID, the Linux `/proc` start ticks, the host boot ID, and how the daemon last ended. `stendar daemon status` reports the run state from that record and a liveness check, such as `stopped`, `exited_unexpectedly`, or `not_started_since_restart` after a reboot. When the check cannot tell whether a daemon runs, status reports `unknown`, gives the reason in `runStateDetail`, says what to do about it, and exits `3`. No command deletes the record. The next start replaces it.
 
 Detached start and enrollment refuse platforms other than Linux or WSL before spawn. They also fail closed when those ticks are missing. Stop sends no signal when the recorded process is gone or its process ID now has different start ticks. It then reports `not-running`, exits `0`, and keeps the record, so status still shows the crash.
 
@@ -393,7 +393,7 @@ Each of these commands stops the daemon only when the run record names its proce
 | The lock file cannot be opened         | Give your account read and write access to it. If it is damaged, check with the command it gives that no process has it open, then remove it. |
 | A process answers on the daemon socket | Find that process with the command it gives and end it.                                                                                       |
 
-Start, stop and unlock then exit `3` with `daemon_unconfirmed`, setup exits `4`, and install and uninstall exit `2`. Run the command again after that step. When you remove or replace the lock file while a daemon runs, the daemon locks the new file within a few seconds.
+Start, stop and unlock then exit `3` with `daemon_unconfirmed`, setup exits `4`, and install and uninstall exit `2`. A start reports the socket case as `socket_in_use`. Stop does not look at the socket: a free lock already shows that no daemon runs, so it reports `not-running`. `stendar daemon status` names the same things and changes nothing. Run the command again after that step. When you remove or replace the lock file while a daemon runs, the daemon locks the new file within a few seconds.
 
 The daemon uses owner-restricted local IPC and installation-authenticated TLS. These controls do not protect against malicious code running as the installation owner.
 

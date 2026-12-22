@@ -381,6 +381,7 @@ const expectUnknownEverywhere = (
     bootIdentity: 'known',
   });
   expect(status.code).toBe(3);
+  expect(status.err).toMatch(/A daemon may still run: .*(?:`fuser |`kill )/u);
   expect(doctor.code).toBe(5);
   expect(doctor.result).toMatchObject({
     parts: matching.arrayContaining([
@@ -389,7 +390,7 @@ const expectUnknownEverywhere = (
         state: 'unknown',
         cause: 'run_state_unknown',
         needsAction: true,
-        step: 'Run `stendar daemon stop`. When it cannot stop a daemon, it names the process or file in the way and what to do about it.',
+        step: 'Run `stendar daemon status`. It names the process or file in the way and what to do about it.',
       },
     ]),
   });
@@ -401,7 +402,7 @@ const expectUnknownEverywhere = (
     const said = `${JSON.stringify(result)}${err}`;
     expect(said).not.toContain('never_started');
     expect(said).not.toContain('not running');
-    expect(said).not.toMatch(/stendar daemon start|stendar setup/u);
+    expect(said).not.toMatch(/stendar daemon (?:start|stop)|stendar setup/u);
   }
 };
 

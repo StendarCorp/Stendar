@@ -27,6 +27,7 @@ import {
   type DaemonRunHost,
   type DaemonRunRecord,
   type LaunchedDaemonRunRecord,
+  type DaemonLockObservation,
   type DaemonRunReport,
   type DaemonEndpointObservation,
   type DaemonRunState,
@@ -998,6 +999,7 @@ export const observeDaemonEndpoint = (
   );
 
 export interface RecordedDaemonRun {
+  readonly lock: DaemonLockObservation;
   readonly endpoint: DaemonEndpointObservation;
   readonly record: ReadDaemonRunRecord;
   readonly report: DaemonRunReport;
@@ -1020,23 +1022,45 @@ export const checkRecordedDaemon = async <
     host,
     runtimeLocked: () => ownRuntimeLockMarker(runtimeLockMarkerPath(layout.socketPath)),
   });
-  return { endpoint, record, report };
+  return { endpoint, lock, record, report };
+};
+
+const unknownRunStep = (
+  { lock, endpoint }: Pick<RecordedDaemonRun, 'lock' | 'endpoint'>,
+  socketPath: string,
+  platform: NodeJS.Platform,
+): string | undefined => {
+  if (lock.kind === 'held') {
+    const holders = daemonLockHolders(lock.path);
+    return explainOccupied({ kind: 'lock-held', path: lock.path, holders }, platform).step;
+  }
+  if (lock.kind === 'unreadable') {
+    return explainOccupied({ ...lock, kind: 'lock-unreadable' }, platform).step;
+  }
+  return endpoint.kind === 'unknown'
+    ? explainOccupied({ kind: 'socket-answers', path: socketPath }, platform).step
+    : undefined;
 };
 
 export const reportRecordedDaemonRun = async (input: {
   readonly platform: NodeJS.Platform;
   readonly env: NodeJS.ProcessEnv;
   readonly host: DaemonRunHost;
-}): Promise<DaemonRunReport> => {
+}): Promise<{ readonly report: DaemonRunReport; readonly step?: string | undefined }> => {
   const layout = resolveRunningInstallationLayout({ platform: input.platform, env: input.env });
   if (layout.kind !== 'located') {
     return {
-      kind: 'unknown',
-      detail: installationPathsDetail(layout),
-      bootIdentity: input.host.bootIdentity().kind,
+      report: {
+        kind: 'unknown',
+        detail: installationPathsDetail(layout),
+        bootIdentity: input.host.bootIdentity().kind,
+      },
     };
   }
-  return (await checkRecordedDaemon(layout, input.host)).report;
+  const run = await checkRecordedDaemon(layout, input.host);
+  return run.report.kind === 'unknown'
+    ? { report: run.report, step: unknownRunStep(run, layout.socketPath, input.platform) }
+    : { report: run.report };
 };
 
 type WaitForReady = (input: {

@@ -368,7 +368,7 @@ export const doctorHostRows: readonly DoctorCauseRow[] = [
     cause: 'run_state_unknown',
     needsAction: true,
     step: plainStep(
-      'Run `stendar daemon stop`. When it cannot stop a daemon, it names the process or file in the way and what to do about it.',
+      'Run `stendar daemon status`. It names the process or file in the way and what to do about it.',
     ),
   }),
   hostRow({
