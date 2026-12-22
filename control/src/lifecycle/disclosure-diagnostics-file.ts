@@ -14,7 +14,7 @@ import {
 import { processRunning, recordProcess } from '../resources/process-signal.js';
 import { createStateFileSync, replaceStateFileSync } from '../resources/state-file.js';
 
-const LOCK_WAIT_MILLISECONDS = 100;
+const RUNNING_HOLDER_WAIT_MILLISECONDS = 100;
 const lockWaitBuffer = new Int32Array(new SharedArrayBuffer(4));
 
 const hasCode = (cause: unknown, code: string): boolean =>
@@ -81,15 +81,20 @@ const lockHolderIsRunning = (contents: string): boolean => {
     : processRunning(holder.pid);
 };
 
-const acquiredLock = (lockPath: string, deadline: number): (() => void) => {
+const acquiredLock = (lockPath: string): (() => void) => {
   const startTime = recordProcess(process.pid)?.startTime;
   const contents = `${JSON.stringify({ pid: process.pid, ...(startTime === undefined ? {} : { startTime }), token: randomUUID() })}\n`;
+  let runningHolderDeadline: number | undefined;
   while (!createdLock(lockPath, contents)) {
-    if (performance.now() >= deadline) throw lockHeld();
     const holder = contentsUnlessMissing(lockPath);
     if (holder === undefined) continue;
-    if (lockHolderIsRunning(holder)) Atomics.wait(lockWaitBuffer, 0, 0, 1);
-    else removeAbandonedLock(lockPath, holder, deadline);
+    if (!lockHolderIsRunning(holder)) {
+      removeAbandonedLock(lockPath, holder);
+      continue;
+    }
+    runningHolderDeadline ??= performance.now() + RUNNING_HOLDER_WAIT_MILLISECONDS;
+    if (performance.now() >= runningHolderDeadline) throw lockHeld();
+    Atomics.wait(lockWaitBuffer, 0, 0, 1);
   }
   heldLocks.add(contents);
   return () => {
@@ -98,8 +103,8 @@ const acquiredLock = (lockPath: string, deadline: number): (() => void) => {
   };
 };
 
-const removeAbandonedLock = (lockPath: string, abandoned: string, deadline: number): void => {
-  const release = acquiredLock(`${lockPath}.reclaim`, deadline);
+const removeAbandonedLock = (lockPath: string, abandoned: string): void => {
+  const release = acquiredLock(`${lockPath}.reclaim`);
   try {
     if (contentsUnlessMissing(lockPath) === abandoned) rmSync(lockPath, { force: true });
   } finally {
@@ -108,10 +113,7 @@ const removeAbandonedLock = (lockPath: string, abandoned: string, deadline: numb
 };
 
 export const withLocalDiagnosticsLock = (stateDirectory: string, action: () => void): void => {
-  const release = acquiredLock(
-    disclosureDiagnosticsLockPath(stateDirectory),
-    performance.now() + LOCK_WAIT_MILLISECONDS,
-  );
+  const release = acquiredLock(disclosureDiagnosticsLockPath(stateDirectory));
   try {
     action();
   } finally {
