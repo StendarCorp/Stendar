@@ -2,6 +2,7 @@ import { Deferred, Effect, Fiber } from 'effect';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   ExecutionUncertain,
+  attemptId,
   type ActionAttempt,
   type ActionCoverage,
   type ActionScopedAccess,
@@ -102,7 +103,10 @@ const tenAtOne = ExchangeEnvelopeV2Schema.parse({
   requiredRecoveryStrength: 'conclusive_lookup',
   validUntil: iso(financialStart + 900_000),
   permittedVariation: { kind: 'within_price_bound' },
-  valuation: { quote: { kind: 'control_currency' }, fee: { kind: 'control_currency' } },
+  valuation: {
+    quote: { kind: 'control_currency' },
+    fee: { kind: 'control_currency' },
+  },
 });
 
 const dependencies = (harness: FinancialHarness) => ({
@@ -177,8 +181,16 @@ const createGrant = async (harness: FinancialHarness): Promise<string> => {
             executionPostures: { kind: 'list', values: [posture] },
             executionBindings: { kind: 'any' },
             perActionNotional: { kind: 'bounded', amount: '20' },
-            rollingNotional: { kind: 'bounded', amount: '20', windowMilliseconds: day },
-            rollingCount: { kind: 'bounded', count: 10, windowMilliseconds: day },
+            rollingNotional: {
+              kind: 'bounded',
+              amount: '20',
+              windowMilliseconds: day,
+            },
+            rollingCount: {
+              kind: 'bounded',
+              count: 10,
+              windowMilliseconds: day,
+            },
             expiry: { kind: 'no_expiry' },
             composition: { kind: 'standalone_only' },
             uncertainty: { kind: 'none' },
@@ -275,7 +287,11 @@ const executingAction = async (
     }),
   );
   if (committed.kind !== 'committed') throw new Error(`expected a commitment ${committed.kind}`);
-  return { action: committed.action, plan: stored.plan, attempt: committed.attempt };
+  return {
+    action: committed.action,
+    plan: stored.plan,
+    attempt: committed.attempt,
+  };
 };
 
 const item = <Kind extends ProviderEvidenceKind>(
@@ -292,7 +308,10 @@ const item = <Kind extends ProviderEvidenceKind>(
   });
 
 const accepted = (action: ActionRow) =>
-  item('submission_accepted', 1, { orderRef: 'v-1', correlationId: action.record.id });
+  item('submission_accepted', 1, {
+    orderRef: 'v-1',
+    correlationId: action.record.id,
+  });
 
 const fill = (sequence: number, fillRef: string, quantity: string, price: string) =>
   item('fill', sequence, {
@@ -309,7 +328,13 @@ const orderStatus = (
   status: 'working' | 'filled' | 'partially_filled_terminal' | 'cancelled',
   filledQuantity: string,
   remainingQuantity: string,
-) => item('order_status', sequence, { orderRef: 'v-1', status, filledQuantity, remainingQuantity });
+) =>
+  item('order_status', sequence, {
+    orderRef: 'v-1',
+    status,
+    filledQuantity,
+    remainingQuantity,
+  });
 
 const unsequenced = <Kind extends ProviderEvidenceKind>(
   kind: Kind,
@@ -543,6 +568,470 @@ afterEach(() => {
   removeFinancialDatabases();
 });
 
+type CancellationAnswerKind = Extract<ProviderEvidenceKind, `cancellation_${string}`>;
+type Ordering = 'source_sequence' | 'provider_timestamp';
+
+const orderings = ['source_sequence', 'provider_timestamp'] as const satisfies readonly Ordering[];
+
+const answerPayloads = {
+  cancellation_rejected: { reason: 'order_locked' },
+  cancellation_pending: {},
+  cancellation_confirmed: { cancelledQuantity: '10' },
+  cancellation_irreversible: {},
+} as const;
+
+const evidenceUnder = (ordering: Ordering, actionId: string) => {
+  const at = ordering === 'source_sequence' ? item : unsequenced;
+  const status = (
+    position: number,
+    value: 'working' | 'filled' | 'partially_filled_terminal' | 'cancelled',
+    filledQuantity = '0',
+    remainingQuantity = '10',
+  ) =>
+    at('order_status', position, {
+      orderRef: 'v-1',
+      status: value,
+      filledQuantity,
+      remainingQuantity,
+    });
+  return {
+    acceptance: at('submission_accepted', 1, {
+      orderRef: 'v-1',
+      correlationId: actionId,
+    }),
+    submissionRejected: at('submission_rejected', 2, {
+      correlationId: actionId,
+      reason: 'price_out_of_range',
+    }),
+    status,
+    filled: (position: number, quantity: string) =>
+      at('fill', position, {
+        orderRef: 'v-1',
+        fillRef: `v-1-${quantity}`,
+        quantity,
+        price: '1',
+        fee: '0.01',
+        feeAsset: 'USD',
+      }),
+    notFound: (position: number) => at('lookup_not_found', position, { acceptanceClosed: true }),
+    disputed: (position: number) => at('uncertain', position, { reason: 'adjusted_fill' }),
+    answer: (kind: CancellationAnswerKind, position: number) =>
+      at(kind, position, answerPayloads[kind]),
+    repeated: (kind: CancellationAnswerKind, first: number, later: number) =>
+      at(kind, ordering === 'source_sequence' ? first : later, answerPayloads[kind]),
+  };
+};
+
+type EvidenceUnder = ReturnType<typeof evidenceUnder>;
+
+const orderEvidence = {
+  working: (at) => [at.status(3, 'working')],
+  'filled in full': (at) => [at.filled(2, '10'), at.status(3, 'filled', '10', '0')],
+  'ended with a partial fill': (at) => [
+    at.filled(2, '6'),
+    at.status(3, 'partially_filled_terminal', '6', '4'),
+  ],
+  'cancelled with no fill': (at) => [at.status(3, 'cancelled')],
+  'submission rejected': (at) => [at.submissionRejected],
+  'filled and not found at one instant': (at) => [
+    at.filled(2, '10'),
+    at.status(3, 'filled', '10', '0'),
+    at.notFound(3),
+  ],
+  'not found after working': (at) => [at.status(3, 'working'), at.notFound(4)],
+  'reported uncertain': (at) => [at.status(3, 'working'), at.disputed(4)],
+  'two finished statuses at one instant': (at) => [
+    at.status(3, 'filled', '10', '0'),
+    at.status(3, 'cancelled'),
+  ],
+} as const satisfies Readonly<Record<string, (at: EvidenceUnder) => readonly ProviderEvidence[]>>;
+
+const cancellationAnswers = {
+  none: [],
+  rejected: ['cancellation_rejected'],
+  pending: ['cancellation_pending'],
+  confirmed: ['cancellation_confirmed'],
+  irreversible: ['cancellation_irreversible'],
+  conflicting: ['cancellation_rejected', 'cancellation_confirmed'],
+} as const satisfies Readonly<Record<string, readonly CancellationAnswerKind[]>>;
+
+const settledRequest = {
+  none: 'too_late',
+  rejected: 'rejected',
+  pending: 'pending',
+  confirmed: 'confirmed',
+  irreversible: 'too_late',
+  conflicting: 'ambiguous',
+} as const;
+
+const heldRequest = {
+  none: 'attempt_recorded',
+  rejected: 'attempt_recorded',
+  pending: 'attempt_recorded',
+  confirmed: 'attempt_recorded',
+  irreversible: 'attempt_recorded',
+  conflicting: 'ambiguous',
+} as const;
+
+interface OutcomeRow {
+  readonly action: string;
+  readonly reservation: 'active' | 'consumed' | 'released';
+  readonly request: Readonly<Partial<Record<keyof typeof cancellationAnswers, string>>>;
+}
+
+const held = {
+  action: 'reconciliation_required',
+  reservation: 'active',
+} as const;
+
+const outcomeTable: readonly (OutcomeRow & {
+  readonly order: keyof typeof orderEvidence;
+})[] = [
+  {
+    order: 'working',
+    action: 'executing',
+    reservation: 'active',
+    request: { ...settledRequest, none: 'attempt_recorded' },
+  },
+  {
+    order: 'filled in full',
+    action: 'succeeded',
+    reservation: 'consumed',
+    request: settledRequest,
+  },
+  {
+    order: 'ended with a partial fill',
+    action: 'partially_succeeded',
+    reservation: 'consumed',
+    request: settledRequest,
+  },
+  {
+    order: 'cancelled with no fill',
+    action: 'cancelled',
+    reservation: 'released',
+    request: settledRequest,
+  },
+  {
+    order: 'submission rejected',
+    action: 'failed',
+    reservation: 'released',
+    request: { none: 'too_late', rejected: 'rejected' },
+  },
+  {
+    order: 'submission rejected',
+    ...held,
+    request: {
+      pending: 'attempt_recorded',
+      confirmed: 'attempt_recorded',
+      irreversible: 'attempt_recorded',
+      conflicting: 'ambiguous',
+    },
+  },
+  {
+    order: 'filled and not found at one instant',
+    ...held,
+    request: heldRequest,
+  },
+  { order: 'not found after working', ...held, request: heldRequest },
+  { order: 'reported uncertain', ...held, request: heldRequest },
+  { order: 'two finished statuses at one instant', ...held, request: heldRequest },
+];
+
+const outcomeCases = outcomeTable.flatMap(({ order, action, reservation, request }) =>
+  (Object.keys(cancellationAnswers) as (keyof typeof cancellationAnswers)[]).flatMap((answer) => {
+    const expected = request[answer];
+    const closesWithoutAnswer = reservation !== 'active' || order === 'submission rejected';
+    return expected === undefined
+      ? []
+      : orderings.flatMap((ordering) =>
+          (closesWithoutAnswer
+            ? (['its reply'] as const)
+            : (['its reply', 'a later lookup'] as const)
+          ).map((arrival) => ({
+            order,
+            answer,
+            ordering,
+            arrival,
+            action,
+            reservation,
+            expected,
+          })),
+        );
+  }),
+);
+
+const cancelStory = async (
+  harness: FinancialHarness,
+  input: {
+    readonly caller: string;
+    readonly ordering: Ordering;
+    readonly opening?: 'accepted' | 'unanswered';
+  },
+) => {
+  const fence = await prepareWorld(harness);
+  const executing = await executingAction(harness, fence, input.caller);
+  const actionId = executing.action.record.id;
+  const at = evidenceUnder(input.ordering, actionId);
+  const replies: Effect.Effect<readonly ProviderEvidence[], ExecutionUncertain>[] = [];
+  const calls: string[] = [];
+  const { port } = recordingPort(Effect.die(new Error('expected a queued reply')), input.ordering);
+  const venue: EffectExecutionPort = {
+    ...port,
+    cancel: (_plan, access) =>
+      Effect.suspend(() => {
+        calls.push(access.correlationId);
+        return replies[calls.length - 1] ?? Effect.die(new Error('expected a queued reply'));
+      }),
+  };
+  const lookup = async (evidence: readonly ProviderEvidence[], cancelOrdinal?: number) => {
+    const rows = await cancellationAttempts(harness, actionId);
+    const recordedUnder =
+      cancelOrdinal === undefined
+        ? executing.attempt.id
+        : attemptId(String(rows.find((row) => row.ordinal === cancelOrdinal)?.id));
+    await Effect.runPromise(
+      outcomeRecording(harness, venue).commitOutcome({
+        actionId,
+        attemptId: recordedUnder,
+        evidence,
+        uncertain: false,
+        executionGeneration: fence.executionGeneration,
+      }),
+    );
+  };
+  if (input.opening !== 'unanswered') await lookup([at.acceptance, at.status(1, 'working')]);
+  const request = () => requestCancellation(harness, executing.action);
+  return {
+    actionId,
+    at,
+    calls,
+    lookup,
+    request,
+    cancel: async (reply: readonly ProviderEvidence[] | 'lost') => {
+      const { id } = await request();
+      replies.push(
+        reply === 'lost'
+          ? Effect.fail(new ExecutionUncertain({ reason: 'lost' }))
+          : Effect.succeed(reply),
+      );
+      await runAttempt(harness, venue, {
+        requestId: id,
+        executionGeneration: fence.executionGeneration,
+      });
+    },
+    secondsLater: (seconds: number) => {
+      harness.readings.wallClockMilliseconds += seconds * 1_000;
+      harness.readings.monotonicMilliseconds += seconds * 1_000;
+    },
+    ended: async () => ({
+      action: await actionState(harness, actionId),
+      reservations: await reservationStatuses(harness, actionId),
+      requests: await requestStates(harness, actionId),
+    }),
+  };
+};
+
+type CancelStory = Awaited<ReturnType<typeof cancelStory>>;
+
+const cancelledByVenue = ({ at }: CancelStory, position: number) => [
+  at.answer('cancellation_confirmed', position),
+  at.status(position, 'cancelled'),
+];
+
+const cancelledOrder = {
+  action: 'cancelled',
+  reservations: ['released'],
+} as const;
+const liveOrder = { action: 'executing', reservations: ['active'] } as const;
+
+const ownershipTable: readonly {
+  readonly name: string;
+  readonly run: (story: CancelStory) => Promise<void>;
+  readonly ends: {
+    readonly action: string;
+    readonly reservations: readonly string[];
+    readonly requests: readonly string[];
+  };
+}[] = [
+  {
+    name: 'a lookup answers a lost cancel while a second request waits to be sent',
+    run: async (story) => {
+      await story.cancel('lost');
+      story.secondsLater(1);
+      await story.request();
+      await story.lookup([
+        story.at.answer('cancellation_rejected', 3),
+        story.at.status(3, 'working'),
+      ]);
+    },
+    ends: { ...liveOrder, requests: ['rejected', 'awaiting_attempt'] },
+  },
+  ...(['cancellation_rejected', 'cancellation_irreversible'] as const).map((second) => ({
+    name: `a lookup confirms the cancel whose reply was lost after a second one was answered ${second}`,
+    run: async (story: CancelStory) => {
+      await story.cancel('lost');
+      story.secondsLater(1);
+      await story.cancel([story.at.answer(second, 3)]);
+      story.secondsLater(1);
+      await story.lookup(cancelledByVenue(story, 4));
+    },
+    ends: {
+      ...cancelledOrder,
+      requests: ['confirmed', second === 'cancellation_rejected' ? 'rejected' : 'too_late'],
+    },
+  })),
+  {
+    name: 'a lookup confirms one of two cancels whose replies were lost',
+    run: async (story) => {
+      await story.cancel('lost');
+      story.secondsLater(1);
+      await story.cancel('lost');
+      story.secondsLater(1);
+      await story.lookup(cancelledByVenue(story, 4));
+    },
+    ends: { ...cancelledOrder, requests: ['ambiguous', 'confirmed'] },
+  },
+  {
+    name: 'a lookup confirms a pending cancel that follows a lost one',
+    run: async (story) => {
+      await story.cancel('lost');
+      story.secondsLater(1);
+      await story.cancel([story.at.answer('cancellation_pending', 3)]);
+      story.secondsLater(1);
+      await story.lookup(cancelledByVenue(story, 4));
+    },
+    ends: { ...cancelledOrder, requests: ['ambiguous', 'confirmed'] },
+  },
+  {
+    name: 'a lookup repeats the first answer after a second cancel whose reply was lost',
+    run: async (story) => {
+      await story.cancel([story.at.answer('cancellation_rejected', 2)]);
+      story.secondsLater(1);
+      await story.cancel('lost');
+      story.secondsLater(1);
+      await story.lookup([
+        story.at.repeated('cancellation_rejected', 2, 5),
+        story.at.status(5, 'working'),
+      ]);
+    },
+    ends: { ...liveOrder, requests: ['rejected', 'ambiguous'] },
+  },
+  {
+    name: 'a second reply repeats the first answer and a third request is accepted',
+    run: async (story) => {
+      const rejected = story.at.answer('cancellation_rejected', 2);
+      await story.cancel([rejected]);
+      story.secondsLater(1);
+      await story.cancel([rejected]);
+      story.secondsLater(1);
+      await story.lookup([rejected, story.at.status(4, 'working')]);
+      await story.request();
+    },
+    ends: {
+      ...liveOrder,
+      requests: ['rejected', 'rejected', 'awaiting_attempt'],
+    },
+  },
+  {
+    name: 'a lookup under the first cancel repeats the answer of the second',
+    run: async (story) => {
+      await story.cancel('lost');
+      story.secondsLater(1);
+      const rejected = story.at.answer('cancellation_rejected', 3);
+      await story.cancel([rejected]);
+      story.secondsLater(1);
+      await story.lookup([rejected, story.at.status(4, 'working')], 1);
+    },
+    ends: { ...liveOrder, requests: ['ambiguous', 'rejected'] },
+  },
+  {
+    name: 'a lookup contradicts the second answer at the same instant while the first cancel is still unanswered',
+    run: async (story) => {
+      await story.cancel('lost');
+      story.secondsLater(1);
+      await story.cancel([story.at.answer('cancellation_rejected', 3)]);
+      story.secondsLater(1);
+      await story.lookup(cancelledByVenue(story, 3));
+    },
+    ends: { ...cancelledOrder, requests: ['ambiguous', 'ambiguous'] },
+  },
+  {
+    name: 'a lookup saved in the millisecond of a second cancel answers the first',
+    run: async (story) => {
+      await story.cancel('lost');
+      story.secondsLater(1);
+      await story.lookup([
+        story.at.answer('cancellation_rejected', 3),
+        story.at.status(3, 'working'),
+      ]);
+      await story.cancel([]);
+      await story.lookup([
+        story.at.answer('cancellation_rejected', 3),
+        story.at.status(4, 'working'),
+      ]);
+    },
+    ends: { ...liveOrder, requests: ['rejected', 'attempt_recorded'] },
+  },
+  {
+    name: 'a lookup saved in the millisecond of a second cancel whose reply was lost answers it when the first was already refused',
+    run: async (story) => {
+      await story.cancel([story.at.answer('cancellation_rejected', 2)]);
+      await story.cancel('lost');
+      await story.lookup(cancelledByVenue(story, 4));
+    },
+    ends: { ...cancelledOrder, requests: ['rejected', 'confirmed'] },
+  },
+  {
+    name: 'a lookup confirms the lost first cancel after a third reply repeats the refusal of the second',
+    run: async (story) => {
+      const rejected = story.at.answer('cancellation_rejected', 3);
+      await story.cancel('lost');
+      story.secondsLater(1);
+      await story.cancel([rejected]);
+      story.secondsLater(1);
+      await story.cancel([rejected]);
+      story.secondsLater(1);
+      await story.lookup(cancelledByVenue(story, 4));
+    },
+    ends: { ...cancelledOrder, requests: ['confirmed', 'rejected', 'rejected'] },
+  },
+  {
+    name: 'a lookup under a lost second cancel brings the same refusal the first got, at a later position',
+    run: async (story) => {
+      await story.cancel([story.at.answer('cancellation_rejected', 2)]);
+      story.secondsLater(1);
+      await story.cancel('lost');
+      story.secondsLater(1);
+      await story.lookup(
+        [story.at.answer('cancellation_rejected', 5), story.at.status(5, 'working')],
+        2,
+      );
+    },
+    ends: { ...liveOrder, requests: ['rejected', 'rejected'] },
+  },
+  {
+    name: 'a lookup saved in the millisecond of a second cancel that already has its reply answers the second',
+    run: async (story) => {
+      await story.cancel('lost');
+      story.secondsLater(1);
+      await story.cancel([story.at.answer('cancellation_pending', 3)]);
+      await story.lookup(cancelledByVenue(story, 4));
+    },
+    ends: { ...cancelledOrder, requests: ['ambiguous', 'confirmed'] },
+  },
+  {
+    name: 'a lookup confirms a cancel after both requests were refused',
+    run: async (story) => {
+      await story.cancel([story.at.answer('cancellation_rejected', 2)]);
+      story.secondsLater(1);
+      await story.cancel([story.at.answer('cancellation_rejected', 3)]);
+      story.secondsLater(1);
+      await story.lookup(cancelledByVenue(story, 4));
+    },
+    ends: { ...cancelledOrder, requests: ['rejected', 'rejected'] },
+  },
+];
+
 describe('feature cancellation attempt', () => {
   it('a request awaiting its attempt gets one attempt with ordinal 1 and correlation <actionId>:1, and a second run is not eligible and makes no second cancel call', async () => {
     await withFinancialDatabase(async (harness) => {
@@ -552,7 +1041,10 @@ describe('feature cancellation attempt', () => {
       const { port, cancels } = recordingPort(Effect.succeed(pendingCancellation));
       await commitWorking(harness, executing, fence, port, [accepted(executing.action)]);
       const request = await requestCancellation(harness, executing.action);
-      const input = { requestId: request.id, executionGeneration: fence.executionGeneration };
+      const input = {
+        requestId: request.id,
+        executionGeneration: fence.executionGeneration,
+      };
 
       const first = await runAttempt(harness, port, input);
       const second = await runAttempt(harness, port, input);
@@ -628,7 +1120,11 @@ describe('feature cancellation attempt', () => {
       if (result.kind !== 'completed') throw new Error('expected a completed attempt');
       expect(result.action.record).toMatchObject({
         state: 'partially_succeeded',
-        financialResult: { filledQuantity: '6', unfilledQuantity: '4', incurredFees: '0.02' },
+        financialResult: {
+          filledQuantity: '6',
+          unfilledQuantity: '4',
+          incurredFees: '0.02',
+        },
         objectiveMet: false,
       });
       expect(await actionState(harness, actionId)).toBe('partially_succeeded');
@@ -662,7 +1158,12 @@ describe('feature cancellation attempt', () => {
   it.each(
     (['source_sequence', 'provider_timestamp'] as const).flatMap((ordering) =>
       [true, false].flatMap((clockMoves) => [
-        { ordering, clockMoves, answers: ['cancellation_rejected'] as const, first: 'rejected' },
+        {
+          ordering,
+          clockMoves,
+          answers: ['cancellation_rejected'] as const,
+          first: 'rejected',
+        },
         {
           ordering,
           clockMoves,
@@ -779,6 +1280,102 @@ describe('feature cancellation attempt', () => {
     });
   });
 
+  it.each(outcomeCases)(
+    'an order $order with $answer cancellation answers in $arrival ends the action $action, the reservation $reservation and the request $expected, under $ordering ordering',
+    async ({ order, answer, ordering, arrival, action, reservation, expected }) => {
+      await withFinancialDatabase(async (harness) => {
+        const story = await cancelStory(harness, {
+          caller: 'caller-table',
+          ordering,
+          opening: order === 'submission rejected' ? 'unanswered' : 'accepted',
+        });
+        const facts = orderEvidence[order](story.at);
+        const answers = cancellationAnswers[answer].map((kind) => story.at.answer(kind, 3));
+        await story.cancel(arrival === 'its reply' ? [...facts, ...answers] : facts);
+        if (arrival === 'a later lookup') await story.lookup([...facts, ...answers]);
+
+        expect(await story.ended()).toEqual({
+          action,
+          reservations: [reservation],
+          requests: [expected],
+        });
+        await story.lookup([...facts, ...answers]);
+        expect(await story.ended()).toEqual({
+          action,
+          reservations: [reservation],
+          requests: [expected],
+        });
+        expect(
+          (await audits(harness, 'action.cancellation.resolved')).map(
+            ({ evidence }) => evidence.outcome,
+          ),
+        ).toEqual(expected === 'attempt_recorded' ? [] : [expected]);
+      });
+    },
+  );
+
+  it.each(
+    orderings.flatMap((ordering) =>
+      ownershipTable.map(({ name, run, ends }) => [name, ordering, run, ends] as const),
+    ),
+  )('%s, under %s ordering', async (_name, ordering, run, ends) => {
+    await withFinancialDatabase(async (harness) => {
+      const story = await cancelStory(harness, {
+        caller: 'caller-ownership',
+        ordering,
+      });
+      await run(story);
+      expect(await story.ended()).toEqual(ends);
+    });
+  });
+
+  it.each(
+    orderings.flatMap((ordering) =>
+      (['not found after working', 'reported uncertain'] as const).flatMap((order) =>
+        (Object.keys(cancellationAnswers) as (keyof typeof cancellationAnswers)[]).map(
+          (answer) => ({ ordering, order, answer }),
+        ),
+      ),
+    ),
+  )(
+    'an order $order holds its reservation with $answer cancellation answers until a cancelled status settles both, under $ordering ordering',
+    async ({ ordering, order, answer }) => {
+      await withFinancialDatabase(async (harness) => {
+        const story = await cancelStory(harness, { caller: 'caller-settles', ordering });
+        const answers = cancellationAnswers[answer].map((kind) => story.at.answer(kind, 3));
+        await story.cancel([...orderEvidence[order](story.at), ...answers]);
+        expect(await story.ended()).toEqual({
+          action: held.action,
+          reservations: [held.reservation],
+          requests: [heldRequest[answer]],
+        });
+
+        await story.lookup([story.at.status(5, 'cancelled')]);
+        expect(await story.ended()).toEqual({
+          ...cancelledOrder,
+          requests: [settledRequest[answer]],
+        });
+      });
+    },
+  );
+
+  it.each(orderings)(
+    'a fill and a conflicting answer that arrive after the order closed leave the action closed and the request undecided, under %s ordering',
+    async (ordering) => {
+      await withFinancialDatabase(async (harness) => {
+        const story = await cancelStory(harness, { caller: 'caller-after-close', ordering });
+        await story.cancel(cancelledByVenue(story, 3));
+        expect(await story.ended()).toEqual({ ...cancelledOrder, requests: ['confirmed'] });
+
+        await story.lookup([story.at.filled(4, '6'), story.at.answer('cancellation_rejected', 3)]);
+        expect(await story.ended()).toEqual({ ...cancelledOrder, requests: ['ambiguous'] });
+
+        await story.lookup([story.at.filled(5, '3'), story.at.answer('cancellation_rejected', 5)]);
+        expect(await story.ended()).toEqual({ ...cancelledOrder, requests: ['ambiguous'] });
+      });
+    },
+  );
+
   it('a pending cancellation keeps the request pending and the action executing', async () => {
     await withFinancialDatabase(async (harness) => {
       const fence = await prepareWorld(harness);
@@ -811,7 +1408,11 @@ describe('feature cancellation attempt', () => {
           access: harness.access,
           actionId: executing.action.record.id,
           expectedVersion: executing.action.record.version,
-          next: { state: 'succeeded', terminalCause: null, pendingReason: null },
+          next: {
+            state: 'succeeded',
+            terminalCause: null,
+            pendingReason: null,
+          },
           recordedAt: iso(financialStart),
         }),
       );
@@ -851,7 +1452,10 @@ describe('feature cancellation attempt', () => {
       const request = await requestCancellation(harness, executing.action);
       const inFlight = makeInFlightPortCalls();
       const program = cancellationAttempt(harness, port, inFlight);
-      const input = { requestId: request.id, executionGeneration: fence.executionGeneration };
+      const input = {
+        requestId: request.id,
+        executionGeneration: fence.executionGeneration,
+      };
 
       const outcome = await Effect.runPromise(
         Effect.gen(function* () {
@@ -972,7 +1576,10 @@ describe('feature cancellation attempt', () => {
       await commitWorking(harness, executing, fence, port, [accepted(executing.action)]);
       const request = await requestCancellation(harness, executing.action);
       await trustCurrentTime(harness);
-      const input = { requestId: request.id, executionGeneration: fence.executionGeneration };
+      const input = {
+        requestId: request.id,
+        executionGeneration: fence.executionGeneration,
+      };
       const durable = async () => ({
         attempts: await cancellationAttempts(harness, actionId),
         requests: await requestStates(harness, actionId),
@@ -1060,7 +1667,10 @@ describe('feature cancellation attempt', () => {
         await commitWorking(harness, executing, fence, quiet.port, [accepted(executing.action)]);
         const request = await requestCancellation(harness, executing.action);
         await trustCurrentTime(harness);
-        const input = { requestId: request.id, executionGeneration: fence.executionGeneration };
+        const input = {
+          requestId: request.id,
+          executionGeneration: fence.executionGeneration,
+        };
         const { port, cancels } = recordingPort(
           Effect.gen(function* () {
             yield* disturb(harness);
@@ -1162,7 +1772,10 @@ describe('feature cancellation attempt with provider cancel requests', () => {
       expect(cancelRequests).toEqual([
         {
           access: { actionId, bindingId, correlationId: `${actionId}:1` },
-          request: { providerOrderRef: 'v-1', attemptRecordedAt: iso(financialStart) },
+          request: {
+            providerOrderRef: 'v-1',
+            attemptRecordedAt: iso(financialStart),
+          },
         },
       ]);
       expect(cancels).toEqual([]);
@@ -1188,7 +1801,10 @@ describe('feature cancellation attempt with provider cancel requests', () => {
       expect(cancelRequests).toEqual([
         {
           access: { actionId, bindingId, correlationId: `${actionId}:1` },
-          request: { providerOrderRef: null, attemptRecordedAt: iso(financialStart) },
+          request: {
+            providerOrderRef: null,
+            attemptRecordedAt: iso(financialStart),
+          },
         },
       ]);
       expect(cancels).toEqual([]);

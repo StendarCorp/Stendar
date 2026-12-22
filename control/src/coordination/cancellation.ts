@@ -685,6 +685,7 @@ export const makeCancellationAttempt = (
           attemptId: attempt.id,
           evidence: called.evidence,
           uncertain: false,
+          cancellationReply: true,
           executionGeneration,
         });
         return yield* committedOutcome(committed, 'completed');

@@ -18,6 +18,7 @@ import {
   ActionRecordSchema,
   CANCELLATION_EVIDENCE_KINDS,
   isTerminalActionState,
+  providerEvidenceFactDigest,
   type ActionAttempt,
   type ActionState,
   type AttemptId,
@@ -28,6 +29,7 @@ import {
   type ExecutionPortResolution,
   type ExecutionPortStage,
   type ExecutionUncertain,
+  type OutcomeCancellation,
   type OutcomeInterpretation,
   type PreparationResult,
   type ProviderEvidence,
@@ -202,6 +204,7 @@ export interface OutcomeRecordingInput {
   readonly attemptId: AttemptId;
   readonly evidence: readonly ProviderEvidence[];
   readonly uncertain: boolean;
+  readonly cancellationReply?: true;
   readonly executionGeneration: number;
 }
 
@@ -447,89 +450,144 @@ const applyReservationConsequences = (
   });
 };
 
+interface SentCancellation {
+  readonly request: CancellationRequest;
+  readonly attempt: ActionAttempt;
+}
+
+const undecidedRequestStates: ReadonlySet<CancellationRequest['state']> = new Set([
+  'awaiting_attempt',
+  'attempt_recorded',
+  'pending',
+  'ambiguous',
+]);
+
+const undecidedCancellations: ReadonlySet<OutcomeCancellation> = new Set([
+  'none',
+  'pending',
+  'ambiguous',
+]);
+
 const isCancellationAnswer = ({ evidence }: RecordedOutcomeEvidence): boolean =>
   CANCELLATION_EVIDENCE_KINDS.some((kind) => kind === evidence.kind);
 
-const lastAttemptBefore = (
-  attempts: readonly ActionAttempt[],
-  { attemptKind, attemptOrdinal, recordedAt }: RecordedOutcomeEvidence,
-): number =>
-  attemptKind === 'cancellation'
-    ? attemptOrdinal
-    : Math.max(
-        0,
-        ...attempts
-          .filter(
-            ({ kind, createdAt }) =>
-              kind === 'cancellation' && compareObservationInstants(createdAt, recordedAt) !== 1,
-          )
-          .map(({ ordinal }) => ordinal),
-      );
+const compareRecording = (left: RecordedOutcomeEvidence, right: RecordedOutcomeEvidence): number =>
+  compareObservationInstants(left.recordedAt, right.recordedAt) ||
+  left.recordingOrder - right.recordingOrder;
 
-const answeredAttempts = (
-  attempts: readonly ActionAttempt[],
+const likeliestFirst = (
+  sent: readonly SentCancellation[],
   recorded: readonly RecordedOutcomeEvidence[],
-): ReadonlyMap<RecordedOutcomeEvidence, number> => {
-  const answers = recorded
-    .filter(isCancellationAnswer)
-    .map((item) => ({ item, ordinal: lastAttemptBefore(attempts, item) }));
-  return new Map(
-    answers.map(({ item }) => [
-      item,
-      Math.min(
-        ...answers
-          .filter((copy) => copy.item.evidence.digest === item.evidence.digest)
-          .map(({ ordinal }) => ordinal),
-      ),
-    ]),
-  );
+  answer: RecordedOutcomeEvidence,
+): readonly SentCancellation[] => {
+  const newestFirst = [...sent].reverse();
+  const sentInstant = ({ attempt }: SentCancellation) =>
+    compareObservationInstants(attempt.createdAt, answer.recordedAt);
+  const sentBefore = (cancel: SentCancellation): boolean =>
+    sentInstant(cancel) === -1 ||
+    recorded.some(
+      (item) => item.attemptId === cancel.attempt.id && compareRecording(item, answer) < 0,
+    );
+  return [
+    ...newestFirst.filter(sentBefore),
+    ...newestFirst.filter((cancel) => sentInstant(cancel) === 0 && !sentBefore(cancel)),
+  ];
 };
 
-const cancellationOutcome = (
-  cancellation: OutcomeInterpretation['cancellation'],
-  state: ActionState,
-): CancellationRequestOutcome | null => {
-  switch (cancellation) {
-    case 'rejected':
-    case 'pending':
-    case 'confirmed':
-    case 'ambiguous':
-      return cancellation;
-    case 'irreversible':
-      return 'too_late';
-    case 'none':
-      return isTerminalActionState(state) ? 'too_late' : null;
-    default: {
-      const unreachable: never = cancellation;
-      throw new TypeError(`unknown outcome cancellation ${String(unreachable)}`);
+const answersByAttempt = (input: {
+  readonly recorded: readonly RecordedOutcomeEvidence[];
+  readonly sent: readonly SentCancellation[];
+  readonly cancellationOf: (answers: readonly RecordedOutcomeEvidence[]) => OutcomeCancellation;
+}): ReadonlyMap<AttemptId, readonly RecordedOutcomeEvidence[]> => {
+  const { recorded, sent, cancellationOf } = input;
+  const answers = new Map<AttemptId, readonly RecordedOutcomeEvidence[]>();
+  const firstOwners = new Map<string, AttemptId | null>();
+  const answersOf = ({ attempt }: SentCancellation) => answers.get(attempt.id) ?? [];
+  const isUndecidedAt =
+    ({ recordedAt }: RecordedOutcomeEvidence) =>
+    (cancel: SentCancellation): boolean =>
+      answersOf(cancel).length === 0
+        ? undecidedRequestStates.has(cancel.request.state) ||
+          compareObservationInstants(cancel.request.updatedAt, recordedAt) !== -1
+        : undecidedCancellations.has(cancellationOf(answersOf(cancel)));
+  const conflictsWith =
+    (answer: RecordedOutcomeEvidence) =>
+    (cancel: SentCancellation): boolean =>
+      answersOf(cancel).length > 0 &&
+      cancellationOf([...answersOf(cancel), answer]) === 'ambiguous';
+  const ownerOfLookedUp = (answer: RecordedOutcomeEvidence): AttemptId | null => {
+    const candidates = likeliestFirst(sent, recorded, answer);
+    const cancel =
+      candidates.find(conflictsWith(answer)) ??
+      candidates.find(isUndecidedAt(answer)) ??
+      candidates[0];
+    return cancel?.attempt.id ?? null;
+  };
+  for (const answer of recorded.filter(isCancellationAnswer).sort(compareRecording)) {
+    const { digest } = answer.evidence;
+    const fact = providerEvidenceFactDigest(answer.evidence);
+    const underCancel = answer.attemptKind === 'cancellation';
+    const known = firstOwners.get(underCancel ? digest : fact);
+    const owner =
+      known === undefined ? (underCancel ? answer.attemptId : ownerOfLookedUp(answer)) : known;
+    for (const identity of [digest, fact]) {
+      if (!firstOwners.has(identity)) firstOwners.set(identity, owner);
     }
+    if (owner !== null) answers.set(owner, [...(answers.get(owner) ?? []), answer]);
   }
+  return answers;
 };
+
+const decidedOutcome = (
+  cancellation: Exclude<OutcomeCancellation, 'none'>,
+): CancellationRequestOutcome => (cancellation === 'irreversible' ? 'too_late' : cancellation);
 
 const requestOutcomes = (
   step: RecordingStep,
-  recorded: readonly RecordedOutcomeEvidence[],
-  state: ActionState,
+  input: {
+    readonly recorded: readonly RecordedOutcomeEvidence[];
+    readonly orderResolved: boolean;
+    readonly state: ActionState;
+  },
 ): readonly {
   readonly request: CancellationRequest;
   readonly outcome: CancellationRequestOutcome;
 }[] => {
-  const { context } = step;
-  const input = { access: step.dependencies.access, actionId: step.action.record.id };
-  const requests = listCancellationRequestsForAction(context, input);
+  const { context, request: commit } = step;
+  const { recorded, orderResolved, state } = input;
+  const read = { access: step.dependencies.access, actionId: step.action.record.id };
+  const requests = listCancellationRequestsForAction(context, read);
   if (requests.length === 0) return [];
-  const attempts = listAttemptsForAction(context, input);
-  const answered = answeredAttempts(attempts, recorded);
+  const attempts = listAttemptsForAction(context, read);
+  const orderEvidence = recorded.filter((item) => !isCancellationAnswer(item));
+  const cancellationOf = (answers: readonly RecordedOutcomeEvidence[]): OutcomeCancellation =>
+    interpret(step, [...orderEvidence, ...answers]).cancellation;
+  const answers = answersByAttempt({
+    recorded,
+    cancellationOf,
+    sent: requests.flatMap((request) => {
+      const attempt = attempts.find(({ id }) => id === request.attemptId);
+      return attempt === undefined ? [] : [{ request, attempt }];
+    }),
+  });
+  const someCancelConfirmed = [...answers.values()]
+    .flat()
+    .some(({ evidence }) => evidence.kind === 'cancellation_confirmed');
+  const answersOf = (attemptId: AttemptId): readonly RecordedOutcomeEvidence[] =>
+    commit.cancellationReply === true && commit.attemptId === attemptId
+      ? recorded.filter((item) => item.attemptId === attemptId && isCancellationAnswer(item))
+      : (answers.get(attemptId) ?? []);
+  const outcomeOf = ({ attemptId, state: stored }: CancellationRequest) => {
+    const own = attemptId === null ? [] : answersOf(attemptId);
+    const cancellation = own.length === 0 ? 'none' : cancellationOf(own);
+    if (cancellation === 'ambiguous') return cancellation;
+    if (!orderResolved) return null;
+    if (cancellation !== 'none') return decidedOutcome(cancellation);
+    if (!isTerminalActionState(state) || !undecidedRequestStates.has(stored)) return null;
+    return attemptId !== null && someCancelConfirmed ? 'ambiguous' : 'too_late';
+  };
   return requests.flatMap((request, index) => {
-    const attempt = attempts.find(({ id }) => id === request.attemptId);
-    const cancellation =
-      attempt === undefined
-        ? 'none'
-        : interpret(
-            step,
-            recorded.filter((item) => (answered.get(item) ?? attempt.ordinal) === attempt.ordinal),
-          ).cancellation;
-    const outcome = cancellationOutcome(cancellation, state);
+    const outcome = outcomeOf(request);
     const reopensOlderRequest = outcome === 'pending' && index < requests.length - 1;
     return outcome === null || outcome === request.state || reopensOlderRequest
       ? []
@@ -539,18 +597,13 @@ const requestOutcomes = (
 
 const resolveCancellations = (
   step: RecordingStep,
-  input: {
-    readonly recorded: readonly RecordedOutcomeEvidence[];
-    readonly interpretation: OutcomeInterpretation;
-    readonly state: ActionState;
-  },
+  input: Parameters<typeof requestOutcomes>[1],
 ): boolean => {
-  if (input.interpretation.status === 'uncertain') return false;
   const { context, recordedAt } = step;
   const { access } = step.dependencies;
   const actionId = step.action.record.id;
   let changed = false;
-  for (const { request, outcome } of requestOutcomes(step, input.recorded, input.state)) {
+  for (const { request, outcome } of requestOutcomes(step, input)) {
     const resolved = resolveCancellationRequest(context, {
       access,
       requestId: request.id,
@@ -614,9 +667,11 @@ const recordAfterTerminal = (step: RecordingStep): OutcomeRecordingResult => {
       ? zero
       : insertedFillNotional(interpretation.books, applied.recordedFills),
   );
-  if (applied.contradictionIds.length === 0) {
-    resolveCancellations(step, { recorded, interpretation, state: step.action.record.state });
-  }
+  resolveCancellations(step, {
+    recorded,
+    orderResolved: applied.contradictionIds.length === 0 && interpretation.status !== 'uncertain',
+    state: step.action.record.state,
+  });
   if (step.appended.appended > 0) {
     outcomeAudit(step, {
       action: step.action,
@@ -652,7 +707,11 @@ const recordOnTransaction = (step: RecordingStep): OutcomeRecordingResult => {
   if (interpretation.exposure.kind === 'open' && interpreted.books !== null) {
     recordOpenFillShortfall(step, interpreted.books, applied.recordedFills);
   }
-  const cancellationResolved = resolveCancellations(step, { recorded, interpretation, state });
+  const cancellationResolved = resolveCancellations(step, {
+    recorded,
+    orderResolved: interpretation.status !== 'uncertain',
+    state,
+  });
   releaseTerminalClaim(step, state);
   if (outcome.kind === 'recorded' || cancellationResolved || step.appended.appended > 0) {
     outcomeAudit(step, {

@@ -2349,6 +2349,7 @@ const recordedEvidenceFromRow = (row: Row, id: string): unknown => ({
   attemptKind: row.attempt_kind,
   attemptOrdinal: row.attempt_ordinal,
   sequence: row.sequence,
+  recordingOrder: row.recording_order,
   evidence: {
     kind: row.evidence_kind,
     payload: jsonColumn(row.evidence_json, 'outcome_evidence', id),
@@ -2367,7 +2368,7 @@ export const readEvidenceForAction = (
   input.access
     .queryRows(
       context,
-      `SELECT e.attempt_id, a.kind AS attempt_kind, a.ordinal AS attempt_ordinal, e.sequence, e.evidence_kind, e.evidence_json, e.evidence_digest, e.execution_posture, e.source_sequence, e.observed_at, e.recorded_at FROM ${outcomeEvidenceTable} e JOIN ${attemptsTable} a ON a.id = e.attempt_id WHERE a.action_id = ? ORDER BY ${attemptKindOrder}, a.ordinal, e.sequence`,
+      `SELECT e.attempt_id, a.kind AS attempt_kind, a.ordinal AS attempt_ordinal, e.sequence, e.rowid AS recording_order, e.evidence_kind, e.evidence_json, e.evidence_digest, e.execution_posture, e.source_sequence, e.observed_at, e.recorded_at FROM ${outcomeEvidenceTable} e JOIN ${attemptsTable} a ON a.id = e.attempt_id WHERE a.action_id = ? ORDER BY ${attemptKindOrder}, a.ordinal, e.sequence`,
       [input.actionId],
     )
     .map((row) => {

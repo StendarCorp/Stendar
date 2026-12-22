@@ -506,6 +506,7 @@ export const RecordedOutcomeEvidenceSchema = z
     attemptKind: z.enum(ACTION_ATTEMPT_KINDS),
     attemptOrdinal: nonnegativeInteger,
     sequence: positiveInteger,
+    recordingOrder: positiveInteger,
     evidence: ProviderEvidenceSchema,
     recordedAt: timestamp,
   })
