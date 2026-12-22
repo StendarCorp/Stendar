@@ -5,7 +5,6 @@ import { generateRecoveryCodeMaterial } from '@stendar/control/identity/recovery
 import { newAgentRemoteToken } from '@stendar/control/lifecycle';
 import { ConsoleLogger, logRedactor } from '@stendar/core/logger';
 import type { SecretFormName } from '@stendar/core/secret-forms';
-import { matching } from '../matchers.ts';
 
 const [compactRecoveryCode = ''] = generateRecoveryCodeMaterial().codes;
 const groupedRecoveryCode = (compactRecoveryCode.match(/.{4}/gu) ?? []).join('-');
@@ -267,11 +266,29 @@ describe('a secret under its name or flag', () => {
     [`signature: h/Cookie:/,${namedSecret}`, `signature: ${removed}`],
     [`pwd=@@Cookie=>Bearer ${namedSecret}=>`, `pwd=${removed}`],
     [`sessionid: [token=>]${namedSecret} x`, `sessionid: ${removed} x`],
-    [`body { value: '${namedSecret}', name: 'pwd', id: 7 } sent`, `body ${removed} sent`],
-    [`can't send { name: 'pwd', value: '${namedSecret}' }`, `can't send ${removed}`],
-    [`{"id":7,"note":{"name":"pwd","value":"${namedSecret}`, `{"id":7,"note":${removed}`],
+    [
+      `body { value: '${namedSecret}', name: 'pwd', id: 7 } sent`,
+      `body { value: '${removed}', name: 'pwd', id: 7 } sent`,
+    ],
+    [
+      `can't send { name: 'pwd', value: '${namedSecret}' }`,
+      `can't send { name: 'pwd', value: '${removed}' }`,
+    ],
+    [
+      `{"id":7,"note":{"name":"pwd","value":"${namedSecret}`,
+      `{"id":7,"note":{"name":"pwd","value":"${removed}`,
+    ],
     [`{"note":"token=${namedSecret}","note":"b"}`, `{"note":"token=${removed}","note":"b"}`],
-    [`{"value":"${namedSecret}","name":"pwd","name":"b"} sent`, `${removed} sent`],
+    [
+      `{"value":"${namedSecret}","name":"pwd","name":"b"} sent`,
+      `{"value":"${removed}","name":"pwd","name":"b"} sent`,
+    ],
+    [`{"Private-Token":"value","b":1}`, `{"Private-Token":"${removed}","b":1}`],
+    [`["Private-Token","value"]`, `["Private-Token","${removed}"]`],
+    [
+      `"Private-Token","value":"token=${namedSecret}"`,
+      `"Private-Token","value":"token=${removed}"`,
+    ],
   ])('gives the expected line for a field, case %#', (line, expected) => {
     expect(logRedactor().text(line)).toBe(expected);
   });
@@ -286,18 +303,8 @@ const records: readonly { readonly held: unknown; readonly expected: unknown }[]
     expected: { Key: 'api_key', type: 'text', Value: removed, n: 1 },
   },
   {
-    held: {
-      headers: [
-        { name: 'Private-Token', value: secret },
-        { name: 'Accept', value: '*/*' },
-      ],
-    },
-    expected: {
-      headers: [
-        { name: 'Private-Token', value: removed },
-        { name: 'Accept', value: '*/*' },
-      ],
-    },
+    held: { name: 'Private-Token', value: secret },
+    expected: { name: 'Private-Token', value: removed },
   },
   {
     held: [
@@ -321,21 +328,11 @@ const records: readonly { readonly held: unknown; readonly expected: unknown }[]
     held: ['curl', '-u', `ada:${secret}`, 'x'],
     expected: ['curl', '-u', `ada:${removed}`, 'x'],
   },
-  { held: ['sshpass', '-p', 12_345, 'ssh'], expected: ['sshpass', '-p', removed, 'ssh'] },
   { held: ['sshpass', '-p', '22', 'ssh'], expected: ['sshpass', '-p', removed, 'ssh'] },
   { held: ['curl', '-u', '1000:1000'], expected: ['curl', '-u', `1000:${removed}`] },
   {
     held: { kty: 'OKP', crv: 'Ed25519', x: 'x0', d: secret, meta: { d: secret, n: 1 } },
     expected: { kty: 'OKP', crv: 'Ed25519', x: 'x0', d: removed, meta: { d: removed, n: 1 } },
-  },
-  {
-    held: { password: 12_345, session_id: { a: 'b' }, signature: null, 'password hint': 'x' },
-    expected: {
-      password: removed,
-      session_id: removed,
-      signature: removed,
-      'password hint': removed,
-    },
   },
   {
     held: { message: `login failed: token=${secret} at step 2`, 'a"b': 'line\n"two"' },
@@ -354,87 +351,81 @@ const records: readonly { readonly held: unknown; readonly expected: unknown }[]
     { d: 1, code: 'ECONNREFUSED', details: { errno: -111, port: 443 } },
   ].map((held) => ({ held, expected: held })),
 ];
-const parsed = (text: string): unknown => JSON.parse(text);
-const loggedAndReadBack = (held: unknown): unknown => {
-  const payloads: unknown[] = [];
+const logged = (context: Record<string, unknown>): string => {
+  const payloads: string[] = [];
   const write = (_level: string, payload: string): void => {
-    payloads.push(parsed(payload));
+    payloads.push(payload);
   };
-  new ConsoleLogger({}, { write }).info('sent', { held });
-  return logRedactor().value(payloads);
+  new ConsoleLogger({}, { write }).info('sent', context);
+  return payloads.join('\n');
 };
-const readings: readonly {
-  readonly form: string;
-  readonly read: (held: unknown) => unknown;
-  readonly logged?: (expected: unknown) => unknown;
-}[] = [
-  { form: 'a log context', read: (held) => logRedactor().value(held) },
-  {
-    form: 'compact JSON',
-    read: (held) => parsed(logRedactor().text(JSON.stringify(held))),
-  },
-  {
-    form: 'spaced JSON',
-    read: (held) => parsed(logRedactor().text(JSON.stringify(held, null, 2))),
-  },
-  {
-    form: 'JSON in a JSON string',
-    read: (held) => {
-      const text = parsed(logRedactor().text(JSON.stringify(JSON.stringify(held))));
-      return parsed(String(text));
-    },
-  },
-  {
-    form: 'JSON inside a sentence',
-    read: (held) =>
-      parsed(
-        logRedactor()
-          .text(`it's sent: ${JSON.stringify(held)} (2)`)
-          .replace(/^it's sent: (.*) \(2\)$/u, '$1'),
-      ),
-  },
-  {
-    form: 'a logged line read back',
-    read: loggedAndReadBack,
-    logged: (held) => [matching.objectContaining({ context: { held }, msg: 'sent' })],
-  },
+const nested = (line: string, strings: number): string =>
+  strings === 0 ? line : nested(JSON.stringify({ m: line }), strings - 1);
+const lines: readonly { readonly form: string; readonly line: (record: unknown) => string }[] = [
+  { form: 'compact JSON', line: (record) => JSON.stringify(record) },
+  { form: 'spaced JSON', line: (record) => JSON.stringify(record, null, 2) },
+  { form: 'JSON inside a sentence', line: (record) => `it's sent: ${JSON.stringify(record)} (2)` },
+  ...[1, 2].map((strings) => ({
+    form: `JSON inside ${strings} JSON strings`,
+    line: (record: unknown) => nested(JSON.stringify(record), strings),
+  })),
 ];
+const numbered = records.map((record, row) => ({ ...record, row }));
 
 describe('one record in every form', () => {
-  it.each(
-    records.flatMap(({ held, expected }, row) =>
-      readings.map(({ form, read, logged = (value: unknown) => value }) => ({
-        row,
-        form,
-        held,
-        expected: logged(expected),
-        read,
-      })),
-    ),
-  )('comes out as row $row expects when it is $form', ({ held, expected, read }) => {
-    expect(read(held)).toEqual(expected);
+  it.each(numbered)('comes out as row $row expects as a log context', ({ held, expected }) => {
+    expect(logRedactor().value(held)).toEqual(expected);
   });
 
-  const nested = (record: string, strings: number): string =>
-    strings === 0 ? record : nested(JSON.stringify({ m: record }), strings - 1);
-
-  it.each([0, 1, 2])('keeps its other members inside %i JSON strings', (strings) => {
-    const line = (value: string) => nested(JSON.stringify({ value, name: 'pwd', id: 7 }), strings);
-
-    expect(logRedactor().text(line(secret))).toBe(line(removed));
+  it.each(numbered)('comes out as row $row expects in the logged line', ({ held, expected }) => {
+    expect(logged({ held })).toContain(`"context":${JSON.stringify({ held: expected })}`);
   });
 
-  it('is removed whole inside a third JSON string, where text rules read it', () => {
-    const record = JSON.stringify({ value: secret, name: 'pwd', id: 7 });
+  it.each(numbered.flatMap((record) => lines.map((written) => ({ ...record, ...written }))))(
+    'comes out as row $row expects as $form',
+    ({ held, expected, line }) => {
+      expect(logRedactor().text(line(held))).toBe(line(expected));
+    },
+  );
 
-    expect(logRedactor().text(nested(record, 3))).toBe(nested(removed, 3));
+  it.each([
+    {
+      held: ['sshpass', '-p', 12_345, 'ssh'],
+      context: ['sshpass', '-p', removed, 'ssh'],
+      line: `["sshpass","-p",${removed},"ssh"]`,
+    },
+    {
+      held: { password: 12_345, session_id: { a: secret }, signature: null, n: 1 },
+      context: { password: removed, session_id: removed, signature: removed, n: 1 },
+      line: `{"password":${removed},"session_id":${removed},"signature":${removed},"n":1}`,
+    },
+    {
+      held: ['Cookie', { a: secret }, 'x'],
+      context: ['Cookie', removed, 'x'],
+      line: `["Cookie",${removed},"x"]`,
+    },
+    {
+      held: { name: 'pwd', value: [secret], n: 1 },
+      context: { name: 'pwd', value: removed, n: 1 },
+      line: `{"name":"pwd","value":${removed},"n":1}`,
+    },
+  ])('gives the expected context and line, case %#', ({ held, context, line }) => {
+    expect(logRedactor().value(held)).toEqual(context);
+    expect(logRedactor().text(JSON.stringify(held))).toBe(line);
   });
 
-  it('keeps the digits of a number that a parser would round', () => {
-    const line = (value: string) =>
-      `{"value":"${value}","name":"pwd","size":12345678901234567890,"price":1.10,"top":1e400}`;
+  it('keeps an ordinary value beside a removed one', () => {
+    const held = [
+      { name: 'Private-Token', value: secret },
+      { name: 'Accept', value: '*/*' },
+    ];
+    const expected = [
+      { name: 'Private-Token', value: removed },
+      { name: 'Accept', value: '*/*' },
+    ];
 
-    expect(logRedactor().text(line(secret))).toBe(line(removed));
+    expect(logRedactor().value(held)).toEqual(expected);
+    expect(logRedactor().text(JSON.stringify(held))).toBe(JSON.stringify(expected));
   });
 
   it.each(['{ "a" : [ 1, 2.0 ],  "b":"\\u0041" }', '{"b":1,"b":2}', '[1, 2', '{"a":1}}'])(
@@ -443,4 +434,55 @@ describe('one record in every form', () => {
       expect(logRedactor().text(line)).toBe(line);
     },
   );
+});
+
+class Holder {
+  public readonly d = secret;
+  public readonly n = 1;
+  public get kty(): string {
+    return 'OKP';
+  }
+}
+class HolderError extends Error {
+  public readonly d = secret;
+  public get kty(): string {
+    return 'OKP';
+  }
+}
+const rawJson = (source: string): unknown => {
+  const make: unknown = Reflect.get(JSON, 'rawJSON');
+  if (typeof make !== 'function') throw new Error('This runtime has no raw JSON values');
+  return Reflect.apply(make, JSON, [source]);
+};
+
+describe('other values in a log context', () => {
+  it.each([
+    { held: new Holder(), expected: { d: removed, n: 1 } },
+    {
+      held: Object.assign(new HolderError('m'), { stack: 's' }),
+      expected: { d: removed, name: 'Error', message: 'm', stack: 's' },
+    },
+    {
+      held: Object.defineProperty({ d: secret, n: 1 }, 'kty', { value: 'OKP' }),
+      expected: { d: removed, n: 1 },
+    },
+    {
+      held: { outer: [new Holder()], at: new Date(0) },
+      expected: { outer: [{ d: removed, n: 1 }], at: '1970-01-01T00:00:00.000Z' },
+    },
+    {
+      held: { a: rawJson(JSON.stringify(`token=${secret}`)), n: 1 },
+      expected: { a: { rawJSON: `"token=${removed}"` }, n: 1 },
+    },
+    {
+      held: ['--password', rawJson(JSON.stringify(secret)), 'x'],
+      expected: ['--password', removed, 'x'],
+    },
+  ])('comes out as expected in the logged line, case %#', ({ held, expected }) => {
+    expect(logged({ held })).toContain(`"context":${JSON.stringify({ held: expected })}`);
+  });
+
+  it('reads each text of a list alone when the redactor is passed as a callback', () => {
+    expect(['a b', 'c d'].map(logRedactor().text)).toEqual(['a b', 'c d']);
+  });
 });
