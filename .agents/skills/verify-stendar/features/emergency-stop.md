@@ -10,7 +10,7 @@ Before anyone holds emergency authority, the enrolled human's global stop is ref
 - Human stop and resume refused as `forbidden` before any grant, with the next command on stderr
 - Agent resume rejected as unknown
 - Human resume authority through one CLI session
-- Human resume and an empty restriction list
+- Human resume that names the stop it lifted, and an empty restriction list
 - Cancelled work stays cancelled after resume, and new proposals route to the human
 - Human revocation of their own resume authority, after which resume is forbidden
 - Human stop authority at `global`, a global stop, and the restriction list showing it
@@ -54,7 +54,7 @@ The feature passes when:
 - P1 was `awaiting_approval`, the stop returned `stopped` with scope key `self:agent:<principal-id>` and `cancelledActionIds` equal to exactly P1, and P1 then reads `cancelled` with terminal cause `emergency_stop`.
 - P2 returned `accepted` with state `denied`, terminal cause `emergency_stop`, and blocker `EMERGENCY_STOP` with message `emergency stop at self:agent:<principal-id> is active`, and reading P2 returns the same.
 - The guessed resume returns rejection code `OPERATION_UNKNOWN`.
-- The authority command printed `emergency-authority-granted` with capability `resume`, the resume printed `resumed`, the emergency list shows no active restriction, and the audit log holds `authority.emergency.stopped` once and `authority.emergency.resume` once.
+- The authority command printed `emergency-authority-granted` with capability `resume`, the resume printed `resumed` and named the self-stop's restriction ID as the only stop it lifted, the emergency list shows no active restriction, and the audit log holds `authority.emergency.stopped` once and `authority.emergency.resume` once.
 - P1 still reads `cancelled` with cause `emergency_stop`, P3 returned `awaiting_approval` and appears in the human's proposals list, and the venue record holds no `submit` request.
 - The revoke printed `revoked`, the resume after it answered with result `forbidden`, and the audit log holds `authority.emergency.grant.revoke` once.
 - The stop authority command printed `emergency-authority-granted` with capability `stop`, the global stop printed `stopped` with scope key `global`, and the emergency list then shows `global` among the active restrictions.

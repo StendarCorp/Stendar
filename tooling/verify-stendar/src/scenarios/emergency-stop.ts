@@ -49,6 +49,7 @@ export interface EmergencyStopObservation {
   };
   readonly stop: {
     readonly kind: string;
+    readonly restrictionId: string | null;
     readonly scopeKey: string | null;
     readonly cancelledActionIds: readonly string[] | null;
   };
@@ -59,7 +60,11 @@ export interface EmergencyStopObservation {
       readonly kind: string;
       readonly capability: string | typeof unparsed | null;
     };
-    readonly resumeKind: string;
+    readonly resume: {
+      readonly kind: string;
+      readonly liftedRestrictionIds: readonly string[];
+      readonly liftedRestrictionCount: number;
+    };
     readonly list: { readonly kind: string; readonly restrictionScopeKeys: readonly string[] };
   };
   readonly p3: { readonly proposed: ProposedDetail; readonly listedActionIds: readonly string[] };
@@ -153,7 +158,7 @@ const agentResumeFailures = ({ agentResumeRejection }: EmergencyStopObservation)
     ? []
     : [`agent resume returned ${rejectionText(agentResumeRejection)}, expected OPERATION_UNKNOWN`];
 
-const humanResumeFailures = ({ human, eventTypes }: EmergencyStopObservation): string[] => {
+const humanResumeFailures = ({ human, stop, eventTypes }: EmergencyStopObservation): string[] => {
   const failures: string[] = [];
   if (
     human.authority.kind !== 'emergency-authority-granted' ||
@@ -163,8 +168,16 @@ const humanResumeFailures = ({ human, eventTypes }: EmergencyStopObservation): s
       `emergency authority printed ${human.authority.kind} for ${String(human.authority.capability ?? 'no capability')}, expected emergency-authority-granted for resume`,
     );
   }
-  if (human.resumeKind !== 'resumed') {
-    failures.push(`emergency resume printed ${human.resumeKind}, expected resumed`);
+  if (human.resume.kind !== 'resumed') {
+    failures.push(`emergency resume printed ${human.resume.kind}, expected resumed`);
+  }
+  if (
+    human.resume.liftedRestrictionCount !== 1 ||
+    human.resume.liftedRestrictionIds.join() !== stop.restrictionId
+  ) {
+    failures.push(
+      `emergency resume named ${String(human.resume.liftedRestrictionCount)} lifted stops ${JSON.stringify(human.resume.liftedRestrictionIds)}, expected only the self-stop ${String(stop.restrictionId)}`,
+    );
   }
   if (human.list.kind !== 'emergency' || human.list.restrictionScopeKeys.length > 0) {
     failures.push(
@@ -309,7 +322,13 @@ const emergencyBuy = { quantity: '4', limitPrice: '1' };
 const stopOutputSchema = z.object({
   kind: z.literal('stopped'),
   scopeKey: z.string(),
+  restrictionId: z.string(),
   cancelledActionIds: z.array(z.string()).nullable(),
+});
+const resumeOutputSchema = z.object({
+  kind: z.literal('resumed'),
+  liftedRestrictionIds: z.array(z.string()),
+  liftedRestrictionCount: z.number(),
 });
 const authorityOutputSchema = z.object({
   kind: z.string(),
@@ -328,6 +347,7 @@ const stopView = (invoked: AgentInvocation): EmergencyStopObservation['stop'] =>
       invoked.rejection.kind === 'not-rejected'
         ? commandOutputKind(invoked)
         : rejectionText(invoked.rejection),
+    restrictionId: null,
     scopeKey: null,
     cancelledActionIds: null,
   };
@@ -363,6 +383,15 @@ const restrictionView = (
         kind: `${commandOutputKind(listed)} without a restriction list`,
         restrictionScopeKeys: [],
       };
+};
+
+const resumeView = (
+  resumed: Awaited<ReturnType<typeof runHuman>>,
+): EmergencyStopObservation['human']['resume'] => {
+  const parsed = resumeOutputSchema.safeParse(resumed.output);
+  return parsed.success
+    ? parsed.data
+    : { kind: commandOutputKind(resumed), liftedRestrictionIds: [], liftedRestrictionCount: 0 };
 };
 
 const authorityView = (
@@ -526,7 +555,7 @@ const runEmergencyStop = async (context: ScenarioContext): Promise<InvariantResu
     agentResumeRejection: agentResume.rejection,
     human: {
       authority: authorityView(authority),
-      resumeKind: commandOutputKind(resumed),
+      resume: resumeView(resumed),
       list: restrictionView(listed),
     },
     p3: { proposed: p3.proposed, listedActionIds: proposals.actionIds },
