@@ -1670,6 +1670,20 @@ describe('exchange interpretation of version 2 fill fees', () => {
     expect(ExchangeConsequencesSchema.safeParse(interpretation.books).success).toBe(true);
   });
 
+  it('records a market order in the books with its worst price and no limit price', () => {
+    const interpretation = interpretVersionTwo(
+      marketBuyVersionTwo(),
+      filledWithFee('0.06', 'USDC'),
+    );
+
+    expect(interpretation.books?.order).toMatchObject({
+      orderType: 'market',
+      limitPrice: null,
+      worstPrice: '1',
+      status: 'filled',
+    });
+  });
+
   it('treats a EUR fee for a version 2 plan with USDC parity on fees as uncertainty', () => {
     const interpretation = interpretVersionTwo(marketBuyVersionTwo(), filledWithFee('0.06', 'EUR'));
 

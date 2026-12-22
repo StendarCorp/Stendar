@@ -317,19 +317,6 @@ const uncertaintyNotSuperseded = (
     orderFacts.every((item) => order.position(uncertainty, item) >= 0),
   );
 
-const postureDisputed = (evidence: readonly ExchangeEvidence[], order: EvidenceOrder): boolean => {
-  const [first, ...rest] = evidence;
-  if (first === undefined) return false;
-  const latest = rest.reduce(laterItem(order), first);
-  return (
-    distinct(
-      evidence
-        .filter((item) => order.recency(item, latest) === 0)
-        .map((item) => item.executionPosture),
-    ).length > 1
-  );
-};
-
 const feeAssetAccepted = (envelope: ExchangeEnvelopeV2, asset: string): boolean => {
   if (envelope.feeRate === null) {
     return asset === CONTROL_CURRENCY;
@@ -472,13 +459,8 @@ const booksOrderStatus = ({
   readonly latestStatus: Latest<VenueOrderStatus>;
   readonly filled: Decimal;
 }): ExchangeConsequences['order']['status'] => {
-  const nothingFilled = compareDecimal(filled, zero) === 0;
-  if (rejected && nothingFilled) return 'rejected';
-  if (latestStatus.kind !== 'agreed') return 'working';
-  if (latestStatus.value === 'cancelled') {
-    return nothingFilled ? 'cancelled' : 'partially_filled_terminal';
-  }
-  return latestStatus.value;
+  if (rejected && compareDecimal(filled, zero) === 0) return 'rejected';
+  return latestStatus.kind === 'agreed' ? latestStatus.value : 'working';
 };
 
 const booksOrder = ({
@@ -505,14 +487,14 @@ const booksOrder = ({
   return envelope.orderType === 'limit'
     ? {
         ...shared,
-        orderType: envelope.orderType,
+        orderType: 'limit',
         limitPrice: envelope.limitPrice,
-        worstPrice: envelope.worstPrice,
+        worstPrice: null,
       }
     : {
         ...shared,
-        orderType: envelope.orderType,
-        limitPrice: envelope.limitPrice,
+        orderType: 'market',
+        limitPrice: null,
         worstPrice: envelope.worstPrice,
       };
 };
@@ -620,7 +602,6 @@ const interpretParsedEvidence = ({
   const [actionId, ...otherActionIds] = correlationIds;
   const [venueOrderRef, ...otherOrderRefs] = orderRefs;
   const identityContested = otherActionIds.length > 0 || otherOrderRefs.length > 0;
-  const posturesDisagree = postureDisputed(parsed, order);
   const fillsDisputed = fillsContradicted || overfilled;
   const statusUnsupported = terminalStatusWithoutCountedFills(latestStatus, filled);
   const filledCountMismatch =
@@ -690,7 +671,6 @@ const interpretParsedEvidence = ({
     missingSubmissionCorrelation ||
     quantityDisagrees ||
     outcomeUnknown ||
-    posturesDisagree ||
     evidencePostureDiffersFromPlan ||
     outsideEnvelopeBound;
   const withholdTerminalBooks =
@@ -716,10 +696,7 @@ const interpretParsedEvidence = ({
   const cancellation: OutcomeCancellation =
     latestCancellation.kind === 'agreed' ? cancellationOutcomes[latestCancellation.value] : 'none';
   const books =
-    actionId === undefined ||
-    identityContested ||
-    posturesDisagree ||
-    evidencePostureDiffersFromPlan
+    actionId === undefined || identityContested || evidencePostureDiffersFromPlan
       ? null
       : consequences({
           plan,
