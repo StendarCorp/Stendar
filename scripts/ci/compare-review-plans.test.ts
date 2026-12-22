@@ -2,7 +2,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { isolatedChildEnvironment } from '../../tests/isolated-home.ts';
 import { matching } from '../../tests/matchers.ts';
 import { compareReviewPlans } from './compare-review-plans.ts';
@@ -404,6 +404,38 @@ describe('review carry-over', { timeout: 30_000 }, () => {
       });
     },
   );
+
+  it('tells handoff that a coupling check that cannot run needs a recheck', () => {
+    const { repo, dir, ancestor, base, head, record, pr, refresh } = fixture();
+    const refreshed = refresh(base);
+    const plan = (request: Parameters<typeof planChange>[0]) => {
+      const result = planChange(request);
+      if (request.targetContext) vi.stubEnv('TMPDIR', join(dir, 'no-scratch-space'));
+      return result;
+    };
+    const reason = 'The net target change could not be checked against the reviewed paths';
+    try {
+      expect(
+        compareReviewPlans(['carry', repo, ancestor, head, base, refreshed], { plan }),
+      ).toEqual({ eligible: false, reason });
+      vi.unstubAllEnvs();
+      let stop: unknown;
+      try {
+        coveredBy(() =>
+          compareReviewPlans(
+            ['pr', repo, base, refreshed, record, pr, '--reviewed', ancestor, head],
+            { plan },
+          ),
+        );
+      } catch (error) {
+        stop = error;
+      }
+      expect(stop).toBeInstanceOf(JudgmentStop);
+      expect(stop).toMatchObject({ kind: 'unconfirmed', message: reason });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
 
   it('tells handoff that an intervening change coupled to the reviewed change needs a new decision', () => {
     const { repo, git, base, head, write, commit, record, pr } = fixture();
