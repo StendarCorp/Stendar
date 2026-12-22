@@ -157,6 +157,7 @@ type Surface = Effect.Success<ReturnType<typeof createIdentityGovernanceSurface>
 const withSurface = async <A>(
   run: (input: {
     readonly surface: Surface;
+    readonly setClock: (milliseconds: number) => void;
     readonly openReplacement: () => Promise<Surface>;
     readonly countAttempts: () => Promise<number>;
     readonly queryRows: (
@@ -169,7 +170,7 @@ const withSurface = async <A>(
   const directory = mkdtempSync(join(tmpdir(), 'stendar-identity-operations-'));
   directories.push(directory);
   const databasePath = join(directory, 'product.sqlite');
-  const wallClockMilliseconds = start;
+  let wallClockMilliseconds = start;
   const clock: TrustedClockResource = {
     monotonicEpoch: () => Effect.succeed(monotonicEpoch('identity-operations-epoch')),
     monotonicNow: () => Effect.succeed(wallClockMilliseconds),
@@ -258,6 +259,9 @@ const withSurface = async <A>(
         return yield* Effect.promise(() =>
           run({
             surface,
+            setClock: (milliseconds) => {
+              wallClockMilliseconds = milliseconds;
+            },
             openReplacement: async () => replacement,
             exportSignedAudit: (scope) =>
               exportSignedAuditLines({ resource, access, stateDirectory: directory, scope }),
@@ -711,6 +715,39 @@ describe('identity and governance operations', () => {
           },
         },
       ]);
+    });
+  });
+
+  it('accepts an agent credential until it expires', async () => {
+    await withSurface(async ({ surface, setClock }) => {
+      const issued = await issue(surface, 'Expiring agent', [], { uid: 1001, name: 'agent-one' });
+      const present = () =>
+        surface.authenticate(
+          { kind: 'non-human-credential', secret: issued.secret },
+          {
+            method: 'invoke',
+            payloadDigest: '',
+            payload: new Uint8Array(),
+            requestId: undefined,
+            peer: { kind: 'account', uid: 1001 },
+          },
+        );
+      const expiresAt = Date.parse(issued.credential.expiresAt);
+      setClock(expiresAt - 1);
+      await expect(present()).resolves.toMatchObject({ credentialId: issued.credential.id });
+
+      const presented = await Effect.runPromise(
+        surface.sessions.resource.write(() =>
+          Effect.sync(() => {
+            const waiting = present();
+            setClock(expiresAt);
+            return { waiting };
+          }),
+        ),
+      );
+
+      await expect(presented.waiting).resolves.toBeUndefined();
+      await expect(present()).resolves.toBeUndefined();
     });
   });
 

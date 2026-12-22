@@ -213,7 +213,11 @@ const setCardApprovals = (harness: CardHarness, request: AgentCardApprovalsReque
       credentialId: harness.agent.credentialId,
       request,
       expectedVersion: typeof current?.version === 'number' ? current.version : 0,
-      clock: { kind: 'trusted', nowMilliseconds: financial.readings.wallClockMilliseconds },
+      clock: {
+        kind: 'trusted',
+        nowMilliseconds: financial.readings.wallClockMilliseconds,
+        decisionMilliseconds: financial.readings.wallClockMilliseconds,
+      },
       recordedAt: iso(financial.readings.wallClockMilliseconds),
       appendAudit: () => undefined,
     });
@@ -684,6 +688,43 @@ describe('agent card approval settings', () => {
         listed.agents.find((agent) => agent.credentialId === harness.agentNeverSet.credentialId),
       ).toMatchObject({ approvals: { kind: 'off' }, version: 0 });
       await expect(audited()).resolves.toStrictEqual(auditedBefore);
+    });
+  });
+
+  it('keeps judging a credential by the time at which the clock became uncertain, so an agent whose credential ends later stays listed and can be turned off', async () => {
+    await withCards(async (harness) => {
+      await markTrustedTimeBehind(harness.financial);
+      const { readings } = harness.financial;
+      await harness.financial.execute(
+        'UPDATE stendar_lifecycle_trusted_time_checkpoints SET status = ?, wall_clock_milliseconds = ?, monotonic_milliseconds = ?, last_trusted_wall_clock_milliseconds = ? WHERE singleton = 1',
+        [
+          'clock_uncertain',
+          readings.wallClockMilliseconds,
+          readings.monotonicMilliseconds,
+          readings.wallClockMilliseconds + 7 * day,
+        ],
+      );
+      readings.wallClockMilliseconds += 2 * day;
+      readings.monotonicMilliseconds += 2 * day;
+
+      const listed = await Effect.runPromise(authorityPrograms(harness).listAgentCardApprovals());
+
+      expect(listed.expired).toStrictEqual([]);
+      expect(listed.agents).toHaveLength(2);
+      await expect(
+        Effect.runPromise(
+          authorityPrograms(harness).setAgentCardApprovals({
+            grant: ownerGrant('human-1', 'fixture.grant'),
+            humanId: enrolledHuman,
+            credentialId: harness.agent.credentialId,
+            request: { kind: 'off' },
+            expectedVersion: 1,
+          }),
+        ),
+      ).resolves.toMatchObject({
+        kind: 'set',
+        setting: { approvals: { kind: 'off' }, version: 2 },
+      });
     });
   });
 

@@ -33,7 +33,7 @@ import {
   readPrincipalSummary,
   type IdentityPersistenceAccess,
 } from '@stendar/control/identity/assembly';
-import { readTrustedTime, recordedInstant } from '@stendar/control/lifecycle';
+import { recordedInstant } from '@stendar/control/lifecycle';
 import { readTrustedTimeOnContext } from '@stendar/control/lifecycle/assembly';
 import {
   OWNER_SELECT_METHOD,
@@ -367,12 +367,20 @@ export const createIdentityGovernanceSurface = (input: IdentityGovernanceSurface
       clock: input.clock,
       admission: input.admission,
     });
-    const recordedNow = () =>
-      Effect.runPromise(Effect.map(readTrustedTime(input.clock), recordedInstant));
+    const atRecordedInstant =
+      <Result>(run: (context: TransactionContext, recordedAt: string) => Result) =>
+      (context: TransactionContext) =>
+        Effect.map(
+          readTrustedTimeOnContext(context, { clock: input.clock, access: input.access }),
+          (observation) => run(context, recordedInstant(observation)),
+        );
     const read = <Result>(run: (context: TransactionContext) => Result) =>
       Effect.runPromise(input.resource.read((context) => Effect.sync(() => run(context))));
     const write = <Result>(run: (context: TransactionContext) => Result) =>
       Effect.runPromise(input.resource.write((context) => Effect.sync(() => run(context))));
+    const writeRecorded = <Result>(
+      run: (context: TransactionContext, recordedAt: string) => Result,
+    ) => Effect.runPromise(input.resource.write(atRecordedInstant(run)));
     const operations = [
       ...createIdentityOperations({
         credentials,
@@ -445,7 +453,7 @@ export const createIdentityGovernanceSurface = (input: IdentityGovernanceSurface
         },
         write,
         read,
-        clock: input.clock,
+        writeRecorded,
         appendAudit: (context, record) => {
           appendAuditRecord(context, { persistence: audit, record });
         },
@@ -682,13 +690,16 @@ export const createIdentityGovernanceSurface = (input: IdentityGovernanceSurface
     const ceremony = async (request: IdentityCeremonyRequest) => ceremonyHandler(request);
     const authenticate = authenticateClientProtocolCredential({
       sessions,
-      verifyCredential: async (secret) => {
-        const now = await recordedNow();
-        return read((transaction) => credentials.verifyCredential(transaction, { secret, now }));
-      },
-      refuseAccount: async (refusal) => {
-        const recordedAt = await recordedNow();
-        await write((transaction) => {
+      verifyCredential: (secret) =>
+        Effect.runPromise(
+          input.resource.read(
+            atRecordedInstant((transaction, now) =>
+              credentials.verifyCredential(transaction, { secret, now }),
+            ),
+          ),
+        ),
+      refuseAccount: (refusal) =>
+        writeRecorded((transaction, recordedAt) => {
           appendAuditRecord(transaction, {
             persistence: audit,
             record: {
@@ -706,8 +717,7 @@ export const createIdentityGovernanceSurface = (input: IdentityGovernanceSurface
               },
             },
           });
-        });
-      },
+        }),
     });
     return {
       identity,

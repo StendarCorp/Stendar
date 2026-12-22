@@ -29,7 +29,9 @@ const hourMilliseconds = 60 * 60 * 1_000;
 const trustedClockLagMilliseconds = 72 * hourMilliseconds;
 const hostNeighbourhoodMilliseconds = 6 * hourMilliseconds;
 
-const trustedNow = () => Date.now() - trustedClockLagMilliseconds;
+let readingsTaken = 0;
+
+const trustedNow = () => Date.now() - trustedClockLagMilliseconds + (readingsTaken += 1);
 
 const startDaemonBehindHostClock = async () =>
   startInProcessDaemon({
@@ -176,6 +178,20 @@ describe('recorded time in the composed daemon', () => {
     ).toEqual([30_000]);
   }, 120_000);
 
+  it('records every part of a route change at the instant of the change', async () => {
+    const { daemon, readings, advanceWithoutTicks } = await startControlledDaemon();
+    const human = await authenticateHuman(daemon);
+    advanceWithoutTicks(3_000);
+
+    await replaceRoute(daemon, human);
+
+    const { wallClockMilliseconds } = readings();
+    expect(auditTimes(daemon.stateDirectory, ROUTE_REPLACE_OPERATION)).toEqual([
+      wallClockMilliseconds,
+      wallClockMilliseconds,
+    ]);
+  }, 120_000);
+
   it('writes the trusted clock into every record while the host clock runs three days ahead', async () => {
     const startedAt = trustedNow();
     const daemon = await startDaemonBehindHostClock();
@@ -201,6 +217,9 @@ describe('recorded time in the composed daemon', () => {
     );
     expect(recordOf(exported)?.output).toMatchObject({ kind: 'exported' });
     const finishedAt = trustedNow();
+    const routeTimes = auditTimes(daemon.stateDirectory, ROUTE_REPLACE_OPERATION);
+    expect.soft(routeTimes).toHaveLength(2);
+    expect.soft(new Set(routeTimes).size).toBe(1);
 
     const recordedWhileRunning = [
       ROUTE_REPLACE_OPERATION,

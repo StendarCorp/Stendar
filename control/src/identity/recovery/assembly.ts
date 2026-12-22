@@ -8,7 +8,7 @@ import {
   canonicalJsonStringify,
   parseJsonAnySpelling,
 } from '../../contracts/index.js';
-import { readStoredClockStatus, readTrustedTime, recordedInstant } from '../../lifecycle/index.js';
+import { readTrustedTimeWithStoredStatus, recordedInstant } from '../../lifecycle/index.js';
 import {
   PASSPHRASE_SCRYPT_PROFILE_ID,
   passphraseDerivationProfiles,
@@ -1092,8 +1092,7 @@ export const createRecoveryCodeOwner = (input: {
   readonly appendAudit: (context: TransactionContext, record: RecoveryAuditRecord) => void;
 }) => {
   const readTrustedNow = Effect.gen(function* () {
-    const observation = yield* readTrustedTime(input.clock);
-    const storedStatus = yield* readStoredClockStatus(input.clock);
+    const { observation, storedStatus } = yield* readTrustedTimeWithStoredStatus(input.clock);
     const now = observation.wallClockMilliseconds;
     if (
       storedStatus !== 'trusted' ||

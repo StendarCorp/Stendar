@@ -507,6 +507,9 @@ type ObservedUncertainTrustedTime = Extract<
 export const recordedInstant = (observation: TrustedTimeObservation): string =>
   new Date(observation.wallClockMilliseconds).toISOString();
 
+export const decisionMilliseconds = (observation: TrustedTimeObservation): number =>
+  observation.checkpoint.wallClockMilliseconds;
+
 export const trustedWallClockMilliseconds = (observation: TrustedTimeObservation): number | null =>
   observation.status === 'trusted' ? observation.checkpoint.wallClockMilliseconds : null;
 
@@ -761,9 +764,20 @@ export const clockUncertaintyReport = (
   };
 };
 
-export const readTrustedTime = (
+export type StoredClockStatus = TrustedClockStatus | 'absent' | 'unreadable';
+
+export interface TrustedTimeReading {
+  readonly observation: TrustedTimeObservation;
+  readonly storedStatus: StoredClockStatus;
+}
+
+export const readTrustedTimeWithStoredStatus = (
   clock: TrustedClockResource,
-): Effect.Effect<TrustedTimeObservation> => {
+): Effect.Effect<TrustedTimeReading> => {
+  const unreadable = (observation: UncertainTrustedTime): TrustedTimeReading => ({
+    observation,
+    storedStatus: 'unreadable',
+  });
   const observe = (readCheckpoint: TrustedClockResource['readCheckpoint']) =>
     Effect.gen(function* () {
       const previous = yield* Effect.result(readCheckpoint());
@@ -771,19 +785,31 @@ export const readTrustedTime = (
       const monotonicMilliseconds = yield* clock.monotonicNow();
       const monotonicEpoch = yield* clock.monotonicEpoch();
       if (previous._tag === 'Failure') {
-        return trustedTimeAfterFailedCheckpointRead({ monotonicEpoch, wallClockMilliseconds });
+        return unreadable(
+          trustedTimeAfterFailedCheckpointRead({ monotonicEpoch, wallClockMilliseconds }),
+        );
       }
-      return observeTrustedTime({
-        previous: previous.success,
-        wallClockMilliseconds,
-        monotonicMilliseconds,
-        monotonicEpoch,
-      });
+      return {
+        observation: observeTrustedTime({
+          previous: previous.success,
+          wallClockMilliseconds,
+          monotonicMilliseconds,
+          monotonicEpoch,
+        }),
+        storedStatus: previous.success?.status ?? ('absent' as const),
+      };
     });
   return Effect.suspend(() => clock.withCheckpoint(observe)).pipe(
-    Effect.catchTag('ResourceUnavailable', () => readTimeAfterFailedCheckpointRead(clock)),
+    Effect.catchTag('ResourceUnavailable', () =>
+      Effect.map(readTimeAfterFailedCheckpointRead(clock), unreadable),
+    ),
   );
 };
+
+export const readTrustedTime = (
+  clock: TrustedClockResource,
+): Effect.Effect<TrustedTimeObservation> =>
+  Effect.map(readTrustedTimeWithStoredStatus(clock), ({ observation }) => observation);
 
 export type MigrationApplicationResult =
   | {
@@ -1056,11 +1082,3 @@ export const applyMigrationSequence = ({
       });
     }),
   );
-
-export const readStoredClockStatus = (
-  clock: TrustedClockResource,
-): Effect.Effect<TrustedClockStatus | 'absent' | 'unreadable'> =>
-  Effect.match(clock.readCheckpoint(), {
-    onFailure: () => 'unreadable' as const,
-    onSuccess: (checkpoint) => checkpoint?.status ?? 'absent',
-  });

@@ -803,6 +803,11 @@ describe('authority grants and routes', () => {
       expect(await apply(replaceGlobal(null))).toMatchObject({ kind: 'replaced', revision: 1 });
       expect(await apply(removeGlobal(1))).toMatchObject({ kind: 'removed', revision: 2 });
       const view = await auditView('default');
+      expect(
+        view.chain
+          .filter(({ eventType }) => eventType.startsWith('authority.route.'))
+          .map(({ recordedAt }) => Date.parse(recordedAt)),
+      ).toEqual([start, start, start, start]);
 
       for (const [eventType, revision] of [
         ['authority.route.replace', 1],

@@ -1683,6 +1683,7 @@ export const consumePairedPhoneChallenge = (
   input: {
     readonly access: MessagingPersistenceAccess;
     readonly challengeId: string;
+    readonly nowMilliseconds: number;
     readonly recordedAt: string;
   },
 ): boolean => {
@@ -1690,7 +1691,7 @@ export const consumePairedPhoneChallenge = (
   if (
     stored === null ||
     stored.state !== 'open' ||
-    Date.parse(stored.expiresAt) <= Date.parse(input.recordedAt)
+    Date.parse(stored.expiresAt) <= input.nowMilliseconds
   ) {
     return false;
   }
