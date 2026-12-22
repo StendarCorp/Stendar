@@ -19,6 +19,7 @@ import {
   daemonRunRecordPath,
   readDaemonRunRecord,
   readSetupReleaseRecord,
+  readCustodyRecord,
   recordedDaemonIsRunning,
   resolveRunningInstallationLayout,
 } from '@stendar/client-protocol/installation';
@@ -510,13 +511,18 @@ const entryOnDisk = (entry: string): Stats | undefined => {
   }
 };
 
-const realFileOnDisk = (file: string): string | undefined => {
+const realLocationOnDisk = (entry: string): string | undefined => {
   try {
-    return realpathSync.native(file);
+    return realpathSync.native(entry);
   } catch (cause) {
     if (missingOnDisk(cause)) return undefined;
     throw cause;
   }
+};
+
+const realFileOnDisk = (file: string): string | undefined => {
+  const real = realLocationOnDisk(file);
+  return real !== undefined && entryOnDisk(real)?.isFile() === true ? real : undefined;
 };
 
 const sameEntry = (left: Stats, right: Stats): boolean =>
@@ -995,23 +1001,85 @@ const movedBack = (runtime: IntegrationRuntime, done: readonly SetAsideMove[]): 
   }
 };
 
-const secretFileNote = (secretFile: string, realFileBeforeMoves: string | undefined): string => {
-  if (realFileBeforeMoves === undefined) {
-    return `Stendar found no encrypted secret file at ${secretFile}, where the current settings put it. If the old install kept it outside the old directories, move it aside too before you run setup. The old directories hold the agent credential files. When you no longer need the old files, revoke the old Coinbase API key at Coinbase and delete them.`;
+interface OldSecretFile {
+  readonly configuredPath: string;
+  readonly realFile: string | undefined;
+  readonly expected: boolean;
+}
+
+const locateOldSecretFile = (configuredPath: string, configDirectory: string): OldSecretFile => {
+  const custody = readCustodyRecord(configDirectory);
+  return {
+    configuredPath,
+    realFile: realFileOnDisk(configuredPath),
+    expected: custody.kind !== 'present' || custody.mode === 'encrypted-file',
+  };
+};
+
+interface EntryInTheWay {
+  readonly location: string;
+  readonly kind: 'file' | 'link' | 'other';
+}
+
+const entryInTheWayOf = (configuredPath: string): EntryInTheWay | undefined => {
+  let location = configuredPath;
+  let info = entryOnDisk(location);
+  while (info === undefined && path.dirname(location) !== location) {
+    location = path.dirname(location);
+    info = entryOnDisk(location);
   }
-  return entryOnDisk(realFileBeforeMoves) === undefined
-    ? 'The old directories hold the encrypted secret file and the agent credential files. When you no longer need them, revoke the old Coinbase API key at Coinbase and delete them.'
-    : `The encrypted secret file at ${realFileBeforeMoves} did not move with the old directories. Move it aside too before you run setup. The old directories hold the agent credential files. When you no longer need the old files, revoke the old Coinbase API key at Coinbase and delete them.`;
+  if (info?.isSymbolicLink() === true) {
+    return location === configuredPath || realLocationOnDisk(location) === undefined
+      ? { location, kind: 'link' }
+      : undefined;
+  }
+  if (info === undefined || location !== configuredPath) return undefined;
+  return { location, kind: info.isFile() ? 'file' : 'other' };
+};
+
+const beforeSetupStep = (inTheWay: EntryInTheWay | undefined): readonly string[] => {
+  switch (inTheWay?.kind) {
+    case undefined:
+      return [];
+    case 'file':
+      return ['Move it aside too before you run setup.'];
+    case 'link':
+      return [
+        `A link is still at ${inTheWay.location}. Move that link itself aside before you run setup.`,
+      ];
+    case 'other':
+      return [
+        `${inTheWay.location} is not a regular file. Leave it alone, and set ${encryptedCustodyFileVariable} to another path before you run setup.`,
+      ];
+  }
+};
+
+const secretFileNote = ({ configuredPath, realFile, expected }: OldSecretFile): string => {
+  const moved = realFile !== undefined && entryOnDisk(realFile) === undefined;
+  const found = realFile !== undefined && !moved;
+  const missing = realFile === undefined && expected;
+  return [
+    ...(found
+      ? [`The encrypted secret file at ${realFile} did not move with the old directories.`]
+      : []),
+    ...(missing
+      ? [
+          `Stendar found no encrypted secret file at ${configuredPath}, where the current settings put it.`,
+        ]
+      : []),
+    ...beforeSetupStep(entryInTheWayOf(configuredPath)),
+    `The old directories hold ${moved ? 'the encrypted secret file and ' : ''}the agent credential files.`,
+    'When you no longer need the old files, revoke the old Coinbase API key at Coinbase and delete them.',
+  ].join(' ');
 };
 
 const moveAside = async (
   runtime: IntegrationRuntime,
   change: ReleaseChange,
   present: readonly { readonly directory: SetAsideMove['directory']; readonly from: string }[],
-  secretFile: string,
+  secretFile: OldSecretFile,
 ): Promise<SetAsideOutcome> => {
   change.requireOpen();
-  const realSecretFile = realFileOnDisk(secretFile);
   const moves = present.map((entry) => ({ ...entry, to: freeSibling(entry.from) }));
   const stateLast = [
     ...moves.filter(({ directory }) => directory !== 'state'),
@@ -1022,7 +1090,7 @@ const moveAside = async (
     done.push(move);
     runtime.stderr.write(`Moved the old ${move.directory} from ${move.from} to ${move.to}.\n`);
     if (done.length === moves.length) {
-      runtime.stderr.write(`${secretFileNote(secretFile, realSecretFile)}\n`);
+      runtime.stderr.write(`${secretFileNote(secretFile)}\n`);
     }
   };
   try {
@@ -1242,7 +1310,12 @@ const installUnderLock = async (
         ? plannedSetAside({ runtime, change, layout, releaseRoot, installation })
         : { kind: 'present' as const, present: [] };
       if (moving.kind === 'refused') return moving;
-      const moved = await moveAside(runtime, change, moving.present, retainedData.secretFile);
+      const moved = await moveAside(
+        runtime,
+        change,
+        moving.present,
+        locateOldSecretFile(retainedData.secretFile, installation.configDirectory),
+      );
       if (moved.kind === 'refused') return moved;
       mkdirSync(layout.releases, { recursive: true, mode: 0o755 });
       placeRelease(change, releaseRoot, target);
