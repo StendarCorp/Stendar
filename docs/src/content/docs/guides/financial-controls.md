@@ -273,6 +273,8 @@ A stop applies to one scope: self, workspace, connector, or global. `--scope` ta
 
 A stop cancels in-scope work that has no submission attempt. It also durably denies new proposals in its scope. Resume runs no work and revives nothing the stop cancelled.
 
+One resume lifts every stop at its scope, whoever placed it. `stendar emergency resume` prints the resume's own ID as `resumeId` and the IDs of the stops it lifted as `liftedRestrictionIds`, newest first. The list holds at most the newest 100 stops, and `liftedRestrictionCount` is the total. The resume's audit record holds the same fields. When the total is larger than the list, run `stendar audit export` to find the older stops. Each stop has an `authority.emergency.stopped` record in the export file with its `restrictionId` and `scopeKey`.
+
 A resume repeated with the same idempotency key returns the same resume while its scope stays resumed. Once the scope is stopped again, that key is refused as reused and the scope stays stopped, so a late retry never lifts a stop it did not see. Resume again with a new key. A stop repeated with its key after a resume stops the scope again. `stendar emergency stop` and `stendar emergency resume` send a new key on each run. When Stendar refuses one as reused, the command prints `rejected`, exits `2`, and names `stendar emergency list` on stderr, so you can check the current stops before you run it again.
 
 Every agent can stop itself by default. An agent can never resume.

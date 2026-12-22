@@ -17,6 +17,7 @@ import {
   EMERGENCY_CAPABILITIES,
   EMERGENCY_SELF_PRINCIPAL_KINDS,
   EmergencyScopeSchema,
+  MAXIMUM_LISTED_LIFTED_RESTRICTIONS,
   derivedSelfStopAllowed,
   emergencyGrantId,
   emergencyRestrictionId,
@@ -200,8 +201,17 @@ export type EmergencyRestriction = EmergencyEvent & { readonly event: 'stop' };
 
 export type EmergencyResumeEvent = EmergencyEvent & { readonly event: 'resume' };
 
+export interface LiftedRestrictions {
+  readonly newestIds: readonly EmergencyRestrictionId[];
+  readonly count: number;
+}
+
 export type EmergencyResumeResult =
-  | { readonly kind: 'resumed'; readonly restriction: EmergencyResumeEvent }
+  | {
+      readonly kind: 'resumed';
+      readonly resume: EmergencyResumeEvent;
+      readonly lifted: LiftedRestrictions;
+    }
   | { readonly kind: 'not_stopped' }
   | { readonly kind: 'idempotency_conflict' }
   | { readonly kind: 'forbidden' }
@@ -214,7 +224,9 @@ export interface EmergencyResumeAuditRecord {
   readonly eventType: typeof EMERGENCY_RESUME_EVENT_TYPE;
   readonly actorId: HumanId;
   readonly evidence: {
-    readonly restrictionId: EmergencyRestrictionId;
+    readonly resumeId: EmergencyRestrictionId;
+    readonly liftedRestrictionIds: readonly EmergencyRestrictionId[];
+    readonly liftedRestrictionCount: number;
     readonly scopeKey: string;
   };
 }
@@ -886,6 +898,26 @@ const latestEventForScope = (
   return row === undefined ? null : eventFromRow(row);
 };
 
+const restrictionsLiftedBy = (
+  context: TransactionContext,
+  access: EmergencyPersistenceAccess,
+  resume: EmergencyResumeEvent,
+): LiftedRestrictions => {
+  const lifted = `FROM ${restrictionsTable} WHERE scope_key = ? AND event = 'stop' AND sequence < ? AND sequence > coalesce((SELECT max(sequence) FROM ${restrictionsTable} INDEXED BY ${resumeIndex} WHERE scope_key = ? AND event = 'resume' AND sequence < ?), 0)`;
+  const range = [resume.scopeKey, resume.sequence, resume.scopeKey, resume.sequence];
+  const newestIds = restrictions(
+    access.queryRows(context, `SELECT ${eventColumns} ${lifted} ORDER BY sequence DESC LIMIT ?`, [
+      ...range,
+      MAXIMUM_LISTED_LIFTED_RESTRICTIONS,
+    ]),
+  ).map((restriction) => restriction.id);
+  const count = access.queryRows(context, `SELECT count(*) AS count ${lifted}`, range)[0]?.count;
+  if (typeof count !== 'number' || count < 1) {
+    throw new EmergencyStoredFactError({ fact: 'restriction', id: resume.id });
+  }
+  return { newestIds, count };
+};
+
 export const resumeScope = (
   context: TransactionContext,
   input: {
@@ -917,7 +949,11 @@ export const resumeScope = (
     return existing.idempotency.intentDigest === intentDigest &&
       existing.idempotency.operationContractDigest === idempotency.operationContractDigest &&
       !stoppedNow
-      ? { kind: 'resumed', restriction: existing }
+      ? {
+          kind: 'resumed',
+          resume: existing,
+          lifted: restrictionsLiftedBy(context, access, existing),
+        }
       : { kind: 'idempotency_conflict' };
   }
   const grant = coveringGrants(context, access, {
@@ -929,7 +965,7 @@ export const resumeScope = (
   if (!stoppedNow) {
     return { kind: 'not_stopped' };
   }
-  const restriction: EmergencyResumeEvent = {
+  const resume: EmergencyResumeEvent = {
     id: newEmergencyRestrictionId(),
     sequence: nextEventSequence(context, access, scopeKey),
     event: 'resume',
@@ -940,16 +976,22 @@ export const resumeScope = (
     idempotency: { ...idempotency, intentDigest },
     recordedAt: input.recordedAt,
   };
-  insertEvent(context, access, restriction);
+  insertEvent(context, access, resume);
+  const lifted = restrictionsLiftedBy(context, access, resume);
   input.appendAudit(context, {
-    id: `authority-emergency-resume-${restriction.id}`,
+    id: `authority-emergency-resume-${resume.id}`,
     recordedAt: input.recordedAt,
     scope: auditWorkspace,
     eventType: EMERGENCY_RESUME_EVENT_TYPE,
     actorId: humanId(principal.principalId),
-    evidence: { restrictionId: restriction.id, scopeKey },
+    evidence: {
+      resumeId: resume.id,
+      liftedRestrictionIds: lifted.newestIds,
+      liftedRestrictionCount: lifted.count,
+      scopeKey,
+    },
   });
-  return { kind: 'resumed', restriction };
+  return { kind: 'resumed', resume, lifted };
 };
 
 export const configureSelfStop = (
