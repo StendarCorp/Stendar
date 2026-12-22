@@ -6,6 +6,7 @@ The owner can offer one agent credential an unrestricted association. The owner 
 
 - `stendar owner associations add --unrestricted` showing the credential, every owner-view operation it could use and the same-computer confirmation before the prompt
 - The agent reading its pending offer through `identity.owner.association.offer.inspect`, while it still reads only its own records and the owner lists no association for it
+- `stendar owner associations offers list --credential` finding the waiting offer without the answer that created it
 - `identity.owner.association.offer.accept` refusing other terms and leaving the offer pending
 - `identity.owner.association.offer.accept` with the shown digest, after which the credential's `audit.read` shows the member's enrollment
 - The offer recorded under the owner, the acceptance under the agent, the association under the owner, and each read for the owner under the association
@@ -17,6 +18,7 @@ Run:
 ```bash
 stendar credential issue --kind agent --name reader --scope audit:read --output-fd 3
 stendar owner associations add --credential <credential-id> --unrestricted
+stendar owner associations offers list --credential <credential-id>
 stendar owner associations offers show --offer <offer-id>
 stendar owner associations offers withdraw --offer <offer-id>
 ```
@@ -25,13 +27,13 @@ The agent accepts with the `stendar_owner_association_accept` MCP tool, or with 
 
 ## Driving it with the verification helper
 
-After the runner's own setup, the helper issues an agent credential with `audit:read`. It runs `stendar owner associations add --unrestricted` in a pseudo-terminal, logs in and types `yes`. With the agent credential it inspects the offer and reads the audit, and the owner lists the associations. The agent then accepts with a wrong digest, accepts with the shown digest and reads the audit again. Last, the helper reads every page of the member's audit.
+After the runner's own setup, the helper issues an agent credential with `audit:read`. It runs `stendar owner associations add --unrestricted` in a pseudo-terminal, logs in and types `yes`. With the agent credential it inspects the offer and reads the audit, and the owner lists the associations and the offers that wait for that credential. The agent then accepts with a wrong digest, accepts with the shown digest and reads the audit again. Last, the helper reads every page of the member's audit.
 
 The feature passes when all of these hold:
 
 - The transcript shows the heading, the credential, every operation the offer lists and the same-computer disclosure before the prompt, and the offer is pending with a same-computer confirmation.
-- Before acceptance the agent reads its offer with the same digest, reads only records that name it, and the owner lists no association for the credential.
-- The acceptance with a wrong digest is refused as `terms-digest-mismatch`.
+- Before acceptance the agent reads its offer with the same digest, reads only records that name it, the owner lists no association for the credential, and the owner's offer list for the credential holds that one pending offer.
+- The acceptance with a wrong digest is refused as `terms-digest-mismatch` and is not retryable.
 - After acceptance the credential's read includes the member's `identity.human.enrolled` record.
 - The audit holds one owner, one `identity.owner.association.offer.created` under the owner, one `identity.owner.association.offer.accepted` under an actor who is not a member, one `identity.owner.association.created` under the owner, and every `identity.owner.association.used` under the association.
 
@@ -42,6 +44,7 @@ Evidence:
 - `72-unrestricted-inspect.json`
 - `73-unrestricted-read-before.json`
 - `74-unrestricted-list-before.json`
+- `74-unrestricted-offers-waiting.json`
 - `75-unrestricted-wrong-digest.json`
 - `76-unrestricted-accept.json`
 - `77-unrestricted-read-after.json`
@@ -49,7 +52,7 @@ Evidence:
 
 ## Focused coverage
 
-Focused tests in [owner-association-offers.test.ts](../../../../control/tests/owner-association-offers.test.ts) check the offer terms, the ten-minute lifetime, withdrawal, the refusals, the offers that a change to the owner, the credential or the shown operations voids, the kept table, and that a repeated acceptance returns the first one.
+Focused tests in [owner-association-offers.test.ts](../../../../control/tests/owner-association-offers.test.ts) check the offer terms, the ten-minute lifetime, withdrawal, the refusals, the offers that a change to the owner, the credential or the shown operations voids, the offer that a limited association of the same credential ends, the kept table, each scope limit on its own, that a repeated acceptance returns the first one only while its association is active, and the owner's list of waiting offers.
 
 ## Gotchas
 

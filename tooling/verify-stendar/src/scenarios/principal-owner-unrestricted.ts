@@ -50,7 +50,16 @@ const acceptedSchema = z.object({
   associationId: z.string().min(1),
   offerId: z.string().min(1),
 });
-const rejectedSchema = z.object({ kind: z.literal('rejected'), reason: z.string() });
+const rejectedSchema = z.object({
+  kind: z.literal('rejected'),
+  reason: z.string(),
+  retryable: z.boolean(),
+});
+const offersListedSchema = z.object({
+  kind: z.literal('listed'),
+  offers: z.array(offerSchema),
+  more: z.boolean(),
+});
 const listedSchema = z.object({
   kind: z.literal('listed'),
   associations: z.array(
@@ -217,6 +226,7 @@ export const principalOwnerUnrestrictedScenario: ScenarioModule = {
     '72-unrestricted-inspect.json',
     '73-unrestricted-read-before.json',
     '74-unrestricted-list-before.json',
+    '74-unrestricted-offers-waiting.json',
     '75-unrestricted-wrong-digest.json',
     '76-unrestricted-accept.json',
     '77-unrestricted-read-after.json',
@@ -300,6 +310,14 @@ export const principalOwnerUnrestrictedScenario: ScenarioModule = {
       const listing = listedSchema.safeParse(
         listedBefore.status === 0 ? lastJson(listedBefore.stdout) : undefined,
       );
+      const offersWaiting = await context.runCliResult(
+        ['owner', 'associations', 'offers', 'list', '--credential', credentialId, '--automation'],
+        `${context.passphrase}\n`,
+      );
+      context.writeEvidence('74-unrestricted-offers-waiting.json', commandEvidence(offersWaiting));
+      const waiting = offersListedSchema.safeParse(
+        offersWaiting.status === 0 ? lastJson(offersWaiting.stdout) : undefined,
+      );
       results.push(
         verdictOf('owner-unrestricted-awaits-acceptance', [
           ...(inspectedOffer.success && inspectedOffer.data.offer.termsDigest === offer.termsDigest
@@ -312,6 +330,12 @@ export const principalOwnerUnrestrictedScenario: ScenarioModule = {
           listing.data.associations.every((entry) => entry.credentialId !== credentialId)
             ? []
             : ['the credential had an association before it accepted']),
+          ...(waiting.success &&
+          waiting.data.offers.length === 1 &&
+          waiting.data.offers[0]?.offerId === offer.offerId &&
+          waiting.data.offers[0].state === 'pending'
+            ? []
+            : ['the owner could not find the waiting offer by its credential']),
         ]),
       );
 
@@ -324,9 +348,11 @@ export const principalOwnerUnrestrictedScenario: ScenarioModule = {
       results.push(
         verdictOf(
           'owner-unrestricted-wrong-terms-refused',
-          wrongAnswer.success && wrongAnswer.data.reason === 'terms-digest-mismatch'
+          wrongAnswer.success &&
+            wrongAnswer.data.reason === 'terms-digest-mismatch' &&
+            !wrongAnswer.data.retryable
             ? []
-            : ['an acceptance with other terms was not refused'],
+            : ['an acceptance with other terms was not refused as final for those terms'],
         ),
       );
 

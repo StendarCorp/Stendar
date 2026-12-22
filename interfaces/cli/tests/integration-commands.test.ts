@@ -4176,6 +4176,7 @@ describe('every CLI command in the command registry, classified by what a lost a
       '--association',
       'cra_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
     ),
+    'owner associations offers list': read,
     'owner associations offers show': read,
     'owner associations offers withdraw': fixed(
       'owner',

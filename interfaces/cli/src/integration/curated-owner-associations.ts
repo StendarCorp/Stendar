@@ -4,6 +4,7 @@ import {
   ownerAssociationOfferCreateContract,
   ownerAssociationOfferPreviewContract,
   ownerAssociationOfferReadContract,
+  ownerAssociationOffersListContract,
   ownerAssociationOfferWithdrawContract,
   ownerAssociationRestrictContract,
   ownerAssociationRevokeContract,
@@ -62,6 +63,7 @@ export type OwnerAssociationsCommand =
         | { readonly kind: 'at'; readonly expiresAt: string }
         | { readonly kind: 'never' };
     }
+  | { readonly kind: 'owner-associations-offers-list'; readonly credentialId: string | undefined }
   | { readonly kind: 'owner-associations-offer-show'; readonly offerId: string }
   | { readonly kind: 'owner-associations-offer-withdraw'; readonly offerId: string };
 
@@ -73,6 +75,7 @@ const commandKinds: ReadonlySet<string> = new Set<OwnerAssociationsCommand['kind
   'owner-associations-restrict',
   'owner-associations-revoke',
   'owner-associations-offer',
+  'owner-associations-offers-list',
   'owner-associations-offer-show',
   'owner-associations-offer-withdraw',
 ]);
@@ -228,7 +231,23 @@ export const registerOwnerAssociationsCommands = (
   );
   const offers = associations
     .command('offers')
-    .description('Read or withdraw an unrestricted association you offered to an agent');
+    .description('Find, read or withdraw an unrestricted association you offered to an agent');
+  bind(
+    offers
+      .command('list')
+      .description(
+        'List your offers that still wait for the agent to accept them, newest first, optionally for one agent credential',
+      )
+      .option('--credential <id>')
+      .option('--secret-fd <fd>'),
+    (options) => ({
+      command: {
+        kind: 'owner-associations-offers-list',
+        credentialId: text((record(options) ?? {}).credential),
+      },
+      secretFd: secretFd(options),
+    }),
+  );
   bind(
     offers
       .command('show')
@@ -407,6 +426,13 @@ export const runOwnerAssociationsCommand = (
       );
     case 'owner-associations-offer':
       return offerAssociation(command, runtime, connection);
+    case 'owner-associations-offers-list':
+      return simple(
+        runtime,
+        connection,
+        ownerAssociationOffersListContract,
+        command.credentialId === undefined ? {} : { credentialId: command.credentialId },
+      );
     case 'owner-associations-offer-show':
       return simple(runtime, connection, ownerAssociationOfferReadContract, {
         offerId: command.offerId,

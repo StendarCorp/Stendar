@@ -453,6 +453,14 @@ const UnkeyedLostSchema = z
   })
   .strict();
 
+const RepeatableLostSchema = z
+  .object({
+    outcome: z.literal('lost'),
+    error: z.object({ code: z.literal('response_lost'), retryable: z.literal(true) }).strict(),
+    next: z.null(),
+  })
+  .strict();
+
 const WaitOutcomeSchema = z
   .object({
     kind: z.enum(['record-changed', 'record-unchanged']),
@@ -590,7 +598,7 @@ const ownerOfferAcceptIdentity = operationIdentity(
 
 const OwnerOfferAcceptEnvelopeSchema = z.discriminatedUnion('outcome', [
   ...operationVariants(ownerOfferAcceptIdentity, ownerAssociationOfferAcceptContract),
-  UnkeyedLostSchema.extend(ownerOfferAcceptIdentity),
+  RepeatableLostSchema.extend(ownerOfferAcceptIdentity),
 ]);
 
 const planProposeIdentity = operationIdentity(PLAN_PROPOSE_TOOL, actionProposeContract.operationId);
@@ -780,8 +788,11 @@ const OWNER_OFFER_ACCEPT_DESCRIPTION = [
   "Accept the owner's pending offer of an unrestricted owner association for this agent's credential, named by its offerId and the termsDigest of the exact terms.",
   'Read the offer first with stendar_query of identity.owner.association.offer.inspect, and accept only terms you were told to expect.',
   'The association takes effect when this call succeeds and lets this credential use every owner view the terms list. The owner can narrow or revoke it at any time.',
-  'An offer lasts ten minutes. A wrong termsDigest leaves the offer pending. Any other refusal ends it, and the owner offers again.',
-  'Repeating the same call after it succeeded returns the same association, so after a lost response repeat it unchanged.',
+  'An offer lasts ten minutes. A refusal names its reason and says whether it is retryable.',
+  'clock-uncertain is the one retryable refusal: it changed nothing and the offer still waits.',
+  'terms-digest-mismatch leaves the offer waiting: read it again with inspect before accepting.',
+  'Every other refusal is final for this offer, and the owner offers again.',
+  'Repeating the same call after it succeeded returns the same association while it is active, so after a lost response, which is retryable, repeat it unchanged.',
 ].join(' ');
 
 type NextStep = z.infer<typeof NextStepSchema>;
@@ -1349,6 +1360,7 @@ const runQuery = async (
 
 type Lost = z.infer<ReturnType<typeof keyedLostSchema>>;
 type UnkeyedLost = z.infer<typeof UnkeyedLostSchema>;
+type RepeatableLost = z.infer<typeof RepeatableLostSchema>;
 type Unavailable = z.infer<typeof UnavailableSchema>;
 
 const unavailableOperation = (
@@ -1379,6 +1391,12 @@ const answeredAfterHandler = (
 const unkeyedResponseLost: UnkeyedLost = {
   outcome: 'lost',
   error: { code: 'response_lost', retryable: false },
+  next: null,
+};
+
+const repeatableResponseLost: RepeatableLost = {
+  outcome: 'lost',
+  error: { code: 'response_lost', retryable: true },
   next: null,
 };
 
@@ -1485,6 +1503,7 @@ interface DurableContract {
 
 type Invocation =
   | { readonly kind: 'unkeyed'; readonly input: unknown }
+  | { readonly kind: 'repeatable'; readonly input: unknown }
   | {
       readonly kind: 'keyed';
       readonly input: unknown;
@@ -1514,7 +1533,8 @@ type OperationRun<Output> =
   | Failure
   | Unavailable
   | Lost
-  | UnkeyedLost;
+  | UnkeyedLost
+  | RepeatableLost;
 
 const runOperation = async <Output extends KindedOutput>(request: {
   readonly tool: ToolName;
@@ -1541,11 +1561,13 @@ const runOperation = async <Output extends KindedOutput>(request: {
   const lost =
     invocation.kind === 'unkeyed'
       ? unkeyedResponseLost
-      : responseLost({
-          requestId,
-          idempotencyKey: invocation.idempotencyKey,
-          check: invocation.lostCheck,
-        });
+      : invocation.kind === 'repeatable'
+        ? repeatableResponseLost
+        : responseLost({
+            requestId,
+            idempotencyKey: invocation.idempotencyKey,
+            check: invocation.lostCheck,
+          });
   const change = await sendChange(async () => {
     const result = await request.client.invoke({
       operation: description.contract,
@@ -2104,7 +2126,7 @@ export function createMCPServer(config: MCPServerConfig): McpServer {
           client,
           described,
           contract: ownerAssociationOfferAcceptContract,
-          invocation: () => ({ kind: 'unkeyed', input }),
+          invocation: () => ({ kind: 'repeatable', input }),
           next: () => null,
         }),
       );

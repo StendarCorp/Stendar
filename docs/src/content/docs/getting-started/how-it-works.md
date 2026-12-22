@@ -27,7 +27,7 @@ An AI client is the program you work in, such as Claude Code, Codex CLI, Cursor,
 
 ### The MCP server and its tools
 
-The AI client starts `stendar-mcp-stdio`, Stendar's server for the Model Context Protocol, or MCP. The server reads the agent credential and passes the agent's tool calls to the daemon. It registers nine tools. Every agent gets the same eight:
+The AI client starts `stendar-mcp-stdio`, Stendar's server for the Model Context Protocol, or MCP. The server reads the agent credential and passes the agent's tool calls to the daemon. It registers ten tools. Every agent gets the same nine:
 
 - `stendar_capabilities` reports which tools the agent can use now.
 - `stendar_query` reads records the agent may see, such as its own actions.

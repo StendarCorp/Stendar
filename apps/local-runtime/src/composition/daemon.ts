@@ -1816,6 +1816,7 @@ export const productionDaemon = (
         previewOffer: ownerAssociationOperation(ownerAssociations.previewOffer),
         createOffer: ownerAssociationOperation(ownerAssociations.createOffer),
         readOffer: ownerAssociationOperation(ownerAssociations.readOffer),
+        listOffers: ownerAssociationOperation(ownerAssociations.listOffers),
         withdrawOffer: ownerAssociationOperation(ownerAssociations.withdrawOffer),
         inspectOffer: ownerAssociationOperation(ownerAssociations.inspectOffer),
         acceptOffer: ownerAssociationOperation(ownerAssociations.acceptOffer),

@@ -1,4 +1,3 @@
-import { randomBytes } from 'node:crypto';
 import { parseJsonAnySpelling } from '../../contracts/canonical-json.js';
 import type { AuditRecordInput } from '../../audit/index.js';
 import type {
@@ -10,10 +9,12 @@ import type { TransactionContext } from '../../resources/index.js';
 import type { IdentityPersistenceAccess } from '../assembly.js';
 import type { HumanId } from '../index.js';
 import { confirmGrantInTransaction, OWNER_SELECTION_PRESENCE_MILLISECONDS } from './assembly.js';
+import { closePendingAssociationOffer } from './association-offers.js';
 import {
   AGENT_CREDENTIAL_KIND,
   CREDENTIAL_ASSOCIATION_EVENTS,
   CREDENTIAL_ASSOCIATION_FACT_ID,
+  auditId,
   type CredentialAssociation,
   type CredentialAssociationPosition,
   insertCredentialAssociation,
@@ -173,8 +174,6 @@ const viewOf = (
   };
 };
 
-export const auditId = () => `aud_${randomBytes(16).toString('hex')}`;
-
 const recordChange = (
   context: TransactionContext,
   input: {
@@ -265,6 +264,14 @@ export const createCredentialAssociation = (
     credentialRef: credential.id,
   });
   if (live !== null) return { kind: 'refused', reason: 'already-associated' };
+  closePendingAssociationOffer(context, {
+    access: input.access,
+    appendAudit: input.appendAudit,
+    credentialKind: AGENT_CREDENTIAL_KIND,
+    credentialRef: credential.id,
+    actorId: String(ownerId),
+    now: input.now,
+  });
   const association = insertCredentialAssociation(context, {
     access: input.access,
     principalId: ownerId,

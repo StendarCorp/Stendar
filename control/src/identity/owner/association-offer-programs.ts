@@ -16,8 +16,9 @@ import {
   ASSOCIATION_OFFER_FACT_ID,
   ASSOCIATION_OFFER_LIFETIME_MILLISECONDS,
   acceptAssociationOffer,
-  endAssociationOffer,
+  endAssociationOfferWithAudit,
   insertAssociationOffer,
+  listPendingAssociationOffers,
   readAssociationOffer,
   readPendingAssociationOffer,
   type AssociationOffer,
@@ -27,7 +28,6 @@ import {
 } from './association-offers.js';
 import {
   CREDENTIAL_ASSOCIATION_PRESENCE_MILLISECONDS,
-  auditId,
   millisecondsOf,
   readAssociatedCredential,
   type AssociatedCredential,
@@ -38,7 +38,9 @@ import {
   AGENT_CREDENTIAL_KIND,
   CREDENTIAL_ASSOCIATION_EVENTS,
   CREDENTIAL_ASSOCIATION_FACT_ID,
+  auditId,
   insertCredentialAssociation,
+  readCredentialAssociation,
   readLiveCredentialAssociation,
 } from './credential-associations.js';
 
@@ -188,33 +190,6 @@ const proposeTerms = (
 const offerExpired = (offer: AssociationOffer, now: TrustedNow): boolean =>
   millisecondsOf(offer.offerExpiresAt) <= now.milliseconds;
 
-const recordOfferEnded = (
-  context: TransactionContext,
-  input: {
-    readonly appendAudit: AppendAudit;
-    readonly offer: AssociationOffer;
-    readonly actorId: string;
-    readonly recordedAt: string;
-    readonly reason: string;
-  },
-) => {
-  input.appendAudit(context, {
-    id: auditId(),
-    recordedAt: input.recordedAt,
-    scope: 'default',
-    eventType: ASSOCIATION_OFFER_EVENTS.ended,
-    actorId: input.actorId,
-    subjectCredentialIds: [input.offer.credentialRef],
-    evidence: {
-      fact: ASSOCIATION_OFFER_FACT_ID,
-      offerId: input.offer.id,
-      credentialId: input.offer.credentialRef,
-      state: input.offer.state,
-      reason: input.reason,
-    },
-  });
-};
-
 const end = (
   context: TransactionContext,
   input: {
@@ -226,22 +201,8 @@ const end = (
     readonly now: TrustedNow;
     readonly reason: string;
   },
-): AssociationOffer => {
-  const ended = endAssociationOffer(context, {
-    access: input.access,
-    offer: input.offer,
-    ending: input.ending,
-    resolvedAt: input.now.recordedAt,
-  });
-  recordOfferEnded(context, {
-    appendAudit: input.appendAudit,
-    offer: ended,
-    actorId: input.actorId,
-    recordedAt: input.now.recordedAt,
-    reason: input.reason,
-  });
-  return ended;
-};
+): AssociationOffer =>
+  endAssociationOfferWithAudit(context, { ...input, recordedAt: input.now.recordedAt });
 
 const termsOfOffer = (offer: AssociationOffer): UnrestrictedAssociationTerms =>
   UnrestrictedAssociationTermsSchema.parse(parseCanonicalJson(offer.termsJson));
@@ -403,6 +364,36 @@ export const readOwnerAssociationOffer = (
     : { kind: 'found', offer: offerView(offer, input.now) };
 };
 
+export const ASSOCIATION_OFFER_LIST_MAXIMUM = 100;
+
+export const listOwnerAssociationOffers = (
+  context: TransactionContext,
+  input: {
+    readonly access: IdentityPersistenceAccess;
+    readonly grant: OperationGrantEvidence;
+    readonly now: TrustedNow;
+    readonly credentialId?: string;
+  },
+): { readonly offers: readonly AssociationOfferView[]; readonly more: boolean } => {
+  const ownerId = confirmGrantInTransaction(context, {
+    access: input.access,
+    grant: input.grant,
+  }).ownerId;
+  const waiting = listPendingAssociationOffers(context, {
+    access: input.access,
+    principalId: String(ownerId),
+    ...(input.credentialId === undefined ? {} : { credentialRef: input.credentialId }),
+    limit: ASSOCIATION_OFFER_LIST_MAXIMUM + 1,
+  });
+  return {
+    offers: waiting
+      .slice(0, ASSOCIATION_OFFER_LIST_MAXIMUM)
+      .filter((offer) => !offerExpired(offer, input.now))
+      .map((offer) => offerView(offer, input.now)),
+    more: waiting.length > ASSOCIATION_OFFER_LIST_MAXIMUM,
+  };
+};
+
 export const withdrawAssociationOffer = (
   context: TransactionContext,
   input: {
@@ -454,15 +445,18 @@ export const inspectOfferForCredential = (
   return offer === null || offerExpired(offer, input.now) ? null : offerView(offer, input.now);
 };
 
-export type AssociationOfferAcceptRefusal =
-  | 'unknown'
-  | 'not-pending'
-  | 'expired'
-  | 'terms-digest-mismatch'
-  | 'terms-changed'
-  | 'credential-ended'
-  | 'owner-changed'
-  | 'already-associated';
+export const ASSOCIATION_OFFER_ACCEPT_REFUSALS = [
+  'unknown',
+  'not-pending',
+  'expired',
+  'terms-digest-mismatch',
+  'terms-changed',
+  'credential-ended',
+  'owner-changed',
+  'credential-associated',
+  'association-ended',
+] as const;
+export type AssociationOfferAcceptRefusal = (typeof ASSOCIATION_OFFER_ACCEPT_REFUSALS)[number];
 
 export const acceptOfferForCredential = (
   context: TransactionContext,
@@ -496,11 +490,20 @@ export const acceptOfferForCredential = (
     offer.associationId !== null &&
     offer.termsDigest === input.termsDigest
   ) {
-    return {
-      kind: 'accepted',
-      offer: offerView(offer, input.now),
+    const association = readCredentialAssociation(context, {
+      access: input.access,
       associationId: offer.associationId,
-    };
+    });
+    return association === null ||
+      association.revokedAt !== null ||
+      (association.expiresAt !== null &&
+        millisecondsOf(association.expiresAt) <= input.now.milliseconds)
+      ? { kind: 'refused', reason: 'association-ended' }
+      : {
+          kind: 'accepted',
+          offer: offerView(offer, input.now),
+          associationId: offer.associationId,
+        };
   }
   if (offer.state !== 'pending') return { kind: 'refused', reason: 'not-pending' };
   const agentId = input.principal.principalId;
@@ -559,7 +562,7 @@ export const acceptOfferForCredential = (
       credentialRef: credential.id,
     }) !== null
   ) {
-    return voidOffer('void', 'already-associated');
+    return voidOffer('void', 'credential-associated');
   }
   const association = insertCredentialAssociation(context, {
     access: input.access,

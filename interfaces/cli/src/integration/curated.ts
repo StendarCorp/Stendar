@@ -2831,8 +2831,17 @@ const outcomeCheck = (command: CuratedCommand): LostAnswerAdvice | undefined => 
     case 'owner-associations-add':
     case 'owner-associations-restrict':
     case 'owner-associations-revoke':
-    case 'owner-associations-offer':
       return checkState(['stendar', 'owner', 'associations', 'list']);
+    case 'owner-associations-offer':
+      return checkState([
+        'stendar',
+        'owner',
+        'associations',
+        'offers',
+        'list',
+        '--credential',
+        command.credentialId,
+      ]);
     case 'owner-associations-offer-withdraw':
       return checkState([
         'stendar',
@@ -2870,6 +2879,7 @@ const outcomeCheck = (command: CuratedCommand): LostAnswerAdvice | undefined => 
     case 'approval-settings-show':
     case 'card-cap-show':
     case 'owner-associations-list':
+    case 'owner-associations-offers-list':
     case 'owner-associations-offer-show':
     case 'recovery-codes-show':
     case 'audit-read':

@@ -91,7 +91,7 @@ The secret that proves you are the human who decides. Commands that read your ac
 
 ## MCP
 
-The Model Context Protocol, which AI clients use to call tools. Stendar's MCP server, `stendar-mcp-stdio`, registers nine tools: eight that the agent calls and one that only the approval card calls. See [Connect an AI client](/guides/mcp/).
+The Model Context Protocol, which AI clients use to call tools. Stendar's MCP server, `stendar-mcp-stdio`, registers ten tools: nine that the agent calls and one that only the approval card calls. See [Connect an AI client](/guides/mcp/).
 
 ## Notional
 

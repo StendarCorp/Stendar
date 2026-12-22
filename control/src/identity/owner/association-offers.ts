@@ -1,9 +1,10 @@
 import { randomBytes } from 'node:crypto';
+import type { AuditRecordInput } from '../../audit/index.js';
 import { sqlList } from '../../contracts/persistence-checks.js';
 import type { TransactionContext } from '../../resources/index.js';
 import type { IdentityPersistenceAccess } from '../assembly.js';
 import type { HumanId } from '../index.js';
-import { CREDENTIAL_ASSOCIATION_TABLE } from './credential-associations.js';
+import { CREDENTIAL_ASSOCIATION_TABLE, auditId } from './credential-associations.js';
 
 export const ASSOCIATION_OFFER_FACT_ID = 'identity.owner-association-offers' as const;
 export const ASSOCIATION_OFFER_TABLE = 'stendar_identity_owner_association_offers';
@@ -104,6 +105,23 @@ export const ASSOCIATION_OFFER_PERSISTENCE_DEFINITIONS = [
     `${table}_kept`,
     `CREATE TRIGGER IF NOT EXISTS ${table}_kept BEFORE DELETE ON ${table} BEGIN SELECT RAISE(ABORT, 'association offers are kept'); END`,
   ),
+  definition(
+    `${table}_ends_before_association`,
+    `CREATE TRIGGER IF NOT EXISTS ${table}_ends_before_association BEFORE INSERT ON ${CREDENTIAL_ASSOCIATION_TABLE} WHEN EXISTS (SELECT 1 FROM ${table} o WHERE ${[
+      "o.state = 'pending'",
+      'o.credential_kind = NEW.credential_kind',
+      'o.credential_ref = NEW.credential_ref',
+      `NOT (${[
+        "NEW.access = 'unrestricted'",
+        'NEW.principal_id = o.principal_id',
+        'NEW.expires_at IS o.expires_at',
+        'NEW.decision_operation_id = o.decision_operation_id',
+        'NEW.decision_input_digest = o.decision_input_digest',
+      ].join(' AND ')})`,
+    ].join(
+      ' AND ',
+    )}) BEGIN SELECT RAISE(ABORT, 'a pending association offer ends before its credential is associated another way'); END`,
+  ),
 ] as const;
 
 export interface AssociationOffer {
@@ -200,6 +218,29 @@ export const readPendingAssociationOffer = (
   )[0];
   return row === undefined ? null : offerOf(row);
 };
+
+export const listPendingAssociationOffers = (
+  context: TransactionContext,
+  input: {
+    readonly access: IdentityPersistenceAccess;
+    readonly principalId: string;
+    readonly credentialRef?: string;
+    readonly limit: number;
+  },
+): readonly AssociationOffer[] =>
+  input.access
+    .queryRows(
+      context,
+      `SELECT ${columns} FROM ${table} WHERE principal_id = ? AND state = 'pending'${
+        input.credentialRef === undefined ? '' : ' AND credential_ref = ?'
+      } ORDER BY created_at DESC, id DESC LIMIT ?`,
+      [
+        input.principalId,
+        ...(input.credentialRef === undefined ? [] : [input.credentialRef]),
+        input.limit,
+      ],
+    )
+    .map(offerOf);
 
 export const insertAssociationOffer = (
   context: TransactionContext,
@@ -301,3 +342,65 @@ export const acceptAssociationOffer = (
     resolvedAt: input.resolvedAt,
     associationId: input.associationId,
   });
+
+type AppendAudit = (context: TransactionContext, record: AuditRecordInput) => void;
+
+export const endAssociationOfferWithAudit = (
+  context: TransactionContext,
+  input: {
+    readonly access: IdentityPersistenceAccess;
+    readonly appendAudit: AppendAudit;
+    readonly offer: AssociationOffer;
+    readonly ending: AssociationOfferEnding;
+    readonly actorId: string;
+    readonly recordedAt: string;
+    readonly reason: string;
+  },
+): AssociationOffer => {
+  const ended = endAssociationOffer(context, {
+    access: input.access,
+    offer: input.offer,
+    ending: input.ending,
+    resolvedAt: input.recordedAt,
+  });
+  input.appendAudit(context, {
+    id: auditId(),
+    recordedAt: input.recordedAt,
+    scope: 'default',
+    eventType: ASSOCIATION_OFFER_EVENTS.ended,
+    actorId: input.actorId,
+    subjectCredentialIds: [ended.credentialRef],
+    evidence: {
+      fact: ASSOCIATION_OFFER_FACT_ID,
+      offerId: ended.id,
+      credentialId: ended.credentialRef,
+      state: ended.state,
+      reason: input.reason,
+    },
+  });
+  return ended;
+};
+
+export const closePendingAssociationOffer = (
+  context: TransactionContext,
+  input: {
+    readonly access: IdentityPersistenceAccess;
+    readonly appendAudit: AppendAudit;
+    readonly credentialKind: string;
+    readonly credentialRef: string;
+    readonly actorId: string;
+    readonly now: { readonly milliseconds: number; readonly recordedAt: string };
+  },
+): AssociationOffer | null => {
+  const pending = readPendingAssociationOffer(context, input);
+  if (pending === null) return null;
+  return endAssociationOfferWithAudit(context, {
+    access: input.access,
+    appendAudit: input.appendAudit,
+    offer: pending,
+    ending: Date.parse(pending.offerExpiresAt) <= input.now.milliseconds ? 'expired' : 'void',
+    actorId: input.actorId,
+    recordedAt: input.now.recordedAt,
+    reason: 'credential-associated',
+  });
+};

@@ -20,7 +20,10 @@ import {
 } from '../../contracts/operation-contract.js';
 import { signedCursors } from '../../contracts/signed-cursor.js';
 import {
+  ASSOCIATION_OFFER_ACCEPT_REFUSALS,
+  ASSOCIATION_OFFER_LIST_MAXIMUM,
   UnrestrictedAssociationTermsSchema,
+  type AssociationOfferAcceptRefusal,
   type AssociationOfferView,
   type UnrestrictedAssociationTerms,
 } from './association-offer-programs.js';
@@ -40,6 +43,7 @@ export const OWNER_ASSOCIATION_REVOKE_OPERATION = 'identity.owner.association.re
 export const OWNER_ASSOCIATION_OFFER_PREVIEW_OPERATION = 'identity.owner.association.offer.preview';
 export const OWNER_ASSOCIATION_OFFER_CREATE_OPERATION = 'identity.owner.association.offer.create';
 export const OWNER_ASSOCIATION_OFFER_READ_OPERATION = 'identity.owner.association.offer.read';
+export const OWNER_ASSOCIATION_OFFERS_LIST_OPERATION = 'identity.owner.association.offers.list';
 export const OWNER_ASSOCIATION_OFFER_WITHDRAW_OPERATION =
   'identity.owner.association.offer.withdraw';
 export const OWNER_ASSOCIATION_OFFER_INSPECT_OPERATION = 'identity.owner.association.offer.inspect';
@@ -321,6 +325,27 @@ export const ownerAssociationOfferReadContract = contractFor({
   outcomes: { found: 'succeeded', rejected: 'refused' },
 });
 
+export const ownerAssociationOffersListContract = contractFor({
+  operationId: OWNER_ASSOCIATION_OFFERS_LIST_OPERATION,
+  description:
+    "List the owner's association offers that still wait for the agent credential to accept them, newest first, optionally for one credential",
+  input: z.object({ credentialId: z.string().regex(CREDENTIAL_ID_PATTERN).optional() }).strict(),
+  output: z.discriminatedUnion('kind', [
+    z
+      .object({
+        kind: z.literal('listed'),
+        offers: z.array(AssociationOfferViewSchema).max(ASSOCIATION_OFFER_LIST_MAXIMUM),
+        more: z.boolean(),
+      })
+      .strict(),
+    rejectedOutput,
+  ]),
+  stateEffect: 'read',
+  authorityEffect: { kind: 'neither' },
+  access: accessFor('identity.owner.association.offers.listed', true, 'none'),
+  outcomes: { listed: 'succeeded', rejected: 'refused' },
+});
+
 export const ownerAssociationOfferWithdrawContract = contractFor({
   operationId: OWNER_ASSOCIATION_OFFER_WITHDRAW_OPERATION,
   description: 'Withdraw a pending association offer before the credential accepts it',
@@ -365,7 +390,13 @@ export const ownerAssociationOfferAcceptContract = contractFor({
         expiresAt: timestamp.nullable(),
       })
       .strict(),
-    rejectedOutput,
+    z
+      .object({
+        kind: z.literal('rejected'),
+        reason: z.enum([...ASSOCIATION_OFFER_ACCEPT_REFUSALS, 'clock-uncertain']),
+        retryable: z.boolean(),
+      })
+      .strict(),
   ]),
   stateEffect: 'mutation',
   authorityEffect: { kind: 'uses' },
@@ -445,6 +476,17 @@ export interface OwnerAssociationDependencies {
   }) => Promise<
     { readonly kind: 'found'; readonly offer: AssociationOfferView } | Refused | ClockUncertain
   >;
+  readonly listOffers: (input: {
+    readonly grant: OperationGrantEvidence;
+    readonly credentialId?: string;
+  }) => Promise<
+    | {
+        readonly kind: 'listed';
+        readonly offers: readonly AssociationOfferView[];
+        readonly more: boolean;
+      }
+    | ClockUncertain
+  >;
   readonly withdrawOffer: (input: {
     readonly grant: OperationGrantEvidence;
     readonly offerId: string;
@@ -466,7 +508,7 @@ export interface OwnerAssociationDependencies {
         readonly offer: AssociationOfferView;
         readonly associationId: string;
       }
-    | Refused
+    | { readonly kind: 'refused'; readonly reason: AssociationOfferAcceptRefusal }
     | ClockUncertain
   >;
 }
@@ -631,6 +673,17 @@ export const createOwnerAssociationOperations = (dependencies: OwnerAssociationD
       },
     }),
     defineOperation({
+      contract: ownerAssociationOffersListContract,
+      handler: async (input, context, grant) => {
+        memberSession(context);
+        const listed = await dependencies.listOffers({
+          ...(input.credentialId === undefined ? {} : { credentialId: input.credentialId }),
+          grant: requireGrantEvidence(grant),
+        });
+        return listed.kind === 'listed' ? listed : rejectedFor(listed);
+      },
+    }),
+    defineOperation({
       contract: ownerAssociationOfferWithdrawContract,
       handler: async (input, context, grant) => {
         memberSession(context);
@@ -665,7 +718,9 @@ export const createOwnerAssociationOperations = (dependencies: OwnerAssociationD
               associationId: accepted.associationId,
               expiresAt: accepted.offer.terms.expiresAt,
             } as const)
-          : rejectedFor(accepted);
+          : accepted.kind === 'clock-uncertain'
+            ? ({ kind: 'rejected', reason: 'clock-uncertain', retryable: true } as const)
+            : ({ kind: 'rejected', reason: accepted.reason, retryable: false } as const);
       },
     }),
   ];
@@ -679,6 +734,7 @@ export const ownerAssociationOperationScopeSources = [
   ownerAssociationOfferPreviewContract,
   ownerAssociationOfferCreateContract,
   ownerAssociationOfferReadContract,
+  ownerAssociationOffersListContract,
   ownerAssociationOfferWithdrawContract,
   ownerAssociationOfferInspectContract,
   ownerAssociationOfferAcceptContract,

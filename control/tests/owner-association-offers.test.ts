@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
+import { matching } from '../../tests/matchers.js';
 import { appendAuditRecord, makeAuditPersistence } from '@stendar/control/audit/assembly';
 import {
   HumanSessionPrincipalContextSchema,
@@ -8,6 +9,7 @@ import {
   acceptOfferForCredential,
   createAssociationOffer,
   inspectOfferForCredential,
+  listOwnerAssociationOffers,
   previewAssociationOffer,
   readOwnerAssociationOffer,
   withdrawAssociationOffer,
@@ -15,8 +17,10 @@ import {
 import { ASSOCIATION_OFFER_PERSISTENCE_DEFINITIONS } from '@stendar/control/identity/owner/association-offers';
 import { OwnerGrantWithdrawn } from '@stendar/control/identity/owner/assembly';
 import {
+  createCredentialAssociation,
   resolveOwnerRepresentation,
   restrictCredentialAssociation,
+  revokeOwnerCredentialAssociation,
 } from '@stendar/control/identity/owner/credential-association-programs';
 import { CREDENTIAL_ASSOCIATION_PERSISTENCE_DEFINITIONS } from '@stendar/control/identity/owner/credential-associations';
 import {
@@ -66,7 +70,11 @@ const grantFor = (operationId: string, principal = ownerSession()) => ({
   inputDigest: 'b'.repeat(64),
 });
 
-const agentPrincipal = (credentialId: string, revocationVersion = 1) =>
+const agentPrincipal = (
+  credentialId: string,
+  revocationVersion = 1,
+  scopes: readonly string[] = ['action:read', 'audit:read'],
+) =>
   NonHumanCredentialPrincipalContextSchema.parse({
     kind: 'non-human-credential',
     principalId: `principal-${credentialId}`,
@@ -75,7 +83,7 @@ const agentPrincipal = (credentialId: string, revocationVersion = 1) =>
     expiresAt: iso(financialStart + 60 * day),
     revocationVersion,
     workspaceId: 'default',
-    scopes: ['action:read', 'audit:read'],
+    scopes,
   });
 
 const seedCredential = (
@@ -301,7 +309,7 @@ describe('owner association offers', () => {
     });
   });
 
-  it("lets the accepted credential use the owner's view for any operation within its own scopes, and nothing beyond them", async () => {
+  it("lets the accepted credential use the owner's view only where both its stored scopes and the scopes it presents cover the operation", async () => {
     await withOffers(async (harness) => {
       await seedCredential(harness, 'cred-agent');
       const pending = await offered(harness, 'cred-agent');
@@ -310,23 +318,258 @@ describe('owner association offers', () => {
         termsDigest: pending.termsDigest,
       });
       if (accepted.kind !== 'accepted') throw new Error('expected an association');
-      const representing = (requiredScopes: readonly string[]) =>
+      const representing = (
+        requiredScopes: readonly string[],
+        presented: readonly string[] = ['action:read', 'audit:read'],
+      ) =>
         harness.write((context) =>
           resolveOwnerRepresentation(context, {
             access: harness.access,
             appendAudit: appendAuditFor(harness),
             now: at(financialStart + 2 * minute),
-            principal: agentPrincipal('cred-agent'),
+            principal: agentPrincipal('cred-agent', 1, presented),
             operationId: 'audit.read',
             requiredScopes,
             ownerId: String(enrolledHuman),
           }),
         );
+      const uses = async () =>
+        (await offerAudits(harness)).filter(
+          (row) => row.event_type === 'identity.owner.association.used',
+        ).length;
       expect(await representing(['audit:read'])).toMatchObject({
         kind: 'owner-association',
         associationId: accepted.associationId,
       });
-      expect(await representing(['books:read'])).toBeNull();
+      expect(await uses()).toBe(1);
+      expect(
+        await representing(['books:read'], ['action:read', 'audit:read', 'books:read']),
+      ).toBeNull();
+      expect(await representing(['audit:read'], ['action:read'])).toBeNull();
+      await harness.execute(
+        'UPDATE stendar_identity_credentials SET scopes_json = ? WHERE id = ?',
+        [JSON.stringify(['action:read']), 'cred-agent'],
+      );
+      expect(await representing(['audit:read'])).toBeNull();
+      expect(await representing(['action:read'])).toMatchObject({ kind: 'owner-association' });
+      expect(await uses()).toBe(2);
+    });
+  });
+
+  it('keeps a revoked or expired association inactive: no representation, no repeated acceptance, no new association and no new audit', async () => {
+    await withOffers(async (harness) => {
+      await seedCredential(harness, 'cred-revoked');
+      await seedCredential(harness, 'cred-lapsed');
+      const revoked = await offered(harness, 'cred-revoked');
+      const revokedAcceptance = await accept(harness, {
+        offerId: revoked.offerId,
+        termsDigest: revoked.termsDigest,
+        principal: agentPrincipal('cred-revoked'),
+      });
+      if (revokedAcceptance.kind !== 'accepted') throw new Error('expected an association');
+      const ended = await harness.write((context) =>
+        revokeOwnerCredentialAssociation(context, {
+          access: harness.access,
+          grant: grantFor('identity.owner.association.revoke'),
+          appendAudit: appendAuditFor(harness),
+          now: at(financialStart + 2 * minute),
+          associationId: revokedAcceptance.associationId,
+          expectedVersion: 1,
+          ownerViewOperations: ownerView,
+        }),
+      );
+      expect(ended).toMatchObject({ kind: 'revoked' });
+      const previewed = await preview(harness, 'cred-lapsed', iso(financialStart + 3 * minute));
+      if (previewed.kind !== 'previewed') throw new Error('expected terms');
+      const lapsed = await offer(harness, {
+        credentialId: 'cred-lapsed',
+        termsDigest: previewed.termsDigest,
+        expiresAt: iso(financialStart + 3 * minute),
+      });
+      if (lapsed.kind !== 'offered') throw new Error('expected an offer');
+      const lapsedAcceptance = await accept(harness, {
+        offerId: lapsed.offer.offerId,
+        termsDigest: lapsed.offer.termsDigest,
+        principal: agentPrincipal('cred-lapsed'),
+      });
+      expect(lapsedAcceptance.kind).toBe('accepted');
+      const associationsBefore = await harness.query(
+        'SELECT * FROM stendar_identity_credential_associations ORDER BY id',
+      );
+      const auditsBefore = await harness.query('SELECT id FROM stendar_audit_records');
+      const later = at(financialStart + 4 * minute);
+      for (const [credentialId, pendingOffer] of [
+        ['cred-revoked', revoked],
+        ['cred-lapsed', lapsed.offer],
+      ] as const) {
+        expect(
+          await accept(harness, {
+            offerId: pendingOffer.offerId,
+            termsDigest: pendingOffer.termsDigest,
+            principal: agentPrincipal(credentialId),
+            when: later,
+          }),
+        ).toEqual({ kind: 'refused', reason: 'association-ended' });
+        expect(
+          await harness.write((context) =>
+            resolveOwnerRepresentation(context, {
+              access: harness.access,
+              appendAudit: appendAuditFor(harness),
+              now: later,
+              principal: agentPrincipal(credentialId),
+              operationId: 'audit.read',
+              requiredScopes: ['audit:read'],
+              ownerId: String(enrolledHuman),
+            }),
+          ),
+        ).toBeNull();
+      }
+      expect(
+        await harness.query('SELECT * FROM stendar_identity_credential_associations ORDER BY id'),
+      ).toEqual(associationsBefore);
+      expect(await harness.query('SELECT id FROM stendar_audit_records')).toEqual(auditsBefore);
+    });
+  });
+
+  it('ends a waiting offer when the owner links the same credential with a limited association, and the offer stays ended after that association is revoked', async () => {
+    await withOffers(async (harness) => {
+      await seedCredential(harness, 'cred-agent');
+      const pending = await offered(harness, 'cred-agent');
+      const limited = await harness.write((context) =>
+        createCredentialAssociation(context, {
+          access: harness.access,
+          grant: grantFor('identity.owner.association.create'),
+          appendAudit: appendAuditFor(harness),
+          now: at(financialStart + minute),
+          credentialId: 'cred-agent',
+          scopes: ['audit:read'],
+          expiresAt: iso(financialStart + day),
+          ownerViewOperations: ownerView,
+        }),
+      );
+      if (limited.kind !== 'created') throw new Error('expected a limited association');
+      expect(await offerState(harness, pending.offerId)).toBe('void');
+      const audits = await offerAudits(harness);
+      expect(audits.map((row) => [row.event_type, row.actor_id])).toEqual([
+        ['identity.owner.association.offer.created', String(enrolledHuman)],
+        ['identity.owner.association.offer.ended', String(enrolledHuman)],
+        ['identity.owner.association.created', String(enrolledHuman)],
+      ]);
+      expect(JSON.parse(String(audits[1]?.evidence_json))).toMatchObject({
+        offerId: pending.offerId,
+        state: 'void',
+        reason: 'credential-associated',
+      });
+      await harness.write((context) =>
+        revokeOwnerCredentialAssociation(context, {
+          access: harness.access,
+          grant: grantFor('identity.owner.association.revoke'),
+          appendAudit: appendAuditFor(harness),
+          now: at(financialStart + 2 * minute),
+          associationId: limited.association.associationId,
+          expectedVersion: 1,
+          ownerViewOperations: ownerView,
+        }),
+      );
+      const auditsBefore = await harness.query('SELECT id FROM stendar_audit_records');
+      expect(
+        await accept(harness, {
+          offerId: pending.offerId,
+          termsDigest: pending.termsDigest,
+          when: at(financialStart + 3 * minute),
+        }),
+      ).toEqual({ kind: 'refused', reason: 'not-pending' });
+      expect(await offerState(harness, pending.offerId)).toBe('void');
+      expect(
+        await harness.query(
+          'SELECT access, revoked_at IS NOT NULL AS ended FROM stendar_identity_credential_associations',
+        ),
+      ).toEqual([{ access: 'limited', ended: 1 }]);
+      expect(await harness.query('SELECT id FROM stendar_audit_records')).toEqual(auditsBefore);
+      await expect(
+        harness.execute(
+          "UPDATE stendar_identity_owner_association_offers SET state = 'pending', resolved_at = NULL WHERE id = ?",
+          [pending.offerId],
+        ),
+      ).rejects.toThrow();
+    });
+  });
+
+  it('refuses in storage any association for a credential while an offer to it waits, other than the one that offer makes', async () => {
+    await withOffers(async (harness) => {
+      await seedCredential(harness, 'cred-agent');
+      const pending = await offered(harness, 'cred-agent');
+      await expect(
+        harness.execute(
+          "INSERT INTO stendar_identity_credential_associations (id, principal_id, credential_kind, credential_ref, access, scopes_json, expires_at, created_at, decision_operation_id, decision_input_digest, version, updated_at, revoked_at) VALUES (?, ?, 'agent-credential', 'cred-agent', 'limited', ?, ?, ?, 'identity.owner.association.create', ?, 1, ?, NULL)",
+          [
+            `cra_${'1'.repeat(32)}`,
+            String(enrolledHuman),
+            JSON.stringify(['audit:read']),
+            iso(financialStart + day),
+            iso(financialStart + minute),
+            'b'.repeat(64),
+            iso(financialStart + minute),
+          ],
+        ),
+      ).rejects.toThrow();
+      expect(await offerState(harness, pending.offerId)).toBe('pending');
+      expect(
+        await accept(harness, { offerId: pending.offerId, termsDigest: pending.termsDigest }),
+      ).toMatchObject({ kind: 'accepted' });
+    });
+  });
+
+  it("lists only the owner's offers that still wait, so a lost offer can be found and withdrawn", async () => {
+    await withOffers(async (harness) => {
+      await seedCredential(harness, 'cred-agent');
+      await seedCredential(harness, 'cred-other');
+      const first = await offered(harness, 'cred-agent');
+      const second = await offered(harness, 'cred-other');
+      const listed = (credentialId?: string, when = now) =>
+        harness.write((context) =>
+          listOwnerAssociationOffers(context, {
+            access: harness.access,
+            grant: grantFor('identity.owner.association.offers.list'),
+            now: when,
+            ...(credentialId === undefined ? {} : { credentialId }),
+          }),
+        );
+      expect((await listed()).offers.map((entry) => entry.offerId).sort()).toEqual(
+        [first.offerId, second.offerId].sort(),
+      );
+      expect((await listed('cred-other')).offers.map((entry) => entry.offerId)).toEqual([
+        second.offerId,
+      ]);
+      await harness.write((context) =>
+        withdrawAssociationOffer(context, {
+          access: harness.access,
+          grant: grantFor('identity.owner.association.offer.withdraw'),
+          appendAudit: appendAuditFor(harness),
+          now,
+          offerId: first.offerId,
+        }),
+      );
+      expect(await listed()).toEqual({
+        offers: [matching.objectContaining({ offerId: second.offerId, state: 'pending' })],
+        more: false,
+      });
+      expect(await listed(undefined, at(financialStart + 10 * minute))).toEqual({
+        offers: [],
+        more: false,
+      });
+      await expect(
+        harness.write((context) =>
+          listOwnerAssociationOffers(context, {
+            access: harness.access,
+            grant: grantFor(
+              'identity.owner.association.offers.list',
+              ownerSession(financialStart - minute, 'human-not-the-owner'),
+            ),
+            now,
+          }),
+        ),
+      ).rejects.toBeInstanceOf(OwnerGrantWithdrawn);
     });
   });
 
@@ -594,6 +837,7 @@ describe('owner association offers', () => {
       previewOffer: unused,
       createOffer: unused,
       readOffer: unused,
+      listOffers: unused,
       withdrawOffer: unused,
       inspectOffer: () => Promise.resolve({ kind: 'inspected', offer: null }),
       acceptOffer: () => Promise.resolve({ kind: 'refused', reason: 'unknown' }),

@@ -762,4 +762,9 @@ export const FROZEN_MIGRATION_UNITS: readonly FrozenMigrationUnit[] = [
     factId: 'identity.owner-association-offers',
     definitionChecksum: '84d4ca094673f4c6b6402d865c2ecaddf80a2d80cd0e3eb38b47e71a2daa0320',
   },
+  {
+    unitId: 'production-composition-128',
+    factId: 'identity.owner-association-offers',
+    definitionChecksum: 'f74f3e57a69f89a0564e7695837b282dec06e9c54c8243b9073dcda845b3425c',
+  },
 ];

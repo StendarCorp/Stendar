@@ -80,6 +80,7 @@ const ownerAndLaterUnits = [
 ] as const;
 
 const ownerSchemaObjects = [
+  ['TRIGGER', 'stendar_identity_owner_association_offers_ends_before_association'],
   ['TRIGGER', 'stendar_identity_owner_association_offers_kept'],
   ['TRIGGER', 'stendar_identity_owner_association_offers_settles_once'],
   ['TRIGGER', 'stendar_identity_owner_association_offers_pending_insert'],

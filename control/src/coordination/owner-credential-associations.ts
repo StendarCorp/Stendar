@@ -13,6 +13,7 @@ import {
   acceptOfferForCredential,
   createAssociationOffer,
   inspectOfferForCredential,
+  listOwnerAssociationOffers,
   previewAssociationOffer,
   readOwnerAssociationOffer,
   withdrawAssociationOffer,
@@ -236,6 +237,14 @@ export const makeOwnerCredentialAssociations = (dependencies: Dependencies) => {
       inTrustedWrite(dependencies, (context, now) =>
         readOwnerAssociationOffer(context, { ...input, access, now }),
       ),
+    listOffers: (input: {
+      readonly grant: OperationGrantEvidence;
+      readonly credentialId?: string;
+    }) =>
+      inTrustedWrite(dependencies, (context, now) => ({
+        kind: 'listed' as const,
+        ...listOwnerAssociationOffers(context, { ...input, access, now }),
+      })),
     withdrawOffer: (input: { readonly grant: OperationGrantEvidence; readonly offerId: string }) =>
       inTrustedWrite(dependencies, (context, now, appendAudit) =>
         withdrawAssociationOffer(context, { ...input, access, appendAudit, now }),

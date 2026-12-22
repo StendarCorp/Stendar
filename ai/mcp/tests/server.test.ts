@@ -2863,10 +2863,41 @@ describe('stendar_owner_association_accept', () => {
     expect(invocations[0]?.idempotencyKey).toBeUndefined();
   });
 
-  it('reports a refused acceptance as refused and records nothing else', async () => {
-    const ready = invokedOperation('identity.owner.association.offer.accept', () =>
-      normalized({ kind: 'rejected', reason: 'terms-digest-mismatch' }),
-    );
+  it.each([
+    ['a final refusal', { kind: 'rejected', reason: 'credential-associated', retryable: false }],
+    [
+      'a terms digest that differs',
+      { kind: 'rejected', reason: 'terms-digest-mismatch', retryable: false },
+    ],
+    ['uncertain trusted time', { kind: 'rejected', reason: 'clock-uncertain', retryable: true }],
+  ] as const)(
+    'reports %s as refused, with whether repeating the same call can succeed, and records nothing else',
+    async (_case, refusal) => {
+      const ready = invokedOperation('identity.owner.association.offer.accept', () =>
+        normalized(refusal),
+      );
+      const { client } = await connect(ready.config);
+
+      const result = await client.callTool({
+        name: 'stendar_owner_association_accept',
+        arguments: OFFER_ACCEPT_INPUT,
+      });
+
+      expect(result.structuredContent).toEqual({
+        tool: 'stendar_owner_association_accept',
+        operation: 'identity.owner.association.offer.accept',
+        outcome: 'refused',
+        result: refusal,
+        next: null,
+      });
+      expect(invocationsOf(ready.daemon.requests)).toHaveLength(1);
+    },
+  );
+
+  it('reports a lost answer as retryable, matching the guidance to repeat the same call, and never retries itself', async () => {
+    const ready = invokedOperation('identity.owner.association.offer.accept', () => {
+      throw lostAfterWrite();
+    });
     const { client } = await connect(ready.config);
 
     const result = await client.callTool({
@@ -2874,13 +2905,23 @@ describe('stendar_owner_association_accept', () => {
       arguments: OFFER_ACCEPT_INPUT,
     });
 
-    expect(result.structuredContent).toMatchObject({
+    expect(result.isError).toBe(true);
+    expect(result.structuredContent).toEqual({
       tool: 'stendar_owner_association_accept',
-      outcome: 'refused',
-      result: { kind: 'rejected', reason: 'terms-digest-mismatch' },
+      operation: 'identity.owner.association.offer.accept',
+      outcome: 'lost',
+      error: { code: 'response_lost', retryable: true },
       next: null,
     });
     expect(invocationsOf(ready.daemon.requests)).toHaveLength(1);
+    const listed = await client.listTools();
+    const description = listed.tools.find(
+      (tool) => tool.name === 'stendar_owner_association_accept',
+    )?.description;
+    expect(description).toContain('after a lost response, which is retryable, repeat it unchanged');
+    expect(description).toContain(
+      'clock-uncertain is the one retryable refusal: it changed nothing and the offer still waits.',
+    );
   });
 });
 

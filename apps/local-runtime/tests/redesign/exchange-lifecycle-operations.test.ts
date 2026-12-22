@@ -206,6 +206,7 @@ const M2_OPERATION_IDS = [
   'identity.owner.association.offer.create',
   'identity.owner.association.offer.preview',
   'identity.owner.association.offer.read',
+  'identity.owner.association.offers.list',
   'identity.owner.association.offer.withdraw',
   'identity.owner.association.restrict',
   'identity.owner.association.revoke',

@@ -332,6 +332,7 @@ const loginCommands: readonly LoginCommand[] = [
     '--association',
     'cra_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
   ]),
+  enrolled(['owner', 'associations', 'offers', 'list']),
   enrolled(['owner', 'associations', 'offers', 'show'], () => [
     '--offer',
     'cao_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',

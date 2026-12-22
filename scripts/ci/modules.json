@@ -288,6 +288,12 @@
           "registeredByModuleId": "local-runtime-composition"
         },
         {
+          "namespace": "identity.owner.association.offers.list",
+          "sourcePath": "control/src/identity/owner/operations.ts",
+          "targetInterface": "control/src/identity/index.ts",
+          "registeredByModuleId": "local-runtime-composition"
+        },
+        {
           "namespace": "identity.owner.association.offer.withdraw",
           "sourcePath": "control/src/identity/owner/operations.ts",
           "targetInterface": "control/src/identity/index.ts",
