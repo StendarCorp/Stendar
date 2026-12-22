@@ -19,6 +19,7 @@ export const PRODUCED_ERROR_NAMES = [
   'BooksReadInputError',
   'BooksStoredFactError',
   'CallRecordNotRegularFile',
+  'CallerAuthorityRaised',
   'CapabilityControlsStoredFactError',
   'CapabilityControlsWorkspaceMismatchError',
   'CipherFailure',
