@@ -4,6 +4,7 @@ import path from 'node:path';
 import { Readable, Writable } from 'node:stream';
 import { afterEach, describe, expect, it } from 'vitest';
 import cliPackage from '../package.json' with { type: 'json' };
+import { recordedDaemonRun } from '../src/integration/daemon-launch.js';
 import type { HostFacts } from '../src/integration/host-platform.js';
 import { runIntegrationArgv, type SecretInputStream } from '../src/integration/index.js';
 import { matching } from '../../../tests/matchers.js';
@@ -404,6 +405,12 @@ const expectUnknownEverywhere = (
   }
 };
 
+const failingLookup = {
+  processStartTime: () => {
+    throw Object.assign(new Error('the process entry could not be read'), { code: 'EACCES' });
+  },
+};
+
 describe('the run state when the liveness check cannot tell', () => {
   const answers = [
     {
@@ -513,6 +520,93 @@ describe('the run state when the start time of the recorded process cannot be re
       `the process table could not show whether daemon process ${String(process.pid)} from the run record still runs`,
     );
     expect(told.passphraseReads).toEqual([]);
+  });
+});
+
+describe('the run state when looking up the recorded process fails', () => {
+  it('is unknown with the reason to stendar daemon status, stendar doctor and stendar daemon unlock, and unlock asks for no passphrase', async () => {
+    const installed = installation();
+    writeRecord(installed.recordPath, {
+      boot: { kind: 'known', id: recordedBoot },
+      end: { kind: 'started' },
+    });
+
+    const told = await everyRunStateCommand({ env: installed.env, host: host(failingLookup) });
+
+    expectUnknownEverywhere(told, 'the process entry could not be read (EACCES)');
+    expect(told.passphraseReads).toEqual([]);
+  });
+
+  it('does not matter to a daemon that answers', async () => {
+    const installed = installation();
+    writeRecord(installed.recordPath, {
+      boot: { kind: 'known', id: recordedBoot },
+      end: { kind: 'started' },
+    });
+
+    const report = recordedDaemonRun(installed, { kind: 'responding' }, host(failingLookup)).report;
+
+    expect(report).toEqual({ runState: 'running', bootIdentity: 'known' });
+  });
+});
+
+describe('the run state after a failed start whose process may still exist', () => {
+  it.each([
+    {
+      process: 'cannot be told apart from an exit',
+      lookup: () => undefined,
+      detail: `the process table could not show whether daemon process ${String(process.pid)} from the run record still runs`,
+    },
+    {
+      process: 'still runs',
+      lookup: () => recordedTicks,
+      detail: `daemon process ${String(process.pid)} from the last failed start has not exited`,
+    },
+  ])('is unknown, with no advice to start, when that process $process', async (expected) => {
+    const installed = installation();
+    writeRecord(installed.recordPath, {
+      boot: { kind: 'known', id: recordedBoot },
+      end: { kind: 'failed_to_start', reason: 'unlock_passphrase_rejected' },
+      pid: process.pid,
+    });
+
+    const told = await everyRunStateCommand({
+      env: installed.env,
+      host: host({ processStartTime: expected.lookup }),
+    });
+
+    expectUnknownEverywhere(told, expected.detail);
+    expect(told.passphraseReads).toEqual([]);
+  });
+});
+
+describe('a recorded process that runs while the liveness check cannot tell', () => {
+  it('is not_responding with the reason, and stendar doctor advises no restart', async () => {
+    const installed = installation();
+    await writeTrust(installed.configDirectory, await tlsIdentity());
+    writeRecord(installed.recordPath, {
+      boot: { kind: 'known', id: recordedBoot },
+      end: { kind: 'started' },
+    });
+    const listener = await listenOnSocket(installed.socketPath, 'closes');
+
+    try {
+      const { status, doctor } = await everyRunStateCommand({
+        env: installed.env,
+        host: host({ processStartTime: () => recordedTicks }),
+      });
+
+      expect(status.result).toEqual({
+        kind: 'daemon-status',
+        runState: 'not_responding',
+        runStateDetail: matching.stringMatching(/^the daemon socket gave no answer: \S/u),
+        bootIdentity: 'known',
+      });
+      expect(doctor.err).toContain('run_state liveness_inconclusive: ');
+      expect(doctor.err).not.toMatch(/stendar daemon (?:start|stop)/u);
+    } finally {
+      await listener.close();
+    }
   });
 });
 

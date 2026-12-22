@@ -2469,6 +2469,25 @@ describe('stendar_capabilities runtime_unreachable run state', () => {
   );
 });
 
+describe('stendar_capabilities when the recorded process cannot be looked up', () => {
+  it('still answers, with an unknown run state that names stendar doctor', async () => {
+    const ready = readyServer({
+      connect: refusingConnector(),
+      host: hostFacts({
+        processStartTime: () => {
+          throw socketError('EACCES');
+        },
+      }),
+    });
+    writeRunRecord(ready.world.state, { end: { kind: 'started' } });
+    const { client } = await connect(ready.config);
+
+    const result = await callCapabilities(client);
+
+    expect(result.structuredContent).toEqual(blocked(RUN_STATE_UNKNOWN, DOCTOR));
+  });
+});
+
 describe('stendar_capabilities runtime_unreachable under WSL', () => {
   it.each([
     { runState: 'never_started', arrange: () => undefined },

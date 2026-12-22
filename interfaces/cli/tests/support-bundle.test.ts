@@ -24,6 +24,7 @@ import {
   daemonLogPath,
   previousCallRecordPath,
   previousDaemonLogPath,
+  writeDaemonRunRecord,
 } from '@stendar/client-protocol/installation';
 import {
   agentRemoteTokenDigest,
@@ -574,6 +575,49 @@ describe('stendar support-bundle keeps secrets out', () => {
 });
 
 describe('stendar support-bundle without the daemon parts', () => {
+  it.each([
+    {
+      process: 'may still run but cannot be read',
+      processStartTime: () => undefined,
+      cause: 'run_state_unknown',
+      reason: 'daemon_state_unknown',
+    },
+    {
+      process: 'still runs',
+      processStartTime: () => '100',
+      cause: 'not_responding',
+      reason: 'daemon_not_answering',
+    },
+  ])(
+    'explains the missing audit event types with the run state that its doctor report shows, when nothing listens and the recorded process $process',
+    async ({ processStartTime, cause, reason }) => {
+      const installed = installation();
+      writeDaemonRunRecord(installed.state, {
+        version: 'daemon-process.v1',
+        boot: { kind: 'unknown' },
+        pid: process.pid,
+        startTimeTicks: '100',
+        startedAt: '2026-11-22T10:00:00.000Z',
+        end: { kind: 'started' },
+      });
+
+      const result = await bundleWith({
+        env: installed.env,
+        file: installed.bundle,
+        login: answering({}),
+        daemonAnswers: false,
+        host: { ...host, processStartTime },
+      });
+
+      const bundle = bundleOf(installed.bundle);
+      expect(bundle.audit).toEqual({ kind: 'not_read', reason });
+      expect(bundle.doctor).toMatchObject({
+        parts: matching.arrayContaining([matching.objectContaining({ cause })]),
+      });
+      expect(result.err).not.toContain('not running');
+    },
+  );
+
   it('says it could not tell whether the daemon runs, never that it is not running, when the liveness check is inconclusive', async () => {
     const installed = installation();
 

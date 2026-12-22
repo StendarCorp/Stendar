@@ -21,6 +21,7 @@ import { ClientProtocolError } from '../src/index.js';
 import {
   connectInstallation,
   createInstallationTrustRecordReader,
+  nothingAcceptsAtUserSocket,
   custodyRecordPath,
   daemonRunRecordByteLimit,
   daemonStartupFailureByteLimit,
@@ -719,6 +720,40 @@ describe('daemon run state', () => {
     expect(stateOf(recordedProcessRuns, true)).toBe('locked');
     expect(stateOf(recordedProcessRuns, false)).toBe('not_responding');
     expect(stateOf(recordedProcessGone, true)).toBe('exited_unexpectedly');
+  });
+});
+
+describe('the extra connect that tells a silent socket from an absent one', () => {
+  it('reaches a user socket and learns that something accepts there', async () => {
+    const socketPath = path.join(await temporaryDirectory(), 'runtime.sock');
+    const observed = await countingSocket(socketPath);
+
+    const absent = await nothingAcceptsAtUserSocket({
+      socketPath,
+      signal: AbortSignal.timeout(5_000),
+    });
+
+    expect(absent).toBe(false);
+    await expect.poll(() => observed.connections).toBe(1);
+  });
+
+  it('answers only for a user socket', async () => {
+    const socketPath = path.join(await temporaryDirectory(), 'runtime.sock');
+    const observed = await countingSocket(socketPath);
+
+    const absent = await nothingAcceptsAtUserSocket({
+      socketPath,
+      signal: AbortSignal.timeout(5_000),
+      systemSocketPath: socketPath,
+    });
+    await new Promise<void>((resolve) => {
+      connect(socketPath)
+        .once('close', () => resolve())
+        .resume();
+    });
+
+    expect(absent).toBe(false);
+    expect(observed.connections).toBe(1);
   });
 });
 
