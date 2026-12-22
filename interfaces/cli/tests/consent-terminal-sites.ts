@@ -13,6 +13,9 @@ const routeChoice = 'Route otherwise unmatched approvals to this human? [global/
 const recoveryChoice = 'Create recovery codes? [create/decline] ';
 const attendanceChoice = '[watched/unattended] (Enter for unattended) ';
 const settlementChoice = 'Settlement asset for USD markets (USD, USDC, or detect) [detect]: ';
+const offerAssociation = 'Offer this association to the agent? Type yes to continue: ';
+const noExpiry =
+  'This association never ends by itself. It lasts until you revoke it. Type no expiry to allow it: ';
 
 export type Size = TerminalSize;
 
@@ -188,6 +191,25 @@ export const consentTerminalSites: readonly ConsentSiteCase[] = [
     consented: ['authority.proposal-decision.approve'],
     shortTerminal: { rows: 4, columns: 80 },
     echoTerminal: { rows: 7, columns: 46 },
+  },
+  {
+    site: 'owner-association-offer',
+    row: 'A19',
+    answers: [{ after: offerAssociation, type: 'yes\r' }],
+    consented: ['identity.owner.association.offer.create'],
+    shortTerminal: { rows: 4, columns: 80 },
+    echoTerminal: { rows: 8, columns: 46 },
+  },
+  {
+    site: 'owner-association-no-expiry',
+    row: 'A19',
+    answers: [
+      { after: noExpiry, type: 'no expiry\r' },
+      { after: offerAssociation, type: 'yes\r' },
+    ],
+    consented: ['identity.owner.association.offer.create'],
+    shortTerminal: { rows: 2, columns: 40 },
+    echoTerminal: { rows: 8, columns: 46 },
   },
   {
     site: 'proposal-review',
