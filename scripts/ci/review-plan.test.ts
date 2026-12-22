@@ -479,6 +479,7 @@ describe('review plan', { timeout: 30_000 }, () => {
       'tests/browser-test-group.ts',
       'tests/closed-network-preload.ts',
       'tests/closed-network.ts',
+      'tests/gitleaks-fixture.ts',
       'tests/isolated-home.ts',
       'tests/matchers.ts',
       'tests/pinned-tool.ts',

@@ -1,7 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import {
   copyFileSync,
-  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -17,9 +16,9 @@ import { fileURLToPath } from 'node:url';
 
 import { Schema } from 'effect';
 import { assert, describe, expect, it } from 'vitest';
+import { gitleaksRelease, run } from '../../tests/gitleaks-fixture.ts';
 import { isolatedChildEnvironment } from '../../tests/isolated-home.ts';
 import { pinnedTool } from '../../tests/pinned-tool.ts';
-import { gitleaksRelease, run } from './gitleaks-release-fixture.ts';
 
 const PRE_COMMIT_HOOK = fileURLToPath(new URL('../../.githooks/pre-commit', import.meta.url));
 const REPO_ROOT = fileURLToPath(new URL('../../', import.meta.url));
@@ -221,9 +220,6 @@ describe('gitleaks pre-commit first run', () => {
       mkdirSync(repository);
       mkdirSync(hookTmp);
       const release = await gitleaksRelease({ program: readFileSync(pinnedTool('gitleaks')) });
-      cpSync(join(REPO_ROOT, 'scripts', 'security'), join(repository, 'scripts', 'security'), {
-        recursive: true,
-      });
       release.useIn(repository);
       copyFileSync(join(REPO_ROOT, '.gitleaks.toml'), join(repository, '.gitleaks.toml'));
       symlinkSync(join(REPO_ROOT, 'node_modules'), join(repository, 'node_modules'));
