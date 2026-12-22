@@ -593,34 +593,29 @@ const retainedPathInProgramFiles = (
 const programFilesOf = (layout: ReleaseLayout): string =>
   `the program files in ${layout.current} and ${layout.releases}`;
 
-type RetainedData =
-  | { readonly kind: 'refused'; readonly path: string; readonly message: string }
-  | { readonly kind: 'outside-program'; readonly secretFile: string };
-
-const locateRetainedData = (
-  layout: ReleaseLayout,
-  installation: LocatedInstallation,
-  env: NodeJS.ProcessEnv,
-  command: ReleaseCommand,
-): RetainedData => {
-  const directory = retainedPathInProgramFiles(layout, retainedDirectoriesOf(installation));
-  if (directory !== undefined) {
-    return {
-      kind: 'refused',
-      path: directory,
-      message: `Stendar keeps state or config in ${directory}, which lies inside or is reached through ${programFilesOf(layout)}. Move that directory out of the program files and set a path that does not pass through them, then run stendar ${posixWord(command)} again.`,
-    };
-  }
-  const secretFile = encryptedCustodyFilePath({
+const secretFilePathOf = (installation: LocatedInstallation, env: NodeJS.ProcessEnv): string =>
+  encryptedCustodyFilePath({
     env,
     configDirectory: installation.configDirectory,
     realStateDirectory: walkOf(installation.stateDirectory).realLocation,
   });
-  if (retainedPathInProgramFiles(layout, [secretFile]) === undefined) {
-    return { kind: 'outside-program', secretFile };
+
+const retainedDataRefusal = (
+  layout: ReleaseLayout,
+  installation: LocatedInstallation,
+  env: NodeJS.ProcessEnv,
+  command: ReleaseCommand,
+): { readonly path: string; readonly message: string } | undefined => {
+  const directory = retainedPathInProgramFiles(layout, retainedDirectoriesOf(installation));
+  if (directory !== undefined) {
+    return {
+      path: directory,
+      message: `Stendar keeps state or config in ${directory}, which lies inside or is reached through ${programFilesOf(layout)}. Move that directory out of the program files and set a path that does not pass through them, then run stendar ${posixWord(command)} again.`,
+    };
   }
+  const secretFile = retainedPathInProgramFiles(layout, [secretFilePathOf(installation, env)]);
+  if (secretFile === undefined) return undefined;
   return {
-    kind: 'refused',
     path: secretFile,
     message: `Stendar keeps the encrypted secret file at ${secretFile}, which lies inside or is reached through ${programFilesOf(layout)}. Move that file out of the program files and set ${encryptedCustodyFileVariable} to a path that does not pass through them, then run stendar ${posixWord(command)} again.`,
   };
@@ -977,79 +972,31 @@ const movedBack = (runtime: IntegrationRuntime, done: readonly SetAsideMove[]): 
   for (const { directory, from, to } of [...done].reverse()) {
     try {
       renameSync(to, from);
-      runtime.stderr.write(`Moved the old ${directory} back from ${to} to ${from}.\n`);
+      runtime.stderr.write(
+        `Moved the old ${directory} back from ${posixWord(to)} to ${posixWord(from)}.\n`,
+      );
     } catch (cause) {
       runtime.stderr.write(
-        `Stendar could not move the old ${directory} back from ${to} to ${from} (${errnoCodeOf(cause) ?? 'an error with no code'}). Move it back yourself before you run stendar install again.\n`,
+        `Stendar could not move the old ${directory} back from ${posixWord(to)} to ${posixWord(from)} (${errnoCodeOf(cause) ?? 'an error with no code'}). Move it back yourself before you run stendar install again.\n`,
       );
     }
   }
 };
 
-interface FileOnDisk {
-  readonly path: string;
-  readonly info: Stats;
-}
-
-const realFileOnDisk = (file: string): FileOnDisk | undefined => {
-  try {
-    const real = realpathSync.native(file);
-    const info = lstatSync(real);
-    return info.isFile() ? { path: real, info } : undefined;
-  } catch (cause) {
-    if (missingOnDisk(cause)) return undefined;
-    throw cause;
-  }
-};
-
-const isFileAt = (file: FileOnDisk, location: string): boolean => {
-  try {
-    return sameEntry(lstatSync(location), file.info);
-  } catch {
-    return false;
-  }
-};
-
-const placesAfterMoves = (file: FileOnDisk, moves: readonly SetAsideMove[]): readonly string[] =>
-  moves.flatMap(({ from, to }) => {
-    const realParent = realpathSync.native(path.dirname(from));
-    const realFrom = path.join(realParent, path.basename(from));
-    return isWithin(file.path, realFrom)
-      ? [path.join(realParent, path.basename(to), path.relative(realFrom, file.path))]
-      : [];
-  });
-
-const setAsideNote = (
-  env: NodeJS.ProcessEnv,
-  oldSecretFile: FileOnDisk | undefined,
-  places: readonly string[],
-): string => {
-  const held =
-    oldSecretFile !== undefined && places.some((place) => isFileAt(oldSecretFile, place));
-  return [
-    `The old directories hold ${held ? 'the encrypted secret file and ' : ''}the agent credential files.`,
-    ...(oldSecretFile === undefined || held
-      ? []
-      : [
-          `The settings named the file at ${oldSecretFile.path} as the encrypted secret file.`,
-          isFileAt(oldSecretFile, oldSecretFile.path)
-            ? 'It is still there. Keep it.'
-            : 'Stendar no longer finds that file there, so look for it before you delete anything.',
-        ]),
-    ...(env[encryptedCustodyFileVariable] === undefined
-      ? []
-      : [
-          `A secret file from an earlier install can stop setup. To avoid one, set ${encryptedCustodyFileVariable} to an absolute path where nothing exists before you run setup.`,
-        ]),
-    'When you no longer need the old files, revoke the old Coinbase API key at Coinbase and delete them.',
-  ].join(' ');
+const setAsideNote = (installation: LocatedInstallation, env: NodeJS.ProcessEnv): string => {
+  const secretFile = secretFilePathOf(installation, env);
+  const contents =
+    secretFile === secretFilePathOf(installation, {})
+      ? 'The old directories hold the agent credential files and any encrypted secret file.'
+      : `The old directories hold the agent credential files. Before the move, ${encryptedCustodyFileVariable} named ${posixWord(secretFile)} as the encrypted secret file. Keep that file. Before you run setup, set the variable to an absolute path where nothing exists.`;
+  return `${contents} When you no longer need the old files, revoke the old Coinbase API key at Coinbase and delete them.`;
 };
 
 const moveAside = async (
   runtime: IntegrationRuntime,
   change: ReleaseChange,
   present: readonly { readonly directory: SetAsideMove['directory']; readonly from: string }[],
-  noteFor: (moves: readonly SetAsideMove[]) => () => string,
+  note: string,
 ): Promise<SetAsideOutcome> => {
   change.requireOpen();
   const moves = present.map((entry) => ({ ...entry, to: freeSibling(entry.from) }));
@@ -1057,14 +1004,13 @@ const moveAside = async (
     ...moves.filter(({ directory }) => directory !== 'state'),
     ...moves.filter(({ directory }) => directory === 'state'),
   ];
-  const note = noteFor(moves);
   const done: SetAsideMove[] = [];
   const reportMove = (move: SetAsideMove): void => {
     done.push(move);
-    runtime.stderr.write(`Moved the old ${move.directory} from ${move.from} to ${move.to}.\n`);
-    if (done.length === moves.length) {
-      runtime.stderr.write(`${note()}\n`);
-    }
+    runtime.stderr.write(
+      `Moved the old ${move.directory} from ${posixWord(move.from)} to ${posixWord(move.to)}.\n`,
+    );
+    if (done.length === moves.length) runtime.stderr.write(`${note}\n`);
   };
   try {
     for (const move of stateLast) {
@@ -1249,8 +1195,8 @@ const installUnderLock = async (
     );
     return;
   }
-  const retainedData = locateRetainedData(layout, installation, runtime.env, 'install');
-  if (retainedData.kind === 'refused') {
+  const retainedData = retainedDataRefusal(layout, installation, runtime.env, 'install');
+  if (retainedData !== undefined) {
     refuse(
       runtime,
       { kind: 'install-refused', reason: 'data-inside-program', path: retainedData.path },
@@ -1283,11 +1229,12 @@ const installUnderLock = async (
         ? plannedSetAside({ runtime, change, layout, releaseRoot, installation })
         : { kind: 'present' as const, present: [] };
       if (moving.kind === 'refused') return moving;
-      const oldSecretFile = realFileOnDisk(retainedData.secretFile);
-      const moved = await moveAside(runtime, change, moving.present, (moves) => {
-        const places = oldSecretFile === undefined ? [] : placesAfterMoves(oldSecretFile, moves);
-        return () => setAsideNote(runtime.env, oldSecretFile, places);
-      });
+      const moved = await moveAside(
+        runtime,
+        change,
+        moving.present,
+        setAsideNote(installation, runtime.env),
+      );
       if (moved.kind === 'refused') return moved;
       mkdirSync(layout.releases, { recursive: true, mode: 0o755 });
       placeRelease(change, releaseRoot, target);
@@ -1405,8 +1352,8 @@ const uninstallUnderLock = async (
   layout: ReleaseLayout,
   installation: LocatedInstallation,
 ): Promise<void> => {
-  const retainedData = locateRetainedData(layout, installation, runtime.env, 'uninstall');
-  if (retainedData.kind === 'refused') {
+  const retainedData = retainedDataRefusal(layout, installation, runtime.env, 'uninstall');
+  if (retainedData !== undefined) {
     refuse(
       runtime,
       { kind: 'uninstall-refused', reason: 'data-inside-program', path: retainedData.path },
