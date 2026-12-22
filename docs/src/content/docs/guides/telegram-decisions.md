@@ -61,7 +61,7 @@ It shows the channel's state, decision mode, approval cap, last successful poll,
 
 An agent credential that holds `messaging:read` can run `stendar messaging status --credential <name>` without the login passphrase, as [Let the agent read status](/guides/agent-computer/#let-the-agent-read-status) describes.
 
-If the daemon answers `500 MALFORMED_RESPONSE` or `503 REQUEST_TIMEOUT` after it may have started the connect, the confirm or a decisions change, or the connection to the daemon is lost after Stendar sent it, the command prints `outcome-unknown` with that code or `CONNECTION_LOST`, exits `6`, and says the change may still complete. Check it with `stendar messaging status`. Do not run the command again while the change may still complete. When a token replace or a disconnect loses its answer and the stored channel does not show the change within 30 seconds, the command prints `replace-unconfirmed` or `disconnect-unconfirmed` instead, exits `6`, and names the same check.
+If the daemon answers `500 MALFORMED_RESPONSE`, `503 REQUEST_TIMEOUT` or `503 STORAGE_UNAVAILABLE` after it may have started the connect, the confirm or a decisions change, or the connection to the daemon is lost after Stendar sent it, the command prints `outcome-unknown` with that code or `CONNECTION_LOST`, exits `6`, and says the change may still complete. Check it with `stendar messaging status`. Do not run the command again while the change may still complete. When a token replace or a disconnect loses its answer and the stored channel does not show the change within 30 seconds, the command prints `replace-unconfirmed` or `disconnect-unconfirmed` instead, exits `6`, and names the same check.
 
 ## Choose a mode
 
