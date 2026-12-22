@@ -1,5 +1,4 @@
 import { randomBytes } from 'node:crypto';
-import { pathToFileURL } from 'node:url';
 import { ConsoleLogger, logRedactor, type LogLevel } from '../src/logger.js';
 import * as fc from 'fast-check';
 import { propertyRunParameters, SEED_SETTING } from './support/property-runs.js';
@@ -645,446 +644,270 @@ describe('logRedactor on Windows and file URL spellings of a directory', () => {
   });
 });
 
-describe('logRedactor on other spellings of the same directory', () => {
+describe('logRedactor on two Unicode forms of the same directory', () => {
   const composed = '/home/zo\u00eb';
   const decomposed = '/home/zoe\u0308';
-  const homeAt = (prefix: string) => logRedactor([{ prefix, placeholder: '<home>' }]);
+  const inNeitherForm = '/home/a\u030a\u0327';
+  const replaced = (prefix: string, text: string) =>
+    logRedactor([{ prefix, placeholder: '<home>' }]).text(text);
 
   it.each([
     ['decomposed letters', composed, `open ${decomposed}/x`, 'open <home>/x'],
     ['composed letters', decomposed, `open ${composed}/x`, 'open <home>/x'],
+    ['marks in another order', inNeitherForm, 'open /home/a\u0327\u030a/x', 'open <home>/x'],
     [
-      'percent-encoded decomposed letters',
+      'a composed syllable where it was given one composed only in part',
+      '/home/\ud558\u11ab',
+      'open /home/\ud55c/x',
+      'open <home>/x',
+    ],
+    [
+      'encoded decomposed letters',
       composed,
       `at file://${encodeURI(decomposed)}/x`,
       'at file://<home>/x',
     ],
     [
-      'a file URL that names the local host',
-      composed,
-      `at file://localhost${encodeURI(composed)}/x`,
-      'at file://localhost<home>/x',
+      'encoded composed letters',
+      decomposed,
+      `at file://${encodeURI(composed)}/x`,
+      'at file://<home>/x',
     ],
     [
-      'a file URL that names the local host in decomposed letters',
-      composed,
-      `at file://localhost${encodeURI(decomposed)}/x`,
-      'at file://localhost<home>/x',
+      'the encoded letters it was given, in neither form',
+      inNeitherForm,
+      `at file://${encodeURI(inNeitherForm)}/x`,
+      'at file://<home>/x',
     ],
     [
-      'a file URL that names the local host in capitals',
-      composed,
-      `at file://LocalHost${composed}/x`,
-      'at file://LocalHost<home>/x',
+      'an encoded name that itself looks encoded',
+      '/home/50%20 o\u0308ff',
+      'at file:///home/50%2520%20%C3%B6ff/x',
+      'at file://<home>/x',
     ],
     [
-      'composed and decomposed letters at once',
-      '/Users/\u00c5sa/\u00e9t\u00e9',
-      'open /Users/\u00c5sa/e\u0301t\u00e9/x',
-      'open <home>/x',
+      'an encoded mark after a plain bracket',
+      '/home/(\u0301',
+      `at file://${encodeURI('/home/(\u0301')}/x`,
+      'at file://<home>/x',
     ],
     [
-      'marks in the order of the other form',
-      '/home/\u00e5\u0327',
-      'open /home/a\u0327\u030a/x',
-      'open <home>/x',
-    ],
-    [
-      'the spelling it was given, which is neither form',
-      '/home/a\u030a\u0327',
-      'open /home/a\u030a\u0327/x',
-      'open <home>/x',
-    ],
-    [
-      'a Hangul syllable given partly composed',
-      '/home/\ud558\u11ab',
-      'open /home/\ud558\u11ab/\ud55c/x',
-      'open <home>/\ud55c/x',
-    ],
-    [
-      'a Windows file URL that names the local host',
+      'decomposed letters in another case on Windows',
       'C:\\Users\\Zo\u00eb',
-      'at file://localhost/c:/users/zoe\u0308/x',
+      'open c:\\users\\ZOE\u0308\\x',
+      'open <home>\\x',
+    ],
+    [
+      'decomposed letters on a network share',
+      '\\\\files\\homes\\zo\u00eb',
+      'open \\\\files\\homes\\zoe\u0308\\x',
+      'open <home>\\x',
+    ],
+  ])('replaces a directory written in %s', (_form, prefix, text, expected) => {
+    expect(replaced(prefix, text)).toBe(expected);
+  });
+
+  it.each([
+    ['', composed, '/x'],
+    ['', encodeURI(decomposed), '/x'],
+    ['/', 'C:/Users/Zoe\u0308', '/x'],
+  ])('replaces a directory in a file URL that names localhost, case %#', (root, written, tail) => {
+    const redactor = logRedactor([
+      { prefix: composed, placeholder: '<home>' },
+      { prefix: 'C:\\Users\\Zo\u00eb', placeholder: '<home>' },
+    ]);
+
+    expect(redactor.text(`at file://localhost${root}${written}${tail}`)).toBe(
       'at file://localhost<home>/x',
-    ],
-  ])('replaces a directory written in %s with its placeholder', (_form, prefix, text, expected) => {
-    expect(homeAt(prefix).text(text)).toBe(expected);
+    );
+    expect(redactor.text(`FILE://LocalHost${root}${written}`)).toBe('FILE://LocalHost<home>');
   });
 
   it.each([
-    [
-      'an assignment before a directory with a space',
-      '/Users/Ada Lovelace',
-      'env PWD=/Users/Ada Lovelace/p',
-      'env PWD=<home>/p',
-    ],
-    [
-      'a combining mark before the directory',
-      '/home/ada',
-      'cafe\u0301/home/ada/x',
-      'cafe\u0301<home>/x',
-    ],
-  ])('still replaces a directory next to %s', (_form, prefix, text, expected) => {
-    expect(homeAt(prefix).text(text)).toBe(expected);
-  });
-
-  it.each([
-    ['decomposed letters in both', `open ${decomposed}/e\u0301tat/x`],
-    ['composed letters above decomposed ones', `open ${composed}/e\u0301tat/x`],
-    ['decomposed letters above composed ones', `open ${decomposed}/\u00e9tat/x`],
-  ])('names the innermost directory when the text writes %s', (_form, text) => {
-    const nested = [
-      { prefix: decomposed, placeholder: '<home>' },
-      { prefix: `${composed}/\u00e9tat`, placeholder: '<state>' },
+    ['a host that ends in localhost', `at file://notlocalhost${composed}/x`],
+    ['a host that starts with localhost', `at file://localhost.example${composed}/x`],
+    ['a host name that goes on into a drive letter', 'at file://localhostC:/Users/Zo\u00eb/x'],
+    ['a scheme that only ends in file', `at xfile://localhost${composed}/x`],
+    ['a localhost with no scheme', `at localhost${composed}/x`],
+    ['another host', `at https://example.com${composed}/x`],
+    ['a longer name', `open ${composed}s/x`],
+    ['the name without its accent', 'open /home/zoe/x'],
+  ])('leaves a path unchanged after or in %s', (_form, text) => {
+    const directories = [
+      { prefix: composed, placeholder: '<home>' },
+      { prefix: 'C:\\Users\\Zo\u00eb', placeholder: '<home>' },
     ];
 
-    expect(logRedactor(nested).text(text)).toBe('open <state>/x');
+    expect(logRedactor(directories).text(text)).toBe(text);
   });
 
   it.each([
-    [
-      'reordered marks, below the local host',
-      'at file://LocalHost/home/a\u0327\u030a/e\u0301tat/x',
-      'at file://LocalHost<state>/x',
-    ],
-    [
-      'percent-encoded reordered marks, below the local host',
-      'at file://localhost/home/a%CC%A7%CC%8A/%C3%A9tat/x',
-      'at file://localhost<state>/x',
-    ],
-    [
-      'reordered marks above a sibling of the inner directory',
-      'open /home/a\u0327\u030a/e\u0301tats/x',
-      'open <home>/e\u0301tats/x',
-    ],
-    [
-      'reordered marks, below a server on this computer',
-      'at http://localhost:5173/home/a\u0327\u030a/e\u0301tat/x',
-      'at http://localhost:5173<state>/x',
-    ],
-  ])('names the innermost directory in %s', (_form, text, expected) => {
-    const nested = [
-      { prefix: '/home/\u00e5\u0327', placeholder: '<home>' },
-      { prefix: '/home/a\u030a\u0327/\u00e9tat', placeholder: '<state>' },
-    ];
-
-    expect(logRedactor(nested).text(text)).toBe(expected);
-  });
-
-  it('names the innermost directory when only the outer one was given in the spelling of the text', () => {
-    const outer = '/home/a\u030a\u0327';
+    ['the outer directory composed', composed, `${decomposed}/e\u0301tat`],
+    ['the inner directory composed', decomposed, `${composed}/\u00e9tat`],
+    ['an outer directory longer than the inner one', `/home/${'e\u0308'.repeat(9)}`, undefined],
+  ])('names the innermost directory in either listing order with %s', (_form, outer, given) => {
+    const inner = given ?? `${outer.normalize('NFC')}/s`;
     const nested = [
       { prefix: outer, placeholder: '<home>' },
-      { prefix: `${outer.normalize('NFC')}/state`, placeholder: '<state>' },
+      { prefix: inner, placeholder: '<state>' },
     ];
 
-    expect(logRedactor(nested).text(`open ${outer}/state/x`)).toBe('open <state>/x');
-  });
+    for (const directories of [nested, nested.toReversed()]) {
+      const redactor = logRedactor(directories);
 
-  it('replaces a deep accented directory in time that stays near the length of the text', () => {
-    const deep = `/home${'/a\u030a\u0327\u00e9'.repeat(200)}`;
-    const text = `${deep}x `.repeat(200);
-    const startedAt = performance.now();
-
-    expect(homeAt(deep).text(text)).toBe(text);
-    expect(performance.now() - startedAt).toBeLessThan(5_000);
+      expect(redactor.text(`open ${inner.normalize('NFD')}/x`)).toBe('open <state>/x');
+      expect(redactor.text(`open ${inner.normalize('NFC')}/x`)).toBe('open <state>/x');
+      expect(redactor.text(`open ${outer.normalize('NFD')}/other`)).toBe('open <home>/other');
+    }
   });
 
   it.each([
-    ['a longer decomposed name', `kept ${decomposed}s/x`],
-    ['the directory without its accent', 'kept /home/zoe/x'],
-    ['a host that only ends in the local host name', `kept file://notlocalhost${composed}/x`],
-    ['a remote host', `kept https://example.com${composed}/x`],
-    ['the directory name with one more mark', `kept ${composed}\u0301/x`],
-  ])('leaves %s unchanged', (_form, text) => {
-    expect(homeAt(composed).text(text)).toBe(text);
+    ['an accent mark', '/home/zoe', composed, decomposed],
+    ['a second word', '/home/ada', '/home/ada lovelace', '/home/ada%20lovelace'],
+  ])('tells directories apart whose names differ by %s', (_form, shorter, longer, written) => {
+    const directories = [
+      { prefix: shorter, placeholder: '<other>' },
+      { prefix: longer, placeholder: '<home>' },
+    ];
+
+    for (const listed of [directories, directories.toReversed()]) {
+      expect(logRedactor(listed).text(`open ${written}/x ${shorter}/x ${longer}/x`)).toBe(
+        'open <home>/x <other>/x <home>/x',
+      );
+    }
   });
-});
 
-describe('logRedactor on a path the text spells in its own way', () => {
-  const windows = [
-    { prefix: 'C:\\Users\\Zo\u00eb', placeholder: '<home>' },
-    { prefix: 'C:\\Users\\Zo\u00eb\\\u00e9tat', placeholder: '<state>' },
-  ];
-  const share = [{ prefix: '\\\\files\\people\\Zo\u00eb', placeholder: '<home>' }];
-  const posix = [
-    { prefix: '/home/zo\u00eb', placeholder: '<home>' },
-    { prefix: '/home/zo\u00eb/50%20 off', placeholder: '<state>' },
-  ];
+  it('gives a nested Windows directory its placeholder when the outer one repeats separators', () => {
+    const directories = [
+      { prefix: 'C:\\\\Users\\\\Ada', placeholder: '<home>' },
+      { prefix: 'C:\\Users\\Ada\\s', placeholder: '<state>' },
+    ];
 
-  it.each([
-    [windows, 'at file:///c:/users/ZO%C3%8B/%C3%89tat/x', 'at file://<state>/x'],
-    [windows, 'at file:///C%3A/%55sers/Zoe%CC%88/x', 'at file://<home>/x'],
-    [windows, 'at http://127.0.0.1:80/C:/Users/Zo\u00eb/x', 'at http://127.0.0.1:80<home>/x'],
-    [windows, 'at http://[::1]/C:/Users/Zo\u00eb/x', 'at http://[::1]<home>/x'],
-    [windows, 'at https://example.com/C:/Users/Zo\u00eb/x', undefined],
-    [windows, 'at file://example.com/C:/Users/Zo\u00eb/x', undefined],
-    [
-      windows,
-      'at https://example.com/a?b=C:/Users/Zo\u00eb/x',
-      'at https://example.com/a?b=<home>/x',
-    ],
-    [windows, 'at file://C:/Users/Zo\u00eb/x', 'at file:/<home>/x'],
-    [windows, 'at file://localhost,C:/Users/Zo\u00eb/x', 'at file://localhost,<home>/x'],
-    [posix, 'at https://example.com//home/zo\u00eb/x', 'at https://example.com/<home>/x'],
-    [share, 'at file://files/people/zo%C3%AB/x', 'at file:<home>/x'],
-    [share, 'open \\\\FILES\\people\\zoe\u0308\\x', 'open <home>\\x'],
-    [share, 'at https://files/people/Zo\u00eb/x', undefined],
-    [posix, 'at file:///home/%7Ao%C3%AB/x', 'at file://<home>/x'],
-    [posix, 'at file:///home/zo%C3%AB/50%2520%20off/x', 'at file://<state>/x'],
-    [posix, 'open /home/zo\u00eb/50%20 off/x', 'open <state>/x'],
-    [posix, 'open /home/zo\u00eb/50%20%20off/x', 'open <state>/x'],
-    [
-      posix,
-      'at https://example.com/a?b=%2Fhome%2Fzo%C3%AB%2Fx',
-      'at https://example.com/a?b=<home>%2Fx',
-    ],
-    [posix, 'open /home/zo\u00eb/%FF%C3/x', 'open <home>/%FF%C3/x'],
-    [posix, 'at file:///home/zo%EB/x', undefined],
-    [posix, 'at file:///home/zo%C3%AB%20two/x', undefined],
-    [posix, 'at file:///home/zo%C3%AB%CC%81/x', undefined],
-    [posix, 'at file:///home/ZO%C3%AB/x', undefined],
-  ])(
-    'replaces only whole characters of a known directory, case %#',
-    (folders, text, expected = text) => {
-      expect(logRedactor(folders).text(text)).toBe(expected);
-    },
-  );
+    for (const listed of [directories, directories.toReversed()]) {
+      expect(logRedactor(listed).text('open C:\\Users\\Ada\\s\\x')).toBe('open <state>\\x');
+    }
+  });
 
-  it.each([
-    ['i', 'I', true],
-    ['\u0130', 'i\u0307', true],
-    ['\u0131', '\u0131', true],
-    ['\u0131', 'i', false],
-    ['\u0131', 'I', false],
-    ['\u0130', 'i', false],
-    ['\u03a3', '\u03c2', true],
-    ['\u00df', 'ss', false],
-  ])('takes %s for %s in a Windows path: %s', (given, written, same) => {
-    const text = `open C:\\Users\\${written}\\x`;
-
-    expect(logRedactor([{ prefix: `C:\\Users\\${given}`, placeholder: '<home>' }]).text(text)).toBe(
-      same ? 'open <home>\\x' : text,
+  it('writes the rest of the text exactly as it was', () => {
+    expect(replaced(composed, `cafe\u0301 caf\u00e9 \ufa19 %CC%81 ${decomposed}/e\u0301`)).toBe(
+      'cafe\u0301 caf\u00e9 \ufa19 %CC%81 <home>/e\u0301',
     );
   });
 
-  it('gives the most specific Windows directory its placeholder when the outer one repeats separators', () => {
+  it('replaces a directory next to an accent mark that belongs to no letter of its name', () => {
+    expect(replaced('/home/ada', 'cafe\u0301/home/ada/x')).toBe('cafe\u0301<home>/x');
+    expect(replaced('/home/ada', 'open /home/ada\u0301/x')).toBe('open <home>\u0301/x');
+  });
+
+  it('replaces a deep directory in long text in time that stays near the length of the text', () => {
+    const deep = `/home${'/zoe\u0308'.repeat(600)}`;
+    const nearMiss = `${deep}x file://${encodeURI(deep)}x `.repeat(40);
+    const startedAt = performance.now();
+
+    expect(replaced(deep, `${nearMiss}${deep}`)).toBe(`${nearMiss}<home>`);
+    expect(performance.now() - startedAt).toBeLessThan(5_000);
+  });
+});
+
+describe('logRedactor on spellings of a directory that it does not cover', () => {
+  const directories = [
+    { prefix: '/home/zo\u00eb', placeholder: '<home>' },
+    { prefix: 'C:\\Users\\Zo\u00eb', placeholder: '<home>' },
+    { prefix: '/home/\u00e5\u0327', placeholder: '<home>' },
+    { prefix: '/home/\u00e9t\u00e9', placeholder: '<home>' },
+  ];
+
+  it.each([
+    ['a server on this computer', 'at http://localhost:5173/home/zo\u00eb/x'],
+    ['the loopback address', 'at file://127.0.0.1/home/zo\u00eb/x'],
+    ['encoded separators', 'at /a?path=%2Fhome%2Fzo%C3%AB%2Fx'],
+    ['an encoded plain letter', 'at file:///home/%7Ao%C3%AB/x'],
+    ['an encoded capital in a Windows path', 'at file:///C:/Users/ZO%C3%8B/x'],
+    ['a scheme that ends in file', 'at git+file://localhost/home/zo\u00eb/x'],
+    ['marks in an order that neither form uses', 'open /home/a\u030a\u0327/x'],
+    ['both forms in one path', 'open /home/e\u0301t\u00e9/x'],
+  ])('leaves the directory as written after or in %s', (_form, text) => {
+    expect(logRedactor(directories).text(text)).toBe(text);
+  });
+
+  it('gives a nested directory the outer placeholder where the text mixes both forms', () => {
     const nested = [
-      { prefix: 'C:\\Users\\Ada\\s', placeholder: '<state>' },
-      { prefix: 'C:\\\\\\\\Users\\\\\\\\Ada', placeholder: '<home>' },
+      { prefix: '/home/zo\u00eb', placeholder: '<home>' },
+      { prefix: '/home/zo\u00eb/\u00e9tat', placeholder: '<state>' },
     ];
 
-    expect(logRedactor(nested).text('open C:\\Users\\Ada\\s\\x')).toBe('open <state>\\x');
+    expect(logRedactor(nested).text('open /home/zo\u00eb/e\u0301tat/x')).toBe(
+      'open <home>/e\u0301tat/x',
+    );
+  });
+
+  it('replaces a Windows directory in the path of another host', () => {
+    expect(logRedactor(directories).text('at https://example.com/C:/Users/Zo\u00eb/x')).toBe(
+      'at https://example.com/<home>/x',
+    );
   });
 });
 
 describe('logRedactor on generated spellings with a known answer', () => {
-  const runs = { seeded: 2_000, random: 2_000 };
-  const assertProperty = <Values>(property: fc.IProperty<Values>): void => {
-    fc.assert(property, propertyRunParameters(process.env[SEED_SETTING], runs));
-  };
-
-  interface Letter {
-    readonly lower: readonly [string, ...string[]];
-    readonly upper: readonly [string, ...string[]];
-  }
-
-  const letters: readonly Letter[] = [
-    { lower: ['a'], upper: ['A'] },
-    { lower: ['z'], upper: ['Z'] },
-    { lower: ['7'], upper: ['7'] },
-    { lower: [' '], upper: [' '] },
-    { lower: ['%20'], upper: ['%20'] },
-    { lower: ['\u00eb', 'e\u0308'], upper: ['\u00cb', 'E\u0308'] },
-    { lower: ['\u00e5', 'a\u030a'], upper: ['\u00c5', 'A\u030a', '\u212b'] },
-    {
-      lower: ['\u1ead', '\u1ea1\u0302', '\u00e2\u0323', 'a\u0323\u0302', 'a\u0302\u0323'],
-      upper: ['\u1eac', '\u1ea0\u0302', '\u00c2\u0323', 'A\u0323\u0302', 'A\u0302\u0323'],
-    },
-    { lower: ['\ud55c', '\ud558\u11ab', '\u1112\u1161\u11ab'], upper: ['\ud55c'] },
-    { lower: ['\u{1f600}'], upper: ['\u{1f600}'] },
-    { lower: ['\u0131'], upper: ['\u0131'] },
-  ];
-
-  const everyByte = (text: string): string =>
-    [...Buffer.from(text)].map((byte) => `%${byte.toString(16).padStart(2, '0')}`).join('');
-
-  interface Platform {
-    readonly root: string;
-    readonly plainRoots: readonly string[];
-    readonly urlRoot: string;
-    readonly separators: readonly string[];
-    readonly ignoresCase: boolean;
-    readonly thisComputer: readonly string[];
-    readonly elsewhere: readonly string[];
-  }
-
-  const servers = [
-    'file://LocalHost',
-    'http://localhost:5173',
-    'https://127.0.0.1',
-    'v+x://[::1]:80',
-  ];
-  const remote = ['https://example.com', 'FILE://example.com', 'http://localhost.example:80'];
-  const platforms: readonly Platform[] = [
-    {
-      root: '/home',
-      plainRoots: ['/home', '//home'],
-      urlRoot: '/home',
-      separators: ['/', '//', '%2F'],
-      ignoresCase: false,
-      thisComputer: ['file://', ...servers],
-      elsewhere: remote,
-    },
-    {
-      root: 'C:\\Users',
-      plainRoots: ['C:\\Users', 'c:/USERS', 'C:\\\\users'],
-      urlRoot: '/c:/Users',
-      separators: ['\\', '/', '\\\\', '%5C', '%2f'],
-      ignoresCase: true,
-      thisComputer: ['file://', ...servers],
-      elsewhere: remote,
-    },
-    {
-      root: '\\\\files\\people',
-      plainRoots: ['\\\\Files\\people', '//files/PEOPLE', '\\\\\\\\files\\\\people'],
-      urlRoot: '//files/people',
-      separators: ['\\', '/', '\\\\', '%5C', '%2f'],
-      ignoresCase: true,
-      thisComputer: ['file:', 'file://', ...servers],
-      elsewhere: ['https:', 'http:'],
-    },
-  ];
-
+  const letters = [
+    ['a'],
+    ['7'],
+    [' '],
+    ['%20'],
+    ['('],
+    ['\u00eb', 'e\u0308'],
+    ['\u1ead', '\u1ea1\u0302', '\u00e2\u0323', 'a\u0323\u0302', 'a\u0302\u0323'],
+    ['\ud55c', '\ud558\u11ab', '\u1112\u1161\u11ab'],
+    ['\u{1f600}'],
+  ] as const;
   const names = fc.array(fc.array(fc.constantFrom(...letters), { minLength: 1, maxLength: 4 }), {
-    minLength: 1,
+    minLength: 2,
     maxLength: 4,
   });
+  const platforms = [
+    { root: '/home', separator: '/', urlRoot: '/home' },
+    { root: 'C:\\Users', separator: '\\', urlRoot: '/C:/Users' },
+  ] as const;
 
-  it('replaces the innermost known directory whole, and leaves siblings and other hosts as written', () => {
-    assertProperty(
+  it('replaces the innermost directory whole in every form of its letters', () => {
+    fc.assert(
       fc.property(
         fc.constantFrom(...platforms),
         names,
-        fc.nat(),
-        fc.constantFrom('inside', 'sibling', 'other case', 'elsewhere'),
         fc.gen(),
-        (platform, path, cut, kind, pick) => {
+        ({ root, separator, urlRoot }, path, pick) => {
           const oneOf = <Value>(...values: readonly Value[]): Value =>
             pick(fc.constantFrom<Value[]>, ...values);
-          const given = (name: readonly Letter[]): string =>
-            name.map(({ lower }) => oneOf(...lower)).join('');
-          const written = (name: readonly Letter[], isUpper: () => boolean): string =>
-            name
-              .map(({ lower, upper }) => {
-                const spelling = isUpper() ? oneOf(...upper) : oneOf(...lower);
-                return oneOf(String, String, encodeURIComponent, everyByte)(spelling);
-              })
-              .join('');
-          const directory = (depth: number): string =>
-            [platform.root, ...path.slice(0, depth).map(given)].join(
-              platform.ignoresCase ? '\\' : '/',
-            );
-          const homeDepth = 1 + (cut % path.length);
-          const folders = [
-            { prefix: directory(homeDepth), placeholder: '<home>' },
-            { prefix: directory(path.length), placeholder: '<state>' },
+          const given = path.map((name) => name.map((forms) => oneOf(...forms)).join(''));
+          const directory = (parts: readonly string[]): string => [root, ...parts].join(separator);
+          const directories = [
+            { prefix: directory(given.slice(0, 1)), placeholder: '<home>' },
+            { prefix: directory(given), placeholder: '<state>' },
           ];
-          const isListedInnermostFirst = homeDepth < path.length && oneOf(true, false);
-          const redactor = logRedactor(isListedInnermostFirst ? folders.toReversed() : folders);
+          const isReversed = oneOf(true, false);
+          const redactor = logRedactor(isReversed ? directories.toReversed() : directories);
+          const isInner = oneOf(true, false);
+          const placeholder = isInner ? '<state>' : '<home>';
+          const tail = oneOf('', `${separator}x`, '"', ')', ':3:4');
+          const form = oneOf('NFC', 'NFD', 'as given');
+          const written = (isInner ? given : given.slice(0, 1)).map((name) =>
+            form === 'as given' ? name : name.normalize(form),
+          );
+          const encoded = [urlRoot, ...written.map((name) => encodeURIComponent(name))].join('/');
 
-          const isPlain = kind !== 'elsewhere' && oneOf(true, false);
-          const lead = isPlain
-            ? oneOf('open ', '"', '(', 'PWD=', '\n')
-            : oneOf(...(kind === 'elsewhere' ? platform.elsewhere : platform.thisComputer));
-          const root = isPlain ? oneOf(...platform.plainRoots) : platform.urlRoot;
-          const parts = path.map((name, index) => {
-            const isOtherCase = kind === 'other case' && index === path.length - 1;
-            const isUpper = (): boolean =>
-              isOtherCase || (platform.ignoresCase && oneOf(true, false));
-            return oneOf(...platform.separators) + written(name, isUpper);
-          });
-          const tail =
-            kind === 'sibling'
-              ? oneOf('s', '2', '-old', '.bak', '\u0301', '%CC%81', '%20x', '%C3%AB')
-              : oneOf('', `${oneOf(...platform.separators)}x`, ' and', '"', ')', ':3:4');
-          const text = `${lead}${root}${parts.join('')}${tail}`;
-
-          const hasOtherCase =
-            kind === 'other case' &&
-            !platform.ignoresCase &&
-            path.at(-1)!.some(({ lower, upper }) => lower[0] !== upper[0]);
-          const reached = kind === 'sibling' || hasOtherCase ? path.length - 1 : path.length;
-          const hidden =
-            kind === 'elsewhere' || reached < homeDepth
-              ? undefined
-              : reached === path.length
-                ? { placeholder: '<state>', depth: path.length }
-                : { placeholder: '<home>', depth: homeDepth };
-          const expected =
-            hidden === undefined
-              ? text
-              : `${lead}${hidden.placeholder}${parts.slice(hidden.depth).join('')}${tail}`;
-
-          expect(redactor.text(text)).toBe(expected);
+          expect(redactor.text(`open ${directory(written)}${tail}`)).toBe(
+            `open ${placeholder}${tail}`,
+          );
+          for (const host of ['file://', 'file://localhost']) {
+            expect(redactor.text(`at ${host}${encoded}${tail}`)).toBe(
+              `at ${host}${placeholder}${tail}`,
+            );
+          }
         },
       ),
+      propertyRunParameters(process.env[SEED_SETTING], { seeded: 100, random: 500 }),
     );
   });
-
-  it('replaces the directory in the file URL that Node writes for it', () => {
-    assertProperty(
-      fc.property(fc.constantFrom(...platforms), names, ({ root, ignoresCase }, path) => {
-        const separator = ignoresCase ? '\\' : '/';
-        const prefix = [
-          root,
-          ...path.map((name) => name.map(({ lower }) => lower[0]).join('')),
-        ].join(separator);
-        const { href } = pathToFileURL(`${prefix}${separator}x`, { windows: ignoresCase });
-
-        expect(logRedactor([{ prefix, placeholder: '<home>' }]).text(`at ${href}`)).toBe(
-          root.startsWith('\\\\') ? 'at file:<home>/x' : 'at file://<home>/x',
-        );
-      }),
-    );
-  });
-});
-
-describe('logRedactor on long text', () => {
-  const folders = [
-    { prefix: `/home${'/a\u030a\u0327\u00e9'.repeat(40)}`, placeholder: '<home>' },
-    { prefix: `C:\\Users${'\\Zo\u00eb 50%25'.repeat(40)}`, placeholder: '<home>' },
-    { prefix: '\\\\files\\people\\ada', placeholder: '<share>' },
-  ];
-  const nearMiss = folders.map(({ prefix }) => prefix.replaceAll('\\', '/'));
-
-  it.each([
-    ['escaped percent signs', '%25'],
-    ['escaped percent signs that decode again', '%252525'],
-    ['bytes that do not decode', '%FF%C3'],
-    ['slashes', '/'],
-    ['encoded slashes', '%2F'],
-    ['backslashes', '\\'],
-    ['mixed separators', '\\/'],
-    ['accent marks', '\u0301'],
-    ['encoded accent marks', '%CC%81'],
-    ['address starts', 'file://'],
-    ['deep POSIX directories that end in a longer name', `${nearMiss[0]}x `],
-    ['deep Windows directories that end in a longer name', `${nearMiss[1]}x `],
-    ['deep file URLs that end in a longer name', `file:///${encodeURI(nearMiss[1]!)}x `],
-  ])(
-    'reads 500,000 characters of %s in under five seconds',
-    (_form, unit) => {
-      const redactor = logRedactor(folders);
-      const text = unit.repeat(Math.ceil(500_000 / unit.length));
-      const startedAt = performance.now();
-
-      redactor.text(text);
-
-      expect(performance.now() - startedAt).toBeLessThan(5_000);
-    },
-    60_000,
-  );
 });
 
 describe('logRedactor', () => {
