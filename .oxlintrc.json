@@ -594,6 +594,17 @@
               }
             ]
           }
+        ],
+        "temp-directory-policy/no-shipped-temp-directory": [
+          "error",
+          {
+            "owners": [
+              {
+                "path": "apps/local-runtime/src/adapters/legacy-inspection-snapshots.ts",
+                "reason": "removes the database copies that earlier versions made in the system temporary directory, and writes nothing there"
+              }
+            ]
+          }
         ]
       }
     },

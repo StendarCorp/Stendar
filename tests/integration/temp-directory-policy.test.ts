@@ -124,6 +124,51 @@ describe('integration: tests make temporary directories outside the repository',
   });
 });
 
+const shippedRule = 'temp-directory-policy(no-shipped-temp-directory)';
+const shippedHits = (source: string, parent: string, name = 'snapshot.ts'): number =>
+  lintWorkspaceFixture({ parent, files: { [name]: source } }).output.split(shippedRule).length - 1;
+
+describe('integration: shipped code stays out of the system temp directory', () => {
+  it.each([
+    ['a named import', "import { tmpdir } from 'node:os';\nexport const root = tmpdir();\n"],
+    ['a renamed import', "import { tmpdir as temp } from 'os';\nexport const root = temp();\n"],
+    ['a default import', "import os from 'node:os';\nexport const root = os.tmpdir();\n"],
+    ['a namespace import', "import * as os from 'node:os';\nexport const root = os.tmpdir();\n"],
+  ])('rejects tmpdir through %s', (_name, source) => {
+    expect(shippedHits(source, 'apps/local-runtime/src/adapters')).toBe(1);
+  });
+
+  it.each(['control/src/lifecycle', 'interfaces/cli/src/integration', 'ai/mcp/src'])(
+    'covers %s',
+    (parent) => {
+      expect(
+        shippedHits("import { tmpdir } from 'node:os';\nexport const root = tmpdir();\n", parent),
+      ).toBe(1);
+    },
+  );
+
+  it('accepts tmpdir in tests', () => {
+    expect(
+      shippedHits(
+        "import { tmpdir } from 'node:os';\nexport const root = tmpdir();\n",
+        'apps/local-runtime/tests/redesign',
+      ),
+    ).toBe(0);
+  });
+
+  it.each(
+    ruleOwners('temp-directory-policy/no-shipped-temp-directory').map(
+      (owner) => [owner.path] as const,
+    ),
+  )('%s still reads the system temp directory', (owner) => {
+    const source = readFileSync(join(repositoryRoot, owner), 'utf8');
+    expect(
+      shippedHits(source, 'apps/local-runtime/src/adapters'),
+      `${owner} no longer reads the system temp directory; remove it from the owners`,
+    ).toBeGreaterThan(0);
+  });
+});
+
 describe('integration: the temp-directory-policy owners list', () => {
   it.each(
     ruleOwners('temp-directory-policy/outside-repository').map((owner) => [owner.path] as const),
