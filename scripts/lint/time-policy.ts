@@ -50,6 +50,8 @@ const clockMessages = {
   host: 'Found a host clock reading outside the modules that own it: {{what}}. A record, an audit entry or an expiry takes its time from the trusted clock. Accept a TrustedClockResource, observe it with readTrustedTime or readTrustedTimeOnContext, and write recordedInstant of that observation. If this module must read the host clock, add it to the owned-clock-readings owners in .oxlintrc.json with its reason in a reviewed change. A suppression comment is not the fix.',
   unchecked:
     'Found a wall clock reading that no trusted time observation checked: {{what}}. Observe the clock with readTrustedTime or readTrustedTimeOnContext, and take the time from that observation. If this module must take the reading itself, add it to the owned-clock-readings owners in .oxlintrc.json with its reason in a reviewed change. A suppression comment is not the fix.',
+  checkpoint:
+    'Found a time taken from the checkpoint of a trusted time observation: {{what}}. While the clock is uncertain the checkpoint keeps the time at which the uncertainty began. Write recordedInstant of the observation, or compare its wallClockMilliseconds.',
 };
 
 const clockSchema = {
@@ -86,6 +88,12 @@ function typeOnlyImport(node: NodeOf<'ImportDeclaration'>): boolean {
   );
 }
 
+const dateNamespaceMembers: ReadonlySet<unknown> = new Set(['parse', 'UTC', 'prototype']);
+const effectClocks: Readonly<Record<string, ReadonlySet<unknown>>> = {
+  Clock: new Set(['clockWith', 'currentTimeMillis', 'currentTimeNanos']),
+  DateTime: new Set(['now', 'nowAsDate', 'nowInCurrentZone']),
+};
+
 function valueReference(node: Node): boolean {
   const parent = node.parent;
   if (!parent) return true;
@@ -98,6 +106,7 @@ function valueReference(node: Node): boolean {
     'TSMethodSignature',
     'TSTypeQuery',
     'TSQualifiedName',
+    'TSTypeReference',
     'ImportSpecifier',
     'ImportDefaultSpecifier',
     'ImportNamespaceSpecifier',
@@ -146,20 +155,44 @@ const plugin: Plugin = {
         const sourceCode = context.sourceCode;
         const report = (node: Node, messageId: keyof typeof clockMessages, what: string) =>
           context.report({ node, messageId, data: { what } });
+        const checkHostDate = (node: Node) => {
+          if (!hostDate(node, sourceCode) || !valueReference(node)) return;
+          const parent = node.parent;
+          if (parent?.type === 'MemberExpression' && parent.object === node) {
+            const name = memberName(parent);
+            if (!dateNamespaceMembers.has(name))
+              report(
+                parent,
+                'host',
+                name === undefined ? 'a computed Date member' : `Date.${name}`,
+              );
+          } else if (parent?.type === 'NewExpression' && parent.callee === node) {
+            if (parent.arguments.length === 0) report(parent, 'host', 'new Date()');
+          } else if (parent?.type === 'CallExpression' && parent.callee === node) {
+            report(parent, 'host', 'Date()');
+          } else if (parent?.type !== 'BinaryExpression') {
+            report(node, 'host', 'a reference to Date');
+          }
+        };
         return {
-          CallExpression(node) {
-            if (hostDate(node.callee, sourceCode)) report(node, 'host', 'Date()');
-          },
-          NewExpression(node) {
-            if (node.arguments.length === 0 && hostDate(node.callee, sourceCode))
-              report(node, 'host', 'new Date()');
-          },
+          Identifier: checkHostDate,
           MemberExpression(node) {
+            checkHostDate(node);
             const name = memberName(node);
-            if (name === 'now' && hostDate(node.object, sourceCode))
-              report(node, 'host', 'Date.now');
-            else if (options.observedReadings === true && name === 'wallClockNow')
+            if (options.observedReadings === true && name === 'wallClockNow')
               report(node, 'unchecked', 'wallClockNow');
+            if (
+              name === 'wallClockMilliseconds' &&
+              node.object.type === 'MemberExpression' &&
+              memberName(node.object) === 'checkpoint'
+            )
+              report(node, 'checkpoint', 'checkpoint.wallClockMilliseconds');
+            if (
+              node.object.type === 'Identifier' &&
+              Object.hasOwn(effectClocks, node.object.name) &&
+              effectClocks[node.object.name]?.has(name) === true
+            )
+              report(node, 'host', `${node.object.name}.${String(name)}`);
           },
         };
       },

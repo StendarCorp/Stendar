@@ -150,6 +150,10 @@ const hostReadings = [
   ['Date.now through globalThis', 'export const at = globalThis.Date.now();'],
   ['new Date without a time', 'export const at = new Date().toISOString();'],
   ['Date called as a function', 'export const at = Date();'],
+  ['now taken out of Date', 'export const { now } = Date;'],
+  ['Date under another name', 'export const HostDate = Date;'],
+  ["Effect's clock", 'export const at = Clock.currentTimeMillis;'],
+  ["Effect's date and time", 'export const at = DateTime.now;'],
 ] as const;
 
 const recordingRoots = [
@@ -164,6 +168,13 @@ const wallReading = [
   "import type { Effect } from 'effect';",
   'export const at = (clock: { readonly wallClockNow: () => Effect.Effect<number> }) =>',
   '  clock.wallClockNow();',
+  '',
+].join('\n');
+
+const checkpointReading = [
+  'export const at = (observation: {',
+  '  readonly checkpoint: { readonly wallClockMilliseconds: number };',
+  '}) => new Date(observation.checkpoint.wallClockMilliseconds).toISOString();',
   '',
 ].join('\n');
 
@@ -187,12 +198,23 @@ describe('integration: recorded time comes from the trusted clock', () => {
     expect(result.output).toContain('no trusted time observation checked');
   });
 
+  it.each(['control/src', 'apps/local-runtime/src'])(
+    'rejects the checkpoint time of an observation in %s',
+    (root) => {
+      const result = lintClock(checkpointReading, root);
+      expect(result.status, result.output).toBe(1);
+      expect(result.hits, result.output).toBe(1);
+      expect(result.output).toContain('keeps the time at which the uncertainty began');
+    },
+  );
+
   it('accepts a converted time, a parsed time, a local Date and a declared clock port', () => {
     const result = lintClock(
       [
         "import type { Effect } from 'effect';",
         'export const iso = (milliseconds: number) => new Date(milliseconds).toISOString();',
         "export const parsed = Date.parse('2026-01-01T00:00:00.000Z');",
+        'export const same = (left: Date, right: unknown) => right instanceof Date && left === right;',
         'export const local = (Date: { readonly now: () => number }) => Date.now();',
         'export interface Port {',
         '  readonly wallClockNow: () => Effect.Effect<number>;',

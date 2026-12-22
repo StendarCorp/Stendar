@@ -810,6 +810,14 @@
               {
                 "path": "apps/local-runtime/src/adapters/trusted-clock.ts",
                 "reason": "supplies the host readings that the trusted clock checks"
+              },
+              {
+                "path": "apps/local-runtime/src/adapters/enrollment-admission.ts",
+                "reason": "bounds how long one request waits for an enrollment slot"
+              },
+              {
+                "path": "apps/local-runtime/src/composition/messaging-delivery.ts",
+                "reason": "paces messages and polls in memory"
               }
             ]
           }
@@ -839,6 +847,10 @@
               {
                 "path": "control/src/lifecycle/index.ts",
                 "reason": "takes the reading that a trusted time observation checks"
+              },
+              {
+                "path": "control/src/lifecycle/trusted-clock-checkpoint.ts",
+                "reason": "writes the checkpoint of an observation"
               }
             ]
           }
