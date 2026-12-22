@@ -160,6 +160,19 @@ describe('pstack vendoring', () => {
     expect(result.patches).toEqual(['.agents/patches/alpha.patch']);
   });
 
+  it('reapplies the Stendar patches when the temporary folder is inside another repository', () => {
+    const root = repository(upstream('1.2.3', '# Alpha\n\nIndent with tabs.\n'), stendarEdit);
+    const temporary = directory();
+    git(temporary, 'init', '--quiet');
+    vi.stubEnv('TMPDIR', temporary);
+
+    refreshPstack(root, {});
+
+    expect(readFileSync(join(root, '.agents/skills/alpha/SKILL.md'), 'utf8')).toBe(
+      '# Alpha\n\nIndent the way the repository formatter does.\n',
+    );
+  });
+
   it("leaves the caller's repository alone when git's location variables point at it", () => {
     const root = repository(upstream('1.2.3', '# Alpha\n\nIndent with tabs.\n'), stendarEdit);
     const sentinel = directory();

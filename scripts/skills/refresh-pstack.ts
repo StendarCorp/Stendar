@@ -19,6 +19,7 @@ import { withoutRepositoryEnvironment } from '../security/git-environment.ts';
 const manifestFile = '.agents/pstack.json';
 const vendorRoot = '.agents';
 const patchDirectory = '.agents/patches';
+const formatterConfig = '.oxfmtrc.json';
 const formatter = (): string =>
   join(dirname(createRequire(import.meta.url).resolve('oxfmt/package.json')), 'bin', 'oxfmt');
 
@@ -186,14 +187,20 @@ export function findForbiddenNames(
   );
 }
 
-function withUpstream<Result>(repository: string, work: (checkout: string) => Result): Result {
-  const checkout = mkdtempSync(join(tmpdir(), 'pstack-upstream-'));
+function withTemporaryFolder<Result>(prefix: string, work: (folder: string) => Result): Result {
+  const folder = mkdtempSync(join(tmpdir(), prefix));
   try {
+    return work(folder);
+  } finally {
+    rmSync(folder, { recursive: true, force: true });
+  }
+}
+
+function withUpstream<Result>(repository: string, work: (checkout: string) => Result): Result {
+  return withTemporaryFolder('pstack-upstream-', (checkout) => {
     git(['clone', '--quiet', '--filter=blob:none', '--no-checkout', repository, checkout]);
     return work(checkout);
-  } finally {
-    rmSync(checkout, { recursive: true, force: true });
-  }
+  });
 }
 
 function upstreamTree(checkout: string, revision: string, subdirectory: string): string {
@@ -228,11 +235,48 @@ function patchFiles(root: string): string[] {
     .map((file) => join(directory, file));
 }
 
-export function refreshPstack(
+function replacePaths(from: string, to: string, paths: readonly string[]): void {
+  for (const path of paths) {
+    rmSync(join(to, path), { recursive: true, force: true });
+    if (existsSync(join(from, path))) {
+      cpSync(join(from, path), join(to, path), { recursive: true, verbatimSymlinks: true });
+    }
+  }
+}
+
+function replaceAllOrNone(from: string, to: string, paths: readonly string[]): void {
+  withTemporaryFolder('pstack-previous-', (previous) => {
+    replacePaths(to, previous, paths);
+    try {
+      replacePaths(from, to, paths);
+    } catch (error) {
+      replacePaths(previous, to, paths);
+      throw error;
+    }
+  });
+}
+
+export interface RefreshResult {
+  readonly commit: string;
+  readonly version: string;
+  readonly patches: string[];
+}
+
+export function refreshPstack(root: string, options: UpstreamOptions = {}): RefreshResult {
+  return withTemporaryFolder('pstack-staged-', (staged) => {
+    const result = buildVendoredTree(root, staged, options);
+    replaceAllOrNone(staged, root, [...vendoredPaths(readManifest(root)), manifestFile]);
+    return result;
+  });
+}
+
+function buildVendoredTree(
   root: string,
-  { repository, ref }: UpstreamOptions = {},
-): { readonly commit: string; readonly version: string; readonly patches: string[] } {
+  staged: string,
+  { repository, ref }: UpstreamOptions,
+): RefreshResult {
   const manifest = readManifest(root);
+  replacePaths(root, staged, [manifestFile, formatterConfig]);
   return withUpstream(repository ?? manifest.repository, (checkout) => {
     const revision = ref ?? `origin/${manifest.ref}`;
     git(['checkout', '--quiet', '--detach', revision], checkout);
@@ -247,9 +291,7 @@ export function refreshPstack(
       );
     }
     for (const path of vendoredPaths(manifest)) {
-      const target = join(root, path);
-      rmSync(target, { recursive: true, force: true });
-      cpSync(join(upstream, relative(vendorRoot, path)), target, {
+      cpSync(join(upstream, relative(vendorRoot, path)), join(staged, path), {
         recursive: true,
         filter: (source) =>
           !excluded.some(
@@ -258,12 +300,13 @@ export function refreshPstack(
       });
     }
     execFileSync(process.execPath, [formatter(), ...vendoredPaths(manifest)], {
-      cwd: root,
+      cwd: staged,
       stdio: 'ignore',
     });
+    git(['init', '--quiet'], staged);
     for (const patch of patchFiles(root)) {
       try {
-        git(['apply', '--whitespace=nowarn', patch], root);
+        git(['apply', '--whitespace=nowarn', patch], staged);
       } catch (error) {
         throw new Error(
           `${relative(root, patch)} no longer applies to upstream ${revision}. Rewrite the patch against the new text, then run the refresh again.`,
@@ -271,13 +314,13 @@ export function refreshPstack(
         );
       }
     }
-    const hits = findForbiddenText(root);
+    const hits = findForbiddenText(staged);
     if (hits.length > 0) {
       throw new Error(
         `Upstream ${revision} brings back text that clashes with Stendar's delivery rules: ${hits.map(({ file, phrase }) => `"${phrase}" in ${file}`).join(', ')}. Extend the patch in ${patchDirectory} that tailors that file, then run the refresh again.`,
       );
     }
-    const names = findForbiddenNames(root);
+    const names = findForbiddenNames(staged);
     if (names.length > 0) {
       throw new Error(
         `Upstream ${revision} names another agent tool or its review bot: ${names.map(({ file, name }) => `"${name}" in ${file}`).join(', ')}. Extend the wording patch in ${patchDirectory} so that file describes the step for any agent tool, then run the refresh again.`,
@@ -286,10 +329,10 @@ export function refreshPstack(
     const commit = git(['rev-parse', 'HEAD'], checkout);
     const version = versionOf(JSON.parse(readFileSync(join(upstream, 'plugin.json'), 'utf8')));
     writeFileSync(
-      join(root, manifestFile),
+      join(staged, manifestFile),
       `${JSON.stringify({ ...manifest, commit, version }, null, 2)}\n`,
     );
-    execFileSync(process.execPath, [formatter(), manifestFile], { cwd: root, stdio: 'ignore' });
+    execFileSync(process.execPath, [formatter(), manifestFile], { cwd: staged, stdio: 'ignore' });
     return { commit, version, patches: patchFiles(root).map((file) => relative(root, file)) };
   });
 }
