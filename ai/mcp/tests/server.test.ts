@@ -173,6 +173,7 @@ const capabilitiesBody = (
     'connections.enrollment-request.create',
     'action.cancel',
     'authority.emergency.stop',
+    'identity.owner.association.offer.accept',
   ].flatMap((operationId) => {
     const override = operationOverrides[operationId];
     return override === 'hidden' ? [] : [scopedOperation(operationId, override)];
@@ -432,7 +433,7 @@ describe('stendar MCP server tool list', () => {
     ['2026-07-28', MODERN],
     ['2025-06-18', LEGACY],
   ] as const)(
-    'lists exactly eight tools the agent calls and one app-only tool, the card answer, with no resume or withdraw tool, each with every specified annotation hint and an object output schema on %s',
+    'lists exactly nine tools the agent calls and one app-only tool, the card answer, with no resume or withdraw tool, each with every specified annotation hint and an object output schema on %s',
     async (_revision, clientOptions) => {
       const { client } = await connect(readyServer().config, clientOptions);
 
@@ -482,6 +483,15 @@ describe('stendar MCP server tool list', () => {
         ],
         ['stendar_action_cancel', DESTRUCTIVE_CLOSED_WORLD_ANNOTATIONS],
         ['stendar_emergency_stop', DESTRUCTIVE_CLOSED_WORLD_ANNOTATIONS],
+        [
+          'stendar_owner_association_accept',
+          {
+            readOnlyHint: false,
+            destructiveHint: false,
+            idempotentHint: true,
+            openWorldHint: false,
+          },
+        ],
       ]);
       expect(appOnlyTools.map((tool) => [tool.name, tool.annotations])).toEqual([
         [
@@ -940,6 +950,13 @@ describe('stendar_capabilities', () => {
               restoringUnit: null,
               blocker: null,
             },
+            {
+              tool: 'stendar_owner_association_accept',
+              operation: 'identity.owner.association.offer.accept',
+              availability: 'available',
+              restoringUnit: null,
+              blocker: null,
+            },
           ],
           families,
         },
@@ -994,6 +1011,7 @@ describe('stendar_capabilities', () => {
             { tool: 'stendar_connection_request_create' },
             { tool: 'stendar_action_cancel' },
             { tool: 'stendar_emergency_stop' },
+            { tool: 'stendar_owner_association_accept' },
           ],
         },
       });
@@ -2838,6 +2856,105 @@ const invocationsOf = (requests: readonly ClientProtocolRequest[]) =>
 const callPlan = (client: Client, input: Record<string, unknown> = PLAN_INPUT) =>
   client.callTool({ name: 'stendar_exchange_plan', arguments: input });
 
+const OFFER_ACCEPT_INPUT = { offerId: `cao_${'1'.repeat(32)}`, termsDigest: 'f'.repeat(64) };
+const OFFER_ACCEPTED = {
+  kind: 'accepted',
+  offerId: OFFER_ACCEPT_INPUT.offerId,
+  associationId: `cra_${'2'.repeat(32)}`,
+  expiresAt: '2027-01-31T17:00:00.000Z',
+} as const;
+
+describe('stendar_owner_association_accept', () => {
+  it("accepts the owner's offer with the agent's offer ID and terms digest under the contract the runtime described, with no key, and returns the association", async () => {
+    const ready = invokedOperation('identity.owner.association.offer.accept', () =>
+      normalized(OFFER_ACCEPTED),
+    );
+    const { client } = await connect(ready.config);
+
+    const result = await client.callTool({
+      name: 'stendar_owner_association_accept',
+      arguments: OFFER_ACCEPT_INPUT,
+    });
+
+    expect(result.isError).not.toBe(true);
+    expect(result.structuredContent).toEqual({
+      tool: 'stendar_owner_association_accept',
+      operation: 'identity.owner.association.offer.accept',
+      outcome: 'succeeded',
+      result: OFFER_ACCEPTED,
+      next: null,
+    });
+    const invocations = invocationsOf(ready.daemon.requests);
+    expect(invocations).toHaveLength(1);
+    expect(invocations[0]).toMatchObject({
+      operation: reference('identity.owner.association.offer.accept', 'a'),
+      input: OFFER_ACCEPT_INPUT,
+    });
+    expect(invocations[0]?.idempotencyKey).toBeUndefined();
+  });
+
+  it.each([
+    ['a final refusal', { kind: 'rejected', reason: 'credential-associated', retryable: false }],
+    [
+      'a terms digest that differs',
+      { kind: 'rejected', reason: 'terms-digest-mismatch', retryable: false },
+    ],
+    ['uncertain trusted time', { kind: 'rejected', reason: 'clock-uncertain', retryable: true }],
+  ] as const)(
+    'reports %s as refused, with whether repeating the same call can succeed, and records nothing else',
+    async (_case, refusal) => {
+      const ready = invokedOperation('identity.owner.association.offer.accept', () =>
+        normalized(refusal),
+      );
+      const { client } = await connect(ready.config);
+
+      const result = await client.callTool({
+        name: 'stendar_owner_association_accept',
+        arguments: OFFER_ACCEPT_INPUT,
+      });
+
+      expect(result.structuredContent).toEqual({
+        tool: 'stendar_owner_association_accept',
+        operation: 'identity.owner.association.offer.accept',
+        outcome: 'refused',
+        result: refusal,
+        next: null,
+      });
+      expect(invocationsOf(ready.daemon.requests)).toHaveLength(1);
+    },
+  );
+
+  it('reports a lost answer as retryable, matching the guidance to repeat the same call, and never retries itself', async () => {
+    const ready = invokedOperation('identity.owner.association.offer.accept', () => {
+      throw lostAfterWrite();
+    });
+    const { client } = await connect(ready.config);
+
+    const result = await client.callTool({
+      name: 'stendar_owner_association_accept',
+      arguments: OFFER_ACCEPT_INPUT,
+    });
+
+    expect(result.isError).toBe(true);
+    expect(result.structuredContent).toEqual({
+      tool: 'stendar_owner_association_accept',
+      operation: 'identity.owner.association.offer.accept',
+      outcome: 'lost',
+      error: { code: 'response_lost', retryable: true },
+      next: null,
+    });
+    expect(invocationsOf(ready.daemon.requests)).toHaveLength(1);
+    const listed = await client.listTools();
+    const description = listed.tools.find(
+      (tool) => tool.name === 'stendar_owner_association_accept',
+    )?.description;
+    expect(description).toContain('after a lost response, which is retryable, repeat it unchanged');
+    expect(description).toContain(
+      'clock-uncertain is the one retryable refusal: it changed nothing and the offer still waits.',
+    );
+  });
+});
+
 describe('stendar_exchange_plan', () => {
   it('plans with the agent input under the exact contract the runtime described and returns the planned result as a successful envelope', async () => {
     const ready = invokedOperation('exchange.plan', () => normalized(PLANNED));
@@ -4248,6 +4365,13 @@ describe('stendar_capabilities operation tool entries', () => {
             restoringUnit: null,
             blocker: null,
           },
+          {
+            tool: 'stendar_owner_association_accept',
+            operation: 'identity.owner.association.offer.accept',
+            availability: 'available',
+            restoringUnit: null,
+            blocker: null,
+          },
         ],
       },
     });
@@ -4260,6 +4384,7 @@ describe('stendar_capabilities operation tool entries', () => {
       'authority.control-change.create': 'hidden',
       'connections.enrollment-request.create': 'hidden',
       'authority.emergency.stop': 'hidden',
+      'identity.owner.association.offer.accept': 'hidden',
     };
     const { client } = await connect(ready.config);
 
@@ -4296,6 +4421,13 @@ describe('stendar_capabilities operation tool entries', () => {
           {
             tool: 'stendar_emergency_stop',
             operation: 'authority.emergency.stop',
+            availability: 'unavailable',
+            restoringUnit: null,
+            blocker: null,
+          },
+          {
+            tool: 'stendar_owner_association_accept',
+            operation: 'identity.owner.association.offer.accept',
             availability: 'unavailable',
             restoringUnit: null,
             blocker: null,
@@ -4458,6 +4590,13 @@ describe('operation tool output schemas', () => {
       ['blocked', 'lost', 'refused', 'rejected', 'succeeded', 'unavailable'],
       ['stopped'],
       ['forbidden', 'rejected', 'unknown'],
+    ],
+    [
+      'stendar_owner_association_accept',
+      'identity.owner.association.offer.accept',
+      ['blocked', 'lost', 'refused', 'rejected', 'succeeded', 'unavailable'],
+      ['accepted'],
+      ['rejected'],
     ],
   ])(
     'types the %s envelope by outcome with its tool and operation, success kinds only under succeeded, and refusal kinds with a null next step under refused',
