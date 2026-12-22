@@ -30,11 +30,12 @@ So on a VPS, you trust the hosting company with the exchange key and the Telegra
 
 ## Install and set up
 
-[Download and verify the Linux x64 tarball](/getting-started/#1-check-the-tarball), then unpack it on the server. From the directory that contains the unpacked release, run these commands with the version in your filename.
+[Download and verify the Linux x64 tarball](/getting-started/#1-check-the-tarball), then unpack it on the server. Go to the directory that contains the unpacked release. Put the version in your filename after `version=`, then run the block. Setup runs only when the install worked.
 
 ```sh
-sudo ./stendar-<version>/bin/stendar install --system
-sudo stendar setup --system
+version=
+sudo "./stendar-${version:?}/bin/stendar" install --system &&
+  sudo stendar setup --system
 ```
 
 Install creates the `stendar` account and the `stendar-clients` group. Setup enrolls you at the terminal, then enables and starts `stendar.service`. The service starts at every boot.
@@ -52,24 +53,26 @@ Against an agent, the two sources are equal, because an agent's account can read
 
 Setup refuses, before it asks, when `/etc/credstore.encrypted/stendar.unlock-key` exists and no `/etc/stendar/custody.json` claims it, because that key may be the only one that opens an encrypted secret store whose record moved or was lost. It names the key and leaves it in place. Restore the custody record, or move the key aside as [Move to a new build](#move-to-a-new-build) does, then run setup again. Setup writes a new key only where no key is. When a key appears there while setup seals its own, setup refuses the same way. When setup sealed a new key and ends before the secret store uses it, setup removes that key again, unless the file there is no longer the one it sealed.
 
-Run human commands, such as `stendar proposals decide` and `stendar messaging telegram connect`, from your own account. Add it to the group once, then log in again. Doctor treats every member of the group as an agent account, so when your account is in `sudo`, `sudo stendar doctor` reports it as `agent_account_privileged`. That warning is about an agent that would run as your account.
+Run human commands, such as `stendar proposals decide` and `stendar messaging telegram connect`, from your own account. Put its name after `your_account=` and run the block once to add it to the group, then log in again. Doctor treats every member of the group as an agent account, so when your account is in `sudo`, `sudo stendar doctor` reports it as `agent_account_privileged`. That warning is about an agent that would run as your account.
 
 ```sh
-sudo usermod -aG stendar-clients <your-account>
+your_account=
+sudo usermod -aG stendar-clients "${your_account:?}"
 ```
 
 If you chose a passphrase at each start and the service is locked, run `sudo stendar daemon unlock` first. Then [connect Coinbase](/guides/coinbase/) from your own account and check the install with `sudo stendar doctor`. Check for the `system` profile and an active service. [Troubleshooting](/guides/troubleshooting/#install-profile) explains the rest of the report.
 
 ## Give each agent its own account
 
-Create an OS account for each agent, outside `sudo`, `wheel`, `adm`, `docker` and `lxd`, then issue its credential:
+Create an OS account for each agent, outside `sudo`, `wheel`, `adm`, `docker` and `lxd`, then issue its credential. Put a new account name after `agent_account=`. For another client, name `codex`, `claude-desktop`, or `cursor` in place of `claude-code`:
 
 ```sh
-sudo useradd --create-home --shell /bin/bash <agent-user>
-sudo stendar mcp setup <client> --for-user <agent-user>
+agent_account=
+sudo useradd --create-home --shell /bin/bash "${agent_account:?}" &&
+  sudo stendar mcp setup claude-code --for-user "${agent_account:?}"
 ```
 
-`<client>` is `claude-code`, `codex`, `claude-desktop`, or `cursor`. Setup adds the account to `stendar-clients` and writes the credential into that account's home, readable by the account alone. The daemon binds the credential to the account and refuses it from any other. Setup always refuses root and the `stendar` account. It refuses an account in one of those groups, since an agent running as it can become root and read custody, unless you add `--accept-privileged-account`.
+Setup runs only when `useradd` created the account. To set up another client for an agent account you already created, run the `stendar mcp setup` command on its own. Setup adds the account to `stendar-clients` and writes the credential into that account's home, readable by the account alone. The daemon binds the credential to the account and refuses it from any other. Setup always refuses root and the `stendar` account. It refuses an account in one of those groups, since an agent running as it can become root and read custody, unless you add `--accept-privileged-account`.
 
 Setup then asks whether a person watches the client and answers its approval cards. Answer for each agent:
 
