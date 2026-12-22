@@ -47,6 +47,7 @@ const inEitherCase = (text: string): string =>
 
 const LOCAL_FILE_URL = `(?<![A-Za-z0-9+.-])${inEitherCase('file://localhost')}`;
 const PATH_START = `(?:(?<!${PATH_NAME_CHARACTER})|(?<=${LOCAL_FILE_URL})(?=\\/))`;
+const PATH_END = `(?!${PATH_NAME_CHARACTER})`;
 
 const percentEncodedSource = (character: string): string =>
   [...utf8.encode(character)]
@@ -78,39 +79,49 @@ const spellingSource = (directory: string): string => {
 };
 
 interface Directory {
+  readonly name: string;
   readonly source: string;
-  readonly comparedLength: number;
   readonly placeholder: string;
 }
 
 const directoryOf = ({ prefix, placeholder }: PathPlaceholder): Directory => {
-  const decomposed = prefix.normalize('NFD');
-  const spellings = new Set([prefix.normalize('NFC'), decomposed, prefix]);
-  const separators = WINDOWS_DIRECTORY_PATTERN.test(prefix) ? WINDOWS_SEPARATOR_PATTERN : '/';
-  return {
-    source: [...spellings].map(spellingSource).join('|'),
-    comparedLength: decomposed.split(separators).join('/').length,
-    placeholder,
-  };
+  const name = prefix.normalize('NFD');
+  const spellings = new Set([prefix.normalize('NFC'), name, prefix]);
+  return { name, source: [...spellings].map(spellingSource).join('|'), placeholder };
 };
+
+const byLongerName = ({ name: left }: Directory, { name: right }: Directory): number =>
+  right.length - left.length || Number(left > right) - Number(left < right);
 
 const pathPlaceholderReplacer = (
   placeholders: readonly PathPlaceholder[],
 ): ((text: string) => string) => {
-  const directories = placeholders.filter(({ prefix }) => prefix.length > 0).map(directoryOf);
-  const longestFirst = [
-    ...new Map(directories.map((directory) => [directory.source, directory] as const)).values(),
-  ].toSorted((left, right) => right.comparedLength - left.comparedLength);
-  if (longestFirst.length === 0) return (text) => text;
-  const alternatives = longestFirst.map(({ source }) => `(${source})`).join('|');
-  const pattern = new RegExp(`${PATH_START}(?:${alternatives})(?!${PATH_NAME_CHARACTER})`, 'gu');
-  return (text) =>
-    text.replace(pattern, (found: string, ...groups: unknown[]) => {
-      const matched = groups
-        .slice(0, longestFirst.length)
-        .findIndex((group) => group !== undefined);
-      return longestFirst[matched]?.placeholder ?? found;
-    });
+  const directories = placeholders
+    .filter(({ prefix }) => prefix.length > 0)
+    .map(directoryOf)
+    .toReversed()
+    .toSorted(byLongerName);
+  if (directories.length === 0) return (text) => text;
+  const anyDirectory = directories.map(({ source }) => source).join('|');
+  const eachDirectory = directories.map(({ source }) => `(?=(?:(${source})${PATH_END})?)`).join('');
+  const directoryStart = new RegExp(
+    `${PATH_START}(?=(?:${anyDirectory})${PATH_END})${eachDirectory}`,
+    'gu',
+  );
+  return (text) => {
+    let replaced = '';
+    let end = 0;
+    for (const start of text.matchAll(directoryStart)) {
+      if (start.index < end) continue;
+      const coveredLengths = directories.map((_, order) => start[order + 1]?.length ?? 0);
+      const longest = Math.max(...coveredLengths);
+      const winner = directories[coveredLengths.indexOf(longest)];
+      if (winner === undefined) continue;
+      replaced += text.slice(end, start.index) + winner.placeholder;
+      end = start.index + longest;
+    }
+    return replaced + text.slice(end);
+  };
 };
 
 const writeToConsole = (level: LogLevel, payload: string): void => {
