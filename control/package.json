@@ -86,6 +86,14 @@
       "types": "./dist/identity/owner/credential-associations.d.ts",
       "import": "./dist/identity/owner/credential-associations.js"
     },
+    "./identity/owner/association-offer-programs": {
+      "types": "./dist/identity/owner/association-offer-programs.d.ts",
+      "import": "./dist/identity/owner/association-offer-programs.js"
+    },
+    "./identity/owner/association-offers": {
+      "types": "./dist/identity/owner/association-offers.d.ts",
+      "import": "./dist/identity/owner/association-offers.js"
+    },
     "./identity/owner/credential-association-programs": {
       "types": "./dist/identity/owner/credential-association-programs.d.ts",
       "import": "./dist/identity/owner/credential-association-programs.js"

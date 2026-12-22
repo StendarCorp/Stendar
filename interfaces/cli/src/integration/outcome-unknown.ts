@@ -454,6 +454,7 @@ export type LostAnswerAdvice =
   | { readonly kind: 'raw-operation'; readonly operationId: string }
   | { readonly kind: 'unnamed-state' }
   | { readonly kind: 'revoke-if-listed'; readonly credentialId: string }
+  | { readonly kind: 'association-offer'; readonly credentialId: string }
   | { readonly kind: 'issued-credential'; readonly credentialId: string }
   | {
       readonly kind: 'agent-credential';
@@ -562,6 +563,8 @@ const adviceSteps = (advice: LostAnswerAdvice): string => {
       return 'Check the state this command changes with the list or show command that stendar --help names for it. Do not run the command again while this one may still complete: if it took effect, a second run can make the change twice.';
     case 'revoke-if-listed':
       return `If stendar credential list still lists ${advice.credentialId}, revoke it with: stendar credential revoke ${posixWord(advice.credentialId)}.`;
+    case 'association-offer':
+      return `It may have made an offer that still waits, or one that the agent has already accepted, so check both. An offer that still waits shows in: stendar owner associations offers list --credential ${posixWord(advice.credentialId)}. End it with: stendar owner associations offers withdraw --offer <offer-id>. An accepted offer shows as an unrestricted association with credentialId ${advice.credentialId} in: stendar owner associations list. End it with: stendar owner associations revoke --association <association-id>. ${notShownYet('offer', 'offer')}`;
     case 'issued-credential':
       return `This command was issued credential ${advice.credentialId}, and it may have stopped before it delivered that credential's secret, which cannot be shown again. If the secret is not where this command delivers it, revoke the credential with: stendar credential revoke ${posixWord(advice.credentialId)}.`;
     case 'agent-credential':
