@@ -12,6 +12,8 @@ export type CredentialAssociationAccess = (typeof CREDENTIAL_ASSOCIATION_ACCESS)
 export const AGENT_CREDENTIAL_KIND = 'agent-credential' as const;
 export const CREDENTIAL_ASSOCIATION_SCOPES_MAXIMUM = 128;
 
+export const auditId = () => `aud_${randomBytes(16).toString('hex')}`;
+
 export const CREDENTIAL_ASSOCIATION_EVENTS = {
   created: 'identity.owner.association.created',
   restricted: 'identity.owner.association.restricted',
