@@ -8,11 +8,19 @@ import {
 } from '../../src/adapters/sqlite-connection.js';
 import { PRODUCTION_PERSISTENCE_DEFINITIONS } from '../../src/composition/daemon.js';
 import { activateBuild } from '../fixtures/redesign/m2-lineage.js';
-import { cleanupCompositionHarness, startDaemon, temporaryLayout } from './composition-harness.js';
+import {
+  cleanupCompositionHarness,
+  startDaemon,
+  temporaryLayout,
+  type CompositionLayout,
+} from './composition-harness.js';
 
 const rowsThatOutgrowTheSortMemory = 300_000;
 const agentsWhoseIndexOutgrowsTheSortMemory = 100_000;
 const agentNameIndex = 'stendar_identity_non_human_principals_name';
+
+const temporaryFilesAllowed = new URL('./sqlite-temporary-files-allowed-child.ts', import.meta.url)
+  .href;
 
 const temporaryFilesMadeIn = (directory: string) => {
   const seen = new Set<string>();
@@ -123,6 +131,56 @@ const openRecords = (work: Pick<TemporaryWork, 'encrypted'>): SqliteConnection =
   return connection;
 };
 
+const productDatabaseIn = (layout: CompositionLayout): string =>
+  path.join(layout.stateDirectory, 'product.sqlite');
+
+const layoutWithLargeHistory = async (): Promise<CompositionLayout> => {
+  const layout = temporaryLayout();
+  mkdirSync(layout.stateDirectory, { recursive: true });
+  chmodSync(layout.stateDirectory, 0o700);
+  await activateBuild({
+    stateDirectory: layout.stateDirectory,
+    productDatabasePath: productDatabaseIn(layout),
+    definitions: PRODUCTION_PERSISTENCE_DEFINITIONS.slice(
+      0,
+      PRODUCTION_PERSISTENCE_DEFINITIONS.findIndex(
+        (definition) => definition.tableName === agentNameIndex,
+      ),
+    ),
+  });
+  const earlier = openSqliteConnection(productDatabaseIn(layout));
+  earlier.exec(
+    `INSERT OR IGNORE INTO stendar_identity_workspaces (id, state) VALUES ('default', 'open');
+     INSERT INTO stendar_identity_humans (id, display_name, authority_state, authority_epoch, created_at) VALUES ('hum_${'1'.repeat(32)}', 'Owner', 'active', 1, '2026-11-30T09:00:00.000Z');
+     WITH RECURSIVE agent (number) AS (SELECT 1 UNION ALL SELECT number + 1 FROM agent WHERE number < ${String(agentsWhoseIndexOutgrowsTheSortMemory)})
+     INSERT INTO stendar_identity_non_human_principals (id, kind, display_name, deciding_human_id, decision_reference, created_at, revocation_version, workspace_id)
+     SELECT 'nhp_' || printf('%032x', number), 'agent', hex(randomblob(120)), 'hum_${'1'.repeat(32)}', 'setup', '2026-11-30T09:00:00.000Z', 1, 'default' FROM agent;`,
+  );
+  earlier.close();
+  return layout;
+};
+
+const upgradedByDaemon = async (
+  layout: CompositionLayout,
+  env: NodeJS.ProcessEnv = {},
+): Promise<void> => {
+  const daemon = await startDaemon(
+    { ...layout.env, ...env, SQLITE_TMPDIR: systemTemporary },
+    path.join(layout.configDirectory, 'installation-trust.json'),
+    { admission: 'deferred' },
+  );
+  const upgraded = openSqliteConnection(productDatabaseIn(layout), { fileMustExist: true });
+  expect(upgraded.pragma('quick_check', { simple: true })).toBe('ok');
+  expect(
+    upgraded.prepare('SELECT count(*) FROM stendar_identity_non_human_principals').pluck().get(),
+  ).toBe(agentsWhoseIndexOutgrowsTheSortMemory);
+  expect(
+    upgraded.prepare('SELECT 1 FROM sqlite_schema WHERE name = ?').pluck().get(agentNameIndex),
+  ).toBe(1);
+  upgraded.close();
+  expect(daemon.child.exitCode).toBeNull();
+};
+
 beforeAll(() => {
   root = mkdtempSync(path.join(tmpdir(), 'stendar-sqlite-temporary-'));
   systemTemporary = path.join(root, 'system-temporary');
@@ -162,47 +220,21 @@ describe('the temporary data SQLite needs', () => {
   });
 
   it('stays out of files while the daemon upgrades a large history', async () => {
-    const layout = temporaryLayout();
-    const productDatabase = path.join(layout.stateDirectory, 'product.sqlite');
-    mkdirSync(layout.stateDirectory, { recursive: true });
-    chmodSync(layout.stateDirectory, 0o700);
-    await activateBuild({
-      stateDirectory: layout.stateDirectory,
-      productDatabasePath: productDatabase,
-      definitions: PRODUCTION_PERSISTENCE_DEFINITIONS.slice(
-        0,
-        PRODUCTION_PERSISTENCE_DEFINITIONS.findIndex(
-          (definition) => definition.tableName === agentNameIndex,
-        ),
-      ),
-    });
-    const earlier = openSqliteConnection(productDatabase);
-    earlier.exec(
-      `INSERT OR IGNORE INTO stendar_identity_workspaces (id, state) VALUES ('default', 'open');
-       INSERT INTO stendar_identity_humans (id, display_name, authority_state, authority_epoch, created_at) VALUES ('hum_${'1'.repeat(32)}', 'Owner', 'active', 1, '2026-11-30T09:00:00.000Z');
-       WITH RECURSIVE agent (number) AS (SELECT 1 UNION ALL SELECT number + 1 FROM agent WHERE number < ${String(agentsWhoseIndexOutgrowsTheSortMemory)})
-       INSERT INTO stendar_identity_non_human_principals (id, kind, display_name, deciding_human_id, decision_reference, created_at, revocation_version, workspace_id)
-       SELECT 'nhp_' || printf('%032x', number), 'agent', hex(randomblob(120)), 'hum_${'1'.repeat(32)}', 'setup', '2026-11-30T09:00:00.000Z', 1, 'default' FROM agent;`,
-    );
-    earlier.close();
+    const kept = await layoutWithLargeHistory();
     await watched.drain();
 
-    const daemon = await startDaemon(
-      { ...layout.env, SQLITE_TMPDIR: systemTemporary },
-      path.join(layout.configDirectory, 'installation-trust.json'),
-      { admission: 'deferred' },
-    );
+    await upgradedByDaemon(kept);
 
     expect(await watched.drain()).toEqual([]);
-    const upgraded = openSqliteConnection(productDatabase, { fileMustExist: true });
-    expect(upgraded.pragma('quick_check', { simple: true })).toBe('ok');
+
+    const allowed = await layoutWithLargeHistory();
+    await watched.drain();
+
+    await upgradedByDaemon(allowed, { NODE_OPTIONS: `--import=${temporaryFilesAllowed}` });
+
     expect(
-      upgraded.prepare('SELECT count(*) FROM stendar_identity_non_human_principals').pluck().get(),
-    ).toBe(agentsWhoseIndexOutgrowsTheSortMemory);
-    expect(
-      upgraded.prepare('SELECT 1 FROM sqlite_schema WHERE name = ?').pluck().get(agentNameIndex),
-    ).toBe(1);
-    upgraded.close();
-    expect(daemon.child.exitCode).toBeNull();
+      await watched.drain(),
+      'the same upgrade writes a file when files are allowed',
+    ).not.toEqual([]);
   }, 60_000);
 });
