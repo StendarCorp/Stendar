@@ -125,8 +125,9 @@ describe('integration: tests make temporary directories outside the repository',
 });
 
 const shippedRule = 'temp-directory-policy(no-shipped-temp-directory)';
-const shippedHits = (source: string, parent: string, name = 'snapshot.ts'): number =>
-  lintWorkspaceFixture({ parent, files: { [name]: source } }).output.split(shippedRule).length - 1;
+const shippedHits = (source: string, parent: string): number =>
+  lintWorkspaceFixture({ parent, files: { 'snapshot.ts': source } }).output.split(shippedRule)
+    .length - 1;
 
 describe('integration: shipped code stays out of the system temp directory', () => {
   it.each([
@@ -154,18 +155,6 @@ describe('integration: shipped code stays out of the system temp directory', () 
         'apps/local-runtime/tests/redesign',
       ),
     ).toBe(0);
-  });
-
-  it.each(
-    ruleOwners('temp-directory-policy/no-shipped-temp-directory').map(
-      (owner) => [owner.path] as const,
-    ),
-  )('%s still reads the system temp directory', (owner) => {
-    const source = readFileSync(join(repositoryRoot, owner), 'utf8');
-    expect(
-      shippedHits(source, 'apps/local-runtime/src/adapters'),
-      `${owner} no longer reads the system temp directory; remove it from the owners`,
-    ).toBeGreaterThan(0);
   });
 });
 

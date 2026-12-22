@@ -230,7 +230,6 @@ import { makeRelayLinks } from './relay-links.js';
 import { makeProviderHttpTransport } from '../adapters/provider-http-transport.js';
 import { makePhonePush } from './phone-push.js';
 import { ownerDirectoryMode, ownerFileMode } from '../adapters/owner-restricted-sqlite.js';
-import { removeLegacyInspectionSnapshots } from '../adapters/legacy-inspection-snapshots.js';
 import {
   packagedText,
   programFilesRoot,
@@ -1401,12 +1400,6 @@ export const productionDaemon = (
       return yield* holdLockedRuntime(layout.lockMarkerPath, layout.profile);
     }
     yield* Effect.try(() => rmSync(layout.lockMarkerPath, { force: true }));
-    for (const code of removeLegacyInspectionSnapshots()) {
-      input.logger?.warn(
-        'could not remove a database copy an earlier version may have left in the system temporary directory',
-        { code },
-      );
-    }
     const inventory = yield* loadRegistrationInventory(input.registrationInventory);
     yield* Effect.try({
       try: () => {

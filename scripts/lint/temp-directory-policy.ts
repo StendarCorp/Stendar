@@ -35,7 +35,7 @@ const messages = {
   outside:
     'Found {{maker}} with a prefix inside the repository or relative to the working directory, which a test run sets inside the repository. A run that is killed leaves the directory in the working tree. There it fails the clean-checkout check, and a concurrent test or lint run can pick up its files. To lint a fixture at a repository path, use lintWorkspaceFixture or withWorkspaceFixture from tests/workspace-fixture.ts, which write it at that path inside a copy of the workspace under the system temp directory. Otherwise make the directory with join(tmpdir(), ...) from node:os. If the directory must sit inside the repository, add this file to the temp-directory-policy owners in .oxlintrc.json with its reason in a reviewed change. A suppression comment is not the fix.',
   shipped:
-    'Shipped code never writes to the system temporary directory, where a crash can leave a copy of private data outside the owner-only state and config directories. Put the file in a directory of its own under the state directory, made with restrictOwnerDirectory, and remove it at the next start. If this file must read the system temporary directory, add it to the temp-directory-policy owners in .oxlintrc.json with its reason in a reviewed change. A suppression comment is not the fix.',
+    'Shipped code never uses the system temporary directory, where a crash can leave a copy of private data outside the owner-only state and config directories. Put the file in the directory that openStateTemporaryDirectory returns, and add its name to the abandoned file names in apps/local-runtime/src/adapters/state-temporary-directory.ts, so that the next start removes what a crash left. A suppression comment is not the fix.',
 };
 
 function moduleImport(
@@ -220,9 +220,8 @@ const plugin: Plugin = {
       },
     },
     'no-shipped-temp-directory': {
-      meta: { type: 'problem', schema: [reasonedOwnerSchema], messages },
+      meta: { type: 'problem', schema: [], messages },
       create(context) {
-        if (listedOwner(firstOption(context)?.owners, context.filename)) return {};
         return {
           CallExpression(node) {
             if (moduleFunction(node.callee, osFunctions, context.sourceCode) !== undefined)

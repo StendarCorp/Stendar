@@ -7,7 +7,7 @@ const sqliteSidecarSuffixes = ['-wal', '-shm', '-journal'] as const;
 export const ownerDirectoryMode = 0o700;
 export const ownerFileMode = 0o600;
 
-export const ownedByCurrentUser = (stats: fs.Stats): boolean =>
+const ownedByCurrentUser = (stats: fs.Stats): boolean =>
   typeof process.getuid !== 'function' || stats.uid === process.getuid();
 
 const groupOrWorldWritable = 0o022;
