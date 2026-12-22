@@ -1969,6 +1969,7 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
         input: { stdin: runtime.stdin, stdinIsTTY: runtime.stdinIsTTY },
         clientConfig: nodeMcpClientHost({
           env: runtime.env,
+          stderr: runtime.stderr,
           windowsMounts: windowsMountedLocations({
             platform: runtime.platform,
             host: hostFactsOf(runtime),

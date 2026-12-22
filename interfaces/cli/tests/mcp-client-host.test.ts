@@ -347,9 +347,10 @@ describe('the node host that runs AI client commands', () => {
 });
 
 describe('a client command that leaves a process Stendar cannot recognize', () => {
-  it('counts the entry the client wrote as written and names the process left running', async () => {
+  it('counts the entry the client wrote as written and names the process left running on stderr', async () => {
     const home = join(root, 'home');
     const pidFile = join(root, 'left.pid');
+    const warnings: string[] = [];
     mkdirSync(home);
     script(
       join(root, 'bin'),
@@ -364,6 +365,7 @@ describe('a client command that leaves a process Stendar cannot recognize', () =
       env: { ...isolatedChildEnvironment(), HOME: home, PATH: join(root, 'bin') },
       windowsMounts: noWindowsMounts,
       timeoutMs: 200,
+      stderr: { write: (text: string) => warnings.push(text) > 0 },
     });
     const plan = planClientConfig({
       client: 'claude-code',
@@ -383,10 +385,10 @@ describe('a client command that leaves a process Stendar cannot recognize', () =
       kind: 'written',
       change: 'added',
       via: { kind: 'client-command', program: join(root, 'bin', 'claude') },
-      notStopped: [
-        matching.stringMatching(new RegExp(`\\b${String(left?.pid)}\\b.*left them running`, 'u')),
-      ],
     });
+    expect(warnings).toEqual([
+      matching.stringMatching(new RegExp(`left them running.*\\b${String(left?.pid)}\\b`, 'u')),
+    ]);
   });
 });
 

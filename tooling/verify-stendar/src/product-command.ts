@@ -17,11 +17,6 @@ export const terminationGraceMs = 2_000;
 const messageOf = (error: unknown): string =>
   error instanceof Error ? error.message : String(error);
 
-const notStopped = (group: ChildGroup, error: unknown): Error =>
-  new Error(`child ${String(group.child.pid)} could not be stopped: ${messageOf(error)}`, {
-    cause: error,
-  });
-
 const stoppingGroups = new WeakSet<ChildGroup>();
 
 export function terminateGroup(
@@ -33,7 +28,11 @@ export function terminateGroup(
   return stopChildGroup(group, { graceMilliseconds: terminationGraceMs }).then(
     () => undefined,
     (error: unknown) => {
-      onFailure(notStopped(group, error));
+      onFailure(
+        new Error(`child ${String(group.child.pid)} could not be stopped: ${messageOf(error)}`, {
+          cause: error,
+        }),
+      );
     },
   );
 }
@@ -113,43 +112,25 @@ export async function runProductCommand(options: {
   let stdoutBytes = 0;
   let stderrBytes = 0;
   let descriptorBytes = 0;
-  const failures: Error[] = [];
-  const abandoned = Promise.withResolvers<never>();
-  const abandon = (error: Error) => {
-    for (const stream of child.stdio) stream?.destroy();
-    abandoned.reject(error);
-  };
-  let stop: Promise<void> | undefined;
-  let drain: NodeJS.Timeout | undefined;
-  const terminate = (reason: Error) => {
-    stop ??= stopChildGroup(group, { graceMilliseconds: terminationGraceMs }).then(
-      () => {
-        drain = setTimeout(() => {
-          abandon(
-            new Error(
-              `${reason.message}; the command stopped, but a process outside its group kept its output open for another ${terminationGraceMs} ms and was left running`,
-              { cause: reason },
-            ),
-          );
-        }, terminationGraceMs);
-      },
-      (error: unknown) => {
-        const refusal = notStopped(group, error);
-        abandon(new AggregateError([reason, refusal], `${reason.message}; ${refusal.message}`));
-      },
+  let overflow = false;
+  const termination: { failure?: Error } = {};
+  const stops: Promise<void>[] = [];
+  const terminate = () => {
+    stops.push(
+      terminateGroup(group, (error) => {
+        termination.failure ??= error;
+        for (const stream of child.stdio) stream?.destroy();
+      }),
     );
   };
-  const fail = (error: Error) => {
-    failures.push(error);
-    terminate(error);
-  };
-  const exceeded = () => fail(new Error('product command output exceeded the byte limit'));
+  let inputFailure:
+    | { readonly channel: InputChannel; readonly error: NodeJS.ErrnoException }
+    | undefined;
   const watchInput = (channel: InputChannel, stream: Readable | Writable | null | undefined) => {
     stream?.on('error', (error: NodeJS.ErrnoException) => {
       if (commandClosedInputUnread(error)) return;
-      fail(
-        new Error(`product command ${channel} input failed: ${error.message}`, { cause: error }),
-      );
+      inputFailure ??= { channel, error };
+      terminate();
     });
   };
   watchInput('stdin', child.stdin);
@@ -157,7 +138,8 @@ export async function runProductCommand(options: {
   child.stdout!.on('data', (chunk: Buffer) => {
     stdoutBytes += chunk.byteLength;
     if (stdoutBytes > maximumStdoutBytes) {
-      exceeded();
+      overflow = true;
+      terminate();
       return;
     }
     stdout.push(chunk);
@@ -166,7 +148,8 @@ export async function runProductCommand(options: {
   child.stderr!.on('data', (chunk: Buffer) => {
     stderrBytes += chunk.byteLength;
     if (stderrBytes > maximumStdoutBytes) {
-      exceeded();
+      overflow = true;
+      terminate();
       return;
     }
     stderr.push(chunk);
@@ -181,7 +164,8 @@ export async function runProductCommand(options: {
     descriptorStream.on('data', (chunk: Buffer) => {
       descriptorBytes += chunk.byteLength;
       if (descriptorBytes > maximumStdoutBytes) {
-        exceeded();
+        overflow = true;
+        terminate();
         return;
       }
       descriptor.push(chunk);
@@ -195,34 +179,31 @@ export async function runProductCommand(options: {
   ) {
     descriptorStream.end(options.descriptor.content);
   }
-  const onAbort = () => terminate(new Error('product command was aborted'));
-  const { timeoutMs } = options;
+  const onAbort = () => terminate();
   const timeout =
-    timeoutMs === undefined
-      ? undefined
-      : setTimeout(
-          () => terminate(new Error(`product command did not finish within ${timeoutMs} ms`)),
-          timeoutMs,
-        );
+    options.timeoutMs === undefined ? undefined : setTimeout(terminate, options.timeoutMs);
   let stopping: Disposable | undefined;
   if (options.signal.aborted) onAbort();
   else stopping = addAbortListener(options.signal, onAbort);
   if (options.input !== undefined) child.stdin!.end(options.input);
   else child.stdin!.end();
-  const closed = new Promise<number | null>((resolve, reject) => {
+  const status = await new Promise<number | null>((resolve, reject) => {
     child.once('error', reject);
     child.once('close', (code) => resolve(code));
   });
-  let status: number | null;
-  try {
-    status = await Promise.race([closed, abandoned.promise]);
-    await Promise.race([stop, abandoned.promise]);
-  } finally {
-    stopping?.[Symbol.dispose]();
-    clearTimeout(timeout);
-    clearTimeout(drain);
+  stopping?.[Symbol.dispose]();
+  if (timeout !== undefined) clearTimeout(timeout);
+  await Promise.all(stops);
+  if (termination.failure !== undefined) throw termination.failure;
+  if (overflow) {
+    throw new Error('product command output exceeded the byte limit');
   }
-  if (failures[0] !== undefined) throw failures[0];
+  if (inputFailure !== undefined) {
+    throw new Error(
+      `product command ${inputFailure.channel} input failed: ${inputFailure.error.message}`,
+      { cause: inputFailure.error },
+    );
+  }
   return {
     status,
     stdout: Buffer.concat(stdout).toString('utf8'),

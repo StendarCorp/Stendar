@@ -311,9 +311,23 @@ describe('stopChildGroup', () => {
     await childExit(group.child);
 
     await expect(stopChildGroup(group, { graceMilliseconds: 100 })).rejects.toThrow(
-      new RegExp(`\\b${String(unmarked.pid)}\\b.*left them running`, 'u'),
+      new RegExp(`left them running.*\\b${String(unmarked.pid)}\\b`, 'u'),
     );
     expect(existsSync(received)).toBe(false);
+    expect(processRunning(unmarked)).toBe(true);
+  });
+
+  it('asks for fresh proof before every signal: once SIGTERM ended the last marked process, SIGKILL is not sent', async (context) => {
+    requireLane(context, { lane: 'ubuntu-latest', condition: procfs, reason: procfsReason });
+    const group = startGroup(
+      `sleep 30 >/dev/null & env -u STENDAR_PROCESS_GROUP ${ignoringTerm} & exit 0`,
+    );
+    const unmarked = remembered(await printedPid(group.child));
+    await childExit(group.child);
+
+    await expect(stopChildGroup(group, { graceMilliseconds: 100 })).rejects.toThrow(
+      new RegExp(`left them running.*\\b${String(unmarked.pid)}\\b`, 'u'),
+    );
     expect(processRunning(unmarked)).toBe(true);
   });
 
@@ -335,20 +349,28 @@ describe('stopChildGroup', () => {
     });
   });
 
-  it('stops a marked process that keeps handing over to a new one', async (context) => {
+  it('sends nothing to a running child whose start it could not record, and says so instead of waiting for its exit', async (context) => {
     requireLane(context, { lane: 'ubuntu-latest', condition: procfs, reason: procfsReason });
-    const { script, passes } = relay();
-    const group = startGroup(`sh '${script}' >/dev/null & exit 0`);
-    await childExit(group.child);
-    await vi.waitFor(() => {
-      expect(passes()).toBeGreaterThan(0);
-    });
+    const received = path.join(scratch(), 'received');
+    const { child, mark } = startGroup(
+      `trap ': > ${received}' TERM; echo $$; while :; do sleep 0.05; done`,
+    );
+    const owned = remembered(await printedPid(child));
+    let ending = 'still waiting';
+    void stopChildGroup({ child, mark, startTime: undefined }, { graceMilliseconds: 100 }).then(
+      () => {
+        ending = 'reported as stopped';
+      },
+      (error: unknown) => {
+        ending = String(error);
+      },
+    );
 
-    await expect(stopChildGroup(group)).resolves.toEqual({ code: 0, signal: null });
-    await vi.waitFor(async () => {
-      const probe = start(`kill -0 -- -${String(group.child.pid)} 2>/dev/null`);
-      expect((await childExit(probe)).code).not.toBe(0);
+    await vi.waitFor(() => {
+      expect(ending).toMatch(/left them running/u);
     });
+    expect(existsSync(received)).toBe(false);
+    expect(processRunning(owned)).toBe(true);
   });
 
   it('stops an unmarked process together with a marked one in the same group', async (context) => {

@@ -58,7 +58,7 @@ Before it issues a credential, setup reads the client's current `stendar` entry:
 
 Setup looks in each PATH folder for a regular file it may run, and runs `claude` and `codex` by that absolute path with no shell and a 30-second limit. At the limit it stops the program and the processes the program started in its process group. The program runs in its own process group, so Ctrl-C reaches setup, not the program. When setup gets `SIGINT`, `SIGTERM`, or `SIGHUP` while the program runs, it stops that process group the same way. After the signal it starts no other `claude` or `codex` command, not even `claude mcp add-json` to put back an entry that `claude mcp remove` took out. It prints its result, with that entry as `clientConfig.previous`, before it exits. The program gets only these variables from your environment: `PATH`, `HOME`, `USER`, `LOGNAME`, `LANG`, `LC_ALL`, `TMPDIR`, `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_STATE_HOME`, `XDG_CACHE_HOME`, `CLAUDE_CONFIG_DIR`, and `CODEX_HOME`. A variable set to an empty value counts as unset, both for the program and for the file setup reads.
 
-Setup adds `STENDAR_PROCESS_GROUP`, a random value, to the program's environment. The processes that the program starts inherit it. If the program has already exited when setup stops the group, setup signals the group only while a process in it carries that value. Otherwise setup leaves the processes running and says so on stderr, with their process IDs. That warning doesn't change whether the entry counts as written.
+Setup adds `STENDAR_PROCESS_GROUP`, a random value, to the program's environment. The processes that the program starts inherit it. If the program has already exited when setup stops the group, setup signals the group only while a process in it carries that value. Otherwise setup leaves the processes running and says so on stderr, with their process IDs. That warning doesn't change the result.
 
 Under WSL, setup reads the mount table and skips a PATH folder on a Windows drive mount, such as `/mnt/c`, and a program that is a symbolic link to a file on such a mount, so it never runs a Windows program. A Windows drive mount is a `drvfs`, `9p`, or `virtiofs` mount, or one whose source or options name a Windows drive or share. When it cannot read the mount table, it runs no client program and refuses with `MCP_CLIENT_NOT_FOUND` before it issues a credential.
 
@@ -73,8 +73,6 @@ The client has one `stendar` entry, so a setup with `--name` points that entry a
 - `{"kind":"written","change":"added"}`, `"updated"` or `"unchanged"`, with `via`. `via` is `{"kind":"client-command","program":<path>}` for Claude Code and Codex, or `{"kind":"file","file":<path>}` for Cursor, with `backup` when setup kept a copy. An `updated` result holds the old entry as `previous`.
 - `{"kind":"printed","reason":...}` when setup changed nothing and printed the entry, as [Print the entry instead](#print-the-entry-instead) describes.
 - `{"kind":"not-written","reason":...,"message":...}` when the change failed after setup issued the credential. When the old Claude Code entry was gone after the failure, or setup could not read `.claude.json` again, the result also holds that entry as `previous`, and the message says whether setup put it back. A Codex result holds the old entry as `previous` whenever one existed.
-
-When setup left processes running after a client command, `clientConfig` also has `notStopped`, a list with one message for each such command.
 
 ### When setup cannot add the entry
 

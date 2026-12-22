@@ -53,19 +53,14 @@ type ProgramLookup =
   | { readonly kind: 'not-found' }
   | { readonly kind: 'mount-table-unreadable' };
 
-export type ClientRun = (
+export type ClientRun =
   | {
       readonly kind: 'exited';
       readonly code: number;
       readonly stdout: string;
       readonly stderr: string;
     }
-  | { readonly kind: 'failed'; readonly message: string }
-) & { readonly notStopped?: string };
-
-interface LeftRunning {
-  readonly notStopped?: readonly string[];
-}
+  | { readonly kind: 'failed'; readonly message: string };
 
 export interface McpClientHost {
   readonly claudeCodeConfig: string;
@@ -96,7 +91,7 @@ interface Refusal {
   readonly message: string;
 }
 
-export type ClientConfigCheck = ({ readonly kind: 'ready' } | Refusal) & LeftRunning;
+export type ClientConfigCheck = { readonly kind: 'ready' } | Refusal;
 
 type WriteRoute =
   | { readonly kind: 'file'; readonly file: string; readonly backup?: string }
@@ -114,12 +109,10 @@ type NotWritten = {
   readonly previous?: unknown;
 };
 
-export type ClientConfigOutcome = (
+export type ClientConfigOutcome =
   | ({ readonly kind: 'written'; readonly via: WriteRoute } & Change)
   | { readonly kind: 'printed'; readonly reason: PrintReason }
-  | NotWritten
-) &
-  LeftRunning;
+  | NotWritten;
 
 type Placement = Extract<ClientConfigPlan, { readonly kind: 'print' }> | WritableClient;
 
@@ -624,35 +617,10 @@ const writers: Readonly<Record<WritableClient, ClientWriter>> = {
   },
 };
 
-export const addLeftRunning = <Result extends LeftRunning>(
-  result: Result,
-  { notStopped = [] }: LeftRunning,
-): Result =>
-  notStopped.length === 0
-    ? result
-    : { ...result, notStopped: [...notStopped, ...(result.notStopped ?? [])] };
-
-const recordingLeftRunning = async <Result extends LeftRunning>(
-  host: McpClientHost,
-  work: (host: McpClientHost) => Promise<Result>,
-): Promise<Result> => {
-  const notStopped: string[] = [];
-  const result = await work({
-    ...host,
-    run: async (file, args) => {
-      const run = await host.run(file, args);
-      if (run.notStopped !== undefined) notStopped.push(run.notStopped);
-      return run;
-    },
-  });
-  return addLeftRunning(result, { notStopped });
-};
-
 export const checkClientConfig = async (
   plan: ClientConfigPlan,
   host: McpClientHost,
-): Promise<ClientConfigCheck> =>
-  plan.kind === 'print' ? ready : recordingLeftRunning(host, writers[plan.client].check);
+): Promise<ClientConfigCheck> => (plan.kind === 'print' ? ready : writers[plan.client].check(host));
 
 export const applyClientConfig = async (
   plan: ClientConfigPlan,
@@ -660,7 +628,7 @@ export const applyClientConfig = async (
 ): Promise<ClientConfigOutcome> =>
   plan.kind === 'print'
     ? { kind: 'printed', reason: plan.reason }
-    : recordingLeftRunning(host, (observed) => writers[plan.client].write(observed, plan.server));
+    : writers[plan.client].write(host, plan.server);
 
 export const clientConfigFailureCodes: Readonly<Record<ClientConfigFailure, string>> = {
   'client-not-found': 'MCP_CLIENT_NOT_FOUND',
@@ -707,15 +675,6 @@ const writtenSummary = (
       return `${where} already has this stendar entry, so Stendar left it as it was.`;
   }
 };
-
-export const leftRunningLines = (
-  client: McpClient,
-  { notStopped = [] }: LeftRunning,
-): readonly string[] =>
-  notStopped.map(
-    (message) =>
-      `Stendar could not stop everything a ${mcpClientNames[client]} command started: ${message}.`,
-  );
 
 export const clientConfigSummary = (
   client: McpClient,

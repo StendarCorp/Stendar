@@ -59,8 +59,10 @@ const childEnvironment = (
   PATH: directories.join(':'),
 });
 
+type Warnings = Pick<NodeJS.WritableStream, 'write'>;
+
 const spawnClient =
-  (env: NodeJS.ProcessEnv, timeoutMs: number) =>
+  (env: NodeJS.ProcessEnv, timeoutMs: number, warnings: Warnings) =>
   (file: string, args: readonly string[]): Promise<ClientRun> =>
     new Promise((resolve) => {
       const signal = receivedSignal();
@@ -94,21 +96,19 @@ const spawnClient =
         stopping = true;
         child.stdout.destroy();
         child.stderr.destroy();
-        const ended = (code: number | null): ClientRun =>
-          code === null
-            ? { kind: 'failed', message: reason }
-            : { kind: 'exited', code, stdout, stderr };
-        stopChildGroup(group, { signal: 'SIGKILL' }).then(
-          ({ code }) => {
-            settle(ended(code));
-          },
-          (cause: unknown) => {
-            settle({
-              ...ended(child.exitCode),
-              notStopped: cause instanceof Error ? cause.message : String(cause),
-            });
-          },
-        );
+        const ended = (): void => {
+          settle(
+            child.exitCode === null
+              ? { kind: 'failed', message: reason }
+              : { kind: 'exited', code: child.exitCode, stdout, stderr },
+          );
+        };
+        stopChildGroup(group, { signal: 'SIGKILL' }).then(ended, (cause: unknown) => {
+          warnings.write(
+            `Stendar could not stop everything ${file} started: ${cause instanceof Error ? cause.message : String(cause)}\n`,
+          );
+          ended();
+        });
       };
       const timer = setTimeout(() => {
         stop(`it did not finish within ${String(timeoutMs / 1000)} seconds`);
@@ -139,6 +139,7 @@ export const nodeMcpClientHost = (input: {
   readonly env: NodeJS.ProcessEnv;
   readonly windowsMounts: WindowsMounts;
   readonly timeoutMs?: number;
+  readonly stderr?: Warnings;
 }): McpClientHost => {
   const home = configured(input.env.HOME) ?? homedir();
   const mounts = input.windowsMounts;
@@ -155,6 +156,10 @@ export const nodeMcpClientHost = (input: {
         .find((file) => runsAsProgram(file) && !mounts.onWindowsMount(file));
       return found === undefined ? { kind: 'not-found' } : { kind: 'found', path: found };
     },
-    run: spawnClient(childEnvironment(input.env, directories), input.timeoutMs ?? defaultTimeoutMs),
+    run: spawnClient(
+      childEnvironment(input.env, directories),
+      input.timeoutMs ?? defaultTimeoutMs,
+      input.stderr ?? process.stderr,
+    ),
   };
 };

@@ -79,7 +79,6 @@ import {
   type IssuedCardApprovals,
 } from './agent-card-approvals.js';
 import {
-  addLeftRunning,
   applyClientConfig,
   checkClientConfig,
   claudeAddArgs,
@@ -87,12 +86,11 @@ import {
   clientConfigSummary,
   codexAddArgs,
   cursorConfigInHome,
-  leftRunningLines,
   mcpClientNames,
   mcpClients,
   mcpServerName,
   planClientConfig,
-  type ClientConfigCheck,
+  type ClientConfigFailure,
   type ClientConfigOutcome,
   type ClientConfigPlan,
   type McpClient,
@@ -947,7 +945,7 @@ const watchedDefault = {
 const clientConfigRefused = (
   runtime: McpSetupRuntime,
   command: ResolvedMcpSetupCommand,
-  refusal: Extract<ClientConfigCheck, { readonly kind: 'refused' }>,
+  refusal: { readonly reason: ClientConfigFailure; readonly message: string },
 ): number =>
   failure(runtime, {
     result: { kind: 'command-failed', code: clientConfigFailureCodes[refusal.reason] },
@@ -955,24 +953,15 @@ const clientConfigRefused = (
     exitCode: integrationExitCodes.rejection,
   });
 
-const warnLeftRunning =
-  (runtime: McpSetupRuntime, client: McpClient) =>
-  (result: ClientConfigCheck | ClientConfigOutcome): Effect.Effect<void> =>
-    Effect.sync(() => {
-      for (const line of leftRunningLines(client, result)) runtime.stderr.write(`${line}\n`);
-    });
-
 const setUpWithStore = (
   command: ResolvedMcpSetupCommand,
   runtime: McpSetupRuntime,
 ): Effect.Effect<number, unknown> => {
   const plan = clientConfigPlan(command);
   const clientName = mcpClientNames[command.client];
-  const warn = warnLeftRunning(runtime, command.client);
   return localWork(`Reading the ${clientName} configuration`, () =>
     checkClientConfig(plan, runtime.clientConfig),
   ).pipe(
-    Effect.tap(warn),
     Effect.flatMap((checked) =>
       checked.kind === 'refused'
         ? Effect.succeed(clientConfigRefused(runtime, command, checked))
@@ -994,15 +983,8 @@ const setUpWithStore = (
                 const clientConfig = yield* localWork(
                   `Adding the stendar entry to ${clientName}`,
                   () => applyClientConfig(plan, runtime.clientConfig),
-                ).pipe(Effect.tap(warn));
-                return report(
-                  runtime,
-                  command,
-                  issued,
-                  cards,
-                  offHostRoute,
-                  addLeftRunning(clientConfig, checked),
                 );
+                return report(runtime, command, issued, cards, offHostRoute, clientConfig);
               }),
           ),
     ),
