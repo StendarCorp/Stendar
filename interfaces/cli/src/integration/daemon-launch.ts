@@ -2,7 +2,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { closeSync, existsSync, mkdirSync, openSync, rmSync } from 'node:fs';
 import { connect, Socket } from 'node:net';
 import { Readable } from 'node:stream';
-import { ClientProtocolError, nothingListensAt } from '@stendar/client-protocol';
+import { ClientProtocolError, nothingAcceptsAt, nothingListensAt } from '@stendar/client-protocol';
 import {
   createInstallationClient,
   daemonLogOpenFlags,
@@ -19,8 +19,10 @@ import {
   recordEncryptedFileCustody,
   requestAdmission,
   recordedDaemonIsRunning,
+  recordedDaemonProcess,
   reportDaemonRun,
   runtimeLockMarkerPath,
+  showsNoProcess,
   writeDaemonRunRecord,
   type AdmissionDecision,
   type AdmissionFailure,
@@ -28,7 +30,10 @@ import {
   type DaemonRunRecord,
   type LaunchedDaemonRunRecord,
   type DaemonRunReport,
-  type DaemonRunState,
+  type DaemonEndpointObservation,
+  type KnownDaemonRunState,
+  type NoProcessRunState,
+  type RecordedDaemonProcess,
   type FailedToStart,
   type DaemonStartupFailureReason,
   type HostBootIdentity,
@@ -39,7 +44,6 @@ import {
   resolveRunningInstallationLayout,
 } from '@stendar/client-protocol/installation';
 import {
-  processMayRun,
   processRunning,
   signalProcess,
   type RecordedProcess,
@@ -851,20 +855,17 @@ export const stopRecordedDaemonUnderRetainedLock = (
     retakingStartLock(retained),
   );
 
-const boundedLiveness = (endpoint: {
+interface DaemonEndpoint {
   readonly socketPath: string;
   readonly trustRecordPath: string;
-}) =>
+}
+
+const boundedLiveness = (endpoint: DaemonEndpoint) =>
   createInstallationClient({
     socketPath: endpoint.socketPath,
     trustRecordPath: endpoint.trustRecordPath,
     signal: AbortSignal.timeout(livenessTimeoutMs),
   }).liveness();
-
-type EndpointObservation =
-  | { readonly kind: 'responding' }
-  | { readonly kind: 'absent' }
-  | { readonly kind: 'unknown'; readonly detail: string };
 
 const trustReadSuffix = (cause: unknown): string => {
   if (cause instanceof InvalidTrustRecord) return ` (${cause.reason})`;
@@ -872,13 +873,19 @@ const trustReadSuffix = (cause: unknown): string => {
   return errnoSuffix(cause);
 };
 
+const trustReadFailure = (cause: unknown): string | undefined =>
+  cause instanceof ClientProtocolError &&
+  cause.origin === 'client' &&
+  cause.code === 'INSTALLATION_TRUST_UNAVAILABLE'
+    ? `the installation trust record could not be read${trustReadSuffix(cause.cause)}`
+    : undefined;
+
 const inconclusiveDetail = (cause: unknown): string => {
   if (cause instanceof ClientProtocolError && cause.origin === 'daemon') {
     return `the daemon socket answered with ${cause.code}: ${cause.message}`;
   }
-  if (cause instanceof ClientProtocolError && cause.code === 'INSTALLATION_TRUST_UNAVAILABLE') {
-    return `the installation trust record could not be read${trustReadSuffix(cause.cause)}, so the daemon socket was not checked`;
-  }
+  const trustUnread = trustReadFailure(cause);
+  if (trustUnread !== undefined) return `${trustUnread}, so the daemon socket was not checked`;
   if (cause instanceof Error && cause.name === 'AbortError') {
     return `the daemon socket did not answer within ${String(livenessTimeoutMs / 1_000)} seconds`;
   }
@@ -886,40 +893,51 @@ const inconclusiveDetail = (cause: unknown): string => {
   return `the daemon socket gave no answer: ${reason}`;
 };
 
-const observeEndpoint = (endpoint: {
-  readonly socketPath: string;
-  readonly trustRecordPath: string;
-}): Promise<EndpointObservation> =>
+const unansweredEndpoint = (endpoint: DaemonEndpoint, cause: unknown): DaemonEndpointObservation =>
+  nothingListensAt(endpoint.socketPath, cause)
+    ? { kind: 'absent' }
+    : { kind: 'unknown', detail: inconclusiveDetail(cause) };
+
+const observeEndpoint = (endpoint: DaemonEndpoint): Promise<DaemonEndpointObservation> =>
   boundedLiveness(endpoint).then(
-    (): EndpointObservation => ({ kind: 'responding' }),
-    (cause: unknown): EndpointObservation =>
-      nothingListensAt(endpoint.socketPath, cause)
+    (): DaemonEndpointObservation => ({ kind: 'responding' }),
+    (cause: unknown) => unansweredEndpoint(endpoint, cause),
+  );
+
+export const observeDaemonEndpoint = (
+  endpoint: DaemonEndpoint,
+): Promise<DaemonEndpointObservation> =>
+  boundedLiveness(endpoint).then(
+    (): DaemonEndpointObservation => ({ kind: 'responding' }),
+    async (cause: unknown): Promise<DaemonEndpointObservation> => {
+      const trustUnread = trustReadFailure(cause);
+      if (trustUnread === undefined) return unansweredEndpoint(endpoint, cause);
+      const absent = await nothingAcceptsAt(
+        endpoint.socketPath,
+        AbortSignal.timeout(livenessTimeoutMs),
+      );
+      return absent
         ? { kind: 'absent' }
-        : { kind: 'unknown', detail: inconclusiveDetail(cause) },
+        : {
+            kind: 'unknown',
+            detail: `${trustUnread}, so the daemon socket could not be identified`,
+          };
+    },
   );
 
-export const answersLiveness = (endpoint: {
-  readonly socketPath: string;
-  readonly trustRecordPath: string;
-}): Promise<boolean> =>
-  boundedLiveness(endpoint).then(
-    () => true,
-    () => false,
-  );
-
-export const reportRecordedDaemonRun = (input: {
+export const reportRecordedDaemonRun = async (input: {
   readonly platform: NodeJS.Platform;
   readonly env: NodeJS.ProcessEnv;
   readonly host: DaemonRunHost;
-  readonly live: boolean;
-}): DaemonRunReport => {
+}): Promise<DaemonRunReport> => {
   const layout = resolveRunningInstallationLayout({ platform: input.platform, env: input.env });
   if (layout.kind !== 'located') {
     return { runState: 'record_unreadable', bootIdentity: input.host.bootIdentity().kind };
   }
+  const endpoint = await observeDaemonEndpoint(layout);
   return reportDaemonRun({
     record: readDaemonRunRecord(layout.stateDirectory),
-    live: input.live,
+    endpoint,
     host: input.host,
     runtimeLocked: () => ownRuntimeLockMarker(runtimeLockMarkerPath(layout.socketPath)),
   });
@@ -1273,6 +1291,7 @@ type UnlockDaemonResult =
   | { readonly kind: 'not-running' }
   | { readonly kind: 'not-responding'; readonly pid?: number }
   | { readonly kind: 'record-unreadable' }
+  | { readonly kind: 'run-state-unknown'; readonly detail: string }
   | { readonly kind: 'rejected'; readonly message: string }
   | ({ readonly kind: 'unlock-failed' } & LaunchFailure &
       (
@@ -1293,72 +1312,24 @@ const confirmedRunState = (
   stored: ReturnType<typeof readDaemonRunRecord>,
 ): Effect.Effect<DaemonRunReport> =>
   Effect.gen(function* () {
-    const live = yield* defectOnRejection(() => answersLiveness(layout));
+    const endpoint = yield* defectOnRejection(() => observeDaemonEndpoint(layout));
     return reportDaemonRun({
       record: stored,
-      live,
+      endpoint,
       host,
       runtimeLocked: () => runsLocked(layout),
     });
   });
 
-type NoProcessRunState = Extract<
-  DaemonRunState,
-  | 'never_started'
-  | 'stopped'
-  | 'failed_to_start'
-  | 'exited_unexpectedly'
-  | 'not_started_since_restart'
->;
-
-const showsNoProcess = (runState: DaemonRunState): runState is NoProcessRunState => {
-  switch (runState) {
-    case 'never_started':
-    case 'stopped':
-    case 'failed_to_start':
-    case 'exited_unexpectedly':
-    case 'not_started_since_restart':
-      return true;
-    case 'running':
-    case 'locked':
-    case 'not_responding':
-    case 'record_unreadable':
-      return false;
-    default:
-      return runState satisfies never;
-  }
-};
-
 export type AfterFailedRelock =
   | { readonly runState: NoProcessRunState; readonly nothingRuns: true }
-  | { readonly runState: DaemonRunState; readonly nothingRuns: false }
+  | { readonly runState: KnownDaemonRunState; readonly nothingRuns: false }
   | { readonly runState: 'unknown'; readonly runStateDetail: string; readonly nothingRuns: false };
-
-type RecordedDaemonProcess =
-  | { readonly kind: 'none' }
-  | { readonly kind: 'may-run' }
-  | { readonly kind: 'unconfirmed'; readonly detail: string };
 
 const recordedProcessOf = (stored: ReadDaemonRunRecord, host: HostFacts): RecordedDaemonProcess => {
   if (stored.kind === 'absent') return { kind: 'none' };
   if (stored.kind === 'unreadable') return { kind: 'may-run' };
-  const { record } = stored;
-  if (!('pid' in record)) return { kind: 'none' };
-  const currentBoot = host.bootIdentity();
-  if (
-    record.boot.kind === 'known' &&
-    currentBoot.kind === 'known' &&
-    record.boot.id !== currentBoot.id
-  ) {
-    return { kind: 'none' };
-  }
-  const startTime = host.processStartTime(record.pid);
-  if (startTime === record.startTimeTicks) return { kind: 'may-run' };
-  if (startTime !== undefined || !processMayRun(record.pid)) return { kind: 'none' };
-  return {
-    kind: 'unconfirmed',
-    detail: `the process table could not show whether daemon process ${String(record.pid)} from the run record still runs`,
-  };
+  return recordedDaemonProcess(stored.record, host);
 };
 
 const readRunRecordForCheck = (stateDirectory: string): ReadDaemonRunRecord => {
@@ -1405,12 +1376,20 @@ const decideAfterFailedRelock = (input: {
         nothingRuns: false,
       } as const;
     }
-    const { runState } = reportDaemonRun({
+    const report = reportDaemonRun({
       record: latest,
-      live: observed.kind === 'responding',
+      endpoint: observed,
       host,
       runtimeLocked: () => runsLocked(layout),
     });
+    if (report.runState === 'unknown') {
+      return {
+        runState: 'unknown',
+        runStateDetail: report.runStateDetail,
+        nothingRuns: false,
+      } as const;
+    }
+    const { runState } = report;
     const mayRun =
       recorded.some((named) => named.kind !== 'none') ||
       input.attempts.some((attempt) => attempt.process === 'may-run');
@@ -1442,14 +1421,16 @@ const unlockHoldingStartLock = (
       }
       if (lock.kind === 'start-lock-unavailable') return lock;
       const stored = readDaemonRunRecord(layout.stateDirectory);
-      const { runState } = yield* confirmedRunState(layout, host, stored);
+      const report = yield* confirmedRunState(layout, host, stored);
       const pid =
         stored.kind === 'present' && recordedDaemonIsRunning(stored.record, host)
           ? { pid: stored.record.pid }
           : {};
-      switch (runState) {
+      switch (report.runState) {
         case 'locked':
           break;
+        case 'unknown':
+          return { kind: 'run-state-unknown' as const, detail: report.runStateDetail };
         case 'running':
           return { kind: 'already-unlocked' as const, ...pid };
         case 'record_unreadable':
@@ -1463,7 +1444,7 @@ const unlockHoldingStartLock = (
         case 'not_started_since_restart':
           return { kind: 'not-running' as const };
         default:
-          return runState satisfies never;
+          return report satisfies never;
       }
       const launch = (next: Launch): Effect.Effect<LaunchAttempt> =>
         Effect.suspend(() => {

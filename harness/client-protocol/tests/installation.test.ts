@@ -277,10 +277,12 @@ describe('installation connector', () => {
   );
 });
 
+const recordedPid = 4_194_304;
+
 const recordedRun = (end: DaemonRunEnd): DaemonRunRecord => ({
   version: 'daemon-process.v1',
   boot: { kind: 'known', id: '3aefaee4-d987-42b5-9c93-5f2f9627b829' },
-  pid: 4321,
+  pid: recordedPid,
   startTimeTicks: '100',
   startedAt: '2026-10-26T12:00:00.000Z',
   end,
@@ -356,7 +358,7 @@ describe('daemon run record reader', () => {
       name: 'the old process-record shape without a boot identity or end',
       contents: JSON.stringify({
         version: 'daemon-process.v1',
-        pid: 4321,
+        pid: recordedPid,
         startTimeTicks: '100',
         startedAt: '2026-10-26T12:00:00.000Z',
       }),
@@ -649,8 +651,12 @@ describe('daemon run state', () => {
 
     const states = records.map(
       (record) =>
-        reportDaemonRun({ record, live: true, host: restartedHost, runtimeLocked: () => true })
-          .runState,
+        reportDaemonRun({
+          record,
+          endpoint: { kind: 'responding' },
+          host: restartedHost,
+          runtimeLocked: () => true,
+        }).runState,
     );
 
     expect(states).toEqual(['running', 'running', 'running', 'running', 'running']);
@@ -679,17 +685,27 @@ describe('daemon run state', () => {
     };
 
     expect(
-      reportDaemonRun({ record, live: false, host: sameBoot, runtimeLocked: () => true }).runState,
+      reportDaemonRun({
+        record,
+        endpoint: { kind: 'absent' },
+        host: sameBoot,
+        runtimeLocked: () => true,
+      }).runState,
     ).toBe('failed_to_start');
     expect(
-      reportDaemonRun({ record, live: false, host: laterBoot, runtimeLocked: () => true }).runState,
+      reportDaemonRun({
+        record,
+        endpoint: { kind: 'absent' },
+        host: laterBoot,
+        runtimeLocked: () => true,
+      }).runState,
     ).toBe('not_started_since_restart');
   });
 
   it('reports a recorded daemon that still runs as locked while it holds its lock marker, and as not responding without one', () => {
     const recordedProcessRuns = {
       bootIdentity: () => ({ kind: 'known', id: '3aefaee4-d987-42b5-9c93-5f2f9627b829' }) as const,
-      processStartTime: (pid: number) => (pid === 4321 ? '100' : undefined),
+      processStartTime: (pid: number) => (pid === recordedPid ? '100' : undefined),
     };
     const recordedProcessGone = { ...recordedProcessRuns, processStartTime: () => undefined };
     const record: ReadDaemonRunRecord = {
@@ -697,7 +713,8 @@ describe('daemon run state', () => {
       record: recordedRun({ kind: 'started' }),
     };
     const stateOf = (host: DaemonRunHost, locked: boolean) =>
-      reportDaemonRun({ record, live: false, host, runtimeLocked: () => locked }).runState;
+      reportDaemonRun({ record, endpoint: { kind: 'absent' }, host, runtimeLocked: () => locked })
+        .runState;
 
     expect(stateOf(recordedProcessRuns, true)).toBe('locked');
     expect(stateOf(recordedProcessRuns, false)).toBe('not_responding');

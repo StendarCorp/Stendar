@@ -159,11 +159,17 @@ const capture = () => {
   };
 };
 
+const observed = {
+  true: { kind: 'responding' },
+  false: { kind: 'absent' },
+  unknown: { kind: 'unknown', detail: 'the daemon socket gave no answer' },
+} as const;
+
 const bundleWith = async (input: {
   readonly env: NodeJS.ProcessEnv;
   readonly file: string;
   readonly login: DoctorLogin;
-  readonly daemonAnswers: boolean;
+  readonly daemonAnswers: boolean | 'unknown';
   readonly platform?: NodeJS.Platform;
   readonly host?: HostFacts;
 }) => {
@@ -181,7 +187,7 @@ const bundleWith = async (input: {
       host: input.host ?? host,
       nodeEngineRange: cliPackage.engines.node,
     }),
-    { login: input.login, daemonAnswers: async () => input.daemonAnswers },
+    { login: input.login, observeDaemon: async () => observed[`${input.daemonAnswers}`] },
   );
   await program.parseAsync(['support-bundle', input.file], { from: 'user' });
   return text;
@@ -568,6 +574,25 @@ describe('stendar support-bundle keeps secrets out', () => {
 });
 
 describe('stendar support-bundle without the daemon parts', () => {
+  it('says it could not tell whether the daemon runs, never that it is not running, when the liveness check is inconclusive', async () => {
+    const installed = installation();
+
+    const result = await bundleWith({
+      env: installed.env,
+      file: installed.bundle,
+      login: answering({}),
+      daemonAnswers: 'unknown',
+    });
+
+    const bundle = bundleOf(installed.bundle);
+    expect(bundle.audit).toEqual({ kind: 'not_read', reason: 'daemon_state_unknown' });
+    expect(bundle.doctor).toMatchObject({
+      parts: matching.arrayContaining([matching.objectContaining({ cause: 'run_state_unknown' })]),
+    });
+    expect(result.err).toContain('because Stendar could not tell whether the daemon runs.');
+    expect(result.err).not.toContain('not running');
+  });
+
   it('writes the host doctor parts and the log lines without logging in, and says why it read no audit event types, while the daemon is down', async () => {
     const installed = installation();
     writeDaemonLog(installed.state, [logLine(1)]);

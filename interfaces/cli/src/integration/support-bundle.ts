@@ -9,6 +9,7 @@ import {
   daemonLogPath,
   previousDaemonLogPath,
   readDaemonLogText,
+  type DaemonEndpointObservation,
 } from '@stendar/client-protocol/installation';
 import type { DoctorPart } from '@stendar/control/doctor';
 import type { InstallationLayout } from '@stendar/control/lifecycle';
@@ -31,7 +32,7 @@ import { AUDIT_READ_OPERATION } from '@stendar/control/audit';
 
 export interface SupportBundleDependencies {
   readonly login: DoctorLogin;
-  readonly daemonAnswers: (runtime: IntegrationRuntime) => Promise<boolean>;
+  readonly observeDaemon: (runtime: IntegrationRuntime) => Promise<DaemonEndpointObservation>;
 }
 
 const newestLogLines = 200;
@@ -51,6 +52,7 @@ type AuditSection =
       readonly kind: 'not_read';
       readonly reason:
         | 'daemon_not_running'
+        | 'daemon_state_unknown'
         | 'installation_not_located'
         | 'login_refused'
         | 'read_failed';
@@ -98,6 +100,7 @@ const locatedLayout = (
 
 const auditReasonText = {
   daemon_not_running: 'the daemon is not running',
+  daemon_state_unknown: 'Stendar could not tell whether the daemon runs',
   installation_not_located: 'Stendar could not locate this installation',
   login_refused: 'the login was refused',
   read_failed: 'the daemon did not answer the audit read',
@@ -372,8 +375,9 @@ export const registerSupportBundleCommand = (
         return;
       }
       const location = locatedLayout(installationLayoutOf(runtime));
-      const live = location.kind === 'located' && (await dependencies.daemonAnswers(runtime));
-      const hostParts = await doctorHostParts(runtime, live);
+      const endpoint = await dependencies.observeDaemon(runtime);
+      const live = location.kind === 'located' && endpoint.kind === 'responding';
+      const hostParts = await doctorHostParts(runtime, endpoint);
       const sections = live
         ? await readDaemonSections(
             dependencies,
@@ -385,7 +389,11 @@ export const registerSupportBundleCommand = (
             audit: {
               kind: 'not_read',
               reason:
-                location.kind === 'located' ? 'daemon_not_running' : 'installation_not_located',
+                location.kind !== 'located'
+                  ? 'installation_not_located'
+                  : endpoint.kind === 'unknown'
+                    ? 'daemon_state_unknown'
+                    : 'daemon_not_running',
             } as const,
           };
       const parts: readonly DoctorPart[] = doctorReportParts(hostParts, sections.daemon);

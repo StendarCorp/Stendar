@@ -439,6 +439,18 @@ export const nothingListensAt = (socketPath: string, cause: unknown): boolean =>
 
 type ExchangePhase = 'connecting' | 'handshaking' | 'sent';
 
+export const nothingAcceptsAt = (socketPath: string, signal: AbortSignal): Promise<boolean> =>
+  new Promise((resolve) => {
+    const socket = connectNet({ path: socketPath, signal });
+    socket.once('connect', () => {
+      socket.destroy();
+      resolve(false);
+    });
+    socket.once('error', (cause) => {
+      resolve(nothingListensAt(socketPath, transportFailure('connecting', cause)));
+    });
+  });
+
 const transportFailure = (
   phase: ExchangePhase,
   cause: unknown,

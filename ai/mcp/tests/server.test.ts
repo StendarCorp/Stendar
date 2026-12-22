@@ -71,9 +71,14 @@ const NEVER_STARTED = {
   runState: 'never_started',
   retryable: false,
 } as const;
+const RUN_STATE_UNKNOWN = {
+  code: 'runtime_unreachable',
+  runState: 'unknown',
+  retryable: false,
+} as const;
 const CURRENT_BOOT = '3aefaee4-d987-42b5-9c93-5f2f9627b829';
 const EARLIER_BOOT = '9b1c2d3e-4f50-4a6b-8c7d-0e1f2a3b4c5d';
-const RECORDED_PID = 4321;
+const RECORDED_PID = 4_194_304;
 const RECORDED_START_TICKS = '100';
 const LINUX_KERNEL = '6.8.0-45-generic';
 const WSL_KERNEL = '5.15.153.1-microsoft-standard-WSL2';
@@ -397,10 +402,16 @@ const connectFailed = (code: string) =>
 const lostAfterWrite = (code = 'ECONNRESET') =>
   new ClientProtocolTransportUncertain({ reason: 'reset', cause: socketError(code) });
 
-const refusingConnector = (code = 'ECONNREFUSED') =>
+const connectRefusedAt = (socketPath: string) =>
+  new ClientProtocolTransportNotSent({
+    reason: 'connect',
+    cause: Object.assign(socketError('ECONNREFUSED'), { syscall: 'connect', address: socketPath }),
+  });
+
+const refusingConnector = (): InstallationConnector => (options) =>
   recordingDaemon(async () => {
-    throw connectFailed(code);
-  }).connect;
+    throw connectRefusedAt(options.socketPath);
+  }).connect(options);
 
 const READ_ONLY_ANNOTATIONS = {
   readOnlyHint: true,
@@ -2634,7 +2645,7 @@ describe('stendar_query adapter blockers', () => {
   it('reports runtime_unreachable with the run state and its step when the socket refuses the wait', async () => {
     const ready = queryServer((request) => {
       if (request.kind === 'wait') {
-        throw connectFailed('ECONNREFUSED');
+        throw connectRefusedAt(join(ready.world.state, 'ipc', 'runtime.sock'));
       }
       return undefined;
     });
@@ -6305,8 +6316,8 @@ describe.each(lostAnswerTools)(
         tool,
         operation,
         outcome: 'blocked',
-        error: NEVER_STARTED,
-        next: SETUP_OR_DAEMON_START,
+        error: RUN_STATE_UNKNOWN,
+        next: DOCTOR,
       });
     });
 
@@ -6352,8 +6363,8 @@ describe.each(lostAnswerTools)(
         tool,
         operation,
         outcome: 'blocked',
-        error: NEVER_STARTED,
-        next: SETUP_OR_DAEMON_START,
+        error: RUN_STATE_UNKNOWN,
+        next: DOCTOR,
       });
       expect(invocationsOf(ready.daemon.requests)).toEqual([]);
     });
@@ -6370,7 +6381,7 @@ describe('read tools after a transport failure', () => {
     const result = await callCapabilities(client);
 
     expect(result.isError).toBe(true);
-    expect(result.structuredContent).toEqual(blocked(NEVER_STARTED, SETUP_OR_DAEMON_START));
+    expect(result.structuredContent).toEqual(blocked(RUN_STATE_UNKNOWN, DOCTOR));
   });
 
   it('reports runtime_trust_invalid with the doctor step when the TLS handshake fails', async () => {

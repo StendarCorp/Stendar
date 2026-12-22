@@ -369,12 +369,12 @@ When local-runtime never received the call, or a read changed nothing and lost i
 
 When the connection fails, `runtime_unreachable` also gives the daemon's run state, so your agent can tell you whether starting the daemon will help:
 
-| Run state                                                                       | Next step                                                                 |
-| ------------------------------------------------------------------------------- | ------------------------------------------------------------------------- |
-| `never_started`                                                                 | Run `stendar setup` before enrollment, or `stendar daemon start` after it |
-| `not_started_since_restart`, `stopped`                                          | `stendar daemon start`                                                    |
-| `locked`                                                                        | `stendar daemon unlock`                                                   |
-| `exited_unexpectedly`, `failed_to_start`, `not_responding`, `record_unreadable` | `stendar doctor`                                                          |
+| Run state                                                                                  | Next step                                                                 |
+| ------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------- |
+| `never_started`                                                                            | Run `stendar setup` before enrollment, or `stendar daemon start` after it |
+| `not_started_since_restart`, `stopped`                                                     | `stendar daemon start`                                                    |
+| `locked`                                                                                   | `stendar daemon unlock`                                                   |
+| `exited_unexpectedly`, `failed_to_start`, `not_responding`, `record_unreadable`, `unknown` | `stendar doctor`                                                          |
 
 Under WSL, the next step is always `stendar doctor`, which also checks the WSL keep-alive setting. When the daemon never published a trust record, the blocker gives no run state and names `stendar doctor`. The blocker never says why a start failed. Run `stendar doctor` yourself to see that reason.
 

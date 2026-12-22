@@ -105,7 +105,6 @@ import {
 import { acquireOwnedHumanSession, humanSessionCredential } from './human-session.js';
 import { readOwnerSelectionProof, selectOwner } from './owner-select.js';
 import {
-  answersLiveness,
   reportRecordedDaemonRun,
   startFailedMessage,
   notSetUpMessage,
@@ -135,7 +134,7 @@ import {
   systemAgentAccounts,
 } from './agent-account.js';
 import {
-  daemonAnswersLiveness,
+  observeInstalledDaemon,
   doctorLoginTerminalRequired,
   registerDoctorCommand,
   type DoctorLogin,
@@ -975,6 +974,9 @@ const unlockNotResponding =
 const unlockRecordUnreadable =
   'The daemon run record cannot be read, so nothing was unlocked. Run `stendar doctor` for the next step.';
 
+const unlockRunStateUnknown = (detail: string): string =>
+  `Stendar could not tell whether a daemon runs: ${detail}. Nothing was unlocked. Run \`stendar doctor\` for the next step.`;
+
 const daemonLogAdvice = (runtime: IntegrationRuntime): string => {
   const layout = installationLayoutOf(runtime);
   return layout.kind === 'located'
@@ -1678,7 +1680,7 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
   );
   registerSupportBundleCommand(program, runtime, {
     login: humanLogin,
-    daemonAnswers: daemonAnswersLiveness,
+    observeDaemon: observeInstalledDaemon,
   });
   const daemon =
     program.commands.find((command) => command.name() === 'daemon') ??
@@ -1849,6 +1851,14 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
             { failureCode: 'record_unreadable' },
           );
           return;
+        case 'run-state-unknown':
+          reportCommandFailure(
+            runtime,
+            integrationExitCodes.protocolError,
+            unlockRunStateUnknown(result.detail),
+            { failureCode: 'run_state_unknown' },
+          );
+          return;
         case 'unlock-failed':
           reportResult(runtime, integrationExitCodes.rejection, result);
           runtime.stderr.write(
@@ -1907,15 +1917,14 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
       return;
     }
     const endpoint = locateInstallationEndpoint({ platform: runtime.platform, env: runtime.env });
-    const report = reportRecordedDaemonRun({
+    const report = await reportRecordedDaemonRun({
       platform: runtime.platform,
       env: runtime.env,
       host: hostFactsOf(runtime),
-      live: endpoint.kind === 'located' && (await answersLiveness(endpoint)),
     });
     reportResult(
       runtime,
-      report.runState === 'record_unreadable'
+      report.runState === 'record_unreadable' || report.runState === 'unknown'
         ? integrationExitCodes.protocolError
         : integrationExitCodes.success,
       { kind: 'daemon-status', ...report },

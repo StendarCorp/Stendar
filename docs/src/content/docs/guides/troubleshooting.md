@@ -121,6 +121,7 @@ The run state comes from the record that `stendar setup`, `stendar daemon start`
 - `locked`: `stendar daemon start --locked` started the recorded daemon process, and it waits for `stendar daemon unlock`.
 - `not_responding`: the recorded daemon process exists but does not answer liveness.
 - `record_unreadable`: the run record cannot be read.
+- `unknown`: Stendar could not tell whether a daemon runs. Either something may hold the daemon socket without answering the liveness check, or the recorded process may still exist but its start time cannot be read. `stendar daemon status` gives the reason in `runStateDetail`. Doctor reports the cause as `run_state_unknown`.
 
 ## Causes and next steps
 
@@ -213,19 +214,20 @@ Each remote token that `stendar mcp remote add` wrote gets a `remote_token` part
 
 ### Run state
 
-| Cause                       | Needs action | Next step                                                                  | Needs a secret |
-| --------------------------- | ------------ | -------------------------------------------------------------------------- | -------------- |
-| `running`                   | No           | None                                                                       | No             |
-| `never_started`             | Yes          | Run `stendar setup` before enrollment, or `stendar daemon start` after it. | Yes            |
-| `not_started_since_restart` | Yes          | Run `stendar daemon start`.                                                | Yes            |
-| `locked`                    | Yes          | Run `stendar daemon unlock` and type the unlock passphrase.                | Yes            |
-| `stopped`                   | No           | Run `stendar daemon start`.                                                | Yes            |
-| `exited_unexpectedly`       | Yes          | Run `stendar daemon start`.                                                | Yes            |
-| `failed_to_start`           | Yes          | None                                                                       | No             |
-| `not_responding`            | Yes          | Run `stendar daemon stop`, then `stendar daemon start`.                    | Yes            |
-| `record_unreadable`         | Yes          | Send this report to support.                                               | No             |
+| Cause                       | Needs action | Next step                                                                                                                                             | Needs a secret |
+| --------------------------- | ------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------- | -------------- |
+| `running`                   | No           | None                                                                                                                                                  | No             |
+| `never_started`             | Yes          | Run `stendar setup` before enrollment, or `stendar daemon start` after it.                                                                            | Yes            |
+| `not_started_since_restart` | Yes          | Run `stendar daemon start`.                                                                                                                           | Yes            |
+| `locked`                    | Yes          | Run `stendar daemon unlock` and type the unlock passphrase.                                                                                           | Yes            |
+| `stopped`                   | No           | Run `stendar daemon start`.                                                                                                                           | Yes            |
+| `exited_unexpectedly`       | Yes          | Run `stendar daemon start`.                                                                                                                           | Yes            |
+| `failed_to_start`           | Yes          | None                                                                                                                                                  | No             |
+| `not_responding`            | Yes          | Run `stendar daemon stop`, then `stendar daemon start`.                                                                                               | Yes            |
+| `record_unreadable`         | Yes          | Send this report to support.                                                                                                                          | No             |
+| `run_state_unknown`         | Yes          | Run `stendar daemon status` to see why Stendar could not tell whether the daemon runs. If the run state stays `unknown`, send this report to support. | No             |
 
-`failed_to_start` has no step of its own. Its `start_failure` part gives the step. Doctor reports no run state when the `layout` part says it cannot locate the installation, because it cannot find the run record.
+`failed_to_start` has no step of its own. Its `start_failure` part gives the step. `run_state_unknown` also comes with a `start_failure` part when the last start failed with `socket_in_use`. Doctor reports no run state when the `layout` part says it cannot locate the installation, because it cannot find the run record.
 
 ### Start failure
 

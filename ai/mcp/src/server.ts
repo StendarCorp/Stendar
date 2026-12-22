@@ -8,6 +8,7 @@ import {
   ClientProtocolTransportNotSent,
   ClientProtocolTransportUncertain,
   matchStateChange,
+  nothingListensAt,
   RecoveryRequestSchema,
   ScopedOperationSchema,
   WaitRequestSchema,
@@ -26,6 +27,7 @@ import {
   readProcessStartTime,
   reportDaemonRun,
   runtimeLockMarkerPath,
+  type DaemonEndpointObservation,
   type DaemonRunHost,
   type DaemonRunState,
   systemRuntimeLocked,
@@ -878,6 +880,7 @@ const unreachableStep = (runState: DaemonRunState): NextStep => {
     case 'failed_to_start':
     case 'not_responding':
     case 'record_unreadable':
+    case 'unknown':
       return DOCTOR_STEP;
   }
 };
@@ -889,16 +892,27 @@ interface UnreachableRuntime {
   readonly host: MCPServerHost;
 }
 
-const unansweredRunState = (runtime: UnreachableRuntime): DaemonRunState =>
+const runStateGiven = (
+  runtime: UnreachableRuntime,
+  endpoint: DaemonEndpointObservation,
+): DaemonRunState =>
   reportDaemonRun({
     record: readDaemonRunRecord(runtime.stateDirectory),
-    live: false,
+    endpoint,
     host: runtime.host,
     runtimeLocked: () => ownRuntimeLockMarker(runtimeLockMarkerPath(runtime.socketPath)),
   }).runState;
 
-const runtimeUnreachable = (runtime: UnreachableRuntime): Failure => {
-  const runState = unansweredRunState(runtime);
+const runtimeUnreachable = (
+  error: ClientProtocolTransportNotSent | ClientProtocolTransportUncertain,
+  runtime: UnreachableRuntime,
+): Failure => {
+  const runState = runStateGiven(
+    runtime,
+    nothingListensAt(runtime.socketPath, error)
+      ? { kind: 'absent' }
+      : { kind: 'unknown', detail: error.message },
+  );
   const wsl = isWsl({ platform: runtime.platform, kernelRelease: runtime.host.kernelRelease() });
   return blocked(
     { code: 'runtime_unreachable', runState, retryable: false },
@@ -914,7 +928,7 @@ const notSentFailure = (
     case 'tls':
       return runtimeTrustInvalid;
     case 'connect':
-      return runtimeUnreachable(runtime);
+      return runtimeUnreachable(error, runtime);
     case 'request_invalid':
       throw error;
   }
@@ -927,7 +941,7 @@ const uncertainFailure = (
   switch (error.reason) {
     case 'reset':
     case 'response_invalid':
-      return runtimeUnreachable(runtime);
+      return runtimeUnreachable(error, runtime);
   }
 };
 
@@ -1577,7 +1591,8 @@ const withRuntime = async <T>(
     platform: config.platform,
     host: config.host ?? defaultHost,
   };
-  if (layout.profile !== 'system' && unansweredRunState(runtime) === 'locked') {
+  const beforeContact = { kind: 'unknown', detail: 'the daemon socket was not checked' } as const;
+  if (layout.profile !== 'system' && runStateGiven(runtime, beforeContact) === 'locked') {
     return blocked({ code: 'runtime_locked', retryable: false }, DAEMON_UNLOCK_STEP);
   }
   const credential = await readAgentCredential({
