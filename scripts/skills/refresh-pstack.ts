@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process';
 import {
   cpSync,
   existsSync,
+  lstatSync,
   mkdtempSync,
   readFileSync,
   readdirSync,
@@ -12,7 +13,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { createRequire } from 'node:module';
-import { dirname, join, relative, resolve } from 'node:path';
+import { dirname, join, normalize, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { withoutRepositoryEnvironment } from '../security/git-environment.ts';
@@ -250,11 +251,46 @@ function patchFiles(root: string): string[] {
     .map((file) => join(directory, file));
 }
 
-function swapIn(root: string, staged: string): void {
+type Snapshot = ReadonlyMap<string, string>;
+
+function snapshot(folder: string): Snapshot {
+  return new Map(
+    readdirSync(folder, { recursive: true, withFileTypes: true }).map((entry) => {
+      const path = join(entry.parentPath, entry.name);
+      const content = entry.isFile() ? readFileSync(path, 'base64') : '';
+      return [join(vendorRoot, relative(folder, path)), `${lstatSync(path).mode} ${content}`];
+    }),
+  );
+}
+
+function refuseChanges(before: Snapshot, after: Snapshot): void {
+  const changed = [...new Set([...before.keys(), ...after.keys()])].filter(
+    (path) => before.get(path) !== after.get(path),
+  );
+  if (changed.length > 0) {
+    throw new Error(
+      `These paths changed while the refresh ran: ${changed.join(', ')}. The refresh kept them and replaced nothing. Run it again.`,
+    );
+  }
+}
+
+function refuseLinks(staged: string): void {
+  const links = readdirSync(staged, { recursive: true, withFileTypes: true })
+    .filter((entry) => entry.isSymbolicLink())
+    .map((entry) => relative(staged, join(entry.parentPath, entry.name)));
+  if (links.length > 0) {
+    throw new Error(
+      `The refresh never writes through a link, and these paths are links: ${links.join(', ')}. Replace each with a regular file or folder, or leave it out of the manifest or the patch, then run the refresh again.`,
+    );
+  }
+}
+
+function swapIn(root: string, staged: string, before: Snapshot): void {
   const current = join(root, vendorRoot);
   const previous = join(root, previousRoot);
   renameSync(current, previous);
   try {
+    refuseChanges(before, snapshot(previous));
     renameSync(join(staged, vendorRoot), current);
   } catch (error) {
     try {
@@ -284,8 +320,9 @@ export function refreshPstack(checkout: string, options: UpstreamOptions = {}): 
     );
   }
   return withTemporaryFolder(root, '.agents.refresh-', (staged) => {
+    const before = snapshot(join(root, vendorRoot));
     const result = buildVendoredTree(root, staged, options);
-    swapIn(root, staged);
+    swapIn(root, staged, before);
     return result;
   });
 }
@@ -296,6 +333,19 @@ function buildVendoredTree(
   { repository, ref }: UpstreamOptions,
 ): RefreshResult {
   const manifest = readManifest(root);
+  const outside = vendoredPaths(manifest).filter(
+    (path) => !normalize(path).startsWith(`${vendorRoot}/`),
+  );
+  if (outside.length > 0) {
+    throw new Error(
+      `${manifestFile} lists paths that lead out of ${vendorRoot}: ${outside.join(', ')}. Correct them, then run the refresh again.`,
+    );
+  }
+  cpSync(join(root, vendorRoot), join(staged, vendorRoot), {
+    recursive: true,
+    verbatimSymlinks: true,
+  });
+  refuseLinks(staged);
   return withUpstream(repository ?? manifest.repository, (checkout) => {
     const revision = ref ?? `origin/${manifest.ref}`;
     git(['checkout', '--quiet', '--detach', revision], checkout);
@@ -309,10 +359,6 @@ function buildVendoredTree(
         `${manifestFile} lists paths that upstream no longer has: ${missing.join(', ')}. Remove them from the manifest or pick another ref.`,
       );
     }
-    cpSync(join(root, vendorRoot), join(staged, vendorRoot), {
-      recursive: true,
-      verbatimSymlinks: true,
-    });
     for (const path of vendoredPaths(manifest)) {
       const target = join(staged, path);
       rmSync(target, { recursive: true, force: true });
@@ -324,6 +370,7 @@ function buildVendoredTree(
           ),
       });
     }
+    refuseLinks(staged);
     execFileSync(process.execPath, [formatter(), ...vendoredPaths(manifest)], {
       cwd: staged,
       stdio: 'ignore',
@@ -339,6 +386,7 @@ function buildVendoredTree(
         );
       }
     }
+    refuseLinks(staged);
     const hits = findForbiddenText(staged);
     if (hits.length > 0) {
       throw new Error(
