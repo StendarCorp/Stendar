@@ -5,9 +5,10 @@ import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
 import { isPolicyRootPath } from '../security/policy-root.ts';
 import { contains, readModules } from './modules.ts';
-import { repositoryImports } from './money-path.ts';
+import { moneyPathTouches, repositoryImports } from './money-path.ts';
 import { deriveWorkspacePackages } from './repository-facts.ts';
-import { reviewGit, reviewGitText } from './review-git.ts';
+import { fullSha } from './review-decision.ts';
+import { reviewDiff, reviewGit, reviewGitText } from './review-git.ts';
 import { createTypeScriptImportResolver } from './typescript-import-resolver.ts';
 
 type Pair = { readonly base: string; readonly head: string };
@@ -253,12 +254,7 @@ function couplingInTree(
   return reach(reviewedPaths, new Set(landed)) ?? reach(landed, new Set(reviewedPaths));
 }
 
-export function refreshCoupling(
-  repo: string,
-  context: { readonly reviewed: Pair; readonly prospective: Pair },
-  landed: readonly string[],
-  reviewedPaths: readonly string[],
-): string | undefined {
+function inScratchClone<T>(repo: string, use: (checkout: string) => T): T {
   const scratch = mkdtempSync(join(tmpdir(), 'stendar-review-refresh-'));
   try {
     const checkout = join(scratch, 'source');
@@ -274,6 +270,19 @@ export function refreshCoupling(
       resolve(repo),
       checkout,
     );
+    return use(checkout);
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+}
+
+export function refreshCoupling(
+  repo: string,
+  context: { readonly reviewed: Pair; readonly prospective: Pair },
+  landed: readonly string[],
+  reviewedPaths: readonly string[],
+): string | undefined {
+  return inScratchClone(repo, (checkout) => {
     for (const [side, { base, head }] of Object.entries(context)) {
       const tree = scratchGit(checkout, 'merge-tree', '--write-tree', '--no-messages', base, head);
       scratchGit(checkout, 'read-tree', '--reset', '-u', tree.trim());
@@ -281,7 +290,40 @@ export function refreshCoupling(
       if (coupling) return `${coupling} in the ${side} tree`;
     }
     return undefined;
-  } finally {
-    rmSync(scratch, { recursive: true, force: true });
-  }
+  });
+}
+
+const changedPaths = (repo: string, pair: Pair) =>
+  reviewDiff(repo, pair, '--name-only').toString('utf8').split('\0').filter(Boolean);
+
+export function verifiedRefreshProblem(
+  repo: string,
+  verified: Pair,
+  current: Pair,
+): string | undefined {
+  const merges = mainMergeProblem(repo, current.base, current.head, verified.head);
+  if (merges) return merges;
+  if (
+    attempt(() => reviewGit(repo, 'merge-base', '--is-ancestor', verified.base, current.base)) ===
+    undefined
+  )
+    return `Main ${current.base} does not extend the verified base ${verified.base}`;
+  const mergeBase = reviewGitText(repo, 'merge-base', '--all', verified.base, verified.head).trim();
+  if (!fullSha(mergeBase)) return 'The verified pair has no unique merge base';
+  const change = { base: mergeBase, head: verified.head };
+  const landed = new Set(changedPaths(repo, { base: verified.base, head: current.base }));
+  const paths = changedPaths(repo, change);
+  const overlap = paths.find((path) => landed.has(path));
+  if (overlap) return `Main also changed ${overlap}`;
+  if (!reviewDiff(repo, change, '--raw').equals(reviewDiff(repo, current, '--raw')))
+    return 'The refresh changed the paths, modes or contents of the verified change';
+  const [touch] = inScratchClone(repo, (checkout) => {
+    scratchGit(checkout, 'checkout', '--quiet', '--detach', current.head);
+    return moneyPathTouches({
+      cwd: checkout,
+      changedFiles: paths,
+      dependencyRoot: fileURLToPath(new URL('../../', import.meta.url)),
+    });
+  });
+  return touch && `${touch.file} touches the ${touch.kinds.join(' and ')} module ${touch.module}`;
 }

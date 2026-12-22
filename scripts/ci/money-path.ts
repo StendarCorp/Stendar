@@ -221,6 +221,32 @@ export function repositoryImports(
   };
 }
 
+export function moneyPathTouches({
+  cwd,
+  changedFiles,
+  dependencyRoot,
+}: {
+  readonly cwd: string;
+  readonly changedFiles: readonly string[];
+  readonly dependencyRoot?: string | undefined;
+}): ModuleTouch[] {
+  const importsOf = repositoryImports(cwd, { dependencyRoot });
+  let uncertain = false;
+  const touches = reviewedModuleTouches({
+    changedFiles,
+    modules: markedModules(readModules(cwd)),
+    trackedFiles: git(cwd, 'ls-files', '-z').split('\0').filter(Boolean),
+    importsOf: (file) => {
+      const imports = importsOf(file);
+      uncertain ||= imports.uncertain;
+      return imports.files;
+    },
+  });
+  if (!touches.length && uncertain)
+    throw new MoneyPathError('A protected dependency could not be classified');
+  return touches;
+}
+
 function git(cwd: string, ...args: string[]): string {
   return execFileSync('git', args, {
     cwd,
@@ -275,21 +301,10 @@ export function checkMoneyPath({
     throw new MoneyPathError(
       'commit or stash tracked changes first; imports are read from the checkout',
     );
-  const importsOf = repositoryImports(cwd);
-  let uncertain = false;
-  const touches = reviewedModuleTouches({
+  return moneyPathTouches({
+    cwd,
     changedFiles: changedFilesBetween({ cwd, base: baseCommit, head: headCommit }),
-    modules: markedModules(readModules(cwd)),
-    trackedFiles: git(cwd, 'ls-files', '-z').split('\0').filter(Boolean),
-    importsOf: (file) => {
-      const imports = importsOf(file);
-      uncertain ||= imports.uncertain;
-      return imports.files;
-    },
   });
-  if (!touches.length && uncertain)
-    throw new MoneyPathError('A protected dependency could not be classified');
-  return touches;
 }
 
 export function formatTouches(touches: readonly ModuleTouch[]): string {

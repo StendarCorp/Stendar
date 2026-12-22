@@ -18,7 +18,11 @@ const limits = {
 function github(path: string): Buffer {
   return execFileSync('gh', ['api', '--method', 'GET', path], {
     ...limits,
-    env: { PATH: process.env.PATH, GH_TOKEN: process.env.GH_TOKEN },
+    env: {
+      PATH: process.env.PATH,
+      GH_TOKEN: process.env.GH_TOKEN,
+      HTTPS_PROXY: process.env.HTTPS_PROXY,
+    },
   });
 }
 

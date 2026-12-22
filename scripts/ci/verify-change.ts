@@ -22,6 +22,7 @@ import {
   proveFix,
   provedOrOutOfScope,
   reviewFixProof,
+  type reviewProofSchema,
   type FixProof,
   type ProveFixInput,
 } from './prove-fix.ts';
@@ -31,6 +32,11 @@ export { integrationSelection, selectIntegrationFiles } from './exchange-integra
 import { changedFiles, packageGraph, selectCiScope, turboArguments } from './select-scope.ts';
 import { ownerRecord, removeStaleCheckouts, withoutImplicitInstall } from './run-static-checks.ts';
 import { fieldOf } from './unknown-fields.ts';
+import {
+  carryVerification,
+  type RefreshRequest,
+  type VerifiedRefresh,
+} from './verified-refresh.ts';
 import { frozenInstall, runLogged } from './logged-run.ts';
 
 export interface StepResult {
@@ -106,7 +112,8 @@ export interface ChangeResult {
   merged: string | null;
   integrationFiles: readonly string[] | null;
   fixProof: FixProof | null;
-  reviewFixProof: ReturnType<typeof reviewFixProof>;
+  reviewFixProof: ReturnType<typeof reviewFixProof> | typeof reviewProofSchema.Type;
+  refresh: VerifiedRefresh | null;
   status: 'failed' | 'passed' | 'skipped';
   reason: string;
   evidence: ChangeEvidence;
@@ -117,6 +124,7 @@ export interface VerifyChangeOptions {
   readonly cwd?: string | undefined;
   readonly base?: string | undefined;
   readonly head?: string | undefined;
+  readonly refresh?: RefreshRequest | undefined;
   readonly runner?:
     | Step<{ readonly cwd: string; readonly evidenceParent: string }, VerifierExecution>
     | undefined;
@@ -462,6 +470,7 @@ export function verifyChange(options: VerifyChangeOptions): ChangeResult {
     cwd = process.cwd(),
     base,
     head,
+    refresh,
     runner = runFullVerifier,
     scriptTestsRunner = runScriptTests,
     authoredFilesRunner = runAuthoredFilesCheck,
@@ -488,6 +497,7 @@ export function verifyChange(options: VerifyChangeOptions): ChangeResult {
     integrationFiles: null,
     fixProof: null,
     reviewFixProof: null,
+    refresh: null,
     status: 'failed',
     reason: 'invalid-comparison',
     evidence: {
@@ -618,12 +628,30 @@ export function verifyChange(options: VerifyChangeOptions): ChangeResult {
       if (advisedCommands.status !== 0 || advisedCommands.error)
         throw new Error('Advised commands check failed');
     };
+    if (refresh && !plainDocumentationOnly) {
+      result.refresh = carryVerification(
+        cwd,
+        { base: result.base, head: result.head },
+        refresh,
+        fixScope.kind === 'applicable',
+      );
+      if (result.refresh.kind === 'refused')
+        process.stderr.write(
+          `verify:change: running the full verifier. ${result.refresh.problem.replace(/\.$/, '')}.\n`,
+        );
+    }
     if (plainDocumentationOnly) {
       checkAdvisedCommands(cwd, dirname(result.evidence.summary));
       result.reason = 'checkout-not-clean';
       checkCheckout();
       result.status = 'skipped';
       result.reason = 'plain-documentation-only';
+    } else if (result.refresh?.kind === 'carried') {
+      result.reason = 'checkout-not-clean';
+      checkCheckout();
+      result.reviewFixProof = reviewFixProof(result.fixProof) ?? result.refresh.fixProof;
+      result.status = 'skipped';
+      result.reason = 'verified-refresh';
     } else {
       const evidenceDirectory = dirname(result.evidence.summary);
       let tree = cwd;
@@ -807,6 +835,17 @@ export function verifyChange(options: VerifyChangeOptions): ChangeResult {
   return result;
 }
 
+function requestedChange(
+  base: string | undefined,
+  head: string | undefined,
+  [option, summary, pullRequest = '', ...extra]: readonly string[],
+): VerifyChangeOptions {
+  if (option === undefined) return { base, head };
+  if (option !== '--refresh' || !summary || !/^[1-9]\d*$/.test(pullRequest) || extra.length)
+    return {};
+  return { base, head, refresh: { summary, pullRequest: Number(pullRequest) } };
+}
+
 const corepackMissing = (): boolean =>
   spawnSync('corepack', ['--version'], { stdio: 'ignore' }).error !== undefined;
 
@@ -835,7 +874,7 @@ if (isEntrypoint && corepackMissing()) {
   process.exitCode = 1;
 } else if (isEntrypoint) {
   const [base, head, ...extra] = process.argv.slice(2);
-  const result = verifyChange({ base: extra.length ? undefined : base, head });
+  const result = verifyChange(requestedChange(base, head, extra));
   process.stdout.write(`${JSON.stringify(result)}\n`);
   if (
     result.reason === 'feature-verification-failed' &&

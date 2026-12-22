@@ -174,7 +174,7 @@ export function fixProofScope({
   };
 }
 
-const reviewProofSchema = Schema.Struct({
+export const reviewProofSchema = Schema.Struct({
   base: Schema.String,
   head: Schema.String,
   fixCommits: Schema.Array(Schema.String),
@@ -190,15 +190,20 @@ const reviewProofSchema = Schema.Struct({
   ),
 });
 
-export function requireReviewFixProof(input: Parameters<typeof fixProofScope>[0], json: string) {
-  let proof: typeof reviewProofSchema.Type;
+export function parseReviewFixProof(json: string) {
   try {
-    proof = Schema.decodeUnknownSync(reviewProofSchema, { onExcessProperty: 'error' })(
+    return Schema.decodeUnknownSync(reviewProofSchema, { onExcessProperty: 'error' })(
       JSON.parse(json),
     );
   } catch {
     throw new Error('Invalid PR fix proof JSON');
   }
+}
+
+export type FixProofComparison = Parameters<typeof fixProofScope>[0];
+
+export function requireReviewFixProof(input: FixProofComparison, json: string) {
+  const proof = parseReviewFixProof(json);
   const scope = fixProofScope(input);
   if (
     proof.base !== input.base ||
