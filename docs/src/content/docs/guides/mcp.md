@@ -1,6 +1,6 @@
 ---
 title: Connect an AI client
-description: Connect Claude Code, Codex CLI, Cursor, Claude Desktop, or the ChatGPT desktop app to Stendar, and look up the eight MCP tools your agent uses and the one tool the approval card uses.
+description: Connect Claude Code, Codex CLI, Cursor, Claude Desktop, or the ChatGPT desktop app to Stendar, and look up the nine MCP tools your agent uses and the one tool the approval card uses.
 sidebar:
   order: 2
 ---
@@ -169,9 +169,9 @@ Your agent can follow these steps once your client is connected. They check the 
 
 To check an existing action, call `stendar_query` with `kind` set to `action.read` and pass the action ID as `arguments.actionId`. If a decision is pending or a proposal response was lost, see [where a decision waits](#find-where-a-decision-waits) and [lost-answer recovery](#lost-answers).
 
-## Use the eight tools
+## Use the nine tools
 
-The server registers nine tools. Every agent gets the eight in this table, and the list does not change with authority, scopes, or daemon state. The ninth, `stendar_approval_card_answer`, is the tool that Stendar's approval card app calls when you press Approve or Reject, as [Approve on a card](#approve-on-a-card) describes.
+The server registers ten tools. Every agent gets the nine in this table, and the list does not change with authority, scopes, or daemon state. The tenth, `stendar_approval_card_answer`, is the tool that Stendar's approval card app calls when you press Approve or Reject, as [Approve on a card](#approve-on-a-card) describes.
 
 | Tool                                | What it does                                                                                                                                                                                                                              |
 | ----------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -183,8 +183,11 @@ The server registers nine tools. Every agent gets the eight in this table, and t
 | `stendar_connection_request_create` | Calls `connections.enrollment-request.create` to ask a human to connect an account, such as Coinbase, for a connector and rail. The request holds no secret and grants nothing.                                                           |
 | `stendar_action_cancel`             | Calls `action.cancel` to request cancellation of any visible action that has not ended, including one that waits for approval.                                                                                                            |
 | `stendar_emergency_stop`            | Calls `authority.emergency.stop` at a scope the agent may stop, such as its own self scope. Only a human lifts the stop.                                                                                                                  |
+| `stendar_owner_association_accept`  | Calls `identity.owner.association.offer.accept` to accept the owner's pending offer of an unrestricted association for the agent's own credential, quoting the digest of the exact terms. It grants nothing the owner did not offer.      |
 
 `stendar_capabilities` and `stendar_query` create no state. The other tools each call one operation.
+
+Before accepting an offer, the agent reads it with `stendar_query` of `identity.owner.association.offer.inspect`, which returns the offer's terms and `termsDigest`, or `none`. `stendar_owner_association_accept` takes no `idempotencyKey`: repeating an acceptance that took effect returns the same association while that association is active, so a lost answer comes back as `response_lost` with `retryable: true` and the agent repeats the call unchanged. A refusal carries `retryable` too. Only `clock-uncertain` is retryable, and the offer still waits for the same call. After `terms-digest-mismatch` the offer still waits, and the agent reads it again before it accepts. Every other refusal ends the agent's chance to accept that offer, and the owner offers again. See [Offer an agent credential an unrestricted association](/guides/cli/#offer-an-agent-credential-an-unrestricted-association).
 
 Every durable tool takes an `idempotencyKey`, and the same key returns the same record. Give each new change a new key. A key starts with a letter or digit and holds only letters, digits, `.`, `_`, `:`, `@`, or `-`, because the check after a lost answer names the call by it. It has at most 128 characters for a proposal, a cancellation, or a connection request, and at most 256 for a control request or a stop. After a lost answer, check the call with `stendar_query`, or repeat it with the same arguments and the same key, as [lost answers](#lost-answers) describes. A repeat after a Stendar upgrade changed that operation's contract is refused as a reused `idempotencyKey` and records nothing new.
 
