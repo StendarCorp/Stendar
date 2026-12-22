@@ -1442,6 +1442,23 @@ describe('outcome recording transition', () => {
         envelope: limitBuy({ quantity: '5', limitPrice: '1', feeBound: '0.04' }),
         caller: 'caller-late-count',
       });
+      const firstFill = {
+        capacity_kind: 'standing_authorization',
+        notional: '2.01',
+        count: 1,
+        above_limit: 0,
+        source: 'contradiction',
+      };
+      const secondFill = { ...firstFill, notional: '1.01', count: 0 };
+      const accounting = async () => ({
+        state: (await actionRow(harness, late.action.record.id))?.state,
+        usage: await usageRows(harness, late.action.record.id),
+        window: await standingWindow(harness, grant),
+        active: (await reservationRows(harness, late.action.record.id)).filter(
+          (row) => row.status === 'active',
+        ),
+      });
+
       await commitOutcome(
         harness,
         outcomeInput(late, fence, [
@@ -1449,15 +1466,17 @@ describe('outcome recording transition', () => {
           orderStatus(2, 'cancelled', '0', '5', 'v-count'),
         ]),
       );
+      const afterCancel = await accounting();
       await commitOutcome(
         harness,
         outcomeInput(late, fence, [fill(3, 'v-count-f1', '2', '1', '0.01', 'v-count')]),
       );
-
+      const afterFirstFill = await accounting();
       const result = await commitOutcome(
         harness,
         outcomeInput(late, fence, [fill(4, 'v-count-f2', '1', '1', '0.01', 'v-count')]),
       );
+      const afterSecondFill = await accounting();
       const cancelled = await actionRow(harness, late.action.record.id);
       const replays = [
         await commitOutcome(
@@ -1470,32 +1489,28 @@ describe('outcome recording transition', () => {
         ),
       ];
 
+      expect(afterCancel).toMatchObject({
+        state: 'cancelled',
+        usage: [],
+        window: { notional: '0', count: 0 },
+        active: [],
+      });
+      expect(afterFirstFill).toMatchObject({
+        state: 'cancelled',
+        usage: [firstFill],
+        window: { notional: '2.01', count: 1 },
+        active: [],
+      });
       expect(result.kind).toBe('unchanged');
+      expect(afterSecondFill).toMatchObject({
+        state: 'cancelled',
+        usage: [firstFill, secondFill],
+        window: { notional: '3.02', count: 1 },
+        active: [],
+      });
       expect(replays.map((replay) => replay.kind)).toEqual(['unchanged', 'unchanged']);
-      expect(await usageRows(harness, late.action.record.id)).toEqual([
-        {
-          capacity_kind: 'standing_authorization',
-          notional: '2.01',
-          count: 1,
-          above_limit: 0,
-          source: 'contradiction',
-        },
-        {
-          capacity_kind: 'standing_authorization',
-          notional: '1.01',
-          count: 0,
-          above_limit: 0,
-          source: 'contradiction',
-        },
-      ]);
-      expect(await standingWindow(harness, grant)).toMatchObject({ notional: '3.02', count: 1 });
+      expect(await accounting()).toEqual(afterSecondFill);
       expect(await actionRow(harness, late.action.record.id)).toEqual(cancelled);
-      expect(cancelled).toMatchObject({ state: 'cancelled' });
-      expect(
-        (await reservationRows(harness, late.action.record.id)).filter(
-          (row) => row.status === 'active',
-        ),
-      ).toEqual([]);
     });
   });
 

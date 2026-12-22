@@ -305,18 +305,17 @@ const simulate = async (
   if (status !== 0) throw new Error(`TLC simulation failed:\n${output}`);
 };
 
-const simulatedTraces = async (
+const eachSimulatedTrace = async (
   jar: string,
   config: string,
   walks: string,
-): Promise<TraceState[][]> => {
+  visit: (states: TraceState[]) => void,
+): Promise<void> => {
   const scratch = await mkdtemp(join(tmpdir(), 'stendar-traces-'));
   try {
     await simulate(jar, join(scratch, 'meta'), join(scratch, 'tr'), config, walks);
     const files = (await readdir(scratch)).filter((name) => name.startsWith('tr_')).sort();
-    return await Promise.all(
-      files.map(async (name) => parseTrace(await readFile(join(scratch, name), 'utf8'))),
-    );
+    for (const name of files) visit(parseTrace(await readFile(join(scratch, name), 'utf8')));
   } finally {
     await rm(scratch, { recursive: true, force: true });
   }
@@ -325,35 +324,38 @@ const simulatedTraces = async (
 export const generate = async (jar: string): Promise<Walk[]> => {
   const seen = new Set<string>();
   const walks: Walk[] = [];
-  for (const states of await simulatedTraces(jar, join(directory, 'replay.cfg'), WALKS)) {
-    if (!replayable(states)) continue;
+  await eachSimulatedTrace(jar, join(directory, 'replay.cfg'), WALKS, (states) => {
+    if (!replayable(states)) return;
     const walk = simplify(states);
     const key = JSON.stringify(walk);
-    if (seen.has(key)) continue;
+    if (seen.has(key)) return;
     seen.add(key);
     walks.push(walk);
-  }
+  });
   return chooseCovering(walks);
 };
 
 export const generateInterrupted = async (jar: string): Promise<InterruptedEntry[]> => {
-  const candidates = (
-    await simulatedTraces(jar, join(directory, 'interrupted.cfg'), INTERRUPTED_WALKS)
-  )
-    .map(interruptedPrefix)
-    .filter((prefix) => prefix !== null)
-    .map((prefix) =>
-      prefix.slice(1).map((state) => ({
-        step: asList(state.step).filter((part) => part !== 'a1'),
-        state: field(state.st, 'a1'),
-        budget: field(field(state.rsv, 'a1'), 'budget'),
-      })),
-    )
-    .map((walk) => ({ walk, key: JSON.stringify(walk) }))
-    .sort(
-      (left, right) => left.walk.length - right.walk.length || left.key.localeCompare(right.key),
-    );
-  const shortest = candidates[0];
+  const best: { shortest?: { readonly walk: InterruptedEntry[]; readonly key: string } } = {};
+  await eachSimulatedTrace(jar, join(directory, 'interrupted.cfg'), INTERRUPTED_WALKS, (states) => {
+    const prefix = interruptedPrefix(states);
+    if (prefix === null) return;
+    const walk = prefix.slice(1).map((state) => ({
+      step: asList(state.step).filter((part) => part !== 'a1'),
+      state: field(state.st, 'a1'),
+      budget: field(field(state.rsv, 'a1'), 'budget'),
+    }));
+    const key = JSON.stringify(walk);
+    const { shortest } = best;
+    if (
+      shortest === undefined ||
+      walk.length < shortest.walk.length ||
+      (walk.length === shortest.walk.length && key.localeCompare(shortest.key) < 0)
+    ) {
+      best.shortest = { walk, key };
+    }
+  });
+  const { shortest } = best;
   if (shortest === undefined) {
     throw new Error(
       'no simulated walk approves, submits, restarts with the submission outstanding, and settles after only unconfirmed lookups',

@@ -1072,10 +1072,13 @@ describe('reconciliation after a submission attempt', () => {
         }
         if (inPass) continue;
         const where = `step ${index} ${JSON.stringify(entry.step)}`;
+        const charged = (await usageRows(harness, actionId)).map((row) => String(row.notional));
         observed.push(
-          `${where}: ${String(await actionState(harness, actionId))} budget=${(await reservationStatuses(harness, actionId)).at(-1) ?? 'none'}`,
+          `${where}: ${String(await actionState(harness, actionId))} budget=${(await reservationStatuses(harness, actionId)).at(-1) ?? 'none'} charged=${charged.join(',') || 'none'}`,
         );
-        expected.push(`${where}: ${entry.state} budget=${entry.budget}`);
+        expected.push(
+          `${where}: ${entry.state} budget=${entry.budget} charged=${entry.budget === 'consumed' ? '5.94' : 'none'}`,
+        );
       }
       const original = await submissionAttempts(harness, actionId);
       const usage = await usageRows(harness, actionId);
