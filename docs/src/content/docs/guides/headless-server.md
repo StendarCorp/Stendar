@@ -72,7 +72,16 @@ sudo useradd --create-home --shell /bin/bash "${agent_account:?}" &&
   sudo stendar mcp setup claude-code --for-user "${agent_account:?}"
 ```
 
-Setup runs only when `useradd` created the account. To set up another client for an agent account you already created, run the `stendar mcp setup` command on its own. Setup adds the account to `stendar-clients` and writes the credential into that account's home, readable by the account alone. The daemon binds the credential to the account and refuses it from any other. Setup always refuses root and the `stendar` account. It refuses an account in one of those groups, since an agent running as it can become root and read custody, unless you add `--accept-privileged-account`.
+Setup runs only when `useradd` created the account.
+
+To set up a client for an agent account you already created, put that account's name after `agent_account=`. This example sets up Codex. For another client, name `claude-code`, `claude-desktop`, or `cursor` in place of `codex`:
+
+```sh
+agent_account=
+sudo stendar mcp setup codex --for-user "${agent_account:?}"
+```
+
+Setup adds the account to `stendar-clients` and writes the credential into that account's home, readable by the account alone. The daemon binds the credential to the account and refuses it from any other. Setup always refuses root and the `stendar` account. It refuses an account in one of those groups, since an agent running as it can become root and read custody, unless you add `--accept-privileged-account`.
 
 Setup then asks whether a person watches the client and answers its approval cards. Answer for each agent:
 
@@ -85,10 +94,12 @@ For a hosted agent that connects to MCP by URL, follow [Remote agents](/guides/r
 
 ## Approve from a computer you watch, over SSH
 
-An app on your own computer can start Stendar's MCP server on the server over SSH. MCP passes through SSH unchanged, so the approval card appears on your screen. Run setup with `--ssh`, naming the agent's account and the server:
+An app on your own computer can start Stendar's MCP server on the server over SSH. MCP passes through SSH unchanged, so the approval card appears on your screen. Run setup with `--ssh`, with the agent's account after `agent_account=` and the server's name after `server=`:
 
 ```sh
-sudo stendar mcp setup claude-code --for-user <agent-user> --watched --ssh <agent-user>@<host>
+agent_account=
+server=
+sudo stendar mcp setup claude-code --for-user "${agent_account:?}" --watched --ssh "${agent_account:?}@${server:?}"
 ```
 
 It prints the client entries for your computer, which run `ssh -T <agent-user>@<host> /usr/local/bin/stendar-mcp-stdio --credential <name>`, and one line for `authorized_keys`:
@@ -109,11 +120,17 @@ If you run the app on the server itself, in an SSH session as the agent's accoun
 
 ## Approve for unattended agents with Telegram
 
-An unattended agent gets no approval card. When a proposal needs your decision, decide it in the CLI or in another place to decide, such as Telegram. Connect Telegram from your own account, and turn approvals on with a cap:
+An unattended agent gets no approval card. When a proposal needs your decision, decide it in the CLI or in another place to decide, such as Telegram. Connect Telegram from your own account:
 
 ```sh
 stendar messaging telegram connect
-stendar messaging telegram decisions --mode approve-and-reject --cap <usd>
+```
+
+Once it is connected, put the largest action that a tap may approve, in USD, after `cap=` to turn approvals on:
+
+```sh
+cap=
+stendar messaging telegram decisions --mode approve-and-reject --cap "${cap:?}"
 ```
 
 [Telegram decisions](/guides/telegram-decisions/) explains each step and the weakness of a tap. Telegram adds protection only while it is not signed in on the server, so keep it on your phone. To decide a proposal that is waiting for you, run `stendar proposals decide <action-id>` in an interactive SSH session.
@@ -144,15 +161,15 @@ Stopping never waits for an approval. Obtain the authority to stop once, right a
 3. Once step 2 finishes without an error, move the old data aside, with the sealed unlock key, so the new build starts fresh and you keep the old files until you no longer need them. Each run gives all three the same suffix with the current time, so a later run never lands on an earlier one:
 
    ```sh
-   old=old-$(date -u +%Y%m%dT%H%M%SZ)
-   sudo mv -T /etc/stendar "/etc/stendar-${old:?}" &&
+   old=old-$(date -u +%Y%m%dT%H%M%SZ) &&
+     sudo mv -T /etc/stendar "/etc/stendar-${old:?}" &&
      sudo mv -T /var/lib/stendar "/var/lib/stendar-${old:?}" &&
      sudo mv -T /etc/credstore.encrypted/stendar.unlock-key "/etc/credstore.encrypted/stendar.unlock-key-${old:?}"
    ```
 
-   Run the block as one paste. A move that fails stops the ones after it, so the sealed key never moves without its data. When the service waited for a passphrase there is no sealed key, so the last move says the file does not exist after the other two have moved, and that is expected. If another move fails, fix its cause, then run only the moves that did not run, in the same shell so that they reuse `$old`. Go on to step 4 only when `/etc/stendar`, `/var/lib/stendar` and `/etc/credstore.encrypted/stendar.unlock-key` are all gone. The old Coinbase API key stays live while you keep the old files. Revoke it at Coinbase when you no longer need them.
+   Run the block as one paste. A move that fails stops the ones after it, so the sealed key never moves without its data. When the service waited for a passphrase there is no sealed key, so the last move says the file does not exist after the other two have moved, and that is expected. If the first move fails, fix its cause and run the block again. If the second fails, fix its cause, set `old=` to the suffix that `/etc/stendar` got, then run only the moves that did not run. Go on to step 4 only when `/etc/stendar`, `/var/lib/stendar` and `/etc/credstore.encrypted/stendar.unlock-key` are all gone. The old Coinbase API key stays live while you keep the old files. Revoke it at Coinbase when you no longer need them.
 
-4. Install and set up the new build as in [Install and set up](#install-and-set-up), then run `sudo stendar mcp setup` again for each agent account, because the new install issues new credentials.
+4. Install and set up the new build as in [Install and set up](#install-and-set-up), then set up each client again with the block for an account you already created in [Give each agent its own account](#give-each-agent-its-own-account), because the new install issues new credentials.
 
 ## Uninstall
 
