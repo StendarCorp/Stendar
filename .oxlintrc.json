@@ -1173,6 +1173,14 @@
                 "reason": "polls a built daemon process or bounds it with a kill timer"
               },
               {
+                "path": "tests/test-limits/keeper.ts",
+                "reason": "checks on an interval, from outside each test process, whether that process is blocked past its own time limit"
+              },
+              {
+                "path": "tests/test-limits/process-tree.ts",
+                "reason": "waits a few milliseconds at a time, within a bound, until the kernel shows a stopped process as stopped"
+              },
+              {
                 "path": "tooling/verification-venue/tests/entrypoint.test.ts",
                 "reason": "polls a built venue entry until it is ready"
               },

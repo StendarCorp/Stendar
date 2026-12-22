@@ -1,6 +1,7 @@
 import { fileURLToPath } from 'node:url';
 
 export const testClockPreload = fileURLToPath(new URL('test-clock-preload.ts', import.meta.url));
+export const testProcessVariable = 'STENDAR_TEST_PROCESS';
 export const testClockOption = `--require=${JSON.stringify(testClockPreload)}`;
 
 export const withoutTestClock = (nodeOptions: string | undefined): string =>

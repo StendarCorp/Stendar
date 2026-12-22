@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import type { TestProject } from 'vitest/node';
 import type { installationLayoutEnvironmentKeys } from '../control/src/lifecycle/installation-layout.ts';
 import { anchorTestClock } from './test-clock-option.ts';
+import { keepTestLimits } from './test-limits/keeper.ts';
 
 export const isolatedHomeSetup = fileURLToPath(import.meta.url);
 
@@ -155,8 +156,11 @@ export const testClockProjectProblem = (config: {
   return undefined;
 };
 
+const strykerKeepsLimits = (env: NodeJS.ProcessEnv): boolean =>
+  env.STRYKER_MUTATOR_WORKER !== undefined;
+
 export default async function setup(
-  project: Pick<TestProject, 'provide' | 'config'>,
+  project: Pick<TestProject, 'provide' | 'config' | 'vitest'>,
 ): Promise<() => void> {
   const problem = testClockProjectProblem(project.config);
   if (problem !== undefined) {
@@ -175,8 +179,10 @@ export default async function setup(
     },
   });
   const restoreClock = anchorTestClock(process.env);
+  const releaseTestLimits = strykerKeepsLimits(process.env) ? undefined : keepTestLimits(project);
   project.provide('isolatedHome', home);
   return () => {
+    releaseTestLimits?.();
     restoreClock();
     restore();
   };
