@@ -1479,13 +1479,13 @@ describe('review handoff check', { timeout: 60_000 }, () => {
       [...stdout.matchAll(/^::notice title=Review decision::(.+)$/gm)].map(([, text = '']) =>
         parsePublishedDecision(JSON.parse(text)),
       );
-    writeDecision();
+    expect(observe('record', { ...fresh, REVIEW_VERIFIED: 'true' }).status).toBe(0);
     publish();
     const ready = observe('handoff');
     expectReady(ready);
-    expect(published(ready)).toEqual([
-      { decisionRun: 3, decision: parseDecision(JSON.parse(readFileSync(decisionFile, 'utf8'))) },
-    ]);
+    const decision = parseDecision(JSON.parse(readFileSync(decisionFile, 'utf8')));
+    expect(decision.verified).toBe(true);
+    expect(published(ready)).toEqual([{ decisionRun: 3, decision }]);
 
     writeDecision({ verdict: 'hold' });
     publish();

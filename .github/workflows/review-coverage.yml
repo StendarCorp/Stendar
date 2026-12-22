@@ -36,6 +36,11 @@ on:
         description: For a refresh-only round only, the full SHA of the last head every reviewer reported ready, which this head merges with main and nothing else. For a carried pass, the head of the original review
         required: false
         type: string
+      verified:
+        description: The full verifier passed at exactly this base and head (verify:change reported full-verifier-passed). Leave it off after a refresh that skipped it
+        required: false
+        default: false
+        type: boolean
       verdict:
         description: Confirm all reports for the selected slots were verified and ready, or record a hold or incident
         required: true
@@ -117,6 +122,7 @@ jobs:
           REVIEW_ROUND: ${{ inputs.round }}
           REVIEW_GO_AHEAD: ${{ inputs.go-ahead }}
           REVIEW_REFRESH_OF: ${{ inputs.refresh-of }}
+          REVIEW_VERIFIED: ${{ inputs.verified }}
           REVIEW_VERDICT: ${{ inputs.verdict }}
           REVIEW_EXCEPTION: ${{ vars.STENDAR_EMERGENCY_REVIEW }}
           GROUP_REF: ${{ github.event.merge_group.head_ref }}

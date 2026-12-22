@@ -1,11 +1,10 @@
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { matching } from '../../tests/matchers.ts';
 import {
   authoredFilesRunner,
-  evidencePath,
   passingRunner,
   passingScan,
   repository,
@@ -15,10 +14,6 @@ import type { FixProof, ProveFixInput } from './prove-fix.ts';
 import { verifyChange } from './verify-change.ts';
 
 type Pair = { readonly base: string; readonly head: string };
-type Summary = {
-  evidence: Record<string, string | null>;
-  digests: Record<string, string>;
-} & Record<string, unknown>;
 
 const pullRequest = 7;
 const repositoryName = 'StendarCorp/Stendar';
@@ -27,15 +22,17 @@ const regression = 'notes/label.test.ts';
 
 afterEach(() => vi.unstubAllEnvs());
 
-function handoffHistory(root: string) {
-  const bin = join(root, 'bin');
+function handoffCheck(cwd: string) {
+  const bin = join(dirname(cwd), 'bin');
   mkdirSync(bin);
   writeFileSync(
     join(bin, 'gh'),
     `#!/bin/sh
 cd "$(dirname "$0")" || exit 1
 case "$*" in
-  'api --method GET repos/${repositoryName}/actions/workflows/review-handoff.yml/runs?'*) cat runs.json ;;
+  'api --method GET repos/${repositoryName}/commits/main')
+    printf '{"sha":"%s"}' "$(git -C '${cwd}' rev-parse main)" ;;
+  'api --method GET repos/${repositoryName}/actions/runs/21') cat run.json ;;
   'api --method GET repos/${repositoryName}/actions/runs/21/attempts/1/jobs?'*) cat jobs.json ;;
   'api --method GET repos/${repositoryName}/check-runs/22/annotations?'*) cat notices.json ;;
   *) exit 1 ;;
@@ -50,61 +47,60 @@ esac
     { base, head }: Pair,
     {
       run = {},
-      earlier = [],
       job = {},
       decision = {},
-      decisionRun = 20,
       notices = (notice: object) => [notice],
     }: {
       run?: object;
-      earlier?: readonly object[];
       job?: object;
       decision?: object;
-      decisionRun?: number;
       notices?: (notice: object) => readonly object[];
     } = {},
   ) => {
-    const passed = {
+    const passed = { status: 'completed', conclusion: 'success' };
+    answer('run.json', {
+      ...passed,
       id: 21,
       display_title: `Review handoff PR ${pullRequest} ${head} decision 20`,
       path: '.github/workflows/review-handoff.yml',
       event: 'workflow_dispatch',
       run_attempt: 1,
-      status: 'completed',
-      conclusion: 'success',
       head_branch: 'main',
       head_sha: base,
       actor: { login: 'operator' },
       repository: { full_name: repositoryName },
       head_repository: { full_name: repositoryName },
-    };
-    const runs = [
-      { ...passed, ...run },
-      ...earlier.map((row, index) => ({ ...passed, id: 11 + index, ...row })),
-    ];
-    answer('runs.json', { total_count: runs.length, workflow_runs: runs });
+      ...run,
+    });
     answer('jobs.json', {
       total_count: 1,
-      jobs: [{ id: 22, run_id: 21, conclusion: 'success', ...job }],
+      jobs: [
+        {
+          ...passed,
+          id: 22,
+          run_id: 21,
+          name: 'check / observe',
+          steps: [{ ...passed, name: 'Observe the review decision' }],
+          ...job,
+        },
+      ],
     });
+    const published = {
+      decisionRun: 20,
+      decision: {
+        pullRequest,
+        base,
+        head,
+        prRun: 19,
+        round: 1,
+        verified: true,
+        verdict: 'primary-ready',
+        ...decision,
+      },
+    };
     answer('notices.json', [
-      { title: 'Ready to hand off', annotation_level: 'notice', message: 'Ready to hand off' },
-      ...notices({
-        title: 'Review decision',
-        annotation_level: 'notice',
-        message: JSON.stringify({
-          decisionRun,
-          decision: {
-            pullRequest,
-            base,
-            head,
-            prRun: 19,
-            round: 1,
-            verdict: 'primary-ready',
-            ...decision,
-          },
-        }),
-      }),
+      { title: 'Ready to hand off', message: 'Ready to hand off' },
+      ...notices({ title: 'Review decision', message: JSON.stringify(published) }),
     ]);
   };
 }
@@ -174,7 +170,7 @@ function verifiedPullRequest({ subject = 'feat: name the label', path = label } 
     }),
   );
   const buildRunner = stepRunner({ log: 'build.log' });
-  const verify = (pair: Pair, summary?: string) =>
+  const verify = (pair: Pair) =>
     verifyChange({
       ...repo,
       ...pair,
@@ -183,13 +179,9 @@ function verifiedPullRequest({ subject = 'feat: name the label', path = label } 
       integrationRunner: stepRunner({ log: 'integration.log' }),
       buildRunner,
       fixProofRunner: proveFix,
-      refresh: summary === undefined ? undefined : { summary, pullRequest },
+      handoffRun: 21,
     });
-  const first = verify({ base, head });
-  expect(first).toMatchObject({ status: 'passed', reason: 'full-verifier-passed' });
-  fullVerifier.mockClear();
-  proveFix.mockClear();
-  const handoff = handoffHistory(dirname(repo.cwd));
+  const handoff = handoffCheck(repo.cwd);
   handoff({ base, head });
 
   const landOnMain = (path = 'notes/other.ts', text = 'export const other = 1;\n') => {
@@ -207,19 +199,11 @@ function verifiedPullRequest({ subject = 'feat: name the label', path = label } 
     const advanced = landOnMain(path, text);
     return { base: advanced, head: mergeMain() };
   };
-  const summary = evidencePath(first.evidence.summary);
-  const editSummary = (edit: (summary: Summary) => object) => {
-    const earlier = JSON.parse(readFileSync(summary, 'utf8')) as Summary;
-    writeFileSync(summary, JSON.stringify({ ...earlier, ...edit(earlier) }));
-  };
   return {
     ...repo,
     commit,
     base,
     head,
-    summary,
-    evidence: first.evidence,
-    editSummary,
     verify,
     fullVerifier,
     proveFix,
@@ -247,7 +231,7 @@ describe('refresh of a verified change', { timeout: 60_000 }, () => {
     const pull = verifiedPullRequest();
     const pair = pull.refresh(path);
 
-    const result = pull.verify(pair, pull.summary);
+    const result = pull.verify(pair);
 
     expect(result).toMatchObject({
       ...pair,
@@ -255,26 +239,23 @@ describe('refresh of a verified change', { timeout: 60_000 }, () => {
       reason: 'verified-refresh',
       refresh: {
         kind: 'carried',
-        verified: { base: pull.base, head: pull.head },
         handoff: {
           run: 21,
           decisionRun: 20,
           decision: { base: pull.base, head: pull.head, prRun: 19, verdict: 'primary-ready' },
         },
-        evidence: pull.evidence,
       },
     });
     expect(pull.fullVerifier).not.toHaveBeenCalled();
-    expect(pull.typecheckRunner.calls).toHaveLength(1);
-    expect(JSON.parse(readFileSync(evidencePath(result.evidence.summary), 'utf8'))).toEqual(result);
+    expect(pull.typecheckRunner.calls).toHaveLength(0);
   });
 
-  it('skips again from the same full run after a second refresh', () => {
+  it('skips again from the same decision after a second refresh', () => {
     const pull = verifiedPullRequest();
     pull.refresh();
     const pair = pull.refresh('notes/later.ts');
 
-    expect(pull.verify(pair, pull.summary)).toMatchObject({
+    expect(pull.verify(pair)).toMatchObject({
       status: 'skipped',
       reason: 'verified-refresh',
     });
@@ -335,14 +316,13 @@ describe('refresh of a verified change', { timeout: 60_000 }, () => {
   ])('runs the full verifier when %s', (_name, why, refresh) => {
     const pull = verifiedPullRequest();
     const pair = refresh(pull);
-    expect(pull.verify(pair, pull.summary)).toMatchObject(fullRunBecause(why));
+    expect(pull.verify(pair)).toMatchObject(fullRunBecause(why));
     expect(pull.fullVerifier).toHaveBeenCalledOnce();
   });
 
-  it('runs the full verifier when the change selects integration tests that the earlier run passed', () => {
+  it('runs the full verifier when the change selects integration tests', () => {
     const pull = verifiedPullRequest({ path: 'tooling/verification-venue/src/venue.ts' });
-    expect(pull.evidence.integration).not.toBeNull();
-    expect(pull.verify(pull.refresh(), pull.summary)).toMatchObject({
+    expect(pull.verify(pull.refresh())).toMatchObject({
       ...fullRunBecause(/selects integration tests/),
       integrationFiles: ['tests/integration/exchange-lifecycle-fixture.test.ts'],
     });
@@ -354,10 +334,33 @@ describe('refresh of a verified change', { timeout: 60_000 }, () => {
     pull.write('notes/lines.ts', 'export const added = 1;\n');
     const base = pull.commit('chore: add the same file');
     pull.git('switch', '--quiet', 'change');
-    expect(pull.verify({ base, head: pull.mergeMain() }, pull.summary)).toMatchObject(
+    expect(pull.verify({ base, head: pull.mergeMain() })).toMatchObject(
       fullRunBecause(/Main also changed notes\/lines\.ts/),
     );
     expect(pull.fullVerifier).toHaveBeenCalledOnce();
+  });
+
+  it('runs the full verifier when the given base is no longer main', () => {
+    const pull = verifiedPullRequest();
+    const pair = pull.refresh();
+    const main = pull.landOnMain('notes/later.ts');
+    expect(pull.verify(pair)).toMatchObject(
+      fullRunBecause(new RegExp(`Main is at ${main}, not ${pair.base}`)),
+    );
+  });
+
+  it('runs the full verifier when the pull request changes the code that decides', () => {
+    const pull = verifiedPullRequest({ path: 'scripts/ci/main-refresh.ts' });
+    expect(pull.verify(pull.refresh())).toMatchObject(
+      fullRunBecause(/main-refresh\.ts is part of the checks that would vouch/),
+    );
+  });
+
+  it('runs the full verifier when main changed the verifier', () => {
+    const pull = verifiedPullRequest();
+    expect(pull.verify(pull.refresh('scripts/ci/verify-change.ts'))).toMatchObject(
+      fullRunBecause(/Main also changed scripts\/ci\/verify-change\.ts/),
+    );
   });
 
   it('runs the full verifier when a clean merge moves a file of the pull request', () => {
@@ -369,7 +372,7 @@ describe('refresh of a verified change', { timeout: 60_000 }, () => {
     pull.git('switch', '--quiet', 'change');
     const head = pull.mergeMain();
     expect(pull.git('ls-files', 'published')).toContain('published/third.ts');
-    expect(pull.verify({ base, head }, pull.summary)).toMatchObject(
+    expect(pull.verify({ base, head })).toMatchObject(
       fullRunBecause(/changed the paths, modes or contents/),
     );
     expect(pull.fullVerifier).toHaveBeenCalledOnce();
@@ -381,191 +384,59 @@ describe('refresh of a verified change', { timeout: 60_000 }, () => {
     ['a file that a money-path module imports', 'notes/shared.ts', /money path module orders/],
   ])('runs the full verifier when the pull request changes %s', (_name, path, why) => {
     const pull = verifiedPullRequest({ path });
-    expect(pull.verify(pull.refresh(), pull.summary)).toMatchObject(fullRunBecause(why));
+    expect(pull.verify(pull.refresh())).toMatchObject(fullRunBecause(why));
     expect(pull.fullVerifier).toHaveBeenCalledOnce();
   });
 
-  it.each<[string, RegExp, (pull: PullRequest) => void]>([
-    [
-      'failed',
-      /does not record a passing full verifier run/,
-      ({ editSummary }) => editSummary(() => ({ status: 'failed', reason: 'verifier-failed' })),
-    ],
-    [
-      'was itself skipped',
-      /does not record a passing full verifier run/,
-      ({ editSummary }) => editSummary(() => ({ status: 'skipped', reason: 'verified-refresh' })),
-    ],
-    [
-      'compared other commits',
-      /did not verify one head that contains its base/,
-      ({ editSummary, head }) => editSummary(() => ({ comparison: `${head}..${head}` })),
-    ],
-    [
-      'verified another tree',
-      /verified another tree than its head/,
-      ({ editSummary, base }) => editSummary(() => ({ merged: base })),
-    ],
-    [
-      'lacks a check that the verifier runs now',
-      /has no lint evidence/,
-      ({ editSummary }) =>
-        editSummary(({ evidence: { lint: _lint, ...evidence } }) => ({ evidence })),
-    ],
-    [
-      'lost the evidence of a check',
-      /evidence of the earlier run cannot be read/,
-      ({ evidence }) => rmSync(evidencePath(evidence.typecheck)),
-    ],
-    [
-      'has a log that was written after it',
-      /typecheck evidence is not what the earlier run recorded/,
-      ({ evidence }) => writeFileSync(evidencePath(evidence.typecheck), 'a later run\n'),
-    ],
-    [
-      'names the evidence of another run',
-      /verifier evidence is not what the earlier run recorded/,
-      ({ editSummary, evidenceParent }) => {
-        const verifier = join(evidenceParent, 'verifier-later');
-        mkdirSync(verifier);
-        writeFileSync(join(verifier, 'manifest.json'), '{"result":"passed","runId":"later"}');
-        editSummary(({ evidence }) => ({ evidence: { ...evidence, verifier } }));
-      },
-    ],
-    [
-      'gained an end-state file',
-      /verifier evidence is not what the earlier run recorded/,
-      ({ evidence }) => writeFileSync(join(evidencePath(evidence.verifier), '99-later.json'), '{}'),
-    ],
-    [
-      'lost its end-state manifest',
-      /verifier evidence is not what the earlier run recorded/,
-      ({ evidence }) => rmSync(join(evidencePath(evidence.verifier), 'manifest.json')),
-    ],
-    [
-      'recorded no digest for a check',
-      /format evidence is not what the earlier run recorded/,
-      ({ editSummary }) =>
-        editSummary(({ digests: { format: _format, ...digests } }) => ({ digests })),
-    ],
-    [
-      'recorded no digests',
-      /does not record a passing full verifier run/,
-      ({ editSummary }) => editSummary(() => ({ digests: null })),
-    ],
-  ])('runs the full verifier when the earlier run %s', (_name, why, change) => {
-    const pull = verifiedPullRequest();
-    change(pull);
-    expect(pull.verify(pull.refresh(), pull.summary)).toMatchObject(fullRunBecause(why));
-    expect(pull.fullVerifier).toHaveBeenCalledOnce();
-  });
-
-  it.each<[string, RegExp, (pull: PullRequest) => void]>([
-    [
-      'failed',
-      /successful first attempt/,
-      ({ handoff, base, head }) => handoff({ base, head }, { run: { conclusion: 'failure' } }),
-    ],
-    [
-      'failed after it had passed',
-      /successful first attempt/,
-      ({ handoff, base, head }) =>
-        handoff({ base, head }, { run: { conclusion: 'failure' }, earlier: [{}] }),
-    ],
-    [
-      'was rerun',
-      /successful first attempt/,
-      ({ handoff, base, head }) => handoff({ base, head }, { run: { run_attempt: 2 } }),
-    ],
-    [
-      'covered another head',
-      /No handoff check ran for PR 7 at/,
-      ({ handoff, base }) => handoff({ base, head: base }),
-    ],
-    [
-      'covered another base',
-      /No handoff check ran for PR 7 at/,
-      ({ handoff, head }) => handoff({ base: head, head }),
-    ],
+  type Handoff = NonNullable<Parameters<ReturnType<typeof handoffCheck>>[1]>;
+  it.each<[string, RegExp, (pair: Pair) => Handoff]>([
+    ['failed', /did not pass/, () => ({ run: { conclusion: 'failure' } })],
+    ['is unfinished', /did not pass/, () => ({ run: { status: 'queued', conclusion: null } })],
+    ['was rerun', /does not match/, () => ({ run: { run_attempt: 2 } })],
+    ['ran on another base', /does not match/, ({ head }) => ({ run: { head_sha: head } })],
+    ['ran outside main', /does not match/, () => ({ run: { head_branch: 'change' } })],
     [
       'was a diagnostic',
-      /No handoff check ran for PR 7 at/,
-      ({ handoff, base, head }) =>
-        handoff(
-          { base, head },
-          { run: { display_title: `Review diagnostic PR 7 ${head} decision 20` } },
-        ),
+      /does not match/,
+      ({ head }) => ({ run: { display_title: `Review diagnostic PR 7 ${head} decision 20` } }),
     ],
-    [
-      'ran for another pull request',
-      /No handoff check ran for PR 7 at/,
-      ({ handoff, base, head }) =>
-        handoff(
-          { base, head },
-          { run: { display_title: `Review handoff PR 77 ${head} decision 20` } },
-        ),
-    ],
-    [
-      'has no successful job',
-      /Expected one successful job/,
-      ({ handoff, base, head }) => handoff({ base, head }, { job: { conclusion: 'skipped' } }),
-    ],
-    [
-      'passed without publishing a decision, as for an emergency exception',
-      /Expected one published decision/,
-      ({ handoff, base, head }) => handoff({ base, head }, { notices: () => [] }),
-    ],
+    ['has another job', /lacks a successful observer/, () => ({ job: { name: 'other' } })],
+    ['skipped its observer', /lacks a successful observer/, () => ({ job: { steps: [] } })],
+    ['published no decision', /Expected one published decision/, () => ({ notices: () => [] })],
     [
       'published two decisions',
       /Expected one published decision/,
-      ({ handoff, base, head }) =>
-        handoff({ base, head }, { notices: (notice) => [notice, notice] }),
+      () => ({ notices: (notice) => [notice, notice] }),
     ],
     [
-      'published an unreadable decision',
-      /published an invalid decision/,
-      ({ handoff, base, head }) =>
-        handoff({ base, head }, { notices: (notice) => [{ ...notice, message: '{"decision' }] }),
-    ],
-    [
-      'published a decision for another base',
-      /published a decision for another comparison/,
-      ({ handoff, base, head }) => handoff({ base, head }, { decision: { base: head } }),
+      'published an invalid decision',
+      /Invalid review decision/,
+      () => ({ decision: { verified: 'yes' } }),
     ],
     [
       'published a decision for another head',
-      /published a decision for another comparison/,
-      ({ handoff, base, head }) => handoff({ base, head }, { decision: { head: base } }),
+      /does not match/,
+      ({ base }) => ({ decision: { head: base } }),
     ],
     [
       'published a decision for another pull request',
-      /published a decision for another comparison/,
-      ({ handoff, base, head }) => handoff({ base, head }, { decision: { pullRequest: 77 } }),
+      /does not match/,
+      () => ({ decision: { pullRequest: 77 } }),
     ],
     [
-      'published another decision than it was asked about',
-      /published a decision for another comparison/,
-      ({ handoff, base, head }) => handoff({ base, head }, { decisionRun: 18 }),
-    ],
-    [
-      'published a hold',
-      /does not report PR 7 at .* ready/,
-      ({ handoff, base, head }) => handoff({ base, head }, { decision: { verdict: 'hold' } }),
-    ],
-    [
-      'published an emergency',
-      /does not report PR 7 at .* ready/,
-      ({ handoff, base, head }) => handoff({ base, head }, { decision: { verdict: 'emergency' } }),
+      'published a decision without a full verifier run',
+      /does not record a review and a full verifier run/,
+      () => ({ decision: { verified: undefined } }),
     ],
     [
       'published a pass carried from another comparison',
-      /carries a review of another comparison/,
-      ({ handoff, base, head }) => handoff({ base, head }, { decision: { reviewedRun: 12 } }),
+      /does not record a review and a full verifier run/,
+      () => ({ decision: { reviewedRun: 12 } }),
     ],
   ])('runs the full verifier when the handoff check %s', (_name, why, change) => {
     const pull = verifiedPullRequest();
-    change(pull);
-    expect(pull.verify(pull.refresh(), pull.summary)).toMatchObject(fullRunBecause(why));
+    pull.handoff(pull, change(pull));
+    expect(pull.verify(pull.refresh())).toMatchObject(fullRunBecause(why));
     expect(pull.fullVerifier).toHaveBeenCalledOnce();
   });
 
@@ -573,7 +444,7 @@ describe('refresh of a verified change', { timeout: 60_000 }, () => {
     const pull = verifiedPullRequest({ subject: 'fix: name the label' });
     const pair = pull.refresh();
 
-    expect(pull.verify(pair, pull.summary)).toMatchObject({
+    expect(pull.verify(pair)).toMatchObject({
       status: 'skipped',
       reason: 'verified-refresh',
       reviewFixProof: { ...pair, fixCommits: [pull.head], verdict: 'proven' },
@@ -595,7 +466,7 @@ describe('refresh of a verified change', { timeout: 60_000 }, () => {
       tests: [],
     }));
 
-    expect(pull.verify(pull.refresh(), pull.summary)).toMatchObject({
+    expect(pull.verify(pull.refresh())).toMatchObject({
       status: 'failed',
       reason: 'fix-proof-failed',
       reviewFixProof: null,

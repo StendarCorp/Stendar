@@ -57,7 +57,7 @@ The [coverage workflow](.github/workflows/review-coverage.yml) reports whether t
 After checking the private reports, any fix proof and the PR plan, use the [delivery command](scripts/ci/review-delivery.ts) from a clean checkout of current protected `main`. Use the repository's Node version, `gh`, `unzip` and an authorized account with `GH_TOKEN` in the environment. Keep credentials out of arguments and reports. Replace the sample values with the PR number, current main and PR head SHAs, successful PR CI run ID, true round and verified verdict.
 
 ```sh
-node scripts/ci/review-delivery.ts record '{"pullRequest":42,"base":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","head":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","prRun":123,"round":1,"verdict":"both-ready"}'
+node scripts/ci/review-delivery.ts record '{"pullRequest":42,"base":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","head":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","prRun":123,"round":1,"verified":true,"verdict":"both-ready"}'
 ```
 
 `record` runs **Observe review coverage** on `main`, waits for the exact run and compares the published decision with the submission. For a ready verdict it runs the [handoff check](#check-coverage-before-handoff) and stops. A hold or emergency simulation ends after recording. Only the separate `queue` command requests entry.

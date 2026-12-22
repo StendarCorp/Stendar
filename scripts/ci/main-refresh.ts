@@ -307,8 +307,10 @@ export function verifiedRefreshProblem(
     return `Head ${verified.head} did not contain the verified base ${verified.base}`;
   const landed = new Set(changedPaths(repo, { base: verified.base, head: current.base }));
   const paths = changedPaths(repo, verified);
-  const overlap = paths.find((path) => landed.has(path));
+  const overlap = [...paths, 'scripts/ci/verify-change.ts'].find((path) => landed.has(path));
   if (overlap) return `Main also changed ${overlap}`;
+  const deciding = paths.find((path) => path.startsWith('scripts/ci/'));
+  if (deciding) return `${deciding} is part of the checks that would vouch for this change`;
   if (!reviewDiff(repo, verified, '--raw').equals(reviewDiff(repo, current, '--raw')))
     return 'The refresh changed the paths, modes or contents of the verified change';
   const [touch] = inScratchClone(repo, (checkout) => {

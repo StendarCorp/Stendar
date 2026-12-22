@@ -66,6 +66,8 @@ describe('public decision fields', () => {
     { ...primary, round: 1.5 },
     { ...primary, round: 4, verdict: 'emergency' },
     { ...primary, verdict: 'private' },
+    { ...primary, verified: false },
+    { ...primary, verified: true, verdict: 'hold' },
     { ...primary, refreshOf: 'c'.repeat(39) },
     { ...primary, refreshOf: primary.head },
     { ...primary, refreshOf: 'c'.repeat(40), reviewedRun: 42 },

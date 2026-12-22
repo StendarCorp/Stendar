@@ -7,6 +7,7 @@ export type ReviewDecision = {
   round: number;
   goAhead?: string;
   refreshOf?: string;
+  verified?: true;
   verdict: 'primary-ready' | 'both-ready' | 'hold' | 'emergency';
 };
 
@@ -36,7 +37,7 @@ export function fullSha(value: unknown): value is string {
 }
 
 const requiredFields = ['pullRequest', 'base', 'head', 'prRun', 'round', 'verdict'];
-const optionalFields = ['reviewedRun', 'goAhead', 'refreshOf'];
+const optionalFields = ['reviewedRun', 'goAhead', 'refreshOf', 'verified'];
 
 function decisionFields(value: unknown): value is Record<string, unknown> {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
@@ -95,6 +96,11 @@ export function parseDecision(value: unknown): ReviewDecision {
     )
       throw new Error('Invalid review decision');
     decision.refreshOf = value.refreshOf;
+  }
+  if (Object.hasOwn(value, 'verified')) {
+    if (value.verified !== true || (verdict !== 'primary-ready' && verdict !== 'both-ready'))
+      throw new Error('Invalid review decision');
+    decision.verified = value.verified;
   }
   return decision;
 }

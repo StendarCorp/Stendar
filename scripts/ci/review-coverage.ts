@@ -237,6 +237,7 @@ function dispatch() {
       round: Number(required('REVIEW_ROUND')),
       ...(goAhead ? { goAhead } : {}),
       ...(refreshOf ? { refreshOf } : {}),
+      ...(process.env.REVIEW_VERIFIED === 'true' ? { verified: true } : {}),
       verdict: required('REVIEW_VERDICT'),
     }),
   };

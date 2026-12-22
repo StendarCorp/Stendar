@@ -2,7 +2,12 @@ import { execFileSync } from 'node:child_process';
 import { setTimeout as sleep } from 'node:timers/promises';
 
 import { githubJson, githubReadTimeoutMs } from './review-artifacts.ts';
-import { positiveId } from './review-decision.ts';
+import {
+  decisionNotice,
+  parsePublishedDecision,
+  positiveId,
+  type PublishedDecision,
+} from './review-decision.ts';
 import { runIdentity } from './review-run.ts';
 import { fieldOf } from './unknown-fields.ts';
 
@@ -93,12 +98,27 @@ function requireHandoffJob(path: string, id: number) {
     !successful(checks[0])
   )
     throw new Error(`Run ${id} lacks a successful observer job and step on attempt 1`);
+  return fieldOf(job, 'id');
 }
 
 const pending = new Set(['queued', 'in_progress', 'waiting', 'requested', 'pending']);
 
+type Observation = Exclude<Workflow, 'merge-queue.yml'>;
+
+function runOnMain(workflow: Observation, id: number, base: string, title: string) {
+  const run = githubJson(`repos/${repository}/actions/runs/${id}`);
+  if (
+    runIdentity(run, repository, 'workflow_dispatch', workflow)?.id !== id ||
+    fieldOf(run, 'head_branch') !== 'main' ||
+    fieldOf(run, 'head_sha') !== base ||
+    fieldOf(run, 'display_title') !== title
+  )
+    throw new Error(`Run ${id} does not match the expected first dispatch on main for ${title}`);
+  return run;
+}
+
 export async function awaitSuccessfulRun(
-  workflow: Exclude<Workflow, 'merge-queue.yml'>,
+  workflow: Observation,
   id: number,
   base: string,
   title: string,
@@ -106,14 +126,7 @@ export async function awaitSuccessfulRun(
   const path = `repos/${repository}/actions/runs/${id}`;
   const deadline = performance.now() + 20 * 60_000;
   while (performance.now() < deadline) {
-    const run = githubJson(path);
-    if (
-      runIdentity(run, repository, 'workflow_dispatch', workflow)?.id !== id ||
-      fieldOf(run, 'head_branch') !== 'main' ||
-      fieldOf(run, 'head_sha') !== base ||
-      fieldOf(run, 'display_title') !== title
-    )
-      throw new Error(`Run ${id} does not match the expected first dispatch on main for ${title}`);
+    const run = runOnMain(workflow, id, base, title);
     if (successful(run)) {
       if (workflow === 'review-handoff.yml') requireHandoffJob(path, id);
       if (performance.now() >= deadline) break;
@@ -125,4 +138,33 @@ export async function awaitSuccessfulRun(
     await sleep(Math.min(5000, Math.max(0, deadline - performance.now())));
   }
   throw new Error(`Timed out waiting for run ${id}. Reconcile before retrying.`);
+}
+
+export const liveMain = () =>
+  String(fieldOf(githubJson(`repos/${repository}/commits/main`), 'sha'));
+
+function publishedDecision(run: number): PublishedDecision {
+  const job = requireHandoffJob(`repos/${repository}/actions/runs/${run}`, run);
+  const listing = githubJson(
+    `repos/${repository}/check-runs/${String(job)}/annotations?per_page=100`,
+  );
+  const notices = Array.isArray(listing)
+    ? listing.filter((notice: unknown) => fieldOf(notice, 'title') === decisionNotice)
+    : [];
+  if (notices.length !== 1) throw new Error(`Expected one published decision in run ${run}`);
+  return parsePublishedDecision(JSON.parse(String(fieldOf(notices[0], 'message'))));
+}
+
+export function verifiedHandoff(run: number) {
+  const published = publishedDecision(run);
+  const { decision, decisionRun } = published;
+  const { pullRequest, base, head } = decision;
+  const title = `Review handoff PR ${pullRequest} ${head} decision ${decisionRun}`;
+  if (!successful(runOnMain('review-handoff.yml', run, base, title)))
+    throw new Error(`Run ${run} did not pass`);
+  if (!decision.verified || decision.reviewedRun !== undefined)
+    throw new Error(
+      `Decision ${decisionRun} does not record a review and a full verifier run of ${base}..${head}`,
+    );
+  return { run, ...published };
 }

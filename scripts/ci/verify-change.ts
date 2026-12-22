@@ -31,13 +31,7 @@ export { integrationSelection, selectIntegrationFiles } from './exchange-integra
 import { changedFiles, packageGraph, selectCiScope, turboArguments } from './select-scope.ts';
 import { ownerRecord, removeStaleCheckouts, withoutImplicitInstall } from './run-static-checks.ts';
 import { fieldOf } from './unknown-fields.ts';
-import {
-  carryVerification,
-  evidenceDigests,
-  type EvidenceDigests,
-  type RefreshRequest,
-  type VerifiedRefresh,
-} from './verified-refresh.ts';
+import { carryVerification, type VerifiedRefresh } from './verified-refresh.ts';
 import { frozenInstall, runLogged } from './logged-run.ts';
 
 export interface StepResult {
@@ -118,7 +112,6 @@ export interface ChangeResult {
   status: 'failed' | 'passed' | 'skipped';
   reason: string;
   evidence: ChangeEvidence;
-  digests: EvidenceDigests | null;
   failure?: string;
 }
 
@@ -126,7 +119,7 @@ export interface VerifyChangeOptions {
   readonly cwd?: string | undefined;
   readonly base?: string | undefined;
   readonly head?: string | undefined;
-  readonly refresh?: RefreshRequest | undefined;
+  readonly handoffRun?: number | undefined;
   readonly runner?:
     | Step<{ readonly cwd: string; readonly evidenceParent: string }, VerifierExecution>
     | undefined;
@@ -480,7 +473,7 @@ export function verifyChange(options: VerifyChangeOptions): ChangeResult {
     cwd = process.cwd(),
     base,
     head,
-    refresh,
+    handoffRun,
     runner = runFullVerifier,
     scriptTestsRunner = runScriptTests,
     authoredFilesRunner = runAuthoredFilesCheck,
@@ -527,7 +520,6 @@ export function verifyChange(options: VerifyChangeOptions): ChangeResult {
       staticChecks: null,
       fixProof: null,
     },
-    digests: null,
   };
   const git = (...args: string[]): string => gitIn(cwd, ...args);
   let scratch: string | null = null;
@@ -666,16 +658,13 @@ export function verifyChange(options: VerifyChangeOptions): ChangeResult {
         evidenceDirectory: dirname(summaryPath),
       });
     };
-    if (refresh && !plainDocumentationOnly) {
-      const outsideFullRun = new Set([
-        'fixProof',
-        'integration',
-        ...(touchesRoots(paths, scriptTestTargets) ? [] : ['scriptTests']),
-      ]);
-      result.refresh = carryVerification(cwd, { base: result.base, head: result.head }, refresh, {
-        steps: Object.keys(result.evidence).filter((step) => !outsideFullRun.has(step)),
-        selectsIntegration: integration.selected,
-      });
+    if (handoffRun && !plainDocumentationOnly) {
+      result.refresh = carryVerification(
+        cwd,
+        { base: result.base, head: result.head },
+        handoffRun,
+        integration.selected,
+      );
       if (result.refresh.kind === 'refused')
         process.stderr.write(
           `verify:change: running the full verifier. ${result.refresh.problem}.\n`,
@@ -830,7 +819,6 @@ export function verifyChange(options: VerifyChangeOptions): ChangeResult {
       );
       if (fieldOf(manifest, 'result') !== 'passed')
         throw new Error('Expected passing verifier manifest');
-      result.digests = evidenceDigests({ ...result.evidence });
       result.status = 'passed';
       result.reason = 'full-verifier-passed';
     }
@@ -864,12 +852,11 @@ export function verifyChange(options: VerifyChangeOptions): ChangeResult {
 function requestedChange(
   base: string | undefined,
   head: string | undefined,
-  [option, summary, pullRequest = '', ...extra]: readonly string[],
+  [option, handoffRun = '', ...extra]: readonly string[],
 ): VerifyChangeOptions {
   if (option === undefined) return { base, head };
-  if (option !== '--refresh' || !summary || !/^[1-9]\d*$/.test(pullRequest) || extra.length)
-    return {};
-  return { base, head, refresh: { summary, pullRequest: Number(pullRequest) } };
+  if (option !== '--refresh' || !/^[1-9]\d*$/.test(handoffRun) || extra.length) return {};
+  return { base, head, handoffRun: Number(handoffRun) };
 }
 
 const corepackMissing = (): boolean =>

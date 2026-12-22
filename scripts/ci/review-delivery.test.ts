@@ -297,7 +297,7 @@ describe('review delivery through GitHub', () => {
     const extra = { ...decision, round: 4, goAhead };
     for (const input of [
       { ...extra, reviewedRun: 9 },
-      { ...extra, refreshOf },
+      { ...extra, refreshOf, verified: true },
     ]) {
       publish(input);
       expect(success(run('record', JSON.stringify(input)))).toEqual(receipt);
@@ -313,7 +313,7 @@ describe('review delivery through GitHub', () => {
     expect(requests()).toEqual([
       dispatch('review-coverage.yml', { ...common, 'reviewed-run': '9' }),
       handoff('handoff'),
-      dispatch('review-coverage.yml', { ...common, 'refresh-of': refreshOf }),
+      dispatch('review-coverage.yml', { ...common, 'refresh-of': refreshOf, verified: 'true' }),
       handoff('handoff'),
     ]);
   });
