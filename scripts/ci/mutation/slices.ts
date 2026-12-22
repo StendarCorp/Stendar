@@ -120,6 +120,7 @@ const cliSlice = (mutate: MutationSlice['mutate']): MutationSlice => ({
     'interfaces/cli/tests/held-process-lock.test.ts',
     'interfaces/cli/tests/proposal-approval-proof.test.ts',
     'interfaces/cli/tests/real-terminal-proofs.test.ts',
+    'interfaces/cli/tests/release-version.test.ts',
     'interfaces/cli/tests/terms-text-types.test.ts',
   ],
   sourcePackages: [],
