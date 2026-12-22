@@ -1,7 +1,7 @@
 import { fileURLToPath } from 'node:url';
-import { modulesAt, policyAt } from './feature-verification.ts';
+import { modulesAt } from './feature-verification.ts';
 import { custodySourceRoots, modulesPath, moneyPathSourceRoots, readModules } from './modules.ts';
-import { changedPaths, reviewTree } from './review-git.ts';
+import { reviewReader, type ReviewReader } from './review-git.ts';
 import { decodeExchangePolicy, readIntegrationSelection } from './select-scope.ts';
 
 const selectionFile = 'scripts/ci/integration-selection.json';
@@ -58,10 +58,10 @@ export function selectIntegrationFiles({
   };
 }
 
-function policyInputs(cwd: string, commit: string) {
-  const source = policyAt({ cwd, commit }, selectionFile);
+function policyInputs(reader: ReviewReader, commit: string) {
+  const source = reader.file(commit, selectionFile);
   return {
-    modules: modulesAt({ cwd, commit }),
+    modules: modulesAt({ reader, commit }),
     policy: source === undefined ? undefined : decodeExchangePolicy(JSON.parse(source)),
   };
 }
@@ -71,15 +71,17 @@ export function selectChangeIntegration({
   base,
   mergeBase,
   head,
+  reader = reviewReader(cwd),
 }: {
   readonly cwd: string;
   readonly base: string;
   readonly mergeBase: string;
   readonly head: string;
+  readonly reader?: ReviewReader;
 }) {
-  const previous = policyInputs(cwd, mergeBase);
+  const previous = policyInputs(reader, mergeBase);
   const checkedRoots = (commit: string) => {
-    const current = policyInputs(cwd, commit);
+    const current = policyInputs(reader, commit);
     if (previous.modules && !current.modules)
       throw new Error(`Restore ${modulesPath} at ${commit}`);
     if (previous.policy && !current.policy)
@@ -88,7 +90,7 @@ export function selectChangeIntegration({
   };
   const before = integrationRoots(previous.modules, previous.policy);
   const after = checkedRoots(head);
-  const { before: oldPaths, after: newPaths } = changedPaths(cwd, { base: mergeBase, head });
+  const { before: oldPaths, after: newPaths } = reader.changed(`${mergeBase}..${head}`);
   const comparisons = [
     { roots: before, paths: oldPaths },
     { roots: after, paths: newPaths },
@@ -103,8 +105,8 @@ export function selectChangeIntegration({
     testPrefixes,
     testPrefixesAt: (revision: string) => {
       for (const file of [selectionFile, modulesPath]) {
-        const entry = reviewTree(cwd, revision).get(file);
-        if (entry && !['100644', '100755'].includes(entry.mode))
+        const entry = reader.entries(revision).get(file);
+        if (entry && !/^100(?:644|755) blob /.test(entry))
           throw new Error(`${file} must be a regular file at ${revision}`);
       }
       return checkedRoots(revision).testPrefixes;

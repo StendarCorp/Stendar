@@ -7,13 +7,7 @@ import ts from 'typescript';
 
 import { changeMessages, changeRanges, changeWaivers } from './change-trailers.ts';
 import { contains, modulesPath, parseModules } from './modules.ts';
-import {
-  loadBlobs,
-  reviewBlob,
-  reviewFile,
-  reviewGitText as git,
-  reviewTree,
-} from './review-git.ts';
+import { reviewGitText as git, reviewReader, type ReviewReader } from './review-git.ts';
 import { parseScript } from './typescript-source.ts';
 
 const policySchema = Schema.Struct({
@@ -65,7 +59,7 @@ interface SurfaceRoots {
 }
 
 interface Revision {
-  readonly cwd: string;
+  readonly reader: ReviewReader;
   readonly commit: string;
 }
 
@@ -96,16 +90,10 @@ function isProductSource(path: string): boolean {
   );
 }
 
-const sourceAt = ({ cwd, commit }: Revision, path: string) => reviewFile(cwd, commit, path);
-
-export function policyAt({ cwd, commit }: Revision, path: string): string | undefined {
-  const entry = reviewTree(cwd, commit).get(path);
-  if (entry?.type === 'tree') throw new Error(`${path} must be a regular file at ${commit}`);
-  return entry && reviewBlob(cwd, entry.object);
-}
+const readAt = ({ reader, commit }: Revision, path: string) => reader.file(commit, path);
 
 export function modulesAt(revision: Revision): readonly ModuleRecord[] | undefined {
-  const source = policyAt(revision, modulesPath);
+  const source = readAt(revision, modulesPath);
   return source === undefined ? undefined : parseModules(source);
 }
 
@@ -366,7 +354,7 @@ function interfacesAt(
       kind: surface.kind,
       declarations: interfaceDeclarations({
         path,
-        source: sourceAt(revision, path),
+        source: readAt(revision, path),
         declarations: surface.declarations,
       }),
     });
@@ -449,7 +437,7 @@ export function featureChanges({
 
 function registeredScenarios(revision: Revision): ReadonlyMap<string, string> {
   const file = policy.scenarioRoot + '/registry.ts';
-  const source = parseScript(file, sourceAt(revision, file) ?? '');
+  const source = parseScript(file, readAt(revision, file) ?? '');
   const modules = new Map<string, { path: string; exported: string }>();
   const included = new Map<string, string>();
   if (!source) return included;
@@ -486,18 +474,11 @@ function registeredScenarios(revision: Revision): ReadonlyMap<string, string> {
 }
 
 function phaseProgram(revision: Revision, root: string, files: readonly string[]): ts.Program {
-  const { cwd, commit } = revision;
-  loadBlobs(
-    cwd,
-    [...reviewTree(cwd, commit)]
-      .filter(([path, { type }]) => type === 'blob' && contains(root, path) && path.endsWith('.ts'))
-      .map(([, { object }]) => object),
-  );
   const sources = new Map<string, ts.SourceFile | undefined>();
   const getSourceFile = (path: string) => {
     if (!contains(root, path)) return undefined;
     if (sources.has(path)) return sources.get(path);
-    const text = sourceAt(revision, path);
+    const text = readAt(revision, path);
     const source =
       text === undefined
         ? undefined
@@ -750,6 +731,7 @@ export function runFeatureVerificationCheck({
   head,
   changedPaths,
   queuedSquash = false,
+  reader = reviewReader(cwd),
 }: {
   readonly queuedSquash?: boolean;
   readonly cwd: string;
@@ -757,28 +739,33 @@ export function runFeatureVerificationCheck({
   readonly mergeBase: string;
   readonly head: string;
   readonly changedPaths: readonly string[];
+  readonly reader?: ReviewReader;
 }): FeatureVerification {
   const { before, after } = featureSurfaces({
-    before: { cwd, commit: mergeBase },
-    after: { cwd, commit: head },
+    before: { reader, commit: mergeBase },
+    after: { reader, commit: head },
     changedPaths,
   });
   const changes = featureChanges({ changedPaths, before, after });
   const updated =
     changes.length === 0
       ? []
-      : changedScenarioBodies({ cwd, commit: mergeBase }, { cwd, commit: head }, changedPaths);
+      : changedScenarioBodies(
+          { reader, commit: mergeBase },
+          { reader, commit: head },
+          changedPaths,
+        );
   const changedScenarios = updated.map(({ path }) => path);
   const documented = updated.some(({ name }) => {
     const map = policy.featureMapRoot + '/' + name + '.md';
-    return changedPaths.includes(map) && Boolean(sourceAt({ cwd, commit: head }, map)?.trim());
+    return changedPaths.includes(map) && Boolean(readAt({ reader, commit: head }, map)?.trim());
   });
   const { values: exemptions, problem } =
     changes.length > 0 && !documented
       ? changeWaivers(
           cwd,
           policy.exemptionTrailer,
-          changeMessages(cwd, base, head, queuedSquash),
+          changeMessages(cwd, base, head, queuedSquash, reader),
           queuedSquash,
         )
       : { values: [], problem: undefined };
