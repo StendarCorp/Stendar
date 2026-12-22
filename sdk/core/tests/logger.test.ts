@@ -642,6 +642,86 @@ describe('logRedactor on Windows and file URL spellings of a directory', () => {
   });
 });
 
+describe('logRedactor on other spellings of the same directory', () => {
+  const composed = '/home/zo\u00eb';
+  const decomposed = '/home/zoe\u0308';
+  const homeAt = (prefix: string) => logRedactor([{ prefix, placeholder: '<home>' }]);
+
+  it.each([
+    ['decomposed letters', composed, `open ${decomposed}/x`, 'open <home>/x'],
+    ['composed letters', decomposed, `open ${composed}/x`, 'open <home>/x'],
+    [
+      'percent-encoded decomposed letters',
+      composed,
+      `at file://${encodeURI(decomposed)}/x`,
+      'at file://<home>/x',
+    ],
+    [
+      'a file URL that names the local host',
+      composed,
+      `at file://localhost${encodeURI(composed)}/x`,
+      'at file://localhost<home>/x',
+    ],
+    [
+      'a file URL that names the local host in decomposed letters',
+      composed,
+      `at file://localhost${encodeURI(decomposed)}/x`,
+      'at file://localhost<home>/x',
+    ],
+    [
+      'a file URL that names the local host in capitals',
+      composed,
+      `at file://LocalHost${composed}/x`,
+      'at file://LocalHost<home>/x',
+    ],
+    [
+      'composed and decomposed letters at once',
+      '/Users/\u00c5sa/\u00e9t\u00e9',
+      'open /Users/\u00c5sa/e\u0301t\u00e9/x',
+      'open <home>/x',
+    ],
+    [
+      'a Windows file URL that names the local host',
+      'C:\\Users\\Zo\u00eb',
+      'at file://localhost/c:/users/zoe\u0308/x',
+      'at file://localhost/<home>/x',
+    ],
+  ])('replaces a directory written in %s with its placeholder', (_form, prefix, text, expected) => {
+    expect(homeAt(prefix).text(text)).toBe(expected);
+  });
+
+  it.each([
+    [
+      'an assignment before a directory with a space',
+      '/Users/Ada Lovelace',
+      'env PWD=/Users/Ada Lovelace/p',
+      'env PWD=<home>/p',
+    ],
+    [
+      'a combining mark before the directory',
+      '/home/ada',
+      'cafe\u0301/home/ada/x',
+      'cafe\u0301<home>/x',
+    ],
+    [
+      'a combining mark after the directory',
+      composed,
+      `open ${composed}\u0301/x`,
+      'open <home>\u0301/x',
+    ],
+  ])('still replaces a directory next to %s', (_form, prefix, text, expected) => {
+    expect(homeAt(prefix).text(text)).toBe(expected);
+  });
+
+  it.each([
+    ['a longer decomposed name', `kept ${decomposed}s/x`],
+    ['the directory without its accent', 'kept /home/zoe/x'],
+    ['a host that only ends in the local host name', `kept file://notlocalhost${composed}/x`],
+  ])('leaves %s unchanged', (_form, text) => {
+    expect(homeAt(composed).text(text)).toBe(text);
+  });
+});
+
 describe('logRedactor', () => {
   const placeholders = [{ prefix: '/home/ada', placeholder: '<home>' }];
 
