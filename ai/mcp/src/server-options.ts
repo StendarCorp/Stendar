@@ -1,0 +1,14 @@
+export const SUPPORTED_PROTOCOL_VERSIONS = ['2026-07-28', '2025-11-25', '2025-06-18', '2025-03-26'];
+
+const ONE_HOUR_PRIVATE = { ttlMs: 3_600_000, cacheScope: 'private' } as const;
+
+export const serverOptions = {
+  supportedProtocolVersions: SUPPORTED_PROTOCOL_VERSIONS,
+  capabilities: { tools: { listChanged: false }, resources: { listChanged: false } },
+  cacheHints: { 'tools/list': ONE_HOUR_PRIVATE, 'server/discover': ONE_HOUR_PRIVATE },
+};
+
+export const serverIdentity = (config: { readonly name?: string; readonly version?: string }) => ({
+  name: config.name ?? 'stendar',
+  version: config.version ?? '0.1.0',
+});

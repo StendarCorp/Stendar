@@ -1,7 +1,6 @@
 import { holdTermination } from '@stendar/control/resources/termination';
-import { parseCredentialName } from '../credential.js';
-import { createMCPServer } from '../server.js';
-import { connectStdio } from '../transports/stdio.js';
+import { createListedServer, loadTools } from '../listed-server.js';
+import { connectStdio, stdioTransportThatReports } from '../transports/stdio.js';
 import { describeError, logger } from './logger.js';
 
 const CREDENTIAL_FLAG = '--credential';
@@ -19,9 +18,19 @@ const credentialArgument = (args: readonly string[]): string | undefined => {
 
 function main(): void {
   const requested = credentialArgument(process.argv.slice(2));
-  const credentialName = requested === undefined ? undefined : parseCredentialName(requested);
-  const handle = connectStdio(() =>
-    createMCPServer({ credentialName, platform: process.platform, env: process.env }),
+  const handle = connectStdio(
+    () =>
+      createListedServer(async () => {
+        const { parseCredentialName } = await import('../credential.js');
+        return {
+          credentialName: requested === undefined ? undefined : parseCredentialName(requested),
+          platform: process.platform,
+          env: process.env,
+        };
+      }),
+    stdioTransportThatReports(() => {
+      void loadTools();
+    }),
   );
 
   let closing = false;
