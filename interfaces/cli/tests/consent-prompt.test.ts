@@ -758,7 +758,10 @@ describe('askConsent and askProtectedLine show the terms again when a window-cha
       atEachShowing(prompt, (_output, showing) => {
         onceTheCommandReads(stdin, () => {
           stdin.typeNow(showing === 1 ? key : 'yes\r');
-          if (showing === 1) setImmediate(() => setImmediate(windowSignal));
+          if (showing === 1)
+            setImmediate(() => {
+              setImmediate(windowSignal);
+            });
         });
       }),
     );
