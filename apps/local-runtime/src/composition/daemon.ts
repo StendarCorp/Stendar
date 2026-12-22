@@ -217,6 +217,7 @@ import {
   type EnrollmentAdmissionDecision,
 } from '../adapters/enrollment-admission.js';
 import {
+  closePublishedTrustRecordDirectory,
   createFilesystemInstallationTrustPublisher,
   installationTrustRecordText,
   mirrorClientRecord,
@@ -255,7 +256,6 @@ import {
   UnlockPassphraseRejected,
 } from '../adapters/configured-protected-secret-custody.js';
 import {
-  closePrivateDirectories,
   createDaemonLogBound,
   daemonStartupFailureFrame,
   enrollmentAdmissionClockWaitMilliseconds,
@@ -1399,14 +1399,6 @@ export const productionDaemon = (
     if (layout.kind !== 'located') {
       return yield* Effect.fail(new DaemonPathsInvalid({ reason: layout.kind, cause: null }));
     }
-    for (const { name, outcome } of closePrivateDirectories(layout)) {
-      input.logger?.warn(
-        outcome === 'closed'
-          ? 'closed a directory that other accounts could open'
-          : 'left a directory as it is, because it could not be confirmed as one Stendar owns',
-        { directory: name },
-      );
-    }
     if (startsLocked(input.env ?? process.env, layout.profile)) {
       return yield* holdLockedRuntime(layout.lockMarkerPath, layout.profile);
     }
@@ -1511,6 +1503,9 @@ export const productionDaemon = (
       randomSerial: () => randomBytes(8),
       mintStagingId: () => `staging-${randomUUID()}`,
     });
+    if (closePublishedTrustRecordDirectory(layout.publishedTrustRecordPath)) {
+      input.logger?.warn('closed the config directory, which other accounts could open');
+    }
     if (layout.trustRecordPath !== layout.publishedTrustRecordPath) {
       yield* mirrorClientRecords({
         layout,

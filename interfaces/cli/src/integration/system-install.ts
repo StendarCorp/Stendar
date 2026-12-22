@@ -293,7 +293,7 @@ const accountField = (line: string, index: number): number | undefined => {
   return field !== undefined && /^\d+$/u.test(field) ? Number(field) : undefined;
 };
 
-export const lookupAccounts = async (host: SystemHost): Promise<ServiceAccounts | undefined> => {
+const lookupAccounts = async (host: SystemHost): Promise<ServiceAccounts | undefined> => {
   const user = await host.run('getent', ['passwd', SYSTEM_INSTALLATION.serviceAccount]);
   const group = await host.run('getent', ['group', SYSTEM_INSTALLATION.clientGroup]);
   if (user.code !== 0 || group.code !== 0) return undefined;
@@ -303,7 +303,6 @@ export const lookupAccounts = async (host: SystemHost): Promise<ServiceAccounts 
   if (serviceUid === undefined || serviceGid === undefined || clientGid === undefined) {
     return undefined;
   }
-  if (serviceUid === 0) return undefined;
   return { serviceUid, serviceGid, clientGid };
 };
 
@@ -324,7 +323,7 @@ const ensureAccounts = async (host: SystemHost): Promise<ServiceAccounts | Syste
     ]);
   }
   const accounts = await lookupAccounts(host);
-  if (accounts === undefined) {
+  if (accounts === undefined || accounts.serviceUid === 0) {
     return {
       reason: 'account-unusable',
       message: `Stendar could not create or read the ${SYSTEM_INSTALLATION.serviceAccount} system account and the ${SYSTEM_INSTALLATION.clientGroup} group. Check them with getent, then run stendar install --system again.`,
@@ -915,7 +914,7 @@ const usableAccounts = async (
   command: SystemCommand,
 ): Promise<ServiceAccounts | undefined> => {
   const accounts = await lookupAccounts(host);
-  if (accounts !== undefined) return accounts;
+  if (accounts !== undefined && accounts.serviceUid !== 0) return accounts;
   refuseSystem(runtime, command, {
     reason: 'account-unusable',
     message: 'Run sudo stendar install --system and sudo stendar setup --system first.',
@@ -1259,7 +1258,7 @@ export const executeSystemSetup = (
     const accounts = yield* localWork('Looking up the service accounts', () =>
       lookupAccounts(host),
     );
-    if (accounts === undefined) {
+    if (accounts === undefined || accounts.serviceUid === 0) {
       refuseSystem(runtime, 'setup', { reason: 'account-unusable', message: installFirst });
       return integrationExitCodes.rejection;
     }

@@ -20,7 +20,6 @@ import { SYSTEM_INSTALLATION } from '@stendar/control/lifecycle';
 import {
   holdLockedRuntime,
   productionDaemon,
-  resolveDaemonLayout,
   startsLocked,
   unlockPassphraseDescriptor,
   type DaemonLayout,
@@ -322,115 +321,17 @@ describe('locked user runtime', () => {
     },
   );
 
-  it('closes the directories a restore left open before it waits locked', async () => {
+  it('refuses to write the lock marker in a socket directory that others can open', async () => {
     const layout = userLayout('same-user');
-    const directories = [
-      layout.stateDirectory,
-      layout.ipcDirectory,
-      path.join(layout.stateDirectory, 'audit-exports'),
-      layout.configDirectory,
-      path.join(layout.configDirectory, 'agent-credentials'),
-    ];
-    for (const directory of directories) {
-      mkdirSync(directory, { recursive: true });
-      chmodSync(directory, 0o755);
-    }
-
-    const fiber = Effect.runFork(
-      Effect.scoped(productionDaemon({ layout, env: { STENDAR_START_LOCKED: '1' } })),
-    );
-    await vi.waitFor(() => {
-      expect(existsSync(layout.lockMarkerPath)).toBe(true);
-    });
-
-    expect(directories.map((directory) => statSync(directory).mode & 0o777)).toEqual(
-      directories.map(() => 0o700),
-    );
-
-    await Effect.runPromise(Fiber.interrupt(fiber));
-  });
-
-  it('starts with a linked config directory and leaves what it holds as it is', async () => {
-    const layout = userLayout('same-user');
-    const elsewhere = temporaryDirectory();
-    const credentials = path.join(elsewhere, 'agent-credentials');
-    mkdirSync(credentials);
-    chmodSync(credentials, 0o755);
-    rmSync(layout.configDirectory, { recursive: true });
-    symlinkSync(elsewhere, layout.configDirectory);
-
-    const fiber = Effect.runFork(
-      Effect.scoped(productionDaemon({ layout, env: { STENDAR_START_LOCKED: '1' } })),
-    );
-    await vi.waitFor(() => {
-      expect(existsSync(layout.lockMarkerPath)).toBe(true);
-    });
-
-    expect(statSync(credentials).mode & 0o777).toBe(0o755);
-
-    await Effect.runPromise(Fiber.interrupt(fiber));
-  });
-
-  it.each([
-    { spelled: 'config/../config', modes: { config: 0o700, target: 0o755, beside: 0o755 } },
-    { spelled: 'linked/', modes: { config: 0o755, target: 0o755, beside: 0o755 } },
-    { spelled: 'linked/.', modes: { config: 0o755, target: 0o755, beside: 0o755 } },
-    { spelled: 'linked/../config', modes: { config: 0o755, target: 0o755, beside: 0o755 } },
-  ])(
-    'starts with the config directory configured as $spelled and changes only a directory it can confirm',
-    async ({ spelled, modes }) => {
-      const root = temporaryDirectory();
-      const directories = {
-        config: path.join(root, 'config'),
-        target: path.join(root, 'elsewhere', 'target'),
-        beside: path.join(root, 'elsewhere', 'config'),
-      };
-      for (const directory of Object.values(directories)) {
-        mkdirSync(directory, { recursive: true });
-        chmodSync(directory, 0o755);
-      }
-      symlinkSync(directories.target, path.join(root, 'linked'));
-      const layout = resolveDaemonLayout({
-        platform: process.platform,
-        env: {
-          HOME: root,
-          STENDAR_LOCAL_RUNTIME_CONFIG_DIR: `${root}/${spelled}`,
-          STENDAR_LOCAL_RUNTIME_STATE_DIR: path.join(root, 'state'),
-        },
-      });
-      if (layout.kind !== 'located') throw new Error(`no installation layout: ${layout.kind}`);
-
-      const fiber = Effect.runFork(
-        Effect.scoped(productionDaemon({ layout, env: { STENDAR_START_LOCKED: '1' } })),
-      );
-      await vi.waitFor(() => {
-        expect(existsSync(layout.lockMarkerPath)).toBe(true);
-      });
-
-      expect(
-        Object.fromEntries(
-          Object.entries(directories).map(([name, directory]) => [
-            name,
-            statSync(directory).mode & 0o777,
-          ]),
-        ),
-      ).toEqual(modes);
-
-      await Effect.runPromise(Fiber.interrupt(fiber));
-    },
-  );
-
-  it('refuses to write the lock marker in a socket directory that is a link', async () => {
-    const layout = userLayout('same-user');
-    const elsewhere = temporaryDirectory();
-    symlinkSync(elsewhere, layout.ipcDirectory);
+    mkdirSync(layout.ipcDirectory, { mode: 0o755 });
+    chmodSync(layout.ipcDirectory, 0o755);
 
     const exit = await Effect.runPromiseExit(
       Effect.scoped(productionDaemon({ layout, env: { STENDAR_START_LOCKED: '1' } })),
     );
 
     expect(exit._tag).toBe('Failure');
-    expect(readdirSync(elsewhere)).toEqual([]);
+    expect(existsSync(layout.lockMarkerPath)).toBe(false);
   });
 
   it('clears a stale lock marker before an unlocked user start opens custody', async () => {

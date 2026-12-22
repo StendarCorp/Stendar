@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import {
   chmodSync,
   mkdirSync,
-  readdirSync,
+  renameSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -256,11 +256,11 @@ const failingStartsByReason: Record<DaemonStartupFailureReason, readonly Failing
   ],
   socket_not_private: [
     {
-      when: 'the socket directory is a link to another directory',
+      when: 'others can open the socket directory',
       prepare: (layout) => {
-        const elsewhere = path.join(layout.root, 'elsewhere');
-        mkdirSync(elsewhere, { mode: 0o700 });
-        symlinkSync(elsewhere, path.join(layout.stateDirectory, 'ipc'));
+        const socketDirectory = path.join(layout.stateDirectory, 'ipc');
+        mkdirSync(socketDirectory, { recursive: true });
+        chmodSync(socketDirectory, 0o755);
         return Promise.resolve(layout);
       },
     },
@@ -275,43 +275,47 @@ const failingStarts = Object.entries(failingStartsByReason).flatMap(([reason, st
   })),
 );
 
-const directoriesUnder = (root: string): readonly string[] => [
-  root,
-  ...readdirSync(root, { recursive: true, withFileTypes: true })
-    .filter((entry) => entry.isDirectory())
-    .map((entry) => path.join(entry.parentPath, entry.name)),
-];
+const modeOf = (directory: string): string => (statSync(directory).mode & 0o777).toString(8);
 
 describe('daemon start after a restore', () => {
-  it.each([
-    {
-      left: 'only the config directory',
-      mode: '755',
-      directoriesOf: (layout: CompositionLayout) => [layout.configDirectory],
-    },
-    {
-      left: 'every directory',
-      mode: '775',
-      directoriesOf: (layout: CompositionLayout) =>
-        [layout.stateDirectory, layout.configDirectory].flatMap(directoriesUnder),
-    },
-  ])(
-    'starts and closes to other accounts what the restore left open: $left, at mode $mode',
-    async ({ mode, directoriesOf }) => {
-      const layout = temporaryLayout();
-      await startedOnce(layout);
-      mkdirSync(path.join(layout.stateDirectory, 'audit-exports'));
-      mkdirSync(path.join(layout.configDirectory, 'agent-credentials'));
-      const directories = directoriesOf(layout);
-      for (const directory of directories) chmodSync(directory, mode);
+  it('closes a config directory that the restore left open to other accounts', async () => {
+    const layout = temporaryLayout();
+    await startedOnce(layout);
+    chmodSync(layout.configDirectory, 0o755);
 
-      await expect(runningDaemon(layout)).resolves.toBeDefined();
+    await runningDaemon(layout);
 
-      expect(
-        directories.filter((directory) => (statSync(directory).mode & 0o777) !== 0o700),
-      ).toEqual([]);
-    },
-  );
+    expect(modeOf(layout.configDirectory)).toBe('700');
+  });
+
+  it('starts with a linked config directory and leaves the directory behind the link as it is', async () => {
+    const layout = temporaryLayout();
+    await startedOnce(layout);
+    const kept = path.join(layout.root, 'kept');
+    renameSync(layout.configDirectory, kept);
+    symlinkSync(kept, layout.configDirectory);
+    chmodSync(kept, 0o755);
+
+    await runningDaemon(layout);
+
+    expect(modeOf(kept)).toBe('755');
+  });
+
+  it('leaves a config directory as it is when it does not hold this installation', async () => {
+    const layout = temporaryLayout();
+    await startedOnce(layout);
+    const other = temporaryLayout();
+    chmodSync(other.configDirectory, 0o755);
+
+    const { child } = spawnDaemon({
+      env: { ...layout.env, STENDAR_LOCAL_RUNTIME_CONFIG_DIR: other.configDirectory },
+      unlockPassphrase: custodyPassphrase,
+      withStartupFailureChannel: false,
+    });
+
+    expect(await exitCode(child)).not.toBe(0);
+    expect(modeOf(other.configDirectory)).toBe('755');
+  });
 });
 
 describe('daemon startup failure handoff', () => {

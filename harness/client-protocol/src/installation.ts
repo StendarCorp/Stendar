@@ -66,12 +66,6 @@ export {
 export { callRecordPath, clearCallRecord, previousCallRecordPath } from './call-record-file.js';
 
 export {
-  closePrivateDirectories,
-  inspectPrivateDirectories,
-  type PrivateDirectoryName,
-} from './private-directories.js';
-
-export {
   clearDaemonLog,
   createDaemonLogBound,
   daemonLogByteLimit,
