@@ -16,9 +16,6 @@ const primary: ReviewDecision = {
   verdict: 'primary-ready',
 };
 
-const member = { pullRequest: 4, head: 'c'.repeat(40), decisionRun: 41 };
-const group = { tree: 'd'.repeat(40), ahead: [member] };
-
 const now = Date.parse('2026-02-28T12:00:00Z');
 
 describe('review coverage', () => {
@@ -74,14 +71,9 @@ describe('public decision fields', () => {
     { ...primary, refreshOf: 'c'.repeat(40), reviewedRun: 42 },
     { ...primary, refreshOf: 'c'.repeat(40), verdict: 'hold' },
     { ...primary, refreshOf: 'c'.repeat(40), verdict: 'emergency' },
-    { ...primary, group: { ...group, tree: 'main' } },
-    { ...primary, group: { ...group, ahead: [] } },
-    { ...primary, group: { ...group, ahead: [4] } },
-    { ...primary, group: { ...group, ahead: [member, member] } },
-    { ...primary, group: { ...group, ahead: [{ ...member, pullRequest: primary.pullRequest }] } },
-    { ...primary, group, verdict: 'both-ready' },
-    { ...primary, group, verdict: 'hold' },
-    { ...primary, group, verdict: 'emergency' },
+    { ...primary, groupTree: 'main' },
+    { ...primary, groupTree: 'd'.repeat(40), verdict: 'hold' },
+    { ...primary, groupTree: 'd'.repeat(40), verdict: 'emergency' },
   ])('rejects malformed decision %# without repeating the input', (input) => {
     expect(() => parseDecision(input)).toThrow(/^Invalid review decision$/);
   });
@@ -223,10 +215,9 @@ describe('refresh-only rounds', () => {
   });
 });
 
-it('names the group a pull request was also reviewed in', () => {
-  const decision = parseDecision({ ...primary, reviewedRun: 42, group });
-  expect(decision).toEqual({ ...primary, reviewedRun: 42, group });
-  expect(describeRound(decision)).toBe(
-    `round 1 (also reviewed behind PRs ${member.pullRequest} on tree ${group.tree})`,
-  );
+it('names the group tree a pull request was also reviewed on top of', () => {
+  const groupTree = 'd'.repeat(40);
+  const decision = parseDecision({ ...primary, reviewedRun: 42, groupTree });
+  expect(decision).toEqual({ ...primary, reviewedRun: 42, groupTree });
+  expect(describeRound(decision)).toBe(`round 1 (also reviewed on top of group tree ${groupTree})`);
 });

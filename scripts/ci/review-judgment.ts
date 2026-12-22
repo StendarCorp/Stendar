@@ -2,6 +2,8 @@ import { isDeepStrictEqual } from 'node:util';
 import { describeAuthorization } from './emergency-review.ts';
 import {
   compareExceptions,
+  fileBlob,
+  gitSucceeds,
   NoEmergency,
   observeEmergency,
   readLiveComparison,
@@ -15,10 +17,11 @@ import {
   type LiveComparison,
 } from './emergency-evidence.ts';
 import type { EmergencyAuthorization } from './emergency-review.ts';
+import { passedAhead, waitFor } from './queue-runs.ts';
 import { admit, ghReader, readQueueFacts } from './queue-admission.ts';
+import { githubJson } from './review-artifacts.ts';
 import { checkPlans } from './review-coverage-plans.ts';
 import type { ReviewDecision } from './review-decision.ts';
-import { confirmMembers } from './review-group.ts';
 import { reason } from './review-git.ts';
 import { observedRecord, readDecision } from './review-record.ts';
 import {
@@ -28,6 +31,11 @@ import {
   type Candidate,
   type ReviewRecord,
 } from './review-run.ts';
+import { fieldOf } from './unknown-fields.ts';
+
+export const policyWorkflow = '.github/workflows/review-policy.yml';
+
+export type QueuedCandidate = Candidate & { readonly until: number };
 
 export type Context = {
   readonly cwd: string;
@@ -36,7 +44,7 @@ export type Context = {
   readonly pullRequest: number;
   readonly head: string;
   readonly base: string;
-  readonly candidate: Candidate | undefined;
+  readonly candidate: QueuedCandidate | undefined;
 };
 
 export class JudgmentStop extends Error {
@@ -220,8 +228,35 @@ function evaluate(
   };
 }
 
+function requireQueuedOn(cwd: string, main: string | undefined, base: string) {
+  if (main === undefined || !gitSucceeds(cwd, 'merge-base', '--is-ancestor', main, base))
+    throw new JudgmentStop(
+      'changed',
+      `Main is at ${String(main)}, which queue base ${base} does not build on. The queue was rebuilt, so this candidate can no longer land`,
+    );
+  return main;
+}
+
+async function confirmAhead({ cwd, repo, policy }: Context, { base, until }: QueuedCandidate) {
+  const path = `repos/${repo}/actions/workflows/review-policy.yml/runs?event=merge_group&head_sha=${base}&per_page=100`;
+  await waitFor(
+    () => {
+      if (fieldOf(githubJson(`repos/${repo}/commits/main`), 'sha') === base) return true;
+      if (fileBlob(cwd, base, policyWorkflow) !== fileBlob(cwd, policy, policyWorkflow))
+        throw new Error(
+          `A change queued ahead, at ${base}, changes the review policy workflow, so its run cannot vouch for it`,
+        );
+      return passedAhead(githubJson(path), repo, base);
+    },
+    {
+      until,
+      missing: `The run ahead didn't finish: the review policy has not passed merge group ${base}, which this candidate is queued on`,
+    },
+  );
+}
+
 export async function judgeCoverage(context: Context, live: LiveComparison, openedAt: string) {
-  const { repo, pullRequest, head, base, candidate } = context;
+  const { cwd, repo, pullRequest, head, base, candidate } = context;
   const first = readEvidence(() =>
     evaluate(
       context,
@@ -233,18 +268,18 @@ export async function judgeCoverage(context: Context, live: LiveComparison, open
   const judged = first.evidence;
   const { decision, actor, authorization } = judged;
   if (authorization) requireUnexpired(authorization, first.at);
-  const { count, needsFixProof } = classified(() => checkPlans(repo, decision, candidate));
+  const queued = candidate && { ...candidate, main: requireQueuedOn(cwd, live.main, base) };
+  const { count, needsFixProof } = classified(() => checkPlans(repo, decision, queued));
   if (decision.verdict === 'primary-ready' && count === 2)
     throw new Error('The second reviewer is still required');
+  if (candidate) await confirmAhead(context, candidate);
   const request = { pullRequest, head, actor };
   const result = admit(request, await readQueueFacts(ghReader(), repo, request));
   if (result.kind !== 'admitted')
     throw new Error('PR admission requirements are not met: ' + result.reasons.join('; '));
-  const { group } = decision;
   const last = readEvidence(() => {
-    if (group && candidate && candidate.base !== decision.base)
-      confirmed(() => confirmMembers(repo, group));
     const now = confirmed(() => readLiveComparison(repo, pullRequest));
+    if (candidate && !now.merged) requireQueuedOn(cwd, now.main, base);
     const record = confirmed(() => observedRecord(repo, pullRequest, openedAt));
     const listed = authorization
       ? confirmed(() => {

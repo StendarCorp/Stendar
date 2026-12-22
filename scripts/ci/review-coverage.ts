@@ -8,13 +8,11 @@ import { githubJson } from './review-artifacts.ts';
 import {
   assessDecision,
   describeRound,
-  parseGroupRequest,
   simulateEmergency,
   parseDecision,
   type ReviewDecision,
 } from './review-decision.ts';
 import { readEnforcement } from './review-enforcement.ts';
-import { recordGroup } from './review-group.ts';
 import { judgeCoverage, JudgmentStop, unavailable } from './review-judgment.ts';
 import { checkRefresh } from './review-refresh.ts';
 import { fieldOf } from './unknown-fields.ts';
@@ -221,6 +219,7 @@ function dispatch() {
     throw new Error('Expected the original PR CI run ID');
   const goAhead = process.env.REVIEW_GO_AHEAD;
   const refreshOf = process.env.REVIEW_REFRESH_OF;
+  const groupTree = process.env.REVIEW_GROUP_TREE;
   return {
     actor: required('GITHUB_ACTOR'),
     recordId: undefined,
@@ -234,6 +233,7 @@ function dispatch() {
       round: Number(required('REVIEW_ROUND')),
       ...(goAhead ? { goAhead } : {}),
       ...(refreshOf ? { refreshOf } : {}),
+      ...(groupTree ? { groupTree } : {}),
       verdict: required('REVIEW_VERDICT'),
     }),
   };
@@ -349,18 +349,10 @@ async function observe(facts: HandoffFacts) {
       Number(required('GITHUB_RUN_ID')),
     );
   const { count, reviewed, needsFixProof } = checkPlans(repo, decision);
-  const request = phase === 'record' && process.env.REVIEW_GROUP;
-  const group = request && parseGroupRequest(JSON.parse(request));
-  const recorded = group
-    ? parseDecision({
-        ...decision,
-        group: recordGroup(process.cwd(), repo, decision, group),
-      })
-    : decision;
-  const admission = { pullRequest, head, actor };
+  const request = { pullRequest, head, actor };
   let queueFacts: Awaited<ReturnType<typeof readQueueFacts>>;
   try {
-    queueFacts = await readQueueFacts(ghReader(), repo, admission);
+    queueFacts = await readQueueFacts(ghReader(), repo, request);
   } catch (error) {
     if (!live) throw error;
     throw new CoverageStop(
@@ -378,7 +370,7 @@ async function observe(facts: HandoffFacts) {
       },
       'during the check',
     );
-  const result = admit(admission, queueFacts);
+  const result = admit(request, queueFacts);
   if (result.kind !== 'admitted')
     throw new Error('PR admission requirements are not met: ' + result.reasons.join('; '));
   if (openedAt !== undefined) {
@@ -397,14 +389,14 @@ async function observe(facts: HandoffFacts) {
         ? simulateEmergency(decision, process.env.REVIEW_EXCEPTION, Date.now())
         : assessDecision(decision, count, process.env.REVIEW_EXCEPTION, Date.now());
   if (phase === 'record')
-    writeFileSync(join(required('RUNNER_TEMP'), 'review-decision.json'), JSON.stringify(recorded));
+    writeFileSync(join(required('RUNNER_TEMP'), 'review-decision.json'), JSON.stringify(decision));
   const comparison =
     verdict === 'hold' || verdict === 'emergency'
       ? `current ${base}..${head}`
       : `reviewed ${reviewed.base}..${reviewed.head}` +
         (reviewed.base === base && reviewed.head === head ? '' : `, current ${base}..${head}`);
   const proof = needsFixProof ? '\n\nPR fix proof requires a separate private check.' : '';
-  return `${message}. PR ${pullRequest}, ${comparison}, ${describeRound(recorded)}, required reviewers ${count}.${proof}`;
+  return `${message}. PR ${pullRequest}, ${comparison}, ${describeRound(decision)}, required reviewers ${count}.${proof}`;
 }
 
 const pair = (value: Comparison | undefined) =>

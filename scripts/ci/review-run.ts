@@ -1,8 +1,8 @@
 import { fieldOf } from './unknown-fields.ts';
 
-export type Candidate = { pullRequest: number; base: string; head: string };
+export type Candidate = { pullRequest: number; base: string; head: string; run: number };
 
-export function queueCandidate(ref: string, base: string, head: string): Candidate {
+export function queueCandidate(ref: string, base: string, head: string, run: number): Candidate {
   const match = /^(?:refs\/heads\/)?gh-readonly-queue\/main\/pr-([1-9]\d*)-([a-f0-9]{40})$/.exec(
     ref,
   );
@@ -10,10 +10,12 @@ export function queueCandidate(ref: string, base: string, head: string): Candida
     !match ||
     match[2] !== base ||
     !/^[a-f0-9]{40}$/.test(head) ||
-    !Number.isSafeInteger(Number(match[1]))
+    !Number.isSafeInteger(Number(match[1])) ||
+    !Number.isSafeInteger(run) ||
+    run < 1
   )
     throw new Error('Expected one main queue entry pinned to the group base');
-  return { pullRequest: Number(match[1]), base, head };
+  return { pullRequest: Number(match[1]), base, head, run };
 }
 
 export function runIdentity(run: unknown, repo: string, event: string, path: string) {

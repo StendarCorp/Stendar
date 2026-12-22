@@ -6,11 +6,16 @@ import {
   heldReadMarginSeconds,
   judgeWorkflow,
   passed,
+  planningJob,
   refused,
   reviewPolicyFixture,
+  type Outcome,
 } from './review-policy-fixture.ts';
 import type { EvidenceTime } from './emergency-evidence.ts';
 import { confirmJudged, JudgmentStop, type JudgedState } from './review-judgment.ts';
+
+type Fixture = ReturnType<typeof reviewPolicyFixture>;
+type QueuedPullRequest = ReturnType<Fixture['pullRequest']>;
 
 const hour = 60 * 60 * 1000;
 const stopKind = (stop: () => unknown) => {
@@ -507,27 +512,247 @@ describe('protected review policy judge', { timeout: 120_000 }, () => {
     expect(outcome).not.toContain('Emergency exception for PR 7');
   });
 
-  it('credits a review only on the main commit it was recorded with, and never an emergency elsewhere', () => {
+  it('carries a review to a later queue base but never an emergency', () => {
     const reviewed = reviewPolicyFixture();
     reviewed.decide('primary-ready');
-    const exact = reviewed.queue();
-    expect(passed(reviewed.candidate(exact))).toContain(
-      `Primary review reported ready. PR 7, current ${reviewed.base}..${reviewed.head}`,
+    const carried = reviewed.queue({ advance: true });
+    expect(passed(reviewed.candidate(carried))).toContain(
+      `Primary review reported ready. PR 7, current ${carried.next}..${reviewed.head}`,
     );
-    expect(refused(reviewed.candidate(reviewed.queue({ advance: true })))).toContain(
-      'neither the main commit nor the group its review was recorded with. Record the group it is queued in, or refresh it',
+    const financial = reviewed.queue({ advance: true, path: 'control/src/other.ts' });
+    expect(refused(reviewed.candidate(financial))).toContain(
+      'control/src/other.ts changes the money-path or custody module control',
     );
     reviewed.pullRequestAt(reviewed.reviewed);
-    expect(refused(reviewed.candidate(exact))).toContain(
+    expect(refused(reviewed.candidate(carried))).toContain(
       `covers head ${reviewed.head}, but the PR is at ${reviewed.reviewed}`,
     );
-    const emergency = reviewPolicyFixture();
-    emergency.emergency();
-    expect(refused(emergency.candidate(emergency.queue({ advance: true })))).toContain(
+    const exact = reviewPolicyFixture();
+    exact.emergency();
+    expect(refused(exact.candidate(exact.queue({ advance: true })))).toContain(
       'A changed base ends the exception',
     );
-    expect(passed(emergency.candidate(emergency.queue()))).toContain(
-      'Emergency exception for PR 7',
+    expect(passed(exact.candidate(exact.queue()))).toContain('Emergency exception for PR 7');
+  });
+
+  it.each([
+    ['shares a module', { ahead: true, path: 'docs/src/other.md' }],
+    ['changes a repository-wide input', { ahead: true, path: '.github/workflows/other.yml' }],
+    ['has just landed', { advance: true, path: 'docs/src/other.md' }],
+  ])('accepts a pull request reviewed on top of one ahead that %s', (_case, queued) => {
+    const fixture = reviewPolicyFixture();
+    const group = fixture.queue(queued);
+    fixture.decide('primary-ready', fixture.head, 3, group.tree);
+    const outcome = fixture.candidate(group);
+    expect(outcome.summary + outcome.stderr).toContain(
+      `Primary review reported ready. PR 7, current ${group.next}..${fixture.head}`,
     );
+    expect(outcome.status).toBe(0);
+  });
+
+  it('refuses a pull request behind others that nobody reviewed together', () => {
+    const fixture = reviewPolicyFixture();
+    const reviewed = fixture.queue({ ahead: true, text: 'reviewed' });
+    const group = fixture.queue({ ahead: true });
+    for (const tree of [undefined, reviewed.tree]) {
+      fixture.decide('primary-ready', fixture.head, 3, tree);
+      expect(refused(fixture.candidate(group))).toContain('was not reviewed on top of');
+    }
+    fixture.decide('hold', fixture.head, 3);
+    expect(refused(fixture.candidate(group))).toContain('is on hold');
+  });
+
+  it.each([
+    [
+      'a file both change',
+      false,
+      'docs/src/content/docs/reference/demo.md',
+      'change',
+      'overlaps the reviewed paths',
+    ],
+    ['money code ahead', false, 'control/src/other.ts', 'other', 'touches money'],
+    ['money code of its own', true, 'docs/src/other.md', 'other', 'touches money'],
+  ])('refuses a group reviewed together over %s', (_case, dual, path, text, reason) => {
+    const fixture = reviewPolicyFixture({ dual });
+    const group = fixture.queue({ ahead: true, path, text });
+    fixture.decide(dual ? 'both-ready' : 'primary-ready', fixture.head, 3, group.tree);
+    expect(refused(fixture.candidate(group))).toContain(reason);
+  });
+
+  it.each<[string, (fixture: Fixture) => QueuedPullRequest, string | undefined]>([
+    ['is sound', (fixture) => fixture.pullRequest(8, { 'notes/two.md': 'two' }), undefined],
+    [
+      'shares a file with the first',
+      (fixture) => fixture.pullRequest(8, { 'notes/one.md': 'one', 'notes/two.md': 'two' }),
+      'overlaps the reviewed paths',
+    ],
+    [
+      'changes money code',
+      (fixture) => fixture.pullRequest(8, { 'control/src/other.ts': 'other' }),
+      'touches money',
+    ],
+    [
+      'is held',
+      (fixture) => {
+        const second = fixture.pullRequest(8, { 'notes/two.md': 'two' });
+        return { ...second, decide: () => second.decide('hold') };
+      },
+      'is on hold',
+    ],
+    [
+      'was not reviewed with the first',
+      (fixture) => {
+        const second = fixture.pullRequest(8, { 'notes/two.md': 'two' });
+        return { ...second, decide: (verdict) => second.decide(verdict) };
+      },
+      'was not reviewed on top of',
+    ],
+    [
+      'no longer meets the admission rules',
+      (fixture) => {
+        const second = fixture.pullRequest(8, { 'notes/two.md': 'two' });
+        fixture.requiredCheck('failure', second.head);
+        return second;
+      },
+      'PR admission requirements are not met',
+    ],
+  ])('judges three in a row, each in its own run, when the second %s', (_case, second, fault) => {
+    const fixture = reviewPolicyFixture();
+    const members = [
+      fixture.pullRequest(9, { 'notes/one.md': 'one' }),
+      second(fixture),
+      {
+        number: 7,
+        head: fixture.head,
+        decide: (verdict: 'primary-ready', tree?: string) =>
+          fixture.decide(verdict, fixture.head, 3, tree),
+      },
+    ];
+    let next = fixture.base;
+    const outcomes = members.map(({ number, head, decide }) => {
+      const group = fixture.enqueue(number, head, next, fixture.base, number * 10 + 5);
+      decide('primary-ready', next === fixture.base ? undefined : group.tree);
+      const outcome = fixture.candidate(group);
+      fixture.judgedAhead(group.candidate, {
+        conclusion: outcome.status === 0 ? 'success' : 'failure',
+      });
+      next = group.candidate;
+      return outcome;
+    });
+    const [first, middle, last] = outcomes as [Outcome, Outcome, Outcome];
+    passed(first);
+    if (fault === undefined) {
+      passed(middle);
+      expect(passed(last)).toContain('Primary review reported ready. PR 7');
+      return;
+    }
+    expect(refused(middle)).toContain(fault);
+    expect(refused(last)).toMatch(/did not pass its own review policy run|touches money/);
+  });
+
+  it.each<[string, readonly Record<string, unknown>[], string]>([
+    ['failed', [{ conclusion: 'failure' }], 'did not pass its own review policy run 200'],
+    ['was cancelled', [{ conclusion: 'cancelled' }], 'did not pass its own review policy run 200'],
+    ['was rerun', [{ run_attempt: 2 }], 'A rerun of review-policy.yml'],
+    ['is listed twice', [{}, {}], 'More than one review-policy.yml run'],
+  ])('refuses a reviewed group when the run directly ahead %s', (_case, runs, reason) => {
+    const fixture = reviewPolicyFixture();
+    const group = fixture.queue({ ahead: true });
+    fixture.decide('primary-ready', fixture.head, 3, group.tree);
+    fixture.judgedAhead(group.next, ...runs);
+    expect(refused(fixture.candidate(group))).toContain(reason);
+    fixture.api('commits/main', { sha: group.next });
+    passed(fixture.candidate(group));
+  });
+
+  it('refuses the word of a run ahead whose own workflow definition was changed', () => {
+    const fixture = reviewPolicyFixture();
+    const group = fixture.queue({ ahead: true, path: judgeWorkflow, text: 'always passes\n' });
+    fixture.decide('primary-ready', fixture.head, 3, group.tree);
+    const pinned = {
+      GITHUB_WORKFLOW_REF: `org/app/${judgeWorkflow}@${fixture.base}`,
+      GITHUB_WORKFLOW_SHA: fixture.base,
+    };
+    expect(refused(fixture.candidate(group, pinned))).toContain(
+      'changes the review policy workflow, so its run cannot vouch for it',
+    );
+  });
+
+  it.each<[string, (fixture: Fixture, next: string) => void, string]>([
+    [
+      'a hold is recorded',
+      (fixture) => {
+        const ready = response(fixture, fixture.pilotHistory);
+        fixture.decide('hold', fixture.head, 4);
+        const held = response(fixture, fixture.pilotHistory);
+        fixture.api(fixture.pilotHistory, ready);
+        fixture.later(fixture.pilotHistory, held);
+      },
+      'Review decision changed during comparison',
+    ],
+    [
+      'the queue is rebuilt',
+      (fixture) => {
+        const main = { sha: fixture.base };
+        fixture.later('commits/main', main, main, { sha: fixture.reviewed });
+      },
+      'The queue was rebuilt',
+    ],
+    [
+      'the pull request loses a required check',
+      (fixture) => {
+        const status = `commits/${fixture.head}/status?per_page=100&page=1`;
+        fixture.api(status, { total_count: 1, statuses: [{ context: 'ci', state: 'failure' }] });
+      },
+      'PR admission requirements are not met',
+    ],
+  ])('waits for the run ahead, then judges what it reads after that when %s', (_c, change, why) => {
+    const fixture = reviewPolicyFixture();
+    const group = fixture.queue({ ahead: true });
+    fixture.decide('primary-ready', fixture.head, 3, group.tree);
+    const runs = `actions/workflows/review-policy.yml/runs?event=merge_group&head_sha=${group.next}&per_page=100`;
+    const finished = response(fixture, runs);
+    fixture.judgedAhead(group.next, { status: 'in_progress', conclusion: null });
+    fixture.later(runs, finished);
+    change(fixture, group.next);
+    const outcome = refused(fixture.candidate(group));
+    expect(response(fixture, runs)).toEqual(finished);
+    expect(outcome).toContain(why);
+  });
+
+  it.each<[string, Parameters<typeof planningJob>[0][], string]>([
+    [
+      'two planning jobs',
+      [{}, { job: { status: 'completed', conclusion: 'failure' } }],
+      'lists "Plan change verification and review" more than once',
+    ],
+    [
+      'a plan that was not saved',
+      [{ save: { conclusion: 'failure' } }],
+      'did not plan the candidate successfully',
+    ],
+    [
+      'a planning job that failed after saving the plan',
+      [{ job: { status: 'completed', conclusion: 'failure' } }],
+      'did not plan the candidate successfully',
+    ],
+  ])('refuses merge group CI with %s', (_case, jobs, reason) => {
+    const fixture = reviewPolicyFixture();
+    const group = fixture.queue({ ahead: true });
+    fixture.decide('primary-ready', fixture.head, 3, group.tree);
+    fixture.api('actions/runs/5/jobs?per_page=100', { jobs: jobs.map(planningJob) });
+    expect(refused(fixture.candidate(group))).toContain(reason);
+  });
+
+  it('refuses a merge group plan that CI could not have made from main', () => {
+    const fixture = reviewPolicyFixture();
+    const group = fixture.queue({ ahead: true });
+    fixture.decide('primary-ready', fixture.head, 3, group.tree);
+    fixture.plan(5, group.next, group.candidate);
+    expect(refused(fixture.candidate(group))).toContain('which is not a main commit');
+    fixture.plan(5, fixture.original, group.candidate);
+    expect(refused(fixture.candidate(group))).toContain('which is not a main commit');
+    fixture.plan(5, fixture.base, group.candidate, { reviewerCount: 2 });
+    expect(refused(fixture.candidate(group))).toContain('differs from the protected replay');
   });
 });

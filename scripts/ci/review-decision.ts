@@ -1,7 +1,3 @@
-type GroupMember = { pullRequest: number; head: string; decisionRun: number };
-export type ReviewGroup = { tree: string; ahead: GroupMember[] };
-export type GroupRequest = { tree: string; ahead: number[] };
-
 export type ReviewDecision = {
   pullRequest: number;
   base: string;
@@ -11,7 +7,7 @@ export type ReviewDecision = {
   round: number;
   goAhead?: string;
   refreshOf?: string;
-  group?: ReviewGroup;
+  groupTree?: string;
   verdict: 'primary-ready' | 'both-ready' | 'hold' | 'emergency';
 };
 
@@ -34,7 +30,7 @@ export function fullSha(value: unknown): value is string {
 }
 
 const requiredFields = ['pullRequest', 'base', 'head', 'prRun', 'round', 'verdict'];
-const optionalFields = ['reviewedRun', 'goAhead', 'refreshOf', 'group'];
+const optionalFields = ['reviewedRun', 'goAhead', 'refreshOf', 'groupTree'];
 
 function decisionFields(value: unknown): value is Record<string, unknown> {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
@@ -43,37 +39,6 @@ function decisionFields(value: unknown): value is Record<string, unknown> {
     requiredFields.every((field) => keys.includes(field)) &&
     keys.every((key) => requiredFields.includes(key) || optionalFields.includes(key))
   );
-}
-
-function parseGroup<Member>(value: unknown, member: (value: unknown) => Member | undefined) {
-  if (!hasFields(value, ['tree', 'ahead']) || !fullSha(value.tree) || !Array.isArray(value.ahead))
-    return undefined;
-  const ahead = value.ahead.map(member).filter((entry) => entry !== undefined);
-  return ahead.length > 0 && ahead.length === value.ahead.length
-    ? { tree: value.tree, ahead }
-    : undefined;
-}
-
-const distinct = (numbers: readonly number[]) => new Set(numbers).size === numbers.length;
-
-export function parseGroupRequest(value: unknown): GroupRequest {
-  const request = parseGroup(value, (entry) => (positiveId(entry) ? entry : undefined));
-  if (!request || !distinct(request.ahead)) throw new Error('Invalid review group');
-  return request;
-}
-
-function parseRecordedGroup(value: unknown, pullRequest: number): ReviewGroup | undefined {
-  const group = parseGroup(value, (entry): GroupMember | undefined =>
-    hasFields(entry, ['pullRequest', 'head', 'decisionRun']) &&
-    positiveId(entry.pullRequest) &&
-    fullSha(entry.head) &&
-    positiveId(entry.decisionRun)
-      ? { pullRequest: entry.pullRequest, head: entry.head, decisionRun: entry.decisionRun }
-      : undefined,
-  );
-  return group && distinct([pullRequest, ...group.ahead.map((member) => member.pullRequest)])
-    ? group
-    : undefined;
 }
 
 function publicGoAhead(value: unknown): value is string {
@@ -125,23 +90,19 @@ export function parseDecision(value: unknown): ReviewDecision {
       throw new Error('Invalid review decision');
     decision.refreshOf = value.refreshOf;
   }
-  if (Object.hasOwn(value, 'group')) {
-    const group = parseRecordedGroup(value.group, pullRequest);
-    if (!group || verdict !== 'primary-ready') throw new Error('Invalid review decision');
-    decision.group = group;
+  if (Object.hasOwn(value, 'groupTree')) {
+    if (!fullSha(value.groupTree) || (verdict !== 'primary-ready' && verdict !== 'both-ready'))
+      throw new Error('Invalid review decision');
+    decision.groupTree = value.groupTree;
   }
   return decision;
 }
 
-export function describeRound({ round, goAhead, refreshOf, group }: ReviewDecision): string {
+export function describeRound({ round, goAhead, refreshOf, groupTree }: ReviewDecision): string {
   const notes = [
     ...(goAhead ? [goAhead] : []),
     ...(refreshOf ? [`refresh-only review of ${refreshOf} merged with main, not counted`] : []),
-    ...(group
-      ? [
-          `also reviewed behind PRs ${group.ahead.map((member) => member.pullRequest).join(', ')} on tree ${group.tree}`,
-        ]
-      : []),
+    ...(groupTree ? [`also reviewed on top of group tree ${groupTree}`] : []),
   ];
   return `round ${round}` + (notes.length ? ` (${notes.join('; ')})` : '');
 }

@@ -1,19 +1,39 @@
 import { appendFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { fileBlob, readLiveComparison, type LiveComparison } from './emergency-evidence.ts';
+import { queueRun, waitFor } from './queue-runs.ts';
 import { githubJson } from './review-artifacts.ts';
-import { fullSha } from './review-decision.ts';
+import { planSaved } from './review-coverage-plans.ts';
+import { fullSha, positiveId } from './review-decision.ts';
 import { reason, reviewGitText } from './review-git.ts';
-import { judgeCoverage } from './review-judgment.ts';
+import { judgeCoverage, policyWorkflow, type QueuedCandidate } from './review-judgment.ts';
 import { checkCandidate, queueCandidate } from './review-run.ts';
+import { fieldOf } from './unknown-fields.ts';
 
-const policyWorkflow = '.github/workflows/review-policy.yml';
 const policyCallers = [policyWorkflow, '.github/workflows/merge-queue.yml'];
+const minute = 60_000;
+export const waitMinutes = { plan: 4, ahead: 10 };
 
 function required(key: string) {
   const value = process.env[key];
   if (!value) throw new Error('Missing ' + key);
   return value;
+}
+
+function plannedRun(repo: string, head: string) {
+  const path = `repos/${repo}/actions/workflows/ci.yml/runs?event=merge_group&head_sha=${head}&per_page=100`;
+  const id = fieldOf(queueRun(githubJson(path), repo, 'ci.yml', head), 'id');
+  return positiveId(id) && planSaved(repo, id) ? id : undefined;
+}
+
+async function plannedCandidate(repo: string): Promise<QueuedCandidate> {
+  const started = Date.now();
+  const [ref, base, head] = [required('GROUP_REF'), required('GROUP_BASE'), required('GROUP_HEAD')];
+  const run = await waitFor(() => plannedRun(repo, head), {
+    until: started + waitMinutes.plan * minute,
+    missing: `Merge group CI has not saved a plan for candidate ${head}; the candidate stays unconfirmed`,
+  });
+  return { ...queueCandidate(ref, base, head, run), until: started + waitMinutes.ahead * minute };
 }
 
 export function requireDefinition(input: {
@@ -75,10 +95,7 @@ async function judge(): Promise<Judged> {
     throw new Error(`The review policy does not judge ${event} events`);
   if (required('GITHUB_RUN_ATTEMPT') !== '1')
     throw new Error('A rerun cannot supply review evidence');
-  const candidate =
-    event === 'merge_group'
-      ? queueCandidate(required('GROUP_REF'), required('GROUP_BASE'), required('GROUP_HEAD'))
-      : undefined;
+  const candidate = event === 'merge_group' ? await plannedCandidate(repo) : undefined;
   if (candidate && candidate.head !== required('GITHUB_SHA'))
     throw new Error('Unexpected merge group');
   if (

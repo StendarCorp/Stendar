@@ -21,6 +21,8 @@ import { enumerateWorkspacePackages } from '../../scripts/open-source/check-read
 import { deriveCiWorkflows, deriveWorkspacePackages } from '../../scripts/ci/repository-facts.ts';
 import { budgetShare } from '../../scripts/ci/job-time-budget.ts';
 import { mutatePattern, mutationSlices, sliceSetting } from '../../scripts/ci/mutation/slices.ts';
+import { planStep } from '../../scripts/ci/review-coverage-plans.ts';
+import { waitMinutes } from '../../scripts/ci/review-policy.ts';
 import { createTypeScriptImportResolver } from '../../scripts/ci/typescript-import-resolver.ts';
 import {
   passed,
@@ -1811,6 +1813,8 @@ describe('nightly and stable release contracts', () => {
     expect(call?.if).toBe("github.ref == 'refs/heads/main'");
     expect(call?.needs).toBe('admit');
     expect(call?.with?.phase).toBe('admission');
+    const planning = parsedWorkflow('ci.yml').jobs['review-plan'];
+    expect(planning?.steps?.map(({ name }) => name)).toContain(planStep);
   });
 
   it('passes every operator input of the review coverage observer to the recorder', () => {
@@ -2027,6 +2031,12 @@ describe('nightly and stable release contracts', () => {
     const policy = parsedWorkflow(reviewPolicyWorkflow);
     expect(Object.keys(policy.on)).toContain('merge_group');
     expect(Object.keys(policy.jobs)).toEqual(['judge']);
+    const [queuedAtOnce, workMinutes, setupMinutes] = [3, 2, 1];
+    expect(waitMinutes.plan + queuedAtOnce * workMinutes).toBeLessThanOrEqual(waitMinutes.ahead);
+    expect(waitMinutes.ahead + setupMinutes).toBeLessThanOrEqual(
+      Number(parseWorkflowJobs(workflow(reviewPolicyWorkflow)).judge?.['timeout-minutes']) *
+        budgetShare,
+    );
     expect(policy.jobs.judge?.permissions).toEqual(readOnly);
     expect(policy.jobs.judge?.['continue-on-error']).toBe(
       "${{ github.event_name == 'workflow_dispatch' }}",
@@ -2035,7 +2045,7 @@ describe('nightly and stable release contracts', () => {
     const fixture = reviewPolicyFixture();
     fixture.decide('primary-ready');
     passed(fixture.admission());
-    const group = fixture.queue();
+    const group = fixture.queue({ advance: true });
     expect(passed(fixture.candidate(group))).toContain(`queue ${group.next}..${group.candidate}`);
     fixture.api('commits/' + group.candidate, {
       sha: group.candidate,
@@ -2052,6 +2062,13 @@ describe('nightly and stable release contracts', () => {
         fixture.candidate(mismatched, { GROUP_BASE: fixture.original, GITHUB_SHA: 'e'.repeat(40) }),
       ),
     ).toContain('not confirmed');
+    const unplanned = fixture.queue();
+    fixture.api('actions/runs/5/jobs?per_page=100', {
+      jobs: [
+        { name: 'Plan change verification and review', status: 'completed', conclusion: 'failure' },
+      ],
+    });
+    expect(refused(fixture.candidate(unplanned))).toContain('did not plan the candidate');
   });
 
   it(

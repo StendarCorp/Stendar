@@ -241,7 +241,7 @@ describe('review history', () => {
 
 describe('merge queue comparison', () => {
   const ref = 'refs/heads/gh-readonly-queue/main/pr-27-' + base;
-  const candidate = queueCandidate(ref, base, head);
+  const candidate = queueCandidate(ref, base, head, 123);
   const commit = {
     sha: head,
     parents: [{ sha: base }],
@@ -259,7 +259,7 @@ describe('merge queue comparison', () => {
     ref.replace(base, head),
     'refs/heads/main',
   ])('refuses an ambiguous or unrelated queue ref %#', (other) => {
-    expect(() => queueCandidate(other, base, head)).toThrow();
+    expect(() => queueCandidate(other, base, head, 123)).toThrow();
   });
   it.each([
     [{ sha: base }, /is not the merge group head/],
