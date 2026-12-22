@@ -335,6 +335,11 @@
                 "importers": ["interfaces/cli/src/integration/curated-support.ts"]
               },
               {
+                "from": "@stendar/control/resources/caller-descriptors",
+                "names": ["claimHandedOverDescriptors"],
+                "importers": []
+              },
+              {
                 "from": "interfaces/cli/src/integration/secret-input.ts",
                 "names": ["readOwnedChunk", "readProtectedLine"],
                 "importers": []

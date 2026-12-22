@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { recordEncryptedFileCustody } from '@stendar/client-protocol/installation';
 import { ResourceUnavailable, Secret } from '@stendar/control/resources';
-import { Cause, Effect, Exit, Schema } from 'effect';
+import { Cause, Effect, Exit, Fiber, Schema } from 'effect';
 import { afterEach, describe, expect, inject, it } from 'vitest';
 import {
   configuredProtectedSecretCustody,
@@ -14,12 +14,16 @@ import {
   encryptWithPayloadKey,
   installationCustodyScope,
   keychainUnavailableGuidance,
+  UnlockDescriptorRefused,
   UnlockPassphraseRejected,
   type ConfiguredProtectedSecretCustody,
   type EncryptedCustodyKeyDerivation,
   type UnlockPassphraseSource,
 } from '../../src/adapters/configured-protected-secret-custody.js';
-import { readOpenedFile } from '@stendar/control/resources/caller-descriptors';
+import {
+  claimHandedOverDescriptors,
+  readOpenedFile,
+} from '@stendar/control/resources/caller-descriptors';
 import type { IsolatedHome } from '../../../../tests/isolated-home.js';
 import { matching } from '../../../../tests/matchers.js';
 
@@ -523,6 +527,63 @@ describe('configured protected secret custody', () => {
 
     expect(failure).toBeInstanceOf(ResourceUnavailable);
     expect(failure).toMatchObject(custodyUnavailable(keychainUnavailableGuidance));
+  });
+
+  it('keeps the passphrase intact for a key derivation that outlives an interrupted start, then wipes it', async () => {
+    const entered = Promise.withResolvers<Uint8Array>();
+    const gate = Promise.withResolvers<void>();
+    const derived = Promise.withResolvers<string>();
+    const starting = Effect.runFork(
+      configuring('outlives-the-start', recordedConfigDirectory(), {
+        deriveKey: async ({ passphrase }) => {
+          entered.resolve(passphrase);
+          await gate.promise;
+          derived.resolve(Buffer.from(passphrase).toString('utf8'));
+          throw new Error('derivation abandoned');
+        },
+      }),
+    );
+    const lent = await entered.promise;
+
+    await Effect.runPromise(Fiber.interrupt(starting));
+    gate.resolve();
+
+    await expect(derived.promise).resolves.toBe('outlives-the-start');
+    await expect.poll(() => lent.every((byte) => byte === 0)).toBe(true);
+  });
+
+  it('starts keychain custody without touching a descriptor its launcher did not open, and refuses it for encrypted custody', async () => {
+    const read = claimHandedOverDescriptors();
+    const descriptor = unlockDescriptor('belongs-to-something-else');
+    const unlockPassphrase = { descriptor, read };
+    const keychain = recordingKeychain();
+    try {
+      const configured = await Effect.runPromise(
+        configuredProtectedSecretCustody({
+          env: {},
+          configDirectory: recordMode('keychain'),
+          stateDirectory: temporaryDirectory(),
+          unlockPassphrase,
+          installationScope,
+          loadKeychain: async () => keychain.module,
+        }),
+      );
+      const failure = await typedFailure(
+        configuredProtectedSecretCustody({
+          env: {},
+          configDirectory: recordedConfigDirectory(),
+          stateDirectory: temporaryDirectory(),
+          unlockPassphrase,
+          installationScope,
+        }),
+      );
+
+      expect(configured.kind).toBe('keychain');
+      expect(failure).toMatchObject({ cause: matching.any(UnlockDescriptorRefused) });
+      expect(fs.readFileSync(descriptor, 'utf8')).toBe('belongs-to-something-else');
+    } finally {
+      fs.closeSync(descriptor);
+    }
   });
 
   it('derives one installation scope for a state directory reached through a symlink', () => {

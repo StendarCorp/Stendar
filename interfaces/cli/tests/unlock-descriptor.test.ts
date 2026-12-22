@@ -402,6 +402,9 @@ describe('the unlock passphrase descriptor', () => {
   });
 });
 
+const unlistedAtStart =
+  'The open descriptors of this process could not be listed when the command started, so the secret input descriptor cannot be shown to come from its caller';
+
 const stats = (input: {
   readonly kind: 'fifo' | 'file' | 'socket' | 'directory';
   readonly ino: number;
@@ -695,12 +698,10 @@ describe('the caller descriptor check', () => {
     ]);
     for (const platform of ['linux', 'darwin'] as const) {
       const facts = simulatedProcess({ platform, descriptors, claimed: false });
-      expect(callerDescriptorRefusal(3, facts)).toBe(
-        'The secret input descriptor was opened after the command started',
-      );
-      expect(callerDescriptorRefusal(4, facts)).toBe(
-        'The secret input descriptor was opened after the command started',
-      );
+      expect(
+        [3, 4].map((fd) => callerDescriptorRefusal(fd, facts)),
+        platform,
+      ).toEqual([unlistedAtStart, unlistedAtStart]);
     }
   });
 });

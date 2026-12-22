@@ -1,5 +1,5 @@
-import { spawn } from 'node:child_process';
-import { existsSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawn } from 'node:child_process';
+import { closeSync, constants, existsSync, openSync, writeFileSync, writeSync } from 'node:fs';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { encryptScryptAesGcmPayload } from '../../src/adapters/configured-protected-secret-custody.js';
@@ -18,7 +18,7 @@ afterEach(cleanupCompositionHarness);
 
 const startBoundMilliseconds = 30_000;
 const startsAtOnce = 4;
-const firstNodeOwnedDescriptor = 3;
+const firstDescriptorAfterStreams = 3;
 const lastProbedDescriptor = 34;
 const unlockRefusedExitStatus = 78;
 
@@ -31,50 +31,57 @@ interface EndedStart {
   readonly stderr: string;
 }
 
-const startThroughShell = (input: {
+const startNaming = (input: {
   readonly layout: CompositionLayout;
   readonly descriptor: number;
-  readonly script: string;
-  readonly values?: readonly string[];
+  readonly handedOver?: number;
 }): Promise<EndedStart> =>
   new Promise((resolve) => {
-    const child = spawn(
-      'bash',
-      [
-        '-c',
-        input.script,
-        'daemon',
-        process.execPath,
-        '--import',
-        'tsx',
-        executableEntry,
-        ...(input.values ?? []),
-      ],
-      {
-        cwd: packageRoot,
-        env: {
-          ...markerFreeProcessEnv(),
-          ...input.layout.env,
-          STENDAR_UNLOCK_PASSPHRASE_FD: String(input.descriptor),
-        },
-        stdio: ['ignore', 'ignore', 'pipe'],
-        timeout: startBoundMilliseconds,
-        killSignal: 'SIGKILL',
+    const child = spawn(process.execPath, ['--import', 'tsx', executableEntry], {
+      cwd: packageRoot,
+      env: {
+        ...markerFreeProcessEnv(),
+        ...input.layout.env,
+        STENDAR_UNLOCK_PASSPHRASE_FD: String(input.descriptor),
       },
-    );
+      stdio: [
+        'ignore',
+        'ignore',
+        'pipe',
+        ...(input.handedOver === undefined ? [] : [input.handedOver]),
+      ],
+      timeout: startBoundMilliseconds,
+      killSignal: 'SIGKILL',
+    });
     children.push(child);
     let stderr = '';
-    child.stderr.on('data', (chunk: Buffer) => {
+    child.stderr?.on('data', (chunk: Buffer) => {
       stderr += chunk.toString('utf8');
     });
     child.once('close', (code, signal) => resolve({ code, signal, stderr }));
   });
 
+const openedFile = (directory: string, passphrase: string): number => {
+  const file = path.join(directory, 'unlock');
+  writeFileSync(file, passphrase, { mode: 0o600 });
+  return openSync(file, constants.O_RDONLY);
+};
+
+const filledPipe = (directory: string, passphrase: string): number => {
+  const pipe = path.join(directory, 'unlock.fifo');
+  execFileSync('mkfifo', ['-m', '600', pipe]);
+  const writeEnd = openSync(pipe, constants.O_RDWR);
+  const readEnd = openSync(pipe, constants.O_RDONLY);
+  writeSync(writeEnd, passphrase);
+  closeSync(writeEnd);
+  return readEnd;
+};
+
 describe('the unlock passphrase descriptor a launcher names', () => {
   it('refuses every number the launcher did not open, whatever the daemon has since opened there, and creates no custody', async () => {
     const numbers = Array.from(
-      { length: lastProbedDescriptor - firstNodeOwnedDescriptor + 1 },
-      (_, index) => index + firstNodeOwnedDescriptor,
+      { length: lastProbedDescriptor - firstDescriptorAfterStreams + 1 },
+      (_, index) => index + firstDescriptorAfterStreams,
     );
     const starts: { descriptor: number; ended: EndedStart; custody: boolean }[] = [];
     while (numbers.length > 0) {
@@ -82,11 +89,7 @@ describe('the unlock passphrase descriptor a launcher names', () => {
         ...(await Promise.all(
           numbers.splice(0, startsAtOnce).map(async (descriptor) => {
             const layout = temporaryLayout();
-            const ended = await startThroughShell({
-              layout,
-              descriptor,
-              script: 'exec "$@"',
-            });
+            const ended = await startNaming({ layout, descriptor });
             return { descriptor, ended, custody: existsSync(secretFileOf(layout)) };
           }),
         )),
@@ -104,14 +107,11 @@ describe('the unlock passphrase descriptor a launcher names', () => {
   }, 300_000);
 
   it.each([
-    { source: 'a regular file', script: 'file=${@: -1}; exec "${@:1:$#-1}" 7<"$file"' },
-    {
-      source: 'a pipe',
-      script: 'file=${@: -1}; cat "$file" | exec "${@:1:$#-1}" 7<&0 0</dev/null',
-    },
+    { source: 'a regular file', opened: openedFile },
+    { source: 'a pipe', opened: filledPipe },
   ])(
     'reads the passphrase the launcher hands over on $source',
-    async ({ script }) => {
+    async ({ opened }) => {
       const layout = temporaryLayout();
       writeFileSync(
         secretFileOf(layout),
@@ -123,10 +123,11 @@ describe('the unlock passphrase descriptor a launcher names', () => {
         )}\n`,
         { mode: 0o600 },
       );
-      const other = path.join(layout.root, 'unlock');
-      writeFileSync(other, 'a-passphrase-custody-refuses', { mode: 0o600 });
+      const handedOver = opened(layout.root, 'a-passphrase-custody-refuses');
 
-      const ended = await startThroughShell({ layout, descriptor: 7, script, values: [other] });
+      const starting = startNaming({ layout, descriptor: firstDescriptorAfterStreams, handedOver });
+      closeSync(handedOver);
+      const ended = await starting;
 
       expect(ended.code, ended.stderr).toBe(unlockRefusedExitStatus);
       expect(ended.stderr).toContain('UnlockPassphraseRejected');

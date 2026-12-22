@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import {
   claimCallerDescriptors,
+  claimHandedOverDescriptors,
   type DescriptorFacts,
   type DescriptorStats,
   readOpenedFile,
@@ -14,7 +15,7 @@ import { trackSecretBuffers } from './passphrase-terminal-harness.js';
 
 const descriptors = {
   failingCloses: new Set<number>(),
-  served: new Map<number, Buffer>(),
+  served: new Map<number, Buffer | Error>(),
   closed: [] as number[],
 };
 
@@ -43,6 +44,7 @@ beforeAll(() => {
     ): number => {
       const served = descriptors.served.get(fd);
       if (served === undefined) return actual.readSync(fd, buffer, offset, length, position);
+      if (served instanceof Error) throw served;
       const count = served.copy(buffer, offset, 0, length);
       descriptors.served.set(fd, served.subarray(count));
       return count;
@@ -134,4 +136,64 @@ describe('a secret read from a caller descriptor', () => {
       });
     },
   );
+});
+
+describe('an accepted descriptor whose read fails', () => {
+  const failing = 'EIO: i/o error, read';
+
+  const readFailing = (
+    claim: typeof claimCallerDescriptors,
+    facts: (fd: number) => DescriptorFacts = callerFile,
+  ) => {
+    descriptors.served.set(3, new Error(failing));
+    const read = claim(facts(3));
+    let failure: unknown;
+    try {
+      read({ fd: 3, limit: 64 });
+    } catch (cause) {
+      failure = cause;
+    }
+    return { failure: String(failure), closed: [...descriptors.closed] };
+  };
+
+  it('is closed exactly once when the launcher handed it over', () => {
+    expect(readFailing(claimHandedOverDescriptors)).toEqual({
+      failure: `Error: ${failing}`,
+      closed: [3],
+    });
+  });
+
+  it('stays with the caller that still owns it', () => {
+    expect(readFailing(claimCallerDescriptors)).toEqual({
+      failure: `Error: ${failing}`,
+      closed: [],
+    });
+  });
+
+  it.each([
+    ['handed over', claimHandedOverDescriptors],
+    ['kept by the caller', claimCallerDescriptors],
+  ] as const)('is never read or closed when it is refused, %s', (_owner, claim) => {
+    const unopened = (fd: number): DescriptorFacts => ({
+      ...callerFile(fd),
+      openedAtClaim: new Map(),
+    });
+
+    expect(readFailing(claim, unopened)).toEqual({
+      failure:
+        'CallerDescriptorRefused: The secret input descriptor was opened after the command started',
+      closed: [],
+    });
+  });
+
+  it('is closed exactly once after a read that succeeds, when the launcher handed it over', () => {
+    descriptors.served.set(3, Buffer.from('caller-secret'));
+
+    const read = claimHandedOverDescriptors(callerFile(3))({ fd: 3, limit: 64 });
+
+    expect({ read: read.toString('utf8'), closed: descriptors.closed }).toEqual({
+      read: 'caller-secret',
+      closed: [3],
+    });
+  });
 });

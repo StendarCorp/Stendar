@@ -103,7 +103,7 @@ describe('integration: CLI secrets read only through the shared secret reader', 
     expect(result.output).toContain('a suppression comment is not the fix');
   });
 
-  it.each(['claimCallerDescriptors', 'readOpenedFile'])(
+  it.each(['claimCallerDescriptors', 'claimHandedOverDescriptors', 'readOpenedFile'])(
     'refuses %s from the shared descriptor module in a command module',
     (name) => {
       const result = lintFixture(

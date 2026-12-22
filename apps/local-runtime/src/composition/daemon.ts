@@ -194,7 +194,7 @@ import {
 } from '@stendar/control/resources';
 import { StorageTransactionError } from '@stendar/control/resources';
 import {
-  claimCallerDescriptors,
+  claimHandedOverDescriptors,
   readOpenedFile,
   type ReadFileDescriptor,
 } from '@stendar/control/resources/caller-descriptors';
@@ -1083,10 +1083,10 @@ const serviceCredentialDescriptor = (env: NodeJS.ProcessEnv, name: string): numb
 export const unlockPassphraseSource = (
   env: NodeJS.ProcessEnv,
   profile: InstallationProfile,
-  readCallerDescriptor: ReadFileDescriptor,
+  readHandedOver: ReadFileDescriptor,
 ): UnlockPassphraseSource | undefined => {
   const inherited = inheritedDescriptor(env.STENDAR_UNLOCK_PASSPHRASE_FD);
-  if (inherited !== undefined) return { descriptor: inherited, read: readCallerDescriptor };
+  if (inherited !== undefined) return { descriptor: inherited, read: readHandedOver };
   if (profile !== 'system') return undefined;
   const opened =
     serviceCredentialDescriptor(env, SYSTEM_INSTALLATION.unlockKeyCredential) ??
@@ -1392,7 +1392,7 @@ export const productionDaemon = (
   input: ProductionDaemonInput = {},
 ): Effect.Effect<void, unknown, Scope> =>
   Effect.gen(function* () {
-    const readCallerDescriptor = claimCallerDescriptors();
+    const readHandedOver = claimHandedOverDescriptors();
     const exchangeLifecycle: ExchangeLifecycleInput = {
       lineagePosture: input.lineagePosture ?? 'ordinary',
       executionBindings: input.executionBindings ?? [],
@@ -1491,7 +1491,7 @@ export const productionDaemon = (
       env: effectiveEnv,
       configDirectory: layout.configDirectory,
       stateDirectory: layout.stateDirectory,
-      unlockPassphrase: unlockPassphraseSource(effectiveEnv, layout.profile, readCallerDescriptor),
+      unlockPassphrase: unlockPassphraseSource(effectiveEnv, layout.profile, readHandedOver),
       installationScope,
       encryptedFileExpected: publishedIdentity,
     }).pipe(Effect.mapError(custodyStartupFailure));

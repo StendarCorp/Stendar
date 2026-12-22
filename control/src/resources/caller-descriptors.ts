@@ -248,7 +248,10 @@ export const callerDescriptorRefusal = (fd: number, facts: DescriptorFacts): str
     return 'The secret input descriptor is not open';
   }
   if (tracksOpenDescriptors(facts.platform)) {
-    const claimed = facts.openedAtClaim?.get(fd);
+    if (facts.openedAtClaim === undefined) {
+      return 'The open descriptors of this process could not be listed when the command started, so the secret input descriptor cannot be shown to come from its caller';
+    }
+    const claimed = facts.openedAtClaim.get(fd);
     if (claimed === undefined || !sameIdentity(claimed, identityOf(descriptor))) {
       return 'The secret input descriptor was opened after the command started';
     }
@@ -298,28 +301,48 @@ export class CallerDescriptorRefused extends Error {
 
 export type ReadFileDescriptor = (input: { readonly fd: number; readonly limit: number }) => Buffer;
 
-export const claimCallerDescriptors =
-  (facts: DescriptorFacts = currentDescriptorFacts()): ReadFileDescriptor =>
-  (input) => {
-    const refusal = callerDescriptorRefusal(input.fd, facts);
-    if (refusal !== undefined) throw new CallerDescriptorRefused(refusal);
-    const bytes = readDescriptorBytes(input.fd, input.limit);
-    return input.fd > 2 ? closeAfterRead(input.fd, bytes) : bytes;
-  };
+const acceptCallerDescriptor = (fd: number, facts: DescriptorFacts): void => {
+  const refusal = callerDescriptorRefusal(fd, facts);
+  if (refusal !== undefined) throw new CallerDescriptorRefused(refusal);
+};
 
-export const readOpenedFile: ReadFileDescriptor = (input) => {
-  let bytes: Buffer;
+const closingOnFailure = <A>(fd: number, use: () => A): A => {
   try {
-    const refusal = contentRefusal(input.fd, fstatSync(input.fd), processDescriptors);
-    if (refusal !== undefined) throw new CallerDescriptorRefused(refusal);
-    bytes = readDescriptorBytes(input.fd, input.limit);
+    return use();
   } catch (cause) {
     try {
-      closeSync(input.fd);
+      closeSync(fd);
     } catch {
       throw cause;
     }
     throw cause;
   }
-  return closeAfterRead(input.fd, bytes);
 };
+
+export const claimCallerDescriptors =
+  (facts: DescriptorFacts = currentDescriptorFacts()): ReadFileDescriptor =>
+  ({ fd, limit }) => {
+    acceptCallerDescriptor(fd, facts);
+    const bytes = readDescriptorBytes(fd, limit);
+    return fd > 2 ? closeAfterRead(fd, bytes) : bytes;
+  };
+
+export const claimHandedOverDescriptors =
+  (facts: DescriptorFacts = currentDescriptorFacts()): ReadFileDescriptor =>
+  ({ fd, limit }) => {
+    acceptCallerDescriptor(fd, facts);
+    return closeAfterRead(
+      fd,
+      closingOnFailure(fd, () => readDescriptorBytes(fd, limit)),
+    );
+  };
+
+export const readOpenedFile: ReadFileDescriptor = ({ fd, limit }) =>
+  closeAfterRead(
+    fd,
+    closingOnFailure(fd, () => {
+      const refusal = contentRefusal(fd, fstatSync(fd), processDescriptors);
+      if (refusal !== undefined) throw new CallerDescriptorRefused(refusal);
+      return readDescriptorBytes(fd, limit);
+    }),
+  );
