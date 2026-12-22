@@ -200,18 +200,25 @@ export const listConnectionsForBinding = (
 
 const disconnectedState = 'disconnected' satisfies ConnectionRecord['state'];
 
-export const isCredentialHandleReferenced = (
+export type ReferencingConnectionId = ConnectionId | 'unreadable';
+
+export const listConnectionsUsingHandle = (
   context: TransactionContext,
   input: {
     readonly access: ConnectionsPersistenceAccess;
     readonly credentialHandle: CredentialHandle;
   },
-): boolean =>
-  input.access.queryRows(
-    context,
-    `SELECT 1 AS referenced FROM ${CONNECTIONS_TABLES.records} WHERE credential_handle = ? AND state <> ? LIMIT 1`,
-    [input.credentialHandle, disconnectedState],
-  ).length > 0;
+): readonly ReferencingConnectionId[] =>
+  input.access
+    .queryRows(
+      context,
+      `SELECT connection_id FROM ${CONNECTIONS_TABLES.records} WHERE credential_handle = ? AND state <> ? ORDER BY created_at, connection_id`,
+      [input.credentialHandle, disconnectedState],
+    )
+    .map((row) => {
+      const connectionId = ConnectionIdSchema.safeParse(row.connection_id);
+      return connectionId.success ? connectionId.data : 'unreadable';
+    });
 
 export type NewConnection = Omit<
   ConnectionRecord,

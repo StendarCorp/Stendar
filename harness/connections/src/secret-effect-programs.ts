@@ -2,6 +2,8 @@ import { Effect } from 'effect';
 import type { AuditRecordInput } from '@stendar/control/audit';
 import { DEFAULT_WORKSPACE_ID } from '@stendar/control/identity';
 import {
+  isAllowedSecretEffectMove,
+  isTerminalSecretEffectState,
   leaveSecretEffectForRecovery,
   secretEffectRecoveryStep,
   type ImportedSigningKey,
@@ -27,7 +29,7 @@ import {
 } from './index.js';
 import { generateCredentialHandle, generateSecretEffectId, randomHex } from './identifiers.js';
 import type { ConnectionsPersistenceAccess } from './persistence.js';
-import { isCredentialHandleReferenced } from './records.js';
+import { listConnectionsUsingHandle, type ReferencingConnectionId } from './records.js';
 import {
   listUnfinishedSecretEffects,
   markSecretEffectApplied,
@@ -36,10 +38,22 @@ import {
   requireSecretEffect,
 } from './secret-effects.js';
 
+export type SecretEffectUnrecovered = Pick<
+  SecretEffectRecord,
+  'secretEffectId' | 'kind' | 'state'
+> &
+  (
+    | { readonly reason: 'custody_failed' | 'unreachable_state' }
+    | {
+        readonly reason: 'handle_referenced';
+        readonly connectionIds: readonly ReferencingConnectionId[];
+      }
+  );
+
 export interface SecretEffectRecoveryReport {
   readonly applied: number;
   readonly removed: number;
-  readonly failed: number;
+  readonly unrecovered: readonly SecretEffectUnrecovered[];
 }
 
 export interface SecretEffects {
@@ -92,15 +106,45 @@ const auditRecord = (input: {
   },
 });
 
-type RecoveryOutcome = 'applied' | 'removed' | 'failed' | 'skipped';
+type RecoveryOutcome = 'applied' | 'removed' | SecretEffectUnrecovered;
 
-const emptyReport: SecretEffectRecoveryReport = { applied: 0, removed: 0, failed: 0 };
+const recoveryReport = (outcomes: readonly RecoveryOutcome[]): SecretEffectRecoveryReport => ({
+  applied: outcomes.filter((outcome) => outcome === 'applied').length,
+  removed: outcomes.filter((outcome) => outcome === 'removed').length,
+  unrecovered: outcomes.filter((outcome) => typeof outcome !== 'string'),
+});
 
-const countOutcome = (
-  report: SecretEffectRecoveryReport,
-  outcome: RecoveryOutcome,
-): SecretEffectRecoveryReport =>
-  outcome === 'skipped' ? report : { ...report, [outcome]: report[outcome] + 1 };
+const identityOf = ({ secretEffectId, kind, state }: SecretEffectRecord) => ({
+  secretEffectId,
+  kind,
+  state,
+});
+
+const outcomeWithoutStep = (
+  record: SecretEffectRecord,
+  connectionIds: readonly ReferencingConnectionId[],
+): RecoveryOutcome => {
+  if (isTerminalSecretEffectState(record.kind, record.state)) {
+    return record.state === 'applied' ? 'applied' : 'removed';
+  }
+  return isAllowedSecretEffectMove(record.kind, record.state, 'removed')
+    ? { ...identityOf(record), reason: 'handle_referenced', connectionIds }
+    : { ...identityOf(record), reason: 'unreachable_state' };
+};
+
+const unrecoveredEvidenceMaximumBytes = 32_768;
+
+const unrecoveredEvidence = (unrecovered: readonly SecretEffectUnrecovered[]) => {
+  let bytes = 0;
+  const listed = unrecovered.filter((entry) => {
+    const entryBytes = Buffer.byteLength(JSON.stringify(entry));
+    if (bytes + entryBytes > unrecoveredEvidenceMaximumBytes) return false;
+    bytes += entryBytes;
+    return true;
+  });
+  const omitted = unrecovered.length - listed.length;
+  return { unrecovered: listed, ...(omitted === 0 ? {} : { omitted }) };
+};
 
 const recoveryCommits = {
   mark_applied: { mark: markSecretEffectApplied, outcome: 'applied' },
@@ -108,7 +152,7 @@ const recoveryCommits = {
   mark_removed: { mark: markSecretEffectRemoved, outcome: 'removed' },
 } as const satisfies Record<
   Exclude<SecretEffectRecoveryStep, 'none'>,
-  { readonly mark: typeof markSecretEffectApplied; readonly outcome: RecoveryOutcome }
+  { readonly mark: typeof markSecretEffectApplied; readonly outcome: 'applied' | 'removed' }
 >;
 
 const removableBeforeDeletion = (record: SecretEffectRecord): boolean =>
@@ -243,30 +287,33 @@ export const makeSecretEffects = (dependencies: {
       }),
     );
 
-  const recoveryStepOf = (
+  const assessRecovery = (
     context: TransactionContext,
     record: SecretEffectRecord,
     handles: ReadonlyArray<string>,
-  ): SecretEffectRecoveryStep =>
-    secretEffectRecoveryStep({
+  ) => {
+    const connectionIds = listConnectionsUsingHandle(context, {
+      access,
+      credentialHandle: record.credentialHandle,
+    });
+    const step = secretEffectRecoveryStep({
       kind: record.kind,
       state: record.state,
-      referencedByCommittedState: isCredentialHandleReferenced(context, {
-        access,
-        credentialHandle: record.credentialHandle,
-      }),
+      referencedByCommittedState: connectionIds.length > 0,
       listedInCustody: handles.includes(record.credentialHandle),
     });
+    return { connectionIds, step };
+  };
 
   const recoverRecord = (
-    secretEffectId: SecretEffectId,
+    listed: SecretEffectRecord,
   ): Effect.Effect<RecoveryOutcome, StorageTransactionError> =>
     Effect.flatMap(custody.listHandles({ purpose: providerCredentialPurpose }), (handles) =>
       resource.write((context) =>
         Effect.suspend((): Effect.Effect<RecoveryOutcome, ResourceUnavailable> => {
-          const record = readRecord(context, secretEffectId);
-          const step = recoveryStepOf(context, record, handles);
-          if (step === 'none') return Effect.succeed('skipped');
+          const record = readRecord(context, listed.secretEffectId);
+          const { connectionIds, step } = assessRecovery(context, record, handles);
+          if (step === 'none') return Effect.succeed(outcomeWithoutStep(record, connectionIds));
           if (step !== 'delete_then_mark_removed') return commitRecoveryStep(context, record, step);
           return Effect.andThen(
             custody.deleteHandle({
@@ -277,23 +324,37 @@ export const makeSecretEffects = (dependencies: {
           );
         }),
       ),
-    ).pipe(Effect.catchTag('ResourceUnavailable', () => Effect.succeed<RecoveryOutcome>('failed')));
+    ).pipe(
+      Effect.catchTag('ResourceUnavailable', () =>
+        Effect.succeed<RecoveryOutcome>({ ...identityOf(listed), reason: 'custody_failed' }),
+      ),
+    );
+
+  const auditUnrecovered = (unrecovered: readonly SecretEffectUnrecovered[]) =>
+    resource.write((context) =>
+      Effect.flatMap(recordedAtIn(context), (recordedAt) =>
+        Effect.sync(() => {
+          appendAudit(context, {
+            id: `aud_${randomHex()}`,
+            recordedAt,
+            scope: DEFAULT_WORKSPACE_ID,
+            eventType: CONNECTIONS_AUDIT_EVENTS.secretEffectsUnrecovered,
+            actorId: null,
+            evidence: unrecoveredEvidence(unrecovered),
+          });
+        }),
+      ),
+    );
 
   const recoverAtStartup: SecretEffects['recoverAtStartup'] = () =>
-    Effect.flatMap(
-      resource.read((context) =>
+    Effect.gen(function* () {
+      const records = yield* resource.read((context) =>
         Effect.sync(() => listUnfinishedSecretEffects(context, { access })),
-      ),
-      (records) =>
-        Effect.reduce(
-          records,
-          () => emptyReport,
-          (report, record) =>
-            Effect.map(recoverRecord(record.secretEffectId), (outcome) =>
-              countOutcome(report, outcome),
-            ),
-        ),
-    );
+      );
+      const report = recoveryReport(yield* Effect.forEach(records, recoverRecord));
+      if (report.unrecovered.length > 0) yield* auditUnrecovered(report.unrecovered);
+      return report;
+    });
 
   const sweepRemoval = (record: SecretEffectRecord) =>
     leaveSecretEffectForRecovery(removeHandle({ secretEffectId: record.secretEffectId }), {
@@ -316,7 +377,7 @@ export const makeSecretEffects = (dependencies: {
       const handles = yield* custody.listHandles({ purpose: providerCredentialPurpose });
       const removable = yield* resource.read((context) =>
         Effect.sync(() =>
-          records.filter((record) => recoveryStepOf(context, record, handles) !== 'none'),
+          records.filter((record) => assessRecovery(context, record, handles).step !== 'none'),
         ),
       );
       yield* Effect.forEach(removable, sweepRemoval, { discard: true });

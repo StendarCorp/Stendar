@@ -476,7 +476,7 @@ describe('connection lifecycle composition', () => {
     expect(warnings).toHaveLength(1);
     expect(recordOf(JSON.parse(warnings[0] ?? ''))).toMatchObject({
       level: 'warn',
-      msg: `connection secret effect recovery left 1 record unrecovered: ${secretEffectId} (import, abandoned, handle_referenced) kept its key, no key was deleted, and the connections that use it are unaffected: ${connectionId}`,
+      msg: `connection secret effect recovery left 1 record unrecovered: ${secretEffectId} (import, abandoned, handle_referenced) was left unchanged, no key was deleted, and the connections that use the key are unaffected: ${connectionId}`,
     });
     expect(
       auditRecordsOfType(layout, SECRET_EFFECTS_UNRECOVERED_EVENT).map((record) => record.scope),
