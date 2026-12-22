@@ -18,3 +18,6 @@ export const canonicalDecimalCheck = (column: string): string => {
 
 export const nullableDecimalCheck = (column: string): string =>
   `(${column} IS NULL OR ${canonicalDecimalCheck(column)})`;
+
+export const canonicalTimestampCheck = (column: string): string =>
+  `(length(${column}) = 24 AND ${column} GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9].[0-9][0-9][0-9]Z' AND substr(${column}, 12, 2) <= '23' AND strftime('%Y-%m-%dT%H:%M:%fZ', ${column}) IS ${column})`;
