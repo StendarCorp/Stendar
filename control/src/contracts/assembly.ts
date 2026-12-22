@@ -1126,13 +1126,16 @@ export type OwnerRepresentationCheck = (request: {
   readonly unrestrictedOnly?: boolean;
 }) => Promise<OwnerRepresentation | null>;
 
-const withoutRepresentation = (principal: VerifiedPrincipalContext): VerifiedPrincipalContext => {
-  if (principal.kind !== 'non-human-credential' || principal.representing === undefined) {
-    return principal;
-  }
+const ownCredential = (
+  principal: NonHumanCredentialPrincipalContext,
+): NonHumanCredentialPrincipalContext => {
+  if (principal.representing === undefined) return principal;
   const { representing: _ignored, ...own } = principal;
   return own;
 };
+
+const withoutRepresentation = (principal: VerifiedPrincipalContext): VerifiedPrincipalContext =>
+  principal.kind === 'non-human-credential' ? ownCredential(principal) : principal;
 
 const ownerConfirms = (
   rule: 'always' | 'when-it-raises-the-caller' | undefined,
@@ -1380,9 +1383,7 @@ export const makeOperationDispatcher = (input: {
       try {
         linked =
           (await input.ownerRepresentation?.({
-            principal: withoutRepresentation(
-              request.principal,
-            ) as NonHumanCredentialPrincipalContext,
+            principal: ownCredential(request.principal),
             operationId: definition.contract.operationId,
             requiredScopes: definition.contract.access.requiredScopes,
             unrestrictedOnly: true,

@@ -477,7 +477,9 @@ const lastChangeRecord = (layout: CompositionLayout, eventType: string) => {
   )[0];
   return {
     actorId: row?.actor_id,
-    evidence: JSON.parse(String(row?.evidence_json ?? '{}')) as Record<string, unknown>,
+    evidence: JSON.parse(
+      typeof row?.evidence_json === 'string' ? row.evidence_json : '{}',
+    ) as Record<string, unknown>,
   };
 };
 
