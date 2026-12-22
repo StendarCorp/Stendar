@@ -87,15 +87,13 @@ Read the leaf skill in full for any principle you apply. Each entry names when i
 
 **Use `subagent_type: "poteto-agent"` for any subagent you spawn directly inside a playbook step.** The chat that receives `/poteto-mode` runs the playbook itself. Routed workflow skills (`interrogate`, `swarm`) set their own `subagent_type`. Respect it.
 
-**Defaults for every `Task` call.** `run_in_background: true`, agent mode (readonly strips MCP), file pointers not inlined context, and an explicit model per role, Project workers included. Stendar runs no pstack setup and writes no model rule to the home directory. With no rule, every role uses the defaults below and the role models in the routed skills (`arena`, `swarm`, `interrogate`).
+**Defaults for every `Task` call.** `run_in_background: true`, agent mode (readonly strips MCP), file pointers not inlined context, and no `model` or effort outside the panels, Project workers included. Stendar runs no pstack setup and writes no model rule to the home directory. With no rule, panels use the models below and in the routed skills (`arena`, `interrogate`).
 
-- Code, prose, and judgment: `claude-opus-5-5-xhigh-fast`.
-- Trivial mechanical edits: `claude-opus-5-5-high-fast`.
 - Diverse review and design panels: one runner each on `claude-fable-5-2-high`, `claude-opus-5-5-high-fast`, and `gemini-4-neon-xhigh`.
 
-**Fable 5.2 is an exception.** It runs outside a panel only when the user named it for this task or two Opus 5.5 xhigh runs of the same brief failed its check. Say which. Difficulty alone never qualifies.
+**Fable is an exception.** It runs outside a panel only when the user named it for this task or two runs of the same brief on the strongest other Claude model at its highest effort failed its check. Say which. Difficulty alone never qualifies.
 
-**Match the model to the job.** Start from the role's default, keep its family, and set the level the job needs. Panel seats keep their listed level. Raise any other role one step, up to xhigh, for the hardest or subtlest work, lower it one step for judgment, and two or more steps for routine work. No role runs above xhigh. Opus 5.5 always runs its `-fast` slug. Verification always runs on the `swarm workers` model, `claude-opus-5-5-high-fast` by default. A Gemini seat runs at `gemini-4-neon-xhigh`. If the Task tool rejects a slug, never pass it again. Fall back to the role's default, then the calling skill's fallback, then the closest valid slug of the same family, then omit `model`. Say so.
+**Panel seats keep their listed level.** An Opus seat always runs its `-fast` slug. A Gemini seat runs at `gemini-4-neon-xhigh`. If the Task tool rejects a slug, never pass it again. Fall back to the role's default, then the calling skill's fallback, then the closest valid slug of the same family, then omit `model`. Say so.
 
 You own every subagent's work. Review the diff and write your own summary. A second opinion is the same prompt on another vendor's model.
 
