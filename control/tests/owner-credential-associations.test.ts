@@ -435,6 +435,7 @@ describe('owner credential associations', () => {
         access: harness.access,
         clock: harness.clock,
         ownerViewOperations: () => ownerView,
+        ownerDecisionOperations: () => [],
       });
       const read = () =>
         associations.representation({
