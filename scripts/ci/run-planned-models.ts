@@ -139,7 +139,7 @@ if (models.length === 0) {
     runDriver('formal/check.ts', ...configs);
     if (models.some(({ model }) => basename(model) === MONEY_SPECIFICATION)) {
       copyBlob(base, 'formal/conformance/generate.ts');
-      for (const name of ['replay.cfg', 'traces.json'])
+      for (const name of ['replay.cfg', 'traces.json', 'interrupted.cfg', 'interrupted.json'])
         copyBlob(head, 'formal/conformance/' + name);
       runDriver('formal/conformance/generate.ts', '--check');
     }
