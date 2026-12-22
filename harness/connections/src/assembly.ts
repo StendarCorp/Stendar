@@ -82,6 +82,7 @@ export {
 export {
   makeSecretEffects,
   type SecretEffectRecoveryReport,
+  unrecoveredSecretEffectParts,
   type SecretEffectUnrecovered,
   type SecretEffects,
 } from './secret-effect-programs.js';

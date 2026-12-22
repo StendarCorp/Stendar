@@ -120,30 +120,55 @@ const identityOf = ({ secretEffectId, kind, state }: SecretEffectRecord) => ({
   state,
 });
 
-const outcomeWithoutStep = (
+const outcomeWithoutRecovery = (
   record: SecretEffectRecord,
-  connectionIds: readonly ReferencingConnectionId[],
+  obstacle:
+    | { readonly reason: 'custody_failed' }
+    | {
+        readonly reason: 'handle_referenced';
+        readonly connectionIds: readonly ReferencingConnectionId[];
+      },
 ): RecoveryOutcome => {
   if (isTerminalSecretEffectState(record.kind, record.state)) {
     return record.state === 'applied' ? 'applied' : 'removed';
   }
   return isAllowedSecretEffectMove(record.kind, record.state, 'removed')
-    ? { ...identityOf(record), reason: 'handle_referenced', connectionIds }
+    ? { ...identityOf(record), ...obstacle }
     : { ...identityOf(record), reason: 'unreachable_state' };
 };
 
-const unrecoveredEvidenceMaximumBytes = 32_768;
+const unrecoveredPartMaximumBytes = 16_384;
+const unrecoveredEntryMaximumConnectionIds = 100;
 
-const unrecoveredEvidence = (unrecovered: readonly SecretEffectUnrecovered[]) => {
+const splitByConnectionIds = (
+  entry: SecretEffectUnrecovered,
+): readonly SecretEffectUnrecovered[] => {
+  if (entry.reason !== 'handle_referenced') return [entry];
+  const { connectionIds } = entry;
+  const maximum = unrecoveredEntryMaximumConnectionIds;
+  return Array.from({ length: Math.ceil(connectionIds.length / maximum) }, (_, index) => ({
+    ...entry,
+    connectionIds: connectionIds.slice(index * maximum, (index + 1) * maximum),
+  }));
+};
+
+export const unrecoveredSecretEffectParts = (
+  unrecovered: readonly SecretEffectUnrecovered[],
+): readonly (readonly SecretEffectUnrecovered[])[] => {
+  const parts: SecretEffectUnrecovered[][] = [];
   let bytes = 0;
-  const listed = unrecovered.filter((entry) => {
+  for (const entry of unrecovered.flatMap(splitByConnectionIds)) {
     const entryBytes = Buffer.byteLength(JSON.stringify(entry));
-    if (bytes + entryBytes > unrecoveredEvidenceMaximumBytes) return false;
-    bytes += entryBytes;
-    return true;
-  });
-  const omitted = unrecovered.length - listed.length;
-  return { unrecovered: listed, ...(omitted === 0 ? {} : { omitted }) };
+    const part = parts.at(-1);
+    if (part === undefined || bytes + entryBytes > unrecoveredPartMaximumBytes) {
+      parts.push([entry]);
+      bytes = entryBytes;
+    } else {
+      part.push(entry);
+      bytes += entryBytes;
+    }
+  }
+  return parts;
 };
 
 const recoveryCommits = {
@@ -313,7 +338,11 @@ export const makeSecretEffects = (dependencies: {
         Effect.suspend((): Effect.Effect<RecoveryOutcome, ResourceUnavailable> => {
           const record = readRecord(context, listed.secretEffectId);
           const { connectionIds, step } = assessRecovery(context, record, handles);
-          if (step === 'none') return Effect.succeed(outcomeWithoutStep(record, connectionIds));
+          if (step === 'none') {
+            return Effect.succeed(
+              outcomeWithoutRecovery(record, { reason: 'handle_referenced', connectionIds }),
+            );
+          }
           if (step !== 'delete_then_mark_removed') return commitRecoveryStep(context, record, step);
           return Effect.andThen(
             custody.deleteHandle({
@@ -326,22 +355,33 @@ export const makeSecretEffects = (dependencies: {
       ),
     ).pipe(
       Effect.catchTag('ResourceUnavailable', () =>
-        Effect.succeed<RecoveryOutcome>({ ...identityOf(listed), reason: 'custody_failed' }),
+        resource.read((context) =>
+          Effect.sync(() =>
+            outcomeWithoutRecovery(readRecord(context, listed.secretEffectId), {
+              reason: 'custody_failed',
+            }),
+          ),
+        ),
       ),
     );
 
-  const auditUnrecovered = (unrecovered: readonly SecretEffectUnrecovered[]) =>
+  const auditUnrecovered = (parts: ReturnType<typeof unrecoveredSecretEffectParts>) =>
     resource.write((context) =>
       Effect.flatMap(recordedAtIn(context), (recordedAt) =>
         Effect.sync(() => {
-          appendAudit(context, {
-            id: `aud_${randomHex()}`,
-            recordedAt,
-            scope: DEFAULT_WORKSPACE_ID,
-            eventType: CONNECTIONS_AUDIT_EVENTS.secretEffectsUnrecovered,
-            actorId: null,
-            evidence: unrecoveredEvidence(unrecovered),
-          });
+          for (const [index, part] of parts.entries()) {
+            appendAudit(context, {
+              id: `aud_${randomHex()}`,
+              recordedAt,
+              scope: DEFAULT_WORKSPACE_ID,
+              eventType: CONNECTIONS_AUDIT_EVENTS.secretEffectsUnrecovered,
+              actorId: null,
+              evidence: {
+                unrecovered: part,
+                ...(parts.length === 1 ? {} : { part: index + 1, parts: parts.length }),
+              },
+            });
+          }
         }),
       ),
     );
@@ -352,7 +392,9 @@ export const makeSecretEffects = (dependencies: {
         Effect.sync(() => listUnfinishedSecretEffects(context, { access })),
       );
       const report = recoveryReport(yield* Effect.forEach(records, recoverRecord));
-      if (report.unrecovered.length > 0) yield* auditUnrecovered(report.unrecovered);
+      if (report.unrecovered.length > 0) {
+        yield* auditUnrecovered(unrecoveredSecretEffectParts(report.unrecovered));
+      }
       return report;
     });
 

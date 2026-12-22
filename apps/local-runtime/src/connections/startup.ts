@@ -1,7 +1,11 @@
 import { Effect } from 'effect';
 import { connectorDefinitionDescriptor } from '@stendar/control/connectors';
 import { makeConnectorRevisionRecording } from '@stendar/control/coordination/connector-revisions';
-import { makeSecretEffects, type SecretEffectUnrecovered } from '@stendar/connections/assembly';
+import {
+  makeSecretEffects,
+  unrecoveredSecretEffectParts,
+  type SecretEffectUnrecovered,
+} from '@stendar/connections/assembly';
 import { BUILT_IN_CONNECTOR_DEFINITIONS } from './assembly.js';
 
 export const recordBuiltInConnectorRevisions = (
@@ -23,13 +27,27 @@ const unrecoveredDescription = (entry: SecretEffectUnrecovered): string => {
   }
 };
 
+const sizeOf = (entries: readonly SecretEffectUnrecovered[]) => ({
+  records: new Set(entries.map((entry) => entry.secretEffectId)).size,
+  connectionIds: entries.flatMap((entry) =>
+    entry.reason === 'handle_referenced' ? entry.connectionIds : [],
+  ).length,
+});
+
+const unrecoveredWarning = (unrecovered: readonly SecretEffectUnrecovered[]): string => {
+  const [named = [], ...rest] = unrecoveredSecretEffectParts(unrecovered);
+  const total = sizeOf(unrecovered);
+  const shown = sizeOf(named);
+  const leftOut =
+    rest.length === 0
+      ? ''
+      : `; this warning leaves out ${String(total.records - shown.records)} records and ${String(total.connectionIds - shown.connectionIds)} connection IDs, and stendar audit export writes them all`;
+  return `connection secret effect recovery left ${String(total.records)} ${total.records === 1 ? 'record' : 'records'} unrecovered: ${named.map(unrecoveredDescription).join('; ')}${leftOut}`;
+};
+
 export const recoverConnectionSecretEffects = (
   dependencies: Parameters<typeof makeSecretEffects>[0],
 ) =>
   Effect.tap(makeSecretEffects(dependencies).recoverAtStartup(), ({ unrecovered }) =>
-    unrecovered.length === 0
-      ? Effect.void
-      : Effect.logWarning(
-          `connection secret effect recovery left ${String(unrecovered.length)} ${unrecovered.length === 1 ? 'record' : 'records'} unrecovered: ${unrecovered.map(unrecoveredDescription).join('; ')}`,
-        ),
+    unrecovered.length === 0 ? Effect.void : Effect.logWarning(unrecoveredWarning(unrecovered)),
   );
