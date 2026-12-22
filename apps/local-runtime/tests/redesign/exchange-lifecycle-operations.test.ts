@@ -203,6 +203,11 @@ const M2_OPERATION_IDS = [
   'identity.credential.revoke',
   'identity.credentials.list',
   'identity.owner.association.create',
+  'identity.owner.association.offer.create',
+  'identity.owner.association.offer.preview',
+  'identity.owner.association.offer.read',
+  'identity.owner.association.offers.list',
+  'identity.owner.association.offer.withdraw',
   'identity.owner.association.restrict',
   'identity.owner.association.revoke',
   'identity.owner.associations.list',
@@ -221,6 +226,8 @@ const M2_OPERATION_IDS = [
 const REPLACED_PLACEHOLDERS = ['action.proposal', 'policy.evaluation', 'connector.sync'];
 
 const M3_AGENT_OPERATION_IDS = [
+  'identity.owner.association.offer.accept',
+  'identity.owner.association.offer.inspect',
   'exchange.plan',
   'exchange.quote.read',
   'action.propose',
@@ -264,6 +271,8 @@ const M3_HUMAN_ONLY_OPERATION_IDS = [
 ];
 
 const M3_AGENT_ONLY_OPERATION_IDS = [
+  'identity.owner.association.offer.accept',
+  'identity.owner.association.offer.inspect',
   'authority.proposal-card.read',
   'authority.proposal-card.answer',
 ];

@@ -39,6 +39,7 @@ import {
   proposalCardAnswerContract,
 } from '@stendar/control/authority/financial-operations';
 import { controlChangeCreateContract } from '@stendar/control/authority/operations';
+import { ownerAssociationOfferAcceptContract } from '@stendar/control/identity/owner/operations';
 import {
   invocationOutcome,
   isPostHandlerInvocationRejectionCode,
@@ -151,6 +152,7 @@ const CONTROL_REQUEST_TOOL = 'stendar_control_request_create';
 const CONNECTION_REQUEST_TOOL = 'stendar_connection_request_create';
 const ACTION_CANCEL_TOOL = 'stendar_action_cancel';
 const EMERGENCY_STOP_TOOL = 'stendar_emergency_stop';
+const OWNER_OFFER_ACCEPT_TOOL = 'stendar_owner_association_accept';
 const TRUST_FAILURE_CODES: readonly unknown[] = [
   'INSTALLATION_TRUST_UNAVAILABLE',
   'INSTALLATION_IDENTITY_MISMATCH',
@@ -165,6 +167,7 @@ const ToolNameSchema = z.enum([
   CONNECTION_REQUEST_TOOL,
   ACTION_CANCEL_TOOL,
   EMERGENCY_STOP_TOOL,
+  OWNER_OFFER_ACCEPT_TOOL,
 ]);
 
 type ToolName = z.infer<typeof ToolNameSchema>;
@@ -450,6 +453,14 @@ const UnkeyedLostSchema = z
   })
   .strict();
 
+const RepeatableLostSchema = z
+  .object({
+    outcome: z.literal('lost'),
+    error: z.object({ code: z.literal('response_lost'), retryable: z.literal(true) }).strict(),
+    next: z.null(),
+  })
+  .strict();
+
 const WaitOutcomeSchema = z
   .object({
     kind: z.enum(['record-changed', 'record-unchanged']),
@@ -578,6 +589,16 @@ const exchangePlanIdentity = operationIdentity(
 const ExchangePlanEnvelopeSchema = z.discriminatedUnion('outcome', [
   ...operationVariants(exchangePlanIdentity, exchangePlanContract),
   UnkeyedLostSchema.extend(exchangePlanIdentity),
+]);
+
+const ownerOfferAcceptIdentity = operationIdentity(
+  OWNER_OFFER_ACCEPT_TOOL,
+  ownerAssociationOfferAcceptContract.operationId,
+);
+
+const OwnerOfferAcceptEnvelopeSchema = z.discriminatedUnion('outcome', [
+  ...operationVariants(ownerOfferAcceptIdentity, ownerAssociationOfferAcceptContract),
+  RepeatableLostSchema.extend(ownerOfferAcceptIdentity),
 ]);
 
 const planProposeIdentity = operationIdentity(PLAN_PROPOSE_TOOL, actionProposeContract.operationId);
@@ -763,6 +784,17 @@ const EMERGENCY_STOP_DESCRIPTION = [
   'Follow the stop with stendar_query of authority.emergency.list.',
 ].join(' ');
 
+const OWNER_OFFER_ACCEPT_DESCRIPTION = [
+  "Accept the owner's pending offer of an unrestricted owner association for this agent's credential, named by its offerId and the termsDigest of the exact terms.",
+  'Read the offer first with stendar_query of identity.owner.association.offer.inspect, and accept only terms you were told to expect.',
+  'The association takes effect when this call succeeds and lets this credential use every owner view the terms list. The owner can narrow or revoke it at any time.',
+  'An offer lasts ten minutes. A refusal names its reason and says whether it is retryable.',
+  'clock-uncertain is the one retryable refusal: it changed nothing and the offer still waits.',
+  'terms-digest-mismatch leaves the offer waiting: read it again with inspect before accepting.',
+  'Every other refusal is final for this offer, and the owner offers again.',
+  'Repeating the same call after it succeeded returns the same association while it is active, so after a lost response, which is retryable, repeat it unchanged.',
+].join(' ');
+
 type NextStep = z.infer<typeof NextStepSchema>;
 type BlockerError = z.infer<typeof BlockerErrorSchema>;
 type RejectionError = z.infer<typeof RejectionErrorSchema>;
@@ -818,6 +850,7 @@ export const operationToolEntries = [
   [CONNECTION_REQUEST_TOOL, enrollmentRequestCreateContract.operationId],
   [ACTION_CANCEL_TOOL, actionCancelContract.operationId],
   [EMERGENCY_STOP_TOOL, emergencyStopContract.operationId],
+  [OWNER_OFFER_ACCEPT_TOOL, ownerAssociationOfferAcceptContract.operationId],
 ] as const;
 
 const operationEntry = (
@@ -1327,6 +1360,7 @@ const runQuery = async (
 
 type Lost = z.infer<ReturnType<typeof keyedLostSchema>>;
 type UnkeyedLost = z.infer<typeof UnkeyedLostSchema>;
+type RepeatableLost = z.infer<typeof RepeatableLostSchema>;
 type Unavailable = z.infer<typeof UnavailableSchema>;
 
 const unavailableOperation = (
@@ -1357,6 +1391,12 @@ const answeredAfterHandler = (
 const unkeyedResponseLost: UnkeyedLost = {
   outcome: 'lost',
   error: { code: 'response_lost', retryable: false },
+  next: null,
+};
+
+const repeatableResponseLost: RepeatableLost = {
+  outcome: 'lost',
+  error: { code: 'response_lost', retryable: true },
   next: null,
 };
 
@@ -1463,6 +1503,7 @@ interface DurableContract {
 
 type Invocation =
   | { readonly kind: 'unkeyed'; readonly input: unknown }
+  | { readonly kind: 'repeatable'; readonly input: unknown }
   | {
       readonly kind: 'keyed';
       readonly input: unknown;
@@ -1492,7 +1533,8 @@ type OperationRun<Output> =
   | Failure
   | Unavailable
   | Lost
-  | UnkeyedLost;
+  | UnkeyedLost
+  | RepeatableLost;
 
 const runOperation = async <Output extends KindedOutput>(request: {
   readonly tool: ToolName;
@@ -1519,11 +1561,13 @@ const runOperation = async <Output extends KindedOutput>(request: {
   const lost =
     invocation.kind === 'unkeyed'
       ? unkeyedResponseLost
-      : responseLost({
-          requestId,
-          idempotencyKey: invocation.idempotencyKey,
-          check: invocation.lostCheck,
-        });
+      : invocation.kind === 'repeatable'
+        ? repeatableResponseLost
+        : responseLost({
+            requestId,
+            idempotencyKey: invocation.idempotencyKey,
+            check: invocation.lostCheck,
+          });
   const change = await sendChange(async () => {
     const result = await request.client.invoke({
       operation: description.contract,
@@ -2061,6 +2105,38 @@ export function createMCPServer(config: MCPServerConfig): McpServer {
         },
       ],
     }),
+  );
+  server.registerTool(
+    OWNER_OFFER_ACCEPT_TOOL,
+    {
+      description: OWNER_OFFER_ACCEPT_DESCRIPTION,
+      inputSchema: ownerAssociationOfferAcceptContract.input,
+      outputSchema: OwnerOfferAcceptEnvelopeSchema,
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    async (input, context) => {
+      const outcome = await withRuntime(config, context.mcpReq.signal, (client) =>
+        runOperation({
+          tool: OWNER_OFFER_ACCEPT_TOOL,
+          client,
+          described,
+          contract: ownerAssociationOfferAcceptContract,
+          invocation: () => ({ kind: 'repeatable', input }),
+          next: () => null,
+        }),
+      );
+      const envelope = {
+        tool: OWNER_OFFER_ACCEPT_TOOL,
+        operation: ownerAssociationOfferAcceptContract.operationId,
+        ...outcome,
+      };
+      return toolResult(envelope, operationText(envelope));
+    },
   );
   server.registerTool(
     APP_CARD_ANSWER_TOOL,
