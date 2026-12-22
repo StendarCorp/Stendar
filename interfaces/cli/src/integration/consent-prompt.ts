@@ -96,27 +96,40 @@ const nextTurn = Effect.callback<void>((resume) => {
 
 const windowChangeSignal = 'SIGWINCH';
 
-const signalAfterItsResizeMilliseconds = 100;
-
-const resizeSeenAt = new WeakMap<Writable, number>();
-
-const sawResize = (output: Writable): void => {
-  resizeSeenAt.set(output, performance.now());
-};
-
-const signalsResizeAlreadySeen = (output: Writable): boolean => {
-  const seenAt = resizeSeenAt.get(output);
-  return seenAt !== undefined && performance.now() - seenAt <= signalAfterItsResizeMilliseconds;
-};
-
 const freshOutput = <W extends Writable>(output: W): W => {
-  const cached = viewOf(output);
   if ('_refreshSize' in output && typeof output._refreshSize === 'function') {
     Reflect.apply(output._refreshSize, output, []);
   }
-  const now = viewOf(output);
-  if (now.width !== cached.width || now.screen.rows !== cached.screen.rows) sawResize(output);
   return output;
+};
+
+const signalAfterItsResizeMilliseconds = 100;
+
+interface PromptWindow {
+  readonly output: Writable;
+  readonly measured: () => TerminalView;
+  readonly sawResize: () => void;
+  readonly explainsSignal: () => boolean;
+}
+
+const windowOfOnePrompt = (output: Writable): PromptWindow => {
+  let resizeSeenAt: number | undefined;
+  const sawResize = (): void => {
+    resizeSeenAt = performance.now();
+  };
+  return {
+    output,
+    sawResize,
+    measured: () => {
+      const cached = viewOf(output);
+      const now = viewOf(freshOutput(output));
+      if (now.width !== cached.width || now.screen.rows !== cached.screen.rows) sawResize();
+      return now;
+    },
+    explainsSignal: () =>
+      resizeSeenAt !== undefined &&
+      performance.now() - resizeSeenAt <= signalAfterItsResizeMilliseconds,
+  };
 };
 
 const echoFor = (output: Writable, view: TerminalView, answer: string): EchoLayout => ({
@@ -136,11 +149,12 @@ interface Watched<A> {
 }
 
 const whileReadable = <A>(
-  stderr: Writable,
+  promptWindow: PromptWindow,
   shown: ShownText,
   use: Effect.Effect<A>,
 ): Effect.Effect<Watched<A>> =>
   Effect.gen(function* () {
+    const { output: stderr } = promptWindow;
     let resizedUnreadable = false;
     const recheck = (): void => {
       const now = viewOf(stderr);
@@ -149,11 +163,11 @@ const whileReadable = <A>(
       }
     };
     const resized = (): void => {
-      sawResize(stderr);
+      promptWindow.sawResize();
       recheck();
     };
     const signalled = (): void => {
-      if (!signalsResizeAlreadySeen(stderr)) resizedUnreadable = true;
+      if (!promptWindow.explainsSignal()) resizedUnreadable = true;
     };
     const value = yield* Effect.acquireUseRelease(
       Effect.sync(() => {
@@ -172,11 +186,11 @@ const whileReadable = <A>(
     return { value, readable: !resizedUnreadable };
   });
 
-const fitsNow = (stderr: Writable, shown: ShownText): boolean =>
+const fitsNow = (promptWindow: PromptWindow, shown: ShownText): boolean =>
   readableAfterResize({
     text: shown.visible,
     written: shown.view,
-    now: viewOf(freshOutput(stderr)),
+    now: promptWindow.measured(),
   });
 
 const typedAnswerByteLimit = 64;
@@ -378,12 +392,13 @@ export const consentTransition = (state: ConsentState, event: ConsentEvent): Con
 };
 
 const heldTerminalEvent = (
-  stderr: Writable,
+  promptWindow: PromptWindow,
   stdin: SecretInputStream,
   screensFor: (screen: TerminalScreen) => ConsentScreens,
   held: ProtectedTerminalMode,
   state: WaitingForTheTerminal | HoldingTheTerminal,
 ): Effect.Effect<ConsentEvent> => {
+  const { output: stderr } = promptWindow;
   switch (state.kind) {
     case 'nothing-shown':
     case 'step-ahead':
@@ -392,19 +407,17 @@ const heldTerminalEvent = (
         return { kind: 'drained', drained };
       });
     case 'laying-out':
-      return Effect.sync(
-        (): ConsentEvent => ({
-          kind: 'laid-out',
-          screens: screensFor(screenOf(freshOutput(stderr))),
-        }),
-      );
+      return Effect.sync((): ConsentEvent => {
+        promptWindow.measured();
+        return { kind: 'laid-out', screens: screensFor(screenOf(stderr)) };
+      });
     case 'fitting': {
       const { shown } = state.progress;
       return Effect.sync(
         (): ConsentEvent => ({
           kind: 'measured',
-          view: shown === 'new-screen' ? viewOf(freshOutput(stderr)) : shown.view,
-          now: viewOf(freshOutput(stderr)),
+          view: shown === 'new-screen' ? promptWindow.measured() : shown.view,
+          now: promptWindow.measured(),
         }),
       );
     }
@@ -412,7 +425,7 @@ const heldTerminalEvent = (
       const { progress } = state;
       return Effect.map(
         whileReadable(
-          stderr,
+          promptWindow,
           { visible: state.counted, view: progress.shown.view },
           echoedAnswerAfterPrompt({
             stream: stdin,
@@ -451,6 +464,7 @@ const consentSteps = (
         throw new Error(`A consent prompt was ${state.kind} without the terminal.`);
       }
       const waiting: WaitingForTheTerminal = state;
+      const promptWindow = windowOfOnePrompt(stderr);
       state = yield* inRawTerminalMode(
         stdin,
         (nothingUnread): Effect.Effect<ConsentState> =>
@@ -462,7 +476,13 @@ const consentSteps = (
           Effect.gen(function* () {
             let current: WaitingForTheTerminal | HoldingTheTerminal = waiting;
             for (;;) {
-              const event = yield* heldTerminalEvent(stderr, stdin, screensFor, held, current);
+              const event = yield* heldTerminalEvent(
+                promptWindow,
+                stdin,
+                screensFor,
+                held,
+                current,
+              );
               const next = consentTransition(current, event);
               if (!holdsTheTerminal(next)) return next;
               current = next;
@@ -513,18 +533,19 @@ export const askProtectedLine = (input: {
         text: { refused: input.refusals.outputNotTerminal, cancelled: cancelledAnswerMessage },
       });
     }
+    const promptWindow = windowOfOnePrompt(input.output);
     const shown = {
       visible: `${input.prompt}${input.echo}`,
-      view: viewOf(freshOutput(input.output)),
+      view: promptWindow.measured(),
     };
-    if (!fitsNow(input.output, shown)) {
+    if (!fitsNow(promptWindow, shown)) {
       return yield* refusalAfterProtectedRead({
         stream: input.stream,
         text: { refused: input.refusals.tooSmall, cancelled: cancelledAnswerMessage },
       });
     }
     const { value: typed, readable } = yield* whileReadable(
-      input.output,
+      promptWindow,
       shown,
       readRawTerminalLine({
         ...input,
