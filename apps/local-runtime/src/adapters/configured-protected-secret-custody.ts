@@ -455,7 +455,7 @@ export const acquireEncryptedSecretFileOccupancy = (input: {
     Effect.try({
       try: () => {
         const databasePath = `${input.secretFilePath}${encryptedSecretOccupancySuffix}`;
-        const database = openExclusiveSqliteOccupancy({
+        const { database } = openExclusiveSqliteOccupancy({
           databasePath,
           directoryLabel: 'encrypted secret directory',
           directoryOwnership: 'user-chosen',

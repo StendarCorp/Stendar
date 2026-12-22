@@ -1,5 +1,6 @@
 import { readFileSync, renameSync, rmSync, statSync, type BigIntStats } from 'node:fs';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { daemonLockFile } from '@stendar/control/lifecycle';
 import { createStateFileSync } from '@stendar/control/resources/state-file';
@@ -8,6 +9,7 @@ const sqliteBusy = 5;
 const sqliteReadOnly = 8;
 const primaryCodeMask = 0xff;
 const takeWaitMilliseconds = 100;
+const openAttempts = 5;
 const absentCodes: ReadonlySet<unknown> = new Set(['ENOENT', 'ENOTDIR']);
 
 export const daemonLockPath = (stateDirectory: string): string =>
@@ -48,22 +50,67 @@ const presentFile = (path: string): BigIntStats | undefined => {
 };
 
 const sameFile = (left: BigIntStats | undefined, right: BigIntStats | undefined): boolean =>
-  left !== undefined && left.dev === right?.dev && left.ino === right.ino;
+  left?.dev === right?.dev && left?.ino === right?.ino;
 
-export const observeDaemonLock = (stateDirectory: string): DaemonLockObservation => {
-  const path = daemonLockPath(stateDirectory);
+const staysAt = (path: string, opened: BigIntStats | undefined): boolean => {
+  try {
+    return sameFile(opened, presentFile(path));
+  } catch {
+    return true;
+  }
+};
+
+interface OpenedAtPath<Found> {
+  readonly file: BigIntStats | undefined;
+  readonly found: Found;
+}
+
+const onUnreplacedFile = <Found>(
+  path: string,
+  open: () => OpenedAtPath<Found>,
+  discard?: (found: Found) => void,
+): Found | Extract<DaemonLockObservation, { readonly kind: 'unreadable' }> => {
+  for (let attempt = 0; attempt < openAttempts; attempt += 1) {
+    const { file, found } = open();
+    if (staysAt(path, file)) return found;
+    discard?.(found);
+  }
+  return { kind: 'unreadable', path, detail: 'it was replaced each time Stendar opened it' };
+};
+
+const readLock = (path: string): OpenedAtPath<DaemonLockObservation> => {
+  let file: BigIntStats | undefined;
   let database: DatabaseSync | undefined;
   try {
-    if (presentFile(path) === undefined) return { kind: 'free' };
+    file = presentFile(path);
+    if (file === undefined) return { file, found: { kind: 'free' } };
     database = new DatabaseSync(path, { readOnly: true, timeout: 0 });
     database.exec('SELECT count(*) FROM sqlite_schema');
-    return { kind: 'free' };
+    return { file, found: { kind: 'free' } };
   } catch (cause) {
-    return sqliteCode(cause) === sqliteReadOnly ? { kind: 'free' } : refusedBy(path, cause);
+    return {
+      file,
+      found: sqliteCode(cause) === sqliteReadOnly ? { kind: 'free' } : refusedBy(path, cause),
+    };
   } finally {
     database?.close();
   }
 };
+
+export const observeDaemonLock = (stateDirectory: string): DaemonLockObservation => {
+  const path = daemonLockPath(stateDirectory);
+  return onUnreplacedFile(path, () => readLock(path));
+};
+
+const existingFile = (path: string): URL => {
+  const location = pathToFileURL(path);
+  location.searchParams.set('mode', 'rw');
+  return location;
+};
+
+const lockUncommitted = `PRAGMA journal_mode = MEMORY;
+BEGIN EXCLUSIVE;
+PRAGMA user_version = 1;`;
 
 export class HeldDaemonLock {
   #path: string;
@@ -81,27 +128,39 @@ export class HeldDaemonLock {
     this.#created = created;
   }
 
-  static take(stateDirectory: string): DaemonLockAttempt {
+  static #open(stateDirectory: string): OpenedAtPath<DaemonLockAttempt> {
     const path = daemonLockPath(stateDirectory);
+    let file: BigIntStats | undefined;
     let database: DatabaseSync | undefined;
     try {
-      if (presentFile(stateDirectory) === undefined) {
-        return { kind: 'taken', lock: new HeldDaemonLock(path, undefined, undefined) };
+      file = presentFile(path);
+      let created = false;
+      if (presentFile(stateDirectory) !== undefined) {
+        if (file === undefined) {
+          const creation = createStateFileSync({ path, contents: '', mode: 0o600 });
+          if (creation.kind === 'not-created') throw creation.cause;
+          created = creation.kind !== 'exists';
+          file = presentFile(path);
+        }
+        database = new DatabaseSync(existingFile(path), { timeout: takeWaitMilliseconds });
+        database.exec(lockUncommitted);
       }
-      let created: BigIntStats | undefined;
-      if (presentFile(path) === undefined) {
-        const creation = createStateFileSync({ path, contents: '', mode: 0o600 });
-        if (creation.kind === 'not-created') throw creation.cause;
-        if (creation.kind !== 'exists') created = presentFile(path);
-      }
-      database = new DatabaseSync(path, { timeout: takeWaitMilliseconds });
-      database.exec('PRAGMA journal_mode = MEMORY');
-      database.exec('BEGIN EXCLUSIVE');
-      return { kind: 'taken', lock: new HeldDaemonLock(path, database, created) };
+      const lock = new HeldDaemonLock(path, database, created ? file : undefined);
+      return { file, found: { kind: 'taken', lock } };
     } catch (cause) {
       database?.close();
-      return refusedBy(path, cause);
+      return { file, found: refusedBy(path, cause) };
     }
+  }
+
+  static take(stateDirectory: string): DaemonLockAttempt {
+    return onUnreplacedFile<DaemonLockAttempt>(
+      daemonLockPath(stateDirectory),
+      () => HeldDaemonLock.#open(stateDirectory),
+      (attempt) => {
+        if (attempt.kind === 'taken') attempt.lock.release();
+      },
+    );
   }
 
   requireHeld(): void {
@@ -121,7 +180,10 @@ export class HeldDaemonLock {
     if (this.#released) return;
     this.#released = true;
     try {
-      if (sameFile(this.#created, presentFile(this.#path))) rmSync(this.#path, { force: true });
+      const created = this.#created;
+      if (created !== undefined && sameFile(created, presentFile(this.#path))) {
+        rmSync(this.#path, { force: true });
+      }
     } finally {
       this.#database?.close();
     }

@@ -82,33 +82,25 @@ const createOwnerFileIfAbsent = (filePath: string): void => {
   if (created.kind === 'not-created') throw created.cause;
 };
 
-export const openExclusiveSqliteOccupancy = (input: {
+const fileAt = (filePath: string): fs.BigIntStats | undefined =>
+  fs.statSync(filePath, { bigint: true, throwIfNoEntry: false });
+
+export interface ExclusiveSqliteOccupancy {
+  readonly database: SqliteConnection;
+  readonly isAtPath: () => boolean;
+}
+
+interface OccupancyFile {
   readonly databasePath: string;
   readonly directoryLabel: string;
   readonly directoryOwnership: DirectoryOwnership;
   readonly tableName: 'stendar_occupancy' | 'stendar_encrypted_secret_occupancy';
   readonly busyTimeoutMs: number;
-}): SqliteConnection => {
-  const directoryPath = path.dirname(input.databasePath);
-  const preexistingArtifacts = new Set(
-    sqliteArtifactPaths(input.databasePath).filter((artifactPath) => fs.existsSync(artifactPath)),
-  );
-  const restrict = (): void => {
-    restrictOwnerDirectory({
-      directoryPath,
-      label: input.directoryLabel,
-      ownership: input.directoryOwnership,
-    });
-    for (const artifactPath of sqliteArtifactPaths(input.databasePath)) {
-      restrictOwnerFileIfPresent(artifactPath, !preexistingArtifacts.has(artifactPath));
-    }
-  };
-  restrict();
-  let database: SqliteConnection | undefined;
+}
+
+const lockOccupancyFile = (input: OccupancyFile, restrict: () => void): SqliteConnection => {
+  const database = openSqliteConnection(input.databasePath, { fileMustExist: true });
   try {
-    createOwnerFileIfAbsent(input.databasePath);
-    restrict();
-    database = openSqliteConnection(input.databasePath);
     database.pragma(`busy_timeout = ${input.busyTimeoutMs}`);
     const lockingMode = database.pragma('locking_mode = EXCLUSIVE', { simple: true });
     if (lockingMode !== 'exclusive') {
@@ -127,7 +119,49 @@ export const openExclusiveSqliteOccupancy = (input: {
     restrict();
     return database;
   } catch (cause) {
-    if (database?.open === true) database.close();
+    database.close();
     throw cause;
   }
+};
+
+const occupancyAttempts = 5;
+
+export const openExclusiveSqliteOccupancy = (input: OccupancyFile): ExclusiveSqliteOccupancy => {
+  const { databasePath } = input;
+  let failure: unknown = new Error(
+    `${databasePath} was replaced each time Stendar locked it for ${input.directoryLabel}`,
+  );
+  for (let attempt = 0; attempt < occupancyAttempts; attempt += 1) {
+    const preexistingArtifacts = new Set(
+      sqliteArtifactPaths(databasePath).filter((artifactPath) => fs.existsSync(artifactPath)),
+    );
+    const restrict = (): void => {
+      restrictOwnerDirectory({
+        directoryPath: path.dirname(databasePath),
+        label: input.directoryLabel,
+        ownership: input.directoryOwnership,
+      });
+      for (const artifactPath of sqliteArtifactPaths(databasePath)) {
+        restrictOwnerFileIfPresent(artifactPath, !preexistingArtifacts.has(artifactPath));
+      }
+    };
+    let opened = fileAt(databasePath);
+    const isAtPath = (): boolean => {
+      const present = fileAt(databasePath);
+      return present?.ino === opened?.ino && present?.dev === opened?.dev;
+    };
+    try {
+      restrict();
+      createOwnerFileIfAbsent(databasePath);
+      opened = fileAt(databasePath);
+      restrict();
+      const database = lockOccupancyFile(input, restrict);
+      if (opened !== undefined && isAtPath()) return { database, isAtPath };
+      database.close();
+    } catch (cause) {
+      if (isAtPath()) throw cause;
+      failure = cause;
+    }
+  }
+  throw failure;
 };
