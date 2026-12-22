@@ -2,7 +2,11 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { Schema } from 'effect';
 import { configDefaults, defineConfig } from 'vitest/config';
-import { selectedMutationSlice, testsReloadingModules } from './slices.ts';
+import {
+  selectedMutationSlice,
+  testsReloadingModules,
+  testsRunningTypeScriptCompiler,
+} from './slices.ts';
 
 const root = fileURLToPath(new URL('../../../', import.meta.url));
 const manifestSchema = Schema.Struct({
@@ -39,6 +43,7 @@ export default defineConfig({
       '**/*.e2e.test.ts',
       ...slice.testsInstrumentationBreaks,
       ...testsReloadingModules(slice),
+      ...testsRunningTypeScriptCompiler(slice),
     ],
   },
 });
