@@ -1,11 +1,11 @@
-import { isObservedTrustedClockCheckpoint } from '../resources/index.js';
-import type {
-  ObservedTrustedClockCheckpoint,
-  TransactionContext,
-  TrustedClockCheckpoint,
-} from '../resources/index.js';
+import type { TransactionContext, TrustedClockCheckpoint } from '../resources/index.js';
 import type { LifecyclePersistenceAccess } from './assembly.js';
-import { observeTrustedTime, type TrustedTimeObservation } from './index.js';
+import {
+  isObservedTrustedClockCheckpoint,
+  observeTrustedTime,
+  type ObservedTrustedClockCheckpoint,
+  type TrustedTimeObservation,
+} from './index.js';
 
 const storedCheckpointSupersedes = (input: {
   readonly stored: TrustedClockCheckpoint;
