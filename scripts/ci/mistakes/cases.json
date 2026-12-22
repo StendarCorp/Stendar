@@ -1,0 +1,78 @@
+{
+  "cases": [
+    {
+      "id": "browser-issue-project-order",
+      "implementation": "scripts/security/check-browser-test-timeout.ts",
+      "edit": {
+        "find": "positionOf(left.project) - positionOf(right.project) || byCodeUnits(left.file, right.file)",
+        "replace": "byCodeUnits(left.file, right.file)"
+      },
+      "assertion": {
+        "file": "scripts/security/browser-test-timeout.test.ts",
+        "test": "a test run warms each browser up and starts it in a test group no other test shares > reports the same issues however Vitest orders the files it discovers"
+      },
+      "difference": {
+        "expected": "in projects main, browser;",
+        "actual": "in projects browser, main;"
+      },
+      "unaffected": [],
+      "secondsPerRun": 60
+    },
+    {
+      "id": "browser-issue-file-order",
+      "implementation": "scripts/security/check-browser-test-timeout.ts",
+      "edit": {
+        "find": "positionOf(left.project) - positionOf(right.project) || byCodeUnits(left.file, right.file)",
+        "replace": "positionOf(left.project) - positionOf(right.project)"
+      },
+      "assertion": {
+        "file": "scripts/security/browser-test-timeout.test.ts",
+        "test": "a test run warms each browser up and starts it in a test group no other test shares > reports the same issues however Vitest orders the files it discovers"
+      },
+      "difference": {
+        "expected": "such as tests/nested/first.test.ts;",
+        "actual": "such as tests/nested/second.test.ts;"
+      },
+      "unaffected": [],
+      "secondsPerRun": 60
+    },
+    {
+      "id": "firewall-shims-input",
+      "implementation": ".github/workflows/ci.yml",
+      "edit": {
+        "find": "          shims: false\n",
+        "replace": "          shims: true # false\n"
+      },
+      "assertion": {
+        "file": "tests/integration/workflow-hardening.test.ts",
+        "test": "workflow security and required CI contracts > keeps all dependency installation paths locked and security jobs tokenless"
+      },
+      "difference": {
+        "expected": "\"shims\": \"false\"",
+        "actual": "\"shims\": \"true\""
+      },
+      "unaffected": [],
+      "secondsPerRun": 60
+    },
+    {
+      "id": "hidden-option-suggestion",
+      "implementation": "interfaces/cli/src/integration/register.ts",
+      "edit": {
+        "find": "of current.createHelp().visibleOptions(current)",
+        "replace": "of current.options"
+      },
+      "assertion": {
+        "file": "interfaces/cli/tests/parse-error-guidance.test.ts",
+        "test": "a mistyped option or command > [\"audit\",\"read\",\"--automaton\"] names any close registered match and the help that lists the rest"
+      },
+      "difference": {
+        "expected": "error: unknown option.\n",
+        "actual": "error: unknown option. Did you mean '--automation'?\n"
+      },
+      "unaffected": [
+        "a mistyped option or command > [\"daemon\",\"start\",\"--lockd\"] names any close registered match and the help that lists the rest"
+      ],
+      "secondsPerRun": 60
+    }
+  ]
+}

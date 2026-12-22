@@ -416,10 +416,10 @@ const pnpmIn =
         }),
     });
 
-const installTree: TreeStep = ({ tree, log }) =>
+export const installTree: TreeStep = ({ tree, log }) =>
   runLogged({ log, append: true, run: (descriptor) => frozenInstall({ cwd: tree, descriptor }) });
 
-const buildTree =
+export const buildTree =
   (cacheTree: string): TreeStep =>
   (input) =>
     pnpmIn(['run', 'build'], {
@@ -427,7 +427,7 @@ const buildTree =
       TURBO_CACHE_DIR: join(cacheTree, '.turbo', 'cache'),
     })(input);
 
-const owningWorkspace = (workspaces: readonly string[], file: string): string =>
+export const owningWorkspace = (workspaces: readonly string[], file: string): string =>
   workspaces
     .filter((workspace) => file.startsWith(`${workspace}/`))
     .reduce((longest, workspace) => (workspace.length > longest.length ? workspace : longest), '');

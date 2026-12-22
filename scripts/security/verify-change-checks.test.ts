@@ -1587,3 +1587,57 @@ describe('change verification tells the developer what to do after each failure'
     expect(execution.stderr).toContain('a skipped check is not a pass');
   });
 }, 30_000);
+
+describe(
+  'change verification reports registered mistakes without judging the change by them',
+  { timeout: 60_000 },
+  () => {
+    const survivor = { id: 'counted', outcome: 'survived', detail: 'passes with the mistake' };
+    const changeWithRunner = (script: string) => {
+      const repo = repository();
+      repo.write('scripts/ci/mistakes/cases.json', '{"cases":[]}\n');
+      repo.write('scripts/ci/mistakes/run.ts', script);
+      return { ...repo, head: repo.commit() };
+    };
+
+    it('passes a change that a mistake survives and names the survivor in the summary', () => {
+      const repo = changeWithRunner(
+        [
+          "import { mkdirSync, writeFileSync } from 'node:fs';",
+          'const [base, head, merged, directory] = process.argv.slice(2);',
+          'mkdirSync(directory);',
+          `const cases = [${JSON.stringify(survivor)}];`,
+          'writeFileSync(`${directory}/report.json`, JSON.stringify({ base, head, merged, cases }));',
+          '',
+        ].join('\n'),
+      );
+
+      const result = verifyChange({ ...repo, runner: passingRunner(repo) });
+
+      expect(result).toMatchObject({
+        status: 'passed',
+        mistakeCases: { problem: null, cases: [survivor] },
+      });
+      expect(
+        JSON.parse(readFileSync(evidencePath(result.evidence.mistakeCases), 'utf8')),
+      ).toMatchObject({ base: repo.base, head: repo.head, merged: result.merged });
+      expect(readSummary(result.evidence.summary)).toMatchObject({
+        mistakeCases: { cases: [survivor] },
+      });
+    });
+
+    it.each([
+      ['exits', 'process.exitCode = 3;\n', /^the mistake cases exited 3; read /u],
+      ['reports nothing', 'export {};\n', /^the mistake cases left no readable report; read /u],
+    ])('passes a change and says so when the run %s', (_failure, script, problem) => {
+      const repo = changeWithRunner(script);
+
+      const result = verifyChange({ ...repo, runner: passingRunner(repo) });
+
+      expect(result).toMatchObject({
+        status: 'passed',
+        mistakeCases: { problem: matching.stringMatching(problem), cases: [] },
+      });
+    });
+  },
+);
