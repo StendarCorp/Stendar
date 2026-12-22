@@ -677,6 +677,12 @@
       }
     },
     {
+      "files": ["scripts/lint/entry-point-policy.ts"],
+      "rules": {
+        "entry-point-policy/import-meta-main": "off"
+      }
+    },
+    {
       "files": [
         "ai/mcp/src/**",
         "apps/local-runtime/src/**",

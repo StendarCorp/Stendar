@@ -445,8 +445,8 @@ export function renderMarkdown(summary: CoverageBaseline): string {
 const usage =
   'Usage: pnpm coverage:baseline [--out DIR] [--maps DIR] [--save-maps DIR] [--collect [turbo options such as --filter=PKG]]';
 
-const directoryAfter = (argv: readonly string[], index: number, name: string): string => {
-  const value = argv[index + 1];
+const directoryAfter = (args: readonly string[], index: number, name: string): string => {
+  const value = args[index + 1];
   if (value === undefined || value.startsWith('--'))
     throw new Error(
       `${name} needs a directory. Pass a path after it, such as ${name} coverage-baseline.`,
@@ -454,7 +454,7 @@ const directoryAfter = (argv: readonly string[], index: number, name: string): s
   return value;
 };
 
-export function parseArguments(argv: readonly string[]): CoverageOptions {
+export function parseArguments(args: readonly string[]): CoverageOptions {
   const options: {
     collect: boolean;
     out: string | null;
@@ -468,20 +468,20 @@ export function parseArguments(argv: readonly string[]): CoverageOptions {
     saveMaps: null,
     turbo: [],
   };
-  for (let index = 0; index < argv.length; index += 1) {
-    const name = argv[index] ?? '';
+  for (let index = 0; index < args.length; index += 1) {
+    const name = args[index] ?? '';
     if (options.collect) {
       options.turbo.push(name);
     } else if (name === '--collect') {
       options.collect = true;
     } else if (name === '--out') {
-      options.out = directoryAfter(argv, index, name);
+      options.out = directoryAfter(args, index, name);
       index += 1;
     } else if (name === '--maps') {
-      options.maps = directoryAfter(argv, index, name);
+      options.maps = directoryAfter(args, index, name);
       index += 1;
     } else if (name === '--save-maps') {
-      options.saveMaps = directoryAfter(argv, index, name);
+      options.saveMaps = directoryAfter(args, index, name);
       index += 1;
     } else {
       throw new Error(`Unknown option ${name}. ${usage}`);
@@ -521,15 +521,15 @@ function trackedSourceFiles(repoRoot: string, packages: readonly WorkspacePackag
 }
 
 export function run({
-  argv,
+  args,
   env,
   repoRoot,
 }: {
-  readonly argv: readonly string[];
+  readonly args: readonly string[];
   readonly env: NodeJS.ProcessEnv;
   readonly repoRoot: string;
 }): { readonly markdown: string; readonly exitCode: number } {
-  const options = parseArguments(argv);
+  const options = parseArguments(args);
   const packages = packageGraph([], { cwd: repoRoot }).filter((pkg) => pkg.path !== '.');
   let exitCode = 0;
   if (options.collect) {
@@ -596,7 +596,7 @@ export function run({
 if (import.meta.main) {
   try {
     const { markdown, exitCode } = run({
-      argv: process.argv.slice(2),
+      args: process.argv.slice(2),
       env: process.env,
       repoRoot: process.cwd(),
     });
