@@ -1070,8 +1070,11 @@ describe('actions operation composition over SQLite', () => {
           resource: harness.resource,
           access: harness.access,
           clock: harness.clock,
-          ownerViewOperations: () => ownerViewOperations,
-          ownerDecisionOperations: () => [],
+          linkInventory: () => ({
+            ownerViewOperations: ownerViewOperations,
+            ownerReadOperations: [],
+            ownerDecisionOperations: [],
+          }),
         }).representation,
         owner: createActionsOwner({ resource: harness.resource, access: harness.access }),
         acceptProposal: makeProposalAcceptance({

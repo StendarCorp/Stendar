@@ -39,13 +39,21 @@ const capReach = (setting: CardApprovalCapSetting) =>
     ? Number(setting.cap.amount)
     : Number.POSITIVE_INFINITY;
 
-const validity = fc.oneof(
-  fc.constant({ kind: 'invalid-key' as const }),
+const duration = fc.oneof(
   fc.constant({ kind: 'no_expiry' as const }),
   fc.integer({ min: 1, max: 86_400_000 }).map((milliseconds) => ({
     kind: 'milliseconds' as const,
     milliseconds,
   })),
+);
+
+const validity = fc.oneof(
+  fc.constant({ kind: 'invalid-key' as const }),
+  fc.record({
+    kind: fc.constant('governed' as const),
+    follows: fc.constantFrom('own-setting' as const, 'installation-wide' as const),
+    validity: duration,
+  }),
 );
 
 const endsAt = fc.oneof(
@@ -86,19 +94,23 @@ describe('the order of each fact an owner decision writes', () => {
     );
   });
 
-  it('judges an approval validity by how long an approval lasts, and calls one it cannot read unknown', () => {
+  it('judges an approval validity by how long an approval lasts, calls a move between its own setting and an inherited one unknown, and calls one it cannot read unknown', () => {
     fc.assert(
       fc.property(validity, validity, (before, after) => {
         const reach = (value: typeof before) =>
           value.kind === 'invalid-key'
             ? null
-            : value.kind === 'no_expiry'
+            : value.validity.kind === 'no_expiry'
               ? Number.POSITIVE_INFINITY
-              : value.milliseconds;
+              : value.validity.milliseconds;
         const earlier = reach(before);
         const later = reach(after);
+        const moved =
+          before.kind === 'governed' &&
+          after.kind === 'governed' &&
+          before.follows !== after.follows;
         expect(approvalValidityOrder(before, after)).toBe(
-          earlier === null || later === null ? 'unknown' : byNumbers([earlier], [later]),
+          earlier === null || later === null || moved ? 'unknown' : byNumbers([earlier], [later]),
         );
       }),
     );

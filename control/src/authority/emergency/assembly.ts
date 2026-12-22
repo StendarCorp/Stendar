@@ -888,18 +888,20 @@ export const recordStopEvent = (
   return restriction;
 };
 
-const latestEventForScope = (
+export const stopsInForceForScope = (
   context: TransactionContext,
-  access: EmergencyPersistenceAccess,
-  scopeKey: string,
-): EmergencyEvent | null => {
-  const row = access.queryRows(
-    context,
-    `SELECT ${eventColumns} FROM ${restrictionsTable} WHERE scope_key = ? ORDER BY sequence DESC LIMIT 1`,
-    [scopeKey],
-  )[0];
-  return row === undefined ? null : eventFromRow(row);
-};
+  input: { readonly access: EmergencyPersistenceAccess; readonly scope: EmergencyScope },
+): readonly string[] =>
+  input.access
+    .queryRows(
+      context,
+      `SELECT stop.id FROM ${restrictionsTable} AS stop WHERE stop.scope_key = ? AND stop.event = 'stop' AND NOT EXISTS (SELECT 1 FROM ${restrictionsTable} AS lift INDEXED BY ${resumeIndex} WHERE lift.scope_key = stop.scope_key AND lift.event = 'resume' AND lift.sequence > stop.sequence) ORDER BY stop.sequence`,
+      [emergencyScopeKey(input.scope)],
+    )
+    .map((row) => {
+      if (typeof row.id !== 'string') throw storedFactError('restriction', row, 'id');
+      return row.id;
+    });
 
 export const resumeScope = (
   context: TransactionContext,
@@ -921,7 +923,7 @@ export const resumeScope = (
   if (auditWorkspace === null) return { kind: 'unknown' };
   const scopeKey = emergencyScopeKey(scope);
   const intentDigest = canonicalJsonSha256({ scopeKey, event: 'resume' });
-  const stoppedNow = latestEventForScope(context, access, scopeKey)?.event === 'stop';
+  const stoppedNow = stopsInForceForScope(context, { access, scope }).length > 0;
   const existing = lookupResumeEvent(context, {
     access,
     principal,

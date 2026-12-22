@@ -91,6 +91,8 @@ const assemblyEntrypoints = [
   '@stendar/control/identity/owner/association-offers',
   '@stendar/control/identity/owner/association-offer-programs',
   '@stendar/control/identity/owner/confirmations',
+  '@stendar/control/identity/owner/link-inventory',
+  '@stendar/control/identity/owner/standing',
   '@stendar/control/identity/throttle/assembly',
   '@stendar/control/identity/sessions/assembly',
   '@stendar/control/identity/credentials/assembly',

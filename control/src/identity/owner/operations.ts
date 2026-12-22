@@ -12,6 +12,7 @@ import {
   DISPATCHER_INVOCATION_REJECTION_CODES,
   defineOperation,
   grantsReversedBy,
+  OWNER_CONFIRMATION_REJECTION_CODE,
   OperationScopeSchema,
   outcomesByKind,
   reversedBy,
@@ -45,6 +46,7 @@ import {
   OWNER_CONFIRMATION_STATES,
   type OwnerConfirmation,
   type OwnerConfirmationPosition,
+  type OwnerConfirmationState,
 } from './confirmations.js';
 
 export const OWNER_ASSOCIATION_CREATE_OPERATION = 'identity.owner.association.create';
@@ -131,6 +133,7 @@ export const OwnerConfirmationViewSchema = z
     operationId: OperationIdSchema,
     inputJson: z.string().min(2).max(16_384),
     inputDigest: digestSchema,
+    judgedFactJson: z.string().min(1).max(16_384),
     credentialId: z.string().min(1).max(256),
     agentId: z.string().min(1).max(256),
     associationId: associationIdSchema,
@@ -148,6 +151,7 @@ export const ownerConfirmationView = (confirmation: OwnerConfirmation): OwnerCon
   operationId: OperationIdSchema.parse(confirmation.operationId),
   inputJson: confirmation.inputJson,
   inputDigest: confirmation.inputDigest,
+  judgedFactJson: confirmation.judgedFactJson,
   credentialId: confirmation.credentialId,
   agentId: confirmation.agentId,
   associationId: confirmation.associationId,
@@ -479,7 +483,7 @@ const OwnerConfirmationPositionSchema = z
 export const ownerConfirmationsListContract = contractFor({
   operationId: OWNER_CONFIRMATIONS_LIST_OPERATION,
   description:
-    "List the asks from the owner's linked credentials that wait for the owner to confirm them, newest first, each with the principal and credential it came from. Pass the position a page ends at as after for the next page. Given a confirmation ID, the list holds only that ask, in whatever state it is in",
+    "List the asks from the owner's linked credentials that wait for the owner to confirm them, newest first, each with the principal and credential it came from and the recorded state it was judged on. Pass the position a page ends at as after for the next page. Given a confirmation ID, the list holds only that ask, in whatever state it is in",
   input: z.union([
     z.object({ after: OwnerConfirmationPositionSchema.optional() }).strict(),
     z.object({ confirmationId: confirmationIdSchema }).strict(),
@@ -503,7 +507,7 @@ export const ownerConfirmationsListContract = contractFor({
 export const ownerConfirmationConfirmContract = contractFor({
   operationId: OWNER_CONFIRMATION_CONFIRM_OPERATION,
   description:
-    "Confirm a linked credential's waiting ask, which then runs exactly as recorded as the owner's own decision",
+    "Confirm a linked credential's waiting ask, which then runs exactly as recorded as the owner's own decision, in the same step that closes the ask. If the state the ask was judged on has changed, nothing runs, the ask ends and the credential asks again. not-applied means the ask closed but the change itself was refused or its outcome is unknown",
   input: z
     .object({ confirmationId: z.string().regex(/^oco_[0-9a-f]{32}$/u), inputDigest: digestSchema })
     .strict(),
@@ -515,12 +519,19 @@ export const ownerConfirmationConfirmContract = contractFor({
         invocation: OwnerConfirmedInvocationSchema,
       })
       .strict(),
+    z
+      .object({
+        kind: z.literal('not-applied'),
+        confirmation: OwnerConfirmationViewSchema,
+        invocation: OwnerConfirmedInvocationSchema,
+      })
+      .strict(),
     rejectedOutput,
   ]),
   stateEffect: 'mutation',
   authorityEffect: { kind: 'uses' },
   access: accessFor('identity.owner.confirmation.confirmed', true, 'none'),
-  outcomes: { confirmed: 'succeeded', rejected: 'refused' },
+  outcomes: { confirmed: 'succeeded', 'not-applied': 'refused', rejected: 'refused' },
 });
 
 export const ownerConfirmationDeclineContract = contractFor({
@@ -665,6 +676,7 @@ export interface OwnerAssociationDependencies {
       | { readonly kind: 'decline' };
   }) => Promise<
     | { readonly kind: 'settled'; readonly confirmation: OwnerConfirmation }
+    | { readonly kind: 'answerable'; readonly confirmation: OwnerConfirmation }
     | { readonly kind: 'refused'; readonly reason: OwnerConfirmationRefusal }
     | ClockUncertain
   >;
@@ -672,6 +684,7 @@ export interface OwnerAssociationDependencies {
     readonly authenticatedOwner: HumanSessionPrincipalContext;
     readonly operationId: string;
     readonly input: unknown;
+    readonly answering: { readonly confirmationId: string };
   }) => Promise<OwnerConfirmedInvocation>;
 }
 
@@ -680,6 +693,24 @@ const rejectedFor = (result: Refused | ClockUncertain) =>
     kind: 'rejected',
     reason: result.kind === 'clock-uncertain' ? 'clock-uncertain' : result.reason,
   }) as const;
+
+const unansweredReason = (state: OwnerConfirmationState | undefined): string => {
+  switch (state) {
+    case 'outdated':
+      return 'state-changed';
+    case 'expired':
+      return 'expired';
+    case 'withdrawn':
+      return 'link-ended';
+    case 'confirmed':
+    case 'declined':
+      return 'not-pending';
+    case 'pending':
+      return 'not-answered';
+    case undefined:
+      return 'unknown-confirmation';
+  }
+};
 
 const memberSession = (context: unknown) => {
   const parsed = VerifiedPrincipalContextSchema.safeParse(context);
@@ -935,22 +966,38 @@ export const createOwnerAssociationOperations = (dependencies: OwnerAssociationD
       handler: async (input, context, grant) => {
         assertMemberSession(context);
         const authenticatedOwner = context;
-        const settled = await dependencies.settleConfirmation({
-          grant: requireGrantEvidence(grant),
+        const evidence = requireGrantEvidence(grant);
+        const checked = await dependencies.settleConfirmation({
+          grant: evidence,
           confirmationId: input.confirmationId,
           answer: { kind: 'confirm', inputDigest: input.inputDigest },
         });
-        if (settled.kind !== 'settled') return rejectedFor(settled);
+        if (checked.kind === 'settled') return { kind: 'rejected', reason: 'not-pending' } as const;
+        if (checked.kind !== 'answerable') return rejectedFor(checked);
         const invocation = await dependencies.invokeAsOwner({
           authenticatedOwner,
-          operationId: settled.confirmation.operationId,
-          input: parseCanonicalJson(settled.confirmation.inputJson),
+          operationId: checked.confirmation.operationId,
+          input: parseCanonicalJson(checked.confirmation.inputJson),
+          answering: { confirmationId: checked.confirmation.id },
         });
-        return {
-          kind: 'confirmed' as const,
-          confirmation: ownerConfirmationView(settled.confirmation),
-          invocation,
-        };
+        const answered = await dependencies.listConfirmations({
+          grant: evidence,
+          after: null,
+          confirmationId: checked.confirmation.id,
+        });
+        const confirmation = answered.kind === 'listed' ? answered.confirmations[0] : undefined;
+        const answeredHere = !(
+          invocation.kind === 'rejected' && invocation.code === OWNER_CONFIRMATION_REJECTION_CODE
+        );
+        if (answeredHere && confirmation?.state === 'confirmed') {
+          return {
+            kind:
+              invocation.kind === 'succeeded' ? ('confirmed' as const) : ('not-applied' as const),
+            confirmation: ownerConfirmationView(confirmation),
+            invocation,
+          };
+        }
+        return { kind: 'rejected', reason: unansweredReason(confirmation?.state) } as const;
       },
     }),
     defineOperation({
@@ -962,8 +1009,14 @@ export const createOwnerAssociationOperations = (dependencies: OwnerAssociationD
           confirmationId: input.confirmationId,
           answer: { kind: 'decline' },
         });
-        return settled.kind === 'settled'
-          ? { kind: 'declined' as const, confirmation: ownerConfirmationView(settled.confirmation) }
+        if (settled.kind === 'settled') {
+          return {
+            kind: 'declined' as const,
+            confirmation: ownerConfirmationView(settled.confirmation),
+          };
+        }
+        return settled.kind === 'answerable'
+          ? ({ kind: 'rejected', reason: 'not-pending' } as const)
           : rejectedFor(settled);
       },
     }),

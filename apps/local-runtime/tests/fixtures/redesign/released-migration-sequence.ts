@@ -852,4 +852,24 @@ export const FROZEN_MIGRATION_UNITS: readonly FrozenMigrationUnit[] = [
     factId: 'actions.restart-hold',
     definitionChecksum: '23ddd6d152634f7f76b79cec74eb8cb3ca073e53ebd5c246f0bc4d85e25ecba2',
   },
+  {
+    unitId: 'production-composition-146',
+    factId: 'identity.owner-confirmations',
+    definitionChecksum: 'd288e9af77cf20c9d007a35b113af18a0d56079f7fc4d710a11d862dcad09641',
+  },
+  {
+    unitId: 'production-composition-147',
+    factId: 'identity.owner-confirmations',
+    definitionChecksum: '4a6828c2a73c4165cf47182812a089000267d3c66375d11bccc4ddcf28221836',
+  },
+  {
+    unitId: 'production-composition-148',
+    factId: 'identity.owner-confirmations',
+    definitionChecksum: '0afea28b133596289b2de739c5b725b68ac607b3f6562b651abd83d9c8580cc3',
+  },
+  {
+    unitId: 'production-composition-149',
+    factId: 'identity.owner-confirmations',
+    definitionChecksum: '40898f36fdf73f8dc667c5a8c6d389efe46e4fb0a8b4ba47613ddcc5797da775',
+  },
 ];

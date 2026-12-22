@@ -54,7 +54,9 @@ import {
   OWNER_CONFIRMATION_REJECTION_CODE,
   OperationContractBoundarySchema,
   invocationOutcome,
-  widensLinkedAuthority,
+  ownerAnswerRefused,
+  ownerConfirmationNeeded,
+  type OwnerConfirmationNeeded,
   recoversByIdempotencyKey,
   type InvocationOutcome,
   type OperationContract,
@@ -1016,6 +1018,10 @@ export type RecordVersionWaitResult =
     };
 
 export interface OperationDispatcher extends InvocationDispatcher {
+  readonly answerOwnerConfirmation: (
+    request: InvocationDispatchRequest,
+    answering: { readonly confirmationId: string },
+  ) => Effect.Effect<InvocationDispatchResult>;
   readonly admits: (principal: VerifiedPrincipalContext) => boolean;
   readonly describe: (
     operationId: string,
@@ -1099,7 +1105,7 @@ export type GrantAuthorization = (
       readonly listedAs: 'always' | 'when-it-widens';
     };
   },
-  invocation?: { readonly input: unknown },
+  invocation?: { readonly input: unknown; readonly judgedFactJson?: string },
 ) => Promise<
   | {
       readonly kind: 'owner-decision';
@@ -1136,11 +1142,6 @@ const ownCredential = (
 
 const withoutRepresentation = (principal: VerifiedPrincipalContext): VerifiedPrincipalContext =>
   principal.kind === 'non-human-credential' ? ownCredential(principal) : principal;
-
-const ownerConfirms = (
-  rule: 'always' | 'when-it-widens',
-  principal: VerifiedPrincipalContext,
-): boolean => principal.kind === 'non-human-credential' && rule === 'always';
 
 const refuseEveryGrant: GrantAuthorization = () =>
   Promise.resolve({ kind: 'refused', reason: 'no-owner-decision' });
@@ -1232,7 +1233,16 @@ export const makeOperationDispatcher = (input: {
     published: PublishedOperationContract,
     definition: Readonly<OperationDefinition>,
     record: (diagnostic: DisclosureDiagnostic) => void,
+    answering?: { readonly confirmationId: string },
   ): Promise<InvocationDispatchResult> => {
+    if (answering !== undefined && request.principal.kind !== 'human-session') {
+      return reject({
+        trace: request.trace,
+        code: 'OPERATION_UNAVAILABLE',
+        path: ['operation'],
+        message: 'only the installation owner answers an ask',
+      });
+    }
     if (input.capabilityActivations !== undefined) {
       const availability = assessOperationAvailability(
         request.principal,
@@ -1307,11 +1317,13 @@ export const makeOperationDispatcher = (input: {
       });
     }
     let grant: GrantEvidence | undefined;
-    const ownerRefusal = async (evidence: GrantEvidence) => {
+    const ownerRefusal = async (evidence: GrantEvidence, needed?: OwnerConfirmationNeeded) => {
+      const judgedFactJson = needed?.judgedFactJson;
       let authorized: Awaited<ReturnType<GrantAuthorization>>;
       try {
         authorized = await (input.grantAuthorization ?? refuseEveryGrant)(evidence, {
           input: inputSnapshot,
+          ...(judgedFactJson === undefined ? {} : { judgedFactJson }),
         });
       } catch {
         authorized = { kind: 'refused', reason: 'owner-decision-unavailable' };
@@ -1325,7 +1337,7 @@ export const makeOperationDispatcher = (input: {
           trace: request.trace,
           code: OWNER_CONFIRMATION_REJECTION_CODE,
           path: ['operation'],
-          message: `the installation owner confirms this each time: ask ${authorized.record.recordId} waits for their answer until ${authorized.expiresAt}, and nothing changes unless they confirm it`,
+          message: `${needed?.message ?? 'the installation owner confirms this'}: ask ${authorized.record.recordId} waits for the owner's answer until ${authorized.expiresAt}, and nothing changes unless they confirm it`,
           inspect: authorized.record,
         });
       }
@@ -1348,6 +1360,14 @@ export const makeOperationDispatcher = (input: {
         }${authorized.kind === 'refused' ? ` (${authorized.reason})` : ''}`,
       });
     };
+    if (answering !== undefined && definition.contract.access.ownerDecisionThrough === undefined) {
+      return reject({
+        trace: request.trace,
+        code: 'OPERATION_UNAVAILABLE',
+        path: ['operation'],
+        message: 'no linked credential asks the owner for this operation',
+      });
+    }
     if (
       definition.contract.authorityEffect.kind === 'grants' ||
       definition.contract.access.ownerDecision === 'required'
@@ -1361,13 +1381,11 @@ export const makeOperationDispatcher = (input: {
           : {
               throughAssociation: Object.freeze({
                 requiredScopes: Object.freeze([...definition.contract.access.requiredScopes]),
-                ownerConfirms: ownerConfirms(
-                  definition.contract.access.ownerDecisionThrough.ownerConfirms,
-                  request.principal,
-                ),
+                ownerConfirms: false,
                 listedAs: definition.contract.access.ownerDecisionThrough.ownerConfirms,
               }),
             }),
+        ...(answering === undefined ? {} : { answering: Object.freeze({ ...answering }) }),
       });
       const admitted = await ownerRefusal(grant);
       if (typeof admitted === 'object') return admitted;
@@ -1433,16 +1451,28 @@ export const makeOperationDispatcher = (input: {
         grant,
       );
     } catch (thrown) {
+      const refusedAnswer = answering === undefined ? undefined : ownerAnswerRefused(thrown);
+      if (refusedAnswer !== undefined) {
+        return reject({
+          trace: request.trace,
+          code: OWNER_CONFIRMATION_REJECTION_CODE,
+          path: ['operation'],
+          message: refusedAnswer.message,
+        });
+      }
       if (grant !== undefined) {
         const raised = grant.throughAssociation;
-        const withdrawn = await ownerRefusal(
-          raised !== undefined && !raised.ownerConfirms && widensLinkedAuthority(thrown)
-            ? Object.freeze({
-                ...grant,
-                throughAssociation: Object.freeze({ ...raised, ownerConfirms: true }),
-              })
-            : grant,
-        );
+        const needed = ownerConfirmationNeeded(thrown);
+        const withdrawn =
+          raised !== undefined && !raised.ownerConfirms && needed !== undefined
+            ? await ownerRefusal(
+                Object.freeze({
+                  ...grant,
+                  throughAssociation: Object.freeze({ ...raised, ownerConfirms: true }),
+                }),
+                needed,
+              )
+            : await ownerRefusal(grant);
         if (typeof withdrawn === 'object') return withdrawn;
       }
       return disclosureFailure({
@@ -1564,7 +1594,10 @@ export const makeOperationDispatcher = (input: {
       );
     });
 
-  const dispatch = (request: InvocationDispatchRequest): Effect.Effect<InvocationDispatchResult> =>
+  const dispatchAnswering = (
+    request: InvocationDispatchRequest,
+    answering?: { readonly confirmationId: string },
+  ): Effect.Effect<InvocationDispatchResult> =>
     emittingDiagnostics(async (record) => {
       const published = input.registry.describe(request.operation.operationId);
       const definition = input.registry.resolve(request.operation.operationId);
@@ -1603,8 +1636,11 @@ export const makeOperationDispatcher = (input: {
           currentContract,
         });
       }
-      return execute(request, published, definition, record);
+      return execute(request, published, definition, record, answering);
     });
+
+  const dispatch = (request: InvocationDispatchRequest): Effect.Effect<InvocationDispatchResult> =>
+    dispatchAnswering(request);
 
   const query: OperationDispatcher['query'] = (request) =>
     emittingDiagnostics(async (record) => {
@@ -1739,6 +1775,7 @@ export const makeOperationDispatcher = (input: {
     admits,
     describe,
     dispatch,
+    answerOwnerConfirmation: dispatchAnswering,
     invocationExecutionShape,
     invocationOutcome: outcomeOf,
     query,

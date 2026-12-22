@@ -19,6 +19,7 @@ import {
   readAssociatedCredential,
   readLiveCredentialAssociation,
 } from './credential-associations.js';
+import { openAt } from './standing.js';
 
 export const OWNER_FACT_ID = 'identity.owner' as const;
 export const OWNER_ESTABLISHED_EVENT_TYPE = 'identity.owner.established' as const;
@@ -287,20 +288,27 @@ const sessionCredentialKind = (
 ): OwnerCredentialKind | null =>
   principal.authenticator.methodClass === 'secret-knowledge' ? 'passphrase' : null;
 
-const offeredDecisionsSchema = z.object({
+const acceptedTermsSchema = z.object({
   revision: z.number().int(),
+  ownerView: z.array(z.string()).optional(),
+  ownerReads: z.array(z.string()).optional(),
   ownerDecisions: z
     .array(z.object({ operationId: z.string(), ownerConfirms: z.string() }))
     .optional(),
 });
 
-const acceptedOfferListed = (
+export type ListedOpening =
+  | { readonly kind: 'view' }
+  | { readonly kind: 'read' }
+  | { readonly kind: 'decision'; readonly listedAs: string };
+
+export const acceptedTermsList = (
   context: TransactionContext,
   input: {
     readonly access: IdentityPersistenceAccess;
     readonly associationId: string;
     readonly operationId: string;
-    readonly listedAs: string;
+    readonly opening: ListedOpening;
   },
 ): boolean => {
   const row = input.access.queryRows(
@@ -308,16 +316,28 @@ const acceptedOfferListed = (
     `SELECT terms_json FROM ${ASSOCIATION_OFFER_TABLE} WHERE association_id = ? AND state = 'accepted'`,
     [input.associationId],
   )[0];
-  if (row === undefined || typeof row.terms_json !== 'string') return false;
-  const terms = offeredDecisionsSchema.safeParse(parseCanonicalJson(row.terms_json));
-  return (
-    terms.success &&
-    terms.data.revision >= 2 &&
-    (terms.data.ownerDecisions ?? []).some(
-      (decision) =>
-        decision.operationId === input.operationId && decision.ownerConfirms === input.listedAs,
-    )
-  );
+  if (row === undefined) return false;
+  const terms =
+    typeof row.terms_json === 'string'
+      ? acceptedTermsSchema.safeParse(parseCanonicalJson(row.terms_json))
+      : undefined;
+  if (terms?.success !== true) throw new TypeError('invalid accepted association offer terms');
+  switch (input.opening.kind) {
+    case 'view':
+      return (terms.data.ownerView ?? []).includes(input.operationId);
+    case 'read':
+      return terms.data.revision >= 3 && (terms.data.ownerReads ?? []).includes(input.operationId);
+    case 'decision': {
+      const listedAs = input.opening.listedAs;
+      return (
+        terms.data.revision >= 2 &&
+        (terms.data.ownerDecisions ?? []).some(
+          (decision) =>
+            decision.operationId === input.operationId && decision.ownerConfirms === listedAs,
+        )
+      );
+    }
+  }
 };
 
 const decideThroughAssociation = (
@@ -348,7 +368,7 @@ const decideThroughAssociation = (
     association === null ||
     association.access !== 'unrestricted' ||
     association.principalId !== String(input.ownerId) ||
-    (association.expiresAt !== null && Date.parse(association.expiresAt) <= now)
+    !openAt(association.expiresAt, now)
   ) {
     return refused('no-unrestricted-association');
   }
@@ -358,7 +378,7 @@ const decideThroughAssociation = (
     credential.principalKind !== 'agent' ||
     credential.revoked ||
     credential.revocationVersion !== input.principal.revocationVersion ||
-    Date.parse(credential.expiresAt) <= now
+    !openAt(credential.expiresAt, now)
   ) {
     return refused('no-unrestricted-association');
   }
@@ -366,11 +386,11 @@ const decideThroughAssociation = (
     input.requiredScopes.every((scope) => scopes.includes(scope));
   if (!held(credential.scopes) || !held(input.principal.scopes)) return refused('scope-not-held');
   if (
-    !acceptedOfferListed(context, {
+    !acceptedTermsList(context, {
       access: input.access,
       associationId: association.id,
       operationId: input.operationId,
-      listedAs: input.listedAs,
+      opening: { kind: 'decision', listedAs: input.listedAs },
     })
   ) {
     return refused('decision-not-offered');

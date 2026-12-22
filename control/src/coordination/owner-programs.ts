@@ -1,12 +1,18 @@
 import type { OperationGrantEvidence } from '../contracts/operation-contract.js';
-import { LinkedAuthorityWidened } from '../contracts/operation-contract.js';
+import { OwnerAnswerRefused, OwnerConfirmationNeeded } from '../contracts/operation-contract.js';
+import { canonicalJsonStringify } from '../contracts/canonical-json.js';
 import {
   confirmGrantInTransaction,
   recordOwnerDecidedThroughAssociation,
 } from '../identity/owner/assembly.js';
+import {
+  answerOwnConfirmationInWrite,
+  type OwnerConfirmationRefusal,
+} from '../identity/owner/confirmation-programs.js';
 import { decidesDirectly, type Order } from '../contracts/fact-order.js';
 import { Effect } from 'effect';
 import type { SelfStopChange } from '../authority/financial-operations.js';
+import { ActionsStoredFactError } from '../actions/index.js';
 import {
   readRestartHoldSetting,
   setRestartHold,
@@ -14,6 +20,7 @@ import {
   type RestartHoldSetting,
 } from '../actions/assembly.js';
 import {
+  ApprovalSettingsStoredFactError,
   approvalValidityGovernedBy,
   approvalValidityOrder,
   cardApprovalCapOrder,
@@ -40,6 +47,7 @@ import type {
   EmergencySelfScope,
 } from '../authority/emergency/index.js';
 import {
+  EmergencyStoredFactError,
   configureSelfStop,
   listActiveRestrictions,
   listEmergencyGrants,
@@ -47,12 +55,9 @@ import {
   resumeScope,
   revokeEmergencyGrants,
   selfStopOrder,
+  stopsInForceForScope,
 } from '../authority/emergency/assembly.js';
-import {
-  auditId,
-  credentialPrincipalHoldsOwnerLink,
-  principalHoldsOwnerLink,
-} from '../identity/owner/credential-associations.js';
+import { auditId } from '../identity/owner/credential-associations.js';
 import { readActivePolicy, readPolicyRevision } from '../authority/policy/assembly.js';
 import {
   listStandingAuthorizationsForPrincipal,
@@ -91,33 +96,68 @@ export type SingleOwnerWrite<A, Now extends FinancialNow = FinancialNow> = (
   },
 ) => A;
 
-export type DecisionJudge =
-  | { readonly kind: 'owner-session-only' }
-  | { readonly kind: 'owner-confirms-each-time' }
-  | {
-      readonly kind: 'written-fact';
-      readonly begin: (
-        context: TransactionContext,
-        now: FinancialNow,
-      ) => (after: TransactionContext) => boolean;
-    };
+type FactReader<T> = (context: TransactionContext, now: FinancialNow) => T;
 
-export const OWNER_CONFIRMS_EACH_TIME = { kind: 'owner-confirms-each-time' } as const;
+type JudgedRead<T> = { readonly kind: 'read'; readonly value: T } | { readonly kind: 'unreadable' };
+
+interface FactSource<T> {
+  readonly read: FactReader<T>;
+  readonly unreadable: (thrown: unknown) => boolean;
+}
+
+const readJudged =
+  <T>(fact: FactSource<T>): FactReader<JudgedRead<T>> =>
+  (context, now) => {
+    try {
+      return { kind: 'read', value: fact.read(context, now) };
+    } catch (thrown) {
+      if (fact.unreadable(thrown)) return { kind: 'unreadable' };
+      throw thrown;
+    }
+  };
+
+interface AskingJudge {
+  readonly kind: 'owner-confirms-each-time' | 'written-fact';
+  readonly judgedFact: (context: TransactionContext, now: FinancialNow) => string;
+  readonly begin: (
+    context: TransactionContext,
+    now: FinancialNow,
+  ) => (after: TransactionContext) => boolean;
+}
+
+export type DecisionJudge = { readonly kind: 'owner-session-only' } | AskingJudge;
 
 const OWNER_SESSION_ONLY = { kind: 'owner-session-only' } as const;
 
-export const judgedByWrittenFact = <T>(fact: {
-  readonly reachesLinkedCredential: (context: TransactionContext) => boolean;
-  readonly read: (context: TransactionContext, now: FinancialNow) => T;
-  readonly order: Order<T>;
-}): Extract<DecisionJudge, { readonly kind: 'written-fact' }> => ({
-  kind: 'written-fact',
-  begin: (context, now) => {
-    const reaches = fact.reachesLinkedCredential(context);
-    const before = fact.read(context, now);
-    return (after) => reaches && !decidesDirectly(fact.order(before, fact.read(after, now)));
-  },
-});
+export const ownerConfirmsEachTime = <T>(fact: FactSource<T>): AskingJudge => {
+  const read = readJudged(fact);
+  return {
+    kind: 'owner-confirms-each-time',
+    judgedFact: (context, now) => canonicalJsonStringify(read(context, now)),
+    begin: () => () => true,
+  };
+};
+
+export const judgedByWrittenFact = <T>(
+  fact: FactSource<T> & { readonly order: Order<T> },
+): AskingJudge => {
+  const read = readJudged(fact);
+  return {
+    kind: 'written-fact',
+    judgedFact: (context, now) => canonicalJsonStringify(read(context, now)),
+    begin: (context, now) => {
+      const before = read(context, now);
+      return (after) => {
+        const later = read(after, now);
+        return (
+          before.kind !== 'read' ||
+          later.kind !== 'read' ||
+          !decidesDirectly(fact.order(before.value, later.value))
+        );
+      };
+    },
+  };
+};
 
 interface TrustedTimeWriteRequest<A> {
   readonly requireTrustedTime: true;
@@ -140,7 +180,7 @@ type GrantWriteRequest<Request> = Request extends unknown
 type DecisionWriteRequest<Request> = Request extends unknown
   ? Omit<Request, 'grant'> & {
       readonly grant: OperationGrantEvidence;
-      readonly judge: Exclude<DecisionJudge, { readonly kind: 'owner-session-only' }>;
+      readonly judge: AskingJudge;
     }
   : never;
 
@@ -177,88 +217,148 @@ const outcomeOf = (result: unknown): string =>
     ? result.kind
     : 'done';
 
+interface AnswerRefusedMark {
+  readonly [answerRefusedMark]: OwnerConfirmationRefusal | 'clock-uncertain';
+}
+
+const answerRefusedMark = Symbol('owner-answer-refused');
+
+const answerRefused = (
+  reason: OwnerConfirmationRefusal | 'clock-uncertain',
+): AnswerRefusedMark => ({ [answerRefusedMark]: reason });
+
+const isAnswerRefused = (result: unknown): result is AnswerRefusedMark =>
+  typeof result === 'object' && result !== null && answerRefusedMark in result;
+
 const makeOwnerWrite = ({ resource, access, clock }: FinancialCoordinationDependencies) => {
   const appendAudit = financialAuditAppender({ resource, access });
   return <A>(
     request: WithoutGrant<TrustedTimeWriteRequest<A> | AnyTimeWriteRequest<A>>,
     decided: { readonly grant: OperationGrantEvidence; readonly judge: DecisionJudge } | null,
   ): Effect.Effect<A | SingleOwnerClockUncertain, StorageTransactionError> =>
-    resource.write((context) =>
-      Effect.gen(function* () {
-        const now = yield* financialNow(context, { clock, access });
-        const grant = decided?.grant ?? null;
-        const decision =
-          grant === null
-            ? null
-            : yield* Effect.try({
-                try: () =>
-                  confirmGrantInTransaction(context, {
-                    access,
-                    grant,
-                    throughAssociation: {
-                      nowMilliseconds: now.kind === 'trusted' ? now.nowMilliseconds : null,
-                    },
-                  }),
-                catch: asStorageError,
-              });
-        const through = decision?.credentialAssociation ?? null;
-        const decider: OwnerDecider | null =
-          decision === null
-            ? null
-            : {
-                ownerId: String(decision.ownerId),
-                throughAssociation:
-                  through === null ? null : { ...through, decisionRecordId: auditId() },
-              };
-        const judge =
-          through !== null && grant?.throughAssociation?.ownerConfirms === false
-            ? (decided?.judge ?? OWNER_SESSION_ONLY)
-            : null;
-        const run = (write: () => A): Effect.Effect<A, StorageTransactionError> =>
-          Effect.try({
-            try: () => {
-              if (judge?.kind === 'owner-session-only') {
-                throw new TypeError('a linked credential cannot make this decision for the owner');
-              }
-              const ownerConfirms =
-                judge === null
-                  ? null
-                  : judge.kind === 'written-fact'
-                    ? judge.begin(context, now)
-                    : () => true;
-              const result = write();
-              if (ownerConfirms?.(context) === true) throw new LinkedAuthorityWidened();
-              const recorded = decider?.throughAssociation ?? null;
-              if (recorded !== null && grant !== null && decider !== null) {
-                recordOwnerDecidedThroughAssociation(context, {
-                  appendAudit,
-                  recordId: recorded.decisionRecordId,
-                  recordedAt: now.recordedAt,
-                  ownerId: decider.ownerId,
-                  operationId: grant.operationId,
-                  inputDigest: grant.inputDigest,
-                  associationId: recorded.associationId,
-                  credentialId: recorded.credentialId,
-                  outcome: outcomeOf(result),
+    resource
+      .write((context) =>
+        Effect.gen(function* () {
+          const now = yield* financialNow(context, { clock, access });
+          const grant = decided?.grant ?? null;
+          const judge = decided?.judge ?? null;
+          const decision =
+            grant === null
+              ? null
+              : yield* Effect.try({
+                  try: () =>
+                    confirmGrantInTransaction(context, {
+                      access,
+                      grant,
+                      throughAssociation: {
+                        nowMilliseconds: now.kind === 'trusted' ? now.nowMilliseconds : null,
+                      },
+                    }),
+                  catch: asStorageError,
                 });
-              }
-              return result;
-            },
-            catch: asStorageError,
-          });
-        if (!request.requireTrustedTime) {
+          const through = decision?.credentialAssociation ?? null;
+          const decider: OwnerDecider | null =
+            decision === null
+              ? null
+              : {
+                  ownerId: String(decision.ownerId),
+                  throughAssociation:
+                    through === null ? null : { ...through, decisionRecordId: auditId() },
+                };
+          const answering = grant?.answering ?? null;
+          let confirmAnswer: ((outcome: string) => unknown) | null = null;
+          if (answering !== null) {
+            if (judge === null || judge.kind === 'owner-session-only' || through !== null) {
+              return yield* Effect.die(
+                new TypeError(
+                  'only an owner decision that a linked credential asked answers an ask',
+                ),
+              );
+            }
+            if (now.kind !== 'trusted' || grant === null) return answerRefused('clock-uncertain');
+            const judgedFactJson = judge.judgedFact(context, now);
+            const answered = yield* Effect.try({
+              try: () =>
+                answerOwnConfirmationInWrite(context, {
+                  access,
+                  grant,
+                  appendAudit,
+                  now: { milliseconds: now.nowMilliseconds, recordedAt: now.recordedAt },
+                  confirmationId: answering.confirmationId,
+                  judgedFactJson,
+                }),
+              catch: asStorageError,
+            });
+            if (answered.kind === 'refused') return answerRefused(answered.reason);
+            confirmAnswer = answered.confirm;
+          }
+          const asking =
+            through !== null && grant?.throughAssociation?.ownerConfirms === false
+              ? (judge ?? OWNER_SESSION_ONLY)
+              : null;
+          const run = (write: () => A): Effect.Effect<A, StorageTransactionError> =>
+            Effect.try({
+              try: () => {
+                if (asking?.kind === 'owner-session-only') {
+                  throw new TypeError(
+                    'a linked credential cannot make this decision for the owner',
+                  );
+                }
+                const askedEachTime =
+                  asking !== null &&
+                  (asking.kind === 'owner-confirms-each-time' ||
+                    grant?.throughAssociation?.listedAs === 'always');
+                const judgedFactJson = asking === null ? null : asking.judgedFact(context, now);
+                if (askedEachTime && judgedFactJson !== null) {
+                  throw new OwnerConfirmationNeeded({ reason: 'always', judgedFactJson });
+                }
+                const widens = asking === null ? null : asking.begin(context, now);
+                const result = write();
+                if (widens?.(context) === true && judgedFactJson !== null) {
+                  throw new OwnerConfirmationNeeded({ reason: 'widens', judgedFactJson });
+                }
+                confirmAnswer?.(outcomeOf(result));
+                const recorded = decider?.throughAssociation ?? null;
+                if (recorded !== null && grant !== null && decider !== null) {
+                  recordOwnerDecidedThroughAssociation(context, {
+                    appendAudit,
+                    recordId: recorded.decisionRecordId,
+                    recordedAt: now.recordedAt,
+                    ownerId: decider.ownerId,
+                    operationId: grant.operationId,
+                    inputDigest: grant.inputDigest,
+                    associationId: recorded.associationId,
+                    credentialId: recorded.credentialId,
+                    outcome: outcomeOf(result),
+                  });
+                }
+                return result;
+              },
+              catch: asStorageError,
+            });
+          if (!request.requireTrustedTime) {
+            return yield* run(() =>
+              request.write(context, { recordedAt: now.recordedAt, appendAudit, now, decider }),
+            );
+          }
+          if (now.kind === 'clock_uncertain') {
+            return {
+              kind: 'clock_uncertain',
+              clock: now.clock,
+            } satisfies SingleOwnerClockUncertain;
+          }
           return yield* run(() =>
             request.write(context, { recordedAt: now.recordedAt, appendAudit, now, decider }),
           );
-        }
-        if (now.kind === 'clock_uncertain') {
-          return { kind: 'clock_uncertain', clock: now.clock } satisfies SingleOwnerClockUncertain;
-        }
-        return yield* run(() =>
-          request.write(context, { recordedAt: now.recordedAt, appendAudit, now, decider }),
-        );
-      }),
-    );
+        }),
+      )
+      .pipe(
+        Effect.flatMap((result) =>
+          isAnswerRefused(result)
+            ? Effect.die(new OwnerAnswerRefused(result[answerRefusedMark]))
+            : Effect.succeed(result),
+        ),
+      );
 };
 
 export const makeSingleOwnerWrite = (
@@ -366,7 +466,10 @@ export const makeRestartHoldPrograms = (
         : runOwnerDecisionWrite({
             requireTrustedTime: false,
             grant: input.grant,
-            judge: OWNER_CONFIRMS_EACH_TIME,
+            judge: ownerConfirmsEachTime({
+              unreadable: (thrown) => thrown instanceof ActionsStoredFactError,
+              read: (context) => readRestartHoldSetting(context, { access }),
+            }),
             write,
           });
     },
@@ -425,7 +528,7 @@ export const makeFinancialAuthorityPrograms = (dependencies: FinancialCoordinati
         requireTrustedTime: false,
         grant,
         judge: judgedByWrittenFact({
-          reachesLinkedCredential: () => true,
+          unreadable: (thrown) => thrown instanceof ApprovalSettingsStoredFactError,
           read: (context) => readCardApprovalCap(context, { access }),
           order: cardApprovalCapOrder,
         }),
@@ -461,8 +564,7 @@ export const makeFinancialAuthorityPrograms = (dependencies: FinancialCoordinati
         requireTrustedTime: false,
         grant,
         judge: judgedByWrittenFact({
-          reachesLinkedCredential: (context) =>
-            credentialPrincipalHoldsOwnerLink(context, access, input.credentialId),
+          unreadable: (thrown) => thrown instanceof ApprovalSettingsStoredFactError,
           read: (context, now) =>
             effectiveAgentCardApprovals({
               approvals: readAgentCardApprovals(context, {
@@ -559,8 +661,7 @@ export const makeFinancialAuthorityPrograms = (dependencies: FinancialCoordinati
             requireTrustedTime: false,
             grant: input.grant,
             judge: judgedByWrittenFact({
-              reachesLinkedCredential: (context) =>
-                principalHoldsOwnerLink(context, access, input.principalId),
+              unreadable: (thrown) => thrown instanceof EmergencyStoredFactError,
               read: (context) =>
                 readSelfStopSetting(context, {
                   access,
@@ -601,7 +702,7 @@ export const makeFinancialAuthorityPrograms = (dependencies: FinancialCoordinati
         requireTrustedTime: false,
         grant,
         judge: judgedByWrittenFact({
-          reachesLinkedCredential: () => true,
+          unreadable: (thrown) => thrown instanceof ApprovalSettingsStoredFactError,
           read: (context) =>
             approvalValidityGovernedBy(context, { access, settingKey: input.settingKey }),
           order: approvalValidityOrder,
@@ -653,7 +754,10 @@ export const makeFinancialAuthorityPrograms = (dependencies: FinancialCoordinati
       runOwnerDecisionWrite({
         requireTrustedTime: false,
         grant: input.grant,
-        judge: OWNER_CONFIRMS_EACH_TIME,
+        judge: ownerConfirmsEachTime({
+          unreadable: (thrown) => thrown instanceof EmergencyStoredFactError,
+          read: (context) => stopsInForceForScope(context, { access, scope: input.scope }),
+        }),
         write: (context, { recordedAt, appendAudit }) =>
           resumeScope(context, {
             access,

@@ -331,6 +331,7 @@ const waitingOwnerAsk = {
     scope: { kind: 'global' },
   }),
   inputDigest: '9'.repeat(64),
+  judgedFactJson: JSON.stringify({ kind: 'read', value: ['emr_1'] }),
   credentialId: issuedCredentialId,
   agentId: 'agent-1',
   associationId: `cra_${'6'.repeat(32)}`,

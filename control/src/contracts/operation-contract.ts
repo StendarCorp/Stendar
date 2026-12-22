@@ -302,6 +302,7 @@ export interface OperationGrantEvidence {
     readonly listedAs: 'always' | 'when-it-widens';
   };
   readonly decidedForOwnerId?: string;
+  readonly answering?: { readonly confirmationId: string };
 }
 
 export interface OwnerDecidedThrough {
@@ -324,23 +325,49 @@ export const decidedByEvidence = (
         decisionRecordId: through.decisionRecordId,
       };
 
-export class LinkedAuthorityWidened extends Error {
-  constructor() {
-    super('the change widens what a linked credential may do, so the owner confirms it');
-    this.name = 'LinkedAuthorityWidened';
+export class OwnerConfirmationNeeded extends Error {
+  readonly reason: 'always' | 'widens';
+  readonly judgedFactJson: string;
+  constructor(input: { readonly reason: 'always' | 'widens'; readonly judgedFactJson: string }) {
+    super(
+      input.reason === 'widens'
+        ? 'the change widens what a linked credential may do, so the owner confirms it'
+        : 'the owner confirms this decision each time',
+    );
+    this.name = 'OwnerConfirmationNeeded';
+    this.reason = input.reason;
+    this.judgedFactJson = input.judgedFactJson;
   }
 }
 
-export const widensLinkedAuthority = (thrown: unknown): boolean => {
+export class OwnerAnswerRefused extends Error {
+  readonly reason: string;
+  constructor(reason: string) {
+    super(`the owner's answer to the ask was refused (${reason})`);
+    this.name = 'OwnerAnswerRefused';
+    this.reason = reason;
+  }
+}
+
+const inCauses = <T>(thrown: unknown, found: (value: unknown) => value is T): T | undefined => {
   const seen = new Set<unknown>();
   let current = thrown;
   while (typeof current === 'object' && current !== null && !seen.has(current)) {
-    if (current instanceof LinkedAuthorityWidened) return true;
+    if (found(current)) return current;
     seen.add(current);
     current = 'cause' in current ? current.cause : undefined;
   }
-  return false;
+  return undefined;
 };
+
+export const ownerAnswerRefused = (thrown: unknown): OwnerAnswerRefused | undefined =>
+  inCauses(thrown, (value): value is OwnerAnswerRefused => value instanceof OwnerAnswerRefused);
+
+export const ownerConfirmationNeeded = (thrown: unknown): OwnerConfirmationNeeded | undefined =>
+  inCauses(
+    thrown,
+    (value): value is OwnerConfirmationNeeded => value instanceof OwnerConfirmationNeeded,
+  );
 
 export const grantDeciderId = (grant: OperationGrantEvidence): string => {
   if (grant.principal.kind === 'human-session') return String(grant.principal.humanId);

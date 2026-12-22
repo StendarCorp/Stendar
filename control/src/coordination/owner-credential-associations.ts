@@ -44,10 +44,9 @@ import {
   resolveOwnerRepresentation,
   restrictCredentialAssociation,
   revokeOwnerCredentialAssociation,
-  type OwnerDecisionOperation,
-  type OwnerViewOperation,
   type TrustedNow,
 } from '../identity/owner/credential-association-programs.js';
+import type { LinkInventory } from '../identity/owner/link-inventory.js';
 import {
   readTrustedTimeOnContext,
   type LifecyclePersistenceAccess,
@@ -73,8 +72,7 @@ type Dependencies = {
     AuditPersistenceAccess &
     Pick<LifecyclePersistenceAccess, 'queryRows'>;
   readonly clock: TrustedClockResource;
-  readonly ownerViewOperations: () => readonly OwnerViewOperation[];
-  readonly ownerDecisionOperations: () => readonly OwnerDecisionOperation[];
+  readonly linkInventory: () => LinkInventory;
 };
 
 const inTrustedWrite = <A>(
@@ -175,7 +173,7 @@ export const makeOwnerCredentialAssociations = (dependencies: Dependencies) => {
           nowMilliseconds: now.milliseconds,
         });
         if (decision.kind !== 'owner-confirms') return decision;
-        if (invocation === undefined) {
+        if (invocation?.judgedFactJson === undefined) {
           return { kind: 'refused' as const, reason: 'owner-confirms-each-time' as const };
         }
         const confirmation = requestOwnerConfirmation(context, {
@@ -189,6 +187,7 @@ export const makeOwnerCredentialAssociations = (dependencies: Dependencies) => {
           operationId: decision.operationId,
           inputJson: canonicalJsonStringify(invocation.input),
           inputDigest: decision.inputDigest,
+          judgedFactJson: invocation.judgedFactJson,
           now,
         });
         return {
@@ -219,7 +218,7 @@ export const makeOwnerCredentialAssociations = (dependencies: Dependencies) => {
           access,
           appendAudit,
           now,
-          ownerViewOperations: dependencies.ownerViewOperations(),
+          ownerViewOperations: dependencies.linkInventory().ownerViewOperations,
         }),
       ),
     list: (input: {
@@ -234,7 +233,7 @@ export const makeOwnerCredentialAssociations = (dependencies: Dependencies) => {
           ...input,
           access,
           now,
-          ownerViewOperations: dependencies.ownerViewOperations(),
+          ownerViewOperations: dependencies.linkInventory().ownerViewOperations,
         }),
       })),
     restrict: (input: {
@@ -250,7 +249,7 @@ export const makeOwnerCredentialAssociations = (dependencies: Dependencies) => {
           access,
           appendAudit,
           now,
-          ownerViewOperations: dependencies.ownerViewOperations(),
+          ownerViewOperations: dependencies.linkInventory().ownerViewOperations,
         }),
       ),
     revoke: (input: {
@@ -264,7 +263,7 @@ export const makeOwnerCredentialAssociations = (dependencies: Dependencies) => {
           access,
           appendAudit,
           now,
-          ownerViewOperations: dependencies.ownerViewOperations(),
+          ownerViewOperations: dependencies.linkInventory().ownerViewOperations,
         }),
       ),
     previewOffer: (input: {
@@ -277,8 +276,7 @@ export const makeOwnerCredentialAssociations = (dependencies: Dependencies) => {
           ...input,
           access,
           now,
-          ownerViewOperations: dependencies.ownerViewOperations(),
-          ownerDecisionOperations: dependencies.ownerDecisionOperations(),
+          ...dependencies.linkInventory(),
         }),
       ),
     createOffer: (input: {
@@ -294,8 +292,7 @@ export const makeOwnerCredentialAssociations = (dependencies: Dependencies) => {
           access,
           appendAudit,
           now,
-          ownerViewOperations: dependencies.ownerViewOperations(),
-          ownerDecisionOperations: dependencies.ownerDecisionOperations(),
+          ...dependencies.linkInventory(),
         }),
       ),
     readOffer: (input: { readonly grant: OperationGrantEvidence; readonly offerId: string }) =>
@@ -350,8 +347,7 @@ export const makeOwnerCredentialAssociations = (dependencies: Dependencies) => {
           access,
           appendAudit,
           now,
-          ownerViewOperations: dependencies.ownerViewOperations(),
-          ownerDecisionOperations: dependencies.ownerDecisionOperations(),
+          ...dependencies.linkInventory(),
         }),
       ),
   };

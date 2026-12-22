@@ -28,6 +28,18 @@ const askedNote = {
   'when-it-widens': literal(', and asks you if it gives more authority'),
 } as const;
 
+const readRows = (terms: UnrestrictedAssociationTerms): readonly TermsText[] =>
+  terms.revision === 3
+    ? [
+        joined(
+          literal('The credential could read, as you, in '),
+          counted(terms.ownerReads.length, 'operation'),
+          literal(':'),
+        ),
+        ...terms.ownerReads.map((operation) => joined(literal('  '), token(operation))),
+      ]
+    : [literal('It could read nothing else as you.')];
+
 const decisionRows = (terms: UnrestrictedAssociationTerms): readonly TermsText[] => {
   if (terms.revision === 1) {
     return [
@@ -76,6 +88,7 @@ const termsRows = (terms: UnrestrictedAssociationTerms): readonly TermsText[] =>
     literal(':'),
   ),
   ...terms.ownerView.map((operation) => joined(literal('  '), token(operation))),
+  ...readRows(terms),
   ...decisionRows(terms),
 ];
 

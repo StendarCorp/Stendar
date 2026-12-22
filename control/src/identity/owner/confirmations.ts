@@ -3,20 +3,28 @@ import type { AuditRecordInput } from '../../audit/index.js';
 import { sqlList } from '../../contracts/persistence-checks.js';
 import type { TransactionContext } from '../../resources/index.js';
 import type { IdentityPersistenceAccess } from '../assembly.js';
-import { CREDENTIAL_ASSOCIATION_TABLE, auditId } from './credential-associations.js';
+import {
+  CREDENTIAL_ASSOCIATION_TABLE,
+  auditId,
+  readAssociatedCredential,
+  readCredentialAssociation,
+} from './credential-associations.js';
+import { openAt, openAtSql } from './standing.js';
 
 export const OWNER_CONFIRMATION_FACT_ID = 'identity.owner-confirmations' as const;
 export const OWNER_CONFIRMATION_TABLE = 'stendar_identity_owner_confirmations';
 export const OWNER_CONFIRMATION_RECORD_TYPE = 'owner-confirmation' as const;
 export const OWNER_CONFIRMATION_LIFETIME_MILLISECONDS = 10 * 60 * 1000;
-export const OWNER_CONFIRMATION_STATES = [
+const STORED_OWNER_CONFIRMATION_STATES = [
   'pending',
   'confirmed',
   'declined',
   'expired',
   'withdrawn',
 ] as const;
+export const OWNER_CONFIRMATION_STATES = [...STORED_OWNER_CONFIRMATION_STATES, 'outdated'] as const;
 export type OwnerConfirmationState = (typeof OWNER_CONFIRMATION_STATES)[number];
+const OUTDATED_BECAUSE = 'state-changed';
 
 export const OWNER_CONFIRMATION_EVENTS = {
   requested: 'identity.owner.confirmation.requested',
@@ -48,7 +56,7 @@ export const OWNER_CONFIRMATION_PERSISTENCE_DEFINITIONS = [
       `input_digest TEXT NOT NULL CHECK ${digest('input_digest')}`,
       `created_at TEXT NOT NULL CHECK ${canonicalTimestamp('created_at')}`,
       `expires_at TEXT NOT NULL CHECK ${canonicalTimestamp('expires_at')}`,
-      `state TEXT NOT NULL CHECK (state IN (${sqlList(OWNER_CONFIRMATION_STATES)}))`,
+      `state TEXT NOT NULL CHECK (state IN (${sqlList(STORED_OWNER_CONFIRMATION_STATES)}))`,
       `resolved_at TEXT CHECK (resolved_at IS NULL OR ${canonicalTimestamp('resolved_at')})`,
       'CHECK (expires_at > created_at)',
       "CHECK ((state = 'pending') = (resolved_at IS NULL))",
@@ -95,6 +103,25 @@ export const OWNER_CONFIRMATION_PERSISTENCE_DEFINITIONS = [
   ),
 ] as const;
 
+export const OWNER_CONFIRMATION_JUDGED_FACT_DEFINITIONS = [
+  definition(
+    table,
+    `ALTER TABLE ${table} ADD COLUMN judged_fact_json TEXT CHECK (judged_fact_json IS NULL OR (json_valid(judged_fact_json) AND length(judged_fact_json) <= 16384))`,
+  ),
+  definition(
+    table,
+    `ALTER TABLE ${table} ADD COLUMN ended_because TEXT CHECK (ended_because IS NULL OR ended_because = '${OUTDATED_BECAUSE}')`,
+  ),
+  definition(
+    `${table}_judged_on_insert`,
+    `CREATE TRIGGER IF NOT EXISTS ${table}_judged_on_insert BEFORE INSERT ON ${table} WHEN NEW.judged_fact_json IS NULL OR NEW.ended_because IS NOT NULL BEGIN SELECT RAISE(ABORT, 'an owner confirmation records the state it was judged on'); END`,
+  ),
+  definition(
+    `${table}_judged_fact_kept`,
+    `CREATE TRIGGER IF NOT EXISTS ${table}_judged_fact_kept BEFORE UPDATE ON ${table} WHEN NEW.judged_fact_json IS NOT OLD.judged_fact_json OR (NEW.ended_because IS NOT OLD.ended_because AND NOT (OLD.state = 'pending' AND NEW.state = 'withdrawn' AND NEW.ended_because = '${OUTDATED_BECAUSE}')) BEGIN SELECT RAISE(ABORT, 'an owner confirmation keeps the state it was judged on'); END`,
+  ),
+] as const;
+
 export interface OwnerConfirmation {
   readonly id: string;
   readonly ownerId: string;
@@ -105,6 +132,7 @@ export interface OwnerConfirmation {
   readonly operationId: string;
   readonly inputJson: string;
   readonly inputDigest: string;
+  readonly judgedFactJson: string;
   readonly createdAt: string;
   readonly expiresAt: string;
   readonly state: OwnerConfirmationState;
@@ -124,8 +152,13 @@ const wholeNumber = (value: unknown): number => {
 };
 
 const confirmationOf = (row: Readonly<Record<string, unknown>>): OwnerConfirmation => {
-  const state = OWNER_CONFIRMATION_STATES.find((candidate) => candidate === row.state);
-  if (state === undefined) throw new TypeError('invalid owner confirmation state');
+  const stored = STORED_OWNER_CONFIRMATION_STATES.find((candidate) => candidate === row.state);
+  if (stored === undefined) throw new TypeError('invalid owner confirmation state');
+  if (row.ended_because !== null && row.ended_because !== OUTDATED_BECAUSE) {
+    throw new TypeError('invalid owner confirmation ending');
+  }
+  const state =
+    stored === 'withdrawn' && row.ended_because === OUTDATED_BECAUSE ? 'outdated' : stored;
   return {
     id: text(row.id, 'id'),
     ownerId: text(row.owner_id, 'owner'),
@@ -136,6 +169,7 @@ const confirmationOf = (row: Readonly<Record<string, unknown>>): OwnerConfirmati
     operationId: text(row.operation_id, 'operation'),
     inputJson: text(row.input_json, 'input'),
     inputDigest: text(row.input_digest, 'input digest'),
+    judgedFactJson: text(row.judged_fact_json, 'judged fact'),
     createdAt: text(row.created_at, 'creation time'),
     expiresAt: text(row.expires_at, 'expiry'),
     state,
@@ -144,7 +178,7 @@ const confirmationOf = (row: Readonly<Record<string, unknown>>): OwnerConfirmati
 };
 
 const columns =
-  'id, owner_id, association_id, credential_id, credential_revocation_version, agent_id, operation_id, input_json, input_digest, created_at, expires_at, state, resolved_at';
+  'id, owner_id, association_id, credential_id, credential_revocation_version, agent_id, operation_id, input_json, input_digest, judged_fact_json, created_at, expires_at, state, resolved_at, ended_because';
 
 export const readOwnerConfirmation = (
   context: TransactionContext,
@@ -161,11 +195,60 @@ export interface OwnerConfirmationPosition {
   readonly confirmationId: string;
 }
 
-export const listPendingOwnerConfirmations = (
+const askColumns = columns
+  .split(', ')
+  .map((column) => `ask.${column}`)
+  .join(', ');
+
+const standingAskSql = [
+  "ask.state = 'pending'",
+  openAtSql('ask.expires_at'),
+  'link.revoked_at IS NULL',
+  "link.access = 'unrestricted'",
+  'link.principal_id = ask.owner_id',
+  'link.credential_ref = ask.credential_id',
+  openAtSql('link.expires_at'),
+  'credential.revoked_at IS NULL',
+  'credential.revocation_version = ask.credential_revocation_version',
+  openAtSql('credential.expires_at'),
+].join(' AND ');
+
+export const askStandingAt = (
+  context: TransactionContext,
+  input: {
+    readonly access: IdentityPersistenceAccess;
+    readonly confirmation: OwnerConfirmation;
+    readonly nowMilliseconds: number;
+  },
+): OwnerConfirmationState => {
+  const { confirmation, nowMilliseconds } = input;
+  if (confirmation.state !== 'pending') return confirmation.state;
+  if (!openAt(confirmation.expiresAt, nowMilliseconds)) return 'expired';
+  const link = readCredentialAssociation(context, {
+    access: input.access,
+    associationId: confirmation.associationId,
+  });
+  const credential = readAssociatedCredential(context, input.access, confirmation.credentialId);
+  return link !== null &&
+    link.revokedAt === null &&
+    link.access === 'unrestricted' &&
+    link.principalId === confirmation.ownerId &&
+    link.credentialRef === confirmation.credentialId &&
+    openAt(link.expiresAt, nowMilliseconds) &&
+    credential !== null &&
+    !credential.revoked &&
+    credential.revocationVersion === confirmation.credentialRevocationVersion &&
+    openAt(credential.expiresAt, nowMilliseconds)
+    ? 'pending'
+    : 'withdrawn';
+};
+
+export const listStandingOwnerConfirmations = (
   context: TransactionContext,
   input: {
     readonly access: IdentityPersistenceAccess;
     readonly ownerId: string;
+    readonly nowMilliseconds: number;
     readonly after: OwnerConfirmationPosition | null;
     readonly limit: number;
   },
@@ -173,18 +256,21 @@ export const listPendingOwnerConfirmations = (
   input.access
     .queryRows(
       context,
-      input.after === null
-        ? `SELECT ${columns} FROM ${table} WHERE owner_id = ? AND state = 'pending' ORDER BY created_at DESC, id DESC LIMIT ?`
-        : `SELECT ${columns} FROM ${table} WHERE owner_id = ? AND state = 'pending' AND (created_at < ? OR (created_at = ? AND id < ?)) ORDER BY created_at DESC, id DESC LIMIT ?`,
-      input.after === null
-        ? [input.ownerId, input.limit]
-        : [
-            input.ownerId,
-            input.after.createdAt,
-            input.after.createdAt,
-            input.after.confirmationId,
-            input.limit,
-          ],
+      `SELECT ${askColumns} FROM ${table} AS ask JOIN ${CREDENTIAL_ASSOCIATION_TABLE} AS link ON link.id = ask.association_id JOIN stendar_identity_credentials AS credential ON credential.id = ask.credential_id WHERE ask.owner_id = ? AND ${standingAskSql}${
+        input.after === null
+          ? ''
+          : ' AND (ask.created_at < ? OR (ask.created_at = ? AND ask.id < ?))'
+      } ORDER BY ask.created_at DESC, ask.id DESC LIMIT ?`,
+      [
+        input.ownerId,
+        input.nowMilliseconds,
+        input.nowMilliseconds,
+        input.nowMilliseconds,
+        ...(input.after === null
+          ? []
+          : [input.after.createdAt, input.after.createdAt, input.after.confirmationId]),
+        input.limit,
+      ],
     )
     .map(confirmationOf);
 
@@ -203,6 +289,7 @@ export const requestOwnerConfirmation = (
     readonly operationId: string;
     readonly inputJson: string;
     readonly inputDigest: string;
+    readonly judgedFactJson: string;
     readonly now: { readonly milliseconds: number; readonly recordedAt: string };
   },
 ): OwnerConfirmation => {
@@ -213,12 +300,17 @@ export const requestOwnerConfirmation = (
   )[0];
   if (waiting !== undefined) {
     const same = confirmationOf(waiting);
-    if (Date.parse(same.expiresAt) > input.now.milliseconds) return same;
+    const standing = askStandingAt(context, {
+      access: input.access,
+      confirmation: same,
+      nowMilliseconds: input.now.milliseconds,
+    });
+    if (standing === 'pending' && same.judgedFactJson === input.judgedFactJson) return same;
     settleOwnerConfirmation(context, {
       access: input.access,
       appendAudit: input.appendAudit,
       confirmation: same,
-      state: 'expired',
+      state: standing === 'pending' ? 'outdated' : standing,
       actorId: input.associationId,
       recordedAt: input.now.recordedAt,
     });
@@ -226,7 +318,7 @@ export const requestOwnerConfirmation = (
   const id = `oco_${randomBytes(16).toString('hex')}`;
   input.access.execute(
     context,
-    `INSERT INTO ${table} (${columns}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', NULL)`,
+    `INSERT INTO ${table} (${columns}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', NULL, NULL)`,
     [
       id,
       input.ownerId,
@@ -237,6 +329,7 @@ export const requestOwnerConfirmation = (
       input.operationId,
       input.inputJson,
       input.inputDigest,
+      input.judgedFactJson,
       input.now.recordedAt,
       new Date(input.now.milliseconds + OWNER_CONFIRMATION_LIFETIME_MILLISECONDS).toISOString(),
     ],
@@ -271,12 +364,19 @@ export const settleOwnerConfirmation = (
     readonly state: Exclude<OwnerConfirmationState, 'pending'>;
     readonly actorId: string;
     readonly recordedAt: string;
+    readonly outcome?: string;
   },
 ): OwnerConfirmation => {
+  const outdated = input.state === 'outdated';
   input.access.execute(
     context,
-    `UPDATE ${table} SET state = ?, resolved_at = ? WHERE id = ? AND state = 'pending'`,
-    [input.state, input.recordedAt, input.confirmation.id],
+    `UPDATE ${table} SET state = ?, resolved_at = ?, ended_because = ? WHERE id = ? AND state = 'pending'`,
+    [
+      outdated ? 'withdrawn' : input.state,
+      input.recordedAt,
+      outdated ? OUTDATED_BECAUSE : null,
+      input.confirmation.id,
+    ],
   );
   const settled = readOwnerConfirmation(context, {
     access: input.access,
@@ -301,6 +401,7 @@ export const settleOwnerConfirmation = (
       operationId: settled.operationId,
       inputDigest: settled.inputDigest,
       state: settled.state,
+      ...(input.outcome === undefined ? {} : { outcome: input.outcome }),
     },
   });
   return settled;

@@ -5,14 +5,14 @@ import type { IdentityPersistenceAccess } from '../assembly.js';
 import { confirmGrantInTransaction } from './assembly.js';
 import type { TrustedNow } from './credential-association-programs.js';
 import {
-  listPendingOwnerConfirmations,
+  askStandingAt,
+  listStandingOwnerConfirmations,
   readOwnerConfirmation,
   settleOwnerConfirmation,
   type OwnerConfirmation,
   type OwnerConfirmationPosition,
   type OwnerConfirmationState,
 } from './confirmations.js';
-import { readAssociatedCredential, readCredentialAssociation } from './credential-associations.js';
 
 type AppendAudit = (context: TransactionContext, record: AuditRecordInput) => void;
 
@@ -24,39 +24,9 @@ const OWNER_CONFIRMATION_REFUSALS = [
   'expired',
   'link-ended',
   'input-changed',
+  'state-changed',
 ] as const;
 export type OwnerConfirmationRefusal = (typeof OWNER_CONFIRMATION_REFUSALS)[number];
-
-const expired = (confirmation: OwnerConfirmation, now: TrustedNow) =>
-  Date.parse(confirmation.expiresAt) <= now.milliseconds;
-
-const stillLinked = (
-  context: TransactionContext,
-  input: {
-    readonly access: IdentityPersistenceAccess;
-    readonly confirmation: OwnerConfirmation;
-    readonly now: TrustedNow;
-  },
-): boolean => {
-  const { confirmation, now } = input;
-  const association = readCredentialAssociation(context, {
-    access: input.access,
-    associationId: confirmation.associationId,
-  });
-  const credential = readAssociatedCredential(context, input.access, confirmation.credentialId);
-  return (
-    association !== null &&
-    association.revokedAt === null &&
-    association.access === 'unrestricted' &&
-    association.principalId === confirmation.ownerId &&
-    association.credentialRef === confirmation.credentialId &&
-    (association.expiresAt === null || Date.parse(association.expiresAt) > now.milliseconds) &&
-    credential !== null &&
-    !credential.revoked &&
-    credential.revocationVersion === confirmation.credentialRevocationVersion &&
-    Date.parse(credential.expiresAt) > now.milliseconds
-  );
-};
 
 const standingOf = (
   context: TransactionContext,
@@ -65,11 +35,12 @@ const standingOf = (
     readonly confirmation: OwnerConfirmation;
     readonly now: TrustedNow;
   },
-): OwnerConfirmationState => {
-  if (input.confirmation.state !== 'pending') return input.confirmation.state;
-  if (expired(input.confirmation, input.now)) return 'expired';
-  return stillLinked(context, input) ? 'pending' : 'withdrawn';
-};
+): OwnerConfirmationState =>
+  askStandingAt(context, {
+    access: input.access,
+    confirmation: input.confirmation,
+    nowMilliseconds: input.now.milliseconds,
+  });
 
 export const listOwnerConfirmations = (
   context: TransactionContext,
@@ -101,18 +72,17 @@ export const listOwnerConfirmations = (
       nextAfter: null,
     };
   }
-  const scanned = listPendingOwnerConfirmations(context, {
+  const scanned = listStandingOwnerConfirmations(context, {
     access: input.access,
     ownerId,
+    nowMilliseconds: input.now.milliseconds,
     after: input.after,
     limit: OWNER_CONFIRMATION_LIST_MAXIMUM + 1,
   });
-  const examined = scanned.slice(0, OWNER_CONFIRMATION_LIST_MAXIMUM);
-  const last = examined.at(-1);
+  const page = scanned.slice(0, OWNER_CONFIRMATION_LIST_MAXIMUM);
+  const last = page.at(-1);
   return {
-    confirmations: examined
-      .map(standing)
-      .filter((confirmation) => confirmation.state === 'pending'),
+    confirmations: page,
     nextAfter:
       scanned.length > OWNER_CONFIRMATION_LIST_MAXIMUM && last !== undefined
         ? { createdAt: last.createdAt, confirmationId: last.id }
@@ -120,7 +90,13 @@ export const listOwnerConfirmations = (
   };
 };
 
-export const settleOwnConfirmation = (
+type ConfirmationAnswer =
+  | { readonly kind: 'confirm'; readonly inputDigest: string }
+  | { readonly kind: 'decline' };
+
+type Refused = { readonly kind: 'refused'; readonly reason: OwnerConfirmationRefusal };
+
+const pendingAnswerable = (
   context: TransactionContext,
   input: {
     readonly access: IdentityPersistenceAccess;
@@ -128,13 +104,17 @@ export const settleOwnConfirmation = (
     readonly appendAudit: AppendAudit;
     readonly now: TrustedNow;
     readonly confirmationId: string;
-    readonly answer:
-      | { readonly kind: 'confirm'; readonly inputDigest: string }
-      | { readonly kind: 'decline' };
   },
 ):
-  | { readonly kind: 'settled'; readonly confirmation: OwnerConfirmation }
-  | { readonly kind: 'refused'; readonly reason: OwnerConfirmationRefusal } => {
+  | {
+      readonly kind: 'pending';
+      readonly confirmation: OwnerConfirmation;
+      readonly settle: (
+        state: Exclude<OwnerConfirmationState, 'pending'>,
+        outcome?: string,
+      ) => OwnerConfirmation;
+    }
+  | Refused => {
   const decision = confirmGrantInTransaction(context, {
     access: input.access,
     grant: input.grant,
@@ -146,8 +126,7 @@ export const settleOwnConfirmation = (
   if (confirmation === null || confirmation.ownerId !== String(decision.ownerId)) {
     return { kind: 'refused', reason: 'unknown-confirmation' };
   }
-  const standing = standingOf(context, { access: input.access, confirmation, now: input.now });
-  const settle = (state: 'confirmed' | 'declined' | 'expired' | 'withdrawn') =>
+  const settle = (state: Exclude<OwnerConfirmationState, 'pending'>, outcome?: string) =>
     settleOwnerConfirmation(context, {
       access: input.access,
       appendAudit: input.appendAudit,
@@ -155,8 +134,10 @@ export const settleOwnConfirmation = (
       state,
       actorId: String(decision.ownerId),
       recordedAt: input.now.recordedAt,
+      ...(outcome === undefined ? {} : { outcome }),
     });
   if (confirmation.state !== 'pending') return { kind: 'refused', reason: 'not-pending' };
+  const standing = standingOf(context, { access: input.access, confirmation, now: input.now });
   if (standing === 'expired') {
     settle('expired');
     return { kind: 'refused', reason: 'expired' };
@@ -165,11 +146,61 @@ export const settleOwnConfirmation = (
     settle('withdrawn');
     return { kind: 'refused', reason: 'link-ended' };
   }
+  return { kind: 'pending', confirmation, settle };
+};
+
+export const settleOwnConfirmation = (
+  context: TransactionContext,
+  input: {
+    readonly access: IdentityPersistenceAccess;
+    readonly grant: OperationGrantEvidence;
+    readonly appendAudit: AppendAudit;
+    readonly now: TrustedNow;
+    readonly confirmationId: string;
+    readonly answer: ConfirmationAnswer;
+  },
+):
+  | { readonly kind: 'settled'; readonly confirmation: OwnerConfirmation }
+  | { readonly kind: 'answerable'; readonly confirmation: OwnerConfirmation }
+  | Refused => {
+  const pending = pendingAnswerable(context, input);
+  if (pending.kind === 'refused') return pending;
   if (input.answer.kind === 'decline') {
-    return { kind: 'settled', confirmation: settle('declined') };
+    return { kind: 'settled', confirmation: pending.settle('declined') };
   }
-  if (input.answer.inputDigest !== confirmation.inputDigest) {
+  if (input.answer.inputDigest !== pending.confirmation.inputDigest) {
     return { kind: 'refused', reason: 'input-changed' };
   }
-  return { kind: 'settled', confirmation: settle('confirmed') };
+  return { kind: 'answerable', confirmation: pending.confirmation };
+};
+
+export const answerOwnConfirmationInWrite = (
+  context: TransactionContext,
+  input: {
+    readonly access: IdentityPersistenceAccess;
+    readonly grant: OperationGrantEvidence;
+    readonly appendAudit: AppendAudit;
+    readonly now: TrustedNow;
+    readonly confirmationId: string;
+    readonly judgedFactJson: string;
+  },
+):
+  | {
+      readonly kind: 'answerable';
+      readonly confirm: (outcome: string) => OwnerConfirmation;
+    }
+  | Refused => {
+  const pending = pendingAnswerable(context, input);
+  if (pending.kind === 'refused') return pending;
+  if (
+    pending.confirmation.operationId !== input.grant.operationId ||
+    pending.confirmation.inputDigest !== input.grant.inputDigest
+  ) {
+    return { kind: 'refused', reason: 'input-changed' };
+  }
+  if (pending.confirmation.judgedFactJson !== input.judgedFactJson) {
+    pending.settle('outdated');
+    return { kind: 'refused', reason: 'state-changed' };
+  }
+  return { kind: 'answerable', confirm: (outcome) => pending.settle('confirmed', outcome) };
 };

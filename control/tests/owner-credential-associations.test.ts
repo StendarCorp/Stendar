@@ -393,8 +393,11 @@ describe('owner credential associations', () => {
         resource: harness.resource,
         access: harness.access,
         clock: harness.clock,
-        ownerViewOperations: () => ownerView,
-        ownerDecisionOperations: () => [],
+        linkInventory: () => ({
+          ownerViewOperations: ownerView,
+          ownerReadOperations: [],
+          ownerDecisionOperations: [],
+        }),
       }).representation;
       const read = (credentialId: string) =>
         representation({
@@ -434,8 +437,11 @@ describe('owner credential associations', () => {
         resource: harness.resource,
         access: harness.access,
         clock: harness.clock,
-        ownerViewOperations: () => ownerView,
-        ownerDecisionOperations: () => [],
+        linkInventory: () => ({
+          ownerViewOperations: ownerView,
+          ownerReadOperations: [],
+          ownerDecisionOperations: [],
+        }),
       });
       const read = () =>
         associations.representation({
@@ -478,8 +484,11 @@ describe('owner credential associations', () => {
         resource: harness.resource,
         access: harness.access,
         clock: harness.clock,
-        ownerViewOperations: () => ownerView,
-        ownerDecisionOperations: () => [],
+        linkInventory: () => ({
+          ownerViewOperations: ownerView,
+          ownerReadOperations: [],
+          ownerDecisionOperations: [],
+        }),
       }).representation;
       const service = makeAuditService({
         resource: harness.resource,

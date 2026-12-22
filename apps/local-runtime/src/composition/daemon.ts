@@ -140,12 +140,16 @@ import {
   type OwnerSelectionProofFiles,
 } from './owner-selection-proof.js';
 import { ASSOCIATION_OFFER_PERSISTENCE_DEFINITIONS } from '@stendar/control/identity/owner/association-offers';
-import { OWNER_CONFIRMATION_PERSISTENCE_DEFINITIONS } from '@stendar/control/identity/owner/confirmations';
+import {
+  OWNER_CONFIRMATION_JUDGED_FACT_DEFINITIONS,
+  OWNER_CONFIRMATION_PERSISTENCE_DEFINITIONS,
+} from '@stendar/control/identity/owner/confirmations';
 import { CREDENTIAL_ASSOCIATION_PERSISTENCE_DEFINITIONS } from '@stendar/control/identity/owner/credential-associations';
-import type {
-  OwnerDecisionOperation,
-  OwnerViewOperation,
-} from '@stendar/control/identity/owner/credential-association-programs';
+import {
+  EMPTY_LINK_INVENTORY,
+  linkInventoryOf,
+  type LinkInventory,
+} from '@stendar/control/identity/owner/link-inventory';
 import {
   createOwnerAssociationOperations,
   type OwnerConfirmedInvocation,
@@ -552,6 +556,7 @@ export const PRODUCTION_PERSISTENCE_DEFINITIONS = [
   ...AGENT_CARD_APPROVALS_SETTER_ASSOCIATION_PERSISTENCE_DEFINITIONS,
   ...SELF_STOP_SETTER_ASSOCIATION_PERSISTENCE_DEFINITIONS,
   ...RESTART_HOLD_SETTER_ASSOCIATION_PERSISTENCE_DEFINITIONS,
+  ...OWNER_CONFIRMATION_JUDGED_FACT_DEFINITIONS,
 ];
 
 type PersistenceDefinition =
@@ -1819,14 +1824,12 @@ export const productionDaemon = (
         stateLineage: installationIdentity.installationId,
       }),
     ];
-    let ownerViewOperations: readonly OwnerViewOperation[] = [];
-    let ownerDecisionOperations: readonly OwnerDecisionOperation[] = [];
+    let linkInventory: LinkInventory = EMPTY_LINK_INVENTORY;
     const ownerAssociations = makeOwnerCredentialAssociations({
       resource,
       access,
       clock: clocks.disclosed,
-      ownerViewOperations: () => ownerViewOperations,
-      ownerDecisionOperations: () => ownerDecisionOperations,
+      linkInventory: () => linkInventory,
     });
     const ownerAssociationOperation =
       <Input, Result>(program: (input: Input) => Effect.Effect<Result, unknown>) =>
@@ -1836,6 +1839,7 @@ export const productionDaemon = (
       readonly authenticatedOwner: HumanSessionPrincipalContext;
       readonly operationId: string;
       readonly input: unknown;
+      readonly answering: { readonly confirmationId: string };
     }): Promise<OwnerConfirmedInvocation> => Promise.resolve({ kind: 'failed' });
     const candidates: readonly unknown[] = [
       ...registeredOperations(sessionsForAuthority.registry),
@@ -1958,24 +1962,7 @@ export const productionDaemon = (
     const registry = makeOperationRegistry(registeredDefinitions, {
       mintCatalogRevision: () => 'catalog_production_composition',
     });
-    ownerViewOperations = registeredDefinitions
-      .filter((definition) => definition.contract.access.ownerView === 'workspace')
-      .map((definition) => ({
-        operationId: definition.contract.operationId,
-        requiredScopes: definition.contract.access.requiredScopes,
-      }));
-    ownerDecisionOperations = registeredDefinitions.flatMap((definition) => {
-      const through = definition.contract.access.ownerDecisionThrough;
-      return through === undefined
-        ? []
-        : [
-            {
-              operationId: definition.contract.operationId,
-              requiredScopes: definition.contract.access.requiredScopes,
-              ownerConfirms: through.ownerConfirms ?? 'never',
-            },
-          ];
-    });
+    linkInventory = linkInventoryOf(registeredDefinitions);
     const disclosureProfiles = Object.fromEntries(
       registry.snapshot.operations.flatMap((operation) => {
         const resolved = registry.resolve(operation.operationId);
@@ -1996,12 +1983,15 @@ export const productionDaemon = (
       const published = registry.describe(request.operationId);
       if (published === undefined) return { kind: 'rejected', code: 'OPERATION_UNAVAILABLE' };
       const dispatched = await runWithDaemonLogging(
-        dispatcher.dispatch({
-          principal: request.authenticatedOwner,
-          operation: operationReference(published),
-          input: request.input,
-          trace: traceFor(undefined),
-        }),
+        dispatcher.answerOwnerConfirmation(
+          {
+            principal: request.authenticatedOwner,
+            operation: operationReference(published),
+            input: request.input,
+            trace: traceFor(undefined),
+          },
+          request.answering,
+        ),
       );
       if (dispatched.kind === 'invocation-rejected') {
         return { kind: 'rejected', code: dispatched.code };

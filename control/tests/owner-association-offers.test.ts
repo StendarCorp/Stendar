@@ -58,6 +58,11 @@ const ownerView = [
   { operationId: 'books.list', requiredScopes: ['books:read'] },
 ];
 
+const ownerReads = [
+  { operationId: 'approvals.read', requiredScopes: ['action:read'] },
+  { operationId: 'books.balances', requiredScopes: ['books:read'] },
+];
+
 const ownerDecisions: readonly OwnerDecisionOperation[] = [
   { operationId: 'action.clear-hold', requiredScopes: ['action:read'], ownerConfirms: 'always' },
   { operationId: 'emergency.resume', requiredScopes: ['audit:read'], ownerConfirms: 'always' },
@@ -163,6 +168,7 @@ const preview = (
       credentialId,
       expiresAt,
       ownerViewOperations: ownerView,
+      ownerReadOperations: ownerReads,
       ownerDecisionOperations: ownerDecisions,
     }),
   );
@@ -188,6 +194,7 @@ const offer = (
       termsDigest: input.termsDigest,
       confirmation: 'same-computer',
       ownerViewOperations: ownerView,
+      ownerReadOperations: ownerReads,
       ownerDecisionOperations: ownerDecisions,
     }),
   );
@@ -220,6 +227,7 @@ const accept = (
       offerId: input.offerId,
       termsDigest: input.termsDigest,
       ownerViewOperations: input.operations ?? ownerView,
+      ownerReadOperations: ownerReads,
       ownerDecisionOperations: input.decisions ?? ownerDecisions,
     }),
   );
@@ -769,51 +777,58 @@ describe('owner association offers', () => {
     });
   });
 
-  it('still reads an offer whose terms were written before owner decisions were listed, and ends it when the agent accepts, since the owner never saw those decisions', async () => {
-    await withOffers(async (harness) => {
-      await seedCredential(harness, 'cred-agent');
-      const previewed = await preview(harness, 'cred-agent');
-      if (previewed.kind !== 'previewed') throw new Error('expected terms');
-      if (previewed.terms.revision !== 2) throw new Error('expected current terms');
-      const { ownerDecisions: _shown, ...earlier } = previewed.terms;
-      const firstTerms = { ...earlier, revision: 1 };
-      const stored = await harness.write((context) =>
-        insertAssociationOffer(context, {
-          access: harness.access,
-          principalId: enrolledHuman,
-          credentialKind: 'agent-credential',
-          credentialRef: 'cred-agent',
-          offerAccess: 'unrestricted',
-          expiresAt: firstTerms.expiresAt,
-          termsJson: canonicalJsonStringify(firstTerms),
-          termsDigest: canonicalJsonSha256(firstTerms),
-          confirmation: 'same-computer',
-          ownerAuthorityEpoch: firstTerms.ownerAuthorityEpoch,
-          createdAt: iso(financialStart),
-          offerExpiresAt: iso(financialStart + 10 * minute),
-          decisionOperationId: 'identity.owner.association.offer.create',
-          decisionInputDigest: canonicalJsonSha256({ credentialId: 'cred-agent' }),
-        }),
-      );
-      expect(
-        await harness.write((context) =>
-          readOwnerAssociationOffer(context, {
+  it.each([1, 2] as const)(
+    'still reads an offer whose terms were written at revision %i, before everything a link opens was listed, and ends it when the agent accepts, since the owner never saw the rest',
+    async (revision) => {
+      await withOffers(async (harness) => {
+        await seedCredential(harness, 'cred-agent');
+        const previewed = await preview(harness, 'cred-agent');
+        if (previewed.kind !== 'previewed') throw new Error('expected terms');
+        if (previewed.terms.revision !== 3) throw new Error('expected current terms');
+        const { ownerDecisions, ownerReads: _reads, ...earlier } = previewed.terms;
+        const firstTerms =
+          revision === 1 ? { ...earlier, revision } : { ...earlier, revision, ownerDecisions };
+        const stored = await harness.write((context) =>
+          insertAssociationOffer(context, {
             access: harness.access,
-            grant: grantFor('identity.owner.association.offer.read'),
-            now,
-            offerId: stored.id,
+            principalId: enrolledHuman,
+            credentialKind: 'agent-credential',
+            credentialRef: 'cred-agent',
+            offerAccess: 'unrestricted',
+            expiresAt: firstTerms.expiresAt,
+            termsJson: canonicalJsonStringify(firstTerms),
+            termsDigest: canonicalJsonSha256(firstTerms),
+            confirmation: 'same-computer',
+            ownerAuthorityEpoch: firstTerms.ownerAuthorityEpoch,
+            createdAt: iso(financialStart),
+            offerExpiresAt: iso(financialStart + 10 * minute),
+            decisionOperationId: 'identity.owner.association.offer.create',
+            decisionInputDigest: canonicalJsonSha256({ credentialId: 'cred-agent' }),
           }),
-        ),
-      ).toMatchObject({ kind: 'found', offer: { terms: firstTerms, state: 'pending' } });
-      expect(
-        await accept(harness, { offerId: stored.id, termsDigest: canonicalJsonSha256(firstTerms) }),
-      ).toEqual({ kind: 'refused', reason: 'terms-changed' });
-      expect(await offerState(harness, stored.id)).toBe('void');
-      expect(
-        await harness.query('SELECT id FROM stendar_identity_credential_associations'),
-      ).toEqual([]);
-    });
-  });
+        );
+        expect(
+          await harness.write((context) =>
+            readOwnerAssociationOffer(context, {
+              access: harness.access,
+              grant: grantFor('identity.owner.association.offer.read'),
+              now,
+              offerId: stored.id,
+            }),
+          ),
+        ).toMatchObject({ kind: 'found', offer: { terms: firstTerms, state: 'pending' } });
+        expect(
+          await accept(harness, {
+            offerId: stored.id,
+            termsDigest: canonicalJsonSha256(firstTerms),
+          }),
+        ).toEqual({ kind: 'refused', reason: 'terms-changed' });
+        expect(await offerState(harness, stored.id)).toBe('void');
+        expect(
+          await harness.query('SELECT id FROM stendar_identity_credential_associations'),
+        ).toEqual([]);
+      });
+    },
+  );
 
   it('refuses an offer without a fresh login, for changed terms, for an automation credential, a past expiry, a second pending offer or an associated credential', async () => {
     await withOffers(async (harness) => {
@@ -981,6 +996,7 @@ describe('owner association offers', () => {
       operationId: 'authority.approval-settings.set',
       inputJson: JSON.stringify({ note: 'x'.repeat(15_000) }),
       inputDigest: 'd'.repeat(64),
+      judgedFactJson: '{"kind":"read","value":{"kind":"set"}}',
       createdAt: iso(financialStart + Math.floor(index / 3) * 1000),
       expiresAt: iso(financialStart + 10 * minute),
       state: 'pending' as const,

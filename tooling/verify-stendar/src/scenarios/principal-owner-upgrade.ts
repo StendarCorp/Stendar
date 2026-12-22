@@ -7,7 +7,10 @@ import { PROPOSAL_REAL_INSTANT_PERSISTENCE_DEFINITIONS } from '@stendar/control/
 import { OWNER_PERSISTENCE_DEFINITIONS } from '@stendar/control/identity/owner/assembly';
 import { ASSOCIATION_OFFER_PERSISTENCE_DEFINITIONS } from '@stendar/control/identity/owner/association-offers';
 import { CREDENTIAL_ASSOCIATION_PERSISTENCE_DEFINITIONS } from '@stendar/control/identity/owner/credential-associations';
-import { OWNER_CONFIRMATION_PERSISTENCE_DEFINITIONS } from '@stendar/control/identity/owner/confirmations';
+import {
+  OWNER_CONFIRMATION_JUDGED_FACT_DEFINITIONS,
+  OWNER_CONFIRMATION_PERSISTENCE_DEFINITIONS,
+} from '@stendar/control/identity/owner/confirmations';
 import { RESTART_HOLD_SETTER_ASSOCIATION_PERSISTENCE_DEFINITIONS } from '@stendar/control/actions/assembly';
 import {
   AGENT_CARD_APPROVALS_SETTER_ASSOCIATION_PERSISTENCE_DEFINITIONS,
@@ -102,9 +105,12 @@ const ownerAndLaterUnits = [
   ...PROPOSAL_REAL_INSTANT_PERSISTENCE_DEFINITIONS,
   ...OWNER_CONFIRMATION_PERSISTENCE_DEFINITIONS,
   ...setterAssociationUnits,
+  ...OWNER_CONFIRMATION_JUDGED_FACT_DEFINITIONS,
 ] as const;
 
 const ownerSchemaObjects = [
+  ['TRIGGER', 'stendar_identity_owner_confirmations_judged_fact_kept'],
+  ['TRIGGER', 'stendar_identity_owner_confirmations_judged_on_insert'],
   ['INDEX', 'stendar_identity_owner_confirmations_one_waiting'],
   ['INDEX', 'stendar_identity_owner_confirmations_owner_order'],
   ['TRIGGER', 'stendar_identity_owner_confirmations_kept'],

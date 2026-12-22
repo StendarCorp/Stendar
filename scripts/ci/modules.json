@@ -192,7 +192,9 @@
         "control/tests/identity-operations.test.ts",
         "control/tests/identity-sessions.test.ts",
         "control/tests/owner-association-offers.test.ts",
+        "control/tests/owner-answers-in-the-changing-write.test.ts",
         "control/tests/owner-decisions-through-association.test.ts",
+        "control/tests/owner-standing.test.ts",
         "control/tests/owner-credential-associations.test.ts",
         "control/tests/support/enrolled-passphrase.ts"
       ],

@@ -12,6 +12,7 @@ import {
 import { ASSOCIATION_OFFER_PERSISTENCE_DEFINITIONS } from '@stendar/control/identity/owner/association-offers';
 import {
   OWNER_CONFIRMATION_LIFETIME_MILLISECONDS,
+  OWNER_CONFIRMATION_JUDGED_FACT_DEFINITIONS,
   OWNER_CONFIRMATION_PERSISTENCE_DEFINITIONS,
   readOwnerConfirmation,
   requestOwnerConfirmation,
@@ -153,6 +154,7 @@ const withLinks = (run: (harness: FinancialHarness) => Promise<void>) =>
         ...CREDENTIAL_ASSOCIATION_PERSISTENCE_DEFINITIONS,
         ...ASSOCIATION_OFFER_PERSISTENCE_DEFINITIONS,
         ...OWNER_CONFIRMATION_PERSISTENCE_DEFINITIONS,
+        ...OWNER_CONFIRMATION_JUDGED_FACT_DEFINITIONS,
       ]) {
         harness.access.execute(context, definition.createStatement);
       }
@@ -372,6 +374,7 @@ describe('asks a linked credential makes of the owner', () => {
             operationId: 'authority.emergency.resume',
             inputJson: '{}',
             inputDigest,
+            judgedFactJson: '{"kind":"read","value":[]}',
             now: { milliseconds, recordedAt: iso(milliseconds) },
           }),
         );

@@ -38,6 +38,7 @@ import {
   noExpiryPrompt,
   sameComputerDisclosure,
 } from './association-offer-terms.js';
+import { integrationExitCodes } from './execute.js';
 import { pagedTerms } from './paged-terms.js';
 import {
   confirmationPhrase,
@@ -513,6 +514,26 @@ const inputRows = (inputJson: string): readonly TermsText[] => {
   );
 };
 
+const valueRows = (value: unknown): readonly TermsText[] => {
+  if (Array.isArray(value)) {
+    return value.length === 0
+      ? [literal('  (none)')]
+      : value.map((item) => joined(literal('  '), escaped(JSON.stringify(item))));
+  }
+  const fields = record(value);
+  return fields === undefined
+    ? [joined(literal('  '), escaped(JSON.stringify(value)))]
+    : Object.entries(fields).map(([name, item]) =>
+        joined(literal('  '), token(name), literal(': '), escaped(JSON.stringify(item))),
+      );
+};
+
+const factRows = (judgedFactJson: string): readonly TermsText[] => {
+  const judged = record(JSON.parse(judgedFactJson));
+  if (judged?.kind === 'read') return valueRows(judged.value);
+  return [literal("  The current value couldn't be read.")];
+};
+
 const askRows = (ask: OwnerConfirmationView): readonly TermsText[] => [
   literal('A linked credential asks you to confirm'),
   joined(literal('Operation: '), token(ask.operationId)),
@@ -521,6 +542,8 @@ const askRows = (ask: OwnerConfirmationView): readonly TermsText[] => [
   joined(literal('The ask ends at: '), escaped(ask.expiresAt)),
   literal('It runs exactly this input as your own decision:'),
   ...inputRows(ask.inputJson),
+  literal('It was judged on this state, and it runs only if the state is still the same:'),
+  ...factRows(ask.judgedFactJson),
   literal('Nothing changes unless you confirm.'),
 ];
 
@@ -580,10 +603,35 @@ const confirmWaitingAsk = (
         phrase: confirmationPhrase,
       });
     }
-    return yield* simple(runtime, connection, ownerConfirmationConfirmContract, {
-      confirmationId: ask.confirmationId,
-      inputDigest: ask.inputDigest,
-    });
+    const answered = yield* changeState(
+      connection,
+      succeededOrReported,
+      ownerConfirmationConfirmContract.operationId,
+      { confirmationId: ask.confirmationId, inputDigest: ask.inputDigest },
+    );
+    if (record(answered) === undefined || containsSecretField(answered)) return malformed(runtime);
+    output(runtime, answered);
+    const parsed = ownerConfirmationConfirmContract.output.safeParse(answered);
+    if (!parsed.success) return contractExitCode(ownerConfirmationConfirmContract, answered);
+    const result = parsed.data;
+    if (result.kind === 'not-applied') {
+      if (result.invocation.kind === 'failed') {
+        runtime.afterOutput(
+          'The ask closed, but whether the change was made is unknown. Check its current state before asking again.\n',
+        );
+        return integrationExitCodes.outcomeUnknown;
+      }
+      runtime.afterOutput(
+        'Nothing changed: the change itself was refused. The linked credential has to ask again.\n',
+      );
+      return integrationExitCodes.rejection;
+    }
+    if (result.kind === 'rejected' && result.reason === 'state-changed') {
+      runtime.afterOutput(
+        'Nothing changed: what the ask was judged on has changed since it was made, so the ask ended. The linked credential has to ask again.\n',
+      );
+    }
+    return contractExitCode(ownerConfirmationConfirmContract, answered);
   });
 
 export const runOwnerAssociationsCommand = (

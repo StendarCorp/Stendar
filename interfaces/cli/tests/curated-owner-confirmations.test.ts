@@ -11,6 +11,7 @@ import {
   registerOwnerAssociationsCommands,
 } from '../src/integration/curated-owner-associations.js';
 import { markerGate } from '../src/integration/login-passphrase.js';
+import { matching } from '../../../tests/matchers.js';
 import { checkWith, failingAt, outcomeUnknownCases, told } from './outcome-unknown.js';
 
 const confirmationId = `oco_${'a'.repeat(32)}`;
@@ -28,6 +29,7 @@ const waitingAsk = {
     scope: { kind: 'global' },
   }),
   inputDigest,
+  judgedFactJson: JSON.stringify({ kind: 'read', value: ['emr_1'] }),
   credentialId,
   agentId: 'agent-1',
   associationId: `cra_${'e'.repeat(32)}`,
@@ -196,6 +198,50 @@ describe('stendar owner confirmations confirm', () => {
     ]);
     expect(JSON.parse(result.stdout.trim())).toEqual(confirmed);
   });
+
+  it.each([
+    ['ran the change', confirmed, 0, null],
+    [
+      'closed the ask but the change itself was refused',
+      {
+        kind: 'not-applied',
+        confirmation: confirmed.confirmation,
+        invocation: { kind: 'refused', code: 'version_conflict' },
+      },
+      2,
+      'Nothing changed: the change itself was refused.',
+    ],
+    [
+      "closed the ask but can't tell whether the change was made",
+      { kind: 'not-applied', confirmation: confirmed.confirmation, invocation: { kind: 'failed' } },
+      6,
+      'whether the change was made is unknown',
+    ],
+    [
+      'closed the ask because what it was judged on changed',
+      { kind: 'rejected', reason: 'state-changed' },
+      2,
+      'what the ask was judged on has changed since it was made',
+    ],
+  ] as const)(
+    'tells the owner when the answer %s, and exits with the code for that outcome',
+    async (_outcome, answer, exitCode, told) => {
+      const { client } = world({
+        'identity.owner.confirmations.list': listed,
+        'identity.owner.confirmation.confirm': answer,
+      });
+
+      const result = await run(['confirm', '--confirmation', confirmationId], client, 'yes\r');
+
+      expect(result.exitCode).toBe(exitCode);
+      expect(JSON.parse(result.stdout.trim())).toEqual(
+        exitCode === 0 ? answer : { requestId: matching.any(String), result: answer },
+      );
+      const after = result.stderr.slice(result.stderr.lastIndexOf(prompt));
+      if (told === null) expect(after).not.toContain('Nothing changed');
+      else expect(after).toContain(told);
+    },
+  );
 
   it('sends no confirmation when anything but yes is typed or the terminal input ends, and says the ask still waits', async () => {
     for (const typed of ['no\r', undefined]) {

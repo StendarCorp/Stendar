@@ -250,28 +250,55 @@ const resolveGlobalApprovalValidity = (
   };
 };
 
-export type GovernedApprovalValidity = ApprovalValidity | { readonly kind: 'invalid-key' };
+export type GovernedApprovalValidity =
+  | {
+      readonly kind: 'governed';
+      readonly follows: 'own-setting' | 'installation-wide';
+      readonly validity: ApprovalValidity;
+    }
+  | { readonly kind: 'invalid-key' };
+
+const governed = (
+  resolved: ResolvedApprovalValidity,
+  follows: GovernedApprovalValidity & { readonly kind: 'governed' } extends infer G
+    ? G extends { readonly follows: infer F }
+      ? F
+      : never
+    : never,
+): GovernedApprovalValidity => ({ kind: 'governed', follows, validity: resolved.validity });
 
 export const approvalValidityGovernedBy = (
   context: TransactionContext,
   input: { readonly access: ApprovalSettingsPersistenceAccess; readonly settingKey: string },
 ): GovernedApprovalValidity => {
   if (input.settingKey === 'global') {
-    return resolveGlobalApprovalValidity(context, { access: input.access }).validity;
+    return governed(
+      resolveGlobalApprovalValidity(context, { access: input.access }),
+      'own-setting',
+    );
   }
   const parsed = ApprovalSettingKeySchema.safeParse(input.settingKey);
   if (!parsed.success) return { kind: 'invalid-key' };
-  return resolveApprovalValidity(context, {
+  const resolved = resolveApprovalValidity(context, {
     access: input.access,
     effectType: input.settingKey.slice(effectTypeKeyPrefix.length),
     override: null,
-  }).validity;
+  });
+  return governed(
+    resolved,
+    resolved.source === 'effect_type' ? 'own-setting' : 'installation-wide',
+  );
 };
 
-export const approvalValidityOrder = rankOrder<GovernedApprovalValidity>((validity) => {
-  if (validity.kind === 'invalid-key') return Number.NaN;
-  return validity.kind === 'no_expiry' ? Number.POSITIVE_INFINITY : validity.milliseconds;
-});
+const validityRank = rankOrder<ApprovalValidity>((validity) =>
+  validity.kind === 'no_expiry' ? Number.POSITIVE_INFINITY : validity.milliseconds,
+);
+
+export const approvalValidityOrder: Order<GovernedApprovalValidity> = (before, after) => {
+  if (before.kind !== 'governed' || after.kind !== 'governed') return 'unknown';
+  if (before.follows !== after.follows) return 'unknown';
+  return validityRank(before.validity, after.validity);
+};
 
 export const cardApprovalCapOrder: Order<CardApprovalCapSetting> = (before, after) => {
   const capOf = (setting: CardApprovalCapSetting): CardApprovalCap =>

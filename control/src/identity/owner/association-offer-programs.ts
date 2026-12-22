@@ -46,8 +46,9 @@ import {
   readCredentialAssociation,
   readLiveCredentialAssociation,
 } from './credential-associations.js';
+import { openAt } from './standing.js';
 
-export const ASSOCIATION_OFFER_TERMS_REVISION = 2;
+export const ASSOCIATION_OFFER_TERMS_REVISION = 3;
 
 type AppendAudit = (context: TransactionContext, record: AuditRecordInput) => void;
 
@@ -74,8 +75,16 @@ export const UnrestrictedAssociationTermsSchema = z.discriminatedUnion('revision
   z.object({ revision: z.literal(1), ...termsFields }).strict(),
   z
     .object({
+      revision: z.literal(2),
+      ...termsFields,
+      ownerDecisions: z.array(OwnerDecisionTermSchema).max(128),
+    })
+    .strict(),
+  z
+    .object({
       revision: z.literal(ASSOCIATION_OFFER_TERMS_REVISION),
       ...termsFields,
+      ownerReads: z.array(z.string().min(1).max(128)).max(128),
       ownerDecisions: z.array(OwnerDecisionTermSchema).max(128),
     })
     .strict(),
@@ -120,7 +129,7 @@ const authorityEpochOf = (
 };
 
 const credentialEnded = (credential: AssociatedCredential, now: TrustedNow): boolean =>
-  credential.revoked || millisecondsOf(credential.expiresAt) <= now.milliseconds;
+  credential.revoked || !openAt(credential.expiresAt, now.milliseconds);
 
 const compareOperationIds = (left: string, right: string): number =>
   left < right ? -1 : left > right ? 1 : 0;
@@ -131,6 +140,7 @@ const termsOf = (input: {
   readonly credential: AssociatedCredential;
   readonly expiresAt: string | null;
   readonly ownerViewOperations: readonly OwnerViewOperation[];
+  readonly ownerReadOperations: readonly OwnerViewOperation[];
   readonly ownerDecisionOperations: readonly OwnerDecisionOperation[];
 }): UnrestrictedAssociationTerms => {
   const credentialScopes = [...new Set(input.credential.scopes)].sort();
@@ -147,6 +157,10 @@ const termsOf = (input: {
     access: 'unrestricted',
     expiresAt: input.expiresAt,
     ownerView: input.ownerViewOperations
+      .filter(reached)
+      .map((operation) => operation.operationId)
+      .sort(),
+    ownerReads: input.ownerReadOperations
       .filter(reached)
       .map((operation) => operation.operationId)
       .sort(),
@@ -179,6 +193,7 @@ const proposeTerms = (
     readonly credentialId: string;
     readonly expiresAt: string | null;
     readonly ownerViewOperations: readonly OwnerViewOperation[];
+    readonly ownerReadOperations: readonly OwnerViewOperation[];
     readonly ownerDecisionOperations: readonly OwnerDecisionOperation[];
   },
 ): Proposed => {
@@ -210,13 +225,14 @@ const proposeTerms = (
     credential,
     expiresAt,
     ownerViewOperations: input.ownerViewOperations,
+    ownerReadOperations: input.ownerReadOperations,
     ownerDecisionOperations: input.ownerDecisionOperations,
   });
   return { kind: 'proposed', ownerId, credential, terms, termsDigest: canonicalJsonSha256(terms) };
 };
 
 const offerExpired = (offer: AssociationOffer, now: TrustedNow): boolean =>
-  millisecondsOf(offer.offerExpiresAt) <= now.milliseconds;
+  !openAt(offer.offerExpiresAt, now.milliseconds);
 
 const end = (
   context: TransactionContext,
@@ -256,6 +272,7 @@ export const previewAssociationOffer = (
     readonly credentialId: string;
     readonly expiresAt: string | null;
     readonly ownerViewOperations: readonly OwnerViewOperation[];
+    readonly ownerReadOperations: readonly OwnerViewOperation[];
     readonly ownerDecisionOperations: readonly OwnerDecisionOperation[];
   },
 ):
@@ -283,6 +300,7 @@ export const createAssociationOffer = (
     readonly termsDigest: string;
     readonly confirmation: AssociationOfferConfirmation;
     readonly ownerViewOperations: readonly OwnerViewOperation[];
+    readonly ownerReadOperations: readonly OwnerViewOperation[];
     readonly ownerDecisionOperations: readonly OwnerDecisionOperation[];
   },
 ):
@@ -417,7 +435,7 @@ export const listOwnerAssociationOffers = (
     access: input.access,
     principalId: String(ownerId),
     ...(input.credentialId === undefined ? {} : { credentialRef: input.credentialId }),
-    waitingAt: new Date(input.now.milliseconds).toISOString(),
+    nowMilliseconds: input.now.milliseconds,
     after: input.after,
     limit: ASSOCIATION_OFFER_LIST_MAXIMUM + 1,
   });
@@ -506,6 +524,7 @@ export const acceptOfferForCredential = (
     readonly offerId: string;
     readonly termsDigest: string;
     readonly ownerViewOperations: readonly OwnerViewOperation[];
+    readonly ownerReadOperations: readonly OwnerViewOperation[];
     readonly ownerDecisionOperations: readonly OwnerDecisionOperation[];
   },
 ):
@@ -535,8 +554,7 @@ export const acceptOfferForCredential = (
     });
     return association === null ||
       association.revokedAt !== null ||
-      (association.expiresAt !== null &&
-        millisecondsOf(association.expiresAt) <= input.now.milliseconds)
+      !openAt(association.expiresAt, input.now.milliseconds)
       ? { kind: 'refused', reason: 'association-ended' }
       : {
           kind: 'accepted',
@@ -581,7 +599,7 @@ export const acceptOfferForCredential = (
   ) {
     return voidOffer('void', 'credential-ended');
   }
-  if (offer.expiresAt !== null && millisecondsOf(offer.expiresAt) <= input.now.milliseconds) {
+  if (!openAt(offer.expiresAt, input.now.milliseconds)) {
     return voidOffer('void', 'expired');
   }
   const current = termsOf({
@@ -590,6 +608,7 @@ export const acceptOfferForCredential = (
     credential,
     expiresAt: offer.expiresAt,
     ownerViewOperations: input.ownerViewOperations,
+    ownerReadOperations: input.ownerReadOperations,
     ownerDecisionOperations: input.ownerDecisionOperations,
   });
   if (canonicalJsonSha256(current) !== offer.termsDigest) {

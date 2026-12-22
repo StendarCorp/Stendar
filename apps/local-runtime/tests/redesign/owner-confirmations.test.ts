@@ -125,6 +125,26 @@ const activeStops = async (daemon: DaemonEndpoints, owner: Human) => {
   return Array.isArray(restrictions) ? restrictions.length : -1;
 };
 
+const offerLink = async (daemon: DaemonEndpoints, owner: Human, agent: LinkedAgent) => {
+  const expiresAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
+  const previewed = outputOf(
+    await owned(daemon, owner, 'identity.owner.association.offer.preview', {
+      credentialId: agent.credentialId,
+      expiresAt,
+    }),
+  );
+  const termsDigest = textField(previewed, 'termsDigest');
+  const offered = outputOf(
+    await owned(daemon, owner, 'identity.owner.association.offer.create', {
+      credentialId: agent.credentialId,
+      expiresAt,
+      termsDigest,
+      confirmation: 'same-computer',
+    }),
+  );
+  return { offerId: textField(recordOf(offered?.offer), 'offerId'), termsDigest };
+};
+
 const linkUnrestricted = async (daemon: DaemonEndpoints, owner: Human, agent: LinkedAgent) => {
   const expiresAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
   const previewed = outputOf(
@@ -253,7 +273,7 @@ describe('owner confirmations for a linked credential', () => {
     await daemon.stop();
   }, 180_000);
 
-  it("asks the owner when a linked credential turns on card approvals for its own credential, and turns on another eligible agent's card approvals itself, attributed to its link", async () => {
+  it('asks the owner when a linked credential turns on card approvals for any credential, linked or not, and turns them on as the owner only once confirmed', async () => {
     const layout = temporaryLayout();
     const daemon = await startInProcessDaemon({ layout });
     const owner = await authenticateHuman(daemon, 'global');
@@ -286,51 +306,36 @@ describe('owner confirmations for a linked credential', () => {
         expectedVersion: versionOf(credentialId),
       });
 
-    expect(outputOf(await turnOn(other.credentialId))).toMatchObject({
-      kind: 'set',
-      credentialId: other.credentialId,
-      setting: { approvals: { kind: 'on' } },
-    });
-    expect(confirmationRows(layout)).toEqual([]);
-    const association = associationOf(layout, linked.credentialId);
-    expect(
-      readRows(
-        layout,
-        'SELECT set_by_human_id, set_through_association_id FROM stendar_authority_agent_card_approvals WHERE credential_id = ?',
-        other.credentialId,
-      ),
-    ).toEqual([{ set_by_human_id: owner.humanId, set_through_association_id: association }]);
-
-    const before = versionOf(linked.credentialId);
-    const confirmationId = waitingConfirmation(await turnOn(linked.credentialId));
-    expect(versionOf(linked.credentialId)).toBe(before);
-    expect(confirmationRows(layout)).toEqual([
-      { id: confirmationId, operation_id: 'authority.agent-card-approvals.set', state: 'pending' },
-    ]);
-    const listed = outputOf(await owned(daemon, owner, 'identity.owner.confirmations.list', {}));
-    const inputDigest = textField(
-      (listed?.confirmations as readonly unknown[] | undefined)?.[0],
-      'inputDigest',
-    );
-    expect(
-      outputOf(
-        await owned(daemon, owner, 'identity.owner.confirmation.confirm', {
-          confirmationId,
-          inputDigest,
-        }),
-      ),
-    ).toMatchObject({ kind: 'confirmed', invocation: { kind: 'succeeded', resultKind: 'set' } });
-    expect(
-      readRows(
-        layout,
-        'SELECT state, set_through_association_id FROM stendar_authority_agent_card_approvals WHERE credential_id = ?',
-        linked.credentialId,
-      ),
-    ).toEqual([{ state: 'on', set_through_association_id: null }]);
+    for (const target of [other, linked]) {
+      const before = versionOf(target.credentialId);
+      const confirmationId = waitingConfirmation(await turnOn(target.credentialId));
+      expect(versionOf(target.credentialId)).toBe(before);
+      const listed = outputOf(
+        await owned(daemon, owner, 'identity.owner.confirmations.list', { confirmationId }),
+      );
+      const ask = (listed?.confirmations as readonly unknown[] | undefined)?.[0];
+      expect(
+        outputOf(
+          await owned(daemon, owner, 'identity.owner.confirmation.confirm', {
+            confirmationId,
+            inputDigest: textField(ask, 'inputDigest'),
+          }),
+        ),
+      ).toMatchObject({ kind: 'confirmed', invocation: { kind: 'succeeded', resultKind: 'set' } });
+      expect(
+        readRows(
+          layout,
+          'SELECT state, set_by_human_id, set_through_association_id FROM stendar_authority_agent_card_approvals WHERE credential_id = ?',
+          target.credentialId,
+        ),
+      ).toEqual([
+        { state: 'on', set_by_human_id: owner.humanId, set_through_association_id: null },
+      ]);
+    }
     await daemon.stop();
   }, 180_000);
 
-  it("shows the owner, in the offer, each owner decision the credential's scopes reach and which ones still ask the owner, and none for a credential without those scopes", async () => {
+  it("shows the owner, in the offer, each read and owner decision the credential's scopes reach and which decisions still ask the owner, and none for a credential without those scopes", async () => {
     const layout = temporaryLayout();
     const daemon = await startInProcessDaemon({ layout });
     const owner = await authenticateHuman(daemon, 'global');
@@ -354,7 +359,13 @@ describe('owner confirmations for a linked credential', () => {
       );
 
     expect(await termsFor(deciding.credentialId)).toMatchObject({
-      revision: 2,
+      revision: 3,
+      ownerReads: [
+        'action.restart-hold.read',
+        'authority.agent-card-approvals.list',
+        'authority.approval-settings.read',
+        'authority.card-approval-cap.read',
+      ],
       ownerDecisions: [
         { operationId: 'action.restart-hold.clear', ownerConfirms: 'always' },
         {
@@ -376,7 +387,10 @@ describe('owner confirmations for a linked credential', () => {
         },
       ],
     });
-    expect(await termsFor(reading.credentialId)).toMatchObject({ ownerDecisions: [] });
+    expect(await termsFor(reading.credentialId)).toMatchObject({
+      ownerReads: [],
+      ownerDecisions: [],
+    });
     await daemon.stop();
   }, 180_000);
 
@@ -417,6 +431,64 @@ describe('owner confirmations for a linked credential', () => {
       confirmations: [],
       nextAfter: null,
     });
+    await daemon.stop();
+  }, 180_000);
+});
+
+describe('an ask to resume while the stops change', () => {
+  const ownerEmergency = (
+    daemon: DaemonEndpoints,
+    owner: Human,
+    operationId: string,
+    label: string,
+  ) => {
+    const { input, envelope } = emergencyRequest(label);
+    return invokeOperation(
+      daemon,
+      owner.privateKey,
+      owner.session,
+      operationId,
+      input,
+      label,
+      envelope,
+    );
+  };
+
+  it('changes nothing when a newer stop was recorded while the ask waited, and tells the owner a new request is needed', async () => {
+    const layout = temporaryLayout();
+    const daemon = await startInProcessDaemon({ layout });
+    const owner = await authenticateHuman(daemon, 'global');
+    const agent = await issueAgent(daemon, owner, 'linked-credential', [
+      'emergency:request-resume',
+    ]);
+    await linkUnrestricted(daemon, owner, agent);
+    await stopEverything(daemon, owner);
+    const confirmationId = waitingConfirmation(await askToResume(daemon, agent, 'asked-early'));
+
+    expect(
+      await ownerEmergency(daemon, owner, 'authority.emergency.resume', 'owner-resume'),
+    ).toMatchObject({ output: { kind: 'resumed' } });
+    expect(
+      await ownerEmergency(daemon, owner, 'authority.emergency.stop', 'owner-stop-again'),
+    ).toMatchObject({ output: { kind: 'stopped' } });
+    expect(await activeStops(daemon, owner)).toBe(1);
+
+    const listed = outputOf(
+      await owned(daemon, owner, 'identity.owner.confirmations.list', { confirmationId }),
+    );
+    const inputDigest = textField(
+      (listed?.confirmations as readonly unknown[] | undefined)?.[0],
+      'inputDigest',
+    );
+    const answered = outputOf(
+      await owned(daemon, owner, 'identity.owner.confirmation.confirm', {
+        confirmationId,
+        inputDigest,
+      }),
+    );
+
+    expect(await activeStops(daemon, owner)).toBe(1);
+    expect(answered).toMatchObject({ kind: 'rejected', reason: 'state-changed' });
     await daemon.stop();
   }, 180_000);
 });
@@ -544,9 +616,24 @@ const decisionCases: Readonly<
     setterTable: 'stendar_authority_card_approval_cap',
   },
   'authority.agent-card-approvals.set': {
+    prepare: async ({ daemon, owner, layout, other }) => {
+      await owned(daemon, owner, 'authority.agent-card-approvals.set', {
+        credentialId: other.credentialId,
+        approvals: {
+          kind: 'on',
+          cap: { kind: 'bounded', amount: '10' },
+          duration: { kind: 'no_end' },
+        },
+        expectedVersion: cardVersion(layout, other.credentialId),
+      });
+    },
     input: ({ layout, other }) => ({
       credentialId: other.credentialId,
-      approvals: { kind: 'on', cap: { kind: 'none' }, duration: { kind: 'no_end' } },
+      approvals: {
+        kind: 'on',
+        cap: { kind: 'bounded', amount: '5' },
+        duration: { kind: 'no_end' },
+      },
       expectedVersion: cardVersion(layout, other.credentialId),
     }),
     asks: false,
@@ -556,7 +643,7 @@ const decisionCases: Readonly<
   'authority.emergency.self-stop.enable': {
     prepare: async ({ daemon, owner, layout, other }) => {
       const principalId = principalOf(layout, other.credentialId);
-      await owned(daemon, owner, 'authority.emergency.self-stop.disable', {
+      await owned(daemon, owner, 'authority.emergency.self-stop.enable', {
         principalKind: 'agent',
         principalId,
         expectedVersion: selfStopVersion(layout, principalId),
@@ -934,7 +1021,6 @@ interface Model {
 }
 
 const members: readonly Member[] = ['a', 'b', 'limited', 'unlinked'];
-const linkedMembers: readonly Member[] = ['a', 'b', 'limited'];
 const judgedEffectTypes = ['trade', 'any_other_effect_type', 'custody'] as const;
 const defaultValidityMilliseconds = 900_000;
 const cardEnds = [
@@ -1003,16 +1089,26 @@ const cardAtMost = (after: CardApprovals, before: CardApprovals) =>
     agentCapRank(after.cap) <= agentCapRank(before.cap) &&
     endRank(after.endsAt) <= endRank(before.endsAt));
 
-const linkedAtMost = (after: Model, before: Model) =>
+const noneAbove = (after: Model, before: Model) =>
   capRank(after.cap) <= capRank(before.cap) &&
   judgedEffectTypes.every(
     (effectType) => effectiveValidity(after, effectType) <= effectiveValidity(before, effectType),
   ) &&
-  linkedMembers.every(
+  members.every(
     (member) =>
       cardAtMost(after.cards[member], before.cards[member]) &&
       (!after.selfStops[member] || before.selfStops[member]),
   );
+
+const movesBetweenOwnAndInherited = (decision: Decision, before: Model, after: Model) =>
+  decision.kind === 'setting' &&
+  decision.settingKey !== 'global' &&
+  decision.settingKey in before.settings !== decision.settingKey in after.settings;
+
+const asksOwner = (decision: Decision, before: Model, intended: Model) =>
+  decision.kind === 'restart-hold' ||
+  !noneAbove(intended, before) ||
+  movesBetweenOwnAndInherited(decision, before, intended);
 
 const applied = (model: Model, decision: Decision): Model => {
   switch (decision.kind) {
@@ -1217,21 +1313,48 @@ const startSequenceSetting = async (): Promise<SequenceSetting> => {
 };
 
 describe('decisions by several linked credentials, with no answer from the owner', () => {
-  it('never leave a linked credential able to do more than before: a widening asks and changes nothing, anything else is decided directly', async () => {
+  it('never leave any credential, linked or not, able to do more than the owner set: a widening asks and changes nothing, anything else is decided directly, and a link made later changes none of that', async () => {
+    const linkStep = fc.constantFrom({ kind: 'offer' as const }, { kind: 'accept' as const });
     await fc.assert(
       fc.asyncProperty(
-        fc.array(fc.tuple(fc.constantFrom<Actor>('a', 'b'), decisionArbitrary), {
-          minLength: 1,
-          maxLength: 8,
-        }),
+        fc.array(
+          fc.oneof(
+            { weight: 4, arbitrary: fc.tuple(fc.constantFrom<Actor>('a', 'b'), decisionArbitrary) },
+            { weight: 1, arbitrary: linkStep },
+          ),
+          { minLength: 1, maxLength: 10 },
+        ),
         async (steps) => {
           const setting = await startSequenceSetting();
           try {
             const initial = observed(setting);
             let before = initial;
-            for (const [index, [actor, decision]] of steps.entries()) {
+            let offer: { readonly offerId: string; readonly termsDigest: string } | null = null;
+            let unlinkedLinked = false;
+            for (const [index, step] of steps.entries()) {
+              if (!Array.isArray(step)) {
+                if (step.kind === 'offer' && offer === null && !unlinkedLinked) {
+                  offer = await offerLink(
+                    setting.daemon,
+                    setting.owner,
+                    setting.credentials.unlinked,
+                  );
+                } else if (step.kind === 'accept' && offer !== null) {
+                  const accepted = await invokeSecret(
+                    setting.daemon,
+                    setting.credentials.unlinked.credentialSecret,
+                    'identity.owner.association.offer.accept',
+                    offer,
+                  );
+                  unlinkedLinked = outputOf(accepted)?.kind === 'accepted';
+                  offer = null;
+                }
+                expect(observed(setting), `${String(index)} ${step.kind}`).toEqual(before);
+                continue;
+              }
+              const [actor, decision] = step;
               const intended = applied(before, decision);
-              const asks = decision.kind === 'restart-hold' || !linkedAtMost(intended, before);
+              const asks = asksOwner(decision, before, intended);
               const [operationId, input] = decisionRequest(setting, decision);
               const answered = await invokeSecret(
                 setting.daemon,
@@ -1239,20 +1362,20 @@ describe('decisions by several linked credentials, with no answer from the owner
                 operationId,
                 input,
               );
-              const step = `${String(index)} ${actor} ${JSON.stringify(decision)}`;
+              const label = `${String(index)} ${actor} ${JSON.stringify(decision)}`;
               const after = observed(setting);
               if (asks) {
                 waitingConfirmation(answered);
-                expect(after, step).toEqual(before);
+                expect(after, label).toEqual(before);
               } else {
-                expect(recordOf(answered)?.kind, `${step} ${JSON.stringify(answered)}`).toBe(
+                expect(recordOf(answered)?.kind, `${label} ${JSON.stringify(answered)}`).toBe(
                   'normalized-result',
                 );
-                expect(after, step).toEqual(intended);
+                expect(after, label).toEqual(intended);
               }
               before = after;
             }
-            expect(linkedAtMost(before, initial)).toBe(true);
+            expect(noneAbove(before, initial)).toBe(true);
           } finally {
             await setting.daemon.stop();
           }
@@ -1261,4 +1384,305 @@ describe('decisions by several linked credentials, with no answer from the owner
       { numRuns: 20 },
     );
   }, 900_000);
+});
+
+const ownerEmergencyRequest = (
+  daemon: DaemonEndpoints,
+  owner: Human,
+  operationId: 'authority.emergency.stop' | 'authority.emergency.resume',
+  label: string,
+) => {
+  const { input, envelope } = emergencyRequest(label);
+  return invokeOperation(
+    daemon,
+    owner.privateKey,
+    owner.session,
+    operationId,
+    input,
+    label,
+    envelope,
+  );
+};
+
+const emergencyGranted = new WeakSet<DaemonEndpoints>();
+
+const confirmAsk = async (setting: DecisionSetting, confirmationId: string) => {
+  const listed = outputOf(
+    await owned(setting.daemon, setting.owner, 'identity.owner.confirmations.list', {
+      confirmationId,
+    }),
+  );
+  const inputDigest = textField(
+    (listed?.confirmations as readonly unknown[] | undefined)?.[0],
+    'inputDigest',
+  );
+  return outputOf(
+    await owned(setting.daemon, setting.owner, 'identity.owner.confirmation.confirm', {
+      confirmationId,
+      inputDigest,
+    }),
+  );
+};
+
+const askState = (layout: CompositionLayout, confirmationId: string) =>
+  readRows(
+    layout,
+    'SELECT state, ended_because FROM stendar_identity_owner_confirmations WHERE id = ?',
+    confirmationId,
+  )[0];
+
+const askedDecisionCases: Readonly<
+  Record<
+    string,
+    {
+      readonly prepare: (setting: DecisionSetting, label: string) => Promise<void>;
+      readonly ask: (setting: DecisionSetting, label: string) => Promise<unknown>;
+      readonly move: (setting: DecisionSetting, label: string) => Promise<void>;
+      readonly state: (setting: DecisionSetting) => Promise<unknown>;
+    }
+  >
+> = {
+  'action.restart-hold.clear': {
+    prepare: async ({ daemon, owner, layout }) => {
+      await owned(daemon, owner, 'action.restart-hold.set', {
+        expectedVersion: holdVersion(layout),
+      });
+    },
+    ask: (setting) =>
+      asAgent(
+        setting,
+        'action.restart-hold.clear',
+        { expectedVersion: holdVersion(setting.layout) },
+        '',
+      ),
+    move: async ({ daemon, owner, layout }) => {
+      await owned(daemon, owner, 'action.restart-hold.clear', {
+        expectedVersion: holdVersion(layout),
+      });
+      await owned(daemon, owner, 'action.restart-hold.set', {
+        expectedVersion: holdVersion(layout),
+      });
+    },
+    state: async ({ layout }) =>
+      readRows(layout, 'SELECT * FROM stendar_actions_restart_hold WHERE singleton = 1'),
+  },
+  'authority.emergency.resume': {
+    prepare: async ({ daemon, owner }, label) => {
+      if (!emergencyGranted.has(daemon)) {
+        emergencyGranted.add(daemon);
+        await stopEverything(daemon, owner);
+        return;
+      }
+      if ((await activeStops(daemon, owner)) > 0) return;
+      expect(
+        await ownerEmergencyRequest(daemon, owner, 'authority.emergency.stop', `${label}-stop`),
+      ).toMatchObject({ output: { kind: 'stopped' } });
+    },
+    ask: (setting, label) => askToResume(setting.daemon, setting.linked, `${label}-ask`),
+    move: async ({ daemon, owner }, label) => {
+      await ownerEmergencyRequest(daemon, owner, 'authority.emergency.resume', `${label}-resume`);
+      await ownerEmergencyRequest(daemon, owner, 'authority.emergency.stop', `${label}-stop-again`);
+    },
+    state: async ({ daemon, owner }) => activeStops(daemon, owner),
+  },
+  'authority.approval-settings.set': {
+    prepare: async ({ daemon, owner, layout }) => {
+      await owned(daemon, owner, 'authority.approval-settings.set', {
+        settingKey: 'global',
+        value: { kind: 'milliseconds', milliseconds: 60_000 },
+        expectedVersion: settingVersion(layout, 'global'),
+      });
+    },
+    ask: (setting) =>
+      asAgent(
+        setting,
+        'authority.approval-settings.set',
+        {
+          settingKey: 'global',
+          value: { kind: 'milliseconds', milliseconds: 120_000 },
+          expectedVersion: settingVersion(setting.layout, 'global'),
+        },
+        '',
+      ),
+    move: async ({ daemon, owner, layout }) => {
+      await owned(daemon, owner, 'authority.approval-settings.set', {
+        settingKey: 'global',
+        value: { kind: 'milliseconds', milliseconds: 30_000 },
+        expectedVersion: settingVersion(layout, 'global'),
+      });
+    },
+    state: async ({ layout }) =>
+      readRows(
+        layout,
+        "SELECT * FROM stendar_authority_approval_settings WHERE setting_key = 'global'",
+      ),
+  },
+  'authority.card-approval-cap.set': {
+    prepare: async ({ daemon, owner, layout }) => {
+      await owned(daemon, owner, 'authority.card-approval-cap.set', {
+        cap: { kind: 'bounded', amount: '100' },
+        expectedVersion: capVersion(layout),
+      });
+    },
+    ask: (setting) =>
+      asAgent(
+        setting,
+        'authority.card-approval-cap.set',
+        { cap: { kind: 'bounded', amount: '200' }, expectedVersion: capVersion(setting.layout) },
+        '',
+      ),
+    move: async ({ daemon, owner, layout }) => {
+      await owned(daemon, owner, 'authority.card-approval-cap.set', {
+        cap: { kind: 'bounded', amount: '150' },
+        expectedVersion: capVersion(layout),
+      });
+    },
+    state: async ({ layout }) =>
+      readRows(layout, 'SELECT * FROM stendar_authority_card_approval_cap WHERE singleton = 1'),
+  },
+  'authority.agent-card-approvals.set': {
+    prepare: async ({ daemon, owner, layout, other }) => {
+      await owned(daemon, owner, 'authority.agent-card-approvals.set', {
+        credentialId: other.credentialId,
+        approvals: {
+          kind: 'on',
+          cap: { kind: 'bounded', amount: '10' },
+          duration: { kind: 'no_end' },
+        },
+        expectedVersion: cardVersion(layout, other.credentialId),
+      });
+    },
+    ask: (setting) =>
+      asAgent(
+        setting,
+        'authority.agent-card-approvals.set',
+        {
+          credentialId: setting.other.credentialId,
+          approvals: {
+            kind: 'on',
+            cap: { kind: 'bounded', amount: '20' },
+            duration: { kind: 'no_end' },
+          },
+          expectedVersion: cardVersion(setting.layout, setting.other.credentialId),
+        },
+        '',
+      ),
+    move: async ({ daemon, owner, layout, other }) => {
+      await owned(daemon, owner, 'authority.agent-card-approvals.set', {
+        credentialId: other.credentialId,
+        approvals: {
+          kind: 'on',
+          cap: { kind: 'bounded', amount: '5' },
+          duration: { kind: 'no_end' },
+        },
+        expectedVersion: cardVersion(layout, other.credentialId),
+      });
+    },
+    state: async ({ layout, other }) =>
+      readRows(
+        layout,
+        'SELECT * FROM stendar_authority_agent_card_approvals WHERE credential_id = ?',
+        other.credentialId,
+      ),
+  },
+  'authority.emergency.self-stop.enable': {
+    prepare: async ({ daemon, owner, layout, other }) => {
+      const principalId = principalOf(layout, other.credentialId);
+      const enabled = readRows(
+        layout,
+        "SELECT enabled FROM stendar_authority_self_stop_settings WHERE principal_kind = 'agent' AND principal_id = ?",
+        principalId,
+      )[0]?.enabled;
+      if (enabled === 0) return;
+      await owned(daemon, owner, 'authority.emergency.self-stop.disable', {
+        principalKind: 'agent',
+        principalId,
+        expectedVersion: selfStopVersion(layout, principalId),
+      });
+    },
+    ask: (setting) => {
+      const principalId = principalOf(setting.layout, setting.other.credentialId);
+      return asAgent(
+        setting,
+        'authority.emergency.self-stop.enable',
+        {
+          principalKind: 'agent',
+          principalId,
+          expectedVersion: selfStopVersion(setting.layout, principalId),
+        },
+        '',
+      );
+    },
+    move: async ({ daemon, owner, layout, other }) => {
+      const principalId = principalOf(layout, other.credentialId);
+      await owned(daemon, owner, 'authority.emergency.self-stop.enable', {
+        principalKind: 'agent',
+        principalId,
+        expectedVersion: selfStopVersion(layout, principalId),
+      });
+    },
+    state: async ({ layout, other }) =>
+      readRows(
+        layout,
+        "SELECT * FROM stendar_authority_self_stop_settings WHERE principal_kind = 'agent' AND principal_id = ?",
+        principalOf(layout, other.credentialId),
+      ),
+  },
+};
+
+describe("the owner's answer to every ask, checked against the fact the ask was judged on", () => {
+  it('runs an asked decision only while that fact is unchanged, and otherwise closes the ask as changed and changes nothing; two answers at once run it once', async () => {
+    expect([...ownerDecisionOperationIds()].sort()).toEqual(Object.keys(askedDecisionCases).sort());
+    let round = 0;
+    for (const [operationId, decision] of Object.entries(askedDecisionCases)) {
+      const setting = await startDecisionSetting();
+      for (const moved of [true, false]) {
+        round += 1;
+        const label = `judged-${String(round)}`;
+        await decision.prepare(setting, label);
+        const asked = await decision.ask(setting, label);
+        const confirmationId = waitingConfirmation(asked);
+        if (moved) await decision.move(setting, label);
+        const before = await decision.state(setting);
+        const answers = await Promise.all([
+          confirmAsk(setting, confirmationId),
+          confirmAsk(setting, confirmationId),
+        ]);
+        const after = await decision.state(setting);
+        if (moved) {
+          expect(answers, operationId).toContainEqual(
+            matching.objectContaining({ kind: 'rejected', reason: 'state-changed' }),
+          );
+          expect(askState(setting.layout, confirmationId), operationId).toEqual({
+            state: 'withdrawn',
+            ended_because: 'state-changed',
+          });
+          expect(after, operationId).toEqual(before);
+        } else {
+          expect(
+            answers.filter((answer) => answer?.kind === 'confirmed'),
+            operationId,
+          ).toEqual([
+            matching.objectContaining({
+              invocation: matching.objectContaining({ kind: 'succeeded' }),
+            }),
+          ]);
+          expect(askState(setting.layout, confirmationId)?.state, operationId).toBe('confirmed');
+          expect(after, operationId).not.toEqual(before);
+        }
+        expect(
+          answers.filter((answer) => answer?.kind === 'rejected'),
+          operationId,
+        ).toEqual(
+          moved
+            ? [
+                matching.objectContaining({ reason: 'state-changed' }),
+                matching.objectContaining({ reason: matching.any(String) }),
+              ]
+            : [matching.objectContaining({ reason: 'not-pending' })],
+        );
+      }
+      await setting.daemon.stop();
+    }
+  }, 600_000);
 });

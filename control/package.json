@@ -98,6 +98,14 @@
       "types": "./dist/identity/owner/confirmations.d.ts",
       "import": "./dist/identity/owner/confirmations.js"
     },
+    "./identity/owner/link-inventory": {
+      "types": "./dist/identity/owner/link-inventory.d.ts",
+      "import": "./dist/identity/owner/link-inventory.js"
+    },
+    "./identity/owner/standing": {
+      "types": "./dist/identity/owner/standing.d.ts",
+      "import": "./dist/identity/owner/standing.js"
+    },
     "./identity/owner/credential-association-programs": {
       "types": "./dist/identity/owner/credential-association-programs.d.ts",
       "import": "./dist/identity/owner/credential-association-programs.js"
