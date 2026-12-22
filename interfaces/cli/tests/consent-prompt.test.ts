@@ -721,6 +721,49 @@ describe('askConsent and askProtectedLine read the terminal size fresh when they
     expect(outcome).toBe('terminal-too-small');
   });
 
+  it('declines a yes after a window-change signal that brought no size change, though the prompt before it saw a resize', async () => {
+    vi.useFakeTimers({ toFake: ['performance'] });
+    const stdin = new PromptedTerminal(['first', 'yes']);
+    const stderr = new TerminalOutput(standard, (output, chunk) => {
+      if (isAnswerEcho(chunk) || chunk === '\n') return;
+      if (chunk.includes('Type first: ')) output.resize({ rows: 30, columns: 80 });
+      process.emit('SIGWINCH', 'SIGWINCH');
+      stdin.answerPrompt();
+    });
+
+    const outcome = await Effect.runPromise(
+      askConsent({ stderr, input: terminalOf(stdin) }, () =>
+        oneScreen([
+          phraseStep({ shown: literal('Type first: '), phrase: 'first' }),
+          phraseStep({ shown: literal('Type yes: '), phrase: 'yes' }),
+        ]),
+      ),
+    );
+
+    expect({ outcome, shown: stderr.text }).toEqual({
+      outcome: 'terminal-too-small',
+      shown: 'Type first: first\nType yes: yes\n',
+    });
+  });
+
+  it('refuses a choice after a window-change signal that brought no size change, though the choice before it saw a resize', async () => {
+    vi.useFakeTimers({ toFake: ['performance'] });
+    const stdin = new PromptedTerminal(['global', 'global']);
+    let prompts = 0;
+    const stderr = new TerminalOutput(standard, (output, chunk) => {
+      if (chunk !== choicePrompt) return;
+      prompts += 1;
+      if (prompts === 1) output.resize({ rows: 30, columns: 80 });
+      process.emit('SIGWINCH', 'SIGWINCH');
+      stdin.answerPrompt();
+    });
+
+    const first = await protectedChoice(stdin, stderr);
+    const second = await protectedChoice(stdin, stderr);
+
+    expect([typedText(first), typedText(second)]).toEqual(['global', choiceRefusals.tooSmall]);
+  });
+
   it('refuses a choice when the terminal shrank with no signal and the cached size is stale', async () => {
     const stdin = new PromptedTerminal(['global']);
     const stderr = new NodeTerminalOutput(standard, (output) => {
