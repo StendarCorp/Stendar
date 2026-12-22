@@ -45,7 +45,7 @@ export class Secret {
   revealBytes<A>(use: (bytes: Uint8Array) => Promise<A>): Promise<A>;
   revealBytes<A>(use: (bytes: Uint8Array) => A): A;
   revealBytes(use: (bytes: Uint8Array) => unknown): unknown {
-    const copy = this.#held().slice();
+    const copy = Uint8Array.from(this.#held());
     const wipeCopy = (): void => {
       copy.fill(0);
     };
