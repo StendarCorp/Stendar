@@ -111,6 +111,7 @@ afterEach(async () => {
   vi.useRealTimers();
   await turns();
   vi.restoreAllMocks();
+  process.setUncaughtExceptionCaptureCallback(null);
   for (const signal of signals) {
     const kept = before.get(signal) ?? [];
     for (const listener of process.listeners(signal)) {
@@ -232,16 +233,9 @@ describe.each(drains)('when stdout drains $kind', (drain) => {
       const rethrown = new Promise<void>((resolve) => {
         settleRethrown = resolve;
       });
-      const { nextTick } = process;
-      vi.spyOn(process, 'nextTick').mockImplementation((callback, ...args: unknown[]) => {
-        nextTick(() => {
-          try {
-            Reflect.apply(callback, undefined, args);
-          } catch (cause) {
-            thrown.push(cause);
-            settleRethrown();
-          }
-        });
+      process.setUncaughtExceptionCaptureCallback((cause) => {
+        thrown.push(cause);
+        settleRethrown();
       });
       const stopped: string[] = [];
       const cleaning = holdTermination((signal) => {
