@@ -11,7 +11,9 @@ import {
   clockUncertaintyReport,
   readTrustedTime,
   type ClockUncertaintyReport,
+  type TrustedTimeObservation,
 } from '../../lifecycle/index.js';
+import { readTrustedTimeOnContext } from '../../lifecycle/assembly.js';
 import {
   runtimeInstanceId,
   type ProductDatabaseResource,
@@ -815,14 +817,16 @@ const createHumanSessions = (input: {
     }
     return count;
   };
-  const readClock = () =>
-    Effect.gen(function* () {
-      const observation = yield* readTrustedTime(input.clock);
-      if (observation.status !== 'trusted') {
-        return { kind: 'uncertain' as const, clock: clockUncertaintyReport(observation) };
-      }
-      return { kind: 'trusted' as const, now: observation.wallClockMilliseconds };
-    });
+  const sessionClock = (observation: TrustedTimeObservation) =>
+    observation.status === 'trusted'
+      ? { kind: 'trusted' as const, now: observation.wallClockMilliseconds }
+      : { kind: 'uncertain' as const, clock: clockUncertaintyReport(observation) };
+  const readClock = () => Effect.map(readTrustedTime(input.clock), sessionClock);
+  const readClockInTransaction = (context: TransactionContext) =>
+    Effect.map(
+      readTrustedTimeOnContext(context, { clock: input.clock, access: input.access }),
+      sessionClock,
+    );
   const readLifetime = (context: TransactionContext) => {
     const row = input.access.queryRows(
       context,
@@ -883,12 +887,12 @@ const createHumanSessions = (input: {
     const refusedBy = (cause: Cause.Cause<unknown>): boolean =>
       refusal.current !== undefined && Cause.squash(cause) === rollback;
     return Effect.gen(function* () {
-      const clock = yield* readClock();
       const exit = yield* Effect.exit(
         Effect.onExit(
           input.resource.write((context) =>
             Effect.gen(function* () {
               transactionContext = context;
+              const clock = yield* readClockInTransaction(context);
               yield* Effect.sync(() => {
                 state.reservations.set(context, pending);
                 if (clock.kind !== 'trusted') {

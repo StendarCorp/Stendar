@@ -11,9 +11,11 @@ import {
   recordedInstant,
   trustedWallClockMilliseconds,
 } from '../src/lifecycle/index.js';
+import { readTrustedTimeOnContext } from '../src/lifecycle/assembly.js';
 import {
   ResourceUnavailable,
   monotonicEpoch,
+  type TransactionContext,
   type TrustedClockResource,
 } from '../src/resources/index.js';
 
@@ -532,6 +534,27 @@ describe('lifecycle trusted time', () => {
       readTrustedTime(clockReading(() => Effect.die(defect))),
     );
     expect(Exit.isFailure(exit) && Cause.squash(exit.cause)).toBe(defect);
+  });
+
+  it('observes the clock once for each transaction, however often the transaction reads it', async () => {
+    let wallClockMilliseconds = 1_000;
+    const clock = {
+      monotonicEpoch: () => Effect.succeed(monotonicEpoch('one-reading')),
+      monotonicNow: () => Effect.sync(() => wallClockMilliseconds),
+      wallClockNow: () => Effect.sync(() => (wallClockMilliseconds += 1)),
+    };
+    const read = async (context: TransactionContext) =>
+      recordedInstant(
+        await Effect.runPromise(
+          readTrustedTimeOnContext(context, { clock, access: { queryRows: () => [] } }),
+        ),
+      );
+    const first = {} as TransactionContext;
+    const second = {} as TransactionContext;
+
+    expect(await read(first)).toBe('1970-01-01T00:00:01.001Z');
+    expect(await read(first)).toBe('1970-01-01T00:00:01.001Z');
+    expect(await read(second)).toBe('1970-01-01T00:00:01.002Z');
   });
 
   it('asserts or guards an observed checkpoint only inside the lifecycle owner', () => {

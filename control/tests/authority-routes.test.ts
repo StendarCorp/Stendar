@@ -62,6 +62,7 @@ import {
   readHumanWorkspaceAuditView,
   type HumanWorkspaceAuditView,
 } from './support/audit-chain.js';
+import { withClockCheckpoint } from '../../tests/fixtures/clock-checkpoint-access.js';
 
 const directories: string[] = [];
 const secret = 'abcdefghijklmno';
@@ -116,6 +117,7 @@ const removeGlobal = (expectedRevision: number): RouteMutation => ({
 });
 
 interface AuthorityContext {
+  readonly advanceClock: (milliseconds: number) => void;
   readonly databasePath: string;
   readonly resource: SqliteTestDatabase;
   readonly owner: ReturnType<typeof createAuthorityOwner>;
@@ -149,7 +151,7 @@ const withAuthority = async <A>(
   const directory = mkdtempSync(join(tmpdir(), 'stendar-authority-'));
   directories.push(directory);
   const databasePath = join(directory, 'product.sqlite');
-  const wallClockMilliseconds = start;
+  let wallClockMilliseconds = start;
   const clock: TrustedClockResource = {
     monotonicEpoch: () => Effect.succeed(monotonicEpoch('authority-test-epoch')),
     monotonicNow: () => Effect.succeed(wallClockMilliseconds),
@@ -179,12 +181,12 @@ const withAuthority = async <A>(
     Effect.scoped(
       Effect.gen(function* () {
         const resource = yield* openSqliteTestDatabase(databasePath, 2_000);
-        const access: AuthorityPersistenceAccess = {
+        const access: AuthorityPersistenceAccess = withClockCheckpoint(clock, {
           queryRows: (context, sql, parameters) =>
             resource.readTransaction(context).queryRows(sql, parameters),
           execute: (context, sql, parameters) =>
             resource.writeTransaction(context).execute(sql, parameters),
-        };
+        });
         const admission = yield* acquireAuthenticationAdmissionController();
         yield* resource.write((context) =>
           Effect.sync(() => {
@@ -366,6 +368,9 @@ const withAuthority = async <A>(
         };
         return yield* Effect.promise(() =>
           run({
+            advanceClock: (milliseconds) => {
+              wallClockMilliseconds += milliseconds;
+            },
             databasePath,
             resource,
             owner,
@@ -826,6 +831,35 @@ describe('authority grants and routes', () => {
           ],
         });
       }
+    });
+  });
+
+  it('records a route change that waited for the database at the time of its own transaction, and refuses it once its challenge expired', async () => {
+    await withAuthority(async ({ advanceClock, auditView, prepare, resource }) => {
+      const runAfterWaiting = async (mutation: RouteMutation, milliseconds: number) => {
+        const { run } = await prepare(mutation);
+        const { waiting } = await Effect.runPromise(
+          resource.write(() =>
+            Effect.sync(() => {
+              const waiting = Effect.runPromise(run());
+              advanceClock(milliseconds);
+              return { waiting };
+            }),
+          ),
+        );
+        return waiting;
+      };
+
+      expect(await runAfterWaiting(replaceGlobal(null), 5_000)).toMatchObject({
+        kind: 'replaced',
+      });
+      expect(
+        (await auditView('default')).chain.map(({ recordedAt }) => Date.parse(recordedAt)),
+      ).toEqual([start + 5_000, start + 5_000]);
+      expect(await runAfterWaiting(removeGlobal(1), 10 * 60_000)).toEqual({
+        kind: 'challenge-refused',
+        reason: 'expired',
+      });
     });
   });
 

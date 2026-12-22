@@ -65,6 +65,7 @@ import {
   type SqliteProductDatabaseResource,
 } from '../../src/adapters/sqlite-product-database.js';
 import { commitEnrolledPassphrase } from '../../../../control/tests/support/enrolled-passphrase.js';
+import { withClockCheckpoint } from '../../../../tests/fixtures/clock-checkpoint-access.js';
 
 const directories: string[] = [];
 const secret = 'abcdefghijklmno';
@@ -218,7 +219,7 @@ const withRecovery = async <A>(
         const resource = yield* openSqliteProductDatabase({ databasePath, busyTimeoutMs: 2_000 });
         if (resource.kind !== 'healthy') throw new Error('expected healthy database');
         const admission = yield* acquireAuthenticationAdmissionController();
-        const access = {
+        const access = withClockCheckpoint(clock, {
           queryRows: (
             context: Parameters<typeof commitEnrollmentHuman>[0],
             sql: string,
@@ -229,7 +230,7 @@ const withRecovery = async <A>(
             sql: string,
             parameters?: readonly unknown[],
           ) => resource.writeTransaction(context).execute(sql, parameters),
-        };
+        });
         yield* resource.write((context) =>
           Effect.sync(() => {
             for (const definition of [
@@ -1306,6 +1307,42 @@ describe('recovery-code sets', () => {
         remainingCodeCount: 7,
       });
     });
+  });
+
+  it('stamps the receipt and the audit record with the time at which a recovery settled, after the new passphrase was derived', async () => {
+    let whileDeriving = (): void => undefined;
+    await withRecovery(
+      async ({ owner, sessions, setClock, query }) => {
+        const { replaced } = await replaceSet({ owner, sessions }, 0, 'settled-create');
+        const [code] = compactCodes(replaced.codes);
+        if (code === undefined) throw new Error('expected a code');
+        const versions = { credentialVersion: 1, revocationVersion: 0 };
+        const { request } = await recoveryRequest(owner, code, 'settled-later', versions);
+        whileDeriving = () => {
+          setClock(start + 7_000);
+        };
+
+        const recovered = await Effect.runPromise(owner.recoverAuthenticator(request));
+
+        const settledAt = new Date(start + 7_000).toISOString();
+        expect(recovered).toMatchObject({ kind: 'recovered', recordedAt: settledAt });
+        expect(
+          await query('SELECT recorded_at FROM stendar_audit_records WHERE event_type = ?', [
+            'identity.authenticator.recovered',
+          ]),
+        ).toEqual([{ recorded_at: settledAt }]);
+        expect(await query('SELECT recorded_at FROM stendar_identity_recovery_receipts')).toEqual([
+          { recorded_at: settledAt },
+        ]);
+      },
+      {
+        derive: ({ normalizedSecret, salt }) =>
+          Effect.sync(() => {
+            whileDeriving();
+            return hashVerifier(normalizedSecret, salt);
+          }),
+      },
+    );
   });
 
   it('limits the eleventh redemption attempt in a rolling hour', async () => {

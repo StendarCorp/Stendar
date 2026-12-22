@@ -1159,13 +1159,12 @@ describe('a paired phone decides nothing without a bound, confirmed assertion', 
 });
 
 describe('consuming a paired phone challenge', () => {
-  const consumeAt = (harness: Harness, challengeId: string, recordedAt: string) =>
+  const consumeAt = (harness: Harness, challengeId: string, usedAt: string) =>
     harness.financial.write((context) =>
       consumePairedPhoneChallenge(context, {
         access: harness.financial.access,
         challengeId,
-        nowMilliseconds: Date.parse(recordedAt),
-        recordedAt,
+        usedAt,
       }),
     );
 
@@ -1645,6 +1644,32 @@ describe('the clock a paired phone approval needs', () => {
     expect(result.recorded).toMatchObject([
       { recorded_at: new Date(result.decidedAt).toISOString() },
     ]);
+  });
+
+  it('gives a challenge begun during uncertainty its whole lifetime, and stores the end it answers', async () => {
+    const result = await withHarness(async (harness) => {
+      await harness.settings(approveUpTo('1000'));
+      const action = await harness.propose('uncertain-challenge-lifetime');
+      const uncertainSince = harness.financial.readings.wallClockMilliseconds;
+      await harness.financial.execute(
+        'UPDATE stendar_lifecycle_trusted_time_checkpoints SET status = ?, last_trusted_wall_clock_milliseconds = ? WHERE singleton = 1',
+        ['clock_uncertain', financialStart + 86_400_000],
+      );
+      harness.financial.readings.wallClockMilliseconds += 180_000;
+      harness.financial.readings.monotonicMilliseconds += 180_000;
+      const challenge = await openDecision(harness, { action, outcome: 'reject' });
+      const [stored] = await harness.financial.query(
+        'SELECT issued_at, expires_at FROM stendar_authority_paired_phone_challenges WHERE challenge_id = ?',
+        [challenge.challengeId],
+      );
+      return { challenge, stored, uncertainSince };
+    });
+
+    expect(result.stored).toEqual({
+      issued_at: new Date(result.uncertainSince).toISOString(),
+      expires_at: result.challenge.expiresAt,
+    });
+    expect(Date.parse(result.challenge.expiresAt) - result.uncertainSince).toBe(120_000);
   });
 
   it('rejects a proposal whose plan ends while the clock stays uncertain', async () => {

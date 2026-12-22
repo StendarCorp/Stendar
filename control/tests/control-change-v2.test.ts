@@ -81,6 +81,7 @@ import {
   ownerGrant,
 } from './support/owner-decision.js';
 import { settledClock } from '../../tests/fixtures/settled-clock.js';
+import { withClockCheckpoint } from '../../tests/fixtures/clock-checkpoint-access.js';
 
 const directories: string[] = [];
 const secret = 'abcdefghijklmno';
@@ -171,12 +172,12 @@ const withDatabase = async <A>(run: (harness: Harness) => Promise<A>): Promise<A
     Effect.scoped(
       Effect.gen(function* () {
         const resource = yield* openSqliteTestDatabase(databasePath, 2_000);
-        const access: AuthorityPersistenceAccess = {
+        const access: AuthorityPersistenceAccess = withClockCheckpoint(clock, {
           queryRows: (context, sql, parameters) =>
             resource.readTransaction(context).queryRows(sql, parameters),
           execute: (context, sql, parameters) =>
             resource.writeTransaction(context).execute(sql, parameters),
-        };
+        });
         const execute: Harness['execute'] = (sql, parameters) =>
           Effect.runPromise(
             resource.write((context) =>
