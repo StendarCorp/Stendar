@@ -1438,7 +1438,9 @@ const unstoppedSetupDaemon = (
       return `Setup finished, but the daemon it started, process ${pid}, still ran ${String(stop.waitMilliseconds / 1000)} seconds after SIGTERM, ${serviceNotTurnedOn}. Wait for process ${pid} to exit, or stop it with sudo kill ${pid}, then ${setupAgain}.`;
     }
     case 'unsettled':
-      return `Setup finished, but it could not confirm that the daemon it started exited (${detailsOf(found.unsettled)}), ${serviceNotTurnedOn}. ${stopServiceAccountDaemon}${found.unsettled.some(({ what }) => what === 'record') ? ', move the run record aside' : ''}, then ${setupAgain}.`;
+      return found.unsettled.some(({ what }) => what === 'record')
+        ? `Setup finished, but it could not confirm that the daemon it started exited (${detailsOf(found.unsettled)}), ${serviceNotTurnedOn}. ${stopServiceAccountDaemon}, move the run record aside, then ${setupAgain}.`
+        : undefined;
     case 'start-lock-unavailable':
       return `Setup finished, but it could not take the daemon start lock ${composedDaemonStartLockPath(stateDirectory)} to stop the daemon it started (${found.detail}), ${serviceNotTurnedOn}. ${stopServiceAccountDaemon}, repair or remove the lock file, then ${setupAgain}.`;
     case 'unavailable':
@@ -1565,17 +1567,29 @@ const setupUnderSystemLock = (input: {
       const passphrase = captured;
       if (passphrase === undefined) return run.finish();
       return yield* Effect.gen(function* () {
+        const { bootIdentity, processStartTime } = hostFactsOf(runtime);
         const stop = {
           place: systemPlace(host),
           waitMilliseconds: runtime.setupDaemonExitWaitMs ?? daemonExitWaitMs,
-          dependencies: { observeListener: observeSystemListener(host) },
+          dependencies: {
+            bootIdentity,
+            readStartTimeTicks: processStartTime,
+            observeListener: observeSystemListener(host),
+          },
         };
-        const stopRefusal = setupDaemonStopRefusal(stop, yield* stopRecordedDaemon(stop));
+        const setupDaemon = yield* stopRecordedDaemon(stop);
+        const stopRefusal = setupDaemonStopRefusal(stop, setupDaemon);
         if (stopRefusal !== undefined) {
           run.beforeFailure();
           runtime.stderr.write(`${stopRefusal}\n`);
           runtime.setExitCode(integrationExitCodes.protocolError);
           return integrationExitCodes.protocolError;
+        }
+        const leftBehind = stopOutcomeOf(setupDaemon);
+        if (leftBehind.kind === 'unsettled') {
+          warnOn(runtime)(
+            `Setup could not confirm that the daemon it started exited: ${detailsOf(leftBehind.unsettled)}. It turns on the service anyway.`,
+          );
         }
         giveServiceItsFiles(host, accounts);
         yield* localWork('Enabling the Stendar service', () =>

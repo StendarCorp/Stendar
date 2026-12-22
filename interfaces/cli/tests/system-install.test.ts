@@ -1573,6 +1573,7 @@ const systemSetupRuntime = (
   system: FakeSystem,
   spawnSetupDaemon?: SpawnDaemon,
   setupDaemonExitWaitMs?: number,
+  processStartTime: HostFacts['processStartTime'] = readProcessStartTime,
 ) => {
   let stderr = '';
   let stdout = '';
@@ -1594,7 +1595,7 @@ const systemSetupRuntime = (
     platform: 'linux',
     stdinIsTTY: false,
     setExitCode: () => undefined,
-    host: facts(),
+    host: facts(undefined, processStartTime),
     systemHost: system.host,
     ...(spawnSetupDaemon === undefined ? {} : { spawnSetupDaemon }),
     ...(setupDaemonExitWaitMs === undefined ? {} : { setupDaemonExitWaitMs }),
@@ -1633,6 +1634,7 @@ const setUpSystem = (
     readonly recordRun?: (stateDirectory: string) => void;
     readonly exitWaitMs?: number;
     readonly codesNotShown?: boolean;
+    readonly processStartTime?: HostFacts['processStartTime'];
   } = {},
 ) => {
   const recordRun =
@@ -1651,6 +1653,7 @@ const setUpSystem = (
     system,
     () => Effect.succeed(startCollectingStartupFailure(daemon.child)),
     options.exitWaitMs,
+    options.processStartTime,
   );
   const finished = Effect.runPromise(
     executeSystemSetup(
@@ -1770,6 +1773,25 @@ describe('sudo stendar setup --system once the setup ceremony finishes', () => {
     expect(setup.stderr()).toContain(
       `stop it with sudo kill ${String(daemon.pid)}, then run sudo stendar setup --system again`,
     );
+  });
+
+  it('names the process, keeps it on record, and still enables and starts the service, when setup cannot tell whether the daemon it started exited', async () => {
+    const system = installedSystem();
+    const daemon = await setupDaemonChild('clearInterval(keepAlive);');
+
+    const setup = setUpSystem(system, daemon, { processStartTime: () => undefined });
+
+    expect(await setup.finished).toBe(integrationExitCodes.success);
+    expect(serviceTurnedOn(system)).toEqual([
+      'systemctl enable stendar.service',
+      'systemctl start stendar.service',
+    ]);
+    expect(setup.stderr()).toContain('Setup could not confirm that the daemon it started exited');
+    expect(setup.stderr()).toContain(String(daemon.pid));
+    expect(readDaemonRunRecord(system.paths.stateDirectory)).toMatchObject({
+      kind: 'present',
+      record: { pid: daemon.pid, end: { kind: 'started' } },
+    });
   });
 
   it('neither enables nor starts the service and says the start lock stayed, not that the daemon could not be stopped, when the start lock cannot be released after the daemon stopped', async () => {
