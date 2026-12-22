@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { spawn, type ChildProcess } from 'node:child_process';
 import Database from 'better-sqlite3';
 import { Effect, Exit, Fiber, Scope } from 'effect';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   LIFECYCLE_CAPABILITY_ACTIVATION,
   LegacyStateLayout,
@@ -46,6 +46,7 @@ import {
 } from '../../src/adapters/sqlite-product-database.js';
 import { acquireSqliteStateDirectoryOccupancy } from '../../src/adapters/sqlite-state-occupancy.js';
 import { operationPause } from '../fixtures/redesign/operation-pause.js';
+import { readStoredRecords } from '../fixtures/redesign/stored-records.js';
 
 const temporaryDirectories: string[] = [];
 const childProcesses: ChildProcess[] = [];
@@ -199,6 +200,7 @@ const runScoped = <A>(effect: Effect.Effect<A, unknown, Scope.Scope>): Promise<A
   Effect.runPromise(Effect.scoped(effect));
 
 afterEach(async () => {
+  vi.unstubAllEnvs();
   for (const child of childProcesses.splice(0)) {
     if (child.exitCode === null && child.signalCode === null) {
       child.kill('SIGKILL');
@@ -1104,7 +1106,7 @@ describe('lifecycle activation', () => {
     ]);
   });
 
-  it('rejects a verification lineage activated as ordinary and leaves pre-existing files unchanged', async () => {
+  it('rejects a verification lineage activated as ordinary and leaves its records unchanged', async () => {
     const state = temporaryState();
     await runScoped(
       activateLifecycle({
@@ -1117,7 +1119,7 @@ describe('lifecycle activation', () => {
         exchangeLifecycle: { lineagePosture: 'verification_fixture' },
       }),
     );
-    const before = digestPreexistingArtifacts(state.stateDirectory);
+    const before = readStoredRecords(state.stateDirectory, state.productDatabasePath);
     const result = await runScoped(
       Effect.result(
         activateLifecycle({
@@ -1141,7 +1143,7 @@ describe('lifecycle activation', () => {
         expect(result.failure.stateDirectory).toBe(state.stateDirectory);
       }
     }
-    expect(digestPreexistingArtifacts(state.stateDirectory)).toEqual(before);
+    expect(readStoredRecords(state.stateDirectory, state.productDatabasePath)).toEqual(before);
     expect(readPostureRows(state.productDatabasePath)).toEqual([
       {
         singleton: 1,
@@ -1151,7 +1153,7 @@ describe('lifecycle activation', () => {
     ]);
   });
 
-  it('rejects an ordinary lineage activated as verification_fixture and leaves pre-existing files unchanged', async () => {
+  it('rejects an ordinary lineage activated as verification_fixture and leaves its records unchanged', async () => {
     const state = temporaryState();
     await runScoped(
       activateLifecycle({
@@ -1164,7 +1166,7 @@ describe('lifecycle activation', () => {
         exchangeLifecycle: { lineagePosture: 'ordinary' },
       }),
     );
-    const before = digestPreexistingArtifacts(state.stateDirectory);
+    const before = readStoredRecords(state.stateDirectory, state.productDatabasePath);
     const result = await runScoped(
       Effect.result(
         activateLifecycle({
@@ -1187,6 +1189,90 @@ describe('lifecycle activation', () => {
         expect(result.failure.recorded).toBe('ordinary');
       }
     }
+    expect(readStoredRecords(state.stateDirectory, state.productDatabasePath)).toEqual(before);
+  });
+
+  const activateAs = (
+    state: ReturnType<typeof temporaryState>,
+    lineagePosture: 'ordinary' | 'verification_fixture',
+  ) =>
+    runScoped(
+      Effect.map(
+        Effect.result(
+          activateLifecycle({
+            ...state,
+            busyTimeoutMs: 100,
+            migrationDefinitions: postureMigrationDefinitions,
+            authorizeMigrations: authorizationFor,
+            clock: clock(Date.parse('2026-09-21T00:00:00.000Z'), 1_000),
+            exchangeLifecycle: { lineagePosture },
+          }),
+        ),
+        (result) => (result._tag === 'Failure' ? result.failure : 'started'),
+      ),
+    );
+
+  it('starts on an existing database without the system temporary directory', async () => {
+    const state = temporaryState();
+    expect(await activateAs(state, 'ordinary')).toBe('started');
+    vi.stubEnv('TMPDIR', path.join(state.stateDirectory, 'missing'));
+
+    expect(await activateAs(state, 'ordinary')).toBe('started');
+  });
+
+  describe.each([
+    { stored: 'ordinary', requested: 'verification_fixture' },
+    { stored: 'verification_fixture', requested: 'ordinary' },
+  ] as const)('a stored $stored lineage started as $requested', ({ stored, requested }) => {
+    it.each([
+      {
+        condition: 'without its log index',
+        prepare: (databasePath: string) => fs.rmSync(`${databasePath}-shm`),
+      },
+      {
+        condition: 'with every record in the database file',
+        prepare: (databasePath: string) => {
+          const database = new Database(databasePath);
+          database.pragma('wal_checkpoint(TRUNCATE)');
+          database.close();
+        },
+      },
+    ])('is refused $condition and keeps its records', async ({ prepare }) => {
+      const state = temporaryState();
+      expect(await activateAs(state, stored)).toBe('started');
+      prepare(state.productDatabasePath);
+      const before = readStoredRecords(state.stateDirectory, state.productDatabasePath);
+
+      expect(await activateAs(state, requested)).toBeInstanceOf(LineagePostureMismatch);
+      expect(readStoredRecords(state.stateDirectory, state.productDatabasePath)).toEqual(before);
+      expect(await activateAs(state, stored)).toBe('started');
+    });
+
+    it('is refused with an empty database file and keeps the log beside it', async () => {
+      const state = temporaryState();
+      expect(await activateAs(state, stored)).toBe('started');
+      fs.truncateSync(state.productDatabasePath, 0);
+      const before = digestPreexistingArtifacts(state.stateDirectory);
+
+      expect(await activateAs(state, requested)).toMatchObject({
+        message: 'product database is damaged',
+      });
+      expect(digestPreexistingArtifacts(state.stateDirectory)).toEqual(before);
+    });
+  });
+
+  it('refuses a log that is a link and keeps the file it points at', async () => {
+    const state = temporaryState();
+    expect(await activateAs(state, 'ordinary')).toBe('started');
+    const logPath = `${state.productDatabasePath}-wal`;
+    const target = path.join(state.stateDirectory, 'target');
+    fs.renameSync(logPath, target);
+    fs.symlinkSync(target, logPath);
+    const before = digestPreexistingArtifacts(state.stateDirectory);
+
+    expect(await activateAs(state, 'ordinary')).toMatchObject({
+      cause: { message: `${logPath} must be a real file` },
+    });
     expect(digestPreexistingArtifacts(state.stateDirectory)).toEqual(before);
   });
 
@@ -1231,7 +1317,7 @@ describe('lifecycle activation', () => {
         mintInstanceId: () => 'm2-instance',
       }),
     );
-    const before = digestPreexistingArtifacts(state.stateDirectory);
+    const before = readStoredRecords(state.stateDirectory, state.productDatabasePath);
     const result = await runScoped(
       Effect.result(
         activateLifecycle({
@@ -1254,7 +1340,7 @@ describe('lifecycle activation', () => {
         expect(result.failure.requested).toBe('verification_fixture');
       }
     }
-    expect(digestPreexistingArtifacts(state.stateDirectory)).toEqual(before);
+    expect(readStoredRecords(state.stateDirectory, state.productDatabasePath)).toEqual(before);
     const database = new Database(state.productDatabasePath, { readonly: true });
     try {
       expect(

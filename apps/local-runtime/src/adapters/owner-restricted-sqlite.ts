@@ -66,6 +66,12 @@ export const restrictSqliteArtifacts = (databasePath: string): void => {
   }
 };
 
+export const requireOwnedSqliteArtifacts = (databasePath: string): void => {
+  for (const artifactPath of sqliteArtifactPaths(databasePath)) {
+    restrictOwnerFileIfPresent(artifactPath, false);
+  }
+};
+
 export const isSqliteLocked = (cause: unknown): boolean =>
   cause instanceof Error &&
   (('code' in cause &&

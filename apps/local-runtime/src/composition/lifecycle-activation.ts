@@ -1,5 +1,4 @@
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { Effect } from 'effect';
@@ -48,6 +47,7 @@ import {
   openSqliteProductDatabase,
   type SqliteProductDatabaseResource,
 } from '../adapters/sqlite-product-database.js';
+import { requireOwnedSqliteArtifacts } from '../adapters/owner-restricted-sqlite.js';
 import { openSqliteConnection, type SqliteConnection } from '../adapters/sqlite-connection.js';
 import { acquireSqliteStateDirectoryOccupancy } from '../adapters/sqlite-state-occupancy.js';
 import type { InstallationIdentityGenerationStore } from './installation-identity.js';
@@ -134,34 +134,23 @@ const withReadOnlyDatabase = <A>(
   databasePath: string,
   read: (database: SqliteConnection) => A,
 ): A => {
-  const snapshotDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'stendar-lineage-inspect-'));
+  requireOwnedSqliteArtifacts(databasePath);
+  const database = openSqliteConnection(databasePath, { readonly: true, fileMustExist: true });
   try {
-    const snapshotPath = path.join(snapshotDirectory, path.basename(databasePath));
-    fs.copyFileSync(databasePath, snapshotPath);
-    fs.chmodSync(snapshotPath, 0o600);
-    for (const suffix of ['-wal', '-shm', '-journal']) {
-      const companion = `${databasePath}${suffix}`;
-      if (!fs.existsSync(companion)) continue;
-      const destination = `${snapshotPath}${suffix}`;
-      fs.copyFileSync(companion, destination);
-      fs.chmodSync(destination, 0o600);
-    }
-    const database = openSqliteConnection(snapshotPath, { readonly: true, fileMustExist: true });
-    try {
-      return read(database);
-    } finally {
-      database.close();
-    }
+    return read(database);
   } finally {
-    fs.rmSync(snapshotDirectory, { recursive: true, force: true });
+    database.close();
   }
 };
+
+const hasContent = (databasePath: string): boolean =>
+  (fs.statSync(databasePath, { throwIfNoEntry: false })?.size ?? 0) > 0;
 
 const legacyLayoutDetected = (
   input: { readonly stateDirectory: string; readonly productDatabasePath: string },
   databaseIsLegacy: (databasePath: string) => boolean,
 ): boolean =>
-  (fs.existsSync(input.productDatabasePath) && databaseIsLegacy(input.productDatabasePath)) ||
+  (hasContent(input.productDatabasePath) && databaseIsLegacy(input.productDatabasePath)) ||
   fs.existsSync(path.join(input.stateDirectory, legacyAuditFileName)) ||
   fs.existsSync(path.join(input.stateDirectory, legacyRuntimeStateFileName));
 
@@ -210,7 +199,7 @@ const lineagePostureTablePresent = (
   );
 
 const inspectSqliteLineagePosture = (productDatabasePath: string): 'fresh' | LineagePosture => {
-  if (!fs.existsSync(productDatabasePath)) return 'fresh';
+  if (!hasContent(productDatabasePath)) return 'fresh';
   return withReadOnlyDatabase(productDatabasePath, (database) => {
     const tableNames = schemaTableNames(database);
     if (tableNames.length === 0) return 'fresh';
