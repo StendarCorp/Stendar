@@ -225,30 +225,6 @@ if [ -f "$path.next.response" ]; then mv "$path.next.response" "$path.response";
     });
     upload(3, 'review-decision');
   }
-  function queue(targetPath = 'notes/other.md') {
-    git('switch', '--detach', base);
-    const next = commit(targetPath, 'other');
-    const candidate = commit(guide, guideText);
-    api('commits/main', { sha: next });
-    api('commits/' + candidate, {
-      sha: candidate,
-      parents: [{ sha: next }],
-      committer: { login: 'web-flow' },
-      commit: {
-        verification: { verified: true },
-        tree: { sha: git('rev-parse', 'HEAD^{tree}') },
-      },
-    });
-    plan(5, next, candidate);
-    return {
-      GROUP_REF: 'gh-readonly-queue/main/pr-7-' + next,
-      GROUP_BASE: next,
-      GROUP_HEAD: candidate,
-      GITHUB_RUN_ID: '5',
-      GITHUB_SHA: candidate,
-      GITHUB_EVENT_NAME: 'merge_group',
-    };
-  }
   const summary = join(root, 'summary');
   function observe(phase: string, overrides: Record<string, string> = {}) {
     write(summary, '');
@@ -339,7 +315,6 @@ if [ -f "$path.next.response" ]; then mv "$path.next.response" "$path.response";
     history,
     publish,
     publishCarry,
-    queue,
     ciRun,
     plan,
     pullRequestAt,
@@ -348,14 +323,11 @@ if [ -f "$path.next.response" ]; then mv "$path.next.response" "$path.response";
 
 describe('review coverage observer', { timeout: 30_000 }, () => {
   it.each([false, true])(
-    'reports both comparisons and private proof requirements through queue replay (fix %s)',
+    'reports both comparisons and private proof requirements at record and admission (fix %s)',
     (fix) => {
-      const { observe, original, reviewed, base, head, publish, queue } = fixture({ fix });
-      for (const phase of ['record', 'admission', 'candidate']) {
-        const group = phase === 'candidate' ? queue() : undefined;
-        const result = observe(phase, group);
-        if (group)
-          expect(result.summary).toContain(`queue ${group.GROUP_BASE}..${group.GROUP_HEAD}`);
+      const { observe, original, reviewed, base, head, publish } = fixture({ fix });
+      for (const phase of ['record', 'admission']) {
+        const result = observe(phase);
         expect(result.status, result.stderr).toBe(0);
         expect(result.summary).toContain('reported ready');
         expect(result.summary.includes('PR fix proof requires a separate private check.')).toBe(
@@ -393,14 +365,6 @@ describe('review coverage observer', { timeout: 30_000 }, () => {
     const { publishCarry, refuse } = fixture({ overlap: true });
     publishCarry();
     expect(refuse('admission')).toContain('overlaps');
-  });
-
-  it('refuses an identical patch when a disjoint financial change lands before the queue', () => {
-    const { publishCarry, refuse, queue } = fixture();
-    publishCarry();
-    expect(refuse('candidate', queue('src/orders/pay.ts'))).toContain(
-      'src/orders/pay.ts changes the money-path or custody module control-actions',
-    );
   });
 
   it('distinguishes a first-attempt success from a rerun for the same PR head', () => {
@@ -538,48 +502,6 @@ describe('review coverage observer', { timeout: 30_000 }, () => {
     );
   });
 
-  it('names the stale decision when the queued PR moved past the recorded head', () => {
-    const { observe, refuse, publish, api, queue, head, pullRequestAt } = fixture();
-    const recorded = observe('record', { REVIEW_REVIEWED_RUN: '' });
-    expect(recorded.status, recorded.stderr).toBe(0);
-    publish();
-    const group = queue();
-    const moved = 'e'.repeat(40);
-    pullRequestAt(moved);
-    api('commits/' + group.GROUP_HEAD, {
-      sha: group.GROUP_HEAD,
-      parents: [{ sha: group.GROUP_BASE }],
-      committer: { login: 'web-flow' },
-      commit: {
-        verification: { verified: true },
-        tree: { sha: 'f'.repeat(40) },
-      },
-    });
-    expect(refuse('candidate', group)).toContain(
-      `The latest review decision for PR 7 covers head ${head}, but the queued PR is at ${moved}`,
-    );
-  });
-
-  it('refuses to carry an emergency exception to a different queue base', () => {
-    const { observe, refuse, publish, base, head, queue } = fixture();
-    const now = Date.now();
-    const REVIEW_EXCEPTION = JSON.stringify({
-      pullRequest: 7,
-      base,
-      head,
-      reason: 'incident',
-      issuedAt: new Date(now - 60_000).toISOString(),
-      expiresAt: new Date(now + 60_000).toISOString(),
-    });
-    const recorded = observe('record', {
-      REVIEW_REVIEWED_RUN: '',
-      REVIEW_VERDICT: 'emergency',
-      REVIEW_EXCEPTION,
-    });
-    expect(recorded.status, recorded.stderr).toBe(0);
-    publish();
-    expect(refuse('candidate', { ...queue(), REVIEW_EXCEPTION })).toContain('different base');
-  });
   describe('refresh-only rounds', () => {
     const last = {
       pullRequest: 7,

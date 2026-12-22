@@ -10,6 +10,7 @@ import { checkCandidate, queueCandidate } from './review-run.ts';
 import { fieldOf } from './unknown-fields.ts';
 
 const planJob = 'Plan change verification and review';
+export const planStep = 'Save the plan';
 const policyWorkflow = '.github/workflows/review-policy.yml';
 const policyCallers = [policyWorkflow, '.github/workflows/merge-queue.yml'];
 const planWait = { attempts: 45, interval: 10_000 };
@@ -46,11 +47,13 @@ async function queueRun(repo: string, ref: string, base: string, head: string) {
       const plan: unknown = Array.isArray(jobs)
         ? jobs.find((job: unknown) => fieldOf(job, 'name') === planJob)
         : undefined;
-      if (fieldOf(plan, 'status') === 'completed') {
-        if (fieldOf(plan, 'conclusion') !== 'success')
-          throw new Error(`Merge group CI run ${id} did not plan the candidate successfully`);
-        return queueCandidate(ref, base, head, id);
-      }
+      const steps = fieldOf(plan, 'steps');
+      const saved: unknown = Array.isArray(steps)
+        ? steps.find((step: unknown) => fieldOf(step, 'name') === planStep)
+        : undefined;
+      if (fieldOf(saved, 'conclusion') === 'success') return queueCandidate(ref, base, head, id);
+      if (fieldOf(plan, 'status') === 'completed')
+        throw new Error(`Merge group CI run ${id} did not plan the candidate successfully`);
     }
     if (attempt >= planWait.attempts)
       throw new Error(

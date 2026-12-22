@@ -59,7 +59,7 @@ export function reviewedHead(repo: string, run: number) {
 }
 
 export function checkPlans(repo: string, decision: ReviewDecision, candidate?: Candidate) {
-  const { prRun, reviewedRun = prRun, base, head } = decision;
+  const { prRun, reviewedRun = prRun, base, head, groupTree } = decision;
   const directory = mkdtempSync(join(tmpdir(), 'coverage-'));
   try {
     const current = prPlan(repo, prRun, directory);
@@ -81,6 +81,7 @@ export function checkPlans(repo: string, decision: ReviewDecision, candidate?: C
     }
     args.push('--reviewed', original.base, original.head);
     if (candidate) args.push('--queue-base', candidate.base);
+    if (candidate && groupTree) args.push('--group-tree', groupTree);
     const { requiredPrProof } = compareReviewPlans(args);
     return {
       count: original.count,

@@ -71,6 +71,9 @@ describe('public decision fields', () => {
     { ...primary, refreshOf: 'c'.repeat(40), reviewedRun: 42 },
     { ...primary, refreshOf: 'c'.repeat(40), verdict: 'hold' },
     { ...primary, refreshOf: 'c'.repeat(40), verdict: 'emergency' },
+    { ...primary, groupTree: 'main' },
+    { ...primary, groupTree: 'd'.repeat(40), verdict: 'hold' },
+    { ...primary, groupTree: 'd'.repeat(40), verdict: 'emergency' },
   ])('rejects malformed decision %# without repeating the input', (input) => {
     expect(() => parseDecision(input)).toThrow(/^Invalid review decision$/);
   });
@@ -210,4 +213,11 @@ describe('refresh-only rounds', () => {
       `round 4 (${goAhead}; refresh-only review of ${refreshOf} merged with main, not counted)`,
     );
   });
+});
+
+it('names the group tree a pull request was also reviewed on top of', () => {
+  const groupTree = 'd'.repeat(40);
+  const decision = parseDecision({ ...primary, reviewedRun: 42, groupTree });
+  expect(decision).toEqual({ ...primary, reviewedRun: 42, groupTree });
+  expect(describeRound(decision)).toBe(`round 1 (also reviewed on top of group tree ${groupTree})`);
 });

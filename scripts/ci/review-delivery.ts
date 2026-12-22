@@ -17,7 +17,7 @@ function targetInputs({ pullRequest, head }: Target) {
 }
 
 function recordInputs(decision: ReviewDecision) {
-  const { base, prRun, round, verdict, reviewedRun, refreshOf, goAhead } = decision;
+  const { base, prRun, round, verdict, reviewedRun, refreshOf, goAhead, groupTree } = decision;
   return {
     ...targetInputs(decision),
     base,
@@ -27,6 +27,7 @@ function recordInputs(decision: ReviewDecision) {
     ...(reviewedRun === undefined ? {} : { 'reviewed-run': String(reviewedRun) }),
     ...(refreshOf === undefined ? {} : { 'refresh-of': refreshOf }),
     ...(goAhead === undefined ? {} : { 'go-ahead': goAhead }),
+    ...(groupTree === undefined ? {} : { 'group-tree': groupTree }),
   };
 }
 

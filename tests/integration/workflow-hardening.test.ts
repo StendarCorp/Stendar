@@ -21,6 +21,7 @@ import { enumerateWorkspacePackages } from '../../scripts/open-source/check-read
 import { deriveCiWorkflows, deriveWorkspacePackages } from '../../scripts/ci/repository-facts.ts';
 import { budgetShare } from '../../scripts/ci/job-time-budget.ts';
 import { mutatePattern, mutationSlices, sliceSetting } from '../../scripts/ci/mutation/slices.ts';
+import { planStep } from '../../scripts/ci/review-policy.ts';
 import { createTypeScriptImportResolver } from '../../scripts/ci/typescript-import-resolver.ts';
 import {
   passed,
@@ -1793,7 +1794,7 @@ describe('nightly and stable release contracts', () => {
     expect(publish?.run).toMatch(/--latest=false/);
   });
 
-  it('observes admission and the planned merge group without queue permissions or a new delivery gate', () => {
+  it('observes admission without queue permissions and leaves merge groups to the judge', () => {
     const readOnly = {
       contents: 'read',
       actions: 'read',
@@ -1804,20 +1805,15 @@ describe('nightly and stable release contracts', () => {
     const observer = parsedWorkflow(reviewCoverageWorkflow).jobs.observe;
     expect(observer?.permissions).toEqual(readOnly);
     expect(observer?.environment).toBeUndefined();
-    expect(observer?.['continue-on-error']).toBe(
-      "${{ inputs.phase == 'admission' || inputs.phase == 'candidate' }}",
-    );
-    for (const [file, phase, needs, condition] of [
-      [mergeQueueWorkflow, 'admission', 'admit', "github.ref == 'refs/heads/main'"],
-      ['ci.yml', 'candidate', 'review-plan', "github.event_name == 'merge_group'"],
-    ] as const) {
-      const call = parsedWorkflow(file).jobs['observe-review'];
-      expect(call?.permissions).toEqual(readOnly);
-      expect(call?.uses).toBe(`./.github/workflows/${reviewCoverageWorkflow}`);
-      expect(call?.if).toBe(condition);
-      expect(call?.needs).toBe(needs);
-      expect(call?.with?.phase).toBe(phase);
-    }
+    expect(observer?.['continue-on-error']).toBe("${{ inputs.phase == 'admission' }}");
+    const call = parsedWorkflow(mergeQueueWorkflow).jobs['observe-review'];
+    expect(call?.permissions).toEqual(readOnly);
+    expect(call?.uses).toBe(`./.github/workflows/${reviewCoverageWorkflow}`);
+    expect(call?.if).toBe("github.ref == 'refs/heads/main'");
+    expect(call?.needs).toBe('admit');
+    expect(call?.with?.phase).toBe('admission');
+    const planning = parsedWorkflow('ci.yml').jobs['review-plan'];
+    expect(planning?.steps?.map(({ name }) => name)).toContain(planStep);
   });
 
   it('passes every operator input of the review coverage observer to the recorder', () => {

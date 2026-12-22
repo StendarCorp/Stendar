@@ -514,6 +514,14 @@ describe('protected review policy judge', { timeout: 120_000 }, () => {
     expect(passed(reviewed.candidate(carried))).toContain(
       `Primary review reported ready. PR 7, current ${carried.next}..${reviewed.head}`,
     );
+    const financial = reviewed.queue({ advance: true, path: 'control/src/other.ts' });
+    expect(refused(reviewed.candidate(financial))).toContain(
+      'control/src/other.ts changes the money-path or custody module control',
+    );
+    reviewed.pullRequestAt(reviewed.reviewed);
+    expect(refused(reviewed.candidate(carried))).toContain(
+      `covers head ${reviewed.head}, but the PR is at ${reviewed.reviewed}`,
+    );
     const exact = reviewPolicyFixture();
     exact.emergency();
     expect(refused(exact.candidate(exact.queue({ advance: true })))).toContain(
@@ -523,11 +531,12 @@ describe('protected review policy judge', { timeout: 120_000 }, () => {
   });
 
   it.each([
-    ['shares a module', 'docs/src/other.md'],
-    ['changes a repository-wide input', '.github/workflows/other.yml'],
-  ])('accepts a pull request reviewed on top of one ahead that %s', (_case, path) => {
+    ['shares a module', { ahead: true, path: 'docs/src/other.md' }],
+    ['changes a repository-wide input', { ahead: true, path: '.github/workflows/other.yml' }],
+    ['has just landed', { advance: true, path: 'docs/src/other.md' }],
+  ])('accepts a pull request reviewed on top of one ahead that %s', (_case, queued) => {
     const fixture = reviewPolicyFixture();
-    const group = fixture.queue({ ahead: true, path });
+    const group = fixture.queue(queued);
     fixture.decide('primary-ready', fixture.head, 3, group.tree);
     const outcome = fixture.candidate(group);
     expect(outcome.summary + outcome.stderr).toContain(
@@ -538,8 +547,8 @@ describe('protected review policy judge', { timeout: 120_000 }, () => {
 
   it('refuses a pull request behind others that nobody reviewed together', () => {
     const fixture = reviewPolicyFixture();
-    const group = fixture.queue({ ahead: true });
     const reviewed = fixture.queue({ ahead: true, text: 'reviewed' });
+    const group = fixture.queue({ ahead: true });
     for (const tree of [undefined, reviewed.tree]) {
       fixture.decide('primary-ready', fixture.head, 3, tree);
       expect(refused(fixture.candidate(group))).toContain('was not reviewed on top of');
