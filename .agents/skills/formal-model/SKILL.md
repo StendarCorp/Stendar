@@ -43,10 +43,11 @@ Each kernel step in the model is one storage transaction in `control/src/coordin
 | `Consume`                          | `commitActualUsage`: every active reservation is consumed and charged.                                                                                                                                         |
 | `CountedNotional`, `CountedOrders` | `windowTotals` with an all-time window: usage plus active reservations. An exempt reservation (`Exempt`, the uncertainty allowance) stops counting its notional.                                               |
 | `Unresolved`                       | `readUnresolvedCancellationRequest`: a cancellation request an outcome can still answer.                                                                                                                       |
+| `RequestAfter`                     | `outcome-recording.ts` `requestOutcomes`: what an outcome makes of the action's cancellation request.                                                                                                          |
 
 ## State the model keeps
 
-- `CancelStates`: `awaiting` and `attempted` are open (`OpenCancel`). A request is `ambiguous` when its cancel call gave no answer. It no longer counts as open, so a new request can be recorded, but an outcome can still answer it. `stopped` and `final` are resolved.
+- `CancelStates`: `awaiting` and `attempted` are open (`OpenCancel`). A request is `ambiguous` when its cancel call gave no answer or conflicting answers, and it can stay so when its action ends. It no longer counts as open, so a new request can be recorded, but an outcome can still answer it. `stopped` and `final` are resolved.
 - `proc` and `procGen` are the daemon's in-memory work. A restart loses all of it.
 - `vacc` is whether the venue still accepts a request for the action's correlation. `AcceptanceCloses` is the recorded attempt's acceptance deadline passing, whether or not its request was ever sent. A conclusive venue rejects a request that lands after that. A `none` venue, such as Coinbase, may accept it at any time.
 - `Reports` is what the venue's state lets an honest port report. `uncertain` is always possible: a timeout, a defect or contradicting evidence.
@@ -95,6 +96,7 @@ Each kernel step in the model is one storage transaction in `control/src/coordin
 | `HumanCoverageHasDecision`           | A submission covered by human approval carries that human's decision.                                                                                                                                                                                                                                                                 |
 | `ApprovalFollowsShownTerms`          | No human approval is recorded before the terms for that action and plan were shown at a terminal and answered.                                                                                                                                                                                                                        |
 | `ApprovalNeedsConfirmingRoute`       | No human approval is recorded unless a route that can confirm one is open: a terminal, or a paired phone that holds a registered passkey. A rejection needs only a route, because it reduces authority.                                                                                                                               |
+| `AnswersFollowAttempt`               | A cancellation request that waits for its attempt takes no answer from an earlier one. It changes only when it is attempted or its action ends.                                                                                                                                                                                       |
 | `AuditEveryMove`, `AuditEveryCharge` | Every change of action state, and every charge or release of capacity, writes an audit record in the same step.                                                                                                                                                                                                                       |
 
 The model also has `TypeOK`, which checks that every variable stays in its declared range.
@@ -206,7 +208,7 @@ Pull requests and merge candidates run the protected drift check in the `review-
 - **Rolling windows.** Usage never ages out of a window, which only makes the limits stricter.
 - **The policy algebra.** A policy decision is one of allow, approval or deny.
 - **Evidence interpretation.** A port reports one of the outcomes an honest port could give for the venue's state, or `uncertain`. How provider evidence becomes that outcome is tested per binding.
-- **A cancel the venue reports as pending or rejects while the order is open.** In the model, a cancel call either closes the open order or gives no answer.
+- **A cancel the venue reports as pending while the order is open.** In the model, a cancel call closes the open order, leaves it open with a final or conflicting answer, or gives no answer.
 - **Emergency stop scopes.** The kernel stops work by workspace, binding or principal. The model has one stop that covers every action, which is the widest scope.
 - **Who may act.** Authentication, credentials, the CLI terminal and the trade-approval terminal rule are outside the model. It assumes a decision step is a human's when the code says so. `DecisionRoutes` says which routes are open and `PhonePasskey` whether a phone could confirm an approval; the WebAuthn assertion, its binding to the proposal's digests and the channel key behind a paired phone's emergency stop are outside the model, and their own tests cover them.
 - **One plan's expiry across actions.** Plan expiry is tracked per action, so with `SharedPlan` the shared plan could expire for one action and not the other. The shared-plan configurations leave plan expiry out.

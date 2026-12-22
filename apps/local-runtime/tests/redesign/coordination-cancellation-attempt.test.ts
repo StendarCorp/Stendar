@@ -311,12 +311,26 @@ const orderStatus = (
   remainingQuantity: string,
 ) => item('order_status', sequence, { orderRef: 'v-1', status, filledQuantity, remainingQuantity });
 
+const unsequenced = <Kind extends ProviderEvidenceKind>(
+  kind: Kind,
+  secondsAfterStart: number,
+  payload: Parameters<typeof exchangeEvidence<Kind>>[0]['payload'],
+) =>
+  exchangeEvidence({
+    kind,
+    payload,
+    sourceSequence: null,
+    observedAt: iso(financialStart + secondsAfterStart * 1_000),
+    executionPosture: posture,
+  });
+
 const pendingCancellation = [item('cancellation_pending', 2, {})];
 
 type CancelCall = Pick<ActionScopedAccess, 'actionId' | 'bindingId' | 'correlationId'>;
 
 const recordingPort = (
   cancelled: Effect.Effect<readonly ProviderEvidence[], ExecutionUncertain>,
+  ordering: 'source_sequence' | 'provider_timestamp' = 'source_sequence',
 ): { readonly port: EffectExecutionPort; readonly cancels: CancelCall[] } => {
   const cancels: CancelCall[] = [];
   return {
@@ -342,7 +356,7 @@ const recordingPort = (
           plan,
           envelope: ExchangeEnvelopeV2Schema.parse(plan.envelope),
           evidence,
-          facts: { ordering: 'source_sequence', maximumFillsPerOrder: 10 },
+          facts: { ordering, maximumFillsPerOrder: 10 },
         }),
     },
   };
@@ -642,6 +656,126 @@ describe('feature cancellation attempt', () => {
       expect(await requestStates(harness, actionId)).toEqual(['rejected']);
       expect(await actionState(harness, actionId)).toBe('executing');
       expect(await reservationStatuses(harness, actionId)).toEqual(['active']);
+    });
+  });
+
+  it.each(
+    (['source_sequence', 'provider_timestamp'] as const).flatMap((ordering) =>
+      [true, false].flatMap((clockMoves) => [
+        { ordering, clockMoves, answers: ['cancellation_rejected'] as const, first: 'rejected' },
+        {
+          ordering,
+          clockMoves,
+          answers: ['cancellation_rejected', 'cancellation_irreversible'] as const,
+          first: 'ambiguous',
+        },
+      ]),
+    ),
+  )(
+    'a second request waits for its own attempt and answer when the first got $answers and later lookups repeat them, under $ordering ordering with a clock that moves $clockMoves',
+    async ({ ordering, clockMoves, answers, first }) => {
+      await withFinancialDatabase(async (harness) => {
+        const fence = await prepareWorld(harness);
+        const executing = await executingAction(harness, fence, 'caller-second-request');
+        const actionId = executing.action.record.id;
+        const at = ordering === 'source_sequence' ? item : unsequenced;
+        const payloads = {
+          cancellation_rejected: { reason: 'order_locked' },
+          cancellation_irreversible: {},
+        } as const;
+        const working = {
+          orderRef: 'v-1',
+          status: 'working',
+          filledQuantity: '0',
+          remainingQuantity: '10',
+        } as const;
+        const acceptance = at('submission_accepted', 1, {
+          orderRef: 'v-1',
+          correlationId: actionId,
+        });
+        const firstAnswers = answers.map((kind) => at(kind, 2, payloads[kind]));
+        const venueAnswers = [firstAnswers, [at('order_status', 4, working)]];
+        const cancelled: string[] = [];
+        const { port } = recordingPort(Effect.die(new Error('expected a queued answer')), ordering);
+        const venue: EffectExecutionPort = {
+          ...port,
+          cancel: (_plan, access) =>
+            Effect.sync(() => {
+              cancelled.push(access.correlationId);
+              return venueAnswers[cancelled.length - 1] ?? [];
+            }),
+        };
+        const secondsLater = (seconds: number) => {
+          if (!clockMoves) return;
+          harness.readings.wallClockMilliseconds = financialStart + seconds * 1_000;
+          harness.readings.monotonicMilliseconds = financialStart + seconds * 1_000;
+        };
+        const attemptNext = async (requestId: string) => {
+          const result = await runAttempt(harness, venue, {
+            requestId,
+            executionGeneration: fence.executionGeneration,
+          });
+          expect(result.kind).toBe('completed');
+        };
+
+        await commitWorking(harness, executing, fence, venue, [acceptance]);
+        secondsLater(2);
+        await attemptNext((await requestCancellation(harness, executing.action)).id);
+        const second = await requestCancellation(harness, executing.action);
+        secondsLater(3);
+        await commitWorking(harness, executing, fence, venue, [at('order_status', 3, working)]);
+        expect(await requestStates(harness, actionId)).toEqual([first, 'awaiting_attempt']);
+
+        secondsLater(4);
+        await attemptNext(second.id);
+        expect(cancelled).toEqual([`${actionId}:1`, `${actionId}:2`]);
+        expect(await requestStates(harness, actionId)).toEqual([first, 'attempt_recorded']);
+
+        secondsLater(5);
+        await commitWorking(harness, executing, fence, venue, [
+          acceptance,
+          ...firstAnswers,
+          at('order_status', 5, working),
+        ]);
+        expect(await requestStates(harness, actionId)).toEqual([first, 'attempt_recorded']);
+
+        secondsLater(6);
+        await commitWorking(harness, executing, fence, venue, [
+          at('cancellation_confirmed', 6, { cancelledQuantity: '10' }),
+          at('order_status', 6, { ...working, status: 'cancelled' }),
+        ]);
+        expect(await requestStates(harness, actionId)).toEqual([first, 'confirmed']);
+        expect(await actionState(harness, actionId)).toBe('cancelled');
+      });
+    },
+  );
+
+  it('a late answer reaches the request whose lost attempt it follows while a newer request still waits, and closing the order ends the newer one too_late', async () => {
+    await withFinancialDatabase(async (harness) => {
+      const fence = await prepareWorld(harness);
+      const executing = await executingAction(harness, fence, 'caller-late-answer');
+      const actionId = executing.action.record.id;
+      const { port } = recordingPort(Effect.fail(new ExecutionUncertain({ reason: 'lost' })));
+      await commitWorking(harness, executing, fence, port, [accepted(executing.action)]);
+      const lost = await requestCancellation(harness, executing.action);
+      await runAttempt(harness, port, {
+        requestId: lost.id,
+        executionGeneration: fence.executionGeneration,
+      });
+      await requestCancellation(harness, executing.action);
+
+      await commitWorking(harness, executing, fence, port, [
+        item('cancellation_pending', 2, {}),
+        orderStatus(3, 'working', '0', '10'),
+      ]);
+      expect(await requestStates(harness, actionId)).toEqual(['ambiguous', 'awaiting_attempt']);
+
+      await commitWorking(harness, executing, fence, port, [
+        item('cancellation_confirmed', 4, { cancelledQuantity: '10' }),
+        orderStatus(5, 'cancelled', '0', '0'),
+      ]);
+      expect(await requestStates(harness, actionId)).toEqual(['confirmed', 'too_late']);
+      expect(await reservationStatuses(harness, actionId)).toEqual(['released']);
     });
   });
 

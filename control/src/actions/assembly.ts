@@ -1783,6 +1783,8 @@ const resolvableCancellationStates = [
   'ambiguous',
 ] as const;
 
+const contestableCancellationStates = ['rejected', 'confirmed', 'too_late'] as const;
+
 const cancellationRequestFromRow = (row: Row): unknown => ({
   id: row.id,
   actionId: row.action_id,
@@ -1949,16 +1951,15 @@ export const resolveCancellationRequest = (
 ): CancellationResolutionResult => {
   const recordedAt = requireRecordedAt(input.recordedAt);
   const request = readCancellationRequest(context, input.access, input.requestId);
-  if (
-    request === null ||
-    !(resolvableCancellationStates as readonly string[]).includes(request.state)
-  ) {
-    return { kind: 'not_eligible' };
-  }
+  const eligibleStates: readonly string[] =
+    input.outcome === 'ambiguous' && request !== null && request.attemptId !== null
+      ? [...resolvableCancellationStates, ...contestableCancellationStates]
+      : resolvableCancellationStates;
+  if (request === null || !eligibleStates.includes(request.state)) return { kind: 'not_eligible' };
   input.access.execute(
     context,
-    `UPDATE ${cancellationRequestsTable} SET state = ?, updated_at = ? WHERE id = ? AND state IN (${sqlList(resolvableCancellationStates)})`,
-    [input.outcome, recordedAt, request.id],
+    `UPDATE ${cancellationRequestsTable} SET state = ?, updated_at = ? WHERE id = ? AND state = ?`,
+    [input.outcome, recordedAt, request.id, request.state],
   );
   return {
     kind: 'resolved',
@@ -1989,6 +1990,18 @@ export const readLatestCancellationRequest = (
   );
   return row === undefined ? null : parseCancellationRequestRow(row);
 };
+
+export const listCancellationRequestsForAction = (
+  context: TransactionContext,
+  input: { readonly access: ActionsPersistenceAccess; readonly actionId: ActionId },
+): readonly CancellationRequest[] =>
+  input.access
+    .queryRows(
+      context,
+      `SELECT ${cancellationRequestColumns} FROM ${cancellationRequestsTable} WHERE action_id = ? ORDER BY created_at ASC, rowid ASC`,
+      [input.actionId],
+    )
+    .map(parseCancellationRequestRow);
 
 export const listOpenCancellationRequests = (
   context: TransactionContext,

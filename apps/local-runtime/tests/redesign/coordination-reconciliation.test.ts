@@ -1897,44 +1897,77 @@ const modelTraces = JSON.parse(
   readFileSync(new URL('../../../../formal/conformance/traces.json', import.meta.url), 'utf8'),
 ) as { readonly seed: string; readonly walks: readonly (readonly ModelEntry[])[] };
 
+type CancellationAnswer = 'none' | 'agreed' | 'conflicting';
+
+const cancellationAnswers = (
+  answer: CancellationAnswer,
+  sequence: number,
+  agreed: ProviderEvidence,
+): readonly ProviderEvidence[] => {
+  switch (answer) {
+    case 'none':
+      return [];
+    case 'agreed':
+      return [agreed];
+    case 'conflicting':
+      return [agreed, item('cancellation_irreversible', sequence, {})];
+    default: {
+      const unexpected: never = answer;
+      return unexpected;
+    }
+  }
+};
+
 const reportEvidence = (
   actionId: string,
   report: string,
   next: () => number,
-  via: 'submit' | 'cancel',
+  answer: CancellationAnswer,
 ): readonly ProviderEvidence[] => {
+  const refused = (reason: string) => {
+    const sequence = next();
+    return cancellationAnswers(
+      answer,
+      sequence,
+      item('cancellation_rejected', sequence, { reason }),
+    );
+  };
+  const confirmed = (cancelledQuantity: string) => {
+    const sequence = next();
+    return cancellationAnswers(
+      answer,
+      sequence,
+      item('cancellation_confirmed', sequence, { cancelledQuantity }),
+    );
+  };
   switch (report) {
     case 'working':
-      return [accepted(actionId), orderStatus(actionId, next(), 'working', '0', '10')];
+      return [
+        accepted(actionId),
+        orderStatus(actionId, next(), 'working', '0', '10'),
+        ...refused('order_locked'),
+      ];
     case 'succeeded':
       return [
         accepted(actionId),
         fill(actionId, next(), 'f10', '10', '1'),
         orderStatus(actionId, next(), 'filled', '10', '0'),
-        ...(via === 'cancel'
-          ? [item('cancellation_rejected', next(), { reason: 'already_filled' })]
-          : []),
+        ...refused('already_filled'),
       ];
     case 'partially_succeeded':
-      return via === 'cancel'
-        ? [
-            accepted(actionId),
-            fill(actionId, next(), 'f6', '6', '1'),
-            item('cancellation_confirmed', next(), { cancelledQuantity: '4' }),
-            orderStatus(actionId, next(), 'cancelled', '6', '0'),
-          ]
-        : [
-            accepted(actionId),
-            fill(actionId, next(), 'f6', '6', '1'),
-            orderStatus(actionId, next(), 'partially_filled_terminal', '6', '4'),
-          ];
+      return [
+        accepted(actionId),
+        fill(actionId, next(), 'f6', '6', '1'),
+        ...confirmed('4'),
+        answer === 'none'
+          ? orderStatus(actionId, next(), 'partially_filled_terminal', '6', '4')
+          : orderStatus(actionId, next(), 'cancelled', '6', '0'),
+      ];
     case 'cancelled_before_fill':
       return [
         accepted(actionId),
-        ...(via === 'cancel'
-          ? [item('cancellation_confirmed', next(), { cancelledQuantity: '10' })]
-          : []),
-        orderStatus(actionId, next(), 'cancelled', '0', via === 'cancel' ? '0' : '10'),
+        ...confirmed('10'),
+        orderStatus(actionId, next(), 'cancelled', '0', answer === 'none' ? '10' : '0'),
       ];
     case 'failed':
       return [item('submission_rejected', next(), { correlationId: actionId, reason: 'rejected' })];
@@ -1957,6 +1990,18 @@ interface Replayed {
   readonly submits: number;
 }
 
+const lookupAnswer = (input: {
+  readonly entry: ModelEntry;
+  readonly before: ModelEntry | undefined;
+  readonly conflicted: boolean;
+}): CancellationAnswer => {
+  const { entry, before, conflicted } = input;
+  const closes = entry.state !== 'executing' && entry.state !== 'reconciliation_required';
+  if (!closes || before?.cancellation !== 'ambiguous') return 'none';
+  if (entry.cancellation === 'ambiguous') return 'conflicting';
+  return conflicted ? 'agreed' : 'none';
+};
+
 const replayWalk = async (walk: readonly ModelEntry[]): Promise<Replayed> => {
   let replayed: Replayed = { observed: [], expected: ['the walk did not run'], submits: 0 };
   await withWorld(async (world) => {
@@ -1967,6 +2012,7 @@ const replayWalk = async (walk: readonly ModelEntry[]): Promise<Replayed> => {
     let actionId = '';
     let started = false;
     let inPass = false;
+    let conflicted = false;
     const observed: string[] = [];
     const expected: string[] = [];
     for (const [index, entry] of walk.entries()) {
@@ -1983,7 +2029,7 @@ const replayWalk = async (walk: readonly ModelEntry[]): Promise<Replayed> => {
         venue.queueSubmit(
           report === 'uncertain' || typeof report !== 'string'
             ? lostResponse
-            : Effect.succeed(reportEvidence(actionId, report, next, 'submit')),
+            : Effect.succeed(reportEvidence(actionId, report, next, 'none')),
         );
         await runWorkerPass(world);
         started = true;
@@ -2002,13 +2048,16 @@ const replayWalk = async (walk: readonly ModelEntry[]): Promise<Replayed> => {
           throw new Error(`the replay's cancellation request was ${result.kind}`);
         }
       } else if (label === 'CancelAttempt') {
-        const report = walk.slice(index).find((later) => later.step[0] === 'CancelReturns')
-          ?.step[1];
+        const returned = walk.slice(index).find((later) => later.step[0] === 'CancelReturns');
+        const report = returned?.step[1];
+        conflicted = report !== 'uncertain' && returned?.cancellation === 'ambiguous';
         if (typeof report !== 'string') throw new Error('a cancel attempt without its outcome');
         venue.queueCancel(
           report === 'uncertain'
             ? lostResponse
-            : Effect.succeed(reportEvidence(actionId, report, next, 'cancel')),
+            : Effect.succeed(
+                reportEvidence(actionId, report, next, conflicted ? 'conflicting' : 'agreed'),
+              ),
         );
         await runWorkerPass(world);
         inPass = true;
@@ -2016,9 +2065,10 @@ const replayWalk = async (walk: readonly ModelEntry[]): Promise<Replayed> => {
         inPass = false;
       } else if (label === 'Lookup') {
         const [kind, detail] = outcome as readonly string[];
+        const answer = lookupAnswer({ entry, before: walk[index - 1], conflicted });
         venue.queueLookup(
           kind === 'found'
-            ? { kind: 'found', evidence: reportEvidence(actionId, String(detail), next, 'submit') }
+            ? { kind: 'found', evidence: reportEvidence(actionId, String(detail), next, answer) }
             : { kind: 'not_found', acceptanceClosed: detail === 'closed' },
         );
         await reconcileOnce(world);

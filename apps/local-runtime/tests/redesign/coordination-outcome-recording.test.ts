@@ -125,6 +125,7 @@ const limitBuy = (input: {
   });
 
 const tenAtOne = limitBuy({ quantity: '10', limitPrice: '1', feeBound: '0.04' });
+const sevenAtOne = limitBuy({ quantity: '7', limitPrice: '1', feeBound: '0.04' });
 
 const dependencies = (harness: FinancialHarness) => ({
   resource: harness.resource,
@@ -666,6 +667,22 @@ const timedPartialFill = {
   feeAsset: 'USD',
 } as const;
 
+const cancellationPayloads = {
+  cancellation_rejected: { reason: 'venue_busy' },
+  cancellation_pending: {},
+  cancellation_confirmed: { cancelledQuantity: '0' },
+  cancellation_irreversible: {},
+} as const;
+
+const cancellationPairs = [
+  ['cancellation_rejected', 'cancellation_pending'],
+  ['cancellation_rejected', 'cancellation_confirmed'],
+  ['cancellation_rejected', 'cancellation_irreversible'],
+  ['cancellation_pending', 'cancellation_confirmed'],
+  ['cancellation_pending', 'cancellation_irreversible'],
+  ['cancellation_confirmed', 'cancellation_irreversible'],
+] as const;
+
 const timestampInterpretation = (plan: StoredPlan, evidence: readonly ProviderEvidence[]) => {
   const interpretation = interpretExchangeEvidence({
     plan,
@@ -706,11 +723,16 @@ const stateOfStatus: Readonly<Record<string, string>> = {
   uncertain: 'reconciliation_required',
 };
 
-const timestampAction = async (harness: FinancialHarness, caller: string) => {
+const timestampAction = async (
+  harness: FinancialHarness,
+  caller: string,
+  envelope: ExchangeEnvelopeV2 = tenAtOne,
+) => {
   const fence = await prepareWorld(harness);
   const grant = await createGrant(harness, '20');
-  const executing = await executingAction(harness, { fence, grant, envelope: tenAtOne, caller });
+  const executing = await executingAction(harness, { fence, grant, envelope, caller });
   return {
+    fence,
     executing,
     actionId: executing.action.record.id,
     ...timestampRecorder(harness, executing, fence),
@@ -1055,19 +1077,19 @@ describe('outcome recording transition', () => {
 
   it('a not-found lookup at the instant of a filled status holds the whole reservation until the next lookup repeats the filled status, which settles the actual cost once', async () => {
     await withFinancialDatabase(async (harness) => {
-      const { actionId, record } = await timestampAction(harness, 'caller-tied-filled');
+      const { actionId, record } = await timestampAction(harness, 'caller-tied-filled', sevenAtOne);
+      const acceptance = { orderRef: 'v-1', correlationId: actionId } as const;
+      const wholeFill = { ...timedPartialFill, quantity: '7' } as const;
+      const filled = {
+        orderRef: 'v-1',
+        status: 'filled',
+        filledQuantity: '7',
+        remainingQuantity: '0',
+      } as const;
       const lookedUp = (secondsAfterStart: number) => [
-        unsequenced('submission_accepted', secondsAfterStart, {
-          orderRef: 'v-1',
-          correlationId: actionId,
-        }),
-        unsequenced('fill', secondsAfterStart, { ...timedPartialFill, quantity: '10' }),
-        unsequenced('order_status', secondsAfterStart, {
-          orderRef: 'v-1',
-          status: 'filled',
-          filledQuantity: '10',
-          remainingQuantity: '0',
-        }),
+        unsequenced('submission_accepted', secondsAfterStart, acceptance),
+        unsequenced('fill', secondsAfterStart, wholeFill),
+        unsequenced('order_status', secondsAfterStart, filled),
       ];
       const recorded = async () => ({
         state: (await actionRow(harness, actionId))?.state,
@@ -1084,20 +1106,22 @@ describe('outcome recording transition', () => {
       });
       const settled = {
         state: 'succeeded',
-        reservations: [['10.04', 'consumed']],
-        usage: [['10.01', 1]],
+        reservations: [['7.04', 'consumed']],
+        usage: [['7.01', 1]],
         books: [['filled', 0]],
         audited: ['reconciliation_required', 'succeeded'],
         evidence: 7,
       };
 
       await record([
-        ...lookedUp(3),
+        unsequenced('submission_accepted', 1, acceptance),
+        unsequenced('fill', 2, wholeFill),
+        unsequenced('order_status', 3, filled),
         unsequenced('lookup_not_found', 3, { acceptanceClosed: true }),
       ]);
       expect(await recorded()).toEqual({
         state: 'reconciliation_required',
-        reservations: [['10.04', 'active']],
+        reservations: [['7.04', 'active']],
         usage: [],
         books: [['working', 0]],
         audited: ['reconciliation_required'],
@@ -1114,8 +1138,11 @@ describe('outcome recording transition', () => {
 
   it('an order the venue cancelled closes and releases its reservation while its conflicting cancellation answers leave the request ambiguous', async () => {
     await withFinancialDatabase(async (harness) => {
-      const { executing, actionId, record } = await timestampAction(harness, 'caller-tied-cancel');
-      await requestCancellation(harness, executing.action);
+      const { executing, fence, actionId, record } = await timestampAction(
+        harness,
+        'caller-tied-cancel',
+      );
+      await cancellationAttempt(harness, executing.action, fence);
 
       await record([
         unsequenced('submission_accepted', 1, { orderRef: 'v-1', correlationId: actionId }),
@@ -1147,6 +1174,70 @@ describe('outcome recording transition', () => {
       expect(await usageRows(harness, actionId)).toEqual([]);
     });
   });
+
+  it.each(
+    (['source_sequence', 'provider_timestamp'] as const).flatMap((ordering) =>
+      cancellationPairs.flatMap(([first, second]) =>
+        (['working', 'cancelled'] as const).flatMap((status) =>
+          [false, true].map((reversed) => ({ ordering, status, reversed, first, second })),
+        ),
+      ),
+    ),
+  )(
+    'conflicting $first and $second answers about a $status order leave the same request, books and budget whether they arrive together or apart, reversed $reversed, under $ordering ordering',
+    async ({ ordering, status, reversed, first, second }) => {
+      const recordedAfter = async (apart: boolean) => {
+        let recorded: unknown;
+        await withFinancialDatabase(async (harness) => {
+          const { executing, fence, actionId } = await timestampAction(harness, 'caller-apart');
+          const { attempt } = await cancellationAttempt(harness, executing.action, fence);
+          const at = ordering === 'source_sequence' ? item : unsequenced;
+          const order = [
+            at('submission_accepted', 1, { orderRef: 'v-1', correlationId: actionId }),
+            at('order_status', 2, {
+              orderRef: 'v-1',
+              status,
+              filledQuantity: '0',
+              remainingQuantity: '10',
+            }),
+          ];
+          const kinds = reversed ? [second, first] : [first, second];
+          const [one, other] = kinds.map((kind) => at(kind, 3, cancellationPayloads[kind]));
+          if (one === undefined || other === undefined) throw new Error('expected two answers');
+          for (const evidence of apart ? [[...order, one], [other]] : [[...order, one, other]]) {
+            await Effect.runPromise(
+              recording(harness, [], ordering).commitOutcome(
+                outcomeInput(executing, fence, evidence, { attemptId: attempt.id }),
+              ),
+            );
+          }
+          recorded = {
+            state: (await actionRow(harness, actionId))?.state,
+            requests: await cancellationStates(harness, actionId),
+            lastResolution: (await audits(harness, 'action.cancellation.resolved')).at(-1)?.evidence
+              .outcome,
+            books: await harness.query(
+              'SELECT status, cancellation_pending FROM stendar_books_orders WHERE action_id = ?',
+              [actionId],
+            ),
+            reservations: (await reservationRows(harness, actionId)).map((row) => row.status),
+            usage: await usageRows(harness, actionId),
+          };
+        });
+        return recorded;
+      };
+
+      expect(await recordedAfter(true)).toEqual({
+        state: status === 'working' ? 'executing' : 'cancelled',
+        requests: ['ambiguous'],
+        lastResolution: 'ambiguous',
+        books: [{ status, cancellation_pending: 0 }],
+        reservations: [status === 'working' ? 'active' : 'released'],
+        usage: [],
+      });
+      expect(await recordedAfter(false)).toEqual(await recordedAfter(true));
+    },
+  );
 
   it('a repeated unsequenced working status observed after newer lookup_not_found evidence is appended and returns a provider-timestamp action to executing', async () => {
     await withFinancialDatabase(async (harness) => {

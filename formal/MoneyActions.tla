@@ -582,33 +582,45 @@ Submit(a) ==
 
 -----------------------------------------------------------------------------
 
-RecordOutcome(a, r) ==
-  IF st[a] \in Terminal THEN
+Answers == {"final", "ambiguous"}
 
-    /\ used' = [used EXCEPT ![a] =
-                  [c \in Caps |->
-                     IF Resolved(r) /\ c \in charged[a] /\ vfill[a] > used[a][c]
-                     THEN vfill[a] ELSE used[a][c]]]
-    /\ UNCHANGED <<st, rsv, alw, ucount, claim, attOpen, creq>>
-    /\ Emit(IF used' # used THEN {<<"action.outcome.recorded", a>>} ELSE {})
-  ELSE
-    LET s == Target(r) IN
-    /\ st' = [st EXCEPT ![a] = s]
-    /\ IF Resolved(r) THEN
-         IF vfill[a] = 0 THEN /\ ReleaseAll(a) /\ UNCHANGED <<used, ucount>>
-         ELSE Consume(a, vfill[a])
-       ELSE UNCHANGED <<rsv, alw, used, ucount>>
-    /\ attOpen' = [attOpen EXCEPT ![a] = IF s \in Terminal THEN FALSE ELSE @]
-    /\ creq' = [creq EXCEPT ![a] =
-                  IF s \in Terminal /\ @ \in Unresolved THEN "final" ELSE @]
-    /\ claim' = [claim EXCEPT ![a] = IF s \in Terminal THEN 0 ELSE @]
-    /\ Emit(IF s # st[a] \/ Resolved(r) THEN {<<"action.outcome.recorded", a>>}
-            ELSE {})
+RequestAfter(a, r) ==
+  CASE st[a] \in Terminal /\ creq[a] = "final" -> Answers
+    [] Resolved(r) /\ creq[a] \in Unresolved /\ (creq[a] = "awaiting" \/ r = "failed") -> {"final"}
+    [] Resolved(r) /\ creq[a] \in Unresolved -> Answers
+    [] OTHER -> {creq[a]}
+
+RequestAudit(a) ==
+  IF creq'[a] # creq[a] THEN {<<"action.cancellation.resolved", a>>} ELSE {}
+
+RecordOutcome(a, r, requests) ==
+  /\ \E c \in requests : creq' = [creq EXCEPT ![a] = c]
+  /\ IF st[a] \in Terminal THEN
+
+       /\ used' = [used EXCEPT ![a] =
+                     [c \in Caps |->
+                        IF Resolved(r) /\ c \in charged[a] /\ vfill[a] > used[a][c]
+                        THEN vfill[a] ELSE used[a][c]]]
+       /\ UNCHANGED <<st, rsv, alw, ucount, claim, attOpen>>
+       /\ Emit(RequestAudit(a) \cup
+               IF used' # used THEN {<<"action.outcome.recorded", a>>} ELSE {})
+     ELSE
+       LET s == Target(r) IN
+       /\ st' = [st EXCEPT ![a] = s]
+       /\ IF Resolved(r) THEN
+            IF vfill[a] = 0 THEN /\ ReleaseAll(a) /\ UNCHANGED <<used, ucount>>
+            ELSE Consume(a, vfill[a])
+          ELSE UNCHANGED <<rsv, alw, used, ucount>>
+       /\ attOpen' = [attOpen EXCEPT ![a] = IF s \in Terminal THEN FALSE ELSE @]
+       /\ claim' = [claim EXCEPT ![a] = IF s \in Terminal THEN 0 ELSE @]
+       /\ Emit(RequestAudit(a) \cup
+               IF s # st[a] \/ Resolved(r) THEN {<<"action.outcome.recorded", a>>}
+               ELSE {})
 
 SubmitReturns(a) ==
   /\ proc[a] = "submitted"
   /\ \E r \in Reports(a) :
-       /\ IF procGen[a] = gen THEN RecordOutcome(a, r)
+       /\ IF procGen[a] = gen THEN RecordOutcome(a, r, RequestAfter(a, r))
           ELSE /\ Emit({}) /\ UNCHANGED <<st, rsv, alw, used, ucount, claim,
                                           attOpen, creq>>
        /\ step' = <<"SubmitReturns", a, r>>
@@ -637,7 +649,7 @@ ProvesAbsence(a, res) ==
 LookupWith(a, res) ==
   /\ st[a] \in Reconciling /\ proc[a] = "idle" /\ sub[a] > 0
   /\ step' = <<"Lookup", a, res>>
-  /\ IF res[1] = "found" THEN RecordOutcome(a, res[2])
+  /\ IF res[1] = "found" THEN RecordOutcome(a, res[2], RequestAfter(a, res[2]))
      ELSE IF st[a] = "reconciliation_required" /\ ProvesAbsence(a, res) THEN
 
        /\ st' = [st EXCEPT ![a] = IF creq[a] # "none" THEN "cancelled" ELSE "failed"]
@@ -699,26 +711,28 @@ CancelAttempt(a) ==
 
 CancelReturns(a) ==
   /\ proc[a] = "cancelling"
-  /\ vst' = [vst EXCEPT ![a] = IF @ = "open" THEN "closed" ELSE @]
+  /\ \/ vst[a] = "open" /\ vst' = [vst EXCEPT ![a] = "closed"]
+     \/ UNCHANGED vst
   /\ \E r \in {"uncertain"} \cup
-              (IF vst'[a] = "closed"
-               THEN {IF vfill[a] = Worst THEN "succeeded"
-                     ELSE IF vfill[a] = 0 THEN "cancelled_before_fill"
-                     ELSE "partially_succeeded"}
-               ELSE {}) :
+              (CASE vst'[a] = "open" -> {"working"}
+                 [] vst'[a] = "closed" ->
+                      {IF vfill[a] = Worst THEN "succeeded"
+                       ELSE IF vfill[a] = 0 THEN "cancelled_before_fill"
+                       ELSE "partially_succeeded"}
+                 [] OTHER -> {}) :
        /\ step' = <<"CancelReturns", a, r>>
        /\ IF procGen[a] # gen THEN
             /\ Emit({}) /\ UNCHANGED <<st, rsv, alw, used, ucount, claim, attOpen, creq>>
           ELSE IF st[a] \in Terminal THEN
             /\ UNCHANGED <<st, rsv, alw, used, ucount, claim, attOpen>>
-            /\ creq' = [creq EXCEPT ![a] = IF @ \in Unresolved THEN "final" ELSE @]
+            /\ \E c \in Answers : creq' = [creq EXCEPT ![a] = c]
             /\ Emit({<<"action.cancellation.resolved", a>>})
           ELSE IF r = "uncertain" THEN
             /\ st' = [st EXCEPT ![a] = "reconciliation_required"]
             /\ creq' = [creq EXCEPT ![a] = "ambiguous"]
             /\ Emit({<<"action.cancellation.resolved", a>>})
             /\ UNCHANGED <<rsv, alw, used, ucount, claim, attOpen>>
-          ELSE RecordOutcome(a, r)
+          ELSE RecordOutcome(a, r, Answers)
   /\ proc' = [proc EXCEPT ![a] = "idle"]
   /\ UNCHANGED <<cov, humanOk, approvedVia, shown, pinned, pinnedPolicy, apprLive, planLive, sub,
                  charged, graceOver, world, vfill, vpend, vacc, procGen,
@@ -877,6 +891,10 @@ ActionsEnd ==
 CancellationsResolve ==
   \A a \in Actions :
     creq[a] = "awaiting" ~> (creq[a] \notin OpenCancel \/ Unknowable(a))
+
+AnswersFollowAttempt ==
+  [][\A a \in Actions :
+       (creq[a] = "awaiting" /\ creq'[a] \in Answers) => st'[a] \in Terminal]_vars
 
 CapacityReturns ==
   \A a \in Actions : \A c \in Caps :

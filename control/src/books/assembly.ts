@@ -1438,6 +1438,10 @@ const applyFills = (
   return { outcomes, filled };
 };
 
+const withdrawsPendingCancellation = (work: ConsequenceWork, stored: BooksOrder): boolean =>
+  !work.consequences.order.cancellationPending &&
+  sourcePosition(work.consequences.provenance, stored.provenance) !== 'earlier';
+
 const advanceWorkingOrder = (
   work: ConsequenceWork,
   stored: BooksOrder,
@@ -1453,8 +1457,11 @@ const advanceWorkingOrder = (
   const acceptsAdvance = inserted || position === 'later' || (closes && position === 'same');
   const terminal = acceptsAdvance && !blocked && closes;
   const status = terminal ? order.status : stored.status;
-  const cancellationPending =
-    acceptsAdvance && !blocked ? order.cancellationPending : stored.cancellationPending;
+  const cancellationPending = blocked
+    ? stored.cancellationPending
+    : acceptsAdvance
+      ? order.cancellationPending
+      : stored.cancellationPending && !withdrawsPendingCancellation(work, stored);
   const filledQuantity: Decimal = scaledToDecimal(filled);
   const storedFills = terminal ? readFillsForOrder(work.context, work.access, stored.id) : [];
   const grossProceeds =
@@ -1535,8 +1542,16 @@ export const applyExchangeConsequences = (
   if (stored.status !== parsed.data.order.status || duplicates.length !== classified.length) {
     return contradictTerminalOrder(work, stored, classified);
   }
+  const withdrawn = stored.cancellationPending && withdrawsPendingCancellation(work, stored);
+  if (withdrawn) {
+    work.access.execute(
+      work.context,
+      `UPDATE ${ordersTable} SET cancellation_pending = 0 WHERE order_id = ?`,
+      [stored.id],
+    );
+  }
   return {
-    order: { kind: 'unchanged', orderId: stored.id },
+    order: { kind: withdrawn ? 'updated' : 'unchanged', orderId: stored.id },
     fills: duplicates,
     acquisitionId: null,
     contradictionIds: orderContradictionIds(work, stored.id),
