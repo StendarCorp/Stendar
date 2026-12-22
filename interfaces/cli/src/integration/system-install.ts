@@ -19,7 +19,6 @@ import {
   custodyRecordPath,
   daemonLogPath,
   daemonRunRecordPath,
-  isServiceUid,
   openDaemonLog,
   systemInstallationPresent,
   resolveRunningInstallationLayout,
@@ -304,7 +303,7 @@ export const lookupAccounts = async (host: SystemHost): Promise<ServiceAccounts 
   if (serviceUid === undefined || serviceGid === undefined || clientGid === undefined) {
     return undefined;
   }
-  if (!isServiceUid(serviceUid)) return undefined;
+  if (serviceUid === 0) return undefined;
   return { serviceUid, serviceGid, clientGid };
 };
 

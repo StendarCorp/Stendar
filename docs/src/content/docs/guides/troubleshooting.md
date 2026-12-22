@@ -152,6 +152,18 @@ Each table lists every cause that a part can report. The next step is the exact 
 
 A trust record that does not exist yet needs no action, because the run state gives the step. The keep-alive setting keeps every WSL distribution running until `wsl --shutdown` or a Windows restart. Without it, WSL can shut down an idle distribution, and the daemon with it. WSL does not promise that a running daemon keeps the distribution from going idle. The setting needs WSL 2.5.4 or later, and older versions ignore it. When `.wslconfig` has the setting, doctor runs `wsl.exe --version` from the `C:` drive through WSL interop to check the version. It reports `keep_alive_set` only for 2.5.4 or later, `keep_alive_unsupported` with the version in `subjectLabel` for an older one, and `keep_alive_unverified` when it cannot read the version.
 
+### Directories
+
+| Cause                    | Needs action | Next step                                                                                                                                                                                                                                       | Needs a secret |
+| ------------------------ | ------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------- |
+| `directory_open`         | Yes          | Run `stendar daemon stop`, then `stendar daemon start`. When the daemon starts, it closes this directory to other accounts: `<directory>`.                                                                                                      | No             |
+| `service_directory_open` | Yes          | Run `sudo stendar daemon stop`, then `sudo stendar daemon start`. When the service starts, it closes this directory to other accounts: `<directory>`.                                                                                           | No             |
+| `directory_unconfirmed`  | No           | Doctor could not confirm that the account that runs Stendar owns this directory: `<directory>`. Run `stendar doctor` as that account, or with `sudo` on a system install. If doctor still says this, check yourself who can open the directory. | No             |
+
+Only the account that runs Stendar needs its directories, but restoring a backup can leave them open to every account on the computer. Doctor checks the state, config, agent credentials and audit export directories, and the socket directory of a user install. It reports a `directory` part for each one that other accounts can open.
+
+`directory_unconfirmed` means that doctor could not tell that a directory is Stendar's own. A link in its place, another account's directory, and a path that goes through a link and then `..` all count. When it starts, the daemon leaves such a directory as it is and logs its name.
+
 ### Install profile
 
 | Cause                    | Needs action | Next step                                                                                          | Needs a secret |

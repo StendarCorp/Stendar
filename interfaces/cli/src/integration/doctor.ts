@@ -1,14 +1,17 @@
 import { statSync } from 'node:fs';
+import path from 'node:path';
 import type { Command } from 'commander';
 import { Cause, Effect, type Scope } from 'effect';
 import {
   createInstallationTrustRecordReader,
   daemonLogPath,
+  inspectPrivateDirectories,
   readDaemonRunRecord,
   readInstallationProfileRecord,
   ownRuntimeLockMarker,
   reportDaemonRun,
   runtimeLockMarkerPath,
+  type PrivateDirectoryName,
   type ReadDaemonRunRecord,
 } from '@stendar/client-protocol/installation';
 import {
@@ -44,11 +47,13 @@ import { agentComputerShortStatements } from './agent-computer.js';
 import { withProcessSessionKey, type ProcessSessionKey } from './session-key.js';
 import {
   installationLayoutOf,
+  lookupAccounts,
   recordedUnlockSource,
   systemHostOf,
   systemRuntimeLockedOn,
   systemServiceState,
   unlockKeySealing,
+  type SystemPaths,
   type SystemServiceState,
 } from './system-install.js';
 import type { UnlockSource } from './execute.js';
@@ -148,6 +153,39 @@ export const doctorHostRows: readonly DoctorCauseRow[] = [
     cause: 'windows_mounted_directory',
     needsAction: true,
     step: linuxDirectoryStep,
+  }),
+  hostRow({
+    partKind: 'directory',
+    cause: 'directory_open',
+    needsAction: true,
+    step: {
+      ...plainStep(
+        'Run `stendar daemon stop`, then `stendar daemon start`. When the daemon starts, it closes this directory to other accounts: `<directory>`.',
+      ),
+      placeholders: { '<directory>': 'subjectLabel' },
+    },
+  }),
+  hostRow({
+    partKind: 'directory',
+    cause: 'service_directory_open',
+    needsAction: true,
+    step: {
+      ...plainStep(
+        'Run `sudo stendar daemon stop`, then `sudo stendar daemon start`. When the service starts, it closes this directory to other accounts: `<directory>`.',
+      ),
+      placeholders: { '<directory>': 'subjectLabel' },
+    },
+  }),
+  hostRow({
+    partKind: 'directory',
+    cause: 'directory_unconfirmed',
+    needsAction: false,
+    step: {
+      ...plainStep(
+        'Doctor could not confirm that the account that runs Stendar owns this directory: `<directory>`. Run `stendar doctor` as that account, or with `sudo` on a system install. If doctor still says this, check yourself who can open the directory.',
+      ),
+      placeholders: { '<directory>': 'subjectLabel' },
+    },
   }),
   hostRow({
     partKind: 'wsl_distribution',
@@ -499,6 +537,8 @@ interface HostCheckContext {
   readonly layout: InstallationLayout;
   readonly live: boolean;
   readonly nodeEngineRange: string | undefined;
+  readonly servicePaths: SystemPaths;
+  readonly serviceUid: () => Promise<number | undefined>;
   readonly serviceState: () => Promise<SystemServiceState>;
   readonly runtimeLocked: () => boolean;
   readonly unlockSource: () => UnlockSource | 'unknown';
@@ -652,6 +692,42 @@ const layoutCheck: HostCheck = (context) => {
     : [{ cause: 'layout_override', state: 'override' }];
 };
 
+const directoryNames: Readonly<Record<PrivateDirectoryName, string>> = {
+  state: 'state directory',
+  config: 'config directory',
+  'agent-credentials': 'agent credentials directory',
+  'audit-exports': 'audit export directory',
+  socket: 'socket directory',
+};
+
+const directoryCheck: HostCheck = async ({ layout, servicePaths, serviceUid }) => {
+  if (layout.kind === 'invalid-override') return [];
+  const system = layout.kind === 'located' && layout.profile === 'system';
+  const inspected = system
+    ? inspectPrivateDirectories({ ...layout, ...servicePaths }, await serviceUid())
+    : inspectPrivateDirectories(
+        layout.kind === 'located' ? layout : { configDirectory: path.dirname(layout.path) },
+        process.getuid?.(),
+      );
+  return inspected.flatMap(({ name, access }): readonly DoctorPartObservation[] => {
+    const subjectLabel = directoryNames[name];
+    switch (access) {
+      case 'private':
+        return [];
+      case 'open':
+        return [
+          {
+            cause: system ? 'service_directory_open' : 'directory_open',
+            state: 'open',
+            subjectLabel,
+          },
+        ];
+      case 'unconfirmed':
+        return [{ cause: 'directory_unconfirmed', state: 'unconfirmed', subjectLabel }];
+    }
+  });
+};
+
 const keepAliveObservation = (config: WslConfigReport): DoctorPartObservation => {
   if (config.kind === 'unreadable') return { cause: 'keep_alive_unreadable', state: 'unreadable' };
   if (config.idleTimeout === 'not-disabled') {
@@ -752,6 +828,7 @@ const hostChecks: readonly HostCheck[] = [
   platformCheck,
   trustRecordCheck,
   layoutCheck,
+  directoryCheck,
   wslChecks,
   runStateCheck,
   unlockCheck,
@@ -939,6 +1016,8 @@ export const doctorHostParts = async (
     layout: installationLayoutOf(runtime),
     live,
     nodeEngineRange: runtime.nodeEngineRange,
+    servicePaths: systemHostOf(runtime).paths,
+    serviceUid: async () => (await lookupAccounts(systemHostOf(runtime)))?.serviceUid,
     serviceState: () => systemServiceState(systemHostOf(runtime)),
     runtimeLocked: () => systemRuntimeLockedOn(systemHostOf(runtime).paths),
     unlockSource: () => recordedUnlockSource(systemHostOf(runtime).paths),
