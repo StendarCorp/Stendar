@@ -1262,7 +1262,7 @@ const plugin: Plugin = {
           placeholder:
             'Found an assertion on a literal or constant placeholder. Pass the value the code under test produced to expect, and compare it with an expected value from the contract. A suppression comment is not the fix.',
           replacedTick:
-            'Found process.nextTick replaced in a test. Vitest swaps process.nextTick whenever the worker reports to its parent, so the replacement can vanish while the test waits, and the test hangs on a busy machine. Observe the outcome instead: process.setUncaughtExceptionCaptureCallback receives an error thrown on a later tick. A suppression comment is not the fix.',
+            'Found process.nextTick replaced in a test. Vitest swaps process.nextTick whenever the worker reports to its parent, so the replacement can vanish while the test waits, and the test hangs on a busy machine. To see an error thrown on a later tick, run the code in a child process and compare how that process ended, as control/tests/termination.test.ts does. A suppression comment is not the fix.',
         },
       },
       create(context) {
