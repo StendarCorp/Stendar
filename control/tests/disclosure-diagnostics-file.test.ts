@@ -7,11 +7,12 @@ import {
   readFileSync,
   readdirSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   DisclosureDiagnosticSchema,
   type DisclosureDiagnostic,
@@ -29,6 +30,26 @@ import { matching } from '../../tests/matchers.js';
 import { exitedProcess, neverAssignedPid, runningProcess } from '../../tests/processes.js';
 import type { RecordedProcess } from '@stendar/control/resources/process-signal';
 
+const disk = vi.hoisted(() => ({
+  afterSync: (): void => undefined,
+  beforeLink: (): void => undefined,
+}));
+
+vi.mock('node:fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs')>();
+  return {
+    ...actual,
+    fsyncSync: (descriptor: number): void => {
+      actual.fsyncSync(descriptor);
+      disk.afterSync();
+    },
+    linkSync: (from: string, to: string): void => {
+      disk.beforeLink();
+      actual.linkSync(from, to);
+    },
+  };
+});
+
 const directories: string[] = [];
 const holders: ChildProcess[] = [];
 
@@ -38,7 +59,26 @@ const stateDirectory = (): string => {
   return directory;
 };
 
+const makeEachSyncTakeAMinute = (afterSync: () => void = () => undefined): void => {
+  vi.useFakeTimers({ toFake: ['performance'] });
+  disk.afterSync = () => {
+    vi.advanceTimersByTime(60_000);
+    afterSync();
+  };
+};
+
+const failTheDiskAfterSyncs = (limit: number): void => {
+  let syncs = 0;
+  disk.afterSync = () => {
+    syncs += 1;
+    if (syncs > limit) throw new Error(`still trying after ${String(limit)} syncs`);
+  };
+};
+
 afterEach(() => {
+  disk.afterSync = () => undefined;
+  disk.beforeLink = () => undefined;
+  vi.useRealTimers();
   for (const holder of holders.splice(0)) holder.kill('SIGKILL');
   for (const directory of directories.splice(0))
     rmSync(directory, { recursive: true, force: true });
@@ -301,6 +341,36 @@ describe('local disclosure diagnostics file', () => {
     expect(readdirSync(directory)).toEqual([path.basename(disclosureDiagnosticsPath(directory))]);
   });
 
+  it.each(['append', 'clear'] as const)(
+    'lets %s proceed past an abandoned lock and an abandoned reclaim however long the disk takes to sync',
+    async (operation) => {
+      const directory = stateDirectory();
+      plantLock(directory, await exitedProcess());
+      plantLock(directory, await exitedProcess(), '.reclaim');
+      makeEachSyncTakeAMinute();
+
+      expect(() => operations[operation](directory)).not.toThrow();
+      expect(readdirSync(directory)).toEqual(
+        operation === 'append' ? [path.basename(disclosureDiagnosticsPath(directory))] : [],
+      );
+    },
+  );
+
+  it('lets an append proceed when a running holder releases the lock after a sync slower than the wait', async () => {
+    const directory = stateDirectory();
+    plantLock(directory, await runningHolder());
+    let syncs = 0;
+    makeEachSyncTakeAMinute(() => {
+      syncs += 1;
+      if (syncs === 2) rmSync(disclosureDiagnosticsLockPath(directory));
+    });
+
+    expect(() =>
+      appendDisclosureDiagnostic({ stateDirectory: directory, diagnostic: recorded(1) }),
+    ).not.toThrow();
+    expect(recordedEntries(directory)).toEqual([recorded(1)]);
+  });
+
   it('fails an append with DIAGNOSTICS_LOCK_HELD and leaves an abandoned lock alone while a running process is reclaiming it', async () => {
     const directory = stateDirectory();
     const abandoned = plantLock(directory, await exitedProcess());
@@ -310,6 +380,35 @@ describe('local disclosure diagnostics file', () => {
       appendDisclosureDiagnostic({ stateDirectory: directory, diagnostic: recorded(1) }),
     ).toThrow(matching.objectContaining({ code: 'DIAGNOSTICS_LOCK_HELD' }));
     expect(readFileSync(disclosureDiagnosticsLockPath(directory), 'utf8')).toBe(abandoned);
+  });
+
+  it.each(['append', 'clear'] as const)(
+    'fails %s without reporting a running holder when the lock is a link to nothing, and keeps the diagnostics',
+    (operation) => {
+      const directory = stateDirectory();
+      appendDisclosureDiagnostic({ stateDirectory: directory, diagnostic: recorded(1) });
+      symlinkSync(path.join(directory, 'missing'), disclosureDiagnosticsLockPath(directory));
+      failTheDiskAfterSyncs(1_000);
+
+      expect(() => operations[operation](directory)).toThrow(
+        matching.objectContaining({ code: 'ELOOP' }),
+      );
+      expect(recordedEntries(directory)).toEqual([recorded(1)]);
+    },
+  );
+
+  it('stops an append with DIAGNOSTICS_LOCK_UNSETTLED when every attempt finds a lock that is gone before it can be read, and keeps the diagnostics', () => {
+    const directory = stateDirectory();
+    appendDisclosureDiagnostic({ stateDirectory: directory, diagnostic: recorded(1) });
+    disk.beforeLink = () => {
+      throw Object.assign(new Error('the lock exists'), { code: 'EEXIST' });
+    };
+    failTheDiskAfterSyncs(1_000);
+
+    expect(() =>
+      appendDisclosureDiagnostic({ stateDirectory: directory, diagnostic: recorded(2) }),
+    ).toThrow(matching.objectContaining({ code: 'DIAGNOSTICS_LOCK_UNSETTLED' }));
+    expect(recordedEntries(directory)).toEqual([recorded(1)]);
   });
 
   it('treats a lock file that names no holder process as abandoned', () => {
