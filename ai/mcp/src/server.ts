@@ -131,6 +131,7 @@ export interface MCPServerConfig {
 }
 
 const SERVER_INSTRUCTIONS = [
+  'To stop trading or everything, call stendar_emergency_stop. Say stopped only for the scope it answers stopped, usually your own work (self scope from stendar_capabilities). To stop more, the principal user runs stendar emergency stop --scope global.',
   'Plan before proposing.',
   'Plans are inert.',
   'A proposal may execute at once.',
