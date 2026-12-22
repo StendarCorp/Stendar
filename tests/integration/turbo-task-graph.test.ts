@@ -191,6 +191,7 @@ function gitIgnored(paths: readonly string[]): ReadonlySet<string> {
 
 const SOURCE_FILE = /\.[cm]?[jt]sx?$/;
 const TEST_SOURCE = /(?:^|\/)tests?\/|\.test\.[cm]?[jt]sx?$/;
+const VITEST_CONFIG = /^vitest\.config\.[cm]?[jt]s$/;
 const RESOLUTION_CONFIG = 'tsconfig.json';
 
 function trackedFiles(): readonly string[] {
@@ -199,21 +200,27 @@ function trackedFiles(): readonly string[] {
     .filter((path) => path !== '');
 }
 
-function resolutionOptions(): ts.CompilerOptions {
+function parsedConfig(path: string): ts.ParsedCommandLine {
   const parsed = ts.getParsedCommandLineOfConfigFile(
-    resolve(REPO_ROOT, RESOLUTION_CONFIG),
+    resolve(REPO_ROOT, path),
     {},
     {
       ...ts.sys,
       onUnRecoverableConfigFileDiagnostic: (diagnostic) => {
         throw new Error(
-          `${RESOLUTION_CONFIG}: ${ts.flattenDiagnosticMessageText(diagnostic.messageText, '\n')}`,
+          `${path}: ${ts.flattenDiagnosticMessageText(diagnostic.messageText, '\n')}`,
         );
       },
     },
   );
-  if (parsed === undefined) throw new Error(`${RESOLUTION_CONFIG} must parse`);
-  return parsed.options;
+  if (parsed === undefined) throw new Error(`${path} must parse`);
+  return parsed;
+}
+
+function vitestConfigOutsideBuild(build: PlannedTask, path: string): boolean {
+  if (!VITEST_CONFIG.test(relative(build.directory, path))) return false;
+  const compiled = parsedConfig(join(build.directory, RESOLUTION_CONFIG)).fileNames;
+  return !compiled.some((file) => relative(REPO_ROOT, file) === path);
 }
 
 function relativeImports(path: string): readonly string[] {
@@ -264,7 +271,8 @@ function filesOutsidePackage(
       (path) =>
         path.startsWith(`${build.directory}/`) &&
         SOURCE_FILE.test(path) &&
-        !TEST_SOURCE.test(relative(build.directory, path)),
+        !TEST_SOURCE.test(relative(build.directory, path)) &&
+        !vitestConfigOutsideBuild(build, path),
     ),
     ...commandFiles,
   ];
@@ -456,9 +464,9 @@ describe('turbo workspace task graph', () => {
     expect(unrestored).toEqual([]);
   });
 
-  it('hashes every file outside the package that a build imports, so a change to it never restores a stale build from the cache', () => {
+  it('hashes every file outside the package that a build imports, its Vitest config only when the build compiles it, so a change to one never restores a stale build from the cache', () => {
     const tracked = trackedFiles();
-    const options = resolutionOptions();
+    const { options } = parsedConfig(RESOLUTION_CONFIG);
     const defined = turboTaskIds();
     const builds = plannedTasks(['build']).filter((task) => task.task === 'build');
     const imported = builds.map((build) => ({
