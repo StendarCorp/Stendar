@@ -540,20 +540,28 @@ const commandText = (verb: string, holder: RemoteHolder, ...rest: readonly strin
     ...(holder.kind === 'named-account' ? ['--for-user', holder.request.name] : []),
   ]);
 
-const rotateText = (command: RemoteRequest): string =>
-  commandText('rotate', command.holder, command.name);
+const lifetimeWords = (lifetimeMilliseconds: number): readonly string[] =>
+  lifetimeMilliseconds === defaultTokenLifetimeMilliseconds
+    ? []
+    : ['--expires-in', durationText(lifetimeMilliseconds)];
 
-const addText = (command: RemoteRequest): string =>
-  commandText('add', command.holder, command.name);
+const rotateText = (command: RemoteRequest & { readonly lifetimeMilliseconds: number }): string =>
+  commandText(
+    'rotate',
+    command.holder,
+    command.name,
+    ...lifetimeWords(command.lifetimeMilliseconds),
+  );
+
+const addAgainText = (command: RemoteRequest): string =>
+  `${commandText('add', command.holder, command.name)} again, with the flags you first gave it`;
 
 type AddCommand = Extract<McpRemoteCommand, { readonly kind: 'mcp-remote-add' }>;
 
 export const addCommandWords = (command: AddCommand, service: boolean): readonly string[] => [
   'add',
   command.name,
-  ...(command.lifetimeMilliseconds === defaultTokenLifetimeMilliseconds
-    ? []
-    : ['--expires-in', durationText(command.lifetimeMilliseconds)]),
+  ...lifetimeWords(command.lifetimeMilliseconds),
   ...(command.scopesRequested ? ['--scope', ...command.scopes] : []),
   ...(command.cardApprovals.kind === 'given'
     ? [
@@ -690,6 +698,7 @@ const showToken = (
   command: {
     readonly name: AgentCredentialName;
     readonly holder: RemoteHolder;
+    readonly lifetimeMilliseconds: number;
     readonly launcher: string;
     readonly secretOutput: SecretOutput;
     readonly server?: RemoteServerOptions;
@@ -730,7 +739,7 @@ const showToken = (
   );
   if (written.directorySync.kind === 'failed') {
     runtime.stderr.write(
-      `The token file is in place, but its directory could not be synced to disk (${written.directorySync.code}). If the system restarts before the disk catches up, run ${rotateText(command)} again.\n`,
+      `The token file is in place, but its directory could not be synced to disk (${written.directorySync.code}). If the system restarts before the disk catches up, this token may be gone and an older one may work again. Replace it then with: ${rotateText(command)}\n`,
     );
     return integrationExitCodes.protocolError;
   }
@@ -881,6 +890,20 @@ const remoteCardText = (
         }),
       ];
 
+const staleTokenText = (
+  command: AddCommand,
+  remote: ResolvedRemote,
+  stale: FileRemoval,
+): string => {
+  if (stale.kind === 'failed') {
+    return `, and Stendar could not confirm that the old token file is gone (${stale.code}), so the old token may still work with the new credential. Remove ${remote.tokenFile.path} yourself, then run: ${rotateText(command)}`;
+  }
+  if (stale.kind === 'removed' && stale.directorySync.kind === 'failed') {
+    return `. The old token file was removed, but its directory could not be synced to disk (${stale.directorySync.code}). If the system restarts before the disk catches up, the old token may work again, with the new credential. Replace it now with: ${rotateText(command)}`;
+  }
+  return `, but no remote token works for it. Write one with: ${rotateText(command)}`;
+};
+
 const writeAddedToken = (
   command: AddCommand,
   runtime: McpRemoteRuntime,
@@ -908,9 +931,7 @@ const writeAddedToken = (
         runtime,
         remote.tokenFile.path,
         written.reason,
-        stale.kind === 'failed'
-          ? `The credential ${issued.credentialId} is in ${remote.credentialFile.path}, and the old token file could not be removed (${stale.code}), so the old token may still work with the new credential. Remove ${remote.tokenFile.path} yourself, then run: ${rotateText(command)}`
-          : `The credential ${issued.credentialId} is in ${remote.credentialFile.path}, but no remote token works for it. Write one with: ${rotateText(command)}`,
+        `The credential ${issued.credentialId} is in ${remote.credentialFile.path}${staleTokenText(command, remote, stale)}`,
       );
       for (const line of remoteCardText(command, issued.credentialId, cards, runtime.now())) {
         runtime.stderr.write(`${line}\n`);
@@ -1042,7 +1063,7 @@ const credentialInactive = (
 ): number =>
   failure(runtime, {
     result: { kind: 'command-failed', code: 'MCP_REMOTE_CREDENTIAL_INACTIVE', credential: state },
-    message: `${command.name} has no active credential in ${remote.credentialFile.path} (${state.state}), so no token was written. Issue a new one with: ${addText(command)}`,
+    message: `${command.name} has no active credential in ${remote.credentialFile.path} (${state.state}), so no token was written. To issue a new one, run ${addAgainText(command)}.`,
     exitCode: integrationExitCodes.rejection,
   });
 
@@ -1114,7 +1135,7 @@ const runRotate = (
               expiresAt,
               state.credential.expiresAt,
               rotateText(command),
-              `${addText(command)} again, with the flags you first gave it,`,
+              `${addAgainText(command)},`,
             ),
             [],
           );
@@ -1178,6 +1199,11 @@ const runRevoke = (
               message: `${remote.tokenFile.path} could not be removed (${token.code}), so the token may still work. Nothing was revoked. Remove the file yourself, then run this again.`,
               exitCode: integrationExitCodes.protocolError,
             });
+          }
+          if (token.kind === 'removed' && token.directorySync.kind === 'failed') {
+            runtime.stderr.write(
+              `${remote.tokenFile.path} was removed, but its directory could not be synced to disk (${token.directorySync.code}). If the system restarts before the disk catches up, the file may come back. Remove it again if it does.\n`,
+            );
           }
           const tokenLead =
             token.kind === 'removed'

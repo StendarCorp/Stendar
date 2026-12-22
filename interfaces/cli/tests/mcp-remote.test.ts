@@ -197,16 +197,31 @@ const writeCredential = (id: string) => {
 const ioFailure = 'EIO: i/o error, write';
 const throwingIo = () => Promise.reject(new Error(ioFailure));
 
-const readdWhoseTokenWriteThrows = async (removal: Partial<RemoteCredentialStore> = {}) => {
+const weekLong = { lifetimeMilliseconds: 7 * dayMilliseconds };
+const rotateForAWeek = 'stendar mcp remote rotate grok-bot --expires-in 7d';
+
+const unsyncedRemoval = (store: RemoteCredentialStore): RemoteCredentialStore => ({
+  ...store,
+  removeFile: async (file) => {
+    const removal = await store.removeFile(file);
+    return removal.kind === 'removed'
+      ? { ...removal, directorySync: { kind: 'failed', code: 'EIO' } }
+      : removal;
+  },
+});
+
+const readdWhoseTokenWriteThrows = async (
+  removing: (store: RemoteCredentialStore) => RemoteCredentialStore = (store) => store,
+) => {
   const first = await run(add());
   const reissuedId = credentialId('9');
   const again = await run(
-    add(),
+    add(weekLong),
     fakeDaemon({
       ...daemonAgentCredentials([{ id: newId, name: 'grok-bot' }]),
       issued: [reissuedId],
     }),
-    { overStore: (store) => ({ ...store, replaceToken: throwingIo, ...removal }) },
+    { overStore: (store) => removing({ ...store, replaceToken: throwingIo }) },
   ).catch(() => undefined);
   return { oldToken: first.shown[0], reissuedId, again };
 };
@@ -234,7 +249,7 @@ describe('stendar mcp remote add', () => {
     expect(existsSync(files().tokenFile.path)).toBe(false);
     expect(again?.stderr).toContain(ioFailure);
     expect(again?.stderr).toContain(
-      `The credential ${reissuedId} is in ${files().credentialFile.path}, but no remote token works for it.`,
+      `The credential ${reissuedId} is in ${files().credentialFile.path}, but no remote token works for it. Write one with: ${rotateForAWeek}\n`,
     );
     const told = `${again?.stdout}${again?.stderr}`;
     expect(told.match(tokenPattern)).toBeNull();
@@ -256,21 +271,56 @@ describe('stendar mcp remote add', () => {
     readonly how: string;
     readonly reason: string;
   })[])(
-    'warns that the old token may still work when the token write throws and its removal $how',
+    'says it could not confirm that the old token is gone when the token write throws and its removal $how',
     async ({ removeFile, reason }) => {
-      const { oldToken, reissuedId, again } = await readdWhoseTokenWriteThrows({ removeFile });
+      const { oldToken, reissuedId, again } = await readdWhoseTokenWriteThrows((store) => ({
+        ...store,
+        removeFile,
+      }));
 
       expect(again).toMatchObject({ exitCode: 3, shown: [] });
       expect(accepts(oldToken)).toBe(true);
       expect(again?.stderr).toContain(ioFailure);
       expect(again?.stderr).toContain(reason);
       expect(again?.stderr).toContain(`The credential ${reissuedId} is in`);
+      expect(again?.stderr).toContain(`could not confirm that the old token file is gone`);
       expect(again?.stderr).toContain('the old token may still work with the new credential');
+      expect(again?.stderr).toContain(`yourself, then run: ${rotateForAWeek}\n`);
       const told = `${again?.stdout}${again?.stderr}`;
       expect(told.match(tokenPattern)).toBeNull();
       expect(told).not.toContain(secretFor(reissuedId));
     },
   );
+
+  it('says the old token may come back when its file was removed but the removal could not be synced', async () => {
+    const { reissuedId, again } = await readdWhoseTokenWriteThrows(unsyncedRemoval);
+
+    expect(again).toMatchObject({ exitCode: 3, shown: [] });
+    expect(existsSync(files().tokenFile.path)).toBe(false);
+    expect(again?.stderr).toContain(`The credential ${reissuedId} is in`);
+    expect(again?.stderr).toContain('its directory could not be synced to disk (EIO)');
+    expect(again?.stderr).toContain('the old token may work again, with the new credential');
+    expect(again?.stderr).toContain(`Replace it now with: ${rotateForAWeek}\n`);
+    expect(again?.stderr).not.toContain('no remote token works for it');
+  });
+
+  it('keeps the requested lifetime in the command it names when the new token could not be synced', async () => {
+    const unsynced = await run(add(weekLong), fakeDaemon(), {
+      overStore: (store) => ({
+        ...store,
+        replaceToken: async (contents) => {
+          await store.replaceToken(contents);
+          return { kind: 'replaced', directorySync: { kind: 'failed', code: 'EIO' } };
+        },
+      }),
+    });
+
+    expect(unsynced.exitCode).toBe(3);
+    expect(unsynced.stderr).toContain(`Run ${rotateForAWeek} before then.`);
+    expect(unsynced.stderr).toContain(
+      `If the system restarts before the disk catches up, this token may be gone and an older one may work again. Replace it then with: ${rotateForAWeek}\n`,
+    );
+  });
 
   it('retires the old token when it re-adds a name and cannot write the new token', async () => {
     const first = await run(add());
@@ -855,6 +905,9 @@ describe('stendar mcp remote rotate', () => {
     );
 
     expect(rotated.exitCode).toBe(2);
+    expect(rotated.stderr).toContain(
+      'To issue a new one, run stendar mcp remote add grok-bot again, with the flags you first gave it.',
+    );
     expect(rotated.result).toMatchObject({
       kind: 'command-failed',
       code: 'MCP_REMOTE_CREDENTIAL_INACTIVE',
@@ -889,6 +942,24 @@ describe('stendar mcp remote revoke', () => {
       token: 'removed',
       credential: { kind: 'revoked', credentialId: newId },
     });
+  });
+
+  it('says the token file may come back when its removal could not be synced', async () => {
+    await run(add());
+
+    const revoked = await run({ kind: 'mcp-remote-revoke', ...target() }, fakeDaemon(), {
+      overStore: unsyncedRemoval,
+    });
+
+    expect(revoked.exitCode).toBe(0);
+    expect(revoked.result).toMatchObject({
+      token: 'removed',
+      tokenDirectorySync: { kind: 'failed', code: 'EIO' },
+      credential: { kind: 'revoked', credentialId: newId },
+    });
+    expect(revoked.stderr).toContain(
+      `${files().tokenFile.path} was removed, but its directory could not be synced to disk (EIO). If the system restarts before the disk catches up, the file may come back. Remove it again if it does.`,
+    );
   });
 
   it('still deletes the token when the daemon refuses to revoke, and names the credential to revoke', async () => {

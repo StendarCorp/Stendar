@@ -402,7 +402,7 @@ stendar mcp remote revoke grok-bot
 
 `stendar mcp remote add <name>` issues an agent credential the same way as `stendar mcp setup`, so the audit names that agent. It writes the credential to `agent-credentials/<name>.credential`. It also writes a remote token's SHA-256 digest, creation time and expiry to `agent-credentials/<name>.remote-token`. Both files are owner-only.
 
-It shows the token once, on stderr when stderr is a terminal or on the descriptor that `--output-fd <fd>` names. Without either, it exits `2` with `SECRET_OUTPUT_UNAVAILABLE` and issues nothing. An `--output-fd` that is not open for writing also exits `2` and issues nothing. If the credential is written but the token cannot be, `add` exits `3` and removes any older token for that name, so no token works until you run `stendar mcp remote rotate <name>`. The app that connects sends the token as `Authorization: Bearer <token>`.
+It shows the token once, on stderr when stderr is a terminal or on the descriptor that `--output-fd <fd>` names. Without either, it exits `2` with `SECRET_OUTPUT_UNAVAILABLE` and issues nothing. An `--output-fd` that is not open for writing also exits `2` and issues nothing. If the credential is written but the token cannot be, `add` exits `3` and removes any older token for that name, so no token works until you run `stendar mcp remote rotate <name>`. If it cannot confirm that the older token is gone for good, it says so and names the next step. The app that connects sends the token as `Authorization: Bearer <token>`.
 
 The command prints the server command to run, `stendar-mcp-http --credential <name>`. These options shape what `add` sets up:
 
