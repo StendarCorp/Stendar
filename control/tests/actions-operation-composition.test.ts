@@ -980,7 +980,7 @@ describe('actions operation composition over SQLite', () => {
     });
   });
 
-  it("lets the owner's associated agent credential list and read every agent's action in the workspace, audited as the association, leaves an unrelated credential its own view, and returns the associated one to its own view once revoked", async () => {
+  it("lets the owner's associated agent credential list and read every agent's action in the workspace, audited as the association, leaves an unrelated credential its own view, and returns the associated one to its own view once revoked, refusing the cursor it read in the owner's view", async () => {
     await withFinancialDatabase(async (harness) => {
       await installGlobalRoute(harness);
       await allowVenueAccountOne(harness);
@@ -1110,6 +1110,13 @@ describe('actions operation composition over SQLite', () => {
         },
       ]);
 
+      const ownerPage = await invoke(composition, associated, actionListContract, { limit: 1 });
+      if (ownerPage.kind !== 'listed') throw new Error(`expected a list, got ${ownerPage.kind}`);
+      const restOfOwnerView = { limit: 1, cursor: ownerPage.nextCursor };
+      expect(
+        await invoke(composition, associated, actionListContract, restOfOwnerView),
+      ).toMatchObject({ kind: 'listed', actions: [{ id: first.actionId }], nextCursor: null });
+
       await harness.write((context) =>
         revokeOwnerCredentialAssociation(context, {
           access: harness.access,
@@ -1126,10 +1133,13 @@ describe('actions operation composition over SQLite', () => {
         }),
       );
       expect(await listedIds(associated)).toEqual([]);
+      expect(await invoke(composition, associated, actionListContract, restOfOwnerView)).toEqual({
+        kind: 'invalid-request',
+      });
       expect(
         await invoke(composition, associated, actionReadContract, { actionId: second.actionId }),
       ).toEqual({ kind: 'unknown' });
-      expect(await usedRecords()).toHaveLength(2);
+      expect(await usedRecords()).toHaveLength(4);
     });
   });
 
