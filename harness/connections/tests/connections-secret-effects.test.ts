@@ -357,8 +357,9 @@ const recoverWhileSecondConnectionWrites = (
 const recoverWhileListingWrites = (
   installation: Installation,
   writerOperation: (owner: Owner, context: TransactionContext) => void,
+  failing: readonly CustodyCall[] = [],
 ) => {
-  const faults: CustodyFaults = { failing: new Set() };
+  const faults: CustodyFaults = { failing: new Set(failing) };
   return withOwner(installation, { faults, trustedTime: uncertainRecoveryClock }, (owner) => {
     faults.beforeCall = async (call) => {
       if (call !== 'listHandles') return;
@@ -1187,8 +1188,11 @@ const importedHandle = async (owner: Owner): Promise<CredentialHandle> => {
 };
 
 const SummaryEvidenceSchema = z.object({
-  unrecovered: z.array(z.unknown()),
-  omitted: z.number(),
+  unrecovered: z.array(
+    z.object({ secretEffectId: z.string(), connectionIds: z.array(z.string()).optional() }),
+  ),
+  part: z.number().optional(),
+  parts: z.number().optional(),
 });
 
 const summariesOf = (records: readonly AuditRecord[]) =>
@@ -1409,15 +1413,105 @@ describe('connections secret-effect records that startup recovery leaves unrecov
     });
   }, 120_000);
 
-  it('completes when there are more unrecovered records than one audit record can hold, and counts the ones the summary leaves out', async () => {
+  it.each([
+    ['removed', markSecretEffectRemoved, { applied: 0, removed: 1 }],
+    ['applied', markSecretEffectApplied, { applied: 1, removed: 0 }],
+  ] as const)(
+    'counts a record that another writer marked %s while custody failed as finished and writes no summary',
+    async (_state, finish, counts) => {
+      const installation = await createInstallation();
+      const intent = await withOwner(installation, {}, intendAndImport);
+      const report = await recoverWhileListingWrites(
+        installation,
+        (owner, context) => {
+          finish(context, {
+            access: owner.access,
+            secretEffectId: intent.secretEffectId,
+            recordedAt: intentRecordedAt,
+          });
+        },
+        ['listHandles'],
+      );
+
+      expect(report).toEqual({ ...counts, unrecovered: [] });
+      await withOwner(installation, {}, async (owner) => {
+        expect(summariesOf(await owner.auditRecords())).toEqual([]);
+      });
+    },
+  );
+
+  it('reports and audits the state another writer left when custody failed', async () => {
     const installation = await createInstallation();
-    const recordCount = 1_000;
+    const intent = await withOwner(installation, {}, intendAndImport);
+    const report = await recoverWhileListingWrites(
+      installation,
+      (owner, context) => {
+        markSecretEffectAbandoned(context, {
+          access: owner.access,
+          secretEffectId: intent.secretEffectId,
+          recordedAt: intentRecordedAt,
+        });
+      },
+      ['listHandles'],
+    );
+
+    const unrecovered = [
+      {
+        secretEffectId: intent.secretEffectId,
+        kind: 'import',
+        state: 'abandoned',
+        reason: 'custody_failed',
+      },
+    ];
+    expect(report).toEqual({ applied: 0, removed: 0, unrecovered });
     await withOwner(installation, {}, async (owner) => {
-      await write(owner, (context) => {
-        for (let index = 0; index < recordCount; index += 1) {
+      expect(summariesOf(await owner.auditRecords())).toEqual([
+        matching.objectContaining({ evidence: matching.objectContaining({ unrecovered }) }),
+      ]);
+    });
+  });
+
+  it('promises no retry for a deletion that no recovery step reaches when custody fails', async () => {
+    const installation = await createInstallation();
+    await withOwner(installation, {}, async (owner) => {
+      await recordUnreachableDeletion(owner, generateCredentialHandle(), 'applied');
+      expect(
+        await recoverWithNewOwner(installation, { failing: new Set(['listHandles']) }),
+      ).toMatchObject({ unrecovered: [{ reason: 'unreachable_state' }] });
+    });
+  });
+
+  it('keeps every recovered record when the summary cannot be stored, and returns the storage failure', async () => {
+    const installation = await createInstallation();
+    await withOwner(installation, { trustedTime: uncertainRecoveryClock }, async (owner) => {
+      const recoverable = await recordDeletionIntent(owner, generateCredentialHandle());
+      const unreachable = await recordUnreachableDeletion(
+        owner,
+        generateCredentialHandle(),
+        'applied',
+      );
+      await executeInOwnWrite(
+        owner,
+        `CREATE TRIGGER fail_summary BEFORE INSERT ON stendar_audit_records WHEN NEW.event_type = '${unrecoveredSummaryEvent}' BEGIN SELECT RAISE(ABORT, 'injected storage fault'); END`,
+      );
+
+      const exit = await Effect.runPromiseExit(owner.secretEffects.recoverAtStartup());
+      expect(failureOf(exit)).toBeInstanceOf(StorageTransactionError);
+      expect(await readEffect(owner, recoverable)).toMatchObject({ state: 'removed' });
+      expect(await readEffect(owner, unreachable)).toMatchObject({ state: 'applied', version: 1 });
+      expect(summariesOf(await owner.auditRecords())).toEqual([]);
+    });
+  });
+
+  it('completes and audits every unrecovered record once when one audit record cannot hold them all', async () => {
+    const installation = await createInstallation();
+    await withOwner(installation, {}, async (owner) => {
+      const recorded = await write(owner, (context) =>
+        Array.from({ length: 1_000 }, () => {
+          const secretEffectId = generateSecretEffectId();
           recordSecretEffectIntent(context, {
             access: owner.access,
-            secretEffectId: generateSecretEffectId(),
+            secretEffectId,
             workspaceId,
             kind: 'delete',
             credentialHandle: generateCredentialHandle(),
@@ -1425,19 +1519,56 @@ describe('connections secret-effect records that startup recovery leaves unrecov
             connectionId: null,
             recordedAt: intentRecordedAt,
           });
-        }
-      });
+          return secretEffectId;
+        }),
+      );
 
       const report = await recoverWithNewOwner(installation, {
         failing: new Set(['listHandles']),
       });
       expect(report).toMatchObject({ applied: 0, removed: 0 });
-      expect(report).toHaveProperty('unrecovered.length', recordCount);
-      const [summary, ...others] = summariesOf(await owner.auditRecords());
-      expect(others).toEqual([]);
-      const evidence = SummaryEvidenceSchema.parse(summary?.evidence);
-      expect(evidence.unrecovered.length).toBeGreaterThan(0);
-      expect(evidence.unrecovered.length + evidence.omitted).toBe(recordCount);
+      expect(report).toHaveProperty('unrecovered.length', recorded.length);
+      const summaries = summariesOf(await owner.auditRecords()).map((record) =>
+        SummaryEvidenceSchema.parse(record.evidence),
+      );
+      expect(
+        summaries.flatMap(({ unrecovered }) => unrecovered.map((entry) => entry.secretEffectId)),
+      ).toEqual(recorded.toSorted());
+      expect(summaries.length).toBeGreaterThan(1);
+      expect(summaries.map(({ part, parts }) => [part, parts])).toEqual(
+        summaries.map((_, index) => [index + 1, summaries.length]),
+      );
+    });
+  }, 120_000);
+
+  it('completes and audits every connection when more use one key than one audit record can hold', async () => {
+    const installation = await createInstallation();
+    await withOwner(installation, {}, async (owner) => {
+      const handle = await importedHandle(owner);
+      const secretEffectId = await recordDeletionIntent(owner, handle);
+      const connectionIds = Array.from(
+        { length: 2_000 },
+        (_, index) => `con_${index.toString(16).padStart(32, '0')}`,
+      );
+      await write(owner, (context) => {
+        for (const connectionId of connectionIds) {
+          insertConnectionRowIn(owner, context, {
+            handle,
+            state: 'active',
+            connectionId,
+            portfolioUuid: connectionId,
+          });
+        }
+      });
+
+      expect(await recoverWithNewOwner(installation)).toMatchObject({
+        unrecovered: [{ secretEffectId, connectionIds }],
+      });
+      expect(
+        summariesOf(await owner.auditRecords())
+          .flatMap((record) => SummaryEvidenceSchema.parse(record.evidence).unrecovered)
+          .flatMap((entry) => (entry.secretEffectId === secretEffectId ? entry.connectionIds : [])),
+      ).toEqual(connectionIds);
     });
   }, 120_000);
 });
