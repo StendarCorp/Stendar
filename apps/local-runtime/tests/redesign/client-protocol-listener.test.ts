@@ -3982,13 +3982,14 @@ describe('client protocol listener unfinished TLS handshakes', () => {
     async (_case, overrides) => {
       const listener = await startTlsLocalIpcTestListener(listenerTestOptions(overrides));
       const unfinished = connectWithoutHandshake(listener);
-      await expect(livenessStatus(listener)).resolves.toBe(200);
-      const closing = listener.close();
+      let closing: Promise<void> | undefined;
       try {
+        await expect(livenessStatus(listener)).resolves.toBe(200);
+        closing = listener.close();
         await expect(unfinished.closedWithin(3000)).resolves.toEqual(matching.any(Number));
       } finally {
         unfinished.close();
-        await closing;
+        await (closing ?? listener.close());
       }
     },
   );
