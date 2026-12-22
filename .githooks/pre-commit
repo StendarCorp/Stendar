@@ -134,6 +134,20 @@ extract_gitleaks_archive() {
   esac
 }
 
+place_verified_gitleaks() (
+  staging="$(mktemp -d "${TOOL_DIR}/install.XXXXXX")"
+  trap 'rm -rf "${staging}"' EXIT
+
+  binary_name="$(basename "${GITLEAKS_BIN}")"
+  archive_path="${staging}/${GITLEAKS_ARCHIVE}"
+
+  download_file "${GITLEAKS_URL}" "${archive_path}"
+  verify_sha256 "${GITLEAKS_SHA256}" "${archive_path}"
+  extract_gitleaks_archive "${archive_path}" "${staging}" "${binary_name}"
+  install -m 0755 "${staging}/${binary_name}" "${staging}/installed"
+  mv "${staging}/installed" "${GITLEAKS_BIN}"
+)
+
 install_gitleaks() {
   resolve_gitleaks_install_target
 
@@ -141,22 +155,8 @@ install_gitleaks() {
     return 0
   fi
 
-  local tmpdir
-  local archive_path
-  local binary_name
-
-  tmpdir="$(mktemp -d "${TMPDIR:-/tmp}/stendar-gitleaks.XXXXXX")"
-  trap 'rm -rf "${tmpdir}"; trap - RETURN' RETURN
-
-  binary_name="$(basename "${GITLEAKS_BIN}")"
-  archive_path="${tmpdir}/${GITLEAKS_ARCHIVE}"
-
   mkdir -p "${TOOL_DIR}"
-  download_file "${GITLEAKS_URL}" "${archive_path}"
-  verify_sha256 "${GITLEAKS_SHA256}" "${archive_path}"
-  extract_gitleaks_archive "${archive_path}" "${tmpdir}" "${binary_name}"
-  install -m 0755 "${tmpdir}/${binary_name}" "${GITLEAKS_BIN}.tmp"
-  mv "${GITLEAKS_BIN}.tmp" "${GITLEAKS_BIN}"
+  place_verified_gitleaks
 }
 
 check_forbidden_staged_paths() {
