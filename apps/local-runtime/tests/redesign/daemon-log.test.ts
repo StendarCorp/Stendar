@@ -26,9 +26,8 @@ import {
   daemonLogPath,
   daemonLogLockRetryMilliseconds,
 } from '@stendar/client-protocol/installation';
-import { disclosureDiagnosticsLockPath, OccupancyUnavailable } from '@stendar/control/lifecycle';
+import { disclosureDiagnosticsLockPath } from '@stendar/control/lifecycle';
 import { StateFileShortWrite } from '@stendar/control/resources/state-file';
-import { readUnchangedDatabase } from '../../src/adapters/unchanged-database.js';
 import { createDaemonLogger } from '../../src/composition/daemon.js';
 import { logDaemonFailure } from '../../src/composition/executable-entry.js';
 import { executableEntry, packageRoot } from './composition-harness.js';
@@ -794,36 +793,4 @@ setTimeout(() => {}, 10_000);
     },
     60_000,
   );
-
-  it('says what to do when the product database cannot be read', () => {
-    const installed = installation();
-    const databasePath = path.join(installed.state, 'product.sqlite');
-    writeFileSync(databasePath, 'not a database');
-    let refusal: unknown;
-    try {
-      readUnchangedDatabase(databasePath, (database) =>
-        database.prepare('SELECT name FROM sqlite_schema').all(),
-      );
-    } catch (cause) {
-      refusal = cause;
-    }
-
-    logDaemonFailure(
-      daemonLogger(installed),
-      new OccupancyUnavailable({ stateDirectory: installed.state, cause: refusal }),
-    );
-
-    const [line] = lines(installed.currentLog);
-    expect(JSON.parse(line ?? '')).toMatchObject({
-      level: 'error',
-      msg: 'DatabaseReadRefused Close every program that has product.sqlite open, then start the daemon again. If it still does not start, keep the state directory as it is and contact support.',
-      context: {
-        errors: [
-          { error: 'OccupancyUnavailable' },
-          { error: 'DatabaseReadRefused' },
-          { error: 'Error' },
-        ],
-      },
-    });
-  });
 });

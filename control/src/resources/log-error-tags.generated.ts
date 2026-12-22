@@ -48,7 +48,6 @@ export const PRODUCED_ERROR_NAMES = [
   'DaemonRunRecordUnwritable',
   'DaemonStartupFailed',
   'DataError',
-  'DatabaseReadRefused',
   'DecimalContractError',
   'DecisionRefusalRollback',
   'EmergencyAuthorityGrantRejected',

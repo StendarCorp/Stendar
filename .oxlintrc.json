@@ -200,6 +200,45 @@
       }
     },
     {
+      "files": ["apps/local-runtime/src/adapters/product-database-identity.ts"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "paths": [
+              {
+                "name": "node:fs",
+                "allowImportNames": [
+                  "closeSync",
+                  "constants",
+                  "existsSync",
+                  "fstatSync",
+                  "openSync",
+                  "readSync"
+                ],
+                "message": "A start decides here whether to refuse the stored state, and a refused start changes no file. Read with these functions only."
+              }
+            ],
+            "patterns": [
+              {
+                "group": [
+                  "*",
+                  "!node:fs",
+                  "!node:path",
+                  "!@stendar",
+                  "@stendar/*",
+                  "!@stendar/control",
+                  "@stendar/control/*",
+                  "!@stendar/control/lifecycle"
+                ],
+                "message": "A start decides here whether to refuse the stored state, before SQLite may open it. SQLite can change or remove a database's files even when it only reads."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
       "files": ["features/exchange/src/operations.ts"],
       "rules": {
         "no-restricted-imports": "off"

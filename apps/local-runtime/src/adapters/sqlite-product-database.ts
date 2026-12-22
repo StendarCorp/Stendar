@@ -9,6 +9,8 @@ import {
   restrictSqliteArtifacts,
   sqliteArtifactPaths,
 } from './owner-restricted-sqlite.js';
+import type { LineagePosture } from '@stendar/control/lifecycle';
+import { productDatabaseApplicationIds } from './product-database-identity.js';
 import { openSqliteConnection, type SqliteConnection } from './sqlite-connection.js';
 import {
   StorageInitializationError,
@@ -29,7 +31,9 @@ import {
 const synchronousNames = new Map<number, 'full'>([[2, 'full']]);
 const minimumBusyTimeoutMs = 1;
 const maximumBusyTimeoutMs = 60_000;
-const productDatabaseApplicationId = 1_398_036_036;
+const knownApplicationIds: ReadonlySet<number> = new Set(
+  Object.values(productDatabaseApplicationIds),
+);
 
 const isEnoent = (cause: unknown): boolean =>
   cause instanceof Error && 'code' in cause && cause.code === 'ENOENT';
@@ -590,7 +594,7 @@ export const openSqliteProductDatabase = (
           const applicationId = Number(
             inspectionDatabase.pragma('application_id', { simple: true }),
           );
-          if (applicationId !== productDatabaseApplicationId) {
+          if (!knownApplicationIds.has(applicationId)) {
             inspectionDatabase.close();
             return {
               database: null,
@@ -661,7 +665,7 @@ export const openSqliteProductDatabase = (
   ).pipe(Effect.map(({ resource }) => resource));
 
 export const initializeFreshSqliteProductDatabase = (
-  options: ProductDatabaseOpenOptions,
+  options: ProductDatabaseOpenOptions & { readonly lineagePosture?: LineagePosture },
 ): Effect.Effect<void, StorageInitializationError> =>
   storageFailure(
     () => {
@@ -711,8 +715,10 @@ export const initializeFreshSqliteProductDatabase = (
       try {
         const database = openSqliteConnection(options.databasePath);
         try {
+          database.pragma(
+            `application_id = ${productDatabaseApplicationIds[options.lineagePosture ?? 'ordinary']}`,
+          );
           configureConnection(database, options);
-          database.pragma(`application_id = ${productDatabaseApplicationId}`);
           restrictSqliteArtifacts(options.databasePath);
         } finally {
           database.close();

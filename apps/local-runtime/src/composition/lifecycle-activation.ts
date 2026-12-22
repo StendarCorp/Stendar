@@ -1,6 +1,5 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import type { DatabaseSync } from 'node:sqlite';
 import { randomUUID } from 'node:crypto';
 import { Effect } from 'effect';
 import type { Scope } from 'effect/Scope';
@@ -21,8 +20,6 @@ import {
 import {
   LINEAGE_POSTURE_FACT_ID,
   LINEAGE_POSTURE_PERSISTENCE_DEFINITIONS,
-  lineagePostureSelectStatement,
-  parseLineagePosture,
   advanceExecutionGeneration,
   commitAdmissionEpoch,
   markInstallationIdentityGenerationPublished,
@@ -31,6 +28,7 @@ import {
   clearInstallationIdentityStaging,
   readInstallationIdentityGenerations,
   readInstallationIdentityStaging,
+  readLineagePosture,
   recordLineagePosture,
   refreshTrustedTimeOnContext,
   stageInstallationIdentityGeneration,
@@ -48,13 +46,13 @@ import {
   openSqliteProductDatabase,
   type SqliteProductDatabaseResource,
 } from '../adapters/sqlite-product-database.js';
-import { readUnchangedDatabase } from '../adapters/unchanged-database.js';
+import {
+  legacyLayoutPresent,
+  storedLineagePosture,
+} from '../adapters/product-database-identity.js';
 import { acquireSqliteStateDirectoryOccupancy } from '../adapters/sqlite-state-occupancy.js';
 import type { InstallationIdentityGenerationStore } from './installation-identity.js';
 
-const legacyAuditFileName = 'audit.v1.jsonl';
-const legacyRuntimeStateFileName = 'runtime-state.v1.sqlite';
-const migrationHistoryTableName = 'stendar_lifecycle_migration_history';
 const lineagePostureTableName = LINEAGE_POSTURE_PERSISTENCE_DEFINITIONS[0].tableName;
 
 export interface ExchangeLifecycleActivation {
@@ -93,7 +91,7 @@ const sqliteLifecycleActivationStorage: LifecycleActivationStorage = {
   productDatabaseExists: fs.existsSync,
   inspectLegacyLayout: (input) =>
     Effect.try({
-      try: () => legacyLayoutDetected(input, databaseHasLegacyLayout),
+      try: () => legacyLayoutPresent(input),
       catch: (cause) =>
         new OccupancyUnavailable({
           stateDirectory: input.stateDirectory,
@@ -102,7 +100,7 @@ const sqliteLifecycleActivationStorage: LifecycleActivationStorage = {
     }),
   inspectLineagePosture: (input) =>
     Effect.try({
-      try: () => inspectSqliteLineagePosture(input.productDatabasePath),
+      try: () => storedLineagePosture(input.productDatabasePath),
       catch: (cause) =>
         new OccupancyUnavailable({
           stateDirectory: path.dirname(input.productDatabasePath),
@@ -112,39 +110,6 @@ const sqliteLifecycleActivationStorage: LifecycleActivationStorage = {
   initializeProductDatabase: initializeFreshSqliteProductDatabase,
   openProductDatabase: openSqliteProductDatabase,
 };
-
-const schemaTableNames = (database: DatabaseSync): readonly string[] => {
-  const rows: readonly unknown[] = database
-    .prepare("SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")
-    .all();
-  return rows.map((row) => {
-    if (
-      typeof row !== 'object' ||
-      row === null ||
-      !('name' in row) ||
-      typeof row.name !== 'string'
-    ) {
-      throw new TypeError('invalid SQLite schema table row');
-    }
-    return row.name;
-  });
-};
-
-const legacyLayoutDetected = (
-  input: { readonly stateDirectory: string; readonly productDatabasePath: string },
-  databaseIsLegacy: (databasePath: string) => boolean,
-): boolean =>
-  (fs.existsSync(input.productDatabasePath) && databaseIsLegacy(input.productDatabasePath)) ||
-  fs.existsSync(path.join(input.stateDirectory, legacyAuditFileName)) ||
-  fs.existsSync(path.join(input.stateDirectory, legacyRuntimeStateFileName));
-
-const databaseHasLegacyTables = (database: DatabaseSync): boolean => {
-  const tableNames = schemaTableNames(database);
-  return tableNames.length > 0 && !tableNames.includes(migrationHistoryTableName);
-};
-
-const databaseHasLegacyLayout = (databasePath: string): boolean =>
-  readUnchangedDatabase(databasePath, databaseHasLegacyTables);
 
 const payloadDefinesLineagePosture = (payload: unknown): boolean =>
   typeof payload === 'object' &&
@@ -182,23 +147,19 @@ const lineagePostureTablePresent = (
     }),
   );
 
-const inspectSqliteLineagePosture = (productDatabasePath: string): 'fresh' | LineagePosture => {
-  if (!fs.existsSync(productDatabasePath)) return 'fresh';
-  return readUnchangedDatabase(productDatabasePath, (database) => {
-    const tableNames = schemaTableNames(database);
-    if (tableNames.length === 0) return 'fresh';
-    if (tableNames.includes(lineagePostureTableName)) {
-      const row: unknown = database.prepare(lineagePostureSelectStatement).get();
-      if (row === undefined) return 'fresh';
-      if (typeof row !== 'object' || row === null || !('posture' in row)) {
-        throw new TypeError('invalid lineage posture row');
-      }
-      return parseLineagePosture(row.posture);
-    }
-    if (tableNames.includes(migrationHistoryTableName)) return 'ordinary';
-    throw new TypeError('lineage posture inspection found tables without migration history');
-  });
-};
+const recordedLineagePosture = (
+  resource: SqliteProductDatabaseResource,
+): Effect.Effect<LineagePosture | null, StorageTransactionError> =>
+  resource.read((context) =>
+    Effect.sync(() =>
+      readLineagePosture(context, {
+        access: {
+          queryRows: (transactionContext, sql, parameters) =>
+            resource.readTransaction(transactionContext).queryRows(sql, parameters),
+        },
+      }),
+    ),
+  );
 
 const makePersistence = (resource: SqliteProductDatabaseResource) =>
   makeLifecyclePersistence({
@@ -315,6 +276,9 @@ export const activateLifecycle = (input: {
         : storage.initializeProductDatabase({
             databasePath: input.productDatabasePath,
             busyTimeoutMs: input.busyTimeoutMs,
+            ...(exchangeLifecycle === undefined
+              ? {}
+              : { lineagePosture: exchangeLifecycle.lineagePosture }),
           }),
       () =>
         Effect.flatMap(
@@ -346,9 +310,24 @@ export const activateLifecycle = (input: {
                 }),
             );
             if (exchangeLifecycle === undefined) return activate;
-            return Effect.flatMap(lineagePostureTablePresent(resource), (present) => {
-              if (present || definitions.some(migrationDefinesLineagePosture)) return activate;
-              return Effect.fail(new LineagePostureUnprepared({ factId: LINEAGE_POSTURE_FACT_ID }));
+            return Effect.gen(function* () {
+              const present = yield* lineagePostureTablePresent(resource);
+              if (!present && !definitions.some(migrationDefinesLineagePosture)) {
+                return yield* Effect.fail(
+                  new LineagePostureUnprepared({ factId: LINEAGE_POSTURE_FACT_ID }),
+                );
+              }
+              const recorded = present ? yield* recordedLineagePosture(resource) : null;
+              if (recorded !== null && recorded !== exchangeLifecycle.lineagePosture) {
+                return yield* Effect.fail(
+                  new LineagePostureMismatch({
+                    stateDirectory: input.stateDirectory,
+                    requested: exchangeLifecycle.lineagePosture,
+                    recorded,
+                  }),
+                );
+              }
+              return yield* activate;
             });
           },
         ),
