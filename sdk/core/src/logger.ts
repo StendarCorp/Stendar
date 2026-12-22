@@ -52,13 +52,21 @@ const percentEncodedSource = (character: string): string =>
     )
     .join('');
 
-const segmentSource = (segment: string): string =>
-  [...segment]
-    .map((character) =>
-      URL_UNRESERVED_CHARACTER.test(character)
-        ? escapedForPattern(character)
-        : `(?:${escapedForPattern(character)}|${percentEncodedSource(character)})`,
-    )
+const characterSource = (character: string): string =>
+  URL_UNRESERVED_CHARACTER.test(character)
+    ? escapedForPattern(character)
+    : `(?:${escapedForPattern(character)}|${percentEncodedSource(character)})`;
+
+const sourceAsGiven = (segment: string): string => [...segment].map(characterSource).join('');
+
+const sourceInEitherForm = (segment: string): string =>
+  [...segment.normalize('NFC')]
+    .map((composed) => {
+      const decomposed = composed.normalize('NFD');
+      return decomposed === composed
+        ? characterSource(composed)
+        : `(?:${characterSource(composed)}|${sourceAsGiven(decomposed)})`;
+    })
     .join('');
 
 interface Spelling {
@@ -72,7 +80,10 @@ interface Spellings {
   readonly anyCase: readonly Spelling[];
 }
 
-const spellingsOf = ({ prefix, placeholder }: PathPlaceholder): Spellings => {
+const spellingsOf = (
+  { prefix, placeholder }: PathPlaceholder,
+  segmentSource: (segment: string) => string,
+): Spellings => {
   if (!WINDOWS_DIRECTORY_PATTERN.test(prefix)) {
     const source = prefix
       .split('/')
@@ -91,16 +102,14 @@ const spellingsOf = ({ prefix, placeholder }: PathPlaceholder): Spellings => {
 const spellingReplacer = (
   spellings: readonly Spelling[],
   flags: string,
+  start = `(?<!${PATH_NAME_CHARACTER})`,
 ): ((text: string) => string) => {
   const ordered = [
     ...new Map(spellings.map((spelling) => [spelling.source, spelling] as const)).values(),
   ].toSorted((left, right) => right.prefix.length - left.prefix.length);
   if (ordered.length === 0) return (text) => text;
   const alternatives = ordered.map(({ source }) => `(${source})`).join('|');
-  const pattern = new RegExp(
-    `(?<!${PATH_NAME_CHARACTER})(?:${alternatives})(?!${PATH_NAME_CHARACTER})`,
-    flags,
-  );
+  const pattern = new RegExp(`${start}(?:${alternatives})(?!${PATH_NAME_CHARACTER})`, flags);
   return (text) =>
     text.replace(pattern, (found: string, ...groups: unknown[]) => {
       const matched = groups.slice(0, ordered.length).findIndex((group) => group !== undefined);
@@ -108,19 +117,39 @@ const spellingReplacer = (
     });
 };
 
-const pathPlaceholderReplacer = (
+const replacerOf = (
   placeholders: readonly PathPlaceholder[],
+  segmentSource: (segment: string) => string,
+  start?: string,
 ): ((text: string) => string) => {
-  const spellings = placeholders.filter(({ prefix }) => prefix.length > 0).map(spellingsOf);
+  const spellings = placeholders
+    .filter(({ prefix }) => prefix.length > 0)
+    .map((placeholder) => spellingsOf(placeholder, segmentSource));
   const anyCase = spellingReplacer(
     spellings.flatMap((spelling) => spelling.anyCase),
     'giu',
+    start,
   );
   const exact = spellingReplacer(
     spellings.flatMap((spelling) => spelling.exact),
     'gu',
+    start,
   );
   return (text) => exact(anyCase(text));
+};
+
+const LOCAL_HOST_IN_ANY_CASE = [...'localhost']
+  .map((letter) => `[${letter}${letter.toUpperCase()}]`)
+  .join('');
+const AFTER_LOCAL_FILE_HOST = String.raw`(?<=file:\/\/${LOCAL_HOST_IN_ANY_CASE})`;
+
+const pathPlaceholderReplacer = (
+  placeholders: readonly PathPlaceholder[],
+): ((text: string) => string) => {
+  const asGiven = replacerOf(placeholders, sourceAsGiven);
+  const inEitherForm = replacerOf(placeholders, sourceInEitherForm);
+  const afterLocalHost = replacerOf(placeholders, sourceInEitherForm, AFTER_LOCAL_FILE_HOST);
+  return (text) => afterLocalHost(inEitherForm(asGiven(text)));
 };
 
 const writeToConsole = (level: LogLevel, payload: string): void => {
