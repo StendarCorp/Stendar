@@ -61,6 +61,25 @@ export function incompleteRunFields(run: unknown): readonly string[] {
   return checks.filter(([, valid]) => !valid).map(([name]) => name);
 }
 
+export function onlyJobStep(listing: unknown, run: number, jobName: string, stepName: string) {
+  const jobs = fieldOf(listing, 'jobs');
+  const job: unknown = Array.isArray(jobs) && jobs.length === 1 ? jobs[0] : undefined;
+  if (
+    fieldOf(listing, 'total_count') !== 1 ||
+    fieldOf(job, 'run_id') !== run ||
+    fieldOf(job, 'name') !== jobName
+  )
+    return undefined;
+  const steps = fieldOf(job, 'steps');
+  const named = Array.isArray(steps)
+    ? steps.filter((step: unknown) => fieldOf(step, 'name') === stepName)
+    : [];
+  return named.length === 1 ? { job, step: named[0] as unknown } : undefined;
+}
+
+export const finishedAs = (value: unknown, conclusion: string) =>
+  fieldOf(value, 'status') === 'completed' && fieldOf(value, 'conclusion') === conclusion;
+
 export function requireRun(run: unknown, repo: string, event: string, path: string) {
   const incomplete = incompleteRunFields(run);
   if (incomplete.length)
@@ -169,7 +188,7 @@ function newestRun(
   { name, title }: RunHistory,
   pullRequest: number,
   openedAt?: string,
-  skipped?: number,
+  skips: (run: HistoryRun) => boolean = () => false,
 ): HistoryRun | undefined {
   const unconfirmed = (fact: string) => unconfirmedIn(name, fact);
   const opened = openedAt === undefined ? undefined : timeOf(openedAt);
@@ -207,16 +226,17 @@ function newestRun(
       ids.add(id);
       previous = sequence;
     }
-    const matching = (rows as unknown[]).filter((row) => fieldOf(row, 'display_title') === title);
-    const match = matching.find((row) => fieldOf(row, 'id') !== skipped);
-    for (const row of matching.filter((row) => row !== match))
-      knownConclusion(row, name, Number(fieldOf(row, 'id')));
-    if (match !== undefined)
-      return {
-        id: Number(fieldOf(match, 'id')),
-        sequence: Number(fieldOf(match, 'run_number')),
-        row: match,
-      };
+    const matching = (rows as unknown[])
+      .filter((row) => fieldOf(row, 'display_title') === title)
+      .map((row) => ({
+        id: Number(fieldOf(row, 'id')),
+        sequence: Number(fieldOf(row, 'run_number')),
+        row,
+      }));
+    const match = matching.find((run) => !skips(run));
+    for (const run of matching.filter((run) => run !== match))
+      knownConclusion(run.row, name, run.id);
+    if (match !== undefined) return match;
     read += rows.length;
     if (read === total) return undefined;
     if (opened === undefined) continue;
@@ -280,8 +300,16 @@ export function earlierRun(
   repo: string,
   pullRequest: number,
   running: number,
+  refusedPass: (id: number) => boolean,
 ): EarlierRun {
-  const newest = newestRun(readPage, reviewHistory(pullRequest), pullRequest, undefined, running);
+  const newest = newestRun(
+    readPage,
+    reviewHistory(pullRequest),
+    pullRequest,
+    undefined,
+    (run) =>
+      run.id === running || (confirmRow(run, repo).conclusion === 'failure' && refusedPass(run.id)),
+  );
   if (newest === undefined) return { kind: 'none' };
   const { record, conclusion } = confirmRow(newest, repo);
   if (conclusion === 'success') return { kind: 'record', record };

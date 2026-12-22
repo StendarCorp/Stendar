@@ -1,7 +1,7 @@
-import { execFileSync } from 'node:child_process';
 import { appendFileSync } from 'node:fs';
 import process from 'node:process';
 import { pathToFileURL } from 'node:url';
+import { GitHubFailure, githubJson } from './review-artifacts.ts';
 
 export type QueueRequest = {
   readonly pullRequest: number;
@@ -423,32 +423,14 @@ export async function readQueueFacts(
   };
 }
 
-const httpStatus = /\(HTTP (\d{3})\)/;
-
-function commandStatus(error: unknown): number | undefined {
-  if (!(error instanceof Error) || !('stderr' in error) || typeof error.stderr !== 'string') {
-    return undefined;
-  }
-  const status = httpStatus.exec(error.stderr)?.[1];
-  return status === undefined ? undefined : Number(status);
-}
-
 export function ghReader(): GitHubReader {
   return {
     get(path) {
       try {
-        const stdout = execFileSync('gh', ['api', '--method', 'GET', path.slice(1)], {
-          encoding: 'utf8',
-          stdio: ['ignore', 'pipe', 'pipe'],
-          timeout: 30_000,
-          maxBuffer: 16 * 1024 * 1024,
-        });
-        const body: unknown = JSON.parse(stdout);
-        return Promise.resolve({ status: 200, body });
+        return Promise.resolve({ status: 200, body: githubJson(path.slice(1)) });
       } catch (error) {
-        const status = commandStatus(error);
-        if (status === undefined) throw error;
-        return Promise.resolve({ status, body: undefined });
+        if (!(error instanceof GitHubFailure) || error.status === undefined) throw error;
+        return Promise.resolve({ status: error.status, body: undefined });
       }
     },
   };

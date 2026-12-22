@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
 
 import { admit, ghReader, readQueueFacts } from './queue-admission.ts';
+import { GitHubFailure, readArtifact } from './review-artifacts.ts';
 import { fullSha, parseDecision, positiveId, type ReviewDecision } from './review-decision.ts';
 import { awaitSuccessfulRun, dispatch, liveComparison, repository } from './review-dispatch.ts';
 import { reviewGitText } from './review-git.ts';
@@ -11,6 +12,9 @@ import { fieldOf } from './unknown-fields.ts';
 type Target = { pullRequest: number; head: string; base: string };
 type Published = ReturnType<typeof readDecision>;
 type Purpose = 'handoff' | 'prequeue';
+
+const usage =
+  'Usage: review-delivery.ts record <decision-json> | resume <pr> <head> <decision-run> [handoff-run] | queue <receipt-json> | check-only <receipt-json>';
 
 function targetInputs({ pullRequest, head }: Target) {
   return { 'pull-request': String(pullRequest), head };
@@ -88,17 +92,19 @@ async function check(result: Published, purpose: Purpose, earlier?: number) {
   return id;
 }
 
-async function prepare(result: Published) {
+async function prepare(result: Published, passed?: number) {
   requireReady(result);
-  const handoffRun = await check(result, 'handoff');
+  if (passed !== undefined) await verifyCheck(result, 'handoff', passed);
+  const handoffRun = passed ?? (await check(result, 'handoff'));
   confirmLatest(result);
   return receipt(result, handoffRun);
 }
 
 async function record(decision: ReviewDecision) {
-  const { pullRequest, base, head, verdict } = decision;
+  const { pullRequest, base, head, prRun, verdict } = decision;
   if (checkout() !== base) throw new Error('Check out the reviewed main commit before recording');
   liveComparison(pullRequest, base, head);
+  readArtifact(repository, prRun, 'stendar-review-plan', 'stendar-review-plan.json');
   const decisionRun = dispatch('review-coverage.yml', recordInputs(decision));
   await awaitSuccessfulRun(
     'review-coverage.yml',
@@ -145,28 +151,31 @@ async function prequeue(operation: 'queue' | 'check-only', value: unknown) {
   return { ...checked, queueRun };
 }
 
-async function main([operation, input, head, id, ...extra]: string[]) {
-  if (!process.env.GH_TOKEN) throw new Error('Set GH_TOKEN for the authorized delivery account');
+function resume([number, head, ...runs]: string[]) {
+  const [pullRequest, decisionRun, handoffRun] = [number, ...runs].map((text) =>
+    text && /^[1-9]\d*$/.test(text) ? Number(text) : undefined,
+  );
   if (
-    operation === 'resume' &&
-    input &&
-    fullSha(head) &&
-    id &&
-    !extra.length &&
-    /^[1-9]\d*$/.test(input) &&
-    positiveId(Number(input)) &&
-    /^[1-9]\d*$/.test(id) &&
-    positiveId(Number(id))
+    !positiveId(pullRequest) ||
+    !fullSha(head) ||
+    !positiveId(decisionRun) ||
+    runs.length > 2 ||
+    (runs.length === 2 && !positiveId(handoffRun))
   )
-    return prepare(published({ pullRequest: Number(input), base: checkout(), head }, Number(id)));
-  if (input && head === undefined) {
+    throw new Error(usage);
+  return prepare(published({ pullRequest, base: checkout(), head }, decisionRun), handoffRun);
+}
+
+async function main([operation, ...args]: string[]) {
+  if (!process.env.GH_TOKEN) throw new Error('Set GH_TOKEN for the authorized delivery account');
+  if (operation === 'resume') return resume(args);
+  const [input, ...extra] = args;
+  if (input && !extra.length) {
     if (operation === 'record') return record(parseDecision(JSON.parse(input)));
     if (operation === 'queue' || operation === 'check-only')
       return prequeue(operation, JSON.parse(input));
   }
-  throw new Error(
-    'Usage: review-delivery.ts record <decision-json> | resume <pr> <head> <decision-run> | queue <receipt-json> | check-only <receipt-json>',
-  );
+  throw new Error(usage);
 }
 
 try {
@@ -175,9 +184,11 @@ try {
   const message =
     error instanceof SyntaxError
       ? 'Invalid JSON'
-      : error instanceof Error && !('stderr' in error)
-        ? error.message
-        : 'Could not verify delivery. Reconcile any dispatch before retrying.';
+      : error instanceof GitHubFailure
+        ? `${error.message}. Reconcile any run linked above before retrying.`
+        : error instanceof Error && !('stderr' in error)
+          ? error.message
+          : 'Could not verify delivery. Reconcile any dispatch before retrying.';
   process.stderr.write(message + '\n');
   process.exitCode = 1;
 }
