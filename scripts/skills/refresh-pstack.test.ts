@@ -1,5 +1,14 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 
@@ -27,6 +36,15 @@ function directory(): string {
 function write(root: string, path: string, content: string): void {
   mkdirSync(dirname(join(root, path)), { recursive: true });
   writeFileSync(join(root, path), content);
+}
+
+function contents(root: string): Record<string, string> {
+  return Object.fromEntries(
+    readdirSync(root, { encoding: 'utf8', recursive: true })
+      .filter((path) => statSync(join(root, path)).isFile())
+      .sort()
+      .map((path) => [path, readFileSync(join(root, path), 'utf8')]),
+  );
 }
 
 function git(cwd: string, ...args: string[]): string {
@@ -181,6 +199,38 @@ describe('pstack vendoring', () => {
     expect(() => refreshPstack(root, {})).toThrow(
       /\.agents\/patches\/alpha\.patch no longer applies/,
     );
+  });
+
+  it('names the later patch that no longer applies and leaves the checkout as it was', () => {
+    const root = repository(upstream('1.2.3', '# Alpha\n\nIndent with tabs.\n'), stendarEdit);
+    write(
+      root,
+      '.agents/patches/wording.patch',
+      stendarEdit.replace('-Indent with tabs.', '-Indent with spaces.'),
+    );
+    const before = contents(root);
+
+    expect(() => refreshPstack(root, {})).toThrow(
+      /\.agents\/patches\/wording\.patch no longer applies/,
+    );
+    expect(contents(root)).toEqual(before);
+  });
+
+  it('puts back the paths it already replaced when a later one cannot be written', () => {
+    const source = upstream('1.2.3', '# Alpha\n');
+    commitUpstream(source, 'pstack/docs/setup.md', '# Setup\n');
+    const root = repository(source);
+    write(
+      root,
+      '.agents/pstack.json',
+      `${JSON.stringify({ ...readManifest(root), files: ['LICENSE', 'docs/setup.md'] })}\n`,
+    );
+    write(root, '.agents/LICENSE', 'Stale licence\n');
+    write(root, '.agents/docs', 'a file where the refresh needs a folder\n');
+    const before = contents(root);
+
+    expect(() => refreshPstack(root, {})).toThrow(/ENOTDIR/);
+    expect(contents(root)).toEqual(before);
   });
 
   it('fails and names the phrase and file when the patched text still holds a forbidden phrase', () => {
