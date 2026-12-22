@@ -1095,7 +1095,7 @@ const linkedElsewhere = (root: string, name: 'state' | 'config', directory: stri
 };
 
 const secretFileStayed = (file: string): string =>
-  `The settings named the file at ${file} as the encrypted secret file. It is still there. Keep it while a setting names it. `;
+  `The settings named the file at ${file} as the encrypted secret file. It is still there. Keep it. `;
 
 const secretFileGone = (file: string): string =>
   `The settings named the file at ${file} as the encrypted secret file. Stendar no longer finds that file there, so look for it before you delete anything. `;
@@ -1709,6 +1709,84 @@ describe('stendar install --set-aside-old-data', () => {
       if (movedTo !== undefined && file !== undefined) expect(existsSync(file)).toBe(false);
     },
   );
+
+  it.each([
+    [
+      'is a link inside the state directory, and names the secret file that did not move',
+      ({ root, state, config }) => {
+        const real = linkedElsewhere(root, 'config', config);
+        const link = path.join(state, 'config');
+        renameSync(config, link);
+        return {
+          config: link,
+          real,
+          note: (file) => setAsideNote(secretFileStayed(file), undefined),
+        };
+      },
+    ],
+    [
+      'is reached through a link inside the state directory, and says that the secret file moved with it',
+      ({ root, state, config }) => {
+        const real = linkedElsewhere(root, 'config', config);
+        rmSync(config);
+        symlinkSync(path.dirname(real), path.join(state, 'link'));
+        return {
+          config: path.join(state, 'link', 'config'),
+          real,
+          note: () => setAsideNote('', undefined, secretFileHeld),
+        };
+      },
+    ],
+  ] satisfies readonly (readonly [
+    string,
+    (installed: OldHome) => {
+      readonly config: string;
+      readonly real: string;
+      readonly note: (file: string) => string;
+    },
+  ])[])('installs when the config directory %s', async (_case, arrange) => {
+    const old = await anotherBuildsHome();
+    removeProgramFiles(old.paths);
+    const { config, real, note } = arrange(old);
+    const file = plantedSecretFile(path.join(real, 'secrets.enc.json'));
+
+    const installed = await setAsideRun(
+      old.home,
+      { STENDAR_LOCAL_RUNTIME_CONFIG_DIR: config },
+      old.release,
+    );
+
+    expect(installed.code, installed.stderr).toBe(0);
+    expect(installed.result).toMatchObject({
+      kind: 'installed',
+      setAside: [
+        { directory: 'state', from: old.state, to: `${old.state}-old` },
+        { directory: 'config', from: config, to: `${config}-old` },
+      ],
+    });
+    expect(setAsideNotes(installed.stderr)).toEqual([note(file)]);
+  });
+
+  it('installs when the secret file has too long a path to look up in the moved directory', async () => {
+    const { home, release, state, paths } = await anotherBuildsHome();
+    removeProgramFiles(paths);
+    const longestPath = process.platform === 'darwin' ? 1023 : 4095;
+    let directory = realpathSync(state);
+    while (directory.length < longestPath - 250) directory = path.join(directory, 'd'.repeat(200));
+    const file = plantedSecretFile(
+      path.join(directory, 'f'.repeat(longestPath - directory.length - 1)),
+    );
+
+    const installed = await setAsideRun(
+      home,
+      { STENDAR_LOCAL_RUNTIME_SECRET_STORE_FILE: file },
+      release,
+    );
+    renameSync(`${state}-old`, state);
+
+    expect(installed.code, installed.stderr).toBe(0);
+    expect(setAsideNotes(installed.stderr)).toEqual([setAsideNote(secretFileGone(file), file)]);
+  });
 
   it('does not take another file at the old path for the old secret file', async () => {
     const { home, release, config, paths } = await anotherBuildsHome();
