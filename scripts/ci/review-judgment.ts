@@ -257,7 +257,10 @@ export async function judgeCoverage(
   if (decision.verdict === 'primary-ready' && count === 2)
     throw new DecisionRefusal('second-review', 'The second reviewer is still required');
   const request = { pullRequest, head, actor };
-  const result = admit(request, await readQueueFacts(ghReader(), repo, request));
+  const queueFacts = await readQueueFacts(ghReader(), repo, request);
+  const result = admit(request, queueFacts);
+  if (result.kind !== 'admitted' && queueFacts.pullRequest.head !== head)
+    throw new JudgmentStop('unconfirmed', notAdmitted(result.reasons));
   const last = readEvidence(() => {
     const now = confirmed(() => readLiveComparison(repo, pullRequest));
     const record = confirmed(() => observedRecord(repo, pullRequest, openedAt));
