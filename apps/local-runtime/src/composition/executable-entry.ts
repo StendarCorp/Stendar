@@ -16,7 +16,6 @@ import {
 import { runUntilTermination } from '@stendar/control/resources/termination';
 import { programLayout } from '@stendar/control/resources/packaged';
 import type { Logger as RuntimeLogger } from '@stendar/core/logger';
-import { keepSqliteTemporaryFilesIn } from '../adapters/sqlite-connection.js';
 import type { ClockReadings } from '../adapters/trusted-clock.js';
 import {
   createDaemonLogger,
@@ -27,7 +26,6 @@ import {
   productionDaemonProgram,
   type ProductionDaemonInput,
   reportDaemonStartupFailure,
-  resolveDaemonLayout,
   UndeclaredRegistration,
 } from './daemon.js';
 
@@ -158,7 +156,7 @@ export const daemonExitStatus = (cause: unknown): number =>
 
 export type DaemonAssembly = Pick<
   ProductionDaemonInput,
-  'platform' | 'lineagePosture' | 'executionBindings' | 'additionalSnapshotEntries'
+  'platform' | 'lineagePosture' | 'executionBindings' | 'additionalSnapshotEntries' | 'ownsProcess'
 >;
 
 export const runExecutableEntry = async (
@@ -211,13 +209,12 @@ export const runDaemonProcess = (
     descriptor: process.stderr.fd,
   });
   reportUncaughtFailures(logger);
-  const layout = resolveDaemonLayout({
-    platform: input.daemon?.platform ?? process.platform,
-    env: process.env,
-  });
-  if (layout.kind === 'located') keepSqliteTemporaryFilesIn(layout.stateDirectory);
   return runUntilTermination((signal) =>
-    runExecutableEntry({ signal, clock: input.clock, daemon: input.daemon }),
+    runExecutableEntry({
+      signal,
+      clock: input.clock,
+      daemon: { ...input.daemon, ownsProcess: true },
+    }),
   ).catch((cause: unknown) => exitAfterReporting(logger, cause));
 };
 

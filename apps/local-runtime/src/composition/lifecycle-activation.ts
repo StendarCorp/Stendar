@@ -75,6 +75,7 @@ export interface LifecycleActivationStorage {
   readonly acquireOccupancy: (input: {
     readonly stateDirectory: string;
     readonly busyTimeoutMs: number;
+    readonly ownsProcess?: boolean | undefined;
   }) => Effect.Effect<unknown, unknown, Scope>;
   readonly productDatabaseExists: (databasePath: string) => boolean;
   readonly inspectLegacyLayout: (input: {
@@ -322,6 +323,7 @@ export const activateLifecycle = (input: {
   readonly stateDirectory: string;
   readonly productDatabasePath: string;
   readonly busyTimeoutMs: number;
+  readonly ownsProcess?: boolean | undefined;
   readonly migrationDefinitions: (
     resource: SqliteProductDatabaseResource,
   ) => readonly MigrationDefinition[];
@@ -384,6 +386,7 @@ export const activateLifecycle = (input: {
       storage.acquireOccupancy({
         stateDirectory: input.stateDirectory,
         busyTimeoutMs: input.busyTimeoutMs,
+        ownsProcess: input.ownsProcess,
       }),
       () =>
         Effect.flatMap(
