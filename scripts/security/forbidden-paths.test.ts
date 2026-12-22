@@ -18,6 +18,7 @@ import { Schema } from 'effect';
 import { describe, expect, it } from 'vitest';
 
 import { isolatedChildEnvironment } from '../../tests/isolated-home.js';
+import { matching } from '../../tests/matchers.js';
 import { findForbiddenPaths, isForbiddenPath } from './check-forbidden-paths.ts';
 import {
   findFixtureProblems,
@@ -89,6 +90,41 @@ function exitStatus(child: ChildProcess): Promise<number | null> {
     child.once('close', resolve);
   });
 }
+
+const readPolicyLists = () =>
+  Schema.decodeUnknownSync(Schema.Record(Schema.String, Schema.Array(Schema.Unknown)))(
+    JSON.parse(readFileSync(join(REPO_ROOT, 'scripts/security/secret-path-policy.json'), 'utf8')),
+  );
+
+function writeConfigurationFrom(field: string, entries: readonly unknown[]) {
+  const workDir = mkdtempSync(join(tmpdir(), 'secret-path-refusal-'));
+  try {
+    const scriptDir = join(workDir, 'scripts/security');
+    mkdirSync(scriptDir, { recursive: true });
+    copyFileSync(
+      join(REPO_ROOT, 'scripts/security/check-secret-path-policy.ts'),
+      join(scriptDir, 'check-secret-path-policy.ts'),
+    );
+    writeFileSync(
+      join(scriptDir, 'secret-path-policy.json'),
+      JSON.stringify({ ...readPolicyLists(), [field]: entries }),
+    );
+    const result = spawnSync(
+      process.execPath,
+      [join(scriptDir, 'check-secret-path-policy.ts'), '--write'],
+      { cwd: workDir, encoding: 'utf8' },
+    );
+    return { status: result.status, stderr: result.stderr, written: readdirSync(workDir) };
+  } finally {
+    rmSync(workDir, { recursive: true, force: true });
+  }
+}
+
+const refusedBeforeWriting = {
+  status: 1,
+  stderr: matching.stringContaining('Secret path policy requires'),
+  written: ['scripts'],
+};
 
 describe('generated secret filename policy', () => {
   it('agrees across the CLI, Git ignore rules, and Gitleaks on edge filenames without broadening template exceptions', () => {
@@ -501,39 +537,27 @@ describe('generated secret filename policy', () => {
     ['a quote in a history fixture part', 'historyScannerFixtures', 'matchParts', ['x"', 'y']],
     ['an extra credential fixture key', 'credentialSecretFixtures', 'regexTarget', 'line'],
   ])('refuses a policy with %s before it writes any configuration', (_case, field, key, value) => {
-    const workDir = mkdtempSync(join(tmpdir(), 'secret-path-refusal-'));
-    try {
-      const scriptDir = join(workDir, 'scripts/security');
-      mkdirSync(scriptDir, { recursive: true });
-      copyFileSync(
-        join(REPO_ROOT, 'scripts/security/check-secret-path-policy.ts'),
-        join(scriptDir, 'check-secret-path-policy.ts'),
-      );
-      const policy = Schema.decodeUnknownSync(
-        Schema.Record(Schema.String, Schema.Array(Schema.Unknown)),
-      )(
-        JSON.parse(
-          readFileSync(join(REPO_ROOT, 'scripts/security/secret-path-policy.json'), 'utf8'),
-        ),
-      );
-      const [first, ...others] = policy[field] ?? [];
-      if (first === undefined) throw new Error(`The policy has no ${field}`);
-      const fixture = Schema.decodeUnknownSync(Schema.Record(Schema.String, Schema.Unknown))(first);
-      writeFileSync(
-        join(scriptDir, 'secret-path-policy.json'),
-        JSON.stringify({ ...policy, [field]: [{ ...fixture, [key]: value }, ...others] }),
-      );
-      const result = spawnSync(
-        process.execPath,
-        [join(scriptDir, 'check-secret-path-policy.ts'), '--write'],
-        { cwd: workDir, encoding: 'utf8' },
-      );
-      expect(result.status).toBe(1);
-      expect(result.stderr).toContain('Secret path policy requires');
-      expect(readdirSync(workDir)).toEqual(['scripts']);
-    } finally {
-      rmSync(workDir, { recursive: true, force: true });
-    }
+    const [first, ...others] = readPolicyLists()[field] ?? [];
+    if (first === undefined) throw new Error(`The policy has no ${field}`);
+    const fixture = Schema.decodeUnknownSync(Schema.Record(Schema.String, Schema.Unknown))(first);
+    expect(writeConfigurationFrom(field, [{ ...fixture, [key]: value }, ...others])).toEqual(
+      refusedBeforeWriting,
+    );
+  });
+
+  it.each([
+    ['a path in the sensitive filename globs', 'sensitiveBasenames', 'config/wallet.json'],
+    ['a path glob in the sensitive filename globs', 'sensitiveBasenames', 'keys/*.pem'],
+    ['a leading slash in the environment filename globs', 'environmentBasenames', '/.env.*'],
+    ['a trailing slash in the environment filename globs', 'environmentBasenames', '.env/'],
+    ['a path in the environment templates', 'environmentTemplates', 'docs/.env.example'],
+    ['a glob in the environment templates', 'environmentTemplates', '.env.example*'],
+    ['a glob in the credential prefixes', 'credentialSecretPrefixes', 'stendar_*_'],
+    ['a path in the credential prefixes', 'credentialSecretPrefixes', 'stendar/credential_'],
+  ])('refuses a policy with %s before it writes any configuration', (_case, field, entry) => {
+    expect(writeConfigurationFrom(field, [...(readPolicyLists()[field] ?? []), entry])).toEqual(
+      refusedBeforeWriting,
+    );
   });
 });
 
