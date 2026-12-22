@@ -313,6 +313,32 @@ describe('relay reconnect backoff', () => {
     expect(new Set(connections.map((connection) => connection.url))).toEqual(new Set([relayUrl]));
     await Effect.runPromise(Fiber.interrupt(supervised));
   });
+
+  it('reconnects with backoff, and warns why without the stored token, when a link could not build its registration', async () => {
+    const malformedToken = 'malformed-stored-token';
+    const storedTokens = [malformedToken, 'A'.repeat(43)];
+    const { connections, timers, warnings, supervised } = linksWith({
+      programs: { readRuntimeToken: () => Effect.sync(() => storedTokens.shift() ?? '') },
+    });
+    const failed = await connectionAt(connections, 0);
+    failed.events.onOpen();
+
+    await vi.waitFor(() => {
+      expect(timers.waits.map((wait) => wait.milliseconds)).toEqual([500]);
+    });
+    expect(failed.closed).toBe(true);
+    expect(failed.texts).toEqual([]);
+    expect(warnings).toEqual([matching.stringContaining('ZodError')]);
+    expect(warnings.join()).not.toContain(malformedToken);
+
+    (await waitAt(timers.waits, 0)).wake();
+    const recovered = await connectionAt(connections, 1);
+    recovered.events.onOpen();
+    await vi.waitFor(() => {
+      expect(recovered.texts).toHaveLength(1);
+    });
+    await Effect.runPromise(Fiber.interrupt(supervised));
+  });
 });
 
 describe('the daemon-owned relay links fiber', () => {
