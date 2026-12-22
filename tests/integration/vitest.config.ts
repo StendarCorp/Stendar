@@ -10,6 +10,8 @@ export default defineConfig({
       'integration',
       {
         globalSetup: [fileURLToPath(new URL('../isolated-home.ts', import.meta.url))],
+        setupFiles: [fileURLToPath(new URL('../stall-watch.ts', import.meta.url))],
+        provide: { stallLimitMilliseconds: 5 * 60_000 },
         environment: 'node',
         include: [
           'tests/integration/**/*.test.ts',
