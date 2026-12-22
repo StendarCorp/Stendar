@@ -2980,12 +2980,14 @@ export const executeCuratedCommand = async (
             made,
             lookup,
             connection: connectionFailure,
+            storage,
             told,
           } = readFailure(squashed);
-          const failed = (code: string, text: string): void => {
+          const failed = (code: string, text: string, message?: string): void => {
             output(collecting, {
               kind: 'command-failed',
               code,
+              ...(message === undefined ? {} : { message }),
               ...(made?.requestId === undefined ? {} : { requestId: made.requestId }),
             });
             runtime.stderr.write(`${told(text)}\n`);
@@ -2997,6 +2999,10 @@ export const executeCuratedCommand = async (
           if (connectionFailure !== undefined) {
             failed(connectionFailure.code, connectionFailure.text);
             return integrationExitCodes.connectionFailure;
+          }
+          if (storage !== undefined) {
+            failed('STORAGE_UNAVAILABLE', storage, told(storage));
+            return integrationExitCodes.protocolError;
           }
           failed(
             'PROTOCOL_ERROR',

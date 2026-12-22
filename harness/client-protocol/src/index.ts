@@ -251,6 +251,7 @@ export const ProtocolErrorSchema = z
       'RATE_LIMITED',
       'REQUEST_BODY_TOO_LARGE',
       'REQUEST_TIMEOUT',
+      'STORAGE_UNAVAILABLE',
       'UNSAFE_PROTOCOL_DOWNGRADE',
       'UNSUPPORTED_PROTOCOL_MAJOR',
     ]),
@@ -274,6 +275,7 @@ export type ProtocolErrorCode = z.infer<typeof ProtocolErrorSchema>['code'];
 export const OUTCOME_UNKNOWN_PROTOCOL_CODES = [
   'MALFORMED_RESPONSE',
   'REQUEST_TIMEOUT',
+  'STORAGE_UNAVAILABLE',
 ] as const satisfies readonly ProtocolErrorCode[];
 export type OutcomeUnknownProtocolCode = (typeof OUTCOME_UNKNOWN_PROTOCOL_CODES)[number];
 const outcomeUnknownProtocolCodes: ReadonlySet<ProtocolErrorCode> = new Set(
@@ -417,6 +419,9 @@ export const classifyClientProtocolFailure = (cause: unknown): ClientProtocolFai
   if (notSentProtocolCodes.has(cause.code)) return 'not-sent';
   return cause.status >= 400 ? 'refused' : 'uncertain';
 };
+
+export const reportsUnavailableStorage = (cause: unknown): boolean =>
+  cause instanceof ClientProtocolError && cause.code === 'STORAGE_UNAVAILABLE';
 
 const connectionLossCodes: ReadonlySet<string | undefined> = new Set(['ECONNRESET', 'EPIPE']);
 

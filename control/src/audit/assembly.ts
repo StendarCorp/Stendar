@@ -10,7 +10,11 @@ import {
   parseCanonicalJson,
   parseJsonAnySpelling,
 } from '../contracts/index.js';
-import { ResourceUnavailable, StorageTransactionError } from '../resources/index.js';
+import {
+  ResourceUnavailable,
+  StorageTransactionError,
+  storageTransactionError,
+} from '../resources/index.js';
 import { replaceStateFile, requireReplaced } from '../resources/state-file.js';
 import type {
   ProductDatabaseResource,
@@ -679,7 +683,7 @@ export const writeEvidenceSigningLineage = (
   } catch (error) {
     throw error instanceof AuditInputError || error instanceof EvidenceSigningRotationUnsupported
       ? error
-      : new StorageTransactionError({ kind: 'operation-failed', cause: error });
+      : storageTransactionError(error);
   }
 };
 
@@ -695,7 +699,7 @@ export const writeEvidenceManifest = (
   } catch (error) {
     throw error instanceof AuditInputError || error instanceof AuditStateError
       ? error
-      : new StorageTransactionError({ kind: 'operation-failed', cause: error });
+      : storageTransactionError(error);
   }
 };
 
@@ -722,9 +726,7 @@ export const makeAuditPersistence = ({
     resource.read((context) =>
       Effect.try({
         catch: (cause) =>
-          cause instanceof AuditStateError
-            ? cause
-            : new StorageTransactionError({ kind: 'operation-failed', cause }),
+          cause instanceof AuditStateError ? cause : storageTransactionError(cause),
         try: () => parseRows(access.queryRows(context, sql, parameters)),
       }),
     );
@@ -836,9 +838,7 @@ export const makeAuditPersistence = ({
               )
               .map((row) => parseManifestRow(row)),
           catch: (cause) =>
-            cause instanceof AuditStateError
-              ? cause
-              : new StorageTransactionError({ kind: 'operation-failed', cause }),
+            cause instanceof AuditStateError ? cause : storageTransactionError(cause),
         }),
       ),
     readEvidenceSigningLineage: () =>
@@ -852,9 +852,7 @@ export const makeAuditPersistence = ({
             return row === undefined ? null : parseLineageRow(row);
           },
           catch: (cause) =>
-            cause instanceof AuditStateError
-              ? cause
-              : new StorageTransactionError({ kind: 'operation-failed', cause }),
+            cause instanceof AuditStateError ? cause : storageTransactionError(cause),
         }),
       ),
     readExportPage: ({ scope, afterOrdinal, throughOrdinal }: AuditExportPageRequest) =>
@@ -1064,9 +1062,7 @@ export const appendAuditRecord = (
   try {
     return input.persistence.append(context, input.record, 'transactional');
   } catch (error) {
-    throw error instanceof AuditInputError
-      ? error
-      : new StorageTransactionError({ kind: 'operation-failed', cause: error });
+    throw error instanceof AuditInputError ? error : storageTransactionError(error);
   }
 };
 
@@ -1323,9 +1319,7 @@ export const makeAuditService = ({
       Effect.try({
         try: () => persistence.append(context, record, 'informational'),
         catch: (cause) =>
-          cause instanceof AuditInputError
-            ? cause
-            : new StorageTransactionError({ kind: 'operation-failed', cause }),
+          cause instanceof AuditInputError ? cause : storageTransactionError(cause),
       }),
     ),
   deriveJsonl: (sink) =>

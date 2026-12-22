@@ -51,6 +51,7 @@ const lostAnswerCodes: ReadonlySet<string> = new Set([
   'CONNECTION_LOST',
   'MALFORMED_RESPONSE',
   'REQUEST_TIMEOUT',
+  'STORAGE_UNAVAILABLE',
 ]);
 const equalityOperators: ReadonlySet<string> = new Set(['==', '!=', '===', '!==']);
 const comparisonOperators: ReadonlySet<string> = new Set([

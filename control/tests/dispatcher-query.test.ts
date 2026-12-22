@@ -125,7 +125,7 @@ const fixture = (
   const recorder = disclosureDiagnosticLogger((diagnostic) => {
     diagnostics.push(diagnostic);
   });
-  const runWith = <A>(effect: Effect.Effect<A>): Promise<A> =>
+  const runWith = <A>(effect: Effect.Effect<A, unknown>): Promise<A> =>
     Effect.runPromise(effect.pipe(Effect.provide(Logger.layer([recorder]))));
   const handlerFor =
     (operationId: string) =>

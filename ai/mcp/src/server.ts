@@ -9,6 +9,7 @@ import {
   ClientProtocolTransportUncertain,
   matchStateChange,
   RecoveryRequestSchema,
+  reportsUnavailableStorage,
   ScopedOperationSchema,
   WaitRequestSchema,
   type Capabilities,
@@ -419,6 +420,8 @@ const KEYED_CALLS = {
 const keyedCallOf = (operationId: OperationReference['operationId']): KeyedCall | undefined =>
   Object.values(KEYED_CALLS).find((call) => call.contract.operationId === operationId);
 
+const LostReasonSchema = z.literal('STORAGE_UNAVAILABLE').optional();
+
 const keyedLostSchema = (advice: KeyAdvice) =>
   z
     .object({
@@ -426,6 +429,7 @@ const keyedLostSchema = (advice: KeyAdvice) =>
       error: z
         .object({
           code: z.literal('response_lost'),
+          reason: LostReasonSchema,
           retryable: z.literal(true),
           requestId: RecoveryRequestSchema.shape.requestId,
           idempotencyKey: RecoveryRequestSchema.shape.idempotencyKey,
@@ -445,7 +449,13 @@ const keyedLostSchema = (advice: KeyAdvice) =>
 const UnkeyedLostSchema = z
   .object({
     outcome: z.literal('lost'),
-    error: z.object({ code: z.literal('response_lost'), retryable: z.literal(false) }).strict(),
+    error: z
+      .object({
+        code: z.literal('response_lost'),
+        reason: LostReasonSchema,
+        retryable: z.literal(false),
+      })
+      .strict(),
     next: z.null(),
   })
   .strict();
@@ -483,10 +493,30 @@ const QuerySucceededSchema = z
 
 const queryIdentity = { tool: z.literal(QUERY_TOOL), operation: OperationIdSchema };
 
+const REREAD_GUIDANCE = [
+  'Stendar could not read its local storage, so this answer says nothing about the record: it may have changed.',
+  'Repeat this same read with these arguments.',
+  'Never send a change again to learn its outcome.',
+  'If the read keeps failing, a human runs `stendar doctor`.',
+].join(' ');
+
+const RereadStepSchema = z
+  .object({
+    kind: z.literal('reread'),
+    tool: z.literal(QUERY_TOOL),
+    arguments: QueryArgumentsSchema,
+    guidance: z.literal(REREAD_GUIDANCE),
+  })
+  .strict();
+
+const QueryRejectedSchema = RejectedSchema.extend({
+  next: z.union([NextStepSchema, RereadStepSchema]).nullable(),
+});
+
 const QueryEnvelopeSchema = z.discriminatedUnion('outcome', [
   QuerySucceededSchema.extend(queryIdentity),
   BlockedSchema.extend(queryIdentity),
-  RejectedSchema.extend(queryIdentity),
+  QueryRejectedSchema.extend(queryIdentity),
 ]);
 
 const QUERY_DESCRIPTION = [
@@ -856,6 +886,12 @@ const runtimeTrustInvalid = blocked(
   DOCTOR_STEP,
 );
 
+const storageUnavailableError: RejectionError = {
+  code: 'STORAGE_UNAVAILABLE',
+  retryable: true,
+  fieldIssues: [],
+};
+
 const errorCode = (error: unknown): unknown =>
   typeof error === 'object' && error !== null && 'code' in error ? error.code : undefined;
 
@@ -935,6 +971,7 @@ const transportFailure = (error: unknown, runtime: UnreachableRuntime): Failure 
   if (error instanceof ClientProtocolError) {
     if (isUnpublishedTrustRecord(error)) return untrustedRuntimeUnreachable;
     if (TRUST_FAILURE_CODES.includes(error.code)) return runtimeTrustInvalid;
+    if (reportsUnavailableStorage(error)) return rejected(storageUnavailableError, DOCTOR_STEP);
     const authentication =
       error.code === 'AUTHENTICATION_REJECTED' || error.code === 'AUTHENTICATION_REQUIRED';
     return rejected(
@@ -1269,7 +1306,7 @@ const recoveredByKey = (input: {
   };
 };
 
-const runQuery = async (
+const readQuery = async (
   client: ClientProtocolClient,
   described: DescribedContracts,
   input: QueryInput,
@@ -1325,6 +1362,24 @@ const runQuery = async (
   };
 };
 
+const runQuery = async (
+  client: ClientProtocolClient,
+  described: DescribedContracts,
+  input: QueryInput,
+  now: () => Date,
+): Promise<QuerySucceeded | Failure | z.infer<typeof QueryRejectedSchema>> => {
+  try {
+    return await readQuery(client, described, input, now);
+  } catch (error) {
+    if (!reportsUnavailableStorage(error)) throw error;
+    return {
+      outcome: 'rejected',
+      error: storageUnavailableError,
+      next: { kind: 'reread', tool: QUERY_TOOL, arguments: input, guidance: REREAD_GUIDANCE },
+    };
+  }
+};
+
 type Lost = z.infer<ReturnType<typeof keyedLostSchema>>;
 type UnkeyedLost = z.infer<typeof UnkeyedLostSchema>;
 type Unavailable = z.infer<typeof UnavailableSchema>;
@@ -1354,11 +1409,14 @@ const answeredAfterHandler = (
   }
 };
 
-const unkeyedResponseLost: UnkeyedLost = {
+const lostReason = (cause: unknown): Pick<Lost['error'], 'reason'> =>
+  reportsUnavailableStorage(cause) ? { reason: 'STORAGE_UNAVAILABLE' } : {};
+
+const unkeyedResponseLost = (cause: unknown): UnkeyedLost => ({
   outcome: 'lost',
-  error: { code: 'response_lost', retryable: false },
+  error: { code: 'response_lost', ...lostReason(cause), retryable: false },
   next: null,
-};
+});
 
 interface LostCheck {
   readonly arguments: LostCheckArguments;
@@ -1369,10 +1427,12 @@ const responseLost = (input: {
   readonly requestId: string;
   readonly idempotencyKey: string;
   readonly check: LostCheck;
+  readonly cause: unknown;
 }): Lost => ({
   outcome: 'lost',
   error: {
     code: 'response_lost',
+    ...lostReason(input.cause),
     retryable: true,
     requestId: input.requestId,
     idempotencyKey: input.idempotencyKey,
@@ -1516,13 +1576,14 @@ const runOperation = async <Output extends KindedOutput>(request: {
   }
   const requestId = randomUUID();
   const invocation = request.invocation(requestId);
-  const lost =
+  const lost = (cause: unknown) =>
     invocation.kind === 'unkeyed'
-      ? unkeyedResponseLost
+      ? unkeyedResponseLost(cause)
       : responseLost({
           requestId,
           idempotencyKey: invocation.idempotencyKey,
           check: invocation.lostCheck,
+          cause,
         });
   const change = await sendChange(async () => {
     const result = await request.client.invoke({
@@ -1539,7 +1600,7 @@ const runOperation = async <Output extends KindedOutput>(request: {
     succeeded: (answered): OperationRun<Output> => {
       if (answered.kind === 'rejected') {
         return answeredAfterHandler(answered.result)
-          ? lost
+          ? lost(answered.result)
           : invocationFailure(session, operationId, answered.result);
       }
       const { output } = answered;
@@ -1550,7 +1611,7 @@ const runOperation = async <Output extends KindedOutput>(request: {
     refused: (refusal) => {
       throw refusal;
     },
-    outcomeUnknown: (): OperationRun<Output> => lost,
+    outcomeUnknown: (cause): OperationRun<Output> => lost(cause),
   });
 };
 

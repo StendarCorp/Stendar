@@ -90,6 +90,7 @@ import {
   type ChangedOperation,
   outcomeUnknownResult,
   outcomeUnknownStatement,
+  storageUnavailableText,
   type LostAnswerAdvice,
   type LostAnswerReport,
 } from './outcome-unknown.js';
@@ -247,6 +248,7 @@ export interface FailureReading {
   readonly made: LostAnswerReport | undefined;
   readonly lookup: boolean;
   readonly connection: ConnectionFailureReport | undefined;
+  readonly storage: string | undefined;
   readonly told: (prose: string) => string;
 }
 
@@ -265,6 +267,7 @@ export const readFailure = (cause: unknown): FailureReading => {
     made,
     lookup,
     connection: connectionFailureReport(failure, { changedEarlier }),
+    storage: storageUnavailableText(failure),
     told: (prose) => [prose, ...statements].join('\n'),
   };
 };
@@ -810,7 +813,7 @@ export const reportTransportError = (input: {
       advice: { kind: 'unnamed-state' },
     });
   }
-  const { failure, made, connection: connectionFailure, told } = readFailure(input.cause);
+  const { failure, made, connection: connectionFailure, storage, told } = readFailure(input.cause);
   const details = {
     requestId: input.requestId,
     idempotencyKey: input.idempotencyKey,
@@ -848,7 +851,7 @@ export const reportTransportError = (input: {
     return reportCommandFailure(
       input.runtime,
       integrationExitCodes.protocolError,
-      shown(failure.code, failure.message),
+      shown(failure.code, storage ?? failure.message),
       { ...details, failureCode: failure.code },
     );
   }

@@ -453,18 +453,62 @@ export class StorageInitializationError extends Data.TaggedError('StorageInitial
 }> {}
 
 export class StorageTransactionError extends Data.TaggedError('StorageTransactionError')<{
-  readonly kind: 'busy' | 'operation-failed';
+  readonly kind: 'busy' | 'unavailable' | 'operation-failed';
   readonly cause?: unknown;
 }> {}
 
+const busySqliteCodes = /^SQLITE_(?:BUSY|LOCKED)(?:_|$)/u;
+const unavailableSqliteCodes =
+  /^SQLITE_(?:CANTOPEN|CORRUPT|FULL|IOERR|NOLFS|NOTADB|PERM|PROTOCOL|READONLY)(?:_|$)/u;
+
+const storageFailureKind = (cause: unknown): StorageTransactionError['kind'] => {
+  if (!(cause instanceof Error)) return 'operation-failed';
+  const code = 'code' in cause && typeof cause.code === 'string' ? cause.code : '';
+  if (busySqliteCodes.test(code) || /database is (?:busy|locked)/iu.test(cause.message)) {
+    return 'busy';
+  }
+  return unavailableSqliteCodes.test(code) ? 'unavailable' : 'operation-failed';
+};
+
 export const storageTransactionError = (cause: unknown): StorageTransactionError =>
-  new StorageTransactionError({
-    kind:
-      cause instanceof Error && /database is (?:busy|locked)/iu.test(cause.message)
-        ? 'busy'
-        : 'operation-failed',
-    cause,
-  });
+  cause instanceof StorageTransactionError
+    ? cause
+    : new StorageTransactionError({ kind: storageFailureKind(cause), cause });
+
+export type StorageUnavailable = StorageTransactionError | ResourceUnavailable;
+
+const unavailableFileCodes: ReadonlySet<unknown> = new Set([
+  'EACCES',
+  'EBUSY',
+  'EDQUOT',
+  'EIO',
+  'EISDIR',
+  'EMFILE',
+  'ENFILE',
+  'ENOENT',
+  'ENOSPC',
+  'ENOTDIR',
+  'EPERM',
+  'EROFS',
+  'ESTALE',
+]);
+
+const isUnavailableFile = (cause: unknown): boolean =>
+  cause instanceof Error &&
+  'syscall' in cause &&
+  'code' in cause &&
+  unavailableFileCodes.has(cause.code);
+
+export const isStorageUnavailable = (failure: unknown): failure is StorageUnavailable => {
+  if (failure instanceof StorageTransactionError) return failure.kind !== 'operation-failed';
+  if (!(failure instanceof ResourceUnavailable)) return false;
+  const { cause } = failure;
+  return (
+    isStorageUnavailable(cause) ||
+    isUnavailableFile(cause) ||
+    (cause instanceof Error && isUnavailableFile(cause.cause))
+  );
+};
 
 export type StorageResourceError = StorageOpenError | StorageSettingError;
 
