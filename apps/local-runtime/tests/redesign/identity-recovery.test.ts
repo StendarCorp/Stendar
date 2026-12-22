@@ -144,7 +144,10 @@ const withRecovery = async <A>(
       ) => void;
     };
     readonly sessions: HumanSessionService;
-    readonly setClock: (milliseconds: number, status?: 'trusted' | 'clock_uncertain') => void;
+    readonly setClock: (
+      milliseconds: number,
+      status?: 'trusted' | 'clock_uncertain' | 'absent',
+    ) => void;
     readonly execute: (sql: string, parameters?: readonly unknown[]) => Promise<void>;
     readonly query: (
       sql: string,
@@ -164,7 +167,7 @@ const withRecovery = async <A>(
   directories.push(directory);
   const databasePath = join(directory, 'product.sqlite');
   let wallClockMilliseconds = start;
-  let clockStatus: 'trusted' | 'clock_uncertain' = 'trusted';
+  let clockStatus: 'trusted' | 'clock_uncertain' | 'absent' = 'trusted';
   const clock: TrustedClockResource = {
     monotonicEpoch: () => Effect.succeed(monotonicEpoch('recovery-test-epoch')),
     monotonicNow: () => Effect.succeed(wallClockMilliseconds),
@@ -173,13 +176,17 @@ const withRecovery = async <A>(
       return observe(() => this.readCheckpoint());
     },
     readCheckpoint: () =>
-      Effect.succeed({
-        wallClockMilliseconds,
-        monotonicMilliseconds: wallClockMilliseconds,
-        monotonicEpoch: monotonicEpoch('recovery-test-epoch'),
-        status: clockStatus,
-        lastTrustedWallClockMilliseconds: wallClockMilliseconds,
-      }),
+      Effect.succeed(
+        clockStatus === 'absent'
+          ? null
+          : {
+              wallClockMilliseconds,
+              monotonicMilliseconds: wallClockMilliseconds,
+              monotonicEpoch: monotonicEpoch('recovery-test-epoch'),
+              status: clockStatus,
+              lastTrustedWallClockMilliseconds: wallClockMilliseconds,
+            },
+      ),
   };
   const derivation = derivationOverride ?? {
     derive: ({
@@ -1247,6 +1254,29 @@ describe('recovery-code sets', () => {
       });
     });
   });
+
+  it.each(['clock_uncertain', 'absent'] as const)(
+    'refuses a recovery code while the stored clock status is %s, and accepts it afterwards',
+    async (status) => {
+      await withRecovery(async ({ owner, sessions, setClock }) => {
+        const { replaced } = await replaceSet({ owner, sessions }, 0, 'clock-create');
+        const [code] = compactCodes(replaced.codes);
+        if (code === undefined) throw new Error('expected a code');
+        const versions = { credentialVersion: 1, revocationVersion: 0 };
+        const refused = await recoveryRequest(owner, code, 'clock-refused', versions);
+        setClock(start, status);
+        expect(await Effect.runPromise(owner.recoverAuthenticator(refused.request))).toEqual({
+          kind: 'rejected',
+          reason: 'clock-uncertain',
+        });
+        setClock(start);
+        const accepted = await recoveryRequest(owner, code, 'clock-accepted', versions);
+        expect(await Effect.runPromise(owner.recoverAuthenticator(accepted.request))).toMatchObject(
+          { kind: 'recovered', remainingCodeCount: 7 },
+        );
+      });
+    },
+  );
 
   it('limits the eleventh redemption attempt in a rolling hour', async () => {
     await withRecovery(async ({ owner, sessions, setClock }) => {

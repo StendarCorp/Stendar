@@ -872,6 +872,57 @@ const cursorText = (value: unknown): string => {
   return value;
 };
 
+const signedGlobalRoute = async (harness: Harness) => {
+  const mutation: RouteMutation = {
+    operation: ROUTE_REPLACE_OPERATION,
+    selector: { kind: 'global' },
+    expectedRevision: null,
+    primaryHumanId: 'human-1',
+    fallback: { kind: 'none' },
+  };
+  const material = routeMutationMaterial(mutation);
+  if (!('digest0' in material)) throw new Error('expected route material');
+  const payload = canonicalJsonBytes({
+    materialVersions: material,
+    operation: mutation.operation,
+  });
+  const proof = proofFor({
+    privateKey: harness.privateKey,
+    session: harness.session,
+    payload,
+    requestId: harness.nextRequestId(),
+  });
+  const challenge = await Effect.runPromise(
+    harness.sessions.beginChallenge({
+      proof,
+      payload,
+      operation: mutation.operation,
+      materialVersions: material,
+    }),
+  );
+  if (challenge.kind !== 'challenge') throw new Error(JSON.stringify(challenge));
+  const signature = signBytes(
+    decisionChallengeSigningBytes({
+      challengeId: challenge.challengeId,
+      challenge: challenge.challenge,
+      operation: mutation.operation,
+      materialVersions: material,
+      humanId: harness.session.humanId,
+      admissionEpoch: harness.session.admissionEpoch,
+      runtimeInstanceId: harness.session.runtimeInstanceId,
+    }),
+    harness.privateKey,
+  );
+  return {
+    selector: { kind: 'global' as const },
+    expectedRevision: null,
+    primaryHumanId: 'human-1',
+    fallback: { kind: 'none' as const },
+    challengeId: challenge.challengeId,
+    signature: encode(signature),
+  };
+};
+
 describe('authority operations', () => {
   afterEach(() => {
     for (const directory of directories.splice(0))
@@ -2141,6 +2192,23 @@ describe('authority operations', () => {
     });
   });
 
+  it('refuses a signed route change while the clock is uncertain and stores no route', async () => {
+    await withOperations(async (harness) => {
+      const signed = await signedGlobalRoute(harness);
+      harness.clock.setStatus('clock_uncertain');
+      expect(
+        normalized(await invoke(harness, harness.human, 'authority.routes.replace', signed)),
+      ).toEqual({ kind: 'clock_uncertain' });
+      harness.clock.setStatus('trusted');
+      const history = normalized(
+        await invoke(harness, harness.human, 'authority.routes.history', {
+          selector: { kind: 'global' },
+        }),
+      );
+      expect(history.revisions).toEqual([]);
+    });
+  });
+
   it('requires the routing grant and a fresh challenge before replacing a route', async () => {
     await withOperations(async (harness) => {
       const input = {
@@ -2159,52 +2227,13 @@ describe('authority operations', () => {
         await invoke(harness, harness.human, 'authority.routes.replace', input),
       );
       expect(unauthenticated).toEqual({ kind: 'authentication_required' });
-      const mutation: RouteMutation = {
-        operation: ROUTE_REPLACE_OPERATION,
-        selector: { kind: 'global' },
-        expectedRevision: null,
-        primaryHumanId: 'human-1',
-        fallback: { kind: 'none' },
-      };
-      const material = routeMutationMaterial(mutation);
-      if (!('digest0' in material)) throw new Error('expected route material');
-      const payload = canonicalJsonBytes({
-        materialVersions: material,
-        operation: mutation.operation,
-      });
-      const proof = proofFor({
-        privateKey: harness.privateKey,
-        session: harness.session,
-        payload,
-        requestId: harness.nextRequestId(),
-      });
-      const challenge = await Effect.runPromise(
-        harness.sessions.beginChallenge({
-          proof,
-          payload,
-          operation: mutation.operation,
-          materialVersions: material,
-        }),
-      );
-      if (challenge.kind !== 'challenge') throw new Error(JSON.stringify(challenge));
-      const signature = signBytes(
-        decisionChallengeSigningBytes({
-          challengeId: challenge.challengeId,
-          challenge: challenge.challenge,
-          operation: mutation.operation,
-          materialVersions: material,
-          humanId: harness.session.humanId,
-          admissionEpoch: harness.session.admissionEpoch,
-          runtimeInstanceId: harness.session.runtimeInstanceId,
-        }),
-        harness.privateKey,
-      );
       const replaced = normalized(
-        await invoke(harness, harness.human, 'authority.routes.replace', {
-          ...input,
-          challengeId: challenge.challengeId,
-          signature: encode(signature),
-        }),
+        await invoke(
+          harness,
+          harness.human,
+          'authority.routes.replace',
+          await signedGlobalRoute(harness),
+        ),
       );
       expect(replaced).toEqual({
         kind: 'replaced',

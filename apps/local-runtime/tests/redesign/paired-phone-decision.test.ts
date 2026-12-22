@@ -1616,6 +1616,33 @@ describe('the clock a paired phone approval needs', () => {
     expect(result.rejected).toMatchObject({ kind: 'decided', outcome: 'rejected' });
   });
 
+  it('ends the challenge of a reject after its lifetime while the clock stays uncertain', async () => {
+    const result = await withHarness(async (harness) => {
+      await harness.settings(approveUpTo('1000'));
+      const action = await harness.propose('uncertain-challenge');
+      await harness.financial.execute(
+        'UPDATE stendar_lifecycle_trusted_time_checkpoints SET status = ?, last_trusted_wall_clock_milliseconds = ? WHERE singleton = 1',
+        ['clock_uncertain', financialStart + 86_400_000],
+      );
+      const challenge = await openDecision(harness, { action, outcome: 'reject' });
+      harness.financial.readings.wallClockMilliseconds += 180_000;
+      harness.financial.readings.monotonicMilliseconds += 180_000;
+
+      return {
+        late: await run(
+          harness.decisions.decide({
+            channelId: harness.channelId,
+            challengeId: challenge.challengeId,
+          }),
+        ),
+        again: (await rejectWithoutPasskey(harness, { action })).decided,
+      };
+    });
+
+    expect(result.late).toEqual({ kind: 'challenge_rejected' });
+    expect(result.again).toMatchObject({ kind: 'decided', outcome: 'rejected' });
+  });
+
   it('ends no proposal on time while the clock is uncertain, so a late reject leaves the proposal waiting with no expiry recorded', async () => {
     const result = await withHarness(async (harness) => {
       await harness.settings(approveUpTo('1000'));

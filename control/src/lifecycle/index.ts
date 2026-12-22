@@ -1056,3 +1056,11 @@ export const applyMigrationSequence = ({
       });
     }),
   );
+
+export const readStoredClockStatus = (
+  clock: TrustedClockResource,
+): Effect.Effect<TrustedClockStatus | 'absent' | 'unreadable'> =>
+  Effect.match(clock.readCheckpoint(), {
+    onFailure: () => 'unreadable' as const,
+    onSuccess: (checkpoint) => checkpoint?.status ?? 'absent',
+  });

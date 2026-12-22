@@ -821,7 +821,7 @@ const createHumanSessions = (input: {
       if (observation.status !== 'trusted') {
         return { kind: 'uncertain' as const, clock: clockUncertaintyReport(observation) };
       }
-      return { kind: 'trusted' as const, now: observation.checkpoint.wallClockMilliseconds };
+      return { kind: 'trusted' as const, now: observation.wallClockMilliseconds };
     });
   const readLifetime = (context: TransactionContext) => {
     const row = input.access.queryRows(

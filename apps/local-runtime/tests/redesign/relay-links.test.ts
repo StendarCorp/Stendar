@@ -1130,7 +1130,7 @@ describe('entering the terminal code on the phone', () => {
 
 describe('a paired phone session', () => {
   const establish = async (options: {
-    readonly contacts: string[];
+    readonly contacts: number[];
     readonly recentDecisions?: readonly RecentDecision[];
   }) => {
     const daemonKey = await StaticKey.generate();
@@ -1147,9 +1147,9 @@ describe('a paired phone session', () => {
         readRuntimeToken: () => Effect.succeed(runtimeToken),
         listRecentDecisions: () =>
           Effect.succeed({ kind: 'read', value: [...(options.recentDecisions ?? [])] }),
-        recordContact: ({ contactedAt }) =>
+        recordContact: () =>
           Effect.sync(() => {
-            options.contacts.push(contactedAt);
+            options.contacts.push(harness.clock.now);
           }),
       },
     });
@@ -1208,7 +1208,7 @@ describe('a paired phone session', () => {
   };
 
   it('writes the last contact of a phone at most once a minute', async () => {
-    const contacts: string[] = [];
+    const contacts: number[] = [];
     const { connection, request, clock, supervised } = await establish({ contacts });
     await vi.waitFor(() => {
       expect(contacts).toHaveLength(1);
@@ -1225,7 +1225,7 @@ describe('a paired phone session', () => {
       expect(connection.frames).toHaveLength(3);
     });
 
-    expect(contacts).toEqual([new Date(0).toISOString(), new Date(61_000).toISOString()]);
+    expect(contacts).toEqual([0, 61_000]);
     await Effect.runPromise(Fiber.interrupt(supervised));
   });
 

@@ -13,11 +13,14 @@ import {
   beginDecisionChallenge,
   cleanupCompositionHarness,
   invokeOperation,
+  invokeSecret,
   recordOf,
   startInProcessDaemon,
   temporaryLayout,
+  textField,
   type DaemonEndpoints,
 } from './composition-harness.js';
+import { startControlledDaemon } from './controlled-daemon.js';
 import { issueAgent, type Human } from './exchange-lifecycle-flow.js';
 
 afterEach(() => cleanupCompositionHarness());
@@ -123,7 +126,56 @@ const auditTimes = (stateDirectory: string, eventType: string): readonly number[
   }
 };
 
+const storedClockStatus = (stateDirectory: string): unknown => {
+  const reader = new Database(path.join(stateDirectory, 'product.sqlite'), { readonly: true });
+  try {
+    return reader
+      .prepare('SELECT status FROM stendar_lifecycle_trusted_time_checkpoints')
+      .pluck()
+      .get();
+  } finally {
+    reader.close();
+  }
+};
+
+const stopItself = async (daemon: DaemonEndpoints, credentialSecret: string) => {
+  const self = recordOf(await invokeSecret(daemon, credentialSecret, 'identity.self.read', {}));
+  const principalId = textField(recordOf(recordOf(self?.output)?.principal), 'principalId');
+  const stopped = await invokeSecret(
+    daemon,
+    credentialSecret,
+    'authority.emergency.stop',
+    {
+      idempotencyKey: 'idem-uncertain-stop',
+      callerRequestId: 'uncertain-stop',
+      scope: { kind: 'self', principalKind: 'agent', principalId },
+    },
+    { idempotencyKey: 'idem-uncertain-stop', requestId: 'uncertain-stop' },
+  );
+  expect(stopped).toMatchObject({ output: { kind: 'stopped' } });
+};
+
 describe('recorded time in the composed daemon', () => {
+  it('records an emergency stop at its own time while the clock stays uncertain', async () => {
+    const { daemon, readings, shiftWallClock, runTick, advanceWithoutTicks } =
+      await startControlledDaemon();
+    const human = await authenticateHuman(daemon, 'global');
+    const agent = await issueAgent(daemon, human, 'uncertain-stop', ['audit:read']);
+    shiftWallClock(5_000);
+    await runTick();
+    const uncertainSince = readings().wallClockMilliseconds;
+    advanceWithoutTicks(30_000);
+
+    await stopItself(daemon, agent.credentialSecret);
+
+    expect(storedClockStatus(daemon.stateDirectory)).toBe('clock_uncertain');
+    expect(
+      auditTimes(daemon.stateDirectory, 'authority.emergency.stopped').map(
+        (time) => time - uncertainSince,
+      ),
+    ).toEqual([30_000]);
+  }, 120_000);
+
   it('writes the trusted clock into every record while the host clock runs three days ahead', async () => {
     const startedAt = trustedNow();
     const daemon = await startDaemonBehindHostClock();

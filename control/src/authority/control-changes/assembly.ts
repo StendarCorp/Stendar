@@ -15,6 +15,7 @@ import { sqlList } from '../../contracts/persistence-checks.js';
 import { readHumanAuthority, readPrincipalSummary } from '../../identity/assembly.js';
 import { DEFAULT_CREDENTIAL_LIFETIME_MILLISECONDS, humanId } from '../../identity/index.js';
 import {
+  readStoredClockStatus,
   readTrustedTime,
   recordedInstant,
   type TrustedTimeObservation,
@@ -344,12 +345,14 @@ const sameRequester = (
 };
 
 export const sampleClock = (clock: TrustedClockResource): Effect.Effect<ClockSample> =>
-  Effect.map(readTrustedTime(clock), (observation) => {
+  Effect.gen(function* () {
+    const observation = yield* readTrustedTime(clock);
+    const storedStatus = yield* readStoredClockStatus(clock);
     const now = observation.wallClockMilliseconds;
     if (!Number.isSafeInteger(now)) throw new TypeError('invalid trusted clock');
     return {
       now,
-      trusted: observation.status === 'trusted',
+      trusted: storedStatus === 'trusted',
       recordedAt: recordedInstant(observation),
     };
   });

@@ -157,7 +157,7 @@ interface Harness {
   readonly principal: ReturnType<typeof HumanSessionPrincipalContextSchema.parse>;
   readonly clock: {
     readonly advance: (milliseconds: number) => void;
-    readonly setStatus: (status: 'trusted' | 'clock_uncertain') => void;
+    readonly setStatus: (status: 'trusted' | 'clock_uncertain' | 'absent') => void;
     readonly stepOnEveryReading: (milliseconds: number) => void;
   };
   readonly installRoute: (selector: RouteSelector, primaryHumanId?: string) => Promise<void>;
@@ -179,7 +179,7 @@ const withDecisions = async <A>(run: (harness: Harness) => Promise<A>): Promise<
   let wall = start;
   let step = 0;
   let readings = 0;
-  let status: 'trusted' | 'clock_uncertain' = 'trusted';
+  let status: 'trusted' | 'clock_uncertain' | 'absent' = 'trusted';
   const reading = (): number => {
     readings += 1;
     return wall + readings * step;
@@ -192,13 +192,17 @@ const withDecisions = async <A>(run: (harness: Harness) => Promise<A>): Promise<
       return observe(() => this.readCheckpoint());
     },
     readCheckpoint: () =>
-      Effect.succeed({
-        wallClockMilliseconds: wall,
-        monotonicMilliseconds: wall,
-        monotonicEpoch: monotonicEpoch('decision-epoch'),
-        status,
-        lastTrustedWallClockMilliseconds: wall,
-      }),
+      Effect.succeed(
+        status === 'absent'
+          ? null
+          : {
+              wallClockMilliseconds: wall,
+              monotonicMilliseconds: wall,
+              monotonicEpoch: monotonicEpoch('decision-epoch'),
+              status,
+              lastTrustedWallClockMilliseconds: wall,
+            },
+      ),
   } satisfies TrustedClockResource;
   const derivation: PassphraseDerivationResource = {
     derive: ({ normalizedSecret, salt }) =>
@@ -1301,6 +1305,32 @@ describe('authority decisions', () => {
       ).toEqual({ kind: 'clock_uncertain' });
       expect(await requestState(harness, request.id)).toBe('pending');
       expect(await credentialCount(harness)).toBe(0);
+    });
+  });
+
+  it('begins no decision while no clock checkpoint is stored', async () => {
+    await withDecisions(async (harness) => {
+      const request = await prepared(harness, issueBody('idem-no-checkpoint'));
+      const payload = canonicalJsonBytes({
+        materialVersions: decisionChallengeMaterial(request),
+        operation: CONTROL_CHANGE_DECIDE_OPERATION,
+      });
+      harness.clock.setStatus('absent');
+      const begun = await Effect.runPromise(
+        harness.decisions.beginDecision({
+          principal: harness.principal,
+          requestId: request.id,
+          sessionId: harness.session.sessionId,
+          proof: proofFor({
+            privateKey: harness.privateKey,
+            session: harness.session,
+            payload,
+            requestId: harness.nextRequestId(),
+          }),
+        }),
+      );
+      expect(begun).toEqual({ kind: 'clock_uncertain' });
+      expect(await requestState(harness, request.id)).toBe('pending');
     });
   });
 

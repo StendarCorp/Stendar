@@ -8,11 +8,7 @@ import {
   canonicalJsonStringify,
   parseJsonAnySpelling,
 } from '../../contracts/index.js';
-import {
-  readTrustedTime,
-  recordedInstant,
-  trustedWallClockMilliseconds,
-} from '../../lifecycle/index.js';
+import { readStoredClockStatus, readTrustedTime, recordedInstant } from '../../lifecycle/index.js';
 import {
   PASSPHRASE_SCRYPT_PROFILE_ID,
   passphraseDerivationProfiles,
@@ -1097,8 +1093,13 @@ export const createRecoveryCodeOwner = (input: {
 }) => {
   const readTrustedNow = Effect.gen(function* () {
     const observation = yield* readTrustedTime(input.clock);
-    const now = trustedWallClockMilliseconds(observation);
-    if (now === null || !Number.isSafeInteger(now) || now > maximumClockMilliseconds) {
+    const storedStatus = yield* readStoredClockStatus(input.clock);
+    const now = observation.wallClockMilliseconds;
+    if (
+      storedStatus !== 'trusted' ||
+      !Number.isSafeInteger(now) ||
+      now > maximumClockMilliseconds
+    ) {
       return { kind: 'uncertain' as const };
     }
     return { kind: 'trusted' as const, now, recordedAt: recordedInstant(observation) };
