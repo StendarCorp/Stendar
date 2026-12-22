@@ -106,14 +106,16 @@ describe('ending what a stopped test file left running', () => {
   });
 
   it.each([
-    { stranger: 'without the marker', fake: { startTime: '2' } },
+    { stranger: 'without the marker', fake: { startTime: '2' }, remaining: [] },
+    { stranger: 'that dropped the marker', fake: {}, remaining: [10] },
     {
       stranger: 'with the marker of another file',
       fake: { startTime: '2', markers: '/tmp/other' },
+      remaining: [],
     },
   ])(
-    'leaves a program $stranger alone that took over the id between two looks',
-    async ({ fake }) => {
+    'leaves a program $stranger alone when it is what the id stands for at the second look',
+    async ({ fake, remaining }) => {
       const { table, clock, running, replaceBeforeSecondLook } = computer({
         10: { markers: marker },
       });
@@ -122,7 +124,7 @@ describe('ending what a stopped test file left running', () => {
       const report = await endLeftovers(table, marker, clock);
 
       expect(running()).toEqual([10]);
-      expect(report.remaining).toEqual([]);
+      expect(pids(report.remaining)).toEqual(remaining);
     },
   );
 
