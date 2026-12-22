@@ -170,37 +170,6 @@ export interface TrustedClockCheckpoint<Status extends TrustedClockStatus = Trus
   readonly lastTrustedWallClockMilliseconds: number;
 }
 
-declare const observedTrustedClockCheckpointBrand: unique symbol;
-const observedTrustedClockCheckpoints = new WeakSet<TrustedClockCheckpoint>();
-
-export type ObservedTrustedClockCheckpoint<Status extends TrustedClockStatus = TrustedClockStatus> =
-  TrustedClockCheckpoint<Status> & {
-    readonly [observedTrustedClockCheckpointBrand]: true;
-  };
-
-export const observedTrustedClockCheckpoint = <Status extends TrustedClockStatus>(
-  checkpoint: TrustedClockCheckpoint<Status>,
-): ObservedTrustedClockCheckpoint<Status> => {
-  const observed: TrustedClockCheckpoint<Status> = {
-    wallClockMilliseconds: checkpoint.wallClockMilliseconds,
-    monotonicMilliseconds: checkpoint.monotonicMilliseconds,
-    monotonicEpoch: checkpoint.monotonicEpoch,
-    status: checkpoint.status,
-    lastTrustedWallClockMilliseconds: checkpoint.lastTrustedWallClockMilliseconds,
-  };
-  observedTrustedClockCheckpoints.add(observed);
-  if (!isObservedTrustedClockCheckpoint(observed)) {
-    throw new TypeError('the trusted clock checkpoint was not recorded as observed');
-  }
-  return observed;
-};
-
-export function isObservedTrustedClockCheckpoint<Status extends TrustedClockStatus>(
-  checkpoint: TrustedClockCheckpoint<Status>,
-): checkpoint is ObservedTrustedClockCheckpoint<Status> {
-  return observedTrustedClockCheckpoints.has(checkpoint);
-}
-
 export interface TrustedClockSource {
   readonly monotonicEpoch: () => Effect.Effect<MonotonicEpoch>;
   readonly monotonicNow: () => Effect.Effect<number>;
