@@ -26,6 +26,9 @@ export function githubJson(path: string): unknown {
   return JSON.parse(github(path).toString('utf8'));
 }
 
+export const githubPages = (path: string) => (page: number) =>
+  githubJson(page === 1 ? path : `${path}&page=${page}`);
+
 export function readArtifact(repo: string, runId: number, name: string, filename: string): Buffer {
   const actions = `repos/${repo}/actions`;
   const listing = githubJson(`${actions}/runs/${runId}/artifacts?name=${encodeURIComponent(name)}`);

@@ -32,14 +32,24 @@ import {
   makeEnrollmentRequests,
   requestOperationScopeSources,
   type ConnectionsPersistenceAccess,
+  acceptsDeclineOf,
+  type EnrollmentRequests,
+  type RequestDecisionResult,
 } from '@stendar/connections/assembly';
+import { EnrollmentRequestSchema, type EnrollmentRequest } from '@stendar/connections';
+import type { AuditRecord } from '@stendar/control/audit';
 import type { ConnectionsTrustedNow } from '@stendar/connections';
 import {
   openSqliteTestDatabase,
   type SqliteTestDatabase,
 } from '../../../control/tests/support/sqlite-test-database.js';
 import { matching } from '../../../tests/matchers.js';
-import { ownerDecidesEveryGrant } from '../../../control/tests/support/owner-decision.js';
+import { humanId } from '@stendar/control/identity';
+import { IDENTITY_PERSISTENCE_DEFINITIONS } from '@stendar/control/identity/assembly';
+import {
+  ownerDecidesEveryGrant,
+  recordFixtureOwner,
+} from '../../../control/tests/support/owner-decision.js';
 
 const directories: string[] = [];
 const workspaceId = 'default';
@@ -83,7 +93,7 @@ const agent = (principalId: string, scopes: readonly string[] = [requestScope]) 
   });
 
 const humanA = human('human-1', sessionSentinel);
-const humanB = human('human-2', 'session-other-9c1d');
+const ownerElsewhere = human('human-1', 'session-other-9c1d');
 const agentA = agent('agent-a');
 const agentB = agent('agent-b');
 const unscopedAgent = agent('agent-unscoped', []);
@@ -135,6 +145,7 @@ interface Harness {
   readonly resource: SqliteTestDatabase;
   readonly access: ConnectionsPersistenceAccess;
   readonly clock: { trustedTime: ConnectionsTrustedNow; wallMilliseconds: number };
+  readonly auditRecords: () => Promise<readonly AuditRecord[]>;
   readonly invoke: (
     principal: VerifiedPrincipalContext,
     operationId: string,
@@ -149,7 +160,11 @@ const accessFor = (resource: SqliteTestDatabase): ConnectionsPersistenceAccess =
     resource.writeTransaction(context).execute(sql, parameters),
 });
 
-const withHarness = async <A>(operation: (harness: Harness) => Promise<A>): Promise<A> => {
+const withHarness = async <A>(
+  operation: (harness: Harness) => Promise<A>,
+  owner = 'human-1',
+  options: { readonly requests?: (real: EnrollmentRequests) => EnrollmentRequests } = {},
+): Promise<A> => {
   const directory = mkdtempSync(join(tmpdir(), 'stendar-connections-request-operations-'));
   directories.push(directory);
   const databasePath = join(directory, 'product.sqlite');
@@ -163,9 +178,18 @@ const withHarness = async <A>(operation: (harness: Harness) => Promise<A>): Prom
             for (const definition of [
               ...CONNECTIONS_PERSISTENCE_DEFINITIONS,
               ...AUDIT_PERSISTENCE_DEFINITIONS,
+              ...IDENTITY_PERSISTENCE_DEFINITIONS,
             ]) {
               access.execute(context, definition.createStatement);
             }
+            for (const member of new Set(['human-1', 'human-2', owner])) {
+              access.execute(
+                context,
+                "INSERT INTO stendar_identity_humans (id, display_name, authority_state, authority_epoch, created_at) VALUES (?, 'Avery', 'active', 1, '2026-09-23T00:00:00.000Z')",
+                [member],
+              );
+            }
+            recordFixtureOwner(context, { access, ownerId: humanId(owner) });
           }),
         );
         const persistence = makeAuditPersistence({ resource, access });
@@ -181,15 +205,16 @@ const withHarness = async <A>(operation: (harness: Harness) => Promise<A>): Prom
           appendAuditRecord(context, { persistence, record });
         };
         const published = new Map<string, string>();
+        const requests = makeEnrollmentRequests({
+          resource,
+          access,
+          trustedTime,
+          appendAudit,
+          lineageRails: ['live_rail'],
+          definitions: [exampleDefinition, longDefinition, guidedDefinition],
+        });
         const operations = createEnrollmentRequestOperations({
-          requests: makeEnrollmentRequests({
-            resource,
-            access,
-            trustedTime,
-            appendAudit,
-            lineageRails: ['live_rail'],
-            definitions: [exampleDefinition, longDefinition, guidedDefinition],
-          }),
+          requests: options.requests?.(requests) ?? requests,
           claims: makeEnrollmentClaims({
             resource,
             access,
@@ -253,7 +278,17 @@ const withHarness = async <A>(operation: (harness: Harness) => Promise<A>): Prom
           );
         };
         return yield* Effect.promise(() =>
-          operation({ registry, dispatcher, operations, resource, access, clock, invoke }),
+          operation({
+            registry,
+            dispatcher,
+            operations,
+            resource,
+            access,
+            clock,
+            invoke,
+            auditRecords: () =>
+              Effect.runPromise(persistence.readChain({ afterOrdinal: 0, limit: 100 })),
+          }),
         );
       }),
     ),
@@ -857,7 +892,7 @@ describe('connections enrollment request and claim operations', () => {
     });
   });
 
-  it('passes already_claimed through unchanged when another human session claims an actively claimed request', async () => {
+  it('passes already_claimed through unchanged when another session of the owner claims an actively claimed request', async () => {
     await withHarness(async (harness) => {
       const request = await createRequest(harness, agentA, 'contested-1');
       outputOf(
@@ -870,7 +905,7 @@ describe('connections enrollment request and claim operations', () => {
       expect(
         outputOf(
           await harness.invoke(
-            humanB,
+            ownerElsewhere,
             operationIds.claim,
             decisionInput('claim-b', request.requestId),
           ),
@@ -1153,59 +1188,301 @@ describe('connections enrollment request and claim operations', () => {
   });
 
   it('ends a page early when its requests would exceed the output bound and continues it with a cursor', async () => {
-    await withHarness(async (harness) => {
-      const largeWorkspace = `w${'2'.repeat(127)}`;
-      const largeHuman = human(`h${'1'.repeat(127)}`, 'session-large-4b2e', largeWorkspace);
-      const targetConnectionId = `con_${'c'.repeat(32)}`;
-      await insertConnection(harness, {
-        connectionId: targetConnectionId,
-        workspaceId: largeWorkspace,
-        connectorId: longConnectorId,
+    await withHarness(
+      async (harness) => {
+        const largeWorkspace = `w${'2'.repeat(127)}`;
+        const largeHuman = human(`h${'1'.repeat(127)}`, 'session-large-4b2e', largeWorkspace);
+        const targetConnectionId = `con_${'c'.repeat(32)}`;
+        await insertConnection(harness, {
+          connectionId: targetConnectionId,
+          workspaceId: largeWorkspace,
+          connectorId: longConnectorId,
+        });
+        const created: string[] = [];
+        for (let index = 0; index < 50; index += 1) {
+          const requestId = CreatedRequestSchema.parse(
+            outputOf(
+              await harness.invoke(
+                largeHuman,
+                operationIds.create,
+                createInput(`large-${index}`, {
+                  kind: 'credential_replacement',
+                  connectorId: longConnectorId,
+                  targetConnectionId,
+                  label: '\u0001'.repeat(80),
+                }),
+              ),
+            ),
+          ).request.requestId;
+          outputOf(
+            await harness.invoke(
+              largeHuman,
+              operationIds.claim,
+              decisionInput(`large-claim-${index}`, requestId),
+            ),
+          );
+          created.push(requestId);
+        }
+        const listed: string[] = [];
+        let cursor: string | undefined;
+        let pages = 0;
+        do {
+          const page = ListedSchema.parse(
+            outputOf(
+              await harness.invoke(
+                largeHuman,
+                operationIds.list,
+                cursor === undefined ? {} : { cursor },
+              ),
+            ),
+          );
+          pages += 1;
+          listed.push(...page.items.map((item) => item.requestId));
+          cursor = page.nextCursor ?? undefined;
+        } while (cursor !== undefined);
+        expect(pages).toBeGreaterThan(1);
+        expect(listed.sort()).toEqual([...created].sort());
+      },
+      `h${'1'.repeat(127)}`,
+    );
+  });
+});
+
+type DeclineSubstitute = (answer: RequestDecisionResult) => RequestDecisionResult;
+
+const substitutingDecline =
+  (substitute: { current: DeclineSubstitute | undefined }) =>
+  (real: EnrollmentRequests): EnrollmentRequests => ({
+    ...real,
+    decline: (input) =>
+      Effect.map(real.decline(input), (answer) => substitute.current?.(answer) ?? answer),
+  });
+
+const DisclosureFailureSchema = z
+  .object({
+    kind: z.literal('disclosure-failure'),
+    code: z.literal('DISCLOSURE_FAILED'),
+  })
+  .loose();
+
+describe('connections decline answers at the operation boundary', () => {
+  const acceptedOnly =
+    (change: (request: EnrollmentRequest) => EnrollmentRequest): DeclineSubstitute =>
+    (answer) =>
+      answer.kind === 'rejected' ? answer : { ...answer, request: change(answer.request) };
+  const mismatches: ReadonlyArray<{
+    readonly name: string;
+    readonly substitute: (other: EnrollmentRequest) => DeclineSubstitute;
+  }> = [
+    {
+      name: 'another request, declined',
+      substitute: (other) =>
+        acceptedOnly(() => ({
+          ...other,
+          state: 'declined',
+          version: other.version + 1,
+        })),
+    },
+    {
+      name: 'the asked request, still pending',
+      substitute: () => acceptedOnly((request) => ({ ...request, state: 'pending' })),
+    },
+    {
+      name: 'the asked request, withdrawn instead',
+      substitute: () => acceptedOnly((request) => ({ ...request, state: 'withdrawn' })),
+    },
+  ];
+
+  for (const replayed of [false, true]) {
+    for (const { name, substitute: mismatch } of mismatches) {
+      it(`answers a committed decline whose program reports ${name}, replayed ${String(replayed)}, as a disclosure failure and never as an accepted decline`, async () => {
+        const substitute: { current: DeclineSubstitute | undefined } = {
+          current: undefined,
+        };
+        await withHarness(
+          async (harness) => {
+            const asked = await createRequest(harness, agentA, 'asked-1');
+            const other = EnrollmentRequestSchema.parse(
+              await createRequest(harness, agentA, 'other-1'),
+            );
+            const input = decisionInput('decline-mismatch', asked.requestId);
+            if (replayed) {
+              AcceptedRequestSchema.parse(
+                outputOf(await harness.invoke(humanA, operationIds.decline, input)),
+              );
+            }
+            substitute.current = mismatch(other);
+
+            const answer = await harness.invoke(humanA, operationIds.decline, input);
+
+            expect(DisclosureFailureSchema.safeParse(answer).success, JSON.stringify(answer)).toBe(
+              true,
+            );
+            expect(await readRequest(harness, humanA, asked.requestId)).toMatchObject({
+              state: 'declined',
+              version: asked.version + 1,
+            });
+            expect(await readRequest(harness, humanA, other.requestId)).toEqual(other);
+            const declines = (await harness.auditRecords()).filter(
+              (record) => record.eventType === 'connections.enrollment-request.declined',
+            );
+            expect(declines).toHaveLength(1);
+          },
+          'human-1',
+          { requests: substitutingDecline(substitute) },
+        );
       });
-      const created: string[] = [];
-      for (let index = 0; index < 50; index += 1) {
-        const requestId = CreatedRequestSchema.parse(
-          outputOf(
-            await harness.invoke(
-              largeHuman,
-              operationIds.create,
-              createInput(`large-${index}`, {
-                kind: 'credential_replacement',
-                connectorId: longConnectorId,
-                targetConnectionId,
-                label: '\u0001'.repeat(80),
-              }),
-            ),
-          ),
-        ).request.requestId;
-        outputOf(
-          await harness.invoke(
-            largeHuman,
-            operationIds.claim,
-            decisionInput(`large-claim-${index}`, requestId),
-          ),
+    }
+
+    it(`answers a valid decline as accepted for the asked request, replayed ${String(replayed)}`, async () => {
+      await withHarness(async (harness) => {
+        const asked = await createRequest(harness, agentA, 'asked-valid');
+        const input = decisionInput('decline-valid', asked.requestId);
+        const first = AcceptedRequestSchema.parse(
+          outputOf(await harness.invoke(humanA, operationIds.decline, input)),
         );
-        created.push(requestId);
-      }
-      const listed: string[] = [];
-      let cursor: string | undefined;
-      let pages = 0;
-      do {
-        const page = ListedSchema.parse(
-          outputOf(
-            await harness.invoke(
-              largeHuman,
-              operationIds.list,
-              cursor === undefined ? {} : { cursor },
-            ),
-          ),
-        );
-        pages += 1;
-        listed.push(...page.items.map((item) => item.requestId));
-        cursor = page.nextCursor ?? undefined;
-      } while (cursor !== undefined);
-      expect(pages).toBeGreaterThan(1);
-      expect(listed.sort()).toEqual([...created].sort());
+        const answer = replayed
+          ? AcceptedRequestSchema.parse(
+              outputOf(await harness.invoke(humanA, operationIds.decline, input)),
+            )
+          : first;
+
+        expect(answer).toEqual({ ...first, replayed });
+        expect(answer.record).toEqual(recordOf(asked.requestId));
+        expect(answer.request).toMatchObject({
+          requestId: asked.requestId,
+          state: 'declined',
+          version: asked.version + 1,
+        });
+        expect(answer.version.value).toBe(answer.request.version);
+      });
     });
+
+    it(`passes a genuine refusal through as rejected, asked ${replayed ? 'again with the same identity' : 'once'}`, async () => {
+      await withHarness(async (harness) => {
+        const asked = await createRequest(harness, agentA, 'asked-refused');
+        AcceptedRequestSchema.parse(
+          outputOf(
+            await harness.invoke(
+              agentA,
+              operationIds.withdraw,
+              decisionInput('withdraw-first', asked.requestId),
+            ),
+          ),
+        );
+        const input = decisionInput('decline-refused', asked.requestId);
+        if (replayed) await harness.invoke(humanA, operationIds.decline, input);
+
+        expect(outputOf(await harness.invoke(humanA, operationIds.decline, input))).toEqual({
+          kind: 'rejected',
+          reason: 'not_pending',
+        });
+      });
+    });
+  }
+
+  const outsideContract: ReadonlyArray<{
+    readonly name: string;
+    readonly substitute: (other: EnrollmentRequest) => DeclineSubstitute;
+  }> = [
+    {
+      name: 'the asked request at version 0',
+      substitute: () => acceptedOnly((request) => ({ ...request, version: 0 })),
+    },
+    {
+      name: 'another request at version 0',
+      substitute: (other) => acceptedOnly(() => ({ ...other, state: 'declined', version: 0 })),
+    },
+    {
+      name: 'the asked request, still pending, at version 0',
+      substitute: () => acceptedOnly((request) => ({ ...request, state: 'pending', version: 0 })),
+    },
+    {
+      name: 'another request in a state decline never reports',
+      substitute: (other) =>
+        acceptedOnly(() => ({ ...other, state: 'gone' as EnrollmentRequest['state'] })),
+    },
+  ];
+
+  for (const replayed of [false, true]) {
+    for (const { name, substitute: outside } of outsideContract) {
+      it(`keeps a committed decline whose program reports ${name}, replayed ${String(replayed)}, as OUTPUT_INVALID before the request check`, async () => {
+        const substitute: { current: DeclineSubstitute | undefined } = { current: undefined };
+        await withHarness(
+          async (harness) => {
+            const asked = await createRequest(harness, agentA, 'asked-schema');
+            const other = EnrollmentRequestSchema.parse(
+              await createRequest(harness, agentA, 'other-schema'),
+            );
+            const input = decisionInput('decline-schema', asked.requestId);
+            if (replayed) {
+              AcceptedRequestSchema.parse(
+                outputOf(await harness.invoke(humanA, operationIds.decline, input)),
+              );
+            }
+            substitute.current = outside(other);
+
+            const answer = await harness.invoke(humanA, operationIds.decline, input);
+
+            expect(answer).toMatchObject({ kind: 'invocation-rejected', code: 'OUTPUT_INVALID' });
+            expect(await readRequest(harness, humanA, asked.requestId)).toMatchObject({
+              state: 'declined',
+              version: asked.version + 1,
+            });
+            expect(await readRequest(harness, humanA, other.requestId)).toEqual(other);
+            const declines = (await harness.auditRecords()).filter(
+              (record) => record.eventType === 'connections.enrollment-request.declined',
+            );
+            expect(declines).toHaveLength(1);
+          },
+          'human-1',
+          { requests: substitutingDecline(substitute) },
+        );
+      });
+    }
+  }
+});
+
+describe('acceptsDeclineOf', () => {
+  const askedId = `cer_${'a'.repeat(32)}`;
+  const otherId = `cer_${'b'.repeat(32)}`;
+  const answer = {
+    record: { recordId: askedId },
+    version: { value: 2 },
+    request: { requestId: askedId, state: 'declined', version: 2 },
+  };
+
+  it('accepts an answer whose record, request, state, and version all describe the asked decline', () => {
+    expect(acceptsDeclineOf(askedId, answer)).toBe(true);
+  });
+
+  it.each([
+    { name: 'the record names another request', change: { record: { recordId: otherId } } },
+    {
+      name: 'the request is another request',
+      change: { request: { ...answer.request, requestId: otherId } },
+    },
+    {
+      name: 'record and request both name another request',
+      change: {
+        record: { recordId: otherId },
+        request: { ...answer.request, requestId: otherId },
+      },
+    },
+    {
+      name: 'the request is pending',
+      change: { request: { ...answer.request, state: 'pending' } },
+    },
+    {
+      name: 'the request is withdrawn',
+      change: { request: { ...answer.request, state: 'withdrawn' } },
+    },
+    { name: 'the answer version is not the request version', change: { version: { value: 3 } } },
+    {
+      name: 'the request version is not the answer version',
+      change: { request: { ...answer.request, version: 1 } },
+    },
+  ])('refuses an answer where $name', ({ change }) => {
+    expect(acceptsDeclineOf(askedId, { ...answer, ...change })).toBe(false);
   });
 });

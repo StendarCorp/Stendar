@@ -947,7 +947,7 @@ const actionCaller = (principal: VerifiedPrincipalContext): ActionCaller =>
           credentialId: principal.credentialId,
           revocationVersion: principal.revocationVersion,
         },
-        seesWorkspace: false,
+        seesWorkspace: principal.representing !== undefined,
       };
 
 const visibleActionsClause =

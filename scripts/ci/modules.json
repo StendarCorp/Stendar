@@ -157,6 +157,7 @@
         "control/tests/contract-entrypoints.test.ts",
         "control/tests/dispatcher-interface.test.ts",
         "control/tests/dispatcher-query.test.ts",
+        "control/tests/owner-view-dispatch.test.ts",
         "control/tests/domain-envelopes.test.ts",
         "control/tests/lifecycle-trusted-time.test.ts",
         "control/tests/operation-availability.test.ts",
@@ -190,6 +191,7 @@
         "control/tests/identity-credentials.test.ts",
         "control/tests/identity-operations.test.ts",
         "control/tests/identity-sessions.test.ts",
+        "control/tests/owner-credential-associations.test.ts",
         "control/tests/support/enrolled-passphrase.ts"
       ],
       "moneyPath": true,
@@ -239,6 +241,30 @@
         {
           "namespace": "identity.session-lifetime.change",
           "sourcePath": "control/src/identity/operations.ts",
+          "targetInterface": "control/src/identity/index.ts",
+          "registeredByModuleId": "local-runtime-composition"
+        },
+        {
+          "namespace": "identity.owner.association.create",
+          "sourcePath": "control/src/identity/owner/operations.ts",
+          "targetInterface": "control/src/identity/index.ts",
+          "registeredByModuleId": "local-runtime-composition"
+        },
+        {
+          "namespace": "identity.owner.associations.list",
+          "sourcePath": "control/src/identity/owner/operations.ts",
+          "targetInterface": "control/src/identity/index.ts",
+          "registeredByModuleId": "local-runtime-composition"
+        },
+        {
+          "namespace": "identity.owner.association.restrict",
+          "sourcePath": "control/src/identity/owner/operations.ts",
+          "targetInterface": "control/src/identity/index.ts",
+          "registeredByModuleId": "local-runtime-composition"
+        },
+        {
+          "namespace": "identity.owner.association.revoke",
+          "sourcePath": "control/src/identity/owner/operations.ts",
           "targetInterface": "control/src/identity/index.ts",
           "registeredByModuleId": "local-runtime-composition"
         }

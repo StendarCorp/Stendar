@@ -1,3 +1,4 @@
+import { ownerGrant, recordFixtureOwnerOn } from './support/owner-decision.js';
 import { createHash, generateKeyPairSync, sign, type KeyObject } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -172,6 +173,7 @@ const withSessions = async <A>(
                 createdAt: '2026-09-23T00:00:00.000Z',
               },
             });
+            recordFixtureOwnerOn(resource, context, 'human-1');
           }),
         );
         const owner = createIdentityOwner({ resource, access, derivation, clock, admission });
@@ -788,6 +790,7 @@ describe('session lifetime', () => {
       const present = (lifetimeMinutes: number) =>
         Effect.runPromise(
           sessions.changeSessionLifetime({
+            grant: ownerGrant('human-1', 'fixture.grant'),
             humanId: humanId('human-1'),
             sessionId: first.session.sessionId,
             lifetimeMinutes,
@@ -818,6 +821,7 @@ describe('session lifetime', () => {
       expect(
         await Effect.runPromise(
           sessions.changeSessionLifetime({
+            grant: ownerGrant('human-1', 'fixture.grant'),
             humanId: humanId('human-1'),
             sessionId: first.session.sessionId,
             lifetimeMinutes: 20,
@@ -868,6 +872,7 @@ describe('session lifetime', () => {
         expect(
           await Effect.runPromise(
             sessions.changeSessionLifetime({
+              grant: ownerGrant('human-1', 'fixture.grant'),
               humanId: humanId('human-1'),
               sessionId: 'hse_0123456789abcdef0123456789abcdef',
               lifetimeMinutes,
@@ -891,6 +896,7 @@ describe('session lifetime', () => {
       expect(
         await Effect.runPromise(
           sessions.changeSessionLifetime({
+            grant: ownerGrant('human-1', 'fixture.grant'),
             humanId: humanId('human-1'),
             sessionId: 'hse_0123456789abcdef0123456789abcdef',
             lifetimeMinutes: 15,
@@ -925,6 +931,7 @@ describe('session lifetime', () => {
         });
         return Effect.runPromise(
           sessions.changeSessionLifetime({
+            grant: ownerGrant('human-1', 'fixture.grant'),
             humanId: humanId('human-1'),
             sessionId: session.sessionId,
             lifetimeMinutes,
@@ -1001,6 +1008,7 @@ describe('session lifetime', () => {
       await expect(
         Effect.runPromise(
           sessions.changeSessionLifetime({
+            grant: ownerGrant('human-1', 'fixture.grant'),
             humanId: humanId('human-1'),
             sessionId: session.sessionId,
             lifetimeMinutes: 25,
@@ -1032,6 +1040,7 @@ describe('session lifetime', () => {
       expect(
         await Effect.runPromise(
           sessions.changeSessionLifetime({
+            grant: ownerGrant('human-1', 'fixture.grant'),
             humanId: humanId('human-1'),
             sessionId: session.sessionId,
             lifetimeMinutes: 1,
@@ -1052,6 +1061,7 @@ describe('session lifetime', () => {
       expect(
         await Effect.runPromise(
           sessions.changeSessionLifetime({
+            grant: ownerGrant('human-1', 'fixture.grant'),
             humanId: humanId('human-1'),
             sessionId: session.sessionId,
             lifetimeMinutes: 60,
@@ -1778,6 +1788,7 @@ describe('decision challenges', () => {
       });
       const change = (lifetimeMinutes: number) =>
         sessions.changeSessionLifetime({
+          grant: ownerGrant('human-1', 'fixture.grant'),
           humanId: humanId('human-1'),
           sessionId: session.sessionId,
           lifetimeMinutes,
@@ -1809,6 +1820,7 @@ describe('decision challenges', () => {
       expect(
         await Effect.runPromise(
           sessions.changeSessionLifetime({
+            grant: ownerGrant('human-1', 'fixture.grant'),
             humanId: humanId('human-1'),
             sessionId: session.sessionId,
             lifetimeMinutes: 12,
@@ -1822,6 +1834,7 @@ describe('decision challenges', () => {
       expect(
         await Effect.runPromise(
           sessions.changeSessionLifetime({
+            grant: ownerGrant('human-1', 'fixture.grant'),
             humanId: humanId('human-1'),
             sessionId: session.sessionId,
             lifetimeMinutes: 12,
@@ -1920,6 +1933,7 @@ describe('decision challenges', () => {
       expect(
         await Effect.runPromise(
           sessions.changeSessionLifetime({
+            grant: ownerGrant('human-1', 'fixture.grant'),
             humanId: humanId('human-1'),
             sessionId: session.sessionId,
             lifetimeMinutes: 12,
@@ -1945,6 +1959,7 @@ describe('decision challenges', () => {
       expect(
         await Effect.runPromise(
           sessions.changeSessionLifetime({
+            grant: ownerGrant('human-1', 'fixture.grant'),
             humanId: humanId('human-1'),
             sessionId: session.sessionId,
             lifetimeMinutes: 15,
@@ -1957,6 +1972,7 @@ describe('decision challenges', () => {
       expect(
         await Effect.runPromise(
           sessions.changeSessionLifetime({
+            grant: ownerGrant('human-1', 'fixture.grant'),
             humanId: humanId('human-1'),
             sessionId: session.sessionId,
             lifetimeMinutes: 12,
@@ -1989,6 +2005,7 @@ describe('decision challenges', () => {
       expect(
         await Effect.runPromise(
           sessions.changeSessionLifetime({
+            grant: ownerGrant('human-1', 'fixture.grant'),
             humanId: humanId('human-1'),
             sessionId: session.sessionId,
             lifetimeMinutes: 20,
@@ -2001,6 +2018,7 @@ describe('decision challenges', () => {
       expect(
         await Effect.runPromise(
           sessions.changeSessionLifetime({
+            grant: ownerGrant('human-1', 'fixture.grant'),
             humanId: humanId('human-1'),
             sessionId: session.sessionId,
             lifetimeMinutes: 25,
@@ -2013,6 +2031,7 @@ describe('decision challenges', () => {
       expect(
         await Effect.runPromise(
           sessions.changeSessionLifetime({
+            grant: ownerGrant('human-1', 'fixture.grant'),
             humanId: humanId('human-1'),
             sessionId: session.sessionId,
             lifetimeMinutes: 25,
@@ -2049,6 +2068,7 @@ describe('decision challenges', () => {
         Effect.all(
           [
             sessions.changeSessionLifetime({
+              grant: ownerGrant('human-1', 'fixture.grant'),
               humanId: humanId('human-1'),
               sessionId: session.sessionId,
               lifetimeMinutes: 20,
@@ -2057,6 +2077,7 @@ describe('decision challenges', () => {
               signature: first.signature,
             }),
             sessions.changeSessionLifetime({
+              grant: ownerGrant('human-1', 'fixture.grant'),
               humanId: humanId('human-1'),
               sessionId: session.sessionId,
               lifetimeMinutes: 30,
@@ -2088,6 +2109,7 @@ describe('decision challenges', () => {
       expect(
         await Effect.runPromise(
           sessions.changeSessionLifetime({
+            grant: ownerGrant('human-1', 'fixture.grant'),
             humanId: humanId('human-1'),
             sessionId: session.sessionId,
             lifetimeMinutes: winnerMinutes,
@@ -2100,6 +2122,7 @@ describe('decision challenges', () => {
       expect(
         await Effect.runPromise(
           sessions.changeSessionLifetime({
+            grant: ownerGrant('human-1', 'fixture.grant'),
             humanId: humanId('human-1'),
             sessionId: session.sessionId,
             lifetimeMinutes: winnerMinutes,
@@ -2172,6 +2195,7 @@ describe('session service lifetime', () => {
       });
       await Effect.runPromise(
         sessions.changeSessionLifetime({
+          grant: ownerGrant('human-1', 'fixture.grant'),
           humanId: humanId('human-1'),
           sessionId: session.sessionId,
           lifetimeMinutes: 20,
