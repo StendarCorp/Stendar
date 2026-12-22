@@ -111,7 +111,6 @@ afterEach(async () => {
   vi.useRealTimers();
   await turns();
   vi.restoreAllMocks();
-  process.setUncaughtExceptionCaptureCallback(null);
   for (const signal of signals) {
     const kept = before.get(signal) ?? [];
     for (const listener of process.listeners(signal)) {
@@ -223,46 +222,6 @@ describe.each(drains)('when stdout drains $kind', (drain) => {
         stopped: [],
         exitsWhileCleaning: [],
         exits: [143],
-      });
-    });
-
-    it('stops every other hold and lets them finish before it rethrows a failed stop', async () => {
-      const { holdTermination } = await freshModule();
-      const thrown: unknown[] = [];
-      let settleRethrown: () => void = () => undefined;
-      const rethrown = new Promise<void>((resolve) => {
-        settleRethrown = resolve;
-      });
-      process.setUncaughtExceptionCaptureCallback((cause) => {
-        thrown.push(cause);
-        settleRethrown();
-      });
-      const stopped: string[] = [];
-      const cleaning = holdTermination((signal) => {
-        stopped.push(signal);
-      });
-      const failing = holdTermination(() => {
-        throw new Error('stop failed');
-      });
-
-      process.emit('SIGINT', 'SIGINT');
-      failing.release();
-      await turns();
-      const thrownWhileCleaning = [...thrown];
-      cleaning.release();
-      await Promise.race([rethrown, exited]);
-      await turns();
-
-      expect({
-        stopped,
-        thrownWhileCleaning,
-        failures: thrown.map((cause) => (cause instanceof AggregateError ? cause.errors : cause)),
-        exits,
-      }).toEqual({
-        stopped: ['SIGINT'],
-        thrownWhileCleaning: [],
-        failures: [[new Error('stop failed')]],
-        exits: [],
       });
     });
   });
@@ -739,28 +698,65 @@ describe.each(drains)('when stdout drains $kind', (drain) => {
   });
 });
 
-describe('a process entry whose run never settles', () => {
-  const entry = pathToFileURL(resolve(import.meta.dirname, '../src/resources/termination.ts')).href;
+const terminationSource = pathToFileURL(
+  resolve(import.meta.dirname, '../src/resources/termination.ts'),
+).href;
 
+const runInItsOwnProcess = (script: readonly string[]) =>
+  spawnSync(process.execPath, ['--input-type=module', '-e', script.join('\n')], {
+    cwd: resolve(import.meta.dirname, '..'),
+    env: { ...isolatedChildEnvironment(), PATH: '/usr/bin:/bin' },
+    encoding: 'utf8',
+    timeout: 60_000,
+  });
+
+const drainingInAProcess = {
+  'at once': [],
+  slowly: [
+    'const { stdout } = process;',
+    "Object.defineProperty(stdout, 'writableLength', { get: () => 1 });",
+    'const write = stdout.write.bind(stdout);',
+    "stdout.write = (chunk, done) => (chunk === '' ? setTimeout(done, 50) !== undefined : write(chunk, done));",
+  ],
+} as const satisfies Record<(typeof drains)[number]['kind'], readonly string[]>;
+
+describe.each(drains)('a process whose stdout drains $kind', ({ kind }) => {
+  it('stops every other hold and lets them finish before a failed stop ends it with the error', () => {
+    const child = runInItsOwnProcess([
+      "import { writeSync } from 'node:fs';",
+      `import { holdTermination } from ${JSON.stringify(terminationSource)};`,
+      ...drainingInAProcess[kind],
+      'const cleaning = holdTermination((signal) => {',
+      '  writeSync(1, `stopped on ${signal}\\n`);',
+      '  setTimeout(() => {',
+      "    writeSync(1, 'finished cleaning\\n');",
+      '    cleaning.release();',
+      '  }, 50);',
+      '});',
+      'const failing = holdTermination(() => {',
+      '  setImmediate(() => failing.release());',
+      "  throw new Error('stop failed');",
+      '});',
+      "process.kill(process.pid, 'SIGINT');",
+      'setTimeout(() => undefined, 30_000);',
+    ]);
+
+    expect({ status: child.status, stdout: child.stdout, stderr: child.stderr }).toEqual({
+      status: 1,
+      stdout: 'stopped on SIGINT\nfinished cleaning\n',
+      stderr: matching.stringMatching(
+        /AggregateError: stopping on SIGINT failed[\s\S]*Error: stop failed/u,
+      ),
+    });
+  });
+});
+
+describe('a process entry whose run never settles', () => {
   it('exits 13 with one line on stderr once the event loop empties, so a supervisor restarts it instead of reading a clean stop', () => {
-    const child = spawnSync(
-      process.execPath,
-      [
-        '--input-type=module',
-        '-e',
-        [
-          `import { runUntilTermination } from ${JSON.stringify(entry)};`,
-          'void runUntilTermination(() => new Promise(() => undefined));',
-          '',
-        ].join('\n'),
-      ],
-      {
-        cwd: resolve(import.meta.dirname, '..'),
-        env: { ...isolatedChildEnvironment(), PATH: '/usr/bin:/bin' },
-        encoding: 'utf8',
-        timeout: 60_000,
-      },
-    );
+    const child = runInItsOwnProcess([
+      `import { runUntilTermination } from ${JSON.stringify(terminationSource)};`,
+      'void runUntilTermination(() => new Promise(() => undefined));',
+    ]);
 
     expect({ status: child.status, stderr: child.stderr.split('\n') }).toEqual({
       status: 13,
