@@ -287,6 +287,51 @@ it('blocks', () => { block(13_000); });
     expect(output).not.toContain('stopped from outside');
   });
 
+  it('keeps only the limits inside each process on a platform without /proc', async () => {
+    const directory = project(`test: { globalSetup: ['elsewhere.ts'], testTimeout: 1_000 }`, {
+      'elsewhere.ts': `import setup from ${JSON.stringify(inRepository('tests/isolated-home.ts'))};
+export default async (project) => {
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform');
+  Object.defineProperty(process, 'platform', { ...platform, value: 'darwin' });
+  try {
+    return await setup(project);
+  } finally {
+    Object.defineProperty(process, 'platform', platform);
+  }
+};
+`,
+      'without-proc.mjs': `import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+for (const name of ['readFileSync', 'readdirSync']) {
+  const original = fs[name];
+  fs[name] = (target, ...options) => {
+    if (!String(target).startsWith('/proc')) return original(target, ...options);
+    throw Object.assign(new Error('ENOENT: ' + target), { code: 'ENOENT' });
+  };
+}
+syncBuiltinESMExports();
+`,
+      'elsewhere.test.ts': `${helpers}
+it('passes', () => { note('passes'); });
+it('blocks', () => { block(13_000); });
+it('runs afterwards', () => { note('afterwards'); });
+`,
+    });
+
+    const { status, output } = await runVitest(directory, {
+      environment: {
+        NODE_OPTIONS: `--import=${pathToFileURL(path.join(directory, 'without-proc.mjs')).href}`,
+      },
+    });
+
+    expect(status, output).toBe(1);
+    expect(output).toContain('Test timed out in 1000ms');
+    expect(output).toContain('1 failed | 2 passed');
+    expect(output).not.toContain('stopped from outside');
+    expect(seen(directory, 'passes')).toBe('');
+    expect(seen(directory, 'afterwards')).toBe('');
+  });
+
   it('fails every test when Vitest no longer has the field that carries each limit', async () => {
     const directory = project(sharedSetup, {
       'rename.mjs': `import { registerHooks } from 'node:module';

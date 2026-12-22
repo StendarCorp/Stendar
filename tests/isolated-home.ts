@@ -156,6 +156,8 @@ export const testClockProjectProblem = (config: {
   return undefined;
 };
 
+const limitsCanBeKeptFromOutside = (platform: NodeJS.Platform): boolean => platform === 'linux';
+
 const strykerKeepsLimits = (env: NodeJS.ProcessEnv): boolean =>
   env.STRYKER_MUTATOR_WORKER !== undefined;
 
@@ -179,7 +181,10 @@ export default async function setup(
     },
   });
   const restoreClock = anchorTestClock(process.env);
-  const releaseTestLimits = strykerKeepsLimits(process.env) ? undefined : keepTestLimits(project);
+  const releaseTestLimits =
+    limitsCanBeKeptFromOutside(process.platform) && !strykerKeepsLimits(process.env)
+      ? keepTestLimits(project)
+      : undefined;
   project.provide('isolatedHome', home);
   return () => {
     releaseTestLimits?.();
