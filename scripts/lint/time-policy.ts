@@ -49,9 +49,9 @@ const messages = {
 const clockMessages = {
   host: 'Found a host clock reading outside the modules that own it: {{what}}. A record, an audit entry or an expiry takes its time from the trusted clock. Accept a TrustedClockResource, observe it with readTrustedTime or readTrustedTimeOnContext, and write recordedInstant of that observation. If this module must read the host clock, add it to the owned-clock-readings owners in .oxlintrc.json with its reason in a reviewed change. A suppression comment is not the fix.',
   unchecked:
-    'Found a wall clock reading that no trusted time observation checked: {{what}}. Observe the clock with readTrustedTime or readTrustedTimeOnContext, and take the time from that observation. If this module must take the reading itself, add it to the owned-clock-readings owners in .oxlintrc.json with its reason in a reviewed change. A suppression comment is not the fix.',
+    'Found a clock reading that no trusted time observation checked: {{what}}. Observe the clock once with readTrustedTime, readTrustedTimeWithStoredStatus or readTrustedTimeOnContext, and take the time and the clock status from that observation. If this module must take the reading itself, add it to the owned-clock-readings owners in .oxlintrc.json with its reason in a reviewed change. A suppression comment is not the fix.',
   checkpoint:
-    'Found a time taken from the checkpoint of a trusted time observation: {{what}}. While the clock is uncertain the checkpoint keeps the time at which the uncertainty began. Write recordedInstant of the observation, or compare its wallClockMilliseconds.',
+    'Found a time taken from the checkpoint of a trusted time observation: {{what}}. While the clock is uncertain the checkpoint keeps the time at which the uncertainty began. Write recordedInstant of the observation, or judge a deadline by its decisionMilliseconds.',
 };
 
 const clockSchema = {
@@ -89,9 +89,15 @@ function typeOnlyImport(node: NodeOf<'ImportDeclaration'>): boolean {
 }
 
 const dateNamespaceMembers: ReadonlySet<unknown> = new Set(['parse', 'UTC', 'prototype']);
+const hostClockMembers: Readonly<Record<string, string>> = {
+  Temporal: 'Now',
+  performance: 'timeOrigin',
+};
+const observedMembers: ReadonlySet<unknown> = new Set(['wallClockNow', 'readCheckpoint']);
 const effectClocks: Readonly<Record<string, ReadonlySet<unknown>>> = {
   Clock: new Set(['clockWith', 'currentTimeMillis', 'currentTimeNanos']),
   DateTime: new Set(['now', 'nowAsDate', 'nowInCurrentZone']),
+  Effect: new Set(['clock', 'clockWith']),
 };
 
 function valueReference(node: Node): boolean {
@@ -130,6 +136,48 @@ function importsTestClock(program: NodeOf<'Program'>): boolean {
           specifier.imported.name === 'TestClock',
       ),
   );
+}
+
+function effectModule(node: Node, sourceCode: SourceCode): string | undefined {
+  if (node.type !== 'Identifier') return undefined;
+  const definition = binding(node, sourceCode)?.defs[0]?.node;
+  return definition?.type === 'ImportSpecifier' && definition.imported.type === 'Identifier'
+    ? definition.imported.name
+    : node.name;
+}
+
+function readsEffectClock(module: string | undefined, name: string | undefined): boolean {
+  return (
+    module !== undefined &&
+    Object.hasOwn(effectClocks, module) &&
+    effectClocks[module]?.has(name) === true
+  );
+}
+
+function propertyName(node: NodeOf<'Property'>): string | undefined {
+  if (!node.computed && node.key.type === 'Identifier') return node.key.name;
+  return node.key.type === 'Literal' && typeof node.key.value === 'string'
+    ? node.key.value
+    : undefined;
+}
+
+function takenCheckpoint(node: Node | null | undefined, sourceCode: SourceCode): boolean {
+  if (node?.type === 'MemberExpression') return memberName(node) === 'checkpoint';
+  if (node?.type !== 'Identifier') return false;
+  const definition = binding(node, sourceCode)?.defs[0];
+  const holder = definition?.name.parent;
+  if (holder?.type === 'Property') return propertyName(holder) === 'checkpoint';
+  return (
+    definition?.node.type === 'VariableDeclarator' &&
+    definition.node.init?.type === 'MemberExpression' &&
+    memberName(definition.node.init) === 'checkpoint'
+  );
+}
+
+function takenFromCheckpoint(pattern: Node, sourceCode: SourceCode): boolean {
+  const holder = pattern.parent;
+  if (holder?.type === 'Property') return propertyName(holder) === 'checkpoint';
+  return holder?.type === 'VariableDeclarator' && takenCheckpoint(holder.init, sourceCode);
 }
 
 function hostDate(node: Node, sourceCode: SourceCode): boolean {
@@ -179,20 +227,31 @@ const plugin: Plugin = {
           MemberExpression(node) {
             checkHostDate(node);
             const name = memberName(node);
-            if (options.observedReadings === true && name === 'wallClockNow')
-              report(node, 'unchecked', 'wallClockNow');
-            if (
-              name === 'wallClockMilliseconds' &&
-              node.object.type === 'MemberExpression' &&
-              memberName(node.object) === 'checkpoint'
-            )
+            if (options.observedReadings === true && observedMembers.has(name))
+              report(node, 'unchecked', String(name));
+            if (name === 'wallClockMilliseconds' && takenCheckpoint(node.object, sourceCode))
               report(node, 'checkpoint', 'checkpoint.wallClockMilliseconds');
+            const module = effectModule(node.object, sourceCode);
+            if (readsEffectClock(module, name)) report(node, 'host', `${module}.${name}`);
             if (
               node.object.type === 'Identifier' &&
-              Object.hasOwn(effectClocks, node.object.name) &&
-              effectClocks[node.object.name]?.has(name) === true
+              Object.hasOwn(hostClockMembers, node.object.name) &&
+              hostClockMembers[node.object.name] === name &&
+              unbound(node.object, sourceCode)
             )
-              report(node, 'host', `${node.object.name}.${String(name)}`);
+              report(node, 'host', `${node.object.name}.${name}`);
+          },
+          Property(node) {
+            if (node.parent?.type !== 'ObjectPattern') return;
+            const name = propertyName(node);
+            const holder = node.parent.parent;
+            const source = holder?.type === 'VariableDeclarator' ? holder.init : undefined;
+            if (options.observedReadings === true && observedMembers.has(name))
+              report(node, 'unchecked', String(name));
+            if (name === 'wallClockMilliseconds' && takenFromCheckpoint(node.parent, sourceCode))
+              report(node, 'checkpoint', 'checkpoint.wallClockMilliseconds');
+            const module = source ? effectModule(source, sourceCode) : undefined;
+            if (readsEffectClock(module, name)) report(node, 'host', `${module}.${name}`);
           },
         };
       },

@@ -154,6 +154,20 @@ const hostReadings = [
   ['Date under another name', 'export const HostDate = Date;'],
   ["Effect's clock", 'export const at = Clock.currentTimeMillis;'],
   ["Effect's date and time", 'export const at = DateTime.now;'],
+  [
+    "Effect's clock under another name",
+    "import { Clock as Time } from 'effect';\nexport const at = Time.currentTimeMillis;",
+  ],
+  [
+    "a reading taken out of Effect's clock",
+    "import { Clock } from 'effect';\nexport const { currentTimeMillis } = Clock;",
+  ],
+  [
+    "Effect's clock service",
+    "import { Effect } from 'effect';\nexport const at = Effect.clockWith((clock) => clock.currentTimeMillis);",
+  ],
+  ['Temporal.Now', 'export const at = Temporal.Now.instant();'],
+  ['the origin of the performance clock', 'export const at = performance.timeOrigin;'],
 ] as const;
 
 const recordingRoots = [
@@ -164,19 +178,41 @@ const recordingRoots = [
   'sdk/provider-coinbase/src',
 ];
 
-const wallReading = [
-  "import type { Effect } from 'effect';",
-  'export const at = (clock: { readonly wallClockNow: () => Effect.Effect<number> }) =>',
-  '  clock.wallClockNow();',
-  '',
-].join('\n');
+const uncheckedReading = (member: string) =>
+  [
+    "import type { Effect } from 'effect';",
+    `export const at = (clock: { readonly ${member}: () => Effect.Effect<number> }) =>`,
+    `  clock.${member}();`,
+    '',
+  ].join('\n');
 
-const checkpointReading = [
-  'export const at = (observation: {',
-  '  readonly checkpoint: { readonly wallClockMilliseconds: number };',
-  '}) => new Date(observation.checkpoint.wallClockMilliseconds).toISOString();',
-  '',
-].join('\n');
+const checkpointReading = (body: string) =>
+  [
+    'export const at = (observation: {',
+    '  readonly checkpoint: { readonly wallClockMilliseconds: number };',
+    `}) => ${body};`,
+    '',
+  ].join('\n');
+
+const checkpointTimes = [
+  ['read from the observation', 'observation.checkpoint.wallClockMilliseconds'],
+  [
+    'read from a checkpoint taken out first',
+    '{ const { checkpoint } = observation; return checkpoint.wallClockMilliseconds; }',
+  ],
+  [
+    'read from a checkpoint kept under another name',
+    '{ const kept = observation.checkpoint; return kept.wallClockMilliseconds; }',
+  ],
+  [
+    'taken out of the checkpoint',
+    '{ const { wallClockMilliseconds } = observation.checkpoint; return wallClockMilliseconds; }',
+  ],
+  [
+    'taken out of the observation in one step',
+    '{ const { checkpoint: { wallClockMilliseconds: at } } = observation; return at; }',
+  ],
+] as const;
 
 describe('integration: recorded time comes from the trusted clock', () => {
   it.each(hostReadings)('rejects %s where the daemon records time', (_name, source) => {
@@ -191,29 +227,53 @@ describe('integration: recorded time comes from the trusted clock', () => {
     expect(result.hits, result.output).toBe(1);
   });
 
-  it('rejects a wall clock reading that control code takes without a trusted time observation', () => {
-    const result = lintClock(wallReading, 'control/src');
-    expect(result.status, result.output).toBe(1);
+  it.each(['wallClockNow', 'readCheckpoint'])(
+    'rejects a %s that control code takes without a trusted time observation',
+    (member) => {
+      const result = lintClock(uncheckedReading(member), 'control/src');
+      expect(result.status, result.output).toBe(1);
+      expect(result.hits, result.output).toBe(1);
+      expect(result.output).toContain('no trusted time observation checked');
+    },
+  );
+
+  it('rejects a wall clock reading taken out of its clock', () => {
+    const result = lintClock(
+      [
+        "import type { Effect } from 'effect';",
+        'export const at = (clock: { readonly wallClockNow: () => Effect.Effect<number> }) => {',
+        '  const { wallClockNow } = clock;',
+        '  return wallClockNow();',
+        '};',
+        '',
+      ].join('\n'),
+      'control/src',
+    );
     expect(result.hits, result.output).toBe(1);
     expect(result.output).toContain('no trusted time observation checked');
   });
 
-  it.each(['control/src', 'apps/local-runtime/src'])(
-    'rejects the checkpoint time of an observation in %s',
-    (root) => {
-      const result = lintClock(checkpointReading, root);
-      expect(result.status, result.output).toBe(1);
-      expect(result.hits, result.output).toBe(1);
-      expect(result.output).toContain('keeps the time at which the uncertainty began');
-    },
-  );
+  it.each(
+    ['control/src', 'apps/local-runtime/src'].flatMap((root) =>
+      checkpointTimes.map(([name, body]) => [name, root, body] as const),
+    ),
+  )('rejects a checkpoint time %s in %s', (_name, root, body) => {
+    const result = lintClock(checkpointReading(body), root);
+    expect(result.status, result.output).toBe(1);
+    expect(result.hits, result.output).toBe(1);
+    expect(result.output).toContain('keeps the time at which the uncertainty began');
+  });
 
-  it('accepts a converted time, a parsed time, a local Date and a declared clock port', () => {
+  it('accepts a converted time, a parsed time, the age of a stored checkpoint, a local Date and a declared clock port', () => {
     const result = lintClock(
       [
         "import type { Effect } from 'effect';",
         'export const iso = (milliseconds: number) => new Date(milliseconds).toISOString();',
         "export const parsed = Date.parse('2026-01-01T00:00:00.000Z');",
+        'export const age = (now: number, read: () => { readonly wallClockMilliseconds: number }) => {',
+        '  const checkpoint = read();',
+        '  return now - checkpoint.wallClockMilliseconds;',
+        '};',
         'export const same = (left: Date, right: unknown) => right instanceof Date && left === right;',
         'export const local = (Date: { readonly now: () => number }) => Date.now();',
         'export interface Port {',
