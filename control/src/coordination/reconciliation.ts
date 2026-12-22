@@ -448,6 +448,36 @@ export const makeReconciliation = (dependencies: ReconciliationDependencies): Re
       return found;
     });
 
+  const submissionOutcomeMissing = (actionId: ActionId) =>
+    resource.read((context) =>
+      Effect.try({
+        try: () =>
+          readActionRow(context, access, actionId)?.record.state === 'executing' &&
+          readEvidenceForAction(context, { access, actionId }).length === 0,
+        catch: asStorageError,
+      }),
+    );
+
+  const withSubmissionOutcome = (
+    target: ReconciliationTarget,
+    input: ReconcileInput,
+    tally: TargetTally,
+  ) =>
+    Effect.gen(function* () {
+      const actionId = target.action.record.id;
+      if (!(yield* submissionOutcomeMissing(actionId))) return target;
+      const committed = yield* commitOutcome({
+        actionId,
+        attemptId: target.submission.id,
+        evidence: [],
+        uncertain: true,
+        executionGeneration: input.executionGeneration,
+      });
+      if (committed.kind !== 'recorded') return target;
+      tally.recorded += 1;
+      return { ...target, action: committed.action };
+    });
+
   const reconcileTarget = (
     target: ReconciliationTarget,
     input: ReconcileInput,
@@ -456,18 +486,23 @@ export const makeReconciliation = (dependencies: ReconciliationDependencies): Re
     Effect.gen(function* () {
       const resolution = portAfterAttempt(target.plan);
       if (resolution.kind === 'unavailable') {
-        yield* recordTargetBlocker(target, bindingBlocker(resolution.blocker, target.plan));
+        yield* recordTargetBlocker(
+          yield* withSubmissionOutcome(target, input, tally),
+          bindingBlocker(resolution.blocker, target.plan),
+        );
         return;
       }
       if (isBindingBlocker(target.action.blocker)) yield* recordTargetBlocker(target, null);
       const { port } = resolution;
       const found = yield* recordFound(port, target, target.submission, input, tally);
+      const { action } =
+        found.kind === 'found' ? target : yield* withSubmissionOutcome(target, input, tally);
       const absence = proveAbsence({
         plan: target.plan,
         attempt: target.submission,
         lookup: found,
       });
-      if (absence !== null && target.action.record.state === 'reconciliation_required') {
+      if (absence !== null && action.record.state === 'reconciliation_required') {
         const closed = yield* closeProvenAbsent(
           target.action.record.id,
           input.executionGeneration,
