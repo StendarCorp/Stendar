@@ -1291,6 +1291,91 @@ describe('work held by a stop', () => {
     });
   });
 
+  it.each([
+    ['the waiting work', 1, 'lifted'],
+    ['what holds the scope', 2, 'unconfirmed'],
+  ])(
+    'never claims that a stop holds when a human lifts it and %s cannot be read for the answer',
+    async (_name, failedRead, reason) => {
+      await withWaitingWork(0, async (harness) => {
+        const { read, write } = harness.resource;
+        const lift = () => resumeWork(harness);
+        let reads = 0;
+        const resource: FinancialHarness['resource'] = {
+          ...harness.resource,
+          write: (operation) => Effect.tap(write(operation), () => Effect.promise(lift)),
+          read: (operation) => {
+            reads += 1;
+            return reads === failedRead ? Effect.fail(storageFailure()) : read(operation);
+          },
+        };
+
+        expect(
+          await Effect.runPromise(
+            makeEmergencyStop({ ...dependencies(harness), resource }).emergencyStop(
+              stopInput(human, globalScope, 'stop-key-1'),
+            ),
+          ),
+        ).toStrictEqual({ kind: 'needs_new_stop', scopeKey: 'global', reason });
+        expect(reads).toBe(2);
+        expect(await activeScopes(harness)).toStrictEqual([]);
+      });
+    },
+  );
+
+  it('reports a repeated stop whose stored time is no time as unreadable, writes nothing, and still holds its work', async () => {
+    await withWaitingWork(0, async (harness) => {
+      await installGlobalRoute(harness);
+      const input = stopInput(human, globalScope, 'stop-key-1');
+      await stop(harness, input);
+      harness.resource.alter((database) => {
+        database.exec(
+          "DROP TRIGGER stendar_authority_emergency_restrictions_kept_update; UPDATE stendar_authority_emergency_restrictions SET recorded_at = 'yesterday'",
+        );
+      });
+      const before = harness.resource.snapshot();
+
+      expect(await stop(harness, input)).toStrictEqual({
+        kind: 'needs_new_stop',
+        scopeKey: 'global',
+        reason: 'unreadable',
+      });
+      expect(before.equals(harness.resource.snapshot())).toBe(true);
+      expect(await propose(harness, agent, 'proposal-key-1')).toMatchObject({
+        record: { terminalCause: 'emergency_stop' },
+      });
+    });
+  });
+
+  it.each([
+    ['another connector, and counts exactly what it cancelled', venueB, true],
+    ['the stopped connector, and says that the number is unknown', venueA, false],
+  ])(
+    'tells by the connector alone that an action with an unreadable preview belongs to %s',
+    async (_name, bindingId, isCounted) => {
+      const scope: EmergencyScope = { kind: 'connector', bindingId: venueA };
+      await withWaitingWork(2, async (harness, waiting) => {
+        const damaged = await pendingAction(harness, { bindingId });
+        await harness.execute('PRAGMA ignore_check_constraints = ON');
+        await harness.execute(
+          "UPDATE stendar_actions_plans SET preview_json = 'unreadable' WHERE id = ?",
+          [String(damaged.record.planId)],
+        );
+        const untouched = await actionRecord(harness, damaged.record.id);
+
+        const stopped = await stop(harness, stopInput(human, scope, 'stop-key-1'));
+
+        expect(stopped).toMatchObject({
+          kind: 'stopped',
+          cancelledActionIds: isCounted ? sortedIds(waiting) : null,
+        });
+        expect(await auditedIds(harness, stopped)).toStrictEqual(sortedIds(waiting));
+        expect(await actionRecord(harness, damaged.record.id)).toStrictEqual(untouched);
+        expect(await resumeWork(harness, scope)).toMatchObject({ kind: 'resumed' });
+      });
+    },
+  );
+
   it('stops and resumes one agent although the plan of another cannot be read', async () => {
     await withWaitingWork(1, async (harness, waiting) => {
       const other = await pendingAction(harness, { principal: otherAgent });
