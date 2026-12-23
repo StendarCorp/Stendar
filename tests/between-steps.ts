@@ -11,7 +11,8 @@ const wrapped = (source: StepSource, before: (method: string) => void): (() => v
     if (typeof original !== 'function') throw new TypeError(`${method} is not a function`);
     Reflect.set(source.owner, method, function (this: unknown, ...values: unknown[]): unknown {
       before(method);
-      return Reflect.apply(original, this, values);
+      const outcome: unknown = Reflect.apply(original, this, values);
+      return outcome;
     });
     return { method, original };
   });

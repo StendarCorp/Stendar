@@ -1,3 +1,4 @@
+import { once } from 'node:events';
 import {
   existsSync,
   mkdirSync,
@@ -28,9 +29,10 @@ const servers: Server[] = [];
 
 afterEach(async () => {
   for (const database of databases.splice(0)) database.close();
-  await Promise.all(
-    servers.splice(0).map((server) => new Promise((closed) => server.close(closed))),
-  );
+  for (const server of servers.splice(0)) {
+    server.close();
+    await once(server, 'close');
+  }
   for (const root of roots.splice(0)) rmSync(root, { recursive: true });
 });
 
@@ -131,9 +133,12 @@ const locks = {
 const sockets = {
   absent: async () => undefined,
   answers: async ({ socket }: UserInstallation) => {
-    const server = createServer((contact) => contact.destroy());
+    const server = createServer((contact) => {
+      contact.destroy();
+    });
     servers.push(server);
-    await new Promise<void>((listening) => server.listen(socket, listening));
+    server.listen(socket);
+    await once(server, 'listening');
   },
   'cannot be told': async ({ socket }: UserInstallation) => {
     symlinkSync(socket, socket);
