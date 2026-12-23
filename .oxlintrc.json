@@ -952,6 +952,10 @@
                 "reason": "writes stand-in daemon programs that exit after SIGTERM or a failed start, as the daemon does"
               },
               {
+                "path": "tests/fixtures/stderr-that-fills.ts",
+                "reason": "stands in for a server that waits for a full stderr, which never reaches its next answer"
+              },
+              {
                 "path": "tests/integration/connection-lifecycle-harness.ts",
                 "reason": "writes a stand-in verification entry that ends with the run's exit code, as the real entry does once its output drains"
               },
