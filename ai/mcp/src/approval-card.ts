@@ -33,13 +33,10 @@ import { HELD_ACTION_TEXT } from '@stendar/control/contracts/emergency-answers';
 import { posixCommand, posixWord } from '@stendar/control/contracts/shell-words';
 import { z } from 'zod';
 
+import { APP_CARD_MIME_TYPE } from './approval-card-resource.js';
 import { connectionClientIdentity } from './connection-client-identity.js';
 
 export const CARD_INPUT_KEY = 'approval';
-
-export const APP_CARD_URI = 'ui://stendar/approval-card';
-
-export const APP_CARD_MIME_TYPE = 'text/html;profile=mcp-app';
 
 export const APP_CARD_META_KEY = 'stendar/approval-card';
 
