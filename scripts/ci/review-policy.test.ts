@@ -59,6 +59,19 @@ const recorded = (id: number, sequence: number, actor = 'Stendar-Support') => ({
   base: sha('a'),
 });
 
+const unconfirmedNext = (run: string) =>
+  `do not hand off or queue PR 7 yet. This does not show that PR 7 has no decision. Run this check again, and if the evidence still cannot be confirmed, check ${run} and the review history by hand before recording anything.`;
+const handoffStops = (base: string, head: string, moved: string) => ({
+  enforced: {
+    'queue facts': `Not ready to hand off: Review coverage could not be confirmed. PR admission requirements are not met: pull request 7 is at ${moved}, not the reviewed head ${head}; review the current head and queue it with that SHA. Repository org/app, PR 7, expected ${base}..${head}, recorded unknown. Next step: ${unconfirmedNext('the decision run')}`,
+    'final comparison': `Not ready to hand off: Review coverage could not be confirmed. The PR moved from ${head} to ${moved} during the review policy checks. Repository org/app, PR 7, expected ${base}..${head}, recorded unknown. Next step: do not hand off or queue PR 7. Confirm its current comparison the current comparison of PR 7 and run this check with that head. Record a fresh decision only after verifying the review of that comparison.`,
+  },
+  advisory: {
+    'queue facts': `Not ready to hand off: Review coverage could not be confirmed. PR 7 moved from ${head} to ${moved} during the check, so the comparison for PR 7 cannot be confirmed. Repository org/app, PR 7, expected ${base}..${head}, recorded ${base}..${head}, decision run 3, PR CI run 2, round 1. Next step: ${unconfirmedNext('decision run 3')}`,
+    'final comparison': `Not ready to hand off: Review coverage could not be confirmed. PR 7 moved from ${head} to ${moved} during the check, so the comparison for PR 7 cannot be confirmed. Repository org/app, PR 7, expected ${base}..${head}, current ${base}..${moved}, recorded ${base}..${head}, decision run 3, PR CI run 2, round 1. Next step: ${unconfirmedNext('decision run 3')}`,
+  },
+});
+
 function response(fixture: ReturnType<typeof reviewPolicyFixture>, path: string): unknown {
   return JSON.parse(readFileSync(join(fixture.root, path + '.response'), 'utf8'));
 }
@@ -467,6 +480,85 @@ describe('protected review policy judge', { timeout: 120_000 }, () => {
     );
     expect(stop).not.toThrow('Review decision changed');
     expect(stopKind(stop)).toBe('unconfirmed');
+  });
+
+  it('refuses admission with no judgment while a required check is pending, then judges the same decision once it passes', () => {
+    const fixture = reviewPolicyFixture();
+    const { base, head } = fixture;
+    fixture.decide('primary-ready');
+    fixture.requiredCheck('pending');
+    const waiting = fixture.admission();
+    expect(waiting.status).toBe(1);
+    expect(waiting.summary).toBe(
+      `Review coverage is not confirmed: PR admission requirements are not met: required check ci has not passed at ${head}; wait for it to succeed, or fix the change and review the new head\n`,
+    );
+    expect(waiting.output).toBe('');
+
+    fixture.requiredCheck('success');
+    const admitted = fixture.admission();
+    expect(passed(admitted)).toBe(
+      `Primary review reported ready. PR 7, current ${base}..${head}, required reviewers 1, policy ${base}. Workflow .github/workflows/merge-queue.yml at ${base} defines the judge as at ${base}, and the judge scripts come from ${base}.\n`,
+    );
+    expect(admitted.output).toBe(
+      `judgment=${JSON.stringify({ pullRequest: 7, base, head, runAttempt: 1 })}\n`,
+    );
+  });
+
+  describe('never says review coverage was confirmed when GitHub reports two heads for the PR', () => {
+    const moved = 'c'.repeat(40);
+    function headsDiffer(read: 'queue facts' | 'final comparison') {
+      const fixture = reviewPolicyFixture();
+      fixture.decide('primary-ready');
+      const pull = response(fixture, 'pulls/7') as { head: Record<string, unknown> };
+      const other = { ...pull, head: { ...pull.head, sha: moved } };
+      fixture.later('pulls/7', ...(read === 'queue facts' ? [other, pull] : [pull, other]));
+      return fixture;
+    }
+    const decoded = (stdout: string) => {
+      const prefix = '::error title=Not ready to hand off::';
+      expect(stdout.startsWith(prefix), stdout).toBe(true);
+      return stdout
+        .slice(prefix.length)
+        .trimEnd()
+        .replaceAll('%0A', '\n')
+        .replaceAll('%0D', '\r')
+        .replaceAll('%25', '%');
+    };
+
+    it.each([
+      ['enforced', 'queue facts'],
+      ['enforced', 'final comparison'],
+      ['advisory', 'queue facts'],
+      ['advisory', 'final comparison'],
+    ] as const)('in %s handoff when the %s read sees another head', (mode, read) => {
+      const fixture = headsDiffer(read);
+      fixture.enforce(mode);
+      const { base, head } = fixture;
+      const result = fixture.handoff();
+      expect(result.status).toBe(1);
+      const annotation = decoded(result.stdout);
+      expect(result.summary).toBe(`Observation only. ${annotation}\n`);
+      expect(annotation).toBe(handoffStops(base, head, moved)[mode][read]);
+    });
+
+    it.each(['queue facts', 'final comparison'] as const)(
+      'and the protected admission still refuses when the %s read sees another head',
+      (read) => {
+        const fixture = headsDiffer(read);
+        fixture.enforce('enforced');
+        const { head } = fixture;
+        const result = fixture.admission();
+        expect(result.status).toBe(1);
+        expect(result.output).toBe('');
+        expect(result.summary).toBe(
+          `Review coverage is not confirmed: ${
+            read === 'queue facts'
+              ? `PR admission requirements are not met: pull request 7 is at ${moved}, not the reviewed head ${head}; review the current head and queue it with that SHA`
+              : `The PR moved from ${head} to ${moved} during the review policy checks`
+          }\n`,
+        );
+      },
+    );
   });
 
   it('still reports a decision recorded after the one it judged as a new decision', () => {
