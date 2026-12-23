@@ -4,13 +4,19 @@ import { Effect, Schedule } from 'effect';
 import type { Scope } from 'effect/Scope';
 import { daemonLockFile, OccupancyHeld, OccupancyUnavailable } from '@stendar/control/lifecycle';
 import {
+  inspectSqliteFiles,
   isSqliteLocked,
   openExclusiveSqliteOccupancy,
   type ExclusiveSqliteOccupancy,
+  type SqliteFileSet,
 } from './owner-restricted-sqlite.js';
 
+const heldLock = Symbol('held state directory lock');
+
 export interface StateDirectoryOccupancy {
+  readonly stateDirectory: string;
   readonly databasePath: string;
+  readonly [heldLock]: true;
 }
 
 interface OccupancyInput {
@@ -69,5 +75,18 @@ export const acquireSqliteStateDirectoryOccupancy = (
       }),
   ).pipe(
     Effect.tap(keepHoldingPath),
-    Effect.map(({ databasePath }) => ({ databasePath })),
+    Effect.map(({ databasePath }) => ({
+      stateDirectory: input.stateDirectory,
+      databasePath,
+      [heldLock]: true as const,
+    })),
   );
+
+export const inspectHeldProductFiles = (
+  { stateDirectory }: StateDirectoryOccupancy,
+  productDatabasePath: string,
+): Effect.Effect<SqliteFileSet, OccupancyUnavailable> =>
+  Effect.try({
+    try: () => inspectSqliteFiles(productDatabasePath),
+    catch: (cause) => new OccupancyUnavailable({ stateDirectory, cause }),
+  });

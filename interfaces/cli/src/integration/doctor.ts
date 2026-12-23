@@ -42,6 +42,7 @@ import {
   blockedMigrationStep,
   observeDaemonEndpoint,
   checkRecordedDaemon,
+  refusedDatabaseFilesStep,
   type RecordedDaemonRun,
 } from './daemon-launch.js';
 import { automationOption, automationRequested } from './login-passphrase.js';
@@ -424,6 +425,12 @@ export const doctorHostRows: readonly DoctorCauseRow[] = [
     cause: 'lineage_mismatch',
     needsAction: true,
     step: supportStep,
+  }),
+  hostRow({
+    partKind: 'start_failure',
+    cause: 'database_files_refused',
+    needsAction: true,
+    step: plainStep(refusedDatabaseFilesStep),
   }),
   hostRow({
     partKind: 'start_failure',

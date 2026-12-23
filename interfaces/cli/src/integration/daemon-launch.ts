@@ -100,6 +100,8 @@ const daemonExited = (reason: DaemonExitReason): string =>
   `The daemon exited before it became reachable: ${reason}.`;
 export const blockedMigrationStep =
   'This build cannot open the stored state. If a newer build last ran this state, install that build again. If a build from before the beta wrote it, start over with the steps under "Start over on the same version" on the Installation page. Otherwise keep the state directory as it is and send this report to support.';
+export const refusedDatabaseFilesStep =
+  'The daemon did not open its database, because one of the product.sqlite files in the state directory is a link or a directory, has a second name, or belongs to another user. The daemon log names the file and the fault. Keep the files as they are and follow the Troubleshooting page.';
 
 const startFailureMessages = {
   unlock_passphrase_rejected: unlockPassphraseRejectedMessage,
@@ -110,6 +112,7 @@ const startFailureMessages = {
   legacy_state_layout: daemonExited('legacy_state_layout'),
   migration_blocked: `${daemonExited('migration_blocked')} ${blockedMigrationStep}`,
   lineage_mismatch: daemonExited('lineage_mismatch'),
+  database_files_refused: `${daemonExited('database_files_refused')} ${refusedDatabaseFilesStep}`,
   untyped: daemonExited('untyped'),
   release_files_missing: 'The daemon release files are missing.',
   socket_in_use: 'Another process holds the daemon socket.',

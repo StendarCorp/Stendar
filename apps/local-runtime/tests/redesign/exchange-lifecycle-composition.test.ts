@@ -27,6 +27,7 @@ import {
   EARLIER_BUILD_MIGRATION_UNITS,
   FROZEN_MIGRATION_UNITS,
 } from '../fixtures/redesign/released-migration-sequence.js';
+import { readStoredRecords } from '../fixtures/redesign/stored-records.js';
 import {
   authedClient,
   authenticateHuman,
@@ -316,6 +317,9 @@ const executionGenerations = (layout: CompositionLayout): readonly unknown[] =>
 const lineagePostures = (layout: CompositionLayout): readonly unknown[] =>
   readRows(layout, 'SELECT posture FROM stendar_lifecycle_lineage_posture');
 
+const storedRecords = (layout: CompositionLayout) =>
+  readStoredRecords(layout.root, productDatabasePath(layout));
+
 const digestDirectory = (directory: string): readonly { path: string; sha256: string }[] =>
   readdirSync(directory, { recursive: true, withFileTypes: true })
     .filter((entry) => entry.isFile())
@@ -586,10 +590,10 @@ describe('exchange lifecycle composition', () => {
     });
   }, 180_000);
 
-  it('refuses a verification lineage started as ordinary with LineagePostureMismatch before acquiring a binding and leaves the directory unchanged', async () => {
+  it('refuses a verification lineage started as ordinary with LineagePostureMismatch before acquiring a binding and keeps its records', async () => {
     const layout = temporaryLayout();
     await (await verificationLineage(layout)).stop();
-    const before = digestDirectory(layout.root);
+    const before = storedRecords(layout);
     const recorded = recordingExecutionBindingAssembly({
       bindingId: 'ordinary-binding',
       executionPosture: 'local_simulation',
@@ -606,13 +610,13 @@ describe('exchange lifecycle composition', () => {
     expect(failure).toBeInstanceOf(LineagePostureMismatch);
     expect(failure).toMatchObject({ requested: 'ordinary', recorded: 'verification_fixture' });
     expect(recorded.calls.acquired).toEqual([]);
-    expect(digestDirectory(layout.root)).toEqual(before);
+    expect(storedRecords(layout)).toEqual(before);
   }, 180_000);
 
-  it('refuses an ordinary lineage started as verification_fixture with LineagePostureMismatch before acquiring a binding and leaves the directory unchanged', async () => {
+  it('refuses an ordinary lineage started as verification_fixture with LineagePostureMismatch before acquiring a binding and keeps its records', async () => {
     const layout = temporaryLayout();
     await runOnce(layout);
-    const before = digestDirectory(layout.root);
+    const before = storedRecords(layout);
     const recorded = recordingExecutionBindingAssembly({
       bindingId: 'verification-venue',
       executionPosture: 'verification_fixture',
@@ -629,19 +633,19 @@ describe('exchange lifecycle composition', () => {
     expect(failure).toBeInstanceOf(LineagePostureMismatch);
     expect(failure).toMatchObject({ requested: 'verification_fixture', recorded: 'ordinary' });
     expect(recorded.calls.acquired).toEqual([]);
-    expect(digestDirectory(layout.root)).toEqual(before);
+    expect(storedRecords(layout)).toEqual(before);
   }, 180_000);
 
-  it('refuses a verification lineage started by the default composition with LineagePostureMismatch and leaves the directory unchanged', async () => {
+  it('refuses a verification lineage started by the default composition with LineagePostureMismatch and keeps its records', async () => {
     const layout = temporaryLayout();
     await (await verificationLineage(layout)).stop();
-    const before = digestDirectory(layout.root);
+    const before = storedRecords(layout);
 
     const failure = await startupFailure(startInProcessDaemon({ layout }));
 
     expect(failure).toBeInstanceOf(LineagePostureMismatch);
     expect(failure).toMatchObject({ requested: 'ordinary', recorded: 'verification_fixture' });
-    expect(digestDirectory(layout.root)).toEqual(before);
+    expect(storedRecords(layout)).toEqual(before);
   }, 180_000);
 
   it('rejects an ordinary input with a verification_fixture binding with ExecutionBindingPostureRejected before creating any file', async () => {

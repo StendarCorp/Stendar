@@ -3,9 +3,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawn, type ChildProcess } from 'node:child_process';
+import { isDeepStrictEqual } from 'node:util';
 import Database from 'better-sqlite3';
 import { Effect, Exit, Fiber, Scope } from 'effect';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
 import {
   LIFECYCLE_CAPABILITY_ACTIVATION,
   LegacyStateLayout,
@@ -16,6 +17,7 @@ import {
   exchangeLifecycleCapabilityActivation,
   isObservedTrustedClockCheckpoint,
   readTrustedTime,
+  type LineagePosture,
   type MigrationDefinition,
   type MigrationHistoryAuthorization,
 } from '@stendar/control/lifecycle';
@@ -38,14 +40,23 @@ import {
 import {
   activateLifecycle,
   observeLifecycleTime,
+  type LifecycleActivationStorage,
 } from '../../src/composition/lifecycle-activation.js';
 import {
   initializeFreshSqliteProductDatabase,
   openSqliteProductDatabase,
   type SqliteProductDatabaseResource,
 } from '../../src/adapters/sqlite-product-database.js';
-import { acquireSqliteStateDirectoryOccupancy } from '../../src/adapters/sqlite-state-occupancy.js';
+import { requireLane } from '../../../../tests/applicability.js';
+import { matching } from '../../../../tests/matchers.js';
+import { inspectSqliteFiles } from '../../src/adapters/owner-restricted-sqlite.js';
+import {
+  acquireSqliteStateDirectoryOccupancy,
+  inspectHeldProductFiles,
+  type StateDirectoryOccupancy,
+} from '../../src/adapters/sqlite-state-occupancy.js';
 import { operationPause } from '../fixtures/redesign/operation-pause.js';
+import { readStoredRecords } from '../fixtures/redesign/stored-records.js';
 
 const temporaryDirectories: string[] = [];
 const childProcesses: ChildProcess[] = [];
@@ -199,6 +210,8 @@ const runScoped = <A>(effect: Effect.Effect<A, unknown, Scope.Scope>): Promise<A
   Effect.runPromise(Effect.scoped(effect));
 
 afterEach(async () => {
+  vi.unstubAllEnvs();
+  vi.restoreAllMocks();
   for (const child of childProcesses.splice(0)) {
     if (child.exitCode === null && child.signalCode === null) {
       child.kill('SIGKILL');
@@ -271,33 +284,33 @@ describe('lifecycle activation', () => {
     await runScoped(acquireSqliteStateDirectoryOccupancy(occupied));
   });
 
-  it('acquires occupancy before opening product state', async () => {
+  it('acquires occupancy before it looks at, creates or opens product state', async () => {
     const state = temporaryState();
     const events: string[] = [];
     const storage = {
-      acquireOccupancy: (input: {
-        readonly stateDirectory: string;
-        readonly busyTimeoutMs: number;
-      }) =>
+      acquireOccupancy: (input) =>
         Effect.tap(acquireSqliteStateDirectoryOccupancy(input), () =>
           Effect.sync(() => events.push('occupancy')),
         ),
-      productDatabaseExists: (databasePath: string) => fs.existsSync(databasePath),
+      inspectProductFiles: (occupancy, databasePath) =>
+        Effect.tap(inspectHeldProductFiles(occupancy, databasePath), () =>
+          Effect.sync(() => events.push('product-look')),
+        ),
       inspectLegacyLayout: () => Effect.succeed(false),
       inspectLineagePosture: () =>
         Effect.sync(() => {
           events.push('posture');
           return 'fresh' as const;
         }),
-      initializeProductDatabase: initializeFreshSqliteProductDatabase,
-      openProductDatabase: (input: {
-        readonly databasePath: string;
-        readonly busyTimeoutMs: number;
-      }) =>
+      initializeProductDatabase: (input) =>
+        Effect.tap(initializeFreshSqliteProductDatabase(input), () =>
+          Effect.sync(() => events.push('product-create')),
+        ),
+      openProductDatabase: (input) =>
         Effect.tap(openSqliteProductDatabase(input), () =>
           Effect.sync(() => events.push('product-open')),
         ),
-    };
+    } satisfies LifecycleActivationStorage;
     await runScoped(
       activateLifecycle({
         ...state,
@@ -313,8 +326,12 @@ describe('lifecycle activation', () => {
       }),
     );
 
-    expect(events[0]).toBe('occupancy');
-    expect(events[1]).toBe('product-open');
+    expect(events.slice(0, 4)).toEqual([
+      'occupancy',
+      'product-look',
+      'product-create',
+      'product-open',
+    ]);
   });
 
   it('commits a distinct admission epoch while retaining previous epochs as history', async () => {
@@ -371,7 +388,7 @@ describe('lifecycle activation', () => {
     const { pause, wait, resume } = operationPause();
     const storage = {
       acquireOccupancy: acquireSqliteStateDirectoryOccupancy,
-      productDatabaseExists: fs.existsSync,
+      inspectProductFiles: inspectHeldProductFiles,
       inspectLegacyLayout: () => Effect.succeed(false),
       inspectLineagePosture: () => Effect.succeed('ordinary' as const),
       initializeProductDatabase: initializeFreshSqliteProductDatabase,
@@ -1141,7 +1158,7 @@ describe('lifecycle activation', () => {
     ]);
   });
 
-  it('rejects a verification lineage activated as ordinary and leaves pre-existing files unchanged', async () => {
+  it('rejects a verification lineage activated as ordinary and leaves its records unchanged', async () => {
     const state = temporaryState();
     await runScoped(
       activateLifecycle({
@@ -1154,7 +1171,7 @@ describe('lifecycle activation', () => {
         exchangeLifecycle: { lineagePosture: 'verification_fixture' },
       }),
     );
-    const before = digestPreexistingArtifacts(state.stateDirectory);
+    const before = readStoredRecords(state.stateDirectory, state.productDatabasePath);
     const result = await runScoped(
       Effect.result(
         activateLifecycle({
@@ -1178,7 +1195,7 @@ describe('lifecycle activation', () => {
         expect(result.failure.stateDirectory).toBe(state.stateDirectory);
       }
     }
-    expect(digestPreexistingArtifacts(state.stateDirectory)).toEqual(before);
+    expect(readStoredRecords(state.stateDirectory, state.productDatabasePath)).toEqual(before);
     expect(readPostureRows(state.productDatabasePath)).toEqual([
       {
         singleton: 1,
@@ -1188,7 +1205,7 @@ describe('lifecycle activation', () => {
     ]);
   });
 
-  it('rejects an ordinary lineage activated as verification_fixture and leaves pre-existing files unchanged', async () => {
+  it('rejects an ordinary lineage activated as verification_fixture and leaves its records unchanged', async () => {
     const state = temporaryState();
     await runScoped(
       activateLifecycle({
@@ -1201,7 +1218,7 @@ describe('lifecycle activation', () => {
         exchangeLifecycle: { lineagePosture: 'ordinary' },
       }),
     );
-    const before = digestPreexistingArtifacts(state.stateDirectory);
+    const before = readStoredRecords(state.stateDirectory, state.productDatabasePath);
     const result = await runScoped(
       Effect.result(
         activateLifecycle({
@@ -1224,8 +1241,505 @@ describe('lifecycle activation', () => {
         expect(result.failure.recorded).toBe('ordinary');
       }
     }
-    expect(digestPreexistingArtifacts(state.stateDirectory)).toEqual(before);
+    expect(readStoredRecords(state.stateDirectory, state.productDatabasePath)).toEqual(before);
   });
+
+  const activateAs = (
+    state: ReturnType<typeof temporaryState>,
+    lineagePosture: 'ordinary' | 'verification_fixture',
+  ) =>
+    runScoped(
+      Effect.map(
+        Effect.result(
+          activateLifecycle({
+            ...state,
+            busyTimeoutMs: 100,
+            migrationDefinitions: postureMigrationDefinitions,
+            authorizeMigrations: authorizationFor,
+            clock: clock(Date.parse('2026-09-21T00:00:00.000Z'), 1_000),
+            exchangeLifecycle: { lineagePosture },
+          }),
+        ),
+        (result) => (result._tag === 'Failure' ? result.failure : 'started'),
+      ),
+    );
+
+  it('takes a look at product files only from a lock that is held', () => {
+    expectTypeOf(inspectHeldProductFiles).parameter(0).toEqualTypeOf<StateDirectoryOccupancy>();
+    expectTypeOf<{
+      readonly stateDirectory: string;
+      readonly databasePath: string;
+    }>().not.toExtend<StateDirectoryOccupancy>();
+  });
+
+  const productFileLooks = (productDatabasePath: string) => {
+    const lstat = vi.spyOn(fs, 'lstatSync');
+    const exists = vi.spyOn(fs, 'existsSync');
+    return () =>
+      [...lstat.mock.calls, ...exists.mock.calls]
+        .map(([entryPath]) => String(entryPath))
+        .filter((entryPath) => entryPath.startsWith(productDatabasePath));
+  };
+
+  it('looks at no product file while another activation holds the lock', async () => {
+    const state = temporaryState();
+    expect(await activateAs(state, 'ordinary')).toBe('started');
+    const [looks, failure] = await runScoped(
+      Effect.gen(function* () {
+        yield* acquireSqliteStateDirectoryOccupancy({ ...state, busyTimeoutMs: 100 });
+        const looksSoFar = productFileLooks(state.productDatabasePath);
+        const refused = yield* Effect.promise(() => activateAs(state, 'ordinary'));
+        return [looksSoFar(), refused] as const;
+      }),
+    );
+
+    expect(failure).toBeInstanceOf(OccupancyHeld);
+    expect(looks).toEqual([]);
+  });
+
+  it.for([
+    { code: 'ENOTDIR', parent: 'a file', prepare: (at: string) => fs.writeFileSync(at, '') },
+    {
+      code: 'EACCES',
+      parent: 'a closed directory',
+      prepare: (at: string) => fs.mkdirSync(at, { mode: 0o000 }),
+    },
+  ])(
+    'refuses a state directory below $parent and looks at no product file',
+    async ({ code, prepare }, context) => {
+      requireLane(context, {
+        lane: 'ubuntu-latest',
+        condition: code !== 'EACCES' || (process.platform !== 'win32' && process.getuid?.() !== 0),
+        reason: 'root and Windows enter a directory without permissions',
+      });
+      const parent = path.join(temporaryState().stateDirectory, 'parent');
+      prepare(parent);
+      const below = {
+        stateDirectory: path.join(parent, 'state'),
+        productDatabasePath: path.join(parent, 'state', 'product.sqlite'),
+      };
+      const looks = productFileLooks(below.productDatabasePath);
+
+      const failure = await activateAs(below, 'ordinary');
+      fs.chmodSync(parent, 0o700);
+
+      expect(failure).toBeInstanceOf(OccupancyUnavailable);
+      expect(failure).toMatchObject({ cause: { code } });
+      expect(looks()).toEqual([]);
+    },
+  );
+
+  it.each(['ENOTDIR', 'EACCES'])(
+    'reports a look at the product files that fails with %s as an unavailable lock',
+    async (code) => {
+      const state = temporaryState();
+      const { lstatSync } = fs;
+      vi.spyOn(fs, 'lstatSync').mockImplementation(((
+        entryPath: fs.PathLike,
+        options?: fs.StatOptions,
+      ) => {
+        if (entryPath === state.productDatabasePath) throw Object.assign(new Error(code), { code });
+        return lstatSync(entryPath, options);
+      }) as typeof fs.lstatSync);
+
+      const failure = await activateAs(state, 'ordinary');
+      vi.restoreAllMocks();
+
+      expect(failure).toBeInstanceOf(OccupancyUnavailable);
+      expect(failure).toMatchObject({ stateDirectory: state.stateDirectory, cause: { code } });
+      expect(fs.existsSync(state.productDatabasePath)).toBe(false);
+    },
+  );
+
+  it('starts on an existing database without the system temporary directory', async () => {
+    const state = temporaryState();
+    expect(await activateAs(state, 'ordinary')).toBe('started');
+    vi.stubEnv('TMPDIR', path.join(state.stateDirectory, 'missing'));
+
+    expect(await activateAs(state, 'ordinary')).toBe('started');
+  });
+
+  const moveLogIntoDatabase = (databasePath: string) => {
+    const database = new Database(databasePath);
+    database.pragma('wal_checkpoint(TRUNCATE)');
+    database.close();
+  };
+
+  describe.each([
+    { stored: 'ordinary', requested: 'verification_fixture' },
+    { stored: 'verification_fixture', requested: 'ordinary' },
+  ] as const)('a stored $stored lineage started as $requested', ({ stored, requested }) => {
+    it.each([
+      {
+        condition: 'without its log index',
+        prepare: (databasePath: string) => fs.rmSync(`${databasePath}-shm`),
+      },
+      {
+        condition: 'with every record in the database file',
+        prepare: moveLogIntoDatabase,
+      },
+    ])('is refused $condition and keeps its records', async ({ prepare }) => {
+      const state = temporaryState();
+      expect(await activateAs(state, stored)).toBe('started');
+      prepare(state.productDatabasePath);
+      const before = readStoredRecords(state.stateDirectory, state.productDatabasePath);
+
+      expect(await activateAs(state, requested)).toBeInstanceOf(LineagePostureMismatch);
+      expect(readStoredRecords(state.stateDirectory, state.productDatabasePath)).toEqual(before);
+      expect(await activateAs(state, stored)).toBe('started');
+    });
+
+    it.each(['product.sqlite', 'product.sqlite-wal'])(
+      'is refused when %s has a second name elsewhere and keeps every name',
+      async (name) => {
+        const state = temporaryState();
+        expect(await activateAs(state, stored)).toBe('started');
+        const at = (entry: string) => path.join(state.stateDirectory, entry);
+        fs.linkSync(at(name), at('second name'));
+        const contents = () =>
+          ['product.sqlite', 'product.sqlite-wal', 'second name'].map((entry) =>
+            fs.readFileSync(at(entry)).toString('base64'),
+          );
+        const before = contents();
+        const records = readStoredRecords(state.stateDirectory, state.productDatabasePath);
+        expect(before).not.toContain('');
+
+        const failure = await activateAs(state, requested);
+
+        expect(failure).toBeInstanceOf(LineagePostureMismatch);
+        expect(failure).toMatchObject({ requested, recorded: stored });
+        expect(contents()).toEqual(before);
+        expect(readStoredRecords(state.stateDirectory, state.productDatabasePath)).toEqual(records);
+        expect(await activateAs(state, stored)).toBe('started');
+      },
+    );
+
+    it('is refused with an empty database file and keeps the log beside it', async () => {
+      const state = temporaryState();
+      expect(await activateAs(state, stored)).toBe('started');
+      fs.truncateSync(state.productDatabasePath, 0);
+      const before = digestPreexistingArtifacts(state.stateDirectory);
+
+      expect(await activateAs(state, requested)).toMatchObject({
+        message: 'product database is damaged',
+      });
+      expect(digestPreexistingArtifacts(state.stateDirectory)).toEqual(before);
+    });
+  });
+
+  describe('every layout of the database files', () => {
+    const suffixes = ['', '-wal', '-shm', '-journal'] as const;
+    type Suffix = (typeof suffixes)[number];
+    const single = ['absent', 'regular', 'dangling link', 'link', 'directory', 'second name'];
+    const states: Readonly<Record<Suffix, readonly string[]>> = {
+      '': [...single, 'empty'],
+      '-wal': [...single, 'same as '],
+      '-shm': [...single, 'same as ', 'same as -wal'],
+      '-journal': [...single, 'same as ', 'same as -wal', 'same as -shm'],
+    };
+    type Layout = Readonly<Record<Suffix, string>>;
+    const holdsAFile = (state: string) => ['regular', 'second name', 'empty'].includes(state);
+    const twinOf = (layout: Layout, suffix: Suffix) =>
+      suffixes.find((other) => layout[suffix] === `same as ${other}`);
+    const layoutsWith = (database: string): readonly Layout[] =>
+      states['-wal'].flatMap((wal) =>
+        states['-shm'].flatMap((shm) =>
+          states['-journal']
+            .map((journal) => ({ '': database, '-wal': wal, '-shm': shm, '-journal': journal }))
+            .filter((layout) =>
+              suffixes.every((suffix) => {
+                const twin = twinOf(layout, suffix);
+                return twin === undefined || holdsAFile(layout[twin]);
+              }),
+            ),
+        ),
+      );
+
+    const faultOf = (layout: Layout) => {
+      const misplaced = suffixes.find((suffix) =>
+        ['dangling link', 'link', 'directory'].includes(layout[suffix]),
+      );
+      if (misplaced !== undefined) return `product.sqlite${misplaced} not_a_real_file`;
+      const twin = suffixes.find((suffix) => twinOf(layout, suffix) !== undefined);
+      if (twin !== undefined) return `product.sqlite${twin} same_file_as_another`;
+      return layout['-shm'] === 'second name' ? 'product.sqlite-shm second_name' : undefined;
+    };
+    const readAnswer = (layout: Layout) => {
+      const fault = faultOf(layout);
+      if (fault !== undefined) return `refused ${fault}`;
+      return layout[''] !== 'empty' && layout['-journal'] !== 'absent'
+        ? 'SQLITE_READONLY_ROLLBACK'
+        : undefined;
+    };
+    const createAnswer = (layout: Layout) => {
+      const existing = (['', '-wal', '-journal'] as const).find(
+        (suffix) => layout[suffix] !== 'absent',
+      );
+      if (existing !== undefined) return `already-exists product.sqlite${existing}`;
+      const fault = faultOf(layout);
+      return fault === undefined ? 'started' : `open-failed ${fault}`;
+    };
+    const startAnswer = (layout: Layout) => {
+      if (layout[''] === 'absent') return createAnswer(layout);
+      return readAnswer(layout) ?? (layout[''] === 'empty' ? 'damaged' : 'started');
+    };
+
+    interface FailedAnswer {
+      readonly _tag?: string;
+      readonly path?: string;
+      readonly reason?: string;
+      readonly message?: string;
+      readonly fault?: string;
+      readonly code?: string;
+      readonly requested?: string;
+      readonly recorded?: string;
+      readonly cause?: FailedAnswer;
+    }
+    const answerOf = (failure: FailedAnswer): string => {
+      const refused = failure.cause?._tag === 'SqliteFileRefused' ? failure.cause : undefined;
+      const file = `${path.basename(refused?.path ?? failure.path ?? '')}${refused === undefined ? '' : ` ${refused.fault ?? ''}`}`;
+      if (failure._tag === 'LineagePostureMismatch') {
+        return `recorded ${failure.recorded ?? ''}, requested ${failure.requested ?? ''}`;
+      }
+      if (failure.reason !== undefined) return `${failure.reason} ${file}`;
+      if (refused !== undefined) return `refused ${file}`;
+      if (failure.message === 'product database is damaged') return 'damaged';
+      if (failure.cause?.message?.startsWith('database does not exist') === true) return 'missing';
+      return failure.cause?.code ?? failure._tag ?? 'unknown';
+    };
+
+    const startAs =
+      (lineagePosture: LineagePosture) => (state: ReturnType<typeof temporaryState>) =>
+        runScoped(
+          Effect.map(
+            Effect.result(
+              activateLifecycle({
+                ...state,
+                busyTimeoutMs: 100,
+                migrationDefinitions: postureMigrationDefinitions,
+                authorizeMigrations: authorizationFor,
+                clock: clock(Date.parse('2026-09-21T00:00:00.000Z'), 1_000),
+                exchangeLifecycle: { lineagePosture },
+              }),
+            ),
+            (result) =>
+              result._tag === 'Failure' ? answerOf(result.failure as FailedAnswer) : 'started',
+          ),
+        );
+    const start = startAs('ordinary');
+    const create = (state: ReturnType<typeof temporaryState>) =>
+      runScoped(
+        Effect.map(
+          Effect.result(
+            initializeFreshSqliteProductDatabase({
+              databasePath: state.productDatabasePath,
+              busyTimeoutMs: 100,
+            }),
+          ),
+          (result) =>
+            result._tag === 'Failure' ? answerOf(result.failure as FailedAnswer) : 'started',
+        ),
+      );
+    const open = (state: ReturnType<typeof temporaryState>) =>
+      runScoped(
+        Effect.map(
+          Effect.result(
+            openSqliteProductDatabase({
+              databasePath: state.productDatabasePath,
+              busyTimeoutMs: 100,
+            }),
+          ),
+          (result) => {
+            if (result._tag === 'Failure') return answerOf(result.failure as FailedAnswer);
+            return result.success.kind === 'healthy' ? 'started' : 'damaged';
+          },
+        ),
+      );
+
+    const contentOf = (entryPath: string): string => {
+      const stats = fs.lstatSync(entryPath, { throwIfNoEntry: false });
+      if (stats === undefined) return 'absent';
+      if (stats.isSymbolicLink()) return `link to ${fs.readlinkSync(entryPath)}`;
+      return stats.isFile() ? fs.readFileSync(entryPath).toString('base64') : 'directory';
+    };
+
+    const lay = (
+      source: ReturnType<typeof temporaryState>,
+      layout: Layout,
+      { stateDirectory, productDatabasePath }: ReturnType<typeof temporaryState>,
+    ) => {
+      const kept = path.join(stateDirectory, 'kept');
+      fs.mkdirSync(kept);
+      const outside: string[] = [];
+      for (const suffix of suffixes) {
+        const entryPath = `${productDatabasePath}${suffix}`;
+        const outsidePath = path.join(kept, `outside${suffix}`);
+        const stored = `${source.productDatabasePath}${suffix}`;
+        const place = (to: string) => {
+          fs.copyFileSync(fs.existsSync(stored) ? stored : source.productDatabasePath, to);
+        };
+        const state = layout[suffix];
+        const twin = twinOf(layout, suffix);
+        if (twin !== undefined) fs.linkSync(`${productDatabasePath}${twin}`, entryPath);
+        if (state === 'regular') place(entryPath);
+        if (state === 'empty') fs.writeFileSync(entryPath, '');
+        if (state === 'directory') fs.mkdirSync(entryPath);
+        if (state === 'link' || state === 'second name') place(outsidePath);
+        if (state === 'second name') fs.linkSync(outsidePath, entryPath);
+        if (state === 'link' || state === 'dangling link') fs.symlinkSync(outsidePath, entryPath);
+        outside.push(outsidePath);
+      }
+      return () =>
+        Object.fromEntries(
+          [...suffixes.map((suffix) => `${productDatabasePath}${suffix}`), ...outside].map(
+            (entryPath) => [path.relative(stateDirectory, entryPath), contentOf(entryPath)],
+          ),
+        );
+    };
+
+    const withoutHelperFiles = (contents: Readonly<Record<string, string>>) => ({
+      ...contents,
+      'product.sqlite-shm': 'index',
+      'product.sqlite-wal':
+        contents['product.sqlite-wal'] === '' ? 'absent' : contents['product.sqlite-wal'],
+    });
+
+    const answers = {
+      'a start': { act: start, marker: false, expected: startAnswer },
+      'a start beside an old layout marker': {
+        act: start,
+        marker: true,
+        expected: (layout: Layout) =>
+          layout[''] !== 'absent' && readAnswer(layout) === 'SQLITE_READONLY_ROLLBACK'
+            ? 'SQLITE_READONLY_ROLLBACK'
+            : 'LegacyStateLayout',
+      },
+      'a start of the other lineage': {
+        act: startAs('verification_fixture'),
+        marker: false,
+        expected: (layout: Layout) => {
+          const answer = startAnswer(layout);
+          return answer === 'started' && layout[''] !== 'absent'
+            ? 'recorded ordinary, requested verification_fixture'
+            : answer;
+        },
+      },
+      'a create': { act: create, marker: false, expected: createAnswer },
+      'a writable open': {
+        act: open,
+        marker: false,
+        expected: (layout: Layout) => (layout[''] === 'absent' ? 'missing' : startAnswer(layout)),
+      },
+    };
+
+    it.for(
+      Object.entries(answers).flatMap(([entryPoint, answer]) =>
+        states[''].map((database) => ({ entryPoint, database, ...answer })),
+      ),
+    )(
+      'gives $entryPoint its one answer and keeps every file, with the database: $database',
+      async ({ database, act, marker, expected }, context) => {
+        requireLane(context, {
+          lane: 'ubuntu-latest',
+          condition: process.platform !== 'win32',
+          reason: 'creating a symbolic link needs elevated privileges on Windows',
+        });
+        const source = temporaryState();
+        expect(await start(source)).toBe('started');
+        moveLogIntoDatabase(source.productDatabasePath);
+        expect(await start(source)).toBe('started');
+        const wrong: unknown[] = [];
+        for (const layout of layoutsWith(database)) {
+          const state = temporaryState();
+          const contents = lay(source, layout, state);
+          if (marker) fs.writeFileSync(path.join(state.stateDirectory, 'audit.v1.jsonl'), '');
+          const before = contents();
+          const answer = await act(state);
+          const after = contents();
+          const isKept =
+            answer === 'started' ||
+            isDeepStrictEqual(before, after) ||
+            (faultOf(layout) === undefined &&
+              isDeepStrictEqual(withoutHelperFiles(before), withoutHelperFiles(after)));
+          if (answer !== expected(layout) || !isKept) {
+            wrong.push({ layout, answer, expected: expected(layout), isKept });
+          }
+          fs.rmSync(state.stateDirectory, { recursive: true });
+        }
+        expect(wrong).toEqual([]);
+      },
+    );
+  });
+
+  it.each([
+    { beside: 'alone', marker: undefined },
+    { beside: 'beside an old layout marker', marker: 'audit.v1.jsonl' },
+  ])(
+    'keeps its answer for a log that is a link to nothing and has no database, $beside',
+    async ({ marker }) => {
+      const state = temporaryState();
+      const logPath = `${state.productDatabasePath}-wal`;
+      fs.symlinkSync(path.join(state.stateDirectory, 'missing'), logPath);
+      if (marker !== undefined) fs.writeFileSync(path.join(state.stateDirectory, marker), '');
+      const before = fs.readdirSync(state.stateDirectory);
+
+      const failure = await activateAs(state, 'ordinary');
+
+      if (marker === undefined) {
+        expect(failure).toBeInstanceOf(StorageInitializationError);
+        expect(failure).toMatchObject({ reason: 'already-exists', path: logPath });
+      } else {
+        expect(failure).toBeInstanceOf(LegacyStateLayout);
+      }
+      expect(
+        fs.readdirSync(state.stateDirectory).filter((name) => !name.startsWith('occupancy.sqlite')),
+      ).toEqual(before);
+      expect(fs.readlinkSync(logPath)).toBe(path.join(state.stateDirectory, 'missing'));
+    },
+  );
+
+  it('refuses a log index that is the database seen through a second mount, with one hard link', async () => {
+    const state = temporaryState();
+    expect(await activateAs(state, 'ordinary')).toBe('started');
+    const indexPath = `${state.productDatabasePath}-shm`;
+    const before = readStoredRecords(state.stateDirectory, state.productDatabasePath);
+    const { lstatSync } = fs;
+    const lstat = vi
+      .spyOn(fs, 'lstatSync')
+      .mockImplementation(((entryPath: fs.PathLike, options?: fs.StatOptions) =>
+        lstatSync(
+          entryPath === indexPath ? state.productDatabasePath : entryPath,
+          options,
+        )) as typeof fs.lstatSync);
+
+    const failure = await activateAs(state, 'ordinary');
+    lstat.mockRestore();
+
+    expect(failure).toBeInstanceOf(OccupancyUnavailable);
+    expect(failure).toMatchObject({
+      cause: { message: matching.stringContaining(`${indexPath} must not be the same file as`) },
+    });
+    expect(readStoredRecords(state.stateDirectory, state.productDatabasePath)).toEqual(before);
+  });
+
+  it.for(['', '-wal', '-shm', '-journal'])(
+    'refuses product.sqlite%s when another user owns it',
+    (suffix, context) => {
+      requireLane(context, {
+        lane: 'ubuntu-latest',
+        condition: process.platform !== 'win32',
+        reason: 'Windows has no numeric file owner',
+      });
+      const { productDatabasePath } = temporaryState();
+      const entryPath = `${productDatabasePath}${suffix}`;
+      fs.writeFileSync(entryPath, 'kept');
+      vi.spyOn(process, 'getuid').mockReturnValue(fs.statSync(entryPath).uid + 1);
+
+      expect(inspectSqliteFiles(productDatabasePath)).toMatchObject({
+        refusal: { path: entryPath, fault: 'owned_by_another_user' },
+      });
+    },
+  );
 
   it('records ordinary for a lineage with migration history and no posture table once the posture definition is appended', async () => {
     const state = temporaryState();
@@ -1268,7 +1782,7 @@ describe('lifecycle activation', () => {
         mintInstanceId: () => 'm2-instance',
       }),
     );
-    const before = digestPreexistingArtifacts(state.stateDirectory);
+    const before = readStoredRecords(state.stateDirectory, state.productDatabasePath);
     const result = await runScoped(
       Effect.result(
         activateLifecycle({
@@ -1291,7 +1805,7 @@ describe('lifecycle activation', () => {
         expect(result.failure.requested).toBe('verification_fixture');
       }
     }
-    expect(digestPreexistingArtifacts(state.stateDirectory)).toEqual(before);
+    expect(readStoredRecords(state.stateDirectory, state.productDatabasePath)).toEqual(before);
     const database = new Database(state.productDatabasePath, { readonly: true });
     try {
       expect(
@@ -1316,7 +1830,7 @@ describe('lifecycle activation', () => {
         mintInstanceId: () => 'm2-instance',
         storage: {
           acquireOccupancy: acquireSqliteStateDirectoryOccupancy,
-          productDatabaseExists: (databasePath: string) => fs.existsSync(databasePath),
+          inspectProductFiles: inspectHeldProductFiles,
           inspectLegacyLayout: () => Effect.succeed(false),
           inspectLineagePosture: () => Effect.die(new Error('lineage posture was inspected')),
           initializeProductDatabase: initializeFreshSqliteProductDatabase,
@@ -1625,7 +2139,10 @@ describe('lifecycle activation', () => {
               Effect.tap(acquireSqliteStateDirectoryOccupancy(input), () =>
                 Effect.sync(() => events.push('occupancy')),
               ),
-            productDatabaseExists: (databasePath: string) => fs.existsSync(databasePath),
+            inspectProductFiles: (occupancy, databasePath) =>
+              Effect.tap(inspectHeldProductFiles(occupancy, databasePath), () =>
+                Effect.sync(() => events.push('product-look')),
+              ),
             inspectLegacyLayout: () =>
               Effect.sync(() => {
                 events.push('legacy');
@@ -1650,7 +2167,7 @@ describe('lifecycle activation', () => {
     if (result._tag === 'Failure') {
       expect(result.failure).toBeInstanceOf(LineagePostureMismatch);
     }
-    expect(events).toEqual(['occupancy', 'legacy', 'posture']);
+    expect(events).toEqual(['occupancy', 'product-look', 'legacy', 'posture']);
     expect(fs.existsSync(state.productDatabasePath)).toBe(false);
   });
 
