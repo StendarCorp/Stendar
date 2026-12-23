@@ -3,11 +3,14 @@ import type { CardAnswer } from '@stendar/control/authority/proposals';
 import { APP_CARD_ANSWER_TOOL, type AppCard } from '../app-card.js';
 import type { HostRequest } from './host.js';
 import { adviceWhileSending, rulingOn, type Advice, type Again } from './rulings.js';
+import type { FirstShowing } from './shown-card.js';
+
+export type Permission = FirstShowing | Again;
 
 export type CardState =
   | {
       readonly kind: 'open';
-      readonly advice: Advice | undefined;
+      readonly permission: Permission;
       readonly answer: (decision: CardAnswer) => void;
     }
   | { readonly kind: 'closed'; readonly advice: Advice };
@@ -16,16 +19,16 @@ export const holdCard = (
   card: AppCard,
   request: HostRequest,
   draw: (state: CardState) => void,
-): void => {
-  let current: CardState;
+): ((permission: Permission) => void) => {
+  let current: CardState | undefined;
   const enter = (state: CardState) => {
     current = state;
     draw(state);
   };
-  const open = (permission: Again | 'first showing') => {
+  const open = (permission: Permission) => {
     const state: CardState = {
       kind: 'open',
-      advice: permission === 'first showing' ? undefined : permission.advice,
+      permission,
       answer: (decision) => {
         if (current !== state) return;
         enter({ kind: 'closed', advice: adviceWhileSending(card) });
@@ -46,5 +49,5 @@ export const holdCard = (
     };
     enter(state);
   };
-  open('first showing');
+  return open;
 };

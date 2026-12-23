@@ -34,10 +34,11 @@ const host = connectHost((toolResult) => {
   holdsCard = true;
   const view = cardView(shown.card);
   show(...view.nodes);
-  holdCard(shown.card, host.request, (state) => {
+  const open = holdCard(shown.card, host.request, (state) => {
     view.draw(state);
     resize();
   });
+  open(shown.permission);
 });
 
 const resize = () =>

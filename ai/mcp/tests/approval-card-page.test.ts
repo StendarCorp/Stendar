@@ -163,6 +163,7 @@ describe('approval card page', () => {
 
       expect(afterClickingAgain(page)).toEqual(closed(UNCERTAIN, 'approve'));
       expect(recorded).toEqual(['approve']);
+      expect(page.posted.at(-1)).toBe('ui/notifications/size-changed');
     },
   );
 
@@ -253,6 +254,17 @@ describe('approval card page', () => {
     expect(decisionsSent(page)).toEqual(['approve']);
   });
 
+  it('does not take the second click of a double click as a retry', () => {
+    const page = openCard();
+
+    page.button('approve').click();
+    reply(page, answered(notDecided('not_sent')));
+    page.button('approve').click(2);
+
+    expect(page.statusText()).toBe(AGAIN);
+    expect(decisionsSent(page)).toEqual(['approve']);
+  });
+
   it("ignores the reply to another card's answer", () => {
     const page = openCard();
     const other = openCard({ toolResult: cardResult(OTHER_ACTION_ID) });
@@ -318,6 +330,7 @@ describe('approval card rulings', () => {
         left.file.localeCompare(right.file),
       ),
     ).toEqual([
+      { code: 2345, file: 'card-reopened-on-host-error.ts' },
       { code: 2322, file: 'final-refusal-reopens.ts' },
       { code: 2741, file: 'reason-without-ruling.ts' },
       { code: 2322, file: 'reply-built-on-host-error.ts' },

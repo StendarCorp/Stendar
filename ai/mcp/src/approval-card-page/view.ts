@@ -28,7 +28,9 @@ export const cardView = (card: AppCard): CardView => {
     button.className = choice.answer;
     button.textContent = choice.title;
     button.type = 'button';
-    button.addEventListener('click', () => answer?.(choice.answer));
+    button.addEventListener('click', ({ detail: clicksInARow }) => {
+      if (clicksInARow <= 1) answer?.(choice.answer);
+    });
     return button;
   });
   const actions = element('div', 'actions');
@@ -49,7 +51,8 @@ export const cardView = (card: AppCard): CardView => {
     draw: (state) => {
       answer = state.kind === 'open' ? state.answer : undefined;
       for (const button of buttons) button.disabled = answer === undefined;
-      outcome.replaceChildren(...(state.advice === undefined ? [] : [statusLine(state.advice)]));
+      const { advice } = state.kind === 'open' ? state.permission : state;
+      outcome.replaceChildren(...(advice === undefined ? [] : [statusLine(advice)]));
     },
   };
 };

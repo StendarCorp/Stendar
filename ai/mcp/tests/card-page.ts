@@ -10,7 +10,7 @@ class PageNode {
   type = '';
   disabled = false;
   children: PageNode[] = [];
-  private readonly clicks: (() => void)[] = [];
+  private readonly clicks: ((event: { readonly detail: number }) => void)[] = [];
   readonly tag: string;
 
   constructor(tag: string) {
@@ -25,13 +25,13 @@ class PageNode {
     this.children = [...nodes];
   }
 
-  addEventListener(_type: string, listener: () => void) {
+  addEventListener(_type: string, listener: (event: { readonly detail: number }) => void) {
     this.clicks.push(listener);
   }
 
-  click() {
+  click(clicksInARow = 1) {
     if (this.disabled) return;
-    for (const listener of this.clicks) listener();
+    for (const listener of this.clicks) listener({ detail: clicksInARow });
   }
 
   text(): string {
