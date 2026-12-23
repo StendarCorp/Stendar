@@ -3261,7 +3261,7 @@ const awaitingCardAction = actionDto({
 const cardAction = (state: string, version = 1) => ({ actionId: ACTION_ID, version, state });
 
 const HELD_ACTION =
-  'An emergency stop holds this action, so it never starts, even after someone lifts the stop. Propose it again after that if you still want it.';
+  'Because of an emergency stop, this action never starts, even after someone lifts the stop. Propose it again after that if you still want it.';
 
 const DECIDE_STEP = {
   kind: 'human-step',

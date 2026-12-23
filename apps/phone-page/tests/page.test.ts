@@ -895,7 +895,7 @@ describe('the phone page in headless Chrome', () => {
 
     await harness.page.click('#approve');
     await harness.page.waitForText(
-      'This phone may not decide this proposal. Its decision settings or the amount rule it out, or an emergency stop holds it. An action that a stop holds never starts, so propose it again if you still want it.',
+      'This phone may not decide this proposal. Its decision settings, the amount or your policy rule it out, or an emergency stop holds it. An action that a stop holds never starts, so propose it again if you still want it.',
     );
 
     expect(harness.stendar.decisions()).toEqual([]);

@@ -16,7 +16,7 @@ const cancelledBy = ({ cancelledActionCount, replayed }: StoppedAnswer): string 
   if (replayed) return 'Sending the same request again changed nothing.';
   switch (cancelledActionCount) {
     case null:
-      return 'Some of those actions may still be listed as waiting.';
+      return 'Some of that work may still be listed as waiting.';
     case 0:
       return 'This request cancelled no waiting action.';
     case 1:
@@ -44,4 +44,4 @@ export const REUSED_STOP_KEY_TEXT =
   'The key of this request already belongs to a stop of another scope. Nothing new was stopped.';
 
 export const HELD_ACTION_TEXT =
-  'An emergency stop holds this action, so it never starts, even after someone lifts the stop. Propose it again after that if you still want it.';
+  'Because of an emergency stop, this action never starts, even after someone lifts the stop. Propose it again after that if you still want it.';

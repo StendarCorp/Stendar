@@ -773,7 +773,7 @@ describe('Telegram callback answers', () => {
     ['not_allowed', 'Your Telegram decision settings do not allow this. Nothing was decided.'],
     [
       'emergency_stop',
-      'An emergency stop holds this action, so it never starts, even after someone lifts the stop. Propose it again after that if you still want it.',
+      'Because of an emergency stop, this action never starts, even after someone lifts the stop. Propose it again after that if you still want it.',
     ],
     ['clock_uncertain', 'Stendar cannot trust its clock right now. Try again in a minute.'],
     ['refused', 'This button cannot decide anything.'],

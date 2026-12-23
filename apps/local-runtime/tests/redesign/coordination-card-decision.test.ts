@@ -47,9 +47,16 @@ import {
   financialStart,
   markTrustedTimeBehind,
   removeFinancialDatabases,
+  seedAgentInWorkspace,
   withFinancialDatabase,
   type FinancialHarness,
 } from '../../../../control/tests/support/coordination-financial-harness.js';
+import {
+  resume,
+  selfScope,
+  stop,
+  stopInput,
+} from '../../../../control/tests/support/emergency-stop-fixtures.js';
 import { commitEnrolledPassphrase } from '../../../../control/tests/support/enrolled-passphrase.js';
 
 const sha256 = (text: string): string => createHash('sha256').update(text, 'utf8').digest('hex');
@@ -598,6 +605,25 @@ describe('approval cards in the agent app', () => {
       expect(await answer(harness, action, card, { answer: 'approve' })).toMatchObject({
         kind: 'not_asking',
       });
+    });
+  });
+
+  it.each([
+    ['while the stop is in force', false],
+    ['after the stop is lifted', true],
+  ])('names the stop to an answer from an open card %s', async (_when, isResumed) => {
+    await withCards(async (harness) => {
+      const action = await routedProposal(harness);
+      const card = await cardOf(harness, action);
+      const scope = selfScope(harness.agent.principalId);
+      await seedAgentInWorkspace(harness.financial, harness.agent.principalId, 'default');
+      await stop(harness.financial, stopInput(harness.agent, scope, 'self-stop-1'));
+      if (isResumed) await resume(harness.financial, scope, 'lift');
+
+      expect(await answer(harness, action, card, { answer: 'approve' })).toMatchObject({
+        kind: 'emergency_stop',
+      });
+      expect(await storedState(harness, action)).toBe('cancelled');
     });
   });
 });

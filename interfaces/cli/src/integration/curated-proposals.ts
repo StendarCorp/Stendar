@@ -375,18 +375,47 @@ const decisionResult = (
   );
 };
 
+const changedKinds: ReadonlySet<string> = new Set([
+  'unknown',
+  'forbidden',
+  'assignment_stale',
+  'action_stale',
+  'material_changed',
+]);
+
+const isStopped = (connection: CuratedConnection, actionId: string): Effect.Effect<boolean> =>
+  invoke(connection, actionReadContract.operationId, { actionId }).pipe(
+    Effect.map((read) => record(record(read)?.action)?.terminalCause === 'emergency_stop'),
+    Effect.orElseSucceed(() => false),
+  );
+
+const explainStop = (
+  runtime: CuratedRuntime,
+  connection: CuratedConnection,
+  answer: { readonly kind: string | undefined; readonly actionId: string },
+): Effect.Effect<void> =>
+  Effect.gen(function* () {
+    const { kind, actionId } = answer;
+    const stopped =
+      kind === 'emergency_stop' ||
+      (kind !== undefined && changedKinds.has(kind) && (yield* isStopped(connection, actionId)));
+    if (stopped) runtime.stderr.write(`${HELD_ACTION_TEXT}\n`);
+  });
+
 export const submitProposalDecision = (
   runtime: CuratedRuntime,
   connection: CuratedConnection,
   challenge: SignedProposalChallenge,
   verdict: ProposalVerdict,
 ): Effect.Effect<number, unknown> =>
-  Effect.map(decisionResult(connection, challenge, verdict), (decided) => {
+  Effect.gen(function* () {
+    const decided = yield* decisionResult(connection, challenge, verdict);
     if (decided.kind === 'malformed') return malformed(runtime);
     const exitCode = report(runtime, decided.contract, decided.result);
-    if (record(decided.result)?.kind === 'emergency_stop') {
-      runtime.stderr.write(`${HELD_ACTION_TEXT}\n`);
-    }
+    yield* explainStop(runtime, connection, {
+      kind: text(record(decided.result)?.kind),
+      actionId: challenge.actionId,
+    });
     return exitCode;
   });
 
@@ -564,6 +593,7 @@ const decideProposal = (
     }
     if (listed.kind === 'missing') {
       output(runtime, { kind: 'unknown', actionId });
+      yield* explainStop(runtime, connection, { kind: 'unknown', actionId });
       return 2;
     }
     if (listed.kind === 'unfinished') {
@@ -578,7 +608,9 @@ const decideProposal = (
     const begun = yield* beginDecision(connection, actionId, listed.entry);
     if (begun.kind === 'malformed') return malformed(runtime);
     if (begun.kind === 'answered') {
-      return report(runtime, proposalDecisionBeginContract, begun.result);
+      const exitCode = report(runtime, proposalDecisionBeginContract, begun.result);
+      yield* explainStop(runtime, connection, { kind: text(record(begun.result)?.kind), actionId });
+      return exitCode;
     }
     const verdict = yield* verdictOf(runtime, decision, actionId, begun.prompt);
     if (verdict.kind === 'refused') return verdict.exitCode;
@@ -674,14 +706,6 @@ type Reviewed =
   | { readonly kind: 'refused'; readonly result: unknown }
   | { readonly kind: 'answer-unclear' }
   | { readonly kind: 'malformed' };
-
-const changedKinds: ReadonlySet<string> = new Set([
-  'unknown',
-  'forbidden',
-  'assignment_stale',
-  'action_stale',
-  'material_changed',
-]);
 
 const reviewedFrom = (value: unknown, actionId: string): Reviewed => {
   const result = record(value);
@@ -808,7 +832,7 @@ const skippedLine = (actionId: string, reason: SkipReason): string => {
     case 'policy_denied':
       return `${actionId} was not approved, because your policy denies it.`;
     case 'emergency_stop':
-      return `${actionId} was not approved. ${HELD_ACTION_TEXT}`;
+      return `Nothing was decided for ${actionId}. ${HELD_ACTION_TEXT}`;
   }
 };
 
@@ -876,6 +900,15 @@ const reviewProposals = (
     for (const [index, shown] of oldestFirst.entries()) {
       runtime.stderr.write(`\nProposal ${index + 1} of ${total}\n`);
       const reviewed = yield* reviewOne(runtime, connection, shown).pipe(
+        Effect.flatMap((answered) =>
+          answered.kind === 'skipped' && answered.reason === 'changed'
+            ? Effect.map(
+                isStopped(connection, shown.actionId),
+                (stopped): Reviewed =>
+                  stopped ? { kind: 'skipped', reason: 'emergency_stop' } : answered,
+              )
+            : Effect.succeed(answered),
+        ),
         Effect.catchIf(
           (cause): cause is InvocationOutcomeUnknown => cause instanceof InvocationOutcomeUnknown,
           (unknown) =>

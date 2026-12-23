@@ -3,6 +3,7 @@ import { PassThrough, Writable } from 'node:stream';
 import { ClientProtocolError } from '@stendar/client-protocol';
 import { Command } from 'commander';
 import { describe, expect, it, vi } from 'vitest';
+import { actionReadContract } from '@stendar/control/actions/operations';
 import { canonicalJsonBytes } from '@stendar/control/contracts';
 import {
   decisionMaterialDigest,
@@ -265,10 +266,18 @@ const run = async (
   return { stdout: stdout.value(), stderr: stderr.value(), connects, ...outcome };
 };
 
+const readAction = actionReadContract.operationId;
+
+const stoppedAction = {
+  kind: 'visible',
+  action: { state: 'cancelled', terminalCause: 'emergency_stop' },
+};
+
 const decisionWorld = (
   pages: Readonly<Record<string, unknown>> | ((cursor: string, listCall: number) => unknown),
   beginResult: unknown = begun,
   approved: unknown = decided('approved_once'),
+  stored: unknown = { kind: 'unknown' },
 ) => {
   let listCalls = 0;
   const calls: { readonly operationId: string; readonly input: unknown }[] = [];
@@ -281,6 +290,10 @@ const decisionWorld = (
     }
     if (operationId === 'authority.proposal-decision.begin') return beginResult;
     if (operationId === 'authority.proposal-decision.approve') return approved;
+    if (operationId === readAction) {
+      if (stored instanceof Error) throw stored;
+      return stored;
+    }
     if (operationId === 'authority.proposal-decision.decline') {
       return decided((input as { readonly outcome: string }).outcome);
     }
@@ -301,7 +314,7 @@ const decisionCall = (world: ReturnType<typeof decisionWorld>) =>
 const decideInput = (world: ReturnType<typeof decisionWorld>) => decisionCall(world)?.input;
 
 const heldAction =
-  'An emergency stop holds this action, so it never starts, even after someone lifts the stop. Propose it again after that if you still want it.';
+  'Because of an emergency stop, this action never starts, even after someone lifts the stop. Propose it again after that if you still want it.';
 
 const reviewIds = [
   `act_${'1'.repeat(32)}`,
@@ -317,7 +330,12 @@ const listedFor = (ids: readonly string[], nextCursor: string | null) => ({
 
 const reviewWorld = (
   newestFirst: readonly string[],
-  answers: Readonly<Record<string, { readonly begin?: unknown; readonly approve?: unknown }>> = {},
+  answers: Readonly<
+    Record<
+      string,
+      { readonly begin?: unknown; readonly approve?: unknown; readonly stored?: unknown }
+    >
+  > = {},
   pages: Readonly<Record<string, unknown>> | ((cursor: string, listCall: number) => unknown) = {
     first: listedFor(newestFirst, null),
   },
@@ -354,6 +372,7 @@ const reviewWorld = (
         }
       );
     }
+    if (operationId === readAction) return answers[id]?.stored ?? { kind: 'unknown' };
     const outcome =
       operationId === 'authority.proposal-decision.approve' ? 'approved_once' : fields.outcome;
     if (
@@ -654,6 +673,7 @@ describe('curated proposals commands', () => {
     expect(world.calls.map((call) => call.operationId)).toEqual([
       'authority.proposal-assignments.list',
       'authority.proposal-assignments.list',
+      readAction,
     ]);
     expect(world.proofs).toEqual([]);
   });
@@ -768,6 +788,45 @@ describe('curated proposals commands', () => {
     expect(result.stderr.endsWith(`${heldAction}\n`)).toBe(true);
   });
 
+  const ended = { kind: 'action_stale', actionId, version: 4, state: 'cancelled' };
+
+  it.each([
+    ['is no longer listed', [], begun, ended, { kind: 'unknown', actionId }],
+    ['ended before its challenge began', [actionId], ended, ended, ended],
+    ['ended before its approval arrived', [actionId], begun, ended, ended],
+  ])(
+    'decide says that an emergency stop is the reason when the action it cancelled %s',
+    async (_case, waiting, beginResult, approveResult, printed) => {
+      const world = decisionWorld(
+        { first: listed(waiting, null) },
+        beginResult,
+        approveResult,
+        stoppedAction,
+      );
+
+      const result = await run(['proposals', 'decide', actionId, '--approve'], world.client, {
+        answer: 'yes',
+      });
+
+      expect(result.exitCode).toBe(2);
+      expect(JSON.parse(result.stdout)).toEqual(failureEnvelope(printed));
+      expect(result.stderr.endsWith(`${heldAction}\n`)).toBe(true);
+    },
+  );
+
+  it.each([
+    ['ended for another reason', { kind: 'visible', action: { terminalCause: 'plan_expired' } }],
+    ['cannot be read', new Error('the daemon did not answer')],
+  ])('decide keeps its answer and names no stop when the action %s', async (_case, stored) => {
+    const world = decisionWorld({ first: listed([], null) }, begun, ended, stored);
+
+    const result = await run(['proposals', 'decide', actionId, '--reject'], world.client);
+
+    expect(result.exitCode).toBe(2);
+    expect(JSON.parse(result.stdout)).toEqual(failureEnvelope({ kind: 'unknown', actionId }));
+    expect(result.stderr).not.toContain('emergency stop');
+  });
+
   it('decide prints a stale begin result and exits two without signing or deciding', async () => {
     const stale = { kind: 'action_stale', actionId, version: 4, state: 'cancelled' };
     const world = decisionWorld({ first: listed([actionId], null) }, stale);
@@ -779,6 +838,7 @@ describe('curated proposals commands', () => {
     expect(world.calls.map((call) => call.operationId)).toEqual([
       'authority.proposal-assignments.list',
       'authority.proposal-decision.begin',
+      readAction,
     ]);
     expect(world.signatures).toEqual([]);
   });
@@ -1261,6 +1321,7 @@ describe('curated proposals commands', () => {
     expect(operations(world)).toEqual([
       list,
       list,
+      `${readAction} ${reviewIds[0]}`,
       list,
       begin(reviewIds[1]),
       approve(reviewIds[1]),
@@ -1282,7 +1343,7 @@ describe('curated proposals commands', () => {
     const result = await run(['proposals', 'review'], world.client, { answer: 'yes' });
 
     expect(result.exitCode).toBe(0);
-    expect(operations(world)).toEqual([list, list]);
+    expect(operations(world)).toEqual([list, list, `${readAction} ${reviewIds[0]}`]);
     expect(JSON.parse(result.stdout)).toMatchObject({
       skipped: [{ actionId: reviewIds[0], reason: 'changed' }],
     });
@@ -1330,10 +1391,19 @@ describe('curated proposals commands', () => {
       { kind: 'emergency_stop', restrictionId: `emr_${'5'.repeat(32)}`, scopeKey: 'global' },
       'emergency_stop',
     ],
+    [
+      'an emergency stop cancelled it before its approval arrived',
+      'approve',
+      { kind: 'action_stale', actionId: reviewIds[1], version: 9, state: 'cancelled' },
+      'emergency_stop',
+      stoppedAction,
+    ],
   ] as const)(
     'review skips a proposal when %s, says so, and still decides the next one',
-    async (_case, step, answer, reason) => {
-      const world = reviewWorld([...reviewIds].reverse(), { [reviewIds[1]]: { [step]: answer } });
+    async (_case, step, answer, reason, stored?: unknown) => {
+      const world = reviewWorld([...reviewIds].reverse(), {
+        [reviewIds[1]]: { [step]: answer, stored },
+      });
 
       const result = await run(['proposals', 'review'], world.client, { answer: 'yes' });
 
@@ -1342,7 +1412,7 @@ describe('curated proposals commands', () => {
         {
           changed: `Skipped ${reviewIds[1]}: it changed or ended after its terms were shown. Nothing was decided.\n`,
           expired: `Skipped ${reviewIds[1]}: its decision challenge expired before the decision arrived. Nothing was decided.\n`,
-          emergency_stop: `${reviewIds[1]} was not approved. ${heldAction}\n`,
+          emergency_stop: `Nothing was decided for ${reviewIds[1]}. ${heldAction}\n`,
         }[reason],
       );
       expect(JSON.parse(result.stdout)).toMatchObject({

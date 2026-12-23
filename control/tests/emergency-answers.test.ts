@@ -31,7 +31,7 @@ it('claims only what was true when the answer was made', () => {
     many: `${inForce} This request cancelled 3 waiting actions.`,
     one: `${inForce} This request cancelled 1 waiting action.`,
     none: `${inForce} This request cancelled no waiting action.`,
-    unsure: `${inForce} Some of those actions may still be listed as waiting.`,
+    unsure: `${inForce} Some of that work may still be listed as waiting.`,
     repeated: `${inForce} Sending the same request again changed nothing.`,
     connector:
       'Stendar recorded the stop of scope connector:venue-a. Nothing it covers can start until someone lifts it, and what already waited there never starts, even after that. This request cancelled no waiting action.',
@@ -42,6 +42,6 @@ it('claims only what was true when the answer was made', () => {
       'Stendar recorded the stop of everything, but cannot confirm that it is still in force.',
     reused:
       'The key of this request already belongs to a stop of another scope. Nothing new was stopped.',
-    held: 'An emergency stop holds this action, so it never starts, even after someone lifts the stop. Propose it again after that if you still want it.',
+    held: 'Because of an emergency stop, this action never starts, even after someone lifts the stop. Propose it again after that if you still want it.',
   });
 });

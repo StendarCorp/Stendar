@@ -217,6 +217,9 @@ const answerOnContext = (
     now,
   });
   const observed = observe(context, { dependencies, answerer, actionId: request.actionId });
+  if (observed.kind === 'not_asking' && observed.action.record.terminalCause === 'emergency_stop') {
+    return { kind: 'emergency_stop', action: observed.action };
+  }
   if (observed.kind !== 'asking') return observed;
   const proposal: AwaitingProposalDecision = observed;
   const { action, assignment } = proposal;

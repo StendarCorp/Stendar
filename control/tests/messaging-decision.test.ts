@@ -121,7 +121,13 @@ import {
   type FinancialHarness,
   seedAgentInWorkspace,
 } from './support/coordination-financial-harness.js';
-import { resume, selfScope } from './support/emergency-stop-fixtures.js';
+import {
+  agent as stoppingAgent,
+  resume,
+  selfScope,
+  stop,
+  stopInput,
+} from './support/emergency-stop-fixtures.js';
 import { commitEnrolledPassphrase } from './support/enrolled-passphrase.js';
 import { matching } from '../../tests/matchers.js';
 
@@ -1658,6 +1664,35 @@ describe('messaging channel decisions', () => {
 
       expect(result.stopped).toEqual({ kind: 'emergency_stop' });
       expect(result.action.record.state).toBe('awaiting_approval');
+    },
+  );
+
+  it.each([
+    ['an Approve tap while the stop is in force', 'approve', false],
+    ['an Approve tap after the stop is lifted', 'approve', true],
+    ['a Reject tap', 'reject', false],
+  ] as const)(
+    'names the stop that cancelled the action to %s',
+    async (_tap, outcome, isResumed) => {
+      const result = await withHarness(async (harness) => {
+        await enableApprovals(harness);
+        const action = await harness.propose('stopped');
+        const delivered = await deliverOnce(harness);
+        await seedAgentInWorkspace(harness.financial, 'agent-1', 'default');
+        const scope = selfScope('agent-1');
+        await stop(harness.financial, stopInput(stoppingAgent, scope, 'self-stop-1'));
+        if (isResumed) await resume(harness.financial, scope, 'lift');
+        return {
+          answered: await tap(harness, {
+            reference: referenceOf(sentFor(delivered, action), outcome),
+            messageId: sentFor(delivered, action).messageId,
+          }),
+          action: await actionOf(harness, action),
+        };
+      });
+
+      expect(result.answered).toEqual({ kind: 'emergency_stop' });
+      expect(result.action.record.state).toBe('cancelled');
     },
   );
 

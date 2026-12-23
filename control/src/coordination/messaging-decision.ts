@@ -181,6 +181,7 @@ export const decideMessagingTap = (
       return decidedNothing('already_decided');
     }
     const cause = action.record.terminalCause;
+    if (cause === 'emergency_stop') return decidedNothing('emergency_stop');
     return decidedNothing(
       cause === 'plan_expired' || cause === 'approval_expired'
         ? 'approval_expired'
