@@ -103,7 +103,6 @@ const workflowStep = Schema.Struct({
   env: Schema.optionalKey(mapping),
   with: Schema.optionalKey(mapping),
   'timeout-minutes': Schema.optionalKey(minutes),
-  'working-directory': Schema.optionalKey(Schema.String),
 });
 const optionalWorkflowSteps = Schema.optionalKey(Schema.Array(workflowStep));
 const workflowJobs = Schema.Record(
@@ -239,20 +238,26 @@ interface RootTestFile {
   readonly unread: readonly string[];
 }
 
+const declaredLongest = (file: string, floors: readonly number[] = []): RootTestFile => {
+  const { milliseconds, unread } = declaredTestTimeouts(
+    file,
+    readFileSync(join(root, file), 'utf8'),
+  );
+  return { file, longestMilliseconds: Math.max(0, ...floors, ...milliseconds), unread };
+};
+
 const rootTestFiles = async (): Promise<RootTestFile[]> => {
   const { specs } = await discoverRun(root, '.', rootTestConfig);
-  return specs.map(({ file, testTimeout, hookTimeout }) => {
-    const { milliseconds, unread } = declaredTestTimeouts(
-      file,
-      readFileSync(join(root, file), 'utf8'),
-    );
-    return {
-      file,
-      longestMilliseconds: Math.max(testTimeout, hookTimeout, ...milliseconds),
-      unread,
-    };
-  });
+  return specs.map(({ file, testTimeout, hookTimeout }) =>
+    declaredLongest(file, [testTimeout, hookTimeout]),
+  );
 };
+
+const rootTestHelpers = (): RootTestFile[] =>
+  execFileSync('git', ['ls-files', '-z', 'tests', 'scripts'], { cwd: root, encoding: 'utf8' })
+    .split('\0')
+    .filter((file) => /(?<!\.test)\.[cm]?tsx?$/u.test(file))
+    .map((file) => declaredLongest(file));
 
 const readWorkflowScripts = workflowScriptReader(root);
 const scriptsReadPerCommand: ReadonlySet<string> = new Set(['scripts/ci/select-scope.ts']);
@@ -282,6 +287,37 @@ const namesRootTests = (text: string): boolean =>
 
 const mentionsRootTests = (text: string): boolean =>
   /\bvitest\b/u.test(text) || namesRootTests(text);
+
+const rootTestsNamedIn = (value: unknown): string[] => {
+  if (typeof value === 'string') return mentionsRootTests(value) ? [value] : [];
+  return typeof value === 'object' && value !== null
+    ? Object.values(value).flatMap(rootTestsNamedIn)
+    : [];
+};
+
+const withoutKeys = (value: unknown, keys: readonly string[]): unknown =>
+  isRecord(value)
+    ? Object.fromEntries(Object.entries(value).filter(([key]) => !keys.includes(key)))
+    : value;
+
+const rootTestsNamedOutsideRun = (content: string): string[] => {
+  const { env, jobs } = readYaml(
+    content,
+    Schema.Struct({
+      env: Schema.optionalKey(Schema.Unknown),
+      jobs: Schema.Record(Schema.String, mapping),
+    }),
+  );
+  return rootTestsNamedIn([
+    env,
+    ...Object.values(jobs).flatMap((job) => [
+      withoutKeys(job, ['name', 'steps']),
+      ...(Array.isArray(job.steps) ? job.steps : []).map((step: unknown) =>
+        withoutKeys(step, ['name', 'run']),
+      ),
+    ]),
+  ]);
+};
 
 interface RootTestRun {
   readonly files: readonly RootTestFile[];
@@ -347,10 +383,14 @@ const rootTestRuns = (
 const rootTestStepsWithoutFittingLimit = (
   contents: ReadonlyMap<string, string>,
   files: readonly RootTestFile[],
+  helpers: readonly RootTestFile[],
 ): string[] =>
   [...contents].flatMap(([path, content]) => {
     const jobs = parseWorkflowJobs(content);
-    return readCiWorkflow(path, content).jobs.flatMap(({ id, steps }) =>
+    const outside = rootTestsNamedOutsideRun(content).map(
+      (text) => `${path} names the root tests outside a run command: ${text}`,
+    );
+    const steps = readCiWorkflow(path, content).jobs.flatMap(({ id, steps }) =>
       steps.flatMap(({ name, run, uses, workingDirectory }, index) => {
         const where = `${path} ${id}: ${name ?? run ?? uses ?? String(index)}`;
         if (uses?.startsWith('.') === true) return [`${where} runs a local action no check reads`];
@@ -372,7 +412,7 @@ const rootTestStepsWithoutFittingLimit = (
             ...held,
             `${where} runs root tests without its own timeout-minutes in a job that has one`,
           ];
-        const running = [...new Set(runs.flatMap((found) => found.files))];
+        const running = [...new Set(runs.flatMap((found) => found.files)), ...helpers];
         const unread = running.flatMap(({ file, unread: expressions }) =>
           expressions.map(
             (expression) => `${file} declares a timeout no check can read: ${expression}`,
@@ -400,6 +440,7 @@ const rootTestStepsWithoutFittingLimit = (
         ];
       }),
     );
+    return [...outside, ...steps];
   });
 
 const installedRunOrder = (steps: readonly WorkflowStep[]) => ({
@@ -1691,12 +1732,18 @@ describe('workflow security and required CI contracts', () => {
     const contracts = 'node scripts/ci/select-scope.ts --root-tests 1/3';
     const oneFile = `corepack pnpm exec vitest run --config ${rootTestConfig} tests/integration/docs-telemetry.test.ts`;
     const slowest = 'tests/integration/squashed-tree.test.ts';
+    const helpers = rootTestHelpers();
     let files: RootTestFile[];
     beforeAll(async () => {
       files = await rootTestFiles();
     });
 
-    const issuesOf = (step: Readonly<Record<string, unknown>>, job = {}, workflow = {}) =>
+    const issuesOf = (
+      step: Readonly<Record<string, unknown>>,
+      job = {},
+      workflow = {},
+      shared = helpers,
+    ) =>
       rootTestStepsWithoutFittingLimit(
         new Map([
           [
@@ -1710,6 +1757,7 @@ describe('workflow security and required CI contracts', () => {
           ],
         ]),
         files,
+        shared,
       );
     const limited = (run: string, step?: number, job = 30) =>
       issuesOf(
@@ -1718,7 +1766,7 @@ describe('workflow security and required CI contracts', () => {
       );
 
     it('end before their job does, after the longest time a test in them may take, and pass on the name of a stalled file at once', () => {
-      expect(rootTestStepsWithoutFittingLimit(workflows(), files)).toEqual([]);
+      expect(rootTestStepsWithoutFittingLimit(workflows(), files, helpers)).toEqual([]);
     });
 
     it('need a limit that fits the files they run', () => {
@@ -1807,6 +1855,40 @@ describe('workflow security and required CI contracts', () => {
       expect(issuesOf({ run, 'working-directory': 'tests/integration' })).toEqual(missing);
       expect(issuesOf({ run }, inIntegration)).toEqual(missing);
       expect(issuesOf({ run }, {}, inIntegration)).toEqual(missing);
+    });
+
+    it('count what a shared helper declares for the tests that use it', () => {
+      const step = { run: oneFile, 'timeout-minutes': 5 };
+      const helper = (longestMilliseconds: number, unread: readonly string[] = []) =>
+        issuesOf(step, {}, {}, [{ file: 'tests/helper.ts', longestMilliseconds, unread }]);
+      expect(helper(299_999)).toEqual([]);
+      expect(helper(300_000)).toEqual([
+        'ci.yml tests: Test ends after 5 minutes, but tests/helper.ts may take 5',
+      ]);
+      expect(helper(0, ['minutes(2)'])).toEqual([
+        'tests/helper.ts declares a timeout no check can read: minutes(2)',
+      ]);
+    });
+
+    it.each([
+      [{ uses: 'owner/retry@v1', with: { command: 'pnpm test:security' } }, {}, {}],
+      [{ uses: 'owner/display@v1', with: { run: 'pnpm test:security' } }, {}, {}],
+      [{ run: '$COMMAND', env: { COMMAND: 'pnpm test:security' } }, {}, {}],
+      [{ run: '$COMMAND' }, { env: { COMMAND: 'pnpm test:security' } }, {}],
+      [{ run: '$COMMAND' }, {}, { env: { COMMAND: 'pnpm test:security' } }],
+    ])('are refused when they are named outside a run command, as in %j', (step, job, workflow) => {
+      expect(issuesOf(step, job, workflow)).toEqual([
+        'ci.yml names the root tests outside a run command: pnpm test:security',
+      ]);
+    });
+
+    it('are refused when a matrix names their command', () => {
+      expect(
+        issuesOf(
+          { run: '${{ matrix.command }}' },
+          { strategy: { matrix: { command: ['test:security'] } } },
+        ),
+      ).toEqual(['ci.yml names the root tests outside a run command: test:security']);
     });
 
     it('may not hide in a local action', () => {
