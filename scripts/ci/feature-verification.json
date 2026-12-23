@@ -8,6 +8,7 @@
     "http": "ai/mcp/src/programs/streamable-http.ts",
     "stdio": "ai/mcp/src/programs/stdio.ts"
   },
+  "watchedButUnused": ["CLI command call alias"],
   "interfaceSurfaces": [
     {
       "kind": "CLI command",

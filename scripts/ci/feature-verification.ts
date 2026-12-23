@@ -17,6 +17,7 @@ const policySchema = Schema.Struct({
   excludedRoots: Schema.Array(Schema.String),
   excludedSegments: Schema.Array(Schema.String),
   launcherPaths: Schema.Struct({ http: Schema.String, stdio: Schema.String }),
+  watchedButUnused: Schema.Array(Schema.String),
   interfaceSurfaces: Schema.Array(
     Schema.Struct({
       kind: Schema.String,
@@ -481,13 +482,25 @@ function registeredScenarios(revision: Revision): ReadonlyMap<string, string> {
   return included;
 }
 
-const ruleTitle = (kind: string, rule: DeclarationRule): string =>
-  `${kind} ${rule.kind} ${[
-    ...('names' in rule ? rule.names : []),
-    ...('suffixes' in rule ? rule.suffixes.map((suffix) => `*${suffix}`) : []),
-  ].join(', ')}`;
+const rulesByName = (rule: DeclarationRule): readonly (readonly [string, DeclarationRule])[] => {
+  switch (rule.kind) {
+    case 'call':
+      return rule.names.map((name) => [name, { ...rule, names: [name] }]);
+    case 'constant':
+      return rule.suffixes.map((suffix) => [`*${suffix}`, { ...rule, suffixes: [suffix] }]);
+    case 'property':
+      return [
+        ...rule.names.map((name) => [name, { ...rule, names: [name], suffixes: [] }] as const),
+        ...rule.suffixes.map(
+          (suffix) => [`*${suffix}`, { ...rule, names: [], suffixes: [suffix] }] as const,
+        ),
+      ];
+  }
+};
 
-export function declarationsByRule(repo: string): ReadonlyMap<string, readonly string[]> {
+export const watchedButUnused: ReadonlySet<string> = new Set(policy.watchedButUnused);
+
+export function watchedDeclarations(repo: string): ReadonlyMap<string, readonly string[]> {
   const worktree: Revision = {
     commit: 'worktree',
     reader: {
@@ -500,18 +513,26 @@ export function declarationsByRule(repo: string): ReadonlyMap<string, readonly s
   const modules = modulesAt(worktree) ?? [];
   const found = new Map<string, readonly string[]>();
   for (const { kind, moduleIds, declarations } of policy.interfaceSurfaces) {
-    const roots = modules
-      .filter(({ id }) => moduleIds.includes(id))
-      .flatMap((module) => module.roots);
-    const sources = git(repo, 'ls-files', '-z', '--', ...roots)
-      .split('\0')
-      .filter((path) => path !== '' && isProductSource(path))
-      .flatMap((path) => parseScript(path, readAt(worktree, path) ?? '') ?? []);
-    for (const rule of declarations) {
+    const sourcesByModule = moduleIds.map((moduleId) => {
+      const roots = modules.filter(({ id }) => id === moduleId).flatMap((module) => module.roots);
+      const paths =
+        roots.length === 0 ? [] : git(repo, 'ls-files', '-z', '--', ...roots).split('\0');
+      const sources = paths
+        .filter((path) => path !== '' && isProductSource(path))
+        .flatMap((path) => parseScript(path, readAt(worktree, path) ?? '') ?? []);
       found.set(
-        ruleTitle(kind, rule),
-        sources.flatMap((source) => declarationsIn(source, [rule])),
+        `${kind} in ${moduleId}`,
+        sources.flatMap((source) => declarationsIn(source, declarations)),
       );
+      return sources;
+    });
+    for (const rule of declarations) {
+      for (const [name, only] of rulesByName(rule)) {
+        found.set(
+          `${kind} ${rule.kind} ${name}`,
+          sourcesByModule.flat().flatMap((source) => declarationsIn(source, [only])),
+        );
+      }
     }
   }
   for (const [launcher, path] of Object.entries(policy.launcherPaths)) {
@@ -521,6 +542,7 @@ export function declarationsByRule(repo: string): ReadonlyMap<string, readonly s
       source === undefined ? [] : launcherFlags(path, source),
     );
   }
+  found.set('operation contracts', [...operationsOf(modules).keys()]);
   found.set('registered runtime scenarios', [...registeredScenarios(worktree).keys()]);
   return found;
 }

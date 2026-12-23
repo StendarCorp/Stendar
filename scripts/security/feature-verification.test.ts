@@ -5,9 +5,10 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
-  declarationsByRule,
   featureChanges,
   runFeatureVerificationCheck,
+  watchedButUnused,
+  watchedDeclarations,
 } from '../ci/feature-verification.ts';
 
 import { matching } from '../../tests/matchers.js';
@@ -110,12 +111,15 @@ function repository(
   return { cwd, base, write, commit, check };
 }
 
-it.each([...declarationsByRule(process.cwd())])(
-  'finds what it looks for in the real code: %s',
-  (_rule, found) => {
-    expect(found).not.toEqual([]);
-  },
-);
+const watched = watchedDeclarations(process.cwd());
+
+it.each([...watched])('finds what it looks for in the real code: %s', (name, found) => {
+  expect(found.length > 0).toBe(!watchedButUnused.has(name));
+});
+
+it('names only declarations it watches as unused', () => {
+  expect([...watched.keys()]).toEqual(matching.arrayContaining([...watchedButUnused]));
+});
 
 describe('feature changes the runtime verifier must cover', () => {
   it('fails a new CLI command that adds no executable scenario change', () => {

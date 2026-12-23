@@ -1,4 +1,7 @@
-import { assert, describe, expect, it } from 'vitest';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { assert, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { matching } from '../../../tests/matchers.js';
 import { diagnosticQueue, writeDiagnosticLine, type DiagnosticWriter } from '../src/logger-node.js';
 
 describe('diagnostic stderr delivery', () => {
@@ -385,4 +388,59 @@ describe('diagnostic lines written while a server answers', () => {
 
     expect(sink).toMatchObject({ output: 'first\nsecond\n', waits: 0 });
   });
+});
+
+const loggerUrl = new URL('../src/logger-node.ts', import.meta.url).href;
+
+describe('stderr as a pipe that fills', () => {
+  it('writes the queued lines while the program runs once somebody reads them', async () => {
+    const lines = Array.from({ length: 900 }, (_, line) => String(line).padEnd(1_000, '.'));
+    const child = spawn(
+      process.execPath,
+      [
+        '--experimental-strip-types',
+        '--disable-warning=ExperimentalWarning',
+        '--input-type=module',
+        '--eval',
+        `import fs from 'node:fs';
+         import { syncBuiltinESMExports } from 'node:module';
+         const { writeSync } = fs;
+         fs.writeSync = (...args) => {
+           try {
+             return writeSync(...args);
+           } catch (error) {
+             process.stdout.write(error.code + '\\n');
+             throw error;
+           }
+         };
+         syncBuiltinESMExports();
+         const { queuedStderr } = await import(${JSON.stringify(loggerUrl)});
+         const write = queuedStderr(() => {});
+         for (let line = 0; line < ${String(lines.length)}; line += 1) {
+           write(String(line).padEnd(1_000, '.'));
+         }
+         process.stdin.resume();`,
+      ],
+      { stdio: ['pipe', 'pipe', 'pipe'] },
+    );
+    onTestFinished(() => {
+      child.kill('SIGKILL');
+    });
+    const refusal: readonly unknown[] = await once(child.stdout.setEncoding('utf8'), 'data');
+    expect(refusal).toEqual([matching.stringMatching(/^EAGAIN\n/u)]);
+
+    let output = '';
+    child.stderr.setEncoding('utf8').on('data', (chunk: string) => {
+      output += chunk;
+    });
+    await vi.waitFor(
+      () => {
+        expect(output.split('\n')).toHaveLength(lines.length + 1);
+      },
+      { timeout: 10_000 },
+    );
+
+    expect(output).toBe(`${lines.join('\n')}\n`);
+    expect(child.exitCode).toBeNull();
+  }, 30_000);
 });

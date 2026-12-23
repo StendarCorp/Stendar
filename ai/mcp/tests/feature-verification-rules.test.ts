@@ -1,13 +1,13 @@
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { expect, it } from 'vitest';
-import { declarationsByRule } from '../../../scripts/ci/feature-verification.ts';
+import { watchedDeclarations } from '../../../scripts/ci/feature-verification.ts';
 import { isolatedChildEnvironment } from '../../../tests/isolated-home.js';
 import { matching } from '../../../tests/matchers.js';
 import { toolListing } from '../src/server.js';
 
 const builtHttpEntry = fileURLToPath(new URL('../dist/bin/streamable-http.js', import.meta.url));
-const found = declarationsByRule(fileURLToPath(new URL('../../..', import.meta.url)));
+const found = watchedDeclarations(fileURLToPath(new URL('../../..', import.meta.url)));
 const declarations = (rule: string) => found.get(rule) ?? [];
 
 const toolConstants = new Map(
@@ -18,7 +18,7 @@ const toolConstants = new Map(
 );
 
 it('sees the declaration of every tool that the server lists, and of no other', () => {
-  const declared = declarations('MCP tool call registerTool, defineTool').flatMap((text) => {
+  const declared = declarations('MCP tool call defineTool').flatMap((text) => {
     const constant = /^defineTool\((\w+)\)$/u.exec(text)?.[1];
     return constant === undefined ? [] : [toolConstants.get(constant)];
   });
