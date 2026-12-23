@@ -73,13 +73,26 @@ describe('agent instruction wording check', () => {
     const repo = repository(['cursor']);
     repo.write('AGENTS.md', 'Read the linked notes.\n');
     repo.write('notes/outside.md', 'Run it in Cursor.\n');
+    mkdirSync(join(repo.root, '.claude/agents'), { recursive: true });
+    symlinkSync('../../notes/outside.md', join(repo.root, '.claude/agents/linked.md'));
+    repo.track();
+
+    expect(findForbiddenInstructionNames(repo.root)).toEqual([
+      { file: '.claude/agents/linked.md', name: 'cursor' },
+    ]);
+  });
+
+  it('refuses a link among the vendored files instead of reading what it points at', () => {
+    const repo = repository(['cursor']);
+    repo.write('AGENTS.md', 'Read the linked notes.\n');
+    repo.write('notes/outside.md', 'Run it in Cursor.\n');
     mkdirSync(join(repo.root, '.agents/docs'), { recursive: true });
     symlinkSync('../../notes/outside.md', join(repo.root, '.agents/docs/linked.md'));
     repo.track();
 
-    expect(findForbiddenInstructionNames(repo.root)).toEqual([
-      { file: '.agents/docs/linked.md', name: 'cursor' },
-    ]);
+    expect(() => findForbiddenInstructionNames(repo.root)).toThrow(
+      'these are links or something else: .agents/docs/linked.md.',
+    );
   });
 
   it('refuses to pass when git lists no tracked AGENTS.md', () => {

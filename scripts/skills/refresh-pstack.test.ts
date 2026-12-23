@@ -30,6 +30,7 @@ import {
   namesIn,
   readManifest,
   refreshPstack,
+  type PstackManifest,
 } from './refresh-pstack.ts';
 
 const scratch: string[] = [];
@@ -75,6 +76,26 @@ function commitUpstream(root: string, path: string, content: string): string {
   git(root, 'add', '.');
   git(root, 'commit', '--quiet', '-m', `change ${path}`);
   return git(root, 'rev-parse', 'HEAD');
+}
+
+type Written<Field> = Field extends string
+  ? string
+  : Field extends readonly (infer Item)[]
+    ? Written<Item>[]
+    : { [Name in keyof Field]-?: Written<NonNullable<Field[Name]>> };
+
+function manifestText(fields: Partial<Written<PstackManifest>> = {}): string {
+  return JSON.stringify({
+    repository: 'https://example.invalid/pstack.git',
+    ref: 'main',
+    subdirectory: 'pstack',
+    commit: '0'.repeat(40),
+    version: '0.0.0',
+    files: [],
+    exclude: [],
+    skills: ['alpha'],
+    ...fields,
+  });
 }
 
 function repository(
@@ -310,34 +331,95 @@ describe('pstack vendoring', () => {
     expect(() => refreshPstack(root, { ref: '1'.repeat(40) })).toThrow(/rev-parse/);
   });
 
-  it.each(['files', 'skills', 'exclude'])(
-    'refuses every manifest path under %s that does not stay inside its folder',
-    (list) => {
-      const root = repository(upstream('1.2.3', '# Alpha\n'));
-      const manifest = readManifest(root);
-      for (const path of [
-        '',
-        '.',
-        '..',
-        '/',
-        '/alpha',
-        '//alpha',
-        '../alpha',
-        '../../alpha',
-        './alpha',
-        'alpha/',
-        'alpha//beta',
-        'alpha/.',
-        'alpha/..',
-        'alpha/../..',
-        'alpha/../beta',
-        'alpha/../../beta',
-      ]) {
-        write(root, '.agents/pstack.json', JSON.stringify({ ...manifest, [list]: [path] }));
-        expect(() => readManifest(root), path).toThrow('not plain paths inside their folder');
+  it('refuses a path that leaves its folder in every manifest list except the two that hold words', () => {
+    const root = directory();
+    const complete: Written<PstackManifest> = {
+      repository: 'https://example.invalid/pstack.git',
+      ref: 'main',
+      subdirectory: 'pstack',
+      commit: '0'.repeat(40),
+      version: '0.0.0',
+      files: ['LICENSE'],
+      exclude: ['skills/alpha/test'],
+      skills: ['alpha'],
+      forbiddenNames: ['cursor'],
+      forbiddenText: [{ paths: ['skills/alpha'], phrases: ['draft PR'] }],
+      unvendored: ['beta'],
+    };
+    const lists = (value: unknown, place: readonly string[] = []): string[][] => {
+      if (Array.isArray(value) && value.every((item) => typeof item === 'string'))
+        return [[...place]];
+      return typeof value === 'object' && value !== null
+        ? Object.entries(value).flatMap(([name, field]) => lists(field, [...place, name]))
+        : [];
+    };
+    const answer = (place: readonly string[], value: unknown): string => {
+      const changed: unknown = structuredClone(complete);
+      const parent = place.slice(0, -1).reduce<unknown>(fieldOf, changed);
+      if (typeof parent !== 'object' || parent === null) throw new Error('no such place');
+      Reflect.set(parent, place.at(-1) ?? '', value);
+      write(root, '.agents/pstack.json', JSON.stringify(changed));
+      try {
+        readManifest(root);
+        return 'accepted';
+      } catch (error) {
+        return String(error);
       }
-    },
-  );
+    };
+    write(root, '.agents/pstack.json', JSON.stringify(complete));
+    expect(readManifest(root)).toEqual(complete);
+
+    for (const path of [
+      '',
+      '.',
+      '..',
+      '/',
+      '/alpha',
+      '//alpha',
+      '../alpha',
+      '../../alpha',
+      './alpha',
+      'alpha/',
+      'alpha//beta',
+      'alpha/.',
+      'alpha/..',
+      'alpha/../..',
+      'alpha/../beta',
+      'alpha/../../beta',
+    ]) {
+      const refused = 'needs a plain path inside its folder at pstack.';
+      const answers = lists(complete).map((place) => ({
+        list: place.join('.'),
+        answer: answer(place, [path]),
+      }));
+
+      expect(answer(['subdirectory'], path), path).toContain(refused);
+      expect(
+        answers.filter((given) => !given.answer.includes(refused)),
+        path,
+      ).toEqual([
+        { list: 'forbiddenNames', answer: 'accepted' },
+        { list: 'forbiddenText.0.phrases', answer: 'accepted' },
+      ]);
+    }
+  });
+
+  it('refuses a manifest field that it does not know', () => {
+    const root = directory();
+    for (const [content, name] of [
+      [manifestText().replace('{', '{"folders":["../outside"],'), 'folders'],
+      [
+        manifestText({ forbiddenText: [{ paths: ['skills/alpha'], phrases: [] }] }).replace(
+          '"phrases"',
+          '"roots":["../outside"],"phrases"',
+        ),
+        'roots',
+      ],
+    ] as const) {
+      write(root, '.agents/pstack.json', content);
+      expect(() => readManifest(root)).toThrow(`that the refresh does not know: ${name}.`);
+    }
+  });
 
   it('refuses a patch that names a file outside the vendored paths, in any form, before it changes anything', () => {
     const source = upstream('1.2.3', '# Alpha\n');
@@ -489,12 +571,12 @@ describe('pstack vendoring', () => {
     write(
       root,
       '.agents/pstack.json',
-      `${JSON.stringify({
+      manifestText({
         forbiddenText: [
           { paths: ['skills/alpha'], phrases: ['Indent with tabs.'] },
           { paths: ['skills/beta'], phrases: ['Use semicolons.'] },
         ],
-      })}\n`,
+      }),
     );
     write(root, '.agents/skills/alpha/SKILL.md', 'Indent with tabs.\nUse semicolons.\n');
     write(root, '.agents/skills/beta/SKILL.md', 'Indent with tabs.\nUse semicolons.\n');
@@ -512,7 +594,7 @@ describe('pstack vendoring', () => {
     write(
       root,
       '.agents/pstack.json',
-      `${JSON.stringify({ forbiddenText: [{ paths: ['skills/alpha'], phrases: ['draft PR'] }] })}\n`,
+      manifestText({ forbiddenText: [{ paths: ['skills/alpha'], phrases: ['draft PR'] }] }),
     );
     write(root, '.agents/skills/alpha/SKILL.md', 'Open a Draft pr first.\n');
     write(root, '.agents/skills/alpha/notes.md', 'Write a draft proposal.\n');
@@ -524,22 +606,56 @@ describe('pstack vendoring', () => {
     ]);
   });
 
+  it('refuses a wording path that holds no file', () => {
+    const root = directory();
+    write(root, '.agents/skills/alpha/SKILL.md', 'Use semicolons.\n');
+    for (const path of ['skills/alhpa', 'skills/alpha/SKILL', 'skills/alph']) {
+      write(
+        root,
+        '.agents/pstack.json',
+        manifestText({ forbiddenText: [{ paths: [path], phrases: ['Use semicolons.'] }] }),
+      );
+      expect(() => findForbiddenText(root)).toThrow(
+        `forbids text under .agents/${path}, which holds no file.`,
+      );
+    }
+  });
+
+  it('refuses a link in the vendored files by name, without reading what it points at', () => {
+    const outside = directory();
+    write(outside, 'folder/SKILL.md', 'Cursor. Use semicolons.\n');
+    symlinkSync(outside, join(outside, 'folder/again'));
+    for (const target of [join(outside, 'folder'), join(outside, 'folder/SKILL.md'), 'missing']) {
+      const root = directory();
+      write(root, '.agents/skills/alpha/SKILL.md', '# Alpha\n');
+      write(
+        root,
+        '.agents/pstack.json',
+        manifestText({
+          forbiddenNames: ['cursor'],
+          forbiddenText: [{ paths: ['skills/alpha'], phrases: ['Use semicolons.'] }],
+        }),
+      );
+      symlinkSync(target, join(root, '.agents/skills/alpha/linked'));
+
+      for (const find of [findForbiddenText, findForbiddenNames]) {
+        expect(refusal(() => find(root)).message).toMatch(
+          /these are links or something else: \.agents\/skills\/alpha\/linked\.$/u,
+        );
+      }
+    }
+  });
+
   it('finds a forbidden name in any vendored file, in any case, but not as part of a longer word or a flag', () => {
     const root = directory();
     write(
       root,
       '.agents/pstack.json',
-      `${JSON.stringify({
-        repository: 'https://example.invalid/pstack.git',
-        ref: 'main',
-        subdirectory: 'pstack',
-        commit: '0'.repeat(40),
-        version: '0.0.0',
+      manifestText({
         files: ['docs'],
-        exclude: [],
         skills: ['alpha', 'beta'],
         forbiddenNames: ['cursor', 'bugbot'],
-      })}\n`,
+      }),
     );
     write(root, '.agents/docs/setup.md', 'Install it under `~/.Cursor/plugins/`.\n');
     write(root, '.agents/skills/alpha/scripts/watch.ts', "const login = 'bugbot[bot]';\n");
@@ -640,6 +756,19 @@ describe('a refresh that fails', () => {
       cause: `"Indent with tabs." in ${alpha}`,
     },
     {
+      when: 'a wording path holds no finished file',
+      prepare: (root) => {
+        const forbiddenText = [{ paths: ['skills/alpha/gone.md'], phrases: ['Indent'] }];
+        write(
+          root,
+          '.agents/pstack.json',
+          JSON.stringify({ ...readManifest(root), forbiddenText }),
+        );
+      },
+      problem: 'The wording check failed.',
+      cause: 'forbids text under .agents/skills/alpha/gone.md, which holds no file',
+    },
+    {
       when: 'the finished text names a forbidden agent tool',
       files: { 'pstack/skills/alpha/SKILL.md': 'Run it in Cursor.\n' },
       prepare: (root) => {
@@ -707,7 +836,18 @@ describe('a refresh that fails', () => {
     {
       when: 'upstream lacks a listed path',
       manifest: { skills: ['alpha', 'gone'] },
-      message: 'lists paths that upstream no longer has: skills/gone',
+      message: 'leaves empty: skills/gone.',
+    },
+    {
+      when: 'the exclude list leaves nothing of a listed path',
+      manifest: { exclude: ['skills/alpha'] },
+      message: 'leaves empty: skills/alpha.',
+    },
+    {
+      when: 'a wording path leaves its folder',
+      manifest: { forbiddenText: [{ paths: ['../outside.md'], phrases: ['Outside'] }] },
+      message:
+        'needs a plain path inside its folder at pstack.forbiddenText.paths, not "../outside.md"',
     },
     ...['patches', 'patches/alpha.patch', 'pstack.json', 'Patches', 'pstack.json/x'].map(
       (path) => ({
@@ -818,7 +958,7 @@ describe('the tools the refresh runs', () => {
     expect(existsSync(marker)).toBe(false);
   });
 
-  it("runs none of the user's Git filters or hooks on the upstream files", () => {
+  it("leaves the user's own Git setup out of the upstream copy", () => {
     const source = upstream('1.2.3', '# Alpha\n');
     commitUpstream(source, '.gitattributes', '* filter=marking\n');
     const root = repository(source);
@@ -846,6 +986,39 @@ describe('the tools the refresh runs', () => {
 });
 
 describe('the merge check on the vendored pstack', () => {
+  const workflowOf = (file: string): unknown =>
+    load(readFileSync(new URL(`../../.github/workflows/${file}`, import.meta.url), 'utf8'));
+
+  const expressionsIn = (value: unknown): string[] => {
+    if (typeof value === 'string') return value.match(/\$\{\{[^]*?\}\}/gu) ?? [];
+    return typeof value === 'object' && value !== null
+      ? Object.values(value).flatMap(expressionsIn)
+      : [];
+  };
+
+  const keysOf = (value: unknown): string[] =>
+    typeof value === 'object' && value !== null ? Object.keys(value).sort() : [];
+
+  function inputsOf(file: string, name: string): object {
+    const workflow = workflowOf(file);
+    const job = fieldOf(fieldOf(workflow, 'jobs'), name);
+    const found = fieldOf(job, 'steps');
+    if (!Array.isArray(found)) throw new Error(`${file} has no steps in ${name}`);
+    const steps: readonly unknown[] = found;
+    const held = [workflow, job, ...steps].map((part: unknown) => fieldOf(part, 'env'));
+    return {
+      workflow: keysOf(workflow),
+      job: keysOf(job),
+      permissions: fieldOf(job, 'permissions'),
+      env: held.filter((env) => env !== undefined),
+      actions: steps
+        .map((step) => [fieldOf(step, 'uses'), fieldOf(step, 'with') ?? {}])
+        .filter(([uses]) => uses !== undefined)
+        .map(([uses, given]) => [String(uses).split('@')[0], given]),
+      expressions: [...new Set(expressionsIn([fieldOf(workflow, 'env'), job]))].sort(),
+    };
+  }
+
   const upstreamText = '# Alpha\n\nIndent with tabs.\n';
   const alpha = '.agents/skills/alpha/SKILL.md';
   const wordingEdit = stendarEdit
@@ -1016,12 +1189,9 @@ describe('the merge check on the vendored pstack', () => {
     expect(check(root, '--since', '1'.repeat(40))).toMatchObject({ status: 1 });
   });
 
-  it('runs on every pull request and merge group, with no filter, condition, tolerated failure, secret or write access', () => {
-    const workflow: unknown = load(
-      readFileSync(new URL('../../.github/workflows/ci.yml', import.meta.url), 'utf8'),
-    );
+  it('runs on every pull request and merge group, with no filter, condition or tolerated failure', () => {
+    const workflow = workflowOf('ci.yml');
     const job = fieldOf(fieldOf(workflow, 'jobs'), 'pull-request-static');
-    const steps: unknown = fieldOf(job, 'steps');
     const required = fieldOf(fieldOf(workflow, 'jobs'), 'pull-request-checks');
 
     expect(fieldOf(fieldOf(workflow, 'on'), 'pull_request')).toEqual({
@@ -1039,24 +1209,51 @@ describe('the merge check on the vendored pstack', () => {
       name: 'Pull request checks',
       needs: matching.arrayContaining(['pull-request-static']),
     });
-    expect(job).not.toHaveProperty('needs');
-    expect(job).not.toHaveProperty('continue-on-error');
-    expect(fieldOf(job, 'permissions')).toEqual({ contents: 'read' });
-    expect(job).not.toHaveProperty('env');
-    expect(Object.keys(fieldOf(workflow, 'env') ?? {})).toEqual([
-      'TURBO_SCM_BASE',
-      'TURBO_SCM_HEAD',
-    ]);
-    expect(JSON.stringify(job)).not.toMatch(/secrets|github\.token/u);
-    expect(steps).toContainEqual(
-      matching.objectContaining({
-        name: 'Checkout',
-        with: matching.objectContaining({ 'persist-credentials': false }),
-      }),
-    );
-    expect(steps).toContainEqual({
+    expect(fieldOf(job, 'steps')).toContainEqual({
       name: 'Refresh the vendored pstack again and check that nothing changes',
       run: 'node scripts/skills/refresh-pstack.ts --verify --since "$TURBO_SCM_BASE"',
+    });
+  });
+
+  it('gives the jobs that run it read access and a fixed list of inputs', () => {
+    const event = "github.event_name == 'merge_group' && github.event.merge_group";
+    const scope = {
+      TURBO_SCM_BASE: `\${{ ${event}.base_sha || github.event.pull_request.base.sha }}`,
+      TURBO_SCM_HEAD: `\${{ ${event}.head_sha || github.event.pull_request.head.sha }}`,
+    };
+    const affected = '${{ steps.scope.outputs.affected }}';
+    const packages = '${{ steps.scope.outputs.packages }}';
+    const cache = {
+      path: '${{ steps.pnpm-store.outputs.path }}',
+      key: "pnpm-store-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}",
+    };
+
+    expect(inputsOf('ci.yml', 'pull-request-static')).toEqual({
+      workflow: ['concurrency', 'env', 'jobs', 'name', 'on', 'permissions'],
+      job: ['if', 'name', 'permissions', 'runs-on', 'steps', 'timeout-minutes'],
+      permissions: { contents: 'read' },
+      env: [scope, { CI_AFFECTED: affected, CI_PACKAGES: packages }, { CI_AFFECTED: affected }],
+      actions: [
+        ['actions/checkout', { 'fetch-depth': 0, 'persist-credentials': false }],
+        ['pnpm/action-setup', {}],
+        ['actions/setup-node', { 'node-version-file': '.nvmrc' }],
+        ['actions/cache/restore', cache],
+      ],
+      expressions: [
+        ...new Set([...expressionsIn(scope), ...expressionsIn(cache), affected, packages]),
+      ].sort(),
+    });
+    expect(inputsOf('pstack-upstream.yml', 'pstack-upstream')).toEqual({
+      workflow: ['concurrency', 'jobs', 'name', 'on', 'permissions'],
+      job: ['name', 'permissions', 'runs-on', 'steps', 'timeout-minutes'],
+      permissions: { contents: 'read' },
+      env: [],
+      actions: [
+        ['actions/checkout', { 'persist-credentials': false }],
+        ['pnpm/action-setup', {}],
+        ['actions/setup-node', { 'node-version-file': '.nvmrc' }],
+      ],
+      expressions: ['${{ !cancelled() }}'],
     });
   });
 });

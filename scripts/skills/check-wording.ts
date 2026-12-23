@@ -9,7 +9,13 @@ import { instructionRoots } from '../security/check-agent-reads.ts';
 import { withoutRepositoryEnvironment } from '../security/git-environment.ts';
 import { isDirectInvocation } from '../security/yaml-config.ts';
 
-import { findForbiddenNames, findForbiddenText, namesIn, readManifest } from './refresh-pstack.ts';
+import {
+  agentFiles,
+  findForbiddenNames,
+  findForbiddenText,
+  namesIn,
+  readManifest,
+} from './refresh-pstack.ts';
 
 export interface ForbiddenWording {
   readonly file: string;
@@ -45,6 +51,7 @@ function readableText(root: string, file: string): string | undefined {
 }
 
 export function findForbiddenInstructionNames(root: string): ForbiddenWording[] {
+  agentFiles(root);
   const { forbiddenNames = [] } = readManifest(root);
   const files = trackedInstructions(root);
   if (!files.includes('AGENTS.md')) {

@@ -1,9 +1,9 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { readManifest, vendoredPaths } from './refresh-pstack.ts';
+import { agentFiles, readManifest, vendoredPaths } from './refresh-pstack.ts';
 
 const skillRoot = '.agents/skills';
 const instructionFile = /\.(md|mdc)$/;
@@ -104,11 +104,12 @@ export function findDanglingSkillReferences({
 }
 
 export function checkSkillReferences(root: string): DanglingSkillReference[] {
+  const present = new Set(agentFiles(root));
   const manifest = readManifest(root);
   return findDanglingSkillReferences({
     files: trackedFiles(root),
     read: (file) => readFileSync(join(root, file), 'utf8'),
-    skillExists: (skill) => existsSync(join(root, skillRoot, skill, 'SKILL.md')),
+    skillExists: (skill) => present.has(`${skillRoot}/${skill}/SKILL.md`),
     vendored: vendoredPaths(manifest),
     unvendored: manifest.unvendored ?? [],
   });
