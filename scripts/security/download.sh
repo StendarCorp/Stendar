@@ -27,7 +27,7 @@ reason='there was no time left'
 while remaining=$((deadline - SECONDS)) && [ "${remaining}" -gt 0 ]; do
   exit_code=0
   http_code="$(receive "${remaining}" 2>"${destination}.reason")" || exit_code=$?
-  reason="$(cat "${destination}.reason")"
+  reason="$(sed "s/'.*@/'<REDACTED>@/" "${destination}.reason")"
   rm -f "${destination}.reason"
   [ "${exit_code}" -ne 0 ] || exit 0
 

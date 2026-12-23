@@ -161,6 +161,23 @@ describe('CI pinned gitleaks acquisition', () => {
     expect(checkout.installed()).toHaveLength(1);
   });
 
+  it.each([
+    'http://user:synthetic@proxy.invalid:port',
+    'http://user:synth@etic@proxy.invalid:port',
+    'user:synthetic@proxy.invalid:99999',
+    'other://user:synthetic@proxy.invalid:9',
+  ])('says why the setting %s cannot be used without repeating its sign-in', async (setting) => {
+    const checkout = await gitleaksCheckout({});
+
+    const result = await checkout.bash(
+      `https_proxy=${setting} bash scripts/security/download.sh https://192.0.2.1/ received 1`,
+    );
+
+    expect(result.status).toBe(1);
+    expect(result.stderr).toMatch(/Unsupported proxy .*'<REDACTED>@proxy\.invalid:/u);
+    expect(result.stderr).not.toMatch(/user|synth/u);
+  });
+
   it.each<[string, (response: ServerResponse) => void]>([
     [
       'drops the connection',
