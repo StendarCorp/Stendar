@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import {
   chmodSync,
   existsSync,
@@ -9,6 +10,7 @@ import {
   readFileSync,
   readlinkSync,
   realpathSync,
+  renameSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -32,7 +34,9 @@ import {
   shippedAddonPaths,
   shippedReleaseEntries,
 } from '@stendar/control/resources/packaged';
+import { Secret } from '@stendar/control/resources';
 import * as fc from 'fast-check';
+import { encryptedFileProtectedSecretCustody } from 'local-runtime/composition';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   SEED_SETTING,
@@ -1068,6 +1072,90 @@ const configOverride = (home: string, name: string, state: string): string => {
   return config;
 };
 
+type OldHome = Awaited<ReturnType<typeof anotherBuildsHome>>;
+
+interface NoteCase {
+  readonly setting?: string;
+  readonly config?: string;
+  readonly named?: string;
+}
+
+const plantedSecretFile = (file: string, content = 'sealed\n'): string => {
+  mkdirSync(path.dirname(file), { recursive: true });
+  writeFileSync(file, content);
+  return file;
+};
+
+const homeWithSecretFile = async (): Promise<OldHome> => {
+  const old = await anotherBuildsHome();
+  removeProgramFiles(old.paths);
+  plantedSecretFile(path.join(old.config, 'secrets.enc.json'));
+  return old;
+};
+
+const secretFilesIn = (root: string): readonly string[] =>
+  treeEntries(root)
+    .filter((entry) => ['secrets.enc.json', 'custody.enc'].includes(path.basename(entry)))
+    .map((entry) => path.join(root, entry))
+    .map((file) => `${lstatSync(file, { bigint: true }).ino} ${readFileSync(file, 'utf8')}`)
+    .sort();
+
+const linkedElsewhere = (root: string, name: 'state' | 'config', directory: string): string => {
+  const real = path.join(realpathSync(root), 'volume', name);
+  mkdirSync(path.dirname(real));
+  renameSync(directory, real);
+  symlinkSync(real, directory);
+  return real;
+};
+
+const setAsideNote = (named: string | undefined): string =>
+  `${
+    named === undefined
+      ? 'The old directories hold the agent credential files and any encrypted secret file.'
+      : `The old directories hold the agent credential files. Before the move, STENDAR_LOCAL_RUNTIME_SECRET_STORE_FILE named ${named} as the encrypted secret file. Keep that file. Before you run setup, set the variable to an absolute path where nothing exists.`
+  } When you no longer need the old files, revoke the old Coinbase API key at Coinbase and delete them.`;
+
+const setAsideNotes = (stderr: string): readonly string[] =>
+  stderr.split('\n').filter((line) => line.includes('The old directories hold'));
+
+const expectSetAside = async (
+  old: Pick<OldHome, 'root' | 'home' | 'release' | 'state' | 'config'>,
+  input: {
+    readonly env: NodeJS.ProcessEnv;
+    readonly named: string | undefined;
+    readonly stopped?: { readonly reason: string; readonly onStderr: (line: string) => void };
+  },
+) => {
+  const secretFiles = secretFilesIn(old.root);
+  const state = { directory: 'state', from: old.state, to: `${old.state}-old` };
+  const config = { directory: 'config', from: old.config, to: `${old.config}-old` };
+
+  const ran = await run(['install', '--set-aside-old-data'], {
+    env: baseEnv(old.home, input.env),
+    release: old.release,
+    ...(input.stopped === undefined ? {} : { onStderr: input.stopped.onStderr }),
+  });
+
+  expect(ran.result, ran.stderr).toMatchObject(
+    input.stopped === undefined
+      ? { kind: 'installed', setAside: [state, config] }
+      : { kind: 'install-refused', reason: input.stopped.reason, setAside: [config, state] },
+  );
+  expect(ran.code).toBe(input.stopped === undefined ? 0 : 2);
+  expect(existsSync(path.join(state.to, 'product.sqlite'))).toBe(true);
+  expect(existsSync(config.from)).toBe(false);
+  expect(secretFilesIn(old.root)).toEqual(secretFiles);
+  expect(setAsideNotes(ran.stderr)).toEqual([setAsideNote(input.named)]);
+  return ran;
+};
+
+const custodyAt = (filePath: string, passphrase: string): Promise<boolean> =>
+  encryptedFileProtectedSecretCustody({
+    filePath,
+    passphrase: Secret.fromText(passphrase),
+    installationScope: 'installation-fixture',
+  }).matchesUnlockPassphrase(Buffer.from(passphrase));
+
 describe('stendar install --set-aside-old-data', () => {
   it.each(Object.entries(oldDataToSetAside))(
     'installs fresh over %s after it moves each old directory, unchanged, to a sibling ending in -old',
@@ -1136,6 +1224,7 @@ describe('stendar install --set-aside-old-data', () => {
     expect(installed.stderr).toContain(
       `Moved the old config back from ${config}-old to ${config}.`,
     );
+    expect(setAsideNotes(installed.stderr)).toEqual([]);
     expect({
       releasePlaced: existsSync(path.join(paths.releases, release.version)),
       currentLinked: existsSync(paths.current),
@@ -1503,24 +1592,109 @@ describe('stendar install --set-aside-old-data', () => {
     }
   });
 
-  it('says that an encrypted secret file kept outside both directories did not move', async () => {
-    const { home, release, paths } = await anotherBuildsHome();
-    removeProgramFiles(paths);
-    const secretFile = path.join(home, 'secrets', 'custody.enc');
-    mkdirSync(path.dirname(secretFile));
-    writeFileSync(secretFile, 'sealed\n');
+  it.each([
+    [
+      'the path that a relative setting reached from a linked state directory, not the one beside the link',
+      ({ root, state }) => {
+        const setting = path.join('..', 'secrets', 'custody.enc');
+        const real = linkedElsewhere(root, 'state', state);
+        plantedSecretFile(path.resolve(state, setting), 'another\n');
+        return { setting, named: plantedSecretFile(path.resolve(real, setting)) };
+      },
+    ],
+    [
+      'the default path when an absolute setting gives it',
+      ({ config }) => {
+        const setting = path.join(config, 'secrets.enc.json');
+        return { setting, named: setting };
+      },
+    ],
+    [
+      'the default path when a relative setting gives it',
+      ({ state, config }) => {
+        const named = path.join(realpathSync(config), 'secrets.enc.json');
+        return { setting: path.relative(realpathSync(state), named), named };
+      },
+    ],
+    [
+      'a path with a space and a quote, quoted',
+      ({ home }) => {
+        const setting = plantedSecretFile(path.join(home, "it's here", 'custody.enc'));
+        return { setting, named: `'${home}/it'\\''s here/custody.enc'` };
+      },
+    ],
+    ['no path for the default file', () => ({})],
+    ['no path for a blank setting', () => ({ setting: ' ' })],
+    [
+      'no path for the default file in a config directory linked from inside the state directory',
+      ({ root, state, config }) => {
+        const link = path.join(state, 'config');
+        linkedElsewhere(root, 'config', config);
+        renameSync(config, link);
+        return { config: link };
+      },
+    ],
+  ] satisfies readonly (readonly [string, (installed: OldHome) => NoteCase])[])(
+    'names %s in its note about the secret file',
+    async (_case, arrange) => {
+      const old = await homeWithSecretFile();
+      const { setting, config, named }: NoteCase = arrange(old);
 
-    const installed = await setAsideRun(
-      home,
-      { STENDAR_LOCAL_RUNTIME_SECRET_STORE_FILE: secretFile },
-      release,
-    );
+      const { stderr } = await expectSetAside(
+        { ...old, config: config ?? old.config },
+        {
+          env: {
+            ...(setting === undefined ? {} : { STENDAR_LOCAL_RUNTIME_SECRET_STORE_FILE: setting }),
+            ...(config === undefined ? {} : { STENDAR_LOCAL_RUNTIME_CONFIG_DIR: config }),
+          },
+          named,
+        },
+      );
 
-    expect(installed.code).toBe(0);
-    expect(installed.stderr).toContain(
-      `The encrypted secret file at ${secretFile} lies outside the moved directories and did not move.`,
-    );
-    expect(readFileSync(secretFile, 'utf8')).toBe('sealed\n');
+      expect(stderr).toContain(named ?? 'any encrypted secret file');
+    },
+  );
+
+  it('names the secret file even when it stops after the moves, because the next run no longer finds the old state', async () => {
+    const old = await homeWithSecretFile();
+    const { root, state } = old;
+    const setting = path.join('..', 'secrets', 'custody.enc');
+    const named = plantedSecretFile(path.resolve(linkedElsewhere(root, 'state', state), setting));
+
+    await expectSetAside(old, {
+      env: { STENDAR_LOCAL_RUNTIME_SECRET_STORE_FILE: setting },
+      named,
+      stopped: {
+        reason: 'daemon-starting',
+        onStderr: (chunk) => {
+          if (!chunk.includes(`Moved the old state from ${state}`)) return;
+          mkdirSync(state, { mode: 0o700 });
+          writeFileSync(composedDaemonStartLockPath(state), JSON.stringify({ pid: process.pid }));
+        },
+      },
+    });
+
+    expect(existsSync(path.join(state, 'product.sqlite'))).toBe(false);
+  });
+
+  it('leaves a secret file that a setting keeps outside both directories as it was, closed to a new passphrase, and another path free for one', async () => {
+    const old = await homeWithSecretFile();
+    const file = path.join(old.home, 'secrets', 'custody.enc');
+    const oldPassphrase = randomBytes(16).toString('hex');
+    const newPassphrase = randomBytes(16).toString('hex');
+    expect(await custodyAt(file, oldPassphrase)).toBe(true);
+    const sealed = readFileSync(file, 'utf8');
+
+    await expectSetAside(old, {
+      env: { STENDAR_LOCAL_RUNTIME_SECRET_STORE_FILE: file },
+      named: file,
+    });
+
+    expect(readFileSync(file, 'utf8')).toBe(sealed);
+    await expect(custodyAt(file, newPassphrase)).rejects.toMatchObject({
+      name: 'UnlockPassphraseRejected',
+    });
+    expect(await custodyAt(path.join(old.home, 'new', 'custody.enc'), newPassphrase)).toBe(true);
   });
 
   it('keeps state and config that this release set up where they are, and repairs the install', async () => {
