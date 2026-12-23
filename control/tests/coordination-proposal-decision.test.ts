@@ -38,7 +38,11 @@ import {
 import { makePlanStorage } from '@stendar/control/coordination/plan-storage';
 import { makeProposalAcceptance } from '@stendar/control/coordination/proposal-acceptance';
 import {
+  commitProposalDecision,
   makeProposalDecision,
+  openProposal,
+  proposalDecisionPreconditions,
+  type AwaitingProposalDecision,
   type ProposalDecisionPrograms,
   type ProposalDecisionResult,
 } from '@stendar/control/coordination/proposal-decision';
@@ -65,6 +69,7 @@ import { acquireAuthenticationAdmissionController } from '@stendar/control/ident
 import {
   StorageTransactionError,
   type PassphraseDerivationResource,
+  type TransactionContext,
 } from '@stendar/control/resources';
 import {
   enrolledHuman,
@@ -1518,6 +1523,77 @@ describe('proposal decision challenge accounting', () => {
       const begun = await beginFor(harness, action, harness.human);
 
       expect(begun).toMatchObject({ kind: 'begun' });
+    });
+  });
+});
+
+describe('a decision kept from an earlier transaction', () => {
+  const supportOf = ({ financial }: DecisionHarness) => ({
+    resource: financial.resource,
+    access: financial.access,
+    clock: financial.clock,
+  });
+
+  const check = (
+    context: TransactionContext,
+    harness: DecisionHarness,
+    proposal: AwaitingProposalDecision,
+  ) =>
+    proposalDecisionPreconditions(context, {
+      dependencies: supportOf(harness),
+      proposal,
+      humanId: enrolledHuman,
+      outcome: 'approved_once',
+      pinPolicyRevision: false,
+      expected: {
+        actionVersion: proposal.action.record.version,
+        planDigest: proposal.action.record.planDigest,
+        assignmentVersion: proposal.assignment.assignmentVersion,
+      },
+      nowMilliseconds: financialStart,
+    });
+
+  const checkedBefore = async (harness: DecisionHarness, action: ActionRow) =>
+    harness.financial.write((context) => {
+      const opened = openProposal(context, {
+        dependencies: supportOf(harness),
+        actionId: action.record.id,
+        answer: 'approve',
+        assignee: enrolledHuman,
+        whenStopped: () => 'stopped',
+      });
+      if (opened.kind !== 'awaiting') throw new Error(`expected a proposal, not ${opened.kind}`);
+      const checked = check(context, harness, opened.proposal);
+      if (checked.kind !== 'ready') throw new Error(`expected a decision, not ${checked.kind}`);
+      return { proposal: opened.proposal, ready: checked.decision };
+    });
+
+  it('cannot be checked again or recorded in a later transaction, so a stop between the two is never missed', async () => {
+    await withDecisions(async (harness) => {
+      const { action } = await routedProposal(harness);
+      const { proposal, ready } = await checkedBefore(harness, action);
+
+      await expect(
+        harness.financial.write((context) => check(context, harness, proposal)),
+      ).rejects.toThrow();
+      await expect(
+        harness.financial.write((context) =>
+          commitProposalDecision(context, {
+            dependencies: supportOf(harness),
+            appendAudit: () => undefined,
+            ready,
+            approvalValidity: null,
+            proof: {
+              kind: 'session',
+              sessionId: `hse_${'a'.repeat(32)}`,
+              methodClass: 'secret-knowledge',
+            },
+            recordedAt: iso(financialStart),
+          }),
+        ),
+      ).rejects.toThrow();
+
+      await expectUndecided(harness, action);
     });
   });
 });
