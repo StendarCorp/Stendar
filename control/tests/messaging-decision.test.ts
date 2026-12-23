@@ -1757,7 +1757,7 @@ describe('messaging channel decisions', () => {
       'PRAGMA foreign_keys = OFF',
       "UPDATE stendar_authority_proposal_assignments SET material_digest = 'damaged'",
     ],
-  ])('keeps the answer of a retired button when %s cannot be read', async (_fact, ...damage) => {
+  ])('keeps the answer of a retired button when it cannot be read %s', async (_fact, ...damage) => {
     const answered = await withHarness(async (harness) => {
       await enableApprovals(harness);
       const action = await harness.propose('unreadable');
