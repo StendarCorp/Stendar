@@ -2472,34 +2472,78 @@ describe('stendar install and uninstall beside the daemon lock', () => {
     },
   );
 
-  it('keeps the old state where it is, names the move it made, and goes on when it runs again, when the file of the lock is replaced after stendar install moved the old config aside', async () => {
-    const { home, release, state, config, paths } = await anotherBuildsHome();
+  const agentComputerHomeOfAnotherBuild = async () => {
+    const installed = await agentComputerHome();
+    rmSync(setupReleaseRecordPath(installed.config));
+    return installed;
+  };
+
+  const replacedLockOnce =
+    (text: string, state: string) =>
+    (chunk: string): void => {
+      if (!chunk.includes(text)) return;
+      rmSync(lockFileIn(state), { force: true });
+      writeFileSync(lockFileIn(state), '', { mode: 0o600 });
+    };
+
+  it.each([
+    ['own account', anotherBuildsHome],
+    ["agent's own computer", agentComputerHomeOfAnotherBuild],
+  ] as const)(
+    'keeps the old state where it is on the %s profile, says to move the old config back, and then goes on, when the file of the lock is replaced after stendar install moved the old config aside',
+    async (_profile, prepare) => {
+      const { home, release, state, config, paths } = await prepare();
+      removeProgramFiles(paths);
+
+      const refused = await run(['install', '--set-aside-old-data'], {
+        env: baseEnv(home),
+        release,
+        onStderr: replacedLockOnce(`Moved the old config from ${config}`, state),
+      });
+
+      expect(refused.code).toBe(2);
+      expect(refused.result).toMatchObject({
+        kind: 'install-refused',
+        reason: 'daemon-lock-lost',
+        setAside: [{ directory: 'config', from: config, to: `${config}-old` }],
+      });
+      expect(refused.stderr).toContain(
+        `Stendar stopped before it moved the old state in ${state}. Move ${config}-old back to ${config}, then run stendar install --set-aside-old-data again.`,
+      );
+      expect(existsSync(config)).toBe(false);
+      expect(existsSync(path.join(state, 'product.sqlite'))).toBe(true);
+      expect(existsSync(`${state}-old`)).toBe(false);
+      expect(existsSync(path.join(paths.releases, release.version))).toBe(false);
+
+      renameSync(`${config}-old`, config);
+      const again = await setAsideRun(home, {}, release);
+      expect(again.code, again.stderr).toBe(0);
+      expect(existsSync(path.join(`${state}-old`, 'product.sqlite'))).toBe(true);
+      expect(existsSync(state)).toBe(false);
+    },
+  );
+
+  it('says how to set up again when the file of the lock is replaced after stendar install moved all old data aside', async () => {
+    const { home, release, state, config, paths } = await agentComputerHomeOfAnotherBuild();
     removeProgramFiles(paths);
 
     const refused = await run(['install', '--set-aside-old-data'], {
       env: baseEnv(home),
       release,
-      onStderr: (chunk) => {
-        if (!chunk.includes(`Moved the old config from ${config}`)) return;
-        rmSync(lockFileIn(state));
-        writeFileSync(lockFileIn(state), '', { mode: 0o600 });
-      },
+      onStderr: replacedLockOnce(`Moved the old state from ${state}`, `${state}-old`),
     });
 
     expect(refused.code).toBe(2);
-    expect(refused.result).toMatchObject({ kind: 'install-refused', reason: 'daemon-lock-lost' });
-    expect(refused.stderr).toContain(`Moved the old config from ${config} to ${config}-old`);
-    expect(refused.stderr).toContain('Run stendar install --set-aside-old-data again.');
     expect(refused.result).toMatchObject({
-      setAside: [{ directory: 'config', from: config, to: `${config}-old` }],
+      reason: 'daemon-lock-lost',
+      setAside: [
+        { directory: 'config', from: config, to: `${config}-old` },
+        { directory: 'state', from: state, to: `${state}-old` },
+      ],
     });
-    expect(existsSync(config)).toBe(false);
-    expect(existsSync(path.join(state, 'product.sqlite'))).toBe(true);
-    expect(existsSync(`${state}-old`)).toBe(false);
-    expect(existsSync(path.join(paths.releases, release.version))).toBe(false);
-
-    const again = await setAsideRun(home, {}, release);
-    expect(again.code, again.stderr).toBe(0);
+    expect(refused.stderr).toContain('Run stendar install again.');
+    expect(refused.stderr).toContain('Run stendar setup --profile agent-computer');
+    expect((await run(['install'], { env: baseEnv(home), release })).code).toBe(0);
   });
 });
 

@@ -60,9 +60,20 @@ const requireSameDirectory = (databasePath: string, directory: fs.BigIntStats): 
   }
 };
 
+const deniedLookCodes: ReadonlySet<unknown> = new Set(['EACCES', 'EPERM']);
+
+const staysUntilSeenElsewhere = ({ isAtPath }: ExclusiveSqliteOccupancy): boolean => {
+  try {
+    return isAtPath();
+  } catch (cause) {
+    if (cause instanceof Error && 'code' in cause && deniedLookCodes.has(cause.code)) return true;
+    throw cause;
+  }
+};
+
 const holdFileAtPath = (held: HeldOccupancy): void => {
   const { databasePath, directory, occupancy } = held;
-  if (occupancy.isAtPath()) return;
+  if (staysUntilSeenElsewhere(occupancy)) return;
   requireSameDirectory(databasePath, directory);
   const retaken = openOccupancy(databasePath, 0);
   try {

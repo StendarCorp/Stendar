@@ -1229,6 +1229,20 @@ const setupAgainStep = (installation: LocatedInstallation): string =>
     ? 'Run stendar setup --profile agent-computer to set Stendar up again on the agent computer profile, because its profile record moved with the config, then stendar mcp setup for each AI client.'
     : 'Run stendar setup to set Stendar up again, then stendar mcp setup for each AI client.';
 
+const lostWhileMovingMessage = (input: {
+  readonly outcome: Extract<ReleaseChangeOutcome<unknown>, { readonly kind: 'lock-lost' }>;
+  readonly moved: readonly SetAsideMove[];
+  readonly installation: LocatedInstallation;
+}): string => {
+  const { outcome, moved, installation } = input;
+  if (moved.length === 0) return lockLostMessage(outcome, 'stendar install --set-aside-old-data');
+  if (moved.some(({ directory }) => directory === 'state')) {
+    return `${lockLostMessage(outcome, 'stendar install')} The old data is set aside. ${setupAgainStep(installation)}`;
+  }
+  const back = moved.map(({ from, to }) => `Move ${posixWord(to)} back to ${posixWord(from)}`);
+  return `${outcome.detail} Stendar stopped before it moved the old state in ${posixWord(installation.stateDirectory)}. ${back.join('. ')}, then run stendar install --set-aside-old-data again.`;
+};
+
 const installUnderLock = async (
   runtime: IntegrationRuntime,
   lock: HeldProcessLock,
@@ -1360,10 +1374,9 @@ const installUnderLock = async (
         reason: 'daemon-lock-lost',
         ...(movedAside.length === 0 ? {} : { setAside: movedAside }),
       },
-      lockLostMessage(
-        changed,
-        freshStart ? 'stendar install --set-aside-old-data' : 'stendar install',
-      ),
+      freshStart
+        ? lostWhileMovingMessage({ outcome: changed, moved: movedAside, installation })
+        : lockLostMessage(changed, 'stendar install'),
     );
     return;
   }
@@ -1376,7 +1389,9 @@ const installUnderLock = async (
         ...setAside.refusal,
         ...(setAside.setAside === undefined ? {} : { setAside: setAside.setAside }),
       },
-      setAside.message,
+      setAside.setAside === undefined
+        ? setAside.message
+        : `${setAside.message} ${setupAgainStep(installation)}`,
     );
     return;
   }

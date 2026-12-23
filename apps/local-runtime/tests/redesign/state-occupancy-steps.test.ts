@@ -4,7 +4,8 @@ import path from 'node:path';
 import Database from 'better-sqlite3-multiple-ciphers';
 import { Clock, type Duration, Effect, Exit, Fiber, Scope } from 'effect';
 import { TestClock } from 'effect/testing';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { requireLane } from '../../../../tests/applicability.js';
 import { interruptedBefore, type StepSource } from '../../../../tests/between-steps.js';
 import { acquireSqliteStateDirectoryOccupancy } from '../../src/adapters/sqlite-state-occupancy.js';
 
@@ -239,6 +240,93 @@ describe('a daemon whose lock file changes for good', () => {
       expect(daemon.occupancy.isHeld()).toBe(false);
     },
   );
+
+  it('never holds a file in a directory that takes the place of its own, whichever step it is at', async () => {
+    const missed = await atEveryStep(async (step) => {
+      const daemon = await running();
+      const directory = path.dirname(daemon.file);
+      removed(daemon.file);
+      const retaken = await interruptedBefore({
+        step,
+        sources: steps,
+        interrupt: () => {
+          fs.renameSync(directory, `${directory}-moved`);
+          fs.mkdirSync(directory, { mode: 0o700 });
+          directories.push(`${directory}-moved`);
+        },
+        work: daemon.oneSecond,
+      });
+      await daemon.oneSecond();
+      await daemon.oneSecond();
+      return {
+        step: retaken.step,
+        held: daemon.lost() !== undefined && !isHeld(daemon.file),
+      };
+    });
+
+    expect(missed).toEqual([]);
+  });
+
+  it('keeps one handle on its lock after each time its file is replaced', async (context) => {
+    requireLane(context, {
+      lane: 'ubuntu-latest',
+      condition: process.platform === 'linux',
+      reason: 'the open files of a process are listed in /proc',
+    });
+    const daemon = await running();
+    const handles = () =>
+      fs.readdirSync('/proc/self/fd').filter((entry) => {
+        try {
+          return fs.readlinkSync(`/proc/self/fd/${entry}`).startsWith(daemon.file);
+        } catch {
+          return false;
+        }
+      }).length;
+    const before = handles();
+
+    for (let time = 0; time < 3; time += 1) {
+      replaced(daemon.file);
+      await daemon.oneSecond();
+      expect(daemon.occupancy.isHeld()).toBe(true);
+    }
+
+    expect(handles()).toBe(before);
+    expect(daemon.lost()).toBeUndefined();
+  });
+
+  it('makes no file in a directory that took the place of its own', async () => {
+    const daemon = await running();
+    const directory = path.dirname(daemon.file);
+    fs.renameSync(directory, `${directory}-moved`);
+    directories.push(`${directory}-moved`);
+    fs.mkdirSync(directory, { mode: 0o700 });
+
+    await daemon.oneSecond();
+
+    await expect.poll(daemon.lost).toMatchObject({ _tag: 'OccupancyLost' });
+    expect(fs.readdirSync(directory)).toEqual([]);
+  });
+
+  it('keeps its lock while its directory cannot be looked into', async () => {
+    const daemon = await running();
+    const refused = Object.assign(new Error('permission denied'), { code: 'EACCES' });
+    const spy = vi.spyOn(fs, 'lstatSync').mockImplementation(() => {
+      throw refused;
+    });
+    cleanups.push(() => {
+      spy.mockRestore();
+    });
+
+    await daemon.oneSecond();
+    await daemon.oneSecond();
+    spy.mockRestore();
+
+    expect(daemon.lost()).toBeUndefined();
+    expect(daemon.occupancy.isHeld()).toBe(true);
+    replaced(daemon.file);
+    await daemon.oneSecond();
+    expect(isHeld(daemon.file)).toBe(true);
+  });
 
   it('keeps its lock when the other process lets the new file go before the last try', async () => {
     const daemon = await running();

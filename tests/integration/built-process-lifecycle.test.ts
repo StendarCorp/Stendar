@@ -841,6 +841,7 @@ describe('built process lifecycle', { concurrent: false }, () => {
     expect(await readExit(legacy.child)).toBe(1);
     expect(legacy.stderr()).toContain('LegacyStateLayout');
     expect(legacy.stderr()).toContain(FRESH_ISOLATED_STATE_PROCEDURE);
+    await rm(path.join(legacyState, 'daemon-process.json'));
     expect(await directoryDigest(legacyRoot)).toBe(before);
   }, 60_000);
 

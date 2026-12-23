@@ -1,5 +1,5 @@
-import { renameSync, rmSync, statSync, type BigIntStats } from 'node:fs';
-import { join } from 'node:path';
+import { lstatSync, renameSync, rmSync, statSync, type BigIntStats } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { daemonLockFile } from '@stendar/control/lifecycle';
@@ -21,7 +21,7 @@ const absentCodes: ReadonlySet<unknown> = new Set(['ENOENT', 'ENOTDIR']);
 export const daemonLockPath = (stateDirectory: string): string =>
   join(stateDirectory, daemonLockFile);
 
-export type LockFault = StateFileFault | 'unusable' | 'not-asked';
+export type LockFault = StateFileFault | 'wrong-account' | 'unusable' | 'not-asked' | 'unanswered';
 
 export type LockInTheWay =
   | { readonly kind: 'lock-held'; readonly path: string }
@@ -54,6 +54,13 @@ const sqliteCode = (cause: unknown): number | undefined =>
 const detailOf = (cause: unknown): string =>
   cause instanceof Error ? cause.message : 'unknown error';
 
+export const belongsWithItsDirectory = (path: string): boolean =>
+  lstatSync(path, { throwIfNoEntry: false })?.uid ===
+  statSync(dirname(path), { throwIfNoEntry: false })?.uid;
+
+const foreignFault = (path: string, { fault }: ForeignStateFile): LockFault =>
+  fault === 'other-account' && belongsWithItsDirectory(path) ? 'wrong-account' : fault;
+
 const unreadableBy = (
   path: string,
   cause: unknown,
@@ -61,7 +68,7 @@ const unreadableBy = (
   kind: 'lock-unreadable',
   path,
   detail: detailOf(cause),
-  fault: cause instanceof ForeignStateFile ? cause.fault : 'unusable',
+  fault: cause instanceof ForeignStateFile ? foreignFault(path, cause) : 'unusable',
 });
 
 const refusedBy = (path: string, cause: unknown): LockInTheWay => {

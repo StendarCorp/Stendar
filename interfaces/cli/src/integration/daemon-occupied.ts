@@ -28,11 +28,17 @@ export interface OccupiedExplanation {
 const removeForeignLock = (path: string): string =>
   `Remove ${posixWord(path)}, which is not a lock file that Stendar made`;
 
+const endOrRemove =
+  'If it shows a stendar daemon, end it. If it shows no process, remove that file';
+
+const retryAtDirectory = (path: string): string =>
+  `Check that the owner of ${posixWord(path.slice(0, path.lastIndexOf('/')))} can write there and that the disk has space`;
+
 const completeProgramFiles =
   'Leave that file in place. Check that the Stendar program files are complete, or unpack the release again';
 
-const holderOf = (path: string, platform: NodeJS.Platform): string =>
-  `\`${platform === 'darwin' ? 'lsof' : 'fuser'} ${posixWord(path)}\``;
+const holderOf = (path: string, platform: NodeJS.Platform, as: '' | 'sudo ' = ''): string =>
+  `\`${as}${platform === 'darwin' ? 'lsof' : 'fuser'} ${posixWord(path)}\``;
 
 const unreadableLockStep = (
   { path, fault }: Extract<LockInTheWay, { readonly kind: 'lock-unreadable' }>,
@@ -41,8 +47,12 @@ const unreadableLockStep = (
   switch (fault) {
     case 'not-a-file':
       return removeForeignLock(path);
+    case 'wrong-account':
+      return 'Run the command as the account that owns that file';
     case 'other-account':
-      return `Run the command as the account that owns that file. If \`sudo ${platform === 'darwin' ? 'lsof' : 'fuser'} ${posixWord(path)}\` shows no process, you can remove it instead`;
+      return `Check with ${holderOf(path, platform, 'sudo ')}. ${endOrRemove}`;
+    case 'unanswered':
+      return retryAtDirectory(path);
     case 'not-asked':
       return completeProgramFiles;
     case 'unusable':
@@ -73,9 +83,12 @@ const serviceLockStep = (lock: LockInTheWay): string => {
       return removeForeignLock(lock.path);
     case 'not-asked':
       return completeProgramFiles;
+    case 'unanswered':
+      return retryAtDirectory(lock.path);
+    case 'wrong-account':
     case 'other-account':
     case 'unusable':
-      return `Check with ${holder}. If it shows a stendar daemon, end it. If it shows no process, remove that file`;
+      return `Check with ${holder}. ${endOrRemove}`;
   }
 };
 

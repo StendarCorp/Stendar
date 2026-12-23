@@ -271,26 +271,36 @@ describe(
       expect((await run(['daemon', 'stop'], installed)).out).toContain('"not-running"');
     });
 
-    it('never says to remove a lock file of another account without a look at who holds it', async (context) => {
-      requireLane(context, {
-        lane: 'ubuntu-latest',
-        condition: elevation !== undefined,
-        reason: 'only root can give a file to another account',
-      });
-      const installed = userInstallation();
-      await holdDaemonLock(installed.state);
-      giveToAnotherAccount(installed.lock);
-      const step = `Run the command as the account that owns that file. If \`sudo fuser ${installed.lock}\` shows no process, you can remove it instead`;
+    it.each([
+      {
+        given: 'the lock file and its directory',
+        directoryToo: true,
+        step: () => 'Run the command as the account that owns that file',
+      },
+      {
+        given: 'the lock file alone',
+        directoryToo: false,
+        step: (lock: string) =>
+          `Check with \`sudo fuser ${lock}\`. If it shows a stendar daemon, end it. If it shows no process, remove that file`,
+      },
+    ])(
+      'gives the step that fits when $given belong to another account',
+      async ({ directoryToo, step }) => {
+        const installed = userInstallation();
+        await holdDaemonLock(installed.state);
+        giveToAnotherAccount(installed.lock);
+        if (directoryToo) giveToAnotherAccount(installed.state);
 
-      const status = await run(['daemon', 'status'], installed);
-      const stop = await run(['daemon', 'stop'], installed);
+        const status = await run(['daemon', 'status'], installed);
+        const stop = await run(['daemon', 'stop'], installed);
 
-      expect(status.code).toBe(3);
-      expect(status.err).toContain(`${step}.`);
-      expect(stop.code).toBe(3);
-      expect(stop.err).toContain(`${step}, then run`);
-      expect(status.err + stop.err).not.toContain('not a lock file that Stendar made');
-    });
+        expect(status.code).toBe(3);
+        expect(status.err).toContain(`${step(installed.lock)}.`);
+        expect(stop.code).toBe(3);
+        expect(stop.err).toContain(`${step(installed.lock)}, then run`);
+        if (directoryToo) expect(status.err + stop.err).not.toContain('emove');
+      },
+    );
 
     it('goes on after the step it names for a socket that cannot be told', async () => {
       const installed = userInstallation();

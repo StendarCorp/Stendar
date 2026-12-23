@@ -1,10 +1,10 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { lstatSync, type BigIntStats } from 'node:fs';
-import { dirname } from 'node:path';
 import { processStat } from '@stendar/control/resources/process-signal';
 import { isSameStateFile } from '@stendar/control/resources/state-file';
 import {
   AbsentStateDirectory,
+  belongsWithItsDirectory,
   DaemonLockLost,
   daemonLockPath,
   directoryPresent,
@@ -32,24 +32,28 @@ export type HelperLaunch = () => HelperProgram;
 interface Asked {
   readonly helper: ChildProcess | undefined;
   readonly answer: string | undefined;
+  readonly late: boolean;
 }
+
+type ServiceLockFault = Exclude<LockFault, 'wrong-account'>;
 
 const lockFileAt = (path: string): BigIntStats | undefined =>
   lstatSync(path, { bigint: true, throwIfNoEntry: false });
 
-const faultDetails: Readonly<Record<LockFault, string>> = {
+const faultDetails: Readonly<Record<ServiceLockFault, string>> = {
   'not-a-file': 'it is not a regular file',
   'other-account': 'it does not belong to the account that owns its directory',
   'not-asked': 'the process that locks it could not start',
+  unanswered: 'the process that locks it gave no answer',
   unusable: 'the service account could not lock it',
 };
 
-const faultOf = (path: string, asked: Asked): LockFault => {
+const faultOf = (path: string, asked: Asked): ServiceLockFault => {
   const file = lockFileAt(path);
   if (file !== undefined && !file.isFile()) return 'not-a-file';
   if (asked.helper?.pid === undefined) return 'not-asked';
-  const owner = lstatSync(dirname(path), { bigint: true, throwIfNoEntry: false })?.uid;
-  return file !== undefined && file.uid !== owner ? 'other-account' : 'unusable';
+  if (file !== undefined && !belongsWithItsDirectory(path)) return 'other-account';
+  return file === undefined || asked.late ? 'unanswered' : 'unusable';
 };
 
 const unusable = (path: string, asked: Asked): LockInTheWay => {
@@ -93,14 +97,14 @@ const endHelper = async (helper: ChildProcess | undefined): Promise<void> => {
   await ends(helper, endMilliseconds);
 };
 
-const firstLineOf = (helper: ChildProcess): Promise<string | undefined> =>
+const firstLineOf = (helper: ChildProcess): Promise<Pick<Asked, 'answer' | 'late'>> =>
   new Promise((resolve) => {
     let received = '';
-    const finish = (line: string | undefined): void => {
+    const finish = (answer: string | undefined, late = false): void => {
       clearTimeout(timer);
-      resolve(line);
+      resolve({ answer, late });
     };
-    const timer = setTimeout(() => finish(undefined), answerMilliseconds);
+    const timer = setTimeout(() => finish(undefined, true), answerMilliseconds);
     helper.once('error', () => finish(undefined));
     helper.stdout?.on('data', (chunk: Buffer) => {
       received += chunk.toString('latin1');
@@ -137,7 +141,9 @@ const askHelper = async (
   stateDirectory: string,
 ): Promise<Asked> => {
   const helper = startHelper(launch, request, stateDirectory);
-  return { helper, answer: helper === undefined ? undefined : await firstLineOf(helper) };
+  return helper === undefined
+    ? { helper, answer: undefined, late: false }
+    : { helper, ...(await firstLineOf(helper)) };
 };
 
 class ServiceLock implements DaemonLockHold {

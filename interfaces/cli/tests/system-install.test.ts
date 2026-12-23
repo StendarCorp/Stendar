@@ -469,7 +469,7 @@ describe('stendar install --system', () => {
     expect(system.calls.some((call) => /systemctl (enable|start)/u.test(call))).toBe(false);
   });
 
-  it('gives the service the lock file before its directory, so the service can lock that file whenever the install ends', async () => {
+  it('gives the service the lock file that the install made as root, before the directory around it', async () => {
     const system = fakeSystem();
     const release = unpackedRelease(path.dirname(system.paths.programDirectory), 1);
     const given: string[] = [];

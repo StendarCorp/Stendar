@@ -250,6 +250,20 @@ describe('the lock of the system service', () => {
     ).toMatch(/^Leave that file in place\. /u);
   });
 
+  it('names no file to remove when the helper cannot make one', async () => {
+    const { place, lock } = placeOfService();
+    const occupied = { kind: 'lock-unreadable' as const, path: lock, fault: 'unanswered' as const };
+
+    const outcome = await whileHeld(place, () => 'done', { helper: saying('', 'process.exit(1)') });
+
+    expect(outcome).toMatchObject({ kind: 'occupied', occupied });
+    expect(
+      explainOccupied({ kind: 'service-lock', lock: { ...occupied, detail: '' } }, 'linux').step,
+    ).toBe(
+      `Check that the owner of ${place.stateDirectory} can write there and that the disk has space`,
+    );
+  });
+
   it('no longer covers a write once the helper says more than its answer', async () => {
     const { place, lock } = placeOfService();
     writeFileSync(lock, '', { mode: 0o600 });
