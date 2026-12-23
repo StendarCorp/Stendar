@@ -577,7 +577,7 @@ const signedChallenge = (
   };
 };
 
-const answerToDecide = (
+const decideProposal = (
   command: Extract<ProposalsCommand, { readonly kind: 'proposals-decide' }>,
   runtime: TermsConfirmationRuntime,
   connection: CuratedConnection,
@@ -632,13 +632,13 @@ const answerToDecide = (
     );
   });
 
-const decideProposal = (
+const decideNamingAnyStop = (
   command: Extract<ProposalsCommand, { readonly kind: 'proposals-decide' }>,
   runtime: TermsConfirmationRuntime,
   connection: CuratedConnection,
 ): Effect.Effect<number, unknown> =>
   Effect.gen(function* () {
-    const { exitCode, answered } = yield* answerToDecide(command, runtime, connection);
+    const { exitCode, answered } = yield* decideProposal(command, runtime, connection);
     yield* explainStop(runtime, connection, { answered, actionId: command.actionId });
     return exitCode;
   });
@@ -1030,7 +1030,7 @@ export const runProposalsCommand = (
         ...(command.cursor === undefined ? {} : { cursor: command.cursor }),
       });
     case 'proposals-decide':
-      return decideProposal(command, runtime, connection);
+      return decideNamingAnyStop(command, runtime, connection);
     case 'proposals-review':
       return reviewProposals(runtime, connection);
     case 'proposals-retry-routing':
