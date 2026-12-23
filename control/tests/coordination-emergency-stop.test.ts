@@ -1123,6 +1123,34 @@ describe('work held by a stop', () => {
     },
   );
 
+  it('answers other requests between one cancellation and the next', async () => {
+    await withWaitingWork(20, async (harness, waiting) => {
+      await interruptedStop(harness, stopInput(human, globalScope, 'stop-key-1'));
+      const requests = 5;
+
+      const cancelling = Effect.runPromise(makeEmergencyStop(dependencies(harness)).endStoppedWork);
+      const waitingAt: number[] = [];
+      for (let request = 0; request < requests; request += 1) {
+        const states = await Effect.runPromise(
+          harness.resource.read((context) =>
+            Effect.sync(() =>
+              harness.access.queryRows(
+                context,
+                "SELECT id FROM stendar_actions_records WHERE state = 'awaiting_approval'",
+              ),
+            ),
+          ),
+        );
+        waitingAt.push(states.length);
+      }
+      await cancelling;
+
+      expect(waitingAt).toHaveLength(requests);
+      expect(Math.min(...waitingAt)).toBeGreaterThan(waiting.length - 2 * requests);
+      expect(new Set(await actionStates(harness))).toStrictEqual(new Set(['cancelled']));
+    });
+  });
+
   it('starts nothing between a stop and the cancellations it could not finish', async () => {
     await withFinancialDatabase(async (harness) => {
       await grantHumanStop(harness, globalScope);

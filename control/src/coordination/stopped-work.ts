@@ -91,11 +91,14 @@ export const endStoppedWork = (
     const results = yield* Effect.forEach(waiting, (action) =>
       isUnplaceable(action)
         ? Effect.succeed<StoppedWork>({ ended: [], left: [action] })
-        : holdingFailures(end(action), {
-            whenHeld: { ended: [], left: [action] },
-            message: HELD_WORK,
-            annotations: { actionId: action.id },
-          }),
+        : Effect.andThen(
+            Effect.yieldNow,
+            holdingFailures(end(action), {
+              whenHeld: { ended: [], left: [action] },
+              message: HELD_WORK,
+              annotations: { actionId: action.id },
+            }),
+          ),
     );
     return {
       ended: results.flatMap(({ ended }) => ended),
