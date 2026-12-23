@@ -56,6 +56,7 @@ import {
 } from './index.js';
 import {
   firstInTheWay,
+  foundInTheWay,
   lockAnswer,
   socketAnswer,
   type InstallationAnswers,
@@ -74,7 +75,9 @@ export {
 
 export {
   firstInTheWay,
+  foundInTheWay,
   lockAnswer,
+  namedProcesses,
   socketAnswer,
   type Answer,
   type InstallationAnswers,
@@ -86,6 +89,7 @@ export {
   HeldDaemonLock,
   listedDaemonLock,
   observeDaemonLock,
+  possibleDaemonLockHolders,
   type DaemonLockAttempt,
   type DaemonLockHolders,
   type DaemonLockObservation,
@@ -762,28 +766,15 @@ export const endedRunState = (
   }
 };
 
-const detailOf = (found: InstallationInTheWay): string => {
-  switch (found.kind) {
-    case 'lock-held':
-      return `a process holds the daemon lock ${found.path}, and it is not the daemon that the run record names`;
-    case 'lock-unreadable':
-      return `the daemon lock ${found.path} could not be read: ${found.detail}`;
-    case 'socket-answers':
-      return `a process answers on the daemon socket ${found.path}`;
-    case 'socket-unsettled':
-      return found.detail;
-  }
-};
-
 const daemonRunFinding = (input: {
   readonly record: ReadDaemonRunRecord;
-  readonly lock: DaemonLockObservation;
+  readonly lock: () => DaemonLockObservation;
   readonly socketPath: string;
   readonly endpoint: DaemonEndpointObservation;
   readonly host: DaemonRunHost;
   readonly runtimeLocked: () => boolean;
 }): DaemonRunFinding => {
-  const { record, lock, endpoint, host } = input;
+  const { record, endpoint, host } = input;
   if (endpoint.kind === 'responding') return { kind: 'runs', runState: 'running' };
   if (confirmedDaemonProcess(record, host) !== undefined) {
     if (input.runtimeLocked()) return { kind: 'runs', runState: 'locked' };
@@ -791,11 +782,14 @@ const daemonRunFinding = (input: {
       ? { kind: 'runs', runState: 'not_responding', livenessDetail: endpoint.detail }
       : { kind: 'runs', runState: 'not_responding' };
   }
-  const answers = { lock: lockAnswer(lock), socket: socketAnswer(input.socketPath, endpoint) };
+  const answers = {
+    lock: lockAnswer(input.lock()),
+    socket: socketAnswer(input.socketPath, endpoint),
+  };
   const inTheWay = firstInTheWay<InstallationInTheWay>(answers satisfies InstallationAnswers);
   return inTheWay === undefined
     ? { kind: 'does-not-run', runState: endedRunState(record, host) }
-    : { kind: 'unknown', detail: detailOf(inTheWay), inTheWay };
+    : { kind: 'unknown', detail: foundInTheWay(inTheWay), inTheWay };
 };
 
 export const reportDaemonRun = (

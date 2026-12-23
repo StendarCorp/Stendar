@@ -1,5 +1,6 @@
 import { posixWord } from '@stendar/control/contracts/shell-words';
 import { SYSTEM_INSTALLATION } from '@stendar/control/lifecycle';
+import { foundInTheWay, namedProcesses } from '@stendar/client-protocol/installation';
 import type { OccupiedInstallation, OccupiedService } from './daemon-presence.js';
 
 export interface OccupiedExplanation {
@@ -9,11 +10,6 @@ export interface OccupiedExplanation {
 
 const findProcess = (file: string, platform: NodeJS.Platform): string =>
   `\`${platform === 'darwin' ? 'lsof' : 'fuser'} ${posixWord(file)}\``;
-
-const listed = (processes: readonly number[], one: string, several: string): string =>
-  processes.length === 1
-    ? `process ${processes.join('')} ${one}`
-    : `processes ${processes.join(', ')} ${several}`;
 
 export const explainOccupied = (
   occupied: OccupiedInstallation | OccupiedService,
@@ -27,31 +23,22 @@ export const explainOccupied = (
       };
     case 'lock-held': {
       const { path, holders } = occupied;
-      return holders.kind === 'unlisted'
-        ? {
-            found: `a process holds the daemon lock ${path}, and Stendar cannot confirm that it is the daemon it started`,
-            step: `Find that process with ${findProcess(path, platform)} and end it. If that shows none, restart this computer`,
-          }
-        : {
-            found: `${listed(holders.processes, 'holds', 'hold')} the daemon lock ${path}, and Stendar cannot confirm that it is the daemon it started`,
-            step: `If it is a stendar daemon, end it with \`kill ${holders.processes.join(' ')}\``,
-          };
+      return {
+        found: foundInTheWay(occupied),
+        step:
+          holders.kind === 'unlisted'
+            ? `Find that process with ${findProcess(path, platform)} and end it. If that shows none, restart this computer`
+            : `If it is a stendar daemon and no other stendar command runs, end it with \`kill ${holders.processes.join(' ')}\``,
+      };
     }
     case 'lock-unreadable':
       return {
-        found: `the daemon lock ${occupied.path} could not be opened (${occupied.detail})`,
+        found: foundInTheWay(occupied),
         step: `Let this account read and write that file, on a disk that supports file locks. If it is damaged, check with ${findProcess(occupied.path, platform)} that no process has it open, then remove it`,
       };
     case 'socket-answers':
-      return {
-        found: `a program answers on the daemon socket ${occupied.path}, but nothing holds the daemon lock`,
-        step: 'Remove the socket file',
-      };
     case 'socket-unsettled':
-      return {
-        found: `Stendar could not tell whether a program answers on the daemon socket ${occupied.path} (${occupied.detail}), but nothing holds the daemon lock`,
-        step: 'Remove the socket file',
-      };
+      return { found: foundInTheWay(occupied), step: 'Remove the socket file' };
     case 'service-runs':
       return {
         found: `systemd reports the Stendar service as ${occupied.state}`,
@@ -72,17 +59,17 @@ export const explainOccupied = (
       return processes.length === 0
         ? {
             found: `a process outside the service holds the daemon lock ${path}`,
-            step: `Find that daemon with \`sudo fuser ${posixWord(path)}\` and end it`,
+            step: `Find its process with \`sudo fuser ${posixWord(path)}\`. If no other stendar command runs, end that process`,
           }
         : {
-            found: `${listed(processes, 'holds', 'hold')} the daemon lock ${path} outside the service`,
-            step: `End that daemon with \`sudo kill ${processes.join(' ')}\``,
+            found: `${namedProcesses(processes, 'holds', 'hold')} the daemon lock ${path} outside the service`,
+            step: `If no other stendar command runs, end that daemon with \`sudo kill ${processes.join(' ')}\``,
           };
     }
     case 'service-lock-unreadable':
       return {
         found: `Stendar could not tell whether a daemon holds the lock ${occupied.path} (${occupied.detail})`,
-        step: `Check with \`sudo fuser ${posixWord(occupied.path)}\`. If it shows no process, remove that file`,
+        step: `Check with \`sudo fuser ${posixWord(occupied.path)}\`. If it shows a stendar daemon, end it. If it shows no process, remove that file`,
       };
   }
 };

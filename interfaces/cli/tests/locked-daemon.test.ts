@@ -965,7 +965,7 @@ describe('stendar daemon unlock on a user profile', () => {
     180_000,
   );
 
-  it('says that it stopped the locked daemon when something gets in the way before the unlocked one starts', async () => {
+  it('says that it sent the locked daemon the stop signal when something gets in the way before the unlocked one starts', async () => {
     const installed = await startedAndStopped();
     expect((await startLocked(installed)).code).toBe(0);
     class InterruptedTerminal extends TypedTerminal {
@@ -982,7 +982,9 @@ describe('stendar daemon unlock on a user profile', () => {
     });
 
     expect(unlocked.code).toBe(3);
-    expect(unlocked.err).toContain('Stendar stopped the locked daemon first');
+    expect(unlocked.err).toContain(
+      'Stendar sent the stop signal to the locked daemon, and started no unlocked one.',
+    );
     expect(unlocked.err).toContain('then run `stendar daemon start` again');
     rmSync(installed.socketPath);
     expect(await runStateOf(installed)).toMatchObject({ runState: 'stopped' });
@@ -1031,7 +1033,7 @@ describe('stendar daemon unlock on a user profile', () => {
                   kind: 'lock-held',
                   holders: { kind: 'listed', processes: [locked.pid] },
                 },
-                lockedDaemonStopped: false,
+                lockedDaemonSignalled: false,
               },
         );
         expect(await startLockIsFree(installed)).toBe(true);

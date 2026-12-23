@@ -347,17 +347,12 @@ export class HeldProcessLock {
       await this.#release();
       return { kind: 'released' };
     } catch (cause) {
-      this.#released = false;
       return { kind: 'failed', detail: lockFailureDetail(cause) };
     }
   }
 
-  requireHeld(): void {
-    if (this.#released) throw new TypeError(`the lock at ${this.path} was released`);
-  }
-
   requireFor(path: string): void {
-    this.requireHeld();
+    if (this.#released) throw new TypeError(`the lock at ${this.path} was released`);
     if (path !== this.path) throw new TypeError(`the lock at ${this.path} does not cover ${path}`);
   }
 }

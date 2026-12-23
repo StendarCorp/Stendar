@@ -26,6 +26,7 @@ import {
   HeldDaemonLock,
   listedDaemonLock,
   observeDaemonLock,
+  possibleDaemonLockHolders,
 } from '../src/installation.js';
 import { interruptedBefore, type StepSource } from '../../../tests/between-steps.js';
 import { matching } from '../../../tests/matchers.js';
@@ -580,6 +581,64 @@ describe('the daemon lock as the kernel lists it', () => {
     expect(listing(`${lockOn('00:01', ino)}${lockOn('00:02', ino)}`)).toEqual({ kind: 'free' });
   });
 
+  it('is never missed when other locks go away while the kernel hands out a long list in pieces', async (context) => {
+    requireLane(context, {
+      lane: 'ubuntu-latest',
+      condition: process.platform === 'linux',
+      reason: 'the kernel lists its file locks in /proc only on Linux',
+    });
+    const state = stateDirectory();
+    writeFileSync(daemonLockPath(state), '');
+    const { dev, ino } = lstatSync(daemonLockPath(state));
+    const device = [Math.trunc(dev / 256), dev % 256]
+      .map((part) => part.toString(16).padStart(2, '0'))
+      .join(':');
+    const others = (count: number): string =>
+      Array.from({ length: count }, () => lockOn('00:01', 1)).join('');
+    const listing = (before: number): string =>
+      `${others(before)}${lockOn(device, ino)}${others(20)}`;
+    const kernel = kernelListing(state, { mounts: mountAt('0:1', '/') });
+    const kinds: string[] = [];
+    for (let before = 50; before < 75; before += 1) {
+      for (let step = 1; step <= 4; step += 1) {
+        kernelListing(state, { locks: listing(before) });
+        const { outcome } = await interruptedBefore({
+          step,
+          sources: [{ owner: fs, methods: ['readSync'] }],
+          interrupt: () => {
+            kernelListing(state, { locks: listing(before - 1) });
+          },
+          work: () => listedDaemonLock(state, kernel),
+        });
+        kinds.push(outcome.kind);
+      }
+    }
+
+    expect(new Set(kinds)).toEqual(new Set(['held']));
+  });
+
+  it('names the processes that may hold it, also when the kernel lists them under the number of the mount', (context) => {
+    requireLane(context, {
+      lane: 'ubuntu-latest',
+      condition: process.platform === 'linux',
+      reason: 'the kernel lists its file locks in /proc only on Linux',
+    });
+    const state = stateDirectory();
+    writeFileSync(daemonLockPath(state), '');
+    const { dev, ino } = lstatSync(daemonLockPath(state));
+    const own = [Math.trunc(dev / 256), dev % 256]
+      .map((part) => part.toString(16).padStart(2, '0'))
+      .join(':');
+    const mounts = mountAt('0:171', '/');
+    const found = (locks: string) =>
+      possibleDaemonLockHolders(state, kernelListing(state, { locks, mounts }));
+
+    for (const device of [own, '00:ab']) {
+      expect(found(lockOn(device, ino))).toEqual({ kind: 'listed', processes: [4321] });
+      expect(found(lockOn(device, ino + 1))).toEqual({ kind: 'unlisted' });
+    }
+  });
+
   it('is not read from a file that a daemon has left for a new one at the same path', async (context) => {
     requireLane(context, {
       lane: 'ubuntu-latest',
@@ -589,7 +648,7 @@ describe('the daemon lock as the kernel lists it', () => {
     const state = stateDirectory();
     const file = daemonLockPath(state);
     writeFileSync(file, '');
-    const sources = [{ owner: fs, methods: ['lstatSync', 'readFileSync'] }];
+    const sources = [{ owner: fs, methods: ['lstatSync', 'openSync', 'readSync', 'readFileSync'] }];
     const kinds: string[] = [];
     for (let step = 1; ; step += 1) {
       let daemon: DatabaseSync | undefined;

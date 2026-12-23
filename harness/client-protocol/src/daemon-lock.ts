@@ -1,6 +1,9 @@
 import {
+  closeSync,
   lstatSync,
+  openSync,
   readFileSync,
+  readSync,
   realpathSync,
   renameSync,
   rmSync,
@@ -230,32 +233,35 @@ interface LockHolders {
   readonly held: boolean;
 }
 
-const holdersOn = (device: string, inode: bigint, kernel: string): LockHolders => {
-  const holders = readFileSync(join(kernel, 'locks'), 'utf8')
-    .split('\n')
-    .flatMap((line) => {
-      const [, pid, lockedDevice, lockedInode] = lockLine.exec(line) ?? [];
-      return lockedDevice === device && lockedInode === String(inode) ? [Number(pid)] : [];
-    });
+const lockListPieceBytes = [4096, 3584, 3072, 2560, 2048, 1536, 1024, 512] as const;
+
+const readInPieces = (path: string, pieceBytes: number): string => {
+  const file = openSync(path, 'r');
+  try {
+    const piece = Buffer.alloc(pieceBytes);
+    let text = '';
+    for (;;) {
+      const read = readSync(file, piece, 0, pieceBytes, null);
+      if (read === 0) return text;
+      text += piece.toString('latin1', 0, read);
+    }
+  } finally {
+    closeSync(file);
+  }
+};
+
+const readLockList = (kernel: string): string =>
+  lockListPieceBytes.map((bytes) => readInPieces(join(kernel, 'locks'), bytes)).join('\n');
+
+const holdersOn = (list: string, device: string, inode: bigint): LockHolders => {
+  const holders = list.split('\n').flatMap((line) => {
+    const [, pid, lockedDevice, lockedInode] = lockLine.exec(line) ?? [];
+    return lockedDevice === device && lockedInode === String(inode) ? [Number(pid)] : [];
+  });
   return {
     processes: [...new Set(holders)].filter((pid) => pid > 0),
     held: holders.length > 0,
   };
-};
-
-export type DaemonLockHolders =
-  | { readonly kind: 'listed'; readonly processes: readonly number[] }
-  | { readonly kind: 'unlisted' };
-
-export const daemonLockHolders = (path: string): DaemonLockHolders => {
-  try {
-    const file = presentFile(path);
-    if (file === undefined) return { kind: 'unlisted' };
-    const { processes } = holdersOn(deviceOf(file.dev), file.ino, kernelFiles);
-    return processes.length === 0 ? { kind: 'unlisted' } : { kind: 'listed', processes };
-  } catch {
-    return { kind: 'unlisted' };
-  }
 };
 
 const mountPointEscape = /\\([0-7]{3})/gu;
@@ -283,6 +289,38 @@ const mountedDevice = (path: string, kernel: string): string => {
     .join(':');
 };
 
+export type DaemonLockHolders =
+  | { readonly kind: 'listed'; readonly processes: readonly number[] }
+  | { readonly kind: 'unlisted' };
+
+const holdersOf = (
+  path: string,
+  kernel: string,
+  numberedAs: 'file' | 'mount',
+): DaemonLockHolders => {
+  try {
+    const file = presentFile(path);
+    if (file === undefined) return { kind: 'unlisted' };
+    const list = readLockList(kernel);
+    const own = holdersOn(list, deviceOf(file.dev), file.ino);
+    const { processes } =
+      own.held || numberedAs === 'file'
+        ? own
+        : holdersOn(list, mountedDevice(path, kernel), file.ino);
+    return processes.length === 0 ? { kind: 'unlisted' } : { kind: 'listed', processes };
+  } catch {
+    return { kind: 'unlisted' };
+  }
+};
+
+export const daemonLockHolders = (path: string): DaemonLockHolders =>
+  holdersOf(path, kernelFiles, 'file');
+
+export const possibleDaemonLockHolders = (
+  stateDirectory: string,
+  kernel = kernelFiles,
+): DaemonLockHolders => holdersOf(daemonLockPath(stateDirectory), kernel, 'mount');
+
 export type ListedDaemonLock =
   | { readonly kind: 'free' }
   | { readonly kind: 'held'; readonly path: string; readonly processes: readonly number[] }
@@ -295,10 +333,11 @@ const readListedLock = (path: string, kernel: string): OpenedAtPath<ListedDaemon
     if (file === undefined) return { file, found: { kind: 'free' } };
     if (!file.isFile()) throw new Error('it is not a regular file');
     const device = deviceOf(file.dev);
-    const { held, processes } = holdersOn(device, file.ino, kernel);
+    const list = readLockList(kernel);
+    const { held, processes } = holdersOn(list, device, file.ino);
     if (held) return { file, found: { kind: 'held', path, processes } };
     const mounted = mountedDevice(path, kernel);
-    if (mounted !== device && holdersOn(mounted, file.ino, kernel).held) {
+    if (mounted !== device && holdersOn(list, mounted, file.ino).held) {
       throw new Error(
         `${join(kernel, 'locks')} lists a lock that may be on it, on a disk that numbers its files in several sets`,
       );

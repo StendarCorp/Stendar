@@ -973,7 +973,7 @@ const unlockFailedRelocked =
   'The daemon did not unlock, and it is locked again. Run `stendar daemon unlock` to try again.';
 
 const unlockNotResponding =
-  'The recorded daemon process runs but neither answers nor holds the lock, so nothing was unlocked. Run `stendar doctor` for the next step.';
+  'The recorded daemon process runs but neither answers nor waits locked, so nothing was unlocked. Run `stendar doctor` for the next step.';
 
 const reportOccupied = (input: {
   readonly runtime: IntegrationRuntime;
@@ -1878,10 +1878,10 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
           reportOccupied({
             runtime,
             occupied: result.occupied,
-            outcome: result.lockedDaemonStopped
-              ? 'Stendar stopped the locked daemon first, and started no unlocked one.'
+            outcome: result.lockedDaemonSignalled
+              ? 'Stendar sent the stop signal to the locked daemon, and started no unlocked one.'
               : 'Nothing was unlocked.',
-            again: result.lockedDaemonStopped ? 'stendar daemon start' : 'stendar daemon unlock',
+            again: result.lockedDaemonSignalled ? 'stendar daemon start' : 'stendar daemon unlock',
           });
           return;
         case 'unlock-failed':
@@ -1925,7 +1925,7 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
         runtime,
         occupied: result.occupied,
         outcome: result.signalled
-          ? 'Stendar sent the stop signal to the daemon it started, and that daemon has exited.'
+          ? 'Stendar sent the stop signal to the daemon that the run record names.'
           : 'Stendar sent no signal.',
         again: 'stendar daemon stop',
       });

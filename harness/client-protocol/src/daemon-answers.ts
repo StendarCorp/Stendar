@@ -21,6 +21,33 @@ export type InstallationAnswers = Readonly<{
   socket: Answer<SocketInTheWay>;
 }>;
 
+export const namedProcesses = (
+  processes: readonly number[],
+  one: string,
+  several: string,
+): string =>
+  processes.length === 1
+    ? `process ${processes.join('')} ${one}`
+    : `processes ${processes.join(', ')} ${several}`;
+
+export const foundInTheWay = (found: InstallationInTheWay): string => {
+  switch (found.kind) {
+    case 'lock-held': {
+      const holder =
+        found.holders.kind === 'listed'
+          ? namedProcesses(found.holders.processes, 'holds', 'hold')
+          : 'a process holds';
+      return `${holder} the daemon lock ${found.path}, and Stendar cannot confirm that it is the daemon it started`;
+    }
+    case 'lock-unreadable':
+      return `the daemon lock ${found.path} could not be opened (${found.detail})`;
+    case 'socket-answers':
+      return `a program answers on the daemon socket ${found.path}, but nothing holds the daemon lock`;
+    case 'socket-unsettled':
+      return `Stendar could not tell whether a program answers on the daemon socket ${found.path} (${found.detail}), but nothing holds the daemon lock`;
+  }
+};
+
 const isInTheWay = <InTheWay extends { readonly kind: string }>(
   answer: Answer<InTheWay>,
 ): answer is InTheWay => answer.kind !== 'no';

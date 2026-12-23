@@ -903,7 +903,7 @@ describe('stendar doctor with the daemon down', () => {
       state: 'not_responding',
       cause: 'not_responding',
       needsAction: true,
-      step: `Run \`stendar daemon stop\`, then \`stendar daemon start\`. ${secretText}`,
+      step: `If a \`stendar daemon start\` or \`stendar setup\` still runs, wait for it. Otherwise run \`stendar daemon stop\`, then \`stendar daemon start\`. ${secretText}`,
     });
   });
 

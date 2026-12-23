@@ -66,7 +66,7 @@ type ServiceAnswers = Readonly<{
 
 export type ServiceUnitAnswer = ServiceAnswers['unit'];
 
-const serviceLockAnswer = (stateDirectory: string): ServiceAnswers['lock'] => {
+export const serviceLockAnswer = (stateDirectory: string): ServiceAnswers['lock'] => {
   const lock = listedDaemonLock(stateDirectory);
   switch (lock.kind) {
     case 'free':
@@ -137,9 +137,14 @@ export class NoDaemon {
     readonly stateDirectory: string;
     readonly unit: () => Promise<ServiceUnitAnswer>;
   }): Promise<ServicePresence> {
-    const lock = serviceLockAnswer(input.stateDirectory);
-    const answers: ServiceAnswers = { unit: await input.unit(), lock };
-    return firstInTheWay<OccupiedService>(answers) ?? { kind: 'absent', proof: new NoDaemon() };
+    const look = async (): Promise<OccupiedService | undefined> => {
+      const lock = serviceLockAnswer(input.stateDirectory);
+      const answers: ServiceAnswers = { unit: await input.unit(), lock };
+      return firstInTheWay<OccupiedService>(answers);
+    };
+    const first = await look();
+    const inTheWay = first?.kind === 'service-lock-held' ? await look() : first;
+    return inTheWay ?? { kind: 'absent', proof: new NoDaemon() };
   }
 
   requireHeld(): void {
@@ -188,6 +193,12 @@ export const signalConfirmedDaemon = (input: {
   (input.signal ?? signalProcess)({ pid: run.pid, startTime: run.startTimeTicks }, 'SIGTERM');
   return {
     run,
-    mayRun: () => confirmedDaemonProcess({ kind: 'present', record: run }, host) !== undefined,
+    mayRun: () => {
+      try {
+        return host.processStartTime(run.pid) === run.startTimeTicks;
+      } catch {
+        return true;
+      }
+    },
   };
 };

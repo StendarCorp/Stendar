@@ -31,6 +31,7 @@ import {
   type StopDaemonDependencies,
 } from '../src/integration/daemon-launch.js';
 import { requireLane } from '../../../tests/applicability.js';
+import { holdDaemonLock } from './daemon-lock-holder.js';
 import { matching } from '../../../tests/matchers.js';
 import { processStat } from '@stendar/control/resources/process-signal';
 
@@ -629,6 +630,41 @@ describe('curated daemon lifecycle', () => {
     });
   });
 
+  it('claims no exit and records no stop while the process that it signalled still holds the lock', async () => {
+    const root = await state('100');
+    const holder = await holdDaemonLock(root);
+    const recordPath = join(root, 'daemon-process.json');
+    const written = (await readFile(recordPath, 'utf8')).replace('4321', String(holder.pid));
+    await writeFile(recordPath, written);
+    const signal = vi.fn<StopDaemonDependencies['signal']>();
+    const stopWhere = (startTimeAfterSignal: () => string | undefined) =>
+      Effect.runPromise(
+        stopRecordedDaemon({
+          installation: installationAt(root),
+          host: {
+            bootIdentity: () => ({ kind: 'known', id: recordedBoot }),
+            processStartTime: () =>
+              signal.mock.calls.length === 0 ? '100' : startTimeAfterSignal(),
+          },
+          waitMilliseconds: 60,
+          dependencies: { signal },
+        }),
+      );
+
+    const unlisted = await stopWhere(() => undefined);
+    signal.mockClear();
+    const unreadable = await stopWhere(() => {
+      throw new Error('EACCES: permission denied');
+    });
+
+    expect(unlisted).toMatchObject({
+      kind: 'occupied',
+      occupied: { kind: 'lock-held', holders: { processes: [holder.pid] } },
+    });
+    expect(unreadable).toEqual({ kind: 'exit-timeout', pid: holder.pid });
+    expect(await readFile(recordPath, 'utf8')).toBe(written);
+  });
+
   it('reports stopped when the recorded process ID is taken by a new process while stop waits, and signals only the recorded daemon', async () => {
     const root = await state('100');
     const signal = vi.fn<StopDaemonDependencies['signal']>();
@@ -1089,6 +1125,34 @@ describe('curated daemon lifecycle', () => {
         end: { kind: 'started' },
       },
     });
+  });
+
+  it('starts an unlocked daemon without the marker that a killed locked one left, so that nothing calls it locked', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'stendar-curated-start-marker-'));
+    roots.push(root);
+    const marker = join(root, 'state', 'ipc', 'runtime-locked');
+    await mkdir(dirname(marker), { recursive: true, mode: 0o700 });
+    await writeFile(marker, '', { mode: 0o600 });
+    const markerAtSpawn: boolean[] = [];
+
+    await Effect.runPromise(
+      startRecordedDaemon({
+        readUnlockPassphrase: unlocked,
+        platform: 'linux',
+        env: enrolledEnv(root),
+        host: linuxHost(),
+        dependencies: {
+          spawnDaemon: () =>
+            Effect.sync(() => {
+              markerAtSpawn.push(existsSync(marker));
+              return startCollectingStartupFailure(launchedChild());
+            }),
+          waitForReady: () => Effect.succeed(true),
+        },
+      }),
+    );
+
+    expect(markerAtSpawn).toEqual([false]);
   });
 
   it('starts the daemon and records an unknown boot identity when the host boot ID cannot be read', async () => {

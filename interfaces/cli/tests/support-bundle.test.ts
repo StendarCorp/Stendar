@@ -681,6 +681,24 @@ describe('stendar support-bundle without the daemon parts', () => {
     },
   );
 
+  it('does not say that the daemon of the system service is not running when only root can see its lock', async () => {
+    const installed = installation();
+
+    const result = await bundleWith({
+      env: installed.env,
+      file: installed.bundle,
+      login: answering({}),
+      daemonAnswers: 'unknown',
+      systemHost: { ...systemService('inactive'), uid: () => 1000 },
+    });
+
+    expect(bundleOf(installed.bundle).audit).toEqual({
+      kind: 'not_read',
+      reason: 'daemon_state_unknown',
+    });
+    expect(result.err).not.toContain('not running');
+  });
+
   it('says it could not tell whether the daemon runs, never that it is not running, when the liveness check is inconclusive', async () => {
     const installed = installation();
 

@@ -5,8 +5,6 @@ import { Readable } from 'node:stream';
 import { ClientProtocolError, nothingListensAt } from '@stendar/client-protocol';
 import {
   createInstallationClient,
-  daemonLockHolders,
-  daemonLockPath,
   daemonLogOpenFlags,
   daemonLogPath,
   daemonStartupFailureByteLimit,
@@ -14,6 +12,7 @@ import {
   hasEnrolledReceipt,
   nothingAcceptsAtUserSocket,
   observeDaemonLock,
+  possibleDaemonLockHolders,
   ownRuntimeLockMarker,
   parseDaemonStartupFailure,
   readDaemonRunRecord,
@@ -306,7 +305,7 @@ const exitOf = (
   startupExit(child, handoff).pipe(Effect.map((reason) => ({ kind: 'exited' as const, reason })));
 
 const anotherHoldsLock = (stateDirectory: string, child: ChildProcess): boolean => {
-  const holders = daemonLockHolders(daemonLockPath(stateDirectory));
+  const holders = possibleDaemonLockHolders(stateDirectory);
   return holders.kind === 'listed' && !holders.processes.some((pid) => pid === child.pid);
 };
 
@@ -796,6 +795,26 @@ const endsWithProcess: Readonly<Record<OccupiedDaemon['kind'], boolean>> = {
   'service-lock-unreadable': false,
 };
 
+const hasLetGo = (result: HeldStopResult, pid: number): boolean => {
+  if (result.kind !== 'occupied') return true;
+  const { occupied } = result;
+  switch (occupied.kind) {
+    case 'socket-answers':
+    case 'socket-unsettled':
+      return true;
+    case 'lock-held':
+      return occupied.holders.kind === 'listed' && !occupied.holders.processes.includes(pid);
+    case 'service-lock-held':
+      return occupied.processes.length > 0 && !occupied.processes.includes(pid);
+    case 'runs':
+    case 'lock-unreadable':
+    case 'service-lock-unreadable':
+    case 'service-runs':
+    case 'service-unsettled':
+      return false;
+  }
+};
+
 const stopTarget = (input: StopWork): Effect.Effect<HeldStopResult, DaemonRunRecordUnwritable> =>
   Effect.gen(function* () {
     const { stateDirectory } = input;
@@ -808,19 +827,6 @@ const stopTarget = (input: StopWork): Effect.Effect<HeldStopResult, DaemonRunRec
       if (target !== undefined && Date.now() >= deadline)
         return { kind: 'exit-timeout' as const, pid: target.pid };
       yield* sleep(stopPollMs);
-    }
-    const kept = readDaemonRunRecord(stateDirectory);
-    if (
-      kept.kind === 'present' &&
-      'pid' in kept.record &&
-      kept.record.pid === target?.pid &&
-      kept.record.end.kind === 'started'
-    ) {
-      yield* recordRun(
-        stateDirectory,
-        { ...kept.record, end: { kind: 'stopped' } },
-        input.dependencies?.writeRunRecord,
-      );
     }
     const settle = Effect.scoped(
       Effect.map(settled(input.settle), (presence): HeldStopResult => {
@@ -838,6 +844,21 @@ const stopTarget = (input: StopWork): Effect.Effect<HeldStopResult, DaemonRunRec
       if (!endsWithProcess[result.occupied.kind]) break;
       yield* sleep(stopPollMs);
       result = yield* settle;
+    }
+    const kept = readDaemonRunRecord(stateDirectory);
+    if (
+      target !== undefined &&
+      hasLetGo(result, target.pid) &&
+      kept.kind === 'present' &&
+      'pid' in kept.record &&
+      kept.record.pid === target.pid &&
+      kept.record.end.kind === 'started'
+    ) {
+      yield* recordRun(
+        stateDirectory,
+        { ...kept.record, end: { kind: 'stopped' } },
+        input.dependencies?.writeRunRecord,
+      );
     }
     return result;
   });
@@ -1015,7 +1036,7 @@ export const checkRecordedDaemon = async <
   const record = readDaemonRunRecord(layout.stateDirectory);
   const report = reportDaemonRun({
     record,
-    lock: observeDaemonLock(layout.stateDirectory),
+    lock: () => observeDaemonLock(layout.stateDirectory),
     socketPath: layout.socketPath,
     endpoint,
     host,
@@ -1160,13 +1181,11 @@ const launchDaemon = (input: {
       const { stateDirectory } = layout;
       const spawnInput = { env: input.env, stateDirectory };
       proof.requireHeld();
-      if (input.launch.kind === 'locked') {
-        const markerPath = lockMarkerOf(layout);
-        yield* Effect.try({
-          try: () => rmSync(markerPath, { force: true }),
-          catch: (cause) => cause,
-        });
-      }
+      const markerPath = lockMarkerOf(layout);
+      yield* Effect.try({
+        try: () => rmSync(markerPath, { force: true }),
+        catch: (cause) => cause,
+      });
       proof.release();
       const spawned = yield* (
         input.launch.kind === 'locked'
@@ -1223,7 +1242,7 @@ const launchDaemon = (input: {
         child,
         handoff,
         input.launch.kind === 'locked'
-          ? waitForLockMarker(lockMarkerOf(layout))
+          ? waitForLockMarker(markerPath)
           : (input.dependencies?.waitForReady ?? waitForInstallationFiles)({
               trustRecordPath: layout.trustRecordPath,
               socketPath: layout.socketPath,
@@ -1378,7 +1397,7 @@ type UnlockDaemonResult =
   | { readonly kind: 'already-unlocked' }
   | ({ readonly kind: 'not-running' } & NothingRuns)
   | { readonly kind: 'not-responding' }
-  | (OccupiedStart & { readonly lockedDaemonStopped: boolean })
+  | (OccupiedStart & { readonly lockedDaemonSignalled: boolean })
   | { readonly kind: 'rejected'; readonly message: string }
   | ({ readonly kind: 'unlock-failed' } & LaunchFailure &
       (
@@ -1477,7 +1496,7 @@ const unlockHoldingStartLock = (
       );
       if (before.kind === 'not-running') return before;
       if (before.kind !== 'runs') {
-        return { kind: 'occupied' as const, occupied: before, lockedDaemonStopped: false };
+        return { kind: 'occupied' as const, occupied: before, lockedDaemonSignalled: false };
       }
       if (report.kind !== 'runs' || report.runState !== 'locked') {
         return { kind: 'not-responding' as const };
@@ -1517,7 +1536,7 @@ const unlockHoldingStartLock = (
               return {
                 kind: 'occupied' as const,
                 occupied: stopped.occupied,
-                lockedDaemonStopped: stopped.signalled,
+                lockedDaemonSignalled: stopped.signalled,
               };
             }
             if (stopped.kind === 'exit-timeout') {

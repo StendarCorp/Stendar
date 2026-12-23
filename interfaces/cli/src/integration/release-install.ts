@@ -221,7 +221,7 @@ export type ReportedOccupant =
       readonly path: string;
       readonly holders: DaemonLockHolders;
     }
-  | { readonly reason: 'service-runs' | 'service-unsettled'; readonly state: string }
+  | { readonly reason: 'service-running' | 'service-unsettled'; readonly state: string }
   | UnavailableStartLock;
 
 export type DaemonOccupant =
@@ -253,6 +253,7 @@ export const reportedOccupant = (occupant: DaemonOccupant): ReportedOccupant => 
     case 'socket-unsettled':
       return { reason: occupant.kind, path: occupant.path };
     case 'service-runs':
+      return { reason: 'service-running', state: occupant.state };
     case 'service-unsettled':
       return { reason: occupant.kind, state: occupant.state };
     case 'daemon-starting':

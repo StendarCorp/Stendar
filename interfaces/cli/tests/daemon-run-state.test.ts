@@ -418,20 +418,25 @@ describe('the run state when the liveness check cannot tell', () => {
       socket: 'a listener it cannot identify because the trust record is missing',
       answer: 'silent',
       trusted: false,
-      detail:
-        'the installation trust record could not be read (ENOENT), so the daemon socket could not be identified',
+      detail: matching.stringMatching(
+        /^Stendar could not tell whether a program answers on the daemon socket \S+ \(the installation trust record could not be read \(ENOENT\), so the daemon socket could not be identified\), but nothing holds the daemon lock$/u,
+      ),
     },
     {
       socket: 'a listener that never answers',
       answer: 'silent',
       trusted: true,
-      detail: 'the daemon socket did not answer within 5 seconds',
+      detail: matching.stringMatching(
+        /^Stendar could not tell whether a program answers on the daemon socket \S+ \(the daemon socket did not answer within 5 seconds\), but nothing holds the daemon lock$/u,
+      ),
     },
     {
       socket: 'a listener that closes at once',
       answer: 'closes',
       trusted: true,
-      detail: matching.stringMatching(/^the daemon socket gave no answer: \S/u),
+      detail: matching.stringMatching(
+        /^Stendar could not tell whether a program answers on the daemon socket \S+ \(the daemon socket gave no answer: \S/u,
+      ),
     },
   ] as const;
 
@@ -573,7 +578,9 @@ describe('a failed start in the run record while the run state is unknown', () =
 
         expectUnknownEverywhere(
           told,
-          matching.stringMatching(/^the daemon socket gave no answer: \S/u),
+          matching.stringMatching(
+            /^Stendar could not tell whether a program answers on the daemon socket \S+ \(the daemon socket gave no answer: \S/u,
+          ),
         );
         expect(told.doctor.result).toMatchObject({
           parts: matching.arrayContaining([

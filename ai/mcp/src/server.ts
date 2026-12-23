@@ -933,7 +933,7 @@ const daemonRunGiven = (
   endpoint: DaemonEndpointObservation,
 ): DaemonRunReport =>
   reportDaemonRun({
-    lock: observeDaemonLock(runtime.stateDirectory),
+    lock: () => observeDaemonLock(runtime.stateDirectory),
     record: readDaemonRunRecord(runtime.stateDirectory),
     socketPath: runtime.socketPath,
     endpoint,

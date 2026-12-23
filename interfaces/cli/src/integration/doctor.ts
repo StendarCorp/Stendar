@@ -358,7 +358,9 @@ export const doctorHostRows: readonly DoctorCauseRow[] = [
     partKind: 'run_state',
     cause: 'not_responding',
     needsAction: true,
-    step: secretStep('Run `stendar daemon stop`, then `stendar daemon start`.'),
+    step: secretStep(
+      'If a `stendar daemon start` or `stendar setup` still runs, wait for it. Otherwise run `stendar daemon stop`, then `stendar daemon start`.',
+    ),
   }),
   hostRow({
     partKind: 'run_state',
@@ -406,7 +408,9 @@ export const doctorHostRows: readonly DoctorCauseRow[] = [
     partKind: 'start_failure',
     cause: 'installation_occupied',
     needsAction: true,
-    step: plainStep('Another daemon uses this installation. Run `stendar daemon stop`.'),
+    step: secretStep(
+      'Another daemon used this installation when Stendar last started here. None does now. Run `stendar daemon start`.',
+    ),
   }),
   hostRow({
     partKind: 'start_failure',
@@ -448,7 +452,9 @@ export const doctorHostRows: readonly DoctorCauseRow[] = [
     partKind: 'start_failure',
     cause: 'socket_in_use',
     needsAction: true,
-    step: plainStep('Another process holds the daemon socket. Run `stendar daemon stop`.'),
+    step: secretStep(
+      'Another program held the daemon socket when Stendar last started. None does now. Run `stendar daemon start`.',
+    ),
   }),
   hostRow({
     partKind: 'start_failure',
@@ -662,6 +668,7 @@ const serviceObservation = (run: SystemServiceRun, locked: boolean): DoctorPartO
       return locked
         ? { cause: 'service_locked', state: 'locked' }
         : { cause: 'service_active', state: run.service };
+    case 'unit-does-not-run':
     case 'does-not-run':
       return run.service === 'failed'
         ? { cause: 'service_failed', state: run.service }

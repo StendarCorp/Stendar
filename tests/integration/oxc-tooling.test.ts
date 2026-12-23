@@ -1020,6 +1020,10 @@ describe('integration: whether a daemon runs, through root lint', () => {
       "import { HeldDaemonLock } from '@stendar/client-protocol/installation';\nexport const take = HeldDaemonLock.take;",
     ],
     [
+      'reads the lock of the system service without the unit state beside it',
+      "import { listedDaemonLock } from '@stendar/client-protocol/installation';\nexport const read = listedDaemonLock;",
+    ],
+    [
       'reaches the daemon lock through the installation module as a whole',
       "import * as installation from '@stendar/client-protocol/installation';\nexport const take = installation.HeldDaemonLock.take;",
     ],
@@ -1087,6 +1091,7 @@ describe('integration: whether a daemon runs, through root lint', () => {
 
     expect(everywhere.filter((name) => !there.includes(name)).toSorted()).toEqual([
       'HeldDaemonLock',
+      'listedDaemonLock',
       'observeListenerAt',
       'signalProcess',
       'signalProcessGroup',

@@ -525,7 +525,7 @@ const leftoverHolds = {
           path: lockFileOf(system),
           holders: { kind: 'listed', processes: [daemon.pid] },
         },
-        advice: `End that daemon with \`sudo kill ${String(daemon.pid)}\``,
+        advice: `If no other stendar command runs, end that daemon with \`sudo kill ${String(daemon.pid)}\``,
       };
     },
   },
@@ -971,6 +971,20 @@ describe('sudo stendar daemon start on the system service', () => {
     expect(system.inputs).toEqual([]);
   });
 
+  it('names the process that holds the lock when the service cannot start beside it', async () => {
+    const system = installedSystem();
+    system.service = 'activating';
+    system.starts = () => 'failed';
+    const outside = await holdDaemonLock(system.paths.stateDirectory);
+
+    const outcome = await run(['daemon', 'start'], { system });
+
+    expect(outcome.result).toMatchObject({ kind: 'system-start-failed' });
+    expect(outcome.stderr).toContain(
+      `Process ${String(outside.pid)} holds the daemon lock ${lockFileOf(system)}. If that is a daemon outside the service, end it with \`sudo kill ${String(outside.pid)}\`.`,
+    );
+  });
+
   it('reports a ready unattended start', async () => {
     const system = installedSystem();
     sealUnlockKey(system);
@@ -1230,7 +1244,7 @@ describe('system commands while a daemon runs outside the service', () => {
 
     const refused = await run(['uninstall', '--system'], { system });
     expect(refused.stderr).toContain(
-      `Check with \`sudo fuser ${lockFileOf(system)}\`. If it shows no process, remove that file, then run sudo stendar uninstall --system again`,
+      `Check with \`sudo fuser ${lockFileOf(system)}\`. If it shows a stendar daemon, end it. If it shows no process, remove that file, then run sudo stendar uninstall --system again`,
     );
     expect(readFileSync(target, 'utf8')).toBe('kept');
     rmSync(lockFileOf(system));
@@ -1240,6 +1254,51 @@ describe('system commands while a daemon runs outside the service', () => {
 });
 
 describe('sudo stendar daemon unlock', () => {
+  it('names no process to end while another system command runs, because that command may hold the lock', async () => {
+    const system = lockedSystem();
+    system.service = 'inactive';
+    await holdDaemonLock(system.paths.stateDirectory);
+    const lock = await heldLock(path.join(system.paths.programDirectory, '.install.lock'));
+
+    try {
+      const refused = await run(['daemon', 'unlock'], { system, typed: [fixturePassphrase] });
+
+      expect(refused.result).toMatchObject({ reason: 'in-progress' });
+      expect(refused.stderr).not.toContain('kill');
+    } finally {
+      await lock.release();
+    }
+  });
+
+  it('looks again after the passphrase, and restarts nothing when a daemon took the lock meanwhile', async () => {
+    const system = lockedSystem();
+    system.service = 'inactive';
+    let looks = 0;
+    const holders: { readonly pid: number }[] = [];
+    const host: SystemHost = {
+      ...system.host,
+      run: async (command, args, input) => {
+        if (args[0] === 'is-active') {
+          looks += 1;
+          if (looks === 2) holders.push(await holdDaemonLock(system.paths.stateDirectory));
+        }
+        return system.host.run(command, args, input);
+      },
+    };
+
+    const refused = await run(['daemon', 'unlock'], {
+      system: { ...system, host },
+      typed: [fixturePassphrase],
+    });
+
+    expect(refused.result).toMatchObject({
+      kind: 'system-daemon-unlock-refused',
+      reason: 'daemon-lock-held',
+      holders: { processes: holders.map(({ pid }) => pid) },
+    });
+    expect(system.calls.some((call) => call.startsWith('systemctl restart'))).toBe(false);
+  });
+
   it('refuses a piped passphrase and leaves the service locked', async () => {
     const system = lockedSystem();
 
@@ -2235,7 +2294,7 @@ describe('every combination of what Stendar can learn about the system service',
     [['daemon', 'stop'], 3],
     [['uninstall', '--system'], 2],
   ] as const)(
-    '%s never says that nothing runs when a daemon starts or ends between the look at the lock and the look at the unit',
+    '%s never says that nothing runs when a daemon starts between the look at the lock and the look at the unit, and names none that ends there',
     async (command, code) => {
       const betweenLooks = async (system: FakeSystem, change: () => Promise<void>) => {
         let looks = 0;
@@ -2263,7 +2322,9 @@ describe('every combination of what Stendar can learn about the system service',
       });
       const ended = await betweenLooks(ending, daemon.end);
 
-      expect([started.code, ended.code]).toEqual([code, code]);
+      expect(started.code).toBe(code);
+      expect(ended.code, ended.stderr).toBe(0);
+      expect(ended.stderr).not.toContain('outside the service');
     },
   );
 

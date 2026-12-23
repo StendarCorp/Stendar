@@ -665,7 +665,7 @@ describe('daemon run state', () => {
         publicRunState(
           reportDaemonRun({
             record,
-            lock: freeLock,
+            lock: () => freeLock,
             socketPath: '/state/runtime.sock',
             endpoint: { kind: 'responding' },
             host: restartedHost,
@@ -703,7 +703,7 @@ describe('daemon run state', () => {
       publicRunState(
         reportDaemonRun({
           record,
-          lock: freeLock,
+          lock: () => freeLock,
           socketPath: '/state/runtime.sock',
           endpoint: { kind: 'absent' },
           host: sameBoot,
@@ -715,7 +715,7 @@ describe('daemon run state', () => {
       publicRunState(
         reportDaemonRun({
           record,
-          lock: freeLock,
+          lock: () => freeLock,
           socketPath: '/state/runtime.sock',
           endpoint: { kind: 'absent' },
           host: laterBoot,
@@ -739,7 +739,7 @@ describe('daemon run state', () => {
       publicRunState(
         reportDaemonRun({
           record,
-          lock: freeLock,
+          lock: () => freeLock,
           socketPath: '/state/runtime.sock',
           endpoint: { kind: 'absent' },
           host,
@@ -757,7 +757,7 @@ describe('daemon run state', () => {
       publicRunState(
         reportDaemonRun({
           record,
-          lock: heldLock,
+          lock: () => heldLock,
           socketPath: '/state/runtime.sock',
           endpoint: { kind: 'absent' },
           host: { bootIdentity: () => ({ kind: 'unknown' }), processStartTime: () => undefined },
@@ -820,7 +820,7 @@ describe('daemon run state', () => {
             lock: lock.kind,
             kind: reportDaemonRun({
               record,
-              lock,
+              lock: () => lock,
               socketPath: '/state/runtime.sock',
               endpoint,
               host: {
