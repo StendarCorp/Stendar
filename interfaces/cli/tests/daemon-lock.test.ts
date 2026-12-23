@@ -17,22 +17,29 @@ import { Readable, Writable } from 'node:stream';
 import {
   daemonLockHolders,
   observeDaemonLock,
+  readDaemonRunRecord,
   recordEncryptedFileCustody,
   writeEnrollmentClient,
 } from '@stendar/client-protocol/installation';
-import { processRunning, stopProcess } from '@stendar/control/resources/process-signal';
+import {
+  processRunning,
+  stopChild,
+  stopProcess,
+  type RecordedProcess,
+} from '@stendar/control/resources/process-signal';
 import { Effect } from 'effect';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import cliPackage from '../package.json' with { type: 'json' };
 import { spawnEnrollmentDaemonAs, startRecordedDaemon } from '../src/integration/daemon-launch.js';
 import { defaultHostFacts } from '../src/integration/host-platform.js';
 import { runIntegrationArgv, type SecretInputStream } from '../src/integration/index.js';
 import { matching } from '../../../tests/matchers.js';
-import { holdDaemonLock, type LockHolder } from './daemon-lock-holder.js';
+import { holdDaemonLock } from './daemon-lock-holder.js';
 import { TypedTerminal } from './passphrase-terminal-harness.js';
 
+type LockedDaemonInput = Parameters<ReturnType<typeof spawnEnrollmentDaemonAs>>[0];
+
 const roots: string[] = [];
-const holders: LockHolder[] = [];
 const unlockPassphrase = 'stendar-daemon-lock-unlock-passphrase';
 
 const installation = () => {
@@ -72,17 +79,22 @@ const lockProcesses = (installed: Installation): readonly number[] => {
   return found.kind === 'listed' ? found.processes : [];
 };
 
+const daemonsIn = (stateDirectory: string): readonly RecordedProcess[] => {
+  const found = daemonLockHolders(path.join(stateDirectory, 'occupancy.sqlite'));
+  const holding = (found.kind === 'listed' ? found.processes : []).flatMap((pid) => {
+    const startTime = defaultHostFacts.processStartTime(pid);
+    return startTime === undefined ? [] : [{ pid, startTime }];
+  });
+  const recorded = readDaemonRunRecord(stateDirectory);
+  if (recorded.kind !== 'present' || !('pid' in recorded.record)) return holding;
+  const { pid, startTimeTicks } = recorded.record;
+  return startTimeTicks === undefined ? holding : [...holding, { pid, startTime: startTimeTicks }];
+};
+
 afterEach(async () => {
-  for (const holder of holders.splice(0)) await holder.end();
   for (const root of roots.splice(0)) {
-    for (const directory of readdirSync(root)) {
-      const found = daemonLockHolders(path.join(root, directory, 'occupancy.sqlite'));
-      if (found.kind === 'unlisted') continue;
-      for (const pid of found.processes) {
-        const startTime = defaultHostFacts.processStartTime(pid);
-        if (startTime !== undefined) await stopProcess({ pid, startTime });
-      }
-    }
+    const daemons = readdirSync(root).flatMap((directory) => daemonsIn(path.join(root, directory)));
+    for (const daemon of daemons) await stopProcess(daemon);
     rmSync(root, { recursive: true, force: true });
   }
 });
@@ -144,12 +156,6 @@ const startUnlocked = async (installed: Installation): Promise<number> => {
 const unlock = (installed: Installation, typed: string) =>
   run(['daemon', 'unlock'], installed, { stdin: new TypedTerminal([typed]) });
 
-const heldByAnother = async (installed: Installation): Promise<LockHolder> => {
-  const holder = await holdDaemonLock(installed.state);
-  holders.push(holder);
-  return holder;
-};
-
 const recordOf = (pid: number): string =>
   `${JSON.stringify({
     version: 'daemon-process.v1',
@@ -169,7 +175,7 @@ describe('a daemon lock that another process holds', { timeout: 60_000 }, () => 
     'makes stendar daemon %s name that process and touch nothing, although the run record names it with another start time',
     async (_named, command) => {
       const installed = installation();
-      const holder = await heldByAnother(installed);
+      const holder = await holdDaemonLock(installed.state);
       writeFileSync(installed.recordPath, recordOf(holder.pid));
 
       const refused = await run(['daemon', ...command], installed);
@@ -191,7 +197,7 @@ describe('a daemon lock that another process holds', { timeout: 60_000 }, () => 
 
   it('lets the same commands through once that process has ended as the message says', async () => {
     const installed = installation();
-    const holder = await heldByAnother(installed);
+    const holder = await holdDaemonLock(installed.state);
     writeFileSync(installed.recordPath, recordOf(holder.pid));
     await holder.end();
 
@@ -211,7 +217,7 @@ describe('a daemon lock that another process holds', { timeout: 60_000 }, () => 
     ['was overwritten', (file: string) => writeFileSync(file, 'not a database '.repeat(900))],
   ])('stays held when the file %s afterwards', async (_label, damage) => {
     const installed = installation();
-    const holder = await heldByAnother(installed);
+    const holder = await holdDaemonLock(installed.state);
     damage(installed.lockPath);
 
     const refused = await run(['daemon', 'stop'], installed);
@@ -312,7 +318,16 @@ describe('the lock of a running daemon', { timeout: 120_000 }, () => {
 
   it('goes to one daemon when a second one takes it between the check and the launch', async () => {
     const installed = installation();
-    const spawnDaemon = spawnEnrollmentDaemonAs(undefined);
+    const spawnDaemon = (input: LockedDaemonInput) =>
+      spawnEnrollmentDaemonAs(undefined)(input).pipe(
+        Effect.tap(({ child }) =>
+          Effect.sync(() => {
+            onTestFinished(async () => {
+              await stopChild(child);
+            });
+          }),
+        ),
+      );
     const result = await Effect.runPromise(
       startRecordedDaemon({
         platform: 'linux',
