@@ -10,8 +10,10 @@ export const openSqliteConnection = (
   options: SqliteOpenOptions = {},
 ): SqliteConnection => {
   const nativeBinding = packagedAddonPath('better-sqlite3');
-  return new Database(
+  const connection = new Database(
     databasePath,
     nativeBinding === undefined ? options : { ...options, nativeBinding },
   );
+  connection.pragma('temp_store = MEMORY');
+  return connection;
 };

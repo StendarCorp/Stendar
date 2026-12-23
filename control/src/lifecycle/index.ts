@@ -5,6 +5,7 @@ export {
   agentComputerStateDirectory,
   agentComputerStateLabel,
   daemonLockFile,
+  encryptedCustodyFile,
   encryptedCustodyFilePath,
   encryptedCustodyFileVariable,
   installationLayoutEnvironmentKeys,

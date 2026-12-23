@@ -207,7 +207,7 @@ To move to a new beta build:
 
 3. Install the new release and move the old data aside, so that the new build starts fresh and you keep the old files until you no longer need them.
 
-   When you set `STENDAR_LOCAL_RUNTIME_SECRET_STORE_FILE`, do not run the command below. It moves only the two directories, and it looks for the secret file after it has moved the state directory, so its note about that file can name the wrong path for a relative setting. Move the data by hand instead, as steps 2 and 3 of [Start over on the same version](#start-over-on-the-same-version) describe, then run `./stendar-<version>/bin/stendar install` from the unpacked release, without `--set-aside-old-data`.
+   When you set `STENDAR_LOCAL_RUNTIME_SECRET_STORE_FILE`, do not run the command below. It moves only the two directories, and a secret file kept anywhere else stays where it is. Move the data by hand instead, as steps 2 and 3 of [Start over on the same version](#start-over-on-the-same-version) describe, then run `./stendar-<version>/bin/stendar install` from the unpacked release, without `--set-aside-old-data`.
 
    Otherwise, run this from the unpacked new release:
 
