@@ -72,13 +72,10 @@ function confirmed<Evidence>(read: () => Evidence): Evidence {
   }
 }
 
-const mergedMeanwhile =
-  'The PR merged during the review policy checks. Its coverage cannot be judged';
 const again = 'could not be confirmed again during the review policy checks';
 
 export type JudgedState = {
   readonly head: string;
-  readonly merged: boolean;
   readonly main: string | undefined;
   readonly record: ReviewRecord | undefined;
   readonly emergency: ListedException | undefined;
@@ -90,7 +87,6 @@ export function confirmJudged(
   authorization: EmergencyAuthorization | undefined,
   now: EvidenceTime,
 ) {
-  if (current.merged) throw new Error(mergedMeanwhile);
   if (current.head !== judged.head)
     throw new JudgmentStop(
       'mismatch',
@@ -224,8 +220,15 @@ function evaluate(
   };
 }
 
-function queuedOn(cwd: string, { merged, main }: LiveComparison, { base, head }: Candidate) {
-  if (merged) throw new Error(mergedMeanwhile);
+type OpenComparison = LiveComparison & { readonly merged: false };
+
+function stillOpen(live: LiveComparison): OpenComparison {
+  if (live.merged)
+    throw new Error('The PR merged during the review policy checks. Its coverage cannot be judged');
+  return { ...live, merged: false };
+}
+
+function queuedOn(cwd: string, { main }: OpenComparison, { base, head }: Candidate) {
   const contains = (newer: string, older: string) =>
     gitSucceeds(cwd, 'merge-base', '--is-ancestor', older, newer);
   if (contains(base, main)) return main;
@@ -269,7 +272,7 @@ export async function judgeCoverage(
   const judged = first.evidence;
   const { decision, actor, authorization } = judged;
   if (authorization) requireUnexpired(authorization, first.at);
-  const queued = candidate && { ...candidate, main: queuedOn(cwd, live, candidate) };
+  const queued = candidate && { ...candidate, main: queuedOn(cwd, stillOpen(live), candidate) };
   const { count, needsFixProof } = classified(() => checkPlans(repo, decision, queued));
   if (decision.verdict === 'primary-ready' && count === 2)
     throw new DecisionRefusal('second-review', 'The second reviewer is still required');
@@ -279,7 +282,7 @@ export async function judgeCoverage(
   if (result.kind !== 'admitted' && queueFacts.pullRequest.head !== head)
     throw new JudgmentStop('unconfirmed', notAdmitted(result.reasons));
   const last = readEvidence(() => {
-    const now = confirmed(() => readLiveComparison(repo, pullRequest));
+    const now = stillOpen(confirmed(() => readLiveComparison(repo, pullRequest)));
     if (candidate) queuedOn(cwd, now, candidate);
     const record = confirmed(() => observedRecord(repo, pullRequest, openedAt));
     const listed = authorization
@@ -292,7 +295,6 @@ export async function judgeCoverage(
       : undefined;
     const current: JudgedState = {
       head: now.head,
-      merged: now.merged,
       main: now.main,
       record,
       emergency: listed && { id: listed.id, sequence: listed.sequence },
@@ -312,7 +314,6 @@ export async function judgeCoverage(
   confirmJudged(
     {
       head,
-      merged: live.merged,
       main: candidate ? undefined : base,
       record: judged.record,
       emergency: judged.exception,

@@ -50,7 +50,6 @@ const authorization = parseAuthorization({
 
 const judged: JudgedState = {
   head: sha('b'),
-  merged: false,
   main: sha('a'),
   record: undefined,
   emergency: { id: 40, sequence: 40 },
@@ -438,7 +437,6 @@ describe('protected review policy judge', { timeout: 120_000 }, () => {
       ],
       [{ ...judged, record: recorded(3, 3) }, 'Review decision changed'],
       [{ ...judged, head: sha('c') }, 'The PR moved'],
-      [{ ...judged, merged: true }, 'The PR merged'],
       [{ ...judged, main: sha('c') }, 'Main moved'],
     ] as const)
       expect(() => confirmJudged(judged, current, authorization, readAt(issued + hour))).toThrow(
@@ -794,7 +792,10 @@ describe('protected review policy judge', { timeout: 120_000 }, () => {
     ],
     [
       'it turns out to be merged already',
-      (fixture) => fixture.pullRequestAt(fixture.head, { merged: true }),
+      (fixture) => {
+        fixture.pullRequestAt(fixture.head, { merged: true });
+        fixture.api('commits/main', { sha: fixture.reviewed });
+      },
       'The PR merged during the review policy checks',
     ],
     [
