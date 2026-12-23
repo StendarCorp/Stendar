@@ -1,5 +1,7 @@
 import path from 'node:path';
+import type { NoDaemon } from '@stendar/client-protocol/no-daemon';
 import {
+  DaemonLockLost,
   enrollmentClientPath,
   installationHoldsState,
   readEnrollmentClient,
@@ -155,21 +157,19 @@ export const unownedStateRefusal = (probed: StateProbe): StateRefusal | undefine
 
 export const recordSetupRelease = (
   release: ReleaseSource,
-  layout: StateDirectories,
+  held: NoDaemon,
 ): StateRefusal | undefined => {
-  const probed = probeState(layout);
+  const probed = probeState(held);
   if (probed.kind !== 'empty') return unownedStateRefusal(probed);
   const { stamp } = release;
   try {
-    writeSetupReleaseRecord(layout.configDirectory, {
-      release: stamp.kind === 'release' ? stamp.version : 'development',
-      stateDirectory: probed.empty.directory,
-    });
+    writeSetupReleaseRecord(held, stamp.kind === 'release' ? stamp.version : 'development');
     return undefined;
   } catch (cause) {
+    if (cause instanceof DaemonLockLost) throw cause;
     return {
       code: integrationExitCodes.protocolError,
-      message: `The setup release record ${setupReleaseRecordPath(layout.configDirectory)} could not be written${errnoSuffix(cause)}. ${setupStopped}`,
+      message: `The setup release record ${setupReleaseRecordPath(held.configDirectory)} could not be written${errnoSuffix(cause)}. ${setupStopped}`,
     };
   }
 };

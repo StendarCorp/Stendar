@@ -1,15 +1,16 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { Readable, Writable } from 'node:stream';
 import { afterEach, describe, expect, it } from 'vitest';
-import { publicRunState } from '@stendar/client-protocol/installation';
+import { publicRunState, type DaemonRunEnd } from '@stendar/client-protocol/installation';
 import cliPackage from '../package.json' with { type: 'json' };
 import { checkRecordedDaemon } from '../src/integration/daemon-launch.js';
-import type { HostFacts } from '../src/integration/host-platform.js';
+import { defaultHostFacts, type HostFacts } from '../src/integration/host-platform.js';
 import { runIntegrationArgv, type SecretInputStream } from '../src/integration/index.js';
 import { matching } from '../../../tests/matchers.js';
-import { holdDaemonLock } from './daemon-lock-holder.js';
+import { writeRunRecord } from './daemon-fixtures.js';
+import { holdDaemonLock, type LockHolder } from './daemon-lock-holder.js';
 import { leaveStaleSocket, listenOnSocket } from './daemon-socket-listener.js';
 import { tlsIdentity, writeTrust } from './owned-human-harness.js';
 import { TypedTerminal } from './passphrase-terminal-harness.js';
@@ -45,20 +46,47 @@ const installation = () => {
   };
 };
 
+const known = (id: string) => ({ kind: 'known' as const, id });
+
 const writeRecord = (
   recordPath: string,
-  input: { readonly boot: unknown; readonly end: unknown; readonly pid?: number },
+  input: {
+    readonly boot: ReturnType<typeof known> | { readonly kind: 'unknown' };
+    readonly end: DaemonRunEnd;
+    readonly pid?: number;
+  },
 ): string => {
-  const contents = `${JSON.stringify({
-    version: 'daemon-process.v1',
-    boot: input.boot,
-    pid: input.pid ?? recordedPid,
-    startTimeTicks: recordedTicks,
+  const { boot, end, pid = recordedPid } = input;
+  const startedAt = '2026-10-26T12:00:00.000Z';
+  return writeRunRecord(
+    path.dirname(recordPath),
+    end.kind === 'failed_to_start'
+      ? { version: 'daemon-process.v1', boot, startedAt, end }
+      : {
+          version: 'daemon-process.v2',
+          boot,
+          pid,
+          startTimeTicks: recordedTicks,
+          startedAt,
+          end,
+        },
+  );
+};
+
+const lockHeldByRecordedProcess = async (
+  stateDirectory: string,
+  end: DaemonRunEnd = { kind: 'started' },
+): Promise<LockHolder> => {
+  const holder = await holdDaemonLock(stateDirectory);
+  writeRunRecord(stateDirectory, {
+    version: 'daemon-process.v2',
+    boot: defaultHostFacts.bootIdentity(),
+    pid: holder.pid,
+    startTimeTicks: defaultHostFacts.processStartTime(holder.pid) ?? 'unknown',
     startedAt: '2026-10-26T12:00:00.000Z',
-    end: input.end,
-  })}\n`;
-  writeFileSync(recordPath, contents);
-  return contents;
+    end,
+  });
+  return holder;
 };
 
 const host = (overrides: Partial<HostFacts> = {}): HostFacts => ({
@@ -68,7 +96,7 @@ const host = (overrides: Partial<HostFacts> = {}): HostFacts => ({
   nodeVersion: () => 'v26.14.0',
   windowsProfileDirectory: async () => ({ kind: 'unavailable', reason: 'not used' }),
   wslVersion: async () => ({ kind: 'unavailable', reason: 'not used' }),
-  bootIdentity: () => ({ kind: 'known', id: recordedBoot }),
+  bootIdentity: () => known(recordedBoot),
   processStartTime: () => undefined,
   ...overrides,
 });
@@ -122,7 +150,7 @@ const daemonStatus = (input: { readonly env: NodeJS.ProcessEnv; readonly host: H
   run(['daemon', 'status'], input);
 
 describe('stendar daemon status with the daemon down', () => {
-  it('reports never_started when the launcher has written no run record', async () => {
+  it('reports never_started when no daemon has written a run record', async () => {
     const installed = installation();
 
     const status = await daemonStatus({ env: installed.env, host: host() });
@@ -136,13 +164,13 @@ describe('stendar daemon status with the daemon down', () => {
   it('reports not_started_since_restart when a started daemon was recorded under an earlier boot', async () => {
     const installed = installation();
     writeRecord(installed.recordPath, {
-      boot: { kind: 'known', id: recordedBoot },
+      boot: known(recordedBoot),
       end: { kind: 'started' },
     });
 
     const status = await daemonStatus({
       env: installed.env,
-      host: host({ bootIdentity: () => ({ kind: 'known', id: laterBoot }) }),
+      host: host({ bootIdentity: () => known(laterBoot) }),
     });
 
     expect(status).toEqual({
@@ -158,13 +186,13 @@ describe('stendar daemon status with the daemon down', () => {
   it('reports not_started_since_restart instead of a start failure recorded under an earlier boot', async () => {
     const installed = installation();
     writeRecord(installed.recordPath, {
-      boot: { kind: 'known', id: recordedBoot },
+      boot: known(recordedBoot),
       end: { kind: 'failed_to_start', reason: 'untyped' },
     });
 
     const status = await daemonStatus({
       env: installed.env,
-      host: host({ bootIdentity: () => ({ kind: 'known', id: laterBoot }) }),
+      host: host({ bootIdentity: () => known(laterBoot) }),
     });
 
     expect(status).toEqual({
@@ -180,7 +208,7 @@ describe('stendar daemon status with the daemon down', () => {
   it('reports stopped when stendar daemon stop ended the daemon in this boot', async () => {
     const installed = installation();
     writeRecord(installed.recordPath, {
-      boot: { kind: 'known', id: recordedBoot },
+      boot: known(recordedBoot),
       end: { kind: 'stopped' },
     });
 
@@ -195,13 +223,13 @@ describe('stendar daemon status with the daemon down', () => {
   it('reports stopped for a deliberate stop recorded under an earlier boot', async () => {
     const installed = installation();
     writeRecord(installed.recordPath, {
-      boot: { kind: 'known', id: recordedBoot },
+      boot: known(recordedBoot),
       end: { kind: 'stopped' },
     });
 
     const status = await daemonStatus({
       env: installed.env,
-      host: host({ bootIdentity: () => ({ kind: 'known', id: laterBoot }) }),
+      host: host({ bootIdentity: () => known(laterBoot) }),
     });
 
     expect(status).toEqual({
@@ -213,7 +241,7 @@ describe('stendar daemon status with the daemon down', () => {
   it('reports stopped for a deliberate stop when the host boot ID cannot be read', async () => {
     const installed = installation();
     writeRecord(installed.recordPath, {
-      boot: { kind: 'known', id: recordedBoot },
+      boot: known(recordedBoot),
       end: { kind: 'stopped' },
     });
 
@@ -232,7 +260,7 @@ describe('stendar daemon status with the daemon down', () => {
   it('reports exited_unexpectedly when the recorded running process no longer exists', async () => {
     const installed = installation();
     writeRecord(installed.recordPath, {
-      boot: { kind: 'known', id: recordedBoot },
+      boot: known(recordedBoot),
       end: { kind: 'started' },
     });
 
@@ -250,7 +278,7 @@ describe('stendar daemon status with the daemon down', () => {
   it('reports exited_unexpectedly when the recorded process ID now belongs to a different process', async () => {
     const installed = installation();
     writeRecord(installed.recordPath, {
-      boot: { kind: 'known', id: recordedBoot },
+      boot: known(recordedBoot),
       end: { kind: 'started' },
     });
 
@@ -268,7 +296,7 @@ describe('stendar daemon status with the daemon down', () => {
   it('reports failed_to_start when the daemon exited during its start in this boot', async () => {
     const installed = installation();
     writeRecord(installed.recordPath, {
-      boot: { kind: 'known', id: recordedBoot },
+      boot: known(recordedBoot),
       end: { kind: 'failed_to_start', reason: 'untyped' },
     });
 
@@ -280,24 +308,17 @@ describe('stendar daemon status with the daemon down', () => {
     });
   });
 
-  it('reports not_responding when the recorded process exists but does not answer liveness', async () => {
+  it('reports not_responding when the recorded process holds the daemon lock but does not answer liveness', async () => {
     const installed = installation();
-    writeRecord(installed.recordPath, {
-      boot: { kind: 'known', id: recordedBoot },
-      end: { kind: 'started' },
-    });
+    const holder = await lockHeldByRecordedProcess(installed.stateDirectory);
 
-    const status = await daemonStatus({
-      env: installed.env,
-      host: host({
-        processStartTime: (pid) => (pid === recordedPid ? recordedTicks : undefined),
-      }),
-    });
+    const status = await daemonStatus({ env: installed.env, host: defaultHostFacts });
 
     expect(status).toEqual({
       code: 0,
       result: { kind: 'daemon-status', runState: 'not_responding', bootIdentity: 'known' },
     });
+    expect(holder.runs()).toBe(true);
   });
 
   it('reports record_unreadable and exits 3 for a record in the old process-record shape', async () => {
@@ -323,7 +344,7 @@ describe('stendar daemon status with the daemon down', () => {
   it('shows an unknown boot identity and skips the restart comparison when the host boot ID cannot be read', async () => {
     const installed = installation();
     writeRecord(installed.recordPath, {
-      boot: { kind: 'known', id: recordedBoot },
+      boot: known(recordedBoot),
       end: { kind: 'started' },
     });
 
@@ -345,7 +366,7 @@ describe('stendar daemon status with the daemon down', () => {
 
     const status = await daemonStatus({
       env: installed.env,
-      host: host({ bootIdentity: () => ({ kind: 'known', id: laterBoot }) }),
+      host: host({ bootIdentity: () => known(laterBoot) }),
     });
 
     expect(status.result).toEqual({
@@ -372,6 +393,7 @@ const everyRunStateCommand = async (input: Told) => {
 const expectUnknownEverywhere = (
   told: Awaited<ReturnType<typeof everyRunStateCommand>>,
   runStateDetail: unknown,
+  step: string,
 ) => {
   const { status, doctor, unlock } = told;
   expect(status.result).toEqual({
@@ -381,7 +403,8 @@ const expectUnknownEverywhere = (
     bootIdentity: 'known',
   });
   expect(status.code).toBe(3);
-  expect(status.err).toMatch(/A daemon may still run: .*(?:`kill |Remove the socket file\.)/u);
+  expect(status.err).toMatch(/^A daemon may still run: /u);
+  expect(status.err).toContain(`. ${step}.\n`);
   expect(doctor.code).toBe(5);
   expect(doctor.result).toMatchObject({
     parts: matching.arrayContaining([
@@ -406,6 +429,15 @@ const expectUnknownEverywhere = (
   }
 };
 
+const listenerSearch = (socketPath: string): string =>
+  `Find the program that listens there with \`fuser ${socketPath}\` and stop it`;
+
+const listenerFound = (socketPath: string): string =>
+  `a program answers on the daemon socket ${socketPath}, but nothing holds the daemon lock`;
+
+const holderSearch = (stateDirectory: string): string =>
+  `Find that process with \`fuser ${path.join(stateDirectory, 'occupancy.sqlite')}\`. If no other stendar command runs, end it. If that shows no process, restart this computer`;
+
 const failingLookup = {
   processStartTime: () => {
     throw Object.assign(new Error('the process entry could not be read'), { code: 'EACCES' });
@@ -418,31 +450,25 @@ describe('the run state when the liveness check cannot tell', () => {
       socket: 'a listener it cannot identify because the trust record is missing',
       answer: 'silent',
       trusted: false,
-      detail: matching.stringMatching(
-        /^Stendar could not tell whether a program answers on the daemon socket \S+ \(the installation trust record could not be read \(ENOENT\), so the daemon socket could not be identified\), but nothing holds the daemon lock$/u,
-      ),
+      contacts: 4,
     },
     {
       socket: 'a listener that never answers',
       answer: 'silent',
       trusted: true,
-      detail: matching.stringMatching(
-        /^Stendar could not tell whether a program answers on the daemon socket \S+ \(the daemon socket did not answer within 5 seconds\), but nothing holds the daemon lock$/u,
-      ),
+      contacts: 7,
     },
     {
       socket: 'a listener that closes at once',
       answer: 'closes',
       trusted: true,
-      detail: matching.stringMatching(
-        /^Stendar could not tell whether a program answers on the daemon socket \S+ \(the daemon socket gave no answer: \S/u,
-      ),
+      contacts: 7,
     },
   ] as const;
 
   it.each(answers)(
     'is unknown to stendar daemon status, stendar doctor and stendar daemon unlock, with no advice to start, when no run record exists and the daemon socket holds $socket',
-    async ({ answer, trusted, detail }) => {
+    async ({ answer, trusted, contacts }) => {
       const installed = installation();
       if (trusted) await writeTrust(installed.configDirectory, await tlsIdentity());
       const listener = await listenOnSocket(installed.socketPath, answer);
@@ -450,9 +476,13 @@ describe('the run state when the liveness check cannot tell', () => {
       try {
         const told = await everyRunStateCommand({ env: installed.env, host: host() });
 
-        expectUnknownEverywhere(told, detail);
+        expectUnknownEverywhere(
+          told,
+          listenerFound(installed.socketPath),
+          listenerSearch(installed.socketPath),
+        );
         expect(told.passphraseReads).toEqual([]);
-        expect(listener.contacts()).toBe(4);
+        expect(listener.contacts()).toBe(contacts);
       } finally {
         await listener.close();
       }
@@ -481,7 +511,11 @@ const unsettledLookups = [
   { lookup: 'cannot be looked up', processStartTime: failingLookup.processStartTime },
 ];
 
-const recordedEnds = [
+const recordedEnds: readonly {
+  readonly record: string;
+  readonly end: DaemonRunEnd;
+  readonly runState: string;
+}[] = [
   { record: 'started', end: { kind: 'started' }, runState: 'exited_unexpectedly' },
   { record: 'stopped', end: { kind: 'stopped' }, runState: 'stopped' },
   {
@@ -498,13 +532,9 @@ describe('the run state when the run record cannot settle whether the daemon sti
     'comes from the daemon lock when the recorded process $lookup and the record says it $record',
     async ({ processStartTime, end, runState }) => {
       const installed = installation();
-      writeRecord(installed.recordPath, {
-        boot: { kind: 'known', id: recordedBoot },
-        end,
-        pid: process.pid,
-      });
-      const told = { env: installed.env, host: host({ processStartTime }) };
       const holder = await holdDaemonLock(installed.stateDirectory);
+      writeRecord(installed.recordPath, { boot: known(recordedBoot), end, pid: holder.pid });
+      const told = { env: installed.env, host: host({ processStartTime }) };
 
       const held = await everyRunStateCommand(told);
       await holder.end();
@@ -512,21 +542,20 @@ describe('the run state when the run record cannot settle whether the daemon sti
 
       expectUnknownEverywhere(
         held,
-        matching.stringContaining(path.join(installed.stateDirectory, 'occupancy.sqlite')),
+        `a process holds the daemon lock ${path.join(installed.stateDirectory, 'occupancy.sqlite')}, and the daemon run record does not name it`,
+        holderSearch(installed.stateDirectory),
       );
-      expect(held.unlock.err).toContain(`kill ${String(holder.pid)}`);
+      expect(held.unlock.err).toContain(holderSearch(installed.stateDirectory));
       expect(held.passphraseReads).toEqual([]);
       expect(free.status).toMatchObject({ code: 0, result: { runState } });
       expect(free.unlock).toMatchObject({ code: 2, result: { code: 'not_running' } });
     },
+    30_000,
   );
 
   it('does not matter to a daemon that answers', async () => {
     const installed = installation();
-    writeRecord(installed.recordPath, {
-      boot: { kind: 'known', id: recordedBoot },
-      end: { kind: 'started' },
-    });
+    writeRecord(installed.recordPath, { boot: known(recordedBoot), end: { kind: 'started' } });
 
     const { report } = await checkRecordedDaemon(
       { ...installed, trustRecordPath: path.join(installed.configDirectory, 'trust.json') },
@@ -538,25 +567,25 @@ describe('the run state when the run record cannot settle whether the daemon sti
   });
 });
 
-describe('the run state when the run record says that the daemon ended and its process still runs', () => {
+describe('the run state when the recorded process still runs', () => {
   it.each(recordedEnds)(
-    'is not_responding, and unlock says so, when the record says it $record',
-    async ({ end }) => {
+    'comes from the daemon lock and not from that process when the record says it $record',
+    async ({ end, runState }) => {
       const installed = installation();
-      writeRecord(installed.recordPath, {
-        boot: { kind: 'known', id: recordedBoot },
-        end,
-        pid: process.pid,
-      });
+      const holder = await lockHeldByRecordedProcess(installed.stateDirectory, end);
+      const told = { env: installed.env, host: defaultHostFacts };
 
-      const told = await everyRunStateCommand({
-        env: installed.env,
-        host: host({ processStartTime: () => recordedTicks }),
-      });
+      const held = await everyRunStateCommand(told);
+      const lock = path.join(installed.stateDirectory, 'occupancy.sqlite');
+      renameSync(lock, `${lock}.elsewhere`);
+      const free = await everyRunStateCommand(told);
 
-      expect(told.status).toMatchObject({ code: 0, result: { runState: 'not_responding' } });
-      expect(told.unlock).toMatchObject({ code: 3, result: { code: 'not_responding' } });
-      expect(told.passphraseReads).toEqual([]);
+      expect(held.status).toMatchObject({ code: 0, result: { runState: 'not_responding' } });
+      expect(held.unlock).toMatchObject({ code: 3, result: { code: 'not_responding' } });
+      expect(free.status).toMatchObject({ code: 0, result: { runState } });
+      expect(free.unlock).toMatchObject({ code: 2, result: { code: 'not_running' } });
+      expect([...held.passphraseReads, ...free.passphraseReads]).toEqual([]);
+      expect(holder.runs()).toBe(true);
     },
   );
 });
@@ -568,7 +597,7 @@ describe('a failed start in the run record while the run state is unknown', () =
       const installed = installation();
       await writeTrust(installed.configDirectory, await tlsIdentity());
       writeRecord(installed.recordPath, {
-        boot: { kind: 'known', id: recordedBoot },
+        boot: known(recordedBoot),
         end: { kind: 'failed_to_start', reason },
       });
       const listener = await listenOnSocket(installed.socketPath, 'closes');
@@ -578,9 +607,8 @@ describe('a failed start in the run record while the run state is unknown', () =
 
         expectUnknownEverywhere(
           told,
-          matching.stringMatching(
-            /^Stendar could not tell whether a program answers on the daemon socket \S+ \(the daemon socket gave no answer: \S/u,
-          ),
+          listenerFound(installed.socketPath),
+          listenerSearch(installed.socketPath),
         );
         expect(told.doctor.result).toMatchObject({
           parts: matching.arrayContaining([
@@ -599,16 +627,13 @@ describe('a recorded process that runs while the liveness check cannot tell', ()
   it('is not_responding with the reason, and stendar doctor advises no restart', async () => {
     const installed = installation();
     await writeTrust(installed.configDirectory, await tlsIdentity());
-    writeRecord(installed.recordPath, {
-      boot: { kind: 'known', id: recordedBoot },
-      end: { kind: 'started' },
-    });
+    await lockHeldByRecordedProcess(installed.stateDirectory);
     const listener = await listenOnSocket(installed.socketPath, 'closes');
 
     try {
       const { status, doctor } = await everyRunStateCommand({
         env: installed.env,
-        host: host({ processStartTime: () => recordedTicks }),
+        host: defaultHostFacts,
       });
 
       expect(status.result).toEqual({
@@ -629,7 +654,7 @@ describe('the run record under stendar daemon status and stendar doctor', () => 
   it('stays byte for byte unchanged after both commands report it', async () => {
     const installed = installation();
     const written = writeRecord(installed.recordPath, {
-      boot: { kind: 'known', id: recordedBoot },
+      boot: known(recordedBoot),
       end: { kind: 'started' },
     });
     const facts = host({ processStartTime: () => undefined });
@@ -643,7 +668,7 @@ describe('the run record under stendar daemon status and stendar doctor', () => 
   it('is reported by stendar doctor as a run-state part with the run state that stendar daemon status reports', async () => {
     const installed = installation();
     writeRecord(installed.recordPath, {
-      boot: { kind: 'known', id: recordedBoot },
+      boot: known(recordedBoot),
       end: { kind: 'started' },
     });
     const facts = host({ processStartTime: () => undefined });
@@ -670,7 +695,7 @@ describe('stendar daemon stop with the daemon down', () => {
   it('reports a crashed daemon as not running on every call and keeps the record of the crash', async () => {
     const installed = installation();
     const written = writeRecord(installed.recordPath, {
-      boot: { kind: 'known', id: recordedBoot },
+      boot: known(recordedBoot),
       end: { kind: 'started' },
     });
     const facts = host({ processStartTime: () => undefined });
@@ -691,7 +716,7 @@ describe('stendar daemon stop with the daemon down', () => {
   it('exits 3 with unavailable and keeps the record while a daemon start holds the start lock', async () => {
     const installed = installation();
     const written = writeRecord(installed.recordPath, {
-      boot: { kind: 'known', id: recordedBoot },
+      boot: known(recordedBoot),
       end: { kind: 'started' },
     });
     const stopped = await whileStartLockHeld(installed.stateDirectory, () =>
@@ -711,7 +736,7 @@ describe('stendar daemon stop with the daemon down', () => {
   it('exits 3 with start_in_progress and records nothing while another daemon start holds the start lock', async () => {
     const installed = installation();
     const written = writeRecord(installed.recordPath, {
-      boot: { kind: 'known', id: recordedBoot },
+      boot: known(recordedBoot),
       end: { kind: 'failed_to_start', reason: 'readiness_timeout' },
     });
 
@@ -729,7 +754,7 @@ describe('stendar daemon stop with the daemon down', () => {
   it('reports a daemon whose process ID now belongs to another process as not running', async () => {
     const installed = installation();
     const written = writeRecord(installed.recordPath, {
-      boot: { kind: 'known', id: recordedBoot },
+      boot: known(recordedBoot),
       end: { kind: 'started' },
     });
 

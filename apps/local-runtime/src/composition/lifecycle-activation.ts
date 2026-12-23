@@ -342,13 +342,15 @@ export const activateLifecycle = (input: {
   readonly mintInstanceId?: () => string;
   readonly storage?: LifecycleActivationStorage;
   readonly exchangeLifecycle?: ExchangeLifecycleActivation | undefined;
-  readonly whenOccupied?: Effect.Effect<void, unknown>;
+  readonly whenOccupied?: (
+    occupancy: StateDirectoryOccupancy,
+  ) => Effect.Effect<void, unknown, Scope>;
 }): Effect.Effect<LifecycleActivationResult, unknown, Scope> =>
   Effect.gen(function* () {
     const { stateDirectory, productDatabasePath, busyTimeoutMs, exchangeLifecycle } = input;
     const storage = input.storage ?? sqliteLifecycleActivationStorage;
     const occupancy = yield* storage.acquireOccupancy({ stateDirectory, busyTimeoutMs });
-    yield* input.whenOccupied ?? Effect.void;
+    yield* input.whenOccupied?.(occupancy) ?? Effect.void;
     const files = yield* storage.inspectProductFiles(occupancy, productDatabasePath);
     if (yield* storage.inspectLegacyLayout({ stateDirectory, productDatabasePath, files })) {
       return yield* new LegacyStateLayout({

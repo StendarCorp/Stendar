@@ -26,7 +26,7 @@ import {
 } from '../../src/composition/daemon.js';
 import { matching } from '../../../../tests/matchers.js';
 
-const daemonLockFiles = ['occupancy.sqlite', 'occupancy.sqlite-journal'];
+const heldDaemonFiles = ['daemon-process.json', 'occupancy.sqlite', 'occupancy.sqlite-journal'];
 const directories: string[] = [];
 const descriptors: number[] = [];
 
@@ -144,11 +144,24 @@ describe('locked system runtime', () => {
     expect(startsLocked({}, 'same-user')).toBe(false);
   });
 
-  it('holds only a group-readable lock marker and removes it when stopped', async () => {
+  it.each([
+    { held: true, left: 'removes it' },
+    { held: false, left: 'leaves it to the daemon that has the lock now' },
+  ])('holds only a group-readable lock marker and, when stopped, $left', async ({ held }) => {
     const runtimeDirectory = temporaryDirectory();
     const marker = path.join(runtimeDirectory, 'runtime-locked');
 
-    const fiber = Effect.runFork(Effect.scoped(holdLockedRuntime(marker, 'system')));
+    const whenLocked = vi.fn<() => void>();
+    const fiber = Effect.runFork(
+      Effect.scoped(
+        holdLockedRuntime({
+          markerPath: marker,
+          profile: 'system',
+          occupancy: { isHeld: () => held },
+          whenLocked,
+        }),
+      ),
+    );
     await vi.waitFor(() => {
       expect(existsSync(marker)).toBe(true);
     });
@@ -157,10 +170,11 @@ describe('locked system runtime', () => {
     expect(statSync(marker).mode & 0o777).toBe(0o640);
     expect(JSON.parse(readFileSync(marker, 'utf8'))).toEqual({ version: 'runtime-lock.v1' });
     expect(fiber.pollUnsafe()).toBeUndefined();
+    expect(whenLocked).toHaveBeenCalledOnce();
 
     await Effect.runPromise(Fiber.interrupt(fiber));
 
-    expect(existsSync(marker)).toBe(false);
+    expect(existsSync(marker)).toBe(!held);
   });
 
   const systemLayout = (): DaemonLayout => {
@@ -218,7 +232,7 @@ describe('locked system runtime', () => {
     expect(custodyOpened).toBe(false);
     expect(channelOpened).toBe(false);
     expect(readdirSync(path.dirname(layout.socketPath))).toEqual(['runtime-locked']);
-    expect(readdirSync(layout.stateDirectory).toSorted()).toEqual(daemonLockFiles);
+    expect(readdirSync(layout.stateDirectory).toSorted()).toEqual(heldDaemonFiles);
     expect(readdirSync(layout.configDirectory)).toEqual([]);
 
     await Effect.runPromise(Fiber.interrupt(fiber));
@@ -313,7 +327,9 @@ describe('locked user runtime', () => {
       expect(statSync(layout.ipcDirectory).mode & 0o777).toBe(0o700);
       expect(statSync(layout.lockMarkerPath).mode & 0o777).toBe(0o600);
       expect(readdirSync(layout.ipcDirectory)).toEqual(['runtime-locked']);
-      expect(readdirSync(layout.stateDirectory).toSorted()).toEqual(['ipc', ...daemonLockFiles]);
+      expect(readdirSync(layout.stateDirectory).toSorted()).toEqual(
+        ['ipc', ...heldDaemonFiles].toSorted(),
+      );
       expect(statSync(path.join(layout.stateDirectory, 'occupancy.sqlite')).mode & 0o777).toBe(
         0o600,
       );

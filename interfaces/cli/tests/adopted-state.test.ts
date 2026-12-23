@@ -10,8 +10,10 @@ import {
   setupReleaseRecordPath,
   setupReleaseRecordText,
 } from '@stendar/control/lifecycle';
+import { NoDaemon, UserInstallation, whileNoDaemonRuns } from '@stendar/client-protocol/no-daemon';
 import { afterEach, describe, expect, it } from 'vitest';
-import { recordSetupRelease } from '../src/integration/state-tie.js';
+import { defaultHostFacts } from '../src/integration/host-platform.js';
+import { recordSetupRelease, type StateRefusal } from '../src/integration/state-tie.js';
 import { matching } from '../../../tests/matchers.js';
 import { codesOf, diagnosticCodes } from './diagnostic-codes.js';
 import { treeSnapshot } from './file-tree.js';
@@ -49,10 +51,12 @@ const developmentRelease = {
   stamp: { kind: 'development' },
 } as const;
 
-const layoutHoldingADatabase = (): {
+interface StateLayout {
   readonly stateDirectory: string;
   readonly configDirectory: string;
-} => {
+}
+
+const layoutHoldingADatabase = (): StateLayout => {
   const root = mkdtempSync(path.join(tmpdir(), 'stendar-adopted-state-'));
   roots.push(root);
   const stateDirectory = path.join(root, 'state');
@@ -61,6 +65,27 @@ const layoutHoldingADatabase = (): {
   mkdirSync(configDirectory, { recursive: true });
   writeFileSync(path.join(stateDirectory, productDatabaseFile), '');
   return { stateDirectory, configDirectory };
+};
+
+const recordWhileNoDaemonRuns = async (
+  layout: StateLayout,
+  beforeRecording: () => void = () => undefined,
+): Promise<StateRefusal | undefined> => {
+  const installation = UserInstallation.of({
+    ...layout,
+    socketPath: path.join(path.dirname(layout.stateDirectory), 'runtime.sock'),
+    profile: 'same-user',
+  });
+  if (installation === undefined) throw new Error('expected a user installation');
+  const outcome = await whileNoDaemonRuns(
+    NoDaemon.onInstallation({ installation, host: defaultHostFacts }),
+    (held) => {
+      beforeRecording();
+      return recordSetupRelease(developmentRelease, held);
+    },
+  );
+  if (outcome.kind === 'occupied') throw new Error(`occupied by ${outcome.occupied.kind}`);
+  return outcome.value;
 };
 
 const damagedTieRecords = {
@@ -86,10 +111,10 @@ describe('the state directory that a setup adopts', () => {
 });
 
 describe('the setup release record', () => {
-  it('writes nothing and refuses the setup when the state directory holds a database that no record in the config directory ties to this install', () => {
+  it('writes nothing and refuses the setup when the state directory holds a database that no record in the config directory ties to this install', async () => {
     const layout = layoutHoldingADatabase();
 
-    const refusal = recordSetupRelease(developmentRelease, layout);
+    const refusal = await recordWhileNoDaemonRuns(layout);
 
     expect(refusal).toEqual({
       code: 2,
@@ -102,12 +127,12 @@ describe('the setup release record', () => {
 
   it.each(Object.entries(damagedTieRecords))(
     'writes nothing and refuses the setup, naming the file, when the state directory holds a database and %s cannot be read',
-    (_description, recordPath) => {
+    async (_description, recordPath) => {
       const layout = layoutHoldingADatabase();
       writeFileSync(recordPath(layout.configDirectory), '{ "version": "truncated');
       const before = treeSnapshot(layout.configDirectory);
 
-      const refusal = recordSetupRelease(developmentRelease, layout);
+      const refusal = await recordWhileNoDaemonRuns(layout);
 
       expect(refusal).toEqual({
         code: 2,
@@ -119,7 +144,7 @@ describe('the setup release record', () => {
     },
   );
 
-  it('writes nothing and refuses the setup when the state directory holds a database and the setup release record names another state directory', () => {
+  it('writes nothing and refuses the setup when the state directory holds a database and the setup release record names another state directory', async () => {
     const layout = layoutHoldingADatabase();
     const recorded = path.join(path.dirname(layout.stateDirectory), 'other-state');
     writeFileSync(
@@ -128,7 +153,7 @@ describe('the setup release record', () => {
     );
     const before = treeSnapshot(layout.configDirectory);
 
-    const refusal = recordSetupRelease(developmentRelease, layout);
+    const refusal = await recordWhileNoDaemonRuns(layout);
 
     expect(refusal).toEqual({
       code: 2,
@@ -137,11 +162,11 @@ describe('the setup release record', () => {
     expect(treeSnapshot(layout.configDirectory)).toEqual(before);
   });
 
-  it('records the state directory it probed when that directory holds no database', () => {
+  it('records the state directory it probed when that directory holds no database', async () => {
     const layout = layoutHoldingADatabase();
     rmSync(path.join(layout.stateDirectory, productDatabaseFile));
 
-    const refusal = recordSetupRelease(developmentRelease, layout);
+    const refusal = await recordWhileNoDaemonRuns(layout);
 
     expect(refusal).toBeUndefined();
     expect(readSetupReleaseRecord(layout.configDirectory)).toEqual({
@@ -149,5 +174,21 @@ describe('the setup release record', () => {
       release: 'development',
       stateDirectory: layout.stateDirectory,
     });
+  });
+
+  it('is not written when the file of the daemon lock is replaced before the write', async () => {
+    const layout = layoutHoldingADatabase();
+    rmSync(path.join(layout.stateDirectory, productDatabaseFile));
+    const lock = path.join(layout.stateDirectory, 'occupancy.sqlite');
+
+    const recording = recordWhileNoDaemonRuns(layout, () => {
+      rmSync(lock);
+      writeFileSync(lock, '', { mode: 0o600 });
+    });
+
+    await expect(recording).rejects.toThrow(
+      `Stendar no longer holds the daemon lock ${lock}, because its file was removed or replaced.`,
+    );
+    expect(existsSync(setupReleaseRecordPath(layout.configDirectory))).toBe(false);
   });
 });

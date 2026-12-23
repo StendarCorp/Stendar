@@ -13,7 +13,7 @@ import {
 import type { Socket } from 'node:net';
 import path from 'node:path';
 import { setFlagsFromString } from 'node:v8';
-import { Cause, Data, Effect, Fiber, Logger, References } from 'effect';
+import { Cause, Data, Deferred, Effect, Fiber, Logger, References } from 'effect';
 import type { Scope } from 'effect/Scope';
 import { z } from 'zod';
 import {
@@ -154,6 +154,7 @@ import {
   MigrationHistoryBlocker,
   LIFECYCLE_STATUS_OPERATION,
   OccupancyHeld,
+  type OccupancyLost,
   readTrustedTime,
   runtimeLockMarkerPath,
   SYSTEM_INSTALLATION,
@@ -182,6 +183,7 @@ import {
   identifierLogAnnotation,
   listedLogAnnotation,
   LOG_ERROR_TAGS,
+  annotateLog,
   logErrorTag,
   REGISTERED_SWEEPS,
   ResourceUnavailable,
@@ -235,7 +237,10 @@ import {
   ownerFileMode,
   SqliteFileRefused,
 } from '../adapters/owner-restricted-sqlite.js';
-import { acquireSqliteStateDirectoryOccupancy } from '../adapters/sqlite-state-occupancy.js';
+import {
+  acquireSqliteStateDirectoryOccupancy,
+  type StateDirectoryOccupancy,
+} from '../adapters/sqlite-state-occupancy.js';
 import {
   packagedText,
   programFilesRoot,
@@ -261,7 +266,10 @@ import {
 } from '../adapters/configured-protected-secret-custody.js';
 import {
   createDaemonLogBound,
+  daemonStartedFrame,
   daemonStartupFailureFrame,
+  recordOwnDaemonRun,
+  type StartedDaemonState,
   enrollmentAdmissionClockWaitMilliseconds,
   enrollmentClientPath,
   type DaemonStartupFailureReason,
@@ -1015,6 +1023,8 @@ export interface ProductionDaemonInput {
   readonly lineagePosture?: LineagePosture;
   readonly executionBindings?: readonly ExecutionBindingAssembly[];
   readonly clock?: ClockReadings | undefined;
+  readonly whenStarted?: DaemonStartupReport['started'];
+  readonly whenOccupancyLost?: ((cause: OccupancyLost) => void) | undefined;
   readonly protectedSecretCustody?: typeof configuredProtectedSecretCustody;
   readonly messagingTransport?: MessagingTransportAssembly;
   readonly relayTransport?: RelayTransport;
@@ -1129,11 +1139,14 @@ const keepProcessAlive: Effect.Effect<void, never, Scope> = Effect.asVoid(
   ),
 );
 
-export const holdLockedRuntime = (
-  markerPath: string,
-  profile: InstallationProfile,
-): Effect.Effect<never, unknown, Scope> =>
-  Effect.acquireRelease(
+export const holdLockedRuntime = (input: {
+  readonly markerPath: string;
+  readonly profile: InstallationProfile;
+  readonly occupancy: Pick<StateDirectoryOccupancy, 'isHeld'>;
+  readonly whenLocked?: (() => void) | undefined;
+}): Effect.Effect<never, unknown, Scope> => {
+  const { markerPath, profile, occupancy, whenLocked } = input;
+  return Effect.acquireRelease(
     Effect.tryPromise(() =>
       prepareLocalIpcDirectory(path.dirname(markerPath), socketAccessOf(profile)),
     ).pipe(
@@ -1149,12 +1162,17 @@ export const holdLockedRuntime = (
         }),
       ),
     ),
-    () => Effect.sync(() => rmSync(markerPath, { force: true })),
+    () =>
+      Effect.sync(() => {
+        if (occupancy.isHeld()) rmSync(markerPath, { force: true });
+      }),
   ).pipe(
     Effect.tap(() => Effect.log(`runtime locked until ${unlockCommandOf(profile)}`)),
+    Effect.tap(() => Effect.sync(() => whenLocked?.())),
     Effect.andThen(keepProcessAlive),
     Effect.andThen(Effect.never),
   );
+};
 
 const maximumStartupFailureCauseDepth = 16;
 
@@ -1191,13 +1209,13 @@ export const daemonStartupFailureReason = (
   return undefined;
 };
 
-export const reportDaemonStartupFailure = (input: {
-  readonly env: NodeJS.ProcessEnv;
-  readonly cause: unknown;
-}): void => {
-  const descriptor = inheritedDescriptor(input.env.STENDAR_STARTUP_FAILURE_FD);
-  if (descriptor === undefined) return;
-  const reason = daemonStartupFailureReason(input.cause);
+export interface DaemonStartupReport {
+  readonly started: (state: StartedDaemonState) => void;
+  readonly failed: (cause: unknown) => void;
+}
+
+export const daemonStartupReport = (env: NodeJS.ProcessEnv): DaemonStartupReport => {
+  let descriptor = inheritedDescriptor(env.STENDAR_STARTUP_FAILURE_FD);
   const attempt = (operation: () => void): void => {
     try {
       operation();
@@ -1205,14 +1223,20 @@ export const reportDaemonStartupFailure = (input: {
       if (!(cause instanceof Error && 'code' in cause)) throw cause;
     }
   };
-  if (reason !== undefined) {
-    attempt(() => {
-      writeAllSync(descriptor, daemonStartupFailureFrame(reason));
-    });
-  }
-  attempt(() => {
-    closeSync(descriptor);
-  });
+  const report = (frame: Buffer | undefined): void => {
+    const open = descriptor;
+    if (open === undefined) return;
+    descriptor = undefined;
+    if (frame !== undefined) attempt(() => writeAllSync(open, frame));
+    attempt(() => closeSync(open));
+  };
+  return {
+    started: (state) => report(daemonStartedFrame(state)),
+    failed: (cause) => {
+      const reason = daemonStartupFailureReason(cause);
+      report(reason === undefined ? undefined : daemonStartupFailureFrame(reason));
+    },
+  };
 };
 
 export const createRuntimeLogger = (
@@ -1386,8 +1410,9 @@ const callRecorderWarningOncePerCode = (
   });
 };
 
-export const productionDaemon = (
-  input: ProductionDaemonInput = {},
+const heldDaemon = (
+  input: ProductionDaemonInput,
+  whenOccupied: (occupancy: StateDirectoryOccupancy) => Effect.Effect<void, never, Scope>,
 ): Effect.Effect<void, unknown, Scope> =>
   Effect.gen(function* () {
     const exchangeLifecycle: ExchangeLifecycleInput = {
@@ -1405,11 +1430,17 @@ export const productionDaemon = (
       return yield* Effect.fail(new DaemonPathsInvalid({ reason: layout.kind, cause: null }));
     }
     if (startsLocked(input.env ?? process.env, layout.profile)) {
-      yield* acquireSqliteStateDirectoryOccupancy({
+      const occupancy = yield* acquireSqliteStateDirectoryOccupancy({
         stateDirectory: layout.stateDirectory,
         busyTimeoutMs: sqliteBusyTimeoutMs,
       });
-      return yield* holdLockedRuntime(layout.lockMarkerPath, layout.profile);
+      yield* whenOccupied(occupancy);
+      return yield* holdLockedRuntime({
+        markerPath: layout.lockMarkerPath,
+        profile: layout.profile,
+        occupancy,
+        whenLocked: () => input.whenStarted?.('locked'),
+      });
     }
     const inventory = yield* loadRegistrationInventory(input.registrationInventory);
     yield* Effect.try({
@@ -1439,7 +1470,10 @@ export const productionDaemon = (
       stateDirectory: layout.stateDirectory,
       productDatabasePath: layout.productDatabasePath,
       busyTimeoutMs: sqliteBusyTimeoutMs,
-      whenOccupied: Effect.try(() => rmSync(layout.lockMarkerPath, { force: true })),
+      whenOccupied: (occupancy) =>
+        whenOccupied(occupancy).pipe(
+          Effect.andThen(Effect.try(() => rmSync(layout.lockMarkerPath, { force: true }))),
+        ),
       migrationDefinitions: (resource) =>
         productionMigrationDefinitions(PRODUCTION_PERSISTENCE_DEFINITIONS, resource),
       authorizeMigrations,
@@ -2190,6 +2224,7 @@ export const productionDaemon = (
             ),
         ).pipe(
           Effect.tap((listener) => Effect.log(`runtime ready ${listener.socketPath}`)),
+          Effect.tap(() => Effect.sync(() => input.whenStarted?.('ready'))),
           Effect.andThen(
             Effect.forEach(CONNECTION_LIFECYCLE_OWNED_FIBERS, (name) =>
               Effect.forkScoped(connectionOwnedPrograms[name]),
@@ -2204,6 +2239,34 @@ export const productionDaemon = (
       ],
       { concurrency: 'unbounded' },
     );
+  });
+
+const recordRun = (occupancy: StateDirectoryOccupancy): Effect.Effect<void> =>
+  Effect.try({ try: () => recordOwnDaemonRun(occupancy), catch: (cause) => cause }).pipe(
+    Effect.catch((cause) =>
+      Effect.logWarning('the daemon run record was not written').pipe(
+        annotateLog({ error: logErrorTag(cause) }),
+      ),
+    ),
+  );
+
+export const productionDaemon = (
+  input: ProductionDaemonInput = {},
+): Effect.Effect<void, unknown, Scope> =>
+  Effect.gen(function* () {
+    const lost = yield* Deferred.make<never, OccupancyLost>();
+    const whenOccupied = (occupancy: StateDirectoryOccupancy) =>
+      recordRun(occupancy).pipe(
+        Effect.andThen(
+          occupancy.lost.pipe(
+            Effect.tapError((cause) => Effect.sync(() => input.whenOccupancyLost?.(cause))),
+            Effect.catch((cause) => Deferred.fail(lost, cause)),
+            Effect.forkScoped,
+          ),
+        ),
+        Effect.asVoid,
+      );
+    yield* Effect.raceFirst(heldDaemon(input, whenOccupied), Deferred.await(lost));
   });
 
 export const productionDaemonProgram = (input: ProductionDaemonInput = {}) => {

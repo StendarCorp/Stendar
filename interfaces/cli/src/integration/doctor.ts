@@ -668,7 +668,8 @@ const serviceObservation = (run: SystemServiceRun, locked: boolean): DoctorPartO
       return locked
         ? { cause: 'service_locked', state: 'locked' }
         : { cause: 'service_active', state: run.service };
-    case 'unit-does-not-run':
+    case 'only-unit-seen':
+      return { cause: 'service_unknown', state: run.reported };
     case 'does-not-run':
       return run.service === 'failed'
         ? { cause: 'service_failed', state: run.service }
@@ -1034,7 +1035,7 @@ const checkDaemonAt = async (
     layout,
     endpoint: await observe(layout),
     run: await systemServiceRun(host),
-    locked: systemRuntimeLockedOn(host.paths),
+    locked: systemRuntimeLockedOn(host),
   };
 };
 
@@ -1055,7 +1056,7 @@ export const doctorHostParts = async (
     layout: run.layout,
     run,
     nodeEngineRange: runtime.nodeEngineRange,
-    runtimeLocked: () => systemRuntimeLockedOn(systemHostOf(runtime).paths),
+    runtimeLocked: () => systemRuntimeLockedOn(systemHostOf(runtime)),
     unlockSource: () => recordedUnlockSource(systemHostOf(runtime).paths),
     unlockKeySealing: () => unlockKeySealing(systemHostOf(runtime)),
     clientAccounts: () =>

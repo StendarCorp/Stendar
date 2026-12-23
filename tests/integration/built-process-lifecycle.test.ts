@@ -39,10 +39,8 @@ import {
 import { isolatedChildEnvironment } from '../isolated-home.ts';
 import { waitForNonceBoundReadiness } from './daemon-readiness.ts';
 import { admitThroughDescriptor, enrollThroughDescriptor } from './exchange-lifecycle-harness.ts';
-import {
-  recordEncryptedFileCustody,
-  writeEnrollmentClient,
-} from '@stendar/client-protocol/installation';
+import { writeEnrollmentClient } from '@stendar/client-protocol/installation';
+import { recordCustody } from '../custody-record.ts';
 
 const repositoryRoot = fileURLToPath(new URL('../../', import.meta.url));
 const applicationPackageRoot = path.join(repositoryRoot, 'apps/local-runtime');
@@ -438,7 +436,7 @@ describe('built process lifecycle', { concurrent: false }, () => {
       STENDAR_LOCAL_RUNTIME_STATE_DIR: stateDirectory,
       STENDAR_LOCAL_RUNTIME_CONFIG_DIR: configDirectory,
     };
-    recordEncryptedFileCustody(configDirectory);
+    recordCustody(configDirectory);
   });
 
   afterAll(async () => {
@@ -486,7 +484,7 @@ describe('built process lifecycle', { concurrent: false }, () => {
     };
     await mkdir(bootEnv.STENDAR_LOCAL_RUNTIME_STATE_DIR, { recursive: true, mode: 0o700 });
     await mkdir(bootEnv.STENDAR_LOCAL_RUNTIME_CONFIG_DIR, { recursive: true, mode: 0o700 });
-    recordEncryptedFileCustody(bootEnv.STENDAR_LOCAL_RUNTIME_CONFIG_DIR);
+    recordCustody(bootEnv.STENDAR_LOCAL_RUNTIME_CONFIG_DIR);
     const recordPath = path.join(bootRoot, 'child-processes.log');
     const recorderPath = path.join(bootRoot, 'child-process-recorder.mjs');
     await writeFile(

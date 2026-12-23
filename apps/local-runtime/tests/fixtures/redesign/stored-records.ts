@@ -35,6 +35,7 @@ const databaseTables = (databasePath: string): StoredRecords['tables'] => {
 };
 
 const holdsNoRecord = (entryPath: string, databasePath: string): boolean =>
+  entryPath === path.join(path.dirname(databasePath), 'daemon-process.json') ||
   entryPath === `${databasePath}-shm` ||
   (entryPath === `${databasePath}-wal` && fs.statSync(entryPath).size === 0);
 

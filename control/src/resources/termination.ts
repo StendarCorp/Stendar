@@ -96,6 +96,10 @@ const abandon = (signal: TerminationSignal): void => {
   exitAfterOutput(exitStatus[signal]);
 };
 
+export const afterCleanupLimit = (end: () => void): void => {
+  setTimeout(end, cleanupLimitMilliseconds).unref();
+};
+
 export const reportOnCutOff = (report: () => void): (() => void) => {
   cutOffReports.add(report);
   return () => {

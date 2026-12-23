@@ -232,45 +232,9 @@
                 "message": "Show the notices that the runtime's decision prompt lists for a capability controls request, or build them with capabilityControlsDecisionNotes from the current controls. A notice list built any other way can differ from the notices the runtime records for the decision."
               },
               {
-                "group": ["@stendar/client-protocol", "@stendar/client-protocol/installation"],
-                "importNames": ["HeldDaemonLock", "listedDaemonLock", "observeListenerAt"],
-                "message": "Find out whether a daemon runs with NoDaemon from interfaces/cli/src/integration/daemon-presence.ts. Its value is the held daemon lock, so no daemon can start while a command keeps it."
-              },
-              {
                 "group": ["@stendar/control/resources/process-signal"],
                 "importNames": ["signalProcess", "signalProcessGroup", "stopProcess"],
-                "message": "Stop a daemon with signalConfirmedDaemon from interfaces/cli/src/integration/daemon-presence.ts, which signals only the process that the run record names, or through the handle of a child that this command started."
-              }
-            ]
-          }
-        ]
-      }
-    },
-    {
-      "files": ["interfaces/cli/src/integration/daemon-presence.ts"],
-      "rules": {
-        "no-restricted-imports": [
-          "error",
-          {
-            "patterns": [
-              {
-                "group": ["**/planning-v2.js", "**/planning-v2"],
-                "importNames": ["planExchangeV2"],
-                "message": "Plan an exchange through the exchange.plan operation, which refuses live limit orders while they are paused."
-              },
-              {
-                "group": ["**/web-push.js", "**/web-push"],
-                "importNames": ["sealWebPush"],
-                "message": "Encrypt a phone push with encryptWebPush, which uses a new sender key and salt for every message. sealWebPush takes both from its caller only so a test can check the RFC 8291 example, and reusing them reuses an AES-GCM nonce."
-              },
-              {
-                "group": [
-                  "@stendar/control/authority/capability-controls",
-                  "**/capability-controls/index.js",
-                  "**/capability-controls/index"
-                ],
-                "importNames": ["LIVE_EXECUTION_DISCLOSURE", "WEAK_RECOVERY_DISCLOSURE"],
-                "message": "Show the notices that the runtime's decision prompt lists for a capability controls request, or build them with capabilityControlsDecisionNotes from the current controls. A notice list built any other way can differ from the notices the runtime records for the decision."
+                "message": "Stop a daemon with the stop method of the running daemon that NoDaemon.onInstallation finds, which signals only the process that wrote the run record while the daemon lock is held, or through the handle of a child that this command started."
               }
             ]
           }
@@ -473,7 +437,7 @@
               },
               {
                 "path": "apps/local-runtime/src/adapters/sqlite-state-occupancy.ts",
-                "reason": "The daemon looks once a second whether the lock file at its path is still the one it locked, because no event reports on every platform that a file was removed or replaced."
+                "reason": "The daemon looks twice a second whether the lock file at its path is still the one it locked, because no event reports on every platform that a file was removed or replaced."
               },
               {
                 "path": "apps/local-runtime/src/composition/daemon.ts",
@@ -533,7 +497,19 @@
               },
               {
                 "path": "harness/client-protocol/src/installation.ts",
-                "reason": "bounds the enrollment admission response"
+                "reason": "bounds the enrollment admission response and looks again at a daemon lock that another command may hold for a moment"
+              },
+              {
+                "path": "harness/client-protocol/src/lock-helper.ts",
+                "reason": "tries the daemon lock again when a look holds it for a moment, because SQLite reports no release"
+              },
+              {
+                "path": "harness/client-protocol/src/no-daemon.ts",
+                "reason": "tries the daemon lock again when a look holds it for a moment, because SQLite reports no release"
+              },
+              {
+                "path": "harness/client-protocol/src/service-lock.ts",
+                "reason": "bounds the answer and the exit of the process that locks the service's file"
               },
               {
                 "path": "harness/connections/src/fiber.ts",
@@ -574,6 +550,10 @@
               {
                 "path": "interfaces/cli/src/integration/secret-input.ts",
                 "reason": "detects a quiet terminal, bounds a descriptor read, and rechecks stream destruction"
+              },
+              {
+                "path": "interfaces/cli/src/integration/system-install.ts",
+                "reason": "asks systemd again while it starts or stops the service"
               },
               {
                 "path": "sdk/core/src/logger-node.ts",

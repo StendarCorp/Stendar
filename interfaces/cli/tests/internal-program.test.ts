@@ -24,17 +24,20 @@ describe('starting the daemon and the credential writer as children of a build t
     });
   });
 
-  it('launches the credential writer file that the same build ships beside the CLI modules', () => {
-    const launch = internalProgramLaunch('credential-writer', ['custody', '/run/secret']);
-    const [entry, ...rest] = launch.args;
-    const shipped = path.join(packageRoot, 'dist', path.relative(moduleDirectory, String(entry)));
+  it.each(['credential-writer', 'lock-holder'] as const)(
+    'launches the %s file that the same build ships beside the CLI modules',
+    (role) => {
+      const launch = internalProgramLaunch(role, ['first', 'second']);
+      const [entry, ...rest] = launch.args;
+      const shipped = path.join(packageRoot, 'dist', path.relative(moduleDirectory, String(entry)));
 
-    expect({ command: launch.command, rest }).toEqual({
-      command: process.execPath,
-      rest: ['custody', '/run/secret'],
-    });
-    expect(existsSync(shipped), `${shipped} is not built`).toBe(true);
-  });
+      expect({ command: launch.command, rest }).toEqual({
+        command: process.execPath,
+        rest: ['first', 'second'],
+      });
+      expect(existsSync(shipped), `${shipped} is not built`).toBe(true);
+    },
+  );
 });
 
 describe('starting a program of a release that is not complete beside the running program', () => {

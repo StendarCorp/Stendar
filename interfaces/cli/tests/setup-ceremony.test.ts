@@ -16,13 +16,16 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Readable, Writable } from 'node:stream';
 import { createServer as createTlsServer, type Server as TlsServer } from 'node:tls';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import {
   CeremonyMethodSchema,
   ClientProtocolError,
   CLIENT_PROTOCOL_TLS_APPLICATION_PROTOCOL,
 } from '@stendar/client-protocol';
 import { adviceWords } from './advised-commands.js';
+import { lockHelper, recordCustody } from './daemon-fixtures.js';
+import { holdDaemonLock } from './daemon-lock-holder.js';
+import { treeSnapshot } from './file-tree.js';
 import {
   connectionLostAnswer,
   lostAnswerError,
@@ -60,7 +63,6 @@ vi.mock('node:crypto', async (importOriginal) => {
 });
 import {
   readSetupReleaseRecord,
-  recordEncryptedFileCustody,
   writeEnrollmentClient,
 } from '@stendar/client-protocol/installation';
 import { setupReleaseRecordPath, setupReleaseRecordText } from '@stendar/control/lifecycle';
@@ -575,7 +577,7 @@ const startDaemonOverRemovedState = async (paths: {
   readonly config: string;
   readonly env: NodeJS.ProcessEnv;
 }): Promise<void> => {
-  recordEncryptedFileCustody(paths.config);
+  recordCustody(paths.config);
   writeEnrollmentClient(paths.config, {
     version: 'enrollment-client.v1',
     attemptId: 'enr_earlier_installation',
@@ -583,6 +585,62 @@ const startDaemonOverRemovedState = async (paths: {
   });
   const started = await startDaemon(paths.env);
   expect(started.code, `${started.out}${started.err}`).toBe(0);
+};
+
+const systemHostIn = (
+  root: string,
+  options: {
+    readonly service?: string;
+    readonly onSealed?: (args: readonly string[], key: string) => void;
+    readonly onCommand?: (line: string) => void;
+  } = {},
+): NonNullable<IntegrationRuntime['systemHost']> => {
+  const superuser = (process.getuid?.() ?? 0) + 1;
+  const run = join(root, 'run', 'stendar');
+  mkdirSync(join(root, 'opt', 'stendar'), { recursive: true });
+  return {
+    systemdRuns: () => true,
+    installed: () => true,
+    uid: () => superuser,
+    superuser,
+    arch: 'x64',
+    glibc: true,
+    paths: {
+      programDirectory: join(root, 'opt', 'stendar'),
+      launcherDirectory: join(root, 'usr', 'local', 'bin'),
+      configDirectory: join(root, 'config'),
+      stateDirectory: join(root, 'state'),
+      runtimeDirectory: run,
+      socketPath: join(run, 'runtime.sock'),
+      trustRecordPath: join(run, 'installation-trust.json'),
+      unitPath: join(root, 'stendar.service'),
+      lockMarkerPath: join(run, 'runtime-locked'),
+      credentialDirectory: join(root, 'run', 'credstore'),
+      encryptedCredentialDirectory: join(root, 'credstore.encrypted'),
+    },
+    run: async (command, args, input) => {
+      const line = [command, ...args].join(' ');
+      options.onCommand?.(line);
+      if (line === 'systemctl --version') return { code: 0, stdout: 'systemd 255 (255.4)\n' };
+      if (line === 'systemctl is-active stendar.service') {
+        return { code: 0, stdout: `${options.service ?? 'inactive'}\n` };
+      }
+      if (line === 'getent passwd stendar') {
+        return { code: 0, stdout: 'stendar:x:991:991::/var/lib/stendar:/usr/sbin/nologin\n' };
+      }
+      if (line === 'getent group stendar-clients') {
+        return { code: 0, stdout: 'stendar-clients:x:992:\n' };
+      }
+      if (command === 'systemd-creds' && args[0] === 'encrypt') {
+        options.onSealed?.(args, input?.toString('utf8') ?? '');
+        writeFileSync(args.at(-1) ?? '', 'sealed');
+      }
+      return { code: 0, stdout: '' };
+    },
+    chown: () => undefined,
+    lockHelper,
+    settleMilliseconds: 50,
+  };
 };
 
 const holdAdmittedSetup = async (
@@ -2525,38 +2583,12 @@ describe('setup and login ceremonies', () => {
 
   it('asks for the unlock source on a system install, and takes Enter as unattended start with a sealed key', async () => {
     const root = mkdtempSync(join(tmpdir(), 'stendar-setup-unlock-source-'));
-    mkdirSync(join(root, 'opt', 'stendar'), { recursive: true });
     const sealed: { readonly args: readonly string[]; readonly key: string }[] = [];
-    const systemHost: NonNullable<IntegrationRuntime['systemHost']> = {
-      systemdRuns: () => true,
-      installed: () => true,
-      uid: () => 0,
-      superuser: 0,
-      arch: 'x64',
-      glibc: true,
-      paths: {
-        ...systemPaths,
-        programDirectory: join(root, 'opt', 'stendar'),
-        configDirectory: join(root, 'config'),
-        encryptedCredentialDirectory: join(root, 'credstore.encrypted'),
+    const systemHost = systemHostIn(root, {
+      onSealed: (args, key) => {
+        sealed.push({ args, key });
       },
-      run: async (command, args, input) => {
-        const line = [command, ...args].join(' ');
-        if (line === 'systemctl --version') return { code: 0, stdout: 'systemd 255 (255.4)\n' };
-        if (line === 'getent passwd stendar') {
-          return { code: 0, stdout: 'stendar:x:991:991::/var/lib/stendar:/usr/sbin/nologin\n' };
-        }
-        if (line === 'getent group stendar-clients') {
-          return { code: 0, stdout: 'stendar-clients:x:992:\n' };
-        }
-        if (command === 'systemd-creds' && args[0] === 'encrypt') {
-          sealed.push({ args, key: input?.toString('utf8') ?? '' });
-          writeFileSync(args.at(-1) ?? '', 'sealed');
-        }
-        return { code: 0, stdout: '' };
-      },
-      chown: () => undefined,
-    };
+    });
     try {
       const setup = await run(['setup', '--system'], {
         env: { HOME: join(root, 'home') },
@@ -4349,6 +4381,8 @@ describe("the agent's own computer profile", () => {
           paths: systemPaths,
           run: async () => ({ code: 0, stdout: '' }),
           chown: () => undefined,
+          lockHelper,
+          settleMilliseconds: 50,
         },
       });
 
@@ -4606,6 +4640,141 @@ describe('setup advice to run setup again', () => {
       expect(words.slice(0, prefix.length + 1)).toEqual([...prefix, 'stendar']);
       expect(await parsedSetup(words.slice(prefix.length + 1))).toEqual(given);
     },
+  );
+});
+
+const recordsBeforeSetup = {
+  'neither record is there': () => undefined,
+  'an earlier setup left both': (config: string) => {
+    recordCustody(config);
+    writeFileSync(
+      setupReleaseRecordPath(config),
+      setupReleaseRecordText({
+        release: '0.1.0-beta.1',
+        stateDirectory: join(config, '..', 'state'),
+      }),
+    );
+  },
+} as const;
+
+describe('the release record and the custody mode when setup is refused', () => {
+  const recordRows = Object.entries(recordsBeforeSetup);
+
+  it.each(recordRows)(
+    'stay as they were when another process takes the daemon lock while setup reads the passphrases and %s',
+    async (_records, prepare) => {
+      const paths = await layout();
+      try {
+        prepare(paths.config);
+        const before = treeSnapshot(paths.config);
+        let read = false;
+        const typed = async function* () {
+          await holdDaemonLock(paths.state);
+          read = true;
+          yield Buffer.from(`${strongPassphrase}\n`);
+        };
+
+        const refused = await run(setupArgs(), {
+          env: paths.env,
+          stdin: Readable.from(typed()) as SecretInputStream,
+        });
+
+        expect(read).toBe(true);
+        expect(refused.code, refused.err).toBe(4);
+        expect(refused.err).toContain(
+          `a process holds the daemon lock ${join(paths.state, 'occupancy.sqlite')}`,
+        );
+        expect(treeSnapshot(paths.config)).toEqual(before);
+        expect(existsSync(join(paths.state, 'daemon-process.json'))).toBe(false);
+      } finally {
+        await release(paths);
+      }
+    },
+    20_000,
+  );
+
+  it.each(recordRows)(
+    'stay as they were when the two passphrases are equal and %s',
+    async (_records, prepare) => {
+      const paths = await layout();
+      try {
+        prepare(paths.config);
+        const before = treeSnapshot(paths.config);
+
+        const refused = await run(setupArgs(), {
+          env: paths.env,
+          stdin: secretStdin(`${unlockPassphrase}\n`),
+        });
+
+        expect(refused.code, refused.err).toBe(2);
+        expect(refused.err).toContain(
+          'The unlock passphrase must differ from the login passphrase.',
+        );
+        expect(treeSnapshot(paths.config)).toEqual(before);
+      } finally {
+        await release(paths);
+      }
+    },
+    20_000,
+  );
+
+  it.each([
+    { service: 'active', found: 'systemd reports the Stendar service as active' },
+    { service: 'activating', found: 'systemd reports the Stendar service as activating' },
+    { service: 'reloading', found: 'systemd gave no state that Stendar knows for its service' },
+  ])(
+    'stay as they were, and setup --system reads no passphrase, changes no service and starts no daemon, beside a service that systemd reports as $service',
+    async ({ service, found }) => {
+      const paths = await layout();
+      try {
+        const commands: string[] = [];
+        const systemHost = systemHostIn(paths.root, {
+          service,
+          onCommand: (line) => {
+            commands.push(line);
+          },
+        });
+        const before = treeSnapshot(paths.config);
+        const stdin = new UnreadInput();
+        let spawned = false;
+
+        const refused = await run(
+          [
+            'setup',
+            '--system',
+            '--unlock-source',
+            'passphrase',
+            '--route',
+            'global',
+            '--recovery-codes',
+            'decline',
+          ],
+          {
+            env: paths.env,
+            stdin,
+            stdinIsTTY: true,
+            systemHost,
+            spawnSetupDaemon: () => {
+              spawned = true;
+              throw new Error('setup must not start a daemon');
+            },
+          },
+        );
+
+        expect(refused.code).toBe(4);
+        expect(refused.err).toContain(found);
+        expect(refused.err).toContain('sudo stendar daemon stop');
+        expect(stdin.reads).toBe(0);
+        expect(spawned).toBe(false);
+        expect(treeSnapshot(paths.config)).toEqual(before);
+        expect(
+          commands.filter((line) => /^systemctl (?:enable|start|stop|reset-failed)/u.test(line)),
+        ).toEqual([]);
+      } finally {
+        await release(paths);
+      }
+    },
+    20_000,
   );
 });
 
@@ -5064,7 +5233,7 @@ describe('setup custody and the unlock passphrase', () => {
   it('reports a daemon that daemon start spawned and that exits before it is reachable with the code it handed off', async () => {
     const paths = await layout();
     try {
-      recordEncryptedFileCustody(paths.config);
+      recordCustody(paths.config);
       writeEnrollmentClient(paths.config, {
         version: 'enrollment-client.v1',
         attemptId: 'enr_daemon_start_exit',
@@ -5320,28 +5489,6 @@ const runBuilt = async (
   return { code, out, err };
 };
 
-const withUnwritableRunRecord = async (paths: {
-  readonly root: string;
-  readonly env: NodeJS.ProcessEnv;
-}): Promise<NodeJS.ProcessEnv> => {
-  const preload = join(paths.root, 'unwritable-run-record.mjs');
-  await writeFile(
-    preload,
-    `import fs from 'node:fs';
-import { syncBuiltinESMExports } from 'node:module';
-const { renameSync } = fs;
-fs.renameSync = (from, to) => {
-  if (String(to).endsWith('/daemon-process.json')) {
-    throw Object.assign(new Error('no space left on device'), { code: 'ENOSPC' });
-  }
-  renameSync(from, to);
-};
-syncBuiltinESMExports();
-`,
-  );
-  return { ...paths.env, NODE_OPTIONS: `--import=${pathToFileURL(preload).href}` };
-};
-
 const stackFrame = /^\s+at /mu;
 
 const processesWorkingIn = async (directory: string): Promise<RecordedProcess[]> => {
@@ -5355,19 +5502,6 @@ const processesWorkingIn = async (directory: string): Promise<RecordedProcess[]>
     ),
   );
   return matches.flatMap((pid) => (pid === undefined ? [] : (recordProcess(pid) ?? [])));
-};
-
-const processesStillWorkingIn = async (directory: string): Promise<RecordedProcess[]> => {
-  let remaining = await processesWorkingIn(directory);
-  if (remaining.length === 0) return remaining;
-  await vi.waitFor(
-    async () => {
-      remaining = await processesWorkingIn(directory);
-      expect(remaining).toEqual([]);
-    },
-    { timeout: 15_000, interval: 100 },
-  );
-  return remaining;
 };
 
 describe('built stendar failure output', () => {
@@ -5399,26 +5533,23 @@ describe('built stendar failure output', () => {
     }
   }, 180_000);
 
-  it('setup exits 4 with the fixed run-record envelope and no stack trace or state path when it cannot write the daemon run record', async () => {
+  it('setup enrolls when the daemon cannot write its run record, the daemon log says so, and daemon stop signals nothing and gives the command that finds the daemon', async () => {
     const paths = await layout();
     const state = await realpath(paths.state);
     try {
-      const setup = await runBuilt(
-        { root: paths.root, env: await withUnwritableRunRecord(paths) },
-        spawnedSetupArgs(),
-        `${strongPassphrase}\n`,
+      await mkdir(join(paths.state, 'daemon-process.json', 'in-the-way'), { recursive: true });
+
+      const setup = await runBuilt(paths, spawnedSetupArgs(), `${strongPassphrase}\n`);
+      const stop = await run(['daemon', 'stop'], { env: paths.env, stdin: new UnreadInput() });
+
+      expect(setup.code, setup.err).toBe(0);
+      expect(JSON.parse(setup.out)).toMatchObject({ result: { kind: 'enrolled' } });
+      expect(await readFile(join(paths.state, 'daemon-stderr.log'), 'utf8')).toContain(
+        'the daemon run record was not written',
       );
-      expect(setup.code, setup.err).toBe(4);
-      expect(JSON.parse(setup.out)).toEqual({
-        requestId: matching.stringMatching(/^req_[0-9a-f]{32}$/u),
-        result: {
-          kind: 'command-failed',
-          code: 'CONNECTION_FAILURE',
-          message: 'daemon run record could not be written',
-        },
-      });
-      expect(setup.err).not.toMatch(stackFrame);
-      expect(setup.err).not.toContain(state);
+      expect(stop.code).toBe(3);
+      expect(stop.err).toContain(`\`fuser ${join(paths.state, 'occupancy.sqlite')}\``);
+      expect(await processesWorkingIn(state)).toHaveLength(1);
     } finally {
       for (const owned of await processesWorkingIn(state)) signalProcess(owned, 'SIGKILL');
       await release(paths);
@@ -5453,23 +5584,6 @@ describe('built stendar failure output', () => {
       expect(setup.err).not.toContain(paths.root);
       expect(setup.err).not.toMatch(stackFrame);
     } finally {
-      await release(paths);
-    }
-  }, 180_000);
-
-  it('setup leaves no daemon it spawned running when it cannot write the daemon run record', async () => {
-    const paths = await layout();
-    const state = await realpath(paths.state);
-    try {
-      const setup = await runBuilt(
-        { root: paths.root, env: await withUnwritableRunRecord(paths) },
-        spawnedSetupArgs(),
-        `${strongPassphrase}\n`,
-      );
-      expect(setup.code, setup.err).not.toBe(0);
-      expect(await processesStillWorkingIn(state)).toEqual([]);
-    } finally {
-      for (const owned of await processesWorkingIn(state)) signalProcess(owned, 'SIGKILL');
       await release(paths);
     }
   }, 180_000);

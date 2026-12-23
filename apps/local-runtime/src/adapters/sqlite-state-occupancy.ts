@@ -1,8 +1,14 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { Effect, Schedule } from 'effect';
+import { Deferred, Effect, Schedule } from 'effect';
 import type { Scope } from 'effect/Scope';
-import { daemonLockFile, OccupancyHeld, OccupancyUnavailable } from '@stendar/control/lifecycle';
+import {
+  daemonLockFile,
+  OccupancyHeld,
+  OccupancyLost,
+  OccupancyUnavailable,
+} from '@stendar/control/lifecycle';
+import { isSameStateFile } from '@stendar/control/resources/state-file';
 import {
   inspectSqliteFiles,
   isSqliteLocked,
@@ -16,6 +22,8 @@ const heldLock = Symbol('held state directory lock');
 export interface StateDirectoryOccupancy {
   readonly stateDirectory: string;
   readonly databasePath: string;
+  readonly lost: Effect.Effect<never, OccupancyLost>;
+  readonly isHeld: () => boolean;
   readonly [heldLock]: true;
 }
 
@@ -26,10 +34,13 @@ interface OccupancyInput {
 
 interface HeldOccupancy {
   readonly databasePath: string;
+  readonly directory: fs.BigIntStats;
   occupancy: ExclusiveSqliteOccupancy;
 }
 
-const replacementCheckInterval = '1 second';
+const pathCheckInterval = '500 millis';
+const retakeInterval = '50 millis';
+const retakeRetries = 9;
 
 const openOccupancy = (databasePath: string, busyTimeoutMs: number): ExclusiveSqliteOccupancy =>
   openExclusiveSqliteOccupancy({
@@ -40,47 +51,78 @@ const openOccupancy = (databasePath: string, busyTimeoutMs: number): ExclusiveSq
     busyTimeoutMs,
   });
 
-const holdReplacedFile = (held: HeldOccupancy): void => {
-  const { databasePath, occupancy } = held;
-  if (occupancy.isAtPath() || !fs.existsSync(path.dirname(databasePath))) return;
-  held.occupancy = openOccupancy(databasePath, 0);
+const directoryOf = (databasePath: string): fs.BigIntStats =>
+  fs.lstatSync(path.dirname(databasePath), { bigint: true });
+
+const requireSameDirectory = (databasePath: string, directory: fs.BigIntStats): void => {
+  if (!isSameStateFile(directory, directoryOf(databasePath))) {
+    throw new Error(`${path.dirname(databasePath)} is not the directory that this daemon uses`);
+  }
+};
+
+const holdFileAtPath = (held: HeldOccupancy): void => {
+  const { databasePath, directory, occupancy } = held;
+  if (occupancy.isAtPath()) return;
+  requireSameDirectory(databasePath, directory);
+  const retaken = openOccupancy(databasePath, 0);
+  try {
+    requireSameDirectory(databasePath, directory);
+  } catch (cause) {
+    retaken.database.close();
+    throw cause;
+  }
+  held.occupancy = retaken;
   occupancy.database.close();
 };
 
-const keepHoldingPath = (held: HeldOccupancy): Effect.Effect<void, never, Scope> =>
-  Effect.try(() => holdReplacedFile(held)).pipe(
-    Effect.ignore,
-    Effect.repeat(Schedule.spaced(replacementCheckInterval)),
-    Effect.forkScoped,
-    Effect.asVoid,
+const loseWithPath = (
+  stateDirectory: string,
+  held: HeldOccupancy,
+): Effect.Effect<never, OccupancyLost> =>
+  Effect.try({
+    try: () => holdFileAtPath(held),
+    catch: (cause) => new OccupancyLost({ stateDirectory, cause }),
+  }).pipe(
+    Effect.retry({ schedule: Schedule.spaced(retakeInterval), times: retakeRetries }),
+    Effect.andThen(Effect.sleep(pathCheckInterval)),
+    Effect.forever,
   );
 
 export const acquireSqliteStateDirectoryOccupancy = (
   input: OccupancyInput,
 ): Effect.Effect<StateDirectoryOccupancy, OccupancyHeld | OccupancyUnavailable, Scope> =>
-  Effect.acquireRelease(
-    Effect.try({
-      try: (): HeldOccupancy => {
-        const databasePath = path.join(input.stateDirectory, daemonLockFile);
-        return { databasePath, occupancy: openOccupancy(databasePath, input.busyTimeoutMs) };
-      },
-      catch: (cause) =>
-        isSqliteLocked(cause)
-          ? new OccupancyHeld({ stateDirectory: input.stateDirectory })
-          : new OccupancyUnavailable({ stateDirectory: input.stateDirectory, cause }),
-    }),
-    (held) =>
-      Effect.sync(() => {
-        if (held.occupancy.database.open) held.occupancy.database.close();
+  Effect.gen(function* () {
+    const { stateDirectory, busyTimeoutMs } = input;
+    const held = yield* Effect.acquireRelease(
+      Effect.try({
+        try: (): HeldOccupancy => {
+          const databasePath = path.join(stateDirectory, daemonLockFile);
+          const occupancy = openOccupancy(databasePath, busyTimeoutMs);
+          return { databasePath, directory: directoryOf(databasePath), occupancy };
+        },
+        catch: (cause) =>
+          isSqliteLocked(cause)
+            ? new OccupancyHeld({ stateDirectory })
+            : new OccupancyUnavailable({ stateDirectory, cause }),
       }),
-  ).pipe(
-    Effect.tap(keepHoldingPath),
-    Effect.map(({ databasePath }) => ({
-      stateDirectory: input.stateDirectory,
-      databasePath,
+      ({ occupancy }) =>
+        Effect.sync(() => {
+          if (occupancy.database.open) occupancy.database.close();
+        }),
+    );
+    const lost = yield* Deferred.make<never, OccupancyLost>();
+    yield* loseWithPath(stateDirectory, held).pipe(
+      Effect.catch((cause) => Deferred.fail(lost, cause)),
+      Effect.forkScoped,
+    );
+    return {
+      stateDirectory,
+      databasePath: held.databasePath,
+      lost: Deferred.await(lost),
+      isHeld: () => held.occupancy.isAtPath(),
       [heldLock]: true as const,
-    })),
-  );
+    };
+  });
 
 export const inspectHeldProductFiles = (
   { stateDirectory }: StateDirectoryOccupancy,

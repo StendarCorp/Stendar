@@ -21,7 +21,6 @@ import { ClientProtocolError } from '../src/index.js';
 import {
   connectInstallation,
   createInstallationTrustRecordReader,
-  nothingAcceptsAtUserSocket,
   custodyRecordPath,
   daemonRunRecordByteLimit,
   daemonStartupFailureByteLimit,
@@ -33,10 +32,10 @@ import {
   readDaemonRunRecord,
   readEnrollmentClient,
   readInstallationProfileRecord,
-  readSetupReleaseRecord,
   installationHoldsState,
+  observeDaemonListener,
+  recordOwnDaemonRun,
   ownRuntimeLockMarker,
-  recordEncryptedFileCustody,
   requestAdmission,
   publicRunState,
   reportDaemonRun,
@@ -45,13 +44,12 @@ import {
   SystemEndpointUntrusted,
   startFailureReasons,
   systemRuntimeLocked,
-  writeDaemonRunRecord,
   writeInstallationProfileRecord,
-  writeSetupReleaseRecord,
   type DaemonEndpointObservation,
   type DaemonRunEnd,
   type DaemonRunHost,
   type DaemonRunRecord,
+  type LaunchedDaemonRunRecord,
   type RecordedStartFailureReason,
   type UnlaunchedDaemonRunRecord,
   type ReadDaemonRunRecord,
@@ -282,8 +280,11 @@ describe('installation connector', () => {
 
 const recordedPid = 4_194_304;
 
-const recordedRun = (end: DaemonRunEnd): DaemonRunRecord => ({
-  version: 'daemon-process.v1',
+const recordedRun = (
+  end: DaemonRunEnd,
+  version: LaunchedDaemonRunRecord['version'] = 'daemon-process.v2',
+): DaemonRunRecord => ({
+  version,
   boot: { kind: 'known', id: '3aefaee4-d987-42b5-9c93-5f2f9627b829' },
   pid: recordedPid,
   startTimeTicks: '100',
@@ -305,44 +306,78 @@ const unrecordedStartFailureReasons = startFailureReasons.filter(
 );
 
 describe('daemon run record reader', () => {
-  it('reads back the record from the latest write, which replaces the earlier one', async () => {
+  const written = async (record: DaemonRunRecord): Promise<string> => {
     const stateDirectory = await temporaryDirectory();
-    const failed = {
-      ...recordedRun({ kind: 'failed_to_start', reason: 'untyped' }),
-      boot: { kind: 'unknown' },
-    } satisfies DaemonRunRecord;
-    writeDaemonRunRecord(stateDirectory, recordedRun({ kind: 'started' }));
-    writeDaemonRunRecord(stateDirectory, failed);
+    await writeFile(
+      path.join(stateDirectory, 'daemon-process.json'),
+      `${JSON.stringify(record)}\n`,
+      { mode: 0o600 },
+    );
+    return stateDirectory;
+  };
 
-    expect(readDaemonRunRecord(stateDirectory)).toEqual({ kind: 'present', record: failed });
+  it('reads back what the running process records about itself, which replaces an earlier record', async (context) => {
+    requireLane(context, {
+      lane: 'ubuntu-latest',
+      condition: process.platform === 'linux',
+      reason: 'the start time of a process comes from /proc',
+    });
+    const stateDirectory = await written(recordedRun({ kind: 'stopped' }));
+
+    recordOwnDaemonRun({ stateDirectory, isHeld: () => true });
+
+    const stat = await readFile('/proc/self/stat', 'utf8');
+    const boot = await readFile('/proc/sys/kernel/random/boot_id', 'utf8');
+    expect(readDaemonRunRecord(stateDirectory)).toEqual({
+      kind: 'present',
+      record: {
+        version: 'daemon-process.v2',
+        boot: { kind: 'known', id: boot.trim() },
+        pid: process.pid,
+        startTimeTicks: stat.slice(stat.lastIndexOf(')') + 2).split(' ')[19],
+        startedAt: matching.any(String),
+        end: { kind: 'started' },
+      },
+    });
+  });
+
+  it('is not written by a process that does not hold the lock', async () => {
+    const stateDirectory = await temporaryDirectory();
+
+    expect(() => {
+      recordOwnDaemonRun({ stateDirectory, isHeld: () => false });
+    }).toThrow('no longer holds the daemon lock');
+    expect(await readdir(stateDirectory)).toEqual([]);
   });
 
   it('raises a failed write and leaves no staging file beside the record', async () => {
     const stateDirectory = await temporaryDirectory();
     await mkdir(path.join(stateDirectory, 'daemon-process.json'));
 
-    expect(() => writeDaemonRunRecord(stateDirectory, recordedRun({ kind: 'started' }))).toThrow();
+    expect(() => {
+      recordOwnDaemonRun({ stateDirectory, isHeld: () => true });
+    }).toThrow();
     expect(await readdir(stateDirectory)).toEqual(['daemon-process.json']);
   });
 
   it.each(recordedStartFailureReasons)(
-    'reads back a failed start with reason %s from a launched and from an unlaunched record',
+    'reads back a failed start with reason %s with and without a process',
     async (reason) => {
-      const launched = await temporaryDirectory();
-      const unlaunched = await temporaryDirectory();
-      writeDaemonRunRecord(launched, recordedRun({ kind: 'failed_to_start', reason }));
-      writeDaemonRunRecord(unlaunched, unlaunchedRun(reason));
-
-      expect(readDaemonRunRecord(launched)).toEqual({
-        kind: 'present',
-        record: recordedRun({ kind: 'failed_to_start', reason }),
-      });
-      expect(readDaemonRunRecord(unlaunched)).toEqual({
-        kind: 'present',
-        record: unlaunchedRun(reason),
-      });
+      for (const record of [
+        recordedRun({ kind: 'failed_to_start', reason }, 'daemon-process.v1'),
+        unlaunchedRun(reason),
+      ]) {
+        expect(readDaemonRunRecord(await written(record))).toEqual({ kind: 'present', record });
+      }
     },
   );
+
+  it('does not read a record that other accounts can write', async () => {
+    const stateDirectory = await written(recordedRun({ kind: 'started' }));
+    await chmod(path.join(stateDirectory, 'daemon-process.json'), 0o622);
+
+    expect(readDaemonRunRecord(stateDirectory)).toEqual({ kind: 'unreadable' });
+  });
 
   it('treats the start_in_progress and directory_refused reasons, which the launcher answers without recording, as unrecorded', () => {
     expect(unrecordedStartFailureReasons).toEqual(
@@ -544,32 +579,6 @@ describe('daemon startup failure handoff', () => {
 });
 
 describe('installation custody record', () => {
-  it('records encrypted-file custody in an owner-only file that reads back as that mode', async () => {
-    const configDirectory = path.join(await temporaryDirectory(), 'config');
-
-    recordEncryptedFileCustody(configDirectory);
-
-    expect(readCustodyRecord(configDirectory)).toEqual({ kind: 'present', mode: 'encrypted-file' });
-    expect((await stat(custodyRecordPath(configDirectory))).mode & 0o777).toBe(0o600);
-    expect(JSON.parse(await readFile(custodyRecordPath(configDirectory), 'utf8'))).toEqual({
-      version: 'custody.v1',
-      mode: 'encrypted-file',
-    });
-  });
-
-  it('replaces a record that names another mode with encrypted-file custody', async () => {
-    const configDirectory = await temporaryDirectory();
-    await writeFile(
-      custodyRecordPath(configDirectory),
-      JSON.stringify({ version: 'custody.v1', mode: 'keychain' }),
-    );
-
-    recordEncryptedFileCustody(configDirectory);
-
-    expect(readCustodyRecord(configDirectory)).toEqual({ kind: 'present', mode: 'encrypted-file' });
-    expect(await readdir(configDirectory)).toEqual(['custody.json']);
-  });
-
   it('reads a record that names a mode other than encrypted-file as present with that mode', async () => {
     const configDirectory = await temporaryDirectory();
     await writeFile(
@@ -628,22 +637,15 @@ describe('installation custody record', () => {
     expect(readCustodyRecord(directoryCase)).toEqual({ kind: 'unreadable' });
     expect(readCustodyRecord(fifoCase)).toEqual({ kind: 'unreadable' });
   });
-
-  it('raises a failed custody write and leaves no staging file beside the record', async () => {
-    const configDirectory = await temporaryDirectory();
-    await mkdir(custodyRecordPath(configDirectory));
-
-    expect(() => recordEncryptedFileCustody(configDirectory)).toThrow();
-    expect(await readdir(configDirectory)).toEqual(['custody.json']);
-  });
 });
 
 const freeLock = { kind: 'free' } as const;
-const heldLock = { kind: 'held', path: '/state/occupancy.sqlite' } as const;
+const heldLock = { kind: 'lock-held', path: '/state/occupancy.sqlite' } as const;
 const unreadableLock = {
-  kind: 'unreadable',
+  kind: 'lock-unreadable',
   path: '/state/occupancy.sqlite',
   detail: 'file is not a database',
+  fault: 'unusable' as const,
 } as const;
 
 describe('daemon run state', () => {
@@ -665,7 +667,7 @@ describe('daemon run state', () => {
         publicRunState(
           reportDaemonRun({
             record,
-            lock: () => freeLock,
+            lock: freeLock,
             socketPath: '/state/runtime.sock',
             endpoint: { kind: 'responding' },
             host: restartedHost,
@@ -703,7 +705,7 @@ describe('daemon run state', () => {
       publicRunState(
         reportDaemonRun({
           record,
-          lock: () => freeLock,
+          lock: freeLock,
           socketPath: '/state/runtime.sock',
           endpoint: { kind: 'absent' },
           host: sameBoot,
@@ -715,7 +717,7 @@ describe('daemon run state', () => {
       publicRunState(
         reportDaemonRun({
           record,
-          lock: () => freeLock,
+          lock: freeLock,
           socketPath: '/state/runtime.sock',
           endpoint: { kind: 'absent' },
           host: laterBoot,
@@ -725,31 +727,36 @@ describe('daemon run state', () => {
     ).toBe('not_started_since_restart');
   });
 
-  it('reports a recorded daemon that still runs as locked while it holds its lock marker, and as not responding without one', () => {
-    const recordedProcessRuns = {
+  it('names the recorded daemon only while the lock is held, as locked with its marker and as not responding without', () => {
+    const runs = {
       bootIdentity: () => ({ kind: 'known', id: '3aefaee4-d987-42b5-9c93-5f2f9627b829' }) as const,
       processStartTime: (pid: number) => (pid === recordedPid ? '100' : undefined),
     };
-    const recordedProcessGone = { ...recordedProcessRuns, processStartTime: () => undefined };
-    const record: ReadDaemonRunRecord = {
-      kind: 'present',
-      record: recordedRun({ kind: 'started' }),
-    };
-    const stateOf = (host: DaemonRunHost, locked: boolean) =>
+    const gone = { ...runs, processStartTime: () => undefined };
+    const stateOf = (input: {
+      readonly host: DaemonRunHost;
+      readonly lock: typeof freeLock | typeof heldLock;
+      readonly marker: boolean;
+      readonly version?: LaunchedDaemonRunRecord['version'];
+    }) =>
       publicRunState(
         reportDaemonRun({
-          record,
-          lock: () => freeLock,
+          record: { kind: 'present', record: recordedRun({ kind: 'started' }, input.version) },
+          lock: input.lock,
           socketPath: '/state/runtime.sock',
           endpoint: { kind: 'absent' },
-          host,
-          runtimeLocked: () => locked,
+          host: input.host,
+          runtimeLocked: () => input.marker,
         }),
       ).runState;
 
-    expect(stateOf(recordedProcessRuns, true)).toBe('locked');
-    expect(stateOf(recordedProcessRuns, false)).toBe('not_responding');
-    expect(stateOf(recordedProcessGone, true)).toBe('exited_unexpectedly');
+    expect(stateOf({ host: runs, lock: heldLock, marker: true })).toBe('locked');
+    expect(stateOf({ host: runs, lock: heldLock, marker: false })).toBe('not_responding');
+    expect(stateOf({ host: gone, lock: heldLock, marker: true })).toBe('unknown');
+    expect(stateOf({ host: runs, lock: freeLock, marker: true })).toBe('exited_unexpectedly');
+    expect(
+      stateOf({ host: runs, lock: heldLock, marker: true, version: 'daemon-process.v1' }),
+    ).toBe('unknown');
   });
 
   it('never takes a held lock as a locked daemon when the run record names no process, whatever an old marker says', () => {
@@ -757,7 +764,7 @@ describe('daemon run state', () => {
       publicRunState(
         reportDaemonRun({
           record,
-          lock: () => heldLock,
+          lock: heldLock,
           socketPath: '/state/runtime.sock',
           endpoint: { kind: 'absent' },
           host: { bootIdentity: () => ({ kind: 'unknown' }), processStartTime: () => undefined },
@@ -775,7 +782,7 @@ describe('daemon run state', () => {
     }
   });
 
-  it('says that no daemon runs only when nothing listens, nobody holds the lock and the recorded process is not there', () => {
+  it('says that no daemon runs exactly when nothing listens and nobody holds the lock, whatever the record says', () => {
     const records: readonly {
       readonly process: 'there' | 'not-there';
       readonly record: ReadDaemonRunRecord;
@@ -820,7 +827,7 @@ describe('daemon run state', () => {
             lock: lock.kind,
             kind: reportDaemonRun({
               record,
-              lock: () => lock,
+              lock,
               socketPath: '/state/runtime.sock',
               endpoint,
               host: {
@@ -835,44 +842,51 @@ describe('daemon run state', () => {
     );
 
     const settled = (one: (typeof cases)[number]): string => {
-      if (one.process === 'there') return 'runs';
+      if (one.process === 'there' && one.lock === 'lock-held') return 'runs';
       return one.endpoint === 'absent' && one.lock === 'free' ? 'does-not-run' : 'unknown';
     };
     expect(cases).toEqual(cases.map((one) => ({ ...one, kind: settled(one) })));
   });
 });
 
-describe('the extra connect that tells a silent socket from an absent one', () => {
-  it('reaches a user socket and learns that something accepts there', async () => {
-    const socketPath = path.join(await temporaryDirectory(), 'runtime.sock');
-    const observed = await countingSocket(socketPath);
+describe('the look for a program that listens on a socket', () => {
+  it('finds a program on a user socket, and nothing where nothing listens', async () => {
+    const directory = await temporaryDirectory();
+    const endpoint = {
+      socketPath: path.join(directory, 'runtime.sock'),
+      trustRecordPath: path.join(directory, 'trust.json'),
+    };
 
-    const absent = await nothingAcceptsAtUserSocket({
-      socketPath,
-      signal: AbortSignal.timeout(5_000),
+    expect(await observeDaemonListener(endpoint, AbortSignal.timeout(5_000))).toEqual({
+      kind: 'absent',
     });
-
-    expect(absent).toBe(false);
+    const observed = await countingSocket(endpoint.socketPath);
+    expect(await observeDaemonListener(endpoint, AbortSignal.timeout(5_000))).toEqual({
+      kind: 'answers',
+    });
     await expect.poll(() => observed.connections).toBe(1);
   });
 
-  it('answers only for a user socket', async () => {
-    const socketPath = path.join(await temporaryDirectory(), 'runtime.sock');
-    const observed = await countingSocket(socketPath);
+  it('answers for the service only from the files that the service made', async () => {
+    const directory = await temporaryDirectory();
+    const endpoint = {
+      socketPath: path.join(directory, 'runtime.sock'),
+      trustRecordPath: path.join(directory, 'trust.json'),
+    };
+    const observed = await countingSocket(endpoint.socketPath);
+    const account = process.getuid?.() ?? 0;
+    const look = (superuser: number) =>
+      observeDaemonListener(
+        { ...endpoint, system: { serviceDirectory: directory, superuser } },
+        AbortSignal.timeout(5_000),
+      );
 
-    const absent = await nothingAcceptsAtUserSocket({
-      socketPath,
-      signal: AbortSignal.timeout(5_000),
-      systemSocketPath: socketPath,
-    });
-    await new Promise<void>((resolve) => {
-      connect(socketPath)
-        .once('close', () => resolve())
-        .resume();
-    });
-
-    expect(absent).toBe(false);
-    expect(observed.connections).toBe(1);
+    expect(await look(account + 1)).toMatchObject({ kind: 'unknown' });
+    await writeFile(endpoint.trustRecordPath, '{}', { mode: 0o600 });
+    expect(await look(account)).toMatchObject({ kind: 'unknown' });
+    expect(observed.connections).toBe(0);
+    expect(await look(account + 1)).toEqual({ kind: 'answers' });
+    await expect.poll(() => observed.connections).toBe(1);
   });
 });
 
@@ -1152,23 +1166,6 @@ describe('install profile record', () => {
         kind: 'unreadable',
         path: record,
       });
-    } finally {
-      await rm(directory, { recursive: true, force: true });
-    }
-  });
-});
-
-describe('setup release record', () => {
-  it('refuses to write a record that a later read would reject for its size, and writes nothing', async () => {
-    const directory = await mkdtemp(path.join(tmpdir(), 'stendar-setup-release-record-'));
-    try {
-      expect(() =>
-        writeSetupReleaseRecord(directory, {
-          release: '0.1.0-beta.3',
-          stateDirectory: `/${'s'.repeat(4100)}`,
-        }),
-      ).toThrow('would exceed 4096 bytes');
-      expect(readSetupReleaseRecord(directory)).toEqual({ kind: 'absent' });
     } finally {
       await rm(directory, { recursive: true, force: true });
     }

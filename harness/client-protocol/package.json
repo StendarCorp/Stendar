@@ -17,6 +17,14 @@
     "./installation": {
       "types": "./dist/installation.d.ts",
       "import": "./dist/installation.js"
+    },
+    "./lock-helper": {
+      "types": "./dist/lock-helper-entry.d.ts",
+      "import": "./dist/lock-helper-entry.js"
+    },
+    "./no-daemon": {
+      "types": "./dist/no-daemon.d.ts",
+      "import": "./dist/no-daemon.js"
     }
   },
   "scripts": {

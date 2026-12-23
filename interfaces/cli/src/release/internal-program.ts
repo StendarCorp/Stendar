@@ -11,6 +11,7 @@ const builtProgramEntries = {
   daemon: () => createRequire(import.meta.url).resolve('local-runtime'),
   'credential-writer': () =>
     fileURLToPath(new URL('../bin/stendar-credential-writer.js', import.meta.url)),
+  'lock-holder': () => fileURLToPath(new URL('../bin/stendar-lock-holder.js', import.meta.url)),
 } as const satisfies Readonly<Record<InternalRole, () => string>>;
 
 export interface InternalProgramLaunch {

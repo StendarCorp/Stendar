@@ -13,7 +13,7 @@ import {
   UNCLASSIFIED_LOG_ERROR,
   type LogErrorTag,
 } from '@stendar/control/resources';
-import { runUntilTermination } from '@stendar/control/resources/termination';
+import { afterCleanupLimit, runUntilTermination } from '@stendar/control/resources/termination';
 import { programLayout } from '@stendar/control/resources/packaged';
 import type { Logger as RuntimeLogger } from '@stendar/core/logger';
 import { SqliteFileRefused } from '../adapters/owner-restricted-sqlite.js';
@@ -26,7 +26,7 @@ import {
   FixtureCompositionRejected,
   productionDaemonProgram,
   type ProductionDaemonInput,
-  reportDaemonStartupFailure,
+  daemonStartupReport,
   UndeclaredRegistration,
 } from './daemon.js';
 
@@ -176,6 +176,7 @@ export const runExecutableEntry = async (
     readonly signal?: AbortSignal;
     readonly clock?: ClockReadings | undefined;
     readonly daemon?: DaemonAssembly | undefined;
+    readonly whenOccupancyLost?: (cause: unknown) => void;
   } = {},
 ): Promise<number> => {
   const signal = input.signal ?? new AbortController().signal;
@@ -184,6 +185,7 @@ export const runExecutableEntry = async (
     platform: process.platform,
     descriptor: process.stderr.fd,
   });
+  const startup = daemonStartupReport(input.env ?? process.env);
   const waitForSignal = Effect.callback<void>((resume) => {
     if (signal.aborted) {
       resume(Effect.void);
@@ -200,13 +202,15 @@ export const runExecutableEntry = async (
           env: input.env,
           logger,
           clock: input.clock,
+          whenStarted: startup.started,
+          whenOccupancyLost: input.whenOccupancyLost,
         }).pipe(Effect.raceFirst(waitForSignal)),
       ),
     );
     return 0;
   } catch (cause) {
     logDaemonFailure(logger, cause);
-    reportDaemonStartupFailure({ env: input.env ?? process.env, cause });
+    startup.failed(cause);
     return daemonExitStatus(cause);
   }
 };
@@ -220,8 +224,16 @@ export const runDaemonProcess = (
     descriptor: process.stderr.fd,
   });
   reportUncaughtFailures(logger);
+  const whenOccupancyLost = (cause: unknown): void => {
+    afterCleanupLimit(() => exitAfterReporting(logger, cause));
+  };
   return runUntilTermination((signal) =>
-    runExecutableEntry({ signal, clock: input.clock, daemon: input.daemon }),
+    runExecutableEntry({
+      signal,
+      clock: input.clock,
+      daemon: input.daemon,
+      whenOccupancyLost,
+    }),
   ).catch((cause: unknown) => exitAfterReporting(logger, cause));
 };
 

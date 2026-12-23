@@ -1,11 +1,11 @@
 import { spawn } from 'node:child_process';
-import { appendFileSync, readFileSync } from 'node:fs';
+import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import {
+  daemonRunRecordPath,
   readHostBootIdentity,
   readProcessStartTime,
-  writeDaemonRunRecord,
 } from '@stendar/client-protocol/installation';
 
 const launcher = process.argv.slice(2);
@@ -41,14 +41,15 @@ const launch = (directory: string): number => {
     process.stderr.write('fake cli could not read the daemon start time\n');
     return 1;
   }
-  writeDaemonRunRecord(directory, {
-    version: 'daemon-process.v1',
+  const record = {
+    version: 'daemon-process.v2',
     boot: readHostBootIdentity(),
     pid: daemonPid,
     startTimeTicks,
     startedAt: new Date().toISOString(),
     end: { kind: 'started' },
-  });
+  };
+  writeFileSync(daemonRunRecordPath(directory), `${JSON.stringify(record)}\n`, { mode: 0o600 });
   process.stdout.write(`fake ${launcher.slice(0, 2).join(' ')} started ${child.pid}\n`);
   return exitStatus;
 };

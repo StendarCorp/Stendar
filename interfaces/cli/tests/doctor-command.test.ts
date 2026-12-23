@@ -32,9 +32,9 @@ import {
   custodyRecordPath,
   isRecordedStartFailureReason,
   readDaemonRunRecord,
-  recordEncryptedFileCustody,
   startFailureReasons,
   writeEnrollmentClient,
+  type DaemonRunEnd,
   type StartFailureReason,
 } from '@stendar/client-protocol/installation';
 import {
@@ -52,6 +52,8 @@ import {
 import type { IntegrationRuntime } from '../src/integration/execute.js';
 import { systemPaths, type SystemHost } from '../src/integration/system-install.js';
 import { signalProcess } from '@stendar/control/resources/process-signal';
+import { lockHelper, recordCustody, writeRunRecord } from './daemon-fixtures.js';
+import { holdDaemonLock } from './daemon-lock-holder.js';
 import { launchDaemonsWithWallClockAhead } from './wall-clock-ahead-daemons.ts';
 import { matching } from '../../../tests/matchers.js';
 
@@ -123,17 +125,17 @@ const writeValidTrustRecord = async (trustRecordPath: string): Promise<void> => 
   );
 };
 
-const writeRunRecord = (recordPath: string, end: unknown): void => {
-  writeFileSync(
-    recordPath,
-    `${JSON.stringify({
-      version: 'daemon-process.v1',
-      boot: { kind: 'known', id: recordedBoot },
-      pid: 4321,
-      startTimeTicks: '100',
-      startedAt: '2026-10-26T12:00:00.000Z',
-      end,
-    })}\n`,
+const recordRun = (stateDirectory: string, end: DaemonRunEnd): void => {
+  const run = {
+    boot: { kind: 'known' as const, id: recordedBoot },
+    startedAt: '2026-10-26T12:00:00.000Z',
+    end,
+  };
+  writeRunRecord(
+    stateDirectory,
+    end.kind === 'failed_to_start'
+      ? { version: 'daemon-process.v1', ...run }
+      : { version: 'daemon-process.v2', ...run, pid: 4321, startTimeTicks: '100' },
   );
 };
 
@@ -456,82 +458,87 @@ describe('stendar doctor layout check', () => {
   });
 });
 
-describe('stendar doctor install profile', () => {
-  const systemHost = (
-    serviceState: string,
-    unlock: {
-      readonly locked?: boolean;
-      readonly unattended?: boolean;
-      readonly tpm2?: boolean;
-      readonly clientAccounts?: Readonly<
-        Record<string, { readonly uid: number; readonly gids: string; readonly groups: string }>
-      >;
-      readonly openServiceFiles?: boolean;
-      readonly readableServiceFile?: boolean;
-    } = {},
-  ): SystemHost => {
-    const root = mkdtempSync(path.join(tmpdir(), 'stendar-cli-doctor-system-'));
-    roots.push(root);
-    const paths = {
-      ...systemPaths,
-      lockMarkerPath: path.join(root, 'runtime-locked'),
-      encryptedCredentialDirectory: path.join(root, 'credstore.encrypted'),
-      configDirectory: path.join(root, 'etc-stendar'),
-      stateDirectory: path.join(root, 'var-lib-stendar'),
-    };
-    mkdirSync(paths.configDirectory, { mode: 0o700 });
-    mkdirSync(paths.stateDirectory, { mode: 0o700 });
-    if (unlock.openServiceFiles === true) chmodSync(paths.stateDirectory, 0o755);
-    if (unlock.readableServiceFile === true) {
-      chmodSync(paths.configDirectory, 0o711);
-      writeFileSync(path.join(paths.configDirectory, 'custody.json'), '{}\n', { mode: 0o644 });
-    }
-    const accounts = unlock.clientAccounts ?? {};
-    if (unlock.locked === true) writeFileSync(paths.lockMarkerPath, '{}\n');
-    if (unlock.unattended === true) {
-      mkdirSync(paths.encryptedCredentialDirectory);
-      writeFileSync(path.join(paths.encryptedCredentialDirectory, 'stendar.unlock-key'), 'sealed');
-    }
-    return {
-      systemdRuns: () => true,
-      installed: () => true,
-      uid: () => 0,
-      superuser: 0,
-      arch: 'x64',
-      glibc: true,
-      paths,
-      run: async (command, args) => {
-        const line = [command, ...args].join(' ');
-        if (line === 'systemctl is-active stendar.service') {
-          return { code: serviceState === 'active' ? 0 : 3, stdout: `${serviceState}\n` };
-        }
-        if (line === 'getent passwd stendar') {
-          return { code: 0, stdout: 'stendar:x:990:990::/var/lib/stendar:/usr/sbin/nologin\n' };
-        }
-        if (line === 'getent group stendar-clients') {
-          return { code: 0, stdout: `stendar-clients:x:990:${Object.keys(accounts).join(',')}\n` };
-        }
-        const account = accounts[args.at(-1) ?? ''];
-        if (account !== undefined && line.startsWith('getent passwd ')) {
-          return { code: 0, stdout: `${args[1]}:x:${String(account.uid)}:990::/home/a:/bin/sh\n` };
-        }
-        if (account !== undefined && line.startsWith('id -G ')) {
-          return { code: 0, stdout: `${account.gids}\n` };
-        }
-        if (account !== undefined && line.startsWith('id -Gn ')) {
-          return { code: 0, stdout: `${account.groups}\n` };
-        }
-        if (line === 'systemd-creds has-tpm2') {
-          return unlock.tpm2 === true
-            ? { code: 0, stdout: 'yes\n' }
-            : { code: 27, stdout: 'partial\n' };
-        }
-        return { code: 127, stdout: '' };
-      },
-      chown: () => undefined,
-    };
-  };
+const otherThanThisAccount = (process.getuid?.() ?? 0) + 1;
 
+const systemHost = (
+  serviceState: string,
+  unlock: {
+    readonly locked?: boolean;
+    readonly unattended?: boolean;
+    readonly tpm2?: boolean;
+    readonly clientAccounts?: Readonly<
+      Record<string, { readonly uid: number; readonly gids: string; readonly groups: string }>
+    >;
+    readonly openServiceFiles?: boolean;
+    readonly readableServiceFile?: boolean;
+  } = {},
+): SystemHost => {
+  const root = mkdtempSync(path.join(tmpdir(), 'stendar-cli-doctor-system-'));
+  roots.push(root);
+  const paths = {
+    ...systemPaths,
+    lockMarkerPath: path.join(root, 'runtime-locked'),
+    encryptedCredentialDirectory: path.join(root, 'credstore.encrypted'),
+    configDirectory: path.join(root, 'etc-stendar'),
+    stateDirectory: path.join(root, 'var-lib-stendar'),
+  };
+  mkdirSync(paths.configDirectory, { mode: 0o700 });
+  mkdirSync(paths.stateDirectory, { mode: 0o700 });
+  if (unlock.openServiceFiles === true) chmodSync(paths.stateDirectory, 0o755);
+  if (unlock.readableServiceFile === true) {
+    chmodSync(paths.configDirectory, 0o711);
+    writeFileSync(path.join(paths.configDirectory, 'custody.json'), '{}\n', { mode: 0o644 });
+  }
+  const accounts = unlock.clientAccounts ?? {};
+  const superuser = unlock.locked === true ? otherThanThisAccount : 0;
+  if (unlock.locked === true) writeFileSync(paths.lockMarkerPath, '{}\n', { mode: 0o600 });
+  if (unlock.unattended === true) {
+    mkdirSync(paths.encryptedCredentialDirectory);
+    writeFileSync(path.join(paths.encryptedCredentialDirectory, 'stendar.unlock-key'), 'sealed');
+  }
+  return {
+    systemdRuns: () => true,
+    installed: () => true,
+    uid: () => superuser,
+    superuser,
+    arch: 'x64',
+    glibc: true,
+    paths,
+    run: async (command, args) => {
+      const line = [command, ...args].join(' ');
+      if (line === 'systemctl is-active stendar.service') {
+        return { code: serviceState === 'active' ? 0 : 3, stdout: `${serviceState}\n` };
+      }
+      if (line === 'getent passwd stendar') {
+        return { code: 0, stdout: 'stendar:x:990:990::/var/lib/stendar:/usr/sbin/nologin\n' };
+      }
+      if (line === 'getent group stendar-clients') {
+        return { code: 0, stdout: `stendar-clients:x:990:${Object.keys(accounts).join(',')}\n` };
+      }
+      const account = accounts[args.at(-1) ?? ''];
+      if (account !== undefined && line.startsWith('getent passwd ')) {
+        return { code: 0, stdout: `${args[1]}:x:${String(account.uid)}:990::/home/a:/bin/sh\n` };
+      }
+      if (account !== undefined && line.startsWith('id -G ')) {
+        return { code: 0, stdout: `${account.gids}\n` };
+      }
+      if (account !== undefined && line.startsWith('id -Gn ')) {
+        return { code: 0, stdout: `${account.groups}\n` };
+      }
+      if (line === 'systemd-creds has-tpm2') {
+        return unlock.tpm2 === true
+          ? { code: 0, stdout: 'yes\n' }
+          : { code: 27, stdout: 'partial\n' };
+      }
+      return { code: 127, stdout: '' };
+    },
+    chown: () => undefined,
+    lockHelper,
+    settleMilliseconds: 10,
+  };
+};
+
+describe('stendar doctor install profile', () => {
   const partsFor = async (input: { readonly systemHost?: SystemHost }) => {
     const installed = installation();
     const { out } = await run(['doctor'], { env: installed.env, host: host(), ...input });
@@ -663,6 +670,88 @@ describe('stendar doctor install profile', () => {
       },
     ]);
   });
+
+  it.each(['inactive', 'failed'])(
+    'reports a service that systemd reports as %s as unknown without root, with the command for root and no start step',
+    async (state) => {
+      const withoutRoot = { ...systemHost(state), uid: () => 1000 };
+      const service = (await partsFor({ systemHost: withoutRoot })).find(
+        (part) => part.kind === 'service',
+      );
+      const status = await run(['daemon', 'status'], {
+        env: installation().env,
+        host: host(),
+        systemHost: withoutRoot,
+      });
+
+      expect(service).toEqual({
+        kind: 'service',
+        state,
+        cause: 'service_unknown',
+        needsAction: true,
+        step: 'Run `sudo stendar daemon status`. It names what is in the way and what to do about it.',
+      });
+      expect(status.code).toBe(3);
+      expect(status.out).not.toContain('"locked"');
+      expect(status.err).toBe(
+        'Only root can see whether a daemon runs outside the service. Run `sudo stendar daemon status` to check.\n',
+      );
+    },
+  );
+
+  it.each([
+    {
+      lock: 'a process holds its lock',
+      place: async (lockPath: string) => {
+        const holder = await holdDaemonLock(path.dirname(lockPath));
+        return holder.end;
+      },
+      told: (lockPath: string) =>
+        `A daemon may still run: a process outside the service holds the daemon lock ${lockPath}. Find that process with \`sudo fuser ${lockPath}\`. If no other stendar command runs, end it.\n`,
+    },
+    {
+      lock: 'a link is at the path of its lock',
+      place: async (lockPath: string) => {
+        symlinkSync(`${lockPath}.elsewhere`, lockPath);
+        return async () => rmSync(lockPath);
+      },
+      told: (lockPath: string) =>
+        `A daemon may still run: Stendar could not tell whether a daemon holds the lock ${lockPath} (it is not a regular file). Remove ${lockPath}, which is not a lock file that Stendar made.\n`,
+    },
+    {
+      lock: 'a directory is at the path of its lock',
+      place: async (lockPath: string) => {
+        mkdirSync(lockPath);
+        return async () => rmSync(lockPath, { recursive: true });
+      },
+      told: (lockPath: string) =>
+        `A daemon may still run: Stendar could not tell whether a daemon holds the lock ${lockPath} (it is not a regular file). Remove ${lockPath}, which is not a lock file that Stendar made.\n`,
+    },
+  ])(
+    'reports a stopped service as unknown while $lock, and as inactive once the step that the status names is done',
+    async ({ place, told }) => {
+      const service = systemHost('inactive');
+      const lockPath = path.join(service.paths.stateDirectory, 'occupancy.sqlite');
+      const { env } = installation();
+      const facts = { env, host: host(), systemHost: service };
+      const undo = await place(lockPath);
+
+      const doctor = await run(['doctor'], facts);
+      const status = await run(['daemon', 'status'], facts);
+      await undo();
+      const doctorAfter = await run(['doctor'], facts);
+      const statusAfter = await run(['daemon', 'status'], facts);
+
+      const serviceCause = (out: string) =>
+        partsOf(envelopeOf(out).result).find((part) => part.kind === 'service')?.cause;
+      expect(serviceCause(doctor.out)).toBe('service_unknown');
+      expect(`${doctor.out}${doctor.err}`).not.toContain('daemon start');
+      expect(status).toMatchObject({ code: 3, err: told(lockPath) });
+      expect(serviceCause(doctorAfter.out)).toBe('service_inactive');
+      expect(statusAfter).toMatchObject({ code: 0, err: '' });
+      expect(envelopeOf(statusAfter.out)).toMatchObject({ service: 'inactive', locked: false });
+    },
+  );
 
   it('reports a locked service with the unlock step and the passphrase unlock source', async () => {
     const parts = await partsFor({ systemHost: systemHost('active', { locked: true }) });
@@ -852,7 +941,7 @@ describe('stendar doctor with the daemon down', () => {
   it('exits 5 with only the review notice on stderr for a daemon a human stopped, because doctor could not read the daemon parts', async () => {
     const installed = installation();
     await writeValidTrustRecord(installed.trustRecordPath);
-    writeRunRecord(installed.recordPath, { kind: 'stopped' });
+    recordRun(installed.stateDirectory, { kind: 'stopped' });
 
     const { code, out, err } = await run(['doctor'], { env: installed.env, host: host() });
 
@@ -870,7 +959,7 @@ describe('stendar doctor with the daemon down', () => {
   it('reports a daemon recorded as started under an earlier boot as not started since the restart, with the start step', async () => {
     const installed = installation();
     await writeValidTrustRecord(installed.trustRecordPath);
-    writeRunRecord(installed.recordPath, { kind: 'started' });
+    recordRun(installed.stateDirectory, { kind: 'started' });
 
     const { out } = await run(['doctor'], {
       env: installed.env,
@@ -888,15 +977,20 @@ describe('stendar doctor with the daemon down', () => {
     });
   });
 
-  it('reports a recorded daemon process that still exists but does not answer liveness as not responding, with the stop and start step', async () => {
+  it('reports a recorded daemon process that holds the daemon lock but does not answer liveness as not responding, with the stop and start step', async () => {
     const installed = installation();
     await writeValidTrustRecord(installed.trustRecordPath);
-    writeRunRecord(installed.recordPath, { kind: 'started' });
-
-    const { out } = await run(['doctor'], {
-      env: installed.env,
-      host: host({ processStartTime: (pid) => (pid === 4321 ? '100' : undefined) }),
+    const holder = await holdDaemonLock(installed.stateDirectory);
+    writeRunRecord(installed.stateDirectory, {
+      version: 'daemon-process.v2',
+      boot: defaultHostFacts.bootIdentity(),
+      pid: holder.pid,
+      startTimeTicks: defaultHostFacts.processStartTime(holder.pid) ?? 'unknown',
+      startedAt: '2026-10-26T12:00:00.000Z',
+      end: { kind: 'started' },
     });
+
+    const { out } = await run(['doctor'], { env: installed.env, host: defaultHostFacts });
 
     expect(partsOf(envelopeOf(out).result)).toContainEqual({
       kind: 'run_state',
@@ -907,10 +1001,61 @@ describe('stendar doctor with the daemon down', () => {
     });
   });
 
+  it.each([
+    {
+      change: 'an install profile record appears',
+      systemUnit: false,
+      make: (installed: ReturnType<typeof installation>) => {
+        writeFileSync(
+          path.join(path.dirname(installed.trustRecordPath), 'install-profile.json'),
+          `${JSON.stringify({ version: 'install-profile.v1', profile: 'agent-computer', stateDirectory: installed.stateDirectory })}\n`,
+        );
+      },
+    },
+    {
+      change: 'the unit file of the system service appears',
+      systemUnit: true,
+      make: () => undefined,
+    },
+  ])(
+    'reports the run state as unknown with the status step and no start step when $change while it looks',
+    async ({ systemUnit, make }) => {
+      const installed = installation();
+      await writeValidTrustRecord(installed.trustRecordPath);
+      let looked = false;
+
+      const { code, out, err } = await run(['doctor'], {
+        env: installed.env,
+        host: host({
+          bootIdentity: () => {
+            looked = true;
+            make(installed);
+            return { kind: 'known', id: recordedBoot };
+          },
+        }),
+        systemHost: { ...systemHost('inactive'), installed: () => looked && systemUnit },
+      });
+
+      expect(looked).toBe(true);
+      expect(code).toBe(5);
+      const parts = partsOf(envelopeOf(out).result);
+      expect(parts.filter((part) => part.kind === 'run_state' || part.kind === 'service')).toEqual([
+        {
+          kind: 'run_state',
+          state: 'unknown',
+          cause: 'run_state_unknown',
+          needsAction: true,
+          step: 'Run `stendar daemon status`. It names the process or file in the way and what to do about it.',
+        },
+      ]);
+      expect(`${out}${err}`).not.toMatch(/stendar daemon start|stendar setup/u);
+    },
+  );
+
   it('reports a failed start as a run-state part that needs action and a start-failure part that carries the step of its reason', async () => {
     const installed = installation();
     await writeValidTrustRecord(installed.trustRecordPath);
-    writeRunRecord(installed.recordPath, { kind: 'failed_to_start', reason: 'untyped' });
+    recordRun(installed.stateDirectory, { kind: 'failed_to_start', reason: 'untyped' });
 
     const { out, err } = await run(['doctor'], { env: installed.env, host: host() });
 
@@ -955,35 +1100,36 @@ describe('stendar doctor for each recorded start failure', () => {
     expect(new Set(startFailureRows.map((row) => row.cause))).toEqual(new Set(startFailureReasons));
   });
 
-  it.each(startFailureRows.filter((row) => isRecordedStartFailureReason(row.cause)))(
-    'shows a start recorded as failed with $cause as that row, with its step',
-    async (row) => {
-      const installed = installation();
-      await writeValidTrustRecord(installed.trustRecordPath);
-      writeRunRecord(installed.recordPath, {
-        kind: 'failed_to_start',
-        reason: row.cause,
-      });
+  it.each(
+    startFailureRows.flatMap(({ cause, ...row }) =>
+      isRecordedStartFailureReason(cause) ? [{ ...row, cause }] : [],
+    ),
+  )('shows a start recorded as failed with $cause as that row, with its step', async (row) => {
+    const installed = installation();
+    await writeValidTrustRecord(installed.trustRecordPath);
+    recordRun(installed.stateDirectory, {
+      kind: 'failed_to_start',
+      reason: row.cause,
+    });
 
-      const { out } = await run(['doctor'], {
-        env: installed.env,
-        host: host(),
-      });
+    const { out } = await run(['doctor'], {
+      env: installed.env,
+      host: host(),
+    });
 
-      expect(startFailurePartOf(out)).toEqual({
-        kind: 'start_failure',
-        state: 'failed_to_start',
-        cause: row.cause,
-        needsAction: row.needsAction,
-        step: renderedStep(row.step),
-      });
-    },
-  );
+    expect(startFailurePartOf(out)).toEqual({
+      kind: 'start_failure',
+      state: 'failed_to_start',
+      cause: row.cause,
+      needsAction: row.needsAction,
+      step: renderedStep(row.step),
+    });
+  });
 
   it('shows a readiness timeout with the step to start again and the secret guidance', async () => {
     const installed = installation();
     await writeValidTrustRecord(installed.trustRecordPath);
-    writeRunRecord(installed.recordPath, {
+    recordRun(installed.stateDirectory, {
       kind: 'failed_to_start',
       reason: 'readiness_timeout',
     });
@@ -1673,7 +1819,7 @@ describe('stendar doctor with a fake login against a live daemon', () => {
 
 const foreignListeners: Server[] = [];
 
-afterEach(async () => {
+const stopForeignListeners = async (): Promise<void> => {
   await Promise.all(
     foreignListeners.splice(0).map(
       (server) =>
@@ -1682,7 +1828,9 @@ afterEach(async () => {
         }),
     ),
   );
-});
+};
+
+afterEach(stopForeignListeners);
 
 const unlockDescriptorWith = (root: string, text: string): string => {
   const file = path.join(root, `unlock-${String(Date.now())}-${String(Math.random()).slice(2)}`);
@@ -1711,7 +1859,7 @@ const startDaemon = (installed: LiveInstallation, unlockText: string = unlockPas
 
 const custodyInstallation = (): LiveInstallation => {
   const installed = liveInstallation();
-  recordEncryptedFileCustody(configDirectoryOf(installed));
+  recordCustody(configDirectoryOf(installed));
   writeEnrollmentClient(configDirectoryOf(installed), {
     version: 'enrollment-client.v1',
     attemptId: 'enr_doctor_command',
@@ -1933,10 +2081,12 @@ describe('stendar daemon start while another program listens on the daemon socke
       kind: 'command-failed',
       code: 'socket_in_use',
     });
-    expect(refused.err).toContain('Remove the socket file, then run `stendar daemon start` again.');
+    expect(refused.err).toContain(
+      `Find the program that listens there with \`fuser ${socket}\` and stop it, then run \`stendar daemon start\` again.`,
+    );
     expect(readFileSync(installed.recordPath, 'utf8')).toBe(recorded);
 
-    rmSync(socket);
+    await stopForeignListeners();
     const started = await startDaemon(installed);
     expect(started.code, started.err).toBe(0);
   }, 180_000);

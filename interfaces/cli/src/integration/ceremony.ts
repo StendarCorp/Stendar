@@ -40,13 +40,13 @@ import { Effect, Exit } from 'effect';
 import { localWork } from './local-work.js';
 import {
   daemonReachability,
+  historyWarning,
   errnoSuffix,
   prepareDaemonAdmission,
   setupWhileDaemonRunsMessage,
   stopOutcomeOf,
-  setupPresenceOf,
+  setupHoldOf,
   stopLaunchedDaemon,
-  waitForInstallationFiles,
   type PreparedDaemon,
   type RetainedStartLock,
 } from './daemon-launch.js';
@@ -735,13 +735,14 @@ const stopUnenrolledDaemon = (
     if (endpoint.kind !== 'located' || layout.kind !== 'located') return;
     const running = yield* readRunningEnrollment(runtime, endpoint);
     if (running.kind === 'read' && running.state !== 'uninitialized') return;
-    const settle = runtime.settleSetupDaemon ?? setupPresenceOf(layout, hostFactsOf(runtime));
-    if (settle === undefined) return;
+    const hold = runtime.holdSetupDaemon ?? setupHoldOf(layout, hostFactsOf(runtime));
+    if (hold === undefined) return;
     const { stateDirectory } = layout;
     const stopped = yield* stopLaunchedDaemon({
       stateDirectory,
       child,
-      settle,
+      hold,
+      recordsStop: runtime.holdSetupDaemon === undefined,
       retainedStartLock,
     });
     const found = stopOutcomeOf(stopped);
@@ -1230,12 +1231,10 @@ const executeSetup = (
     if ('message' in choices) {
       return fail(runtime, integrationExitCodes.rejection, requestId, choices.message);
     }
-    const releaseRecorded = recordSetupRelease(releaseSourceOf(runtime), layout);
-    if (releaseRecorded !== undefined) {
-      return fail(runtime, releaseRecorded.code, requestId, releaseRecorded.message);
-    }
     const admitted = yield* prepareDaemonAdmission({
-      settle: runtime.settleSetupDaemon,
+      hold: runtime.holdSetupDaemon,
+      prepareLaunch: runtime.prepareSetupLaunch,
+      recordRelease: (held) => recordSetupRelease(releaseSourceOf(runtime), held),
       platform: runtime.platform,
       env: runtime.env,
       readUnlockPassphrase: readSecretsBeforeDaemonStart({
@@ -1263,6 +1262,13 @@ const executeSetup = (
       },
     });
     spawnedDaemon = admitted.child;
+    if (admitted.historyDetail !== undefined) {
+      runtime.stderr.write(`${historyWarning(admitted.historyDetail)}\n`);
+    }
+    if (admitted.admission.kind === 'release-unrecorded') {
+      const { refusal: unrecorded } = admitted.admission;
+      return fail(runtime, unrecorded.code, requestId, unrecorded.message);
+    }
     if (admitted.admission.kind === 'unlock-refused') {
       return fail(runtime, integrationExitCodes.rejection, requestId, admitted.admission.message);
     }
@@ -1288,15 +1294,6 @@ const executeSetup = (
         integrationExitCodes.connectionFailure,
         requestId,
         admitted.admission.detail,
-      );
-    }
-    const filesReady = yield* waitForInstallationFiles(layout);
-    if (!filesReady) {
-      return fail(
-        runtime,
-        integrationExitCodes.connectionFailure,
-        requestId,
-        'daemon did not become ready',
       );
     }
     const begunOutcome = yield* Effect.tryPromise({

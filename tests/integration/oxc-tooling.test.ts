@@ -1003,101 +1003,29 @@ describe('integration: web push encryption through root lint', () => {
   });
 });
 
-describe('integration: whether a daemon runs, through root lint', () => {
-  const lintCliSource = (file: string, source: string) =>
+describe('integration: signals to a process through root lint', () => {
+  const lintCliSource = (source: string) =>
     lintWorkspaceFixture({
       parent: 'interfaces/cli/src/integration',
-      files: { [file]: source },
+      files: { 'new-command.ts': source },
     });
 
-  it.each([
-    [
-      'looks at the socket itself',
-      "import { observeListenerAt } from '@stendar/client-protocol';\nexport const look = observeListenerAt;",
-    ],
-    [
-      'takes the daemon lock without the presence check around it',
-      "import { HeldDaemonLock } from '@stendar/client-protocol/installation';\nexport const take = HeldDaemonLock.take;",
-    ],
-    [
-      'reads the lock of the system service without the unit state beside it',
-      "import { listedDaemonLock } from '@stendar/client-protocol/installation';\nexport const read = listedDaemonLock;",
-    ],
-    [
-      'reaches the daemon lock through the installation module as a whole',
-      "import * as installation from '@stendar/client-protocol/installation';\nexport const take = installation.HeldDaemonLock.take;",
-    ],
-    [
-      'signals a process ID',
-      "import { signalProcess } from '@stendar/control/resources/process-signal';\nexport const signal = signalProcess;",
-    ],
-    [
-      'stops a process by its ID',
-      "import { stopProcess } from '@stendar/control/resources/process-signal';\nexport const stop = stopProcess;",
-    ],
-  ])('rejects a CLI command that %s', (_label, source) => {
-    const result = lintCliSource('new-command.ts', source);
-    expect(result.status, result.output).not.toBe(0);
-    expect(result.output).toContain('no-restricted-imports');
-  });
+  it.each(['signalProcess', 'signalProcessGroup', 'stopProcess'])(
+    'rejects a CLI command that signals a process ID with %s',
+    (name) => {
+      const result = lintCliSource(
+        `import { ${name} } from '@stendar/control/resources/process-signal';\nexport const signal = ${name};`,
+      );
+      expect(result.status, result.output).not.toBe(0);
+      expect(result.output).toContain('no-restricted-imports');
+    },
+  );
 
-  it.each([
-    [
-      'asks for proof that no daemon runs',
-      "import { NoDaemon } from './daemon-presence.js';\nexport const settle = NoDaemon.onInstallation;",
-    ],
-    [
-      'stops the child that it started',
+  it('accepts a CLI command that stops the child that it started', () => {
+    const result = lintCliSource(
       "import { stopChild } from '@stendar/control/resources/process-signal';\nexport const stop = stopChild;",
-    ],
-    [
-      'reads who holds the daemon lock',
-      "import { observeDaemonLock } from '@stendar/client-protocol/installation';\nexport const look = observeDaemonLock;",
-    ],
-  ])('accepts a CLI command that %s', (_label, source) => {
-    const result = lintCliSource('new-command.ts', source);
+    );
     expect(result.output).not.toContain('no-restricted-imports');
-  });
-
-  it('frees the one module that proves it only from the daemon restrictions', () => {
-    const { overrides } = readJsonFile(
-      '.oxlintrc.json',
-      Schema.Struct({
-        overrides: Schema.Array(
-          Schema.Struct({ files: strings, rules: Schema.optional(unknownRecord) }),
-        ),
-      }),
-    );
-    const readImportRule = Schema.decodeUnknownSync(
-      Schema.Tuple([
-        Schema.Literal('error'),
-        Schema.Struct({
-          patterns: Schema.Array(Schema.Struct({ importNames: Schema.optional(strings) })),
-        }),
-      ]),
-    );
-    const namesFor = (matches: (files: readonly string[]) => boolean): string[] => {
-      const rule = overrides.findLast(
-        ({ files, rules }) => rules?.['no-restricted-imports'] !== undefined && matches(files),
-      )?.rules?.['no-restricted-imports'];
-      return readImportRule(rule)[1].patterns.flatMap(({ importNames }) => importNames ?? []);
-    };
-    const presence = 'interfaces/cli/src/integration/daemon-presence.ts';
-
-    const everywhere = namesFor((files) =>
-      files.some((file) => file.startsWith('interfaces/cli/src/**')),
-    );
-    const there = namesFor((files) => files.includes(presence));
-
-    expect(everywhere.filter((name) => !there.includes(name)).toSorted()).toEqual([
-      'HeldDaemonLock',
-      'listedDaemonLock',
-      'observeListenerAt',
-      'signalProcess',
-      'signalProcessGroup',
-      'stopProcess',
-    ]);
-    expect(there.length).toBeGreaterThan(0);
   });
 });
 

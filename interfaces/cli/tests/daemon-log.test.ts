@@ -16,11 +16,11 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   daemonLogPath,
   previousDaemonLogPath,
-  recordEncryptedFileCustody,
   writeEnrollmentClient,
 } from '@stendar/client-protocol/installation';
 import { runIntegrationArgv, type SecretInputStream } from '../src/integration/index.js';
 import { processRunning, signalProcess } from '@stendar/control/resources/process-signal';
+import { recordCustody } from './daemon-fixtures.js';
 
 const mebibyte = 1_048_576;
 const workspaceRoot = path.resolve(fileURLToPath(import.meta.url), '../../../..');
@@ -65,7 +65,7 @@ const installation = () => {
     STENDAR_LOCAL_RUNTIME_SECRET_STORE_FILE: path.join(state, 'protected-secrets.enc.json'),
     PATH: process.env.PATH,
   } satisfies NodeJS.ProcessEnv;
-  recordEncryptedFileCustody(env.STENDAR_LOCAL_RUNTIME_CONFIG_DIR);
+  recordCustody(env.STENDAR_LOCAL_RUNTIME_CONFIG_DIR);
   writeEnrollmentClient(env.STENDAR_LOCAL_RUNTIME_CONFIG_DIR, {
     version: 'enrollment-client.v1',
     attemptId: 'enr_daemon_log',

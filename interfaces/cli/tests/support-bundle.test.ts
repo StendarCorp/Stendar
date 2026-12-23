@@ -24,7 +24,6 @@ import {
   daemonLogPath,
   previousCallRecordPath,
   previousDaemonLogPath,
-  writeDaemonRunRecord,
 } from '@stendar/client-protocol/installation';
 import {
   agentRemoteTokenDigest,
@@ -33,7 +32,7 @@ import {
 } from '@stendar/control/lifecycle';
 import { signalProcess } from '@stendar/control/resources/process-signal';
 import type { DoctorLogin } from '../src/integration/doctor.js';
-import type { HostFacts } from '../src/integration/host-platform.js';
+import { defaultHostFacts, type HostFacts } from '../src/integration/host-platform.js';
 import {
   resolveIntegrationRuntime,
   runIntegrationArgv,
@@ -41,6 +40,7 @@ import {
 } from '../src/integration/index.js';
 import { registerSupportBundleCommand } from '../src/integration/support-bundle.js';
 import { systemPaths, type SystemHost } from '../src/integration/system-install.js';
+import { lockHelper, writeRunRecord } from './daemon-fixtures.js';
 import { holdDaemonLock } from './daemon-lock-holder.js';
 import { matching } from '../../../tests/matchers.js';
 
@@ -176,6 +176,7 @@ const bundleWith = async (input: {
   readonly platform?: NodeJS.Platform;
   readonly host?: HostFacts;
   readonly systemHost?: SystemHost;
+  readonly whileLooking?: () => void;
 }) => {
   const { text, streams } = capture();
   const program = new Command();
@@ -192,7 +193,13 @@ const bundleWith = async (input: {
       ...(input.systemHost === undefined ? {} : { systemHost: input.systemHost }),
       nodeEngineRange: cliPackage.engines.node,
     }),
-    { login: input.login, observeDaemon: async () => observed[`${input.daemonAnswers}`] },
+    {
+      login: input.login,
+      observeDaemon: async () => {
+        input.whileLooking?.();
+        return observed[`${input.daemonAnswers}`];
+      },
+    },
   );
   await program.parseAsync(['support-bundle', input.file], { from: 'user' });
   return text;
@@ -201,6 +208,9 @@ const bundleWith = async (input: {
 const systemService = (state: string): SystemHost => {
   const root = mkdtempSync(path.join(tmpdir(), 'stendar-support-bundle-system-'));
   roots.push(root);
+  const configDirectory = path.join(root, 'etc-stendar');
+  const stateDirectory = path.join(root, 'var-lib-stendar');
+  for (const directory of [configDirectory, stateDirectory]) mkdirSync(directory, { mode: 0o700 });
   return {
     systemdRuns: () => true,
     installed: () => true,
@@ -212,8 +222,8 @@ const systemService = (state: string): SystemHost => {
       ...systemPaths,
       lockMarkerPath: path.join(root, 'runtime-locked'),
       encryptedCredentialDirectory: path.join(root, 'credstore.encrypted'),
-      configDirectory: path.join(root, 'etc-stendar'),
-      stateDirectory: path.join(root, 'var-lib-stendar'),
+      configDirectory,
+      stateDirectory,
     },
     run: async (command, args) => {
       switch ([command, ...args].join(' ')) {
@@ -226,6 +236,8 @@ const systemService = (state: string): SystemHost => {
       }
     },
     chown: () => undefined,
+    lockHelper,
+    settleMilliseconds: 10,
   };
 };
 
@@ -612,41 +624,38 @@ describe('stendar support-bundle keeps secrets out', () => {
 describe('stendar support-bundle without the daemon parts', () => {
   it.each([
     {
-      process: 'cannot be read while another process holds the daemon lock',
-      processStartTime: () => undefined,
-      held: true,
+      record: 'does not name it',
+      startTimeOf: () => '1',
       cause: 'run_state_unknown',
       reason: 'daemon_state_unknown',
     },
     {
-      process: 'still runs',
-      processStartTime: () => '100',
-      held: false,
+      record: 'names it',
+      startTimeOf: (pid: number) => defaultHostFacts.processStartTime(pid) ?? 'unknown',
       cause: 'not_responding',
       reason: 'daemon_not_answering',
     },
   ])(
-    'explains the missing audit event types with the run state that its doctor report shows, when nothing listens and the recorded process $process',
-    async ({ processStartTime, held, cause, reason }) => {
+    'explains the missing audit event types with the run state that its doctor report shows, when nothing listens, a process holds the daemon lock and the run record $record',
+    async ({ startTimeOf, cause, reason }) => {
       const installed = installation();
-      writeDaemonRunRecord(installed.state, {
-        version: 'daemon-process.v1',
-        boot: { kind: 'unknown' },
-        pid: process.pid,
-        startTimeTicks: '100',
+      const holder = await holdDaemonLock(installed.state);
+      writeRunRecord(installed.state, {
+        version: 'daemon-process.v2',
+        boot: defaultHostFacts.bootIdentity(),
+        pid: holder.pid,
+        startTimeTicks: startTimeOf(holder.pid),
         startedAt: '2026-11-22T10:00:00.000Z',
         end: { kind: 'started' },
       });
 
-      const holder = held ? await holdDaemonLock(installed.state) : undefined;
       const result = await bundleWith({
         env: installed.env,
         file: installed.bundle,
         login: answering({}),
         daemonAnswers: false,
-        host: { ...host, processStartTime },
+        host: defaultHostFacts,
       });
-      await holder?.end();
 
       const bundle = bundleOf(installed.bundle);
       expect(bundle.audit).toEqual({ kind: 'not_read', reason });
@@ -654,6 +663,62 @@ describe('stendar support-bundle without the daemon parts', () => {
         parts: matching.arrayContaining([matching.objectContaining({ cause })]),
       });
       expect(result.err).not.toContain('not running');
+    },
+  );
+
+  it.each([
+    {
+      change: 'an install profile record appears',
+      systemUnit: false,
+      make: (installed: ReturnType<typeof installation>) => {
+        writeFileSync(
+          path.join(installed.root, 'config', 'install-profile.json'),
+          `${JSON.stringify({ version: 'install-profile.v1', profile: 'agent-computer', stateDirectory: installed.state })}\n`,
+        );
+      },
+    },
+    {
+      change: 'the unit file of the system service appears',
+      systemUnit: true,
+      make: () => undefined,
+    },
+  ])(
+    'says it could not tell whether the daemon runs, and advises no start, when $change while it looks',
+    async ({ systemUnit, make }) => {
+      const installed = installation();
+      let looked = false;
+
+      const result = await bundleWith({
+        env: installed.env,
+        file: installed.bundle,
+        login: refusingLogin,
+        daemonAnswers: false,
+        systemHost: { ...systemService('inactive'), installed: () => looked && systemUnit },
+        whileLooking: () => {
+          looked = true;
+          make(installed);
+        },
+      });
+
+      expect(looked).toBe(true);
+      expect(result.code).toBe(0);
+      const { audit, doctor } = bundleOf(installed.bundle);
+      expect(audit).toEqual({ kind: 'not_read', reason: 'daemon_state_unknown' });
+      expect(doctor).toMatchObject({
+        parts: matching.arrayContaining([
+          {
+            kind: 'run_state',
+            state: 'unknown',
+            cause: 'run_state_unknown',
+            needsAction: true,
+            step: 'Run `stendar daemon status`. It names the process or file in the way and what to do about it.',
+          },
+        ]),
+      });
+      expect(result.err).toContain('because Stendar could not tell whether the daemon runs.');
+      expect(`${JSON.stringify(doctor)}${result.err}`).not.toMatch(
+        /not running|never_started|stendar daemon start|stendar setup/u,
+      );
     },
   );
 
@@ -681,23 +746,56 @@ describe('stendar support-bundle without the daemon parts', () => {
     },
   );
 
-  it('does not say that the daemon of the system service is not running when only root can see its lock', async () => {
-    const installed = installation();
+  it.each(['inactive', 'failed'])(
+    'says it could not tell whether the daemon runs, and gives the command for root and no start, when it runs without root beside a service that systemd reports as %s',
+    async (state) => {
+      const installed = installation();
 
-    const result = await bundleWith({
-      env: installed.env,
-      file: installed.bundle,
-      login: answering({}),
-      daemonAnswers: 'unknown',
-      systemHost: { ...systemService('inactive'), uid: () => 1000 },
-    });
+      const result = await bundleWith({
+        env: installed.env,
+        file: installed.bundle,
+        login: answering({}),
+        daemonAnswers: 'unknown',
+        systemHost: { ...systemService(state), uid: () => 1000 },
+      });
 
-    expect(bundleOf(installed.bundle).audit).toEqual({
-      kind: 'not_read',
-      reason: 'daemon_state_unknown',
-    });
-    expect(result.err).not.toContain('not running');
-  });
+      const { audit, doctor } = bundleOf(installed.bundle);
+      expect(audit).toEqual({ kind: 'not_read', reason: 'daemon_state_unknown' });
+      expect(doctor).toMatchObject({
+        parts: matching.arrayContaining([
+          {
+            kind: 'service',
+            state,
+            cause: 'service_unknown',
+            needsAction: true,
+            step: 'Run `sudo stendar daemon status`. It names what is in the way and what to do about it.',
+          },
+        ]),
+      });
+      expect(`${JSON.stringify(doctor)}${result.err}`).not.toMatch(/not running|daemon start/u);
+    },
+  );
+
+  it.each(['inactive', 'failed'])(
+    'says it could not tell whether the daemon runs when systemd reports the service as %s and a process holds its lock',
+    async (state) => {
+      const installed = installation();
+      const systemHost = systemService(state);
+      await holdDaemonLock(systemHost.paths.stateDirectory);
+
+      const result = await bundleWith({
+        env: installed.env,
+        file: installed.bundle,
+        login: answering({}),
+        daemonAnswers: 'unknown',
+        systemHost,
+      });
+
+      const { audit, doctor } = bundleOf(installed.bundle);
+      expect(audit).toEqual({ kind: 'not_read', reason: 'daemon_state_unknown' });
+      expect(`${JSON.stringify(doctor)}${result.err}`).not.toMatch(/not running|daemon start/u);
+    },
+  );
 
   it('says it could not tell whether the daemon runs, never that it is not running, when the liveness check is inconclusive', async () => {
     const installed = installation();

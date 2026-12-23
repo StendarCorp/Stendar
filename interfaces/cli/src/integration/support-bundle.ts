@@ -366,11 +366,11 @@ const holdsLines = (daemonLog: DaemonLogSection, audit: AuditSection): readonly 
 ];
 
 const reasonsByRun: Readonly<
-  Record<'runs' | 'does-not-run' | 'unit-does-not-run' | 'unknown', AuditNotReadReason>
+  Record<'runs' | 'does-not-run' | 'only-unit-seen' | 'unknown', AuditNotReadReason>
 > = {
   runs: 'daemon_not_answering',
   'does-not-run': 'daemon_not_running',
-  'unit-does-not-run': 'daemon_state_unknown',
+  'only-unit-seen': 'daemon_state_unknown',
   unknown: 'daemon_state_unknown',
 };
 

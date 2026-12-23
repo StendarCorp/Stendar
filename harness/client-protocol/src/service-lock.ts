@@ -1,0 +1,215 @@
+import { spawn, type ChildProcess } from 'node:child_process';
+import { lstatSync, type BigIntStats } from 'node:fs';
+import { dirname } from 'node:path';
+import { processStat } from '@stendar/control/resources/process-signal';
+import { isSameStateFile } from '@stendar/control/resources/state-file';
+import {
+  AbsentStateDirectory,
+  DaemonLockLost,
+  daemonLockPath,
+  directoryPresent,
+  replacedDetail,
+  type DaemonLockAttempt,
+  type DaemonLockHold,
+  type DaemonLockLook,
+  type FileIdentity,
+  type LockFault,
+  type LockInTheWay,
+} from './daemon-lock.js';
+import { busyAnswer, freeAnswer, heldAnswer, type HelperRequest } from './lock-helper.js';
+
+const answerMilliseconds = 5_000;
+const endMilliseconds = 2_000;
+const answerByteLimit = 128;
+
+interface HelperProgram {
+  readonly command: string;
+  readonly args: readonly string[];
+}
+
+export type HelperLaunch = () => HelperProgram;
+
+interface Asked {
+  readonly helper: ChildProcess | undefined;
+  readonly answer: string | undefined;
+}
+
+const lockFileAt = (path: string): BigIntStats | undefined =>
+  lstatSync(path, { bigint: true, throwIfNoEntry: false });
+
+const faultDetails: Readonly<Record<LockFault, string>> = {
+  'not-a-file': 'it is not a regular file',
+  'other-account': 'it does not belong to the account that owns its directory',
+  'not-asked': 'the process that locks it could not start',
+  unusable: 'the service account could not lock it',
+};
+
+const faultOf = (path: string, asked: Asked): LockFault => {
+  const file = lockFileAt(path);
+  if (file !== undefined && !file.isFile()) return 'not-a-file';
+  if (asked.helper?.pid === undefined) return 'not-asked';
+  const owner = lstatSync(dirname(path), { bigint: true, throwIfNoEntry: false })?.uid;
+  return file !== undefined && file.uid !== owner ? 'other-account' : 'unusable';
+};
+
+const unusable = (path: string, asked: Asked): LockInTheWay => {
+  const fault = faultOf(path, asked);
+  return { kind: 'lock-unreadable', path, detail: faultDetails[fault], fault };
+};
+
+const hasEnded = (helper: ChildProcess): boolean =>
+  helper.pid === undefined || helper.exitCode !== null || helper.signalCode !== null;
+
+const isRunning = (helper: ChildProcess): boolean => {
+  if (hasEnded(helper) || helper.pid === undefined) return false;
+  if (process.platform !== 'linux') return true;
+  const stat = processStat(helper.pid);
+  return (
+    stat !== undefined && stat.parentPid === process.pid && !['Z', 'X', 'x'].includes(stat.state)
+  );
+};
+
+const ends = (helper: ChildProcess, milliseconds: number): Promise<boolean> =>
+  new Promise((resolve) => {
+    if (hasEnded(helper)) {
+      resolve(true);
+      return;
+    }
+    const finish = (ended: boolean): void => {
+      clearTimeout(timer);
+      helper.off('exit', onExit);
+      resolve(ended);
+    };
+    const onExit = (): void => finish(true);
+    const timer = setTimeout(() => finish(false), milliseconds);
+    helper.once('exit', onExit);
+  });
+
+const endHelper = async (helper: ChildProcess | undefined): Promise<void> => {
+  if (helper === undefined) return;
+  helper.stdin?.destroy();
+  if (await ends(helper, endMilliseconds)) return;
+  helper.kill('SIGKILL');
+  await ends(helper, endMilliseconds);
+};
+
+const firstLineOf = (helper: ChildProcess): Promise<string | undefined> =>
+  new Promise((resolve) => {
+    let received = '';
+    const finish = (line: string | undefined): void => {
+      clearTimeout(timer);
+      resolve(line);
+    };
+    const timer = setTimeout(() => finish(undefined), answerMilliseconds);
+    helper.once('error', () => finish(undefined));
+    helper.stdout?.on('data', (chunk: Buffer) => {
+      received += chunk.toString('latin1');
+      if (received.length > answerByteLimit) finish(undefined);
+      else if (received.includes('\n')) finish(received);
+    });
+    helper.stdout?.once('close', () => finish(undefined));
+  });
+
+const startHelper = (
+  launch: HelperLaunch,
+  request: HelperRequest,
+  stateDirectory: string,
+): ChildProcess | undefined => {
+  try {
+    const { command, args } = launch();
+    const helper: ChildProcess = spawn(command, [...args, request, stateDirectory], {
+      cwd: '/',
+      detached: true,
+      env: {},
+      stdio: ['pipe', 'pipe', 'ignore'],
+    });
+    helper.on('error', () => undefined);
+    helper.stdin?.on('error', () => undefined);
+    return helper;
+  } catch {
+    return undefined;
+  }
+};
+
+const askHelper = async (
+  launch: HelperLaunch,
+  request: HelperRequest,
+  stateDirectory: string,
+): Promise<Asked> => {
+  const helper = startHelper(launch, request, stateDirectory);
+  return { helper, answer: helper === undefined ? undefined : await firstLineOf(helper) };
+};
+
+class ServiceLock implements DaemonLockHold {
+  readonly #helper: ChildProcess;
+  readonly #path: string;
+  readonly #file: FileIdentity;
+  #silent = true;
+  #released = false;
+
+  constructor(helper: ChildProcess, path: string, file: FileIdentity) {
+    this.#helper = helper;
+    this.#path = path;
+    this.#file = file;
+    helper.stdout?.on('data', () => {
+      this.#silent = false;
+    });
+    helper.stdout?.once('close', () => {
+      this.#silent = false;
+    });
+  }
+
+  requireHeld(): void {
+    if (this.#released) throw new TypeError(`the service lock ${this.#path} was released`);
+    if (!this.#silent || !isRunning(this.#helper)) {
+      throw new DaemonLockLost(this.#path, 'the process that held it ended');
+    }
+    const present = lockFileAt(this.#path);
+    if (present?.isFile() !== true || !isSameStateFile(this.#file, present)) {
+      throw new DaemonLockLost(this.#path, replacedDetail);
+    }
+  }
+
+  moveDirectory(move: { readonly from: string }): never {
+    throw new TypeError(`the state of the service in ${move.from} is not moved`);
+  }
+
+  async release(): Promise<void> {
+    if (this.#released) return;
+    this.#released = true;
+    await endHelper(this.#helper);
+  }
+}
+
+export const takeServiceLock = async (input: {
+  readonly launch: HelperLaunch;
+  readonly stateDirectory: string;
+}): Promise<DaemonLockAttempt> => {
+  const { launch, stateDirectory } = input;
+  const path = daemonLockPath(stateDirectory);
+  if (!directoryPresent(stateDirectory)) {
+    return { kind: 'taken', lock: new AbsentStateDirectory(stateDirectory) };
+  }
+  const asked = await askHelper(launch, 'hold', stateDirectory);
+  const { helper, answer } = asked;
+  const file = lockFileAt(path);
+  if (helper !== undefined && file?.isFile() === true && answer === heldAnswer(file)) {
+    return { kind: 'taken', lock: new ServiceLock(helper, path, file) };
+  }
+  await endHelper(helper);
+  return answer === busyAnswer ? { kind: 'lock-held', path } : unusable(path, asked);
+};
+
+export const lookAtServiceLock = async (input: {
+  readonly launch: HelperLaunch;
+  readonly stateDirectory: string;
+}): Promise<DaemonLockLook> => {
+  const { launch, stateDirectory } = input;
+  if (!directoryPresent(stateDirectory)) return { kind: 'free' };
+  const path = daemonLockPath(stateDirectory);
+  const asked = await askHelper(launch, 'look', stateDirectory);
+  const { helper, answer } = asked;
+  await endHelper(helper);
+  if (answer === freeAnswer) return { kind: 'free' };
+  return answer === busyAnswer ? { kind: 'lock-held', path } : unusable(path, asked);
+};

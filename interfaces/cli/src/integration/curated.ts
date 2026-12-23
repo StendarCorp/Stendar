@@ -114,16 +114,16 @@ import {
   notSetUpMessage,
   startLockReleaseFailedCode,
   startLockUnavailableCode,
+  historyWarning,
   startRecordedDaemon,
   stopRecordedDaemon,
   unlockRecordedDaemon,
-  type OccupiedDaemon,
   type StartLockReleaseFailed,
   type StartLockUnavailable,
 } from './daemon-launch.js';
 import { unlockFailedStopped } from './unlock-failure.js';
-import { occupiedCommandMessage } from './daemon-occupied.js';
-import { UserInstallation } from './daemon-presence.js';
+import { occupiedCommandMessage, type OccupiedDaemon } from './daemon-occupied.js';
+import { UserInstallation } from '@stendar/client-protocol/no-daemon';
 import { invalidUnlockDescriptorMessage, readUnlockPassphrase } from './unlock-passphrase.js';
 import { registerDiagnosticsCommands } from './diagnostics.js';
 import { describeMountRefusal, hostFactsOf, windowsMountedLocations } from './host-platform.js';
@@ -991,6 +991,10 @@ const reportOccupied = (input: {
   );
 };
 
+const warnOfHistory = (runtime: IntegrationRuntime, detail: string | undefined): void => {
+  if (detail !== undefined) runtime.stderr.write(`${historyWarning(detail)}\n`);
+};
+
 const daemonLogAdvice = (runtime: IntegrationRuntime): string => {
   const layout = installationLayoutOf(runtime);
   return layout.kind === 'located'
@@ -1779,6 +1783,7 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
           startFailedMessage(result),
           { failureCode: result.reason },
         );
+        warnOfHistory(runtime, result.historyDetail);
         return;
       }
       if (result.kind === 'start-lock-unavailable' || result.kind === 'start-lock-release-failed') {
@@ -1940,6 +1945,7 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
           : integrationExitCodes.rejection,
       result,
     );
+    if (result.kind === 'stopped') warnOfHistory(runtime, result.historyDetail);
   });
   daemon.command('status').action(async () => {
     if (installationProfileOf(runtime) === 'system') {

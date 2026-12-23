@@ -32,7 +32,7 @@ import { resolveInstallationLayout } from '@stendar/control/lifecycle';
 import { lifecycleStatusContract } from '@stendar/control/lifecycle/operations';
 import { runningBuild } from '@stendar/client-protocol/installation';
 import { exchangePlanContract } from '@stendar/feature-exchange/assembly';
-import { afterEach, assert, describe, expect, it, vi } from 'vitest';
+import { afterEach, assert, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { z } from 'zod';
 
 import { APP_CARD_HTML } from '../src/approval-card-app.js';
@@ -283,7 +283,7 @@ const hostFacts = (overrides: Partial<NonNullable<MCPServerConfig['host']>> = {}
 
 const runRecordText = (input: { readonly boot?: string; readonly end: unknown }): string =>
   `${JSON.stringify({
-    version: 'daemon-process.v1',
+    version: 'daemon-process.v2',
     boot: { kind: 'known', id: input.boot ?? CURRENT_BOOT },
     pid: RECORDED_PID,
     startTimeTicks: RECORDED_START_TICKS,
@@ -301,6 +301,14 @@ const writeRunRecord = (
   input: { readonly boot?: string; readonly end: unknown },
 ) => {
   writeRunRecordText(stateDirectory, runRecordText(input));
+};
+
+const holdDaemonLock = (stateDirectory: string): void => {
+  const holder = new DatabaseSync(join(stateDirectory, 'occupancy.sqlite'));
+  holder.exec('BEGIN EXCLUSIVE');
+  onTestFinished(() => {
+    holder.close();
+  });
 };
 
 const connect = async (
@@ -2384,6 +2392,7 @@ describe('stendar_capabilities on a locked user installation', () => {
         );
       }
       writeRunRecord(ready.world.state, { end: { kind: 'started' } });
+      holdDaemonLock(ready.world.state);
       mkdirSync(join(ready.world.state, 'ipc'), { mode: 0o700 });
       writeFileSync(join(ready.world.state, 'ipc', 'runtime-locked'), '{}\n', { mode: 0o600 });
       const { client } = await connect(ready.config);
@@ -2456,6 +2465,7 @@ describe('stendar_capabilities runtime_unreachable run state', () => {
       step: DOCTOR,
       arrange: (state: string) => {
         writeRunRecord(state, { end: { kind: 'started' } });
+        holdDaemonLock(state);
       },
       host: {
         processStartTime: (pid: number) =>
@@ -2503,17 +2513,12 @@ describe('stendar_capabilities beside the daemon lock', () => {
     async (_label, end) => {
       const ready = readyServer({ connect: refusingConnector(), host: unreadableHost });
       writeRunRecord(ready.world.state, { end });
-      const holder = new DatabaseSync(join(ready.world.state, 'occupancy.sqlite'));
-      holder.exec('BEGIN EXCLUSIVE');
-      try {
-        const { client } = await connect(ready.config);
+      holdDaemonLock(ready.world.state);
+      const { client } = await connect(ready.config);
 
-        const result = await callCapabilities(client);
+      const result = await callCapabilities(client);
 
-        expect(result.structuredContent).toEqual(blocked(RUN_STATE_UNKNOWN, DOCTOR));
-      } finally {
-        holder.close();
-      }
+      expect(result.structuredContent).toEqual(blocked(RUN_STATE_UNKNOWN, DOCTOR));
     },
   );
 

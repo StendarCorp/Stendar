@@ -335,6 +335,11 @@ export class OccupancyUnavailable extends Data.TaggedError('OccupancyUnavailable
   readonly cause: unknown;
 }> {}
 
+export class OccupancyLost extends Data.TaggedError('OccupancyLost')<{
+  readonly stateDirectory: string;
+  readonly cause: unknown;
+}> {}
+
 export class LegacyStateLayout extends Data.TaggedError('LegacyStateLayout')<{
   readonly stateDirectory: string;
   readonly freshStateProcedure: string;

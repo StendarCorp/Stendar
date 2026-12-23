@@ -5,10 +5,12 @@ import {
   fchmodSync,
   fsyncSync,
   linkSync,
+  lstatSync,
   openSync,
   renameSync,
   rmSync,
   writeSync,
+  type BigIntStats,
 } from 'node:fs';
 import { link, open, rename, rm, type FileHandle } from 'node:fs/promises';
 import path from 'node:path';
@@ -52,6 +54,33 @@ export const nodeAsyncStateFileSystem: AsyncStateFileSystem = {
   rename: (from, to) => rename(from, to),
   link: (from, to) => link(from, to),
 };
+
+export type StateFileFault = 'not-a-file' | 'other-account';
+
+export class ForeignStateFile extends Error {
+  override readonly name = 'ForeignStateFile';
+  readonly fault: StateFileFault;
+
+  constructor(fault: StateFileFault, detail: string) {
+    super(detail);
+    this.fault = fault;
+  }
+}
+
+export const ownStateFileAt = (filePath: string): BigIntStats | undefined => {
+  const facts = lstatSync(filePath, { bigint: true, throwIfNoEntry: false });
+  if (facts === undefined) return undefined;
+  if (!facts.isFile()) throw new ForeignStateFile('not-a-file', `${filePath} must be a real file`);
+  if (typeof process.getuid === 'function' && Number(facts.uid) !== process.getuid()) {
+    throw new ForeignStateFile('other-account', `${filePath} must be owned by the current user`);
+  }
+  return facts;
+};
+
+export const isSameStateFile = (
+  left: Pick<BigIntStats, 'dev' | 'ino'> | undefined,
+  right: Pick<BigIntStats, 'dev' | 'ino'> | undefined,
+): boolean => left?.dev === right?.dev && left?.ino === right?.ino;
 
 export interface StateFileWrite {
   readonly path: string;

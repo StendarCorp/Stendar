@@ -48,10 +48,8 @@ import {
   sessionProofSigningBytes,
   type SessionProof,
 } from '@stendar/control/identity/sessions/assembly';
-import {
-  createInstallationTrustRecordReader,
-  recordEncryptedFileCustody,
-} from '@stendar/client-protocol/installation';
+import { createInstallationTrustRecordReader } from '@stendar/client-protocol/installation';
+import { recordCustody } from '../../../../tests/custody-record.js';
 import type { ClockReadings } from '../../src/adapters/trusted-clock.js';
 import {
   RegistrationInventorySchema,
@@ -145,7 +143,7 @@ export const temporaryLayout = () => {
   const configDirectory = path.join(root, 'config');
   mkdirSync(stateDirectory, { recursive: true });
   mkdirSync(configDirectory, { recursive: true });
-  recordEncryptedFileCustody(configDirectory);
+  recordCustody(configDirectory);
   return {
     root,
     stateDirectory,

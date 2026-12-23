@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { recordEncryptedFileCustody } from '@stendar/client-protocol/installation';
+import { recordCustody } from '../../../../tests/custody-record.js';
 import { ResourceUnavailable, Secret } from '@stendar/control/resources';
 import { Cause, Effect, Exit, Schema } from 'effect';
 import { afterEach, describe, expect, inject, it } from 'vitest';
@@ -31,7 +31,7 @@ const temporaryDirectory = (): string => {
 
 const recordedConfigDirectory = (): string => {
   const configDirectory = temporaryDirectory();
-  recordEncryptedFileCustody(configDirectory);
+  recordCustody(configDirectory);
   return configDirectory;
 };
 

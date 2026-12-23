@@ -1,474 +1,1544 @@
-import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
-import { access, mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { spawn, type ChildProcess } from 'node:child_process';
+import { once } from 'node:events';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
+import { Socket } from 'node:net';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { Effect } from 'effect';
-import { EventEmitter, once } from 'node:events';
-import { spawn, type ChildProcess } from 'node:child_process';
-import { createServer, Socket, type Server } from 'node:net';
-import { PassThrough, Readable } from 'node:stream';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import {
   daemonStartupFailureByteLimit,
   daemonStartupFailureFrame,
   daemonStartupFailureReasons,
-  type DaemonStartupFailureReason,
   enrollmentAdmissionResponseTimeoutMilliseconds,
-  readDaemonRunRecord,
-  readHostBootIdentity,
   readProcessStartTime,
   writeEnrollmentClient,
 } from '@stendar/client-protocol/installation';
-import { internalProgramLaunchIn, ReleaseFilesMissing } from '../src/release/internal-program.js';
+import { UserInstallation, type SignalDaemon } from '@stendar/client-protocol/no-daemon';
+import { signalProcess } from '@stendar/control/resources/process-signal';
 import {
-  startCollectingStartupFailure,
   prepareDaemonAdmission,
   spawnEnrollmentDaemonAs,
   startRecordedDaemon,
   stopRecordedDaemon,
-  type SpawnedDaemon,
-  type StopDaemonDependencies,
+  unlockRecordedDaemon,
+  type SpawnDaemon,
 } from '../src/integration/daemon-launch.js';
-import { requireLane } from '../../../tests/applicability.js';
-import { holdDaemonLock } from './daemon-lock-holder.js';
-import { matching } from '../../../tests/matchers.js';
-import { processStat } from '@stendar/control/resources/process-signal';
-
-vi.mock('node:child_process', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('node:child_process')>();
-  return { ...actual, spawn: vi.fn(actual.spawn) };
-});
-import { UserInstallation, type ObserveListener } from '../src/integration/daemon-presence.js';
-import { attemptComposedDaemonStartLock } from '../src/integration/child-env.js';
 import { defaultHostFacts, type HostFacts } from '../src/integration/host-platform.js';
-import { whileStartLockHeld } from './start-lock.js';
+import { internalProgramLaunchIn } from '../src/release/internal-program.js';
+import { matching } from '../../../tests/matchers.js';
+import { writeRunRecord } from './daemon-fixtures.js';
+import { holdDaemonLock } from './daemon-lock-holder.js';
+import { listenOnSocket } from './daemon-socket-listener.js';
 import { refusedWithoutAPrompt } from './settled-refusals.ts';
+import { standInDaemon, type StandIn, type StandInDaemon } from './stand-in-daemon.js';
+import { heldStartLock } from './start-lock.js';
 
-const roots: string[] = [];
+const fullDisk = vi.hoisted(() => ({ refusesRunRecord: false }));
 
-const childOnceExecuted = async (parentPid: number | undefined): Promise<number> => {
-  if (parentPid === undefined) throw new Error('the parent shell did not start');
-  const executed = (): number | undefined => {
-    const command = readFileSync(`/proc/${String(parentPid)}/cmdline`, 'utf8');
-    const children = readFileSync(
-      `/proc/${String(parentPid)}/task/${String(parentPid)}/children`,
-      'utf8',
-    )
-      .trim()
-      .split(' ')
-      .filter((child) => child !== '');
-    const [child] = children;
-    if (!command.startsWith('sleep\0') || children.length !== 1 || child === undefined)
-      return undefined;
-    return readFileSync(`/proc/${child}/cmdline`, 'utf8').startsWith('sleep\0')
-      ? Number(child)
-      : undefined;
+vi.mock('node:fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs')>();
+  return {
+    ...actual,
+    renameSync: (...args: Parameters<typeof actual.renameSync>): void => {
+      if (fullDisk.refusesRunRecord && String(args[1]).endsWith('daemon-process.json')) {
+        throw Object.assign(new Error('no space left on device'), { code: 'ENOSPC' });
+      }
+      actual.renameSync(...args);
+    },
   };
-  await expect.poll(executed, { timeout: 10_000, interval: 5 }).toBeDefined();
-  const pid = executed();
-  if (pid === undefined) throw new Error('the parent shell has no child after its exec');
-  return pid;
-};
-
-const recordedBoot = '3aefaee4-d987-42b5-9c93-5f2f9627b829';
-const laterBoot = '9b1c2d3e-4f50-4a6b-8c7d-8e9fa0b1c2d3';
-
-const unwritableRunRecord = (): void => {
-  throw Object.assign(new Error('no space left on device'), { code: 'ENOSPC' });
-};
-
-const linuxHost = (overrides: Partial<HostFacts> = {}): HostFacts => ({
-  kernelRelease: () => '6.8.0-45-generic',
-  mountTable: () => '/dev/sdc / ext4 rw,relatime 0 0\n',
-  linuxUser: () => 'ada',
-  nodeVersion: () => 'v26.14.0',
-  windowsProfileDirectory: async () => ({ kind: 'unavailable', reason: 'not used' }),
-  wslVersion: async () => ({ kind: 'unavailable', reason: 'not used' }),
-  bootIdentity: () => ({ kind: 'known', id: recordedBoot }),
-  processStartTime: (pid) => (pid === 4321 ? '100' : undefined),
-  ...overrides,
 });
 
-const wslHost = (table: string): HostFacts =>
-  linuxHost({
-    kernelRelease: () => '5.15.167.4-microsoft-standard-WSL2',
-    mountTable: () => table,
+afterEach(() => {
+  fullDisk.refusesRunRecord = false;
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
+
+const thisBoot = readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim();
+const earlierBoot = '9b1c2d3e-4f50-4a6b-8c7d-8e9fa0b1c2d3';
+const passphrase = 'curated-daemon-unlock-passphrase';
+const readinessMilliseconds = 90_000;
+const exitWaitMilliseconds = 10_000;
+
+const installation = () => {
+  const root = mkdtempSync(path.join(tmpdir(), 'stendar-curated-'));
+  onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+  const stateDirectory = path.join(root, 'state');
+  const configDirectory = path.join(root, 'config');
+  const socketPath = path.join(stateDirectory, 'ipc', 'runtime.sock');
+  const place = UserInstallation.of({
+    profile: 'same-user',
+    configDirectory,
+    stateDirectory,
+    socketPath,
   });
-
-const plan9Drive = (mountPoint: string): string =>
-  `C:\\134 ${mountPoint} 9p rw,noatime,aname=drvfs;path=C:\\134;uid=1000;gid=1000 0 0`;
-
-const state = async (startTimeTicks: string, end: unknown = { kind: 'started' }) => {
-  const root = await mkdtemp(join(tmpdir(), 'stendar-curated-daemon-'));
-  roots.push(root);
-  await mkdir(root, { recursive: true });
-  await writeFile(
-    join(root, 'daemon-process.json'),
-    `${JSON.stringify({
-      version: 'daemon-process.v1',
-      boot: { kind: 'known', id: recordedBoot },
-      pid: 4321,
-      startTimeTicks,
-      startedAt: '2026-09-26T12:00:00.000Z',
-      end,
-    })}\n`,
-  );
-  return root;
+  if (place === undefined) throw new Error('the test installation belongs to this user');
+  return {
+    root,
+    stateDirectory,
+    configDirectory,
+    socketPath,
+    place,
+    lockMarker: path.join(stateDirectory, 'ipc', 'runtime-locked'),
+    custodyPath: path.join(configDirectory, 'custody.json'),
+    recordPath: path.join(stateDirectory, 'daemon-process.json'),
+    startLockPath: path.join(stateDirectory, 'composed-daemon-start.lock'),
+    env: {
+      HOME: root,
+      STENDAR_LOCAL_RUNTIME_CONFIG_DIR: configDirectory,
+      STENDAR_LOCAL_RUNTIME_STATE_DIR: stateDirectory,
+    } satisfies NodeJS.ProcessEnv,
+  };
 };
 
-const installationEnv = (root: string): NodeJS.ProcessEnv => ({
-  HOME: root,
-  STENDAR_LOCAL_RUNTIME_CONFIG_DIR: join(root, 'config'),
-  STENDAR_LOCAL_RUNTIME_STATE_DIR: join(root, 'state'),
-});
+type Installation = ReturnType<typeof installation>;
 
-const enrolledEnv = (root: string): NodeJS.ProcessEnv => {
-  writeEnrollmentClient(join(root, 'config'), {
+const withState = (): Installation => {
+  const installed = installation();
+  mkdirSync(path.dirname(installed.socketPath), { recursive: true, mode: 0o700 });
+  return installed;
+};
+
+const enrolled = (): Installation => {
+  const installed = withState();
+  writeEnrollmentClient(installed.configDirectory, {
     version: 'enrollment-client.v1',
     attemptId: 'enr_curated_daemon',
     receipt: { kind: 'enrolled' },
   });
-  return installationEnv(root);
+  return installed;
 };
 
-const unlockPassphraseText = 'curated-daemon-unlock-passphrase';
+const recordText = ({ recordPath }: Installation): string | undefined =>
+  existsSync(recordPath) ? readFileSync(recordPath, 'utf8') : undefined;
 
-const unlocked = Effect.sync(() => ({
-  kind: 'unlock' as const,
-  bytes: Buffer.from(unlockPassphraseText),
-}));
+const recorded = (installed: Installation): unknown =>
+  JSON.parse(recordText(installed) ?? 'null') as unknown;
 
-const custodyRecordPath = (root: string): string => join(root, 'config', 'custody.json');
+const failedToStart = (reason: string): unknown => ({
+  version: 'daemon-process.v1',
+  boot: { kind: 'known', id: thisBoot },
+  startedAt: matching.stringMatching(/^\d{4}-\d{2}-\d{2}T/u),
+  end: { kind: 'failed_to_start', reason },
+});
 
-const installationAt = (root: string): UserInstallation => {
-  const installation = UserInstallation.of({
-    profile: 'same-user',
-    stateDirectory: root,
-    socketPath: join(root, 'daemon.sock'),
+const startedBy = (child: ChildProcess): unknown =>
+  matching.objectContaining({
+    version: 'daemon-process.v2',
+    pid: child.pid,
+    end: { kind: 'started' },
   });
-  if (installation === undefined) throw new Error('the test installation belongs to this user');
-  return installation;
+
+const pidOf = (child: ChildProcess | undefined): number => {
+  if (child?.pid === undefined) throw new Error('the process has no ID');
+  return child.pid;
 };
 
-const noListener: ObserveListener = async () => ({ kind: 'absent' });
+const onlyChildOf = ({ children }: StandInDaemon): ChildProcess => {
+  const [child, ...others] = children;
+  if (child === undefined || others.length > 0) {
+    throw new Error(`${String(children.length)} daemons were spawned instead of one`);
+  }
+  return child;
+};
 
-const answeringListener: ObserveListener = async () => ({ kind: 'answers' });
+const runs = (child: ChildProcess): boolean => child.exitCode === null && child.signalCode === null;
 
-const launchedChild = (): ChildProcess => {
-  const child = Object.assign(new EventEmitter(), {
-    pid: 4321,
-    exitCode: null,
-    signalCode: null,
-    unref: vi.fn(),
-    kill: vi.fn((signal: NodeJS.Signals) => {
-      setImmediate(() => {
-        Object.assign(child, { signalCode: signal });
-        child.emit('exit', null, signal);
+const killed = async (child: ChildProcess): Promise<void> => {
+  if (!runs(child)) return;
+  const exited = once(child, 'exit');
+  child.kill('SIGKILL');
+  await exited;
+};
+
+const runningDaemon = async (
+  installed: Installation,
+  behaviour: StandIn = {},
+): Promise<ChildProcess> => {
+  const { child, startup } = await Effect.runPromise(
+    standInDaemon(behaviour).spawnDaemon({ stateDirectory: installed.stateDirectory }),
+  );
+  expect(await Effect.runPromise(startup)).toEqual({ kind: 'started' });
+  return child;
+};
+
+const bystander = (): { readonly pid: number; readonly startTimeTicks: string } => {
+  const child = spawn('sleep', ['300'], { stdio: 'ignore' });
+  onTestFinished(() => killed(child));
+  const pid = pidOf(child);
+  const startTimeTicks = readProcessStartTime(pid);
+  if (startTimeTicks === undefined) throw new Error('the process has no start time');
+  return { pid, startTimeTicks };
+};
+
+type RunRecord = Parameters<typeof writeRunRecord>[1];
+
+const startedRecordOf = (process: ReturnType<typeof bystander>) => ({
+  version: 'daemon-process.v2' as const,
+  boot: { kind: 'known' as const, id: thisBoot },
+  ...process,
+  startedAt: '2026-09-26T12:00:00.000Z',
+  end: { kind: 'started' as const },
+});
+
+const matchingRecord: readonly [string, () => RunRecord] = [
+  'matches a live process',
+  () => startedRecordOf(bystander()),
+];
+
+const recordsOfNoDaemon: readonly (readonly [string, () => RunRecord])[] = [
+  [
+    'has the earlier version and matches a live process',
+    () => ({ ...startedRecordOf(bystander()), version: 'daemon-process.v1' }),
+  ],
+  [
+    'names a process ID that another process has now',
+    () => ({ ...startedRecordOf(bystander()), startTimeTicks: '1' }),
+  ],
+  [
+    'comes from an earlier boot and matches the ID and start time of a live process',
+    () => ({ ...startedRecordOf(bystander()), boot: { kind: 'known', id: earlierBoot } }),
+  ],
+];
+
+const passphraseRead = () => {
+  const bytes = Buffer.from(passphrase);
+  const read = vi.fn(() => ({ kind: 'unlock' as const, bytes }));
+  return { bytes, read, effect: Effect.sync(read) };
+};
+
+const promptDuring = (during: () => Promise<unknown>) => {
+  const bytes = Buffer.from(passphrase);
+  const effect = Effect.promise(async () => {
+    await during();
+    return { kind: 'unlock' as const, bytes };
+  });
+  return { bytes, effect };
+};
+
+type ReadPassphrase = Parameters<typeof prepareDaemonAdmission>[0]['readUnlockPassphrase'];
+
+interface LaunchOptions {
+  readonly readUnlockPassphrase?: ReadPassphrase;
+  readonly host?: HostFacts;
+}
+
+const start = (installed: Installation, spawnDaemon: SpawnDaemon, options: LaunchOptions = {}) =>
+  Effect.runPromise(
+    startRecordedDaemon({
+      readUnlockPassphrase: options.readUnlockPassphrase ?? passphraseRead().effect,
+      platform: 'linux',
+      env: installed.env,
+      host: options.host ?? defaultHostFacts,
+      dependencies: { spawnDaemon },
+    }),
+  );
+
+type SetupOptions = LaunchOptions &
+  Partial<Pick<Parameters<typeof prepareDaemonAdmission>[0], 'recordRelease' | 'onDaemonKept'>>;
+
+const setUp = (
+  installed: Pick<Installation, 'env'>,
+  spawnDaemon: SpawnDaemon,
+  { onDaemonKept, ...options }: SetupOptions = {},
+) =>
+  Effect.runPromise(
+    prepareDaemonAdmission({
+      readUnlockPassphrase: options.readUnlockPassphrase ?? passphraseRead().effect,
+      recordRelease: options.recordRelease ?? (() => undefined),
+      platform: 'linux',
+      env: installed.env,
+      publicKey: new Uint8Array(32),
+      host: options.host ?? defaultHostFacts,
+      ...(onDaemonKept === undefined ? {} : { onDaemonKept }),
+      dependencies: { spawnDaemon },
+    }),
+  );
+
+const stop = (
+  installed: Installation,
+  options: Partial<Omit<Parameters<typeof stopRecordedDaemon>[0], 'installation'>> = {},
+) =>
+  Effect.runPromise(
+    stopRecordedDaemon({ installation: installed.place, host: defaultHostFacts, ...options }),
+  );
+
+const admission = (reply: Readonly<Record<string, string>>): string =>
+  JSON.stringify({ version: 'enrollment-admission.v1', ...reply });
+
+const admitted = admission({ kind: 'admitted', attemptId: 'attempt-1' });
+const rejected = admission({ kind: 'rejected', reason: 'attempt-pending' });
+
+const until = async (holds: () => boolean): Promise<void> => {
+  const deadline = performance.now() + 10_000;
+  while (!holds()) {
+    if (performance.now() > deadline) throw new Error('the awaited state did not come');
+    await delay(5);
+  }
+};
+
+const withFakeTimeouts = (): void => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+};
+
+const signalsTo = (child: ChildProcess) => {
+  const kill = vi.spyOn(child, 'kill');
+  return { kill, sent: () => kill.mock.calls.map(([signal]) => signal) };
+};
+
+const waitingLaunch = async (installed: Installation, daemon: StandInDaemon) => {
+  await until(() => recordText(installed) !== undefined && vi.getTimerCount() > 0);
+  const child = onlyChildOf(daemon);
+  return { child, ...signalsTo(child) };
+};
+
+const afterItsExit =
+  ({ spawnDaemon }: StandInDaemon): SpawnDaemon =>
+  (input) =>
+    spawnDaemon(input).pipe(
+      Effect.tap(({ child }) =>
+        Effect.promise(async () => {
+          if (runs(child)) await once(child, 'exit');
+          await delay(20);
+        }),
+      ),
+    );
+
+const blockRunRecord = ({ recordPath }: Installation): void => {
+  mkdirSync(path.join(recordPath, 'occupied'), { recursive: true });
+};
+
+const startLockFaults = [
+  {
+    lock: 'is held by another daemon start',
+    take: async ({ stateDirectory }: Installation) => {
+      const lock = await heldStartLock(stateDirectory);
+      onTestFinished(async () => {
+        await lock.release();
       });
-      return true;
-    }),
-  });
-  return child as unknown as ChildProcess;
-};
-
-type AfterSigkill =
-  | { readonly kind: 'exits'; readonly afterMs: number }
-  | { readonly kind: 'never' };
-
-const childIgnoringSigterm = (afterSigkill: AfterSigkill): ChildProcess => {
-  const child = Object.assign(new EventEmitter(), {
-    pid: 4321,
-    exitCode: null,
-    signalCode: null,
-    unref: vi.fn(),
-    kill: vi.fn((signal: NodeJS.Signals) => {
-      if (signal === 'SIGKILL' && afterSigkill.kind === 'exits') {
-        setTimeout(() => {
-          Object.assign(child, { signalCode: 'SIGKILL' });
-          child.emit('exit', null, 'SIGKILL');
-        }, afterSigkill.afterMs);
-      }
-      return true;
-    }),
-  });
-  return child as unknown as ChildProcess;
-};
-
-const afterSigkillCases = [
-  ['exits five seconds after SIGKILL', { kind: 'exits', afterMs: 5_000 }, 5_000],
-  ['never exits after SIGKILL', { kind: 'never' }, 10_000],
+    },
+    stopped: { kind: 'unavailable', detail: 'another daemon start is in progress' },
+    started: { kind: 'start-failed', reason: 'start_in_progress' },
+    setUp: 'another daemon start is in progress',
+  },
+  {
+    lock: 'is not valid JSON',
+    take: async ({ startLockPath }: Installation) => writeFileSync(startLockPath, 'not-json'),
+    stopped: {
+      kind: 'start-lock-unavailable',
+      detail: matching.stringContaining('is not valid JSON'),
+    },
+    started: {
+      kind: 'start-lock-unavailable',
+      detail: matching.stringContaining('is not valid JSON'),
+    },
+    setUp: matching.stringContaining('is not valid JSON'),
+  },
 ] as const;
 
-const sentSignals = (child: ChildProcess): readonly NodeJS.Signals[] =>
-  vi.mocked(child.kill).mock.calls.map(([signal]) => signal as NodeJS.Signals);
+describe('stopping the recorded daemon', () => {
+  it.each([matchingRecord, ...recordsOfNoDaemon])(
+    'finds nothing running and sends no signal while the daemon lock is free and the run record %s',
+    async (_record, record) => {
+      const installed = withState();
+      const written = writeRunRecord(installed.stateDirectory, record());
+      const signal = vi.fn<SignalDaemon>();
 
-const concurrentStart = async (root: string) => {
-  const spawnDaemon = vi.fn(() => Effect.succeed(startCollectingStartupFailure(launchedChild())));
-  const result = await Effect.runPromise(
-    startRecordedDaemon({
-      readUnlockPassphrase: unlocked,
-      platform: 'linux',
-      env: enrolledEnv(root),
-      host: linuxHost(),
-      dependencies: { spawnDaemon, waitForReady: () => Effect.succeed(false) },
-    }),
+      expect(await stop(installed, { signal })).toEqual({ kind: 'not-running' });
+      expect(signal).not.toHaveBeenCalled();
+      expect(recordText(installed)).toBe(written);
+    },
   );
-  return { result, spawned: spawnDaemon.mock.calls.length };
-};
 
-const startLockAfterStop = async (stateDirectory: string): Promise<'free' | 'held'> => {
-  const attempt = await attemptComposedDaemonStartLock(stateDirectory);
-  if (attempt.kind === 'busy') return 'held';
-  if (attempt.kind !== 'held') throw new Error(attempt.detail);
-  await attempt.lock.release();
-  return 'free';
-};
+  it.each(recordsOfNoDaemon)(
+    'reports an unnamed holder and sends no signal while another process holds the daemon lock and the run record %s',
+    async (_record, record) => {
+      const installed = withState();
+      const written = writeRunRecord(installed.stateDirectory, record());
+      const holder = await holdDaemonLock(installed.stateDirectory);
+      const signal = vi.fn<SignalDaemon>();
 
-const observeStop = async <A>(input: {
-  readonly root: string;
-  readonly child: ChildProcess;
-  readonly resultDueAfterSigkillMs: number;
-  readonly launch: () => Promise<A>;
-}) => {
-  const stateDirectory = join(input.root, 'state');
-  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-  let reported = false;
-  const pending = input.launch().finally(() => {
-    reported = true;
-  });
-  const untilTimerPendingAfter = async (signal: NodeJS.Signals): Promise<void> => {
-    const deadline = Date.now() + 2_000;
-    while (!(sentSignals(input.child).includes(signal) && vi.getTimerCount() > 0)) {
-      if (reported || Date.now() > deadline) {
-        throw new Error(`no timer was pending after ${signal} before the launch reported`);
-      }
-      await new Promise((resolve) => {
-        setImmediate(resolve);
+      expect(await stop(installed, { signal, waitMilliseconds: 60 })).toEqual({
+        kind: 'occupied',
+        occupied: {
+          kind: 'lock-held',
+          path: path.join(installed.stateDirectory, 'occupancy.sqlite'),
+        },
+        signalled: false,
       });
-    }
-  };
-  await untilTimerPendingAfter('SIGTERM');
-  await vi.advanceTimersByTimeAsync(10_000);
-  await untilTimerPendingAfter('SIGKILL');
-  await vi.advanceTimersByTimeAsync(input.resultDueAfterSigkillMs - 1);
-  const concurrentStartDuringStop = await concurrentStart(input.root);
-  const recordDuringStop = readDaemonRunRecord(stateDirectory);
-  const reportedDuringStop = reported;
-  await vi.advanceTimersByTimeAsync(1);
-  const result = await pending;
-  return {
-    concurrentStartDuringStop,
-    recordDuringStop,
-    reportedDuringStop,
-    signals: sentSignals(input.child),
-    result,
-    recordAfterStop: readDaemonRunRecord(stateDirectory),
-    startLockAfterStop: await startLockAfterStop(stateDirectory),
-  };
-};
-
-afterEach(async () => {
-  vi.useRealTimers();
-  await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
-});
-
-const realChildren: ChildProcess[] = [];
-
-afterEach(async () => {
-  await Promise.all(
-    realChildren.splice(0).map(async (child) => {
-      if (child.exitCode !== null || child.signalCode !== null) return;
-      const exited = once(child, 'exit');
-      child.kill('SIGKILL');
-      await exited;
-    }),
+      expect(signal).not.toHaveBeenCalled();
+      expect(holder.runs()).toBe(true);
+      expect(recordText(installed)).toBe(written);
+    },
+    15_000,
   );
-});
 
-const daemonLikeChild = async (input: {
-  readonly onSigterm: 'ignore' | 'exit';
-  readonly admission?: 'malformed';
-}): Promise<{ readonly child: ChildProcess; readonly sigtermReceived: Promise<void> }> => {
-  const script = [
-    "process.on('SIGTERM', () => {",
-    "  process.stdout.write('sigterm\\n');",
-    input.onSigterm === 'exit' ? '  setTimeout(() => process.exit(0), 50);' : '',
-    '});',
-    input.admission === 'malformed'
-      ? "const admission = new (require('node:net').Socket)({ fd: 3, readable: true, writable: true }); admission.once('data', () => admission.write('not-json\\n'));"
-      : '',
-    "process.stdout.write('ready\\n');",
-    'setInterval(() => undefined, 1000);',
-  ].join('\n');
-  const child = spawn(process.execPath, ['-e', script], {
-    stdio:
-      input.admission === undefined
-        ? ['ignore', 'pipe', 'ignore']
-        : ['ignore', 'pipe', 'ignore', 'pipe'],
+  it.each([
+    { boot: 'can be read', host: defaultHostFacts },
+    {
+      boot: 'cannot be read',
+      host: { ...defaultHostFacts, bootIdentity: () => ({ kind: 'unknown' as const }) },
+    },
+  ])(
+    'sends one SIGTERM to the daemon that holds the lock and records that it stopped when the boot ID of the host $boot',
+    async ({ host }) => {
+      const installed = withState();
+      const daemon = await runningDaemon(installed);
+      const pid = pidOf(daemon);
+      const before = recorded(installed);
+      const signal = vi.fn<SignalDaemon>(signalProcess);
+
+      expect(await stop(installed, { host, signal })).toEqual({ kind: 'stopped', pid });
+      expect(signal).toHaveBeenCalledExactlyOnceWith(
+        { pid, startTime: matching.stringMatching(/^\d+$/u) },
+        'SIGTERM',
+      );
+      await until(() => !runs(daemon));
+      expect(daemon.signalCode).toBe('SIGTERM');
+      expect(before).toEqual(startedBy(daemon));
+      expect(recorded(installed)).toEqual({ ...(before as object), end: { kind: 'stopped' } });
+      expect(existsSync(installed.startLockPath)).toBe(false);
+    },
+  );
+
+  it.each([{ kind: 'stopped' }, { kind: 'failed_to_start', reason: 'untyped' }] as const)(
+    'stops a daemon that still runs although its run record says that it ended as $kind, and keeps that record',
+    async (end) => {
+      const installed = withState();
+      const pid = pidOf(await runningDaemon(installed));
+      const written = `${JSON.stringify({ ...(recorded(installed) as object), end })}\n`;
+      writeFileSync(installed.recordPath, written);
+
+      expect(await stop(installed)).toEqual({ kind: 'stopped', pid });
+      expect(recordText(installed)).toBe(written);
+    },
+  );
+
+  it('reports stopped once the lock is free, although the process table still lists the daemon', async () => {
+    const installed = withState();
+    const pid = pidOf(await runningDaemon(installed));
+    const startTimeTicks = readProcessStartTime(pid);
+
+    expect(
+      await stop(installed, {
+        host: { ...defaultHostFacts, processStartTime: () => startTimeTicks },
+      }),
+    ).toEqual({ kind: 'stopped', pid });
+    expect(recorded(installed)).toMatchObject({ pid, end: { kind: 'stopped' } });
   });
-  realChildren.push(child);
-  let output = '';
-  const stdout = new EventEmitter();
-  child.stdout?.on('data', (chunk: Buffer) => {
-    output += chunk.toString('utf8');
-    stdout.emit('data');
-  });
-  const printed = (line: string): Promise<void> =>
-    new Promise((resolve, reject) => {
-      const detach = (): void => {
-        stdout.off('data', check);
-        child.off('exit', onExit);
-      };
-      const check = (): void => {
-        if (!output.split('\n').includes(line)) return;
-        detach();
-        resolve();
-      };
-      const onExit = (): void => {
-        detach();
-        reject(new Error(`child exited before printing ${line}`));
-      };
-      stdout.on('data', check);
-      child.once('exit', onExit);
-      check();
-    });
-  const sigtermReceived = printed('sigterm');
-  sigtermReceived.catch(() => undefined);
-  await printed('ready');
-  return { child, sigtermReceived };
-};
 
-const servers: Server[] = [];
+  it.each([
+    {
+      table: 'lists it',
+      listed: (startTime: string | undefined) => startTime,
+      result: (pid: number) => ({ kind: 'exit-timeout', pid }),
+    },
+    {
+      table: 'cannot be read',
+      listed: () => {
+        throw new Error('EACCES: permission denied');
+      },
+      result: (pid: number) => ({ kind: 'exit-timeout', pid }),
+    },
+    {
+      table: 'no longer lists it',
+      listed: () => undefined,
+      result: () => ({
+        kind: 'occupied',
+        occupied: { kind: 'lock-held', path: matching.stringMatching(/occupancy\.sqlite$/u) },
+        signalled: true,
+      }),
+    },
+  ])(
+    'claims no exit and records no stop while the daemon that it signalled keeps the lock and the process table $table',
+    async ({ listed, result }) => {
+      const installed = withState();
+      const daemon = await runningDaemon(installed, { exits: 'on-sigkill' });
+      const pid = pidOf(daemon);
+      const before = recordText(installed);
+      const signal = vi.fn<SignalDaemon>(signalProcess);
+      const processStartTime = (asked: number): string | undefined => {
+        const startTime = readProcessStartTime(asked);
+        return signal.mock.calls.length === 0 ? startTime : listed(startTime);
+      };
 
-afterEach(async () => {
-  await Promise.all(
-    servers.splice(0).map(
-      (server) =>
-        new Promise((resolve) => {
-          server.close(resolve);
+      expect(
+        await stop(installed, {
+          host: { ...defaultHostFacts, processStartTime },
+          signal,
+          waitMilliseconds: 60,
         }),
-    ),
+      ).toEqual(result(pid));
+      expect(signal).toHaveBeenCalledTimes(1);
+      expect(runs(daemon)).toBe(true);
+      expect(recordText(installed)).toBe(before);
+    },
+    15_000,
+  );
+
+  it('keeps the run record that another daemon wrote while stop waited for the recorded one to exit', async () => {
+    const installed = withState();
+    const pid = pidOf(await runningDaemon(installed));
+    let replacement = '';
+    const signal: SignalDaemon = (target, name) => {
+      replacement = writeRunRecord(installed.stateDirectory, startedRecordOf(bystander()));
+      return signalProcess(target, name);
+    };
+
+    expect(await stop(installed, { signal })).toEqual({ kind: 'stopped', pid });
+    expect(recordText(installed)).toBe(replacement);
+  });
+
+  it('reports stopped with a warning and frees the start lock when the stop cannot be recorded', async () => {
+    const installed = withState();
+    const daemon = await runningDaemon(installed);
+    const before = recordText(installed);
+    fullDisk.refusesRunRecord = true;
+
+    expect(await stop(installed)).toEqual({
+      kind: 'stopped',
+      pid: pidOf(daemon),
+      historyDetail: 'the daemon run history could not be updated (ENOSPC)',
+    });
+    await until(() => !runs(daemon));
+    expect(recordText(installed)).toBe(before);
+    expect(existsSync(installed.startLockPath)).toBe(false);
+  });
+
+  it.each(startLockFaults)(
+    'sends no signal to a running daemon when the start lock $lock',
+    async ({ take, stopped }) => {
+      const installed = withState();
+      await runningDaemon(installed);
+      const before = recordText(installed);
+      await take(installed);
+      const signal = vi.fn<SignalDaemon>();
+
+      expect(await stop(installed, { signal })).toEqual(stopped);
+      expect(signal).not.toHaveBeenCalled();
+      expect(recordText(installed)).toBe(before);
+    },
   );
 });
 
-const admissionChannel = async (
-  root: string,
-  onRequest: (peer: Socket, client: Socket) => void,
-): Promise<Socket> => {
-  const socketPath = join(root, 'admission.sock');
-  const client = new Socket();
-  const server = createServer((peer) => {
-    peer.on('error', () => undefined);
-    peer.once('data', () => onRequest(peer, client));
-  });
-  servers.push(server);
-  await new Promise<void>((resolve) => {
-    server.listen(socketPath, resolve);
-  });
-  client.on('error', () => undefined);
-  await new Promise<void>((resolve) => {
-    client.connect(socketPath, resolve);
-  });
-  return client;
-};
+describe('starting the daemon', () => {
+  it('refuses to start before setup without reading the unlock passphrase, spawning, or writing a run record', async () => {
+    const installed = installation();
+    const daemon = standInDaemon();
+    const unlock = passphraseRead();
 
-const admissionDescriptor = (root: string, answer: string | undefined): Promise<Socket> =>
-  admissionChannel(root, (peer) => {
-    if (answer !== undefined) peer.write(`${answer}\n`);
+    expect(
+      await start(installed, daemon.spawnDaemon, { readUnlockPassphrase: unlock.effect }),
+    ).toEqual({
+      kind: 'not-set-up',
+      reason: 'no_enrollment_receipt',
+      recordPath: path.join(installed.configDirectory, 'enrollment-receipt.json'),
+    });
+    expect(unlock.read).not.toHaveBeenCalled();
+    expect(daemon.children).toEqual([]);
+    expect(recordText(installed)).toBeUndefined();
   });
 
-const blockRunRecord = (stateDirectory: string): void => {
-  rmSync(join(stateDirectory, 'daemon-process.json'), { force: true });
-  mkdirSync(join(stateDirectory, 'daemon-process.json', 'occupied'), { recursive: true });
-};
+  it('hands the daemon the unlock passphrase, wipes its own copy, and leaves the run record to the daemon', async () => {
+    const installed = enrolled();
+    writeRunRecord(installed.stateDirectory, {
+      version: 'daemon-process.v1',
+      boot: { kind: 'known', id: thisBoot },
+      startedAt: '2026-09-26T12:00:00.000Z',
+      end: { kind: 'failed_to_start', reason: 'untyped' },
+    });
+    const daemon = standInDaemon();
+    const unlock = passphraseRead();
 
-const spawningOntoBlockedRecord = (root: string, child: ChildProcess) => () =>
-  Effect.sync(() => {
-    blockRunRecord(join(root, 'state'));
-    return startCollectingStartupFailure(child);
+    const result = await start(installed, daemon.spawnDaemon, {
+      readUnlockPassphrase: unlock.effect,
+    });
+
+    const child = onlyChildOf(daemon);
+    expect(result).toEqual({ kind: 'started', pid: pidOf(child) });
+    expect(runs(child)).toBe(true);
+    expect(daemon.passphrases).toEqual([passphrase]);
+    expect(unlock.bytes.every((byte) => byte === 0)).toBe(true);
+    expect(recorded(installed)).toEqual(startedBy(child));
   });
 
-const setupChild = (descriptor: Socket): ChildProcess =>
-  Object.assign(launchedChild(), { stdio: [null, null, null, descriptor] });
+  it('reports a daemon that could not write its run record as started and writes none for it', async () => {
+    const installed = enrolled();
+    const daemon = standInDaemon({ recordsItself: false });
 
-const startupFailureSlot = 5;
+    const result = await start(installed, daemon.spawnDaemon);
 
-const exitingDaemon = (handoff: Buffer | undefined): SpawnedDaemon => {
-  const script = [
-    "const { writeSync } = require('node:fs');",
-    handoff === undefined
-      ? ''
-      : `writeSync(${String(startupFailureSlot)}, Buffer.from(${JSON.stringify(handoff.toString('base64'))}, 'base64'));`,
-    'setTimeout(() => process.exit(1), 100);',
-  ].join('\n');
-  const child = spawn(process.execPath, ['-e', script], {
-    stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe', 'pipe'],
+    expect(result).toEqual({ kind: 'started', pid: pidOf(onlyChildOf(daemon)) });
+    expect(recordText(installed)).toBeUndefined();
   });
-  realChildren.push(child);
-  return startCollectingStartupFailure(child);
-};
 
-const anyProcessHost = (): HostFacts => linuxHost({ processStartTime: () => '100' });
+  it.each([matchingRecord, ...recordsOfNoDaemon])(
+    'starts a daemon while the daemon lock is free and the run record %s',
+    async (_record, record) => {
+      const installed = enrolled();
+      writeRunRecord(installed.stateDirectory, record());
+      const daemon = standInDaemon();
 
-const answeringSetupChild = async (handedOff: DaemonStartupFailureReason) => {
-  const root = await mkdtemp(join(tmpdir(), 'stendar-setup-exit-after-admission-'));
-  roots.push(root);
-  const stdio: unknown[] = [];
-  const child = Object.assign(launchedChild(), { stdio });
-  stdio[3] = await admissionDescriptor(
-    root,
-    JSON.stringify({
-      version: 'enrollment-admission.v1',
-      kind: 'admitted',
-      attemptId: 'attempt-1',
-    }),
+      const result = await start(installed, daemon.spawnDaemon);
+
+      const child = onlyChildOf(daemon);
+      expect(result).toEqual({ kind: 'started', pid: pidOf(child) });
+      expect(recorded(installed)).toEqual(startedBy(child));
+    },
   );
-  const handoff = new PassThrough();
-  child.once('exit', () => {
-    handoff.end(daemonStartupFailureFrame(handedOff));
-  });
-  stdio[startupFailureSlot] = handoff;
-  return { root, child };
-};
 
-const listenOn = async (socketPath: string): Promise<void> => {
-  await mkdir(dirname(socketPath), { recursive: true });
-  const server = createServer((socket) => {
-    socket.destroy();
+  it.each([
+    { boot: 'this boot', rewrite: (record: object) => record },
+    {
+      boot: 'an unknown boot',
+      rewrite: (record: object) => ({ ...record, boot: { kind: 'unknown' } }),
+    },
+  ])(
+    'reports a daemon recorded under $boot as already running without a passphrase, a spawn or a new record',
+    async ({ rewrite }) => {
+      const installed = enrolled();
+      const pid = pidOf(await runningDaemon(installed));
+      const written = `${JSON.stringify(rewrite(recorded(installed) as object))}\n`;
+      writeFileSync(installed.recordPath, written);
+      const second = standInDaemon();
+      const unlock = passphraseRead();
+
+      expect(
+        await start(installed, second.spawnDaemon, { readUnlockPassphrase: unlock.effect }),
+      ).toEqual({ kind: 'already-running', pid });
+      expect(unlock.read).not.toHaveBeenCalled();
+      expect(second.children).toEqual([]);
+      expect(recordText(installed)).toBe(written);
+    },
+  );
+
+  it('removes the marker that a killed locked daemon left before it spawns an unlocked one', async () => {
+    const installed = enrolled();
+    writeFileSync(installed.lockMarker, '', { mode: 0o600 });
+    const { spawnDaemon } = standInDaemon();
+    const markerAtSpawn: boolean[] = [];
+
+    await start(installed, (input) => {
+      markerAtSpawn.push(existsSync(installed.lockMarker));
+      return spawnDaemon(input);
+    });
+
+    expect(markerAtSpawn).toEqual([false]);
   });
-  servers.push(server);
-  await new Promise<void>((resolve) => {
-    server.listen(socketPath, resolve);
+
+  it('reports a refused unlock passphrase without spawning or recording a daemon', async () => {
+    const installed = enrolled();
+    const daemon = standInDaemon();
+
+    expect(
+      await start(installed, daemon.spawnDaemon, {
+        readUnlockPassphrase: Effect.succeed(refusedWithoutAPrompt('refused unlock')),
+      }),
+    ).toEqual({ kind: 'rejected', message: 'refused unlock' });
+    expect(daemon.children).toEqual([]);
+    expect(recordText(installed)).toBeUndefined();
   });
-};
+
+  it.each([
+    {
+      holder: 'a process that no run record names',
+      take: async ({ stateDirectory }: Installation) => (await holdDaemonLock(stateDirectory)).pid,
+      result: () => ({
+        kind: 'occupied',
+        occupied: { kind: 'lock-held', path: matching.stringMatching(/occupancy\.sqlite$/u) },
+      }),
+    },
+    {
+      holder: 'another daemon',
+      take: async (installed: Installation) => pidOf(await runningDaemon(installed)),
+      result: (pid: number) => ({ kind: 'already-running', pid }),
+    },
+  ])(
+    'starts nothing and wipes the passphrase when $holder takes the daemon lock during the prompt',
+    async ({ take, result }) => {
+      const installed = enrolled();
+      const daemon = standInDaemon();
+      let taker = 0;
+      let atPrompt: string | undefined;
+      const prompt = promptDuring(async () => {
+        taker = await take(installed);
+        atPrompt = recordText(installed);
+      });
+
+      expect(
+        await start(installed, daemon.spawnDaemon, { readUnlockPassphrase: prompt.effect }),
+      ).toEqual(result(taker));
+      expect(daemon.children).toEqual([]);
+      expect(prompt.bytes.every((byte) => byte === 0)).toBe(true);
+      expect(recordText(installed)).toBe(atPrompt);
+    },
+  );
+
+  it.each(startLockFaults)(
+    'spawns and records nothing when the start lock $lock',
+    async ({ take, started }) => {
+      const installed = enrolled();
+      await take(installed);
+      const daemon = standInDaemon();
+
+      expect(await start(installed, daemon.spawnDaemon)).toEqual(started);
+      expect(daemon.children).toEqual([]);
+      expect(recordText(installed)).toBeUndefined();
+    },
+  );
+
+  it('spawns and records nothing and names the socket when a program already answers there', async () => {
+    const installed = enrolled();
+    const listener = await listenOnSocket(installed.socketPath, 'closes');
+    onTestFinished(listener.close);
+    const daemon = standInDaemon();
+
+    expect(await start(installed, daemon.spawnDaemon)).toEqual({
+      kind: 'occupied',
+      occupied: { kind: 'socket-answers', path: installed.socketPath },
+    });
+    expect(daemon.children).toEqual([]);
+    expect(recordText(installed)).toBeUndefined();
+  });
+
+  it('records release_files_missing and names the missing file when the running release is incomplete', async () => {
+    const installed = enrolled();
+    const unlock = passphraseRead();
+    const spawnDaemon = spawnEnrollmentDaemonAs(undefined, () =>
+      internalProgramLaunchIn(
+        {
+          kind: 'release',
+          program: '/opt/stendar/bin/stendar',
+          shipped: { kind: 'not-a-release', detail: '/opt/stendar/README.md is missing' },
+        },
+        'daemon',
+      ),
+    );
+
+    expect(await start(installed, spawnDaemon, { readUnlockPassphrase: unlock.effect })).toEqual({
+      kind: 'start-failed',
+      reason: 'release_files_missing',
+      detail: matching.stringContaining('/opt/stendar/README.md is missing'),
+    });
+    expect(recorded(installed)).toEqual(failedToStart('release_files_missing'));
+    expect(unlock.bytes.every((byte) => byte === 0)).toBe(true);
+  });
+
+  it.each(daemonStartupFailureReasons)(
+    'reports and records the reason %s that the daemon hands over before it exits',
+    async (reason) => {
+      const installed = enrolled();
+      const daemon = standInDaemon({ says: reason, exits: 'after-saying' });
+
+      expect(await start(installed, daemon.spawnDaemon)).toEqual({ kind: 'start-failed', reason });
+      expect(recorded(installed)).toEqual(failedToStart(reason));
+    },
+  );
+
+  it.each([
+    { said: 'nothing', says: undefined },
+    {
+      said: 'a message beside the reason',
+      says: Buffer.from(
+        `${JSON.stringify({ version: 'daemon-startup-failure.v1', reason: 'unlock_passphrase_rejected', message: 'secret path' })}\n`,
+      ),
+    },
+    {
+      said: 'more than the size limit',
+      says: Buffer.concat([
+        Buffer.alloc(daemonStartupFailureByteLimit * 64, 0x20),
+        daemonStartupFailureFrame('unlock_passphrase_rejected'),
+      ]),
+    },
+  ])('reports and records an exit as untyped when the daemon said $said', async ({ says }) => {
+    const installed = enrolled();
+    const daemon = standInDaemon({ says, exits: 'after-saying' });
+
+    expect(await start(installed, daemon.spawnDaemon)).toEqual({
+      kind: 'start-failed',
+      reason: 'untyped',
+    });
+    expect(recorded(installed)).toEqual(failedToStart('untyped'));
+  });
+
+  it('gives the daemon program the passphrase and still reads the reason of one that has already exited', async () => {
+    const installed = enrolled();
+    const handed = path.join(installed.root, 'handed');
+    const program = `
+const fs = require('node:fs');
+fs.writeFileSync(process.argv[1], fs.readFileSync(4));
+fs.writeSync(5, Buffer.from(process.argv[2], 'base64'));
+process.exitCode = 1;
+`;
+    const spawnDaemon = spawnEnrollmentDaemonAs(undefined, () => ({
+      command: process.execPath,
+      args: [
+        '-e',
+        program,
+        handed,
+        daemonStartupFailureFrame('lineage_mismatch').toString('base64'),
+      ],
+    }));
+    const exitedBeforeItIsRead: SpawnDaemon = (input) =>
+      spawnDaemon(input).pipe(
+        Effect.tap(({ child }) =>
+          Effect.promise(async () => {
+            if (runs(child)) await once(child, 'exit');
+            await delay(20);
+          }),
+        ),
+      );
+
+    expect(await start(installed, exitedBeforeItIsRead)).toEqual({
+      kind: 'start-failed',
+      reason: 'lineage_mismatch',
+    });
+    expect(readFileSync(handed, 'utf8')).toBe(passphrase);
+    expect(recorded(installed)).toEqual(failedToStart('lineage_mismatch'));
+  });
+
+  it('keeps the reason of a failed start and adds a warning when the failure cannot be recorded', async () => {
+    const installed = enrolled();
+    blockRunRecord(installed);
+    const daemon = standInDaemon({
+      recordsItself: false,
+      says: 'lineage_mismatch',
+      exits: 'after-saying',
+    });
+
+    expect(await start(installed, daemon.spawnDaemon)).toEqual({
+      kind: 'start-failed',
+      reason: 'lineage_mismatch',
+      historyDetail: 'the daemon run history could not be updated (EISDIR)',
+    });
+  });
+
+  it('records a failed start under an unknown boot when the boot ID of the host cannot be read', async () => {
+    const installed = enrolled();
+    const daemon = standInDaemon({ says: 'lineage_mismatch', exits: 'after-saying' });
+
+    await start(installed, daemon.spawnDaemon, {
+      host: { ...defaultHostFacts, bootIdentity: () => ({ kind: 'unknown' }) },
+    });
+
+    expect(recorded(installed)).toMatchObject({
+      boot: { kind: 'unknown' },
+      end: { kind: 'failed_to_start', reason: 'lineage_mismatch' },
+    });
+  });
+
+  it('ends a daemon that says nothing for ninety seconds with one SIGTERM and records readiness_timeout', async () => {
+    const installed = enrolled();
+    const daemon = standInDaemon({ says: undefined });
+    withFakeTimeouts();
+    const pending = start(installed, daemon.spawnDaemon);
+    const { child, sent } = await waitingLaunch(installed, daemon);
+
+    await vi.advanceTimersByTimeAsync(readinessMilliseconds - 1);
+    const sentBeforeTheLimit = sent();
+    await vi.advanceTimersByTimeAsync(1);
+
+    expect(await pending).toEqual({ kind: 'start-failed', reason: 'readiness_timeout' });
+    expect(sentBeforeTheLimit).toEqual([]);
+    expect(sent()).toEqual(['SIGTERM']);
+    expect(child.signalCode).toBe('SIGTERM');
+    expect(recorded(installed)).toEqual(failedToStart('readiness_timeout'));
+  });
+
+  it('records no failed start while the daemon that it could not end keeps the daemon lock', async () => {
+    const installed = enrolled();
+    const daemon = standInDaemon({ says: undefined, exits: 'on-sigkill' });
+    withFakeTimeouts();
+    const pending = start(installed, daemon.spawnDaemon);
+    const { child, kill, sent } = await waitingLaunch(installed, daemon);
+    onTestFinished(() => kill.mockRestore());
+    kill.mockReturnValue(true);
+
+    await vi.advanceTimersByTimeAsync(readinessMilliseconds);
+    await until(() => sent().length === 1);
+    await vi.advanceTimersByTimeAsync(exitWaitMilliseconds);
+    await until(() => sent().length === 2);
+    await vi.advanceTimersByTimeAsync(exitWaitMilliseconds);
+
+    expect(await pending).toEqual({ kind: 'start-failed', reason: 'readiness_timeout' });
+    expect(sent()).toEqual(['SIGTERM', 'SIGKILL']);
+    expect(runs(child)).toBe(true);
+    expect(recorded(installed)).toEqual(startedBy(child));
+    expect(existsSync(installed.startLockPath)).toBe(false);
+  });
+
+  const ext4Root = '/dev/sdc / ext4 rw,relatime 0 0\n';
+  const windowsDrive = (mountPoint: string): string =>
+    `C:\\134 ${mountPoint} 9p rw,noatime,aname=drvfs;path=C:\\134;uid=1000;gid=1000 0 0\n`;
+  const wslHost = (mountTable: () => string): HostFacts => ({
+    ...defaultHostFacts,
+    kernelRelease: () => '5.15.167.4-microsoft-standard-WSL2',
+    mountTable,
+  });
+
+  it.each([
+    {
+      mounts: 'has a Windows drive elsewhere',
+      table: () => `${ext4Root}${windowsDrive('/mnt/c')}`,
+    },
+    {
+      mounts: 'cannot be read',
+      table: () => {
+        throw new Error('EACCES');
+      },
+    },
+  ])('starts the daemon under WSL when the mount table $mounts', async ({ table }) => {
+    const installed = enrolled();
+    const daemon = standInDaemon();
+
+    expect(await start(installed, daemon.spawnDaemon, { host: wslHost(table) })).toEqual({
+      kind: 'started',
+      pid: pidOf(onlyChildOf(daemon)),
+    });
+  });
+
+  it('refuses a state directory on a Windows drive mount without spawning, locking, or recording a daemon', async () => {
+    const installed = installation();
+    const daemon = standInDaemon();
+
+    expect(
+      await start(
+        { ...installed, env: { ...installed.env, HOME: path.join(installed.root, 'home') } },
+        daemon.spawnDaemon,
+        { host: wslHost(() => `${ext4Root}${windowsDrive(installed.stateDirectory)}`) },
+      ),
+    ).toEqual({
+      kind: 'refused',
+      reason: 'directory_refused',
+      refusal: {
+        kind: 'windows-mounted-directory',
+        directory: 'state',
+        path: installed.stateDirectory,
+        mountPoint: installed.stateDirectory,
+        fileSystem: '9p',
+      },
+    });
+    expect(daemon.children).toEqual([]);
+    expect(readdirSync(installed.root)).toEqual([]);
+  });
+});
+
+describe('a daemon that ignores SIGTERM', () => {
+  it.each([
+    {
+      command: 'a start that heard nothing',
+      behaviour: { says: undefined },
+      launch: start,
+      givesUpAfter: readinessMilliseconds,
+      result: { kind: 'start-failed', reason: 'readiness_timeout' },
+    },
+    {
+      command: 'a setup that read a malformed admission reply',
+      behaviour: { says: undefined, admission: 'not-json' },
+      launch: setUp,
+      givesUpAfter: 0,
+      result: matching.objectContaining({
+        spawned: true,
+        admission: { kind: 'unavailable', detail: 'malformed admission response' },
+      }),
+    },
+  ])(
+    'gets SIGKILL ten seconds later from $command, which holds the start lock and records nothing until then',
+    async ({ behaviour, launch, givesUpAfter, result }) => {
+      const installed = enrolled();
+      const daemon = standInDaemon({ ...behaviour, exits: 'on-sigkill' });
+      const signals: unknown[] = [];
+      withFakeTimeouts();
+      let reported = false;
+      const pending = launch(installed, (input) =>
+        daemon.spawnDaemon(input).pipe(
+          Effect.tap(({ child }) =>
+            Effect.sync(() => {
+              const kill = child.kill.bind(child);
+              vi.spyOn(child, 'kill').mockImplementation((signal) => {
+                signals.push(signal);
+                return kill(signal);
+              });
+            }),
+          ),
+        ),
+      ).finally(() => {
+        reported = true;
+      });
+      await until(() => recordText(installed) !== undefined && vi.getTimerCount() > 0);
+      await vi.advanceTimersByTimeAsync(givesUpAfter);
+      await until(() => signals.length === 1 && vi.getTimerCount() > 0);
+      await vi.advanceTimersByTimeAsync(exitWaitMilliseconds - 1);
+
+      const child = onlyChildOf(daemon);
+      const second = standInDaemon();
+      expect(await start(installed, second.spawnDaemon)).toEqual({
+        kind: 'start-failed',
+        reason: 'start_in_progress',
+      });
+      expect(second.children).toEqual([]);
+      expect(recorded(installed)).toEqual(startedBy(child));
+      expect({ reported, signals: [...signals] }).toEqual({
+        reported: false,
+        signals: ['SIGTERM'],
+      });
+
+      await vi.advanceTimersByTimeAsync(1);
+      expect(await pending).toEqual(result);
+      expect(signals).toEqual(['SIGTERM', 'SIGKILL']);
+      expect(child.signalCode).toBe('SIGKILL');
+      expect(recorded(installed)).toEqual(failedToStart('readiness_timeout'));
+      expect(existsSync(installed.startLockPath)).toBe(false);
+    },
+  );
+});
+
+describe('unlocking the daemon', () => {
+  it('refuses and signals nothing when a different daemon takes the installation during the prompt', async () => {
+    const installed = enrolled();
+    const locked = { says: 'locked', marker: installed.lockMarker } as const;
+    const first = await runningDaemon(installed, locked);
+    let second: ChildProcess | undefined;
+    const prompt = promptDuring(async () => {
+      await killed(first);
+      second = await runningDaemon(installed, locked);
+    });
+    const unlockedDaemon = standInDaemon();
+
+    const result = await Effect.runPromise(
+      unlockRecordedDaemon({
+        platform: 'linux',
+        env: installed.env,
+        readUnlockPassphrase: prompt.effect,
+        host: defaultHostFacts,
+        dependencies: {
+          spawnDaemon: unlockedDaemon.spawnDaemon,
+          spawnLockedDaemon: unlockedDaemon.spawnDaemon,
+        },
+      }),
+    );
+
+    expect(result).toMatchObject({
+      kind: 'occupied',
+      occupied: { kind: 'runs', run: { pid: pidOf(second) } },
+      lockedDaemonSignalled: false,
+    });
+    await delay(100);
+    expect(second === undefined ? false : runs(second)).toBe(true);
+    expect(unlockedDaemon.children).toEqual([]);
+    expect(recorded(installed)).toMatchObject({ pid: pidOf(second), end: { kind: 'started' } });
+    expect(prompt.bytes.every((byte) => byte === 0)).toBe(true);
+  });
+});
+
+describe("setup's daemon start", () => {
+  it.each([
+    {
+      answer: 'admits the enrollment',
+      reply: admitted,
+      admission: { kind: 'admitted', attemptId: 'attempt-1' },
+    },
+    {
+      answer: 'rejects the enrollment',
+      reply: rejected,
+      admission: { kind: 'rejected', reason: 'attempt-pending' },
+    },
+  ])(
+    'hands over the ready daemon that $answer while setup still holds the start lock, and leaves it running',
+    async ({ reply, admission: decided }) => {
+      const installed = withState();
+      const daemon = standInDaemon({ admission: reply });
+      const kept: unknown[] = [];
+
+      const prepared = await setUp(installed, daemon.spawnDaemon, {
+        onDaemonKept: (handed) => {
+          kept.push({
+            admission: handed.admission,
+            startLockHeld: existsSync(installed.startLockPath),
+          });
+        },
+      });
+
+      const child = onlyChildOf(daemon);
+      expect(prepared).toEqual({ spawned: true, admission: decided, child });
+      expect(kept).toEqual([{ admission: decided, startLockHeld: true }]);
+      expect(existsSync(installed.startLockPath)).toBe(false);
+      expect(runs(child)).toBe(true);
+      expect(recorded(installed)).toEqual(startedBy(child));
+    },
+  );
+
+  it('records encrypted-file custody before it spawns the daemon and hands the daemon the unlock passphrase', async () => {
+    const installed = withState();
+    const daemon = standInDaemon({ admission: admitted });
+    const unlock = passphraseRead();
+    const custodyAtSpawn: unknown[] = [];
+
+    await setUp(
+      installed,
+      (input) => {
+        custodyAtSpawn.push(JSON.parse(readFileSync(installed.custodyPath, 'utf8')));
+        return daemon.spawnDaemon(input);
+      },
+      { readUnlockPassphrase: unlock.effect },
+    );
+
+    expect(custodyAtSpawn).toEqual([{ version: 'custody.v1', mode: 'encrypted-file' }]);
+    expect(statSync(installed.custodyPath).mode & 0o777).toBe(0o600);
+    expect(daemon.passphrases).toEqual([passphrase]);
+    expect(unlock.bytes.every((byte) => byte === 0)).toBe(true);
+  });
+
+  it('creates a missing state directory readable only by its owner under a permissive umask', async () => {
+    const installed = installation();
+    const previousUmask = process.umask(0o022);
+    onTestFinished(() => {
+      process.umask(previousUmask);
+    });
+
+    const prepared = await setUp(installed, standInDaemon({ admission: admitted }).spawnDaemon);
+
+    expect(prepared.admission).toEqual({ kind: 'admitted', attemptId: 'attempt-1' });
+    expect(statSync(installed.stateDirectory).mode & 0o777).toBe(0o700);
+  });
+
+  it('reports a state directory that it cannot create with the error code and no path', async () => {
+    const installed = installation();
+    writeFileSync(path.join(installed.root, 'blocker'), '');
+    const daemon = standInDaemon();
+
+    expect(
+      await setUp(
+        {
+          env: {
+            ...installed.env,
+            STENDAR_LOCAL_RUNTIME_STATE_DIR: path.join(installed.root, 'blocker', 'state'),
+          },
+        },
+        daemon.spawnDaemon,
+      ),
+    ).toEqual({
+      spawned: false,
+      admission: {
+        kind: 'unavailable',
+        detail: 'setup could not create the daemon state directory (ENOTDIR)',
+      },
+      child: undefined,
+    });
+    expect(daemon.children).toEqual([]);
+    expect(readdirSync(installed.root)).toEqual(['blocker']);
+  });
+
+  const refusals: readonly {
+    readonly when: string;
+    readonly arrange?: (installed: Installation) => Promise<unknown>;
+    readonly atPrompt?: (installed: Installation) => Promise<unknown>;
+    readonly refuses?: boolean;
+    readonly admission: unknown;
+  }[] = [
+    {
+      when: 'a daemon already runs',
+      arrange: runningDaemon,
+      admission: { kind: 'daemon-running' },
+    },
+    {
+      when: 'a program answers on the daemon socket',
+      arrange: async ({ socketPath }) => {
+        onTestFinished((await listenOnSocket(socketPath, 'closes')).close);
+      },
+      admission: {
+        kind: 'unavailable',
+        detail: matching.stringMatching(
+          /^a program answers on the daemon socket \S+runtime\.sock, but nothing holds the daemon lock\. Find the program that listens there with `[^`]+` and stop it, then run setup again$/u,
+        ),
+      },
+    },
+    ...startLockFaults.map(({ lock, take, setUp: detail }) => ({
+      when: `the start lock ${lock}`,
+      arrange: take,
+      admission: { kind: 'unavailable', detail },
+    })),
+    {
+      when: 'a directory is in the place of the start lock',
+      arrange: async ({ startLockPath }) => mkdirSync(startLockPath),
+      admission: {
+        kind: 'unavailable',
+        detail: matching.stringMatching(
+          /^daemon start lock \S+composed-daemon-start\.lock could not be taken \(is a directory, not a regular file\)$/u,
+        ),
+      },
+    },
+    {
+      when: 'the unlock passphrase is refused',
+      refuses: true,
+      admission: { kind: 'unlock-refused', message: 'refused unlock' },
+    },
+    {
+      when: 'another process takes the daemon lock during the prompt',
+      atPrompt: ({ stateDirectory }) => holdDaemonLock(stateDirectory),
+      admission: {
+        kind: 'unavailable',
+        detail: matching.stringMatching(
+          /^a process holds the daemon lock \S+occupancy\.sqlite, and the daemon run record does not name it\. .+, then run setup again$/u,
+        ),
+      },
+    },
+    {
+      when: 'another daemon starts during the prompt',
+      atPrompt: runningDaemon,
+      admission: { kind: 'daemon-running' },
+    },
+  ];
+
+  it.each(refusals)(
+    'spawns nothing and records neither the release nor custody when $when',
+    async ({ arrange, atPrompt, refuses, admission: expected }) => {
+      const installed = withState();
+      await arrange?.(installed);
+      let before = recordText(installed);
+      const prompts = vi.fn(async () => {
+        await atPrompt?.(installed);
+        before = recordText(installed);
+      });
+      const prompt = promptDuring(prompts);
+      const daemon = standInDaemon();
+      const recordRelease = vi.fn(() => undefined);
+
+      expect(
+        await setUp(installed, daemon.spawnDaemon, {
+          recordRelease,
+          readUnlockPassphrase: refuses
+            ? Effect.succeed(refusedWithoutAPrompt('refused unlock'))
+            : prompt.effect,
+        }),
+      ).toEqual({ spawned: false, admission: expected, child: undefined });
+      expect(prompts).toHaveBeenCalledTimes(atPrompt === undefined ? 0 : 1);
+      expect(daemon.children).toEqual([]);
+      expect(recordRelease).not.toHaveBeenCalled();
+      expect(existsSync(installed.custodyPath)).toBe(false);
+      expect(recordText(installed)).toBe(before);
+    },
+  );
+
+  it('spawns no daemon and wipes the unlock passphrase when the custody record cannot be written', async () => {
+    const installed = withState();
+    mkdirSync(path.join(installed.custodyPath, 'occupied'), { recursive: true });
+    const daemon = standInDaemon();
+    const unlock = passphraseRead();
+
+    expect(
+      await setUp(installed, daemon.spawnDaemon, { readUnlockPassphrase: unlock.effect }),
+    ).toEqual({
+      spawned: false,
+      admission: { kind: 'unavailable', detail: 'setup could not record the custody mode' },
+      child: undefined,
+    });
+    expect(daemon.children).toEqual([]);
+    expect(unlock.bytes.every((byte) => byte === 0)).toBe(true);
+    expect(recordText(installed)).toBeUndefined();
+  });
+
+  it('records release_files_missing and wipes the unlock passphrase when the daemon program is missing', async () => {
+    const installed = withState();
+    const unlock = passphraseRead();
+    const spawnDaemon = spawnEnrollmentDaemonAs(undefined, () =>
+      internalProgramLaunchIn(
+        {
+          kind: 'release',
+          program: '/opt/stendar/bin/stendar',
+          shipped: { kind: 'not-a-release', detail: '/opt/stendar/README.md is missing' },
+        },
+        'daemon',
+      ),
+    );
+
+    expect(await setUp(installed, spawnDaemon, { readUnlockPassphrase: unlock.effect })).toEqual({
+      spawned: false,
+      admission: {
+        kind: 'unavailable',
+        detail: matching.stringContaining('/opt/stendar/README.md is missing'),
+      },
+      child: undefined,
+    });
+    expect(recorded(installed)).toEqual(failedToStart('release_files_missing'));
+    expect(unlock.bytes.every((byte) => byte === 0)).toBe(true);
+  });
+
+  const blockedMigration =
+    'The daemon exited before it became reachable: migration_blocked. This build cannot open the stored state. If a newer build last ran this state, install that build again. If a build from before the beta wrote it, start over with the steps under "Start over on the same version" on the Installation page. Otherwise keep the state directory as it is and send this report to support.';
+
+  it.each([
+    {
+      exit: 'exits without an answer or a reason',
+      behaviour: { says: undefined },
+      admission: { kind: 'unavailable', detail: 'daemon exited 1' },
+      reason: 'untyped',
+    },
+    {
+      exit: 'exits with the refused unlock passphrase',
+      behaviour: { says: 'unlock_passphrase_rejected' },
+      admission: { kind: 'unlock-refused', message: 'unlock passphrase rejected' },
+      reason: 'unlock_passphrase_rejected',
+    },
+    {
+      exit: 'answers admission and then exits because the migration is blocked',
+      behaviour: { says: 'migration_blocked', admission: admitted },
+      admission: { kind: 'unavailable', detail: blockedMigration },
+      reason: 'migration_blocked',
+    },
+    {
+      exit: 'answers admission and then exits because the socket is in use',
+      behaviour: { says: 'socket_in_use', admission: admitted },
+      admission: {
+        kind: 'unavailable',
+        detail:
+          'Another program holds the daemon socket. Run `stendar daemon status` for the next step.',
+      },
+      reason: 'socket_in_use',
+    },
+    {
+      exit: 'answers admission and then exits because the socket is not private',
+      behaviour: { says: 'socket_not_private', admission: admitted },
+      admission: {
+        kind: 'unavailable',
+        detail:
+          'Another user owns the daemon socket or its directory, or others can open it. Remove it, then start again.',
+      },
+      reason: 'socket_not_private',
+    },
+  ] as const)(
+    'reports and records why the daemon ended when it $exit',
+    async ({ behaviour, admission: expected, reason }) => {
+      const installed = withState();
+      const daemon = standInDaemon({ ...behaviour, exits: 'after-saying' });
+
+      const prepared = await setUp(installed, daemon.spawnDaemon);
+
+      expect(prepared.admission).toEqual(expected);
+      expect(recorded(installed)).toEqual(failedToStart(reason));
+    },
+  );
+
+  it('reports a refused unlock when the daemon has exited before setup reads its reason', async () => {
+    const installed = withState();
+    const daemon = standInDaemon({ says: 'unlock_passphrase_rejected', exits: 'after-saying' });
+
+    const prepared = await setUp(installed, afterItsExit(daemon));
+
+    expect(prepared.admission).toEqual({
+      kind: 'unlock-refused',
+      message: 'unlock passphrase rejected',
+    });
+    expect(recorded(installed)).toEqual(failedToStart('unlock_passphrase_rejected'));
+  });
+
+  it('keeps the reason of a failed start in its answer when the failure cannot be recorded', async () => {
+    const installed = withState();
+    blockRunRecord(installed);
+    const daemon = standInDaemon({
+      recordsItself: false,
+      says: 'socket_in_use',
+      exits: 'after-saying',
+      admission: admitted,
+    });
+
+    expect((await setUp(installed, daemon.spawnDaemon)).admission).toEqual({
+      kind: 'unavailable',
+      detail:
+        'Another program holds the daemon socket. Run `stendar daemon status` for the next step.',
+    });
+  });
+
+  const failingSocket = (child: ChildProcess): void => {
+    const socket = child.stdio[3];
+    if (!(socket instanceof Socket)) throw new Error('the daemon has no admission channel');
+    socket.once('resume', () => {
+      socket.destroy(new Error('read ECONNRESET'));
+    });
+  };
+
+  it.each([
+    { fault: 'closes without an answer', reply: '', detail: 'enrollment admission closed' },
+    {
+      fault: 'fails',
+      reply: undefined,
+      arrange: failingSocket,
+      detail: 'read ECONNRESET',
+    },
+    { fault: 'is malformed', reply: 'not-json', detail: 'malformed admission response' },
+    {
+      fault: 'names an empty human ID',
+      reply: admission({ kind: 'initialized', humanId: '' }),
+      detail: 'unexpected admission response',
+    },
+    {
+      fault: 'names a human ID over 128 characters',
+      reply: admission({ kind: 'initialized', humanId: 'h'.repeat(129) }),
+      detail: 'unexpected admission response',
+    },
+    {
+      fault: 'names a human ID with a control character',
+      reply: admission({ kind: 'initialized', humanId: 'human\u0007present' }),
+      detail: 'unexpected admission response',
+    },
+  ])(
+    'stops the live daemon with one SIGTERM and records readiness_timeout when the admission reply $fault',
+    async ({ reply, arrange, detail }) => {
+      const installed = withState();
+      const daemon = standInDaemon({ says: undefined, admission: reply });
+      const signals: (() => unknown)[] = [];
+
+      const prepared = await setUp(installed, (input) =>
+        daemon.spawnDaemon(input).pipe(
+          Effect.tap(({ child }) =>
+            Effect.sync(() => {
+              signals.push(signalsTo(child).sent);
+              arrange?.(child);
+            }),
+          ),
+        ),
+      );
+
+      const child = onlyChildOf(daemon);
+      expect(prepared).toEqual({
+        spawned: true,
+        admission: { kind: 'unavailable', detail },
+        child,
+      });
+      expect(signals.map((sent) => sent())).toEqual([['SIGTERM']]);
+      expect(child.signalCode).toBe('SIGTERM');
+      expect(recorded(installed)).toEqual(failedToStart('readiness_timeout'));
+    },
+    15_000,
+  );
+
+  it.each([
+    {
+      silence: 'never answers admission',
+      reply: undefined,
+      waits: enrollmentAdmissionResponseTimeoutMilliseconds,
+      detail: 'enrollment admission timed out',
+    },
+    {
+      silence: 'admits the enrollment and never becomes ready',
+      reply: admitted,
+      waits: readinessMilliseconds,
+      detail: 'daemon did not become ready',
+    },
+    {
+      silence: 'rejects the enrollment and never becomes ready',
+      reply: rejected,
+      waits: readinessMilliseconds,
+      detail: 'daemon did not become ready',
+    },
+  ])(
+    'stops the daemon and records readiness_timeout when it $silence',
+    async ({ reply, waits, detail }) => {
+      const installed = withState();
+      const daemon = standInDaemon({ says: undefined, admission: reply });
+      let answered = reply === undefined;
+      withFakeTimeouts();
+      const pending = setUp(installed, (input) =>
+        daemon.spawnDaemon(input).pipe(
+          Effect.tap(({ child }) =>
+            Effect.sync(() => {
+              child.stdio[3]?.once('close', () => {
+                answered = true;
+              });
+            }),
+          ),
+        ),
+      );
+      await until(() => answered && recordText(installed) !== undefined && vi.getTimerCount() > 0);
+      const child = onlyChildOf(daemon);
+      const { sent } = signalsTo(child);
+
+      await vi.advanceTimersByTimeAsync(waits);
+
+      expect((await pending).admission).toEqual({ kind: 'unavailable', detail });
+      expect(sent()).toEqual(['SIGTERM']);
+      expect(recorded(installed)).toEqual(failedToStart('readiness_timeout'));
+    },
+  );
+});
+
+describe('a platform that cannot verify process ownership', () => {
+  const detail = 'Detached daemon lifecycle requires Linux/WSL for process ownership verification.';
+
+  it.each(['darwin', 'win32'] as const)(
+    'gets no detached daemon from start or setup on %s',
+    async (platform) => {
+      const daemon = standInDaemon();
+      const base = {
+        readUnlockPassphrase: passphraseRead().effect,
+        platform,
+        env: {},
+        dependencies: { spawnDaemon: daemon.spawnDaemon },
+      };
+
+      expect(await Effect.runPromise(startRecordedDaemon(base))).toEqual({
+        kind: 'unavailable',
+        detail,
+      });
+      expect(
+        await Effect.runPromise(
+          prepareDaemonAdmission({
+            ...base,
+            recordRelease: () => undefined,
+            publicKey: new Uint8Array(32),
+          }),
+        ),
+      ).toEqual({
+        spawned: false,
+        admission: { kind: 'unavailable', detail },
+        child: undefined,
+      });
+      expect(daemon.children).toEqual([]);
+    },
+  );
+});
 
 const missingNodeHarness = fileURLToPath(new URL('./missing-node-harness.ts', import.meta.url));
 const daemonDirectory = fileURLToPath(new URL('../../../apps/local-runtime/', import.meta.url));
 
 const runCliWithoutNodeExecutable = async (argv: readonly string[], stdin: string) => {
-  const unlocking = [...argv, '--unlock-secret-fd', '3', '--automation'];
-  const root = await mkdtemp(join(tmpdir(), 'stendar-curated-missing-node-'));
-  roots.push(root);
-  const state = join(root, 'state');
-  await Promise.all(
-    ['config', 'state', 'home', 'tmp'].map((name) => mkdir(join(root, name), { mode: 0o700 })),
-  );
-  if (argv[0] === 'daemon') enrolledEnv(root);
+  const { root, stateDirectory, env } = enrolled();
+  for (const name of ['home', 'tmp']) mkdirSync(path.join(root, name), { mode: 0o700 });
+  if (argv[0] === 'setup') rmSync(env.STENDAR_LOCAL_RUNTIME_CONFIG_DIR, { recursive: true });
   const cli = spawn(process.execPath, ['--import', 'tsx', missingNodeHarness], {
     cwd: daemonDirectory,
     env: {
+      ...env,
       PATH: process.env.PATH,
-      HOME: join(root, 'home'),
-      TMPDIR: join(root, 'tmp'),
-      STENDAR_LOCAL_RUNTIME_CONFIG_DIR: join(root, 'config'),
-      STENDAR_LOCAL_RUNTIME_STATE_DIR: state,
-      STENDAR_LOCAL_RUNTIME_SECRET_STORE_FILE: join(state, 'protected-secrets.enc.json'),
-      STENDAR_INTEGRATION_ARGV: JSON.stringify(unlocking),
+      HOME: path.join(root, 'home'),
+      TMPDIR: path.join(root, 'tmp'),
+      STENDAR_LOCAL_RUNTIME_SECRET_STORE_FILE: path.join(
+        stateDirectory,
+        'protected-secrets.enc.json',
+      ),
+      STENDAR_INTEGRATION_ARGV: JSON.stringify([
+        ...argv,
+        '--unlock-secret-fd',
+        '3',
+        '--automation',
+      ]),
     },
     stdio: ['pipe', 'pipe', 'pipe', 'pipe'],
     detached: true,
   });
+  onTestFinished(() => killed(cli));
   let stdout = '';
   let stderr = '';
   cli.stdout.on('data', (chunk: Buffer) => {
@@ -479,2482 +1549,32 @@ const runCliWithoutNodeExecutable = async (argv: readonly string[], stdin: strin
   });
   cli.stdin.end(stdin);
   const unlock = cli.stdio[3];
-  if (unlock === null || unlock === undefined || !('end' in unlock)) {
-    throw new Error('the CLI child has no unlock descriptor');
-  }
+  if (!(unlock instanceof Socket)) throw new Error('the CLI child has no unlock descriptor');
   unlock.on('error', () => undefined);
-  unlock.end(unlockPassphraseText);
-  const ended = await new Promise<{ code: number | null; signal: NodeJS.Signals | null }>(
-    (resolve, reject) => {
-      cli.once('error', reject);
-      cli.once('close', (code, signal) => resolve({ code, signal }));
-    },
-  );
-  return { ...ended, stdout, stderr };
+  unlock.end(passphrase);
+  await once(cli, 'close');
+  return { code: cli.exitCode, signal: cli.signalCode, stdout, stderr };
 };
-
-describe('curated daemon lifecycle', () => {
-  it('sends no signal and reports not-running for a recorded process ID that another process now holds', async () => {
-    const root = await state('100');
-    const before = await readFile(join(root, 'daemon-process.json'), 'utf8');
-    const signal = vi.fn<StopDaemonDependencies['signal']>();
-
-    const result = await Effect.runPromise(
-      stopRecordedDaemon({
-        installation: installationAt(root),
-        host: {
-          bootIdentity: () => ({ kind: 'known', id: recordedBoot }),
-          processStartTime: () => '101',
-        },
-
-        dependencies: {
-          signal,
-          sleep: () => Effect.void,
-        },
-      }),
-    );
-
-    expect(result).toEqual({ kind: 'not-running' });
-    expect(signal).not.toHaveBeenCalled();
-    expect(await readFile(join(root, 'daemon-process.json'), 'utf8')).toBe(before);
-  });
-
-  it('sends no signal and reports not-running for a daemon recorded under an earlier boot whose process ID and start ticks match again', async () => {
-    const root = await state('100');
-    const before = await readFile(join(root, 'daemon-process.json'), 'utf8');
-    const signal = vi.fn<StopDaemonDependencies['signal']>();
-
-    const result = await Effect.runPromise(
-      stopRecordedDaemon({
-        installation: installationAt(root),
-        host: {
-          bootIdentity: () => ({ kind: 'known', id: laterBoot }),
-          processStartTime: () => '100',
-        },
-
-        dependencies: {
-          signal,
-          sleep: () => Effect.void,
-        },
-      }),
-    );
-
-    expect(result).toEqual({ kind: 'not-running' });
-    expect(signal).not.toHaveBeenCalled();
-    expect(await readFile(join(root, 'daemon-process.json'), 'utf8')).toBe(before);
-  });
-
-  it('sends SIGTERM to the recorded daemon when the host boot ID cannot be read and the process identity matches', async () => {
-    const root = await state('100');
-    const signal = vi.fn<StopDaemonDependencies['signal']>();
-
-    const result = await Effect.runPromise(
-      stopRecordedDaemon({
-        installation: installationAt(root),
-        host: {
-          bootIdentity: () => ({ kind: 'unknown' }),
-          processStartTime: () => (signal.mock.calls.length === 0 ? '100' : '101'),
-        },
-
-        dependencies: {
-          signal,
-          sleep: () => Effect.void,
-        },
-      }),
-    );
-
-    expect(result).toEqual({ kind: 'stopped', pid: 4321 });
-    expect(signal).toHaveBeenCalledWith({ pid: 4321, startTime: '100' }, 'SIGTERM');
-  });
-
-  it.each([{ kind: 'stopped' }, { kind: 'failed_to_start', reason: 'untyped' }])(
-    'stops a daemon that still runs although its run record says that it ended as $kind, and keeps that record',
-    async (end) => {
-      const root = await state('100', end);
-      const before = await readFile(join(root, 'daemon-process.json'), 'utf8');
-      const signal = vi.fn<StopDaemonDependencies['signal']>();
-
-      const result = await Effect.runPromise(
-        stopRecordedDaemon({
-          installation: installationAt(root),
-          host: {
-            bootIdentity: () => ({ kind: 'known', id: recordedBoot }),
-            processStartTime: () => (signal.mock.calls.length === 0 ? '100' : '101'),
-          },
-
-          dependencies: {
-            signal,
-            sleep: () => Effect.void,
-          },
-        }),
-      );
-
-      expect(result).toEqual({ kind: 'stopped', pid: 4321 });
-      expect(signal).toHaveBeenCalledExactlyOnceWith({ pid: 4321, startTime: '100' }, 'SIGTERM');
-      expect(await readFile(join(root, 'daemon-process.json'), 'utf8')).toBe(before);
-    },
-  );
-
-  it('sends SIGTERM once to the recorded daemon and records that it stopped', async () => {
-    const root = await state('100');
-    const signal = vi.fn<StopDaemonDependencies['signal']>();
-
-    const result = await Effect.runPromise(
-      stopRecordedDaemon({
-        installation: installationAt(root),
-        host: {
-          bootIdentity: () => ({ kind: 'known', id: recordedBoot }),
-          processStartTime: () => (signal.mock.calls.length === 0 ? '100' : '101'),
-        },
-
-        dependencies: {
-          signal,
-          sleep: () => Effect.void,
-        },
-      }),
-    );
-
-    expect(result).toEqual({ kind: 'stopped', pid: 4321 });
-    expect(signal).toHaveBeenCalledTimes(1);
-    expect(signal).toHaveBeenCalledWith({ pid: 4321, startTime: '100' }, 'SIGTERM');
-    expect(readDaemonRunRecord(root)).toEqual({
-      kind: 'present',
-      record: {
-        version: 'daemon-process.v1',
-        boot: { kind: 'known', id: recordedBoot },
-        pid: 4321,
-        startTimeTicks: '100',
-        startedAt: '2026-09-26T12:00:00.000Z',
-        end: { kind: 'stopped' },
-      },
-    });
-  });
-
-  it('claims no exit and records no stop while the process that it signalled still holds the lock', async () => {
-    const root = await state('100');
-    const holder = await holdDaemonLock(root);
-    const recordPath = join(root, 'daemon-process.json');
-    const written = (await readFile(recordPath, 'utf8')).replace('4321', String(holder.pid));
-    await writeFile(recordPath, written);
-    const signal = vi.fn<StopDaemonDependencies['signal']>();
-    const stopWhere = (startTimeAfterSignal: () => string | undefined) =>
-      Effect.runPromise(
-        stopRecordedDaemon({
-          installation: installationAt(root),
-          host: {
-            bootIdentity: () => ({ kind: 'known', id: recordedBoot }),
-            processStartTime: () =>
-              signal.mock.calls.length === 0 ? '100' : startTimeAfterSignal(),
-          },
-          waitMilliseconds: 60,
-          dependencies: { signal },
-        }),
-      );
-
-    const unlisted = await stopWhere(() => undefined);
-    signal.mockClear();
-    const unreadable = await stopWhere(() => {
-      throw new Error('EACCES: permission denied');
-    });
-
-    expect(unlisted).toMatchObject({
-      kind: 'occupied',
-      occupied: { kind: 'lock-held', holders: { processes: [holder.pid] } },
-    });
-    expect(unreadable).toEqual({ kind: 'exit-timeout', pid: holder.pid });
-    expect(await readFile(recordPath, 'utf8')).toBe(written);
-  });
-
-  it('reports stopped when the recorded process ID is taken by a new process while stop waits, and signals only the recorded daemon', async () => {
-    const root = await state('100');
-    const signal = vi.fn<StopDaemonDependencies['signal']>();
-
-    const result = await Effect.runPromise(
-      stopRecordedDaemon({
-        installation: installationAt(root),
-        host: {
-          bootIdentity: () => ({ kind: 'known', id: recordedBoot }),
-          processStartTime: () => (signal.mock.calls.length === 0 ? '100' : '101'),
-        },
-
-        dependencies: {
-          signal,
-          sleep: () => Effect.void,
-        },
-        waitMilliseconds: 5_000,
-      }),
-    );
-
-    expect(result).toEqual({ kind: 'stopped', pid: 4321 });
-    expect(signal).toHaveBeenCalledTimes(1);
-    expect(signal).toHaveBeenCalledWith({ pid: 4321, startTime: '100' }, 'SIGTERM');
-  });
-
-  it('reports stopped and records it when the recorded daemon exits on SIGTERM but stays an unreaped zombie', async (context) => {
-    requireLane(context, {
-      lane: 'ubuntu-latest',
-      condition: process.platform === 'linux',
-      reason: 'the recorded daemon is a Linux process whose state stop reads from /proc',
-    });
-    const root = await mkdtemp(join(tmpdir(), 'stendar-curated-zombie-'));
-    roots.push(root);
-    const parent = spawn('/bin/sh', ['-c', 'sleep 300 & exec sleep 300'], {
-      stdio: 'ignore',
-    });
-    try {
-      const pid = await childOnceExecuted(parent.pid);
-      const startTimeTicks = readProcessStartTime(pid);
-      if (startTimeTicks === undefined) throw new Error('the recorded daemon has no start time');
-      const recorded = {
-        version: 'daemon-process.v1',
-        boot: readHostBootIdentity(),
-        pid,
-        startTimeTicks,
-        startedAt: '2026-09-26T12:00:00.000Z',
-      };
-      await writeFile(
-        join(root, 'daemon-process.json'),
-        `${JSON.stringify({ ...recorded, end: { kind: 'started' } })}\n`,
-      );
-
-      const result = await Effect.runPromise(
-        stopRecordedDaemon({
-          installation: installationAt(root),
-          host: defaultHostFacts,
-          waitMilliseconds: 5_000,
-        }),
-      );
-
-      expect(processStat(pid)?.state).toBe('Z');
-      expect(result).toEqual({ kind: 'stopped', pid });
-      expect(readDaemonRunRecord(root)).toEqual({
-        kind: 'present',
-        record: { ...recorded, end: { kind: 'stopped' } },
-      });
-    } finally {
-      parent.kill('SIGKILL');
-    }
-  }, 15_000);
-
-  it('keeps the run record that another launch wrote while stop waited for the recorded daemon to exit', async () => {
-    const root = await state('100');
-    const replacement = `${JSON.stringify({
-      version: 'daemon-process.v1',
-      boot: { kind: 'known', id: recordedBoot },
-      pid: 5555,
-      startTimeTicks: '200',
-      startedAt: '2026-09-26T12:05:00.000Z',
-      end: { kind: 'started' },
-    })}\n`;
-    let replaced = false;
-
-    const result = await Effect.runPromise(
-      stopRecordedDaemon({
-        installation: installationAt(root),
-        host: {
-          bootIdentity: () => ({ kind: 'known', id: recordedBoot }),
-          processStartTime: () => (replaced ? '101' : '100'),
-        },
-
-        dependencies: {
-          signal: vi.fn<StopDaemonDependencies['signal']>(),
-          sleep: () =>
-            Effect.promise(async () => {
-              await writeFile(join(root, 'daemon-process.json'), replacement);
-              replaced = true;
-            }),
-        },
-      }),
-    );
-
-    expect(result).toEqual({ kind: 'stopped', pid: 4321 });
-    expect(await readFile(join(root, 'daemon-process.json'), 'utf8')).toBe(replacement);
-  });
-
-  it('reports unavailable after stopping the recorded daemon when the stopped record cannot be written', async () => {
-    const root = await state('100');
-    const before = await readFile(join(root, 'daemon-process.json'), 'utf8');
-    const signal = vi.fn<StopDaemonDependencies['signal']>();
-
-    const result = await Effect.runPromise(
-      stopRecordedDaemon({
-        installation: installationAt(root),
-        host: {
-          bootIdentity: () => ({ kind: 'known', id: recordedBoot }),
-          processStartTime: () => (signal.mock.calls.length === 0 ? '100' : '101'),
-        },
-
-        dependencies: {
-          signal,
-          sleep: () => Effect.void,
-          writeRunRecord: unwritableRunRecord,
-        },
-      }),
-    );
-
-    expect(result).toEqual({
-      kind: 'unavailable',
-      detail: 'daemon run record could not be written',
-    });
-    expect(signal).toHaveBeenCalledWith({ pid: 4321, startTime: '100' }, 'SIGTERM');
-    expect(await readFile(join(root, 'daemon-process.json'), 'utf8')).toBe(before);
-  });
-
-  it('sends no signal and reports unavailable while a daemon start holds the start lock', async () => {
-    const root = await state('100');
-    const before = await readFile(join(root, 'daemon-process.json'), 'utf8');
-    const signal = vi.fn<StopDaemonDependencies['signal']>();
-
-    const result = await whileStartLockHeld(root, () =>
-      Effect.runPromise(
-        stopRecordedDaemon({
-          installation: installationAt(root),
-          host: {
-            bootIdentity: () => ({ kind: 'known', id: recordedBoot }),
-            processStartTime: () => '100',
-          },
-
-          dependencies: {
-            signal,
-            sleep: () => Effect.void,
-          },
-        }),
-      ),
-    );
-
-    expect(result).toEqual({
-      kind: 'unavailable',
-      detail: 'another daemon start is in progress',
-    });
-    expect(signal).not.toHaveBeenCalled();
-    expect(await readFile(join(root, 'daemon-process.json'), 'utf8')).toBe(before);
-  });
-
-  it('reports the start lock as unavailable with its parse error and sends no signal, instead of reporting a start in progress, when the start lock file is not valid JSON', async () => {
-    const root = await state('100');
-    await writeFile(join(root, 'composed-daemon-start.lock'), 'not-json');
-    const signal = vi.fn<StopDaemonDependencies['signal']>();
-
-    const stopped = await Effect.runPromise(
-      stopRecordedDaemon({
-        installation: installationAt(root),
-        host: {
-          bootIdentity: () => ({ kind: 'known', id: recordedBoot }),
-          processStartTime: () => '100',
-        },
-
-        dependencies: {
-          signal,
-          sleep: () => Effect.void,
-        },
-      }),
-    );
-
-    expect(stopped).toEqual({
-      kind: 'start-lock-unavailable',
-      detail: matching.stringContaining('is not valid JSON'),
-    });
-    expect(signal).not.toHaveBeenCalled();
-  });
-
-  it('releases the start lock after stopping the recorded daemon even when the stopped record cannot be written', async () => {
-    const root = await state('100');
-    const signal = vi.fn<StopDaemonDependencies['signal']>();
-
-    await Effect.runPromise(
-      stopRecordedDaemon({
-        installation: installationAt(root),
-        host: {
-          bootIdentity: () => ({ kind: 'known', id: recordedBoot }),
-          processStartTime: () => (signal.mock.calls.length === 0 ? '100' : '101'),
-        },
-
-        dependencies: {
-          signal,
-          sleep: () => Effect.void,
-          writeRunRecord: unwritableRunRecord,
-        },
-      }),
-    );
-
-    const reacquired = await attemptComposedDaemonStartLock(root, { isProcessAlive: () => true });
-
-    expect(reacquired.kind).toBe('held');
-    if (reacquired.kind === 'held') await reacquired.lock.release();
-  });
-
-  it('refuses to start before setup without reading the unlock passphrase, spawning, or writing a run record', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'stendar-curated-start-before-setup-'));
-    roots.push(root);
-    const readUnlockPassphrase = vi.fn(() => ({ kind: 'unlock' as const, bytes: Buffer.alloc(1) }));
-    const spawnDaemon = vi.fn(() => Effect.succeed(startCollectingStartupFailure(launchedChild())));
-
-    const result = await Effect.runPromise(
-      startRecordedDaemon({
-        readUnlockPassphrase: Effect.sync(readUnlockPassphrase),
-        platform: 'linux',
-        env: installationEnv(root),
-        host: linuxHost(),
-        dependencies: { spawnDaemon, waitForReady: () => Effect.succeed(true) },
-      }),
-    );
-
-    expect(result).toEqual({
-      kind: 'not-set-up',
-      reason: 'no_enrollment_receipt',
-      recordPath: join(root, 'config', 'enrollment-receipt.json'),
-    });
-    expect(readUnlockPassphrase).not.toHaveBeenCalled();
-    expect(spawnDaemon).not.toHaveBeenCalled();
-    expect(readDaemonRunRecord(join(root, 'state'))).toEqual({ kind: 'absent' });
-  });
-
-  it('terminates a child that never becomes reachable', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'stendar-curated-start-'));
-    roots.push(root);
-    const child = launchedChild();
-
-    const result = await Effect.runPromise(
-      startRecordedDaemon({
-        readUnlockPassphrase: unlocked,
-        platform: 'linux',
-        env: enrolledEnv(root),
-        host: linuxHost(),
-        dependencies: {
-          spawnDaemon: () => Effect.succeed(startCollectingStartupFailure(child)),
-          waitForReady: () => Effect.succeed(false),
-        },
-      }),
-    );
-
-    expect(result).toEqual({
-      kind: 'start-failed',
-      reason: 'readiness_timeout',
-    });
-    expect(child.kill).toHaveBeenCalledWith('SIGTERM');
-  });
-
-  it('reports a daemon that never becomes reachable only after the daemon it spawned has exited on SIGTERM, without a SIGKILL', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'stendar-curated-start-graceful-'));
-    roots.push(root);
-    const { child } = await daemonLikeChild({ onSigterm: 'exit' });
-
-    const result = await Effect.runPromise(
-      startRecordedDaemon({
-        readUnlockPassphrase: unlocked,
-        platform: 'linux',
-        env: enrolledEnv(root),
-        host: linuxHost({ processStartTime: readProcessStartTime }),
-        dependencies: {
-          spawnDaemon: () => Effect.succeed(startCollectingStartupFailure(child)),
-          waitForReady: () => Effect.succeed(false),
-        },
-      }),
-    );
-
-    expect(result).toEqual({
-      kind: 'start-failed',
-      reason: 'readiness_timeout',
-    });
-    expect({ exitCode: child.exitCode, signalCode: child.signalCode }).toEqual({
-      exitCode: 0,
-      signalCode: null,
-    });
-  });
-
-  it.each([
-    [
-      'never becomes reachable',
-      readProcessStartTime,
-      { kind: 'start-failed', reason: 'readiness_timeout' },
-    ],
-    [
-      'has no readable process identity',
-      () => undefined,
-      { kind: 'unavailable', detail: 'daemon process identity is unavailable' },
-    ],
-  ] as const)(
-    'gives a spawned daemon that %s ten seconds after SIGTERM, then kills it with SIGKILL before start reports it',
-    async (_failure, processStartTime, expected) => {
-      const root = await mkdtemp(join(tmpdir(), 'stendar-curated-start-escalate-'));
-      roots.push(root);
-      const { child, sigtermReceived } = await daemonLikeChild({ onSigterm: 'ignore' });
-      const kill = vi.spyOn(child, 'kill');
-      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-
-      const pending = Effect.runPromise(
-        startRecordedDaemon({
-          readUnlockPassphrase: unlocked,
-          platform: 'linux',
-          env: enrolledEnv(root),
-          host: linuxHost({ processStartTime }),
-          dependencies: {
-            spawnDaemon: () => Effect.succeed(startCollectingStartupFailure(child)),
-            waitForReady: () => Effect.succeed(false),
-          },
-        }),
-      );
-      await sigtermReceived;
-      await vi.advanceTimersByTimeAsync(9_999);
-      const signalsBeforeBound = kill.mock.calls.map(([signal]) => signal);
-      await vi.advanceTimersByTimeAsync(1);
-      const result = await pending;
-
-      expect(signalsBeforeBound).toEqual(['SIGTERM']);
-      expect(result).toEqual(expected);
-      expect(kill.mock.calls.map(([signal]) => signal)).toEqual(['SIGTERM', 'SIGKILL']);
-      expect(child.signalCode).toBe('SIGKILL');
-    },
-  );
-
-  it.each(afterSigkillCases)(
-    'holds the start lock and records no failed_to_start until it has stopped a never-reachable daemon that ignores SIGTERM and %s',
-    async (_afterSigkill, afterSigkill, resultDueAfterSigkillMs) => {
-      const root = await mkdtemp(join(tmpdir(), 'stendar-curated-start-stop-wait-'));
-      roots.push(root);
-      const child = childIgnoringSigterm(afterSigkill);
-
-      const observed = await observeStop({
-        root,
-        child,
-        resultDueAfterSigkillMs,
-        launch: () =>
-          Effect.runPromise(
-            startRecordedDaemon({
-              readUnlockPassphrase: unlocked,
-              platform: 'linux',
-              env: enrolledEnv(root),
-              host: linuxHost(),
-              dependencies: {
-                spawnDaemon: () => Effect.succeed(startCollectingStartupFailure(child)),
-                waitForReady: () => Effect.succeed(false),
-              },
-            }),
-          ),
-      });
-
-      expect(observed).toEqual({
-        concurrentStartDuringStop: {
-          result: { kind: 'start-failed', reason: 'start_in_progress' },
-          spawned: 0,
-        },
-        recordDuringStop: {
-          kind: 'present',
-          record: matching.objectContaining({ pid: 4321, end: { kind: 'started' } }),
-        },
-        reportedDuringStop: false,
-        signals: ['SIGTERM', 'SIGKILL'],
-        result: { kind: 'start-failed', reason: 'readiness_timeout' },
-        recordAfterStop: {
-          kind: 'present',
-          record: matching.objectContaining({
-            pid: 4321,
-            end: { kind: 'failed_to_start', reason: 'readiness_timeout' },
-          }),
-        },
-        startLockAfterStop: 'free',
-      });
-    },
-  );
-
-  it('records failed_to_start with the readiness_timeout reason for a child that never becomes reachable', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'stendar-curated-start-record-'));
-    roots.push(root);
-
-    await Effect.runPromise(
-      startRecordedDaemon({
-        readUnlockPassphrase: unlocked,
-        platform: 'linux',
-        env: enrolledEnv(root),
-        host: linuxHost(),
-        dependencies: {
-          spawnDaemon: () => Effect.succeed(startCollectingStartupFailure(launchedChild())),
-          waitForReady: () => Effect.succeed(false),
-        },
-      }),
-    );
-
-    expect(readDaemonRunRecord(join(root, 'state'))).toMatchObject({
-      kind: 'present',
-      record: {
-        boot: { kind: 'known', id: recordedBoot },
-        pid: 4321,
-        startTimeTicks: '100',
-        end: { kind: 'failed_to_start', reason: 'readiness_timeout' },
-      },
-    });
-  });
-
-  it('replaces the previous run record with a started record when the daemon becomes reachable', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'stendar-curated-start-ready-'));
-    roots.push(root);
-    await mkdir(join(root, 'state'), { recursive: true });
-    await writeFile(
-      join(root, 'state', 'daemon-process.json'),
-      `${JSON.stringify({
-        version: 'daemon-process.v1',
-        boot: { kind: 'known', id: '9b1c2d3e-4f50-4a6b-8c7d-8e9fa0b1c2d3' },
-        pid: 77,
-        startTimeTicks: '5',
-        startedAt: '2026-09-26T12:00:00.000Z',
-        end: { kind: 'failed_to_start', reason: 'untyped' },
-      })}\n`,
-    );
-
-    const result = await Effect.runPromise(
-      startRecordedDaemon({
-        readUnlockPassphrase: unlocked,
-        platform: 'linux',
-        env: enrolledEnv(root),
-        host: linuxHost(),
-        dependencies: {
-          spawnDaemon: () => Effect.succeed(startCollectingStartupFailure(launchedChild())),
-          observeListener: noListener,
-          waitForReady: () => Effect.succeed(true),
-        },
-      }),
-    );
-
-    expect(result).toEqual({ kind: 'started', pid: 4321 });
-    expect(readDaemonRunRecord(join(root, 'state'))).toMatchObject({
-      kind: 'present',
-      record: {
-        boot: { kind: 'known', id: recordedBoot },
-        pid: 4321,
-        startTimeTicks: '100',
-        end: { kind: 'started' },
-      },
-    });
-  });
-
-  it('starts an unlocked daemon without the marker that a killed locked one left, so that nothing calls it locked', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'stendar-curated-start-marker-'));
-    roots.push(root);
-    const marker = join(root, 'state', 'ipc', 'runtime-locked');
-    await mkdir(dirname(marker), { recursive: true, mode: 0o700 });
-    await writeFile(marker, '', { mode: 0o600 });
-    const markerAtSpawn: boolean[] = [];
-
-    await Effect.runPromise(
-      startRecordedDaemon({
-        readUnlockPassphrase: unlocked,
-        platform: 'linux',
-        env: enrolledEnv(root),
-        host: linuxHost(),
-        dependencies: {
-          spawnDaemon: () =>
-            Effect.sync(() => {
-              markerAtSpawn.push(existsSync(marker));
-              return startCollectingStartupFailure(launchedChild());
-            }),
-          waitForReady: () => Effect.succeed(true),
-        },
-      }),
-    );
-
-    expect(markerAtSpawn).toEqual([false]);
-  });
-
-  it('starts the daemon and records an unknown boot identity when the host boot ID cannot be read', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'stendar-curated-start-boot-'));
-    roots.push(root);
-
-    const result = await Effect.runPromise(
-      startRecordedDaemon({
-        readUnlockPassphrase: unlocked,
-        platform: 'linux',
-        env: enrolledEnv(root),
-        host: linuxHost({ bootIdentity: () => ({ kind: 'unknown' }) }),
-        dependencies: {
-          spawnDaemon: () => Effect.succeed(startCollectingStartupFailure(launchedChild())),
-          observeListener: noListener,
-          waitForReady: () => Effect.succeed(true),
-        },
-      }),
-    );
-
-    expect(result).toEqual({ kind: 'started', pid: 4321 });
-    expect(readDaemonRunRecord(join(root, 'state'))).toMatchObject({
-      kind: 'present',
-      record: { boot: { kind: 'unknown' }, end: { kind: 'started' } },
-    });
-  });
-
-  it('reads the unlock passphrase only when it spawns, hands the spawned daemon those bytes, and wipes its own copy', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'stendar-curated-start-unlock-'));
-    roots.push(root);
-    const read = Buffer.from(unlockPassphraseText);
-    const handed: string[] = [];
-
-    const result = await Effect.runPromise(
-      startRecordedDaemon({
-        readUnlockPassphrase: Effect.succeed({ kind: 'unlock', bytes: read }),
-        platform: 'linux',
-        env: enrolledEnv(root),
-        host: linuxHost(),
-        dependencies: {
-          spawnDaemon: (input) => {
-            handed.push(input.unlockPassphrase.toString('utf8'));
-            return Effect.succeed(startCollectingStartupFailure(launchedChild()));
-          },
-          observeListener: noListener,
-          waitForReady: () => Effect.succeed(true),
-        },
-      }),
-    );
-
-    expect(result).toEqual({ kind: 'started', pid: 4321 });
-    expect(handed).toEqual([unlockPassphraseText]);
-    expect(read.every((byte) => byte === 0)).toBe(true);
-  });
-
-  it('reports a refused unlock passphrase without spawning or recording a daemon', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'stendar-curated-start-refused-'));
-    roots.push(root);
-    const spawnDaemon = vi.fn(() => Effect.succeed(startCollectingStartupFailure(launchedChild())));
-
-    const result = await Effect.runPromise(
-      startRecordedDaemon({
-        readUnlockPassphrase: Effect.succeed(refusedWithoutAPrompt('refused unlock')),
-        platform: 'linux',
-        env: enrolledEnv(root),
-        host: linuxHost(),
-        dependencies: { spawnDaemon, observeListener: noListener },
-      }),
-    );
-
-    expect(result).toEqual({ kind: 'rejected', message: 'refused unlock' });
-    expect(spawnDaemon).not.toHaveBeenCalled();
-    expect(readDaemonRunRecord(join(root, 'state'))).toEqual({ kind: 'absent' });
-  });
-
-  it('reads no unlock passphrase when the recorded daemon already runs', async () => {
-    const root = await state('100');
-    const readUnlockPassphrase = vi.fn(() => ({ kind: 'unlock' as const, bytes: Buffer.alloc(1) }));
-
-    const result = await Effect.runPromise(
-      startRecordedDaemon({
-        readUnlockPassphrase: Effect.sync(readUnlockPassphrase),
-        platform: 'linux',
-        env: { HOME: root, STENDAR_LOCAL_RUNTIME_STATE_DIR: root },
-        host: linuxHost(),
-        dependencies: {
-          spawnDaemon: () => Effect.succeed(startCollectingStartupFailure(launchedChild())),
-          observeListener: noListener,
-        },
-      }),
-    );
-
-    expect(result).toEqual({ kind: 'already-running', pid: 4321 });
-    expect(readUnlockPassphrase).not.toHaveBeenCalled();
-  });
-
-  it('reports the recorded daemon as already running without spawning or rewriting its record', async () => {
-    const root = await state('100');
-    const before = await readFile(join(root, 'daemon-process.json'), 'utf8');
-    const spawnDaemon = vi.fn(() => {
-      throw new Error('spawnDaemon must not run while the recorded daemon runs');
-    });
-
-    const result = await Effect.runPromise(
-      startRecordedDaemon({
-        readUnlockPassphrase: unlocked,
-        platform: 'linux',
-        env: { HOME: root, STENDAR_LOCAL_RUNTIME_STATE_DIR: root },
-        host: linuxHost(),
-        dependencies: { spawnDaemon, observeListener: noListener },
-      }),
-    );
-
-    expect(result).toEqual({ kind: 'already-running', pid: 4321 });
-    expect(spawnDaemon).not.toHaveBeenCalled();
-    expect(await readFile(join(root, 'daemon-process.json'), 'utf8')).toBe(before);
-  });
-
-  it('starts a new daemon instead of answering already-running when the recorded daemon ran under an earlier boot', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'stendar-curated-start-reboot-'));
-    roots.push(root);
-    await mkdir(join(root, 'state'), { recursive: true });
-    await writeFile(
-      join(root, 'state', 'daemon-process.json'),
-      `${JSON.stringify({
-        version: 'daemon-process.v1',
-        boot: { kind: 'known', id: laterBoot },
-        pid: 77,
-        startTimeTicks: '5',
-        startedAt: '2026-09-26T12:00:00.000Z',
-        end: { kind: 'started' },
-      })}\n`,
-    );
-    const spawnDaemon = vi.fn(() => Effect.succeed(startCollectingStartupFailure(launchedChild())));
-
-    const result = await Effect.runPromise(
-      startRecordedDaemon({
-        readUnlockPassphrase: unlocked,
-        platform: 'linux',
-        env: enrolledEnv(root),
-        host: linuxHost({
-          processStartTime: (pid) => (pid === 77 ? '5' : pid === 4321 ? '100' : undefined),
-        }),
-        dependencies: {
-          spawnDaemon,
-          observeListener: noListener,
-          waitForReady: () => Effect.succeed(true),
-        },
-      }),
-    );
-
-    expect(result).toEqual({ kind: 'started', pid: 4321 });
-    expect(spawnDaemon).toHaveBeenCalled();
-    expect(readDaemonRunRecord(join(root, 'state'))).toMatchObject({
-      kind: 'present',
-      record: { boot: { kind: 'known', id: recordedBoot }, pid: 4321, end: { kind: 'started' } },
-    });
-  });
-
-  it('answers already-running for a recorded daemon with no boot ID whose process identity still matches', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'stendar-curated-start-unknown-boot-'));
-    roots.push(root);
-    await mkdir(join(root, 'state'), { recursive: true });
-    await writeFile(
-      join(root, 'state', 'daemon-process.json'),
-      `${JSON.stringify({
-        version: 'daemon-process.v1',
-        boot: { kind: 'unknown' },
-        pid: 4321,
-        startTimeTicks: '100',
-        startedAt: '2026-09-26T12:00:00.000Z',
-        end: { kind: 'started' },
-      })}\n`,
-    );
-    const spawnDaemon = vi.fn(() => Effect.succeed(startCollectingStartupFailure(launchedChild())));
-
-    const result = await Effect.runPromise(
-      startRecordedDaemon({
-        readUnlockPassphrase: unlocked,
-        platform: 'linux',
-        env: enrolledEnv(root),
-        host: linuxHost({ bootIdentity: () => ({ kind: 'known', id: laterBoot }) }),
-        dependencies: { spawnDaemon, observeListener: noListener },
-      }),
-    );
-
-    expect(result).toEqual({ kind: 'already-running', pid: 4321 });
-    expect(spawnDaemon).not.toHaveBeenCalled();
-  });
-
-  it('reports start_in_progress without spawning or recording a daemon while another daemon start holds the start lock', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'stendar-curated-start-locked-'));
-    roots.push(root);
-    const spawnDaemon = vi.fn(() => Effect.succeed(startCollectingStartupFailure(launchedChild())));
-
-    const result = await whileStartLockHeld(join(root, 'state'), () =>
-      Effect.runPromise(
-        startRecordedDaemon({
-          readUnlockPassphrase: unlocked,
-          platform: 'linux',
-          env: enrolledEnv(root),
-          host: linuxHost(),
-          dependencies: {
-            spawnDaemon,
-            observeListener: noListener,
-            waitForReady: () => Effect.succeed(true),
-          },
-        }),
-      ),
-    );
-
-    expect(result).toEqual({
-      kind: 'start-failed',
-      reason: 'start_in_progress',
-    });
-    expect(spawnDaemon).not.toHaveBeenCalled();
-    await expect(access(join(root, 'state', 'daemon-process.json'))).rejects.toMatchObject({
-      code: 'ENOENT',
-    });
-  });
-
-  it('reports the start lock as unavailable with its parse error without spawning, instead of reporting a start in progress, when the start lock file is not valid JSON', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'stendar-curated-start-bad-lock-'));
-    roots.push(root);
-    await mkdir(join(root, 'state'), { recursive: true });
-    await writeFile(join(root, 'state', 'composed-daemon-start.lock'), 'not-json');
-    const spawnDaemon = vi.fn(() => Effect.succeed(startCollectingStartupFailure(launchedChild())));
-
-    const started = await Effect.runPromise(
-      startRecordedDaemon({
-        readUnlockPassphrase: unlocked,
-        platform: 'linux',
-        env: enrolledEnv(root),
-        host: linuxHost(),
-        dependencies: { spawnDaemon, observeListener: noListener },
-      }),
-    );
-
-    expect(started).toEqual({
-      kind: 'start-lock-unavailable',
-      detail: matching.stringContaining('is not valid JSON'),
-    });
-    expect(spawnDaemon).not.toHaveBeenCalled();
-  });
-
-  it('does not spawn or write a run record, and says what is on the socket, when the installation socket is already live', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'stendar-curated-start-socket-'));
-    roots.push(root);
-    const spawnDaemon = vi.fn(() => {
-      throw new Error('spawnDaemon must not run while an installation socket is live');
-    });
-
-    const result = await Effect.runPromise(
-      startRecordedDaemon({
-        readUnlockPassphrase: unlocked,
-        platform: 'linux',
-        env: {
-          HOME: root,
-          STENDAR_LOCAL_RUNTIME_CONFIG_DIR: join(root, 'config'),
-          STENDAR_LOCAL_RUNTIME_STATE_DIR: join(root, 'state'),
-        },
-        dependencies: {
-          spawnDaemon,
-          observeListener: answeringListener,
-          waitForReady: () => Effect.succeed(true),
-        },
-      }),
-    );
-
-    expect(result).toMatchObject({
-      kind: 'occupied',
-      occupied: { kind: 'socket-answers', path: join(root, 'state', 'ipc', 'runtime.sock') },
-    });
-    expect(spawnDaemon).not.toHaveBeenCalled();
-    expect(readDaemonRunRecord(join(root, 'state'))).toEqual({ kind: 'absent' });
-  });
-
-  it('records release_files_missing, naming the missing shipped path and no process identity, when the running release is incomplete', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'stendar-curated-start-release-'));
-    roots.push(root);
-    const unlock = Buffer.from(unlockPassphraseText);
-
-    const result = await Effect.runPromise(
-      startRecordedDaemon({
-        readUnlockPassphrase: Effect.succeed({ kind: 'unlock', bytes: unlock }),
-        platform: 'linux',
-        env: enrolledEnv(root),
-        host: linuxHost(),
-        dependencies: {
-          spawnDaemon: spawnEnrollmentDaemonAs(undefined, () =>
-            internalProgramLaunchIn(
-              {
-                kind: 'release',
-                program: '/opt/stendar/bin/stendar',
-                shipped: { kind: 'not-a-release', detail: '/opt/stendar/README.md is missing' },
-              },
-              'daemon',
-            ),
-          ),
-          observeListener: noListener,
-        },
-      }),
-    );
-
-    expect(result).toEqual({
-      kind: 'start-failed',
-      reason: 'release_files_missing',
-      detail: matching.stringContaining('/opt/stendar/README.md is missing'),
-    });
-    expect(readDaemonRunRecord(join(root, 'state'))).toEqual({
-      kind: 'present',
-      record: {
-        version: 'daemon-process.v1',
-        boot: { kind: 'known', id: recordedBoot },
-        startedAt: matching.any(String),
-        end: { kind: 'failed_to_start', reason: 'release_files_missing' },
-      },
-    });
-    expect(unlock.every((byte) => byte === 0)).toBe(true);
-  });
-
-  it('records failed_to_start with the untyped reason when the child exits during start', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'stendar-curated-start-exited-'));
-    roots.push(root);
-    const child = launchedChild();
-
-    const result = await Effect.runPromise(
-      startRecordedDaemon({
-        readUnlockPassphrase: unlocked,
-        platform: 'linux',
-        env: enrolledEnv(root),
-        host: linuxHost(),
-        dependencies: {
-          spawnDaemon: () => Effect.succeed(startCollectingStartupFailure(child)),
-          observeListener: noListener,
-          waitForReady: () => {
-            Object.assign(child, { exitCode: 1 });
-            return Effect.succeed(true);
-          },
-        },
-      }),
-    );
-
-    expect(result).toEqual({ kind: 'start-failed', reason: 'untyped' });
-    expect(readDaemonRunRecord(join(root, 'state'))).toMatchObject({
-      kind: 'present',
-      record: { pid: 4321, end: { kind: 'failed_to_start', reason: 'untyped' } },
-    });
-  });
-
-  it.each([
-    { name: 'its files then appear', readyAfterExit: true },
-    { name: 'its files never appear', readyAfterExit: false },
-  ])(
-    'reports and records the handed-off code when the daemon exits and $name',
-    async ({ readyAfterExit }) => {
-      const root = await mkdtemp(join(tmpdir(), 'stendar-curated-start-exited-ready-'));
-      roots.push(root);
-      const daemon = exitingDaemon(daemonStartupFailureFrame('lineage_mismatch'));
-
-      const result = await Effect.runPromise(
-        startRecordedDaemon({
-          readUnlockPassphrase: unlocked,
-          platform: 'linux',
-          env: enrolledEnv(root),
-          host: anyProcessHost(),
-          dependencies: {
-            spawnDaemon: () => Effect.succeed(daemon),
-            observeListener: noListener,
-            waitForReady: () =>
-              Effect.promise(() => once(daemon.child, 'exit')).pipe(Effect.as(readyAfterExit)),
-          },
-        }),
-      );
-
-      expect(result).toEqual({ kind: 'start-failed', reason: 'lineage_mismatch' });
-      expect(readDaemonRunRecord(join(root, 'state'))).toMatchObject({
-        kind: 'present',
-        record: { end: { kind: 'failed_to_start', reason: 'lineage_mismatch' } },
-      });
-    },
-  );
-
-  it('reports and records the handed-off code when the daemon has exited before the start reads its handoff', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'stendar-curated-start-exited-early-'));
-    roots.push(root);
-    const daemon = exitingDaemon(daemonStartupFailureFrame('lineage_mismatch'));
-    await once(daemon.child, 'exit');
-    await new Promise<void>((resolve) => {
-      setImmediate(resolve);
-    });
-
-    const result = await Effect.runPromise(
-      startRecordedDaemon({
-        readUnlockPassphrase: unlocked,
-        platform: 'linux',
-        env: enrolledEnv(root),
-        host: anyProcessHost(),
-        dependencies: {
-          spawnDaemon: () => Effect.succeed(daemon),
-          observeListener: noListener,
-          waitForReady: () => Effect.succeed(false),
-        },
-      }),
-    );
-
-    expect(result).toEqual({ kind: 'start-failed', reason: 'lineage_mismatch' });
-    expect(readDaemonRunRecord(join(root, 'state'))).toMatchObject({
-      kind: 'present',
-      record: { end: { kind: 'failed_to_start', reason: 'lineage_mismatch' } },
-    });
-  });
-
-  it('reports and records the handed-off code when the daemon its own spawner started has exited before the start reads its handoff', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'stendar-curated-start-spawner-exited-'));
-    roots.push(root);
-    const actual = await vi.importActual<typeof import('node:child_process')>('node:child_process');
-    const handoff = daemonStartupFailureFrame('lineage_mismatch').toString('base64');
-    vi.mocked(spawn).mockImplementationOnce((_command, _args, options) => {
-      const child = actual.spawn(
-        process.execPath,
-        [
-          '-e',
-          `require('node:fs').writeSync(${String(startupFailureSlot)}, Buffer.from('${handoff}', 'base64')); process.exit(1);`,
-        ],
-        options,
-      );
-      realChildren.push(child);
-      return child;
-    });
-
-    const result = await Effect.runPromise(
-      startRecordedDaemon({
-        readUnlockPassphrase: unlocked,
-        platform: 'linux',
-        env: enrolledEnv(root),
-        host: anyProcessHost(),
-        dependencies: {
-          spawnDaemon: (input) =>
-            spawnEnrollmentDaemonAs(undefined)(input).pipe(
-              Effect.tap(({ child }) =>
-                Effect.promise(async () => {
-                  if (child.exitCode === null && child.signalCode === null) {
-                    await once(child, 'exit');
-                  }
-                  await new Promise<void>((resolve) => {
-                    setImmediate(resolve);
-                  });
-                }),
-              ),
-            ),
-          observeListener: noListener,
-          waitForReady: () => Effect.succeed(false),
-        },
-      }),
-    );
-
-    expect(result).toEqual({ kind: 'start-failed', reason: 'lineage_mismatch' });
-    expect(readDaemonRunRecord(join(root, 'state'))).toMatchObject({
-      kind: 'present',
-      record: { end: { kind: 'failed_to_start', reason: 'lineage_mismatch' } },
-    });
-  });
-
-  it('stops the spawned child and reports unavailable when the started record cannot be written', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'stendar-curated-start-unwritable-'));
-    roots.push(root);
-    const child = launchedChild();
-
-    const result = await Effect.runPromise(
-      startRecordedDaemon({
-        readUnlockPassphrase: unlocked,
-        platform: 'linux',
-        env: enrolledEnv(root),
-        host: linuxHost(),
-        dependencies: {
-          spawnDaemon: spawningOntoBlockedRecord(root, child),
-          observeListener: noListener,
-          waitForReady: () => Effect.succeed(true),
-        },
-      }),
-    );
-
-    expect(result).toEqual({
-      kind: 'unavailable',
-      detail: 'daemon run record could not be written',
-    });
-    expect(child.kill).toHaveBeenCalledWith('SIGTERM');
-  });
-
-  it('reports unavailable when the failed start of an unreachable child cannot be recorded', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'stendar-curated-start-unrecorded-'));
-    roots.push(root);
-    const child = launchedChild();
-
-    const result = await Effect.runPromise(
-      startRecordedDaemon({
-        readUnlockPassphrase: unlocked,
-        platform: 'linux',
-        env: enrolledEnv(root),
-        host: linuxHost(),
-        dependencies: {
-          spawnDaemon: spawningOntoBlockedRecord(root, child),
-          observeListener: noListener,
-          waitForReady: () => Effect.succeed(false),
-        },
-      }),
-    );
-
-    expect(result).toEqual({
-      kind: 'unavailable',
-      detail: 'daemon run record could not be written',
-    });
-    expect(child.kill).toHaveBeenCalledWith('SIGTERM');
-  });
-
-  it('spawns the daemon under a WSL kernel release as it does under any Linux kernel', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'stendar-curated-start-wsl-'));
-    roots.push(root);
-    const child = launchedChild();
-    const spawnDaemon = vi.fn(() => Effect.succeed(startCollectingStartupFailure(child)));
-
-    const result = await Effect.runPromise(
-      startRecordedDaemon({
-        readUnlockPassphrase: unlocked,
-        platform: 'linux',
-        env: enrolledEnv(root),
-        host: wslHost(`/dev/sdc / ext4 rw,relatime 0 0\n${plan9Drive('/mnt/c')}\n`),
-        dependencies: {
-          spawnDaemon,
-          observeListener: noListener,
-          waitForReady: () => Effect.succeed(false),
-        },
-      }),
-    );
-
-    expect(spawnDaemon).toHaveBeenCalledTimes(1);
-    expect(result).toEqual({
-      kind: 'start-failed',
-      reason: 'readiness_timeout',
-    });
-  });
-
-  it('refuses a state directory on a Windows drive mount without spawning, locking, or recording a daemon', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'stendar-curated-start-drvfs-'));
-    roots.push(root);
-    const spawnDaemon = vi.fn(() => {
-      throw new Error('spawnDaemon must not run for a Windows-mounted state directory');
-    });
-
-    const result = await Effect.runPromise(
-      startRecordedDaemon({
-        readUnlockPassphrase: unlocked,
-        platform: 'linux',
-        env: {
-          HOME: join(root, 'home'),
-          STENDAR_LOCAL_RUNTIME_CONFIG_DIR: join(root, 'home', 'config'),
-          STENDAR_LOCAL_RUNTIME_STATE_DIR: join(root, 'state'),
-        },
-        host: wslHost(`/dev/sdc / ext4 rw,relatime 0 0\n${plan9Drive(root)}\n`),
-        dependencies: { spawnDaemon, observeListener: noListener },
-      }),
-    );
-
-    expect(result).toEqual({
-      kind: 'refused',
-      reason: 'directory_refused',
-      refusal: {
-        kind: 'windows-mounted-directory',
-        directory: 'state',
-        path: join(root, 'state'),
-        mountPoint: root,
-        fileSystem: '9p',
-      },
-    });
-    expect(spawnDaemon).not.toHaveBeenCalled();
-    expect(await readdir(root)).toEqual([]);
-  });
-
-  it('spawns the daemon without a mount refusal when the mount table cannot be read', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'stendar-curated-start-mounts-'));
-    roots.push(root);
-    const child = launchedChild();
-    const spawnDaemon = vi.fn(() => Effect.succeed(startCollectingStartupFailure(child)));
-
-    await Effect.runPromise(
-      startRecordedDaemon({
-        readUnlockPassphrase: unlocked,
-        platform: 'linux',
-        env: enrolledEnv(root),
-        host: {
-          ...wslHost(''),
-          mountTable: () => {
-            throw new Error('EACCES');
-          },
-        },
-        dependencies: {
-          spawnDaemon,
-          observeListener: noListener,
-          waitForReady: () => Effect.succeed(false),
-        },
-      }),
-    );
-
-    expect(spawnDaemon).toHaveBeenCalledTimes(1);
-  });
-
-  it('does not spawn a detached daemon when process ownership cannot be verified', async () => {
-    const spawnDaemon = vi.fn(() => {
-      throw new Error('spawnDaemon must not run without process ownership');
-    });
-    const unsupported = ['darwin', 'win32'] as const;
-
-    for (const platform of unsupported) {
-      const result = await Effect.runPromise(
-        startRecordedDaemon({
-          readUnlockPassphrase: unlocked,
-          platform,
-          env: {},
-          dependencies: { spawnDaemon },
-        }),
-      );
-
-      expect(result).toEqual({
-        kind: 'unavailable',
-        detail: 'Detached daemon lifecycle requires Linux/WSL for process ownership verification.',
-      });
-    }
-
-    expect(spawnDaemon).not.toHaveBeenCalled();
-  });
-
-  it('does not launch enrollment admission when process ownership cannot be verified', async () => {
-    const unsupported = ['darwin', 'win32'] as const;
-
-    for (const platform of unsupported) {
-      const admitted = await Effect.runPromise(
-        prepareDaemonAdmission({
-          readUnlockPassphrase: unlocked,
-          platform,
-          env: {},
-          publicKey: new Uint8Array(32),
-        }),
-      );
-
-      expect(admitted).toEqual({
-        spawned: false,
-        admission: {
-          kind: 'unavailable',
-          detail:
-            'Detached daemon lifecycle requires Linux/WSL for process ownership verification.',
-        },
-        child: undefined,
-      });
-    }
-  });
-});
-
-describe("setup's daemon start", () => {
-  it('records the spawned daemon as started for the boot it runs in', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'stendar-setup-start-'));
-    roots.push(root);
-    const descriptor = await admissionDescriptor(
-      root,
-      JSON.stringify({
-        version: 'enrollment-admission.v1',
-        kind: 'admitted',
-        attemptId: 'attempt-1',
-      }),
-    );
-
-    const prepared = await Effect.runPromise(
-      prepareDaemonAdmission({
-        readUnlockPassphrase: unlocked,
-        platform: 'linux',
-        env: installationEnv(root),
-        publicKey: new Uint8Array(32),
-        host: linuxHost(),
-        dependencies: {
-          spawnDaemon: () => Effect.succeed(startCollectingStartupFailure(setupChild(descriptor))),
-          waitForReady: () => Effect.succeed(true),
-        },
-      }),
-    );
-
-    expect(prepared.admission).toEqual({ kind: 'admitted', attemptId: 'attempt-1' });
-    expect(readDaemonRunRecord(join(root, 'state'))).toMatchObject({
-      kind: 'present',
-      record: {
-        boot: { kind: 'known', id: recordedBoot },
-        pid: 4321,
-        startTimeTicks: '100',
-        end: { kind: 'started' },
-      },
-    });
-  });
-
-  it('hands the kept daemon to the caller while setup still holds the start lock', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'stendar-setup-kept-'));
-    roots.push(root);
-    const descriptor = await admissionDescriptor(
-      root,
-      JSON.stringify({
-        version: 'enrollment-admission.v1',
-        kind: 'admitted',
-        attemptId: 'attempt-kept',
-      }),
-    );
-    const kept: { readonly admission: unknown; readonly lockHeld: boolean }[] = [];
-
-    const prepared = await Effect.runPromise(
-      prepareDaemonAdmission({
-        readUnlockPassphrase: unlocked,
-        platform: 'linux',
-        env: installationEnv(root),
-        publicKey: new Uint8Array(32),
-        host: linuxHost(),
-        onDaemonKept: (daemon) => {
-          kept.push({
-            admission: daemon.admission,
-            lockHeld: existsSync(join(root, 'state', 'composed-daemon-start.lock')),
-          });
-        },
-        dependencies: {
-          spawnDaemon: () => Effect.succeed(startCollectingStartupFailure(setupChild(descriptor))),
-          waitForReady: () => Effect.succeed(true),
-        },
-      }),
-    );
-
-    expect(prepared.admission).toEqual({ kind: 'admitted', attemptId: 'attempt-kept' });
-    expect(kept).toEqual([
-      { admission: { kind: 'admitted', attemptId: 'attempt-kept' }, lockHeld: true },
-    ]);
-    expect(existsSync(join(root, 'state', 'composed-daemon-start.lock'))).toBe(false);
-  });
-
-  it('records release_files_missing without a process identity when setup cannot find the daemon release files', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'stendar-setup-release-'));
-    roots.push(root);
-    const unlock = Buffer.from(unlockPassphraseText);
-
-    const prepared = await Effect.runPromise(
-      prepareDaemonAdmission({
-        readUnlockPassphrase: Effect.succeed({ kind: 'unlock', bytes: unlock }),
-        platform: 'linux',
-        env: installationEnv(root),
-        publicKey: new Uint8Array(32),
-        host: linuxHost(),
-        dependencies: {
-          spawnDaemon: () =>
-            Effect.fail(
-              new ReleaseFilesMissing('bin/stendar cannot start the daemon program', {
-                cause: new Error('Cannot find module'),
-              }),
-            ),
-          waitForReady: () => Effect.succeed(true),
-        },
-      }),
-    );
-
-    expect(prepared).toEqual({
-      spawned: false,
-      admission: {
-        kind: 'unavailable',
-        detail: 'bin/stendar cannot start the daemon program',
-      },
-      child: undefined,
-    });
-    expect(readDaemonRunRecord(join(root, 'state'))).toEqual({
-      kind: 'present',
-      record: {
-        version: 'daemon-process.v1',
-        boot: { kind: 'known', id: recordedBoot },
-        startedAt: matching.any(String),
-        end: { kind: 'failed_to_start', reason: 'release_files_missing' },
-      },
-    });
-    expect(unlock.every((byte) => byte === 0)).toBe(true);
-  });
-
-  it('records encrypted-file custody before it spawns the daemon and hands the daemon the unlock passphrase', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'stendar-setup-custody-'));
-    roots.push(root);
-    const descriptor = await admissionDescriptor(
-      root,
-      JSON.stringify({
-        version: 'enrollment-admission.v1',
-        kind: 'admitted',
-        attemptId: 'attempt-1',
-      }),
-    );
-    const read = Buffer.from(unlockPassphraseText);
-    const atSpawn: { custody: string; unlock: string }[] = [];
-
-    const prepared = await Effect.runPromise(
-      prepareDaemonAdmission({
-        readUnlockPassphrase: Effect.succeed({ kind: 'unlock', bytes: read }),
-        platform: 'linux',
-        env: installationEnv(root),
-        publicKey: new Uint8Array(32),
-        host: linuxHost(),
-        dependencies: {
-          spawnDaemon: (input) =>
-            Effect.promise(async () => {
-              atSpawn.push({
-                custody: await readFile(custodyRecordPath(root), 'utf8'),
-                unlock: input.unlockPassphrase.toString('utf8'),
-              });
-              return startCollectingStartupFailure(setupChild(descriptor));
-            }),
-          waitForReady: () => Effect.succeed(true),
-        },
-      }),
-    );
-
-    expect(prepared.admission).toEqual({ kind: 'admitted', attemptId: 'attempt-1' });
-    expect(atSpawn).toHaveLength(1);
-    expect(JSON.parse(atSpawn[0]?.custody ?? 'null')).toEqual({
-      version: 'custody.v1',
-      mode: 'encrypted-file',
-    });
-    expect(atSpawn[0]?.unlock).toBe(unlockPassphraseText);
-    expect((await stat(custodyRecordPath(root))).mode & 0o777).toBe(0o600);
-    expect(read.every((byte) => byte === 0)).toBe(true);
-  });
-
-  it('reports a refused unlock passphrase without recording custody or spawning a daemon', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'stendar-setup-unlock-refused-'));
-    roots.push(root);
-    const spawnDaemon = vi.fn(() => Effect.succeed(startCollectingStartupFailure(launchedChild())));
-
-    const prepared = await Effect.runPromise(
-      prepareDaemonAdmission({
-        readUnlockPassphrase: Effect.succeed(refusedWithoutAPrompt('refused unlock')),
-        platform: 'linux',
-        env: installationEnv(root),
-        publicKey: new Uint8Array(32),
-        host: linuxHost(),
-        dependencies: { spawnDaemon },
-      }),
-    );
-
-    expect(prepared).toMatchObject({
-      spawned: false,
-      admission: { kind: 'unlock-refused', message: 'refused unlock' },
-    });
-    expect(spawnDaemon).not.toHaveBeenCalled();
-    await expect(access(custodyRecordPath(root))).rejects.toThrow();
-    expect(readDaemonRunRecord(join(root, 'state'))).toEqual({ kind: 'absent' });
-  });
-
-  it('spawns no daemon and wipes the unlock passphrase when the custody record cannot be written', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'stendar-setup-custody-unwritable-'));
-    roots.push(root);
-    await mkdir(join(custodyRecordPath(root), 'occupied'), { recursive: true });
-    const read = Buffer.from(unlockPassphraseText);
-    const spawnDaemon = vi.fn(() => Effect.succeed(startCollectingStartupFailure(launchedChild())));
-
-    const prepared = await Effect.runPromise(
-      prepareDaemonAdmission({
-        readUnlockPassphrase: Effect.succeed({ kind: 'unlock', bytes: read }),
-        platform: 'linux',
-        env: installationEnv(root),
-        publicKey: new Uint8Array(32),
-        host: linuxHost(),
-        dependencies: { spawnDaemon },
-      }),
-    );
-
-    expect(prepared).toMatchObject({
-      spawned: false,
-      admission: { kind: 'unavailable', detail: 'setup could not record the custody mode' },
-    });
-    expect(spawnDaemon).not.toHaveBeenCalled();
-    expect(read.every((byte) => byte === 0)).toBe(true);
-    expect(readDaemonRunRecord(join(root, 'state'))).toEqual({ kind: 'absent' });
-  });
-
-  it('records failed_to_start with the untyped reason when the daemon exits during admission', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'stendar-setup-exit-'));
-    roots.push(root);
-    const child = setupChild(await admissionDescriptor(root, undefined));
-    setTimeout(() => {
-      Object.assign(child, { exitCode: 1 });
-      child.emit('exit', 1, null);
-    }, 20);
-
-    const prepared = await Effect.runPromise(
-      prepareDaemonAdmission({
-        readUnlockPassphrase: unlocked,
-        platform: 'linux',
-        env: installationEnv(root),
-        publicKey: new Uint8Array(32),
-        host: linuxHost(),
-        dependencies: { spawnDaemon: () => Effect.succeed(startCollectingStartupFailure(child)) },
-      }),
-    );
-
-    expect(prepared.admission).toEqual({ kind: 'unavailable', detail: 'daemon exited 1' });
-    expect(readDaemonRunRecord(join(root, 'state'))).toMatchObject({
-      kind: 'present',
-      record: { pid: 4321, end: { kind: 'failed_to_start', reason: 'untyped' } },
-    });
-  });
-
-  it('records the handed-off code when the daemon exits right after it answers admission', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'stendar-setup-exit-answered-'));
-    roots.push(root);
-    const stdio: unknown[] = [];
-    const child = Object.assign(launchedChild(), { stdio });
-    stdio[3] = await admissionChannel(root, (peer) => {
-      Object.assign(child, { exitCode: 1 });
-      peer.write(
-        `${JSON.stringify({ version: 'enrollment-admission.v1', kind: 'admitted', attemptId: 'attempt-1' })}\n`,
-      );
-    });
-    stdio[startupFailureSlot] = Readable.from([daemonStartupFailureFrame('migration_blocked')]);
-
-    const prepared = await Effect.runPromise(
-      prepareDaemonAdmission({
-        readUnlockPassphrase: unlocked,
-        platform: 'linux',
-        env: installationEnv(root),
-        publicKey: new Uint8Array(32),
-        host: linuxHost(),
-        dependencies: {
-          spawnDaemon: () => Effect.succeed(startCollectingStartupFailure(child)),
-          waitForReady: () => Effect.succeed(true),
-        },
-      }),
-    );
-
-    expect(prepared.admission).toEqual({
-      kind: 'unavailable',
-      detail:
-        'The daemon exited before it became reachable: migration_blocked. This build cannot open the stored state. If a newer build last ran this state, install that build again. If a build from before the beta wrote it, start over with the steps under "Start over on the same version" on the Installation page. Otherwise keep the state directory as it is and send this report to support.',
-    });
-    expect(readDaemonRunRecord(join(root, 'state'))).toMatchObject({
-      kind: 'present',
-      record: { pid: 4321, end: { kind: 'failed_to_start', reason: 'migration_blocked' } },
-    });
-  });
-
-  it.each([
-    {
-      name: 'its files then appear',
-      readyAfterExit: true,
-      reason: 'socket_in_use',
-      message:
-        /^Another program holds the daemon socket\. Run `stendar daemon status` for the next step\.$/u,
-    },
-    {
-      name: 'its files never appear',
-      readyAfterExit: false,
-      reason: 'socket_in_use',
-      message:
-        /^Another program holds the daemon socket\. Run `stendar daemon status` for the next step\.$/u,
-    },
-    {
-      name: 'its socket directory is not private',
-      readyAfterExit: false,
-      reason: 'socket_not_private',
-      message:
-        /^Another user owns the daemon socket or its directory, or others can open it\. Remove it/u,
-    },
-  ] satisfies ReadonlyArray<{
-    name: string;
-    readyAfterExit: boolean;
-    reason: DaemonStartupFailureReason;
-    message: RegExp;
-  }>)(
-    'records the handed-off code and reports its message when the daemon exits after it answers admission and $name',
-    async ({ readyAfterExit, reason, message }) => {
-      const { root, child } = await answeringSetupChild(reason);
-
-      const prepared = await Effect.runPromise(
-        prepareDaemonAdmission({
-          readUnlockPassphrase: unlocked,
-          platform: 'linux',
-          env: installationEnv(root),
-          publicKey: new Uint8Array(32),
-          host: linuxHost(),
-          dependencies: {
-            spawnDaemon: () => Effect.succeed(startCollectingStartupFailure(child)),
-            waitForReady: () =>
-              Effect.sync(() => {
-                Object.assign(child, { exitCode: 1 });
-                child.emit('exit', 1, null);
-                return readyAfterExit;
-              }),
-          },
-        }),
-      );
-
-      expect(prepared.admission).toEqual({
-        kind: 'unavailable',
-        detail: matching.stringMatching(message),
-      });
-      expect(readDaemonRunRecord(join(root, 'state'))).toMatchObject({
-        kind: 'present',
-        record: { pid: 4321, end: { kind: 'failed_to_start', reason } },
-      });
-    },
-  );
-
-  it('records the handed-off code at once when the daemon exits after it answers admission while its files are awaited', async () => {
-    const { root, child } = await answeringSetupChild('socket_in_use');
-
-    const prepared = await Effect.runPromise(
-      prepareDaemonAdmission({
-        readUnlockPassphrase: unlocked,
-        platform: 'linux',
-        env: installationEnv(root),
-        publicKey: new Uint8Array(32),
-        host: linuxHost(),
-        dependencies: {
-          spawnDaemon: () => Effect.succeed(startCollectingStartupFailure(child)),
-          waitForReady: () =>
-            Effect.sync(() => {
-              setTimeout(() => {
-                Object.assign(child, { exitCode: 1 });
-                child.emit('exit', 1, null);
-              }, 20);
-            }).pipe(Effect.andThen(Effect.never)),
-        },
-      }),
-    );
-
-    expect(prepared.admission).toEqual({
-      kind: 'unavailable',
-      detail:
-        'Another program holds the daemon socket. Run `stendar daemon status` for the next step.',
-    });
-    expect(readDaemonRunRecord(join(root, 'state'))).toMatchObject({
-      kind: 'present',
-      record: { pid: 4321, end: { kind: 'failed_to_start', reason: 'socket_in_use' } },
-    });
-  });
-
-  it('names the step, writes no run record, reads no unlock passphrase, and spawns nothing when another program answers on the runtime socket', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'stendar-setup-socket-held-'));
-    roots.push(root);
-    await listenOn(join(root, 'state', 'ipc', 'runtime.sock'));
-    const readUnlock = vi.fn(() => ({
-      kind: 'unlock' as const,
-      bytes: Buffer.from(unlockPassphraseText),
-    }));
-    const spawnDaemon = vi.fn(() => Effect.succeed(startCollectingStartupFailure(launchedChild())));
-
-    const prepared = await Effect.runPromise(
-      prepareDaemonAdmission({
-        readUnlockPassphrase: Effect.sync(readUnlock),
-        platform: 'linux',
-        env: installationEnv(root),
-        publicKey: new Uint8Array(32),
-        host: linuxHost(),
-        dependencies: { spawnDaemon, waitForReady: () => Effect.succeed(true) },
-      }),
-    );
-
-    expect(prepared).toEqual({
-      spawned: false,
-      admission: {
-        kind: 'unavailable',
-        detail: `a program answers on the daemon socket ${join(root, 'state', 'ipc', 'runtime.sock')}, but nothing holds the daemon lock. Remove the socket file, then run setup again`,
-      },
-      child: undefined,
-    });
-    expect(readUnlock).not.toHaveBeenCalled();
-    expect(spawnDaemon).not.toHaveBeenCalled();
-    expect(readDaemonRunRecord(join(root, 'state'))).toEqual({ kind: 'absent' });
-  });
-
-  it('reports a recorded daemon that is still running, reads no unlock passphrase, records no custody, and keeps its run record', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'stendar-setup-recorded-running-'));
-    roots.push(root);
-    await mkdir(join(root, 'state'), { recursive: true });
-    const written = `${JSON.stringify({
-      version: 'daemon-process.v1',
-      boot: { kind: 'known', id: recordedBoot },
-      pid: 4321,
-      startTimeTicks: '100',
-      startedAt: '2026-10-26T12:00:00.000Z',
-      end: { kind: 'started' },
-    })}\n`;
-    await writeFile(join(root, 'state', 'daemon-process.json'), written);
-    const spawnDaemon = vi.fn(() => Effect.succeed(startCollectingStartupFailure(launchedChild())));
-    const readUnlockPassphrase = vi.fn(() => ({ kind: 'unlock' as const, bytes: Buffer.alloc(1) }));
-
-    const prepared = await Effect.runPromise(
-      prepareDaemonAdmission({
-        readUnlockPassphrase: Effect.sync(readUnlockPassphrase),
-        platform: 'linux',
-        env: installationEnv(root),
-        publicKey: new Uint8Array(32),
-        host: linuxHost(),
-        dependencies: { spawnDaemon, waitForReady: () => Effect.succeed(true) },
-      }),
-    );
-
-    expect(prepared).toEqual({
-      spawned: false,
-      admission: { kind: 'daemon-running' },
-      child: undefined,
-    });
-    expect(readUnlockPassphrase).not.toHaveBeenCalled();
-    expect(spawnDaemon).not.toHaveBeenCalled();
-    await expect(access(custodyRecordPath(root))).rejects.toThrow();
-    expect(await readFile(join(root, 'state', 'daemon-process.json'), 'utf8')).toBe(written);
-  });
-
-  it('stops the daemon it spawned and records failed_to_start with the readiness_timeout reason when enrollment admission times out', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'stendar-setup-admission-timeout-'));
-    roots.push(root);
-    let requested: () => void = () => undefined;
-    const admissionRequested = new Promise<void>((resolve) => {
-      requested = resolve;
-    });
-    const child = setupChild(await admissionChannel(root, () => requested()));
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-
-    const pending = Effect.runPromise(
-      prepareDaemonAdmission({
-        readUnlockPassphrase: unlocked,
-        platform: 'linux',
-        env: installationEnv(root),
-        publicKey: new Uint8Array(32),
-        host: linuxHost(),
-        dependencies: { spawnDaemon: () => Effect.succeed(startCollectingStartupFailure(child)) },
-      }),
-    );
-    await admissionRequested;
-    await vi.advanceTimersByTimeAsync(enrollmentAdmissionResponseTimeoutMilliseconds);
-    const prepared = await pending;
-
-    expect(prepared.admission).toEqual({
-      kind: 'unavailable',
-      detail: 'enrollment admission timed out',
-    });
-    expect(child.kill).toHaveBeenCalledWith('SIGTERM');
-    expect(readDaemonRunRecord(join(root, 'state'))).toMatchObject({
-      kind: 'present',
-      record: {
-        pid: 4321,
-        end: { kind: 'failed_to_start', reason: 'readiness_timeout' },
-      },
-    });
-  });
-
-  it.each([
-    [
-      'the admission channel closes before the daemon exit is observed',
-      (peer: Socket) => {
-        peer.end();
-      },
-      'enrollment admission closed',
-    ],
-    [
-      'the admission channel fails',
-      (_peer: Socket, client: Socket) => {
-        client.destroy(new Error('read ECONNRESET'));
-      },
-      'read ECONNRESET',
-    ],
-    [
-      'the admission reply is malformed',
-      (peer: Socket) => {
-        peer.write('not-json\n');
-      },
-      'malformed admission response',
-    ],
-    ...(
-      [
-        ['empty', ''],
-        ['over 128 characters', 'h'.repeat(129)],
-        ['holding a control character', 'human\u0007present'],
-      ] as const
-    ).map(
-      ([shape, humanId]) =>
-        [
-          `the initialized admission names a human ID that is ${shape}`,
-          (peer: Socket) => {
-            peer.write(
-              `${JSON.stringify({ version: 'enrollment-admission.v1', kind: 'initialized', humanId })}\n`,
-            );
-          },
-          'unexpected admission response',
-        ] as const,
-    ),
-  ] as const)(
-    'stops the live daemon it spawned and records failed_to_start with the readiness_timeout reason when %s',
-    async (_failure, onRequest, detail) => {
-      const root = await mkdtemp(join(tmpdir(), 'stendar-setup-admission-unavailable-'));
-      roots.push(root);
-      const child = setupChild(await admissionChannel(root, onRequest));
-
-      const prepared = await Effect.runPromise(
-        prepareDaemonAdmission({
-          readUnlockPassphrase: unlocked,
-          platform: 'linux',
-          env: installationEnv(root),
-          publicKey: new Uint8Array(32),
-          host: linuxHost(),
-          dependencies: { spawnDaemon: () => Effect.succeed(startCollectingStartupFailure(child)) },
-        }),
-      );
-
-      expect(prepared.admission).toEqual({ kind: 'unavailable', detail });
-      expect(child.kill).toHaveBeenCalledWith('SIGTERM');
-      expect(readDaemonRunRecord(join(root, 'state'))).toMatchObject({
-        kind: 'present',
-        record: {
-          pid: 4321,
-          end: { kind: 'failed_to_start', reason: 'readiness_timeout' },
-        },
-      });
-    },
-    30_000,
-  );
-
-  it('gives a spawned daemon whose admission reply is malformed ten seconds after SIGTERM, then kills it with SIGKILL before setup reports it', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'stendar-setup-escalate-'));
-    roots.push(root);
-    const { child, sigtermReceived } = await daemonLikeChild({
-      onSigterm: 'ignore',
-      admission: 'malformed',
-    });
-    const kill = vi.spyOn(child, 'kill');
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-
-    const pending = Effect.runPromise(
-      prepareDaemonAdmission({
-        readUnlockPassphrase: unlocked,
-        platform: 'linux',
-        env: installationEnv(root),
-        publicKey: new Uint8Array(32),
-        host: linuxHost({ processStartTime: readProcessStartTime }),
-        dependencies: { spawnDaemon: () => Effect.succeed(startCollectingStartupFailure(child)) },
-      }),
-    );
-    await sigtermReceived;
-    await vi.advanceTimersByTimeAsync(9_999);
-    const signalsBeforeBound = kill.mock.calls.map(([signal]) => signal);
-    await vi.advanceTimersByTimeAsync(1);
-    const prepared = await pending;
-
-    expect(signalsBeforeBound).toEqual(['SIGTERM']);
-    expect(prepared.admission).toEqual({
-      kind: 'unavailable',
-      detail: 'malformed admission response',
-    });
-    expect(kill.mock.calls.map(([signal]) => signal)).toEqual(['SIGTERM', 'SIGKILL']);
-    expect(child.signalCode).toBe('SIGKILL');
-  });
-
-  it.each(afterSigkillCases)(
-    'holds the start lock and keeps the started record until it has stopped a daemon with a malformed admission reply that ignores SIGTERM and %s',
-    async (_afterSigkill, afterSigkill, resultDueAfterSigkillMs) => {
-      const root = await mkdtemp(join(tmpdir(), 'stendar-setup-stop-wait-'));
-      roots.push(root);
-      const descriptor = await admissionDescriptor(root, 'not-json');
-      const child = Object.assign(childIgnoringSigterm(afterSigkill), {
-        stdio: [null, null, null, descriptor],
-      });
-
-      const observed = await observeStop({
-        root,
-        child,
-        resultDueAfterSigkillMs,
-        launch: () =>
-          Effect.runPromise(
-            prepareDaemonAdmission({
-              readUnlockPassphrase: unlocked,
-              platform: 'linux',
-              env: installationEnv(root),
-              publicKey: new Uint8Array(32),
-              host: linuxHost(),
-              dependencies: {
-                spawnDaemon: () => Effect.succeed(startCollectingStartupFailure(child)),
-              },
-            }),
-          ),
-      });
-
-      expect(observed).toEqual({
-        concurrentStartDuringStop: {
-          result: { kind: 'start-failed', reason: 'start_in_progress' },
-          spawned: 0,
-        },
-        recordDuringStop: {
-          kind: 'present',
-          record: matching.objectContaining({ pid: 4321, end: { kind: 'started' } }),
-        },
-        reportedDuringStop: false,
-        signals: ['SIGTERM', 'SIGKILL'],
-        result: {
-          spawned: true,
-          admission: { kind: 'unavailable', detail: 'malformed admission response' },
-          child,
-        },
-        recordAfterStop: {
-          kind: 'present',
-          record: matching.objectContaining({
-            pid: 4321,
-            end: { kind: 'failed_to_start', reason: 'readiness_timeout' },
-          }),
-        },
-        startLockAfterStop: 'free',
-      });
-    },
-  );
-
-  it('reports a malformed admission reply only after the daemon it spawned has exited on SIGTERM, without a SIGKILL', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'stendar-setup-graceful-'));
-    roots.push(root);
-    const { child } = await daemonLikeChild({ onSigterm: 'exit', admission: 'malformed' });
-
-    const prepared = await Effect.runPromise(
-      prepareDaemonAdmission({
-        readUnlockPassphrase: unlocked,
-        platform: 'linux',
-        env: installationEnv(root),
-        publicKey: new Uint8Array(32),
-        host: linuxHost({ processStartTime: readProcessStartTime }),
-        dependencies: { spawnDaemon: () => Effect.succeed(startCollectingStartupFailure(child)) },
-      }),
-    );
-
-    expect(prepared.admission).toEqual({
-      kind: 'unavailable',
-      detail: 'malformed admission response',
-    });
-    expect({ exitCode: child.exitCode, signalCode: child.signalCode }).toEqual({
-      exitCode: 0,
-      signalCode: null,
-    });
-  });
-
-  it('reports a start in progress without spawning or recording a daemon while another daemon start holds the start lock', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'stendar-setup-locked-'));
-    roots.push(root);
-    const descriptor = await admissionDescriptor(
-      root,
-      JSON.stringify({
-        version: 'enrollment-admission.v1',
-        kind: 'admitted',
-        attemptId: 'attempt-1',
-      }),
-    );
-    const spawnDaemon = vi.fn(() =>
-      Effect.succeed(startCollectingStartupFailure(setupChild(descriptor))),
-    );
-
-    const prepared = await whileStartLockHeld(join(root, 'state'), () =>
-      Effect.runPromise(
-        prepareDaemonAdmission({
-          readUnlockPassphrase: unlocked,
-          platform: 'linux',
-          env: installationEnv(root),
-          publicKey: new Uint8Array(32),
-          host: linuxHost(),
-          dependencies: { spawnDaemon, waitForReady: () => Effect.succeed(true) },
-        }),
-      ),
-    );
-    descriptor.destroy();
-
-    expect(prepared.admission).toEqual({
-      kind: 'unavailable',
-      detail: 'another daemon start is in progress',
-    });
-    expect(spawnDaemon).not.toHaveBeenCalled();
-    await expect(access(join(root, 'state', 'daemon-process.json'))).rejects.toMatchObject({
-      code: 'ENOENT',
-    });
-  });
-
-  it('reports a fixed state-directory detail with the errno code and no path, without spawning or recording a daemon, when the state directory cannot be created', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'stendar-setup-uncreatable-state-'));
-    roots.push(root);
-    await writeFile(join(root, 'blocker'), '');
-    const spawnDaemon = vi.fn(() => Effect.succeed(startCollectingStartupFailure(launchedChild())));
-
-    const prepared = await Effect.runPromise(
-      prepareDaemonAdmission({
-        readUnlockPassphrase: unlocked,
-        platform: 'linux',
-        env: {
-          ...installationEnv(root),
-          STENDAR_LOCAL_RUNTIME_STATE_DIR: join(root, 'blocker', 'state'),
-        },
-        publicKey: new Uint8Array(32),
-        host: linuxHost(),
-        dependencies: { spawnDaemon, waitForReady: () => Effect.succeed(true) },
-      }),
-    );
-
-    expect(prepared.admission).toEqual({
-      kind: 'unavailable',
-      detail: 'setup could not create the daemon state directory (ENOTDIR)',
-    });
-    expect(JSON.stringify(prepared.admission)).not.toContain(root);
-    expect(spawnDaemon).not.toHaveBeenCalled();
-    expect(await readdir(root)).toEqual(['blocker']);
-  });
-
-  it('creates a missing state directory readable only by its owner under a permissive umask', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'stendar-setup-fresh-state-'));
-    roots.push(root);
-    const child = setupChild(
-      await admissionDescriptor(
-        root,
-        JSON.stringify({
-          version: 'enrollment-admission.v1',
-          kind: 'admitted',
-          attemptId: 'attempt-1',
-        }),
-      ),
-    );
-    const previousUmask = process.umask(0o022);
-    try {
-      await Effect.runPromise(
-        prepareDaemonAdmission({
-          readUnlockPassphrase: unlocked,
-          platform: 'linux',
-          env: installationEnv(root),
-          publicKey: new Uint8Array(32),
-          host: linuxHost(),
-          dependencies: {
-            spawnDaemon: () => Effect.succeed(startCollectingStartupFailure(child)),
-            waitForReady: () => Effect.succeed(true),
-          },
-        }),
-      );
-    } finally {
-      process.umask(previousUmask);
-    }
-
-    expect((await stat(join(root, 'state'))).mode & 0o777).toBe(0o700);
-  });
-
-  it('reports the lock parse error without spawning, instead of a start in progress, when the start lock file is not valid JSON', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'stendar-setup-bad-lock-'));
-    roots.push(root);
-    await mkdir(join(root, 'state'), { recursive: true });
-    await writeFile(join(root, 'state', 'composed-daemon-start.lock'), 'not-json');
-    const spawnDaemon = vi.fn(() => Effect.succeed(startCollectingStartupFailure(launchedChild())));
-
-    const prepared = await Effect.runPromise(
-      prepareDaemonAdmission({
-        readUnlockPassphrase: unlocked,
-        platform: 'linux',
-        env: installationEnv(root),
-        publicKey: new Uint8Array(32),
-        host: linuxHost(),
-        dependencies: { spawnDaemon, waitForReady: () => Effect.succeed(true) },
-      }),
-    );
-
-    expect(prepared.admission).toMatchObject({
-      kind: 'unavailable',
-      detail: matching.stringContaining('is not valid JSON'),
-    });
-    expect(spawnDaemon).not.toHaveBeenCalled();
-  });
-
-  it('names the entry at the start lock path without spawning when that path is a directory', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'stendar-setup-lock-directory-'));
-    roots.push(root);
-    await mkdir(join(root, 'state', 'composed-daemon-start.lock'), { recursive: true });
-    const spawnDaemon = vi.fn(() => Effect.succeed(startCollectingStartupFailure(launchedChild())));
-
-    const prepared = await Effect.runPromise(
-      prepareDaemonAdmission({
-        readUnlockPassphrase: unlocked,
-        platform: 'linux',
-        env: installationEnv(root),
-        publicKey: new Uint8Array(32),
-        host: linuxHost(),
-        dependencies: { spawnDaemon, waitForReady: () => Effect.succeed(true) },
-      }),
-    );
-
-    expect(prepared.admission).toEqual({
-      kind: 'unavailable',
-      detail: `daemon start lock ${join(root, 'state', 'composed-daemon-start.lock')} could not be taken (is a directory, not a regular file)`,
-    });
-    expect(spawnDaemon).not.toHaveBeenCalled();
-  });
-
-  it('stops the daemon it spawned and reports the fixed unwritable-record detail when its started record cannot be written', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'stendar-setup-unwritable-'));
-    roots.push(root);
-    const child = setupChild(await admissionDescriptor(root, undefined));
-
-    const prepared = await Effect.runPromise(
-      prepareDaemonAdmission({
-        readUnlockPassphrase: unlocked,
-        platform: 'linux',
-        env: installationEnv(root),
-        publicKey: new Uint8Array(32),
-        host: linuxHost(),
-        dependencies: { spawnDaemon: spawningOntoBlockedRecord(root, child) },
-      }),
-    );
-
-    expect(prepared.admission).toEqual({
-      kind: 'unavailable',
-      detail: 'daemon run record could not be written',
-    });
-    expect(child.kill).toHaveBeenCalledWith('SIGTERM');
-  });
-
-  it('reports the fixed unwritable-record detail when the failed start of a daemon that exited during admission cannot be recorded', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'stendar-setup-exit-unrecorded-'));
-    roots.push(root);
-    const child = setupChild(
-      await admissionChannel(root, () => {
-        blockRunRecord(join(root, 'state'));
-        Object.assign(child, { exitCode: 1 });
-        child.emit('exit', 1, null);
-      }),
-    );
-
-    const prepared = await Effect.runPromise(
-      prepareDaemonAdmission({
-        readUnlockPassphrase: unlocked,
-        platform: 'linux',
-        env: installationEnv(root),
-        publicKey: new Uint8Array(32),
-        host: linuxHost(),
-        dependencies: { spawnDaemon: () => Effect.succeed(startCollectingStartupFailure(child)) },
-      }),
-    );
-
-    expect(prepared.admission).toEqual({
-      kind: 'unavailable',
-      detail: 'daemon run record could not be written',
-    });
-  });
-
-  it('still stops the live daemon it spawned and reports the fixed unwritable-record detail when its failed start cannot be recorded', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'stendar-setup-live-unrecorded-'));
-    roots.push(root);
-    const child = setupChild(
-      await admissionChannel(root, (peer) => {
-        blockRunRecord(join(root, 'state'));
-        peer.end();
-      }),
-    );
-
-    const prepared = await Effect.runPromise(
-      prepareDaemonAdmission({
-        readUnlockPassphrase: unlocked,
-        platform: 'linux',
-        env: installationEnv(root),
-        publicKey: new Uint8Array(32),
-        host: linuxHost(),
-        dependencies: { spawnDaemon: () => Effect.succeed(startCollectingStartupFailure(child)) },
-      }),
-    );
-
-    expect(prepared.admission).toEqual({
-      kind: 'unavailable',
-      detail: 'daemon run record could not be written',
-    });
-    expect(child.kill).toHaveBeenCalledWith('SIGTERM');
-  }, 30_000);
-
-  it('keeps the ready daemon it spawned running and recorded as started when enrollment admission is rejected', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'stendar-setup-rejected-'));
-    roots.push(root);
-    const child = setupChild(
-      await admissionDescriptor(
-        root,
-        JSON.stringify({
-          version: 'enrollment-admission.v1',
-          kind: 'rejected',
-          reason: 'attempt-pending',
-        }),
-      ),
-    );
-
-    const prepared = await Effect.runPromise(
-      prepareDaemonAdmission({
-        readUnlockPassphrase: unlocked,
-        platform: 'linux',
-        env: installationEnv(root),
-        publicKey: new Uint8Array(32),
-        host: linuxHost(),
-        dependencies: {
-          spawnDaemon: () => Effect.succeed(startCollectingStartupFailure(child)),
-          waitForReady: () => Effect.succeed(true),
-        },
-      }),
-    );
-
-    expect(prepared.admission).toEqual({ kind: 'rejected', reason: 'attempt-pending' });
-    expect(child.kill).not.toHaveBeenCalled();
-    expect(readDaemonRunRecord(join(root, 'state'))).toMatchObject({
-      kind: 'present',
-      record: { pid: 4321, end: { kind: 'started' } },
-    });
-  });
-
-  it.each([
-    ['admitted', { kind: 'admitted', attemptId: 'attempt-1' }],
-    ['rejected', { kind: 'rejected', reason: 'attempt-pending' }],
-  ] as const)(
-    'stops the %s daemon it spawned and records failed_to_start with the readiness_timeout reason when the daemon does not become ready',
-    async (_admission, reply) => {
-      const root = await mkdtemp(join(tmpdir(), 'stendar-setup-not-ready-'));
-      roots.push(root);
-      const child = setupChild(
-        await admissionDescriptor(
-          root,
-          JSON.stringify({ version: 'enrollment-admission.v1', ...reply }),
-        ),
-      );
-
-      const prepared = await Effect.runPromise(
-        prepareDaemonAdmission({
-          readUnlockPassphrase: unlocked,
-          platform: 'linux',
-          env: installationEnv(root),
-          publicKey: new Uint8Array(32),
-          host: linuxHost(),
-          dependencies: {
-            spawnDaemon: () => Effect.succeed(startCollectingStartupFailure(child)),
-            waitForReady: () => Effect.succeed(false),
-          },
-        }),
-      );
-
-      expect(prepared.admission).toEqual({
-        kind: 'unavailable',
-        detail: 'daemon did not become ready',
-      });
-      expect(child.kill).toHaveBeenCalledWith('SIGTERM');
-      expect(readDaemonRunRecord(join(root, 'state'))).toMatchObject({
-        kind: 'present',
-        record: {
-          pid: 4321,
-          end: { kind: 'failed_to_start', reason: 'readiness_timeout' },
-        },
-      });
-    },
-  );
-});
-
-const startExitingDaemon = async (handoff: Buffer | undefined) => {
-  const root = await mkdtemp(join(tmpdir(), 'stendar-start-exits-'));
-  roots.push(root);
-  const startedAt = Date.now();
-  const result = await Effect.runPromise(
-    startRecordedDaemon({
-      readUnlockPassphrase: unlocked,
-      platform: 'linux',
-      env: enrolledEnv(root),
-      host: anyProcessHost(),
-      dependencies: {
-        spawnDaemon: () => Effect.succeed(exitingDaemon(handoff)),
-        observeListener: noListener,
-        waitForReady: () => Effect.never,
-      },
-    }),
-  );
-  return { root, result, elapsed: Date.now() - startedAt };
-};
-
-describe('daemon start watches the daemon it spawned', () => {
-  it.each(daemonStartupFailureReasons)(
-    'reports a daemon that exits before it becomes reachable with the handed-off code %s at once, and records that code',
-    async (reason) => {
-      const { root, result, elapsed } = await startExitingDaemon(daemonStartupFailureFrame(reason));
-
-      expect(result).toEqual({ kind: 'start-failed', reason });
-      expect(elapsed).toBeLessThan(10_000);
-      expect(readDaemonRunRecord(join(root, 'state'))).toMatchObject({
-        kind: 'present',
-        record: { end: { kind: 'failed_to_start', reason } },
-      });
-    },
-  );
-
-  it.each([
-    { name: 'no handoff', handoff: undefined },
-    {
-      name: 'a handoff that carries a message beside the code',
-      handoff: Buffer.from(
-        `${JSON.stringify({ version: 'daemon-startup-failure.v1', reason: 'unlock_passphrase_rejected', message: 'secret path' })}\n`,
-      ),
-    },
-    {
-      name: 'a handoff past the size bound',
-      handoff: Buffer.concat([
-        Buffer.alloc(daemonStartupFailureByteLimit * 64, 0x20),
-        daemonStartupFailureFrame('unlock_passphrase_rejected'),
-      ]),
-    },
-  ])('reports and records an early exit with $name as untyped at once', async ({ handoff }) => {
-    const { root, result, elapsed } = await startExitingDaemon(handoff);
-
-    expect(result).toEqual({ kind: 'start-failed', reason: 'untyped' });
-    expect(elapsed).toBeLessThan(10_000);
-    expect(readDaemonRunRecord(join(root, 'state'))).toMatchObject({
-      kind: 'present',
-      record: { end: { kind: 'failed_to_start', reason: 'untyped' } },
-    });
-  });
-
-  it("reports setup's daemon that exits with the rejected unlock passphrase as a refused unlock", async () => {
-    const root = await mkdtemp(join(tmpdir(), 'stendar-setup-start-exits-'));
-    roots.push(root);
-
-    const prepared = await Effect.runPromise(
-      prepareDaemonAdmission({
-        readUnlockPassphrase: unlocked,
-        platform: 'linux',
-        env: installationEnv(root),
-        publicKey: new Uint8Array(32),
-        host: anyProcessHost(),
-        dependencies: {
-          spawnDaemon: () =>
-            Effect.succeed(exitingDaemon(daemonStartupFailureFrame('unlock_passphrase_rejected'))),
-          waitForReady: () => Effect.never,
-        },
-      }),
-    );
-
-    expect(prepared.admission).toEqual({
-      kind: 'unlock-refused',
-      message: 'unlock passphrase rejected',
-    });
-    expect(readDaemonRunRecord(join(root, 'state'))).toMatchObject({
-      kind: 'present',
-      record: {
-        end: { kind: 'failed_to_start', reason: 'unlock_passphrase_rejected' },
-      },
-    });
-  });
-
-  it("reports setup's daemon that has exited with the rejected unlock passphrase before setup reads its handoff as a refused unlock", async () => {
-    const root = await mkdtemp(join(tmpdir(), 'stendar-setup-start-exited-early-'));
-    roots.push(root);
-    const daemon = exitingDaemon(daemonStartupFailureFrame('unlock_passphrase_rejected'));
-    await once(daemon.child, 'exit');
-    await new Promise<void>((resolve) => {
-      setImmediate(resolve);
-    });
-
-    const prepared = await Effect.runPromise(
-      prepareDaemonAdmission({
-        readUnlockPassphrase: unlocked,
-        platform: 'linux',
-        env: installationEnv(root),
-        publicKey: new Uint8Array(32),
-        host: anyProcessHost(),
-        dependencies: {
-          spawnDaemon: () => Effect.succeed(daemon),
-          waitForReady: () => Effect.never,
-        },
-      }),
-    );
-
-    expect(prepared.admission).toEqual({
-      kind: 'unlock-refused',
-      message: 'unlock passphrase rejected',
-    });
-    expect(readDaemonRunRecord(join(root, 'state'))).toMatchObject({
-      kind: 'present',
-      record: {
-        end: { kind: 'failed_to_start', reason: 'unlock_passphrase_rejected' },
-      },
-    });
-  });
-});
 
 describe('daemon launch when the Node executable is missing', () => {
-  it('daemon start reports a pid-less daemon as unavailable without signalling its own process group', async () => {
+  it('daemon start reports a failed start without signalling its own process group', async () => {
     const ran = await runCliWithoutNodeExecutable(['daemon', 'start'], '');
 
     expect(ran, ran.stderr).toMatchObject({ signal: null, code: 3 });
     expect(JSON.parse(ran.stdout)).toMatchObject({
-      result: { kind: 'unavailable', detail: 'daemon process identity is unavailable' },
+      result: { kind: 'command-failed', code: 'untyped' },
     });
   }, 60_000);
 
-  it('setup reports a pid-less daemon as a connection failure without signalling its own process group', async () => {
+  it('setup reports a connection failure without signalling its own process group', async () => {
     const ran = await runCliWithoutNodeExecutable(
-      ['setup', '--route', 'global', '--recovery-codes', 'decline', '--automation'],
+      ['setup', '--route', 'global', '--recovery-codes', 'decline'],
       'stendar-setup-passphrase\n',
     );
 
     expect(ran, ran.stderr).toMatchObject({ signal: null, code: 4 });
     expect(JSON.parse(ran.stdout)).toMatchObject({
-      result: {
-        kind: 'command-failed',
-        code: 'CONNECTION_FAILURE',
-        message: 'daemon process identity is unavailable',
-      },
+      result: { kind: 'command-failed', code: 'CONNECTION_FAILURE' },
     });
   }, 60_000);
 });

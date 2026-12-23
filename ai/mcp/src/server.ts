@@ -22,12 +22,10 @@ import {
   daemonRunStates,
   isWsl,
   ownRuntimeLockMarker,
-  observeDaemonLock,
-  readDaemonRunRecord,
   readHostBootIdentity,
   readProcessStartTime,
+  lookAtDaemon,
   publicRunState,
-  reportDaemonRun,
   runtimeLockMarkerPath,
   type DaemonEndpointObservation,
   type DaemonRunHost,
@@ -928,25 +926,18 @@ interface UnreachableRuntime {
   readonly host: MCPServerHost;
 }
 
-const daemonRunGiven = (
-  runtime: UnreachableRuntime,
+const daemonRunGiven = async (
+  { stateDirectory, socketPath, host }: UnreachableRuntime,
   endpoint: DaemonEndpointObservation,
-): DaemonRunReport =>
-  reportDaemonRun({
-    lock: () => observeDaemonLock(runtime.stateDirectory),
-    record: readDaemonRunRecord(runtime.stateDirectory),
-    socketPath: runtime.socketPath,
-    endpoint,
-    host: runtime.host,
-    runtimeLocked: () => ownRuntimeLockMarker(runtimeLockMarkerPath(runtime.socketPath)),
-  });
+): Promise<DaemonRunReport> =>
+  (await lookAtDaemon({ stateDirectory, socketPath, endpoint, host })).report;
 
-const runtimeUnreachable = (
+const runtimeUnreachable = async (
   error: ClientProtocolTransportNotSent | ClientProtocolTransportUncertain,
   runtime: UnreachableRuntime,
-): Failure => {
+): Promise<Failure> => {
   const { runState } = publicRunState(
-    daemonRunGiven(
+    await daemonRunGiven(
       runtime,
       nothingListensAt(runtime.socketPath, error)
         ? { kind: 'absent' }
@@ -960,10 +951,10 @@ const runtimeUnreachable = (
   );
 };
 
-const notSentFailure = (
+const notSentFailure = async (
   error: ClientProtocolTransportNotSent,
   runtime: UnreachableRuntime,
-): Failure => {
+): Promise<Failure> => {
   switch (error.reason) {
     case 'tls':
       return runtimeTrustInvalid;
@@ -974,10 +965,10 @@ const notSentFailure = (
   }
 };
 
-const uncertainFailure = (
+const uncertainFailure = async (
   error: ClientProtocolTransportUncertain,
   runtime: UnreachableRuntime,
-): Failure => {
+): Promise<Failure> => {
   switch (error.reason) {
     case 'reset':
     case 'response_invalid':
@@ -985,7 +976,7 @@ const uncertainFailure = (
   }
 };
 
-const transportFailure = (error: unknown, runtime: UnreachableRuntime): Failure => {
+const transportFailure = async (error: unknown, runtime: UnreachableRuntime): Promise<Failure> => {
   if (error instanceof ClientProtocolError) {
     if (isUnpublishedTrustRecord(error)) return untrustedRuntimeUnreachable;
     if (TRUST_FAILURE_CODES.includes(error.code)) return runtimeTrustInvalid;
@@ -1643,8 +1634,11 @@ const withRuntime = async <T>(
     host: config.host ?? defaultHost,
   };
   const beforeContact = { kind: 'unknown', detail: 'the daemon socket was not checked' } as const;
-  if (layout.profile !== 'system') {
-    const daemon = daemonRunGiven(runtime, beforeContact);
+  if (
+    layout.profile !== 'system' &&
+    ownRuntimeLockMarker(runtimeLockMarkerPath(layout.socketPath))
+  ) {
+    const daemon = await daemonRunGiven(runtime, beforeContact);
     if (daemon.kind === 'runs' && daemon.runState === 'locked') {
       return blocked({ code: 'runtime_locked', retryable: false }, DAEMON_UNLOCK_STEP);
     }

@@ -1,5 +1,6 @@
 import { execFile, type ChildProcess } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
 import {
   chmodSync,
   existsSync,
@@ -11,6 +12,7 @@ import {
 } from 'node:fs';
 import path from 'node:path';
 import {
+  daemonLockFile,
   SYSTEM_INSTALLATION,
   type InstallationLayout,
   type InstallationProfile,
@@ -18,12 +20,20 @@ import {
 import {
   custodyRecordPath,
   daemonLogPath,
-  namedProcesses,
+  DaemonLockLost,
   openDaemonLog,
   systemInstallationPresent,
+  systemRuntimeLocked,
   resolveRunningInstallationLayout,
 } from '@stendar/client-protocol/installation';
-import { posixWord } from '@stendar/control/contracts/shell-words';
+import {
+  lookForDaemonBesideService,
+  NoDaemon,
+  whileNoDaemonRuns,
+  type DaemonPlace,
+  type HelperLaunch,
+  type HoldDaemon,
+} from '@stendar/client-protocol/no-daemon';
 import { NO_OFF_HOST_APPROVAL_ROUTE_NOTICE } from '@stendar/control/authority/proposals';
 import { replaceStateFileSync, requireReplaced } from '@stendar/control/resources/state-file';
 import { defectOnRejection } from '@stendar/control/resources';
@@ -33,6 +43,7 @@ import { composedDaemonStartLockPath } from './child-env.js';
 import { localWork, LocalWorkFailed, type LocalWorkError } from './local-work.js';
 import {
   daemonExitWaitMs,
+  daemonAnswers,
   spawnEnrollmentDaemonAs,
   stopLaunchedDaemon,
   stopOutcomeOf,
@@ -48,15 +59,12 @@ import {
   type UnlockSource,
 } from './execute.js';
 import {
-  NoDaemon,
-  serviceLockAnswer,
-  type NothingRuns,
+  capitalized,
+  explainOccupied,
+  type OccupiedDaemon,
   type OccupiedService,
-  type ServiceLockInTheWay,
-  type ServicePresence,
-  type ServiceUnitAnswer,
-} from './daemon-presence.js';
-import { capitalized, explainOccupied } from './daemon-occupied.js';
+  type UnitInTheWay,
+} from './daemon-occupied.js';
 import { hostFactsOf, isMissingFile, isWsl } from './host-platform.js';
 import {
   HeldProcessLock,
@@ -64,6 +72,7 @@ import {
   unusableLockMessage,
   type ProcessLockAttempt,
 } from './process-lock.js';
+import { internalProgramLaunch } from '../release/internal-program.js';
 import { internalRoleArguments } from '../release/release-layout.js';
 import {
   releaseBinDirectory,
@@ -80,12 +89,15 @@ import {
   launcherTarget,
   placeRelease,
   ReleaseChange,
+  type ReleaseChangeOutcome,
   releaseSourceOf,
   removeInstalled,
   replaceWithLink,
+  lockLostMessage,
   occupiedMessage,
   reportedOccupant,
   warnOn,
+  type DaemonLockLostRefusal,
   type DaemonOccupant,
   type ReportedOccupant,
   type DaemonScope,
@@ -101,6 +113,8 @@ const SYSTEMD_MINIMUM_VERSION = 251;
 const credentialsExitStatus = 243;
 
 const commandTimeoutMs = 60_000;
+const serviceSettleMilliseconds = 30_000;
+const serviceSettlePollMilliseconds = 250;
 const commandOutputLimit = 65_536;
 const groupOrOtherWrite = 0o022;
 
@@ -140,6 +154,8 @@ export interface SystemHost {
     input?: Buffer,
   ) => Promise<CommandOutcome>;
   readonly chown: (entry: string, uid: number, gid: number) => void;
+  readonly lockHelper: HelperLaunch;
+  readonly settleMilliseconds: number;
 }
 
 const runCommand = (
@@ -194,6 +210,8 @@ const defaultSystemHost = (): SystemHost => ({
   paths: systemPaths,
   run: runCommand,
   chown: lchownSync,
+  lockHelper: () => internalProgramLaunch('lock-holder'),
+  settleMilliseconds: serviceSettleMilliseconds,
 });
 
 export const systemHostOf = (runtime: IntegrationRuntime): SystemHost =>
@@ -229,6 +247,7 @@ type SystemRefusal = { readonly message: string } & (
       readonly path?: string;
     }
   | ReportedOccupant
+  | DaemonLockLostRefusal
   | KeptRefusal['refusal']
 );
 
@@ -536,35 +555,35 @@ const releaseRefusal = (
   return undefined;
 };
 
-const unitAnswer = (unit: UnitRun): ServiceUnitAnswer => {
+const placeOf = (paths: SystemPaths): DaemonPlace => ({
+  configDirectory: paths.configDirectory,
+  stateDirectory: paths.stateDirectory,
+  socketPath: paths.socketPath,
+});
+
+const unitInTheWay = (unit: UnitRun): UnitInTheWay | undefined => {
   switch (unit.kind) {
     case 'runs':
       return { kind: 'service-runs', state: unit.service };
     case 'does-not-run':
-      return { kind: 'no' };
+      return undefined;
     case 'unknown':
       return unit.inTheWay;
   }
 };
 
-type EndedService = SettledRun & { readonly kind: 'does-not-run' };
-
-type SystemPresence =
-  | OccupiedService
-  | (Extract<ServicePresence, { readonly kind: 'absent' }> & Pick<EndedService, 'service'>);
-
-const servicePresence = async (host: SystemHost): Promise<SystemPresence> => {
-  let service: EndedService['service'] = 'inactive';
-  const presence = await NoDaemon.onService({
-    stateDirectory: host.paths.stateDirectory,
-    unit: async () => {
-      const unit = await systemUnitRun(host);
-      if (unit.kind === 'does-not-run') service = unit.service;
-      return unitAnswer(unit);
-    },
-  });
-  return presence.kind === 'absent' ? { ...presence, service } : presence;
-};
+const holdService = (host: SystemHost): HoldDaemon<OccupiedService> =>
+  Effect.map(
+    NoDaemon.onService<UnitInTheWay>({
+      place: placeOf(host.paths),
+      helper: host.lockHelper,
+      unit: async () => unitInTheWay(await systemUnitRun(host)) ?? { kind: 'no' },
+    }),
+    (presence) =>
+      presence.kind === 'lock-held' || presence.kind === 'lock-unreadable'
+        ? { kind: 'service-lock' as const, lock: presence }
+        : presence,
+  );
 
 const systemServiceAdvice: OccupantAdvice = {
   stopRecorded: () => 'Stop it with sudo stendar daemon stop',
@@ -589,9 +608,21 @@ const occupiedRefusal = (
   }),
 });
 
+const notChangedRefusal = (
+  host: SystemHost,
+  command: 'install' | 'uninstall',
+  outcome: Exclude<ReleaseChangeOutcome<unknown>, { readonly kind: 'changed' }>,
+): SystemRefusal =>
+  outcome.kind === 'occupied'
+    ? occupiedRefusal(host, command, outcome.occupant)
+    : {
+        reason: 'daemon-lock-lost',
+        message: lockLostMessage(outcome, `sudo ${systemInvocation(command)}`),
+      };
+
 const systemDaemonScope = (host: SystemHost): DaemonScope => ({
   stateDirectory: host.paths.stateDirectory,
-  settle: () => servicePresence(host),
+  hold: holdService(host),
 });
 
 const serviceDirectories = (paths: SystemPaths): readonly string[] => [
@@ -599,7 +630,16 @@ const serviceDirectories = (paths: SystemPaths): readonly string[] => [
   paths.stateDirectory,
 ];
 
-const ensureServiceLog = (host: SystemHost, accounts: ServiceAccounts): void => {
+const giveServiceTheLock = (host: SystemHost, accounts: ServiceAccounts): void => {
+  const { stateDirectory } = host.paths;
+  const directory = lstatSync(stateDirectory, { throwIfNoEntry: false });
+  const lock = path.join(stateDirectory, daemonLockFile);
+  if (directory === undefined || directory.uid === accounts.serviceUid || !existsSync(lock)) return;
+  host.chown(lock, accounts.serviceUid, accounts.serviceGid);
+};
+
+const ensureServiceLog = (held: NoDaemon, host: SystemHost, accounts: ServiceAccounts): void => {
+  held.requireHeld();
   const log = daemonLogPath(host.paths.stateDirectory);
   openDaemonLog(host.paths.stateDirectory);
   host.chown(log, accounts.serviceUid, accounts.serviceGid);
@@ -666,6 +706,8 @@ export const installSystem = async (runtime: IntegrationRuntime): Promise<void> 
         const accounts = await ensureAccounts(host);
         if ('reason' in accounts) return accounts;
         for (const directory of serviceDirectories(host.paths)) {
+          change.requireOpen();
+          if (directory === host.paths.stateDirectory) giveServiceTheLock(host, accounts);
           const directoryRefusal = ownedDirectory(
             host,
             directory,
@@ -674,12 +716,13 @@ export const installSystem = async (runtime: IntegrationRuntime): Promise<void> 
           );
           if (directoryRefusal !== undefined) return directoryRefusal;
         }
-        ensureServiceLog(host, accounts);
-        mkdirSync(layout.releases, { recursive: true, mode: 0o755 });
+        ensureServiceLog(change.held, host, accounts);
+        change.makeDirectory(layout.releases);
         placeRelease(change, releaseRoot, target);
+        change.requireOpen();
         writeRootFile(host.paths.unitPath, systemUnit({ paths: host.paths, version }));
         replaceWithLink(change, layout.current, path.join('releases', version));
-        mkdirSync(layout.bin, { recursive: true, mode: 0o755 });
+        change.makeDirectory(layout.bin);
         for (const name of releaseLauncherNames) {
           replaceWithLink(change, launcherLink(layout, name), launcherTarget(layout, name));
         }
@@ -688,9 +731,7 @@ export const installSystem = async (runtime: IntegrationRuntime): Promise<void> 
       },
     );
     const refused =
-      changed.kind === 'occupied'
-        ? occupiedRefusal(host, 'install', changed.occupant)
-        : changed.value;
+      changed.kind === 'changed' ? changed.value : notChangedRefusal(host, 'install', changed);
     if (refused !== undefined) {
       refuseSystem(runtime, 'install', refused);
       return;
@@ -726,9 +767,11 @@ interface UnknownRun<InTheWay> {
   readonly inTheWay: InTheWay;
 }
 
+type EndedState = 'inactive' | 'failed';
+
 type SettledRun =
   | { readonly kind: 'runs'; readonly service: 'active' }
-  | { readonly kind: 'does-not-run'; readonly service: 'inactive' | 'failed' };
+  | { readonly kind: 'does-not-run'; readonly service: EndedState };
 
 type UnitRun =
   | SettledRun
@@ -736,7 +779,7 @@ type UnitRun =
 
 export type SystemServiceRun =
   | SettledRun
-  | { readonly kind: 'unit-does-not-run'; readonly service: EndedService['service'] }
+  | { readonly kind: 'only-unit-seen'; readonly reported: EndedState }
   | UnknownRun<OccupiedService>;
 
 const reportedServiceState = (state: string): ServiceState =>
@@ -773,12 +816,15 @@ export const systemServiceRun = async (host: SystemHost): Promise<SystemServiceR
   const unit = await systemUnitRun(host);
   if (unit.kind !== 'does-not-run') return unit;
   if (host.uid() !== host.superuser) {
-    return { kind: 'unit-does-not-run', service: unit.service };
+    return { kind: 'only-unit-seen', reported: unit.service };
   }
-  const presence = await servicePresence(host);
-  return presence.kind === 'absent'
-    ? { kind: 'does-not-run', service: presence.service }
-    : { kind: 'unknown', reported: unit.service, inTheWay: presence };
+  const lock = await lookForDaemonBesideService({
+    place: placeOf(host.paths),
+    helper: host.lockHelper,
+  });
+  return lock.kind === 'free'
+    ? unit
+    : { kind: 'unknown', reported: unit.service, inTheWay: { kind: 'service-lock', lock } };
 };
 
 export const uninstallSystem = async (runtime: IntegrationRuntime): Promise<void> => {
@@ -819,6 +865,7 @@ export const uninstallSystem = async (runtime: IntegrationRuntime): Promise<void
         const removed: string[] = [];
         if (existsSync(host.paths.unitPath)) {
           await host.run('systemctl', ['disable', SYSTEM_INSTALLATION.unitName]);
+          change.requireOpen();
           rmSync(host.paths.unitPath, { force: true });
           await host.run('systemctl', ['daemon-reload']);
           removed.push(host.paths.unitPath);
@@ -841,8 +888,8 @@ export const uninstallSystem = async (runtime: IntegrationRuntime): Promise<void
         return removed;
       },
     );
-    if (changed.kind === 'occupied') {
-      refuseSystem(runtime, 'uninstall', occupiedRefusal(host, 'uninstall', changed.occupant));
+    if (changed.kind !== 'changed') {
+      refuseSystem(runtime, 'uninstall', notChangedRefusal(host, 'uninstall', changed));
       return;
     }
     const removed = changed.value;
@@ -880,13 +927,19 @@ const chownTree = (host: SystemHost, root: string, uid: number, gid: number): vo
   for (const child of readdirSync(root)) chownTree(host, path.join(root, child), uid, gid);
 };
 
-const giveServiceItsFiles = (host: SystemHost, accounts: ServiceAccounts): void => {
+const giveServiceItsFiles = (held: NoDaemon, host: SystemHost, accounts: ServiceAccounts): void => {
   for (const directory of serviceDirectories(host.paths)) {
+    held.requireHeld();
     chownTree(host, directory, accounts.serviceUid, accounts.serviceGid);
   }
 };
 
-const prepareRuntimeDirectory = (host: SystemHost, accounts: ServiceAccounts): void => {
+const prepareRuntimeDirectory = (
+  held: NoDaemon,
+  host: SystemHost,
+  accounts: ServiceAccounts,
+): void => {
+  held.requireHeld();
   mkdirSync(host.paths.runtimeDirectory, { recursive: true, mode: 0o750 });
   host.chown(host.paths.runtimeDirectory, accounts.serviceUid, accounts.clientGid);
   chmodSync(host.paths.runtimeDirectory, 0o750);
@@ -895,7 +948,8 @@ const prepareRuntimeDirectory = (host: SystemHost, accounts: ServiceAccounts): v
 const credentialPath = (host: SystemHost): string =>
   path.join(host.paths.credentialDirectory, SYSTEM_INSTALLATION.unlockCredential);
 
-const writeUnlockCredential = (host: SystemHost, passphrase: Buffer): void => {
+const writeUnlockCredential = (held: NoDaemon, host: SystemHost, passphrase: Buffer): void => {
+  held.requireHeld();
   mkdirSync(host.paths.credentialDirectory, { recursive: true, mode: 0o700 });
   chmodSync(host.paths.credentialDirectory, 0o700);
   requireReplaced(
@@ -949,32 +1003,45 @@ const newUnlockKey = (): Buffer => {
 export const unlockKeySealing = async (host: SystemHost): Promise<'tpm2' | 'host-key'> =>
   (await host.run('systemd-creds', ['has-tpm2'])).code === 0 ? 'tpm2' : 'host-key';
 
-export const systemRuntimeLockedOn = (paths: SystemPaths): boolean =>
-  existsSync(paths.lockMarkerPath);
-
-type ServiceStartLeave = NothingRuns | Exclude<SystemPresence, ServiceLockInTheWay>;
+export const systemRuntimeLockedOn = ({
+  paths,
+  superuser,
+}: Pick<SystemHost, 'paths' | 'superuser'>): boolean =>
+  systemRuntimeLocked({
+    markerPath: paths.lockMarkerPath,
+    serviceDirectory: paths.stateDirectory,
+    superuser,
+  });
 
 type SystemStartOutcome =
   | { readonly kind: 'started' }
   | { readonly kind: 'locked' }
   | { readonly kind: 'start-failed'; readonly state: ServiceState };
 
+const serviceEndpoint = (host: SystemHost) => ({
+  trustRecordPath: host.paths.trustRecordPath,
+  socketPath: host.paths.socketPath,
+  system: { serviceDirectory: host.paths.stateDirectory, superuser: host.superuser },
+});
+
 const startSystemService = async (input: {
   readonly host: SystemHost;
-  readonly leave: ServiceStartLeave;
+  readonly accounts: ServiceAccounts;
+  readonly held: NoDaemon;
   readonly passphrase?: Buffer | undefined;
-  readonly verb?: 'start' | 'restart';
 }): Promise<SystemStartOutcome> => {
-  const { host, passphrase, verb = 'start' } = input;
+  const { host, accounts, held, passphrase } = input;
   try {
-    if (passphrase !== undefined) writeUnlockCredential(host, passphrase);
+    giveServiceItsFiles(held, host, accounts);
+    ensureServiceLog(held, host, accounts);
+    if (passphrase !== undefined) writeUnlockCredential(held, host, passphrase);
     await host.run('systemctl', ['reset-failed', SYSTEM_INSTALLATION.unitName]);
-    await host.run('systemctl', [verb, SYSTEM_INSTALLATION.unitName]);
+    await held.handOver();
+    await host.run('systemctl', ['start', SYSTEM_INSTALLATION.unitName]);
     const waited = await Effect.runPromise(
       waitForServiceStart({
-        trustRecordPath: host.paths.trustRecordPath,
-        socketPath: host.paths.socketPath,
-        locked: () => systemRuntimeLockedOn(host.paths),
+        ...serviceEndpoint(host),
+        locked: () => systemRuntimeLockedOn(host),
         stopped: localWork(
           'Reading the Stendar service state',
           async () => (await systemUnitRun(host)).kind === 'does-not-run',
@@ -1021,22 +1088,85 @@ const usableAccounts = async (
   return undefined;
 };
 
-const startUnderLock = async <T>(
+const underSystemLock = async <T>(
   runtime: IntegrationRuntime,
   command: SystemCommand,
   host: SystemHost,
-  accounts: ServiceAccounts,
-  start: () => Promise<T>,
+  work: () => Promise<T>,
 ): Promise<T | undefined> => {
   const lock = await holdSystemLock(runtime, command, systemReleaseLayout(host.paths));
   if (lock === undefined) return undefined;
   try {
-    giveServiceItsFiles(host, accounts);
-    ensureServiceLog(host, accounts);
-    return await start();
+    return await work();
   } finally {
     await releasingHeldSystemLock(runtime, lock);
   }
+};
+
+interface ServiceLaunch {
+  readonly host: SystemHost;
+  readonly accounts: ServiceAccounts;
+  readonly passphrase?: Buffer | undefined;
+}
+
+type ServiceLaunchOutcome =
+  | SystemStartOutcome
+  | { readonly kind: 'occupied'; readonly occupied: OccupiedService };
+
+const launchService = async (
+  launch: ServiceLaunch,
+  beforeStart?: (held: NoDaemon) => Promise<void>,
+): Promise<ServiceLaunchOutcome> => {
+  const launched = await whileNoDaemonRuns(holdService(launch.host), async (held) => {
+    await beforeStart?.(held);
+    return startSystemService({ ...launch, held });
+  });
+  return launched.kind === 'done' ? launched.value : launched;
+};
+
+type SettledService =
+  | { readonly kind: 'runs'; readonly locked: boolean }
+  | { readonly kind: 'ended' }
+  | { readonly kind: 'unsettled'; readonly state: ServiceState };
+
+const lookAtRunningService = async (
+  host: SystemHost,
+): Promise<Extract<SettledService, { readonly kind: 'runs' }> | undefined> => {
+  if (systemRuntimeLockedOn(host)) return { kind: 'runs', locked: true };
+  const endpoint = serviceEndpoint(host);
+  const answers =
+    existsSync(endpoint.trustRecordPath) && (await Effect.runPromise(daemonAnswers(endpoint)));
+  return answers ? { kind: 'runs', locked: false } : undefined;
+};
+
+const lookAtService = async (host: SystemHost): Promise<SettledService> => {
+  const unit = await systemUnitRun(host);
+  switch (unit.kind) {
+    case 'does-not-run':
+      return { kind: 'ended' };
+    case 'runs':
+      return (await lookAtRunningService(host)) ?? { kind: 'unsettled', state: unit.service };
+    case 'unknown':
+      return { kind: 'unsettled', state: unit.reported };
+  }
+};
+
+const settledService = async (
+  runtime: IntegrationRuntime,
+  host: SystemHost,
+): Promise<SettledService> => {
+  const deadline = Date.now() + host.settleMilliseconds;
+  let found = await lookAtService(host);
+  if (found.kind === 'unsettled') {
+    runtime.stderr.write(
+      `systemd reports the Stendar service as ${found.state}. Stendar waits up to ${String(host.settleMilliseconds / 1_000)} seconds for it to start or stop.\n`,
+    );
+  }
+  while (found.kind === 'unsettled' && Date.now() < deadline) {
+    await delay(serviceSettlePollMilliseconds);
+    found = await lookAtService(host);
+  }
+  return found;
 };
 
 const reportingLocalWork = async <T>(
@@ -1046,42 +1176,48 @@ const reportingLocalWork = async <T>(
   try {
     return await work();
   } catch (cause) {
-    if (!(cause instanceof LocalWorkFailed)) throw cause;
+    if (!(cause instanceof LocalWorkFailed || cause instanceof DaemonLockLost)) throw cause;
     reportCommandFailure(runtime, integrationExitCodes.protocolError, cause.message);
     return undefined;
   }
 };
 
-const lockHolderAdvice = (host: SystemHost): string => {
-  const lock = serviceLockAnswer(host.paths.stateDirectory);
-  switch (lock.kind) {
-    case 'no':
-      return '';
-    case 'service-lock-held': {
-      const { path: file, processes } = lock;
-      return processes.length === 0
-        ? `A process holds the daemon lock ${file}. Find it with \`sudo fuser ${posixWord(file)}\`. If it is a daemon outside the service, end it. `
-        : `${capitalized(namedProcesses(processes, 'holds', 'hold'))} the daemon lock ${file}. If that is a daemon outside the service, end it with \`sudo kill ${processes.join(' ')}\`. `;
-    }
-    case 'service-lock-unreadable': {
-      const { found, step } = explainOccupied(lock, 'linux');
-      return `${capitalized(found)}. ${step}. `;
-    }
-  }
+const lockHolderAdvice = async (host: SystemHost): Promise<string> => {
+  const run = await systemServiceRun(host);
+  if (run.kind !== 'unknown' || run.inTheWay.kind !== 'service-lock') return '';
+  const { found, step } = explainOccupied(run.inTheWay, 'linux');
+  return `${capitalized(found)}. ${step}. `;
 };
 
-const reportStartOutcome = (
+const refuseOccupiedService = (
+  runtime: IntegrationRuntime,
+  command: 'daemon start' | 'daemon unlock',
+  occupied: OccupiedService,
+  outcome: string,
+): void => {
+  const { found, step } = explainOccupied(occupied, 'linux');
+  refuseSystem(runtime, command, {
+    ...reportedOccupant(occupied),
+    message: `${outcome}: ${found}. ${step}, then run sudo ${systemInvocation(command)} again.`,
+  });
+};
+
+const reportStartOutcome = async (
   runtime: IntegrationRuntime,
   host: SystemHost,
-  outcome: SystemStartOutcome,
-): void => {
+  outcome: ServiceLaunchOutcome,
+): Promise<void> => {
+  if (outcome.kind === 'occupied') {
+    refuseOccupiedService(runtime, 'daemon start', outcome.occupied, startedNothing);
+    return;
+  }
   if (outcome.kind === 'start-failed') {
     reportResult(runtime, integrationExitCodes.protocolError, {
       kind: 'system-start-failed',
       state: outcome.state,
     });
     runtime.stderr.write(
-      `The Stendar service did not become ready. ${lockHolderAdvice(host)}Read the reason with sudo tail ${daemonLogPath(host.paths.stateDirectory)}, then run sudo stendar daemon start again.\n`,
+      `The Stendar service did not become ready. ${await lockHolderAdvice(host)}Read the reason with sudo tail ${daemonLogPath(host.paths.stateDirectory)}, then run sudo stendar daemon start again.\n`,
     );
     return;
   }
@@ -1091,22 +1227,7 @@ const reportStartOutcome = (
   }
 };
 
-const leaveToStartService = async (
-  runtime: IntegrationRuntime,
-  host: SystemHost,
-  command: 'daemon start' | 'daemon unlock',
-): Promise<ServiceStartLeave | undefined> => {
-  const presence = await servicePresence(host);
-  if (presence.kind !== 'service-lock-held' && presence.kind !== 'service-lock-unreadable') {
-    return presence;
-  }
-  const { found, step } = explainOccupied(presence, 'linux');
-  refuseSystem(runtime, command, {
-    ...reportedOccupant(presence),
-    message: `Stendar started nothing: ${found}. ${step}, then run sudo ${systemInvocation(command)} again.`,
-  });
-  return undefined;
-};
+const startedNothing = 'Stendar started nothing';
 
 export const startSystemDaemon = async (
   runtime: IntegrationRuntime,
@@ -1123,8 +1244,10 @@ export const startSystemDaemon = async (
   const host = systemHostOf(runtime);
   const accounts = await usableAccounts(runtime, host, 'daemon start');
   if (accounts === undefined) return;
-  if ((await systemUnitRun(host)).kind === 'runs') {
-    const locked = systemRuntimeLockedOn(host.paths);
+  const settled = await reportingLocalWork(runtime, () => settledService(runtime, host));
+  if (settled === undefined) return;
+  if (settled.kind === 'runs') {
+    const { locked } = settled;
     reportResult(runtime, integrationExitCodes.success, {
       kind: 'system-already-running',
       locked,
@@ -1132,13 +1255,52 @@ export const startSystemDaemon = async (
     if (locked) runtime.stderr.write(`Stendar is running locked. ${unlockStep}\n`);
     return;
   }
+  if (settled.kind === 'unsettled') {
+    refuseOccupiedService(
+      runtime,
+      'daemon start',
+      { kind: 'service-unsettled', state: settled.state },
+      startedNothing,
+    );
+    return;
+  }
   const outcome = await reportingLocalWork(runtime, () =>
-    startUnderLock(runtime, 'daemon start', host, accounts, async () => {
-      const leave = await leaveToStartService(runtime, host, 'daemon start');
-      return leave === undefined ? undefined : startSystemService({ host, leave });
-    }),
+    underSystemLock(runtime, 'daemon start', host, () => launchService({ host, accounts })),
   );
-  if (outcome !== undefined) reportStartOutcome(runtime, host, outcome);
+  if (outcome !== undefined) await reportStartOutcome(runtime, host, outcome);
+};
+
+type UnlockStep =
+  | Exclude<ServiceLaunchOutcome, { readonly kind: 'occupied' }>
+  | { readonly kind: 'not-launched'; readonly detail: string };
+
+const relaunchService = async (launch: ServiceLaunch): Promise<UnlockStep> => {
+  try {
+    const stopped = await stopSystemService(launch.host);
+    if (stopped.kind === 'runs')
+      return {
+        kind: 'not-launched',
+        detail: explainOccupied({ kind: 'service-runs', state: stopped.service }, 'linux').found,
+      };
+    const launched = await launchService(launch);
+    return launched.kind === 'occupied'
+      ? { kind: 'not-launched', detail: explainOccupied(launched.occupied, 'linux').found }
+      : launched;
+  } catch (cause) {
+    if (!(cause instanceof Error) || cause instanceof TypeError) throw cause;
+    return { kind: 'not-launched', detail: cause.message };
+  }
+};
+
+const unlockStepDetail = (step: Exclude<UnlockStep, { readonly kind: 'started' }>): string => {
+  switch (step.kind) {
+    case 'locked':
+      return 'the service started locked';
+    case 'start-failed':
+      return `the service did not become ready, and systemd reports it as ${step.state}`;
+    case 'not-launched':
+      return step.detail;
+  }
 };
 
 export const unlockSystemDaemon = async (runtime: IntegrationRuntime): Promise<void> => {
@@ -1154,22 +1316,24 @@ export const unlockSystemDaemon = async (runtime: IntegrationRuntime): Promise<v
     });
     return;
   }
-  if ((await systemUnitRun(host)).kind === 'runs' && !systemRuntimeLockedOn(host.paths)) {
+  const before = await reportingLocalWork(runtime, () =>
+    underSystemLock(runtime, 'daemon unlock', host, async () => ({
+      service: await lookAtService(host),
+      run: await systemServiceRun(host),
+    })),
+  );
+  if (before === undefined) return;
+  if (before.service.kind === 'runs' && !before.service.locked) {
     reportResult(runtime, integrationExitCodes.success, {
       kind: 'system-already-running',
       locked: false,
     });
     return;
   }
-  const underLock = <T>(work: (leave: ServiceStartLeave) => Promise<T>): Promise<T | undefined> =>
-    reportingLocalWork(runtime, () =>
-      startUnderLock(runtime, 'daemon unlock', host, accounts, async () => {
-        const leave = await leaveToStartService(runtime, host, 'daemon unlock');
-        return leave === undefined ? undefined : work(leave);
-      }),
-    );
-  const clear = await underLock((leave) => Promise.resolve(leave));
-  if (clear === undefined) return;
+  if (before.run.kind === 'unknown' && before.run.inTheWay.kind === 'service-lock') {
+    refuseOccupiedService(runtime, 'daemon unlock', before.run.inTheWay, startedNothing);
+    return;
+  }
   const read = await Effect.runPromise(
     readUnlockPassphrase({
       source: runtime,
@@ -1186,35 +1350,42 @@ export const unlockSystemDaemon = async (runtime: IntegrationRuntime): Promise<v
     runtime.stderr.write(`${read.message}\n`);
     return;
   }
-  let outcome:
-    | { readonly unlocked: SystemStartOutcome; readonly relocked: SystemStartOutcome | undefined }
-    | undefined;
+  let outcome: { readonly unlocked: UnlockStep; readonly relocked?: UnlockStep } | undefined;
   try {
-    outcome = await underLock(async (leave) => {
-      const restart = { host, leave, verb: 'restart' } as const;
-      const unlocked = await startSystemService({ ...restart, passphrase: read.bytes });
-      if (unlocked.kind === 'started') return { unlocked, relocked: undefined };
-      return { unlocked, relocked: await startSystemService(restart) };
-    });
+    outcome = await reportingLocalWork(runtime, () =>
+      underSystemLock(runtime, 'daemon unlock', host, async () => {
+        const unlocked = await relaunchService({ host, accounts, passphrase: read.bytes });
+        return unlocked.kind === 'started' || unlocked.kind === 'locked'
+          ? { unlocked }
+          : { unlocked, relocked: await relaunchService({ host, accounts }) };
+      }),
+    );
   } finally {
     read.bytes.fill(0);
   }
   if (outcome === undefined) return;
-  if (outcome.unlocked.kind === 'started') {
+  const { unlocked, relocked = unlocked } = outcome;
+  if (unlocked.kind === 'started') {
     reportResult(runtime, integrationExitCodes.success, { kind: 'system-unlocked' });
     return;
   }
-  const relocked = outcome.relocked?.kind === 'locked';
+  const detail = unlockStepDetail(unlocked);
+  const relockDetail =
+    relocked.kind === 'locked' || relocked.kind === 'started'
+      ? undefined
+      : unlockStepDetail(relocked);
   reportResult(runtime, integrationExitCodes.rejection, {
     kind: 'system-unlock-failed',
-    ...(outcome.unlocked.kind === 'start-failed' ? { state: outcome.unlocked.state } : {}),
-    relocked,
+    ...(unlocked.kind === 'start-failed' ? { state: unlocked.state } : {}),
+    detail,
+    relocked: relockDetail === undefined,
+    ...(relockDetail === undefined ? {} : { relockDetail }),
   });
   const log = daemonLogPath(host.paths.stateDirectory);
   runtime.stderr.write(
-    relocked
-      ? `Stendar did not unlock, and it is locked again. The unlock passphrase may be wrong. Read the reason with sudo tail ${log}, then run sudo stendar daemon unlock again.\n`
-      : `Stendar did not unlock, and the service did not come back locked either. ${lockHolderAdvice(host)}Read the reason with sudo tail ${log} and systemctl status ${SYSTEM_INSTALLATION.unitName}, then run sudo stendar daemon start.\n`,
+    relockDetail === undefined
+      ? `Stendar did not unlock (${detail}), and it is locked again. The unlock passphrase may be wrong. Read the reason with sudo tail ${log}, then run sudo stendar daemon unlock again.\n`
+      : `Stendar did not unlock (${detail}), and the service did not come back locked either (${relockDetail}). ${await lockHolderAdvice(host)}Read the reason with sudo tail ${log} and systemctl status ${SYSTEM_INSTALLATION.unitName}, then run sudo stendar daemon start.\n`,
   );
 };
 
@@ -1230,25 +1401,26 @@ export const runSystemDaemonStop = async (runtime: IntegrationRuntime): Promise<
     );
     return;
   }
-  const presence = await servicePresence(host);
-  if (presence.kind !== 'absent') {
-    const { found, step } = explainOccupied(presence, 'linux');
+  const stopped = await whileNoDaemonRuns(holdService(host), (held) =>
+    held.vouch({ kind: 'system-stopped' as const }),
+  );
+  if (stopped.kind === 'occupied') {
+    const { found, step } = explainOccupied(stopped.occupied, 'linux');
     const again = 'run sudo stendar daemon stop again';
-    const unit = presence.kind === 'service-runs' || presence.kind === 'service-unsettled';
-    const next = unit
-      ? `Read the reason with systemctl status ${SYSTEM_INSTALLATION.unitName}, or restart this computer`
-      : step;
+    const next =
+      stopped.occupied.kind === 'service-lock'
+        ? step
+        : `Read the reason with systemctl status ${SYSTEM_INSTALLATION.unitName}, or restart this computer`;
     const message = `Stendar asked systemd to stop the service, but a daemon may still run: ${found}. ${next}, then ${again}.`;
     reportCommandFailure(runtime, integrationExitCodes.protocolError, message, {
       failureCode: 'run_state_unknown',
     });
     return;
   }
-  reportResult(
-    runtime,
-    integrationExitCodes.success,
-    presence.proof.vouch({ kind: 'system-stopped', state: presence.service }),
-  );
+  reportResult(runtime, integrationExitCodes.success, {
+    ...stopped.value,
+    state: await systemServiceState(host),
+  });
 };
 
 type UnlockPlan =
@@ -1365,13 +1537,22 @@ interface SetupDaemonStop {
 }
 
 type AfterSetupDaemon =
-  | { readonly kind: 'ended'; readonly leave: NothingRuns }
+  | { readonly kind: 'ended' }
   | { readonly kind: 'in-the-way'; readonly message: string };
 
-const inTheWayOfService = (message: string): AfterSetupDaemon => ({
+const inTheWayOfService = (
+  message: string,
+): Extract<AfterSetupDaemon, { readonly kind: 'in-the-way' }> => ({
   kind: 'in-the-way',
   message: `${message}, then ${setupAgain}.`,
 });
+
+const occupiedAfterSetup = (
+  occupied: OccupiedDaemon,
+): Extract<AfterSetupDaemon, { readonly kind: 'in-the-way' }> => {
+  const { found, step } = explainOccupied(occupied, 'linux');
+  return inTheWayOfService(`Setup finished, but ${found}, ${serviceNotTurnedOn}. ${step}`);
+};
 
 const afterSetupDaemon = (stop: SetupDaemonStop, result: StopDaemonResult): AfterSetupDaemon => {
   const startLock = composedDaemonStartLockPath(stop.stateDirectory);
@@ -1386,17 +1567,15 @@ const afterSetupDaemon = (stop: SetupDaemonStop, result: StopDaemonResult): Afte
               { refuses: systemStartLockCommands, holder: sudoStendarCommand },
             )} Then ${setupAgain}.`,
           }
-        : { kind: 'ended', leave: found };
+        : { kind: 'ended' };
     case 'exit-timeout': {
       const pid = String(found.pid);
       return inTheWayOfService(
         `Setup finished, but the daemon it started, process ${pid}, still ran ${String(stop.waitMilliseconds / 1000)} seconds after SIGTERM, ${serviceNotTurnedOn}. Wait for process ${pid} to exit, or stop it with sudo kill ${pid}`,
       );
     }
-    case 'occupied': {
-      const { found: what, step } = explainOccupied(found.occupied, 'linux');
-      return inTheWayOfService(`Setup finished, but ${what}, ${serviceNotTurnedOn}. ${step}`);
-    }
+    case 'occupied':
+      return occupiedAfterSetup(found.occupied);
     case 'start-lock-unavailable': {
       const { pid } = stop.child;
       return inTheWayOfService(
@@ -1410,8 +1589,10 @@ const afterSetupDaemon = (stop: SetupDaemonStop, result: StopDaemonResult): Afte
   }
 };
 
-const enableSystemService = (host: SystemHost, _leave: NothingRuns): Promise<CommandOutcome> =>
-  host.run('systemctl', ['enable', SYSTEM_INSTALLATION.unitName]);
+const enableSystemService = async (held: NoDaemon, host: SystemHost): Promise<void> => {
+  held.requireHeld();
+  await host.run('systemctl', ['enable', SYSTEM_INSTALLATION.unitName]);
+};
 
 export type SetupRun =
   | { readonly kind: 'stopped'; readonly exitCode: number }
@@ -1502,9 +1683,6 @@ const setupUnderSystemLock = (input: {
     const spawnAsService: SpawnDaemon = (input) => {
       captured?.fill(0);
       captured = Buffer.from(input.unlockPassphrase);
-      giveServiceItsFiles(host, accounts);
-      ensureServiceLog(host, accounts);
-      prepareRuntimeDirectory(host, accounts);
       return (runtime.spawnSetupDaemon ?? spawnEnrollmentDaemonAs(account))(input).pipe(
         Effect.tap(({ child }) =>
           Effect.sync(() => {
@@ -1518,7 +1696,12 @@ const setupUnderSystemLock = (input: {
       const run = yield* runSetup({
         ...runtime,
         spawnSetupDaemon: spawnAsService,
-        settleSetupDaemon: () => servicePresence(host),
+        holdSetupDaemon: holdService(host),
+        prepareSetupLaunch: (held) => {
+          giveServiceItsFiles(held, host, accounts);
+          ensureServiceLog(held, host, accounts);
+          prepareRuntimeDirectory(held, host, accounts);
+        },
         ...(unattendedKey === undefined
           ? {}
           : { setupUnlockPassphrase: () => Buffer.from(unattendedKey) }),
@@ -1535,32 +1718,34 @@ const setupUnderSystemLock = (input: {
         };
         const setupDaemon = yield* stopLaunchedDaemon({
           ...stop,
-          settle: () => servicePresence(host),
+          hold: holdService(host),
+          recordsStop: false,
         });
+        const inTheWay = (message: string): number => {
+          run.beforeFailure();
+          runtime.stderr.write(`${message}\n`);
+          runtime.setExitCode(integrationExitCodes.protocolError);
+          return integrationExitCodes.protocolError;
+        };
         const after = afterSetupDaemon(stop, setupDaemon);
-        if (after.kind === 'in-the-way') {
-          run.beforeFailure();
-          runtime.stderr.write(`${after.message}\n`);
-          runtime.setExitCode(integrationExitCodes.protocolError);
-          return integrationExitCodes.protocolError;
-        }
-        giveServiceItsFiles(host, accounts);
-        const { leave } = after;
-        yield* localWork('Enabling the Stendar service', () => enableSystemService(host, leave));
+        if (after.kind === 'in-the-way') return inTheWay(after.message);
         const started = yield* localWork('Starting the Stendar service', () =>
-          startSystemService({
-            host,
-            leave,
-            passphrase: plan.source === 'passphrase' ? passphrase : undefined,
-          }),
+          launchService(
+            {
+              host,
+              accounts,
+              passphrase: plan.source === 'passphrase' ? passphrase : undefined,
+            },
+            (held) => enableSystemService(held, host),
+          ),
         );
+        if (started.kind === 'occupied') {
+          return inTheWay(occupiedAfterSetup(started.occupied).message);
+        }
         if (started.kind !== 'started') {
-          run.beforeFailure();
-          runtime.stderr.write(
-            `Setup finished, but the Stendar service did not become ready. Read the reason with sudo tail ${daemonLogPath(host.paths.stateDirectory)}, then run sudo stendar daemon start.\n`,
+          return inTheWay(
+            `Setup finished, but the Stendar service did not become ready. Read the reason with sudo tail ${daemonLogPath(host.paths.stateDirectory)}, then run sudo stendar daemon start.`,
           );
-          runtime.setExitCode(integrationExitCodes.protocolError);
-          return integrationExitCodes.protocolError;
         }
         const sealing =
           plan.source === 'unattended'
@@ -1595,12 +1780,12 @@ export const installationProfileOf = (
 };
 
 const onlyRootSeesTheLock =
-  'Only root can see whether a daemon runs outside the service. Run sudo stendar daemon status to check.\n';
+  'Only root can see whether a daemon runs outside the service. Run `sudo stendar daemon status` to check.\n';
 
 export const reportSystemDaemonStatus = async (runtime: IntegrationRuntime): Promise<void> => {
   const host = systemHostOf(runtime);
   const service = await systemServiceRun(host);
-  const lockHeld = systemRuntimeLockedOn(host.paths);
+  const lockHeld = systemRuntimeLockedOn(host);
   const status = { kind: 'daemon-status', profile: 'system' } as const;
   switch (service.kind) {
     case 'runs':
@@ -1610,14 +1795,20 @@ export const reportSystemDaemonStatus = async (runtime: IntegrationRuntime): Pro
         locked: lockHeld,
       });
       return;
-    case 'unit-does-not-run':
+    case 'only-unit-seen':
+      reportResult(runtime, integrationExitCodes.protocolError, {
+        ...status,
+        service: service.reported,
+        runState: 'unknown',
+      });
+      runtime.stderr.write(onlyRootSeesTheLock);
+      return;
     case 'does-not-run':
       reportResult(runtime, integrationExitCodes.success, {
         ...status,
         service: service.service,
         locked: false,
       });
-      if (service.kind === 'unit-does-not-run') runtime.stderr.write(onlyRootSeesTheLock);
       return;
     case 'unknown': {
       const { reported, inTheWay } = service;
@@ -1625,7 +1816,12 @@ export const reportSystemDaemonStatus = async (runtime: IntegrationRuntime): Pro
       reportResult(
         runtime,
         settling ? integrationExitCodes.success : integrationExitCodes.protocolError,
-        { ...status, service: reported, ...(lockHeld ? { locked: true } : {}) },
+        {
+          ...status,
+          service: reported,
+          ...(settling ? {} : { runState: 'unknown' }),
+          ...(lockHeld ? { locked: true } : {}),
+        },
       );
       if (settling) return;
       const { found, step } = explainOccupied(inTheWay, 'linux');

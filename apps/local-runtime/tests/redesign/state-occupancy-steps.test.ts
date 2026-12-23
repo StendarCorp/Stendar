@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import Database from 'better-sqlite3-multiple-ciphers';
-import { Clock, Effect, Exit, Scope } from 'effect';
+import { Clock, type Duration, Effect, Exit, Fiber, Scope } from 'effect';
 import { TestClock } from 'effect/testing';
 import { afterEach, describe, expect, it } from 'vitest';
 import { interruptedBefore, type StepSource } from '../../../../tests/between-steps.js';
@@ -65,6 +65,7 @@ const daemonOn = async () => {
         ),
       ),
     oneSecond: () => Effect.runPromise(clock.adjust('1 second')),
+    pass: (time: Duration.Input) => Effect.runPromise(clock.adjust(time)),
   };
 };
 
@@ -151,5 +152,106 @@ describe('the daemon lock while its file changes between two steps of the daemon
     });
 
     expect(both).toEqual([]);
+  });
+});
+
+describe('a daemon whose lock file changes for good', () => {
+  const lockedBySomeoneElse = (file: string): void => {
+    replaced(file);
+    const other = exclusively(file);
+    if (other === undefined) throw new Error('the new file is locked already');
+    cleanups.push(() => {
+      other.close();
+    });
+  };
+
+  const changes: readonly (readonly [string, (file: string) => void])[] = [
+    ['another process locks the file that replaced it', lockedBySomeoneElse],
+    [
+      'it becomes a link',
+      (file) => {
+        fs.renameSync(file, `${file}.moved`);
+        fs.symlinkSync(`${file}.moved`, file);
+      },
+    ],
+    [
+      'a directory takes its place',
+      (file) => {
+        fs.rmSync(file);
+        fs.mkdirSync(file);
+      },
+    ],
+    [
+      'its directory goes away',
+      (file) => {
+        const directory = path.dirname(file);
+        fs.renameSync(directory, `${directory}-moved`);
+        directories.push(`${directory}-moved`);
+        cleanups.push(() => {
+          fs.mkdirSync(directory, { recursive: true });
+        });
+      },
+    ],
+    [
+      'another directory takes the place of its directory',
+      (file) => {
+        const directory = path.dirname(file);
+        fs.renameSync(directory, `${directory}-moved`);
+        directories.push(`${directory}-moved`);
+        fs.mkdirSync(directory, { mode: 0o700 });
+      },
+    ],
+  ];
+
+  const running = async () => {
+    const daemon = await daemonOn();
+    const started = await daemon.start();
+    if (!Exit.isSuccess(started)) throw new Error('the daemon did not start');
+    const occupancy = started.value;
+    await daemon.pass('1 millis');
+    let lost: unknown;
+    const watching = Effect.runFork(
+      occupancy.lost.pipe(
+        Effect.catch((cause) =>
+          Effect.sync(() => {
+            lost = cause;
+          }),
+        ),
+      ),
+    );
+    cleanups.push(() => Effect.runPromise(Fiber.interrupt(watching)));
+    return { ...daemon, occupancy, lost: () => lost };
+  };
+
+  it.each(changes)(
+    'learns that it lost its lock within a second once %s',
+    async (_label, change) => {
+      const daemon = await running();
+      expect(daemon.occupancy.isHeld()).toBe(true);
+
+      change(daemon.file);
+      expect(daemon.occupancy.isHeld()).toBe(false);
+      await daemon.oneSecond();
+
+      await expect
+        .poll(daemon.lost)
+        .toMatchObject({ _tag: 'OccupancyLost', stateDirectory: path.dirname(daemon.file) });
+      expect(daemon.occupancy.isHeld()).toBe(false);
+    },
+  );
+
+  it('keeps its lock when the other process lets the new file go before the last try', async () => {
+    const daemon = await running();
+    replaced(daemon.file);
+    const other = exclusively(daemon.file);
+    await daemon.pass('700 millis');
+    expect(daemon.occupancy.isHeld()).toBe(false);
+
+    other?.close();
+    await daemon.oneSecond();
+
+    expect(daemon.lost()).toBeUndefined();
+    expect(daemon.occupancy.isHeld()).toBe(true);
+    expect(isHeld(daemon.file)).toBe(true);
   });
 });

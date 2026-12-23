@@ -1,0 +1,353 @@
+import { spawn, type ChildProcess } from 'node:child_process';
+import { once } from 'node:events';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
+import { createServer } from 'node:net';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { onTestFinished, describe, expect, it, vi } from 'vitest';
+import {
+  readHostBootIdentity,
+  readProcessStartTime,
+  recordEncryptedFileCustody,
+  recordFailedDaemonStart,
+  recordStoppedDaemon,
+  writeSetupReleaseRecord,
+  type DaemonRunHost,
+} from '../src/installation.js';
+import {
+  NoDaemon,
+  UserInstallation,
+  whileNoDaemonRuns,
+  type InstallationQuestion,
+} from '../src/no-daemon.js';
+import { requireLane } from '../../../tests/applicability.js';
+
+const host: DaemonRunHost = {
+  bootIdentity: readHostBootIdentity,
+  processStartTime: readProcessStartTime,
+};
+
+const installationIn = (parent: string, name: string): UserInstallation => {
+  const installation = UserInstallation.of({
+    profile: 'same-user',
+    configDirectory: path.join(parent, name, 'config'),
+    stateDirectory: path.join(parent, name, 'state'),
+    socketPath: path.join(parent, name, 'runtime.sock'),
+  });
+  if (installation === undefined) throw new Error('the test installation belongs to this user');
+  mkdirSync(installation.stateDirectory, { recursive: true, mode: 0o700 });
+  return installation;
+};
+
+const temporaryDirectory = (): string => {
+  const directory = mkdtempSync(path.join(tmpdir(), 'stendar-no-daemon-'));
+  onTestFinished(() => {
+    rmSync(directory, { recursive: true, force: true });
+  });
+  return directory;
+};
+
+const lockFile = (installation: UserInstallation): string =>
+  path.join(installation.stateDirectory, 'occupancy.sqlite');
+
+const runRecord = (installation: UserInstallation): string =>
+  path.join(installation.stateDirectory, 'daemon-process.json');
+
+const whileHeld = <T>(
+  installation: UserInstallation,
+  work: (held: NoDaemon) => Promise<T> | T,
+  question: Partial<InstallationQuestion> = {},
+) => whileNoDaemonRuns(NoDaemon.onInstallation({ installation, host, ...question }), work);
+
+const canBeLocked = (installation: UserInstallation): boolean => {
+  const database = new DatabaseSync(lockFile(installation), { timeout: 0 });
+  try {
+    database.exec('BEGIN EXCLUSIVE');
+    return true;
+  } catch {
+    return false;
+  } finally {
+    database.close();
+  }
+};
+
+const otherProcess = async (program: string, argument: string): Promise<ChildProcess> => {
+  const child = spawn(
+    process.execPath,
+    ['-e', `${program};process.stdout.write('up');setInterval(() => undefined, 1000)`, argument],
+    { stdio: ['ignore', 'pipe', 'inherit'] },
+  );
+  onTestFinished(async () => {
+    if (child.exitCode !== null || child.signalCode !== null) return;
+    const exited = once(child, 'exit');
+    child.kill('SIGKILL');
+    await exited;
+  });
+  await once(child.stdout, 'data');
+  return child;
+};
+
+const locking = `const database = new (require('node:sqlite').DatabaseSync)(process.argv[1]);
+database.exec('BEGIN EXCLUSIVE')`;
+
+const recordOf = (child: ChildProcess, version = 'daemon-process.v2') => ({
+  version,
+  boot: readHostBootIdentity(),
+  pid: child.pid,
+  startTimeTicks: child.pid === undefined ? '0' : readProcessStartTime(child.pid),
+  startedAt: '2026-10-26T12:00:00.000Z',
+  end: { kind: 'started' },
+});
+
+const writeRecord = (installation: UserInstallation, record: unknown): void => {
+  writeFileSync(runRecord(installation), `${JSON.stringify(record)}\n`, { mode: 0o600 });
+};
+
+const replaceLock = (installation: UserInstallation): void => {
+  writeFileSync(`${lockFile(installation)}.new`, '');
+  renameSync(`${lockFile(installation)}.new`, lockFile(installation));
+};
+
+const recordedRun = {
+  version: 'daemon-process.v2',
+  boot: { kind: 'unknown' },
+  pid: 4_194_304,
+  startTimeTicks: '100',
+  startedAt: '2026-10-26T12:00:00.000Z',
+  end: { kind: 'started' },
+} as const;
+
+describe('work that needs an installation without a daemon', () => {
+  it('holds the lock from before the socket is asked until the work ends, also when it fails', async () => {
+    const installation = installationIn(temporaryDirectory(), 'one');
+    const free: Record<string, boolean> = {};
+
+    await expect(
+      whileHeld(
+        installation,
+        () => {
+          free['during the work'] = canBeLocked(installation);
+          throw new Error('the work failed');
+        },
+        {
+          observeListener: async () => {
+            free['during the question'] = canBeLocked(installation);
+            return { kind: 'absent' };
+          },
+        },
+      ),
+    ).rejects.toThrow('the work failed');
+
+    expect(free).toEqual({ 'during the question': false, 'during the work': false });
+    expect(readdirSync(installation.stateDirectory)).toEqual([]);
+  });
+
+  it('does not run when the lock file is replaced while the socket is asked', async () => {
+    const installation = installationIn(temporaryDirectory(), 'one');
+    const work = vi.fn();
+
+    await expect(
+      whileHeld(installation, work, {
+        observeListener: async () => {
+          replaceLock(installation);
+          return { kind: 'absent' };
+        },
+      }),
+    ).rejects.toThrow('no longer holds the daemon lock');
+    expect(work).not.toHaveBeenCalled();
+  });
+
+  it('does not run while a program answers on the socket, and leaves the lock free', async () => {
+    const installation = installationIn(temporaryDirectory(), 'one');
+    const server = createServer((contact) => {
+      contact.destroy();
+    });
+    server.listen(installation.socketPath);
+    await once(server, 'listening');
+    onTestFinished(() => {
+      server.close();
+    });
+    const work = vi.fn();
+
+    expect(await whileHeld(installation, work)).toEqual({
+      kind: 'occupied',
+      occupied: { kind: 'socket-answers', path: installation.socketPath },
+    });
+    expect(work).not.toHaveBeenCalled();
+    expect(readdirSync(installation.stateDirectory)).toEqual([]);
+  });
+
+  it('can use the proof up once, which frees the lock at that moment', async () => {
+    const installation = installationIn(temporaryDirectory(), 'one');
+
+    const used = await whileHeld(installation, async (held) => {
+      await held.handOver();
+      const free = canBeLocked(installation);
+      return { free, again: () => held.requireHeld() };
+    });
+
+    if (used.kind !== 'done') throw new Error('the installation is occupied');
+    expect(used.value.free).toBe(true);
+    expect(used.value.again).toThrow('was released');
+  });
+});
+
+describe('the records that need the held lock', () => {
+  const writes: Readonly<Record<string, (held: NoDaemon) => void>> = {
+    'the custody mode': recordEncryptedFileCustody,
+    'the release that set the installation up': (held) => {
+      writeSetupReleaseRecord(held, '0.1.0-beta.3');
+    },
+    'a stop': (held) => {
+      recordStoppedDaemon(held, recordedRun.pid);
+    },
+    'a failed start': (held) => {
+      recordFailedDaemonStart(held, { host, reason: 'migration_blocked' });
+    },
+  };
+
+  const filesOf = (installation: UserInstallation): Readonly<Record<string, string>> =>
+    Object.fromEntries(
+      [installation.configDirectory, installation.stateDirectory]
+        .filter((directory) => existsSync(directory))
+        .flatMap((directory) =>
+          readdirSync(directory)
+            .filter((name) => name !== 'occupancy.sqlite')
+            .map((name) => [name, readFileSync(path.join(directory, name), 'utf8')]),
+        ),
+    );
+
+  it.each(Object.entries(writes))(
+    'writes %s only into the installation whose lock is held, and nothing once that lock is lost',
+    async (_label, write) => {
+      const parent = temporaryDirectory();
+      const [held, other] = [installationIn(parent, 'held'), installationIn(parent, 'other')];
+      writeRecord(held, recordedRun);
+      writeRecord(other, recordedRun);
+      const before = filesOf(held);
+
+      await expect(
+        whileHeld(held, (proof) => {
+          replaceLock(held);
+          write(proof);
+        }),
+      ).rejects.toThrow('no longer holds the daemon lock');
+      expect(filesOf(held)).toEqual(before);
+
+      await whileHeld(held, write);
+      expect(filesOf(held)).not.toEqual(before);
+      expect(filesOf(other)).toEqual(before);
+    },
+  );
+
+  it('are owner-only files with exactly what each one states', async () => {
+    const installation = installationIn(temporaryDirectory(), 'one');
+    writeRecord(installation, recordedRun);
+    const custody = path.join(installation.configDirectory, 'custody.json');
+    mkdirSync(installation.configDirectory, { recursive: true });
+    writeFileSync(custody, JSON.stringify({ version: 'custody.v1', mode: 'keychain' }));
+
+    await whileHeld(installation, (held) => {
+      recordEncryptedFileCustody(held);
+      recordStoppedDaemon(held, recordedRun.pid);
+    });
+
+    expect(JSON.parse(readFileSync(custody, 'utf8'))).toEqual({
+      version: 'custody.v1',
+      mode: 'encrypted-file',
+    });
+    expect(statSync(custody).mode & 0o777).toBe(0o600);
+    expect(JSON.parse(readFileSync(runRecord(installation), 'utf8'))).toEqual({
+      ...recordedRun,
+      end: { kind: 'stopped' },
+    });
+    expect(statSync(runRecord(installation)).mode & 0o777).toBe(0o600);
+  });
+
+  it('keep the run of another process, and cannot follow a record that is unreadable', async () => {
+    const installation = installationIn(temporaryDirectory(), 'one');
+    writeRecord(installation, recordedRun);
+    const stopOf = (pid: number) =>
+      whileHeld(installation, (held) => {
+        recordStoppedDaemon(held, pid);
+      });
+
+    await stopOf(recordedRun.pid + 1);
+    expect(JSON.parse(readFileSync(runRecord(installation), 'utf8'))).toEqual(recordedRun);
+
+    writeFileSync(runRecord(installation), 'not a record');
+    await expect(stopOf(recordedRun.pid)).rejects.toThrow('cannot be read');
+  });
+
+  it('refuse a release record that a later read would reject for its size', async () => {
+    const parent = temporaryDirectory();
+    const installation = UserInstallation.of({
+      profile: 'same-user',
+      configDirectory: path.join(parent, 'config'),
+      stateDirectory: `${parent}/${'s'.repeat(200)}`,
+      socketPath: path.join(parent, 'runtime.sock'),
+    });
+    if (installation === undefined) throw new Error('the test installation belongs to this user');
+
+    await expect(
+      whileHeld(installation, (held) => {
+        writeSetupReleaseRecord(held, 'b'.repeat(4_100));
+      }),
+    ).rejects.toThrow('would exceed 4096 bytes');
+    expect(existsSync(path.join(parent, 'config'))).toBe(false);
+  });
+});
+
+describe('the daemon that an installation names', () => {
+  it('is the process whose own record it is, only while the lock is held', async (context) => {
+    requireLane(context, {
+      lane: 'ubuntu-latest',
+      condition: process.platform === 'linux',
+      reason: 'the start time of a process comes from /proc',
+    });
+    const installation = installationIn(temporaryDirectory(), 'one');
+    const bystander = await otherProcess('undefined', '');
+    writeRecord(installation, recordOf(bystander));
+    const signal = vi.fn();
+    const question = { signal };
+
+    expect(await whileHeld(installation, () => 'nothing runs', question)).toEqual({
+      kind: 'done',
+      value: 'nothing runs',
+    });
+
+    const daemon = await otherProcess(locking, lockFile(installation));
+    for (const record of [
+      recordOf(daemon, 'daemon-process.v1'),
+      { ...recordOf(daemon), startTimeTicks: '1' },
+      { ...recordOf(daemon), boot: { kind: 'known', id: '3aefaee4-d987-42b5-9c93-5f2f9627b829' } },
+    ]) {
+      writeRecord(installation, record);
+      expect(await whileHeld(installation, () => undefined, question)).toEqual({
+        kind: 'occupied',
+        occupied: { kind: 'lock-held', path: lockFile(installation) },
+      });
+    }
+
+    writeRecord(installation, recordOf(daemon));
+    const found = await whileHeld(installation, () => undefined, question);
+    if (found.kind !== 'occupied' || found.occupied.kind !== 'runs') throw new Error('not named');
+    expect(signal).not.toHaveBeenCalled();
+    found.occupied.stop();
+    expect(signal).toHaveBeenCalledExactlyOnceWith(
+      { pid: daemon.pid, startTime: recordOf(daemon).startTimeTicks },
+      'SIGTERM',
+    );
+  });
+});

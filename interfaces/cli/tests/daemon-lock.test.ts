@@ -1,5 +1,7 @@
+import { execFileSync, spawn } from 'node:child_process';
 import {
   copyFileSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   openSync,
@@ -8,19 +10,15 @@ import {
   readlinkSync,
   renameSync,
   rmSync,
+  symlinkSync,
   truncateSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { Readable, Writable } from 'node:stream';
-import {
-  daemonLockHolders,
-  observeDaemonLock,
-  readDaemonRunRecord,
-  recordEncryptedFileCustody,
-  writeEnrollmentClient,
-} from '@stendar/client-protocol/installation';
+import { writeEnrollmentClient } from '@stendar/client-protocol/installation';
 import {
   processRunning,
   stopChild,
@@ -34,29 +32,37 @@ import { spawnEnrollmentDaemonAs, startRecordedDaemon } from '../src/integration
 import { defaultHostFacts } from '../src/integration/host-platform.js';
 import { runIntegrationArgv, type SecretInputStream } from '../src/integration/index.js';
 import { matching } from '../../../tests/matchers.js';
-import { holdDaemonLock } from './daemon-lock-holder.js';
+import { recordCustody, requireFuser, writeRunRecord } from './daemon-fixtures.js';
+import { holdDaemonLock, type LockHolder } from './daemon-lock-holder.js';
 import { TypedTerminal } from './passphrase-terminal-harness.js';
+
+const sqliteBusy = 5;
 
 type LockedDaemonInput = Parameters<ReturnType<typeof spawnEnrollmentDaemonAs>>[0];
 
-const roots: string[] = [];
+interface InstallationFiles {
+  readonly root: string;
+  readonly lockPath: string;
+  readonly recordPath: string;
+}
+
+const installations: InstallationFiles[] = [];
 const unlockPassphrase = 'stendar-daemon-lock-unlock-passphrase';
 
 const installation = () => {
   const root = mkdtempSync(path.join(tmpdir(), 'stendar-lock-'));
-  roots.push(root);
   const state = path.join(root, 'state');
   const config = path.join(root, 'config');
   for (const directory of [state, config, path.join(root, 'home'), path.join(root, 'tmp')]) {
     mkdirSync(directory, { mode: 0o700 });
   }
-  recordEncryptedFileCustody(config);
+  recordCustody(config);
   writeEnrollmentClient(config, {
     version: 'enrollment-client.v1',
     attemptId: 'enr_daemon_lock',
     receipt: { kind: 'enrolled' },
   });
-  return {
+  const installed = {
     root,
     state,
     lockPath: path.join(state, 'occupancy.sqlite'),
@@ -70,32 +76,68 @@ const installation = () => {
       PATH: process.env.PATH,
     } satisfies NodeJS.ProcessEnv,
   };
+  installations.push(installed);
+  return installed;
 };
 
 type Installation = ReturnType<typeof installation>;
 
-const lockProcesses = (installed: Installation): readonly number[] => {
-  const found = daemonLockHolders(installed.lockPath);
-  return found.kind === 'listed' ? found.processes : [];
+const lockIsHeld = (installed: InstallationFiles): boolean => {
+  const database = new DatabaseSync(installed.lockPath, { readOnly: true, timeout: 0 });
+  try {
+    database.exec('SELECT count(*) FROM sqlite_schema');
+    return false;
+  } catch (cause) {
+    if (cause instanceof Error && 'errcode' in cause && cause.errcode === sqliteBusy) return true;
+    throw cause;
+  } finally {
+    database.close();
+  }
 };
 
-const daemonsIn = (stateDirectory: string): readonly RecordedProcess[] => {
-  const found = daemonLockHolders(path.join(stateDirectory, 'occupancy.sqlite'));
-  const holding = (found.kind === 'listed' ? found.processes : []).flatMap((pid) => {
-    const startTime = defaultHostFacts.processStartTime(pid);
-    return startTime === undefined ? [] : [{ pid, startTime }];
-  });
-  const recorded = readDaemonRunRecord(stateDirectory);
-  if (recorded.kind !== 'present' || !('pid' in recorded.record)) return holding;
-  const { pid, startTimeTicks } = recorded.record;
-  return startTimeTicks === undefined ? holding : [...holding, { pid, startTime: startTimeTicks }];
+const recordedDaemon = (installed: InstallationFiles): RecordedProcess => {
+  const parsed: unknown = JSON.parse(readFileSync(installed.recordPath, 'utf8'));
+  if (
+    typeof parsed !== 'object' ||
+    parsed === null ||
+    !('pid' in parsed && typeof parsed.pid === 'number') ||
+    !('startTimeTicks' in parsed && typeof parsed.startTimeTicks === 'string')
+  ) {
+    throw new Error('the run record names no process');
+  }
+  return { pid: parsed.pid, startTime: parsed.startTimeTicks };
+};
+
+const opensOfLock = (installed: InstallationFiles, pid: number): number =>
+  readdirSync(`/proc/${String(pid)}/fd`).filter((entry) => {
+    try {
+      return readlinkSync(`/proc/${String(pid)}/fd/${entry}`) === installed.lockPath;
+    } catch {
+      return false;
+    }
+  }).length;
+
+const lockOwner = (installed: Installation): number => {
+  expect(lockIsHeld(installed)).toBe(true);
+  const { pid } = recordedDaemon(installed);
+  expect(opensOfLock(installed, pid)).toBe(1);
+  return pid;
+};
+
+const daemonToStop = (installed: InstallationFiles): RecordedProcess | undefined => {
+  try {
+    const daemon = recordedDaemon(installed);
+    return opensOfLock(installed, daemon.pid) > 0 ? daemon : undefined;
+  } catch {
+    return undefined;
+  }
 };
 
 afterEach(async () => {
-  for (const root of roots.splice(0)) {
-    const daemons = readdirSync(root).flatMap((directory) => daemonsIn(path.join(root, directory)));
-    for (const daemon of daemons) await stopProcess(daemon);
-    rmSync(root, { recursive: true, force: true });
+  for (const installed of installations.splice(0)) {
+    const daemon = daemonToStop(installed);
+    if (daemon !== undefined) await stopProcess(daemon, { signal: 'SIGKILL' });
+    rmSync(installed.root, { recursive: true, force: true });
   }
 });
 
@@ -135,9 +177,7 @@ const run = async (
 const startLocked = async (installed: Installation): Promise<number> => {
   const started = await run(['daemon', 'start', '--locked'], installed);
   expect(started, started.err).toMatchObject({ code: 0, result: { kind: 'locked' } });
-  const [pid] = lockProcesses(installed);
-  if (pid === undefined) throw new Error('the locked daemon holds no lock');
-  return pid;
+  return lockOwner(installed);
 };
 
 const startUnlocked = async (installed: Installation): Promise<number> => {
@@ -148,64 +188,110 @@ const startUnlocked = async (installed: Installation): Promise<number> => {
     installed,
   );
   expect(started, started.err).toMatchObject({ code: 0, result: { kind: 'started' } });
-  const [pid] = lockProcesses(installed);
-  if (pid === undefined) throw new Error('the unlocked daemon holds no lock');
-  return pid;
+  return lockOwner(installed);
 };
 
 const unlock = (installed: Installation, typed: string) =>
   run(['daemon', 'unlock'], installed, { stdin: new TypedTerminal([typed]) });
 
-const recordOf = (pid: number): string =>
-  `${JSON.stringify({
-    version: 'daemon-process.v1',
-    boot: defaultHostFacts.bootIdentity(),
-    pid,
-    startTimeTicks: '1',
-    startedAt: '2026-11-15T06:00:00.000Z',
-    end: { kind: 'started' },
-  })}\n`;
+const daemonCommands = [
+  { command: ['stop'], outcome: 'Stendar sent no signal.', again: 'stendar daemon stop' },
+  {
+    command: ['start', '--locked'],
+    outcome: 'Stendar started nothing.',
+    again: 'stendar daemon start',
+  },
+  { command: ['unlock'], outcome: 'Nothing was unlocked.', again: 'stendar daemon unlock' },
+] as const;
+
+const runRecord = (pid: number, version: 'daemon-process.v1' | 'daemon-process.v2') => ({
+  version,
+  boot: defaultHostFacts.bootIdentity(),
+  pid,
+  startTimeTicks: defaultHostFacts.processStartTime(pid) ?? 'unknown',
+  startedAt: '2026-11-15T06:00:00.000Z',
+  end: { kind: 'started' as const },
+});
+
+const recordsThatNameNoHolder = [
+  { record: 'is missing', write: () => undefined },
+  {
+    record: 'names it in the version that a launcher wrote',
+    write: (installed: Installation, holder: LockHolder) =>
+      writeRunRecord(installed.state, runRecord(holder.pid, 'daemon-process.v1')),
+  },
+  {
+    record: 'names it with another start time',
+    write: (installed: Installation, holder: LockHolder) =>
+      writeRunRecord(installed.state, {
+        ...runRecord(holder.pid, 'daemon-process.v2'),
+        startTimeTicks: '1',
+      }),
+  },
+  {
+    record: 'names it from another boot',
+    write: (installed: Installation, holder: LockHolder) =>
+      writeRunRecord(installed.state, {
+        ...runRecord(holder.pid, 'daemon-process.v2'),
+        boot: { kind: 'known', id: '3aefaee4-d987-42b5-9c93-5f2f9627b829' },
+      }),
+  },
+] as const;
+
+const recordIn = (installed: Installation): string | undefined =>
+  existsSync(installed.recordPath) ? readFileSync(installed.recordPath, 'utf8') : undefined;
+
+const commandIn = (message: string, program: string): string => {
+  const command = new RegExp(`\`(${program} [^\`]+)\``, 'u').exec(message)?.[1];
+  if (command === undefined) throw new Error(`the message names no ${program} command`);
+  return command;
+};
 
 describe('a daemon lock that another process holds', { timeout: 60_000 }, () => {
-  it.each(
-    [['stop'], ['start', '--locked'], ['unlock']].map(
-      (command) => [command.join(' '), command] as const,
-    ),
-  )(
-    'makes stendar daemon %s name that process and touch nothing, although the run record names it with another start time',
-    async (_named, command) => {
+  it.each(recordsThatNameNoHolder)(
+    'makes every daemon command give the command that finds the holder and touch nothing when the run record $record',
+    async ({ write }) => {
       const installed = installation();
       const holder = await holdDaemonLock(installed.state);
-      writeFileSync(installed.recordPath, recordOf(holder.pid));
+      write(installed, holder);
+      const written = recordIn(installed);
 
-      const refused = await run(['daemon', ...command], installed);
+      for (const { command, outcome, again } of daemonCommands) {
+        expect(await run(['daemon', ...command], installed)).toMatchObject({
+          code: 3,
+          result: { kind: 'command-failed', code: 'daemon_unconfirmed' },
+          err: `A process holds the daemon lock ${installed.lockPath}, and the daemon run record does not name it. ${outcome} Find that process with \`fuser ${installed.lockPath}\`. If no other stendar command runs, end it. If that shows no process, restart this computer, then run \`${again}\` again.\n`,
+        });
+      }
+      const status = await run(['daemon', 'status'], installed);
 
-      expect(refused).toMatchObject({
+      expect(status).toMatchObject({
         code: 3,
-        result: { kind: 'command-failed', code: 'daemon_unconfirmed' },
-        err: matching.stringMatching(
-          new RegExp(
-            `^Process ${String(holder.pid)} holds the daemon lock ${installed.lockPath}, .*end it with \`kill ${String(holder.pid)}\``,
-            'u',
-          ),
-        ),
+        result: { runState: 'unknown' },
+        err: `A daemon may still run: a process holds the daemon lock ${installed.lockPath}, and the daemon run record does not name it. Find that process with \`fuser ${installed.lockPath}\`. If no other stendar command runs, end it. If that shows no process, restart this computer.\n`,
       });
       expect(holder.runs()).toBe(true);
-      expect(readFileSync(installed.recordPath, 'utf8')).toBe(recordOf(holder.pid));
+      expect(recordIn(installed)).toBe(written);
     },
   );
 
-  it('lets the same commands through once that process has ended as the message says', async () => {
+  it('lets the commands through once the process that the named command finds has ended', async (context) => {
+    requireFuser(context);
     const installed = installation();
     const holder = await holdDaemonLock(installed.state);
-    writeFileSync(installed.recordPath, recordOf(holder.pid));
+    const refused = await run(['daemon', 'stop'], installed);
+
+    const found = execFileSync('/bin/sh', ['-c', commandIn(refused.err, 'fuser')], {
+      stdio: ['ignore', 'pipe', 'ignore'],
+    });
+    expect(found.toString('utf8').trim()).toBe(String(holder.pid));
     await holder.end();
 
-    const stopped = await run(['daemon', 'stop'], installed);
-    const pid = await startLocked(installed);
-
-    expect(stopped).toMatchObject({ code: 0, result: { kind: 'not-running' } });
-    expect(processRunning(pid)).toBe(true);
+    expect(await run(['daemon', 'stop'], installed)).toMatchObject({
+      code: 0,
+      result: { kind: 'not-running' },
+    });
+    expect(processRunning(await startLocked(installed))).toBe(true);
   });
 
   it.each([
@@ -221,36 +307,109 @@ describe('a daemon lock that another process holds', { timeout: 60_000 }, () => 
     damage(installed.lockPath);
 
     const refused = await run(['daemon', 'stop'], installed);
+    const status = await run(['daemon', 'status'], installed);
 
-    expect(observeDaemonLock(installed.state)).toEqual({ kind: 'held', path: installed.lockPath });
-    expect(refused.err).toContain(`Process ${String(holder.pid)} holds the daemon lock`);
+    expect(refused.err).toContain(`A process holds the daemon lock ${installed.lockPath}`);
+    expect(status.err).toContain(`a process holds the daemon lock ${installed.lockPath}`);
+    expect(holder.runs()).toBe(true);
   });
 });
 
 describe('a daemon lock that nobody holds', { timeout: 60_000 }, () => {
-  it('refuses a damaged file, names the way out, and works again after it', async () => {
-    const installed = installation();
-    writeFileSync(installed.lockPath, 'not a database '.repeat(900), { mode: 0o600 });
-
-    for (const command of [['stop'], ['unlock'], ['start', '--locked']]) {
-      expect(await run(['daemon', ...command], installed)).toMatchObject({
-        code: 3,
-        err: matching.stringMatching(
-          new RegExp(
-            `^The daemon lock ${installed.lockPath} could not be opened .*check with \`fuser ${installed.lockPath}\` that no process has it open, then remove it`,
-            'u',
-          ),
-        ),
+  it.each(['daemon-process.v1', 'daemon-process.v2'] as const)(
+    'makes a %s record that names a live process mean nothing, so that process gets no signal',
+    async (version) => {
+      const installed = installation();
+      const other = spawn('sleep', ['600'], { stdio: 'ignore' });
+      onTestFinished(async () => {
+        await stopChild(other);
       });
-    }
+      const pid = other.pid ?? 0;
+      await vi.waitFor(() => expect(defaultHostFacts.processStartTime(pid)).toBeDefined());
+      writeRunRecord(installed.state, runRecord(pid, version));
+      const written = recordIn(installed);
 
-    rmSync(installed.lockPath);
-    const stopped = await run(['daemon', 'stop'], installed);
-    const pid = await startLocked(installed);
+      const status = await run(['daemon', 'status'], installed);
+      const stopped = await run(['daemon', 'stop'], installed);
+      const unlocked = await run(['daemon', 'unlock'], installed);
 
-    expect(stopped).toMatchObject({ code: 0, result: { kind: 'not-running' } });
-    expect(lockProcesses(installed)).toEqual([pid]);
-  });
+      expect(status).toMatchObject({ code: 0, result: { runState: 'exited_unexpectedly' } });
+      expect(stopped).toMatchObject({ code: 0, result: { kind: 'not-running' } });
+      expect(unlocked).toMatchObject({ code: 2, result: { code: 'not_running' } });
+      expect(recordIn(installed)).toBe(written);
+      expect(other.signalCode).toBeNull();
+      expect(processRunning(pid)).toBe(true);
+    },
+  );
+
+  it.each([
+    {
+      file: 'a damaged file',
+      place: (lock: string) => writeFileSync(lock, 'not a database '.repeat(900), { mode: 0o600 }),
+      step: (lock: string) =>
+        `Let this account read and write that file, on a disk that supports file locks. If it is damaged, check with \`fuser ${lock}\` that no process has it open, then remove it`,
+    },
+    {
+      file: 'a link to a sound lock file',
+      place: (lock: string) => {
+        const elsewhere = `${lock}.elsewhere`;
+        const database = new DatabaseSync(elsewhere);
+        database.exec('PRAGMA user_version = 1');
+        database.close();
+        symlinkSync(elsewhere, lock);
+      },
+      step: (lock: string) => `Remove ${lock}, which is not a lock file that Stendar made`,
+    },
+    {
+      file: 'a link to nothing',
+      place: (lock: string) => symlinkSync(`${lock}.missing`, lock),
+      step: (lock: string) => `Remove ${lock}, which is not a lock file that Stendar made`,
+    },
+    {
+      file: 'a directory',
+      place: (lock: string) => {
+        mkdirSync(lock);
+      },
+      step: (lock: string) => `Remove ${lock}, which is not a lock file that Stendar made`,
+    },
+    {
+      file: 'a named pipe',
+      place: (lock: string) => {
+        execFileSync('mkfifo', [lock]);
+      },
+      step: (lock: string) => `Remove ${lock}, which is not a lock file that Stendar made`,
+    },
+  ])(
+    'reads as unknown with $file at its path, and every command works again after the step it names',
+    async ({ place, step }) => {
+      const installed = installation();
+      const { lockPath } = installed;
+      place(lockPath);
+
+      const status = await run(['daemon', 'status'], installed);
+
+      expect(status).toMatchObject({ code: 3, result: { runState: 'unknown' } });
+      expect(status.err).toContain(
+        `A daemon may still run: Stendar could not tell whether a daemon holds the lock ${lockPath} (`,
+      );
+      expect(status.err.endsWith(`). ${step(lockPath)}.\n`), status.err).toBe(true);
+      for (const { command, outcome, again } of daemonCommands) {
+        const refused = await run(['daemon', ...command], installed);
+        expect(refused).toMatchObject({ code: 3, result: { code: 'daemon_unconfirmed' } });
+        expect(
+          refused.err.endsWith(`). ${outcome} ${step(lockPath)}, then run \`${again}\` again.\n`),
+          refused.err,
+        ).toBe(true);
+      }
+
+      rmSync(lockPath, { recursive: true });
+      expect(await run(['daemon', 'stop'], installed)).toMatchObject({
+        code: 0,
+        result: { kind: 'not-running' },
+      });
+      expect(processRunning(await startLocked(installed))).toBe(true);
+    },
+  );
 });
 
 describe('the lock of a running daemon', { timeout: 120_000 }, () => {
@@ -258,19 +417,17 @@ describe('the lock of a running daemon', { timeout: 120_000 }, () => {
     const installed = installation();
     const pids = [await startUnlocked(installed)];
     expect(await run(['daemon', 'stop'], installed)).toMatchObject({ code: 0 });
-    expect(observeDaemonLock(installed.state)).toEqual({ kind: 'free' });
+    expect(lockIsHeld(installed)).toBe(false);
     pids.push(await startLocked(installed));
 
     expect(await unlock(installed, 'a-wrong-unlock-passphrase')).toMatchObject({
       result: { kind: 'unlock-failed', relocked: true },
     });
-    pids.push(...lockProcesses(installed));
-    expect(await unlock(installed, unlockPassphrase)).toMatchObject({
-      code: 0,
-      result: { kind: 'unlocked', pid: lockProcesses(installed)[0] },
-    });
-    pids.push(...lockProcesses(installed));
+    pids.push(lockOwner(installed));
+    const unlocked = await unlock(installed, unlockPassphrase);
+    pids.push(lockOwner(installed));
 
+    expect(unlocked).toMatchObject({ code: 0, result: { kind: 'unlocked', pid: pids.at(-1) } });
     expect(new Set(pids).size).toBe(4);
     expect(pids.map((pid) => processRunning(pid))).toEqual([false, false, false, true]);
   });
@@ -285,10 +442,10 @@ describe('the lock of a running daemon', { timeout: 120_000 }, () => {
       const pid = await start(installed);
 
       rmSync(installed.lockPath);
-      await vi.waitFor(() => expect(lockProcesses(installed)).toEqual([pid]), 20_000);
+      await vi.waitFor(() => expect(lockOwner(installed)).toBe(pid), 20_000);
       copyFileSync(installed.lockPath, `${installed.lockPath}.copy`);
       renameSync(`${installed.lockPath}.copy`, installed.lockPath);
-      await vi.waitFor(() => expect(lockProcesses(installed)).toEqual([pid]), 20_000);
+      await vi.waitFor(() => expect(lockOwner(installed)).toBe(pid), 20_000);
 
       expect(await run(['daemon', 'stop'], installed)).toMatchObject({
         code: 0,
@@ -297,23 +454,86 @@ describe('the lock of a running daemon', { timeout: 120_000 }, () => {
     },
   );
 
+  it.each([
+    ['locked', startLocked],
+    ['unlocked', startUnlocked],
+  ] as const)(
+    'ends a %s daemon once another process keeps the lock at its path, and the next start works when that process has ended',
+    async (_label, start) => {
+      const installed = installation();
+      const pid = await start(installed);
+      const elsewhere = path.join(installed.root, 'elsewhere');
+      mkdirSync(elsewhere);
+      const holder = await holdDaemonLock(elsewhere);
+
+      renameSync(path.join(elsewhere, 'occupancy.sqlite'), installed.lockPath);
+
+      await vi.waitFor(() => expect(processRunning(pid)).toBe(false), 20_000);
+      expect(readFileSync(path.join(installed.state, 'daemon-stderr.log'), 'utf8')).toContain(
+        'OccupancyLost',
+      );
+      expect(await run(['daemon', 'stop'], installed)).toMatchObject({
+        code: 3,
+        result: { code: 'daemon_unconfirmed' },
+      });
+      expect(holder.runs()).toBe(true);
+      await holder.end();
+      expect(await startLocked(installed)).not.toBe(pid);
+    },
+  );
+
+  it('is never missed by a status that is asked without a pause while a daemon starts, and stays with that daemon while its file is replaced', async () => {
+    const installed = installation();
+    const seen: unknown[] = [];
+    const askUntil = async (work: Promise<unknown>): Promise<void> => {
+      const ended = work.then(
+        () => 'ended',
+        () => 'ended',
+      );
+      while ((await Promise.race([ended, Promise.resolve('goes on')])) !== 'ended') {
+        const { result } = await run(['daemon', 'status'], installed);
+        seen.push(
+          typeof result === 'object' && result !== null && 'runState' in result
+            ? result.runState
+            : result,
+        );
+      }
+      await work;
+    };
+
+    await askUntil(startLocked(installed));
+    const { pid } = recordedDaemon(installed);
+    const started = seen.findIndex((state) => state !== 'never_started');
+    expect(seen.slice(started)).not.toContain('never_started');
+    expect(['never_started', 'not_responding', 'locked']).toEqual(
+      matching.arrayContaining([...new Set(seen)]),
+    );
+
+    const replaceFile = async (): Promise<void> => {
+      for (let time = 0; time < 5; time += 1) {
+        copyFileSync(installed.lockPath, `${installed.lockPath}.copy`);
+        renameSync(`${installed.lockPath}.copy`, installed.lockPath);
+        await vi.waitFor(() => expect(lockOwner(installed)).toBe(pid), 20_000);
+      }
+    };
+    await askUntil(replaceFile());
+
+    expect(processRunning(pid)).toBe(true);
+    expect((await run(['daemon', 'status'], installed)).result).toMatchObject({
+      runState: 'locked',
+    });
+  });
+
   it('survives every other read of the state directory, because the daemon opens the file once', async () => {
     const installed = installation();
     const pid = await startUnlocked(installed);
 
     await run(['daemon', 'status'], installed);
     await run(['doctor'], installed);
-    await run(['support-bundle'], installed);
+    await run(['support-bundle', path.join(installed.root, 'bundle.json')], installed);
 
-    const opened = readdirSync(`/proc/${String(pid)}/fd`).filter((entry) => {
-      try {
-        return readlinkSync(`/proc/${String(pid)}/fd/${entry}`) === installed.lockPath;
-      } catch {
-        return false;
-      }
-    });
-    expect(opened).toHaveLength(1);
-    expect(lockProcesses(installed)).toEqual([pid]);
+    expect(existsSync(path.join(installed.root, 'bundle.json'))).toBe(true);
+    expect(lockOwner(installed)).toBe(pid);
   });
 
   it('goes to one daemon when a second one takes it between the check and the launch', async () => {
@@ -328,6 +548,7 @@ describe('the lock of a running daemon', { timeout: 120_000 }, () => {
           }),
         ),
       );
+    let first: number | undefined;
     const result = await Effect.runPromise(
       startRecordedDaemon({
         platform: 'linux',
@@ -336,25 +557,23 @@ describe('the lock of a running daemon', { timeout: 120_000 }, () => {
         dependencies: {
           spawnLockedDaemon: (input) =>
             Effect.gen(function* () {
-              yield* spawnDaemon(input);
+              const { child } = yield* spawnDaemon(input);
               yield* Effect.promise(() =>
-                vi.waitFor(() => expect(lockProcesses(installed)).toHaveLength(1), 20_000),
+                vi.waitFor(() => expect(lockOwner(installed)).toBe(child.pid), 20_000),
               );
+              first = child.pid;
               return yield* spawnDaemon(input);
             }),
         },
       }),
     );
-    const [first] = lockProcesses(installed);
 
     expect(result).toEqual({ kind: 'start-failed', reason: 'installation_occupied' });
     expect(first).toBeDefined();
+    expect(lockOwner(installed)).toBe(first);
     expect(await run(['daemon', 'start', '--locked'], installed)).toMatchObject({
-      code: 3,
-      err: matching.stringMatching(
-        new RegExp(`^Process ${String(first)} holds the daemon lock`, 'u'),
-      ),
+      code: 0,
+      result: { kind: 'already-locked', pid: first },
     });
-    expect(lockProcesses(installed)).toEqual([first]);
   });
 });

@@ -49,6 +49,10 @@ const releasePrograms: Readonly<Record<ReleaseProgramName, () => Promise<unknown
   daemon: async () => (await import('local-runtime')).runDaemonProcess(),
   'credential-writer': async () =>
     (await import('../integration/credential-writer.js')).runCredentialWriter(),
+  'lock-holder': async () =>
+    (await import('@stendar/client-protocol/lock-helper')).runServiceLockHelper(
+      process.argv.slice(2),
+    ),
 };
 
 async function runReleaseLauncher(): Promise<void> {

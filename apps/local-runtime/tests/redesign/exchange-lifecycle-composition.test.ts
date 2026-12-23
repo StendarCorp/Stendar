@@ -332,7 +332,11 @@ const digestDirectory = (directory: string): readonly { path: string; sha256: st
           .digest('hex'),
       };
     })
-    .filter((entry) => !entry.path.startsWith(path.join('state', 'occupancy.sqlite')))
+    .filter(
+      (entry) =>
+        !entry.path.startsWith(path.join('state', 'occupancy.sqlite')) &&
+        entry.path !== path.join('state', 'daemon-process.json'),
+    )
     .sort((left, right) => left.path.localeCompare(right.path));
 
 const startupFailure = (pending: Promise<InProcessDaemon>): Promise<unknown> =>

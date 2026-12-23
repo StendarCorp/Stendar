@@ -5,41 +5,48 @@ import { Readable } from 'node:stream';
 import { ClientProtocolError, nothingListensAt } from '@stendar/client-protocol';
 import {
   createInstallationClient,
+  DaemonLockLost,
   daemonLogOpenFlags,
   daemonLogPath,
   daemonStartupFailureByteLimit,
   enrollmentClientPath,
   hasEnrolledReceipt,
-  nothingAcceptsAtUserSocket,
-  observeDaemonLock,
-  possibleDaemonLockHolders,
+  lookAtDaemon,
+  observeDaemonListener,
   ownRuntimeLockMarker,
   parseDaemonStartupFailure,
   readDaemonRunRecord,
   readEnrollmentClient,
   recordEncryptedFileCustody,
+  recordFailedDaemonStart,
+  recordStoppedDaemon,
   requestAdmission,
-  reportDaemonRun,
   runtimeLockMarkerPath,
   type AdmissionDecision,
   type AdmissionFailure,
   type DaemonRunHost,
-  type DaemonRunRecord,
-  type LaunchedDaemonRunRecord,
   type DaemonRunReport,
   type DaemonEndpointObservation,
   type DaemonRunState,
   type NoProcessRunState,
-  type FailedToStart,
   type DaemonStartupFailureReason,
   type ReadDaemonRunRecord,
   type ReadEnrollmentClient,
   type RecordedStartFailureReason,
   type StartFailureReason,
+  type SystemEndpointOwner,
   endedRunState,
   resolveRunningInstallationLayout,
-  writeDaemonRunRecord,
 } from '@stendar/client-protocol/installation';
+import {
+  NoDaemon,
+  UserInstallation,
+  type HoldDaemon,
+  type NothingRuns,
+  type ObserveListener,
+  type OccupiedInstallation,
+  type SignalDaemon,
+} from '@stendar/client-protocol/no-daemon';
 import { exitingOnTermination } from '@stendar/control/resources/termination';
 import {
   defectOnRejection,
@@ -61,22 +68,10 @@ import {
   type MountRefusal,
 } from './host-platform.js';
 import { installationPathsDetail } from './endpoints.js';
-import {
-  NoDaemon,
-  observeListener,
-  signalConfirmedDaemon,
-  UserInstallation,
-  type InstallationPresence,
-  type NothingRuns,
-  type ObserveListener,
-  type OccupiedInstallation,
-  type OccupiedService,
-  type ServicePresence,
-  type SignalDaemon,
-} from './daemon-presence.js';
-import { explainOccupied } from './daemon-occupied.js';
+import { capitalized, explainOccupied, type OccupiedDaemon } from './daemon-occupied.js';
 import { errnoCodeOf } from './errno.js';
 import { isValidHumanId } from './enrolled-human.js';
+import type { StateRefusal } from './state-tie.js';
 import { lockFailureDetail, unreleasedLockAdvice, type HeldProcessLock } from './process-lock.js';
 import type { UnlockPassphraseRead } from './unlock-passphrase.js';
 import {
@@ -168,16 +163,18 @@ type DaemonExitReason = DaemonStartupFailureReason | 'untyped';
 
 type StartFailedReason = Exclude<StartFailureReason, 'directory_refused'>;
 
-export type StartFailed =
-  | {
-      readonly kind: 'start-failed';
-      readonly reason: Exclude<StartFailedReason, 'release_files_missing'>;
-    }
-  | {
-      readonly kind: 'start-failed';
-      readonly reason: 'release_files_missing';
-      readonly detail: string;
-    };
+export type StartFailed = HistoryWarning &
+  (
+    | {
+        readonly kind: 'start-failed';
+        readonly reason: Exclude<StartFailedReason, 'release_files_missing'>;
+      }
+    | {
+        readonly kind: 'start-failed';
+        readonly reason: 'release_files_missing';
+        readonly detail: string;
+      }
+  );
 
 export const startFailedMessage = (failure: StartFailed): string =>
   failure.reason === 'release_files_missing' ? failure.detail : startFailureMessage(failure.reason);
@@ -198,14 +195,27 @@ const destroyStartupFailureStream = (stream: Readable | undefined): void => {
   if (stream !== undefined && !stream.destroyed) stream.destroy();
 };
 
-const releaseStartupFailureStream = (child: ChildProcess): Effect.Effect<void> =>
-  Effect.sync(() => destroyStartupFailureStream(startupFailureStreamOf(child)));
-
 const startupFailureStreamEnds = ['close', 'end', 'error'] as const;
 
-const collectStartupFailure = (child: ChildProcess): Effect.Effect<Buffer | undefined> => {
+type Startup =
+  | { readonly kind: 'started' }
+  | { readonly kind: 'exited'; readonly reason: DaemonExitReason };
+
+const exitOf = (child: ChildProcess): Effect.Effect<void> =>
+  Effect.callback<void>((resume) => {
+    if (hasExited(child)) {
+      resume(Effect.void);
+      return;
+    }
+    const onExit = (): void => resume(Effect.void);
+    child.once('exit', onExit);
+    return Effect.sync(() => child.off('exit', onExit));
+  });
+
+const startupOf = (child: ChildProcess): Effect.Effect<Startup> => {
+  const untyped = Effect.as(exitOf(child), { kind: 'exited' as const, reason: 'untyped' as const });
   const stream = startupFailureStreamOf(child);
-  if (stream === undefined) return Effect.succeed(undefined);
+  if (stream === undefined) return untyped;
   const chunks: Buffer[] = [];
   let length = 0;
   let overflowed = false;
@@ -238,21 +248,34 @@ const collectStartupFailure = (child: ChildProcess): Effect.Effect<Buffer | unde
       for (const event of startupFailureStreamEnds) stream.off(event, finish);
     });
   });
-  return drained.pipe(
-    Effect.timeoutOption(startupFailureDrainMs),
+  const drainedAfterExit = Effect.andThen(
+    exitOf(child),
+    Effect.timeoutOption(drained, startupFailureDrainMs),
+  );
+  return Effect.raceFirst(drained, drainedAfterExit).pipe(
     Effect.andThen(Effect.sync(() => destroyStartupFailureStream(stream))),
-    Effect.map(() => (overflowed ? undefined : Buffer.concat(chunks))),
+    Effect.flatMap((): Effect.Effect<Startup> => {
+      const said = parseDaemonStartupFailure(overflowed ? Buffer.alloc(0) : Buffer.concat(chunks));
+      switch (said.kind) {
+        case 'started':
+          return Effect.succeed({ kind: 'started' });
+        case 'reason':
+          return Effect.succeed({ kind: 'exited', reason: said.reason });
+        case 'malformed':
+          return untyped;
+      }
+    }),
   );
 };
 
 export interface SpawnedDaemon {
   readonly child: ChildProcess;
-  readonly startupFailure: Effect.Effect<Buffer | undefined>;
+  readonly startup: Effect.Effect<Startup>;
 }
 
-export const startCollectingStartupFailure = (child: ChildProcess): SpawnedDaemon => ({
+export const listeningToStartup = (child: ChildProcess): SpawnedDaemon => ({
   child,
-  startupFailure: collectStartupFailure(child),
+  startup: startupOf(child),
 });
 
 const hasExited = (child: ChildProcess): boolean =>
@@ -260,27 +283,6 @@ const hasExited = (child: ChildProcess): boolean =>
 
 const daemonExitDetail = (child: ChildProcess): string =>
   `daemon exited ${String(child.exitCode ?? child.signalCode)}`;
-
-const startupExit = (
-  child: ChildProcess,
-  handoff: Effect.Effect<Buffer | undefined>,
-): Effect.Effect<DaemonExitReason> =>
-  Effect.callback<void>((resume) => {
-    if (hasExited(child)) {
-      resume(Effect.void);
-      return;
-    }
-    const onExit = (): void => resume(Effect.void);
-    child.once('exit', onExit);
-    return Effect.sync(() => child.off('exit', onExit));
-  }).pipe(
-    Effect.andThen(handoff),
-    Effect.map((bytes) => {
-      if (bytes === undefined) return 'untyped';
-      const failure = parseDaemonStartupFailure(bytes);
-      return failure.kind === 'reason' ? failure.reason : 'untyped';
-    }),
-  );
 
 const exitedDuringStartup = (
   child: ChildProcess,
@@ -293,47 +295,17 @@ const exitedDuringStartup = (
         detail: reason === 'untyped' ? daemonExitDetail(child) : startFailureMessage(reason),
       };
 
-type Readiness =
-  | { readonly kind: 'ready' }
-  | { readonly kind: 'not-ready' }
-  | { readonly kind: 'exited'; readonly reason: DaemonExitReason };
+interface ListeningEndpoint {
+  readonly socketPath: string;
+  readonly trustRecordPath: string;
+  readonly system?: SystemEndpointOwner | undefined;
+}
 
-const exitOf = (
-  child: ChildProcess,
-  handoff: Effect.Effect<Buffer | undefined>,
-): Effect.Effect<Readiness> =>
-  startupExit(child, handoff).pipe(Effect.map((reason) => ({ kind: 'exited' as const, reason })));
-
-const anotherHoldsLock = (stateDirectory: string, child: ChildProcess): boolean => {
-  const holders = possibleDaemonLockHolders(stateDirectory);
-  return holders.kind === 'listed' && !holders.processes.some((pid) => pid === child.pid);
-};
-
-const awaitReadiness = (
-  stateDirectory: string,
-  child: ChildProcess,
-  handoff: Effect.Effect<Buffer | undefined>,
-  ready: Effect.Effect<boolean>,
-): Effect.Effect<Readiness> =>
-  Effect.raceFirst(
-    ready.pipe(Effect.map((isReady): Readiness => ({ kind: isReady ? 'ready' : 'not-ready' }))),
-    exitOf(child, handoff),
-  ).pipe(
-    Effect.flatMap((readiness) => {
-      if (readiness.kind === 'exited') return Effect.succeed(readiness);
-      if (hasExited(child)) return exitOf(child, handoff);
-      return readiness.kind === 'ready' && anotherHoldsLock(stateDirectory, child)
-        ? Effect.timeoutOrElse(exitOf(child, handoff), {
-            duration: daemonExitWaitMs,
-            orElse: () => Effect.succeed({ kind: 'not-ready' as const }),
-          })
-        : Effect.succeed(readiness);
-    }),
-  );
-
-const answersOn = (socketPath: string): Effect.Effect<boolean> =>
+export const daemonAnswers = (endpoint: ListeningEndpoint): Effect.Effect<boolean> =>
   Effect.map(
-    defectOnRejection(() => observeListener(socketPath)),
+    defectOnRejection(() =>
+      observeDaemonListener(endpoint, AbortSignal.timeout(livenessTimeoutMs)),
+    ),
     (listener) => listener.kind === 'answers',
   );
 
@@ -344,13 +316,14 @@ export type ServiceStartWait = 'ready' | 'locked' | 'stopped' | 'timed-out';
 export const waitForServiceStart = <E>(input: {
   readonly trustRecordPath: string;
   readonly socketPath: string;
+  readonly system: SystemEndpointOwner;
   readonly locked: () => boolean;
   readonly stopped: Effect.Effect<boolean, E>;
 }): Effect.Effect<ServiceStartWait, E> =>
   Effect.gen(function* () {
     const deadline = Date.now() + readyTimeoutMs;
     for (let round = 1; Date.now() < deadline; round += 1) {
-      if (existsSync(input.trustRecordPath) && (yield* answersOn(input.socketPath))) {
+      if (existsSync(input.trustRecordPath) && (yield* daemonAnswers(input))) {
         return 'ready';
       }
       if (input.locked()) return 'locked';
@@ -362,28 +335,17 @@ export const waitForServiceStart = <E>(input: {
     return 'timed-out';
   });
 
-export const waitForInstallationFiles = (input: {
-  readonly trustRecordPath: string;
-  readonly socketPath: string;
-}): Effect.Effect<boolean> =>
-  Effect.map(
-    waitForServiceStart({
-      ...input,
-      locked: () => false,
-      stopped: Effect.succeed(false),
-    }),
-    (waited) => waited === 'ready',
-  );
-
-export interface SpawnInput {
+interface LaunchFiles {
   readonly env: NodeJS.ProcessEnv;
   readonly stateDirectory: string;
+  readonly logDescriptor: number;
+}
+
+export interface SpawnInput extends LaunchFiles {
   readonly unlockPassphrase: Buffer;
 }
 
-export interface LockedSpawnInput {
-  readonly env: NodeJS.ProcessEnv;
-  readonly stateDirectory: string;
+export interface LockedSpawnInput extends LaunchFiles {
   readonly locked: true;
 }
 
@@ -420,50 +382,49 @@ export const spawnEnrollmentDaemonAs =
     resolveLaunch: () => InternalProgramLaunch = resolveDaemonLaunch,
   ) =>
   (input: SpawnInput | LockedSpawnInput): Effect.Effect<SpawnedDaemon, Error> =>
-    Effect.scoped(
-      Effect.gen(function* () {
-        yield* launchIo('create the state folder', () => {
-          mkdirSync(input.stateDirectory, { recursive: true, mode: 0o700 });
-        });
-        const logFd = yield* Effect.acquireRelease(
-          launchIo('open the daemon log', () =>
-            openSync(daemonLogPath(input.stateDirectory), daemonLogOpenFlags, 0o600),
-          ),
-          (fd) => Effect.sync(() => closeSync(fd)),
-        );
-        const launch = yield* Effect.try({
-          try: resolveLaunch,
-          catch: (cause) => missingReleaseFiles(cause),
-        });
-        const locked = 'locked' in input;
-        const env = buildComposedDaemonChildEnv(
-          input.env,
-          locked
-            ? { locked: true, startupFailure: String(startupFailureDescriptorSlot) }
-            : {
-                admission: String(admissionDescriptorSlot),
-                unlockPassphrase: String(unlockPassphraseDescriptorSlot),
-                startupFailure: String(startupFailureDescriptorSlot),
-              },
-        );
-        const handedSlot = locked ? 'ignore' : 'pipe';
-        const spawned = yield* launchIo('start the daemon process', () =>
-          startCollectingStartupFailure(
-            spawn(launch.command, [...launch.args], {
-              cwd: input.stateDirectory,
-              env: account === undefined ? env : { ...env, HOME: account.home },
-              stdio: ['ignore', 'ignore', logFd, handedSlot, handedSlot, 'pipe'],
-              detached: true,
-              ...(account === undefined ? {} : { uid: account.uid, gid: account.gid }),
-            }),
-          ),
-        );
-        const { child } = spawned;
-        child.on('error', () => undefined);
-        if (!locked) handUnlockPassphrase(child, input.unlockPassphrase);
-        return spawned;
-      }),
-    );
+    Effect.gen(function* () {
+      const launch = yield* Effect.try({
+        try: resolveLaunch,
+        catch: (cause) => missingReleaseFiles(cause),
+      });
+      const locked = 'locked' in input;
+      const env = buildComposedDaemonChildEnv(
+        input.env,
+        locked
+          ? { locked: true, startupFailure: String(startupFailureDescriptorSlot) }
+          : {
+              admission: String(admissionDescriptorSlot),
+              unlockPassphrase: String(unlockPassphraseDescriptorSlot),
+              startupFailure: String(startupFailureDescriptorSlot),
+            },
+      );
+      const handedSlot = locked ? 'ignore' : 'pipe';
+      const spawned = yield* launchIo('start the daemon process', () =>
+        listeningToStartup(
+          spawn(launch.command, [...launch.args], {
+            cwd: input.stateDirectory,
+            env: account === undefined ? env : { ...env, HOME: account.home },
+            stdio: ['ignore', 'ignore', input.logDescriptor, handedSlot, handedSlot, 'pipe'],
+            detached: true,
+            ...(account === undefined ? {} : { uid: account.uid, gid: account.gid }),
+          }),
+        ),
+      );
+      const { child } = spawned;
+      child.on('error', () => undefined);
+      if (!locked) handUnlockPassphrase(child, input.unlockPassphrase);
+      return spawned;
+    });
+
+const openedLog = (
+  stateDirectory: string,
+): Effect.Effect<number, DaemonLaunchIoFailed, Scope.Scope> =>
+  Effect.acquireRelease(
+    launchIo('open the daemon log', () =>
+      openSync(daemonLogPath(stateDirectory), daemonLogOpenFlags, 0o600),
+    ),
+    (descriptor) => Effect.sync(() => closeSync(descriptor)),
+  );
 
 const exitsWithin = (child: ChildProcess, milliseconds: number): Effect.Effect<boolean> =>
   Effect.callback((resume) => {
@@ -493,19 +454,6 @@ const stopChild = (child: ChildProcess): Effect.Effect<void> =>
     child.kill('SIGKILL');
     yield* exitsWithin(child, daemonExitWaitMs);
   });
-
-const failedToStart = (reason: RecordedStartFailureReason): FailedToStart => ({
-  kind: 'failed_to_start',
-  reason,
-});
-
-class DaemonRunRecordUnwritable extends Error {
-  override readonly name = 'DaemonRunRecordUnwritable';
-
-  constructor(options: ErrorOptions) {
-    super('daemon run record could not be written', options);
-  }
-}
 
 class CustodyRecordUnwritable extends Error {
   override readonly name = 'CustodyRecordUnwritable';
@@ -666,82 +614,43 @@ const startLockReleaseFailed = (
   detail: failure.detail,
 });
 
-const recoverUnwritableRecord =
-  <A>(onUnwritable: (detail: string) => A) =>
-  <B, E, R>(effect: Effect.Effect<B, E, R>): Effect.Effect<A | B, E, R> =>
-    effect.pipe(
-      Effect.catchDefect((defect) =>
-        defect instanceof DaemonRunRecordUnwritable
-          ? Effect.succeed(onUnwritable(defect.message))
-          : Effect.die(defect),
-      ),
-    );
+type HoldPresence = Effect.Success<HoldDaemon<OccupiedDaemon>>;
 
-const recordRun = (
-  stateDirectory: string,
-  record: DaemonRunRecord,
-  write: typeof writeDaemonRunRecord = writeDaemonRunRecord,
-): Effect.Effect<void, DaemonRunRecordUnwritable> =>
-  keepingRecord(() => write(stateDirectory, record));
+const unwritableHistory = (cause: unknown): string =>
+  `the daemon run history could not be updated${errnoSuffix(cause)}`;
 
-const keepingRecord = <A>(work: () => A): Effect.Effect<A, DaemonRunRecordUnwritable> =>
-  Effect.suspend(() => {
-    try {
-      return Effect.succeed(work());
-    } catch (cause) {
-      return cause instanceof TypeError
-        ? Effect.die(cause)
-        : Effect.fail(new DaemonRunRecordUnwritable({ cause }));
-    }
-  });
+interface HistoryWarning {
+  readonly historyDetail?: string;
+}
 
-const recordUnlaunchedRun = (
-  stateDirectory: string,
-  host: DaemonRunHost,
-  reason: RecordedStartFailureReason,
-): Effect.Effect<void, DaemonRunRecordUnwritable> =>
-  recordRun(stateDirectory, {
-    version: 'daemon-process.v1',
-    boot: host.bootIdentity(),
-    startedAt: new Date().toISOString(),
-    end: failedToStart(reason),
-  });
+export const historyWarning = (detail: string): string =>
+  `${capitalized(detail)}, so \`stendar daemon status\` may show an older run.`;
 
-type DaemonPresence = InstallationPresence | ServicePresence;
-
-export type SettleDaemon = () => Promise<DaemonPresence>;
-
-export type OccupiedDaemon = OccupiedInstallation | OccupiedService;
-
-const settled = <Presence extends DaemonPresence>(
-  settle: () => Promise<Presence>,
-): Effect.Effect<Presence, never, Scope.Scope> =>
-  Effect.acquireRelease(
-    defectOnRejection(settle),
-    (presence): Effect.Effect<void> =>
-      Effect.sync(() => {
-        if (presence.kind === 'absent') presence.proof.release();
-      }),
-  );
-
-const launchedRun = (
-  child: ChildProcess,
-  host: DaemonRunHost,
-): Omit<LaunchedDaemonRunRecord, 'end'> | undefined => {
-  if (child.pid === undefined) return undefined;
-  const startTimeTicks = host.processStartTime(child.pid);
-  if (startTimeTicks === undefined) return undefined;
-  return {
-    version: 'daemon-process.v1',
-    boot: host.bootIdentity(),
-    pid: child.pid,
-    startTimeTicks,
-    startedAt: new Date().toISOString(),
-  };
+const keepHistory = (write: () => void): HistoryWarning => {
+  try {
+    write();
+    return {};
+  } catch (cause) {
+    if (cause instanceof TypeError) throw cause;
+    return { historyDetail: unwritableHistory(cause) };
+  }
 };
 
+const recordFailure = (
+  hold: HoldDaemon<OccupiedDaemon>,
+  host: DaemonRunHost,
+  reason: RecordedStartFailureReason,
+): Effect.Effect<HistoryWarning> =>
+  Effect.scoped(
+    Effect.map(hold, (presence) =>
+      presence.kind === 'absent'
+        ? keepHistory(() => recordFailedDaemonStart(presence.held, { host, reason }))
+        : {},
+    ),
+  );
+
 export type HeldStopResult =
-  | ({ readonly kind: 'stopped'; readonly pid: number } & NothingRuns)
+  | ({ readonly kind: 'stopped'; readonly pid: number } & HistoryWarning & NothingRuns)
   | ({ readonly kind: 'not-running' } & NothingRuns)
   | { readonly kind: 'exit-timeout'; readonly pid: number }
   | {
@@ -752,7 +661,7 @@ export type HeldStopResult =
   | StartLockUnavailable
   | { readonly kind: 'unavailable'; readonly detail: string };
 
-export interface StopStartLockReleaseFailed extends StartLockReleaseFailed {
+interface StopStartLockReleaseFailed extends StartLockReleaseFailed {
   readonly error: string;
   readonly stop: HeldStopResult;
 }
@@ -762,125 +671,118 @@ export type StopDaemonResult = HeldStopResult | StopStartLockReleaseFailed;
 export const stopOutcomeOf = (result: StopDaemonResult): HeldStopResult =>
   result.kind === 'start-lock-release-failed' ? result.stop : result;
 
-export interface StopDaemonDependencies {
-  readonly signal: SignalDaemon;
-  readonly sleep: (milliseconds: number) => Effect.Effect<void>;
-  readonly writeRunRecord: typeof writeDaemonRunRecord;
-}
-
-interface StopTarget {
+interface StoppingDaemon {
   readonly pid: number;
+  readonly recordsStop: boolean;
   readonly mayRun: () => boolean;
-}
-
-interface StopWork {
-  readonly stateDirectory: string;
-  readonly signalTarget: () => StopTarget | undefined;
-  readonly settle: SettleDaemon;
-  readonly dependencies?: Partial<StopDaemonDependencies> | undefined;
-  readonly waitMilliseconds?: number | undefined;
 }
 
 const stopPollMs = 25;
 
-const endsWithProcess: Readonly<Record<OccupiedDaemon['kind'], boolean>> = {
-  runs: true,
-  'lock-held': true,
-  'lock-unreadable': false,
-  'socket-answers': false,
-  'socket-unsettled': false,
-  'service-runs': true,
-  'service-unsettled': true,
-  'service-lock-held': true,
-  'service-lock-unreadable': false,
-};
-
-const hasLetGo = (result: HeldStopResult, pid: number): boolean => {
-  if (result.kind !== 'occupied') return true;
-  const { occupied } = result;
+const endsWithProcess = (occupied: OccupiedDaemon): boolean => {
   switch (occupied.kind) {
-    case 'socket-answers':
-    case 'socket-unsettled':
-      return true;
-    case 'lock-held':
-      return occupied.holders.kind === 'listed' && !occupied.holders.processes.includes(pid);
-    case 'service-lock-held':
-      return occupied.processes.length > 0 && !occupied.processes.includes(pid);
     case 'runs':
-    case 'lock-unreadable':
-    case 'service-lock-unreadable':
+    case 'lock-held':
     case 'service-runs':
     case 'service-unsettled':
+      return true;
+    case 'service-lock':
+      return occupied.lock.kind === 'lock-held';
+    case 'lock-unreadable':
+    case 'socket-answers':
+    case 'socket-unsettled':
       return false;
   }
 };
 
-const stopTarget = (input: StopWork): Effect.Effect<HeldStopResult, DaemonRunRecordUnwritable> =>
+const waitForLock = (
+  input: StopWork & { readonly stopping: StoppingDaemon },
+): Effect.Effect<HeldStopResult> =>
   Effect.gen(function* () {
-    const { stateDirectory } = input;
-    const sleep =
-      input.dependencies?.sleep ?? ((milliseconds: number) => Effect.sleep(milliseconds));
-    const target = input.signalTarget();
+    const { stopping } = input;
+    const { pid, recordsStop } = stopping;
     const deadline = Date.now() + (input.waitMilliseconds ?? daemonExitWaitMs);
-    const mayRun = target?.mayRun ?? (() => false);
-    while (mayRun()) {
-      if (target !== undefined && Date.now() >= deadline)
-        return { kind: 'exit-timeout' as const, pid: target.pid };
-      yield* sleep(stopPollMs);
-    }
-    const settle = Effect.scoped(
-      Effect.map(settled(input.settle), (presence): HeldStopResult => {
-        if (presence.kind !== 'absent') {
-          return { kind: 'occupied', occupied: presence, signalled: target !== undefined };
-        }
-        return target === undefined
-          ? presence.proof.vouch({ kind: 'not-running' })
-          : presence.proof.vouch({ kind: 'stopped', pid: target.pid });
+    const look = Effect.scoped(
+      Effect.map(input.hold, (presence: HoldPresence) => {
+        if (presence.kind !== 'absent') return { stopped: undefined, occupied: presence };
+        const { held } = presence;
+        const history = recordsStop ? keepHistory(() => recordStoppedDaemon(held, pid)) : {};
+        return {
+          occupied: undefined,
+          stopped: held.vouch({ kind: 'stopped' as const, pid, ...history }),
+        };
       }),
     );
-    let result = yield* settle;
-    while (Date.now() < deadline) {
-      if (target === undefined || result.kind !== 'occupied') break;
-      if (!endsWithProcess[result.occupied.kind]) break;
-      yield* sleep(stopPollMs);
-      result = yield* settle;
+    for (;;) {
+      const { stopped, occupied } = yield* look;
+      if (stopped !== undefined) return stopped;
+      const replaced = occupied.kind === 'runs' && occupied.run.pid !== pid;
+      if (replaced || !endsWithProcess(occupied)) {
+        return { kind: 'occupied', occupied, signalled: true };
+      }
+      if (Date.now() >= deadline) {
+        return stopping.mayRun()
+          ? { kind: 'exit-timeout', pid }
+          : { kind: 'occupied', occupied, signalled: true };
+      }
+      yield* Effect.sleep(stopPollMs);
     }
-    const kept = readDaemonRunRecord(stateDirectory);
-    if (
-      target !== undefined &&
-      hasLetGo(result, target.pid) &&
-      kept.kind === 'present' &&
-      'pid' in kept.record &&
-      kept.record.pid === target.pid &&
-      kept.record.end.kind === 'started'
-    ) {
-      yield* recordRun(
-        stateDirectory,
-        { ...kept.record, end: { kind: 'stopped' } },
-        input.dependencies?.writeRunRecord,
-      );
-    }
-    return result;
   });
 
-const stopHoldingStartLock = (
-  input: StopWork,
+interface StopWork {
+  readonly hold: HoldDaemon<OccupiedDaemon>;
+  readonly waitMilliseconds?: number | undefined;
+}
+
+type FoundInstallation = OccupiedInstallation | ({ readonly kind: 'not-running' } & NothingRuns);
+
+const findDaemon = (hold: HoldDaemon<OccupiedInstallation>): Effect.Effect<FoundInstallation> =>
+  Effect.scoped(
+    Effect.map(hold, (presence) =>
+      presence.kind === 'absent' ? presence.held.vouch({ kind: 'not-running' }) : presence,
+    ),
+  );
+
+const stopFound = (
+  input: Omit<StopWork, 'hold'> & {
+    readonly hold: HoldDaemon<OccupiedInstallation>;
+    readonly found: FoundInstallation;
+    readonly host: DaemonRunHost;
+  },
+): Effect.Effect<HeldStopResult> => {
+  const { found, host } = input;
+  if (found.kind === 'not-running') return Effect.succeed(found);
+  if (found.kind !== 'runs') {
+    return Effect.succeed({ kind: 'occupied', occupied: found, signalled: false });
+  }
+  return Effect.suspend(() => {
+    const { run } = found;
+    found.stop();
+    const mayRun = (): boolean => {
+      try {
+        return host.processStartTime(run.pid) === run.startTimeTicks;
+      } catch {
+        return true;
+      }
+    };
+    return waitForLock({ ...input, stopping: { pid: run.pid, recordsStop: true, mayRun } });
+  });
+};
+
+const holdingStartLock = (
+  stateDirectory: string,
   holdStartLock: HoldStartLock,
+  stop: Effect.Effect<HeldStopResult>,
 ): Effect.Effect<HeldStopResult> =>
   Effect.scoped(
     Effect.gen(function* () {
-      const lock = yield* holdStartLock(input.stateDirectory);
+      const lock = yield* holdStartLock(stateDirectory);
       if (lock.kind === 'busy')
         return { kind: 'unavailable' as const, detail: startInProgressDetail };
       if (lock.kind === 'start-lock-unavailable') return lock;
-      return yield* stopTarget(input);
+      return yield* stop;
     }),
-  ).pipe(
-    Effect.catch((unwritable: DaemonRunRecordUnwritable) =>
-      Effect.succeed({ kind: 'unavailable' as const, detail: unwritable.message }),
-    ),
-    exitingOnTermination,
-  );
+  ).pipe(exitingOnTermination);
 
 const stopLockReleaseFailed = (
   stop: HeldStopResult,
@@ -892,64 +794,68 @@ const stopLockReleaseFailed = (
   stop,
 });
 
-interface StopInstallationInput {
+export const stopRecordedDaemon = (input: {
   readonly installation: UserInstallation;
   readonly host: DaemonRunHost;
-  readonly dependencies?: Partial<StopDaemonDependencies>;
-  readonly waitMilliseconds?: number;
-}
-
-const stopInstallation = (input: StopInstallationInput): StopWork => {
-  const { installation, host, dependencies, waitMilliseconds } = input;
-  return {
-    stateDirectory: installation.stateDirectory,
-    signalTarget: () => {
-      const signalled = signalConfirmedDaemon({
-        installation,
-        host,
-        signal: dependencies?.signal,
-      });
-      return signalled === undefined
-        ? undefined
-        : { pid: signalled.run.pid, mayRun: signalled.mayRun };
-    },
-    settle: () => NoDaemon.onInstallation({ installation, host }),
-    dependencies,
-    waitMilliseconds,
-  };
-};
-
-export const stopRecordedDaemon = (input: StopInstallationInput): Effect.Effect<StopDaemonResult> =>
-  reportingStartLockRelease(
-    (holdStartLock) => stopHoldingStartLock(stopInstallation(input), holdStartLock),
+  readonly signal?: SignalDaemon | undefined;
+  readonly waitMilliseconds?: number | undefined;
+}): Effect.Effect<StopDaemonResult> => {
+  const { installation, host, signal, waitMilliseconds } = input;
+  const hold = NoDaemon.onInstallation({ installation, host, signal });
+  return reportingStartLockRelease(
+    (holdStartLock) =>
+      holdingStartLock(
+        installation.stateDirectory,
+        holdStartLock,
+        Effect.flatMap(findDaemon(hold), (found) =>
+          stopFound({ hold, found, host, waitMilliseconds }),
+        ),
+      ),
     stopLockReleaseFailed,
   );
-
-interface StopLaunchedInput {
-  readonly stateDirectory: string;
-  readonly child: ChildProcess;
-  readonly settle: SettleDaemon;
-  readonly retainedStartLock?: RetainedStartLock | undefined;
-  readonly dependencies?: Partial<StopDaemonDependencies> | undefined;
-  readonly waitMilliseconds?: number | undefined;
-}
-
-const signalChild = (child: ChildProcess): StopTarget | undefined => {
-  if (child.pid === undefined || hasExited(child)) return undefined;
-  child.kill('SIGTERM');
-  return { pid: child.pid, mayRun: () => !hasExited(child) };
 };
 
+interface StopLaunchedInput extends StopWork {
+  readonly stateDirectory: string;
+  readonly child: ChildProcess;
+  readonly recordsStop: boolean;
+  readonly retainedStartLock?: RetainedStartLock | undefined;
+}
+
+const stopLaunchedChild = (input: StopLaunchedInput): Effect.Effect<HeldStopResult> =>
+  Effect.gen(function* () {
+    const { child, hold, recordsStop } = input;
+    const waitMilliseconds = input.waitMilliseconds ?? daemonExitWaitMs;
+    const { pid } = child;
+    if (pid === undefined || hasExited(child)) {
+      const presence = yield* Effect.scoped(
+        Effect.map(hold, (found) =>
+          found.kind === 'absent' ? found.held.vouch({ kind: 'not-running' as const }) : found,
+        ),
+      );
+      return presence.kind === 'not-running'
+        ? presence
+        : { kind: 'occupied' as const, occupied: presence, signalled: false };
+    }
+    child.kill('SIGTERM');
+    if (!(yield* exitsWithin(child, waitMilliseconds))) {
+      return { kind: 'exit-timeout' as const, pid };
+    }
+    return yield* waitForLock({
+      hold,
+      waitMilliseconds,
+      stopping: { pid, recordsStop, mayRun: () => false },
+    });
+  });
+
 export const stopLaunchedDaemon = (input: StopLaunchedInput): Effect.Effect<StopDaemonResult> => {
-  const { retainedStartLock } = input;
-  const work = { ...input, signalTarget: () => signalChild(input.child) };
+  const { retainedStartLock, stateDirectory } = input;
+  const stopping = (holdStartLock: HoldStartLock) =>
+    holdingStartLock(stateDirectory, holdStartLock, stopLaunchedChild(input));
   return retainedStartLock === undefined
-    ? reportingStartLockRelease(
-        (holdStartLock) => stopHoldingStartLock(work, holdStartLock),
-        stopLockReleaseFailed,
-      )
+    ? reportingStartLockRelease(stopping, stopLockReleaseFailed)
     : reportingStartLockRelease(
-        (holdStartLock) => stopHoldingStartLock(work, holdStartLock),
+        stopping,
         (stopped) => stopped,
         retakingStartLock(retainedStartLock),
       );
@@ -985,7 +891,8 @@ const inconclusiveDetail = (cause: unknown): string => {
     return `the daemon socket answered with ${cause.code}: ${cause.message}`;
   }
   const trustUnread = trustReadFailure(cause);
-  if (trustUnread !== undefined) return `${trustUnread}, so the daemon socket was not checked`;
+  if (trustUnread !== undefined)
+    return `${trustUnread}, so the daemon socket could not be identified`;
   if (cause instanceof Error && cause.name === 'AbortError') {
     return `the daemon socket did not answer within ${String(livenessTimeoutMs / 1_000)} seconds`;
   }
@@ -993,29 +900,26 @@ const inconclusiveDetail = (cause: unknown): string => {
   return `the daemon socket gave no answer: ${reason}`;
 };
 
-const unansweredEndpoint = (endpoint: DaemonEndpoint, cause: unknown): DaemonEndpointObservation =>
-  nothingListensAt(endpoint.socketPath, cause)
-    ? { kind: 'absent' }
-    : { kind: 'unknown', detail: inconclusiveDetail(cause) };
-
 export const observeDaemonEndpoint = (
-  endpoint: DaemonEndpoint,
+  endpoint: ListeningEndpoint,
 ): Promise<DaemonEndpointObservation> =>
   boundedLiveness(endpoint).then(
     (): DaemonEndpointObservation => ({ kind: 'responding' }),
     async (cause: unknown): Promise<DaemonEndpointObservation> => {
-      const trustUnread = trustReadFailure(cause);
-      if (trustUnread === undefined) return unansweredEndpoint(endpoint, cause);
-      const absent = await nothingAcceptsAtUserSocket({
-        socketPath: endpoint.socketPath,
-        signal: AbortSignal.timeout(livenessTimeoutMs),
-      });
-      return absent
-        ? { kind: 'absent' }
-        : {
-            kind: 'unknown',
-            detail: `${trustUnread}, so the daemon socket could not be identified`,
-          };
+      if (nothingListensAt(endpoint.socketPath, cause)) return { kind: 'absent' };
+      const listener = await observeDaemonListener(
+        endpoint,
+        AbortSignal.timeout(livenessTimeoutMs),
+      );
+      const detail = inconclusiveDetail(cause);
+      switch (listener.kind) {
+        case 'absent':
+          return { kind: 'absent' };
+        case 'answers':
+          return { kind: 'unknown', detail, listens: true };
+        case 'unknown':
+          return { kind: 'unknown', detail };
+      }
     },
   );
 
@@ -1033,16 +937,8 @@ export const checkRecordedDaemon = async <
   observe: (layout: Layout) => Promise<DaemonEndpointObservation> = observeDaemonEndpoint,
 ): Promise<RecordedDaemonRun> => {
   const endpoint = await observe(layout);
-  const record = readDaemonRunRecord(layout.stateDirectory);
-  const report = reportDaemonRun({
-    record,
-    lock: () => observeDaemonLock(layout.stateDirectory),
-    socketPath: layout.socketPath,
-    endpoint,
-    host,
-    runtimeLocked: () => ownRuntimeLockMarker(runtimeLockMarkerPath(layout.socketPath)),
-  });
-  return { endpoint, record, report };
+  const { stateDirectory, socketPath } = layout;
+  return { endpoint, ...(await lookAtDaemon({ stateDirectory, socketPath, endpoint, host })) };
 };
 
 export const reportRecordedDaemonRun = async (input: {
@@ -1065,11 +961,6 @@ export const reportRecordedDaemonRun = async (input: {
     ? { report, step: explainOccupied(report.inTheWay, input.platform).step }
     : { report };
 };
-
-type WaitForReady = (input: {
-  readonly trustRecordPath: string;
-  readonly socketPath: string;
-}) => Effect.Effect<boolean>;
 
 const withUnlockPassphrase = <A, B, E, R>(
   read: Effect.Effect<UnlockPassphraseRead>,
@@ -1142,123 +1033,146 @@ type Launch =
 
 type LaunchResult =
   | { readonly kind: 'started'; readonly pid: number }
-  | StartFailed
+  | (StartFailed & { readonly reason: RecordedStartFailureReason })
   | { readonly kind: 'unavailable'; readonly detail: string };
 
 const lockMarkerOf = (layout: LocatedLayout): string => runtimeLockMarkerPath(layout.socketPath);
 
 const runsLocked = (layout: LocatedLayout): boolean => ownRuntimeLockMarker(lockMarkerOf(layout));
 
-const waitForLockMarker = (markerPath: string): Effect.Effect<boolean> =>
-  Effect.gen(function* () {
-    const deadline = Date.now() + readyTimeoutMs;
-    while (Date.now() < deadline) {
-      if (ownRuntimeLockMarker(markerPath)) return true;
-      yield* Effect.sleep('50 millis');
-    }
-    return false;
-  });
-
 export type SpawnLockedDaemon = (input: LockedSpawnInput) => Effect.Effect<SpawnedDaemon, unknown>;
 
 interface LaunchDependencies {
   readonly spawnDaemon?: SpawnDaemon;
   readonly spawnLockedDaemon?: SpawnLockedDaemon;
-  readonly waitForReady?: WaitForReady;
 }
+
+const awaitStartup = ({
+  child,
+  startup,
+}: SpawnedDaemon): Effect.Effect<Startup | { readonly kind: 'timed-out' }> =>
+  Effect.timeoutOrElse(startup, {
+    duration: readyTimeoutMs,
+    orElse: () => Effect.succeed({ kind: 'timed-out' as const }),
+  }).pipe(
+    Effect.map((said) =>
+      said.kind === 'started' && hasExited(child)
+        ? { kind: 'exited' as const, reason: 'untyped' as const }
+        : said,
+    ),
+  );
+
+interface LaunchedChild {
+  readonly daemon: SpawnedDaemon;
+  readonly keep: () => void;
+}
+
+const launchedChild = <E>(
+  held: NoDaemon,
+  spawnChild: (logDescriptor: number) => Effect.Effect<SpawnedDaemon, E>,
+): Effect.Effect<LaunchedChild, E | DaemonLaunchIoFailed, Scope.Scope> =>
+  Effect.gen(function* () {
+    let kept = false;
+    const logDescriptor = yield* openedLog(held.stateDirectory);
+    yield* defectOnRejection(() => held.handOver());
+    const daemon = yield* Effect.acquireRelease(
+      Effect.tap(spawnChild(logDescriptor), ({ child }) => Effect.sync(() => child.unref())),
+      ({ child }) =>
+        Effect.suspend(() => {
+          destroyStartupFailureStream(startupFailureStreamOf(child));
+          return kept ? Effect.void : stopChild(child);
+        }),
+    );
+    return {
+      daemon,
+      keep: () => {
+        kept = true;
+      },
+    };
+  });
 
 const launchDaemon = (input: {
   readonly layout: LocatedLayout;
-  readonly host: HostFacts;
   readonly env: NodeJS.ProcessEnv;
   readonly launch: Launch;
   readonly dependencies: LaunchDependencies | undefined;
-  readonly proof: NoDaemon;
+  readonly held: NoDaemon;
 }): Effect.Effect<LaunchResult, unknown> =>
   Effect.scoped(
     Effect.gen(function* () {
-      const { layout, host, proof } = input;
-      const { stateDirectory } = layout;
-      const spawnInput = { env: input.env, stateDirectory };
-      proof.requireHeld();
-      const markerPath = lockMarkerOf(layout);
+      const { layout, held, dependencies } = input;
       yield* Effect.try({
-        try: () => rmSync(markerPath, { force: true }),
+        try: () => {
+          held.requireHeld();
+          rmSync(lockMarkerOf(layout), { force: true });
+        },
         catch: (cause) => cause,
       });
-      proof.release();
-      const spawned = yield* (
-        input.launch.kind === 'locked'
-          ? (input.dependencies?.spawnLockedDaemon ?? spawnEnrollmentDaemon)({
-              ...spawnInput,
-              locked: true,
-            })
-          : (input.dependencies?.spawnDaemon ?? spawnEnrollmentDaemon)({
-              ...spawnInput,
+      const { daemon, keep } = yield* launchedChild(held, (logDescriptor) => {
+        const files = { env: input.env, stateDirectory: layout.stateDirectory, logDescriptor };
+        return input.launch.kind === 'locked'
+          ? (dependencies?.spawnLockedDaemon ?? spawnEnrollmentDaemon)({ ...files, locked: true })
+          : (dependencies?.spawnDaemon ?? spawnEnrollmentDaemon)({
+              ...files,
               unlockPassphrase: input.launch.unlockPassphrase,
-            })
-      ).pipe(
-        Effect.map((daemon) => ({ kind: 'spawned' as const, daemon })),
-        Effect.catch((cause: unknown) =>
-          cause instanceof ReleaseFilesMissing
-            ? Effect.succeed({ kind: 'release-files-missing' as const, detail: cause.message })
-            : Effect.fail(cause),
-        ),
-      );
-      if (spawned.kind === 'release-files-missing') {
-        const failure: StartFailed = {
-          kind: 'start-failed',
-          reason: 'release_files_missing',
-          detail: spawned.detail,
+            });
+      });
+      const said = yield* awaitStartup(daemon);
+      if (said.kind !== 'started') {
+        return {
+          kind: 'start-failed' as const,
+          reason: said.kind === 'exited' ? said.reason : ('readiness_timeout' as const),
         };
-        yield* recordUnlaunchedRun(stateDirectory, host, failure.reason);
-        return failure;
       }
-      const { child, startupFailure: handoff } = spawned.daemon;
-      child.unref();
-      yield* Effect.addFinalizer(() => releaseStartupFailureStream(child));
-      const run = launchedRun(child, host);
-      if (run === undefined) {
-        yield* stopChild(child);
-        return { kind: 'unavailable' as const, detail: 'daemon process identity is unavailable' };
+      const { pid } = daemon.child;
+      if (pid === undefined) {
+        return { kind: 'unavailable' as const, detail: 'the daemon process has no ID' };
       }
-      let started = false;
-      let failure: Exclude<RecordedStartFailureReason, 'release_files_missing'> = 'untyped';
-      yield* Effect.addFinalizer(() =>
-        started
-          ? Effect.void
-          : stopChild(child).pipe(
-              Effect.andThen(
-                Effect.suspend(() =>
-                  recordRun(stateDirectory, { ...run, end: failedToStart(failure) }),
-                ),
-              ),
-              Effect.orDie,
-            ),
-      );
-      yield* recordRun(stateDirectory, { ...run, end: { kind: 'started' } });
-      const readiness = yield* awaitReadiness(
-        stateDirectory,
-        child,
-        handoff,
-        input.launch.kind === 'locked'
-          ? waitForLockMarker(markerPath)
-          : (input.dependencies?.waitForReady ?? waitForInstallationFiles)({
-              trustRecordPath: layout.trustRecordPath,
-              socketPath: layout.socketPath,
-            }),
-      );
-      if (readiness.kind !== 'ready') {
-        failure = readiness.kind === 'exited' ? readiness.reason : 'readiness_timeout';
-        return { kind: 'start-failed' as const, reason: failure };
-      }
-      if (host.processStartTime(run.pid) !== run.startTimeTicks) {
-        return { kind: 'unavailable' as const, detail: 'daemon process identity is unavailable' };
-      }
-      started = true;
-      return { kind: 'started' as const, pid: run.pid };
+      keep();
+      return { kind: 'started' as const, pid };
     }),
+  ).pipe(
+    Effect.catch(
+      (cause: unknown): Effect.Effect<LaunchResult, unknown> =>
+        cause instanceof ReleaseFilesMissing
+          ? Effect.succeed({
+              kind: 'start-failed',
+              reason: 'release_files_missing',
+              detail: cause.message,
+            })
+          : Effect.fail(cause),
+    ),
   );
+
+const recordingInterruption = <A, E>(
+  hold: HoldDaemon<OccupiedDaemon>,
+  host: DaemonRunHost,
+  launch: Effect.Effect<A, E>,
+): Effect.Effect<A, E> =>
+  Effect.onInterrupt(launch, () => Effect.asVoid(recordFailure(hold, host, 'untyped')));
+
+const launchOnce = (input: {
+  readonly hold: HoldDaemon<OccupiedInstallation>;
+  readonly host: HostFacts;
+  readonly launch: (held: NoDaemon) => Effect.Effect<LaunchResult, unknown>;
+}): Effect.Effect<LaunchResult | OccupiedInstallation, unknown> =>
+  Effect.gen(function* () {
+    const { hold, host, launch } = input;
+    const launched = yield* recordingInterruption(
+      hold,
+      host,
+      Effect.scoped(
+        Effect.flatMap(
+          hold,
+          (presence): Effect.Effect<LaunchResult | OccupiedInstallation, unknown> =>
+            presence.kind === 'absent' ? launch(presence.held) : Effect.succeed(presence),
+        ),
+      ),
+    );
+    return launched.kind === 'start-failed'
+      ? { ...launched, ...(yield* recordFailure(hold, host, launched.reason)) }
+      : launched;
+  });
 
 const locateDaemon = (input: {
   readonly platform: NodeJS.Platform;
@@ -1316,15 +1230,13 @@ const startHoldingStartLock = (
           ? { kind: 'already-locked' as const, pid }
           : { kind: 'running-locked' as const, pid };
       };
-      const check = settled(() =>
-        NoDaemon.onInstallation({
-          installation,
-          host,
-          observeListener: input.dependencies?.observeListener,
-        }),
-      );
-      const before = yield* Effect.scoped(check);
-      if (before.kind !== 'absent') return occupiedBy(before);
+      const hold = NoDaemon.onInstallation({
+        installation,
+        host,
+        observeListener: input.dependencies?.observeListener,
+      });
+      const before = yield* findDaemon(hold);
+      if (before.kind !== 'not-running') return occupiedBy(before);
       const notSetUp = notSetUpReason(readEnrollmentClient(layout.configDirectory));
       if (notSetUp !== undefined) {
         return {
@@ -1334,19 +1246,25 @@ const startHoldingStartLock = (
         };
       }
       const launch = (next: Launch) =>
-        Effect.scoped(
-          Effect.gen(function* () {
-            const now = yield* check;
-            if (now.kind !== 'absent') return occupiedBy(now);
-            return yield* launchDaemon({
-              layout,
-              host,
-              env: input.env,
-              launch: next,
-              dependencies: input.dependencies,
-              proof: now.proof,
-            });
+        Effect.map(
+          launchOnce({
+            hold,
+            host,
+            launch: (held) =>
+              launchDaemon({
+                layout,
+                env: input.env,
+                launch: next,
+                dependencies: input.dependencies,
+                held,
+              }),
           }),
+          (launched) =>
+            launched.kind === 'started' ||
+            launched.kind === 'start-failed' ||
+            launched.kind === 'unavailable'
+              ? launched
+              : occupiedBy(launched),
         );
       if (input.locked === true) {
         const launched = yield* launch({ kind: 'locked' });
@@ -1360,11 +1278,7 @@ const startHoldingStartLock = (
         (unlockPassphrase) => launch({ kind: 'unlocked', unlockPassphrase }),
       );
     }),
-  ).pipe(
-    Effect.catch(launchFailed),
-    recoverUnwritableRecord((detail) => ({ kind: 'unavailable' as const, detail })),
-    exitingOnTermination,
-  );
+  ).pipe(Effect.catch(launchFailed), exitingOnTermination);
 
 export const startRecordedDaemon = (input: StartDaemonInput): Effect.Effect<StartDaemonResult> =>
   reportingStartLockRelease(
@@ -1437,24 +1351,26 @@ const unlessInterrupted =
 const decideAfterFailedRelock = (
   layout: LocatedLayout,
   host: HostFacts,
-  settle: () => Promise<InstallationPresence>,
+  hold: HoldDaemon<OccupiedInstallation>,
   platform: NodeJS.Platform,
 ): Effect.Effect<AfterFailedRelock> =>
   Effect.scoped(
     Effect.gen(function* () {
-      const presence = yield* settled(settle);
+      const presence = yield* hold;
       if (presence.kind === 'absent') {
         const runState = endedRunState(readDaemonRunRecord(layout.stateDirectory), host);
-        return presence.proof.vouch({ runState, nothingRuns: true as const });
+        return presence.held.vouch({ runState, nothingRuns: true as const });
       }
-      const { found } = explainOccupied(presence, platform);
-      if (presence.kind === 'socket-answers') {
-        return { runState: 'unknown' as const, runStateDetail: found, nothingRuns: false as const };
-      }
+      const unknown = {
+        runState: 'unknown' as const,
+        runStateDetail: explainOccupied(presence, platform).found,
+        nothingRuns: false as const,
+      };
+      if (presence.kind !== 'runs') return unknown;
       const { report } = yield* defectOnRejection(() => checkRecordedDaemon(layout, host));
       return report.kind === 'runs'
         ? { runState: report.runState, nothingRuns: false as const }
-        : { runState: 'unknown' as const, runStateDetail: found, nothingRuns: false as const };
+        : unknown;
     }),
   ).pipe(
     unlessInterrupted(
@@ -1482,18 +1398,12 @@ const unlockHoldingStartLock = (
       if (lock.kind === 'start-lock-unavailable') return lock;
       const installation = UserInstallation.of(layout);
       if (installation === undefined) return systemProfileOnly;
-      const settle = () => NoDaemon.onInstallation({ installation, host });
+      const hold = NoDaemon.onInstallation({ installation, host });
       const { report } = yield* defectOnRejection(() => checkRecordedDaemon(layout, host));
       if (report.kind === 'runs' && report.runState === 'running') {
         return { kind: 'already-unlocked' as const };
       }
-      const before = yield* Effect.scoped(
-        Effect.map(settled(settle), (presence) =>
-          presence.kind === 'absent'
-            ? presence.proof.vouch({ kind: 'not-running' as const })
-            : presence,
-        ),
-      );
+      const before = yield* findDaemon(hold);
       if (before.kind === 'not-running') return before;
       if (before.kind !== 'runs') {
         return { kind: 'occupied' as const, occupied: before, lockedDaemonSignalled: false };
@@ -1502,25 +1412,29 @@ const unlockHoldingStartLock = (
         return { kind: 'not-responding' as const };
       }
       const launch = (next: Launch): Effect.Effect<LaunchResult> =>
-        Effect.scoped(
-          Effect.gen(function* () {
-            const now = yield* settled(settle);
-            if (now.kind !== 'absent') {
-              return {
-                kind: 'unavailable' as const,
-                detail: explainOccupied(now, input.platform).found,
-              };
-            }
-            return yield* launchDaemon({
+        launchOnce({
+          hold,
+          host,
+          launch: (held) =>
+            launchDaemon({
               layout,
-              host,
               env: input.env,
               launch: next,
               dependencies: input.dependencies,
-              proof: now.proof,
-            });
-          }),
-        ).pipe(
+              held,
+            }),
+        }).pipe(
+          Effect.map(
+            (launched): LaunchResult =>
+              launched.kind === 'started' ||
+              launched.kind === 'start-failed' ||
+              launched.kind === 'unavailable'
+                ? launched
+                : {
+                    kind: 'unavailable',
+                    detail: explainOccupied(launched, input.platform).found,
+                  },
+          ),
           unlessInterrupted((cause) => ({
             kind: 'unavailable' as const,
             detail: failureDetail(cause),
@@ -1531,7 +1445,15 @@ const unlockHoldingStartLock = (
         (message): UnlockDaemonResult => ({ kind: 'rejected', message }),
         (unlockPassphrase) =>
           Effect.gen(function* () {
-            const stopped = yield* stopTarget(stopInstallation({ installation, host }));
+            const found = yield* findDaemon(hold);
+            if (found.kind === 'runs' && !found.isSameAs(before)) {
+              return {
+                kind: 'occupied' as const,
+                occupied: found,
+                lockedDaemonSignalled: false,
+              };
+            }
+            const stopped = yield* stopFound({ hold, found, host });
             if (stopped.kind === 'occupied') {
               return {
                 kind: 'occupied' as const,
@@ -1561,16 +1483,12 @@ const unlockHoldingStartLock = (
               relocked: false as const,
               relockReason: relockFailure.reason,
               relockDetail: relockFailure.detail,
-              ...(yield* decideAfterFailedRelock(layout, host, settle, input.platform)),
+              ...(yield* decideAfterFailedRelock(layout, host, hold, input.platform)),
             };
           }),
       );
     }),
-  ).pipe(
-    Effect.catch(launchFailed),
-    recoverUnwritableRecord((detail) => ({ kind: 'unavailable' as const, detail })),
-    exitingOnTermination,
-  );
+  ).pipe(Effect.catch(launchFailed), exitingOnTermination);
 
 export const unlockRecordedDaemon = (input: UnlockDaemonInput): Effect.Effect<UnlockDaemonResult> =>
   reportingStartLockRelease(
@@ -1587,13 +1505,19 @@ interface DaemonRunning {
   readonly kind: 'daemon-running';
 }
 
-export interface PreparedDaemon {
+interface ReleaseUnrecorded {
+  readonly kind: 'release-unrecorded';
+  readonly refusal: StateRefusal;
+}
+
+export interface PreparedDaemon extends HistoryWarning {
   readonly spawned: boolean;
   readonly admission:
     | AdmissionDecision
     | AdmissionFailure
     | UnlockRefused
     | DaemonRunning
+    | ReleaseUnrecorded
     | StartLockRetained;
   readonly child: ChildProcess | undefined;
 }
@@ -1612,15 +1536,6 @@ const unavailable = (detail: string, spawned = false, child?: ChildProcess): Pre
 
 export type SpawnDaemon = (input: SpawnInput) => Effect.Effect<SpawnedDaemon, unknown>;
 
-type LaunchEnd =
-  | { readonly kind: 'keep' }
-  | { readonly kind: 'stop' }
-  | {
-      readonly kind: 'stop-and-record-failure';
-      readonly run: Omit<LaunchedDaemonRunRecord, 'end'>;
-      readonly reason: RecordedStartFailureReason;
-    };
-
 const withValidHumanId = (
   admission: AdmissionDecision | AdmissionFailure,
 ): AdmissionDecision | AdmissionFailure => {
@@ -1630,62 +1545,52 @@ const withValidHumanId = (
     : { kind: 'unavailable', detail: 'unexpected admission response' };
 };
 
+interface AdmittedLaunch {
+  readonly prepared: PreparedDaemon;
+  readonly failure?: RecordedStartFailureReason;
+}
+
 const admitOnLaunchedDaemon = (input: {
   readonly env: NodeJS.ProcessEnv;
   readonly unlockPassphrase: Buffer;
   readonly publicKey: Uint8Array;
-  readonly stateDirectory: string;
-  readonly proof: NoDaemon;
-  readonly host: HostFacts;
+  readonly held: NoDaemon;
   readonly spawnDaemon: SpawnDaemon;
-  readonly ready: Effect.Effect<boolean>;
   readonly onDaemonKept: ((daemon: PreparedDaemon) => void) | undefined;
-}): Effect.Effect<PreparedDaemon, unknown> =>
+}): Effect.Effect<AdmittedLaunch, unknown> =>
   Effect.scoped(
     Effect.gen(function* () {
-      input.proof.requireHeld();
-      input.proof.release();
-      const { child, startupFailure: handoff } = yield* input.spawnDaemon({
-        env: input.env,
-        stateDirectory: input.stateDirectory,
-        unlockPassphrase: input.unlockPassphrase,
-      });
-      child.unref();
-      const admissionSocket = admissionSocketOf(child);
-      let launchEnd: LaunchEnd = { kind: 'stop' };
-      yield* Effect.addFinalizer(() =>
-        Effect.suspend(() => {
-          destroyStartupFailureStream(startupFailureStreamOf(child));
-          if (admissionSocket !== undefined && !admissionSocket.destroyed)
-            admissionSocket.destroy();
-          switch (launchEnd.kind) {
-            case 'keep':
-              return Effect.void;
-            case 'stop':
-              return stopChild(child);
-            case 'stop-and-record-failure':
-              return stopChild(child).pipe(
-                Effect.andThen(
-                  recordRun(input.stateDirectory, {
-                    ...launchEnd.run,
-                    end: failedToStart(launchEnd.reason),
-                  }),
-                ),
-                Effect.orDie,
-              );
-          }
+      const { stateDirectory } = input.held;
+      const { daemon, keep } = yield* launchedChild(input.held, (logDescriptor) =>
+        input.spawnDaemon({
+          env: input.env,
+          stateDirectory,
+          logDescriptor,
+          unlockPassphrase: input.unlockPassphrase,
         }),
       );
+      const { child, startup } = daemon;
+      const admissionSocket = admissionSocketOf(child);
       if (admissionSocket === undefined) {
-        return unavailable('enrollment admission descriptor is unavailable', true, child);
+        return {
+          prepared: unavailable('enrollment admission descriptor is unavailable', true, child),
+        };
       }
-      const run = launchedRun(child, input.host);
-      if (run === undefined) {
-        return unavailable('daemon process identity is unavailable', true, child);
-      }
-      yield* recordRun(input.stateDirectory, { ...run, end: { kind: 'started' } });
-      const exited = startupExit(child, handoff).pipe(
-        Effect.map((reason) => ({ kind: 'exited' as const, reason })),
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => {
+          if (!admissionSocket.destroyed) admissionSocket.destroy();
+        }),
+      );
+      const abandon = (
+        failure: RecordedStartFailureReason,
+        admission: AdmissionFailure | UnlockRefused,
+      ): AdmittedLaunch => ({ failure, prepared: { spawned: true, admission, child } });
+      const exitedWith = (reason: DaemonExitReason): AdmittedLaunch =>
+        abandon(reason, exitedDuringStartup(child, reason));
+      const timedOut = (detail: string): AdmittedLaunch =>
+        abandon('readiness_timeout', { kind: 'unavailable', detail });
+      const exited = Effect.flatMap(startup, (said) =>
+        said.kind === 'exited' ? Effect.succeed(said) : Effect.never,
       );
       let admissionClosed = false;
       const markClosed = (): void => {
@@ -1708,33 +1613,23 @@ const admitOnLaunchedDaemon = (input: {
               () => answered,
             )
           : answered;
-      const abandon = (
-        reason: RecordedStartFailureReason,
-        admission: AdmissionFailure | UnlockRefused,
-      ): PreparedDaemon => {
-        launchEnd = { kind: 'stop-and-record-failure', run, reason };
-        return { spawned: true, admission, child };
-      };
-      const exitedWith = (reason: DaemonExitReason): PreparedDaemon =>
-        abandon(reason, exitedDuringStartup(child, reason));
-      const timedOut = (detail: string): PreparedDaemon =>
-        abandon('readiness_timeout', { kind: 'unavailable', detail });
       if (settled.kind === 'exited') return exitedWith(settled.reason);
       const admission = withValidHumanId(settled.admission);
-      if (hasExited(child)) return exitedWith(yield* startupExit(child, handoff));
       if (admission.kind === 'unavailable') return timedOut(admission.detail);
-      const readiness = yield* awaitReadiness(input.stateDirectory, child, handoff, input.ready);
-      if (readiness.kind === 'exited') return exitedWith(readiness.reason);
-      if (readiness.kind === 'not-ready') return timedOut('daemon did not become ready');
-      launchEnd = { kind: 'keep' };
+      const said = yield* awaitStartup(daemon);
+      if (said.kind === 'exited') return exitedWith(said.reason);
+      if (said.kind === 'timed-out') return timedOut('daemon did not become ready');
+      keep();
       const kept: PreparedDaemon = { spawned: true, admission, child };
       input.onDaemonKept?.(kept);
-      return kept;
+      return { prepared: kept };
     }),
   );
 
 interface PrepareDaemonInput {
-  readonly settle?: SettleDaemon | undefined;
+  readonly hold?: HoldDaemon<OccupiedDaemon> | undefined;
+  readonly prepareLaunch?: ((held: NoDaemon) => void) | undefined;
+  readonly recordRelease: (held: NoDaemon) => StateRefusal | undefined;
   readonly platform: NodeJS.Platform;
   readonly env: NodeJS.ProcessEnv;
   readonly readUnlockPassphrase: Effect.Effect<UnlockPassphraseRead>;
@@ -1743,19 +1638,61 @@ interface PrepareDaemonInput {
   readonly onDaemonKept?: (daemon: PreparedDaemon) => void;
   readonly dependencies?: {
     readonly spawnDaemon?: SpawnDaemon;
-    readonly waitForReady?: WaitForReady;
   };
 }
 
-export const setupPresenceOf = (
+export const setupHoldOf = (
   layout: LocatedLayout,
   host: DaemonRunHost,
-): SettleDaemon | undefined => {
+): HoldDaemon<OccupiedDaemon> | undefined => {
   const installation = UserInstallation.of(layout);
-  return installation === undefined
-    ? undefined
-    : () => NoDaemon.onInstallation({ installation, host });
+  return installation === undefined ? undefined : NoDaemon.onInstallation({ installation, host });
 };
+
+const launchForSetup = (
+  input: PrepareDaemonInput,
+  held: NoDaemon,
+  unlockPassphrase: Buffer,
+): Effect.Effect<AdmittedLaunch, unknown> =>
+  Effect.gen(function* () {
+    const refusal = yield* Effect.try({
+      try: () => input.recordRelease(held),
+      catch: (cause) => cause,
+    });
+    if (refusal !== undefined) {
+      return {
+        prepared: {
+          spawned: false,
+          admission: { kind: 'release-unrecorded' as const, refusal },
+          child: undefined,
+        },
+      };
+    }
+    yield* Effect.try({
+      try: () => recordEncryptedFileCustody(held),
+      catch: (cause) =>
+        cause instanceof DaemonLockLost ? cause : new CustodyRecordUnwritable({ cause }),
+    });
+    yield* Effect.try({ try: () => input.prepareLaunch?.(held), catch: (cause) => cause });
+    return yield* admitOnLaunchedDaemon({
+      env: input.env,
+      unlockPassphrase,
+      publicKey: input.publicKey,
+      held,
+      spawnDaemon: input.dependencies?.spawnDaemon ?? spawnEnrollmentDaemon,
+      onDaemonKept: input.onDaemonKept,
+    });
+  }).pipe(
+    Effect.catch(
+      (cause: unknown): Effect.Effect<AdmittedLaunch, unknown> =>
+        cause instanceof ReleaseFilesMissing
+          ? Effect.succeed({
+              failure: 'release_files_missing',
+              prepared: unavailable(cause.message),
+            })
+          : Effect.fail(cause),
+    ),
+  );
 
 const prepareHoldingStartLock = (
   input: PrepareDaemonInput,
@@ -1776,15 +1713,18 @@ const prepareHoldingStartLock = (
       if (lock.kind === 'busy') return unavailable(startInProgressDetail);
       if (lock.kind === 'start-lock-unavailable') return unavailable(lock.detail);
       const host = hostFactsOf(input);
-      const settle = input.settle ?? setupPresenceOf(layout, host);
-      if (settle === undefined) return unavailable(systemProfileOnly.detail);
+      const hold = input.hold ?? setupHoldOf(layout, host);
+      if (hold === undefined) return unavailable(systemProfileOnly.detail);
+      const recordsHistory = input.hold === undefined;
       const occupiedBy = (occupied: OccupiedDaemon): PreparedDaemon => {
         if (occupied.kind === 'runs') return daemonRunning;
         const { found, step } = explainOccupied(occupied, input.platform);
         return unavailable(`${found}. ${step}, then run setup again`);
       };
-      const before = yield* Effect.scoped(settled(settle));
-      if (before.kind !== 'absent') return occupiedBy(before);
+      const before = yield* Effect.scoped(
+        Effect.map(hold, (presence) => (presence.kind === 'absent' ? undefined : presence)),
+      );
+      if (before !== undefined) return occupiedBy(before);
       return yield* withUnlockPassphrase(
         input.readUnlockPassphrase,
         (message): PreparedDaemon => ({
@@ -1794,31 +1734,21 @@ const prepareHoldingStartLock = (
         }),
         (unlockPassphrase) =>
           Effect.gen(function* () {
-            yield* Effect.try({
-              try: () => recordEncryptedFileCustody(layout.configDirectory),
-              catch: (cause) => new CustodyRecordUnwritable({ cause }),
-            });
-            const now = yield* settled(settle);
-            if (now.kind !== 'absent') return occupiedBy(now);
-            return yield* admitOnLaunchedDaemon({
-              env: input.env,
-              unlockPassphrase,
-              publicKey: input.publicKey,
-              stateDirectory: layout.stateDirectory,
-              proof: now.proof,
-              host,
-              spawnDaemon: input.dependencies?.spawnDaemon ?? spawnEnrollmentDaemon,
-              ready: (input.dependencies?.waitForReady ?? waitForInstallationFiles)(layout),
-              onDaemonKept: input.onDaemonKept,
-            }).pipe(
-              Effect.catch((cause: unknown) =>
-                cause instanceof ReleaseFilesMissing
-                  ? recordUnlaunchedRun(layout.stateDirectory, host, 'release_files_missing').pipe(
-                      Effect.as(unavailable(cause.message)),
-                    )
-                  : Effect.fail(cause),
+            const launch = Effect.scoped(
+              Effect.flatMap(
+                hold,
+                (presence): Effect.Effect<AdmittedLaunch, unknown> =>
+                  presence.kind === 'absent'
+                    ? launchForSetup(input, presence.held, unlockPassphrase)
+                    : Effect.succeed({ prepared: occupiedBy(presence) }),
               ),
             );
+            const launched = yield* recordsHistory
+              ? recordingInterruption(hold, host, launch)
+              : launch;
+            const { failure, prepared } = launched;
+            if (failure === undefined || !recordsHistory) return prepared;
+            return { ...prepared, ...(yield* recordFailure(hold, host, failure)) };
           }),
       );
     }),
@@ -1826,7 +1756,6 @@ const prepareHoldingStartLock = (
     Effect.catch((cause: unknown) =>
       Effect.succeed(unavailable(cause instanceof Error ? cause.message : 'daemon launch failed')),
     ),
-    recoverUnwritableRecord(unavailable),
   );
 
 export const prepareDaemonAdmission = (input: PrepareDaemonInput): Effect.Effect<PreparedDaemon> =>
@@ -1851,6 +1780,6 @@ export const daemonReachability = (input: {
   Effect.gen(function* () {
     const layout = resolveRunningInstallationLayout({ platform: input.platform, env: input.env });
     if (layout.kind !== 'located') return { ready: false, detail: installationPathsDetail(layout) };
-    if (yield* answersOn(layout.socketPath)) return { ready: true, detail: '' };
+    if (yield* daemonAnswers(layout)) return { ready: true, detail: '' };
     return { ready: false, detail: runtimeSocketUnavailable };
   });

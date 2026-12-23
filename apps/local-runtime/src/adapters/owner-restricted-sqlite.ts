@@ -1,7 +1,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { Data } from 'effect';
-import { createStateFileSync } from '@stendar/control/resources/state-file';
+import {
+  createStateFileSync,
+  isSameStateFile,
+  ownStateFileAt,
+} from '@stendar/control/resources/state-file';
 import { openSqliteConnection, type SqliteConnection } from './sqlite-connection.js';
 
 export const ownerDirectoryMode = 0o700;
@@ -70,14 +74,7 @@ const pathEntry = (entryPath: string): fs.BigIntStats | undefined => {
 export const pathEntryExists = (entryPath: string): boolean => pathEntry(entryPath) !== undefined;
 
 const restrictOwnerFileIfPresent = (filePath: string, tightenMode: boolean): void => {
-  const stats = pathEntry(filePath);
-  if (stats === undefined) return;
-  if (!stats.isFile()) {
-    throw new Error(`${filePath} must be a real file`);
-  }
-  if (!ownedByCurrentUser(stats)) {
-    throw new Error(`${filePath} must be owned by the current user`);
-  }
+  if (ownStateFileAt(filePath) === undefined) return;
   if (tightenMode) fs.chmodSync(filePath, ownerFileMode);
 };
 
@@ -194,9 +191,6 @@ const createOwnerFileIfAbsent = (filePath: string): void => {
   if (created.kind === 'not-created') throw created.cause;
 };
 
-const fileAt = (filePath: string): fs.BigIntStats | undefined =>
-  fs.statSync(filePath, { bigint: true, throwIfNoEntry: false });
-
 export interface ExclusiveSqliteOccupancy {
   readonly database: SqliteConnection;
   readonly isAtPath: () => boolean;
@@ -257,15 +251,12 @@ export const openExclusiveSqliteOccupancy = (input: OccupancyFile): ExclusiveSql
         restrictOwnerFileIfPresent(artifactPath, !preexistingArtifacts.has(artifactPath));
       }
     };
-    let opened = fileAt(databasePath);
-    const isAtPath = (): boolean => {
-      const present = fileAt(databasePath);
-      return present?.ino === opened?.ino && present?.dev === opened?.dev;
-    };
+    let opened = pathEntry(databasePath);
+    const isAtPath = (): boolean => isSameStateFile(opened, pathEntry(databasePath));
     try {
       restrict();
       createOwnerFileIfAbsent(databasePath);
-      opened = fileAt(databasePath);
+      opened = ownStateFileAt(databasePath);
       restrict();
       const database = lockOccupancyFile(input, restrict);
       if (opened !== undefined && isAtPath()) return { database, isAtPath };

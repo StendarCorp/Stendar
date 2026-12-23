@@ -1,14 +1,6 @@
-import {
-  daemonLockHolders,
-  type DaemonLockHolders,
-  type DaemonLockObservation,
-} from './daemon-lock.js';
+import type { DaemonLockLook, LockInTheWay } from './daemon-lock.js';
 
 export type Answer<InTheWay> = { readonly kind: 'no' } | InTheWay;
-
-export type LockInTheWay =
-  | { readonly kind: 'lock-held'; readonly path: string; readonly holders: DaemonLockHolders }
-  | { readonly kind: 'lock-unreadable'; readonly path: string; readonly detail: string };
 
 export type SocketInTheWay =
   | { readonly kind: 'socket-answers'; readonly path: string }
@@ -21,26 +13,12 @@ export type InstallationAnswers = Readonly<{
   socket: Answer<SocketInTheWay>;
 }>;
 
-export const namedProcesses = (
-  processes: readonly number[],
-  one: string,
-  several: string,
-): string =>
-  processes.length === 1
-    ? `process ${processes.join('')} ${one}`
-    : `processes ${processes.join(', ')} ${several}`;
-
 export const foundInTheWay = (found: InstallationInTheWay): string => {
   switch (found.kind) {
-    case 'lock-held': {
-      const holder =
-        found.holders.kind === 'listed'
-          ? namedProcesses(found.holders.processes, 'holds', 'hold')
-          : 'a process holds';
-      return `${holder} the daemon lock ${found.path}, and Stendar cannot confirm that it is the daemon it started`;
-    }
+    case 'lock-held':
+      return `a process holds the daemon lock ${found.path}, and the daemon run record does not name it`;
     case 'lock-unreadable':
-      return `the daemon lock ${found.path} could not be opened (${found.detail})`;
+      return `Stendar could not tell whether a daemon holds the lock ${found.path} (${found.detail})`;
     case 'socket-answers':
       return `a program answers on the daemon socket ${found.path}, but nothing holds the daemon lock`;
     case 'socket-unsettled':
@@ -56,22 +34,14 @@ export const firstInTheWay = <InTheWay extends { readonly kind: string }>(
   answers: Readonly<Record<string, Answer<InTheWay>>>,
 ): InTheWay | undefined => Object.values(answers).find(isInTheWay);
 
-export const lockAnswer = (lock: DaemonLockObservation): Answer<LockInTheWay> => {
-  switch (lock.kind) {
-    case 'free':
-      return { kind: 'no' };
-    case 'held':
-      return { kind: 'lock-held', path: lock.path, holders: daemonLockHolders(lock.path) };
-    case 'unreadable':
-      return { kind: 'lock-unreadable', path: lock.path, detail: lock.detail };
-  }
-};
+export const lockAnswer = (lock: DaemonLockLook): Answer<LockInTheWay> =>
+  lock.kind === 'free' ? { kind: 'no' } : lock;
 
 export const socketAnswer = (
   path: string,
   listener:
     | { readonly kind: 'answers' | 'absent' }
-    | { readonly kind: 'unknown'; readonly detail: string },
+    | { readonly kind: 'unknown'; readonly detail: string; readonly listens?: true },
 ): Answer<SocketInTheWay> => {
   switch (listener.kind) {
     case 'absent':
@@ -79,6 +49,8 @@ export const socketAnswer = (
     case 'answers':
       return { kind: 'socket-answers', path };
     case 'unknown':
-      return { kind: 'socket-unsettled', path, detail: listener.detail };
+      return listener.listens === true
+        ? { kind: 'socket-answers', path }
+        : { kind: 'socket-unsettled', path, detail: listener.detail };
   }
 };

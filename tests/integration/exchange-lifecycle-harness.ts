@@ -16,11 +16,11 @@ import {
 } from '@stendar/client-protocol';
 import {
   createInstallationTrustRecordReader,
-  recordEncryptedFileCustody,
   requestAdmission,
   type AdmissionDecision,
   type AdmissionFailure,
 } from '@stendar/client-protocol/installation';
+import { recordCustody } from '../custody-record.ts';
 import { canonicalJsonBytes } from '@stendar/control/contracts';
 import { OperationIdSchema } from '@stendar/control/contracts/domain-envelopes';
 import {
@@ -117,7 +117,7 @@ export const temporaryLayout = () => {
   const configDirectory = path.join(root, 'config');
   mkdirSync(stateDirectory, { recursive: true });
   mkdirSync(configDirectory, { recursive: true });
-  recordEncryptedFileCustody(configDirectory);
+  recordCustody(configDirectory);
   return {
     root,
     stateDirectory,

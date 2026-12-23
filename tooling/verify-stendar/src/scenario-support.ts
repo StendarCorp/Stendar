@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { dirname, join, resolve } from 'node:path';
-import { recordEncryptedFileCustody } from '@stendar/client-protocol/installation';
+import { custodyRecordPath } from '@stendar/client-protocol/installation';
 
 import { inheritedProcessEnvironment } from './process-environment.js';
 import { runProductCommand } from './product-command.js';
@@ -289,7 +289,11 @@ export function prepareScratchLayout(scratchRoot: string): void {
   for (const name of ['config', 'state', 'cli-state', 'workspace', 'secrets']) {
     mkdirSync(join(scratchRoot, name), { recursive: true, mode: 0o700 });
   }
-  recordEncryptedFileCustody(join(scratchRoot, 'config'));
+  writeFileSync(
+    custodyRecordPath(join(scratchRoot, 'config')),
+    `${JSON.stringify({ version: 'custody.v1', mode: 'encrypted-file' })}\n`,
+    { mode: 0o600 },
+  );
 }
 
 export function createRunSecrets(): {

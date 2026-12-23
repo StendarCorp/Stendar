@@ -1061,6 +1061,7 @@ describe('production composition root', () => {
     expect(readFileSync(legacy, 'utf8')).toBe(contents);
     expect(readdirSync(layout.stateDirectory).sort()).toEqual([
       'audit.v1.jsonl',
+      'daemon-process.json',
       'occupancy.sqlite',
     ]);
   }, 60_000);

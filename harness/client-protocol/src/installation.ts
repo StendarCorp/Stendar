@@ -13,6 +13,7 @@ import {
   type Stats,
 } from 'node:fs';
 import { readFile } from 'node:fs/promises';
+import { setTimeout as delay } from 'node:timers/promises';
 import type { Socket } from 'node:net';
 import { dirname, join } from 'node:path';
 import {
@@ -50,7 +51,6 @@ import {
   CLIENT_PROTOCOL_MAJOR,
   createClientProtocolClient,
   createPinnedLocalIpcClientProtocolTransport,
-  observeListenerAt,
   type ClientProtocolClient,
   type ClientProtocolCredential,
 } from './index.js';
@@ -62,7 +62,15 @@ import {
   type InstallationAnswers,
   type InstallationInTheWay,
 } from './daemon-answers.js';
-import type { DaemonLockObservation } from './daemon-lock.js';
+import {
+  daemonLockPath,
+  DaemonLockLost,
+  lookAtDaemonLock,
+  replacedDetail,
+  type DaemonLockLook,
+} from './daemon-lock.js';
+import { observeListenerAt, type ListenerObservation } from './listener.js';
+import type { NoDaemon } from './no-daemon.js';
 
 export {
   CredentialFileReasonSchema,
@@ -76,25 +84,11 @@ export {
 export {
   firstInTheWay,
   foundInTheWay,
-  lockAnswer,
-  namedProcesses,
-  socketAnswer,
   type Answer,
   type InstallationAnswers,
   type InstallationInTheWay,
 } from './daemon-answers.js';
-export {
-  daemonLockHolders,
-  daemonLockPath,
-  HeldDaemonLock,
-  listedDaemonLock,
-  observeDaemonLock,
-  possibleDaemonLockHolders,
-  type DaemonLockAttempt,
-  type DaemonLockHolders,
-  type DaemonLockObservation,
-  type ListedDaemonLock,
-} from './daemon-lock.js';
+export { daemonLockPath, DaemonLockLost, type LockInTheWay } from './daemon-lock.js';
 
 export { callRecordPath, clearCallRecord, previousCallRecordPath } from './call-record-file.js';
 
@@ -210,6 +204,7 @@ export const requireSystemEndpointOwner = (input: {
   readonly socketPath: string;
   readonly trustRecordPath: string;
   readonly serviceDirectory?: string;
+  readonly superuser?: number;
 }): void => {
   const serviceUid = lstatSync(input.serviceDirectory ?? SYSTEM_INSTALLATION.stateDirectory).uid;
   const owned = (entry: string, kind: keyof typeof endpointEntryTypes): boolean => {
@@ -218,7 +213,7 @@ export const requireSystemEndpointOwner = (input: {
       endpointEntryTypes[kind](facts) && facts.uid === serviceUid && (facts.mode & 0o002) === 0
     );
   };
-  if (serviceUid === 0) throw new SystemEndpointUntrusted(input.socketPath);
+  if (serviceUid === (input.superuser ?? 0)) throw new SystemEndpointUntrusted(input.socketPath);
   for (const [entry, kind] of [
     [dirname(input.socketPath), 'directory'],
     [input.socketPath, 'socket'],
@@ -265,13 +260,36 @@ export const createInstallationClient = ({
     }),
   });
 
-export const nothingAcceptsAtUserSocket = async (input: {
-  readonly socketPath: string;
-  readonly signal: AbortSignal;
-  readonly systemSocketPath?: string;
-}): Promise<boolean> =>
-  input.socketPath !== (input.systemSocketPath ?? SYSTEM_INSTALLATION.socketPath) &&
-  (await observeListenerAt(input.socketPath, input.signal)).kind === 'absent';
+export interface SystemEndpointOwner {
+  readonly serviceDirectory: string;
+  readonly superuser?: number;
+}
+
+export const observeDaemonListener = async (
+  endpoint: {
+    readonly socketPath: string;
+    readonly trustRecordPath: string;
+    readonly system?: SystemEndpointOwner | undefined;
+  },
+  signal: AbortSignal,
+): Promise<ListenerObservation> => {
+  const system =
+    endpoint.system ??
+    (endpoint.socketPath === SYSTEM_INSTALLATION.socketPath
+      ? { serviceDirectory: SYSTEM_INSTALLATION.stateDirectory }
+      : undefined);
+  if (system !== undefined) {
+    try {
+      requireSystemEndpointOwner({ ...endpoint, ...system });
+    } catch (cause) {
+      return {
+        kind: 'unknown',
+        detail: cause instanceof Error ? cause.message : 'the endpoint owner is unknown',
+      };
+    }
+  }
+  return observeListenerAt(endpoint.socketPath, signal);
+};
 
 export const daemonRunRecordFileName = 'daemon-process.json';
 export const daemonRunRecordByteLimit = 4096;
@@ -334,7 +352,7 @@ export type DaemonRunEnd =
   | FailedToStart;
 
 export interface LaunchedDaemonRunRecord {
-  readonly version: 'daemon-process.v1';
+  readonly version: 'daemon-process.v1' | 'daemon-process.v2';
   readonly boot: HostBootIdentity;
   readonly pid: number;
   readonly startTimeTicks: string;
@@ -409,7 +427,7 @@ export type DaemonRunReport = DaemonRunFinding & {
 export type DaemonEndpointObservation =
   | { readonly kind: 'responding' }
   | { readonly kind: 'absent' }
-  | { readonly kind: 'unknown'; readonly detail: string };
+  | { readonly kind: 'unknown'; readonly detail: string; readonly listens?: true };
 
 export const daemonRunRecordPath = (stateDirectory: string): string =>
   join(stateDirectory, daemonRunRecordFileName);
@@ -456,6 +474,7 @@ const parseEnd = (value: unknown): DaemonRunEnd | undefined => {
 const isRecordedStartTime = (value: unknown): value is string =>
   typeof value === 'string' && startedAtPattern.test(value) && !Number.isNaN(Date.parse(value));
 
+const launchedRunVersions = ['daemon-process.v1', 'daemon-process.v2'] as const;
 const launchedRunKeys = ['version', 'boot', 'pid', 'startTimeTicks', 'startedAt', 'end'];
 const unlaunchedRunKeys = ['version', 'boot', 'startedAt', 'end'];
 
@@ -476,6 +495,7 @@ const parseUnlaunchedRun = (
 };
 
 const parseLaunchedRun = (
+  version: LaunchedDaemonRunRecord['version'],
   parsed: Readonly<Record<string, unknown>>,
 ): LaunchedDaemonRunRecord | undefined => {
   if (
@@ -492,7 +512,7 @@ const parseLaunchedRun = (
   const end = parseEnd(parsed.end);
   if (boot === undefined || end === undefined) return undefined;
   return {
-    version: 'daemon-process.v1',
+    version,
     boot,
     pid: parsed.pid,
     startTimeTicks: parsed.startTimeTicks,
@@ -502,8 +522,9 @@ const parseLaunchedRun = (
 };
 
 const daemonRunRecordOf = (parsed: unknown): DaemonRunRecord | undefined => {
-  if (hasExactly(parsed, launchedRunKeys) && parsed.version === 'daemon-process.v1') {
-    return parseLaunchedRun(parsed);
+  if (hasExactly(parsed, launchedRunKeys)) {
+    const version = launchedRunVersions.find((known) => known === parsed.version);
+    return version === undefined ? undefined : parseLaunchedRun(version, parsed);
   }
   if (hasExactly(parsed, unlaunchedRunKeys) && parsed.version === 'daemon-process.v1') {
     return parseUnlaunchedRun(parsed);
@@ -532,7 +553,17 @@ type BoundedRead =
   | { readonly kind: 'unreadable' }
   | { readonly kind: 'read'; readonly bytes: Buffer };
 
-const readBounded = (path: string, byteLimit: number): BoundedRead => {
+const writableByOthers = 0o022;
+
+const ownedByThisAccount = (facts: Stats): boolean =>
+  (typeof process.getuid !== 'function' || facts.uid === process.getuid()) &&
+  (facts.mode & writableByOthers) === 0;
+
+const readBounded = (
+  path: string,
+  byteLimit: number,
+  trusted: (facts: Stats) => boolean = () => true,
+): BoundedRead => {
   let descriptor: number;
   try {
     descriptor = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK);
@@ -540,7 +571,8 @@ const readBounded = (path: string, byteLimit: number): BoundedRead => {
     return fileErrorCode(cause) === 'ENOENT' ? { kind: 'absent' } : { kind: 'unreadable' };
   }
   try {
-    if (!fstatSync(descriptor).isFile()) return { kind: 'unreadable' };
+    const facts = fstatSync(descriptor);
+    if (!facts.isFile() || !trusted(facts)) return { kind: 'unreadable' };
     const buffer = Buffer.alloc(byteLimit + 1);
     let length = 0;
     for (;;) {
@@ -558,7 +590,11 @@ const readBounded = (path: string, byteLimit: number): BoundedRead => {
 };
 
 export const readDaemonRunRecord = (stateDirectory: string): ReadDaemonRunRecord => {
-  const contents = readBounded(daemonRunRecordPath(stateDirectory), daemonRunRecordByteLimit);
+  const contents = readBounded(
+    daemonRunRecordPath(stateDirectory),
+    daemonRunRecordByteLimit,
+    ownedByThisAccount,
+  );
   if (contents.kind !== 'read') return contents;
   return parseDaemonRunRecord(contents.bytes.toString('utf8'));
 };
@@ -607,16 +643,15 @@ export const readSetupReleaseRecord = (configDirectory: string): SetupReleaseRec
   return record.kind === 'recorded' ? record : { kind: 'unreadable', path };
 };
 
-export const writeSetupReleaseRecord = (
-  configDirectory: string,
-  record: { readonly release: string; readonly stateDirectory: string },
-): void => {
-  const contents = setupReleaseRecordText(record);
+export const writeSetupReleaseRecord = (held: NoDaemon, release: string): void => {
+  const { configDirectory, stateDirectory } = held;
+  const contents = setupReleaseRecordText({ release, stateDirectory });
   if (Buffer.byteLength(contents, 'utf8') > setupReleaseRecordMaximumBytes) {
     throw new Error(
       `the record would exceed ${String(setupReleaseRecordMaximumBytes)} bytes, so a later read could not use it`,
     );
   }
+  held.requireHeld();
   mkdirSync(configDirectory, { recursive: true, mode: 0o700 });
   requireReplaced(
     replaceStateFileSync({
@@ -631,7 +666,7 @@ export const removeInstallationProfileRecord = (configDirectory: string): void =
   rmSync(installationProfileRecordPath(configDirectory), { force: true });
 };
 
-export const writeDaemonRunRecord = (stateDirectory: string, record: DaemonRunRecord): void => {
+const writeDaemonRunRecord = (stateDirectory: string, record: DaemonRunRecord): void => {
   writeOwnerOnlyRecord(stateDirectory, daemonRunRecordPath(stateDirectory), record);
 };
 
@@ -645,7 +680,17 @@ export const daemonStartupFailureFrame = (reason: DaemonStartupFailureReason): B
 const isDaemonStartupFailureReason = (value: unknown): value is DaemonStartupFailureReason =>
   daemonStartupFailureReasons.some((reason) => reason === value);
 
+const daemonStartedVersion = 'daemon-started.v1';
+
+const startedDaemonStates = ['ready', 'locked'] as const;
+
+export type StartedDaemonState = (typeof startedDaemonStates)[number];
+
+export const daemonStartedFrame = (state: StartedDaemonState): Buffer =>
+  Buffer.from(`${JSON.stringify({ version: daemonStartedVersion, state })}\n`, 'utf8');
+
 export type DaemonStartupFailureRead =
+  | { readonly kind: 'started'; readonly state: StartedDaemonState }
   | { readonly kind: 'reason'; readonly reason: DaemonStartupFailureReason }
   | { readonly kind: 'malformed' };
 
@@ -664,6 +709,10 @@ export const parseDaemonStartupFailure = (bytes: Uint8Array): DaemonStartupFailu
     parsed = JSON.parse(frame.toString('utf8', 0, frame.byteLength - 1));
   } catch {
     return malformedStartupFailure;
+  }
+  if (hasExactly(parsed, ['version', 'state']) && parsed.version === daemonStartedVersion) {
+    const state = startedDaemonStates.find((known) => known === parsed.state);
+    return state === undefined ? malformedStartupFailure : { kind: 'started', state };
   }
   if (!hasExactly(parsed, ['version', 'reason'])) return malformedStartupFailure;
   if (parsed.version !== daemonStartupFailureVersion) return malformedStartupFailure;
@@ -704,7 +753,9 @@ export const readCustodyRecord = (configDirectory: string): ReadCustodyRecord =>
   return { kind: 'present', mode: parsed.mode };
 };
 
-export const recordEncryptedFileCustody = (configDirectory: string): void => {
+export const recordEncryptedFileCustody = (held: NoDaemon): void => {
+  const { configDirectory } = held;
+  held.requireHeld();
   writeOwnerOnlyRecord(configDirectory, custodyRecordPath(configDirectory), {
     version: 'custody.v1',
     mode: 'encrypted-file',
@@ -736,7 +787,8 @@ export const confirmedDaemonProcess = (
 ): LaunchedDaemonRunRecord | undefined => {
   if (stored.kind !== 'present' || !('pid' in stored.record)) return undefined;
   const { record } = stored;
-  return !bootChanged(record.boot, currentBootOf(host)) &&
+  return record.version === 'daemon-process.v2' &&
+    !bootChanged(record.boot, currentBootOf(host)) &&
     startTimeOf(host, record.pid) === record.startTimeTicks
     ? record
     : undefined;
@@ -768,7 +820,7 @@ export const endedRunState = (
 
 const daemonRunFinding = (input: {
   readonly record: ReadDaemonRunRecord;
-  readonly lock: () => DaemonLockObservation;
+  readonly lock: DaemonLockLook;
   readonly socketPath: string;
   readonly endpoint: DaemonEndpointObservation;
   readonly host: DaemonRunHost;
@@ -776,14 +828,14 @@ const daemonRunFinding = (input: {
 }): DaemonRunFinding => {
   const { record, endpoint, host } = input;
   if (endpoint.kind === 'responding') return { kind: 'runs', runState: 'running' };
-  if (confirmedDaemonProcess(record, host) !== undefined) {
+  if (input.lock.kind === 'lock-held' && confirmedDaemonProcess(record, host) !== undefined) {
     if (input.runtimeLocked()) return { kind: 'runs', runState: 'locked' };
     return endpoint.kind === 'unknown'
       ? { kind: 'runs', runState: 'not_responding', livenessDetail: endpoint.detail }
       : { kind: 'runs', runState: 'not_responding' };
   }
   const answers = {
-    lock: lockAnswer(input.lock()),
+    lock: lockAnswer(input.lock),
     socket: socketAnswer(input.socketPath, endpoint),
   };
   const inTheWay = firstInTheWay<InstallationInTheWay>(answers satisfies InstallationAnswers);
@@ -802,6 +854,27 @@ export const reportDaemonRun = (
       ? 'known'
       : 'unknown',
 });
+
+const lookAgainMilliseconds = 50;
+const looksAtUnnamedHolder = 10;
+
+export const lookAtDaemon = async (input: {
+  readonly stateDirectory: string;
+  readonly socketPath: string;
+  readonly endpoint: DaemonEndpointObservation;
+  readonly host: DaemonRunHost;
+}): Promise<{ readonly record: ReadDaemonRunRecord; readonly report: DaemonRunReport }> => {
+  const { stateDirectory, ...seen } = input;
+  const runtimeLocked = () => ownRuntimeLockMarker(runtimeLockMarkerPath(seen.socketPath));
+  for (let look = 1; ; look += 1) {
+    const lock = lookAtDaemonLock(stateDirectory);
+    const record = readDaemonRunRecord(stateDirectory);
+    const report = reportDaemonRun({ ...seen, record, lock, runtimeLocked });
+    const unnamed = report.kind === 'unknown' && lock.kind === 'lock-held';
+    if (!unnamed || look === looksAtUnnamedHolder) return { record, report };
+    await delay(lookAgainMilliseconds);
+  }
+};
 
 export const publicRunState = (
   finding: DaemonRunFinding,
@@ -825,6 +898,49 @@ export const readHostBootIdentity = (): HostBootIdentity => {
   } catch {
     return { kind: 'unknown' };
   }
+};
+
+export interface OwnDaemonLock {
+  readonly stateDirectory: string;
+  readonly isHeld: () => boolean;
+}
+
+export const recordOwnDaemonRun = ({ stateDirectory, isHeld }: OwnDaemonLock): void => {
+  if (!isHeld()) throw new DaemonLockLost(daemonLockPath(stateDirectory), replacedDetail);
+  const startTimeTicks = readProcessStartTime(process.pid);
+  if (startTimeTicks === undefined) throw new Error('the start time of this process is unknown');
+  writeDaemonRunRecord(stateDirectory, {
+    version: 'daemon-process.v2',
+    boot: readHostBootIdentity(),
+    pid: process.pid,
+    startTimeTicks,
+    startedAt: new Date().toISOString(),
+    end: { kind: 'started' },
+  });
+};
+
+export const recordStoppedDaemon = (held: NoDaemon, pid: number): void => {
+  const { stateDirectory } = held;
+  held.requireHeld();
+  const kept = readDaemonRunRecord(stateDirectory);
+  if (kept.kind === 'unreadable') throw new Error('the daemon run record cannot be read');
+  if (kept.kind === 'absent' || !('pid' in kept.record)) return;
+  const { record } = kept;
+  if (record.pid !== pid || record.end.kind !== 'started') return;
+  writeDaemonRunRecord(stateDirectory, { ...record, end: { kind: 'stopped' } });
+};
+
+export const recordFailedDaemonStart = (
+  held: NoDaemon,
+  failure: { readonly host: DaemonRunHost; readonly reason: RecordedStartFailureReason },
+): void => {
+  held.requireHeld();
+  writeDaemonRunRecord(held.stateDirectory, {
+    version: 'daemon-process.v1',
+    boot: failure.host.bootIdentity(),
+    startedAt: new Date().toISOString(),
+    end: { kind: 'failed_to_start', reason: failure.reason },
+  });
 };
 
 export const readProcessStartTime = (pid: number): string | undefined =>
