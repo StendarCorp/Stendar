@@ -19,8 +19,9 @@ import { withoutRepositoryEnvironment } from '../security/git-environment.ts';
 const manifestFile = '.agents/pstack.json';
 const vendorRoot = '.agents';
 const patchDirectory = '.agents/patches';
-const unfinished =
-  'Until then this checkout holds an unfinished refresh, which CI refuses to merge.';
+const formatterConfig = '.oxfmtrc.json';
+const toolSettings = /\/\.|\.config\./iu;
+const emptyTree = '4b825dc642cb6eb9a060e54bf8d69288fbee4904';
 
 const refreshInputs = [
   '.agents',
@@ -28,7 +29,7 @@ const refreshInputs = [
   '.gitattributes',
   '.github/workflows/ci.yml',
   '.gitignore',
-  '.oxfmtrc.json',
+  formatterConfig,
   'pnpm-workspace.yaml',
   'scripts/security/git-environment.ts',
   'scripts/skills',
@@ -61,6 +62,8 @@ const isStringArray = (value: unknown): value is readonly string[] =>
 
 const isInside = (path: string, folder: string): boolean =>
   path === normalize(path) && path.startsWith(`${folder}/`) && !path.endsWith('/');
+
+const covers = (folder: string, path: string): boolean => `${path}/`.startsWith(`${folder}/`);
 
 const isForbiddenTextGroup = (value: unknown): value is ForbiddenTextGroup =>
   typeof value === 'object' &&
@@ -113,9 +116,10 @@ function versionOf(plugin: unknown): string {
     typeof plugin !== 'object' ||
     plugin === null ||
     !('version' in plugin) ||
-    typeof plugin.version !== 'string'
+    typeof plugin.version !== 'string' ||
+    !/^[\w.+-]+$/u.test(plugin.version)
   ) {
-    throw new Error('the upstream plugin.json has no version string');
+    throw new Error('the upstream plugin.json has no plain version string');
   }
   return plugin.version;
 }
@@ -125,13 +129,37 @@ export interface UpstreamOptions {
   readonly ref?: string | undefined;
 }
 
-function git(args: readonly string[], cwd?: string): string {
+function git(args: readonly string[], cwd?: string, input?: Uint8Array): string {
   return execFileSync('git', args, {
     cwd,
     env: withoutRepositoryEnvironment(process.env),
     encoding: 'utf8',
-    stdio: ['ignore', 'pipe', 'pipe'],
+    input,
+    stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'],
   }).trim();
+}
+
+function writeUpstreamFiles(args: readonly string[], cwd?: string): void {
+  git(
+    [
+      `--attr-source=${emptyTree}`,
+      '-c',
+      'core.hooksPath=/dev/null',
+      '-c',
+      'core.symlinks=false',
+      '-c',
+      'submodule.recurse=false',
+      ...args,
+    ],
+    cwd,
+  );
+}
+
+function format(root: string, paths: readonly string[]): void {
+  execFileSync(process.execPath, [formatter(), '--config', formatterConfig, ...paths], {
+    cwd: root,
+    stdio: ['ignore', 'ignore', 'pipe'],
+  });
 }
 
 export function readManifest(root: string): PstackManifest {
@@ -146,6 +174,16 @@ export function readManifest(root: string): PstackManifest {
   if (outside.length > 0) {
     throw new Error(
       `${manifestFile} lists paths that are not plain paths inside their folder: ${outside.join(', ')}.`,
+    );
+  }
+  const inputs = vendoredPaths(manifest).filter((path) =>
+    [manifestFile, patchDirectory].some(
+      (input) => covers(path.toLowerCase(), input) || covers(input, path.toLowerCase()),
+    ),
+  );
+  if (inputs.length > 0) {
+    throw new Error(
+      `${manifestFile} lists paths that hold the refresh's own inputs: ${inputs.join(', ')}.`,
     );
   }
   return manifest;
@@ -184,9 +222,9 @@ export function namesIn(text: string, names: readonly string[]): string[] {
 
 export function findForbiddenText(
   root: string,
+  manifest: unknown = JSON.parse(readFileSync(join(root, manifestFile), 'utf8')),
 ): { readonly file: string; readonly phrase: string }[] {
-  const forbiddenText = forbiddenTextOf(JSON.parse(readFileSync(join(root, manifestFile), 'utf8')));
-  return forbiddenText.flatMap(({ paths, phrases }) =>
+  return forbiddenTextOf(manifest).flatMap(({ paths, phrases }) =>
     paths.flatMap((path) =>
       filesUnder(join(root, vendorRoot, path)).flatMap((file) => {
         const text = readFileSync(file, 'utf8');
@@ -200,8 +238,8 @@ export function findForbiddenText(
 
 export function findForbiddenNames(
   root: string,
+  manifest = readManifest(root),
 ): { readonly file: string; readonly name: string }[] {
-  const manifest = readManifest(root);
   const { forbiddenNames = [] } = manifest;
   return vendoredPaths(manifest).flatMap((path) =>
     filesUnder(join(root, path)).flatMap((file) =>
@@ -213,22 +251,28 @@ export function findForbiddenNames(
   );
 }
 
+function removeFolder(path: string): void {
+  try {
+    rmSync(path, { recursive: true, force: true });
+  } catch (error) {
+    process.stderr.write(`Could not remove the temporary folder ${path}: ${String(error)}\n`);
+  }
+}
+
 function withUpstream<Result>(repository: string, work: (checkout: string) => Result): Result {
   const checkout = mkdtempSync(join(tmpdir(), 'pstack-upstream-'));
   try {
-    git([
+    writeUpstreamFiles([
       'clone',
       '--quiet',
       '--filter=blob:none',
       '--no-checkout',
-      '--config',
-      'core.symlinks=false',
       repository,
       checkout,
     ]);
     return work(checkout);
   } finally {
-    rmSync(checkout, { recursive: true, force: true });
+    removeFolder(checkout);
   }
 }
 
@@ -255,51 +299,74 @@ export function checkUpstream(
   });
 }
 
-function requireOnBranch(checkout: string, revision: string, branch: string): void {
+function requireOnBranch(checkout: string, commit: string, branch: string): void {
   try {
-    git(['merge-base', '--is-ancestor', revision, `origin/${branch}`], checkout);
+    git(['merge-base', '--is-ancestor', commit, `origin/${branch}`], checkout);
   } catch (error) {
     if (typeof error === 'object' && error !== null && 'status' in error && error.status === 1) {
-      throw new Error(`${revision} is not on the upstream branch ${branch}.`, { cause: error });
+      throw new Error(`${commit} is not on the upstream branch ${branch}.`, { cause: error });
     }
     throw error;
   }
 }
 
-function refuseLinks(checkout: string, revision: string, manifest: PstackManifest): void {
-  const covers = (folder: string, path: string): boolean => `${path}/`.startsWith(`${folder}/`);
-  const excluded = manifest.exclude.map((path) => `${manifest.subdirectory}/${path}`);
+function requirePlainFiles(checkout: string, commit: string, manifest: PstackManifest): void {
+  const inUpstream = (path: string): string => `${manifest.subdirectory}/${path}`;
+  const excluded = manifest.exclude.map(inUpstream);
   const taken = [
     ...vendoredPaths(manifest).map((path) => relative(vendorRoot, path)),
     'plugin.json',
-  ].map((path) => `${manifest.subdirectory}/${path}`);
-  const links = git(['ls-tree', '-r', '-z', revision, '--', manifest.subdirectory], checkout)
+  ];
+  const entries = git(['ls-tree', '-r', '-z', commit, '--', manifest.subdirectory], checkout)
     .split('\0')
-    .filter((entry) => entry && !entry.startsWith('100'))
-    .map((entry) => entry.slice(entry.indexOf('\t') + 1))
-    .filter((link) => taken.some((path) => covers(path, link) || covers(link, path)))
-    .filter((link) => !excluded.some((path) => covers(path, link)));
+    .filter(Boolean)
+    .map((entry) => ({
+      file: entry.startsWith('100'),
+      path: entry.slice(entry.indexOf('\t') + 1),
+    }))
+    .filter(({ path }) =>
+      taken.map(inUpstream).some((wanted) => covers(wanted, path) || covers(path, wanted)),
+    )
+    .filter(({ path }) => !excluded.some((exclude) => covers(exclude, path)));
+  const links = entries.filter(({ file }) => !file).map(({ path }) => JSON.stringify(path));
   if (links.length > 0) {
     throw new Error(
-      `Upstream ${revision} holds links where the refresh takes only files: ${links.join(', ')}.`,
+      `Upstream ${commit} holds links where the refresh takes only files: ${links.join(', ')}.`,
+    );
+  }
+  const settings = entries
+    .filter(({ path }) => toolSettings.test(path.slice(manifest.subdirectory.length)))
+    .map(({ path }) => JSON.stringify(path));
+  if (settings.length > 0) {
+    throw new Error(
+      `Upstream ${commit} holds settings files that tools read by themselves: ${settings.join(', ')}. List them under exclude in ${manifestFile}.`,
     );
   }
 }
 
-function patchFiles(root: string): string[] {
-  const directory = join(root, patchDirectory);
-  if (!existsSync(directory)) return [];
-  return readdirSync(directory)
-    .filter((file) => file.endsWith('.patch'))
-    .sort()
-    .map((file) => join(directory, file));
+interface Patch {
+  readonly file: string;
+  readonly content: Uint8Array;
 }
 
-function refusePatchesOutside(root: string, folders: readonly string[]): void {
-  for (const patch of patchFiles(root)) {
+function readPatches(root: string): Patch[] {
+  if (!existsSync(join(root, patchDirectory))) return [];
+  return readdirSync(join(root, patchDirectory))
+    .filter((file) => file.endsWith('.patch'))
+    .sort()
+    .map((file) => `${patchDirectory}/${file}`)
+    .map((file) => ({ file, content: readFileSync(join(root, file)) }));
+}
+
+function requirePatchesInside(
+  root: string,
+  patches: readonly Patch[],
+  folders: readonly string[],
+): void {
+  for (const { file, content } of patches) {
     const outside = [[], ['--reverse']]
       .flatMap((direction) =>
-        git(['apply', ...direction, '--numstat', '-z', patch], root)
+        git(['apply', ...direction, '--numstat', '-z', '-'], root, content)
           .split('\0')
           .filter(Boolean)
           .map((entry) => entry.split('\t').slice(2).join('\t')),
@@ -307,92 +374,117 @@ function refusePatchesOutside(root: string, folders: readonly string[]): void {
       .filter((path) => !folders.some((folder) => path === folder || isInside(path, folder)));
     if (outside.length > 0) {
       throw new Error(
-        `${relative(root, patch)} names files outside the vendored paths: ${[...new Set(outside)].join(', ')}.`,
+        `${file} names files outside the vendored paths: ${[...new Set(outside)].join(', ')}.`,
       );
     }
   }
 }
 
-function refuseOwnLinks(root: string): void {
-  const links = readdirSync(root, { withFileTypes: true })
+function requireFilesAndFolders(root: string): void {
+  const others = readdirSync(root, { withFileTypes: true })
     .filter(({ name }) => name === vendorRoot)
     .concat(readdirSync(join(root, vendorRoot), { recursive: true, withFileTypes: true }))
-    .filter((entry) => entry.isSymbolicLink())
+    .filter((entry) => !entry.isFile() && !entry.isDirectory())
     .map(({ parentPath, name }) => relative(root, join(parentPath, name)));
-  if (links.length > 0) {
+  if (others.length > 0) {
     throw new Error(
-      `The refresh writes only through real folders, and these are links: ${links.join(', ')}.`,
+      `The refresh works only on files and folders, and these are links or something else: ${others.join(', ')}.`,
+    );
+  }
+}
+
+interface Vendored {
+  readonly commit: string;
+  readonly version: string;
+  readonly patches: string[];
+}
+
+function replaceVendored(
+  root: string,
+  manifest: PstackManifest,
+  patches: readonly Patch[],
+  upstream: { readonly folder: string; readonly commit: string; readonly version: string },
+): void {
+  const { folder, commit, version } = upstream;
+  const excluded = manifest.exclude.map((path) => join(folder, path));
+  let problem = '';
+  try {
+    for (const path of vendoredPaths(manifest)) {
+      problem = `Copying ${path} failed.`;
+      rmSync(join(root, path), { recursive: true, force: true });
+      cpSync(join(folder, relative(vendorRoot, path)), join(root, path), {
+        recursive: true,
+        filter: (source) => !excluded.some((exclude) => covers(exclude, source)),
+      });
+    }
+    problem = 'Formatting the upstream files failed.';
+    format(root, vendoredPaths(manifest));
+    for (const { file, content } of patches) {
+      problem = `${file} no longer applies to upstream ${commit}. Rewrite the patch against the new text, then run the refresh again.`;
+      git(['apply', '--whitespace=nowarn', '-'], root, content);
+    }
+    problem = 'The patches left more than files and folders.';
+    requireFilesAndFolders(root);
+    problem = 'The wording check failed.';
+    requireWording(root, manifest);
+    problem = `Recording the upstream commit in ${manifestFile} failed.`;
+    writeFileSync(
+      join(root, manifestFile),
+      `${JSON.stringify({ ...manifest, commit, version }, null, 2)}\n`,
+    );
+    format(root, [manifestFile]);
+  } catch (error) {
+    throw new Error(
+      `${problem} This checkout now holds an unfinished refresh, which CI refuses to merge. ${error instanceof Error ? error.message : String(error)}`,
+      { cause: error },
+    );
+  }
+}
+
+function requireWording(root: string, manifest: PstackManifest): void {
+  const hits = findForbiddenText(root, manifest);
+  if (hits.length > 0) {
+    throw new Error(
+      `Upstream brings back text that clashes with Stendar's delivery rules: ${hits.map(({ file, phrase }) => `"${phrase}" in ${file}`).join(', ')}. Extend the patch in ${patchDirectory} that tailors that file, then run the refresh again.`,
+    );
+  }
+  const names = findForbiddenNames(root, manifest);
+  if (names.length > 0) {
+    throw new Error(
+      `Upstream names another agent tool or its review bot: ${names.map(({ file, name }) => `"${name}" in ${file}`).join(', ')}. Extend the wording patch in ${patchDirectory} so that file describes the step for any agent tool, then run the refresh again.`,
     );
   }
 }
 
 export function refreshPstack(
   root: string,
-  { repository, ref }: UpstreamOptions = {},
-): { readonly commit: string; readonly version: string; readonly patches: string[] } {
+  { repository, ref, recorded }: UpstreamOptions & { readonly recorded?: boolean } = {},
+): Vendored {
+  requireFilesAndFolders(root);
   const manifest = readManifest(root);
-  refusePatchesOutside(root, vendoredPaths(manifest));
-  refuseOwnLinks(root);
+  const patches = readPatches(root);
+  requirePatchesInside(root, patches, vendoredPaths(manifest));
   return withUpstream(repository ?? manifest.repository, (checkout) => {
-    const revision = ref ?? `origin/${manifest.ref}`;
-    requireOnBranch(checkout, revision, manifest.ref);
-    refuseLinks(checkout, revision, manifest);
-    git(['checkout', '--quiet', '--detach', revision], checkout);
-    const upstream = join(checkout, manifest.subdirectory);
-    const excluded = manifest.exclude.map((path) => resolve(upstream, path));
+    const revision = recorded ? manifest.commit : (ref ?? `origin/${manifest.ref}`);
+    const commit = git(
+      ['rev-parse', '--verify', '--end-of-options', `${revision}^{commit}`],
+      checkout,
+    );
+    requireOnBranch(checkout, commit, manifest.ref);
+    requirePlainFiles(checkout, commit, manifest);
+    writeUpstreamFiles(['checkout', '--quiet', '--detach', commit], checkout);
+    const folder = join(checkout, manifest.subdirectory);
     const missing = vendoredPaths(manifest)
       .map((path) => relative(vendorRoot, path))
-      .filter((path) => !existsSync(join(upstream, path)));
+      .filter((path) => !existsSync(join(folder, path)));
     if (missing.length > 0) {
       throw new Error(
         `${manifestFile} lists paths that upstream no longer has: ${missing.join(', ')}. Remove them from the manifest or pick another ref.`,
       );
     }
-    for (const path of vendoredPaths(manifest)) {
-      const target = join(root, path);
-      rmSync(target, { recursive: true, force: true });
-      cpSync(join(upstream, relative(vendorRoot, path)), target, {
-        recursive: true,
-        filter: (source) =>
-          !excluded.some(
-            (exclude) => resolve(source) === exclude || resolve(source).startsWith(`${exclude}/`),
-          ),
-      });
-    }
-    execFileSync(process.execPath, [formatter(), ...vendoredPaths(manifest)], {
-      cwd: root,
-      stdio: 'ignore',
-    });
-    for (const patch of patchFiles(root)) {
-      try {
-        git(['apply', '--whitespace=nowarn', patch], root);
-      } catch (error) {
-        throw new Error(
-          `${relative(root, patch)} no longer applies to upstream ${revision}. Rewrite the patch against the new text, then run the refresh again. ${unfinished}`,
-          { cause: error },
-        );
-      }
-    }
-    const hits = findForbiddenText(root);
-    if (hits.length > 0) {
-      throw new Error(
-        `Upstream ${revision} brings back text that clashes with Stendar's delivery rules: ${hits.map(({ file, phrase }) => `"${phrase}" in ${file}`).join(', ')}. Extend the patch in ${patchDirectory} that tailors that file, then run the refresh again. ${unfinished}`,
-      );
-    }
-    const names = findForbiddenNames(root);
-    if (names.length > 0) {
-      throw new Error(
-        `Upstream ${revision} names another agent tool or its review bot: ${names.map(({ file, name }) => `"${name}" in ${file}`).join(', ')}. Extend the wording patch in ${patchDirectory} so that file describes the step for any agent tool, then run the refresh again. ${unfinished}`,
-      );
-    }
-    const commit = git(['rev-parse', 'HEAD'], checkout);
-    const version = versionOf(JSON.parse(readFileSync(join(upstream, 'plugin.json'), 'utf8')));
-    writeFileSync(
-      join(root, manifestFile),
-      `${JSON.stringify({ ...manifest, commit, version }, null, 2)}\n`,
-    );
-    execFileSync(process.execPath, [formatter(), manifestFile], { cwd: root, stdio: 'ignore' });
-    return { commit, version, patches: patchFiles(root).map((file) => relative(root, file)) };
+    const version = versionOf(JSON.parse(readFileSync(join(folder, 'plugin.json'), 'utf8')));
+    replaceVendored(root, manifest, patches, { folder, commit, version });
+    return { commit, version, patches: patches.map(({ file }) => file) };
   });
 }
 
@@ -415,7 +507,7 @@ function verifyPstack(
       `The check runs the refresh in this checkout, so commit or remove these files first:\n${before}`,
     );
   }
-  const { commit } = refreshPstack(root, { repository, ref: readManifest(root).commit });
+  const { commit } = refreshPstack(root, { repository, recorded: true });
   return { commit, difference: uncommitted(root) };
 }
 
