@@ -520,15 +520,20 @@ const stopEverything = (paired: Paired): void => {
       return;
     }
     const { message } = answer;
+    if (message.type === 'error' && message.code === 'stale') {
+      updatePaired(paired, { stop: { kind: 'lifted' } });
+      await listProposals(paired);
+      return;
+    }
     if (message.type !== 'stopped' && message.type !== 'already-stopped') {
       updatePaired(paired, { stop: { kind: 'failed', reason: 'refused' } });
       return;
     }
     updatePaired(paired, {
-      stop:
-        message.type === 'stopped'
-          ? { kind: 'stopped', cancelled: message.cancelled }
-          : { kind: 'already_stopped' },
+      stop: {
+        kind: 'stopped',
+        cancelled: message.type === 'stopped' ? message.cancelled : null,
+      },
     });
     await listProposals(paired);
   })().catch(broken);

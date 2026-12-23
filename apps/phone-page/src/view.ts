@@ -1,4 +1,9 @@
 import {
+  NEW_STOP_REACH_TEXT,
+  newStopNeededText,
+  stoppedText,
+} from '@stendar/control/contracts/emergency-answers';
+import {
   TERMINAL_CODE_ATTEMPTS,
   type DecisionMaterial,
   type PhoneDecisionOutcomes,
@@ -69,8 +74,8 @@ type DecisionView =
     };
 
 type StopView =
-  | { readonly kind: 'none' | 'asking' | 'stopping' | 'already_stopped' }
-  | { readonly kind: 'stopped'; readonly cancelled: number }
+  | { readonly kind: 'none' | 'asking' | 'stopping' | 'lifted' }
+  | { readonly kind: 'stopped'; readonly cancelled: number | null }
   | { readonly kind: 'failed'; readonly reason: 'refused' | 'unanswered' };
 
 type PasskeyView =
@@ -629,24 +634,33 @@ const stopSection = (view: PairedView, actions: Actions): readonly Node[] => {
       return [
         heading('Emergency stop'),
         notice(
-          stop.cancelled === 0
-            ? 'Stendar is stopped. It had nothing to cancel.'
-            : `Stendar is stopped. It cancelled ${String(stop.cancelled)} action${stop.cancelled === 1 ? '' : 's'}.`,
+          stoppedText({
+            scopeKey: 'global',
+            cancelledActionCount: stop.cancelled,
+            replayed: false,
+          }),
         ),
+        ...(stop.cancelled === null
+          ? [
+              paragraph(NEW_STOP_REACH_TEXT),
+              button(
+                actions.askStop,
+                { id: 'ask-stop', ...(offline ? { disabled: '' } : {}) },
+                'Stop again',
+              ),
+            ]
+          : []),
         paragraph('Resume it at the terminal with ', command('stendar emergency resume'), '.'),
       ];
-    case 'already_stopped':
+    case 'lifted':
       return [
         heading('Emergency stop'),
-        notice(
-          'Stendar is stopped. No action that was waiting can start, but some may still wait. To cancel them, stop again. The audit log names each action that Stendar cancels.',
-        ),
+        notice(newStopNeededText({ scopeKey: 'global', reason: 'lifted' })),
         button(
           actions.askStop,
           { id: 'ask-stop', ...(offline ? { disabled: '' } : {}) },
           'Stop again',
         ),
-        paragraph('Resume it at the terminal with ', command('stendar emergency resume'), '.'),
       ];
     case 'failed':
       return [

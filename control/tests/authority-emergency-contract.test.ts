@@ -3,13 +3,12 @@ import {
   EmergencyAuthorityProposalSchema,
   EmergencyCapabilitySchema,
   EmergencyScopeSchema,
-  connectorRestrictionAppliesTo,
   derivedSelfStopAllowed,
   emergencyGrantId,
   emergencyRestrictionId,
   emergencyScopeKey,
   grantCovers,
-  recordRestrictionAppliesTo,
+  placeUnderScope,
   scopesOver,
   type EmergencyActionSubject,
   type EmergencyScope,
@@ -96,13 +95,54 @@ describe('emergency scopes', () => {
 });
 
 describe('emergency restriction applicability', () => {
+  const read = <A>(value: A) => ({ kind: 'read' as const, value });
+  const unreadable = { kind: 'unreadable' } as const;
+  const stored = (subject: EmergencyActionSubject) => ({
+    workspaceId: read(subject.workspaceId),
+    principalKind: read(subject.principalKind),
+    principalId: read(subject.principalId),
+    readBindingId: () => read(subject.bindingId),
+  });
+
+  it.each([
+    [
+      'everything',
+      { kind: 'global' },
+      { workspaceId: unreadable, principalId: unreadable },
+      'inside',
+    ],
+    ['its workspace', workspaceScope('default'), { workspaceId: unreadable }, 'unknown'],
+    ['its workspace', workspaceScope('default'), { principalId: unreadable }, 'inside'],
+    ['its agent', selfScope(agentA), { principalId: unreadable }, 'unknown'],
+    ['its agent', selfScope(agentA), { workspaceId: unreadable }, 'inside'],
+    [
+      'its agent',
+      selfScope(agentA),
+      { principalKind: unreadable, principalId: read('someone-else') },
+      'outside',
+    ],
+    [
+      'its connector',
+      connectorScope('verification-venue'),
+      { readBindingId: () => unreadable },
+      'unknown',
+    ],
+    [
+      'its connector',
+      connectorScope('verification-venue'),
+      { principalId: unreadable, workspaceId: unreadable },
+      'inside',
+    ],
+  ] as const)(
+    'places an action under a stop of %s by the facts that can be read',
+    (_name, scope, damage, place) => {
+      expect(placeUnderScope(scope, { ...stored(action()), ...damage })).toBe(place);
+    },
+  );
+
   const restrictionAppliesTo = (scope: EmergencyScope, subject: EmergencyActionSubject) => {
     const isListed = scopesOver(subject).map(emergencyScopeKey).includes(emergencyScopeKey(scope));
-    expect(
-      scope.kind === 'connector'
-        ? connectorRestrictionAppliesTo(scope, subject)
-        : recordRestrictionAppliesTo(scope, subject),
-    ).toBe(isListed);
+    expect(placeUnderScope(scope, stored(subject))).toBe(isListed ? 'inside' : 'outside');
     return isListed;
   };
 

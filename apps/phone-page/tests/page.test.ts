@@ -1,3 +1,4 @@
+import { newStopNeededText, stoppedText } from '@stendar/control/contracts/emergency-answers';
 import { createECDH, createPublicKey, randomBytes } from 'node:crypto';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -21,6 +22,8 @@ import {
   type TestStendar,
 } from './test-stendar.js';
 import { matching } from '../../../tests/matchers.js';
+
+const RECORDED = 'Stendar recorded the stop of everything.';
 
 const pageDirectory = resolve(dirname(fileURLToPath(import.meta.url)), '..', 'dist', 'page');
 const legalLinks = ['https://stendar.com/legal/privacy', 'https://stendar.com/legal/terms'];
@@ -944,7 +947,11 @@ describe('the phone page in headless Chrome', () => {
     await harness.page.waitForText('Stop everything now?');
     await harness.page.click('#stop');
     await harness.page.waitForText(
-      `Stendar is stopped. It cancelled ${String(proposals.length)} actions.`,
+      stoppedText({
+        scopeKey: 'global',
+        cancelledActionCount: proposals.length,
+        replayed: false,
+      }),
     );
 
     expect(harness.stendar.stops()).toBe(1);
@@ -969,10 +976,13 @@ describe('the phone page in headless Chrome', () => {
     expect(harness.stendar.stops()).toBe(0);
   }, 60_000);
 
-  it.for(['not-found', 'stale'] as const)(
-    'says that Stendar refused the stop, not that it stopped, when the answer is %s',
+  it.for([
+    ['not-found', 'Stendar refused the stop.', 'Try again'],
+    ['stale', newStopNeededText({ scopeKey: 'global', reason: 'lifted' }), 'Stop again'],
+  ] as const)(
+    'does not say that it stopped when the answer is %s, and offers to send a new stop',
     { timeout: 60_000 },
-    async (code, context) => {
+    async ([code, text, next], context) => {
       requireLane(context, {
         lane: 'ubuntu-latest',
         condition: browserPath !== undefined,
@@ -984,10 +994,10 @@ describe('the phone page in headless Chrome', () => {
 
       await harness.page.click('#ask-stop');
       await harness.page.click('#stop');
-      await harness.page.waitForText('Stendar refused the stop.');
+      await harness.page.waitForText(text);
 
-      expect(await buttonLabels(harness.page)).toContain('Try again');
-      expect(await harness.page.text()).not.toContain('Stendar is stopped');
+      expect(await buttonLabels(harness.page)).toContain(next);
+      expect(await harness.page.text()).not.toContain(RECORDED);
     },
   );
 
@@ -1009,16 +1019,18 @@ describe('the phone page in headless Chrome', () => {
       await harness.page.waitForText(
         'Stendar did not answer, so this page does not know whether it stopped.',
       );
-      expect(await harness.page.text()).not.toContain('Stendar is stopped');
+      expect(await harness.page.text()).not.toContain(RECORDED);
       expect(await buttonLabels(harness.page)).toContain('Try again');
       if (first === 'lifted in between') harness.stendar.resume();
       await harness.stendar.comeOnline();
       await harness.page.waitForText('Connected');
-      expect(await harness.page.text()).not.toContain('Stendar is stopped');
+      expect(await harness.page.text()).not.toContain(RECORDED);
 
       await harness.page.click('#ask-stop');
       await harness.page.click('#stop');
-      await harness.page.waitForText('Stendar is stopped. It had nothing to cancel.');
+      await harness.page.waitForText(
+        stoppedText({ scopeKey: 'global', cancelledActionCount: 0, replayed: false }),
+      );
 
       expect(harness.stendar.stops()).toBe(2);
       expect(harness.stendar.isStopped()).toBe(true);
@@ -1039,7 +1051,7 @@ describe('the phone page in headless Chrome', () => {
     await harness.page.evaluate(
       `(() => { const stop = document.querySelector('#stop'); stop.click(); stop.click(); })()`,
     );
-    await harness.page.waitForText('Stendar is stopped.');
+    await harness.page.waitForText(RECORDED);
 
     expect(harness.stendar.stops()).toBe(1);
     expect(harness.stendar.isStopped()).toBe(true);

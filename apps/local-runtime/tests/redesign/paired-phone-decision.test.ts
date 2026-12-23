@@ -583,7 +583,7 @@ const resumeEverything = async (harness: Harness): Promise<void> => {
       appendAudit: financialAuditAppender(harness.financial),
       listHeld: () => ({
         waitingActionIds: [],
-        unplacedActionIds: [],
+        unplacedActionCount: 0,
         unreadableActionIds: [],
         unreadableActionCount: 0,
       }),

@@ -663,7 +663,9 @@ export const makePairedPhoneDecisionPrograms = (
         idempotencyKey: key,
         callerRequestId: key,
       });
-      if (stopped.kind === 'needs_new_stop') return refusedStop('stale');
+      if (stopped.kind === 'needs_new_stop' && stopped.reason === 'lifted') {
+        return refusedStop('stale');
+      }
       if (stopped.kind !== 'stopped') return refusedStop('not_found');
       return stopped.cancelledActionIds === null
         ? { kind: 'already_stopped' as const }

@@ -129,6 +129,7 @@ export type FinancialAuditEvent =
   (typeof FINANCIAL_AUDIT_EVENTS)[keyof typeof FINANCIAL_AUDIT_EVENTS];
 
 export const financialAuditRecord = (input: {
+  readonly id?: string;
   readonly scope: string;
   readonly eventType: FinancialAuditEvent;
   readonly actorId: string | null;
@@ -136,7 +137,7 @@ export const financialAuditRecord = (input: {
   readonly executionPosture?: ExecutionPosture;
   readonly recordedAt: string;
 }): AuditRecordInput => ({
-  id: `aud_${randomBytes(16).toString('hex')}`,
+  id: input.id ?? `aud_${randomBytes(16).toString('hex')}`,
   recordedAt: input.recordedAt,
   scope: input.scope,
   eventType: input.eventType,

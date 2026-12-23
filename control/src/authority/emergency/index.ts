@@ -1,3 +1,4 @@
+import type { StoredValue } from '../../contracts/stored-value.js';
 import { z } from 'zod';
 import type { EffectFacts } from '../../contracts/index.js';
 
@@ -89,17 +90,30 @@ const EmergencySelfStopSettingSchema = z
   })
   .strict();
 
+export const EMERGENCY_NEW_STOP_REASONS = ['lifted', 'unreadable'] as const;
+
+export type EmergencyNewStopReason = (typeof EMERGENCY_NEW_STOP_REASONS)[number];
+
 export const EmergencyStopOutputSchema = z.union([
   z
     .object({
       kind: z.literal('stopped'),
       restrictionId: EmergencyRestrictionIdSchema,
       scopeKey: EmergencyScopeKeySchema,
-      cancelledActionIds: z.array(listedActionIdSchema).nullable(),
+      recordedAt: z.iso.datetime({ offset: true }),
+      cancelledActionIds: z.array(listedActionIdSchema).max(MAXIMUM_LISTED_ACTIONS).nullable(),
+      cancelledActionCount: heldActionCountSchema.nullable(),
       replayed: z.boolean(),
     })
     .strict(),
-  bareResult(['needs_new_stop', 'forbidden', 'unknown']),
+  z
+    .object({
+      kind: z.literal('needs_new_stop'),
+      scopeKey: EmergencyScopeKeySchema,
+      reason: z.enum(EMERGENCY_NEW_STOP_REASONS),
+    })
+    .strict(),
+  bareResult(['forbidden', 'unknown']),
   reusedKeySchema,
 ]);
 
@@ -117,7 +131,6 @@ export const EmergencyResumeOutputSchema = z.union([
       scopeKey: EmergencyScopeKeySchema,
       waitingActionIds: z.array(listedActionIdSchema).max(MAXIMUM_LISTED_ACTIONS),
       waitingActionCount: heldActionCountSchema,
-      unplacedActionIds: z.array(listedActionIdSchema).max(MAXIMUM_LISTED_UNREADABLE_ACTIONS),
       unplacedActionCount: heldActionCountSchema,
       unreadableActionIds: z.array(listedActionIdSchema).max(MAXIMUM_LISTED_UNREADABLE_ACTIONS),
       unreadableActionCount: heldActionCountSchema,
@@ -209,8 +222,6 @@ const isSelfScopeOf = (scope: EmergencyScope, principal: EmergencyPrincipal): bo
   scope.principalKind === principal.principalKind &&
   scope.principalId === principal.principalId;
 
-type EmergencyConnectorScope = Extract<EmergencyScope, { readonly kind: 'connector' }>;
-
 export const scopesOver = (action: EmergencyActionSubject): readonly EmergencyScope[] => [
   { kind: 'global' },
   { kind: 'workspace', workspaceId: action.workspaceId },
@@ -226,22 +237,36 @@ export const scopesOver = (action: EmergencyActionSubject): readonly EmergencySc
       ]),
 ];
 
-export const connectorRestrictionAppliesTo = (
-  scope: EmergencyConnectorScope,
-  { bindingId }: Pick<EmergencyActionSubject, 'bindingId'>,
-): boolean => scope.bindingId === bindingId;
+export type ScopePlace = 'inside' | 'outside' | 'unknown';
 
-export const recordRestrictionAppliesTo = (
-  scope: Exclude<EmergencyScope, EmergencyConnectorScope>,
-  action: Omit<EmergencyActionSubject, 'bindingId'>,
-): boolean => {
+export type StoredActionSubject = {
+  readonly [Field in Exclude<keyof EmergencyActionSubject, 'bindingId'>]: StoredValue<
+    EmergencyActionSubject[Field]
+  >;
+} & { readonly readBindingId: () => StoredValue<string> };
+
+const placeByFacts = (
+  facts: readonly (readonly [wanted: string, stored: StoredValue<string>])[],
+): ScopePlace => {
+  if (facts.some(([wanted, stored]) => stored.kind === 'read' && stored.value !== wanted)) {
+    return 'outside';
+  }
+  return facts.some(([, stored]) => stored.kind === 'unreadable') ? 'unknown' : 'inside';
+};
+
+export const placeUnderScope = (scope: EmergencyScope, action: StoredActionSubject): ScopePlace => {
   switch (scope.kind) {
     case 'global':
-      return true;
+      return 'inside';
     case 'workspace':
-      return scope.workspaceId === action.workspaceId;
+      return placeByFacts([[scope.workspaceId, action.workspaceId]]);
+    case 'connector':
+      return placeByFacts([[scope.bindingId, action.readBindingId()]]);
     case 'self':
-      return isSelfScopeOf(scope, action);
+      return placeByFacts([
+        [scope.principalKind, action.principalKind],
+        [scope.principalId, action.principalId],
+      ]);
     default: {
       const unreachable: never = scope;
       throw new TypeError(`unknown emergency scope ${String(unreachable)}`);

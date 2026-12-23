@@ -460,7 +460,6 @@ describe('financial authority operations over the coordination programs and SQLi
           scopeKey: 'global',
           waitingActionIds: waiting.slice(0, 1_000),
           waitingActionCount: 1_001,
-          unplacedActionIds: [],
           unplacedActionCount: 0,
           unreadableActionIds: [],
           unreadableActionCount: 0,

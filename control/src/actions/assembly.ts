@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { Effect } from 'effect';
 import { z } from 'zod';
+import type { StoredValue } from '../contracts/stored-value.js';
 import {
   CREDENTIAL_ID_PATTERN,
   EXECUTION_POSTURES,
@@ -1302,19 +1303,36 @@ export const isExpiringState = (
   state: ActionState,
 ): state is (typeof EXPIRING_ACTION_STATES)[number] => expiringStates.has(state);
 
-export const listUnstartedActionIds = (
+export interface UnstartedAction {
+  readonly id: StoredValue<ActionId>;
+  readonly planId: StoredValue<PlanId>;
+  readonly workspaceId: StoredValue<string>;
+  readonly principalKind: StoredValue<ActionPrincipal['kind']>;
+  readonly principalId: StoredValue<string>;
+}
+
+export const listUnstartedActions = (
   context: TransactionContext,
   input: { readonly access: ActionsPersistenceAccess },
-): { readonly ids: readonly ActionId[]; readonly unnamedCount: number } => {
-  const rows = input.access.queryRows(
-    context,
-    `SELECT id FROM ${recordsTable} WHERE state NOT IN (${sqlList(ACTION_STATES.filter((state) => !isExpiringState(state)))}) ORDER BY id ASC`,
-  );
-  const named = rows.filter(({ id }) => ActionRecordSchema.shape.id.safeParse(id).success);
-  return {
-    ids: named.map(({ id }) => requireIdentifier(id, 'actionId', actionId)),
-    unnamedCount: rows.length - named.length,
+): readonly UnstartedAction[] => {
+  const readable = <A>(schema: z.ZodType<A>, value: unknown): StoredValue<A> => {
+    const read = schema.safeParse(value);
+    return read.success ? { kind: 'read', value: read.data } : { kind: 'unreadable' };
   };
+  const { id, planId } = ActionRecordSchema.shape;
+  const { workspaceId, principalKind, principalId } = ActionRowSchema.shape;
+  return input.access
+    .queryRows(
+      context,
+      `SELECT id, plan_id, workspace_id, principal_kind, principal_id FROM ${recordsTable} WHERE state NOT IN (${sqlList(ACTION_STATES.filter((state) => !isExpiringState(state)))}) ORDER BY id ASC`,
+    )
+    .map((row) => ({
+      id: readable(id, row.id),
+      planId: readable(planId, row.plan_id),
+      workspaceId: readable(workspaceId, row.workspace_id),
+      principalKind: readable(principalKind, row.principal_kind),
+      principalId: readable(principalId, row.principal_id),
+    }));
 };
 
 const ExpiryCandidateSchema = z

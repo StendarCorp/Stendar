@@ -594,7 +594,7 @@ const resume = (
       appendAudit: harness.append,
       listHeld: () => ({
         waitingActionIds: [],
-        unplacedActionIds: [],
+        unplacedActionCount: 0,
         unreadableActionIds: [],
         unreadableActionCount: 0,
       }),

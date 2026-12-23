@@ -373,7 +373,7 @@ export const resumeAnswer = (
       appendAudit: financialAuditAppender(harness),
       listHeld: () => ({
         waitingActionIds: [],
-        unplacedActionIds: [],
+        unplacedActionCount: 0,
         unreadableActionIds: [],
         unreadableActionCount: 0,
       }),

@@ -18,6 +18,10 @@
       "types": "./dist/contracts/assembly.d.ts",
       "import": "./dist/contracts/assembly.js"
     },
+    "./contracts/emergency-answers": {
+      "types": "./dist/contracts/emergency-answers.d.ts",
+      "import": "./dist/contracts/emergency-answers.js"
+    },
     "./contracts/decision-material": {
       "types": "./dist/contracts/decision-material.d.ts",
       "import": "./dist/contracts/decision-material.js"
@@ -185,6 +189,10 @@
     "./authority/emergency": {
       "types": "./dist/authority/emergency/index.d.ts",
       "import": "./dist/authority/emergency/index.js"
+    },
+    "./authority/emergency/audited-events": {
+      "types": "./dist/authority/emergency/audited-events.d.ts",
+      "import": "./dist/authority/emergency/audited-events.js"
     },
     "./authority/emergency/assembly": {
       "types": "./dist/authority/emergency/assembly.d.ts",

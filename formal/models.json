@@ -6,6 +6,7 @@
       "control/src/actions/index.ts",
       "control/src/actions/submission-proofs.ts",
       "control/src/authority/emergency/assembly.ts",
+      "control/src/authority/emergency/audited-events.ts",
       "control/src/authority/reservations/assembly.ts",
       "control/src/coordination/action-worker.ts",
       "control/src/coordination/cancellation.ts",

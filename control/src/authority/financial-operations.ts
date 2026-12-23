@@ -68,6 +68,7 @@ import {
   MAXIMUM_LISTED_ACTIONS,
   MAXIMUM_LISTED_UNREADABLE_ACTIONS,
   type EmergencyCapability,
+  type EmergencyNewStopReason,
   type EmergencyScope,
   type EmergencySelfScope,
 } from './emergency/index.js';
@@ -1430,11 +1431,19 @@ export interface FinancialAuthorityOperationDependencies {
   }) => ProgramResult<
     | {
         readonly kind: 'stopped';
-        readonly restriction: { readonly id: string; readonly scopeKey: string };
+        readonly restriction: {
+          readonly id: string;
+          readonly scopeKey: string;
+          readonly recordedAt: string;
+        };
         readonly cancelledActionIds: readonly string[] | null;
         readonly replayed: boolean;
       }
-    | { readonly kind: 'needs_new_stop' }
+    | {
+        readonly kind: 'needs_new_stop';
+        readonly scopeKey: string;
+        readonly reason: EmergencyNewStopReason;
+      }
     | { readonly kind: 'forbidden' }
     | { readonly kind: 'unknown' }
     | { readonly kind: 'rejected'; readonly reason: 'idempotency-mismatch' }
@@ -1455,9 +1464,9 @@ export interface FinancialAuthorityOperationDependencies {
         readonly kind: 'work_waiting';
         readonly scopeKey: string;
         readonly waitingActionIds: readonly string[];
-        readonly unplacedActionIds: readonly string[];
         readonly unreadableActionIds: readonly string[];
         readonly unreadableActionCount: number;
+        readonly unplacedActionCount: number;
       }
     | { readonly kind: 'not_stopped' }
     | { readonly kind: 'idempotency_conflict' }
@@ -1769,11 +1778,13 @@ export const createFinancialAuthorityOperations = (
         kind: result.kind,
         restrictionId: result.restriction.id,
         scopeKey: result.restriction.scopeKey,
+        recordedAt: result.restriction.recordedAt,
         cancelledActionIds:
           result.cancelledActionIds === null ||
           result.cancelledActionIds.length > MAXIMUM_LISTED_ACTIONS
             ? null
             : [...result.cancelledActionIds],
+        cancelledActionCount: result.cancelledActionIds?.length ?? null,
         replayed: result.replayed,
       };
     },
@@ -1804,8 +1815,7 @@ export const createFinancialAuthorityOperations = (
             scopeKey: result.scopeKey,
             waitingActionIds: result.waitingActionIds.slice(0, MAXIMUM_LISTED_ACTIONS),
             waitingActionCount: result.waitingActionIds.length,
-            unplacedActionIds: result.unplacedActionIds.slice(0, MAXIMUM_LISTED_UNREADABLE_ACTIONS),
-            unplacedActionCount: result.unplacedActionIds.length,
+            unplacedActionCount: result.unplacedActionCount,
             unreadableActionIds: result.unreadableActionIds.slice(
               0,
               MAXIMUM_LISTED_UNREADABLE_ACTIONS,

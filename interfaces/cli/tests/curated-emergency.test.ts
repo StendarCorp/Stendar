@@ -1,3 +1,10 @@
+import {
+  heldWorkText,
+  NEW_STOP_REACH_TEXT,
+  newStopNeededText,
+  REUSED_STOP_KEY_TEXT,
+  stoppedText,
+} from '@stendar/control/contracts/emergency-answers';
 import { Writable } from 'node:stream';
 import { Command } from 'commander';
 import { describe, expect, it, vi } from 'vitest';
@@ -379,7 +386,9 @@ describe('stendar emergency scope text', () => {
       kind: 'stopped',
       restrictionId: `emr_${'1'.repeat(32)}`,
       scopeKey: 'scope-key',
+      recordedAt: '2026-12-22T19:00:00.000Z',
       cancelledActionIds: [],
+      cancelledActionCount: 0,
       replayed: false,
     }));
 
@@ -489,55 +498,59 @@ describe('stendar emergency stop and resume durability', () => {
     },
   );
 
-  it('stop says that the stop is in force when how many it cancelled is unknown, names the stop as the next step, and exits 0', async () => {
-    const stopped = world(() => ({
-      kind: 'stopped',
-      restrictionId: `emr_${'1'.repeat(32)}`,
-      scopeKey: 'global',
-      cancelledActionIds: null,
-      replayed: false,
-    }));
+  const recorded = {
+    kind: 'stopped',
+    restrictionId: `emr_${'1'.repeat(32)}`,
+    scopeKey: 'global',
+    recordedAt: '2026-12-22T19:00:00.000Z',
+    cancelledActionIds: null,
+    replayed: false,
+  } as const;
+  const stopEverythingAgain = '  stendar emergency stop --scope global\n';
 
-    const result = await run(['emergency', 'stop', '--scope', 'global'], stopped.client);
+  it('stop says what is known when the number of cancelled actions is unknown, names a new stop as the next step, and exits 0', async () => {
+    const stopped = { ...recorded, cancelledActionCount: null };
+
+    const result = await run(
+      ['emergency', 'stop', '--scope', 'global'],
+      world(() => stopped).client,
+    );
 
     expect(result.exitCode).toBe(0);
     expect(result.stderr).toBe(
-      'The stop at scope global is in force, and no action it covers can start. How many it cancelled is unknown, so some may still wait. The audit log holds a record of each one it cancelled. To cancel what still waits, run the stop again:\n  stendar emergency stop --scope global\n',
+      `${stoppedText(stopped)}\nThe audit log holds a record of each action it cancelled. ${NEW_STOP_REACH_TEXT} To send one:\n${stopEverythingAgain}`,
     );
+  });
+
+  it('stop adds nothing on stderr when it cancelled more actions than it lists', async () => {
+    const result = await run(
+      ['emergency', 'stop', '--scope', 'global'],
+      world(() => ({ ...recorded, cancelledActionCount: 1_001 })).client,
+    );
+
+    expect(result.exitCode).toBe(0);
+    expect(result.stderr).toBe('');
   });
 
   const heldIds = (count: number) =>
     Array.from({ length: count }, (_, index) => `act_${String(index).repeat(32)}`);
-  const onceMoreAndByAction =
-    " and could start after a resume. A new stop cancels what it can read:\n  stendar emergency stop --scope 'workspace:team a'\nThis cancels one action in waitingActionIds and needs no stop authority:\n  stendar actions cancel <action-id>\n";
-  const unplaced =
-    ' cannot be read, so Stendar cannot tell whether this stop covers it. An action in unplacedActionIds cannot start, and Stendar refuses to lift this stop while it waits. Its stored plan needs repair.\n';
-  const untilRepaired =
-    ', or what it holds, cannot be read. No command cancels an action in unreadableActionIds. It cannot start, and the stop stays in force until the stored record is repaired.\n';
 
   it.each([
-    { waiting: 1, held: `1 action still waits${onceMoreAndByAction}` },
-    { waiting: 2, held: `2 actions still wait${onceMoreAndByAction}` },
-    { unplaced: 1, held: `The stored plan of 1 action${unplaced}` },
-    { unreadable: 1, held: `The record of 1 action${untilRepaired}` },
-    {
-      waiting: 1,
-      unplaced: 3,
-      unreadable: 2,
-      held: `1 action still waits${onceMoreAndByAction}The stored plans of 3 actions${unplaced}The records of 2 actions${untilRepaired}`,
-    },
+    { waiting: 1, unplaced: 0, unreadable: 0 },
+    { waiting: 0, unplaced: 1, unreadable: 0 },
+    { waiting: 0, unplaced: 0, unreadable: 1 },
+    { waiting: 2, unplaced: 3, unreadable: 2 },
   ])(
     'resume that $waiting waiting, $unplaced unplaced and $unreadable unreadable actions keep back says what helps for each, and exits 2',
-    async ({ waiting = 0, unplaced: unplacedCount = 0, unreadable = 0, held }) => {
+    async ({ waiting, unplaced, unreadable }) => {
       const refusal = {
         kind: 'work_waiting',
         scopeKey: 'workspace:team a',
         waitingActionIds: heldIds(waiting),
         waitingActionCount: waiting,
-        unplacedActionIds: heldIds(unplacedCount),
-        unplacedActionCount: unplacedCount,
         unreadableActionIds: heldIds(unreadable),
         unreadableActionCount: unreadable,
+        unplacedActionCount: unplaced,
       };
 
       const result = await run(
@@ -547,23 +560,35 @@ describe('stendar emergency stop and resume durability', () => {
 
       expect(result.exitCode).toBe(2);
       expect(JSON.parse(result.stdout)).toEqual(failureEnvelope(refusal));
+      const nextSteps =
+        waiting === 0
+          ? ''
+          : `${NEW_STOP_REACH_TEXT} To send one:\n  stendar emergency stop --scope 'workspace:team a'\nThis cancels one action in waitingActionIds and needs no stop authority:\n  stendar actions cancel <action-id>\n`;
       expect(result.stderr).toBe(
-        `The stop at scope workspace:team a is still in force.\n${held}Once nothing holds it back, the resume lifts the stop.\n`,
+        `The stop at scope workspace:team a is still in force.\n${heldWorkText(refusal)
+          .map((text) => `${text}\n`)
+          .join('')}${nextSteps}Once nothing holds it back, the resume lifts the stop.\n`,
       );
     },
   );
 
-  it('stop says that nothing changed when the stop its request recorded is no longer in force, names the stop as the next step, and exits 2', async () => {
-    const refused = world(() => ({ kind: 'needs_new_stop' }));
+  it.each(['lifted', 'unreadable'] as const)(
+    'stop says why a new stop is needed when the one its request recorded is %s, names it as the next step, and exits 2',
+    async (reason) => {
+      const refusal = { kind: 'needs_new_stop', scopeKey: 'global', reason } as const;
 
-    const result = await run(['emergency', 'stop', '--scope', 'global'], refused.client);
+      const result = await run(
+        ['emergency', 'stop', '--scope', 'global'],
+        world(() => refusal).client,
+      );
 
-    expect(result.exitCode).toBe(2);
-    expect(JSON.parse(result.stdout)).toEqual(failureEnvelope({ kind: 'needs_new_stop' }));
-    expect(result.stderr).toBe(
-      'The stop that this request recorded at scope global is no longer in force, so nothing changed. See the active stops with:\n  stendar emergency list\nTo stop the scope, run the stop again. Each run sends a new stop:\n  stendar emergency stop --scope global\n',
-    );
-  });
+      expect(result.exitCode).toBe(2);
+      expect(JSON.parse(result.stdout)).toEqual(failureEnvelope(refusal));
+      expect(result.stderr).toBe(
+        `${newStopNeededText(refusal)}\nSee the active stops with:\n  stendar emergency list\nTo stop the scope, run the stop again. Each run sends a new stop:\n${stopEverythingAgain}`,
+      );
+    },
+  );
 
   it('resume prints a not_stopped refusal, names the command that lists active stops on stderr, and exits 2', async () => {
     const refused = world(() => ({ kind: 'not_stopped' }));
@@ -609,7 +634,9 @@ describe('stendar emergency stop and resume durability', () => {
       expect(result.exitCode).toBe(2);
       expect(JSON.parse(result.stdout)).toEqual(failureEnvelope(rejection));
       expect(result.stderr).toBe(
-        `Stendar refused the ${subcommand} because its request key was already used, so nothing changed. See the active stops with:\n  stendar emergency list\nIf you still want to ${subcommand} scope global after that, run the ${subcommand} again. Each run sends a new key.\n`,
+        subcommand === 'stop'
+          ? `${REUSED_STOP_KEY_TEXT}\nSee the active stops with:\n  stendar emergency list\nTo stop the scope, run the stop again. Each run sends a new key:\n${stopEverythingAgain}`
+          : 'Stendar refused the resume because its request key was already used, so nothing changed. See the active stops with:\n  stendar emergency list\nIf you still want to resume scope global after that, run the resume again. Each run sends a new key.\n',
       );
     },
   );
