@@ -205,7 +205,7 @@ Each decision is bound to the proposal it names:
 
 So one challenge decides one outcome of one proposal once, and a challenge or an assertion for another action, outcome, digest, assignment or epoch decides nothing. That holds for a rejection too: a rejection answers one proposal as its terms stood when the phone asked.
 
-The daemon refuses with `stale` when the proposal, its terms, its assignment or your authority moved on since the challenge, `challenge-rejected` for a challenge that expired or was already used, `not-allowed` when the settings, the cap or your policy rule out the outcome or an emergency stop holds the action, `passkey-missing` for an approval from a phone with no passkey or with no signature, `not-found` for a revoked phone or a proposal that no longer waits on you, `clock-uncertain` for an approval while Stendar's clock is uncertain, where a rejection still decides, and `assertion-rejected` with the check that failed.
+The daemon refuses with `stale` when the proposal, its terms, its assignment or your authority moved on since the challenge, `challenge-rejected` for a challenge that expired or was already used, `not-allowed` when the settings, the cap or your policy rule out the outcome or an emergency stop is why the action never starts, `passkey-missing` for an approval from a phone with no passkey or with no signature, `not-found` for a revoked phone or a proposal that no longer waits on you, `clock-uncertain` for an approval while Stendar's clock is uncertain, where a rejection still decides, and `assertion-rejected` with the check that failed.
 
 A decision from the phone records the method `paired-device` in the audit log, with the phone's name, and with the credential ID of the passkey that confirmed it where one did.
 

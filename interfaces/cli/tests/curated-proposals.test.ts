@@ -268,6 +268,8 @@ const run = async (
 
 const readAction = actionReadContract.operationId;
 
+const ended = { kind: 'action_stale', actionId, version: 4, state: 'cancelled' };
+
 const stoppedAction = {
   kind: 'visible',
   action: { state: 'cancelled', terminalCause: 'emergency_stop' },
@@ -713,9 +715,15 @@ describe('curated proposals commands', () => {
     expect(world.calls).toHaveLength(2);
   });
 
-  it('decide reports the proposal as not in the pages it read, with the cursor to continue from, when every page carries another next cursor', async () => {
-    const world = decisionWorld((_cursor, listCall) =>
-      listCall > 40 ? listed([otherActionId], null) : listed([otherActionId], `cursor.${listCall}`),
+  it('decide reports the proposal as not in the pages it read, with the cursor to continue from, and names the stop that cancelled it, when every page carries another next cursor', async () => {
+    const world = decisionWorld(
+      (_cursor, listCall) =>
+        listCall > 40
+          ? listed([otherActionId], null)
+          : listed([otherActionId], `cursor.${listCall}`),
+      begun,
+      ended,
+      stoppedAction,
     );
 
     const result = await run(['proposals', 'decide', actionId, '--approve'], world.client);
@@ -724,7 +732,8 @@ describe('curated proposals commands', () => {
     expect(JSON.parse(result.stdout)).toEqual(
       failureEnvelope({ kind: 'not_in_first_pages', actionId, pages: 10, cursor: 'cursor.10' }),
     );
-    expect(world.calls).toHaveLength(10);
+    expect(world.calls).toHaveLength(11);
+    expect(result.stderr.endsWith(`${heldAction}\n`)).toBe(true);
     expect(world.proofs).toEqual([]);
   });
 
@@ -787,8 +796,6 @@ describe('curated proposals commands', () => {
     expect(JSON.parse(result.stdout)).toEqual(failureEnvelope(held));
     expect(result.stderr.endsWith(`${heldAction}\n`)).toBe(true);
   });
-
-  const ended = { kind: 'action_stale', actionId, version: 4, state: 'cancelled' };
 
   it.each([
     ['is no longer listed', [], begun, ended, { kind: 'unknown', actionId }],

@@ -1503,6 +1503,34 @@ describe('stopping from a paired phone', () => {
     expect(result.states).toEqual([{ state: 'cancelled', count: 1_000 }]);
   }, 60_000);
 
+  it('refuses a decision on an action that the stop cancelled as not allowed, the answer whose text names a stop', async () => {
+    const result = await withHarness(async (harness) => {
+      await harness.settings(approveUpTo('1000'));
+      await enrolPasskey(harness);
+      const action = await harness.propose('stopped');
+      const challenge = await openDecision(harness, { action, outcome: 'approve' });
+      await run(
+        harness.decisions.stopFromPhone({ channelId: harness.channelId, stopId: stopId() }),
+      );
+
+      return {
+        confirmed: await confirm(harness, { ...challenge }),
+        begun: await run(
+          harness.decisions.beginDecision({
+            channelId: harness.channelId,
+            actionId: action.record.id,
+            outcome: 'reject',
+          }),
+        ),
+        action: await actionOf(harness, action),
+      };
+    });
+
+    expect(result.confirmed).toEqual({ kind: 'not_allowed' });
+    expect(result.begun).toEqual({ kind: 'not_allowed' });
+    expect(result.action.record.state).toBe('cancelled');
+  });
+
   it('says that it stopped, without a number, when a phone stop is interrupted, and never starts what waited, also once a person resumes', async () => {
     const result = await withHarness(async (harness) => {
       const { resource, access, clock } = harness.financial;

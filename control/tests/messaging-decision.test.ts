@@ -1668,12 +1668,14 @@ describe('messaging channel decisions', () => {
   );
 
   it.each([
-    ['an Approve tap while the stop is in force', 'approve', false],
-    ['an Approve tap after the stop is lifted', 'approve', true],
-    ['a Reject tap', 'reject', false],
+    ['an Approve tap while the stop is in force', 'approve', false, false],
+    ['an Approve tap after the stop is lifted', 'approve', true, false],
+    ['a Reject tap', 'reject', false, false],
+    ['an Approve tap on a button that Stendar already retired', 'approve', false, true],
+    ['a Reject tap on a button that Stendar already retired', 'reject', true, true],
   ] as const)(
     'names the stop that cancelled the action to %s',
-    async (_tap, outcome, isResumed) => {
+    async (_tap, outcome, isResumed, isRetired) => {
       const result = await withHarness(async (harness) => {
         await enableApprovals(harness);
         const action = await harness.propose('stopped');
@@ -1682,6 +1684,7 @@ describe('messaging channel decisions', () => {
         const scope = selfScope('agent-1');
         await stop(harness.financial, stopInput(stoppingAgent, scope, 'self-stop-1'));
         if (isResumed) await resume(harness.financial, scope, 'lift');
+        if (isRetired) await run(harness.deliveries.deliveryWork());
         return {
           answered: await tap(harness, {
             reference: referenceOf(sentFor(delivered, action), outcome),

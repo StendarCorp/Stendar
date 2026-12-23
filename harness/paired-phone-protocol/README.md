@@ -69,19 +69,19 @@ Each phone request carries a `requestId` of 1 to 64 base64url characters, and th
 
 An `error` answer carries one of these codes:
 
-| Code                         | Meaning                                                                                                                     |
-| ---------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
-| `invalid-request`            | `parsePhoneRequest` could not read the request.                                                                             |
-| `unsupported-version`        | The request has another protocol version.                                                                                   |
-| `unsupported-request`        | The request has a type this module does not define.                                                                         |
-| `not-found`                  | The phone is revoked, the proposal no longer waits on this person, or Stendar refused the stop.                             |
-| `passkey-already-registered` | The phone already holds a passkey.                                                                                          |
-| `passkey-missing`            | An approval came from a phone with no passkey, or with no signature.                                                        |
-| `not-allowed`                | The decision settings or the cap rule out the outcome, an emergency stop covers the action, or policy denies it.            |
-| `stale`                      | The proposal, its terms, its assignment or the person's authority moved on, it no longer waits, or someone lifted the stop. |
-| `challenge-rejected`         | The challenge expired or was used, or the passkey or page origin changed since it was issued.                               |
-| `assertion-rejected`         | The passkey assertion failed a check.                                                                                       |
-| `clock-uncertain`            | An approval arrived while Stendar's clock is uncertain.                                                                     |
-| `unavailable`                | The relay is off, the daemon could not use its records or encode its answer, or it cannot confirm the stop it recorded.     |
+| Code                         | Meaning                                                                                                                       |
+| ---------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| `invalid-request`            | `parsePhoneRequest` could not read the request.                                                                               |
+| `unsupported-version`        | The request has another protocol version.                                                                                     |
+| `unsupported-request`        | The request has a type this module does not define.                                                                           |
+| `not-found`                  | The phone is revoked, the proposal no longer waits on this person, or Stendar refused the stop.                               |
+| `passkey-already-registered` | The phone already holds a passkey.                                                                                            |
+| `passkey-missing`            | An approval came from a phone with no passkey, or with no signature.                                                          |
+| `not-allowed`                | The decision settings or the cap rule out the outcome, policy denies it, or an emergency stop is why the action never starts. |
+| `stale`                      | The proposal, its terms, its assignment or the person's authority moved on, it no longer waits, or someone lifted the stop.   |
+| `challenge-rejected`         | The challenge expired or was used, or the passkey or page origin changed since it was issued.                                 |
+| `assertion-rejected`         | The passkey assertion failed a check.                                                                                         |
+| `clock-uncertain`            | An approval arrived while Stendar's clock is uncertain.                                                                       |
+| `unavailable`                | The relay is off, the daemon could not use its records or encode its answer, or it cannot confirm the stop it recorded.       |
 
 The daemon answers `unavailable` to every read while the relay is off, and to a list whose records it cannot read. It answers at most 60 requests in any minute on one phone's connection and closes the connection at the next one, so the phone reconnects with a new handshake. It answers at most 6 handshakes in any minute on one phone's mailbox and ignores another until the oldest of those six is a minute old.

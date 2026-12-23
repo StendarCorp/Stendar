@@ -13,6 +13,7 @@ import {
   setAgentCardApprovals,
   setCardApprovalCap,
 } from '@stendar/control/authority/approval-settings/assembly';
+import { recordStopEvent } from '@stendar/control/authority/emergency/assembly';
 import { commitEnrollmentGlobalRoute } from '@stendar/control/authority/assembly';
 import {
   ACTIONS_APPROVE_ON_CARD_SCOPE,
@@ -605,6 +606,34 @@ describe('approval cards in the agent app', () => {
       expect(await answer(harness, action, card, { answer: 'approve' })).toMatchObject({
         kind: 'not_asking',
       });
+    });
+  });
+
+  it('names the stop, not the cap, to an approval of an action that a stop holds', async () => {
+    await withCards(async (harness) => {
+      const action = await routedProposal(harness);
+      const card = await cardOf(harness, action);
+      await capAt(harness, '1');
+      await harness.financial.write((context) =>
+        recordStopEvent(context, {
+          access: harness.financial.access,
+          scope: selfScope(harness.agent.principalId),
+          actor: { principalKind: 'agent', principalId: harness.agent.principalId },
+          authority: { kind: 'derived_self_stop' },
+          idempotency: {
+            workspaceId: 'default',
+            operationContractDigest: 'f'.repeat(64),
+            idempotencyKey: 'self-stop-1',
+            callerRequestId: 'caller-self-stop-1',
+          },
+          recordedAt: iso(financialStart),
+        }),
+      );
+
+      expect(await answer(harness, action, card, { answer: 'approve' })).toMatchObject({
+        kind: 'emergency_stop',
+      });
+      expect(await storedState(harness, action)).toBe('awaiting_approval');
     });
   });
 

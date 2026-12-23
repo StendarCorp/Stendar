@@ -230,12 +230,6 @@ const answerOnContext = (
   ) {
     return { kind: 'stale', action };
   }
-  if (
-    request.answer === 'approve' &&
-    approveOffer(context, { dependencies, proposal, cap: limit.cap }) !== 'offered'
-  ) {
-    return { kind: 'above_cap', action };
-  }
   const outcome = request.answer === 'approve' ? 'approved_once' : 'rejected';
   const precondition = proposalDecisionPreconditions(context, {
     dependencies,
@@ -250,15 +244,21 @@ const answerOnContext = (
     },
     nowMilliseconds,
   });
+  if (precondition.kind === 'emergency_stop') return { kind: 'emergency_stop', action };
+  if (
+    request.answer === 'approve' &&
+    approveOffer(context, { dependencies, proposal, cap: limit.cap }) !== 'offered'
+  ) {
+    return { kind: 'above_cap', action };
+  }
   switch (precondition.kind) {
     case 'ready':
       break;
     case 'action_stale':
     case 'assignment_stale':
       return { kind: 'stale', action };
-    case 'emergency_stop':
     case 'policy_denied':
-      return { kind: precondition.kind, action };
+      return { kind: 'policy_denied', action };
   }
   const committed = commitProposalDecision(context, {
     dependencies,

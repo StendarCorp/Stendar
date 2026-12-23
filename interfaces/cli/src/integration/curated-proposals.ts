@@ -603,6 +603,7 @@ const decideProposal = (
         pages: CURSOR_PAGE_LIMIT,
         cursor: listed.cursor,
       });
+      yield* explainStop(runtime, connection, { kind: 'unknown', actionId });
       return 2;
     }
     const begun = yield* beginDecision(connection, actionId, listed.entry);

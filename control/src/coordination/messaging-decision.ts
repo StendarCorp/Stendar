@@ -164,6 +164,8 @@ export const decideMessagingTap = (
     now,
   });
   if (reference.state === 'consumed') return decidedNothing('already_decided');
+  const action = readActionRow(context, access, reference.actionId);
+  if (action?.record.terminalCause === 'emergency_stop') return decidedNothing('emergency_stop');
   if (
     reference.state === 'retired' ||
     reference.runtimeInstanceId !== input.runtimeInstanceId ||
@@ -173,7 +175,6 @@ export const decideMessagingTap = (
   }
   if (messagingChannelPaused(channel)) return decidedNothing('not_allowed');
   if (Date.parse(reference.expiresAt) <= nowMilliseconds) return decidedNothing('approval_expired');
-  const action = readActionRow(context, access, reference.actionId);
   if (action === null) return decidedNothing('action_stale');
   if (action.record.state !== 'awaiting_approval') {
     const decision = readProposalDecision(context, { access, actionId: reference.actionId });
@@ -181,7 +182,6 @@ export const decideMessagingTap = (
       return decidedNothing('already_decided');
     }
     const cause = action.record.terminalCause;
-    if (cause === 'emergency_stop') return decidedNothing('emergency_stop');
     return decidedNothing(
       cause === 'plan_expired' || cause === 'approval_expired'
         ? 'approval_expired'

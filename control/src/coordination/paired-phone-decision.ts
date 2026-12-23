@@ -25,6 +25,7 @@ import {
 } from '../authority/messaging/index.js';
 import {
   readActiveProposalAssignment,
+  readLatestProposalAssignment,
   type ProposalAssignmentRecord,
 } from '../authority/proposals/assembly.js';
 import { DecisionMaterialSchema } from '../authority/proposals/index.js';
@@ -242,6 +243,13 @@ export const makePairedPhoneDecisionPrograms = (
       });
     }
     const action = readActionRow(context, access, input.actionId);
+    if (
+      action?.record.terminalCause === 'emergency_stop' &&
+      readLatestProposalAssignment(context, { access, actionId: input.actionId })
+        ?.assignedHumanId === input.phone.humanId
+    ) {
+      return refusal('not_allowed');
+    }
     const assignment = readActiveProposalAssignment(context, { access, actionId: input.actionId });
     if (
       action === null ||
