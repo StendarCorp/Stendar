@@ -556,23 +556,20 @@ const accountAnswer = async (host: SystemHost): Promise<ServiceAnswers['account'
     : { kind: 'account-processes', processes: processes.pids };
 };
 
-const unitAnswer = (state: ServiceState): ServiceAnswers['unit'] => {
-  switch (state) {
-    case 'inactive':
-    case 'failed':
+const unitAnswer = (unit: UnitRun): ServiceAnswers['unit'] => {
+  switch (unit.kind) {
+    case 'runs':
+      return { kind: 'service-runs', state: unit.service };
+    case 'does-not-run':
       return { kind: 'no' };
-    case 'active':
-      return { kind: 'service-runs', state };
-    case 'activating':
-    case 'deactivating':
     case 'unknown':
-      return { kind: 'service-unsettled', state };
+      return unit.inTheWay;
   }
 };
 
 const servicePresence = async (host: SystemHost): Promise<ServicePresence> => {
   const account = await accountAnswer(host);
-  return NoDaemon.onService({ unit: unitAnswer(await systemServiceState(host)), account });
+  return NoDaemon.onService({ unit: unitAnswer(await systemUnitRun(host)), account });
 };
 
 const stopServiceAccountDaemon = `List the processes of the ${SYSTEM_INSTALLATION.serviceAccount} account with pgrep -a -u ${SYSTEM_INSTALLATION.serviceAccount}, and stop any stendar daemon among them with sudo kill and its process ID`;
@@ -731,14 +728,21 @@ const reportedServiceStates = [
 
 type ServiceState = (typeof reportedServiceStates)[number] | 'unknown';
 
-export type SystemServiceRun =
+interface UnknownRun<InTheWay> {
+  readonly kind: 'unknown';
+  readonly reported: ServiceState;
+  readonly inTheWay: InTheWay;
+}
+
+type SettledRun =
   | { readonly kind: 'runs'; readonly service: 'active' }
-  | { readonly kind: 'does-not-run'; readonly service: 'inactive' | 'failed' }
-  | {
-      readonly kind: 'unknown';
-      readonly reported: ServiceState;
-      readonly inTheWay: OccupiedService;
-    };
+  | { readonly kind: 'does-not-run'; readonly service: 'inactive' | 'failed' };
+
+type UnitRun =
+  | SettledRun
+  | UnknownRun<Extract<OccupiedService, { readonly kind: 'service-unsettled' }>>;
+
+export type SystemServiceRun = SettledRun | UnknownRun<OccupiedService>;
 
 const reportedServiceState = (state: string): ServiceState =>
   reportedServiceStates.find((reported) => reported === state) ?? 'unknown';
@@ -749,7 +753,7 @@ const systemServiceState = async (host: SystemHost): Promise<ServiceState> => {
   return state === 'unknown' && !host.systemdRuns() ? 'inactive' : state;
 };
 
-const unitRunOf = (state: ServiceState): SystemServiceRun => {
+const unitRunOf = (state: ServiceState): UnitRun => {
   switch (state) {
     case 'active':
       return { kind: 'runs', service: state };
@@ -767,7 +771,7 @@ const unitRunOf = (state: ServiceState): SystemServiceRun => {
   }
 };
 
-const systemUnitRun = async (host: SystemHost): Promise<SystemServiceRun> =>
+const systemUnitRun = async (host: SystemHost): Promise<UnitRun> =>
   unitRunOf(await systemServiceState(host));
 
 export const systemServiceRun = async (host: SystemHost): Promise<SystemServiceRun> => {
@@ -983,7 +987,7 @@ const startSystemService = async (
   }
 };
 
-const stopSystemService = async (host: SystemHost): Promise<SystemServiceRun> => {
+const stopSystemService = async (host: SystemHost): Promise<UnitRun> => {
   await host.run('systemctl', ['stop', SYSTEM_INSTALLATION.unitName]);
   return systemUnitRun(host);
 };

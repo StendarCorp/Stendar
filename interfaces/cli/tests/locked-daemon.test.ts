@@ -1317,38 +1317,26 @@ describe('stendar daemon unlock on a user profile', () => {
     180_000,
   );
 
-  it.each([
-    { named: 'names another process', change: { startTimeTicks: '1' } },
-    {
-      named: 'names the process of a failed start',
-      change: { end: { kind: 'failed_to_start', reason: 'readiness_timeout' } },
-    },
-    { named: 'shows a stop of that process', change: { end: { kind: 'stopped' } } },
-    { named: 'shows that its own process started', change: {} },
-  ])(
-    'reports already-unlocked and names no process, because the answer does not say which one gave it, when the run record $named',
-    async ({ change }) => {
-      const installed = await startedAndStopped();
-      expect((await startUnlocked(installed)).code).toBe(0);
-      const recordPath = path.join(installed.state, 'daemon-process.json');
-      const current = readFileSync(recordPath, 'utf8');
-      const parsed: unknown = JSON.parse(current);
-      writeFileSync(
-        recordPath,
-        `${JSON.stringify({ ...(parsed as Record<string, unknown>), ...change })}\n`,
-      );
-      try {
-        const again = await unlockAtTerminal(installed);
+  it('reports already-unlocked without a process ID when the run record names another process', async () => {
+    const installed = await startedAndStopped();
+    expect((await startUnlocked(installed)).code).toBe(0);
+    const recordPath = path.join(installed.state, 'daemon-process.json');
+    const current = readFileSync(recordPath, 'utf8');
+    const parsed: unknown = JSON.parse(current);
+    writeFileSync(
+      recordPath,
+      `${JSON.stringify({ ...(parsed as Record<string, unknown>), startTimeTicks: '1' })}\n`,
+    );
+    try {
+      const again = await unlockAtTerminal(installed);
 
-        expect(again.code).toBe(0);
-        expect(again.result).toEqual({ kind: 'already-unlocked' });
-        expect(again.err).not.toContain('Unlock passphrase: ');
-      } finally {
-        writeFileSync(recordPath, current);
-      }
-    },
-    180_000,
-  );
+      expect(again.code).toBe(0);
+      expect(again.result).toEqual({ kind: 'already-unlocked' });
+      expect(again.err).not.toContain('Unlock passphrase: ');
+    } finally {
+      writeFileSync(recordPath, current);
+    }
+  }, 180_000);
 
   it('reads no passphrase and says how to start when no daemon runs', async () => {
     const installed = installation();

@@ -233,7 +233,7 @@
               },
               {
                 "group": ["@stendar/client-protocol", "@stendar/client-protocol/installation"],
-                "importNames": ["HeldDaemonLock", "observeListenerAt", "nothingAcceptsAt"],
+                "importNames": ["HeldDaemonLock", "observeListenerAt"],
                 "message": "Find out whether a daemon runs with NoDaemon from interfaces/cli/src/integration/daemon-presence.ts. Its value is the held daemon lock, so no daemon can start while a command keeps it."
               },
               {

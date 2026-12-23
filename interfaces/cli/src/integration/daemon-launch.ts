@@ -27,7 +27,6 @@ import {
   type DaemonRunHost,
   type DaemonRunRecord,
   type LaunchedDaemonRunRecord,
-  type DaemonLockObservation,
   type DaemonRunReport,
   type DaemonEndpointObservation,
   type DaemonRunState,
@@ -998,7 +997,6 @@ export const observeDaemonEndpoint = (
   );
 
 export interface RecordedDaemonRun {
-  readonly lock: DaemonLockObservation;
   readonly endpoint: DaemonEndpointObservation;
   readonly record: ReadDaemonRunRecord;
   readonly report: DaemonRunReport;
@@ -1012,17 +1010,16 @@ export const checkRecordedDaemon = async <
   observe: (layout: Layout) => Promise<DaemonEndpointObservation> = observeDaemonEndpoint,
 ): Promise<RecordedDaemonRun> => {
   const endpoint = await observe(layout);
-  const lock = observeDaemonLock(layout.stateDirectory);
   const record = readDaemonRunRecord(layout.stateDirectory);
   const report = reportDaemonRun({
     record,
-    lock,
+    lock: observeDaemonLock(layout.stateDirectory),
     socketPath: layout.socketPath,
     endpoint,
     host,
     runtimeLocked: () => ownRuntimeLockMarker(runtimeLockMarkerPath(layout.socketPath)),
   });
-  return { endpoint, lock, record, report };
+  return { endpoint, record, report };
 };
 
 export const reportRecordedDaemonRun = async (input: {

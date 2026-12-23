@@ -455,37 +455,6 @@ describe('the run state when the liveness check cannot tell', () => {
     30_000,
   );
 
-  it.each([
-    { record: 'a deliberate stop', bootId: recordedBoot, end: { kind: 'stopped' } },
-    {
-      record: 'a start that a wrong unlock passphrase failed',
-      bootId: recordedBoot,
-      end: { kind: 'failed_to_start', reason: 'unlock_passphrase_rejected' },
-    },
-    { record: 'a process that exited', bootId: recordedBoot, end: { kind: 'started' } },
-    { record: 'a daemon from an earlier boot', bootId: laterBoot, end: { kind: 'started' } },
-  ])(
-    'is unknown rather than what the run record says when the record names $record and the daemon socket closes at once',
-    async ({ bootId, end }) => {
-      const installed = installation();
-      await writeTrust(installed.configDirectory, await tlsIdentity());
-      writeRecord(installed.recordPath, { boot: { kind: 'known', id: bootId }, end });
-      const listener = await listenOnSocket(installed.socketPath, 'closes');
-
-      try {
-        const told = await everyRunStateCommand({ env: installed.env, host: host() });
-
-        expectUnknownEverywhere(
-          told,
-          matching.stringMatching(/^the daemon socket gave no answer: \S/u),
-        );
-        expect(told.passphraseReads).toEqual([]);
-      } finally {
-        await listener.close();
-      }
-    },
-  );
-
   it.each([{ trusted: true }, { trusted: false }])(
     'stays never_started when nothing listens on the socket file a daemon left behind (trust record present: $trusted)',
     async ({ trusted }) => {

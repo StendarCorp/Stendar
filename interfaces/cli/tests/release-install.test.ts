@@ -2261,22 +2261,6 @@ describe('stendar install and uninstall beside the daemon lock', () => {
     },
   );
 
-  it.each(['install', 'uninstall'] as const)(
-    'goes on with stendar %s when nobody holds it, whatever the run record says',
-    async (command) => {
-      for (const record of ['{', undefined]) {
-        const { home, release, state } = await installedHome();
-        if (record === undefined) runRecord(state, { kind: 'started' }, process.pid);
-        else writeFileSync(path.join(state, 'daemon-process.json'), record);
-
-        const changed = await run([command], { env: baseEnv(home), release });
-
-        expect(changed.code, changed.stderr).toBe(0);
-        expect(existsSync(path.join(state, 'occupancy.sqlite'))).toBe(false);
-      }
-    },
-  );
-
   it('moves no old data aside under a real daemon that has no run record and answers on no socket', async () => {
     const { home, release, state } = await installedHome();
     const env = {

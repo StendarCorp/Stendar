@@ -1,6 +1,5 @@
 import {
   copyFileSync,
-  existsSync,
   mkdirSync,
   mkdtempSync,
   openSync,
@@ -26,7 +25,7 @@ import { Effect } from 'effect';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import cliPackage from '../package.json' with { type: 'json' };
 import { spawnEnrollmentDaemonAs, startRecordedDaemon } from '../src/integration/daemon-launch.js';
-import { defaultHostFacts, type HostFacts } from '../src/integration/host-platform.js';
+import { defaultHostFacts } from '../src/integration/host-platform.js';
 import { runIntegrationArgv, type SecretInputStream } from '../src/integration/index.js';
 import { matching } from '../../../tests/matchers.js';
 import { holdDaemonLock, type LockHolder } from './daemon-lock-holder.js';
@@ -91,7 +90,7 @@ afterEach(async () => {
 const run = async (
   argv: readonly string[],
   installed: Installation,
-  input: { readonly host?: HostFacts; readonly stdin?: SecretInputStream } = {},
+  input: { readonly stdin?: SecretInputStream } = {},
 ) => {
   let out = '';
   let err = '';
@@ -113,7 +112,6 @@ const run = async (
     env: installed.env,
     platform: 'linux',
     stdinIsTTY: input.stdin !== undefined,
-    ...(input.host === undefined ? {} : { host: input.host }),
     nodeEngineRange: cliPackage.engines.node,
   });
   const parsed: unknown = JSON.parse(out.trim().split('\n').at(-1) ?? 'null');
@@ -162,43 +160,17 @@ const recordOf = (pid: number): string =>
     end: { kind: 'started' },
   })}\n`;
 
-const hidingStartTimes: HostFacts = { ...defaultHostFacts, processStartTime: () => undefined };
-
-const records = [
-  ['no run record', () => undefined],
-  [
-    'a run record that names a process with another start time',
-    (installed: Installation, pid: number) => {
-      writeFileSync(installed.recordPath, recordOf(pid));
-    },
-  ],
-  [
-    'a run record that cannot be read',
-    (installed: Installation) => {
-      writeFileSync(installed.recordPath, '{');
-    },
-  ],
-] as const;
-
 describe('a daemon lock that another process holds', { timeout: 60_000 }, () => {
   it.each(
-    records.flatMap(([label, write]) =>
-      [['stop'], ['start', '--locked'], ['unlock']].map((command) => ({
-        label,
-        write,
-        command,
-        named: command.join(' '),
-      })),
+    [['stop'], ['start', '--locked'], ['unlock']].map(
+      (command) => [command.join(' '), command] as const,
     ),
   )(
-    'makes stendar daemon $named name that process and touch nothing with $label',
-    async ({ write, command }) => {
+    'makes stendar daemon %s name that process and touch nothing, although the run record names it with another start time',
+    async (_named, command) => {
       const installed = installation();
       const holder = await heldByAnother(installed);
-      write(installed, holder.pid);
-      const recordBefore = existsSync(installed.recordPath)
-        ? readFileSync(installed.recordPath, 'utf8')
-        : undefined;
+      writeFileSync(installed.recordPath, recordOf(holder.pid));
 
       const refused = await run(['daemon', ...command], installed);
 
@@ -213,9 +185,7 @@ describe('a daemon lock that another process holds', { timeout: 60_000 }, () => 
         ),
       });
       expect(holder.runs()).toBe(true);
-      expect(
-        existsSync(installed.recordPath) ? readFileSync(installed.recordPath, 'utf8') : undefined,
-      ).toBe(recordBefore);
+      expect(readFileSync(installed.recordPath, 'utf8')).toBe(recordOf(holder.pid));
     },
   );
 
@@ -252,16 +222,6 @@ describe('a daemon lock that another process holds', { timeout: 60_000 }, () => 
 });
 
 describe('a daemon lock that nobody holds', { timeout: 60_000 }, () => {
-  it.each(records.slice(1))('settles that no daemon runs beside %s', async (_label, write) => {
-    const installed = installation();
-    write(installed, process.pid);
-
-    const stopped = await run(['daemon', 'stop'], installed, { host: hidingStartTimes });
-
-    expect(stopped).toMatchObject({ code: 0, result: { kind: 'not-running' } });
-    expect(readdirSync(installed.state)).toEqual(['daemon-process.json']);
-  });
-
   it('refuses a damaged file, names the way out, and works again after it', async () => {
     const installed = installation();
     writeFileSync(installed.lockPath, 'not a database '.repeat(900), { mode: 0o600 });

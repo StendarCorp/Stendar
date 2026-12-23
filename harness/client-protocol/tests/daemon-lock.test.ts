@@ -314,6 +314,30 @@ describe('the daemon lock while another process acts between two steps', () => {
     expect(seen.filter(([, kind]) => kind !== 'held')).toEqual([]);
   });
 
+  it('is let go without losing the file of a daemon that starts meanwhile, also when the command made the file', async () => {
+    const released = await atEveryStep(async (state, step) => {
+      const lock = taken(state);
+      const file = daemonLockPath(state);
+      let daemon: DatabaseSync | undefined;
+      const { step: reached } = await interruptedBefore({
+        step,
+        sources: steps,
+        interrupt: () => {
+          daemon = lockedElsewhere(file);
+        },
+        work: () => {
+          lock.release();
+        },
+      });
+      const found = observeDaemonLock(state).kind;
+      daemon?.close();
+      return { step: reached, found: [daemon === undefined ? 'free' : 'held', found] };
+    });
+
+    expect(released.map(([step]) => step?.split(' ')[1])).toEqual(['statSync', 'rmSync', 'close']);
+    expect(released.filter(([, [expected, found]]) => expected !== found)).toEqual([]);
+  });
+
   it('is not taken while its file is replaced each time, and says so', async () => {
     const state = stateDirectory();
     const file = daemonLockPath(state);

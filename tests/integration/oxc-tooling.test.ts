@@ -1087,7 +1087,6 @@ describe('integration: whether a daemon runs, through root lint', () => {
 
     expect(everywhere.filter((name) => !there.includes(name)).toSorted()).toEqual([
       'HeldDaemonLock',
-      'nothingAcceptsAt',
       'observeListenerAt',
       'signalProcess',
       'signalProcessGroup',

@@ -463,9 +463,6 @@ export const observeListenerAt = (
     });
   });
 
-export const nothingAcceptsAt = async (socketPath: string, signal: AbortSignal): Promise<boolean> =>
-  (await observeListenerAt(socketPath, signal)).kind === 'absent';
-
 const transportFailure = (
   phase: ExchangePhase,
   cause: unknown,

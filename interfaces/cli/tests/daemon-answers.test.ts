@@ -13,10 +13,13 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { Readable, Writable } from 'node:stream';
 import { resolveRunningInstallationLayout } from '@stendar/client-protocol/installation';
+import { Effect } from 'effect';
 import { afterEach, describe, expect, it } from 'vitest';
 import cliPackage from '../package.json' with { type: 'json' };
-import { defaultHostFacts } from '../src/integration/host-platform.js';
+import { prepareDaemonAdmission } from '../src/integration/daemon-launch.js';
+import { defaultHostFacts, type HostFacts } from '../src/integration/host-platform.js';
 import { runIntegrationArgv, type SecretInputStream } from '../src/integration/index.js';
+import { refusedWithoutAPrompt } from './settled-refusals.js';
 import { releaseSourceAt, unpackedReleaseTree } from './unpacked-release.js';
 
 const roots: string[] = [];
@@ -65,7 +68,11 @@ type UserInstallation = ReturnType<typeof userInstallation>;
 
 const version = '0.1.0-beta.1';
 
-const run = async (argv: readonly string[], installed: UserInstallation) => {
+const run = async (
+  argv: readonly string[],
+  installed: UserInstallation,
+  host: HostFacts = defaultHostFacts,
+) => {
   let out = '';
   let err = '';
   const sink = (append: (chunk: string) => void) =>
@@ -86,7 +93,7 @@ const run = async (argv: readonly string[], installed: UserInstallation) => {
     env: installed.env,
     platform: 'linux',
     stdinIsTTY: false,
-    host: defaultHostFacts,
+    host,
     nodeEngineRange: cliPackage.engines.node,
     release: releaseSourceAt({
       root: unpackedReleaseTree({ root: path.join(installed.root, 'unpacked'), version }),
@@ -94,6 +101,19 @@ const run = async (argv: readonly string[], installed: UserInstallation) => {
     }),
   });
   return { code, out, err };
+};
+
+const setupDaemonStep = async (installed: UserInstallation, host: HostFacts) => {
+  const prepared = await Effect.runPromise(
+    prepareDaemonAdmission({
+      platform: 'linux',
+      env: installed.env,
+      host,
+      readUnlockPassphrase: Effect.succeed(refusedWithoutAPrompt('setup asked for it')),
+      publicKey: new Uint8Array(32),
+    }),
+  );
+  return prepared.admission.kind;
 };
 
 const locks = {
@@ -120,8 +140,24 @@ const sockets = {
   },
 };
 
+const namesThisProcess = ({ record }: UserInstallation) => {
+  writeFileSync(
+    record,
+    JSON.stringify({
+      version: 'daemon-process.v1',
+      boot: defaultHostFacts.bootIdentity(),
+      pid: process.pid,
+      startTimeTicks: '1',
+      startedAt: '2026-11-15T06:00:00.000Z',
+      end: { kind: 'started' },
+    }),
+  );
+};
+
 const records = {
   absent: () => undefined,
+  'names a process with another start time': namesThisProcess,
+  'names a process that the process table hides': namesThisProcess,
   'cannot be read': ({ record }: UserInstallation) => {
     writeFileSync(record, '{');
   },
@@ -137,7 +173,7 @@ const combinations = keysOf(locks).flatMap((lock) =>
 const startAdvice = /stendar (?:daemon start|setup)/u;
 
 describe('every combination of what Stendar can learn about a user installation', () => {
-  const changed: string[] = [];
+  const changed = new Set<string>();
 
   it.each(combinations)(
     'lock $lock, socket $socket, run record $record',
@@ -147,21 +183,27 @@ describe('every combination of what Stendar can learn about a user installation'
       await sockets[socket](installed);
       locks[lock](installed);
       const clear = lock === 'free' && socket === 'absent';
+      const host =
+        record === 'names a process that the process table hides'
+          ? { ...defaultHostFacts, processStartTime: () => undefined }
+          : defaultHostFacts;
 
-      const status = await run(['daemon', 'status'], installed);
-      const stop = await run(['daemon', 'stop'], installed);
-      const unlock = await run(['daemon', 'unlock'], installed);
-      const start = await run(['daemon', 'start', '--locked'], installed);
-      const install = await run(['install'], installed);
+      const status = await run(['daemon', 'status'], installed, host);
+      const stop = await run(['daemon', 'stop'], installed, host);
+      const unlock = await run(['daemon', 'unlock'], installed, host);
+      const start = await run(['daemon', 'start', '--locked'], installed, host);
+      const setup = await setupDaemonStep(installed, host);
+      const install = await run(['install'], installed, host);
       mkdirSync(path.dirname(installed.current), { recursive: true });
       if (!clear) symlinkSync('releases/other', installed.current);
-      const uninstall = await run(['uninstall'], installed);
+      const uninstall = await run(['uninstall'], installed, host);
 
       expect(status.out.includes('"runState":"unknown"')).toBe(!clear);
       expect([stop.code, unlock.code]).toEqual(clear ? [0, 2] : [3, 3]);
       expect(stop.out.includes('"not-running"')).toBe(clear);
       expect(startAdvice.test(unlock.err)).toBe(clear);
       expect(start.code).toBe(clear ? 2 : 3);
+      expect(setup).toBe(clear ? 'unlock-refused' : 'unavailable');
       expect([install.code, uninstall.code]).toEqual(clear ? [0, 0] : [2, 2]);
       expect(existsSync(installed.current)).toBe(false);
       if (clear) return;
@@ -169,7 +211,7 @@ describe('every combination of what Stendar can learn about a user installation'
       const told = [status, stop, unlock, install, uninstall].map(({ err }) => err).join('');
       expect(told).not.toMatch(startAdvice);
       expect(told + start.err).not.toMatch(/nothing runs|not running/iu);
-      const readable = record === 'absent';
+      const readable = record !== 'cannot be read';
       const mainWentOn = {
         install: readable && socket !== 'answers',
         uninstall: readable && socket !== 'answers',
@@ -177,7 +219,7 @@ describe('every combination of what Stendar can learn about a user installation'
         stop: readable,
       };
       for (const command of keysOf(mainWentOn)) {
-        if (mainWentOn[command]) changed.push(`${command}: lock ${lock}, socket ${socket}`);
+        if (mainWentOn[command]) changed.add(`${command}: lock ${lock}, socket ${socket}`);
       }
     },
   );
@@ -187,7 +229,7 @@ describe('every combination of what Stendar can learn about a user installation'
       keysOf(locks)
         .filter((lock) => lock !== 'free' || socket !== 'absent')
         .flatMap((lock) => commands.map((command) => `${command}: lock ${lock}, socket ${socket}`));
-    expect(changed.toSorted()).toEqual(
+    expect([...changed].toSorted()).toEqual(
       [
         ...changedWithSocket('absent', ['install', 'uninstall', 'start', 'stop']),
         ...changedWithSocket('cannot be told', ['install', 'uninstall', 'start', 'stop']),

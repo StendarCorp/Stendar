@@ -7,7 +7,6 @@ import { requireLane } from '../../tests/applicability.js';
 import { matching } from '../../tests/matchers.js';
 import {
   childExit,
-  processMayRun,
   processRunning,
   processStat,
   readProcessEntry,
@@ -103,34 +102,6 @@ describe('processRunning', () => {
       parentPid: process.pid,
     });
     expect(processRunning(pid)).toBe(true);
-  });
-});
-
-describe('processMayRun', () => {
-  it('sees a running process and no longer sees it once it exited and was reaped', async () => {
-    const child = start('echo $$; exec sleep 30');
-    const pid = await printedPid(child);
-
-    expect(processMayRun(pid)).toBe(true);
-    await stopChild(child, { signal: 'SIGKILL' });
-    expect(processMayRun(pid)).toBe(false);
-  });
-
-  it('counts a zombie as gone although it still answers signal 0', async (context) => {
-    requireLane(context, { lane: 'ubuntu-latest', condition: procfs, reason: procfsReason });
-    const zombie = await printedPid(
-      start(`sh -c '${whileParentIsShell}' & echo $!; exec sleep 30`),
-    );
-    await vi.waitFor(() => {
-      expect(processStat(zombie)?.state).toBe('Z');
-    });
-
-    expect(processMayRun(zombie)).toBe(false);
-  });
-
-  it('never names a process ID that cannot belong to a process', () => {
-    expect(processMayRun(0)).toBe(false);
-    expect(processMayRun(-1)).toBe(false);
   });
 });
 

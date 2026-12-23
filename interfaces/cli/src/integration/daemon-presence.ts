@@ -44,7 +44,9 @@ export type OccupiedInstallation =
   | { readonly kind: 'runs'; readonly run: LaunchedDaemonRunRecord }
   | InstallationInTheWay;
 
-type UnitInTheWay = { readonly kind: 'service-runs' | 'service-unsettled'; readonly state: string };
+type UnitInTheWay =
+  | { readonly kind: 'service-runs'; readonly state: string }
+  | { readonly kind: 'service-unsettled'; readonly state: string };
 
 type AccountInTheWay =
   | { readonly kind: 'account-processes'; readonly processes: readonly number[] }
@@ -75,11 +77,6 @@ declare const nothingRuns: unique symbol;
 export interface NothingRuns {
   readonly [nothingRuns]: true;
 }
-
-const vouchedFor = new WeakSet<object>();
-
-const isVouchedFor = <T extends object>(value: T): value is T & NothingRuns =>
-  vouchedFor.has(value);
 
 export class NoDaemon {
   readonly #lock: HeldDaemonLock | undefined;
@@ -135,9 +132,12 @@ export class NoDaemon {
 
   vouch<T extends object>(value: T): T & NothingRuns {
     this.requireHeld();
-    vouchedFor.add(value);
-    if (!isVouchedFor(value)) throw new TypeError('the result that no daemon runs was not kept');
+    if (!this.#covers(value)) throw new TypeError('the proof that no daemon runs was released');
     return value;
+  }
+
+  #covers<T extends object>(_value: T): _value is T & NothingRuns {
+    return !this.#released;
   }
 
   release(): void {

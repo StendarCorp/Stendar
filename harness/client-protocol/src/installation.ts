@@ -50,7 +50,7 @@ import {
   CLIENT_PROTOCOL_MAJOR,
   createClientProtocolClient,
   createPinnedLocalIpcClientProtocolTransport,
-  nothingAcceptsAt,
+  observeListenerAt,
   type ClientProtocolClient,
   type ClientProtocolCredential,
 } from './index.js';
@@ -265,7 +265,7 @@ export const nothingAcceptsAtUserSocket = async (input: {
   readonly systemSocketPath?: string;
 }): Promise<boolean> =>
   input.socketPath !== (input.systemSocketPath ?? SYSTEM_INSTALLATION.socketPath) &&
-  (await nothingAcceptsAt(input.socketPath, input.signal));
+  (await observeListenerAt(input.socketPath, input.signal)).kind === 'absent';
 
 export const daemonRunRecordFileName = 'daemon-process.json';
 export const daemonRunRecordByteLimit = 4096;
