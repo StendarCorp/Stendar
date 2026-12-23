@@ -72,6 +72,8 @@ function confirmed<Evidence>(read: () => Evidence): Evidence {
   }
 }
 
+const mergedMeanwhile =
+  'The PR merged during the review policy checks. Its coverage cannot be judged';
 const again = 'could not be confirmed again during the review policy checks';
 
 export type JudgedState = {
@@ -88,8 +90,7 @@ export function confirmJudged(
   authorization: EmergencyAuthorization | undefined,
   now: EvidenceTime,
 ) {
-  if (current.merged)
-    throw new Error('The PR merged during the review policy checks. Its coverage cannot be judged');
+  if (current.merged) throw new Error(mergedMeanwhile);
   if (current.head !== judged.head)
     throw new JudgmentStop(
       'mismatch',
@@ -223,13 +224,16 @@ function evaluate(
   };
 }
 
-function requireQueuedOn(cwd: string, main: string | undefined, base: string) {
-  if (main === undefined || !gitSucceeds(cwd, 'merge-base', '--is-ancestor', main, base))
-    throw new JudgmentStop(
-      'changed',
-      `Main is at ${String(main)}, which queue base ${base} does not build on. The queue was rebuilt, so this candidate can no longer land`,
-    );
-  return main;
+function queuedOn(cwd: string, { merged, main }: LiveComparison, { base, head }: Candidate) {
+  if (merged) throw new Error(mergedMeanwhile);
+  const contains = (newer: string, older: string) =>
+    gitSucceeds(cwd, 'merge-base', '--is-ancestor', older, newer);
+  if (contains(base, main)) return main;
+  if (contains(main, head)) return base;
+  throw new JudgmentStop(
+    'changed',
+    `Main is at ${main}, which queue base ${base} does not build on. The queue was rebuilt or has moved on, so this queue commit can no longer land`,
+  );
 }
 
 export const notAdmitted = (reasons: readonly Refusal[]) =>
@@ -265,7 +269,7 @@ export async function judgeCoverage(
   const judged = first.evidence;
   const { decision, actor, authorization } = judged;
   if (authorization) requireUnexpired(authorization, first.at);
-  const queued = candidate && { ...candidate, main: requireQueuedOn(cwd, live.main, base) };
+  const queued = candidate && { ...candidate, main: queuedOn(cwd, live, candidate) };
   const { count, needsFixProof } = classified(() => checkPlans(repo, decision, queued));
   if (decision.verdict === 'primary-ready' && count === 2)
     throw new DecisionRefusal('second-review', 'The second reviewer is still required');
@@ -276,7 +280,7 @@ export async function judgeCoverage(
     throw new JudgmentStop('unconfirmed', notAdmitted(result.reasons));
   const last = readEvidence(() => {
     const now = confirmed(() => readLiveComparison(repo, pullRequest));
-    if (candidate && !now.merged) requireQueuedOn(cwd, now.main, base);
+    if (candidate) queuedOn(cwd, now, candidate);
     const record = confirmed(() => observedRecord(repo, pullRequest, openedAt));
     const listed = authorization
       ? confirmed(() => {

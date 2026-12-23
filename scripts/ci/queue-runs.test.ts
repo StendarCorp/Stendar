@@ -48,6 +48,11 @@ describe('the CI run of a merge group', () => {
       [[run, { ...other, id: 5 }], 2, 'lists one of its runs twice'],
       [[{ ...run, status: 'done' }], 1, 'a state it cannot confirm (done, null)'],
       [[{ ...run, status: 'completed' }], 1, 'a state it cannot confirm (completed, null)'],
+      [
+        [{ ...run, conclusion: undefined }],
+        1,
+        'a state it cannot confirm (in_progress, undefined)',
+      ],
       [[run, other], 2, 'More than one CI run'],
     ] as const)
       expect(() => listed(total, ...rows)).toThrow(fact);
@@ -68,7 +73,7 @@ describe('the CI run of a merge group', () => {
     const incomplete = () => {
       throw new UnavailableEvidence('The list is incomplete');
     };
-    await expect(wait(incomplete)).rejects.toThrow('The list is incomplete');
+    await expect(wait(incomplete)).rejects.toThrow('nothing. The list is incomplete');
     const settled = vi.fn(() => 'complete').mockImplementationOnce(incomplete);
     await expect(wait(settled)).resolves.toBe('complete');
     const refusal = vi.fn(() => {

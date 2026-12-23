@@ -104,9 +104,10 @@ function checkComparison(
     );
 
   const reviewedDelta = { base: reviewed.mergeBase, head: prior.head };
-  const paths = landed.size
-    ? reviewDiff(repo, reviewedDelta, '--name-only').toString('utf8').split('\0').filter(Boolean)
-    : [];
+  const paths =
+    landed.size || reviewedTogether
+      ? reviewDiff(repo, reviewedDelta, '--name-only').toString('utf8').split('\0').filter(Boolean)
+      : [];
   if (paths.some((path) => landed.has(path)))
     throw new ReviewRequired('The net target change overlaps the reviewed paths');
   if (reviewedTogether) {

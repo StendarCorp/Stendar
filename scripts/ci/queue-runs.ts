@@ -7,15 +7,15 @@ export async function waitFor<Evidence>(
   { until, pause = 10_000, missing }: { until: number; pause?: number; missing: string },
 ): Promise<Evidence> {
   for (;;) {
-    let gap = new UnavailableEvidence(missing);
+    let gap = missing;
     try {
       const evidence = read();
       if (evidence !== undefined) return evidence;
     } catch (error) {
       if (!(error instanceof UnavailableEvidence)) throw error;
-      gap = error;
+      gap = `${missing}. ${error.message}`;
     }
-    if (Date.now() + pause > until) throw gap;
+    if (Date.now() + pause > until) throw new UnavailableEvidence(gap);
     await sleep(pause);
   }
 }

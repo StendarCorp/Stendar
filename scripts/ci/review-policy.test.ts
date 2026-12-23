@@ -148,7 +148,7 @@ describe('protected review policy judge', { timeout: 120_000 }, () => {
       GITHUB_WORKFLOW_SHA: proposed,
       REVIEW_POLICY_SHA: fixture.base,
     });
-    expect(refused(opened)).toContain('A proposed definition cannot judge its own change');
+    expect(refused(opened)).toContain('A definition proposed by this change');
   });
 
   it('binds coverage to the evidence it judged', () => {
@@ -787,12 +787,41 @@ describe('protected review policy judge', { timeout: 120_000 }, () => {
       (fixture) => fixture.later('commits/main', { sha: fixture.reviewed }),
       'The queue was rebuilt',
     ],
+    [
+      'the queue turns out to be rebuilt already',
+      (fixture) => fixture.api('commits/main', { sha: fixture.reviewed }),
+      'The queue was rebuilt',
+    ],
+    [
+      'it turns out to be merged already',
+      (fixture) => fixture.pullRequestAt(fixture.head, { merged: true }),
+      'The PR merged during the review policy checks',
+    ],
+    [
+      'it merges',
+      (fixture) => {
+        const open = response(fixture, 'pulls/7') as Record<string, unknown>;
+        fixture.later('pulls/7', open, { ...open, merged: true });
+      },
+      'The PR merged during the review policy checks',
+    ],
   ])('refuses a pull request behind another when, while it is judged, %s', (_c, change, why) => {
     const fixture = reviewPolicyFixture();
     const group = fixture.queue({ ahead: true });
     fixture.decide('primary-ready', fixture.head, 3, group.tree);
     change(fixture);
     expect(refused(fixture.candidate(group))).toContain(why);
+  });
+
+  it('still passes when main reaches its own queue commit before the pull request reads as merged', () => {
+    const fixture = reviewPolicyFixture();
+    const group = fixture.queue({ ahead: true });
+    fixture.decide('primary-ready', fixture.head, 3, group.tree);
+    const landed = { sha: group.candidate };
+    fixture.later('commits/main', landed);
+    passed(fixture.candidate(group));
+    expect(response(fixture, 'commits/main')).toEqual(landed);
+    passed(fixture.candidate(group));
   });
 
   it('waits until merge group CI has saved its plan', () => {
@@ -819,7 +848,7 @@ describe('protected review policy judge', { timeout: 120_000 }, () => {
     for (const copies of [[], [...saved, ...saved]]) {
       fixture.api(artifacts, { total_count: copies.length, artifacts: copies });
       expect(refused(fixture.candidate(group, waited))).toContain(
-        'Expected one stendar-review-plan artifact for run 5',
+        `Merge group CI has not saved a plan for candidate ${group.candidate}; the candidate stays unconfirmed. Expected one stendar-review-plan artifact for run 5`,
       );
     }
   });

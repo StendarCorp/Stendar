@@ -58,7 +58,7 @@ export function requireDefinition(input: {
   const expected = fileBlob(cwd, policy, policyWorkflow);
   if (running === undefined || expected === undefined || running !== expected)
     throw new Error(
-      `The workflow definition at ${workflowSha} differs from the protected review policy workflow at ${policy}. A proposed definition cannot judge its own change`,
+      `The workflow definition at ${workflowSha} differs from the protected review policy workflow at ${policy}. A definition proposed by this change, or by one queued ahead of it, cannot judge either`,
     );
   return `Workflow ${path} at ${workflowSha} defines the judge as at ${policy}, and the judge scripts come from ${policy}`;
 }
