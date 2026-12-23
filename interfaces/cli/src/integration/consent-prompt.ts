@@ -526,6 +526,7 @@ export const askProtectedLine = (input: {
         return refusedWithNothingUnread({
           nothingUnread: typed.nothingUnread,
           message: consentRefusalText('answer-not-shown'),
+          afterwards: 'ask-again',
         });
       case 'still-arriving':
         return refusedWithNothingUnread({

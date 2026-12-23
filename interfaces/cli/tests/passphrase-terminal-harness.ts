@@ -158,6 +158,21 @@ export class TypedTerminal extends Readable implements SecretInputStream {
   }
 }
 
+export class TypedThenCancelled extends TypedTerminal {
+  readonly #lines: number;
+  #opened = 0;
+  constructor(lines: readonly string[]) {
+    super(lines);
+    this.#lines = lines.length;
+  }
+  override setRawMode(mode: boolean): this {
+    super.setRawMode(mode);
+    if (mode) this.#opened += 1;
+    if (mode && this.#opened === this.#lines + 1) this.push(Buffer.from('\u0003'));
+    return this;
+  }
+}
+
 export const isAnswerEcho = (chunk: string): boolean =>
   chunk.length === 1 || chunk.startsWith('\r\u001b[K');
 

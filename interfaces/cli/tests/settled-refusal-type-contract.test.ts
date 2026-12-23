@@ -11,7 +11,7 @@ const fixturePath = resolve(fixtureDirectory, 'refusal-copy.ts');
 
 const refusedDeclarations: Readonly<Record<string, string>> = {
   bareMessage: 'TS2739',
-  copiedShape: 'TS2741',
+  copiedShape: 'TS2739',
   afterTheRead: 'TS2322',
   afterTheSecretRead: 'TS2322',
   consentWithoutTheBrand: 'TS2739',

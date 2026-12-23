@@ -358,7 +358,11 @@ export const readNewLoginPassphrase = (input: {
       second.wipe();
       return yield* refusalAfterProtectedRead({
         stream: input.source.stdin,
-        text: { refused: mismatchedLoginPassphraseMessage, cancelled: cancelledAnswerMessage },
+        text: {
+          refused: mismatchedLoginPassphraseMessage,
+          cancelled: cancelledAnswerMessage,
+          afterwards: 'ask-again',
+        },
       });
     }
     second.wipe();

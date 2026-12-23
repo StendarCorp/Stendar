@@ -1125,39 +1125,55 @@ describe('readableAfterResize when the terminal narrows', () => {
   });
 });
 
-const typedThenMoreArriving =
-  (stdin: TypingTerminal, answer: string, arriving: string) =>
-  (_output: TerminalOutput, chunk: string): void => {
-    if (isAnswerEcho(chunk)) return;
-    onceTheCommandReads(stdin, () => {
-      stdin.typeNow(answer);
-      typedAfter(stdin, arriving, streamIntervalMilliseconds);
-    });
-  };
-
-const refusalText = (answer: string | { readonly message: string }): string =>
-  typeof answer === 'string' ? answer : answer.message;
-
 describe('a setup choice prompt that refuses the answer it read', () => {
   afterEach(() => {
     vi.useRealTimers();
   });
 
-  it('takes the line arriving after an answer that is none of its choices, so the shell is left none of it', async () => {
+  it('discards the line arriving after an answer that is none of its choices, so only an answer typed at the next prompt counts', async () => {
     fakeStreamingTimers();
     const stdin = new TypingTerminal([]);
-    const stderr = new TerminalOutput(
-      standard,
-      typedThenMoreArriving(stdin, 'glbal\r', 'left over\r'),
-    );
+    const typedAtEachPrompt = [
+      () => {
+        stdin.typeNow('glbal\r');
+        typedAfter(stdin, 'global\r', streamIntervalMilliseconds);
+      },
+      () => stdin.typeNow('decline\r'),
+    ];
+    const stderr = new TerminalOutput(standard, (_output, chunk) => {
+      if (!chunk.startsWith(choicePrompt)) return;
+      const typed = typedAtEachPrompt.shift();
+      if (typed !== undefined) onceTheCommandReads(stdin, typed);
+    });
 
     const answer = await advancedPastDrainLimit(
       Effect.runPromise(readChoice({ stdin, stderr }, choicePrompt, ['global', 'decline'])),
     );
 
-    expect({ refusal: refusalText(answer), unread: await unreadAfterTheCommand(stdin) }).toEqual({
-      refusal: 'Choose one of global or decline.',
+    expect({ answer, shown: stderr.text, unread: await unreadAfterTheCommand(stdin) }).toEqual({
+      answer: 'decline',
+      shown: `${choicePrompt}glbal\nChoose one of global or decline.\n${choicePrompt}decline\n`,
       unread: nothingUnread,
     });
+  });
+
+  it.each([
+    ['Ctrl-C', '\u0003'],
+    ['Ctrl-D', '\u0004'],
+  ])('stops at %s after it asked again', async (_name, key) => {
+    const stdin = new TypingTerminal([]);
+    const typedAtEachPrompt = ['glbal\r', key];
+    const stderr = new TerminalOutput(standard, (_output, chunk) => {
+      if (!chunk.startsWith(choicePrompt)) return;
+      const typed = typedAtEachPrompt.shift();
+      if (typed !== undefined) onceTheCommandReads(stdin, () => stdin.typeNow(typed));
+    });
+
+    const answer = await Effect.runPromise(
+      readChoice({ stdin, stderr }, choicePrompt, ['global', 'decline']),
+    );
+
+    expect(answer).toMatchObject({ kind: 'rejected', message: cancelledAnswerText });
+    expect(typedAtEachPrompt).toEqual([]);
   });
 });

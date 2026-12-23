@@ -233,6 +233,11 @@ const loginStep = (walk: Walk): readonly TerminalStep[] => [
   { prompt: setupPrompts.login, input: walk.secrets.login, secret: true },
 ];
 
+const askedAgainReasons = [
+  'Choose one of global or decline.',
+  'The unlock passphrase entries did not match.',
+] as const;
+
 const setupStep: Step = {
   id: 'quick-start-setup',
   run: async (walk) => {
@@ -241,8 +246,11 @@ const setupStep: Step = {
       walk,
       ['setup'],
       [
+        { prompt: setupPrompts.route, input: 'yes', secret: false },
         { prompt: setupPrompts.route, input: 'global', secret: false },
         { prompt: setupPrompts.recoveryCodes, input: 'decline', secret: false },
+        { prompt: setupPrompts.unlock, input: unlock, secret: true },
+        { prompt: setupPrompts.confirmUnlock, input: login, secret: true },
         { prompt: setupPrompts.unlock, input: unlock, secret: true },
         { prompt: setupPrompts.confirmUnlock, input: unlock, secret: true },
         { prompt: setupPrompts.login, input: login, secret: true },
@@ -257,6 +265,9 @@ const setupStep: Step = {
     return verdict(setupStep.id, [
       ...(setup.status === 0 ? [] : [`stendar setup exited ${String(setup.status)}`]),
       ...(resultField(setup.stdout, 'kind') === 'enrolled' ? [] : ['setup reported no enrollment']),
+      ...askedAgainReasons
+        .filter((reason) => !setup.transcript.includes(reason))
+        .map((reason) => `setup did not say "${reason}" before it asked again`),
       ...(resultField(status.stdout, 'runState') === 'running'
         ? []
         : ['stendar daemon status did not report a running daemon after setup']),
