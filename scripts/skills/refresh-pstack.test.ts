@@ -623,7 +623,7 @@ describe('a refresh that fails', () => {
         write(root, '.agents/patches/a.patch', newFile(link, '../../..', '120000'));
       },
       problem: 'The patches left more than files and folders.',
-      cause: link,
+      cause: `links or something else: ${link}.`,
     },
     {
       when: 'the finished text holds a forbidden phrase',

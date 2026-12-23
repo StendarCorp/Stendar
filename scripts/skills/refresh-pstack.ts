@@ -8,6 +8,7 @@ import {
   rmSync,
   statSync,
   writeFileSync,
+  type Dirent,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { createRequire } from 'node:module';
@@ -380,12 +381,18 @@ function requirePatchesInside(
   }
 }
 
+function otherThanFiles(folder: string, entries: readonly Dirent[]): string[] {
+  return entries.flatMap((entry) => {
+    const path = join(folder, entry.name);
+    if (entry.isDirectory())
+      return otherThanFiles(path, readdirSync(path, { withFileTypes: true }));
+    return entry.isFile() ? [] : [path];
+  });
+}
+
 function requireFilesAndFolders(root: string): void {
-  const others = readdirSync(root, { withFileTypes: true })
-    .filter(({ name }) => name === vendorRoot)
-    .concat(readdirSync(join(root, vendorRoot), { recursive: true, withFileTypes: true }))
-    .filter((entry) => !entry.isFile() && !entry.isDirectory())
-    .map(({ parentPath, name }) => relative(root, join(parentPath, name)));
+  const top = readdirSync(root, { withFileTypes: true }).filter(({ name }) => name === vendorRoot);
+  const others = otherThanFiles(root, top).map((path) => relative(root, path));
   if (others.length > 0) {
     throw new Error(
       `The refresh works only on files and folders, and these are links or something else: ${others.join(', ')}.`,
