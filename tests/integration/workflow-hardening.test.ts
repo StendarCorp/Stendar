@@ -93,7 +93,8 @@ const workflowStep = Schema.Struct({
 });
 const optionalWorkflowSteps = Schema.optionalKey(Schema.Array(workflowStep));
 const jobMinutes = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 35 }));
-const longerJobs = new Map<string, Schema.Literal<number> | Schema.Literal<string>>([
+const jobsWithOneLimit = new Map<string, Schema.Literal<number> | Schema.Literal<string>>([
+  ['integration-test', Schema.Literal(25)],
   ['review-plan', Schema.Literal(45)],
   ['sea-addon-probe', Schema.Literal(45)],
   ['mutation-baseline', Schema.Literal('${{ matrix.job-minutes }}')],
@@ -101,7 +102,7 @@ const longerJobs = new Map<string, Schema.Literal<number> | Schema.Literal<strin
 const workflowJob = (name: string) =>
   Schema.Union([
     Schema.Struct({
-      'timeout-minutes': longerJobs.get(name) ?? jobMinutes,
+      'timeout-minutes': jobsWithOneLimit.get(name) ?? jobMinutes,
       steps: Schema.Array(workflowStep),
     }),
     Schema.Struct({
@@ -278,9 +279,11 @@ describe('workflow security and required CI contracts', () => {
     expect(() => parse(content)).toThrow();
   });
 
-  it('reads a job with steps only when its own limit is a whole number of minutes up to 35', () => {
-    const jobWith = (limit: string) => () =>
-      parseWorkflowJobs(`jobs:\n  scan:\n    ${limit}\n    steps: [{ run: pnpm test }]`);
+  it('reads a job with steps only when its own limit is a whole number of minutes up to 35, and 25 for the integration tests', () => {
+    const jobWith =
+      (limit: string, name = 'scan') =>
+      () =>
+        parseWorkflowJobs(`jobs:\n  ${name}:\n    ${limit}\n    steps: [{ run: pnpm test }]`);
 
     for (const [file, content] of workflows()) {
       expect(() => parseWorkflowJobs(content), file).not.toThrow();
@@ -303,6 +306,8 @@ describe('workflow security and required CI contracts', () => {
     ]) {
       expect(jobWith(limit), limit).toThrow();
     }
+    expect(jobWith('timeout-minutes: 25', 'integration-test')).not.toThrow();
+    expect(jobWith('timeout-minutes: 26', 'integration-test')).toThrow();
   });
 
   it('turns OIDC off at the top of every workflow', () => {
