@@ -1548,6 +1548,36 @@ describe('stopping from a paired phone', () => {
     expect(result.action.record.state).toBe('cancelled');
   });
 
+  it.each(['approve', 'reject'] as const)(
+    'lets nobody %s a waiting proposal that another person was asked to decide, also with a challenge from before',
+    async (outcome) => {
+      const result = await withHarness(async (harness) => {
+        await harness.settings(approveUpTo('1000'));
+        await enrolPasskey(harness);
+        const action = await harness.propose('reassigned');
+        const before = await openDecision(harness, { action, outcome });
+        await harness.financial.execute('PRAGMA foreign_keys = OFF');
+        await harness.financial.execute(
+          "UPDATE stendar_authority_proposal_assignments SET assigned_human_id = 'human-2' WHERE action_id = ?",
+          [action.record.id],
+        );
+        return {
+          confirmed: await confirm(harness, { ...before }),
+          begun: await beginDecision(harness, { action, outcome }),
+          action: await actionOf(harness, action),
+          decision: await decisionOf(harness, action),
+        };
+      });
+
+      expect(result).toMatchObject({
+        confirmed: { kind: 'not_found' },
+        begun: { kind: 'not_found' },
+        action: { record: { state: 'awaiting_approval' } },
+        decision: null,
+      });
+    },
+  );
+
   it('names no stop for an action that another person was asked to decide', async () => {
     const begun = await withHarness(async (harness) => {
       await harness.settings(approveUpTo('1000'));

@@ -1122,17 +1122,23 @@ describe('proposal decision authority', () => {
     });
   });
 
-  it('answers a human without the active assignment with forbidden on begin and decide', async () => {
+  it('answers a human without the active assignment with forbidden on begin and decide, also when the plan cannot be read', async () => {
     await withDecisions(async (harness) => {
       const { action } = await routedProposal(harness);
       const signed = await challengeFor(harness, action);
       const otherHuman = humanPrincipal('human-2', 'session-human-2');
 
-      const begun = await beginFor(harness, action, otherHuman);
-      const decided = await decide(harness, action, signed, { principal: otherHuman });
+      for (const damage of [
+        null,
+        "UPDATE stendar_actions_plans SET effect_facts_json = json_remove(effect_facts_json, '$.bindingId')",
+      ]) {
+        if (damage !== null) await harness.financial.execute(damage);
+        const begun = await beginFor(harness, action, otherHuman);
+        const decided = await decide(harness, action, signed, { principal: otherHuman });
 
-      expect(begun).toStrictEqual({ kind: 'forbidden' });
-      expect(decided).toStrictEqual({ kind: 'forbidden' });
+        expect(begun).toStrictEqual({ kind: 'forbidden' });
+        expect(decided).toStrictEqual({ kind: 'forbidden' });
+      }
       await expectUndecided(harness, action);
     });
   });

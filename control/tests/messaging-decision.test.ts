@@ -1776,7 +1776,6 @@ describe('messaging channel decisions', () => {
   });
 
   const damagedAssignment = [
-    'PRAGMA foreign_keys = OFF',
     "UPDATE stendar_authority_proposal_assignments SET material_digest = 'damaged' WHERE action_id = ?",
   ];
 
@@ -1819,9 +1818,59 @@ describe('messaging channel decisions', () => {
       ],
       answer: 'unreadable',
     },
-  ] as const)(
+    {
+      fact: 'how long an approval holds',
+      stopped: 'no',
+      damage: [
+        "INSERT INTO stendar_authority_approval_settings (setting_key, validity_kind, milliseconds, version, set_by_human_id, recorded_at) SELECT 'global', 'milliseconds', 'damaged', 1, 'human-1', ? || ''",
+      ],
+      answer: 'unreadable',
+    },
+    {
+      fact: 'the button that was tapped',
+      stopped: 'no',
+      damage: [
+        "UPDATE stendar_authority_messaging_references SET assignment_version = 'damaged' WHERE action_id = ? AND outcome = 'approve'",
+      ],
+      answer: 'unreadable',
+    },
+    {
+      fact: 'the other button of the same message',
+      stopped: 'no',
+      damage: [
+        "UPDATE stendar_authority_messaging_references SET assignment_version = 'damaged' WHERE action_id = ? AND outcome = 'reject'",
+      ],
+      answer: 'unreadable',
+    },
+    {
+      fact: 'the title of a waiting proposal',
+      stopped: 'no',
+      damage: [
+        "UPDATE stendar_authority_proposal_assignments SET material_json = '{}' WHERE action_id = ?",
+      ],
+      answer: 'unreadable',
+    },
+    {
+      fact: 'who works on a proposal whose plan just expired',
+      stopped: 'no',
+      damage: [
+        "UPDATE stendar_actions_plans SET valid_until = '2026-01-01T00:00:00.000Z' WHERE id = (SELECT plan_id FROM stendar_actions_records WHERE id = ?)",
+        "INSERT INTO stendar_actions_claims (action_id, admission_epoch, execution_generation, instance_id, claimed_at, status) VALUES (?, 'damaged', 1, 'worker', '', 'active')",
+      ],
+      answer: 'action_stale',
+    },
+    {
+      fact: 'what a person decided in the terminal',
+      stopped: 'no',
+      rejected: true,
+      damage: [
+        "UPDATE stendar_authority_proposal_decisions SET material_digest = 'damaged' WHERE action_id = ?",
+      ],
+      answer: 'unreadable',
+    },
+  ])(
     'answers an Approve tap when it cannot read $fact, and still decides the other tap that came with it',
-    async ({ stopped, damage, answer }) => {
+    async ({ stopped, rejected = false, damage, answer }) => {
       const result = await withHarness(async (harness) => {
         await enableApprovals(harness);
         const damaged = await harness.propose('damaged');
@@ -1839,6 +1888,8 @@ describe('messaging channel decisions', () => {
             }),
           );
         }
+        if (rejected) await (await beginCliDecision(harness, damaged))('rejected');
+        await harness.financial.execute('PRAGMA foreign_keys = OFF');
         await harness.financial.execute('PRAGMA ignore_check_constraints = ON');
         for (const statement of damage) {
           await harness.financial.execute(
@@ -1868,7 +1919,9 @@ describe('messaging channel decisions', () => {
         { kind: answer },
         { kind: 'decided', outcome: 'rejected' },
       ]);
-      expect(result.state).toBe(stopped === 'ended' ? 'cancelled' : 'awaiting_approval');
+      expect(result.state).toBe(
+        rejected ? 'denied' : stopped === 'ended' ? 'cancelled' : 'awaiting_approval',
+      );
     },
   );
 

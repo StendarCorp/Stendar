@@ -2165,6 +2165,46 @@ describe('messaging taps in the poll loop', () => {
     });
   });
 
+  it('tells the enrolled user that a stored record cannot be read, and names the action in the daemon log', async () => {
+    await withDelivery(async (harness) => {
+      await harness.setSettings(approvals);
+      const action = await harness.propose('proposal-1');
+      const sender = recordingTelegram();
+      await run(deliverOnce(harness, sender.transport));
+      const approve = keyboardOf(sender.of('sendMessage')[0])?.[0]?.[0]?.callback_data ?? '';
+      await harness.financial.execute('PRAGMA ignore_check_constraints = ON');
+      await harness.financial.execute('PRAGMA foreign_keys = OFF');
+      await harness.financial.execute(
+        "UPDATE stendar_authority_proposal_assignments SET material_digest = 'damaged'",
+      );
+      const telegram = polledOnceWith([
+        tapUpdate({
+          updateId: 9_001,
+          fromId: 4_200_001,
+          messageId: 52,
+          data: approve,
+        }),
+      ]);
+      const logs = daemonLogs();
+
+      await run(pollOnce(harness, telegram.transport).pipe(Effect.provide(logs.layer)));
+
+      expect(telegram.of('answerCallbackQuery').map((request) => request.body)).toEqual([
+        {
+          callback_query_id: 'query-9001',
+          text: 'Stendar cannot read what it stored about this proposal. Nothing was decided.',
+        },
+      ]);
+      expect(logs.entries).toMatchObject([
+        {
+          level: 'warn',
+          message: 'a Telegram tap decided nothing, because what it needs cannot be read',
+          context: { actionId: action.record.id },
+        },
+      ]);
+    });
+  });
+
   it('answers a tap from another Telegram user with the one fixed answer and edits nothing', async () => {
     await withDelivery(async (harness) => {
       await harness.setSettings(approvals);
