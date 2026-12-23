@@ -124,7 +124,12 @@
       "ai/mcp": {
         "entry": [
           "tests/fixtures/*-compile-fail/*.ts"
-        ]
+        ],
+        "paths": {
+          "#tool-listing": [
+            "./src/built-tool-listing.d.ts"
+          ]
+        }
       },
       "apps/local-runtime": {
         "entry": [
