@@ -16,7 +16,9 @@ const builtHttpEntry = fileURLToPath(new URL('../../dist/bin/streamable-http.js'
 const errorsWithoutText = fileURLToPath(
   new URL('../fixtures/errors-without-text.ts', import.meta.url),
 );
-const fillingStderr = fileURLToPath(new URL('../fixtures/stderr-that-fills.ts', import.meta.url));
+const fillingStderr = fileURLToPath(
+  new URL('../../../../tests/fixtures/stderr-that-fills.ts', import.meta.url),
+);
 const roots: string[] = [];
 
 afterEach(() => {

@@ -18,8 +18,6 @@ export const descriptorDiagnosticWriter = (descriptor: number): DiagnosticWriter
 
 const LONGEST_WAIT_MILLISECONDS = 1_000;
 
-const stderrWriter = descriptorDiagnosticWriter(process.stderr.fd);
-
 const unfinishedWriters = new WeakSet<DiagnosticWriter>();
 
 type Attempt = number | 'full' | 'failed';
@@ -33,10 +31,7 @@ const attempt = (writer: DiagnosticWriter, bytes: Uint8Array, offset: number): A
   }
 };
 
-export function writeDiagnosticLine(
-  payload: string,
-  writer: DiagnosticWriter = stderrWriter,
-): boolean {
+export function writeDiagnosticLine(payload: string, writer: DiagnosticWriter): boolean {
   const bytes = Buffer.from(`${unfinishedWriters.has(writer) ? '\n' : ''}${payload}\n`);
   const failed = () => {
     if (offset > 0) unfinishedWriters.add(writer);
@@ -163,7 +158,7 @@ export const queuedStderr = (
   reportDropped: (lines: number) => void,
 ): ((payload: string) => void) => {
   const queue = diagnosticQueue({
-    writer: stderrWriter,
+    writer: descriptorDiagnosticWriter(process.stderr.fd),
     reportDropped,
   });
   process.once('exit', queue.writeRest);

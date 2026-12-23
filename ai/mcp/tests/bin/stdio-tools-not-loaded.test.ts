@@ -10,7 +10,9 @@ import { isolatedChildEnvironment } from '../../../../tests/isolated-home.js';
 
 const builtStdioEntry = fileURLToPath(new URL('../../dist/bin/stdio.js', import.meta.url));
 const brokenLoad = fileURLToPath(new URL('../fixtures/tools-that-cannot-load.ts', import.meta.url));
-const fillingStderr = fileURLToPath(new URL('../fixtures/stderr-that-fills.ts', import.meta.url));
+const fillingStderr = fileURLToPath(
+  new URL('../../../../tests/fixtures/stderr-that-fills.ts', import.meta.url),
+);
 
 const CREDENTIAL = 'kestrel-desk';
 const SECRET = `${STENDAR_SECRET_PREFIXES.mcp}${'A1b2'.repeat(12)}`;
