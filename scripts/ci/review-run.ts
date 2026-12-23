@@ -106,7 +106,7 @@ const historyPages = 10;
 const positive = (value: unknown): value is number =>
   typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
 
-const filled = (value: unknown): value is string =>
+export const filled = (value: unknown): value is string =>
   typeof value === 'string' && value.trim() !== '';
 
 const unfinished = new Set(['queued', 'in_progress', 'waiting', 'requested', 'pending']);
@@ -127,9 +127,7 @@ function stateOf(row: unknown) {
   const known =
     status === 'completed'
       ? typeof conclusion === 'string' && (conclusion === 'success' || unsuccessful.has(conclusion))
-      : typeof status === 'string' &&
-        unfinished.has(status) &&
-        (conclusion === null || conclusion === undefined);
+      : typeof status === 'string' && unfinished.has(status) && conclusion === null;
   return { known, conclusion, fact: `${String(status)}, ${String(conclusion)}` };
 }
 
@@ -186,7 +184,7 @@ export function completeRows(listing: unknown, kind: ListedKind, name: string) {
   const listed = rows.map((row) => {
     const id = fieldOf(row, 'id');
     if (!positive(id)) throw unconfirmed(`one of its ${kind} has no valid id`);
-    return { id, row };
+    return { id, row, conclusion: knownConclusion(row, name, id) };
   });
   if (new Set(listed.map(({ id }) => id)).size !== listed.length)
     throw unconfirmed(`it lists one of its ${kind} twice`);

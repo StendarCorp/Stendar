@@ -1,11 +1,5 @@
 import { setTimeout as sleep } from 'node:timers/promises';
-import {
-  completeRows,
-  knownConclusion,
-  queueCandidate,
-  timeOf,
-  UnavailableEvidence,
-} from './review-run.ts';
+import { completeRows, queueCandidate, timeOf, UnavailableEvidence } from './review-run.ts';
 import { fieldOf } from './unknown-fields.ts';
 
 export async function waitFor<Evidence>(
@@ -42,11 +36,12 @@ export function queueRun(listing: unknown, repo: string, workflow: string, head:
     throw new UnavailableEvidence(`${name} holds run ${run.id}, which does not belong to it`);
   if (fieldOf(run.row, 'run_attempt') !== 1)
     throw new Error(`A rerun of ${workflow} cannot supply evidence for merge group ${head}`);
-  return { ...run, conclusion: knownConclusion(run.row, name, run.id) };
+  return run;
 }
 
 export type PassedAhead = {
   readonly pullRequest: number;
+  readonly base: string;
   readonly commit: string;
   readonly run: number;
   readonly judgedAt: number;
@@ -64,9 +59,14 @@ export function passedAhead(
     throw new Error(
       `The change queued ahead, at ${commit}, did not pass its own review policy run ${run}`,
     );
-  const { pullRequest } = queueCandidate(String(fieldOf(row, 'head_branch')), base, commit, run);
+  const branch = fieldOf(row, 'head_branch');
+  if (typeof branch !== 'string')
+    throw new UnavailableEvidence(
+      `Review policy run ${run} is listed without the name of its queue branch`,
+    );
+  const { pullRequest } = queueCandidate(branch, base, commit, run);
   const judgedAt = timeOf(fieldOf(row, 'created_at'));
   if (judgedAt === undefined)
     throw new UnavailableEvidence(`Review policy run ${run} is listed without a valid start time`);
-  return { pullRequest, commit, run, judgedAt };
+  return { pullRequest, base, commit, run, judgedAt };
 }

@@ -57,6 +57,8 @@ describe('the run directly ahead in the queue', () => {
       [[{ ...run, status: 'done' }], 1, 'a state it cannot confirm (done, success)'],
       [[{ ...run, conclusion: null }], 1, 'a state it cannot confirm (completed, null)'],
       [[{ ...run, created_at: null }], 1, 'without a valid start time'],
+      [[{ ...run, head_branch: [run.head_branch] }], 1, 'without the name of its queue branch'],
+      [[{ ...run, head_branch: null }], 1, 'without the name of its queue branch'],
       [[run, other], 2, 'More than one review-policy.yml run'],
     ] as const)
       expect(() => listed(total, ...rows)).toThrow(fact);

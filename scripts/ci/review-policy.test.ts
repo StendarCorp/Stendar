@@ -805,7 +805,7 @@ describe('protected review policy judge', { timeout: 120_000 }, () => {
       const others = listed.workflow_runs.filter(({ id }) => id !== 91);
       fixture.api(fixture.pilotHistory, { total_count: others.length, workflow_runs: others });
       expect(refused(fixture.candidate(three))).toContain(
-        'PR 9, queued ahead, has no review decision on record',
+        'PR 9, queued ahead, has no review that covers it. No review decision is recorded for PR 9',
       );
       first.decide('primary-ready');
       fixture.api('pulls/9', {});
@@ -828,6 +828,160 @@ describe('protected review policy judge', { timeout: 120_000 }, () => {
       expect(refused(fixture.candidate(three))).toContain(
         'PR 9, queued ahead, has a newer decision',
       );
+    });
+  });
+
+  describe('holds a pull request ahead to the rules it is held to itself', () => {
+    function twoInARow() {
+      const fixture = reviewPolicyFixture();
+      const first = fixture.pullRequest(9, { 'notes/one.md': 'one' });
+      const one = fixture.enqueue(9, first.head, fixture.base, fixture.base, 95);
+      first.decide('primary-ready');
+      passed(fixture.candidate(one));
+      fixture.judgedAhead(9, one.candidate, {});
+      const two = fixture.enqueue(7, fixture.head, one.candidate, fixture.base, 75);
+      fixture.decide('primary-ready', fixture.head, 3, two.tree);
+      passed(fixture.candidate(two));
+      return { fixture, first, one, two };
+    }
+    type Pair = ReturnType<typeof twoInARow>;
+    const history = ({ fixture }: Pair) =>
+      response(fixture, fixture.pilotHistory) as {
+        total_count: number;
+        workflow_runs: Record<string, unknown>[];
+      };
+
+    it.each<[string, (pair: Pair) => void, string]>([
+      [
+        'moves to a head nobody reviewed',
+        ({ fixture }) => void fixture.pullRequest(9, { 'notes/other.md': 'other' }),
+        'covers head',
+      ],
+      [
+        'is ready only at another head',
+        ({ fixture, first }) => {
+          fixture.pullRequest(9, { 'notes/other.md': 'other' }).decide('primary-ready');
+          fixture.pullRequestAt(first.head, {}, 9);
+        },
+        'covers head',
+      ],
+      [
+        'has only an emergency simulation',
+        ({ first }) => first.decide('emergency'),
+        'is an emergency simulation, which never authorizes a merge',
+      ],
+      [
+        'was recorded by an account that can no longer queue',
+        (pair) => {
+          const { fixture } = pair;
+          const listed = history(pair);
+          const rows = listed.workflow_runs.map((row) =>
+            row.id === 91 ? { ...row, actor: { login: 'departed' } } : row,
+          );
+          fixture.api(fixture.pilotHistory, { ...listed, workflow_runs: rows });
+          fixture.api('collaborators/departed/permission', { permission: 'read' });
+        },
+        'departed has read access',
+      ],
+    ])('and refuses the one behind when the first %s', (_case, change, reason) => {
+      const pair = twoInARow();
+      change(pair);
+      const refusal = refused(pair.fixture.candidate(pair.two));
+      expect(refusal).toContain('PR 9, queued ahead, ');
+      expect(refusal).toContain(reason);
+    });
+
+    it.each<[string, (pair: Pair) => unknown, string]>([
+      [
+        'a hold on the first',
+        (pair) => {
+          pair.first.decide('hold', undefined, { id: 95, recordedAt: afterQueueing });
+          return history(pair);
+        },
+        'PR 9, queued ahead, has a newer decision',
+      ],
+      [
+        'no decision for the first',
+        (pair) => {
+          const rows = history(pair).workflow_runs.filter(({ id }) => id !== 91);
+          return { total_count: rows.length, workflow_runs: rows };
+        },
+        'it lists no decision where it listed decision run 91',
+      ],
+      [
+        'fewer decisions than it counts',
+        (pair) => ({ ...history(pair), total_count: 3 }),
+        'page 1 lists 2 of the 3 runs',
+      ],
+    ])('and refuses the one behind when the last history shows %s', (_case, change, reason) => {
+      const pair = twoInARow();
+      const { fixture, two } = pair;
+      const ready = history(pair);
+      const last = change(pair);
+      fixture.api(fixture.pilotHistory, ready);
+      fixture.later(fixture.pilotHistory, ready, last);
+      expect(refused(fixture.candidate(two))).toContain(reason);
+      expect(response(fixture, fixture.pilotHistory)).toEqual(last);
+    });
+
+    it('and still passes when the last history adds a decision for an unrelated pull request', () => {
+      const pair = twoInARow();
+      const { fixture, two } = pair;
+      const ready = history(pair);
+      fixture
+        .pullRequest(6, { 'notes/six.md': 'six' })
+        .decide('hold', undefined, { id: 96, recordedAt: afterQueueing });
+      const last = history(pair);
+      expect(last.workflow_runs[0]).toMatchObject({ id: 96 });
+      fixture.api(fixture.pilotHistory, ready);
+      fixture.later(fixture.pilotHistory, ready, last);
+      passed(fixture.candidate(two));
+      expect(response(fixture, fixture.pilotHistory)).toEqual(last);
+    });
+
+    it('and still passes when the first lands after its check and is held only then', () => {
+      const pair = twoInARow();
+      const { fixture, first, one, two } = pair;
+      const ready = history(pair);
+      first.decide('hold', undefined, { id: 95, recordedAt: afterQueueing });
+      const last = history(pair);
+      fixture.api(fixture.pilotHistory, ready);
+      fixture.later(fixture.pilotHistory, ready, last);
+      const main = { sha: fixture.base };
+      const landed = { sha: one.candidate };
+      fixture.later('commits/main', main, main, landed);
+      passed(fixture.candidate(two));
+      expect(response(fixture, fixture.pilotHistory)).toEqual(last);
+      expect(response(fixture, 'commits/main')).toEqual(landed);
+    });
+
+    it('and still passes when the first is held while it lands', () => {
+      const { fixture, first, one, two } = twoInARow();
+      first.decide('hold');
+      expect(refused(fixture.candidate(two))).toContain('Review of PR 9 is on hold');
+      const main = { sha: fixture.base };
+      const landed = { sha: one.candidate };
+      fixture.later('commits/main', main, main, landed);
+      passed(fixture.candidate(two));
+      expect(response(fixture, 'commits/main')).toEqual(landed);
+    });
+
+    it('and refuses the third when the second was recorded on another group tree', () => {
+      const pair = twoInARow();
+      const { fixture, one } = pair;
+      const second = fixture.pullRequest(8, { 'notes/two.md': 'two' });
+      const two = fixture.enqueue(8, second.head, one.candidate, fixture.base, 85);
+      fixture.judgedAhead(8, two.candidate, {});
+      const three = fixture.enqueue(7, fixture.head, two.candidate, fixture.base, 75);
+      fixture.decide('primary-ready', fixture.head, 3, three.tree);
+      second.decide('primary-ready', two.tree);
+      passed(fixture.candidate(three));
+      for (const tree of [undefined, three.tree]) {
+        second.decide('primary-ready', tree);
+        expect(refused(fixture.candidate(three))).toContain(
+          `PR 8, queued ahead, was not reviewed on top of the changes ahead of it at ${one.candidate}`,
+        );
+      }
     });
   });
 
@@ -945,26 +1099,50 @@ describe('protected review policy judge', { timeout: 120_000 }, () => {
     expect(response(fixture, jobs)).toEqual(started);
   });
 
-  it.each<[string, number, Record<string, unknown>, string]>([
-    ['is shorter than its count', 2, {}, 'page 1 lists 1 of the 2 jobs'],
-    ['holds a job of another run', 1, { run_id: 6 }, 'holds a job of another run'],
-    ['holds a job without a name', 1, { name: null }, 'lists an entry without a name'],
+  type Row = Record<string, unknown>;
+  it.each<[string, (job: Row) => readonly Row[], number, string]>([
+    ['is shorter than its count', (job) => [job], 2, 'page 1 lists 1 of the 2 jobs'],
+    [
+      'holds a job of another run',
+      (job) => [{ ...job, run_id: 6 }],
+      1,
+      'holds a job of another run',
+    ],
+    ['holds a job without a name', (job) => [{ ...job, name: null }], 1, 'without a name'],
+    [
+      'holds another job with a blank name',
+      (job) => [job, { ...job, id: 9, name: ' ' }],
+      2,
+      'without a name',
+    ],
     [
       'holds a job in a state GitHub does not use',
+      (job) => [{ ...job, status: 'in_progress' }],
       1,
-      { status: 'in_progress' },
       'a state it cannot confirm (in_progress, success)',
     ],
-  ])('does not confirm a review plan whose job list %s', (_case, total, change, reason) => {
+    [
+      'holds another job in a state GitHub does not use',
+      (job) => [job, { ...job, id: 9, name: 'Another job', status: 'mystery' }],
+      2,
+      'a state it cannot confirm (mystery, success)',
+    ],
+    [
+      'holds a running job without a conclusion field',
+      (job) => {
+        const { conclusion: _missing, ...running } = { ...job, status: 'in_progress' } as Row;
+        return [running];
+      },
+      1,
+      'a state it cannot confirm (in_progress, undefined)',
+    ],
+  ])('does not confirm a review plan whose job list %s', (_case, rows, total, reason) => {
     const fixture = reviewPolicyFixture();
     fixture.decide('primary-ready');
     passed(fixture.admission());
     const jobs = 'actions/runs/2/jobs?per_page=100';
-    const listed = response(fixture, jobs) as { jobs: Record<string, unknown>[] };
-    fixture.api(jobs, {
-      total_count: total,
-      jobs: listed.jobs.map((job) => ({ ...job, ...change })),
-    });
+    const [job = {}] = (response(fixture, jobs) as { jobs: Row[] }).jobs;
+    fixture.api(jobs, { total_count: total, jobs: rows(job) });
     expect(refused(fixture.admission())).toContain(reason);
   });
 

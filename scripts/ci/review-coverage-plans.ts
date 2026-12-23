@@ -6,6 +6,7 @@ import { githubJson, readArtifact } from './review-artifacts.ts';
 import { fullSha, type ReviewDecision } from './review-decision.ts';
 import {
   completeRows,
+  filled,
   knownConclusion,
   requireRun,
   UnavailableEvidence,
@@ -16,10 +17,12 @@ import { fieldOf } from './unknown-fields.ts';
 const planJob = 'Plan change verification and review';
 export const planStep = 'Save the plan';
 
-function named(entries: readonly unknown[], name: string, what: string): unknown {
-  if (entries.some((entry) => typeof fieldOf(entry, 'name') !== 'string'))
+type Entry = { readonly row: unknown; readonly conclusion: unknown };
+
+function named(entries: readonly Entry[], name: string, what: string) {
+  if (entries.some(({ row }) => !filled(fieldOf(row, 'name'))))
     throw new UnavailableEvidence(`${what} lists an entry without a name`);
-  const matching = entries.filter((entry) => fieldOf(entry, 'name') === name);
+  const matching = entries.filter(({ row }) => fieldOf(row, 'name') === name);
   if (matching.length > 1)
     throw new Error(`${what} lists "${name}" more than once, so its plan is unknown`);
   return matching[0];
@@ -30,22 +33,19 @@ function planningJob(repo: string, id: number) {
   const jobs = completeRows(listing, 'jobs', `The job list of CI run ${id}`);
   if (jobs.some(({ row }) => fieldOf(row, 'run_id') !== id))
     throw new UnavailableEvidence(`The job list of CI run ${id} holds a job of another run`);
-  const row = named(
-    jobs.map((job) => job.row),
-    planJob,
-    `CI run ${id}`,
-  );
-  if (row === undefined) return undefined;
-  return { row, conclusion: knownConclusion(row, 'The planning job', id) };
+  return named(jobs, planJob, `CI run ${id}`);
 }
 
 export function planSaved(repo: string, id: number) {
   const planning = planningJob(repo, id);
   if (planning === undefined) return false;
-  const steps = fieldOf(planning.row, 'steps');
   const what = `The planning job of CI run ${id}`;
-  const saving = named(Array.isArray(steps) ? steps : [], planStep, what);
-  const saved = saving === undefined ? null : knownConclusion(saving, `The step "${planStep}"`, id);
+  const steps = fieldOf(planning.row, 'steps');
+  const entries = (Array.isArray(steps) ? steps : []).map((row: unknown) => ({
+    row,
+    conclusion: knownConclusion(row, `The step list of ${what}`, id),
+  }));
+  const saved = named(entries, planStep, what)?.conclusion;
   for (const conclusion of [planning.conclusion, saved])
     if (typeof conclusion === 'string' && conclusion !== 'success')
       throw new Error(`Merge group CI run ${id} did not plan the candidate successfully`);
