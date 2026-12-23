@@ -62,6 +62,7 @@ function fixture() {
     ...main,
     id: 20,
     run_number: 8,
+    created_at: '2026-01-02T00:00:00Z',
     path: '.github/workflows/review-coverage.yml',
     display_title: 'Review coverage for PR 7',
   };
@@ -149,7 +150,7 @@ case "$4" in
   */collaborators/*/permission) echo '{"permission":"write"}' ;;
   */rules/branches/main*) echo '[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"CI"}]}}]' ;;
   */commits/*/status*) echo '{"total_count":0,"statuses":[]}' ;;
-  */commits/*/check-runs*) echo '{"total_count":1,"check_runs":[{"name":"CI","conclusion":"success"}]}' ;;
+  */commits/*/check-runs*) echo '{"total_count":1,"check_runs":[{"id":1,"name":"CI","status":"completed","conclusion":"success"}]}' ;;
   *) exit 1 ;;
 esac
 `,

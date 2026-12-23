@@ -154,7 +154,7 @@ export function timeOf(value: unknown) {
 
 type ListedKind = 'runs' | 'jobs';
 
-const listedKeys = { runs: 'workflow_runs', jobs: 'jobs' } as const;
+const listedKeys: Readonly<Record<ListedKind, string>> = { runs: 'workflow_runs', jobs: 'jobs' };
 
 function countedPage(
   listing: unknown,
@@ -178,9 +178,7 @@ function countedPage(
   return { rows: rows as readonly unknown[], total: counted };
 }
 
-export type ListedRow = { readonly id: number; readonly row: unknown };
-
-export function completeRows(listing: unknown, kind: ListedKind, name: string): ListedRow[] {
+export function completeRows(listing: unknown, kind: ListedKind, name: string) {
   const unconfirmed = (fact: string) => unconfirmedIn(name, fact);
   const { rows, total } = countedPage(listing, kind, unconfirmed);
   if (rows.length !== total)
@@ -280,7 +278,7 @@ export type ReviewRecord = {
   readonly sequence: number;
   readonly actor: string;
   readonly base: string;
-  readonly recordedAt?: number | undefined;
+  readonly recordedAt: number;
 };
 
 function confirmRow(newest: HistoryRun, repo: string) {
@@ -293,6 +291,8 @@ function confirmRow(newest: HistoryRun, repo: string) {
   if (typeof base !== 'string' || !/^[a-f0-9]{40}$/.test(base))
     throw unconfirmedReview(`run ${id} is listed without a full main commit`);
   const recordedAt = timeOf(fieldOf(row, 'created_at'));
+  if (recordedAt === undefined)
+    throw unconfirmedReview(`run ${id} is listed without a valid creation time`);
   const record: ReviewRecord = { id, sequence, actor: identity.actor, base, recordedAt };
   return { record, conclusion: knownConclusion(row, 'Review history', id) };
 }

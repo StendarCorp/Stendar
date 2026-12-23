@@ -63,6 +63,7 @@ const recorded = (id: number, sequence: number, actor = 'Stendar-Support') => ({
   sequence,
   actor,
   base: sha('a'),
+  recordedAt: 0,
 });
 
 const unconfirmedNext = (run: string) =>
@@ -766,30 +767,51 @@ describe('protected review policy judge', { timeout: 120_000 }, () => {
       fixture.judgedAhead(8, two.candidate, {});
       const three = enqueue(7, fixture.head, two.candidate);
       fixture.decide('primary-ready', fixture.head, 3, three.tree);
-      return { fixture, first, one, two, three };
+      return { fixture, first, two, three };
     }
 
     it('and refuses the third when the first is held after its own run passed, unless it landed', () => {
-      const { fixture, first, one, two, three } = threeInARow();
+      const { fixture, first, two, three } = threeInARow();
       passed(fixture.candidate(three));
       first.decide('hold', undefined, { id: 95, recordedAt: afterQueueing });
       for (const behind of [two, three])
         expect(refused(fixture.candidate(behind))).toContain(
           'PR 9, queued ahead, has a newer decision than the one its review policy run 200 passed',
         );
-      fixture.api('commits/main', { sha: one.candidate });
+      fixture.pullRequestAt(first.head, { merged: true }, 9);
       passed(fixture.candidate(three));
+    });
+
+    it('and refuses the third when the first gets a hold label or loses a required check', () => {
+      const { fixture, first, three } = threeInARow();
+      fixture.pullRequestAt(first.head, { labels: [{ name: 'outside-hold' }] }, 9);
+      expect(refused(fixture.candidate(three))).toContain(
+        'PR 9, queued ahead, can no longer be queued. PR admission requirements are not met: pull request 9 carries outside-hold',
+      );
+      fixture.pullRequestAt(first.head, {}, 9);
+      fixture.requiredCheck('failure', first.head);
+      expect(refused(fixture.candidate(three))).toContain('required check ci has not passed');
     });
 
     it('and refuses the third when it cannot confirm them', () => {
       const { fixture, first, three } = threeInARow();
       first.decide('primary-ready', undefined, { recordedAt: 'yesterday' });
       expect(refused(fixture.candidate(three))).toContain(
-        'Decision run 91 for PR 9, queued ahead, is listed without a valid time',
+        'PR 9, queued ahead, could not be confirmed: Review history could not be confirmed: run 91 is listed without a valid creation time',
+      );
+      const listed = response(fixture, fixture.pilotHistory) as {
+        workflow_runs: { readonly id: number }[];
+      };
+      const others = listed.workflow_runs.filter(({ id }) => id !== 91);
+      fixture.api(fixture.pilotHistory, { total_count: others.length, workflow_runs: others });
+      expect(refused(fixture.candidate(three))).toContain(
+        'PR 9, queued ahead, has no review decision on record',
       );
       first.decide('primary-ready');
       fixture.api('pulls/9', {});
-      expect(refused(fixture.candidate(three))).toContain('Could not read the head of PR 9');
+      expect(refused(fixture.candidate(three))).toContain(
+        'PR 9, queued ahead, could not be confirmed: Could not read the head of PR 9',
+      );
     });
 
     it('and refuses the third when the first is held while it waits', () => {
@@ -815,7 +837,6 @@ describe('protected review policy judge', { timeout: 120_000 }, () => {
     ['was rerun', [{ run_attempt: 2 }], 'A rerun of review-policy.yml'],
     ['is listed twice', [{}, {}], 'More than one review-policy.yml run'],
     ['names no pull request', [{ head_branch: 'main' }], 'Expected one main queue entry'],
-    ['has no start time', [{ created_at: null }], 'without a valid start time'],
   ])('refuses a reviewed group when the run directly ahead %s', (_case, runs, reason) => {
     const fixture = reviewPolicyFixture();
     const group = fixture.queue({ ahead: true });
@@ -863,7 +884,10 @@ describe('protected review policy judge', { timeout: 120_000 }, () => {
       'the pull request loses a required check',
       (fixture) => {
         const status = `commits/${fixture.head}/status?per_page=100&page=1`;
-        fixture.api(status, { total_count: 1, statuses: [{ context: 'ci', state: 'failure' }] });
+        fixture.api(status, {
+          total_count: 1,
+          statuses: [{ id: 1, context: 'ci', state: 'failure' }],
+        });
       },
       'PR admission requirements are not met',
     ],
@@ -897,11 +921,6 @@ describe('protected review policy judge', { timeout: 120_000 }, () => {
       [{ job: { status: 'completed', conclusion: 'failure' } }],
       'did not plan the candidate successfully',
     ],
-    [
-      'a planning job in a state GitHub does not use',
-      [{ job: { status: 'in_progress', conclusion: 'success' } }],
-      'a state it cannot confirm (in_progress, success)',
-    ],
   ])('refuses merge group CI with %s', (_case, jobs, reason) => {
     const fixture = reviewPolicyFixture();
     const group = fixture.queue({ ahead: true });
@@ -913,30 +932,40 @@ describe('protected review policy judge', { timeout: 120_000 }, () => {
     expect(refused(fixture.candidate(group))).toContain(reason);
   });
 
-  it('waits for a planning job that GitHub lists as queued, even beside a saved plan', () => {
+  it('reads the job list again until GitHub shows the saved plan of a started job', () => {
     const fixture = reviewPolicyFixture();
     const group = fixture.queue({ ahead: true });
     fixture.decide('primary-ready', fixture.head, 3, group.tree);
     const jobs = 'actions/runs/5/jobs?per_page=100';
     const queued = planningJob({ job: { status: 'queued', conclusion: null } });
     const started = { total_count: 1, jobs: [planningJob()] };
-    fixture.api(jobs, { total_count: 1, jobs: [queued] });
-    fixture.later(jobs, started);
+    fixture.api(jobs, { total_count: 2, jobs: [planningJob()] });
+    fixture.later(jobs, { total_count: 1, jobs: [queued] }, started);
     passed(fixture.candidate(group));
     expect(response(fixture, jobs)).toEqual(started);
   });
 
-  it('accepts a saved plan only from a job list GitHub counts as complete', () => {
+  it.each<[string, number, Record<string, unknown>, string]>([
+    ['is shorter than its count', 2, {}, 'page 1 lists 1 of the 2 jobs'],
+    ['holds a job of another run', 1, { run_id: 6 }, 'holds a job of another run'],
+    ['holds a job without a name', 1, { name: null }, 'lists an entry without a name'],
+    [
+      'holds a job in a state GitHub does not use',
+      1,
+      { status: 'in_progress' },
+      'a state it cannot confirm (in_progress, success)',
+    ],
+  ])('does not confirm a review plan whose job list %s', (_case, total, change, reason) => {
     const fixture = reviewPolicyFixture();
-    const group = fixture.queue({ ahead: true });
-    fixture.decide('primary-ready', fixture.head, 3, group.tree);
-    const finished = planningJob({ job: { status: 'completed', conclusion: 'success' } });
-    const list = (listing: Record<string, unknown>) =>
-      fixture.api('actions/runs/5/jobs?per_page=100', listing);
-    list({ total_count: 1, jobs: [finished] });
-    passed(fixture.candidate(group));
-    list({ total_count: 2, jobs: [finished] });
-    expect(refused(fixture.candidate(group))).toContain('page 1 lists 1 of the 2 jobs');
+    fixture.decide('primary-ready');
+    passed(fixture.admission());
+    const jobs = 'actions/runs/2/jobs?per_page=100';
+    const listed = response(fixture, jobs) as { jobs: Record<string, unknown>[] };
+    fixture.api(jobs, {
+      total_count: total,
+      jobs: listed.jobs.map((job) => ({ ...job, ...change })),
+    });
+    expect(refused(fixture.admission())).toContain(reason);
   });
 
   it('refuses a merge group plan that CI could not have made from main', () => {

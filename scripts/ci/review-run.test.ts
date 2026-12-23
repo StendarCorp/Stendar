@@ -13,6 +13,7 @@ describe('review history', () => {
     display_title: 'Review coverage for PR 27',
     id: 42,
     run_number: 3,
+    created_at: '2026-03-02T00:00:00Z',
     run_attempt: 1,
     head_branch: 'main',
     head_sha: base,
@@ -42,6 +43,7 @@ describe('review history', () => {
       sequence: 4,
       base,
       actor: 'maintainer',
+      recordedAt: Date.UTC(2026, 2, 2),
     });
   });
 

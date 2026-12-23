@@ -143,14 +143,6 @@
       "rules": ["evidence-order/one-owner"]
     },
     {
-      "id": "review-evidence-owners",
-      "reason": "Each fact the review check rests on has one reader. The decision rule is off only in review-record.ts, which owns that request. The money rule is off only in modules.ts, which owns the marks, in money-path.ts and review-plan.ts, which report every marked file a change reaches, and in coverage-baseline.ts, whose moneyPath is a coverage total.",
-      "rules": [
-        "review-evidence-policy/one-decision-reader",
-        "review-evidence-policy/one-money-lookup"
-      ]
-    },
-    {
       "id": "stored-json-owner",
       "reason": "The one-owner rule sends every JSON parse in control through parseCanonicalJson or parseJsonAnySpelling, so each reader states whether a digest, hash or signature binds the spelling of its text. It is off only in canonical-json.ts, the module that owns both parsers.",
       "rules": ["stored-json/one-owner"]

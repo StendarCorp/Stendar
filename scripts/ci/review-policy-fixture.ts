@@ -196,7 +196,7 @@ fi
     ciRun(id, ciHead);
     api(`actions/runs/${id}/jobs?per_page=100`, {
       total_count: 1,
-      jobs: [{ id, name: 'Plan change verification and review', status: 'completed', conclusion }],
+      jobs: [planningJob({ job: { run_id: id, status: 'completed', conclusion } })],
     });
     plan(id, ciBase, ciHead);
   }
@@ -232,7 +232,7 @@ fi
   function requiredCheck(state: string, sha = head) {
     api(`commits/${sha}/status?per_page=100&page=1`, {
       total_count: 1,
-      statuses: [{ context: 'ci', state }],
+      statuses: [{ id: 1, context: 'ci', state }],
     });
     api(`commits/${sha}/check-runs?check_name=ci&filter=latest&per_page=100&page=1`, {
       total_count: 0,
@@ -456,7 +456,7 @@ fi
     });
     api(`actions/runs/${ciRunId}/jobs?per_page=100`, {
       total_count: 1,
-      jobs: [planningJob()],
+      jobs: [planningJob({ job: { run_id: ciRunId } })],
     });
     plan(ciRunId, main, candidate);
     return {
@@ -481,6 +481,8 @@ fi
     git('switch', '--detach', base);
     if (ahead) {
       pullRequestAt(next, {}, 8);
+      requiredCheck('success', next);
+      decidePullRequest(8, 1, { head: next, prRun: 80, verdict: 'primary-ready' });
       judgedAhead(8, next, {});
     }
     return enqueue(7, head, next, ahead ? base : next, 5);
@@ -566,6 +568,7 @@ export const planningJob = ({
   readonly save?: Record<string, unknown>;
 } = {}) => ({
   id: 1,
+  run_id: 5,
   name: 'Plan change verification and review',
   status: 'in_progress',
   conclusion: null,

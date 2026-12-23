@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { passedAhead, waitFor } from './queue-runs.ts';
+import { UnavailableEvidence } from './review-run.ts';
 
 const base = 'a'.repeat(40);
 const commit = 'c'.repeat(40);
@@ -34,17 +35,18 @@ describe('the run directly ahead in the queue', () => {
       { event: 'workflow_dispatch' },
       { event: 'pull_request' },
       { path: '.github/workflows/ci.yml' },
+      { path: null },
       { repository: { full_name: 'fork/app' } },
       { head_repository: { full_name: 'fork/app' } },
-      { status: 'in_progress', conclusion: null },
     ])
-      expect(ahead({ ...run, ...other })).toBeUndefined();
+      expect(() => ahead({ ...run, ...other })).toThrow('holds run 1, which does not belong to it');
+    expect(ahead({ ...run, status: 'in_progress', conclusion: null })).toBeUndefined();
+    expect(ahead()).toBeUndefined();
   });
 
   it('is unknown when GitHub does not list every run, or lists one it cannot identify', () => {
     const other = { ...run, id: 2, head_sha: base };
-    expect(listed(2, run, other)).toMatchObject({ pullRequest: 8, run: 1 });
-    const full = Array.from({ length: 100 }, (_, index) => ({ ...other, id: index + 1 }));
+    const full = Array.from({ length: 100 }, (_, index) => ({ ...run, id: index + 1 }));
     for (const [rows, total, fact] of [
       [[run], undefined, 'without its runs and their count'],
       [[run], 2, 'page 1 lists 1 of the 2 runs'],
@@ -54,17 +56,34 @@ describe('the run directly ahead in the queue', () => {
       [[run, { ...other, id: 1 }], 2, 'lists one of its runs twice'],
       [[{ ...run, status: 'done' }], 1, 'a state it cannot confirm (done, success)'],
       [[{ ...run, conclusion: null }], 1, 'a state it cannot confirm (completed, null)'],
+      [[{ ...run, created_at: null }], 1, 'without a valid start time'],
+      [[run, other], 2, 'More than one review-policy.yml run'],
     ] as const)
       expect(() => listed(total, ...rows)).toThrow(fact);
-    expect(() => passedAhead({}, 'org/app', { base, commit })).toThrow('could not be confirmed');
   });
 
   it('stops waiting at its limit and says what was missing', async () => {
+    const wait = (read: () => string | undefined) =>
+      waitFor(read, { until: Date.now() + 40, pause: 10, missing: "The run ahead didn't finish" });
     const read = vi.fn(() => undefined);
-    await expect(
-      waitFor(read, { until: Date.now() + 40, pause: 10, missing: "The run ahead didn't finish" }),
-    ).rejects.toThrow("The run ahead didn't finish");
+    await expect(wait(read)).rejects.toThrow("The run ahead didn't finish");
     expect(read.mock.calls.length).toBeGreaterThan(1);
     expect(read.mock.calls.length).toBeLessThan(6);
+  });
+
+  it('reads an incomplete answer again, but not a refusal', async () => {
+    const wait = (read: () => string) =>
+      waitFor(read, { until: Date.now() + 40, pause: 10, missing: 'nothing' });
+    const incomplete = () => {
+      throw new UnavailableEvidence('The list is incomplete');
+    };
+    await expect(wait(incomplete)).rejects.toThrow('The list is incomplete');
+    const settled = vi.fn(() => 'complete').mockImplementationOnce(incomplete);
+    await expect(wait(settled)).resolves.toBe('complete');
+    const refusal = vi.fn(() => {
+      throw new Error('The run ahead failed');
+    });
+    await expect(wait(refusal)).rejects.toThrow('The run ahead failed');
+    expect(refusal).toHaveBeenCalledTimes(1);
   });
 });

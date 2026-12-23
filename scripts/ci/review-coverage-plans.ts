@@ -17,15 +17,19 @@ const planJob = 'Plan change verification and review';
 export const planStep = 'Save the plan';
 
 function named(entries: readonly unknown[], name: string, what: string): unknown {
+  if (entries.some((entry) => typeof fieldOf(entry, 'name') !== 'string'))
+    throw new UnavailableEvidence(`${what} lists an entry without a name`);
   const matching = entries.filter((entry) => fieldOf(entry, 'name') === name);
   if (matching.length > 1)
-    throw new UnavailableEvidence(`${what} lists "${name}" more than once, so its plan is unknown`);
+    throw new Error(`${what} lists "${name}" more than once, so its plan is unknown`);
   return matching[0];
 }
 
 function planningJob(repo: string, id: number) {
   const listing = githubJson(`repos/${repo}/actions/runs/${id}/jobs?per_page=100`);
   const jobs = completeRows(listing, 'jobs', `The job list of CI run ${id}`);
+  if (jobs.some(({ row }) => fieldOf(row, 'run_id') !== id))
+    throw new UnavailableEvidence(`The job list of CI run ${id} holds a job of another run`);
   const row = named(
     jobs.map((job) => job.row),
     planJob,
@@ -37,10 +41,10 @@ function planningJob(repo: string, id: number) {
 
 export function planSaved(repo: string, id: number) {
   const planning = planningJob(repo, id);
-  const steps = fieldOf(planning?.row, 'steps');
+  if (planning === undefined) return false;
+  const steps = fieldOf(planning.row, 'steps');
   const what = `The planning job of CI run ${id}`;
   const saving = named(Array.isArray(steps) ? steps : [], planStep, what);
-  if (planning === undefined) return false;
   const saved = saving === undefined ? null : knownConclusion(saving, `The step "${planStep}"`, id);
   for (const conclusion of [planning.conclusion, saved])
     if (typeof conclusion === 'string' && conclusion !== 'success')

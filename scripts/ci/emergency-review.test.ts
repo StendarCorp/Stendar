@@ -468,6 +468,7 @@ describe('emergency review exception', { timeout: 60_000 }, () => {
       jobs: [
         {
           id: 1,
+          run_id: 5,
           name: 'Plan change verification and review',
           status: 'completed',
           conclusion: 'failure',

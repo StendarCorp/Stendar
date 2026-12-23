@@ -13,27 +13,33 @@ export async function waitFor<Evidence>(
   { until, pause = 10_000, missing }: { until: number; pause?: number; missing: string },
 ): Promise<Evidence> {
   for (;;) {
-    const evidence = read();
-    if (evidence !== undefined) return evidence;
-    if (Date.now() + pause > until) throw new UnavailableEvidence(missing);
+    let gap = new UnavailableEvidence(missing);
+    try {
+      const evidence = read();
+      if (evidence !== undefined) return evidence;
+    } catch (error) {
+      if (!(error instanceof UnavailableEvidence)) throw error;
+      gap = error;
+    }
+    if (Date.now() + pause > until) throw gap;
     await sleep(pause);
   }
 }
 
 export function queueRun(listing: unknown, repo: string, workflow: string, head: string) {
   const name = `The ${workflow} run list of merge group ${head}`;
-  const claimed = completeRows(listing, 'runs', name).filter(
-    ({ row }) =>
-      fieldOf(row, 'head_sha') === head &&
-      fieldOf(row, 'event') === 'merge_group' &&
-      fieldOf(row, 'path') === '.github/workflows/' + workflow &&
-      fieldOf(fieldOf(row, 'repository'), 'full_name') === repo &&
-      fieldOf(fieldOf(row, 'head_repository'), 'full_name') === repo,
-  );
-  if (claimed.length > 1)
+  const [run, ...others] = completeRows(listing, 'runs', name);
+  if (others.length > 0)
     throw new Error(`More than one ${workflow} run claims merge group ${head}`);
-  const [run] = claimed;
   if (run === undefined) return undefined;
+  if (
+    fieldOf(run.row, 'head_sha') !== head ||
+    fieldOf(run.row, 'event') !== 'merge_group' ||
+    fieldOf(run.row, 'path') !== '.github/workflows/' + workflow ||
+    fieldOf(fieldOf(run.row, 'repository'), 'full_name') !== repo ||
+    fieldOf(fieldOf(run.row, 'head_repository'), 'full_name') !== repo
+  )
+    throw new UnavailableEvidence(`${name} holds run ${run.id}, which does not belong to it`);
   if (fieldOf(run.row, 'run_attempt') !== 1)
     throw new Error(`A rerun of ${workflow} cannot supply evidence for merge group ${head}`);
   return { ...run, conclusion: knownConclusion(run.row, name, run.id) };

@@ -129,6 +129,7 @@ if [ -f "$path.next.response" ]; then mv "$path.next.response" "$path.response";
       jobs: [
         {
           id,
+          run_id: id,
           name: 'Plan change verification and review',
           status: 'completed',
           conclusion: 'success',
@@ -164,7 +165,7 @@ if [ -f "$path.next.response" ]; then mv "$path.next.response" "$path.response";
   function checksPass(sha: string) {
     api(`commits/${sha}/status?per_page=100&page=1`, {
       total_count: 1,
-      statuses: [{ context: 'ci', state: 'success' }],
+      statuses: [{ id: 1, context: 'ci', state: 'success' }],
     });
     api(`commits/${sha}/check-runs?check_name=ci&filter=latest&per_page=100&page=1`, {
       total_count: 0,
@@ -179,6 +180,7 @@ if [ -f "$path.next.response" ]; then mv "$path.next.response" "$path.response";
       ...run,
       id,
       run_number: id,
+      created_at: '2026-01-02T00:00:00Z',
       status: 'completed',
       display_title: 'Review coverage for PR 7',
       event: 'workflow_dispatch',
@@ -200,6 +202,7 @@ if [ -f "$path.next.response" ]; then mv "$path.next.response" "$path.response";
       ...run,
       id,
       run_number: id,
+      created_at: '2026-01-02T00:00:00Z',
       status: 'completed',
       display_title: 'Review coverage for PR 7',
       event: 'workflow_dispatch',
@@ -512,7 +515,7 @@ describe('review coverage observer', { timeout: 30_000 }, () => {
     publish();
     api(`commits/${head}/status?per_page=100&page=1`, {
       total_count: 1,
-      statuses: [{ context: 'ci', state: 'pending' }],
+      statuses: [{ id: 1, context: 'ci', state: 'pending' }],
     });
     expect(refuse('admission')).toContain(
       `PR admission requirements are not met: required check ci has not passed at ${head}`,
@@ -592,7 +595,7 @@ describe('review coverage observer', { timeout: 30_000 }, () => {
       pullRequestAt(again);
       api(`commits/${again}/status?per_page=100&page=1`, {
         total_count: 1,
-        statuses: [{ context: 'ci', state: 'success' }],
+        statuses: [{ id: 1, context: 'ci', state: 'success' }],
       });
       api(`commits/${again}/check-runs?check_name=ci&filter=latest&per_page=100&page=1`, {
         total_count: 0,
@@ -769,7 +772,7 @@ describe('review handoff check', { timeout: 60_000 }, () => {
   function setCheck(api: ReturnType<typeof fixture>['api'], head: string, state: string) {
     api(`commits/${head}/status?per_page=100&page=1`, {
       total_count: 1,
-      statuses: [{ context: 'ci', state }],
+      statuses: [{ id: 1, context: 'ci', state }],
     });
   }
   const unconfirmed = 'Review coverage could not be confirmed.';

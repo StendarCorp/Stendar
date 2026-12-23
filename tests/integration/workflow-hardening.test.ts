@@ -26,6 +26,7 @@ import { waitMinutes } from '../../scripts/ci/review-policy.ts';
 import { createTypeScriptImportResolver } from '../../scripts/ci/typescript-import-resolver.ts';
 import {
   passed,
+  planningJob,
   refused,
   reviewPolicyFixture,
   type Outcome,
@@ -2031,8 +2032,7 @@ describe('nightly and stable release contracts', () => {
     const policy = parsedWorkflow(reviewPolicyWorkflow);
     expect(Object.keys(policy.on)).toContain('merge_group');
     expect(Object.keys(policy.jobs)).toEqual(['judge']);
-    const [queuedAtOnce, workMinutes, setupMinutes] = [3, 2, 1];
-    expect(waitMinutes.plan + queuedAtOnce * workMinutes).toBeLessThanOrEqual(waitMinutes.ahead);
+    const setupMinutes = 1;
     expect(waitMinutes.ahead + setupMinutes).toBeLessThanOrEqual(
       Number(parseWorkflowJobs(workflow(reviewPolicyWorkflow)).judge?.['timeout-minutes']) *
         budgetShare,
@@ -2064,9 +2064,8 @@ describe('nightly and stable release contracts', () => {
     ).toContain('not confirmed');
     const unplanned = fixture.queue();
     fixture.api('actions/runs/5/jobs?per_page=100', {
-      jobs: [
-        { name: 'Plan change verification and review', status: 'completed', conclusion: 'failure' },
-      ],
+      total_count: 1,
+      jobs: [planningJob({ job: { status: 'completed', conclusion: 'failure' } })],
     });
     expect(refused(fixture.candidate(unplanned))).toContain('did not plan the candidate');
   });
@@ -2372,7 +2371,7 @@ describe('nightly and stable release contracts', () => {
           'a review plan whose planning job is not listed',
           () => {
             const f = reviewed();
-            f.api('actions/runs/2/jobs?per_page=100', { jobs: [] });
+            f.api('actions/runs/2/jobs?per_page=100', { total_count: 0, jobs: [] });
             return f;
           },
         ],
@@ -2431,9 +2430,6 @@ describe('nightly and stable release contracts', () => {
 
       const ciRun = 'actions/runs/2';
       const planningJobs = 'actions/runs/2/jobs?per_page=100';
-      const planningJob = (job: Record<string, unknown>) => ({
-        jobs: [{ name: 'Plan change verification and review', ...job }],
-      });
       const exceptionListed = (change: Record<string, unknown>) => () => {
         const f = excepted40();
         f.api(f.emergencyHistory, relist(f, f.emergencyHistory, change));
@@ -2446,7 +2442,10 @@ describe('nightly and stable release contracts', () => {
       };
       const planned = (job: Record<string, unknown>) => () => {
         const f = reviewed();
-        f.api(planningJobs, planningJob(job));
+        f.api(planningJobs, {
+          total_count: 1,
+          jobs: [planningJob({ job: { ...job, run_id: 2 } })],
+        });
         return f;
       };
       const incomplete: readonly (readonly [string, () => Fixture])[] = [

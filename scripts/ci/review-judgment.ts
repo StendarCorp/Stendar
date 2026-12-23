@@ -238,10 +238,6 @@ function requireQueuedOn(cwd: string, main: string | undefined, base: string) {
   return main;
 }
 
-function landed(cwd: string, commit: string, main: unknown) {
-  return typeof main === 'string' && gitSucceeds(cwd, 'merge-base', '--is-ancestor', commit, main);
-}
-
 async function confirmAhead(
   { cwd, repo, policy }: Context,
   { base, until, main }: QueuedCandidate & { readonly main: string },
@@ -252,7 +248,8 @@ async function confirmAhead(
     const [commit = '', parent = ''] = line.split(' ');
     const passed = await waitFor(
       () => {
-        if (landed(cwd, commit, fieldOf(githubJson(`repos/${repo}/commits/main`), 'sha')))
+        const now = fieldOf(githubJson(`repos/${repo}/commits/main`), 'sha');
+        if (typeof now === 'string' && gitSucceeds(cwd, 'merge-base', '--is-ancestor', commit, now))
           return 'landed';
         if (fileBlob(cwd, commit, policyWorkflow) !== fileBlob(cwd, policy, policyWorkflow))
           throw new Error(
@@ -272,22 +269,29 @@ async function confirmAhead(
   return ahead;
 }
 
-function requireDecisionsStand({ cwd, repo }: Context, ahead: readonly PassedAhead[]) {
-  for (const { pullRequest, commit, run, judgedAt } of ahead) {
-    const { main, openedAt } = confirmed(() => readLiveComparison(repo, pullRequest));
-    if (landed(cwd, commit, main)) continue;
-    const record = confirmed(() => observedRecord(repo, pullRequest, openedAt));
-    if (record === undefined) continue;
-    if (record.recordedAt === undefined)
-      throw new JudgmentStop(
-        'unconfirmed',
-        `Decision run ${record.id} for PR ${pullRequest}, queued ahead, is listed without a valid time`,
-      );
-    if (record.recordedAt >= judgedAt)
-      throw new JudgmentStop(
-        'changed',
-        `PR ${pullRequest}, queued ahead, has a newer decision than the one its review policy run ${run} passed. A new decision, including a hold, needs a new judgment`,
-      );
+async function requireAheadStands({ repo }: Context, ahead: readonly PassedAhead[], actor: string) {
+  for (const { pullRequest, run, judgedAt } of ahead) {
+    const stop = (kind: 'changed' | 'unconfirmed', fact: string) =>
+      new JudgmentStop(kind, `PR ${pullRequest}, queued ahead, ${fact}`);
+    try {
+      const { head, openedAt } = readLiveComparison(repo, pullRequest);
+      const request = { pullRequest, head, actor };
+      const facts = await readQueueFacts(ghReader(), repo, request);
+      if (facts.pullRequest.merged) continue;
+      const admission = admit(request, facts);
+      if (admission.kind !== 'admitted')
+        throw stop('changed', `can no longer be queued. ${notAdmitted(admission.reasons)}`);
+      const record = observedRecord(repo, pullRequest, openedAt);
+      if (record === undefined) throw stop('unconfirmed', 'has no review decision on record');
+      if (record.recordedAt >= judgedAt)
+        throw stop(
+          'changed',
+          `has a newer decision than the one its review policy run ${run} passed. A new decision, including a hold, needs a new judgment`,
+        );
+    } catch (error) {
+      if (error instanceof JudgmentStop || unread(error) || !(error instanceof Error)) throw error;
+      throw stop('unconfirmed', `could not be confirmed: ${error.message}`);
+    }
   }
 }
 
@@ -334,10 +338,10 @@ export async function judgeCoverage(
   const result = admit(request, queueFacts);
   if (result.kind !== 'admitted' && queueFacts.pullRequest.head !== head)
     throw new JudgmentStop('unconfirmed', notAdmitted(result.reasons));
+  await requireAheadStands(context, ahead, actor);
   const last = readEvidence(() => {
     const now = confirmed(() => readLiveComparison(repo, pullRequest));
     if (candidate && !now.merged) requireQueuedOn(cwd, now.main, base);
-    requireDecisionsStand(context, ahead);
     const record = confirmed(() => observedRecord(repo, pullRequest, openedAt));
     const listed = authorization
       ? confirmed(() => {
