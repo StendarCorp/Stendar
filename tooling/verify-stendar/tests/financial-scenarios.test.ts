@@ -1797,10 +1797,12 @@ const routedActionId = 'act_44444444444444444444444444444444';
 const mcpSelfScopeKey = `self:agent:${mcpPrincipalId}`;
 const authorityCommand = `stendar emergency authority --capability resume --scope ${mcpSelfScopeKey}`;
 const resumeCommand = `stendar emergency resume --scope ${mcpSelfScopeKey}`;
+const stopRecordedAt = '2026-12-22T19:00:00.000Z';
+const stopSentences = `Stendar recorded the stop of scope ${mcpSelfScopeKey} at ${stopRecordedAt}. It holds until someone lifts it, and no waiting action it covers can start while it holds. It cancelled 1 action.`;
 const resumeSteps = (commands: readonly string[] = [authorityCommand, resumeCommand]) => ({
   kind: 'human-steps',
   commands,
-  guidance: `A human obtains resume authority with \`${authorityCommand}\` if needed, then runs \`${resumeCommand}\`.`,
+  guidance: `${stopSentences} A human obtains resume authority with \`${authorityCommand}\` if needed, then runs \`${resumeCommand}\`.`,
 });
 const cancellationRequestId = 'acr_0123456789abcdef0123456789abcdef';
 const cancelCall = ({
@@ -1868,7 +1870,9 @@ const stopCall = ({
         kind: 'stopped',
         restrictionId,
         scopeKey,
+        recordedAt: stopRecordedAt,
         cancelledActionIds,
+        cancelledActionCount: cancelledActionIds?.length ?? null,
         replayed,
       },
       next,
@@ -2754,6 +2758,21 @@ const failingMcp: readonly {
       stops: [stopCall({ next: resumeSteps([resumeCommand]) }), repeatedStopCall()],
     }),
     detail: `next was {"kind":"human-steps","commands":["${resumeCommand}"]`,
+  },
+  {
+    id: 'mcp-emergency-stop-names-resume-commands',
+    observation: withEmergency({
+      stops: [
+        stopCall({
+          next: {
+            ...resumeSteps(),
+            guidance: resumeSteps().guidance.replace(`${stopSentences} `, ''),
+          },
+        }),
+        repeatedStopCall(),
+      ],
+    }),
+    detail: `expected {"kind":"human-steps","commands":["${authorityCommand}","${resumeCommand}"],"guidance":"${stopSentences}`,
   },
   {
     id: 'mcp-emergency-stop-names-resume-commands',
