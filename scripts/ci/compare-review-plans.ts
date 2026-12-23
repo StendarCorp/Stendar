@@ -1,8 +1,13 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
-import { mainMergeProblem, refreshCoupling, repositoryWideInput } from './main-refresh.ts';
-import { markedModules, repositoryImports, reviewedModuleTouches } from './money-path.ts';
+import {
+  mainMergeProblem,
+  markedOwner,
+  refreshCoupling,
+  repositoryWideInput,
+} from './main-refresh.ts';
+import { repositoryImports } from './money-path.ts';
 import { modulesPath, parseModules } from './modules.ts';
 import { requireReviewFixProof } from './prove-fix.ts';
 import { reviewDiff, reviewGit as git, reviewGitText } from './review-git.ts';
@@ -54,19 +59,11 @@ function changedPlannerInput(paths: ReadonlySet<string>) {
   return false;
 }
 
-function moneyTouch(repo: string, revisions: readonly string[], changedFiles: readonly string[]) {
-  return revisions
-    .flatMap((revision) =>
-      reviewedModuleTouches({
-        changedFiles,
-        modules: markedModules(
-          parseModules(reviewGitText(repo, 'show', `${revision}:${modulesPath}`)),
-        ),
-        trackedFiles: [],
-        importsOf: () => [],
-      }),
-    )
-    .find(({ kinds }) => kinds.includes('money path'));
+function moneyFile(repo: string, revisions: readonly string[], paths: readonly string[]) {
+  const modules = revisions.flatMap((revision) =>
+    parseModules(reviewGitText(repo, 'show', `${revision}:${modulesPath}`)),
+  );
+  return paths.find((path) => markedOwner(modules, ['moneyPath'], path));
 }
 
 function checkComparison(
@@ -113,11 +110,9 @@ function checkComparison(
   if (paths.some((path) => landed.has(path)))
     throw new ReviewRequired('The net target change overlaps the reviewed paths');
   if (reviewedTogether) {
-    const money = moneyTouch(repo, [prior.base, current.head], [...landed, ...paths]);
+    const money = moneyFile(repo, [prior.base, current.head], [...landed, ...paths]);
     if (money)
-      throw new ReviewRequired(
-        `${money.file} touches money, so the change that holds it lands alone`,
-      );
+      throw new ReviewRequired(`${money} touches money, so the change that holds it lands alone`);
     if (plan({ base: prior.base, head: current.head }).reviewerCount === 2)
       throw new ReviewRequired('A change in this group needs two reviewers, so it lands alone');
   }

@@ -4,7 +4,7 @@ import { fileBlob, readLiveComparison, type LiveComparison } from './emergency-e
 import { queueRun, waitFor } from './queue-runs.ts';
 import { githubJson } from './review-artifacts.ts';
 import { planSaved } from './review-coverage-plans.ts';
-import { fullSha, positiveId } from './review-decision.ts';
+import { fullSha } from './review-decision.ts';
 import { reason, reviewGitText } from './review-git.ts';
 import {
   judgeCoverage,
@@ -27,8 +27,8 @@ function required(key: string) {
 
 function plannedRun(repo: string, head: string) {
   const path = `repos/${repo}/actions/workflows/ci.yml/runs?event=merge_group&head_sha=${head}&per_page=100`;
-  const id = fieldOf(queueRun(githubJson(path), repo, 'ci.yml', head), 'id');
-  return positiveId(id) && planSaved(repo, id) ? id : undefined;
+  const id = queueRun(githubJson(path), repo, 'ci.yml', head)?.id;
+  return id !== undefined && planSaved(repo, id) ? id : undefined;
 }
 
 async function plannedCandidate(repo: string): Promise<QueuedCandidate> {

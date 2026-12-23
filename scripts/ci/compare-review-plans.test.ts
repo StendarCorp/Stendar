@@ -64,6 +64,7 @@ function fixture() {
         { id: 'docs', roots: ['docs'] },
         { id: 'notes', roots: ['notes'] },
         { id: 'control-actions', roots: ['src/orders'], moneyPath: true },
+        { id: 'cli', roots: ['interfaces/cli'] },
         {
           id: 'root',
           roots: [
@@ -532,6 +533,45 @@ describe('queue behind other changes', { timeout: 30_000 }, () => {
     expect(() => compareReviewPlans([...queued, '--main', base, ...tree])).toThrow(
       'which is not a main commit',
     );
+  });
+
+  function group(aheadPath: string, own: { path: string; reviewed: string; queued: string }) {
+    const { repo, git, base, write, commit, artifact } = fixture();
+    git('switch', '--detach', base);
+    write(own.path, 'export const label = 42;\n');
+    const head = commit(own.reviewed);
+    git('switch', '--detach', base);
+    write(aheadPath, 'export const other = 1;\n');
+    const ahead = commit('feat: add the change ahead');
+    git('checkout', head, '--', own.path);
+    const candidate = commit(own.queued);
+    const pr = artifact('own.json', planChange({ repo, base, head }));
+    const queue = artifact('queue.json', planChange({ repo, base, head: candidate }));
+    const args = ['queue', repo, base, head, pr, pr, candidate, queue, '--queue-base', ahead];
+    const tree = git('rev-parse', `${ahead}^{tree}`);
+    return {
+      reviewers: planChange({ repo, base, head: candidate }).reviewerCount,
+      judge: () => compareReviewPlans([...args, '--main', base, '--group-tree', tree]),
+    };
+  }
+  const own = { path: 'docs/src/label.ts', reviewed: 'feat: add label', queued: 'feat: add label' };
+
+  it('refuses a group whose change gains an obligation in the queue', () => {
+    const unchanged = group('notes/src/other.ts', own);
+    expect(unchanged.judge()).toEqual({ status: 'plans-match' });
+    const grown = group('notes/src/other.ts', { ...own, queued: 'fix: add label' });
+    expect(grown.reviewers).toBe(1);
+    expect(grown.judge).toThrow('The change requires additional verification or review');
+  });
+
+  it('refuses a group that needs two reviewers for a change outside money modules', () => {
+    const plain = group('interfaces/cli/src/integration/output.ts', own);
+    expect(plain.judge()).toEqual({ status: 'plans-match' });
+    const store = 'interfaces/cli/src/integration/credential-store.ts';
+    for (const dual of [group(store, own), group('notes/src/other.ts', { ...own, path: store })]) {
+      expect(dual.reviewers).toBe(2);
+      expect(dual.judge).toThrow('A change in this group needs two reviewers, so it lands alone');
+    }
   });
 });
 

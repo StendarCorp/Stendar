@@ -76,6 +76,7 @@ function fixture() {
   put('21', check(21, 'handoff'));
   put('22', check(22, 'prequeue'));
   const job = (id: number) => ({
+    id,
     run_id: id,
     name: 'check / observe',
     status: 'completed',

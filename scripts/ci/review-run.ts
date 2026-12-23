@@ -145,11 +145,54 @@ export function knownConclusion(row: unknown, history: string, id: number) {
 
 const isoTime = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$/;
 
-function timeOf(value: unknown) {
+export function timeOf(value: unknown) {
   if (typeof value !== 'string' || !isoTime.test(value)) return undefined;
   const time = Date.parse(value);
   if (!Number.isFinite(time)) return undefined;
   return new Date(time).toISOString().slice(0, 19) === value.slice(0, 19) ? time : undefined;
+}
+
+type ListedKind = 'runs' | 'jobs';
+
+const listedKeys = { runs: 'workflow_runs', jobs: 'jobs' } as const;
+
+function countedPage(
+  listing: unknown,
+  kind: ListedKind,
+  unconfirmed: (fact: string) => Error,
+  { page = 1, read = 0, total }: { page?: number; read?: number; total?: number | undefined } = {},
+) {
+  const rows = fieldOf(listing, listedKeys[kind]);
+  const counted = fieldOf(listing, 'total_count');
+  if (!Array.isArray(rows) || !(positive(counted) || counted === 0))
+    throw unconfirmed(`GitHub returned page ${page} without its ${kind} and their count`);
+  if (total !== undefined && counted !== total)
+    throw unconfirmed(
+      `GitHub counted ${total} ${kind} and then ${counted} while the history was read`,
+    );
+  const expected = Math.min(historyPageSize, counted - read);
+  if (rows.length !== expected)
+    throw unconfirmed(
+      `page ${page} lists ${rows.length} of the ${expected} ${kind} GitHub counts for it`,
+    );
+  return { rows: rows as readonly unknown[], total: counted };
+}
+
+export type ListedRow = { readonly id: number; readonly row: unknown };
+
+export function completeRows(listing: unknown, kind: ListedKind, name: string): ListedRow[] {
+  const unconfirmed = (fact: string) => unconfirmedIn(name, fact);
+  const { rows, total } = countedPage(listing, kind, unconfirmed);
+  if (rows.length !== total)
+    throw unconfirmed(`GitHub counts ${total} ${kind}, more than the ${rows.length} it can list`);
+  const listed = rows.map((row) => {
+    const id = fieldOf(row, 'id');
+    if (!positive(id)) throw unconfirmed(`one of its ${kind} has no valid id`);
+    return { id, row };
+  });
+  if (new Set(listed.map(({ id }) => id)).size !== listed.length)
+    throw unconfirmed(`it lists one of its ${kind} twice`);
+  return listed;
 }
 
 type HistoryRun = { readonly id: number; readonly sequence: number; readonly row: unknown };
@@ -182,21 +225,10 @@ function newestRun(
   let read = 0;
   for (let page = 1; page <= pages; page += 1) {
     const listing = readListing(readPage, name, page);
-    const rows = fieldOf(listing, 'workflow_runs');
-    const counted = fieldOf(listing, 'total_count');
-    if (!Array.isArray(rows) || !(positive(counted) || counted === 0))
-      throw unconfirmed(`GitHub returned page ${page} without its runs and their count`);
-    if (total !== undefined && counted !== total)
-      throw unconfirmed(
-        `GitHub counted ${total} runs and then ${counted} while the history was read`,
-      );
-    total = counted;
-    const expected = Math.min(historyPageSize, total - read);
-    if (rows.length !== expected)
-      throw unconfirmed(
-        `page ${page} lists ${rows.length} of the ${expected} runs GitHub counts for it`,
-      );
-    for (const row of rows as unknown[]) {
+    const counted = countedPage(listing, 'runs', unconfirmed, { page, read, total });
+    const { rows } = counted;
+    total = counted.total;
+    for (const row of rows) {
       const id = fieldOf(row, 'id');
       const sequence = fieldOf(row, 'run_number');
       const name = fieldOf(row, 'display_title');
@@ -207,7 +239,7 @@ function newestRun(
       ids.add(id);
       previous = sequence;
     }
-    const matching = (rows as unknown[]).filter((row) => fieldOf(row, 'display_title') === title);
+    const matching = rows.filter((row) => fieldOf(row, 'display_title') === title);
     const match = matching.find((row) => fieldOf(row, 'id') !== skipped);
     for (const row of matching.filter((row) => row !== match))
       knownConclusion(row, name, Number(fieldOf(row, 'id')));
@@ -248,6 +280,7 @@ export type ReviewRecord = {
   readonly sequence: number;
   readonly actor: string;
   readonly base: string;
+  readonly recordedAt?: number | undefined;
 };
 
 function confirmRow(newest: HistoryRun, repo: string) {
@@ -259,7 +292,8 @@ function confirmRow(newest: HistoryRun, repo: string) {
   const base = fieldOf(row, 'head_sha');
   if (typeof base !== 'string' || !/^[a-f0-9]{40}$/.test(base))
     throw unconfirmedReview(`run ${id} is listed without a full main commit`);
-  const record: ReviewRecord = { id, sequence, actor: identity.actor, base };
+  const recordedAt = timeOf(fieldOf(row, 'created_at'));
+  const record: ReviewRecord = { id, sequence, actor: identity.actor, base, recordedAt };
   return { record, conclusion: knownConclusion(row, 'Review history', id) };
 }
 

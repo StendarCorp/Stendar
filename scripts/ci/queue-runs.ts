@@ -1,5 +1,11 @@
 import { setTimeout as sleep } from 'node:timers/promises';
-import { UnavailableEvidence } from './review-run.ts';
+import {
+  completeRows,
+  knownConclusion,
+  queueCandidate,
+  timeOf,
+  UnavailableEvidence,
+} from './review-run.ts';
 import { fieldOf } from './unknown-fields.ts';
 
 export async function waitFor<Evidence>(
@@ -14,32 +20,47 @@ export async function waitFor<Evidence>(
   }
 }
 
-export function queueRun(listing: unknown, repo: string, workflow: string, head: string): unknown {
-  const runs = fieldOf(listing, 'workflow_runs');
-  if (!Array.isArray(runs))
-    throw new UnavailableEvidence(`Could not read the ${workflow} runs of merge group ${head}`);
-  const claimed: unknown[] = runs.filter(
-    (run: unknown) =>
-      fieldOf(run, 'head_sha') === head &&
-      fieldOf(run, 'event') === 'merge_group' &&
-      fieldOf(run, 'path') === '.github/workflows/' + workflow &&
-      fieldOf(fieldOf(run, 'repository'), 'full_name') === repo &&
-      fieldOf(fieldOf(run, 'head_repository'), 'full_name') === repo,
+export function queueRun(listing: unknown, repo: string, workflow: string, head: string) {
+  const name = `The ${workflow} run list of merge group ${head}`;
+  const claimed = completeRows(listing, 'runs', name).filter(
+    ({ row }) =>
+      fieldOf(row, 'head_sha') === head &&
+      fieldOf(row, 'event') === 'merge_group' &&
+      fieldOf(row, 'path') === '.github/workflows/' + workflow &&
+      fieldOf(fieldOf(row, 'repository'), 'full_name') === repo &&
+      fieldOf(fieldOf(row, 'head_repository'), 'full_name') === repo,
   );
   if (claimed.length > 1)
     throw new Error(`More than one ${workflow} run claims merge group ${head}`);
   const [run] = claimed;
-  if (run !== undefined && fieldOf(run, 'run_attempt') !== 1)
+  if (run === undefined) return undefined;
+  if (fieldOf(run.row, 'run_attempt') !== 1)
     throw new Error(`A rerun of ${workflow} cannot supply evidence for merge group ${head}`);
-  return run;
+  return { ...run, conclusion: knownConclusion(run.row, name, run.id) };
 }
 
-export function passedAhead(listing: unknown, repo: string, base: string) {
-  const run = queueRun(listing, repo, 'review-policy.yml', base);
-  if (fieldOf(run, 'status') !== 'completed') return undefined;
-  if (fieldOf(run, 'conclusion') !== 'success')
+export type PassedAhead = {
+  readonly pullRequest: number;
+  readonly commit: string;
+  readonly run: number;
+  readonly judgedAt: number;
+};
+
+export function passedAhead(
+  listing: unknown,
+  repo: string,
+  { base, commit }: { readonly base: string; readonly commit: string },
+): PassedAhead | undefined {
+  const found = queueRun(listing, repo, 'review-policy.yml', commit);
+  if (typeof found?.conclusion !== 'string') return undefined;
+  const { id: run, row, conclusion } = found;
+  if (conclusion !== 'success')
     throw new Error(
-      `The change queued directly ahead, at ${base}, did not pass its own review policy run ${String(fieldOf(run, 'id'))}`,
+      `The change queued ahead, at ${commit}, did not pass its own review policy run ${run}`,
     );
-  return true;
+  const { pullRequest } = queueCandidate(String(fieldOf(row, 'head_branch')), base, commit, run);
+  const judgedAt = timeOf(fieldOf(row, 'created_at'));
+  if (judgedAt === undefined)
+    throw new UnavailableEvidence(`Review policy run ${run} is listed without a valid start time`);
+  return { pullRequest, commit, run, judgedAt };
 }

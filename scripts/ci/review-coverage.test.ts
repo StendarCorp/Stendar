@@ -125,7 +125,15 @@ if [ -f "$path.next.response" ]; then mv "$path.next.response" "$path.response";
   function ci(id: number, base: string, head: string) {
     ciRun(id, head);
     api(`actions/runs/${id}/jobs?per_page=100`, {
-      jobs: [{ name: 'Plan change verification and review', conclusion: 'success' }],
+      total_count: 1,
+      jobs: [
+        {
+          id,
+          name: 'Plan change verification and review',
+          status: 'completed',
+          conclusion: 'success',
+        },
+      ],
     });
     plan(id, base, head);
   }

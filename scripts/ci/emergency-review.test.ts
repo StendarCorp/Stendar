@@ -464,8 +464,14 @@ describe('emergency review exception', { timeout: 60_000 }, () => {
     fixture.ci(2, fixture.base, fixture.head);
     const group = fixture.queue();
     fixture.api('actions/runs/5/jobs?per_page=100', {
+      total_count: 1,
       jobs: [
-        { name: 'Plan change verification and review', status: 'completed', conclusion: 'failure' },
+        {
+          id: 1,
+          name: 'Plan change verification and review',
+          status: 'completed',
+          conclusion: 'failure',
+        },
       ],
     });
     expect(refused(fixture.candidate(group))).toContain('did not plan the candidate');

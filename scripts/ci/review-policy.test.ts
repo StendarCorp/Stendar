@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { emergencyWorkflow, parseAuthorization } from './emergency-review.ts';
 import {
+  afterQueueing,
   heldReadMarginSeconds,
   judgeWorkflow,
   passed,
@@ -663,6 +664,7 @@ describe('protected review policy judge', { timeout: 120_000 }, () => {
       'overlaps the reviewed paths',
     ],
     ['money code ahead', false, 'control/src/other.ts', 'other', 'touches money'],
+    ['a guide in a money module ahead', false, 'control/guide.md', 'other', 'touches money'],
     ['money code of its own', true, 'docs/src/other.md', 'other', 'touches money'],
   ])('refuses a group reviewed together over %s', (_case, dual, path, text, reason) => {
     const fixture = reviewPolicyFixture({ dual });
@@ -682,6 +684,11 @@ describe('protected review policy judge', { timeout: 120_000 }, () => {
       'changes money code',
       (fixture) => fixture.pullRequest(8, { 'control/src/other.ts': 'other' }),
       'touches money',
+    ],
+    [
+      'changes a guide in a money module',
+      (fixture) => fixture.pullRequest(8, { 'control/guide.mdx': 'guide' }),
+      'control/guide.mdx touches money',
     ],
     [
       'is held',
@@ -725,7 +732,7 @@ describe('protected review policy judge', { timeout: 120_000 }, () => {
       const group = fixture.enqueue(number, head, next, fixture.base, number * 10 + 5);
       decide('primary-ready', next === fixture.base ? undefined : group.tree);
       const outcome = fixture.candidate(group);
-      fixture.judgedAhead(group.candidate, {
+      fixture.judgedAhead(number, group.candidate, {
         conclusion: outcome.status === 0 ? 'success' : 'failure',
       });
       next = group.candidate;
@@ -742,16 +749,78 @@ describe('protected review policy judge', { timeout: 120_000 }, () => {
     expect(refused(last)).toMatch(/did not pass its own review policy run|touches money/);
   });
 
+  describe('asks again for the decisions of the pull requests ahead', () => {
+    function threeInARow() {
+      const fixture = reviewPolicyFixture();
+      const first = fixture.pullRequest(9, { 'notes/one.md': 'one' });
+      const second = fixture.pullRequest(8, { 'notes/two.md': 'two' });
+      const enqueue = (number: number, head: string, next: string) =>
+        fixture.enqueue(number, head, next, fixture.base, number * 10 + 5);
+      const one = enqueue(9, first.head, fixture.base);
+      first.decide('primary-ready');
+      passed(fixture.candidate(one));
+      fixture.judgedAhead(9, one.candidate, {});
+      const two = enqueue(8, second.head, one.candidate);
+      second.decide('primary-ready', two.tree);
+      passed(fixture.candidate(two));
+      fixture.judgedAhead(8, two.candidate, {});
+      const three = enqueue(7, fixture.head, two.candidate);
+      fixture.decide('primary-ready', fixture.head, 3, three.tree);
+      return { fixture, first, one, two, three };
+    }
+
+    it('and refuses the third when the first is held after its own run passed, unless it landed', () => {
+      const { fixture, first, one, two, three } = threeInARow();
+      passed(fixture.candidate(three));
+      first.decide('hold', undefined, { id: 95, recordedAt: afterQueueing });
+      for (const behind of [two, three])
+        expect(refused(fixture.candidate(behind))).toContain(
+          'PR 9, queued ahead, has a newer decision than the one its review policy run 200 passed',
+        );
+      fixture.api('commits/main', { sha: one.candidate });
+      passed(fixture.candidate(three));
+    });
+
+    it('and refuses the third when it cannot confirm them', () => {
+      const { fixture, first, three } = threeInARow();
+      first.decide('primary-ready', undefined, { recordedAt: 'yesterday' });
+      expect(refused(fixture.candidate(three))).toContain(
+        'Decision run 91 for PR 9, queued ahead, is listed without a valid time',
+      );
+      first.decide('primary-ready');
+      fixture.api('pulls/9', {});
+      expect(refused(fixture.candidate(three))).toContain('Could not read the head of PR 9');
+    });
+
+    it('and refuses the third when the first is held while it waits', () => {
+      const { fixture, first, two, three } = threeInARow();
+      const ready = response(fixture, fixture.pilotHistory);
+      first.decide('hold', undefined, { id: 95, recordedAt: afterQueueing });
+      const held = response(fixture, fixture.pilotHistory);
+      fixture.api(fixture.pilotHistory, ready);
+      fixture.later(fixture.pilotHistory, held);
+      const runs = `actions/workflows/review-policy.yml/runs?event=merge_group&head_sha=${two.candidate}&per_page=100`;
+      const finished = response(fixture, runs);
+      fixture.judgedAhead(8, two.candidate, { status: 'in_progress', conclusion: null });
+      fixture.later(runs, finished);
+      expect(refused(fixture.candidate(three))).toContain(
+        'PR 9, queued ahead, has a newer decision',
+      );
+    });
+  });
+
   it.each<[string, readonly Record<string, unknown>[], string]>([
     ['failed', [{ conclusion: 'failure' }], 'did not pass its own review policy run 200'],
     ['was cancelled', [{ conclusion: 'cancelled' }], 'did not pass its own review policy run 200'],
     ['was rerun', [{ run_attempt: 2 }], 'A rerun of review-policy.yml'],
     ['is listed twice', [{}, {}], 'More than one review-policy.yml run'],
+    ['names no pull request', [{ head_branch: 'main' }], 'Expected one main queue entry'],
+    ['has no start time', [{ created_at: null }], 'without a valid start time'],
   ])('refuses a reviewed group when the run directly ahead %s', (_case, runs, reason) => {
     const fixture = reviewPolicyFixture();
     const group = fixture.queue({ ahead: true });
     fixture.decide('primary-ready', fixture.head, 3, group.tree);
-    fixture.judgedAhead(group.next, ...runs);
+    fixture.judgedAhead(8, group.next, ...runs);
     expect(refused(fixture.candidate(group))).toContain(reason);
     fixture.api('commits/main', { sha: group.next });
     passed(fixture.candidate(group));
@@ -804,7 +873,7 @@ describe('protected review policy judge', { timeout: 120_000 }, () => {
     fixture.decide('primary-ready', fixture.head, 3, group.tree);
     const runs = `actions/workflows/review-policy.yml/runs?event=merge_group&head_sha=${group.next}&per_page=100`;
     const finished = response(fixture, runs);
-    fixture.judgedAhead(group.next, { status: 'in_progress', conclusion: null });
+    fixture.judgedAhead(8, group.next, { status: 'in_progress', conclusion: null });
     fixture.later(runs, finished);
     change(fixture, group.next);
     const outcome = refused(fixture.candidate(group));
@@ -828,12 +897,46 @@ describe('protected review policy judge', { timeout: 120_000 }, () => {
       [{ job: { status: 'completed', conclusion: 'failure' } }],
       'did not plan the candidate successfully',
     ],
+    [
+      'a planning job in a state GitHub does not use',
+      [{ job: { status: 'in_progress', conclusion: 'success' } }],
+      'a state it cannot confirm (in_progress, success)',
+    ],
   ])('refuses merge group CI with %s', (_case, jobs, reason) => {
     const fixture = reviewPolicyFixture();
     const group = fixture.queue({ ahead: true });
     fixture.decide('primary-ready', fixture.head, 3, group.tree);
-    fixture.api('actions/runs/5/jobs?per_page=100', { jobs: jobs.map(planningJob) });
+    fixture.api('actions/runs/5/jobs?per_page=100', {
+      total_count: jobs.length,
+      jobs: jobs.map((job, index) => ({ ...planningJob(job), id: index + 1 })),
+    });
     expect(refused(fixture.candidate(group))).toContain(reason);
+  });
+
+  it('waits for a planning job that GitHub lists as queued, even beside a saved plan', () => {
+    const fixture = reviewPolicyFixture();
+    const group = fixture.queue({ ahead: true });
+    fixture.decide('primary-ready', fixture.head, 3, group.tree);
+    const jobs = 'actions/runs/5/jobs?per_page=100';
+    const queued = planningJob({ job: { status: 'queued', conclusion: null } });
+    const started = { total_count: 1, jobs: [planningJob()] };
+    fixture.api(jobs, { total_count: 1, jobs: [queued] });
+    fixture.later(jobs, started);
+    passed(fixture.candidate(group));
+    expect(response(fixture, jobs)).toEqual(started);
+  });
+
+  it('accepts a saved plan only from a job list GitHub counts as complete', () => {
+    const fixture = reviewPolicyFixture();
+    const group = fixture.queue({ ahead: true });
+    fixture.decide('primary-ready', fixture.head, 3, group.tree);
+    const finished = planningJob({ job: { status: 'completed', conclusion: 'success' } });
+    const list = (listing: Record<string, unknown>) =>
+      fixture.api('actions/runs/5/jobs?per_page=100', listing);
+    list({ total_count: 1, jobs: [finished] });
+    passed(fixture.candidate(group));
+    list({ total_count: 2, jobs: [finished] });
+    expect(refused(fixture.candidate(group))).toContain('page 1 lists 1 of the 2 jobs');
   });
 
   it('refuses a merge group plan that CI could not have made from main', () => {

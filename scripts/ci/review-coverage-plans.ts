@@ -4,38 +4,49 @@ import { join } from 'node:path';
 import { compareReviewPlans } from './compare-review-plans.ts';
 import { githubJson, readArtifact } from './review-artifacts.ts';
 import { fullSha, type ReviewDecision } from './review-decision.ts';
-import { requireRun, UnavailableEvidence, type Candidate } from './review-run.ts';
+import {
+  completeRows,
+  knownConclusion,
+  requireRun,
+  UnavailableEvidence,
+  type Candidate,
+} from './review-run.ts';
 import { fieldOf } from './unknown-fields.ts';
-
-const text = (value: unknown) => typeof value === 'string' && value.trim() !== '';
 
 const planJob = 'Plan change verification and review';
 export const planStep = 'Save the plan';
 
-function named(entries: unknown, name: string, what: string): unknown {
-  const matching: unknown[] = Array.isArray(entries)
-    ? entries.filter((entry: unknown) => fieldOf(entry, 'name') === name)
-    : [];
+function named(entries: readonly unknown[], name: string, what: string): unknown {
+  const matching = entries.filter((entry) => fieldOf(entry, 'name') === name);
   if (matching.length > 1)
     throw new UnavailableEvidence(`${what} lists "${name}" more than once, so its plan is unknown`);
   return matching[0];
 }
 
 function planningJob(repo: string, id: number) {
-  const jobs = githubJson(`repos/${repo}/actions/runs/${id}/jobs?per_page=100`);
-  return named(fieldOf(jobs, 'jobs'), planJob, `CI run ${id}`);
+  const listing = githubJson(`repos/${repo}/actions/runs/${id}/jobs?per_page=100`);
+  const jobs = completeRows(listing, 'jobs', `The job list of CI run ${id}`);
+  const row = named(
+    jobs.map((job) => job.row),
+    planJob,
+    `CI run ${id}`,
+  );
+  if (row === undefined) return undefined;
+  return { row, conclusion: knownConclusion(row, 'The planning job', id) };
 }
-
-const finished = (entry: unknown) =>
-  fieldOf(entry, 'status') === 'completed' && text(fieldOf(entry, 'conclusion'));
 
 export function planSaved(repo: string, id: number) {
   const planning = planningJob(repo, id);
-  const saving = named(fieldOf(planning, 'steps'), planStep, `The planning job of CI run ${id}`);
-  for (const entry of [planning, saving])
-    if (finished(entry) && fieldOf(entry, 'conclusion') !== 'success')
+  const steps = fieldOf(planning?.row, 'steps');
+  const what = `The planning job of CI run ${id}`;
+  const saving = named(Array.isArray(steps) ? steps : [], planStep, what);
+  if (planning === undefined || saving === undefined) return false;
+  const saved = knownConclusion(saving, `The step "${planStep}"`, id);
+  for (const conclusion of [planning.conclusion, saved])
+    if (typeof conclusion === 'string' && conclusion !== 'success')
       throw new Error(`Merge group CI run ${id} did not plan the candidate successfully`);
-  return finished(saving);
+  const running = fieldOf(planning.row, 'status') === 'in_progress';
+  return saved === 'success' && (running || planning.conclusion === 'success');
 }
 
 function planArtifact(repo: string, id: number) {
@@ -48,8 +59,8 @@ function prPlan(repo: string, id: number, directory: string) {
   if (requireRun(run, repo, 'pull_request', 'ci.yml').id !== id)
     throw new UnavailableEvidence('The CI run does not match the requested run');
   const planning = planningJob(repo, id);
-  if (fieldOf(planning, 'conclusion') !== 'success')
-    throw finished(planning)
+  if (planning?.conclusion !== 'success')
+    throw typeof planning?.conclusion === 'string'
       ? new Error('Missing successful PR planning job')
       : new UnavailableEvidence(
           'Missing successful PR planning job: it is not listed or has not finished',

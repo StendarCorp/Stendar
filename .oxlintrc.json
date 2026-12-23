@@ -11,6 +11,10 @@
     { "name": "time-policy", "specifier": "./scripts/lint/time-policy.ts" },
     { "name": "file-write-policy", "specifier": "./scripts/lint/file-write-policy.ts" },
     { "name": "stored-json", "specifier": "./scripts/lint/stored-json.ts" },
+    {
+      "name": "review-evidence-policy",
+      "specifier": "./scripts/lint/review-evidence-policy.ts"
+    },
     { "name": "signal-policy", "specifier": "./scripts/lint/signal-policy.ts" },
     { "name": "abort-policy", "specifier": "./scripts/lint/abort-policy.ts" },
     { "name": "process-signal-policy", "specifier": "./scripts/lint/process-signal-policy.ts" },
@@ -848,6 +852,32 @@
       "rules": {
         "pagination-policy/counted-cursor-pages": "error",
         "pagination-policy/counted-cursor-recursion": "error"
+      }
+    },
+    {
+      "files": ["scripts/ci/**/*.ts"],
+      "excludeFiles": ["scripts/ci/**/*.test.ts", "scripts/ci/**/*-fixture.ts"],
+      "rules": {
+        "review-evidence-policy/one-listing-reader": "error",
+        "review-evidence-policy/one-decision-reader": "error",
+        "review-evidence-policy/one-money-lookup": "error"
+      }
+    },
+    {
+      "files": ["scripts/ci/review-record.ts"],
+      "rules": {
+        "review-evidence-policy/one-decision-reader": "off"
+      }
+    },
+    {
+      "files": [
+        "scripts/ci/modules.ts",
+        "scripts/ci/money-path.ts",
+        "scripts/ci/review-plan.ts",
+        "scripts/ci/coverage-baseline.ts"
+      ],
+      "rules": {
+        "review-evidence-policy/one-money-lookup": "off"
       }
     },
     {

@@ -17,12 +17,12 @@ import {
   type LiveComparison,
 } from './emergency-evidence.ts';
 import type { EmergencyAuthorization } from './emergency-review.ts';
-import { passedAhead, waitFor } from './queue-runs.ts';
+import { passedAhead, waitFor, type PassedAhead } from './queue-runs.ts';
 import { admit, ghReader, readQueueFacts, type Refusal } from './queue-admission.ts';
 import { githubJson } from './review-artifacts.ts';
 import { checkPlans } from './review-coverage-plans.ts';
 import { DecisionRefusal, type ReviewDecision } from './review-decision.ts';
-import { reason } from './review-git.ts';
+import { reason, reviewGitText } from './review-git.ts';
 import { observedRecord, readDecision } from './review-record.ts';
 import {
   compareRecords,
@@ -238,22 +238,57 @@ function requireQueuedOn(cwd: string, main: string | undefined, base: string) {
   return main;
 }
 
-async function confirmAhead({ cwd, repo, policy }: Context, { base, until }: QueuedCandidate) {
-  const path = `repos/${repo}/actions/workflows/review-policy.yml/runs?event=merge_group&head_sha=${base}&per_page=100`;
-  await waitFor(
-    () => {
-      if (fieldOf(githubJson(`repos/${repo}/commits/main`), 'sha') === base) return true;
-      if (fileBlob(cwd, base, policyWorkflow) !== fileBlob(cwd, policy, policyWorkflow))
-        throw new Error(
-          `A change queued ahead, at ${base}, changes the review policy workflow, so its run cannot vouch for it`,
-        );
-      return passedAhead(githubJson(path), repo, base);
-    },
-    {
-      until,
-      missing: `The run ahead didn't finish: the review policy has not passed merge group ${base}, which this candidate is queued on`,
-    },
-  );
+function landed(cwd: string, commit: string, main: unknown) {
+  return typeof main === 'string' && gitSucceeds(cwd, 'merge-base', '--is-ancestor', commit, main);
+}
+
+async function confirmAhead(
+  { cwd, repo, policy }: Context,
+  { base, until, main }: QueuedCandidate & { readonly main: string },
+) {
+  const ahead: PassedAhead[] = [];
+  const queued = reviewGitText(cwd, 'rev-list', '--first-parent', '--parents', `${main}..${base}`);
+  for (const line of queued.split('\n').filter(Boolean)) {
+    const [commit = '', parent = ''] = line.split(' ');
+    const passed = await waitFor(
+      () => {
+        if (landed(cwd, commit, fieldOf(githubJson(`repos/${repo}/commits/main`), 'sha')))
+          return 'landed';
+        if (fileBlob(cwd, commit, policyWorkflow) !== fileBlob(cwd, policy, policyWorkflow))
+          throw new Error(
+            `A change queued ahead, at ${commit}, changes the review policy workflow, so its run cannot vouch for it`,
+          );
+        const path = `repos/${repo}/actions/workflows/review-policy.yml/runs?event=merge_group&head_sha=${commit}&per_page=100`;
+        return passedAhead(githubJson(path), repo, { base: parent, commit });
+      },
+      {
+        until,
+        missing: `The run ahead didn't finish: the review policy has not passed merge group ${commit}, which this candidate is queued on`,
+      },
+    );
+    if (passed === 'landed') break;
+    ahead.push(passed);
+  }
+  return ahead;
+}
+
+function requireDecisionsStand({ cwd, repo }: Context, ahead: readonly PassedAhead[]) {
+  for (const { pullRequest, commit, run, judgedAt } of ahead) {
+    const { main, openedAt } = confirmed(() => readLiveComparison(repo, pullRequest));
+    if (landed(cwd, commit, main)) continue;
+    const record = confirmed(() => observedRecord(repo, pullRequest, openedAt));
+    if (record === undefined) continue;
+    if (record.recordedAt === undefined)
+      throw new JudgmentStop(
+        'unconfirmed',
+        `Decision run ${record.id} for PR ${pullRequest}, queued ahead, is listed without a valid time`,
+      );
+    if (record.recordedAt >= judgedAt)
+      throw new JudgmentStop(
+        'changed',
+        `PR ${pullRequest}, queued ahead, has a newer decision than the one its review policy run ${run} passed. A new decision, including a hold, needs a new judgment`,
+      );
+  }
 }
 
 export const notAdmitted = (reasons: readonly Refusal[]) =>
@@ -293,7 +328,7 @@ export async function judgeCoverage(
   const { count, needsFixProof } = classified(() => checkPlans(repo, decision, queued));
   if (decision.verdict === 'primary-ready' && count === 2)
     throw new DecisionRefusal('second-review', 'The second reviewer is still required');
-  if (candidate) await confirmAhead(context, candidate);
+  const ahead = queued ? await confirmAhead(context, queued) : [];
   const request = { pullRequest, head, actor };
   const queueFacts = await readQueueFacts(ghReader(), repo, request);
   const result = admit(request, queueFacts);
@@ -302,6 +337,7 @@ export async function judgeCoverage(
   const last = readEvidence(() => {
     const now = confirmed(() => readLiveComparison(repo, pullRequest));
     if (candidate && !now.merged) requireQueuedOn(cwd, now.main, base);
+    requireDecisionsStand(context, ahead);
     const record = confirmed(() => observedRecord(repo, pullRequest, openedAt));
     const listed = authorization
       ? confirmed(() => {
