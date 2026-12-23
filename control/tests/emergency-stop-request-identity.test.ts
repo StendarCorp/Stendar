@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import Database from 'better-sqlite3-multiple-ciphers';
 import { Effect } from 'effect';
+import { z } from 'zod';
 import { afterEach, describe, expect, it } from 'vitest';
 import { AUDIT_EMERGENCY_INDEX_PERSISTENCE_DEFINITIONS } from '@stendar/control/audit/assembly';
 import { stopRequestRecordId } from '@stendar/control/authority/emergency/audited-events';
@@ -54,7 +55,17 @@ const upgradedDatabase = (): Buffer => {
   try {
     database.pragma('foreign_keys = OFF');
     database.exec(
-      readFileSync(new URL('./fixtures/stops-before-request-records.sql', import.meta.url), 'utf8'),
+      z
+        .array(z.string())
+        .parse(
+          JSON.parse(
+            readFileSync(
+              new URL('./fixtures/stops-before-request-records.json', import.meta.url),
+              'utf8',
+            ),
+          ),
+        )
+        .join('\n'),
     );
     for (const { createStatement } of AUDIT_EMERGENCY_INDEX_PERSISTENCE_DEFINITIONS) {
       database.exec(createStatement);

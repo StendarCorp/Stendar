@@ -937,7 +937,7 @@
         "control/tests/paired-phone.test.ts",
         "control/tests/support/coordination-financial-harness.ts",
         "control/tests/support/coordinator-participant.ts",
-        "control/tests/fixtures/stops-before-request-records.sql",
+        "control/tests/fixtures/stops-before-request-records.json",
         "control/tests/support/damaged-stop-cases.ts",
         "control/tests/support/damaged-stop-rules.ts",
         "control/tests/support/emergency-stop-fixtures.ts",
