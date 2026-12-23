@@ -40,8 +40,8 @@ export function planSaved(repo: string, id: number) {
   const steps = fieldOf(planning?.row, 'steps');
   const what = `The planning job of CI run ${id}`;
   const saving = named(Array.isArray(steps) ? steps : [], planStep, what);
-  if (planning === undefined || saving === undefined) return false;
-  const saved = knownConclusion(saving, `The step "${planStep}"`, id);
+  if (planning === undefined) return false;
+  const saved = saving === undefined ? null : knownConclusion(saving, `The step "${planStep}"`, id);
   for (const conclusion of [planning.conclusion, saved])
     if (typeof conclusion === 'string' && conclusion !== 'success')
       throw new Error(`Merge group CI run ${id} did not plan the candidate successfully`);
