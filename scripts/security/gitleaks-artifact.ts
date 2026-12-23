@@ -1,5 +1,4 @@
 import { readFileSync } from 'node:fs';
-import { pathToFileURL } from 'node:url';
 
 type GitleaksManifest = {
   readonly version: string;
@@ -26,12 +25,7 @@ if (!isGitleaksManifest(parsedManifest)) {
 }
 const manifest: GitleaksManifest = parsedManifest;
 
-export function gitleaksArtifact(platform: string): {
-  readonly version: string;
-  readonly archive: string;
-  readonly sha256: string;
-  readonly url: string;
-} {
+function gitleaksArtifact(platform: string): { readonly archive: string; readonly sha256: string } {
   const sha256 = manifest.checksums[platform];
   if (typeof sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(sha256)) {
     throw new Error(
@@ -39,27 +33,13 @@ export function gitleaksArtifact(platform: string): {
     );
   }
   const extension = platform.startsWith('windows_') ? 'zip' : 'tar.gz';
-  const archive = `gitleaks_${manifest.version}_${platform}.${extension}`;
-  return {
-    version: manifest.version,
-    archive,
-    sha256,
-    url: `https://github.com/gitleaks/gitleaks/releases/download/v${manifest.version}/${archive}`,
-  };
+  return { archive: `gitleaks_${manifest.version}_${platform}.${extension}`, sha256 };
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const [platform, format] = process.argv.slice(2);
-  if (platform === '--version') {
-    console.log(manifest.version);
-  } else {
-    const artifact = gitleaksArtifact(String(platform));
-    if (format === '--env') {
-      console.log(
-        `GITLEAKS_VERSION=${artifact.version}\nGITLEAKS_URL=${artifact.url}\nGITLEAKS_SHA256=${artifact.sha256}`,
-      );
-    } else {
-      console.log(`${artifact.archive}\n${artifact.sha256}`);
-    }
-  }
+const platform = process.argv[2];
+if (platform === '--version') {
+  console.log(manifest.version);
+} else {
+  const { archive, sha256 } = gitleaksArtifact(String(platform));
+  console.log(`${archive}\n${sha256}`);
 }

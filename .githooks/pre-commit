@@ -47,7 +47,7 @@ gitleaks_artifact_for() {
 
 resolve_gitleaks_install_target() {
   local uname_s uname_m archive sha256
-  GITLEAKS_VERSION="$(node "${REPO_ROOT}/scripts/security/gitleaks-artifact.ts" --version)"
+  GITLEAKS_VERSION="$(node "${REPO_ROOT}/scripts/security/gitleaks-artifact.ts" --version)" || return 1
 
   uname_s="$(uname -s)"
   uname_m="$(uname -m)"

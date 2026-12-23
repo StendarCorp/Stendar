@@ -13,7 +13,6 @@
     "typecheck": "node scripts/ci/select-scope.ts --turbo typecheck",
     "typecheck:repository": "tsc -p tsconfig.json",
     "test:docs-contracts": "turbo run test:docs-contracts --filter=@stendar/docs",
-    "tools:ready": "node scripts/security/ready-pinned-tools.ts",
     "pretest:integration": "node scripts/security/ready-pinned-tools.ts",
     "test:integration": "vitest run --config tests/integration/vitest.config.ts",
     "test:release-contents": "vitest run --config tests/integration/vitest.config.ts tests/integration/publish-hardening.test.ts",

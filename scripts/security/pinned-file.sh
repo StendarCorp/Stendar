@@ -48,9 +48,11 @@ for pause in 0 1 2 4 8 16 32; do
 
   exit_code=0
   http_code="$(
+    exec 2>/dev/null
+    ulimit -f $((largest_bytes / 1024))
     curl -q --fail --silent --location --connect-timeout 10 --speed-limit 1 --speed-time 10 \
       --max-time "${remaining}" --max-filesize "${largest_bytes}" \
-      --write-out '%{http_code}' --output "${received}" "${url}" 2>/dev/null
+      --write-out '%{http_code}' --output "${received}" "${url}"
   )" || exit_code=$?
 
   case "${exit_code}:${http_code}" in
@@ -60,8 +62,8 @@ for pause in 0 1 2 4 8 16 32; do
       is_pinned "${path}" || fail "was not saved at ${path}."
       exit 0
       ;;
-    63:*) fail "is larger than ${largest_bytes} bytes." ;;
-    22:408 | 22:429 | 22:5??) ;;
+    63:* | 153:*) fail "is larger than ${largest_bytes} bytes." ;;
+    22:000 | 22:408 | 22:429 | 22:5??) ;;
     22:*) break ;;
   esac
 done

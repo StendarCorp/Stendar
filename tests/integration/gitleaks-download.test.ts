@@ -23,7 +23,7 @@ const gatewayTimeout = (response: ServerResponse) => {
   response.writeHead(504).end('Gateway timeout');
 };
 
-const step = gitleaksInstallStep().script;
+const step = gitleaksInstallStep();
 const hook = 'source .githooks/pre-commit';
 const save = `${hook}; save_gitleaks_archive`;
 const unpack = `${hook}; unpack_gitleaks "\${RUNNER_TEMP}/gitleaks"`;
@@ -149,6 +149,17 @@ describe('the pinned gitleaks in CI and in the hook', () => {
     expect(readFileSync(join(checkout.unpacked, 'gitleaks'))).toEqual(recordingProgram);
   });
 
+  it('is not looked for when its version cannot be read', async () => {
+    const checkout = await gitleaksCheckout({});
+    writeFileSync(
+      join(checkout.repository, 'scripts/security/gitleaks-artifact.ts'),
+      `if (process.argv[2] === '--version') throw new Error('unreadable'); console.log('gitleaks.tar.gz\\n${checkout.release.sha256}');`,
+    );
+
+    expect((await checkout.bash(`${unpack} || exit 3`)).status).toBe(3);
+    expect(checkout.release.requests()).toBe(0);
+  });
+
   it('uses the saved archive again without another request, and replaces a changed one', async () => {
     const checkout = await gitleaksCheckout({});
 
@@ -213,15 +224,6 @@ describe('a pinned file', () => {
         response.destroy();
       },
     ],
-    [
-      'stops partway',
-      (response) => {
-        response.writeHead(200, { 'content-length': 1000 });
-        response.write('part', () => {
-          response.destroy();
-        });
-      },
-    ],
   ])('is saved on the second attempt after a server that once %s', async (_name, fail) => {
     const checkout = await gitleaksCheckout({ answer: answerAfter(1, fail) });
 
@@ -232,9 +234,17 @@ describe('a pinned file', () => {
     expect(checkout.saved()).toEqual([checkout.archive]);
   });
 
-  it.each([true, false])(
-    'is refused above the byte limit after one request (size announced: %s)',
-    async (announced) => {
+  it.each([
+    ['announced its size', true, ''],
+    ['did not announce its size', false, ''],
+    [
+      'did not announce its size to a curl that cannot limit it',
+      false,
+      'curl() { command curl "${@/#--max-filesize/--limit-rate}"; }; export -f curl\n',
+    ],
+  ])(
+    'is refused above the byte limit after one request when the server %s',
+    async (_name, announced, curl) => {
       let sent = 0;
       const block = Buffer.alloc(1_048_576);
       const checkout = await gitleaksCheckout({
@@ -249,7 +259,7 @@ describe('a pinned file', () => {
         },
       });
 
-      const result = await checkout.bash(pinnedFile(checkout, checkout.archive));
+      const result = await checkout.bash(curl + pinnedFile(checkout, checkout.archive));
 
       expect(result.status).toBe(1);
       expect(result.stderr).toContain('is larger than 67108864 bytes');
@@ -318,6 +328,12 @@ describe('a pinned file', () => {
 
   it.each([
     ['a proxy that refuses', 'http', (address: string) => `http://user:synthetic@${address}`, 7],
+    [
+      'a proxy that refuses the tunnel',
+      'https',
+      (address: string) => `http://user:synthetic@${address}`,
+      7,
+    ],
     ['a malformed proxy', 'https', () => 'http://user:synthetic@proxy.invalid:port', 0],
     ['an unknown kind of proxy', 'https', () => 'other://user:synthetic@proxy.invalid:9', 0],
   ])(

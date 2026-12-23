@@ -54,6 +54,10 @@ export async function gitleaksRelease({
     requests += 1;
     answer(response, requests, archive);
   });
+  server.on('connect', (_request, socket) => {
+    requests += 1;
+    socket.end('HTTP/1.1 503 Service Unavailable\r\n\r\n');
+  });
   onTestFinished(() => {
     server.closeAllConnections();
     server.close();
@@ -105,7 +109,7 @@ export function gitleaksInstallStep() {
   if (!isMap(install)) throw new Error('Secret scan must install the pinned gitleaks');
   const script = install.get('run');
   if (typeof script !== 'string') throw new Error('Pinned gitleaks installation must be a script');
-  return { script, minutes: Number(install.get('timeout-minutes')) };
+  return script;
 }
 
 export const recordingProgram = Buffer.from(

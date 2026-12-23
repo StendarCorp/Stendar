@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, readdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -23,9 +23,10 @@ export const saveGitleaksArchive = (): void => {
 let unpacked: string | undefined;
 
 export const resolveGitleaksBinary = (): string => {
-  unpacked ??= inHook(
-    'unpack_gitleaks "$1"; printf "%s" "${GITLEAKS_BIN}"',
-    mkdtempSync(join(homedir(), 'gitleaks-')),
-  );
+  if (unpacked !== undefined) return unpacked;
+  const directory = mkdtempSync(join(homedir(), 'gitleaks-'));
+  inHook('unpack_gitleaks "$1"', directory);
+  const [program = ''] = readdirSync(directory);
+  unpacked = join(directory, program);
   return unpacked;
 };
