@@ -67,6 +67,7 @@ import {
   venueA,
   venueB,
 } from './emergency-stop-fixtures.js';
+import { matching } from '../../../tests/matchers.js';
 import { ownerGrant } from './owner-decision.js';
 import {
   withSnapshot,
@@ -786,7 +787,7 @@ export const describeDamagedStops = (name: keyof typeof damageRoutes): void => {
       const { problems, untried } = await damageProblems(route);
 
       expect(problems).toStrictEqual([]);
-      expect(TABLES_WITHOUT_A_ROW).toEqual(expect.arrayContaining(untried));
+      expect(TABLES_WITHOUT_A_ROW).toEqual(matching.arrayContaining(untried));
     }, 900_000);
   });
 };

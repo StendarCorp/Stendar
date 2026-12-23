@@ -134,7 +134,7 @@ describe('the phone page build', () => {
     expect(leaks).toEqual([]);
   });
 
-  it('bundles beside its own source only zod, the relay and paired-phone protocol packages and the three zod-only control contracts the protocol and the terms need', async () => {
+  it('bundles beside its own source only zod, the relay and paired-phone protocol packages and the control contracts that the protocol, the terms and the stop answers need, which import nothing but zod', async () => {
     const { modules } = await bundlePageScript({
       entry: PAGE_SCRIPT_ENTRIES.page,
       scriptName: 'page.js',
@@ -142,6 +142,7 @@ describe('the phone page build', () => {
 
     expect(modules.filter((module) => !module.includes('/node_modules/zod/'))).toEqual([
       '../../control/dist/contracts/decision-material.js',
+      '../../control/dist/contracts/emergency-answers.js',
       '../../control/dist/contracts/paired-phone.js',
       '../../control/dist/contracts/relay-wire.js',
       '../../harness/paired-phone-protocol/dist/base64url.js',

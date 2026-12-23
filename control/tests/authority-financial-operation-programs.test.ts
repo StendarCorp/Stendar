@@ -429,12 +429,15 @@ describe('financial authority operations over the coordination programs and SQLi
           kind: 'stopped',
           restrictionId: matching.stringMatching(/^emr_[0-9a-f]{32}$/u),
           scopeKey: 'self:agent:agent-1',
+          recordedAt: '2026-10-08T12:00:00.000Z',
           cancelledActionIds: [],
+          cancelledActionCount: 0,
           replayed: false,
         });
         expect(replay).toStrictEqual({
           ...(first as object),
           cancelledActionIds: null,
+          cancelledActionCount: null,
           replayed: true,
         });
       });

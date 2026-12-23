@@ -366,7 +366,7 @@ describe('SQLite product database resource', () => {
     const outcome = await withResource(createDatabasePath(), (resource) =>
       Effect.gen(function* () {
         const failed = yield* Effect.exit(
-          resource.write((context) => {
+          resource.write((context): Effect.Effect<void> => {
             resource
               .writeTransaction(context)
               .execute('CREATE TABLE half_done (label TEXT NOT NULL)');
