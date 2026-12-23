@@ -973,7 +973,7 @@ describe('the phone page in headless Chrome', () => {
     await harness.page.click('#ask-stop');
     await harness.page.waitForText('Stop everything now?');
     await harness.page.click('#keep-going');
-    await harness.page.waitForText('Stop everything: Stendar cancels every action');
+    await harness.page.waitForText('Stop everything: no action that waits now ever starts');
 
     expect(harness.stendar.stops()).toBe(0);
   }, 60_000);
