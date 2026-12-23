@@ -57,8 +57,15 @@ describe('a test run keeps every default install path inside its own temporary h
 });
 
 describe('the shared test home setup', () => {
-  it('gives a run a fresh home, then puts the environment back and removes the home when the run ends', () => {
+  it('gives a run a fresh home and its own network settings, then puts the environment back and removes the home when the run ends', () => {
+    const computerProxy = 'http://proxy.example.test:8080';
     const env: NodeJS.ProcessEnv = {
+      HTTP_PROXY: computerProxy,
+      http_proxy: computerProxy,
+      HTTPS_PROXY: computerProxy,
+      https_proxy: computerProxy,
+      ALL_PROXY: computerProxy,
+      all_proxy: computerProxy,
       HOME: '/home/real',
       STENDAR_LOCAL_RUNTIME_STATE_DIR: '/home/real/state',
       PATH: '/usr/bin',
@@ -74,6 +81,7 @@ describe('the shared test home setup', () => {
       PATH: '/usr/bin',
     });
     expect(env.STENDAR_LOCAL_RUNTIME_STATE_DIR).toBeUndefined();
+    expect(Object.values(env)).not.toContain(computerProxy);
     expect(existsSync(home.root)).toBe(true);
     restore();
     expect(existsSync(home.root)).toBe(false);

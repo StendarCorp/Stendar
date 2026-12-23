@@ -1,19 +1,32 @@
-import { spawnSync } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, readdirSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const PRE_COMMIT_HOOK = fileURLToPath(new URL('../../.githooks/pre-commit', import.meta.url));
-const REPO_ROOT = fileURLToPath(new URL('../../', import.meta.url));
+const checkout = fileURLToPath(new URL('../../', import.meta.url));
+
+const inHook = (script: string, ...args: readonly string[]): string =>
+  execFileSync(
+    'bash',
+    ['-c', `source .githooks/pre-commit; ${script}`, 'pinned-gitleaks', ...args],
+    {
+      cwd: checkout,
+      encoding: 'utf8',
+    },
+  );
+
+export const saveGitleaksArchive = (): void => {
+  inHook('save_gitleaks_archive');
+};
+
+let unpacked: string | undefined;
 
 export const resolveGitleaksBinary = (): string => {
-  const resolved = spawnSync(
-    'bash',
-    ['-c', `source "${PRE_COMMIT_HOOK}"; install_gitleaks; printf '%s\\n' "\${GITLEAKS_BIN}"`],
-    { cwd: REPO_ROOT, encoding: 'utf8' },
-  );
-  if (resolved.status !== 0) {
-    throw new Error(resolved.stderr || 'Unable to resolve pinned gitleaks');
-  }
-  const binary = resolved.stdout.trim().split('\n').at(-1);
-  if (!binary) throw new Error('Pinned gitleaks path was empty');
-  return binary;
+  if (unpacked !== undefined) return unpacked;
+  const directory = mkdtempSync(join(homedir(), 'gitleaks-'));
+  inHook('unpack_gitleaks "$1"', directory);
+  const [program = ''] = readdirSync(directory);
+  unpacked = join(directory, program);
+  return unpacked;
 };

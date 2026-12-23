@@ -77,7 +77,6 @@ export const notChecks = {
     'Start the job clock': setup,
     Checkout: setup,
     'Setup Node.js for security helpers': setup,
-    'Resolve pinned gitleaks': gitleaks,
     'Install pinned gitleaks': gitleaks,
     'Scan the working tree and check that gitleaks read every tracked file': gitleaks,
     'Run the indicator-of-compromise scanner and gitleaks on their fixtures':

@@ -477,6 +477,7 @@ describe('review plan', { timeout: 30_000 }, () => {
       'ai/mcp/tests/vitest.ci.config.mts',
       'tests/applicability.ts',
       'tests/browser-test-group.ts',
+      'tests/gitleaks-fixture.ts',
       'tests/isolated-home.ts',
       'tests/matchers.ts',
       'tests/rule-owners.ts',

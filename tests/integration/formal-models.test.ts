@@ -1,9 +1,22 @@
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  copyFileSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
-import { describe, expect, it } from 'vitest';
-import { cachedJar, relevantSpecifications, specificationFor } from '../../formal/check.ts';
+import { describe, expect, it, vi } from 'vitest';
+import {
+  copyCheckedJar,
+  relevantSpecifications,
+  savedJar,
+  specificationFor,
+} from '../../formal/check.ts';
 import { driftProblem, MODELS } from '../../formal/drift.ts';
 import { isolatedChildEnvironment } from '../isolated-home.ts';
 
@@ -30,7 +43,7 @@ describe('the formal models and the code each one describes', () => {
       resolve(root, 'formal/configs/repro-pairing-phone-count.cfg'),
       resolve(dir, 'configs', name + '.cfg'),
     );
-    const jar = await cachedJar();
+    const jar = savedJar();
     const check = (property: string) => {
       const model = {
         model: 'formal/Pairing.tla',
@@ -52,6 +65,23 @@ describe('the formal models and the code each one describes', () => {
     expect(mismatch.stdout).toContain(
       'expected TypeOK to be violated, got: Error: Invariant GuessesWithinAttempts',
     );
+  });
+
+  it('runs a copy of the model checker that later changes to the saved one cannot reach', ({
+    onTestFinished,
+  }) => {
+    const dir = mkdtempSync(resolve(tmpdir(), 'stendar-model-checker-'));
+    onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+    const pinned = readFileSync(savedJar());
+    const source = resolve(dir, 'source.jar');
+    writeFileSync(source, pinned);
+    vi.stubEnv('STENDAR_TLA2TOOLS_JAR', source);
+
+    const jar = copyCheckedJar(dir);
+    writeFileSync(source, 'changed');
+
+    expect(readFileSync(jar)).toEqual(pinned);
+    expect(() => copyCheckedJar(dir)).toThrow('does not match the pinned tla2tools');
   });
 
   it('runs every configuration in formal/configs against the one model that lists it', () => {

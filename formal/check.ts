@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
-import { homedir, tmpdir } from 'node:os';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { mkdtemp, readdir, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { MODELS } from './drift.ts';
@@ -29,33 +30,28 @@ export const specificationFor = (configuration: string): string => {
   return basename(owner.model);
 };
 
-const sha256 = (bytes: Buffer): string => createHash('sha256').update(bytes).digest('hex');
+export const savedJar = (): string => {
+  const run = (command: string, ...args: readonly string[]) =>
+    execFileSync(command, args, {
+      cwd: dirname(formalDirectory),
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'inherit'],
+    }).trim();
+  const shared = run('git', 'rev-parse', '--path-format=absolute', '--git-common-dir');
+  const jar = join(shared, `tools/tla2tools-${TLA2TOOLS.version}.jar`);
+  run('bash', 'scripts/security/pinned-file.sh', TLA2TOOLS.url, TLA2TOOLS.sha256, jar);
+  return jar;
+};
 
-export const cachedJar = async (): Promise<string> => {
-  const override = process.env.STENDAR_TLA2TOOLS_JAR;
-  const cacheRoot = process.env.XDG_CACHE_HOME ?? join(homedir(), '.cache');
-  const path = override ?? join(cacheRoot, 'stendar', `tla2tools-${TLA2TOOLS.version}.jar`);
-  const existing = await readFile(path).catch(() => null);
-  if (existing !== null) {
-    if (sha256(existing) !== TLA2TOOLS.sha256) {
-      throw new Error(`${path} does not match the pinned tla2tools ${TLA2TOOLS.version} digest`);
-    }
-    return path;
+export const copyCheckedJar = (directory: string): string => {
+  const source = process.env.STENDAR_TLA2TOOLS_JAR ?? savedJar();
+  const bytes = readFileSync(source);
+  if (createHash('sha256').update(bytes).digest('hex') !== TLA2TOOLS.sha256) {
+    throw new Error(`${source} does not match the pinned tla2tools ${TLA2TOOLS.version} digest`);
   }
-  if (override !== undefined) throw new Error(`STENDAR_TLA2TOOLS_JAR names a missing file`);
-  const response = await fetch(TLA2TOOLS.url);
-  if (!response.ok) throw new Error(`downloading tla2tools failed with HTTP ${response.status}`);
-  const bytes = Buffer.from(await response.arrayBuffer());
-  if (sha256(bytes) !== TLA2TOOLS.sha256) {
-    throw new Error(
-      `the downloaded tla2tools ${TLA2TOOLS.version} does not match its pinned digest`,
-    );
-  }
-  await mkdir(dirname(path), { recursive: true });
-  const partial = `${path}.${process.pid}.partial`;
-  await writeFile(partial, bytes);
-  await rename(partial, path);
-  return path;
+  const jar = join(directory, 'tla2tools.jar');
+  writeFileSync(jar, bytes);
+  return jar;
 };
 
 type Expectation =
@@ -164,10 +160,10 @@ const main = async (): Promise<void> => {
   const unknown = requested.filter((name) => !available.includes(name));
   if (unknown.length > 0) throw new Error(`unknown configuration: ${unknown.join(', ')}`);
   const selected = requested.length > 0 ? requested : available;
-  const jar = await cachedJar();
   const scratch = await mkdtemp(join(tmpdir(), 'stendar-tlc-'));
   const failures: string[] = [];
   try {
+    const jar = copyCheckedJar(scratch);
     for (const name of selected) {
       const expected = expectation(name);
       const started = Date.now();

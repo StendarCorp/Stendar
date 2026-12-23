@@ -139,7 +139,7 @@ export function writeStaticChecks(
   const fixturePackage = (
     existsSync(packagePath)
       ? JSON.parse(readFileSync(packagePath, 'utf8'))
-      : { name: 'fixture', private: true }
+      : { name: 'fixture', private: true, packageManager: workspacePackageManager }
   ) as { scripts?: Record<string, string> };
   const scripts = { ...fixturePackage.scripts };
   for (const check of chosen)

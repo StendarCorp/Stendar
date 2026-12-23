@@ -223,7 +223,7 @@ Pull requests and merge candidates run the protected drift check in the `review-
 
 ## Running the checks
 
-TLC needs Java 11 or later. The scripts download `tla2tools.jar` version 1.7.4 (MIT licence) from the TLA+ project's GitHub release once. They check it against a pinned SHA-256 and cache it under `~/.cache/stendar`. Set `STENDAR_TLA2TOOLS_JAR` to use a local copy of the same file. The jar is a tool, not a package dependency.
+TLC needs Java 11 or later. The scripts download `tla2tools.jar` version 1.7.4 (MIT licence) from the TLA+ project's GitHub release once. They check it against a pinned SHA-256 and keep it in `tools` in the shared Git directory. Set `STENDAR_TLA2TOOLS_JAR` to use a local copy of the same file. The jar is a tool, not a package dependency.
 
 ```sh
 node formal/check.ts                         # every configuration

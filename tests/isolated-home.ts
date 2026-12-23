@@ -89,6 +89,19 @@ const realToolLocations = (
   };
 };
 
+const closedProxy = 'http://tests-have-no-outside-network.invalid:9';
+const closedNetwork = {
+  NODE_USE_ENV_PROXY: '1',
+  HTTP_PROXY: closedProxy,
+  http_proxy: closedProxy,
+  HTTPS_PROXY: closedProxy,
+  https_proxy: closedProxy,
+  ALL_PROXY: closedProxy,
+  all_proxy: closedProxy,
+  NO_PROXY: 'localhost,127.0.0.1,::1',
+  no_proxy: 'localhost,127.0.0.1,::1',
+} as const;
+
 const absentEntryCodes: ReadonlySet<unknown> = new Set(['ENOENT', 'ENOTDIR']);
 
 const runtimeVariablePrefix = 'STENDAR_LOCAL_RUNTIME_';
@@ -98,7 +111,12 @@ export const isolatedChildEnvironment = (
   env: NodeJS.ProcessEnv = process.env,
 ): Readonly<Record<string, string>> =>
   Object.fromEntries(
-    [...homeVariableNames, keychainServiceVariable, ...toolLocationVariables].flatMap((name) => {
+    [
+      ...homeVariableNames,
+      keychainServiceVariable,
+      ...toolLocationVariables,
+      ...Object.keys(closedNetwork),
+    ].flatMap((name) => {
       const value = present(env[name]);
       return value === undefined ? [] : [[name, value]];
     }),
@@ -128,7 +146,7 @@ export const isolateHome = (
   for (const name of Object.keys(env)) {
     if (name.startsWith(runtimeVariablePrefix)) delete env[name];
   }
-  Object.assign(env, homeVariables(root));
+  Object.assign(env, homeVariables(root), closedNetwork);
   env[keychainServiceVariable] = home.keychainService;
   return {
     home,

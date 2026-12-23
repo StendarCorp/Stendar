@@ -265,19 +265,11 @@ export function runScriptTests({
   return runLogged({
     log: join(evidenceDirectory, 'script-tests.log'),
     run: (descriptor) =>
-      spawnSync(
-        'corepack',
-        [
-          'pnpm',
-          'exec',
-          'vitest',
-          'run',
-          '--config',
-          'tests/integration/vitest.config.ts',
-          ...scriptTestTargets,
-        ],
-        { cwd, env: withoutImplicitInstall(), stdio: ['ignore', descriptor, descriptor] },
-      ),
+      spawnSync('corepack', ['pnpm', 'run', 'test:integration', ...scriptTestTargets], {
+        cwd,
+        env: withoutImplicitInstall(),
+        stdio: ['ignore', descriptor, descriptor],
+      }),
   });
 }
 

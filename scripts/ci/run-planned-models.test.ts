@@ -1,8 +1,18 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  copyFileSync,
+  cpSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { afterEach, assert, expect, it } from 'vitest';
+import { savedJar } from '../../formal/check.ts';
 import { MODELS } from '../../formal/drift.ts';
 import { isolatedChildEnvironment } from '../../tests/isolated-home.ts';
 import { matching } from '../../tests/matchers.ts';
@@ -13,7 +23,7 @@ afterEach(() => {
     rmSync(directory, { recursive: true, force: true });
 });
 
-function fixture(proposedConfig = 'new-configuration') {
+function repository() {
   const dir = mkdtempSync(join(tmpdir(), 'planned-model-fixture-'));
   directories.push(dir);
   const git = (...args: string[]) =>
@@ -34,16 +44,21 @@ function fixture(proposedConfig = 'new-configuration') {
         env: { ...isolatedChildEnvironment(), PATH: process.env.PATH },
       },
     ).trim();
-  const write = (name: string, text: string) => {
-    mkdirSync(dirname(join(dir, name)), { recursive: true });
-    writeFileSync(join(dir, name), text);
-  };
   const commit = (message: string) => {
     git('add', 'formal');
     git('commit', '-qm', message);
     return git('rev-parse', 'HEAD');
   };
   git('init', '-q');
+  return { dir, git, commit };
+}
+
+function fixture(proposedConfig = 'new-configuration') {
+  const { dir, git, commit } = repository();
+  const write = (name: string, text: string) => {
+    mkdirSync(dirname(join(dir, name)), { recursive: true });
+    writeFileSync(join(dir, name), text);
+  };
   const callerRepo = join(dir, 'caller.git');
   git('init', '-q', '--bare', callerRepo);
   write('fixture.jar', 'selected tool');
@@ -180,3 +195,61 @@ it('refuses to change a protected expectation while adding a configuration', () 
   expect(result.stderr).toContain('Changed protected expectation');
   expect(result.status).not.toBe(0);
 });
+
+it('runs the real driver on the real model and accepts only the committed conformance traces', () => {
+  const { dir, commit } = repository();
+  for (const path of [
+    'formal',
+    'scripts/ci/run-planned-models.ts',
+    'scripts/ci/review-git.ts',
+    'scripts/security/pinned-file.sh',
+  ])
+    cpSync(resolve(path), join(dir, path), { recursive: true });
+  symlinkSync(resolve('node_modules'), join(dir, 'node_modules'));
+  const jar = savedJar();
+  mkdirSync(join(dir, '.git/tools'));
+  copyFileSync(jar, join(dir, '.git/tools', basename(jar)));
+  const money = MODELS.find(({ model }) => model === 'formal/MoneyActions.tla');
+  const invariant = money?.violations['repro-weak-close'];
+  assert(money !== undefined && invariant !== undefined);
+  const quick = {
+    ...money,
+    configurations: ['one-plan', 'repro-weak-close'],
+    violations: { 'repro-weak-close': invariant },
+  };
+  rmSync(join(dir, 'formal/configs'), { recursive: true });
+  for (const name of quick.configurations)
+    cpSync(resolve(`formal/configs/${name}.cfg`), join(dir, `formal/configs/${name}.cfg`));
+  writeFileSync(join(dir, 'formal/models.json'), JSON.stringify([quick]));
+  const base = commit('protected driver');
+  const verify = (head: string) => {
+    const plan = join(dir, 'plan.json');
+    const checks = ['model:MoneyActions.tla', 'model-conformance'];
+    writeFileSync(
+      plan,
+      JSON.stringify({ version: 2, base, head, checks, models: ['MoneyActions.tla'] }),
+    );
+    return spawnSync(process.execPath, ['scripts/ci/run-planned-models.ts', base, head, plan], {
+      cwd: dir,
+      encoding: 'utf8',
+      env: {
+        ...isolatedChildEnvironment(),
+        PATH: process.env.PATH,
+      },
+    });
+  };
+  writeFileSync(join(dir, 'formal/README.md'), 'a change under formal');
+
+  const accepted = verify(commit('unchanged model'));
+
+  expect(accepted.status, accepted.stderr).toBe(0);
+  expect(accepted.stdout).toMatch(/^ok {3}one-plan .*\nok {3}repro-weak-close /u);
+  expect(accepted.stdout).toContain('conformance traces are current');
+
+  const traces = join(dir, 'formal/conformance/traces.json');
+  writeFileSync(traces, readFileSync(traces, 'utf8').replace('"scheduled"', '"submitted"'));
+  const refused = verify(commit('altered trace'));
+
+  expect(refused.status).not.toBe(0);
+  expect(refused.stderr).toContain('formal/conformance/traces.json is out of date');
+}, 180_000);

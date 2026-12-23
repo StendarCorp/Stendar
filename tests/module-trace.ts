@@ -42,7 +42,12 @@ export function traceModuleResolution(input: {
     const child = spawnSync(
       process.execPath,
       ['--import', pathToFileURL(hook).href, '--input-type=module', '--eval', input.script],
-      { cwd: input.cwd, encoding: 'utf8', timeout: 15_000, env: { ...isolatedChildEnvironment() } },
+      {
+        cwd: input.cwd,
+        encoding: 'utf8',
+        timeout: 15_000,
+        env: { ...isolatedChildEnvironment(), NODE_USE_ENV_PROXY: '0' },
+      },
     );
     if (child.status !== 0) {
       throw new Error(`the traced script exited with ${String(child.status)}: ${child.stderr}`);

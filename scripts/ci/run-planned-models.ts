@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { Schema } from 'effect';
-import { MONEY_SPECIFICATION, relevantSpecifications } from '../../formal/check.ts';
+import { savedJar, MONEY_SPECIFICATION, relevantSpecifications } from '../../formal/check.ts';
 import { decodeModelRegistry, MODELS } from '../../formal/drift.ts';
 import { reviewGit, reviewGitText } from './review-git.ts';
 
@@ -125,14 +125,14 @@ if (models.length === 0) {
     const configs = models.flatMap(({ configurations }) => configurations);
     for (const { model } of models) copyBlob(head, model);
     for (const config of configs) copyBlob(head, 'formal/configs/' + config + '.cfg');
+    const jar = process.env.STENDAR_TLA2TOOLS_JAR ?? savedJar();
     const runDriver = (file: string, ...args: string[]) =>
       execFileSync(process.execPath, [join(scratch, file), ...args], {
         env: {
           PATH: process.env.PATH,
           HOME: process.env.HOME,
           TMPDIR: tmpdir(),
-          XDG_CACHE_HOME: process.env.XDG_CACHE_HOME,
-          STENDAR_TLA2TOOLS_JAR: process.env.STENDAR_TLA2TOOLS_JAR,
+          STENDAR_TLA2TOOLS_JAR: jar,
         },
         stdio: 'inherit',
       });

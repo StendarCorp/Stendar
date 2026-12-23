@@ -49,6 +49,7 @@
     "scripts/open-source/**",
     "tests/applicability.ts",
     "tests/browser-test-group.ts",
+    "tests/gitleaks-fixture.ts",
     "tests/isolated-home.ts",
     "tests/matchers.ts",
     "tests/rule-owners.ts",
