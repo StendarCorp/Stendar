@@ -7,6 +7,7 @@ import path from 'node:path';
 import { Socket } from 'node:net';
 import { fileURLToPath } from 'node:url';
 import { Effect } from 'effect';
+import { readStoredRecords } from '../../apps/local-runtime/tests/fixtures/redesign/stored-records.ts';
 import { withoutAiClientMarkers } from '../../interfaces/cli/src/integration/index.ts';
 import {
   createClientProtocolClient,
@@ -476,6 +477,9 @@ export const directoryDigest = async (root: string): Promise<string> => {
   await visit(root);
   return hash.digest('hex');
 };
+
+export const readStateRecords = (layout: TemporaryLayout) =>
+  readStoredRecords(layout.stateDirectory, path.join(layout.stateDirectory, 'product.sqlite'));
 
 export const writeVenueConfiguration = (
   layout: TemporaryLayout,

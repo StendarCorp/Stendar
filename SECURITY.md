@@ -259,7 +259,7 @@ While ownership is unresolved, the approvals administrator selects themselves wi
 
 Every plan, attempt, books fact, and audit record produced through the deterministic venue carries the `verification_fixture` posture. A fixture result cannot satisfy a live or paper dependency. The shipped beta accepts `live_rail` connections and has no user-facing paper trading mode.
 
-A verification lineage cannot compose a live or paper binding. The verification entrypoint refuses an ordinary lineage without changing a file. The production daemon entry refuses a verification lineage with `LineagePostureMismatch` and changes no file.
+A verification lineage cannot compose a live or paper binding. The verification entrypoint refuses an ordinary lineage, and the production daemon entry refuses a verification lineage with `LineagePostureMismatch`. Either refusal leaves `product.sqlite` and the contents of its write-ahead log unchanged and writes no record. To read the lineage, SQLite may create or refresh its `-shm` index and create an empty `-wal`. Neither holds a record.
 
 Connections and provider transports keep the same separation:
 
