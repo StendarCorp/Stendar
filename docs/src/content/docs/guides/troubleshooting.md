@@ -110,7 +110,7 @@ Doctor exits `5` whenever the daemon is down, even when you stopped it on purpos
 
 ## Run states
 
-The run state comes from the record that `stendar setup`, `stendar daemon start`, and `stendar daemon stop` write, and from a liveness check. `stendar daemon status` reports the same run state. No command deletes the record.
+The run state comes from a liveness check, from the lock that a running daemon holds, and from the run record that the daemon writes when it starts and that Stendar completes when it stops or fails to start. `stendar daemon status` reports the same run state. No command deletes the record.
 
 - `running`: the daemon answers liveness, whatever the record says.
 - `never_started`: no run record exists.
@@ -121,7 +121,7 @@ The run state comes from the record that `stendar setup`, `stendar daemon start`
 - `locked`: `stendar daemon start --locked` started the daemon, and it waits for `stendar daemon unlock`.
 - `not_responding`: the recorded daemon process exists but does not answer liveness. When the check itself was inconclusive, status gives the reason in `runStateDetail`, and doctor reports the cause as `liveness_inconclusive`.
 - `record_unreadable`: the run record cannot be read.
-- `unknown`: Stendar could not tell whether a daemon runs. A process that the run record does not name holds the daemon lock, the lock file cannot be opened or locked, or something may hold the daemon socket without answering the liveness check. An old lock marker does not count as a locked daemon. `stendar daemon status` gives the reason in `runStateDetail`. Doctor reports the cause as `run_state_unknown`, also when the installation changed during the check. [When a process is in the way](/guides/cli/#when-a-process-is-in-the-way) says what each command does then and how to go on.
+- `unknown`: Stendar could not tell whether a daemon runs. A process that the run record does not name holds the daemon lock, the lock file cannot be opened or locked, or a program answers or may answer on the daemon socket while nothing holds that lock. An old lock marker does not count as a locked daemon. `stendar daemon status` gives the reason in `runStateDetail`. Doctor reports the cause as `run_state_unknown`, also when the installation changed during the check. [When a process is in the way](/guides/cli/#when-a-process-is-in-the-way) says what each command does then and how to go on.
 
 ## Causes and next steps
 
