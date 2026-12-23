@@ -99,28 +99,35 @@ const jobsWithOneLimit = new Map<string, Schema.Literal<number> | Schema.Literal
   ['sea-addon-probe', Schema.Literal(45)],
   ['mutation-baseline', Schema.Literal('${{ matrix.job-minutes }}')],
 ]);
-const workflowJob = (name: string) =>
-  Schema.Union([
-    Schema.Struct({
-      'timeout-minutes': jobsWithOneLimit.get(name) ?? jobMinutes,
-      steps: Schema.Array(workflowStep),
-    }),
-    Schema.Struct({
-      uses: Schema.String,
-      'timeout-minutes': Schema.optionalKey(Schema.Undefined),
-      steps: Schema.optionalKey(Schema.Undefined),
-    }),
-  ]);
+const jobWithSteps = (name: string) =>
+  Schema.Struct({
+    'timeout-minutes': jobsWithOneLimit.get(name) ?? jobMinutes,
+    steps: Schema.Array(workflowStep),
+  });
+const calledWorkflow = Schema.Struct({
+  uses: Schema.String,
+  'timeout-minutes': Schema.optionalKey(Schema.Undefined),
+  steps: Schema.optionalKey(Schema.Undefined),
+});
 
 type WorkflowStep = typeof workflowStep.Type;
 
-const parseWorkflowJobs = (content: string) =>
-  Object.fromEntries(
-    Object.entries(readYaml(content, Schema.Struct({ jobs: mapping })).jobs).map(([name, job]) => [
-      name,
-      Schema.decodeUnknownSync(workflowJob(name))(job),
-    ]),
+const parseWorkflowJobs = (content: string) => {
+  const { jobs } = readYaml(
+    content,
+    Schema.Struct({ jobs: Schema.Record(Schema.String, mapping) }),
   );
+  return Schema.decodeUnknownSync(
+    Schema.Struct(
+      Object.fromEntries(
+        Object.entries(jobs).map(([name, job]) => [
+          name,
+          'uses' in job ? calledWorkflow : jobWithSteps(name),
+        ]),
+      ),
+    ),
+  )(jobs);
+};
 
 const parseWorkflowTriggers = (content: string) =>
   readYaml(content, Schema.Struct({ on: mapping })).on;
@@ -315,7 +322,9 @@ describe('workflow security and required CI contracts', () => {
       expect(jobWith(limit), limit).toThrow();
     }
     expect(jobWith('timeout-minutes: 25', 'integration-test')).not.toThrow();
-    expect(jobWith('timeout-minutes: 26', 'integration-test')).toThrow();
+    expect(jobWith('timeout-minutes: 40', 'integration-test')).toThrow(
+      /Expected 25\s+at \["integration-test"\]\["timeout-minutes"\]/u,
+    );
   });
 
   it('turns OIDC off at the top of every workflow', () => {
