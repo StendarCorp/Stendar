@@ -336,20 +336,38 @@ const stopHoldingProposal = (
   });
 };
 
-export const stopRulesOut = (
+type StopOverAnswer = 'rules-out' | 'none' | 'unreadable';
+
+export const stopOverAnswer = (
   context: TransactionContext,
   input: {
     readonly dependencies: FinancialCoordinationDependencies;
     readonly action: ActionRow;
     readonly answer: 'approve' | 'reject';
   },
-): boolean => {
+): StopOverAnswer => {
   const { dependencies, action } = input;
-  if (action.record.terminalCause === 'emergency_stop') return true;
-  if (input.answer === 'reject' || action.record.state !== 'awaiting_approval') return false;
-  const plan = readStoredPlan(context, dependencies.access, action.record.planId);
-  return plan !== null && stopHoldingProposal(context, { dependencies, action, plan }) !== null;
+  if (action.record.terminalCause === 'emergency_stop') return 'rules-out';
+  if (input.answer === 'reject' || action.record.state !== 'awaiting_approval') return 'none';
+  try {
+    const plan = requiredPlan(context, { dependencies, action });
+    const stop = stopHoldingProposal(context, { dependencies, action, plan });
+    return stop === null ? 'none' : 'rules-out';
+  } catch {
+    return 'unreadable';
+  }
 };
+
+export const stopOverAnswerOf = (
+  context: TransactionContext,
+  input: Parameters<typeof stopOverAnswer>[1] & { readonly humanId: HumanId },
+): StopOverAnswer =>
+  readLatestProposalAssignment(context, {
+    access: input.dependencies.access,
+    actionId: input.action.record.id,
+  })?.assignedHumanId === input.humanId
+    ? stopOverAnswer(context, input)
+    : 'none';
 
 export const proposalDecisionPreconditions = (
   context: TransactionContext,

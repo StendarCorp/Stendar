@@ -390,7 +390,7 @@ const isStopped = (connection: CuratedConnection, actionId: string): Effect.Effe
   );
 
 const explainStop = (
-  runtime: CuratedRuntime,
+  runtime: TermsConfirmationRuntime,
   connection: CuratedConnection,
   answer: { readonly kind: string | undefined; readonly actionId: string },
 ): Effect.Effect<void> =>
@@ -399,11 +399,11 @@ const explainStop = (
     const stopped =
       kind === 'emergency_stop' ||
       (kind !== undefined && changedKinds.has(kind) && (yield* isStopped(connection, actionId)));
-    if (stopped) runtime.stderr.write(`${HELD_ACTION_TEXT}\n`);
+    if (stopped) runtime.afterOutput(`${HELD_ACTION_TEXT}\n`);
   });
 
 export const submitProposalDecision = (
-  runtime: CuratedRuntime,
+  runtime: TermsConfirmationRuntime,
   connection: CuratedConnection,
   challenge: SignedProposalChallenge,
   verdict: ProposalVerdict,

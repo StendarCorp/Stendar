@@ -25,7 +25,6 @@ import {
 } from '../authority/messaging/index.js';
 import {
   readActiveProposalAssignment,
-  readLatestProposalAssignment,
   type ProposalAssignmentRecord,
 } from '../authority/proposals/assembly.js';
 import { DecisionMaterialSchema } from '../authority/proposals/index.js';
@@ -67,7 +66,7 @@ import {
 import {
   commitProposalDecision,
   proposalDecisionPreconditions,
-  stopRulesOut,
+  stopOverAnswerOf,
 } from './proposal-decision.js';
 
 export interface PairedPhoneDecisionDependencies extends FinancialCoordinationDependencies {
@@ -249,9 +248,12 @@ export const makePairedPhoneDecisionPrograms = (
     const action = readActionRow(context, access, input.actionId);
     if (
       action !== null &&
-      readLatestProposalAssignment(context, { access, actionId: input.actionId })
-        ?.assignedHumanId === input.phone.humanId &&
-      stopRulesOut(context, { dependencies, action, answer: input.outcome })
+      stopOverAnswerOf(context, {
+        dependencies,
+        action,
+        answer: input.outcome,
+        humanId: input.phone.humanId,
+      }) === 'rules-out'
     ) {
       return refusal('not_allowed');
     }

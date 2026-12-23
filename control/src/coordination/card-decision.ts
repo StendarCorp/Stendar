@@ -39,7 +39,7 @@ import {
 import {
   commitProposalDecision,
   proposalDecisionPreconditions,
-  stopRulesOut,
+  stopOverAnswer,
   type AwaitingProposalDecision,
 } from './proposal-decision.js';
 
@@ -220,7 +220,8 @@ const answerOnContext = (
   const observed = observe(context, { dependencies, answerer, actionId: request.actionId });
   if (
     observed.kind !== 'unknown' &&
-    stopRulesOut(context, { dependencies, action: observed.action, answer: request.answer })
+    stopOverAnswer(context, { dependencies, action: observed.action, answer: request.answer }) ===
+      'rules-out'
   ) {
     return { kind: 'emergency_stop', action: observed.action };
   }

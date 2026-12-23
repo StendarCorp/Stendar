@@ -1746,6 +1746,50 @@ describe('messaging channel decisions', () => {
     expect(result.reject).toMatchObject({ kind: 'decided', outcome: 'rejected' });
   });
 
+  it('keeps the answer of a retired button when it cannot be read whether a stop holds the action', async () => {
+    const answered = await withHarness(async (harness) => {
+      await enableApprovals(harness);
+      const action = await harness.propose('unreadable');
+      const delivered = await deliverOnce(harness);
+      await recordSelfStop(harness);
+      await enableApprovals(harness, '1');
+      await harness.financial.execute('PRAGMA ignore_check_constraints = ON');
+      await harness.financial.execute(
+        'DROP TRIGGER stendar_authority_emergency_standings_follows_records',
+      );
+      await harness.financial.execute(
+        "UPDATE stendar_authority_emergency_standings SET stop_number = 'none'",
+      );
+      return tap(harness, {
+        reference: referenceOf(sentFor(delivered, action), 'approve'),
+        messageId: sentFor(delivered, action).messageId,
+      });
+    });
+
+    expect(answered).toEqual({ kind: 'reference_retired' });
+  });
+
+  it('names no stop for an action that another person was asked to decide since', async () => {
+    const answered = await withHarness(async (harness) => {
+      await enableApprovals(harness);
+      const action = await harness.propose('reassigned');
+      const delivered = await deliverOnce(harness);
+      await seedAgentInWorkspace(harness.financial, 'agent-1', 'default');
+      await stop(harness.financial, stopInput(stoppingAgent, selfScope('agent-1'), 'self-stop-1'));
+      await harness.financial.execute('PRAGMA foreign_keys = OFF');
+      await harness.financial.execute(
+        "UPDATE stendar_authority_proposal_assignments SET assigned_human_id = 'human-2' WHERE action_id = ?",
+        [action.record.id],
+      );
+      return tap(harness, {
+        reference: referenceOf(sentFor(delivered, action), 'approve'),
+        messageId: sentFor(delivered, action).messageId,
+      });
+    });
+
+    expect(answered).toEqual({ kind: 'action_stale' });
+  });
+
   it('retires a reference that an earlier runtime instance issued', async () => {
     const result = await withHarness(async (harness) => {
       await enableApprovals(harness);

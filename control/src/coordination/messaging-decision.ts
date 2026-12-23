@@ -41,7 +41,7 @@ import type {
 import {
   commitProposalDecision,
   proposalDecisionPreconditions,
-  stopRulesOut,
+  stopOverAnswerOf,
 } from './proposal-decision.js';
 
 export type MessagingTap =
@@ -170,7 +170,12 @@ export const decideMessagingTap = (
   const action = readActionRow(context, access, reference.actionId);
   if (
     action !== null &&
-    stopRulesOut(context, { dependencies, action, answer: reference.outcome })
+    stopOverAnswerOf(context, {
+      dependencies,
+      action,
+      answer: reference.outcome,
+      humanId: reference.humanId,
+    }) === 'rules-out'
   ) {
     return decidedNothing('emergency_stop');
   }
