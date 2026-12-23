@@ -1,3 +1,4 @@
+import { closeSync, constants, fchmodSync, fstatSync, openSync } from 'node:fs';
 import { chmod, lstat } from 'node:fs/promises';
 import path from 'node:path';
 import { createInstallationTrustRecordReader } from '@stendar/client-protocol/installation';
@@ -26,6 +27,24 @@ const verifyProtectedParent = async (trustRecordPath: string): Promise<void> => 
     (metadata.mode & 0o777) !== 0o700
   ) {
     throw new Error('installation trust parent directory is not owner-protected');
+  }
+};
+
+export const closePublishedTrustRecordDirectory = (trustRecordPath: string): boolean => {
+  let descriptor: number | undefined;
+  try {
+    descriptor = openSync(
+      path.dirname(trustRecordPath),
+      constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW,
+    );
+    const { uid, mode } = fstatSync(descriptor);
+    if (uid !== process.getuid?.() || (mode & 0o077) === 0) return false;
+    fchmodSync(descriptor, 0o700);
+    return true;
+  } catch {
+    return false;
+  } finally {
+    if (descriptor !== undefined) closeSync(descriptor);
   }
 };
 

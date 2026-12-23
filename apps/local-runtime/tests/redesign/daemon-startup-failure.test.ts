@@ -1,6 +1,14 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmodSync, mkdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  mkdirSync,
+  renameSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { createServer, type Server } from 'node:net';
 import path from 'node:path';
 import { Readable } from 'node:stream';
@@ -266,6 +274,49 @@ const failingStarts = Object.entries(failingStartsByReason).flatMap(([reason, st
     ...start,
   })),
 );
+
+const modeOf = (directory: string): string => (statSync(directory).mode & 0o777).toString(8);
+
+describe('daemon start after a restore', () => {
+  it('closes a config directory that the restore left open to other accounts', async () => {
+    const layout = temporaryLayout();
+    await startedOnce(layout);
+    chmodSync(layout.configDirectory, 0o755);
+
+    await runningDaemon(layout);
+
+    expect(modeOf(layout.configDirectory)).toBe('700');
+  });
+
+  it('starts with a linked config directory and leaves the directory behind the link as it is', async () => {
+    const layout = temporaryLayout();
+    await startedOnce(layout);
+    const kept = path.join(layout.root, 'kept');
+    renameSync(layout.configDirectory, kept);
+    symlinkSync(kept, layout.configDirectory);
+    chmodSync(kept, 0o755);
+
+    await runningDaemon(layout);
+
+    expect(modeOf(kept)).toBe('755');
+  });
+
+  it('leaves a config directory as it is when it does not hold this installation', async () => {
+    const layout = temporaryLayout();
+    await startedOnce(layout);
+    const other = temporaryLayout();
+    chmodSync(other.configDirectory, 0o755);
+
+    const { child } = spawnDaemon({
+      env: { ...layout.env, STENDAR_LOCAL_RUNTIME_CONFIG_DIR: other.configDirectory },
+      unlockPassphrase: custodyPassphrase,
+      withStartupFailureChannel: false,
+    });
+
+    expect(await exitCode(child)).not.toBe(0);
+    expect(modeOf(other.configDirectory)).toBe('755');
+  });
+});
 
 describe('daemon startup failure handoff', () => {
   it('hands the launcher the unlock_passphrase_rejected code alone when the unlock passphrase does not open custody', async () => {

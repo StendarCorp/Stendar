@@ -152,6 +152,15 @@ Each table lists every cause that a part can report. The next step is the exact 
 
 A trust record that does not exist yet needs no action, because the run state gives the step. The keep-alive setting keeps every WSL distribution running until `wsl --shutdown` or a Windows restart. Without it, WSL can shut down an idle distribution, and the daemon with it. WSL does not promise that a running daemon keeps the distribution from going idle. The setting needs WSL 2.5.4 or later, and older versions ignore it. When `.wslconfig` has the setting, doctor runs `wsl.exe --version` from the `C:` drive through WSL interop to check the version. It reports `keep_alive_set` only for 2.5.4 or later, `keep_alive_unsupported` with the version in `subjectLabel` for an older one, and `keep_alive_unverified` when it cannot read the version.
 
+### Directories
+
+| Cause                 | Needs action | Next step                                                                                                                                                   | Needs a secret |
+| --------------------- | ------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------- |
+| `directory_open`      | Yes          | Other accounts on this computer can open this directory: `<directory>`. Run `chmod 700` on it, with `sudo` on a system install.                             | No             |
+| `directory_unchecked` | No           | Doctor could not see who can open this directory: `<directory>`. Run `stendar doctor` as the account that runs Stendar, or with `sudo` on a system install. | No             |
+
+Only the account that runs Stendar needs the state and config directories, but restoring a backup can leave them open to every account on the computer. When the daemon starts, it closes the state directory again, and the config directory once it has confirmed that it holds this installation. It leaves a config directory that is a link as it is.
+
 ### Install profile
 
 | Cause                    | Needs action | Next step                                                                                          | Needs a secret |

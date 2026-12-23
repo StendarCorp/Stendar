@@ -456,6 +456,83 @@ describe('stendar doctor layout check', () => {
   });
 });
 
+describe('stendar doctor directory check', () => {
+  const directoryParts = async (home: string, env: NodeJS.ProcessEnv = {}) => {
+    const { out, err } = await run(['doctor'], { env: { HOME: home, ...env }, host: host() });
+    expect(`${out}${err}`).not.toContain(home);
+    return partsOf(envelopeOf(out).result).filter((part) => part.kind === 'directory');
+  };
+
+  const homeWith = (mode: number) => {
+    const home = mkdtempSync(path.join(tmpdir(), 'stendar-cli-doctor-directories-'));
+    roots.push(home);
+    const directories = [
+      path.join(home, '.local', 'state', 'stendar-dev'),
+      path.join(home, '.config', 'stendar-dev'),
+    ];
+    for (const directory of directories) {
+      mkdirSync(directory, { recursive: true });
+      chmodSync(directory, mode);
+    }
+    return home;
+  };
+
+  const open = (subjectLabel: string) => ({
+    kind: 'directory',
+    state: 'open',
+    cause: 'directory_open',
+    subjectLabel,
+    needsAction: true,
+    step: `Other accounts on this computer can open this directory: \`${subjectLabel}\`. Run \`chmod 700\` on it, with \`sudo\` on a system install.`,
+  });
+
+  it.each([0o755, 0o750, 0o701])(
+    'names the state and config directories that other accounts can open at mode %o',
+    async (mode) => {
+      expect(await directoryParts(homeWith(mode))).toEqual([
+        open('state directory'),
+        open('config directory'),
+      ]);
+    },
+  );
+
+  it('names a linked config directory by who can open the directory that Stendar uses', async () => {
+    const home = homeWith(0o700);
+    const kept = path.join(home, 'kept');
+    mkdirSync(kept);
+    chmodSync(kept, 0o755);
+    symlinkSync(kept, path.join(home, 'linked'));
+
+    expect(
+      await directoryParts(home, {
+        STENDAR_LOCAL_RUNTIME_CONFIG_DIR: path.join(home, 'linked'),
+      }),
+    ).toEqual([open('config directory')]);
+  });
+
+  it('says that it could not look at a directory it cannot reach', async () => {
+    const home = homeWith(0o700);
+    const loop = path.join(home, 'loop');
+    symlinkSync(loop, loop);
+
+    expect(
+      await directoryParts(home, {
+        STENDAR_LOCAL_RUNTIME_STATE_DIR: path.join(loop, 'state'),
+      }),
+    ).toMatchObject([
+      { cause: 'directory_unchecked', subjectLabel: 'state directory', needsAction: false },
+    ]);
+  });
+
+  it('reports nothing for directories that only their owner can open, or that do not exist yet', async () => {
+    const empty = mkdtempSync(path.join(tmpdir(), 'stendar-cli-doctor-directories-'));
+    roots.push(empty);
+
+    expect(await directoryParts(homeWith(0o700))).toEqual([]);
+    expect(await directoryParts(empty)).toEqual([]);
+  });
+});
+
 describe('stendar doctor install profile', () => {
   const systemHost = (
     serviceState: string,

@@ -217,6 +217,7 @@ import {
   type EnrollmentAdmissionDecision,
 } from '../adapters/enrollment-admission.js';
 import {
+  closePublishedTrustRecordDirectory,
   createFilesystemInstallationTrustPublisher,
   installationTrustRecordText,
   mirrorClientRecord,
@@ -1502,6 +1503,9 @@ export const productionDaemon = (
       randomSerial: () => randomBytes(8),
       mintStagingId: () => `staging-${randomUUID()}`,
     });
+    if (closePublishedTrustRecordDirectory(layout.publishedTrustRecordPath)) {
+      input.logger?.warn('closed the config directory, which other accounts could open');
+    }
     if (layout.trustRecordPath !== layout.publishedTrustRecordPath) {
       yield* mirrorClientRecords({
         layout,

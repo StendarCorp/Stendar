@@ -1,4 +1,5 @@
 import { statSync } from 'node:fs';
+import path from 'node:path';
 import type { Command } from 'commander';
 import { Cause, Effect, type Scope } from 'effect';
 import {
@@ -148,6 +149,28 @@ export const doctorHostRows: readonly DoctorCauseRow[] = [
     cause: 'windows_mounted_directory',
     needsAction: true,
     step: linuxDirectoryStep,
+  }),
+  hostRow({
+    partKind: 'directory',
+    cause: 'directory_open',
+    needsAction: true,
+    step: {
+      ...plainStep(
+        'Other accounts on this computer can open this directory: `<directory>`. Run `chmod 700` on it, with `sudo` on a system install.',
+      ),
+      placeholders: { '<directory>': 'subjectLabel' },
+    },
+  }),
+  hostRow({
+    partKind: 'directory',
+    cause: 'directory_unchecked',
+    needsAction: false,
+    step: {
+      ...plainStep(
+        'Doctor could not see who can open this directory: `<directory>`. Run `stendar doctor` as the account that runs Stendar, or with `sudo` on a system install.',
+      ),
+      placeholders: { '<directory>': 'subjectLabel' },
+    },
   }),
   hostRow({
     partKind: 'wsl_distribution',
@@ -652,6 +675,23 @@ const layoutCheck: HostCheck = (context) => {
     : [{ cause: 'layout_override', state: 'override' }];
 };
 
+const directoryCheck: HostCheck = ({ layout }) => {
+  if (layout.kind !== 'located' || process.getuid === undefined) return [];
+  return [
+    { subjectLabel: 'state directory', directory: layout.stateDirectory },
+    { subjectLabel: 'config directory', directory: layout.configDirectory },
+  ].flatMap(({ subjectLabel, directory }) => {
+    try {
+      const found = statSync(path.resolve(directory), { throwIfNoEntry: false });
+      return found === undefined || (found.mode & 0o077) === 0
+        ? []
+        : [{ cause: 'directory_open', state: 'open', subjectLabel }];
+    } catch {
+      return [{ cause: 'directory_unchecked', state: 'unchecked', subjectLabel }];
+    }
+  });
+};
+
 const keepAliveObservation = (config: WslConfigReport): DoctorPartObservation => {
   if (config.kind === 'unreadable') return { cause: 'keep_alive_unreadable', state: 'unreadable' };
   if (config.idleTimeout === 'not-disabled') {
@@ -752,6 +792,7 @@ const hostChecks: readonly HostCheck[] = [
   platformCheck,
   trustRecordCheck,
   layoutCheck,
+  directoryCheck,
   wslChecks,
   runStateCheck,
   unlockCheck,
