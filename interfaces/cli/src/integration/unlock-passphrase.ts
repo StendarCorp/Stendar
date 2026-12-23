@@ -9,6 +9,7 @@ import {
   type PassphraseSource,
   type RejectedRead,
 } from './login-passphrase.js';
+import type { ReadFileDescriptor } from '@stendar/control/resources/caller-descriptors';
 import {
   cancelledAnswerMessage,
   decodeNewPassphrase,
@@ -19,7 +20,6 @@ import {
   secretReadLimit,
   stripOneNewline,
   type NothingRead,
-  type ReadFileDescriptor,
   type SettledSecretRead,
   type TypedAheadRuling,
   wipedOnFailure,

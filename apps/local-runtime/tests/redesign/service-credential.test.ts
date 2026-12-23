@@ -1,7 +1,6 @@
 import { spawn } from 'node:child_process';
 import {
   chmodSync,
-  closeSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -16,21 +15,21 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { Effect, Fiber } from 'effect';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { SYSTEM_INSTALLATION } from '@stendar/control/lifecycle';
+import { SYSTEM_INSTALLATION, type InstallationProfile } from '@stendar/control/lifecycle';
+import type { ReadFileDescriptor } from '@stendar/control/resources/caller-descriptors';
+import type { UnlockPassphraseSource } from '../../src/adapters/configured-protected-secret-custody.js';
 import {
   holdLockedRuntime,
   productionDaemon,
   startsLocked,
-  unlockPassphraseDescriptor,
+  unlockPassphraseSource,
   type DaemonLayout,
 } from '../../src/composition/daemon.js';
 import { matching } from '../../../../tests/matchers.js';
 
 const directories: string[] = [];
-const descriptors: number[] = [];
 
 afterEach(() => {
-  for (const descriptor of descriptors.splice(0)) closeSync(descriptor);
   for (const directory of directories.splice(0))
     rmSync(directory, { recursive: true, force: true });
 });
@@ -52,50 +51,47 @@ const credentialDirectory = (
   return directory;
 };
 
-const kept = (descriptor: number | undefined): number | undefined => {
-  if (descriptor !== undefined) descriptors.push(descriptor);
-  return descriptor;
-};
+const readCallerDescriptor: ReadFileDescriptor = () => Buffer.from('handed-over-by-the-launcher');
+
+const unlockSource = (env: NodeJS.ProcessEnv, profile: InstallationProfile) =>
+  unlockPassphraseSource(env, profile, readCallerDescriptor);
+
+const unlockText = (source: UnlockPassphraseSource | undefined): string | undefined =>
+  source?.read({ fd: source.descriptor, limit: 64 }).toString('utf8');
 
 describe('unlock passphrase from the service credential', () => {
   it('reads the unlock passphrase from the service credential on the system profile', () => {
     const directory = credentialDirectory('fixture-unlock-value');
 
-    const descriptor = kept(
-      unlockPassphraseDescriptor({ CREDENTIALS_DIRECTORY: directory }, 'system'),
+    expect(unlockText(unlockSource({ CREDENTIALS_DIRECTORY: directory }, 'system'))).toBe(
+      'fixture-unlock-value',
     );
-
-    expect(descriptor).toBeDefined();
-    expect(readFileSync(descriptor ?? -1, 'utf8')).toBe('fixture-unlock-value');
   });
 
   it('ignores the service credential on the same-user profile', () => {
     const directory = credentialDirectory('fixture-unlock-value');
 
-    expect(unlockPassphraseDescriptor({ CREDENTIALS_DIRECTORY: directory }, 'same-user')).toBe(
-      undefined,
-    );
+    expect(unlockSource({ CREDENTIALS_DIRECTORY: directory }, 'same-user')).toBe(undefined);
   });
 
   it('starts locked when the service has no credential or no absolute credential directory', () => {
-    expect(
-      unlockPassphraseDescriptor({ CREDENTIALS_DIRECTORY: credentialDirectory() }, 'system'),
-    ).toBe(undefined);
-    expect(unlockPassphraseDescriptor({ CREDENTIALS_DIRECTORY: 'relative' }, 'system')).toBe(
+    expect(unlockSource({ CREDENTIALS_DIRECTORY: credentialDirectory() }, 'system')).toBe(
       undefined,
     );
-    expect(unlockPassphraseDescriptor({}, 'system')).toBe(undefined);
+    expect(unlockSource({ CREDENTIALS_DIRECTORY: 'relative' }, 'system')).toBe(undefined);
+    expect(unlockSource({}, 'system')).toBe(undefined);
   });
 
   it('prefers an inherited unlock descriptor over the service credential', () => {
     const directory = credentialDirectory('fixture-unlock-value');
 
-    expect(
-      unlockPassphraseDescriptor(
-        { CREDENTIALS_DIRECTORY: directory, STENDAR_UNLOCK_PASSPHRASE_FD: '9' },
-        'system',
-      ),
-    ).toBe(9);
+    const source = unlockSource(
+      { CREDENTIALS_DIRECTORY: directory, STENDAR_UNLOCK_PASSPHRASE_FD: '9' },
+      'system',
+    );
+
+    expect(source?.descriptor).toBe(9);
+    expect(unlockText(source)).toBe('handed-over-by-the-launcher');
   });
 
   it('refuses a credential that is a symbolic link', () => {
@@ -104,9 +100,9 @@ describe('unlock passphrase from the service credential', () => {
     writeFileSync(target, 'fixture-unlock-value');
     symlinkSync(target, path.join(directory, SYSTEM_INSTALLATION.unlockCredential));
 
-    expect(() =>
-      unlockPassphraseDescriptor({ CREDENTIALS_DIRECTORY: directory }, 'system'),
-    ).toThrow(matching.objectContaining({ code: 'ELOOP' }));
+    expect(() => unlockSource({ CREDENTIALS_DIRECTORY: directory }, 'system')).toThrow(
+      matching.objectContaining({ code: 'ELOOP' }),
+    );
   });
 
   it('prefers the unattended unlock key over a typed passphrase credential', () => {
@@ -118,11 +114,9 @@ describe('unlock passphrase from the service credential', () => {
       mode: 0o400,
     });
 
-    const descriptor = kept(
-      unlockPassphraseDescriptor({ CREDENTIALS_DIRECTORY: directory }, 'system'),
+    expect(unlockText(unlockSource({ CREDENTIALS_DIRECTORY: directory }, 'system'))).toBe(
+      'fixture-unlock-key',
     );
-
-    expect(readFileSync(descriptor ?? -1, 'utf8')).toBe('fixture-unlock-key');
   });
 });
 

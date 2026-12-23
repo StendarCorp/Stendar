@@ -47,6 +47,31 @@ describe('secret holder', () => {
     expect(secret.reveal((text) => text)).toBe(passphrase);
   });
 
+  it('lends revealBytes a copy of an adopted buffer that outlives a wipe until its promise settles', async () => {
+    const secret = Secret.adopt(Buffer.from(passphrase, 'utf8'));
+    const gate = Promise.withResolvers<void>();
+    let lent: Uint8Array = new Uint8Array();
+    const revealed = secret.revealBytes(async (bytes) => {
+      lent = bytes;
+      await gate.promise;
+      return Buffer.from(bytes).toString('utf8');
+    });
+
+    secret.wipe();
+    gate.resolve();
+
+    await expect(revealed).resolves.toBe(passphrase);
+    expect(lent).toEqual(new Uint8Array(passphrase.length));
+  });
+
+  it('still holds an adopted buffer after revealBytes wiped what it lent', () => {
+    const secret = Secret.adopt(Buffer.from(passphrase, 'utf8'));
+
+    secret.revealBytes(() => undefined);
+
+    expect(secret.reveal((text) => text)).toBe(passphrase);
+  });
+
   it('wipes the adopted bytes and refuses to reveal afterwards', () => {
     const owned = Buffer.from(passphrase, 'utf8');
     const secret = Secret.adopt(owned);

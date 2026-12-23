@@ -322,7 +322,7 @@
                 "importers": ["interfaces/cli/src/integration/curated-connections.ts"]
               },
               {
-                "from": "interfaces/cli/src/integration/secret-input.ts",
+                "from": "@stendar/control/resources/caller-descriptors",
                 "names": ["claimCallerDescriptors"],
                 "importers": [
                   "interfaces/cli/src/integration/credential-writer.ts",
@@ -330,9 +330,14 @@
                 ]
               },
               {
-                "from": "interfaces/cli/src/integration/secret-input.ts",
+                "from": "@stendar/control/resources/caller-descriptors",
                 "names": ["readOpenedFile"],
                 "importers": ["interfaces/cli/src/integration/curated-support.ts"]
+              },
+              {
+                "from": "@stendar/control/resources/caller-descriptors",
+                "names": ["claimHandedOverDescriptors"],
+                "importers": []
               },
               {
                 "from": "interfaces/cli/src/integration/secret-input.ts",
@@ -569,6 +574,10 @@
                 "reason": "copies the database and its SQLite companion files into a private temporary directory to read the schema, and database files are outside this rule"
               },
               {
+                "path": "control/src/resources/caller-descriptors.ts",
+                "reason": "probes whether a descriptor accepts writes, and writes no file"
+              },
+              {
                 "path": "control/src/resources/state-file.ts",
                 "reason": "is the state-file helper, which writes a temporary file in full, syncs it, renames or links it into place, and syncs the directory"
               },
@@ -586,7 +595,7 @@
               },
               {
                 "path": "interfaces/cli/src/integration/secret-input.ts",
-                "reason": "opens the controlling terminal for the passphrase prompt and probes whether a descriptor accepts writes, and writes no file"
+                "reason": "opens the controlling terminal for the passphrase prompt, and writes no file"
               },
               {
                 "path": "sdk/core/src/logger-node.ts",

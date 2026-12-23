@@ -103,6 +103,20 @@ describe('integration: CLI secrets read only through the shared secret reader', 
     expect(result.output).toContain('a suppression comment is not the fix');
   });
 
+  it.each(['claimCallerDescriptors', 'claimHandedOverDescriptors', 'readOpenedFile'])(
+    'refuses %s from the shared descriptor module in a command module',
+    (name) => {
+      const result = lintFixture(
+        `import { ${name} } from '@stendar/control/resources/caller-descriptors'; export { ${name} };`,
+      );
+      expect(result.status, result.output).toBe(1);
+      expect(result.output).toContain(rule);
+      expect(result.output).toContain(
+        `an import of ${name} from @stendar/control/resources/caller-descriptors`,
+      );
+    },
+  );
+
   it('accepts the reader module and the importers its configuration names', () => {
     const result = lintFiles([
       'interfaces/cli/src/integration/secret-input.ts',

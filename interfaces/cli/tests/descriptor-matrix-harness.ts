@@ -3,7 +3,7 @@ import { fchmodSync, fstatSync, readdirSync, rmSync, writeFileSync } from 'node:
 import { createConnection, createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { claimCallerDescriptors } from '../src/integration/secret-input.ts';
+import { claimCallerDescriptors } from '@stendar/control/resources/caller-descriptors';
 
 const [report = '', step = 'read', target = ''] = process.argv.slice(2);
 const read = claimCallerDescriptors();

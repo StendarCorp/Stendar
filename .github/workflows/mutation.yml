@@ -72,10 +72,7 @@ jobs:
           - slice: cli-secret-input-9
             run-minutes: 270
             job-minutes: 350
-          - slice: cli-secret-input-10
-            run-minutes: 270
-            job-minutes: 350
-          - slice: cli-secret-input-11
+          - slice: cli-caller-descriptors
             run-minutes: 270
             job-minutes: 350
     steps:

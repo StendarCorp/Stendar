@@ -62,9 +62,8 @@ import { pythonTerminalWaitsForInput, stallsAfterItsPrompt } from './pty-driver.
 import {
   claimCallerDescriptors,
   readOpenedFile,
-  readProtectedLine,
-  typedAheadRuling,
-} from '../src/integration/secret-input.js';
+} from '@stendar/control/resources/caller-descriptors';
+import { readProtectedLine, typedAheadRuling } from '../src/integration/secret-input.js';
 import {
   digest,
   token,

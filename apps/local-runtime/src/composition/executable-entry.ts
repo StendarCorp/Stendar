@@ -16,6 +16,7 @@ import {
 import { runUntilTermination } from '@stendar/control/resources/termination';
 import { programLayout } from '@stendar/control/resources/packaged';
 import type { Logger as RuntimeLogger } from '@stendar/core/logger';
+import { UnlockDescriptorRefused } from '../adapters/configured-protected-secret-custody.js';
 import type { ClockReadings } from '../adapters/trusted-clock.js';
 import {
   createDaemonLogger,
@@ -61,13 +62,28 @@ const failureTag = (cause: unknown): LogErrorTag => {
   return tag === UNCLASSIFIED_LOG_ERROR ? 'DaemonStartupFailed' : tag;
 };
 
-const failureText = (cause: unknown): string => {
-  if (cause instanceof LegacyStateLayout) return `${cause._tag} ${cause.freshStateProcedure}`;
-  const detail = failureDetail(cause);
-  return [failureTag(cause), ...(detail === undefined ? [] : [detail])].join(' ');
+const maximumReportedCauses = 8;
+
+const errorChain = (cause: unknown): readonly Error[] => {
+  const errors: Error[] = [];
+  let current: unknown = cause;
+  while (errors.length < maximumReportedCauses && current instanceof Error) {
+    errors.push(current);
+    current = current.cause;
+  }
+  return errors;
 };
 
-const maximumReportedCauses = 8;
+const refusedDescriptorText = (cause: unknown): string | undefined =>
+  errorChain(cause).find((error) => error instanceof UnlockDescriptorRefused)?.message;
+
+const failureText = (cause: unknown): string => {
+  if (cause instanceof LegacyStateLayout) return `${cause._tag} ${cause.freshStateProcedure}`;
+  return [failureTag(cause), failureDetail(cause), refusedDescriptorText(cause)]
+    .filter((part) => part !== undefined)
+    .join(' ');
+};
+
 const systemErrorCodes = (): readonly string[] =>
   [...getSystemErrorMap().values()].map(([name]) => name);
 const resolverErrorCodes = (): readonly string[] =>
@@ -102,16 +118,11 @@ const reportedErrorCode = (error: Error): string | undefined => {
 
 const classifiedErrors = (
   cause: unknown,
-): readonly { readonly error: LogErrorTag; readonly code?: string }[] => {
-  const errors: { readonly error: LogErrorTag; readonly code?: string }[] = [];
-  let current: unknown = cause;
-  while (errors.length < maximumReportedCauses && current instanceof Error) {
-    const code = reportedErrorCode(current);
-    errors.push({ error: logErrorTag(current), ...(code === undefined ? {} : { code }) });
-    current = current.cause;
-  }
-  return errors;
-};
+): readonly { readonly error: LogErrorTag; readonly code?: string }[] =>
+  errorChain(cause).map((error) => {
+    const code = reportedErrorCode(error);
+    return { error: logErrorTag(error), ...(code === undefined ? {} : { code }) };
+  });
 
 const stackFrames = (cause: unknown): string => {
   if (!(cause instanceof Error) || typeof cause.stack !== 'string') return '';

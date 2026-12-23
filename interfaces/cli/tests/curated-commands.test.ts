@@ -8,7 +8,7 @@ import { Command } from 'commander';
 import { Effect } from 'effect';
 import { describe, expect, it, vi } from 'vitest';
 import { onceTheCommandReads } from './passphrase-terminal-harness.js';
-import { descriptorSharesAny } from '../src/integration/secret-input.js';
+import { descriptorSharesAny } from '@stendar/control/resources/caller-descriptors';
 import {
   executeCuratedCommand,
   registerAuditCommands,
