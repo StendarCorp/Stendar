@@ -47,7 +47,7 @@ import {
   openSqliteProductDatabase,
   type SqliteProductDatabaseResource,
 } from '../adapters/sqlite-product-database.js';
-import { inspectSqliteArtifacts } from '../adapters/owner-restricted-sqlite.js';
+import { inspectSqliteFiles, pathEntryExists } from '../adapters/owner-restricted-sqlite.js';
 import { openSqliteConnection, type SqliteConnection } from '../adapters/sqlite-connection.js';
 import { acquireSqliteStateDirectoryOccupancy } from '../adapters/sqlite-state-occupancy.js';
 import type { InstallationIdentityGenerationStore } from './installation-identity.js';
@@ -90,7 +90,7 @@ export interface LifecycleActivationStorage {
 
 const sqliteLifecycleActivationStorage: LifecycleActivationStorage = {
   acquireOccupancy: acquireSqliteStateDirectoryOccupancy,
-  productDatabaseExists: fs.existsSync,
+  productDatabaseExists: pathEntryExists,
   inspectLegacyLayout: (input) =>
     Effect.try({
       try: () => legacyLayoutDetected(input),
@@ -132,10 +132,8 @@ const schemaTableNames = (database: SqliteConnection): readonly string[] => {
 
 const readStoredDatabase = <A>(
   databasePath: string,
-  { whenEmpty, read }: { readonly whenEmpty: A; readonly read: (database: SqliteConnection) => A },
+  read: (database: SqliteConnection) => A,
 ): A => {
-  const stored = inspectSqliteArtifacts(databasePath).get(databasePath);
-  if (stored === undefined || stored.size === 0n) return whenEmpty;
   const database = openSqliteConnection(databasePath, { readonly: true, fileMustExist: true });
   try {
     return read(database);
@@ -144,16 +142,24 @@ const readStoredDatabase = <A>(
   }
 };
 
-const legacyLayoutDetected = (input: {
+const legacyLayoutDetected = ({
+  stateDirectory,
+  productDatabasePath,
+}: {
   readonly stateDirectory: string;
   readonly productDatabasePath: string;
-}): boolean =>
-  readStoredDatabase(input.productDatabasePath, {
-    whenEmpty: false,
-    read: databaseHasLegacyTables,
-  }) ||
-  fs.existsSync(path.join(input.stateDirectory, legacyAuditFileName)) ||
-  fs.existsSync(path.join(input.stateDirectory, legacyRuntimeStateFileName));
+}): boolean => {
+  const files = inspectSqliteFiles(productDatabasePath);
+  if (
+    (files.kind === 'stored' && readStoredDatabase(productDatabasePath, databaseHasLegacyTables)) ||
+    fs.existsSync(path.join(stateDirectory, legacyAuditFileName)) ||
+    fs.existsSync(path.join(stateDirectory, legacyRuntimeStateFileName))
+  ) {
+    return true;
+  }
+  if (files.kind === 'unsafe') throw files.refusal;
+  return false;
+};
 
 const databaseHasLegacyTables = (database: SqliteConnection): boolean => {
   const tableNames = schemaTableNames(database);
@@ -211,8 +217,13 @@ const recordedLineagePosture = (database: SqliteConnection): 'fresh' | LineagePo
   throw new TypeError('lineage posture inspection found tables without migration history');
 };
 
-const inspectSqliteLineagePosture = (productDatabasePath: string): 'fresh' | LineagePosture =>
-  readStoredDatabase(productDatabasePath, { whenEmpty: 'fresh', read: recordedLineagePosture });
+const inspectSqliteLineagePosture = (productDatabasePath: string): 'fresh' | LineagePosture => {
+  const files = inspectSqliteFiles(productDatabasePath);
+  if (files.kind === 'unsafe') throw files.refusal;
+  return files.kind === 'stored'
+    ? readStoredDatabase(productDatabasePath, recordedLineagePosture)
+    : 'fresh';
+};
 
 const makePersistence = (resource: SqliteProductDatabaseResource) =>
   makeLifecyclePersistence({

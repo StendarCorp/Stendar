@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawn, type ChildProcess } from 'node:child_process';
+import { isDeepStrictEqual } from 'node:util';
 import Database from 'better-sqlite3';
 import { Effect, Exit, Fiber, Scope } from 'effect';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -45,7 +46,8 @@ import {
   type SqliteProductDatabaseResource,
 } from '../../src/adapters/sqlite-product-database.js';
 import { requireLane } from '../../../../tests/applicability.js';
-import { inspectSqliteArtifacts } from '../../src/adapters/owner-restricted-sqlite.js';
+import { matching } from '../../../../tests/matchers.js';
+import { inspectSqliteFiles } from '../../src/adapters/owner-restricted-sqlite.js';
 import { acquireSqliteStateDirectoryOccupancy } from '../../src/adapters/sqlite-state-occupancy.js';
 import { operationPause } from '../fixtures/redesign/operation-pause.js';
 import { readStoredRecords } from '../fixtures/redesign/stored-records.js';
@@ -1264,24 +1266,127 @@ describe('lifecycle activation', () => {
     });
   });
 
-  describe('a database whose files are laid out in a way Stendar never makes', () => {
-    const entries = [
-      'product.sqlite',
-      'product.sqlite-wal',
-      'product.sqlite-shm',
-      'product.sqlite-journal',
-    ] as const;
-    type Entry = (typeof entries)[number];
-    const outside = 'outside';
-
-    const storedDatabase = async () => {
-      const state = temporaryState();
-      expect(await activateAs(state, 'ordinary')).toBe('started');
-      const at = (name: Entry | typeof outside | 'missing') =>
-        path.join(state.stateDirectory, name);
-      fs.writeFileSync(at(outside), 'kept '.repeat(20_000));
-      return { state, at };
+  describe('every layout of the database files', () => {
+    const suffixes = ['', '-wal', '-shm', '-journal'] as const;
+    type Suffix = (typeof suffixes)[number];
+    const single = ['absent', 'regular', 'dangling link', 'link', 'directory', 'second name'];
+    const states: Readonly<Record<Suffix, readonly string[]>> = {
+      '': [...single, 'empty'],
+      '-wal': [...single, 'same as '],
+      '-shm': [...single, 'same as ', 'same as -wal'],
+      '-journal': [...single, 'same as ', 'same as -wal', 'same as -shm'],
     };
+    type Layout = Readonly<Record<Suffix, string>>;
+    const holdsAFile = (state: string) => ['regular', 'second name', 'empty'].includes(state);
+    const twinOf = (layout: Layout, suffix: Suffix) =>
+      suffixes.find((other) => layout[suffix] === `same as ${other}`);
+    const layoutsWith = (database: string): readonly Layout[] =>
+      states['-wal'].flatMap((wal) =>
+        states['-shm'].flatMap((shm) =>
+          states['-journal']
+            .map((journal) => ({ '': database, '-wal': wal, '-shm': shm, '-journal': journal }))
+            .filter((layout) =>
+              suffixes.every((suffix) => {
+                const twin = twinOf(layout, suffix);
+                return twin === undefined || holdsAFile(layout[twin]);
+              }),
+            ),
+        ),
+      );
+
+    const faultOf = (layout: Layout) => {
+      const misplaced = suffixes.find((suffix) =>
+        ['dangling link', 'link', 'directory'].includes(layout[suffix]),
+      );
+      if (misplaced !== undefined) return `product.sqlite${misplaced} not_a_real_file`;
+      const twin = suffixes.find((suffix) => twinOf(layout, suffix) !== undefined);
+      if (twin !== undefined) return `product.sqlite${twin} same_file_as_another`;
+      return layout['-shm'] === 'second name' ? 'product.sqlite-shm second_name' : undefined;
+    };
+    const readAnswer = (layout: Layout) => {
+      const fault = faultOf(layout);
+      if (fault !== undefined) return `refused ${fault}`;
+      return layout[''] !== 'empty' && layout['-journal'] !== 'absent'
+        ? 'SQLITE_READONLY_ROLLBACK'
+        : undefined;
+    };
+    const createAnswer = (layout: Layout) => {
+      const existing = (['', '-wal', '-journal'] as const).find(
+        (suffix) => layout[suffix] !== 'absent',
+      );
+      if (existing !== undefined) return `already-exists product.sqlite${existing}`;
+      const fault = faultOf(layout);
+      return fault === undefined ? 'started' : `open-failed ${fault}`;
+    };
+    const startAnswer = (layout: Layout) => {
+      if (layout[''] === 'absent') return createAnswer(layout);
+      return readAnswer(layout) ?? (layout[''] === 'empty' ? 'damaged' : 'started');
+    };
+
+    interface FailedAnswer {
+      readonly _tag?: string;
+      readonly path?: string;
+      readonly reason?: string;
+      readonly message?: string;
+      readonly fault?: string;
+      readonly code?: string;
+      readonly cause?: FailedAnswer;
+    }
+    const answerOf = (failure: FailedAnswer): string => {
+      const refused = failure.cause?._tag === 'SqliteFileRefused' ? failure.cause : undefined;
+      const file = `${path.basename(refused?.path ?? failure.path ?? '')}${refused === undefined ? '' : ` ${refused.fault ?? ''}`}`;
+      if (failure.reason !== undefined) return `${failure.reason} ${file}`;
+      if (refused !== undefined) return `refused ${file}`;
+      if (failure.message === 'product database is damaged') return 'damaged';
+      if (failure.cause?.message?.startsWith('database does not exist') === true) return 'missing';
+      return failure.cause?.code ?? failure._tag ?? 'unknown';
+    };
+
+    const start = (state: ReturnType<typeof temporaryState>) =>
+      runScoped(
+        Effect.map(
+          Effect.result(
+            activateLifecycle({
+              ...state,
+              busyTimeoutMs: 100,
+              migrationDefinitions: postureMigrationDefinitions,
+              authorizeMigrations: authorizationFor,
+              clock: clock(Date.parse('2026-09-21T00:00:00.000Z'), 1_000),
+              exchangeLifecycle: { lineagePosture: 'ordinary' },
+            }),
+          ),
+          (result) =>
+            result._tag === 'Failure' ? answerOf(result.failure as FailedAnswer) : 'started',
+        ),
+      );
+    const create = (state: ReturnType<typeof temporaryState>) =>
+      runScoped(
+        Effect.map(
+          Effect.result(
+            initializeFreshSqliteProductDatabase({
+              databasePath: state.productDatabasePath,
+              busyTimeoutMs: 100,
+            }),
+          ),
+          (result) =>
+            result._tag === 'Failure' ? answerOf(result.failure as FailedAnswer) : 'started',
+        ),
+      );
+    const open = (state: ReturnType<typeof temporaryState>) =>
+      runScoped(
+        Effect.map(
+          Effect.result(
+            openSqliteProductDatabase({
+              databasePath: state.productDatabasePath,
+              busyTimeoutMs: 100,
+            }),
+          ),
+          (result) => {
+            if (result._tag === 'Failure') return answerOf(result.failure as FailedAnswer);
+            return result.success.kind === 'healthy' ? 'started' : 'damaged';
+          },
+        ),
+      );
 
     const contentOf = (entryPath: string): string => {
       const stats = fs.lstatSync(entryPath, { throwIfNoEntry: false });
@@ -1290,139 +1395,171 @@ describe('lifecycle activation', () => {
       return stats.isFile() ? fs.readFileSync(entryPath).toString('base64') : 'directory';
     };
 
-    const contents = (stateDirectory: string, names: readonly string[]) =>
-      Object.fromEntries(names.map((name) => [name, contentOf(path.join(stateDirectory, name))]));
-
-    const everyName = [...entries, outside, 'missing'];
-
-    const hardLink = (from: string, to: string): void => {
-      fs.rmSync(to, { force: true });
-      fs.linkSync(from, to);
+    const lay = (
+      source: ReturnType<typeof temporaryState>,
+      layout: Layout,
+      { stateDirectory, productDatabasePath }: ReturnType<typeof temporaryState>,
+    ) => {
+      const kept = path.join(stateDirectory, 'kept');
+      fs.mkdirSync(kept);
+      const outside: string[] = [];
+      for (const suffix of suffixes) {
+        const entryPath = `${productDatabasePath}${suffix}`;
+        const outsidePath = path.join(kept, `outside${suffix}`);
+        const stored = `${source.productDatabasePath}${suffix}`;
+        const place = (to: string) => {
+          fs.copyFileSync(fs.existsSync(stored) ? stored : source.productDatabasePath, to);
+        };
+        const state = layout[suffix];
+        const twin = twinOf(layout, suffix);
+        if (twin !== undefined) fs.linkSync(`${productDatabasePath}${twin}`, entryPath);
+        if (state === 'regular') place(entryPath);
+        if (state === 'empty') fs.writeFileSync(entryPath, '');
+        if (state === 'directory') fs.mkdirSync(entryPath);
+        if (state === 'link' || state === 'second name') place(outsidePath);
+        if (state === 'second name') fs.linkSync(outsidePath, entryPath);
+        if (state === 'link' || state === 'dangling link') fs.symlinkSync(outsidePath, entryPath);
+        outside.push(outsidePath);
+      }
+      return () =>
+        Object.fromEntries(
+          [...suffixes.map((suffix) => `${productDatabasePath}${suffix}`), ...outside].map(
+            (entryPath) => [path.relative(stateDirectory, entryPath), contentOf(entryPath)],
+          ),
+        );
     };
 
-    const notARealFile = [
-      {
-        layout: 'a link to nothing',
-        place: (entryPath: string) =>
-          fs.symlinkSync(path.join(path.dirname(entryPath), 'missing'), entryPath),
-      },
-      {
-        layout: 'a link to another file',
-        place: (entryPath: string) =>
-          fs.symlinkSync(path.join(path.dirname(entryPath), outside), entryPath),
-      },
-      { layout: 'a directory', place: (entryPath: string) => fs.mkdirSync(entryPath) },
-    ];
+    const withoutHelperFiles = (contents: Readonly<Record<string, string>>) => ({
+      ...contents,
+      'product.sqlite-shm': 'index',
+      'product.sqlite-wal':
+        contents['product.sqlite-wal'] === '' ? 'absent' : contents['product.sqlite-wal'],
+    });
 
-    it.for(entries.flatMap((entry) => notARealFile.map((layout) => ({ entry, ...layout }))))(
-      'refuses $layout at $entry and changes none of the files',
-      async ({ entry, place }, context) => {
+    const answers = {
+      'a start': { act: start, marker: false, expected: startAnswer },
+      'a start beside an old layout marker': {
+        act: start,
+        marker: true,
+        expected: (layout: Layout) =>
+          layout[''] !== 'absent' && readAnswer(layout) === 'SQLITE_READONLY_ROLLBACK'
+            ? 'SQLITE_READONLY_ROLLBACK'
+            : 'LegacyStateLayout',
+      },
+      'a create': { act: create, marker: false, expected: createAnswer },
+      'a writable open': {
+        act: open,
+        marker: false,
+        expected: (layout: Layout) => (layout[''] === 'absent' ? 'missing' : startAnswer(layout)),
+      },
+    };
+
+    it.for(
+      Object.entries(answers).flatMap(([entryPoint, answer]) =>
+        states[''].map((database) => ({ entryPoint, database, ...answer })),
+      ),
+    )(
+      'gives $entryPoint its one answer and keeps every file, with the database: $database',
+      async ({ database, act, marker, expected }, context) => {
         requireLane(context, {
           lane: 'ubuntu-latest',
           condition: process.platform !== 'win32',
           reason: 'creating a symbolic link needs elevated privileges on Windows',
         });
-        const { state, at } = await storedDatabase();
-        fs.rmSync(at(entry), { force: true });
-        place(at(entry));
-        const before = contents(state.stateDirectory, everyName);
-
-        expect(await activateAs(state, 'ordinary')).toMatchObject({
-          cause: { message: `${at(entry)} must be a real file` },
-        });
-        expect(contents(state.stateDirectory, everyName)).toEqual(before);
+        const source = temporaryState();
+        expect(await start(source)).toBe('started');
+        const wrong: unknown[] = [];
+        for (const layout of layoutsWith(database)) {
+          const state = temporaryState();
+          const contents = lay(source, layout, state);
+          if (marker) fs.writeFileSync(path.join(state.stateDirectory, 'audit.v1.jsonl'), '');
+          const before = contents();
+          const answer = await act(state);
+          const after = contents();
+          const isKept =
+            answer === 'started' ||
+            isDeepStrictEqual(before, after) ||
+            (faultOf(layout) === undefined &&
+              isDeepStrictEqual(withoutHelperFiles(before), withoutHelperFiles(after)));
+          if (answer !== expected(layout) || !isKept) {
+            wrong.push({ layout, answer, expected: expected(layout), isKept });
+          }
+          fs.rmSync(state.stateDirectory, { recursive: true });
+        }
+        expect(wrong).toEqual([]);
       },
     );
+  });
 
-    it.each([
-      { entry: 'product.sqlite-wal', other: 'product.sqlite' },
-      { entry: 'product.sqlite-journal', other: 'product.sqlite' },
-      { entry: 'product.sqlite-journal', other: 'product.sqlite-wal' },
-    ] as const)(
-      'refuses one file under the names $entry and $other and changes none of the files',
-      async ({ entry, other }) => {
-        const { state, at } = await storedDatabase();
-        hardLink(at(other), at(entry));
-        const before = contents(state.stateDirectory, everyName);
+  it.each([
+    { beside: 'alone', marker: undefined },
+    { beside: 'beside an old layout marker', marker: 'audit.v1.jsonl' },
+  ])(
+    'keeps its answer for a log that is a link to nothing and has no database, $beside',
+    async ({ marker }) => {
+      const state = temporaryState();
+      const logPath = `${state.productDatabasePath}-wal`;
+      fs.symlinkSync(path.join(state.stateDirectory, 'missing'), logPath);
+      if (marker !== undefined) fs.writeFileSync(path.join(state.stateDirectory, marker), '');
+      const before = fs.readdirSync(state.stateDirectory);
 
-        expect(await activateAs(state, 'ordinary')).toMatchObject({
-          cause: { message: `${at(entry)} must not be the same file as ${at(other)}` },
-        });
-        expect(contents(state.stateDirectory, everyName)).toEqual(before);
-      },
-    );
+      const failure = await activateAs(state, 'ordinary');
 
-    it.each(['product.sqlite', 'product.sqlite-wal', 'product.sqlite-journal', outside] as const)(
-      'refuses a log index that is also %s and changes none of the files',
-      async (other) => {
-        const { state, at } = await storedDatabase();
-        if (other === 'product.sqlite-journal') fs.writeFileSync(at(other), 'kept');
-        hardLink(at(other), at('product.sqlite-shm'));
-        const before = contents(state.stateDirectory, everyName);
+      if (marker === undefined) {
+        expect(failure).toBeInstanceOf(StorageInitializationError);
+        expect(failure).toMatchObject({ reason: 'already-exists', path: logPath });
+      } else {
+        expect(failure).toBeInstanceOf(LegacyStateLayout);
+      }
+      expect(
+        fs.readdirSync(state.stateDirectory).filter((name) => !name.startsWith('occupancy.sqlite')),
+      ).toEqual(before);
+      expect(fs.readlinkSync(logPath)).toBe(path.join(state.stateDirectory, 'missing'));
+    },
+  );
 
-        expect(await activateAs(state, 'ordinary')).toMatchObject({
-          cause: {
-            message: `${at('product.sqlite-shm')} must have no second name, because SQLite writes to it`,
-          },
-        });
-        expect(contents(state.stateDirectory, everyName)).toEqual(before);
-      },
-    );
+  it('refuses a log index that is the database seen through a second mount, with one hard link', async () => {
+    const state = temporaryState();
+    expect(await activateAs(state, 'ordinary')).toBe('started');
+    const indexPath = `${state.productDatabasePath}-shm`;
+    const before = readStoredRecords(state.stateDirectory, state.productDatabasePath);
+    const { lstatSync } = fs;
+    const lstat = vi
+      .spyOn(fs, 'lstatSync')
+      .mockImplementation(((entryPath: fs.PathLike, options?: fs.StatOptions) =>
+        lstatSync(
+          entryPath === indexPath ? state.productDatabasePath : entryPath,
+          options,
+        )) as typeof fs.lstatSync);
 
-    it('refuses a rollback journal that is also a file elsewhere and changes none of the files', async () => {
-      const { state, at } = await storedDatabase();
-      hardLink(at(outside), at('product.sqlite-journal'));
-      const before = contents(state.stateDirectory, everyName);
+    const failure = await activateAs(state, 'ordinary');
+    lstat.mockRestore();
 
-      expect(await activateAs(state, 'ordinary')).toMatchObject({
-        cause: { code: 'SQLITE_READONLY_ROLLBACK' },
-      });
-      expect(contents(state.stateDirectory, everyName)).toEqual(before);
+    expect(failure).toBeInstanceOf(OccupancyUnavailable);
+    expect(failure).toMatchObject({
+      cause: { message: matching.stringContaining(`${indexPath} must not be the same file as`) },
     });
+    expect(readStoredRecords(state.stateDirectory, state.productDatabasePath)).toEqual(before);
+  });
 
-    it('refuses a log without its database and changes none of the files', async () => {
-      const { state, at } = await storedDatabase();
-      fs.rmSync(at('product.sqlite'));
-      const before = contents(state.stateDirectory, everyName);
-
-      expect(await activateAs(state, 'ordinary')).toMatchObject({ reason: 'already-exists' });
-      expect(contents(state.stateDirectory, everyName)).toEqual(before);
-    });
-
-    it.each(['product.sqlite', 'product.sqlite-wal'] as const)(
-      'reads %s when it has a second name elsewhere and changes neither',
-      async (entry) => {
-        const { state, at } = await storedDatabase();
-        fs.rmSync(at(outside));
-        fs.linkSync(at(entry), at(outside));
-        const kept = everyName.filter((name) => name !== 'product.sqlite-shm');
-        const before = contents(state.stateDirectory, kept);
-
-        expect(await activateAs(state, 'verification_fixture')).toBeInstanceOf(
-          LineagePostureMismatch,
-        );
-        expect(contents(state.stateDirectory, kept)).toEqual(before);
-        expect(await activateAs(state, 'ordinary')).toBe('started');
-      },
-    );
-
-    it.for(entries)('refuses %s when another user owns it', async (entry, context) => {
+  it.for(['', '-wal', '-shm', '-journal'])(
+    'refuses product.sqlite%s when another user owns it',
+    (suffix, context) => {
       requireLane(context, {
         lane: 'ubuntu-latest',
         condition: process.platform !== 'win32',
         reason: 'Windows has no numeric file owner',
       });
-      const { at } = await storedDatabase();
-      for (const other of entries) if (other !== entry) fs.rmSync(at(other), { force: true });
-      fs.writeFileSync(at(entry), 'kept');
-      vi.spyOn(process, 'getuid').mockReturnValue(fs.statSync(at(entry)).uid + 1);
+      const { productDatabasePath } = temporaryState();
+      const entryPath = `${productDatabasePath}${suffix}`;
+      fs.writeFileSync(entryPath, 'kept');
+      vi.spyOn(process, 'getuid').mockReturnValue(fs.statSync(entryPath).uid + 1);
 
-      expect(() => inspectSqliteArtifacts(at('product.sqlite'))).toThrow(
-        `${at(entry)} must be owned by the current user`,
-      );
-      expect(fs.readFileSync(at(entry), 'utf8')).toBe('kept');
-    });
-  });
+      expect(inspectSqliteFiles(productDatabasePath)).toMatchObject({
+        refusal: { path: entryPath, fault: 'owned_by_another_user' },
+      });
+    },
+  );
 
   it('records ordinary for a lineage with migration history and no posture table once the posture definition is appended', async () => {
     const state = temporaryState();

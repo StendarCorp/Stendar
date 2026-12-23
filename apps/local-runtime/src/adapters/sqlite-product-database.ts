@@ -4,11 +4,12 @@ import { Effect, Semaphore } from 'effect';
 import type { Scope } from 'effect/Scope';
 import { createStateFileSync } from '@stendar/control/resources/state-file';
 import {
+  inspectSqliteFiles,
   isEnoent,
   ownerFileMode,
   pathEntryExists,
   restrictOwnerDirectory,
-  restrictSqliteArtifacts,
+  restrictSqliteFiles,
   sqliteArtifactPaths,
 } from './owner-restricted-sqlite.js';
 import { openSqliteConnection, type SqliteConnection } from './sqlite-connection.js';
@@ -532,9 +533,9 @@ export const openSqliteProductDatabase = (
       () => {
         validateOptions(options);
         restrictStateDirectory(options.databasePath);
-        const stored = restrictSqliteArtifacts(options.databasePath).get(options.databasePath);
-        if (stored === undefined) throw missingDatabaseError(options.databasePath);
-        if (stored.size === 0n) {
+        const files = restrictSqliteFiles(options.databasePath);
+        if (files.kind === 'absent') throw missingDatabaseError(options.databasePath);
+        if (files.kind === 'empty') {
           return {
             database: null,
             resource: {
@@ -584,7 +585,7 @@ export const openSqliteProductDatabase = (
           const database = openSqliteConnection(options.databasePath, { fileMustExist: true });
           try {
             const settings = configureConnection(database, options);
-            restrictSqliteArtifacts(options.databasePath);
+            restrictSqliteFiles(options.databasePath);
             return { database, resource: makeResource(database, settings) };
           } catch (cause) {
             database.close();
@@ -650,20 +651,14 @@ export const initializeFreshSqliteProductDatabase = (
           cause,
         });
       }
-      const artifactPaths = sqliteArtifactPaths(options.databasePath);
-      const preexistingArtifactPaths = artifactPaths.filter(pathEntryExists);
-      const existingDatabasePath = preexistingArtifactPaths.find(
-        (artifactPath) => artifactPath !== `${options.databasePath}-shm`,
-      );
-      if (existingDatabasePath !== undefined) {
-        throw new StorageInitializationError({
-          path: existingDatabasePath,
-          reason: 'already-exists',
-        });
+      const files = inspectSqliteFiles(options.databasePath);
+      const existingPath = files.kind === 'absent' ? files.blockedBy : options.databasePath;
+      if (existingPath !== undefined) {
+        throw new StorageInitializationError({ path: existingPath, reason: 'already-exists' });
       }
-      const createdSidecarPaths = artifactPaths.filter(
-        (artifactPath) =>
-          artifactPath !== options.databasePath && !preexistingArtifactPaths.includes(artifactPath),
+      if (files.kind === 'absent' && files.refusal !== undefined) throw files.refusal;
+      const createdSidecarPaths = sqliteArtifactPaths(options.databasePath).filter(
+        (artifactPath) => artifactPath !== options.databasePath && !pathEntryExists(artifactPath),
       );
       restrictStateDirectory(options.databasePath);
       const created = createStateFileSync({
@@ -689,7 +684,7 @@ export const initializeFreshSqliteProductDatabase = (
         try {
           configureConnection(database, options);
           database.pragma(`application_id = ${productDatabaseApplicationId}`);
-          restrictSqliteArtifacts(options.databasePath);
+          restrictSqliteFiles(options.databasePath);
         } finally {
           database.close();
         }

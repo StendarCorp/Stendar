@@ -247,6 +247,7 @@ export const daemonStartupFailureReasons = [
   'legacy_state_layout',
   'migration_blocked',
   'lineage_mismatch',
+  'database_files_refused',
   'socket_in_use',
   'socket_not_private',
 ] as const;
