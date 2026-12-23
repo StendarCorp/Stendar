@@ -10,7 +10,7 @@ import { verifyChange } from '../../scripts/ci/verify-change.ts';
 import { privateClassifiedPaths } from '../../scripts/open-source/check-readiness-classifications.ts';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
-const checkTimeout = 1_200_000;
+const checkTimeout = 600_000;
 
 let copy: string;
 let evidenceParent: string;

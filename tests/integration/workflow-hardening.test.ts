@@ -92,15 +92,42 @@ const workflowStep = Schema.Struct({
   'timeout-minutes': Schema.optionalKey(minutes),
 });
 const optionalWorkflowSteps = Schema.optionalKey(Schema.Array(workflowStep));
-const workflowJobs = Schema.Record(
-  Schema.String,
-  Schema.Struct({ 'timeout-minutes': Schema.optionalKey(minutes), steps: optionalWorkflowSteps }),
-);
+const jobMinutes = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 35 }));
+const jobsWithOneLimit = new Map<string, Schema.Literal<number> | Schema.Literal<string>>([
+  ['integration-test', Schema.Literal(25)],
+  ['review-plan', Schema.Literal(45)],
+  ['sea-addon-probe', Schema.Literal(45)],
+  ['mutation-baseline', Schema.Literal('${{ matrix.job-minutes }}')],
+]);
+const jobWithSteps = (name: string) =>
+  Schema.Struct({
+    'timeout-minutes': jobsWithOneLimit.get(name) ?? jobMinutes,
+    steps: Schema.Array(workflowStep),
+  });
+const calledWorkflow = Schema.Struct({
+  uses: Schema.String,
+  'timeout-minutes': Schema.optionalKey(Schema.Undefined),
+  steps: Schema.optionalKey(Schema.Undefined),
+});
 
 type WorkflowStep = typeof workflowStep.Type;
 
-const parseWorkflowJobs = (content: string) =>
-  readYaml(content, Schema.Struct({ jobs: workflowJobs })).jobs;
+const parseWorkflowJobs = (content: string) => {
+  const { jobs } = readYaml(
+    content,
+    Schema.Struct({ jobs: Schema.Record(Schema.String, mapping) }),
+  );
+  return Schema.decodeUnknownSync(
+    Schema.Struct(
+      Object.fromEntries(
+        Object.entries(jobs).map(([name, job]) => [
+          name,
+          'uses' in job ? calledWorkflow : jobWithSteps(name),
+        ]),
+      ),
+    ),
+  )(jobs);
+};
 
 const parseWorkflowTriggers = (content: string) =>
   readYaml(content, Schema.Struct({ on: mapping })).on;
@@ -252,11 +279,52 @@ describe('workflow security and required CI contracts', () => {
     },
     {
       shape: 'a scalar in the job steps',
-      content: 'jobs:\n  scan:\n    steps: [true]',
+      content: 'jobs:\n  scan:\n    timeout-minutes: 5\n    steps: [true]',
       parse: parseWorkflowJobs,
     },
   ])('rejects $shape in the workflow contract', ({ content, parse }) => {
     expect(() => parse(content)).toThrow();
+  });
+
+  it('reads a job with steps only when its own limit is a whole number of minutes up to 35, and 25 for the integration tests', () => {
+    const jobWith =
+      (limit: string, name = 'scan') =>
+      () =>
+        parseWorkflowJobs(`jobs:\n  ${name}:\n    ${limit}\n    steps: [{ run: pnpm test }]`);
+
+    const jobsWithTheirOwnLimit = [...workflows()].flatMap(([file, content]) =>
+      Object.keys(parseWorkflowJobs(content))
+        .filter((name) => jobsWithOneLimit.has(name))
+        .map((name) => `${file} ${name}`),
+    );
+    expect(jobsWithTheirOwnLimit.toSorted()).toEqual([
+      'ci.yml integration-test',
+      'ci.yml review-plan',
+      'mutation.yml mutation-baseline',
+      'nightly.yml sea-addon-probe',
+    ]);
+    for (const minutes of [1, 35]) {
+      expect(jobWith(`timeout-minutes: ${String(minutes)}`)).not.toThrow();
+    }
+    for (const limit of [
+      'runs-on: ubuntu-latest',
+      'timeout-minutes:',
+      'timeout-minutes: 0',
+      'timeout-minutes: 0.5',
+      'timeout-minutes: 5.9',
+      'timeout-minutes: 36',
+      'timeout-minutes: -5',
+      'timeout-minutes: .inf',
+      'timeout-minutes: .nan',
+      "timeout-minutes: '5'",
+      'timeout-minutes: ${{ inputs.minutes }}',
+    ]) {
+      expect(jobWith(limit), limit).toThrow();
+    }
+    expect(jobWith('timeout-minutes: 25', 'integration-test')).not.toThrow();
+    expect(jobWith('timeout-minutes: 40', 'integration-test')).toThrow(
+      /Expected 25\s+at \["integration-test"\]\["timeout-minutes"\]/u,
+    );
   });
 
   it('turns OIDC off at the top of every workflow', () => {
@@ -1350,11 +1418,7 @@ describe('workflow security and required CI contracts', () => {
   });
 
   it('measures the performance budgets daily and by dispatch in its own workflow, never in CI, keeps only the measurements, the redacted summary and the history, and saves the history only from main', () => {
-    const performance = readYaml(
-      workflow('performance.yml'),
-      Schema.Struct({ on: mapping, jobs: workflowJobs }),
-    );
-    const steps = performance.jobs['performance-budgets']?.steps;
+    const steps = parseWorkflowJobs(workflow('performance.yml'))['performance-budgets']?.steps;
     assert(steps, 'performance.yml must define steps for performance-budgets');
     const measured = steps.findIndex(
       (step) =>
@@ -1362,7 +1426,10 @@ describe('workflow security and required CI contracts', () => {
     );
     const uploads = steps.filter((step) => step.uses?.startsWith('actions/upload-artifact@'));
 
-    expect(Object.keys(performance.on).sort()).toEqual(['schedule', 'workflow_dispatch']);
+    expect(Object.keys(parseWorkflowTriggers(workflow('performance.yml'))).sort()).toEqual([
+      'schedule',
+      'workflow_dispatch',
+    ]);
     expect(measured).toBeGreaterThan(-1);
     expect(steps[measured + 1]?.run).toBe(
       'cat "$RUNNER_TEMP"/stendar-performance-evidence/*/performance.md | tee -a "$GITHUB_STEP_SUMMARY"',
@@ -1486,7 +1553,7 @@ describe('workflow security and required CI contracts', () => {
     const integration = steps.findIndex(
       (step) =>
         step.run ===
-        'corepack pnpm turbo run test:integration --only -- --shard=${{ matrix.shard }}/${{ strategy.job-total }}',
+        'corepack pnpm turbo run test:integration --only --log-order=stream --log-prefix=none -- --shard=${{ matrix.shard }}/${{ strategy.job-total }}',
     );
 
     expect(build).toBeGreaterThanOrEqual(0);
