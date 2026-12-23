@@ -1540,7 +1540,7 @@ describe('SQLite product database migration write', () => {
   });
 });
 
-describeInterruptedStops('the product database', (databasePath) =>
+describeInterruptedStops((databasePath) =>
   Effect.gen(function* () {
     if (!fs.existsSync(databasePath)) {
       yield* initializeFreshSqliteProductDatabase({ databasePath, busyTimeoutMs: 250 });

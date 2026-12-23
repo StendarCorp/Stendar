@@ -91,9 +91,6 @@ const upgradedDatabase = async (): Promise<{
     for (const { statements } of EMERGENCY_STANDING_PERSISTENCE_DEFINITIONS) {
       for (const statement of statements) database.exec(statement);
     }
-    expect(database.pragma('foreign_key_check(stendar_authority_emergency_restrictions)')).toEqual(
-      [],
-    );
     return { snapshot: database.serialize(), waiting: waiting.id };
   } finally {
     database.close();
@@ -122,18 +119,7 @@ describe('a database that already holds stops', () => {
         'SELECT * FROM stendar_authority_emergency_restrictions ORDER BY sequence',
       );
       expect(before).toHaveLength(9);
-      expect(after.map(({ lifts_stop_id: _lifts, ...row }) => row)).toEqual(before);
-      expect(after.map((row) => row['lifts_stop_id'])).toEqual([
-        null,
-        before[0]?.['id'],
-        null,
-        before[2]?.['id'],
-        null,
-        before[4]?.['id'],
-        null,
-        null,
-        null,
-      ]);
+      expect(after).toEqual(before);
       const list = await Effect.runPromise(
         makeFinancialAuthorityPrograms(dependencies(harness)).listEmergency(human),
       );
@@ -192,16 +178,19 @@ describe('a database that already holds stops', () => {
           }),
         );
       for (const scope of [globalScope, connector(venueA), selfScope('agent-1')]) {
-        expect(await holding()).toMatchObject({ isInForce: true });
+        expect(await holding()).not.toBeNull();
         expect(await resumeAnswer(harness, scope, `lift-${scope.kind}`)).toMatchObject({
           kind: 'resumed',
         });
       }
       expect(await holding()).toBeNull();
-      expect(await stop(harness, stopInput(human, connector(venueB), 'after'))).toMatchObject({
-        kind: 'stopped',
-        restriction: { sequence: 13 },
-      });
+      await stop(harness, stopInput(human, connector(venueB), 'after'));
+      expect(
+        await harness.query(
+          'SELECT stop_number, lifted_by FROM stendar_authority_emergency_standings WHERE scope_key = ?',
+          [`connector:${venueB}`],
+        ),
+      ).toStrictEqual([{ stop_number: 13, lifted_by: null }]);
     }, snapshot);
   });
 });

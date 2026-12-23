@@ -112,8 +112,8 @@ const stopInterrupted = (
     return steps.taken();
   }).pipe(Effect.runPromise);
 
-export const describeInterruptedStops = (storage: string, open: OpenResource): void => {
-  describe(`an emergency stop interrupted on ${storage}`, () => {
+export const describeInterruptedStops = (open: OpenResource): void => {
+  describe('an interrupted emergency stop', () => {
     let prepared: StoredFiles = [];
     let untouched: Work = [];
     let ended: Work = [];

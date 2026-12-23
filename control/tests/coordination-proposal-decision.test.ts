@@ -73,7 +73,9 @@ import {
   removeFinancialDatabases,
   withFinancialDatabase,
   type FinancialHarness,
+  seedAgentInWorkspace,
 } from './support/coordination-financial-harness.js';
+import { resume, selfScope } from './support/emergency-stop-fixtures.js';
 import { commitEnrolledPassphrase } from './support/enrolled-passphrase.js';
 
 const sha256 = (text: string): string => createHash('sha256').update(text, 'utf8').digest('hex');
@@ -1241,22 +1243,32 @@ describe('proposal decision staleness', () => {
 });
 
 describe('proposal decision emergency stop', () => {
-  it('refuses approved_once while the proposer self-stop is active, keeps version 1 awaiting approval, and writes no decision or decision audit', async () => {
-    await withDecisions(async (harness) => {
-      const { action } = await routedProposal(harness);
-      const stop = await stopAgentSelf(harness);
-      const signed = await challengeFor(harness, action);
+  it.each([
+    ['is active', false],
+    ['was lifted before the proposal was cancelled', true],
+  ])(
+    'refuses approved_once when the proposer self-stop %s, keeps version 1 awaiting approval, and writes no decision or decision audit',
+    async (_when, isLifted) => {
+      await withDecisions(async (harness) => {
+        const { action } = await routedProposal(harness);
+        const stop = await stopAgentSelf(harness);
+        if (isLifted) {
+          await seedAgentInWorkspace(harness.financial, 'agent-1', 'default');
+          await resume(harness.financial, selfScope('agent-1'), 'lift');
+        }
+        const signed = await challengeFor(harness, action);
 
-      const result = await decide(harness, action, signed);
+        const result = await decide(harness, action, signed);
 
-      expect(result).toStrictEqual({
-        kind: 'emergency_stop',
-        restrictionId: stop.id,
-        scopeKey: 'self:agent:agent-1',
+        expect(result).toStrictEqual({
+          kind: 'emergency_stop',
+          restrictionId: stop.id,
+          scopeKey: 'self:agent:agent-1',
+        });
+        await expectUndecided(harness, action);
       });
-      await expectUndecided(harness, action);
-    });
-  });
+    },
+  );
 
   it('still records a rejection while the proposer self-stop is active', async () => {
     await withDecisions(async (harness) => {

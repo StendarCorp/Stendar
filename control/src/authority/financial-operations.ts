@@ -660,7 +660,7 @@ export const emergencyListContract = {
               restrictionId,
               scopeKey: EmergencyScopeKeySchema,
               scope: EmergencyScopeSchema,
-              stoppedAt: timestamp,
+              stoppedAt: timestamp.nullable(),
             })
             .strict(),
         ),
@@ -1437,7 +1437,6 @@ export interface FinancialAuthorityOperationDependencies {
         readonly restriction: {
           readonly id: string;
           readonly scopeKey: string;
-          readonly recordedAt: string;
         };
         readonly cancelledActionIds: readonly string[] | null;
         readonly replayed: boolean;
@@ -1473,7 +1472,7 @@ export interface FinancialAuthorityOperationDependencies {
       readonly id: string;
       readonly scopeKey: string;
       readonly scope: EmergencyScope;
-      readonly recordedAt: string;
+      readonly record: { readonly recordedAt: string } | 'unreadable';
     }[];
     readonly unreadableScopes: readonly StoredEmergencyScope[];
     readonly grants: readonly {
@@ -1774,7 +1773,6 @@ export const createFinancialAuthorityOperations = (
         kind: result.kind,
         restrictionId: result.restriction.id,
         scopeKey: result.restriction.scopeKey,
-        recordedAt: result.restriction.recordedAt,
         cancelledActionIds:
           result.cancelledActionIds === null ||
           result.cancelledActionIds.length > MAXIMUM_LISTED_CANCELLED_ACTIONS
@@ -1825,7 +1823,7 @@ export const createFinancialAuthorityOperations = (
           restrictionId: restriction.id,
           scopeKey: restriction.scopeKey,
           scope: restriction.scope,
-          stoppedAt: restriction.recordedAt,
+          stoppedAt: restriction.record === 'unreadable' ? null : restriction.record.recordedAt,
         })),
         unreadableStops: listed.unreadableScopes.map((scope) => ({
           scopeKey: scope === 'unreadable' ? null : emergencyScopeKey(scope),

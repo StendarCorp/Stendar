@@ -1,6 +1,5 @@
 export interface StoppedAnswer {
   readonly scopeKey: string;
-  readonly recordedAt?: string;
   readonly cancelledActionCount: number | null;
   readonly replayed: boolean;
 }
@@ -27,10 +26,8 @@ const cancelledBy = ({ cancelledActionCount, replayed }: StoppedAnswer): string 
   }
 };
 
-export const stoppedText = (stop: StoppedAnswer): string => {
-  const when = stop.recordedAt === undefined ? '' : ` at ${stop.recordedAt}`;
-  return `Stendar recorded the stop of ${covered(stop.scopeKey)}${when}. Nothing it covers can start until someone lifts it, and an action accepted before it never starts, even after that. ${cancelledBy(stop)}`;
-};
+export const stoppedText = (stop: StoppedAnswer): string =>
+  `Stendar recorded the stop of ${covered(stop.scopeKey)}. Nothing it covers can start until someone lifts it, and an action accepted before it never starts, even after that. ${cancelledBy(stop)}`;
 
 export const newStopNeededText = ({ scopeKey, reason }: NewStopNeededAnswer): string => {
   switch (reason) {

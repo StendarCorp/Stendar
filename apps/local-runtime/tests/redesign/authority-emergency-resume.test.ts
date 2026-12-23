@@ -624,7 +624,9 @@ const configure = (
   });
 
 const activeRestrictions = (harness: Harness) =>
-  read(harness, (context) => listActiveStops(context, { access: harness.access }).restrictions);
+  read(harness, (context) =>
+    listActiveStops(context, { access: harness.access }).restrictions.map(({ record }) => record),
+  );
 
 const authorityOf = (harness: Harness, principal: EmergencyPrincipal) =>
   read(harness, (context) =>
@@ -669,8 +671,7 @@ const outsideResumeWrites = (
   Object.fromEntries(
     Object.entries(contents).filter(
       ([name]) =>
-        ![restrictionsTable, standingsTable, 'sqlite_sequence'].includes(name) &&
-        !name.startsWith('stendar_audit_'),
+        ![restrictionsTable, standingsTable].includes(name) && !name.startsWith('stendar_audit_'),
     ),
   );
 
@@ -867,7 +868,11 @@ describe('authority emergency resume', () => {
         matching.objectContaining({ id: resumed.restriction.id, event: 'resume' }),
       ]);
       expect(after[standingsTable]).toStrictEqual(
-        before[standingsTable]?.map((row) => ({ ...row, lifted_by: resumed.restriction.id })),
+        before[standingsTable]?.map((row) => ({
+          ...row,
+          lifted_by: resumed.restriction.id,
+          lifted_number: resumed.restriction.sequence,
+        })),
       );
       expect(after[auditTable]?.length).toBe((before[auditTable]?.length ?? 0) + 1);
       expect(await auditRecords(harness, 'authority.emergency.resume')).toStrictEqual([

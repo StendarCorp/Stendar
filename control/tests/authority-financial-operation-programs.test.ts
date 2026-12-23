@@ -372,7 +372,6 @@ describe('financial authority operations over the coordination programs and SQLi
           kind: 'stopped',
           restrictionId: matching.stringMatching(/^emr_[0-9a-f]{32}$/u),
           scopeKey: 'self:agent:agent-1',
-          recordedAt: iso(financialStart),
           cancelledActionIds: [],
           cancelledActionCount: 0,
           replayed: false,

@@ -11,7 +11,7 @@ export type EmergencyStopsReader = (principal: VerifiedPrincipalContext) => Effe
   {
     readonly restrictions: readonly {
       readonly scopeKey: string;
-      readonly actor: Pick<EmergencyPrincipal, 'principalKind'>;
+      readonly record: { readonly actor: Pick<EmergencyPrincipal, 'principalKind'> } | 'unreadable';
     }[];
     readonly unreadableScopes: readonly StoredEmergencyScope[];
   },
@@ -86,7 +86,10 @@ export const makeDoctorEmergencyStopPart = (input: {
     const listed = await Effect.runPromise(input.readEmergencyStops(principal));
     return [
       ...listed.restrictions.map((restriction) => ({
-        cause: causes[restriction.actor.principalKind],
+        cause:
+          restriction.record === 'unreadable'
+            ? unreadable.scope
+            : causes[restriction.record.actor.principalKind],
         state: 'stopped',
         subjectId: restriction.scopeKey,
       })),

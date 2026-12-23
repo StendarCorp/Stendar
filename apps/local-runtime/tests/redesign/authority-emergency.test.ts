@@ -51,6 +51,7 @@ import {
   stopHolding,
   resolveStopAuthority,
   type EmergencyEventAuthority,
+  type EmergencyRestriction,
 } from '@stendar/control/authority/emergency/assembly';
 import { canonicalJsonBytes } from '@stendar/control/contracts';
 import {
@@ -563,6 +564,13 @@ const stopFor = (
     }),
   );
 
+const listed = (record: EmergencyRestriction) => ({
+  id: record.id,
+  scope: record.scope,
+  scopeKey: record.scopeKey,
+  record,
+});
+
 const activeStops = (harness: Harness) =>
   read(harness, (context) => listActiveStops(context, { access: harness.access }));
 
@@ -924,7 +932,7 @@ describe('authority emergency grants and stop authority', () => {
       });
       expect(
         await stopFor(harness, { bindingId: 'binding-a', principal: unissuedPrincipal }),
-      ).toStrictEqual({ restrictionId: recorded.id, scopeKey: recorded.scopeKey, isInForce: true });
+      ).toStrictEqual({ restrictionId: recorded.id, scopeKey: recorded.scopeKey });
     });
     await withDatabase(async (harness) => {
       const { grant } = await acceptEmergencyAuthority(harness, 'idem-self', 'stop', unissued);
@@ -969,13 +977,13 @@ describe('authority emergency restrictions', () => {
       });
       const proposer: EmergencyPrincipal = { principalKind: 'agent', principalId: 'agent-1' };
       expect(await stopFor(harness, { bindingId: 'binding-a', principal: proposer })).toStrictEqual(
-        { restrictionId: restriction.id, scopeKey: restriction.scopeKey, isInForce: true },
+        { restrictionId: restriction.id, scopeKey: restriction.scopeKey },
       );
       expect(await stopFor(harness, { bindingId: 'binding-b', principal: proposer })).toStrictEqual(
         null,
       );
       expect(await activeStops(harness)).toStrictEqual({
-        restrictions: [restriction],
+        restrictions: [listed(restriction)],
         unreadableScopes: [],
       });
     });
@@ -994,7 +1002,6 @@ describe('authority emergency restrictions', () => {
       expect(await stopFor(harness, { bindingId: 'binding-a', principal: issued })).toStrictEqual({
         restrictionId: restriction.id,
         scopeKey: restriction.scopeKey,
-        isInForce: true,
       });
       expect(
         await stopFor(harness, {
@@ -1042,7 +1049,7 @@ describe('authority emergency restrictions', () => {
       expect(first.sequence).toBe(1);
       expect(again.sequence).toBe(3);
       expect(await activeStops(harness)).toStrictEqual({
-        restrictions: [again],
+        restrictions: [listed(again)],
         unreadableScopes: [],
       });
     });

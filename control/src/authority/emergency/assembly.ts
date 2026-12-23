@@ -104,40 +104,15 @@ const createTable = (tableName: string, columns: readonly string[]): string =>
   `CREATE TABLE IF NOT EXISTS ${tableName} (${columns.join(', ')})`;
 
 const resumeIndex = 'stendar_authority_emergency_restrictions_resume';
-const scopeIndex = 'stendar_authority_emergency_restrictions_scope';
-
-const resumeIndexStatement = `CREATE INDEX IF NOT EXISTS ${resumeIndex} ON ${restrictionsTable} (scope_key, sequence) WHERE event = 'resume'`;
-const scopeIndexStatement = `CREATE INDEX IF NOT EXISTS ${scopeIndex} ON ${restrictionsTable} (scope_key, sequence)`;
 
 export const EMERGENCY_RESUME_INDEX_PERSISTENCE_DEFINITIONS: readonly EmergencyPersistenceDefinition[] =
   [
     {
       factId: EMERGENCY_FACT_IDS.restrictions,
       tableName: resumeIndex,
-      createStatement: resumeIndexStatement,
+      createStatement: `CREATE INDEX IF NOT EXISTS ${resumeIndex} ON ${restrictionsTable} (scope_key, sequence) WHERE event = 'resume'`,
     },
   ];
-
-const eventFactColumns = [
-  `event TEXT NOT NULL CHECK (event IN (${sqlList(EMERGENCY_EVENTS)}))`,
-  ...scopeColumns,
-  `actor_kind TEXT NOT NULL CHECK (actor_kind IN (${sqlList(PRINCIPAL_KINDS)}))`,
-  `actor_id TEXT NOT NULL CHECK ${safeTokenCheck('actor_id')}`,
-  `authority_source TEXT NOT NULL CHECK (authority_source IN (${sqlList(AUTHORITY_SOURCES)}))`,
-  `emergency_grant_id TEXT REFERENCES ${grantsTable} (id) CHECK (emergency_grant_id IS NULL OR ${generatedIdCheck('emergency_grant_id', 'emg')})`,
-  `messaging_channel_id TEXT CHECK (messaging_channel_id IS NULL OR ${generatedIdCheck('messaging_channel_id', 'mch')})`,
-  `principal_kind TEXT NOT NULL CHECK (principal_kind IN (${sqlList(PRINCIPAL_KINDS)}))`,
-  `principal_id TEXT NOT NULL CHECK ${safeTokenCheck('principal_id')}`,
-  `workspace_id TEXT NOT NULL CHECK ${safeTokenCheck('workspace_id')}`,
-  `operation_contract_digest TEXT NOT NULL CHECK ${digestCheck('operation_contract_digest')}`,
-  `idempotency_key TEXT NOT NULL CHECK ${safeTokenCheck('idempotency_key')}`,
-  `intent_digest TEXT NOT NULL CHECK ${digestCheck('intent_digest')}`,
-  `caller_request_id TEXT NOT NULL CHECK ${safeTokenCheck('caller_request_id')}`,
-  `recorded_at TEXT NOT NULL CHECK ${timestampCheck('recorded_at')}`,
-  'CHECK (principal_kind = actor_kind AND principal_id = actor_id)',
-  "CHECK ((authority_source = 'derived_self_stop' AND emergency_grant_id IS NULL AND messaging_channel_id IS NULL AND event = 'stop' AND actor_kind <> 'human' AND scope_kind = 'self' AND scope_key = 'self:' || actor_kind || ':' || actor_id) OR (authority_source = 'emergency_grant' AND emergency_grant_id IS NOT NULL AND messaging_channel_id IS NULL AND actor_kind = 'human') OR (authority_source = 'paired_phone' AND emergency_grant_id IS NULL AND messaging_channel_id IS NOT NULL AND event = 'stop' AND actor_kind = 'human' AND scope_kind = 'global'))",
-  'UNIQUE (principal_kind, principal_id, workspace_id, event, idempotency_key)',
-];
 
 export const EMERGENCY_PERSISTENCE_DEFINITIONS: readonly EmergencyPersistenceDefinition[] = [
   {
@@ -146,13 +121,30 @@ export const EMERGENCY_PERSISTENCE_DEFINITIONS: readonly EmergencyPersistenceDef
     createStatement: createTable(restrictionsTable, [
       `id TEXT PRIMARY KEY CHECK ${generatedIdCheck('id', 'emr')}`,
       `sequence INTEGER NOT NULL UNIQUE CHECK ${positiveIntegerCheck('sequence')}`,
-      ...eventFactColumns,
+      `event TEXT NOT NULL CHECK (event IN (${sqlList(EMERGENCY_EVENTS)}))`,
+      ...scopeColumns,
+      `actor_kind TEXT NOT NULL CHECK (actor_kind IN (${sqlList(PRINCIPAL_KINDS)}))`,
+      `actor_id TEXT NOT NULL CHECK ${safeTokenCheck('actor_id')}`,
+      `authority_source TEXT NOT NULL CHECK (authority_source IN (${sqlList(AUTHORITY_SOURCES)}))`,
+      `emergency_grant_id TEXT REFERENCES ${grantsTable} (id) CHECK (emergency_grant_id IS NULL OR ${generatedIdCheck('emergency_grant_id', 'emg')})`,
+      `messaging_channel_id TEXT CHECK (messaging_channel_id IS NULL OR ${generatedIdCheck('messaging_channel_id', 'mch')})`,
+      `principal_kind TEXT NOT NULL CHECK (principal_kind IN (${sqlList(PRINCIPAL_KINDS)}))`,
+      `principal_id TEXT NOT NULL CHECK ${safeTokenCheck('principal_id')}`,
+      `workspace_id TEXT NOT NULL CHECK ${safeTokenCheck('workspace_id')}`,
+      `operation_contract_digest TEXT NOT NULL CHECK ${digestCheck('operation_contract_digest')}`,
+      `idempotency_key TEXT NOT NULL CHECK ${safeTokenCheck('idempotency_key')}`,
+      `intent_digest TEXT NOT NULL CHECK ${digestCheck('intent_digest')}`,
+      `caller_request_id TEXT NOT NULL CHECK ${safeTokenCheck('caller_request_id')}`,
+      `recorded_at TEXT NOT NULL CHECK ${timestampCheck('recorded_at')}`,
+      'CHECK (principal_kind = actor_kind AND principal_id = actor_id)',
+      "CHECK ((authority_source = 'derived_self_stop' AND emergency_grant_id IS NULL AND messaging_channel_id IS NULL AND event = 'stop' AND actor_kind <> 'human' AND scope_kind = 'self' AND scope_key = 'self:' || actor_kind || ':' || actor_id) OR (authority_source = 'emergency_grant' AND emergency_grant_id IS NOT NULL AND messaging_channel_id IS NULL AND actor_kind = 'human') OR (authority_source = 'paired_phone' AND emergency_grant_id IS NULL AND messaging_channel_id IS NOT NULL AND event = 'stop' AND actor_kind = 'human' AND scope_kind = 'global'))",
+      'UNIQUE (principal_kind, principal_id, workspace_id, event, idempotency_key)',
     ]),
   },
   {
     factId: EMERGENCY_FACT_IDS.restrictions,
-    tableName: scopeIndex,
-    createStatement: scopeIndexStatement,
+    tableName: 'stendar_authority_emergency_restrictions_scope',
+    createStatement: `CREATE INDEX IF NOT EXISTS stendar_authority_emergency_restrictions_scope ON ${restrictionsTable} (scope_key, sequence)`,
   },
   {
     factId: EMERGENCY_FACT_IDS.grants,
@@ -196,25 +188,25 @@ const refusingTrigger = (input: {
 }): string =>
   `CREATE TRIGGER ${input.name} BEFORE ${input.before} ON ${input.on}${input.when === undefined ? '' : ` WHEN ${input.when}`} BEGIN SELECT RAISE(ABORT, '${input.message}'); END`;
 
-const neverChanges = (table: string, message: string): readonly string[] =>
-  (['UPDATE', 'DELETE'] as const).map((before) =>
-    refusingTrigger({
-      name: `${table}_kept_${before.toLowerCase()}`,
-      before,
-      on: table,
-      message,
-    }),
-  );
-
-const numberedRestrictionsTable = `${restrictionsTable}_numbered`;
-const releasedEventColumns =
-  'id, sequence, event, scope_kind, scope_key, scope_json, actor_kind, actor_id, authority_source, emergency_grant_id, messaging_channel_id, principal_kind, principal_id, workspace_id, operation_contract_digest, idempotency_key, intent_digest, caller_request_id, recorded_at';
+const neverChanges = (table: string, message: string): readonly [string, string] => [
+  refusingTrigger({ name: `${table}_kept_update`, before: 'UPDATE', on: table, message }),
+  refusingTrigger({ name: `${table}_kept_delete`, before: 'DELETE', on: table, message }),
+];
 
 const latestStopOfStanding = `EXISTS (SELECT 1 FROM ${restrictionsTable} WHERE id = NEW.stop_id AND event = 'stop' AND scope_key = NEW.scope_key AND sequence = NEW.stop_number) AND NOT EXISTS (SELECT 1 FROM ${restrictionsTable} WHERE event = 'stop' AND scope_key = NEW.scope_key AND sequence > NEW.stop_number)`;
 
-const resumeOfStanding = `EXISTS (SELECT 1 FROM ${restrictionsTable} WHERE id = NEW.lifted_by AND event = 'resume' AND scope_key = NEW.scope_key AND lifts_stop_id = NEW.stop_id)`;
+const resumeOfStanding = `EXISTS (SELECT 1 FROM ${restrictionsTable} WHERE id = NEW.lifted_by AND event = 'resume' AND scope_key = NEW.scope_key AND sequence = NEW.lifted_number AND sequence > NEW.stop_number)`;
 
-const lastEventNumber = `SELECT coalesce((SELECT seq FROM sqlite_sequence WHERE name = '${restrictionsTable}'), 0)`;
+const highestNumber = `SELECT coalesce(max(number), 0) FROM (${[
+  [restrictionsTable, 'sequence'],
+  [standingsTable, 'stop_number'],
+  [standingsTable, 'lifted_number'],
+]
+  .map(
+    ([table, column]) =>
+      `SELECT max(${column}) AS number FROM ${table} WHERE typeof(${column}) = 'integer'`,
+  )
+  .join(' UNION ALL ')})`;
 
 export interface EmergencyStandingPersistenceDefinition {
   readonly factId: EmergencyFactId;
@@ -227,20 +219,7 @@ export const EMERGENCY_STANDING_PERSISTENCE_DEFINITIONS: readonly EmergencyStand
     {
       factId: EMERGENCY_FACT_IDS.restrictions,
       tableName: restrictionsTable,
-      statements: [
-        createTable(numberedRestrictionsTable, [
-          `sequence INTEGER PRIMARY KEY AUTOINCREMENT CHECK ${positiveIntegerCheck('sequence')}`,
-          `id TEXT NOT NULL UNIQUE CHECK ${generatedIdCheck('id', 'emr')}`,
-          `lifts_stop_id TEXT REFERENCES ${restrictionsTable} (id) CHECK ((event = 'resume') = (lifts_stop_id IS NOT NULL))`,
-          ...eventFactColumns,
-        ]),
-        `INSERT INTO ${numberedRestrictionsTable} (${releasedEventColumns}, lifts_stop_id) SELECT ${releasedEventColumns}, CASE event WHEN 'resume' THEN (SELECT stop.id FROM ${restrictionsTable} AS stop WHERE stop.event = 'stop' AND stop.scope_key = released.scope_key AND stop.sequence < released.sequence ORDER BY stop.sequence DESC LIMIT 1) END FROM ${restrictionsTable} AS released ORDER BY sequence`,
-        `DROP TABLE ${restrictionsTable}`,
-        `ALTER TABLE ${numberedRestrictionsTable} RENAME TO ${restrictionsTable}`,
-        scopeIndexStatement,
-        resumeIndexStatement,
-        ...neverChanges(restrictionsTable, 'a recorded stop or resume never changes'),
-      ],
+      statements: neverChanges(restrictionsTable, 'a recorded stop or resume never changes'),
     },
     {
       factId: EMERGENCY_FACT_IDS.standings,
@@ -251,8 +230,10 @@ export const EMERGENCY_STANDING_PERSISTENCE_DEFINITIONS: readonly EmergencyStand
           `stop_id TEXT NOT NULL REFERENCES ${restrictionsTable} (id) CHECK ${generatedIdCheck('stop_id', 'emr')}`,
           `stop_number INTEGER NOT NULL CHECK ${positiveIntegerCheck('stop_number')}`,
           `lifted_by TEXT REFERENCES ${restrictionsTable} (id) CHECK (lifted_by IS NULL OR ${generatedIdCheck('lifted_by', 'emr')})`,
+          `lifted_number INTEGER CHECK (lifted_number IS NULL OR ${positiveIntegerCheck('lifted_number')})`,
+          'CHECK ((lifted_by IS NULL) = (lifted_number IS NULL))',
         ]),
-        `INSERT INTO ${standingsTable} (scope_key, stop_id, stop_number, lifted_by) SELECT scope_key, id, sequence, (SELECT lift.id FROM ${restrictionsTable} AS lift WHERE lift.lifts_stop_id = stop.id ORDER BY lift.sequence LIMIT 1) FROM ${restrictionsTable} AS stop WHERE event = 'stop' AND sequence = (SELECT max(sequence) FROM ${restrictionsTable} WHERE event = 'stop' AND scope_key = stop.scope_key)`,
+        `INSERT INTO ${standingsTable} (scope_key, stop_id, stop_number, lifted_by, lifted_number) SELECT stop.scope_key, stop.id, stop.sequence, lift.id, lift.sequence FROM ${restrictionsTable} AS stop LEFT JOIN ${restrictionsTable} AS lift ON lift.sequence = (SELECT min(sequence) FROM ${restrictionsTable} WHERE event = 'resume' AND scope_key = stop.scope_key AND sequence > stop.sequence) WHERE stop.event = 'stop' AND stop.sequence = (SELECT max(sequence) FROM ${restrictionsTable} WHERE event = 'stop' AND scope_key = stop.scope_key)`,
         refusingTrigger({
           name: `${standingsTable}_starts_stopped`,
           before: 'INSERT',
@@ -283,8 +264,8 @@ export const EMERGENCY_STANDING_PERSISTENCE_DEFINITIONS: readonly EmergencyStand
           `action_id TEXT PRIMARY KEY NOT NULL REFERENCES ${actionsTable} (id)`,
           "accepted_after INTEGER NOT NULL CHECK (typeof(accepted_after) = 'integer' AND accepted_after >= 0)",
         ]),
-        `INSERT INTO ${actionNumbersTable} (action_id, accepted_after) SELECT id, (${lastEventNumber}) FROM ${actionsTable}`,
-        `CREATE TRIGGER ${actionNumbersTable}_assigned AFTER INSERT ON ${actionsTable} BEGIN INSERT INTO ${actionNumbersTable} (action_id, accepted_after) VALUES (NEW.id, (${lastEventNumber})); END`,
+        `INSERT INTO ${actionNumbersTable} (action_id, accepted_after) SELECT id, (${highestNumber}) FROM ${actionsTable}`,
+        `CREATE TRIGGER ${actionNumbersTable}_assigned AFTER INSERT ON ${actionsTable} BEGIN INSERT INTO ${actionNumbersTable} (action_id, accepted_after) VALUES (NEW.id, (${highestNumber})); END`,
         ...neverChanges(actionNumbersTable, 'the number of an accepted action never changes'),
       ],
     },
@@ -576,7 +557,8 @@ const readableGrant = (row: Row): readonly EmergencyGrant[] => {
   }
 };
 
-const eventColumns = releasedEventColumns;
+const eventColumns =
+  'id, sequence, event, scope_kind, scope_key, scope_json, actor_kind, actor_id, authority_source, emergency_grant_id, messaging_channel_id, principal_kind, principal_id, workspace_id, operation_contract_digest, idempotency_key, intent_digest, caller_request_id, recorded_at';
 
 const grantColumns =
   'id, holder_human_id, capability, scope_kind, scope_key, scope_json, accepted_request_id, status, recorded_at';
@@ -590,18 +572,30 @@ const isResumeEvent = (event: EmergencyEvent): event is EmergencyResumeEvent =>
 const newEmergencyRestrictionId = (): EmergencyRestrictionId =>
   emergencyRestrictionId(`emr_${randomBytes(16).toString('hex')}`);
 
+const nextEventSequence = (
+  context: TransactionContext,
+  access: EmergencyPersistenceAccess,
+  scopeKey: string,
+): number => {
+  const next = access.queryRows(context, `SELECT (${highestNumber}) + 1 AS next`)[0]?.next;
+  if (typeof next !== 'number' || !Number.isSafeInteger(next)) {
+    throw new EmergencyStoredFactError({ fact: 'restriction', id: scopeKey });
+  }
+  return next;
+};
+
 const insertEvent = (
   context: TransactionContext,
   access: EmergencyPersistenceAccess,
-  event: Omit<EmergencyEvent, 'sequence'> & { readonly liftsStopId: string | null },
-): number => {
+  event: EmergencyEvent,
+): void => {
   const { scope, actor, authority, idempotency } = event;
   access.execute(
     context,
-    `INSERT INTO ${restrictionsTable} (id, lifts_stop_id, event, scope_kind, scope_key, scope_json, actor_kind, actor_id, authority_source, emergency_grant_id, messaging_channel_id, principal_kind, principal_id, workspace_id, operation_contract_digest, idempotency_key, intent_digest, caller_request_id, recorded_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO ${restrictionsTable} (${eventColumns}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       event.id,
-      event.liftsStopId,
+      event.sequence,
       event.event,
       scope.kind,
       event.scopeKey,
@@ -621,15 +615,6 @@ const insertEvent = (
       event.recordedAt,
     ],
   );
-  const sequence = access.queryRows(
-    context,
-    `SELECT sequence FROM ${restrictionsTable} WHERE id = ?`,
-    [event.id],
-  )[0]?.sequence;
-  if (typeof sequence !== 'number') {
-    throw new EmergencyStoredFactError({ fact: 'restriction', id: event.id });
-  }
-  return sequence;
 };
 
 export const readSelfStopSetting = (
@@ -848,6 +833,7 @@ const storedStandingSchema = z.object({
   stop_id: EmergencyRestrictionIdSchema,
   stop_number: z.number().int().positive(),
   lifted_by: EmergencyRestrictionIdSchema.nullable(),
+  lifted_number: z.number().int().positive().nullable(),
 });
 
 type Standing =
@@ -868,7 +854,7 @@ const standingFromRow = (row: Row): Standing => {
   };
 };
 
-const standingColumns = 'scope_key, stop_id, stop_number, lifted_by';
+const standingColumns = 'scope_key, stop_id, stop_number, lifted_by, lifted_number';
 
 const readStandings = (context: TransactionContext, access: EmergencyPersistenceAccess) =>
   access.queryRows(context, `SELECT ${standingColumns} FROM ${standingsTable}`).map((row) => ({
@@ -889,27 +875,10 @@ const standingOf = (
   return row === undefined ? null : standingFromRow(row);
 };
 
-const readStop = (
-  context: TransactionContext,
-  access: EmergencyPersistenceAccess,
-  input: { readonly scope: EmergencyScope; readonly stopId: EmergencyRestrictionId },
-): EmergencyRestriction | null => {
-  const row = access.queryRows(
-    context,
-    `SELECT ${eventColumns} FROM ${restrictionsTable} WHERE id = ?`,
-    [input.stopId],
-  )[0];
-  if (row === undefined) return null;
-  try {
-    const event = eventFromRow(row);
-    return isRestriction(event) && event.scopeKey === emergencyScopeKey(input.scope) ? event : null;
-  } catch {
-    return null;
-  }
-};
+export type StopInForce = Pick<EmergencyRestriction, 'id' | 'scopeKey'>;
 
 export type ScopeStanding =
-  | { readonly kind: 'stopped'; readonly restriction: EmergencyRestriction }
+  | { readonly kind: 'stopped'; readonly restriction: StopInForce }
   | { readonly kind: 'lifted' | 'unreadable' };
 
 export const readScopeStanding = (
@@ -917,19 +886,16 @@ export const readScopeStanding = (
   access: EmergencyPersistenceAccess,
   scope: EmergencyScope,
 ): ScopeStanding => {
-  const standing = standingOf(context, access, emergencyScopeKey(scope));
-  if (standing?.kind === 'lifted') return { kind: 'lifted' };
-  const restriction =
-    standing?.kind === 'stopped'
-      ? readStop(context, access, { scope, stopId: standing.stopId })
-      : null;
-  return restriction === null ? { kind: 'unreadable' } : { kind: 'stopped', restriction };
+  const scopeKey = emergencyScopeKey(scope);
+  const standing = standingOf(context, access, scopeKey);
+  return standing?.kind === 'stopped'
+    ? { kind: 'stopped', restriction: { id: standing.stopId, scopeKey } }
+    : { kind: standing?.kind ?? 'unreadable' };
 };
 
 export interface HoldingStop {
   readonly restrictionId: EmergencyRestrictionId;
   readonly scopeKey: string;
-  readonly isInForce: boolean;
 }
 
 const acceptedAfter = (
@@ -959,21 +925,12 @@ export const stopHolding = (
   if (covering.length === 0) return null;
   const accepted =
     actionId === null ? Number.POSITIVE_INFINITY : acceptedAfter(context, access, actionId);
-  const holding = covering.flatMap(({ scope, standing }): readonly HoldingStop[] =>
-    scope === 'unreadable' ||
-    standing.kind === 'unreadable' ||
-    (standing.kind === 'lifted' && standing.stopNumber <= accepted)
-      ? []
-      : [
-          {
-            restrictionId: standing.stopId,
-            scopeKey: emergencyScopeKey(scope),
-            isInForce: standing.kind === 'stopped',
-          },
-        ],
-  );
-  const holder = holding.find(({ isInForce }) => isInForce) ?? holding[0];
-  if (holder !== undefined) return holder;
+  for (const { scope, standing } of covering) {
+    if (scope === 'unreadable' || standing.kind === 'unreadable') continue;
+    if (standing.kind === 'stopped' || standing.stopNumber > accepted) {
+      return { restrictionId: standing.stopId, scopeKey: emergencyScopeKey(scope) };
+    }
+  }
   if (
     covering.some(({ scope, standing }) => scope === 'unreadable' || standing.kind === 'unreadable')
   ) {
@@ -1028,6 +985,7 @@ export const recordStopEvent = (
   }
   const stop = {
     id: newEmergencyRestrictionId(),
+    sequence: nextEventSequence(context, access, scopeKey),
     event: 'stop' as const,
     scope,
     scopeKey,
@@ -1036,13 +994,13 @@ export const recordStopEvent = (
     idempotency: { ...idempotency, intentDigest: canonicalJsonSha256({ scopeKey }) },
     recordedAt: input.recordedAt,
   };
-  const sequence = insertEvent(context, access, { ...stop, liftsStopId: null });
+  insertEvent(context, access, stop);
   access.execute(
     context,
-    `INSERT INTO ${standingsTable} (scope_key, stop_id, stop_number) VALUES (?, ?, ?) ON CONFLICT (scope_key) DO UPDATE SET stop_id = excluded.stop_id, stop_number = excluded.stop_number, lifted_by = NULL`,
-    [scopeKey, stop.id, sequence],
+    `INSERT INTO ${standingsTable} (scope_key, stop_id, stop_number) VALUES (?, ?, ?) ON CONFLICT (scope_key) DO UPDATE SET stop_id = excluded.stop_id, stop_number = excluded.stop_number, lifted_by = NULL, lifted_number = NULL`,
+    [scopeKey, stop.id, stop.sequence],
   );
-  return { ...stop, sequence };
+  return stop;
 };
 
 const latestStopOf = (
@@ -1106,23 +1064,23 @@ export const resumeScope = (
     return { kind: 'not_stopped' };
   }
   const lifted = latestStopOf(context, access, scopeKey);
-  const resume = {
+  const restriction: EmergencyResumeEvent = {
     id: newEmergencyRestrictionId(),
-    event: 'resume' as const,
+    sequence: nextEventSequence(context, access, scopeKey),
+    event: 'resume',
     scope,
     scopeKey,
     actor: principal,
-    authority: { kind: 'emergency_grant' as const, grantId: grant.id },
+    authority: { kind: 'emergency_grant', grantId: grant.id },
     idempotency: { ...idempotency, intentDigest },
     recordedAt: input.recordedAt,
   };
-  const sequence = insertEvent(context, access, { ...resume, liftsStopId: lifted.id });
+  insertEvent(context, access, restriction);
   access.execute(
     context,
-    `UPDATE ${standingsTable} SET stop_id = ?, stop_number = ?, lifted_by = ? WHERE scope_key = ?`,
-    [lifted.id, lifted.number, resume.id, scopeKey],
+    `UPDATE ${standingsTable} SET stop_id = ?, stop_number = ?, lifted_by = ?, lifted_number = ? WHERE scope_key = ?`,
+    [lifted.id, lifted.number, restriction.id, restriction.sequence, scopeKey],
   );
-  const restriction: EmergencyResumeEvent = { ...resume, sequence };
   input.appendAudit(context, {
     id: `authority-emergency-resume-${restriction.id}`,
     recordedAt: input.recordedAt,
@@ -1195,8 +1153,32 @@ export const configureSelfStop = (
   return { kind: 'set', setting };
 };
 
+const recordedStop = (
+  context: TransactionContext,
+  access: EmergencyPersistenceAccess,
+  stopId: EmergencyRestrictionId,
+): EmergencyRestriction | 'unreadable' => {
+  const row = access.queryRows(
+    context,
+    `SELECT ${eventColumns} FROM ${restrictionsTable} WHERE id = ?`,
+    [stopId],
+  )[0];
+  if (row === undefined) return 'unreadable';
+  try {
+    const event = eventFromRow(row);
+    return isRestriction(event) ? event : 'unreadable';
+  } catch {
+    return 'unreadable';
+  }
+};
+
+export type ActiveStop = StopInForce & {
+  readonly scope: EmergencyScope;
+  readonly record: Pick<EmergencyRestriction, 'actor' | 'recordedAt'> | 'unreadable';
+};
+
 export interface ActiveStops {
-  readonly restrictions: readonly EmergencyRestriction[];
+  readonly restrictions: readonly ActiveStop[];
   readonly unreadableScopes: readonly StoredEmergencyScope[];
 }
 
@@ -1204,26 +1186,26 @@ export const listActiveStops = (
   context: TransactionContext,
   { access }: { readonly access: EmergencyPersistenceAccess },
 ): ActiveStops => {
-  const stopped = readStandings(context, access).flatMap(({ scope, standing }) =>
-    scope !== 'unreadable' && standing.kind === 'lifted'
-      ? []
-      : [
-          {
-            scope,
-            restriction:
-              scope !== 'unreadable' && standing.kind === 'stopped'
-                ? readStop(context, access, { scope, stopId: standing.stopId })
-                : null,
-          },
-        ],
-  );
+  const restrictions: (ActiveStop & { readonly number: number })[] = [];
+  const unreadableScopes: StoredEmergencyScope[] = [];
+  for (const { scope, standing } of readStandings(context, access)) {
+    if (scope === 'unreadable' || standing.kind === 'unreadable') {
+      unreadableScopes.push(scope);
+    } else if (standing.kind === 'stopped') {
+      restrictions.push({
+        id: standing.stopId,
+        number: standing.stopNumber,
+        scope,
+        scopeKey: emergencyScopeKey(scope),
+        record: recordedStop(context, access, standing.stopId),
+      });
+    }
+  }
   return {
-    restrictions: stopped
-      .flatMap(({ restriction }) => (restriction === null ? [] : [restriction]))
-      .toSorted((left, right) => left.sequence - right.sequence),
-    unreadableScopes: stopped.flatMap(({ scope, restriction }) =>
-      restriction === null ? [scope] : [],
-    ),
+    restrictions: restrictions
+      .toSorted((left, right) => left.number - right.number)
+      .map(({ number: _number, ...stop }) => stop),
+    unreadableScopes,
   };
 };
 

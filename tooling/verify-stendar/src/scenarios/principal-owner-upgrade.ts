@@ -3,11 +3,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { RECOVERY_CODE_ALPHABET } from '@stendar/core/secret-forms';
 import { canonicalJsonSha256 } from '@stendar/control/contracts';
-import {
-  EMERGENCY_PERSISTENCE_DEFINITIONS,
-  EMERGENCY_RESUME_INDEX_PERSISTENCE_DEFINITIONS,
-  EMERGENCY_STANDING_PERSISTENCE_DEFINITIONS,
-} from '@stendar/control/authority/emergency/assembly';
+import { EMERGENCY_STANDING_PERSISTENCE_DEFINITIONS } from '@stendar/control/authority/emergency/assembly';
 import { PROPOSAL_REAL_INSTANT_PERSISTENCE_DEFINITIONS } from '@stendar/control/authority/proposals/assembly';
 import { OWNER_PERSISTENCE_DEFINITIONS } from '@stendar/control/identity/owner/assembly';
 import { ASSOCIATION_OFFER_PERSISTENCE_DEFINITIONS } from '@stendar/control/identity/owner/association-offers';
@@ -118,35 +114,15 @@ const ownerSchemaObjects = [
 
 type FixtureEdit = (database: DatabaseSync) => void;
 
-const columnsOf = (database: DatabaseSync, table: string): readonly string[] =>
-  z
-    .array(z.object({ name: z.string() }))
-    .parse(database.prepare(`PRAGMA table_info(${table})`).all())
-    .map((column) => column.name);
-
-const recordedStops = 'stendar_authority_emergency_restrictions';
-const laterRecordedStops = `${recordedStops}_later`;
-
-const recordedStopStatements = [
-  ...EMERGENCY_PERSISTENCE_DEFINITIONS,
-  ...EMERGENCY_RESUME_INDEX_PERSISTENCE_DEFINITIONS,
-].filter(({ tableName }) => tableName.startsWith(recordedStops));
-
 const withoutScopeStandings: FixtureEdit = (database) => {
   database.exec(
     [
       'DROP TRIGGER stendar_authority_emergency_action_numbers_assigned',
       'DROP TABLE stendar_authority_emergency_action_numbers',
       'DROP TABLE stendar_authority_emergency_standings',
-      `DROP INDEX ${recordedStops}_scope`,
-      `DROP INDEX ${recordedStops}_resume`,
-      `ALTER TABLE ${recordedStops} RENAME TO ${laterRecordedStops}`,
-      ...recordedStopStatements.map(({ createStatement }) => createStatement),
+      'DROP TRIGGER stendar_authority_emergency_restrictions_kept_update',
+      'DROP TRIGGER stendar_authority_emergency_restrictions_kept_delete',
     ].join(';'),
-  );
-  const columns = columnsOf(database, recordedStops).join(', ');
-  database.exec(
-    `INSERT INTO ${recordedStops} (${columns}) SELECT ${columns} FROM ${laterRecordedStops}; DROP TABLE ${laterRecordedStops}`,
   );
 };
 
@@ -210,6 +186,12 @@ const firstMemberId = (database: DatabaseSync): string => {
   if (first === undefined) throw new Error('the installation has no member');
   return first.id;
 };
+
+const columnsOf = (database: DatabaseSync, table: string): readonly string[] =>
+  z
+    .array(z.object({ name: z.string() }))
+    .parse(database.prepare(`PRAGMA table_info(${table})`).all())
+    .map((column) => column.name);
 
 const copyRow = (
   database: DatabaseSync,

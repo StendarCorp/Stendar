@@ -32,7 +32,6 @@ import {
   resolveRunningInstallationLayout,
 } from '@stendar/client-protocol/installation';
 import { enrollmentRequestCreateContract } from '@stendar/connections';
-import { stoppedText } from '@stendar/control/contracts/emergency-answers';
 import { actionCancelContract, actionProposeContract } from '@stendar/control/actions/operations';
 import {
   emergencyListContract,
@@ -195,7 +194,7 @@ const NextStepSchema = z.discriminatedUnion('kind', [
     .object({
       kind: z.literal('human-steps'),
       commands: z.array(z.string().min(1).max(512)).length(2),
-      guidance: z.string().min(1).max(2048),
+      guidance: z.string().min(1).max(1024),
       secretGuidance: SecretGuidanceSchema,
     })
     .strict(),
@@ -1493,7 +1492,7 @@ const emergencyStopNext = (stop: z.infer<typeof emergencyStopContract.output>): 
   return {
     kind: 'human-steps',
     commands: [authorityCommand, resumeCommand],
-    guidance: `${stoppedText(stop)} A human obtains resume authority with \`${authorityCommand}\` if needed, then runs \`${resumeCommand}\`.`,
+    guidance: `A human obtains resume authority with \`${authorityCommand}\` if needed, then runs \`${resumeCommand}\`.`,
   };
 };
 

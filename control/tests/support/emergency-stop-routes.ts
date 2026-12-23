@@ -56,7 +56,7 @@ import { ownerGrant } from './owner-decision.js';
 const channelId = MessagingChannelIdSchema.parse(`mch_${'d'.repeat(32)}`);
 const connector = (bindingId: string): EmergencyScope => ({ kind: 'connector', bindingId });
 
-export const SEEDED_ACTIONS = ['claimed', 'proposed', 'pending', 'pendingOfAgent2'] as const;
+const SEEDED_ACTIONS = ['claimed', 'proposed', 'pending', 'pendingOfAgent2'] as const;
 
 type SeededAction = (typeof SEEDED_ACTIONS)[number];
 

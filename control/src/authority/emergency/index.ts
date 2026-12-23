@@ -17,7 +17,7 @@ const safeToken = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:@-]{0,127}$/u);
 
 export const EMERGENCY_SELF_PRINCIPAL_KINDS = ['agent', 'automation'] as const;
 export const EMERGENCY_CAPABILITIES = ['stop', 'resume'] as const;
-export const EMERGENCY_NEW_STOP_REASONS = ['lifted', 'unreadable', 'unconfirmed'] as const;
+const EMERGENCY_NEW_STOP_REASONS = ['lifted', 'unreadable', 'unconfirmed'] as const;
 export const MAXIMUM_LISTED_CANCELLED_ACTIONS = 1_000;
 
 const selfScopeSchema = z
@@ -95,7 +95,6 @@ export const EmergencyStopOutputSchema = z.union([
       kind: z.literal('stopped'),
       restrictionId: EmergencyRestrictionIdSchema,
       scopeKey: EmergencyScopeKeySchema,
-      recordedAt: z.iso.datetime({ offset: true }),
       cancelledActionIds: z
         .array(cancelledActionIdSchema)
         .max(MAXIMUM_LISTED_CANCELLED_ACTIONS)

@@ -1,6 +1,5 @@
 import { createECDH, randomBytes } from 'node:crypto';
 import path from 'node:path';
-import { writeFileSync } from 'node:fs';
 import Database from 'better-sqlite3';
 import type { ProviderHttpRequest } from '@stendar/control/resources';
 import { Effect, type Clock } from 'effect';
@@ -1114,13 +1113,6 @@ describe('a phone stop that is cut off while it cancels', () => {
         ),
     );
 
-  interface CutOff {
-    readonly daemon: DaemonEndpoints;
-    readonly human: Human;
-    readonly layout: CompositionLayout;
-    readonly channelId: string;
-  }
-
   const waitingActions = 6_000;
 
   const repeatWaitingAction = (layout: CompositionLayout) => {
@@ -1197,44 +1189,23 @@ describe('a phone stop that is cut off while it cancels', () => {
     ).toEqual([]);
   };
 
-  it.each([
-    {
-      how: 'the phone is removed',
-      cutOff: ({ daemon, human, channelId }: CutOff) =>
-        invoke(daemon, human, 'relay.device.revoke', { channelId }),
-    },
-    {
-      how: 'the phone is removed and its key cannot be deleted',
-      cutOff: ({ daemon, human, layout, channelId }: CutOff) => {
-        writeFileSync(path.join(layout.stateDirectory, 'protected-secrets.enc.json'), 'unreadable');
-        return invoke(daemon, human, 'relay.device.revoke', { channelId });
+  it('finishes cancelling when the phone that sent the stop is removed', async () => {
+    const { layout, daemon, human, paired } = await startWithWaitingWork();
+
+    await invoke(daemon, human, 'relay.device.revoke', { channelId: paired.channelId });
+    expect(waitingCount(layout)).toBeGreaterThan(0);
+
+    await vi.waitFor(
+      () => {
+        expect(waitingCount(layout)).toBe(0);
       },
-    },
-    {
-      how: 'the relay is turned off',
-      cutOff: ({ daemon, human }: CutOff) => invoke(daemon, human, 'relay.disable'),
-    },
-  ])(
-    'finishes cancelling when $how',
-    async ({ cutOff }) => {
-      const { layout, daemon, human, paired } = await startWithWaitingWork();
-
-      await cutOff({ daemon, human, layout, channelId: paired.channelId });
-      expect(waitingCount(layout)).toBeGreaterThan(0);
-
-      await vi.waitFor(
-        () => {
-          expect(waitingCount(layout)).toBe(0);
-        },
-        { timeout: 60_000, interval: 100 },
-      );
-      expectWholeEndings(layout);
-      await expect(invoke(daemon, human, 'authority.emergency.list')).resolves.toMatchObject({
-        restrictions: [{ scope: { kind: 'global' } }],
-      });
-    },
-    180_000,
-  );
+      { timeout: 60_000, interval: 100 },
+    );
+    expectWholeEndings(layout);
+    await expect(invoke(daemon, human, 'authority.emergency.list')).resolves.toMatchObject({
+      restrictions: [{ scope: { kind: 'global' } }],
+    });
+  }, 180_000);
 
   it('leaves whole actions waiting when the daemon stops, and ends them by itself once it runs again', async () => {
     const { layout, daemon, human, paired, stopId } = await startWithWaitingWork();

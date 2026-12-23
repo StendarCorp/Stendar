@@ -1561,7 +1561,7 @@ describe('stopping from a paired phone', () => {
     expect(result.first).toEqual({ kind: 'already_stopped' });
     expect(result.resumed).toMatchObject({ kind: 'resumed' });
     expect(result.again).toEqual({ kind: 'stale' });
-    expect(result.decided).toMatchObject({ kind: 'stale' });
+    expect(result.decided).toMatchObject({ kind: 'not_allowed' });
     expect(result.left).toBe('awaiting_approval');
     expect(result.action.record).toMatchObject({
       state: 'cancelled',

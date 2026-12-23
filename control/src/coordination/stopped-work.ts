@@ -13,12 +13,17 @@ import { asStorageError, endAction, stopEnding, type AppendAudit } from './execu
 import { financialNow, type FinancialCoordinationDependencies } from './financial-support.js';
 import { holdingFailures } from './outcome-recording.js';
 
+type Unplaceable = 'unreadable' | (WaitingAction & { readonly bindingId: null });
+
 export interface StoppedWork {
   readonly ended: readonly WaitingAction[];
   readonly left: readonly (WaitingAction | 'unreadable')[];
 }
 
 const HELD_WORK = 'stopped work was not cancelled; it never starts';
+
+const isUnplaceable = (action: WaitingAction | 'unreadable'): action is Unplaceable =>
+  action === 'unreadable' || action.bindingId === null;
 
 const isHeld = (
   context: TransactionContext,
@@ -78,13 +83,13 @@ export const endStoppedWork = (
       Effect.try({
         try: () =>
           listWaitingActions(context, { access }).filter(
-            (action) => action === 'unreadable' || isHeld(context, dependencies, action),
+            (action) => isUnplaceable(action) || isHeld(context, dependencies, action),
           ),
         catch: asStorageError,
       }),
     );
     const results = yield* Effect.forEach(waiting, (action) =>
-      action === 'unreadable'
+      isUnplaceable(action)
         ? Effect.succeed<StoppedWork>({ ended: [], left: [action] })
         : holdingFailures(end(action), {
             whenHeld: { ended: [], left: [action] },

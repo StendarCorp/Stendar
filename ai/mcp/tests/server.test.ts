@@ -1,4 +1,3 @@
-import { stoppedText, type StoppedAnswer } from '@stendar/control/contracts/emergency-answers';
 import { randomBytes } from 'node:crypto';
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -4946,11 +4945,10 @@ const stoppedCancellation = (replayed: boolean) => ({
   replayed,
 });
 
-const recordedStop = (overrides: Partial<StoppedAnswer> & Record<string, unknown> = {}) => ({
+const recordedStop = (overrides: Record<string, unknown> = {}) => ({
   kind: 'stopped',
   restrictionId: RESTRICTION_ID,
   scopeKey: SELF_SCOPE_KEY,
-  recordedAt: '2026-12-22T19:00:00.000Z',
   cancelledActionIds: [ACTION_ID],
   cancelledActionCount: 1,
   replayed: false,
@@ -4965,11 +4963,6 @@ const resumeSteps = (scopeKey: string) => ({
   ],
   guidance: `A human obtains resume authority with \`stendar emergency authority --capability resume --scope ${scopeKey}\` if needed, then runs \`stendar emergency resume --scope ${scopeKey}\`.`,
 });
-
-const stopSteps = (stop: ReturnType<typeof recordedStop>) => {
-  const steps = resumeSteps(stop.scopeKey);
-  return { ...steps, guidance: `${stoppedText(stop)} ${steps.guidance}` };
-};
 
 describe.each([
   {
@@ -5236,7 +5229,7 @@ describe('stendar_emergency_stop resume guidance', () => {
       operation: 'authority.emergency.stop',
       outcome: 'succeeded',
       result: recordedStop(),
-      next: stopSteps(recordedStop()),
+      next: resumeSteps(SELF_SCOPE_KEY),
     });
     expect(JSON.parse(textOf(result))).toEqual(result.structuredContent);
     expect(ready.daemon.requests.map((request) => request.kind)).not.toContain('ceremony');
@@ -5245,7 +5238,7 @@ describe('stendar_emergency_stop resume guidance', () => {
     ).toEqual(['authority.emergency.stop']);
   });
 
-  it('names the commands for the scope key the runtime recorded, and says that some work may still be listed when the stop could not cancel it all', async () => {
+  it('names the commands for the scope key the runtime recorded, not the scope the agent sent', async () => {
     const ready = invokedOperation('authority.emergency.stop', () =>
       normalized(
         recordedStop({
@@ -5261,10 +5254,7 @@ describe('stendar_emergency_stop resume guidance', () => {
 
     expect(result.structuredContent).toMatchObject({
       outcome: 'succeeded',
-      next: {
-        ...resumeSteps('workspace:default'),
-        guidance: `Stendar recorded the stop of scope workspace:default at 2026-12-22T19:00:00.000Z. Nothing it covers can start until someone lifts it, and an action accepted before it never starts, even after that. Some of those actions may still be listed as waiting. ${resumeSteps('workspace:default').guidance}`,
-      },
+      next: resumeSteps('workspace:default'),
     });
   });
 
@@ -5279,7 +5269,7 @@ describe('stendar_emergency_stop resume guidance', () => {
     expect(result.structuredContent).toMatchObject({
       outcome: 'succeeded',
       result: { kind: 'stopped', replayed: true },
-      next: stopSteps(recordedStop({ replayed: true })),
+      next: resumeSteps(SELF_SCOPE_KEY),
     });
   });
 
@@ -5296,7 +5286,7 @@ describe('stendar_emergency_stop resume guidance', () => {
     expect(result.isError).not.toBe(true);
     expect(result.structuredContent).toMatchObject({
       outcome: 'succeeded',
-      next: stopSteps(recordedStop({ scopeKey })),
+      next: resumeSteps(scopeKey),
     });
   });
 

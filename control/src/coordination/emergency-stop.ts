@@ -9,8 +9,8 @@ import {
   resolveStopAuthority,
   stopAuthorityHolds,
   type EmergencyEventAuthority,
-  type EmergencyRestriction,
   type ScopeStanding,
+  type StopInForce,
 } from '../authority/emergency/assembly.js';
 import type { MessagingChannelId } from '../authority/messaging/index.js';
 import {
@@ -55,7 +55,7 @@ export interface EmergencyStopInput {
 export type EmergencyStopResult =
   | {
       readonly kind: 'stopped';
-      readonly restriction: EmergencyRestriction;
+      readonly restriction: StopInForce;
       readonly cancelledActionIds: readonly ActionId[] | null;
       readonly replayed: boolean;
     }
@@ -268,7 +268,9 @@ export const makeEmergencyStop = (dependencies: EmergencyStopDependencies): Emer
     Effect.gen(function* () {
       const { ended, left } = yield* endStoppedWork(dependencies, appendAudit);
       const isCovered = (action: WaitingAction | 'unreadable') =>
-        action === 'unreadable' || restrictionAppliesTo(scope, action);
+        action === 'unreadable' ||
+        (scope.kind === 'connector' && action.bindingId === null) ||
+        restrictionAppliesTo(scope, action);
       const standing = yield* holdingFailures(
         resource.read((context) =>
           Effect.try({

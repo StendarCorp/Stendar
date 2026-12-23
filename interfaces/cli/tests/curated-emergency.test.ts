@@ -384,7 +384,6 @@ describe('stendar emergency scope text', () => {
       kind: 'stopped',
       restrictionId: `emr_${'1'.repeat(32)}`,
       scopeKey: 'scope-key',
-      recordedAt: '2026-12-22T19:00:00.000Z',
       cancelledActionIds: [],
       cancelledActionCount: 0,
       replayed: false,
@@ -500,7 +499,6 @@ describe('stendar emergency stop and resume durability', () => {
     kind: 'stopped',
     restrictionId: `emr_${'1'.repeat(32)}`,
     scopeKey: 'global',
-    recordedAt: '2026-12-22T19:00:00.000Z',
     cancelledActionIds: null,
     replayed: false,
   } as const;

@@ -369,9 +369,7 @@ export const proposalDecisionPreconditions = (
     principalId: action.principalId,
   });
   if (stop !== null) {
-    return stop.isInForce
-      ? { kind: 'emergency_stop', restrictionId: stop.restrictionId, scopeKey: stop.scopeKey }
-      : { kind: 'action_stale', action };
+    return { kind: 'emergency_stop', restrictionId: stop.restrictionId, scopeKey: stop.scopeKey };
   }
   const { evaluation } = evaluateCurrentPolicy(context, {
     access,

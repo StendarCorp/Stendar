@@ -22,8 +22,6 @@ import {
 } from './support/emergency-stop-fixtures.js';
 import {
   resumeFrom,
-  stoppingWith,
-  SEEDED_ACTIONS,
   seedStops,
   STOP_ROUTES,
   type SeededStops,
@@ -180,8 +178,8 @@ const alter = (
     expect(changes).toBe(1);
   });
 
-const UNREADABLE = ['scope_key', 'stop_id', 'stop_number', 'lifted_by'].flatMap((column) =>
-  [Buffer.from([0xff]), '', 'unreadable', -1].map((value) => ({ column, value })),
+const UNREADABLE = ['scope_key', 'stop_id', 'stop_number', 'lifted_by', 'lifted_number'].flatMap(
+  (column) => [Buffer.from([0xff]), '', 'unreadable', -1].map((value) => ({ column, value })),
 );
 
 describe.each(STOP_ROUTES.map((route) => [route.name, route] as const))(
@@ -332,8 +330,19 @@ it.each(STOP_ROUTES.map((route) => [route.name, route] as const))(
       const idle = readTables(harness);
       const stopped = await route.send(harness, 'fresh');
       if (stopped.kind !== 'stopped') throw new Error(`expected a stop ${stopped.kind}`);
-      const { id: stopId, authority, idempotency } = stopped.restriction;
+      const { id: stopId } = stopped.restriction;
       const afterStop = readTables(harness);
+      const source = z
+        .object({
+          emergency_grant_id: z.string().nullable(),
+          messaging_channel_id: z.string().nullable(),
+          operation_contract_digest: z.string(),
+        })
+        .parse(
+          [...(afterStop.get('stendar_authority_emergency_restrictions')?.values() ?? [])].find(
+            ({ id }) => id === stopId,
+          ),
+        );
       const resumed = await resumeFrom(harness, route.scope, 'unlock');
       if (resumed.kind !== 'resumed') throw new Error(`expected a resume ${resumed.kind}`);
       const afterResume = readTables(harness);
@@ -372,7 +381,6 @@ it.each(STOP_ROUTES.map((route) => [route.name, route] as const))(
         fact: {
           readonly id: string;
           readonly sequence: number;
-          readonly lifts: string | null;
           readonly by: readonly [string, string];
           readonly source: string;
           readonly grant: string | null;
@@ -382,9 +390,8 @@ it.each(STOP_ROUTES.map((route) => [route.name, route] as const))(
         },
       ) => ({
         table: 'authority_emergency_restrictions',
-        sequence: fact.sequence,
         id: fact.id,
-        lifts_stop_id: fact.lifts,
+        sequence: fact.sequence,
         event,
         scope_kind: route.scope.kind,
         scope_key: scopeKey,
@@ -405,7 +412,7 @@ it.each(STOP_ROUTES.map((route) => [route.name, route] as const))(
         caller_request_id: `caller-${fact.key}`,
         recorded_at: at,
       });
-      const phoneId = authority.kind === 'paired_phone' ? authority.messagingChannelId : null;
+      const phoneId = source.messaging_channel_id;
       const nextOrdinal = [...(idle.get('stendar_audit_records') ?? [])].length + 1;
       const endedOrder = [...(afterStop.get('stendar_audit_records')?.values() ?? [])].flatMap(
         (record) => {
@@ -416,19 +423,17 @@ it.each(STOP_ROUTES.map((route) => [route.name, route] as const))(
         },
       );
 
-      expect(authority.kind).toBe(route.authority);
       expect(endedOrder.toSorted()).toStrictEqual(ids.toSorted());
       expect(withoutIds(changesBetween(idle, afterStop))).toStrictEqual(
         byText([
           recorded('stop', {
             id: stopId,
             sequence: 3,
-            lifts: null,
             by: [actorKind, actorId],
             source: route.authority,
-            grant: authority.kind === 'emergency_grant' ? authority.grantId : null,
+            grant: source.emergency_grant_id,
             phone: phoneId,
-            contract: idempotency.operationContractDigest,
+            contract: source.operation_contract_digest,
             key: 'fresh',
           }),
           {
@@ -437,6 +442,7 @@ it.each(STOP_ROUTES.map((route) => [route.name, route] as const))(
             stop_id: stopId,
             stop_number: 3,
             lifted_by: null,
+            lifted_number: null,
           },
           audited(nextOrdinal, {
             type: 'authority.emergency.stopped',
@@ -502,7 +508,6 @@ it.each(STOP_ROUTES.map((route) => [route.name, route] as const))(
           recorded('resume', {
             id: resumeId,
             sequence: 4,
-            lifts: stopId,
             by: ['human', enrolledHuman],
             source: 'emergency_grant',
             grant: resumeAuthority.kind === 'emergency_grant' ? resumeAuthority.grantId : null,
@@ -510,7 +515,12 @@ it.each(STOP_ROUTES.map((route) => [route.name, route] as const))(
             contract: resumed.restriction.idempotency.operationContractDigest,
             key: 'unlock',
           }),
-          { table: 'authority_emergency_standings', of: '', lifted_by: resumeId },
+          {
+            table: 'authority_emergency_standings',
+            of: '',
+            lifted_by: resumeId,
+            lifted_number: 4,
+          },
           audited(nextOrdinal + 1 + ids.length, {
             type: 'authority.emergency.resume',
             actor: enrolledHuman,
@@ -528,9 +538,12 @@ describe('the stored standing of a scope', () => {
     ['moves it', "UPDATE stendar_authority_emergency_standings SET scope_key = 'workspace:other'"],
     [
       'lifts it by the resume of an earlier stop',
-      "UPDATE stendar_authority_emergency_standings SET lifted_by = (SELECT id FROM stendar_authority_emergency_restrictions WHERE event = 'resume')",
+      "UPDATE stendar_authority_emergency_standings SET (lifted_by, lifted_number) = (SELECT id, sequence FROM stendar_authority_emergency_restrictions WHERE event = 'resume')",
     ],
-    ['lifts it by a stop', 'UPDATE stendar_authority_emergency_standings SET lifted_by = stop_id'],
+    [
+      'lifts it by a stop',
+      'UPDATE stendar_authority_emergency_standings SET lifted_by = stop_id, lifted_number = stop_number',
+    ],
     [
       'puts it back to an earlier stop',
       "UPDATE stendar_authority_emergency_standings SET (stop_id, stop_number) = (SELECT id, sequence FROM stendar_authority_emergency_restrictions WHERE event = 'stop' ORDER BY sequence LIMIT 1)",
@@ -538,7 +551,7 @@ describe('the stored standing of a scope', () => {
     ['changes its number', 'UPDATE stendar_authority_emergency_standings SET stop_number = 99'],
     [
       'replaces it by a lifted one',
-      "INSERT OR REPLACE INTO stendar_authority_emergency_standings SELECT scope_key, stop_id, stop_number, (SELECT id FROM stendar_authority_emergency_restrictions WHERE event = 'resume') FROM stendar_authority_emergency_standings",
+      "INSERT OR REPLACE INTO stendar_authority_emergency_standings SELECT standing.scope_key, standing.stop_id, standing.stop_number, lift.id, lift.sequence FROM stendar_authority_emergency_standings AS standing JOIN stendar_authority_emergency_restrictions AS lift ON lift.event = 'resume'",
     ],
     [
       'rewrites a recorded stop',
@@ -563,35 +576,4 @@ describe('the stored standing of a scope', () => {
       expect(before.equals(harness.resource.snapshot())).toBe(true);
     }, seeded.snapshot);
   });
-});
-
-it('lets work accepted after a resume go on, also when the records of older stops are gone', async () => {
-  const [route] = STOP_ROUTES;
-  if (route === undefined) throw new Error('expected a route');
-  const seeded = await seedStops(route, { isInterrupted: false });
-  await withFinancialDatabase(async (harness) => {
-    await route.send(harness, 'fresh');
-    await resumeFrom(harness, route.scope, 'unlock');
-    harness.resource.alter((database) => {
-      database.pragma('foreign_keys = OFF');
-      database.exec(
-        'DROP TRIGGER stendar_authority_emergency_restrictions_kept_delete; DELETE FROM stendar_authority_emergency_restrictions',
-      );
-    });
-    const { proposer } = route;
-    const { record } = await propose(harness, proposer.principal, 'later', proposer.bindingId);
-    await Effect.runPromise(stoppingWith(harness).endStoppedWork);
-    expect(record.terminalCause).toBeNull();
-    expect(
-      await harness.query('SELECT terminal_cause FROM stendar_actions_records WHERE id = ?', [
-        record.id,
-      ]),
-    ).toStrictEqual([{ terminal_cause: null }]);
-  }, seeded.snapshot);
-});
-
-it('covers every seeded action by some route', () => {
-  expect(new Set(STOP_ROUTES.flatMap(({ covers }) => covers))).toStrictEqual(
-    new Set(SEEDED_ACTIONS),
-  );
 });
