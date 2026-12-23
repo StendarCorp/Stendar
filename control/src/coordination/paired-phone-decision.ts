@@ -1,7 +1,6 @@
 import { Buffer } from 'node:buffer';
 import { randomBytes as nodeRandomBytes } from 'node:crypto';
 import { Effect } from 'effect';
-import { readStoredPlan } from '../actions/assembly.js';
 import {
   consumePairedPhoneChallenge,
   dropStalePairedPhoneChallenges,
@@ -60,6 +59,7 @@ import {
   type FinancialNow,
 } from './financial-support.js';
 import {
+  answerIntents,
   commitProposalDecision,
   openProposal,
   proposalDecisionPreconditions,
@@ -242,7 +242,7 @@ export const makePairedPhoneDecisionPrograms = (
     const opened = openProposal(context, {
       dependencies,
       actionId: input.actionId,
-      answer: input.outcome,
+      intent: answerIntents[input.outcome],
       assignee: input.phone.humanId,
       whenStopped: () => refusal('not_allowed'),
     });
@@ -255,13 +255,10 @@ export const makePairedPhoneDecisionPrograms = (
       return refusal('not_found');
     }
     const { proposal } = opened;
-    const { action } = proposal;
-    const plan = readStoredPlan(context, access, action.record.planId);
-    if (plan === null) return refusal('stale');
     if (
       !messagingSettingsAllowOutcome({
         settings: input.phone.status.settings,
-        worstCaseNotional: plan.effectFacts.worstCaseNotional,
+        worstCaseNotional: proposal.plan.effectFacts.worstCaseNotional,
         outcome: input.outcome,
       })
     ) {
@@ -574,12 +571,10 @@ export const makePairedPhoneDecisionPrograms = (
             if (!sameBinding(bindingOf(proposal, outcome), observed.binding)) {
               return refusal('stale');
             }
-            const decided = outcome === 'approve' ? 'approved_once' : 'rejected';
             const precondition = proposalDecisionPreconditions(context, {
               dependencies,
               proposal,
               humanId: serving.phone.humanId,
-              outcome: decided,
               pinPolicyRevision: false,
               expected: {
                 actionVersion: observed.binding.actionVersion,
@@ -597,6 +592,8 @@ export const makePairedPhoneDecisionPrograms = (
               case 'emergency_stop':
               case 'policy_denied':
                 return refusal('not_allowed');
+              case 'unreadable':
+                throw precondition.cause;
             }
             if (
               !consumePairedPhoneChallenge(context, {
@@ -640,7 +637,7 @@ export const makePairedPhoneDecisionPrograms = (
             return {
               kind: 'decided',
               actionId: proposal.action.record.id,
-              outcome: decided,
+              outcome: answerIntents[outcome],
               title: DecisionMaterialSchema.parse(proposal.assignment.material).title,
             };
           });

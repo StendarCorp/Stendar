@@ -427,6 +427,7 @@ export type TelegramTapAnswer =
   | 'approval_expired'
   | 'not_allowed'
   | 'emergency_stop'
+  | 'unreadable'
   | 'clock_uncertain'
   | 'refused';
 
@@ -447,6 +448,7 @@ const tapAnswerTexts: Readonly<Record<TelegramTapAnswer, string>> = {
   not_allowed: 'Your Telegram decision settings do not allow this. Nothing was decided.',
   emergency_stop:
     'Because of an emergency stop, this action never starts, even after someone lifts the stop. Propose it again after that if you still want it.',
+  unreadable: 'Stendar cannot read what it stored about this proposal. Nothing was decided.',
   clock_uncertain: 'Stendar cannot trust its clock right now. Try again in a minute.',
   refused: 'This button cannot decide anything.',
 };

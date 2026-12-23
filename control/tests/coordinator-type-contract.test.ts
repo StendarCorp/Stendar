@@ -48,12 +48,15 @@ describe('coordinator transaction context type contract', () => {
     expect(compilerOutput).toContain('not assignable to type');
   });
 
-  it('rejects a decision that names no answer for a stop, checks a proposal nobody opened or commits a decision nobody checked', () => {
+  it('rejects a decision that names no answer for a stop, checks a proposal nobody opened or only looked at, or commits a decision nobody checked', () => {
     const rejected = compilerOutput
       .split('\n')
       .filter((line) => line.includes('proposal-decision-without-stop-check.ts'));
 
-    expect(rejected).toHaveLength(3);
+    expect(rejected).toHaveLength(4);
+    expect(compilerOutput).toContain(
+      `Type 'AwaitingProposal<"view">' is not assignable to type 'AwaitingProposalDecision'`,
+    );
     expect(compilerOutput).toContain("Property 'whenStopped' is missing");
     expect(compilerOutput).toContain("Property '[AwaitingProposalTypeId]' is missing");
     expect(compilerOutput).toContain("Property '[ReadyDecisionTypeId]' is missing");
@@ -162,19 +165,42 @@ const sourcesUsing = (name: string): string[] =>
     .sort();
 
 describe('the way every route reaches a proposal it answers', () => {
-  it('keeps the waiting assignment with the one opening of a proposal, and with what only shows or sends it', () => {
-    expect(sourcesUsing('readActiveProposalAssignment')).toEqual([
-      'authority/proposals/assembly.ts',
-      'coordination/messaging-delivery.ts',
-      'coordination/paired-phone.ts',
-      'coordination/proposal-decision.ts',
-    ]);
-  });
-
-  it('records a decision in one place', () => {
-    expect(sourcesUsing('recordProposalDecision')).toEqual([
-      'authority/proposals/assembly.ts',
-      'coordination/proposal-decision.ts',
-    ]);
-  });
+  it.each([
+    [
+      'readActiveProposalAssignment',
+      [
+        'authority/proposals/assembly.ts',
+        'coordination/messaging-delivery.ts',
+        'coordination/paired-phone.ts',
+        'coordination/proposal-decision.ts',
+      ],
+    ],
+    [
+      'readLatestProposalAssignment',
+      [
+        'authority/proposals/assembly.ts',
+        'coordination/messaging-channel.ts',
+        'coordination/messaging-delivery.ts',
+        'coordination/paired-phone.ts',
+        'coordination/proposal-decision.ts',
+      ],
+    ],
+    [
+      'listActiveProposalAssignmentsForHuman',
+      [
+        'authority/proposals/assembly.ts',
+        'coordination/messaging-delivery.ts',
+        'coordination/paired-phone.ts',
+      ],
+    ],
+    [
+      'recordProposalDecision',
+      ['authority/proposals/assembly.ts', 'coordination/proposal-decision.ts'],
+    ],
+  ])(
+    'keeps %s with the one opening of a proposal and with what only shows, sends or lists it',
+    (name, users) => {
+      expect(sourcesUsing(name)).toEqual(users);
+    },
+  );
 });

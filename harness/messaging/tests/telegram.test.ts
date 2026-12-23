@@ -775,6 +775,7 @@ describe('Telegram callback answers', () => {
       'emergency_stop',
       'Because of an emergency stop, this action never starts, even after someone lifts the stop. Propose it again after that if you still want it.',
     ],
+    ['unreadable', 'Stendar cannot read what it stored about this proposal. Nothing was decided.'],
     ['clock_uncertain', 'Stendar cannot trust its clock right now. Try again in a minute.'],
     ['refused', 'This button cannot decide anything.'],
   ] as const satisfies readonly (readonly [TelegramTapAnswer, string])[])(

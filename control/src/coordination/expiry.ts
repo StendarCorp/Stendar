@@ -1,3 +1,4 @@
+import { whenReadable } from '../authority/emergency/assembly.js';
 import { Effect } from 'effect';
 import {
   isExpiringState,
@@ -110,14 +111,21 @@ const unchangedSince = (
   current.record.version === observed.version &&
   current.record.state === observed.state;
 
-const endOnContext = (context: TransactionContext, input: StepInput): Step => {
+const endAs = (
+  context: TransactionContext,
+  input: Omit<StepInput, 'observed'>,
+  {
+    action,
+    plan,
+    ending,
+  }: {
+    readonly action: ActionRow;
+    readonly plan: StoredPlan;
+    readonly ending: Ending;
+  },
+): Step => {
   const { access } = input.dependencies;
   const { recordedAt } = input.now;
-  const action = readActionRow(context, access, input.observed.id);
-  if (!unchangedSince(action, input.observed)) return 'skipped';
-  const plan = storedPlanOf(context, input.dependencies, action);
-  const ending = dueEnding(dueFactsOf(action, plan), input.now.nowMilliseconds);
-  if (ending === null) return 'skipped';
   const actionId = action.record.id;
   transitionAction(context, {
     access,
@@ -144,14 +152,28 @@ const endOnContext = (context: TransactionContext, input: StepInput): Step => {
   return 'applied';
 };
 
+const endOnContext = (context: TransactionContext, input: StepInput): Step => {
+  const { access } = input.dependencies;
+  const action = readActionRow(context, access, input.observed.id);
+  if (!unchangedSince(action, input.observed)) return 'skipped';
+  const plan = storedPlanOf(context, input.dependencies, action);
+  const ending = dueEnding(dueFactsOf(action, plan), input.now.nowMilliseconds);
+  return ending === null ? 'skipped' : endAs(context, input, { action, plan, ending });
+};
+
 export const expireActionWhenDue = (
   context: TransactionContext,
   input: Omit<StepInput, 'observed'> & { readonly actionId: string },
 ): Step => {
-  const observed = readActionRow(context, input.dependencies.access, input.actionId);
-  return observed === null
-    ? 'skipped'
-    : endOnContext(context, { ...input, observed: observed.record });
+  const due = whenReadable(() => {
+    const action = readActionRow(context, input.dependencies.access, input.actionId);
+    if (action === null) return null;
+    const plan = storedPlanOf(context, input.dependencies, action);
+    const ending = dueEnding(dueFactsOf(action, plan), input.now.nowMilliseconds);
+    return ending === null ? null : { action, plan, ending };
+  });
+  if (due === null || due === 'unreadable') return 'skipped';
+  return endAs(context, input, due);
 };
 
 const coveredByStandingAuthorization = (action: ActionRow): boolean =>

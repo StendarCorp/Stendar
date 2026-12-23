@@ -107,7 +107,7 @@ const approve = (harness: FinancialHarness, { id }: Accepted): Promise<string> =
     const opened = openProposal(context, {
       dependencies: dependencies(harness),
       actionId: id,
-      answer: 'approve',
+      intent: 'approved_once',
       assignee: enrolledHuman,
       whenStopped: () => 'stopped',
     });
@@ -118,7 +118,6 @@ const approve = (harness: FinancialHarness, { id }: Accepted): Promise<string> =
       dependencies: dependencies(harness),
       proposal: opened.proposal,
       humanId: enrolledHuman,
-      outcome: 'approved_once',
       pinPolicyRevision: false,
       expected: {
         actionVersion: action.record.version,

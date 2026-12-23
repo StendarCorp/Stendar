@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { transitionAction, type ActionRow } from '@stendar/control/actions/assembly';
 import type { PlanDraft } from '@stendar/control/actions';
 import { commitEnrollmentGlobalRoute } from '@stendar/control/authority/assembly';
+import { recordStopEvent } from '@stendar/control/authority/emergency/assembly';
 import type { DecisionMaterialBuilder } from '@stendar/control/authority/proposals';
 import { invalidateProposalAssignments } from '@stendar/control/authority/proposals/assembly';
 import { EffectFactsSchema } from '@stendar/control/contracts';
@@ -21,8 +22,10 @@ import {
   financialStart,
   removeFinancialDatabases,
   withFinancialDatabase,
+  seedAgentInWorkspace,
   type FinancialHarness,
 } from './support/coordination-financial-harness.js';
+import { resume, selfScope } from './support/emergency-stop-fixtures.js';
 
 const sha256 = (text: string): string => createHash('sha256').update(text, 'utf8').digest('hex');
 const iso = (milliseconds: number): string => new Date(milliseconds).toISOString();
@@ -481,6 +484,49 @@ describe('proposal routing retry staleness', () => {
       expect(await actionRow(harness, pending)).toMatchObject({ version: 2 });
       expect(await assignmentRows(harness, pending)).toStrictEqual([]);
       expect(await retryAudits(harness)).toStrictEqual([]);
+    });
+  });
+
+  it('assigns nobody to an action that an emergency stop holds, also while the stop cannot be read and after it is lifted', async () => {
+    await withFinancialDatabase(async (harness) => {
+      const action = await pendingProposal(harness);
+      await installGlobalRoute(harness);
+      await harness.write((context) =>
+        recordStopEvent(context, {
+          access: harness.access,
+          scope: selfScope('agent-1'),
+          actor: { principalKind: 'agent', principalId: 'agent-1' },
+          authority: { kind: 'derived_self_stop' },
+          idempotency: {
+            workspaceId: 'default',
+            operationContractDigest: 'f'.repeat(64),
+            idempotencyKey: 'self-stop-1',
+            callerRequestId: 'caller-self-stop-1',
+          },
+          recordedAt: iso(financialStart),
+        }),
+      );
+
+      expect(await retry(harness, action)).toMatchObject({ kind: 'action_stale' });
+      await expectUnchangedPending(harness, action);
+
+      const standings = 'stendar_authority_emergency_standings';
+      const [stored] = await harness.query(`SELECT stop_number FROM ${standings}`);
+      const [trigger] = await harness.query(
+        "SELECT sql FROM sqlite_schema WHERE name = 'stendar_authority_emergency_standings_follows_records'",
+      );
+      await harness.execute('PRAGMA ignore_check_constraints = ON');
+      await harness.execute('DROP TRIGGER stendar_authority_emergency_standings_follows_records');
+      await harness.execute(`UPDATE ${standings} SET stop_number = 'none'`);
+      expect((await attemptRetry(harness, action))._tag).toBe('Failure');
+      await expectUnchangedPending(harness, action);
+
+      await harness.execute(`UPDATE ${standings} SET stop_number = ?`, [stored?.['stop_number']]);
+      await harness.execute(String(trigger?.['sql']));
+      await seedAgentInWorkspace(harness, 'agent-1', 'default');
+      await resume(harness, selfScope('agent-1'), 'lift');
+      expect(await retry(harness, action)).toMatchObject({ kind: 'action_stale' });
+      await expectUnchangedPending(harness, action);
     });
   });
 

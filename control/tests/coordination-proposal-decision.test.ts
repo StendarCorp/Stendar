@@ -1291,6 +1291,29 @@ describe('proposal decision emergency stop', () => {
     });
   });
 
+  it.each([
+    ['another version of the action', { expectedActionVersion: 9 }],
+    ['another assignment', { expectedAssignmentVersion: 9 }],
+  ])('names the stop that holds the action to an approval of %s', async (_what, expected) => {
+    await withDecisions(async (harness) => {
+      const { action } = await routedProposal(harness);
+      const stop = await stopAgentSelf(harness);
+      const signed = await challengeFor(harness, action);
+      const request = decisionRequest(harness, action, signed);
+
+      const result = await Effect.runPromise(
+        harness.programs.decideProposal({ ...request, ...expected }),
+      );
+
+      expect(result).toStrictEqual({
+        kind: 'emergency_stop',
+        restrictionId: stop.id,
+        scopeKey: 'self:agent:agent-1',
+      });
+      await expectUndecided(harness, action);
+    });
+  });
+
   it('still answers action_stale for a revoked proposer credential when the stop cannot be read', async () => {
     await withDecisions(async (harness) => {
       const { financial } = harness;
@@ -1543,7 +1566,6 @@ describe('a decision kept from an earlier transaction', () => {
       dependencies: supportOf(harness),
       proposal,
       humanId: enrolledHuman,
-      outcome: 'approved_once',
       pinPolicyRevision: false,
       expected: {
         actionVersion: proposal.action.record.version,
@@ -1558,7 +1580,7 @@ describe('a decision kept from an earlier transaction', () => {
       const opened = openProposal(context, {
         dependencies: supportOf(harness),
         actionId: action.record.id,
-        answer: 'approve',
+        intent: 'approved_once',
         assignee: enrolledHuman,
         whenStopped: () => 'stopped',
       });

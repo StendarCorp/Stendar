@@ -1,5 +1,5 @@
 import { Effect } from 'effect';
-import { readActionForPrincipal, readStoredPlan, type ActionRow } from '../actions/assembly.js';
+import { readActionForPrincipal, type ActionRow } from '../actions/assembly.js';
 import {
   readAgentCardApprovals,
   readCardApprovalCap,
@@ -36,10 +36,13 @@ import {
   type TrustedFinancialNow,
 } from './financial-support.js';
 import {
+  answerIntents,
   commitProposalDecision,
   openProposal,
   proposalDecisionPreconditions,
-  type AwaitingProposalDecision,
+  type AwaitingProposal,
+  type ProposalIntent,
+  type StoppedProposal,
 } from './proposal-decision.js';
 
 export interface ProposalCard {
@@ -102,22 +105,22 @@ const cardAnswerer = (principal: unknown): CardAnswererRead => {
     : notACardAnswerer;
 };
 
-type Observed<Answer> =
-  | { readonly kind: 'asking'; readonly proposal: AwaitingProposalDecision }
+type Observed<Intent extends ProposalIntent, Answer> =
+  | { readonly kind: 'asking'; readonly proposal: AwaitingProposal<Intent> }
   | { readonly kind: 'stopped'; readonly answer: Answer }
   | { readonly kind: 'not_asking'; readonly action: ActionRow }
   | { readonly kind: 'unknown' };
 
-const observe = <Answer>(
+const observe = <Intent extends ProposalIntent, Answer>(
   context: TransactionContext,
   input: {
     readonly dependencies: FinancialCoordinationDependencies;
     readonly answerer: CardAnswerer;
     readonly actionId: string;
-    readonly answer: CardAnswer;
-    readonly whenStopped: (action: ActionRow) => Answer;
+    readonly intent: Intent;
+    readonly whenStopped: (stopped: StoppedProposal) => Answer;
   },
-): Observed<Answer> => {
+): Observed<Intent, Answer> => {
   const { access } = input.dependencies;
   const read = readActionForPrincipal(context, {
     access,
@@ -169,41 +172,24 @@ const cardLimit = (
 };
 
 const approveOffer = (
-  context: TransactionContext,
-  input: {
-    readonly dependencies: FinancialCoordinationDependencies;
-    readonly proposal: AwaitingProposalDecision;
-    readonly cap: CardApprovalCap;
-  },
-): CardApproveOffer => {
-  const { access } = input.dependencies;
-  const plan = readStoredPlan(context, access, input.proposal.action.record.planId);
-  if (plan === null) {
-    throw new TypeError(`action ${input.proposal.action.record.id} has no stored plan`);
-  }
-  return cardApprovalCapAllows({
-    cap: input.cap,
-    worstCaseNotional: plan.effectFacts.worstCaseNotional,
-  })
+  proposal: AwaitingProposal<ProposalIntent>,
+  cap: CardApprovalCap,
+): CardApproveOffer =>
+  cardApprovalCapAllows({ cap, worstCaseNotional: proposal.plan.effectFacts.worstCaseNotional })
     ? 'offered'
     : 'above_cap';
-};
 
 const cardFor = (
-  context: TransactionContext,
-  input: {
-    readonly dependencies: FinancialCoordinationDependencies;
-    readonly proposal: AwaitingProposalDecision;
-    readonly cap: CardApprovalCap;
-  },
+  proposal: AwaitingProposal<ProposalIntent>,
+  cap: CardApprovalCap,
 ): ProposalCard => {
-  const { action, assignment } = input.proposal;
+  const { action, assignment } = proposal;
   return {
     assignmentVersion: assignment.assignmentVersion,
     planDigest: action.record.planDigest,
     materialDigest: assignment.materialDigest,
     material: DecisionMaterialSchema.parse(assignment.material),
-    approve: approveOffer(context, input),
+    approve: approveOffer(proposal, cap),
   };
 };
 
@@ -231,8 +217,8 @@ const answerOnContext = (
     dependencies,
     answerer,
     actionId: request.actionId,
-    answer: request.answer,
-    whenStopped: (action): ProposalCardAnswerResult => ({ kind: 'emergency_stop', action }),
+    intent: answerIntents[request.answer],
+    whenStopped: ({ action }): ProposalCardAnswerResult => ({ kind: 'emergency_stop', action }),
   });
   if (observed.kind === 'stopped') return observed.answer;
   if (observed.kind !== 'asking') return observed;
@@ -245,18 +231,13 @@ const answerOnContext = (
   ) {
     return { kind: 'stale', action };
   }
-  if (
-    request.answer === 'approve' &&
-    approveOffer(context, { dependencies, proposal, cap: limit.cap }) !== 'offered'
-  ) {
+  if (request.answer === 'approve' && approveOffer(proposal, limit.cap) !== 'offered') {
     return { kind: 'above_cap', action };
   }
-  const outcome = request.answer === 'approve' ? 'approved_once' : 'rejected';
   const precondition = proposalDecisionPreconditions(context, {
     dependencies,
     proposal,
     humanId: assignment.assignedHumanId,
-    outcome,
     pinPolicyRevision: false,
     expected: {
       actionVersion: action.record.version,
@@ -274,6 +255,8 @@ const answerOnContext = (
     case 'emergency_stop':
     case 'policy_denied':
       return { kind: precondition.kind, action };
+    case 'unreadable':
+      throw precondition.cause;
   }
   const committed = commitProposalDecision(context, {
     dependencies,
@@ -288,7 +271,7 @@ const answerOnContext = (
     },
     recordedAt,
   });
-  return { kind: 'decided', outcome, action: committed.action };
+  return { kind: 'decided', outcome: proposal.intent, action: committed.action };
 };
 
 export const makeProposalCards = (
@@ -314,8 +297,11 @@ export const makeProposalCards = (
                 dependencies,
                 answerer,
                 actionId: input.actionId,
-                answer: 'reject',
-                whenStopped: (action): ProposalCardReadResult => ({ kind: 'not_asking', action }),
+                intent: 'view',
+                whenStopped: ({ action }): ProposalCardReadResult => ({
+                  kind: 'not_asking',
+                  action,
+                }),
               });
               if (observed.kind === 'stopped') return observed.answer;
               if (observed.kind !== 'asking') return observed;
@@ -323,7 +309,7 @@ export const makeProposalCards = (
               return {
                 kind: 'asking',
                 action: proposal.action,
-                card: cardFor(context, { dependencies, proposal, cap: limit.cap }),
+                card: cardFor(proposal, limit.cap),
               };
             },
             catch: asStorageError,

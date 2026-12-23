@@ -1,4 +1,4 @@
-import { readStoredPlan } from '../actions/assembly.js';
+import { whenReadable } from '../authority/emergency/assembly.js';
 import {
   consumeMessagingReference,
   listMessagingReferencesOnMessage,
@@ -36,6 +36,7 @@ import type {
   TrustedFinancialNow,
 } from './financial-support.js';
 import {
+  answerIntents,
   commitProposalDecision,
   openProposal,
   proposalDecisionPreconditions,
@@ -63,6 +64,7 @@ type MessagingTapEnd =
   | 'approval_expired'
   | 'not_allowed'
   | 'emergency_stop'
+  | 'unreadable'
   | 'clock_uncertain';
 
 export type MessagingDecisionResult =
@@ -167,7 +169,7 @@ export const decideMessagingTap = (
   const opened = openProposal(context, {
     dependencies,
     actionId: reference.actionId,
-    answer: reference.outcome,
+    intent: answerIntents[reference.outcome],
     assignee: reference.humanId,
     whenStopped: () => decidedNothing('emergency_stop'),
   });
@@ -186,7 +188,10 @@ export const decideMessagingTap = (
     case 'awaiting':
       break;
     case 'ended': {
-      const decision = readProposalDecision(context, { access, actionId: reference.actionId });
+      const decision = whenReadable(() =>
+        readProposalDecision(context, { access, actionId: reference.actionId }),
+      );
+      if (decision === 'unreadable') return decidedNothing('unreadable');
       if (decision?.assignmentVersion === reference.assignmentVersion) {
         return decidedNothing('already_decided');
       }
@@ -202,7 +207,7 @@ export const decideMessagingTap = (
     case 'missing':
       return decidedNothing('action_stale');
     case 'unreadable':
-      throw opened.cause;
+      return decidedNothing('unreadable');
   }
   const { proposal } = opened;
   const { action, assignment } = proposal;
@@ -217,23 +222,21 @@ export const decideMessagingTap = (
   ) {
     return refused('binding_mismatch');
   }
-  const plan = readStoredPlan(context, access, action.record.planId);
   if (
-    plan === null ||
     !messagingSettingsAllowOutcome({
       settings,
-      worstCaseNotional: plan.effectFacts.worstCaseNotional,
+      worstCaseNotional: proposal.plan.effectFacts.worstCaseNotional,
       outcome: reference.outcome,
     })
   ) {
     return decidedNothing('not_allowed');
   }
-  const outcome = reference.outcome === 'approve' ? 'approved_once' : 'rejected';
+  const material = DecisionMaterialSchema.safeParse(assignment.material);
+  if (!material.success) return decidedNothing('unreadable');
   const precondition = proposalDecisionPreconditions(context, {
     dependencies,
     proposal,
     humanId: reference.humanId,
-    outcome,
     pinPolicyRevision: false,
     expected: {
       actionVersion: reference.actionVersion,
@@ -253,6 +256,8 @@ export const decideMessagingTap = (
       return decidedNothing('emergency_stop');
     case 'policy_denied':
       return decidedNothing('not_allowed');
+    case 'unreadable':
+      return decidedNothing('unreadable');
   }
   commitProposalDecision(context, {
     dependencies,
@@ -281,10 +286,10 @@ export const decideMessagingTap = (
   return {
     result: {
       kind: 'decided',
-      outcome,
+      outcome: proposal.intent,
       actionId: reference.actionId,
       assignmentVersion: reference.assignmentVersion,
-      title: DecisionMaterialSchema.parse(assignment.material).title,
+      title: material.data.title,
     },
     refusedReason: null,
   };

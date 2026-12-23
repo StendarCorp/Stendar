@@ -1775,6 +1775,94 @@ describe('messaging channel decisions', () => {
     expect(answered).toEqual({ kind: 'reference_retired' });
   });
 
+  const damagedAssignment = [
+    'PRAGMA foreign_keys = OFF',
+    "UPDATE stendar_authority_proposal_assignments SET material_digest = 'damaged' WHERE action_id = ?",
+  ];
+
+  it.each([
+    {
+      fact: 'who was asked about a proposal that a stop ended',
+      isEnded: true,
+      damage: damagedAssignment,
+      answer: 'action_stale',
+    },
+    {
+      fact: 'who was asked about a waiting proposal',
+      isEnded: false,
+      damage: damagedAssignment,
+      answer: 'unreadable',
+    },
+    {
+      fact: 'the plan of a waiting proposal',
+      isEnded: false,
+      damage: [
+        "UPDATE stendar_actions_plans SET effect_facts_json = json_remove(effect_facts_json, '$.bindingId') WHERE id = (SELECT plan_id FROM stendar_actions_records WHERE id = ?)",
+      ],
+      answer: 'unreadable',
+    },
+    {
+      fact: 'whether a stop holds a waiting proposal',
+      isEnded: false,
+      damage: [
+        'DROP TRIGGER stendar_authority_emergency_standings_follows_records',
+        "UPDATE stendar_authority_emergency_standings SET stop_number = 'none' WHERE ? <> ''",
+      ],
+      answer: 'unreadable',
+    },
+  ])(
+    'answers an Approve tap when it cannot read $fact, and still decides the other tap that came with it',
+    async ({ isEnded, damage, answer }) => {
+      const result = await withHarness(async (harness) => {
+        await enableApprovals(harness);
+        const damaged = await harness.propose('damaged');
+        const other = await harness.propose('other');
+        const delivered = await deliverOnce(harness);
+        await recordSelfStop(harness);
+        if (isEnded) {
+          await harness.financial.write((context) =>
+            transitionAction(context, {
+              access: harness.financial.access,
+              actionId: damaged.record.id,
+              expectedVersion: damaged.record.version,
+              next: { state: 'cancelled', terminalCause: 'emergency_stop', pendingReason: null },
+              recordedAt: iso(financialStart),
+            }),
+          );
+        }
+        await harness.financial.execute('PRAGMA ignore_check_constraints = ON');
+        for (const statement of damage) {
+          await harness.financial.execute(
+            statement,
+            statement.includes('?') ? [damaged.record.id] : [],
+          );
+        }
+        const tapOn = (action: ActionRow, outcome: 'approve' | 'reject'): MessagingTap => ({
+          kind: 'decision',
+          callbackQueryId: TelegramCallbackQueryIdSchema.parse(`query-${outcome}`),
+          platformUserId: enrolledUser,
+          chatId: enrolledChat,
+          messageId: sentFor(delivered, action).messageId,
+          reference: MessagingDecisionReferenceSchema.parse(
+            referenceOf(sentFor(delivered, action), outcome),
+          ),
+        });
+        const taps = await tapsOf(harness, [tapOn(damaged, 'approve'), tapOn(other, 'reject')]);
+        const rows = await harness.financial.query(
+          'SELECT state FROM stendar_actions_records WHERE id = ?',
+          [damaged.record.id],
+        );
+        return { taps, state: rows[0]?.['state'] };
+      });
+
+      expect(result.taps).toMatchObject([
+        { kind: answer },
+        { kind: 'decided', outcome: 'rejected' },
+      ]);
+      expect(result.state).toBe(isEnded ? 'cancelled' : 'awaiting_approval');
+    },
+  );
+
   it('names no stop for an action that another person was asked to decide since', async () => {
     const answered = await withHarness(async (harness) => {
       await enableApprovals(harness);

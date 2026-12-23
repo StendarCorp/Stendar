@@ -359,7 +359,7 @@ const decideAtTheTerminal = (
     const opened = openProposal(context, {
       dependencies,
       actionId: action.record.id,
-      answer: outcome === 'approved_once' ? 'approve' : 'reject',
+      intent: outcome,
       assignee: enrolledHuman,
       whenStopped: () => 'emergency_stop' as const,
     });
@@ -370,7 +370,6 @@ const decideAtTheTerminal = (
       dependencies,
       proposal,
       humanId: enrolledHuman,
-      outcome,
       pinPolicyRevision: false,
       expected: {
         actionVersion: proposal.action.record.version,
@@ -750,6 +749,26 @@ describe('deciding a proposal from a paired phone', () => {
     expect(result.again).toEqual({ kind: 'not_found' });
     expect(result.decision).toMatchObject({ outcome: 'approved_once' });
   });
+
+  it.each(['approve', 'reject'] as const)(
+    'answers a phone that asks to %s an ended proposal when it cannot read who was asked',
+    async (outcome) => {
+      const begun = await withHarness(async (harness) => {
+        await harness.settings(approveUpTo('1000'));
+        await enrolPasskey(harness);
+        const action = await harness.propose('ended');
+        await decideAtTheTerminal(harness, action, 'rejected');
+        await harness.financial.execute('PRAGMA ignore_check_constraints = ON');
+        await harness.financial.execute('PRAGMA foreign_keys = OFF');
+        await harness.financial.execute(
+          "UPDATE stendar_authority_proposal_assignments SET material_digest = 'damaged'",
+        );
+        return beginDecision(harness, { action, outcome });
+      });
+
+      expect(begun).toEqual({ kind: 'not_found' });
+    },
+  );
 
   it('decides nothing from a phone challenge begun before the terminal decided that proposal', async () => {
     const result = await withHarness(async (harness) => {
