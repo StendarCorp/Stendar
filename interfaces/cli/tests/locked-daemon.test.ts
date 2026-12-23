@@ -20,7 +20,6 @@ import {
   readHostBootIdentity,
   readProcessStartTime,
   writeEnrollmentClient,
-  type LaunchedDaemonRunRecord,
 } from '@stendar/client-protocol/installation';
 import {
   processRunning,
@@ -416,7 +415,7 @@ const runningProcess = async (): Promise<ChildProcess> => {
 const recordNaming = (
   child: { readonly pid?: number | undefined },
   identity: { readonly startTimeTicks?: string; readonly bootId?: string } = {},
-): LaunchedDaemonRunRecord => {
+): Parameters<typeof writeRunRecord>[1] & { readonly pid: number } => {
   const pid = child.pid ?? 0;
   return {
     version: 'daemon-process.v2',
@@ -431,7 +430,7 @@ const recordNaming = (
   };
 };
 
-const exitedProcessRecord = async (): Promise<LaunchedDaemonRunRecord> => {
+const exitedProcessRecord = async (): Promise<ReturnType<typeof recordNaming>> => {
   const child = await runningProcess();
   const record = recordNaming(child);
   const exited = new Promise<void>((resolve) => {

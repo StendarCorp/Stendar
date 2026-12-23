@@ -7,8 +7,8 @@ import {
   belongsWithItsDirectory,
   DaemonLockLost,
   daemonLockPath,
-  directoryPresent,
   replacedDetail,
+  unlessAbsent,
   type DaemonLockAttempt,
   type DaemonLockHold,
   type DaemonLockLook,
@@ -37,10 +37,11 @@ interface Asked {
 
 type ServiceLockFault = Exclude<LockFault, 'wrong-account'>;
 
-const lockFileAt = (path: string): BigIntStats | undefined =>
-  lstatSync(path, { bigint: true, throwIfNoEntry: false });
+const entryAt = (path: string): BigIntStats | undefined =>
+  unlessAbsent(() => lstatSync(path, { bigint: true }));
 
 const faultDetails: Readonly<Record<ServiceLockFault, string>> = {
+  'not-a-directory': 'its directory is a link or no directory at all',
   'not-a-file': 'it is not a regular file',
   'other-account': 'it does not belong to the account that owns its directory',
   'not-asked': 'the process that locks it could not start',
@@ -49,17 +50,19 @@ const faultDetails: Readonly<Record<ServiceLockFault, string>> = {
 };
 
 const faultOf = (path: string, asked: Asked): ServiceLockFault => {
-  const file = lockFileAt(path);
+  const file = entryAt(path);
   if (file !== undefined && !file.isFile()) return 'not-a-file';
   if (asked.helper?.pid === undefined) return 'not-asked';
   if (file !== undefined && !belongsWithItsDirectory(path)) return 'other-account';
   return file === undefined || asked.late ? 'unanswered' : 'unusable';
 };
 
-const unusable = (path: string, asked: Asked): LockInTheWay => {
-  const fault = faultOf(path, asked);
-  return { kind: 'lock-unreadable', path, detail: faultDetails[fault], fault };
-};
+const unreadable = (path: string, fault: ServiceLockFault): LockInTheWay => ({
+  kind: 'lock-unreadable',
+  path,
+  detail: faultDetails[fault],
+  fault,
+});
 
 const hasEnded = (helper: ChildProcess): boolean =>
   helper.pid === undefined || helper.exitCode !== null || helper.signalCode !== null;
@@ -170,7 +173,7 @@ class ServiceLock implements DaemonLockHold {
     if (!this.#silent || !isRunning(this.#helper)) {
       throw new DaemonLockLost(this.#path, 'the process that held it ended');
     }
-    const present = lockFileAt(this.#path);
+    const present = entryAt(this.#path);
     if (present?.isFile() !== true || !isSameStateFile(this.#file, present)) {
       throw new DaemonLockLost(this.#path, replacedDetail);
     }
@@ -193,17 +196,21 @@ export const takeServiceLock = async (input: {
 }): Promise<DaemonLockAttempt> => {
   const { launch, stateDirectory } = input;
   const path = daemonLockPath(stateDirectory);
-  if (!directoryPresent(stateDirectory)) {
+  const directory = entryAt(stateDirectory);
+  if (directory === undefined) {
     return { kind: 'taken', lock: new AbsentStateDirectory(stateDirectory) };
   }
+  if (!directory.isDirectory()) return unreadable(path, 'not-a-directory');
   const asked = await askHelper(launch, 'hold', stateDirectory);
   const { helper, answer } = asked;
-  const file = lockFileAt(path);
+  const file = entryAt(path);
   if (helper !== undefined && file?.isFile() === true && answer === heldAnswer(file)) {
     return { kind: 'taken', lock: new ServiceLock(helper, path, file) };
   }
   await endHelper(helper);
-  return answer === busyAnswer ? { kind: 'lock-held', path } : unusable(path, asked);
+  return answer === busyAnswer
+    ? { kind: 'lock-held', path }
+    : unreadable(path, faultOf(path, asked));
 };
 
 export const lookAtServiceLock = async (input: {
@@ -211,11 +218,15 @@ export const lookAtServiceLock = async (input: {
   readonly stateDirectory: string;
 }): Promise<DaemonLockLook> => {
   const { launch, stateDirectory } = input;
-  if (!directoryPresent(stateDirectory)) return { kind: 'free' };
   const path = daemonLockPath(stateDirectory);
+  const directory = entryAt(stateDirectory);
+  if (directory === undefined) return { kind: 'free' };
+  if (!directory.isDirectory()) return unreadable(path, 'not-a-directory');
   const asked = await askHelper(launch, 'look', stateDirectory);
   const { helper, answer } = asked;
   await endHelper(helper);
   if (answer === freeAnswer) return { kind: 'free' };
-  return answer === busyAnswer ? { kind: 'lock-held', path } : unusable(path, asked);
+  return answer === busyAnswer
+    ? { kind: 'lock-held', path }
+    : unreadable(path, faultOf(path, asked));
 };

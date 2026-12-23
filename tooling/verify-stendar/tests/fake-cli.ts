@@ -48,6 +48,7 @@ const launch = (directory: string): number => {
     startTimeTicks,
     startedAt: new Date().toISOString(),
     end: { kind: 'started' },
+    lockFile: '1:1',
   };
   writeFileSync(daemonRunRecordPath(directory), `${JSON.stringify(record)}\n`, { mode: 0o600 });
   process.stdout.write(`fake ${launcher.slice(0, 2).join(' ')} started ${child.pid}\n`);

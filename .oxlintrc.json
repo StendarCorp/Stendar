@@ -948,10 +948,6 @@
                 "reason": "stops setup at once when it reaches the step after a consent, so the test sees the state at that step and nothing after it"
               },
               {
-                "path": "interfaces/cli/tests/curated-daemon.test.ts",
-                "reason": "writes stand-in daemon programs that exit after SIGTERM or a failed start, as the daemon does"
-              },
-              {
                 "path": "tests/fixtures/stderr-that-fills.ts",
                 "reason": "stands in for a server that waits for a full stderr, which never reaches its next answer"
               },

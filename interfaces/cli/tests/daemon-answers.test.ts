@@ -21,13 +21,7 @@ import cliPackage from '../package.json' with { type: 'json' };
 import { prepareDaemonAdmission } from '../src/integration/daemon-launch.js';
 import { defaultHostFacts } from '../src/integration/host-platform.js';
 import { runIntegrationArgv, type SecretInputStream } from '../src/integration/index.js';
-import { requireLane } from '../../../tests/applicability.js';
-import {
-  elevation,
-  giveToAnotherAccount,
-  requireFuser,
-  writeRunRecord,
-} from './daemon-fixtures.js';
+import { giveToAnotherAccount, requireFuser, writeRunRecord } from './daemon-fixtures.js';
 import { holdDaemonLock } from './daemon-lock-holder.js';
 import { refusedWithoutAPrompt } from './settled-refusals.js';
 import { releaseSourceAt, unpackedReleaseTree } from './unpacked-release.js';

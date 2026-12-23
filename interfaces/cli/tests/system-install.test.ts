@@ -9,6 +9,7 @@ import {
   readFileSync,
   readlinkSync,
   rmSync,
+  renameSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
@@ -1166,6 +1167,41 @@ describe('sudo stendar daemon start on the system service', () => {
     );
   });
 
+  it.each([
+    [
+      'a link to the real one',
+      (state: string) => {
+        renameSync(state, `${state}-moved`);
+        symlinkSync(`${state}-moved`, state);
+      },
+    ],
+    [
+      'a file',
+      (state: string) => {
+        rmSync(state, { recursive: true });
+        writeFileSync(state, '');
+      },
+    ],
+  ])(
+    'names the state directory in each answer, and starts nothing, when %s is at its path',
+    async (_label, change) => {
+      const system = installedSystem();
+      const { stateDirectory } = system.paths;
+      change(stateDirectory);
+      const step = `ut the real directory at ${stateDirectory}, with no link in its place`;
+
+      const status = await run(['daemon', 'status'], { system });
+      const stopped = await run(['daemon', 'stop'], { system });
+      const started = await run(['daemon', 'start'], { system });
+
+      expect([status.code, stopped.code, started.code]).toEqual([3, 3, 2]);
+      expect(status.stderr).toContain(step);
+      expect(stopped.stderr).toContain(step);
+      expect(started.stderr).toContain(step);
+      expect(system.calls.some((call) => call.startsWith('systemctl start'))).toBe(false);
+    },
+  );
+
   it('refuses an unlock passphrase descriptor and starts nothing', async () => {
     const system = installedSystem();
 
@@ -1542,7 +1578,7 @@ describe('sudo stendar daemon unlock', () => {
         {
           line: 'systemctl reset-failed stendar.service',
           lock: 'held',
-          credential: fixturePassphrase,
+          credential: undefined,
         },
         { line: 'systemctl start stendar.service', lock: 'free', credential: fixturePassphrase },
       ]);
@@ -1616,7 +1652,7 @@ describe('sudo stendar daemon unlock', () => {
     expect(`${JSON.stringify(outcome.result)}${outcome.stderr}`).not.toContain(wrong);
     expect(system.steps).toEqual([
       { line: 'systemctl stop stendar.service', lock: 'held', credential: undefined },
-      { line: 'systemctl reset-failed stendar.service', lock: 'held', credential: wrong },
+      { line: 'systemctl reset-failed stendar.service', lock: 'held', credential: undefined },
       { line: 'systemctl start stendar.service', lock: 'free', credential: wrong },
       { line: 'systemctl stop stendar.service', lock: 'free', credential: undefined },
       { line: 'systemctl reset-failed stendar.service', lock: 'held', credential: undefined },
@@ -2053,7 +2089,7 @@ describe('sudo stendar setup --system once the setup ceremony finishes', () => {
       {
         line: 'systemctl reset-failed stendar.service',
         lock: 'held',
-        credential: fixturePassphrase,
+        credential: undefined,
       },
       { line: 'systemctl start stendar.service', lock: 'free', credential: fixturePassphrase },
     ]);

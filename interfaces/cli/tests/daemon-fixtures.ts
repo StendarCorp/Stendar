@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { chmodSync, mkdirSync, writeFileSync } from 'node:fs';
+import { chmodSync, lstatSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 export { recordCustody } from '../../../tests/custody-record.js';
@@ -13,6 +13,7 @@ interface RecordedRun {
   readonly startTimeTicks: string;
   readonly startedAt: string;
   readonly end: DaemonRunEnd;
+  readonly lockFile?: string;
 }
 
 const writePrivateJson = (directory: string, name: string, value: unknown): string => {
@@ -24,10 +25,22 @@ const writePrivateJson = (directory: string, name: string, value: unknown): stri
   return text;
 };
 
+const lockFileIn = (stateDirectory: string): string => {
+  const file = lstatSync(join(stateDirectory, 'occupancy.sqlite'), { throwIfNoEntry: false });
+  return file === undefined ? '1:1' : `${String(file.dev)}:${String(file.ino)}`;
+};
+
 export const writeRunRecord = (
   stateDirectory: string,
   record: RecordedRun | Omit<RecordedRun, 'pid' | 'startTimeTicks'>,
-): string => writePrivateJson(stateDirectory, 'daemon-process.json', record);
+): string =>
+  writePrivateJson(
+    stateDirectory,
+    'daemon-process.json',
+    record.version === 'daemon-process.v2'
+      ? { lockFile: lockFileIn(stateDirectory), ...record }
+      : record,
+  );
 
 export const lockHelper: HelperLaunch = () => ({
   command: process.execPath,

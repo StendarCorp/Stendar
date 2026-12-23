@@ -1,3 +1,4 @@
+import { dirname } from 'node:path';
 import { posixWord } from '@stendar/control/contracts/shell-words';
 import { SYSTEM_INSTALLATION } from '@stendar/control/lifecycle';
 import {
@@ -32,7 +33,7 @@ const endOrRemove =
   'If it shows a stendar daemon, end it. If it shows no process, remove that file';
 
 const retryAtDirectory = (path: string): string =>
-  `Check that the owner of ${posixWord(path.slice(0, path.lastIndexOf('/')))} can write there and that the disk has space`;
+  `Check that the owner of ${posixWord(dirname(path))} can write there and that the disk has space`;
 
 const completeProgramFiles =
   'Leave that file in place. Check that the Stendar program files are complete, or unpack the release again';
@@ -40,11 +41,16 @@ const completeProgramFiles =
 const holderOf = (path: string, platform: NodeJS.Platform, as: '' | 'sudo ' = ''): string =>
   `\`${as}${platform === 'darwin' ? 'lsof' : 'fuser'} ${posixWord(path)}\``;
 
+const realDirectoryAt = (path: string): string =>
+  `Put the real directory at ${posixWord(dirname(path))}, with no link in its place`;
+
 const unreadableLockStep = (
   { path, fault }: Extract<LockInTheWay, { readonly kind: 'lock-unreadable' }>,
   platform: NodeJS.Platform,
 ): string => {
   switch (fault) {
+    case 'not-a-directory':
+      return realDirectoryAt(path);
     case 'not-a-file':
       return removeForeignLock(path);
     case 'wrong-account':
@@ -79,6 +85,8 @@ const serviceLockStep = (lock: LockInTheWay): string => {
     return `Find that process with ${holder}. If no other stendar command runs, end it`;
   }
   switch (lock.fault) {
+    case 'not-a-directory':
+      return realDirectoryAt(lock.path);
     case 'not-a-file':
       return removeForeignLock(lock.path);
     case 'not-asked':

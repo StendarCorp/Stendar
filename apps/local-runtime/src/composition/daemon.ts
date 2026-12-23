@@ -2241,8 +2241,8 @@ const heldDaemon = (
     );
   });
 
-const recordRun = (occupancy: StateDirectoryOccupancy): Effect.Effect<void> =>
-  Effect.try({ try: () => recordOwnDaemonRun(occupancy), catch: (cause) => cause }).pipe(
+const recordRun = (occupancy: StateDirectoryOccupancy, startedAt: Date): Effect.Effect<void> =>
+  Effect.try({ try: () => recordOwnDaemonRun(occupancy, startedAt), catch: (cause) => cause }).pipe(
     Effect.catch((cause) =>
       Effect.logWarning('the daemon run record was not written').pipe(
         annotateLog({ error: logErrorTag(cause) }),
@@ -2255,8 +2255,16 @@ export const productionDaemon = (
 ): Effect.Effect<void, unknown, Scope> =>
   Effect.gen(function* () {
     const lost = yield* Deferred.make<never, OccupancyLost>();
+    const startedAt = new Date();
     const whenOccupied = (occupancy: StateDirectoryOccupancy) =>
-      recordRun(occupancy).pipe(
+      recordRun(occupancy, startedAt).pipe(
+        Effect.andThen(
+          occupancy.retaken.pipe(
+            Effect.andThen(recordRun(occupancy, startedAt)),
+            Effect.forever,
+            Effect.forkScoped,
+          ),
+        ),
         Effect.andThen(
           occupancy.lost.pipe(
             Effect.tapError((cause) => Effect.sync(() => input.whenOccupancyLost?.(cause))),

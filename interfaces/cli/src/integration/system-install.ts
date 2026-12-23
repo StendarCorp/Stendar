@@ -1034,8 +1034,8 @@ const startSystemService = async (input: {
   try {
     giveServiceItsFiles(held, host, accounts);
     ensureServiceLog(held, host, accounts);
-    if (passphrase !== undefined) writeUnlockCredential(held, host, passphrase);
     await host.run('systemctl', ['reset-failed', SYSTEM_INSTALLATION.unitName]);
+    if (passphrase !== undefined) writeUnlockCredential(held, host, passphrase);
     await held.handOver();
     await host.run('systemctl', ['start', SYSTEM_INSTALLATION.unitName]);
     const waited = await Effect.runPromise(

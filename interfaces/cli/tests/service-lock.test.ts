@@ -215,6 +215,45 @@ describe('the lock of the system service', () => {
   });
 
   it.each([
+    [
+      'a link to the real one',
+      (state: string) => {
+        renameSync(state, `${state}-moved`);
+        symlinkSync(`${state}-moved`, state);
+      },
+    ],
+    [
+      'a file',
+      (state: string) => {
+        rmSync(state, { recursive: true });
+        writeFileSync(state, '');
+      },
+    ],
+  ])(
+    'cannot be told when its directory is %s, and the step names the directory',
+    async (_label, change) => {
+      const { place, lock } = placeOfService();
+      change(place.stateDirectory);
+      const unreadable = {
+        kind: 'lock-unreadable' as const,
+        path: lock,
+        detail: 'its directory is a link or no directory at all',
+        fault: 'not-a-directory' as const,
+      };
+
+      expect(await whileHeld(place, () => 'done')).toEqual({
+        kind: 'occupied',
+        occupied: unreadable,
+      });
+      expect(await lookForDaemonBesideService({ place, helper: lockHelper })).toEqual(unreadable);
+      expect(explainOccupied({ kind: 'service-lock', lock: unreadable }, 'linux').step).toBe(
+        `Put the real directory at ${place.stateDirectory}, with no link in its place`,
+      );
+      expect(childrenOfThisProcess()).toEqual([]);
+    },
+  );
+
+  it.each([
     ['says nothing and ends', saying('', 'undefined')],
     ['names another file', saying('held 1:1\n')],
     ['says more than its answer', saying('busy\nheld 1:1\n')],
@@ -254,7 +293,9 @@ describe('the lock of the system service', () => {
     const { place, lock } = placeOfService();
     const occupied = { kind: 'lock-unreadable' as const, path: lock, fault: 'unanswered' as const };
 
-    const outcome = await whileHeld(place, () => 'done', { helper: saying('', 'process.exit(1)') });
+    const outcome = await whileHeld(place, () => 'done', {
+      helper: saying('', 'process.exitCode = 1'),
+    });
 
     expect(outcome).toMatchObject({ kind: 'occupied', occupied });
     expect(

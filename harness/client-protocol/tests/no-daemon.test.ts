@@ -61,6 +61,11 @@ const temporaryDirectory = (): string => {
 const lockFile = (installation: UserInstallation): string =>
   path.join(installation.stateDirectory, 'occupancy.sqlite');
 
+const lockFileText = (installation: UserInstallation): string => {
+  const { dev, ino } = statSync(lockFile(installation));
+  return `${String(dev)}:${String(ino)}`;
+};
+
 const runRecord = (installation: UserInstallation): string =>
   path.join(installation.stateDirectory, 'daemon-process.json');
 
@@ -101,13 +106,14 @@ const otherProcess = async (program: string, argument: string): Promise<ChildPro
 const locking = `const database = new (require('node:sqlite').DatabaseSync)(process.argv[1]);
 database.exec('BEGIN EXCLUSIVE')`;
 
-const recordOf = (child: ChildProcess, version = 'daemon-process.v2') => ({
-  version,
+const recordOf = (child: ChildProcess, installation: UserInstallation) => ({
+  version: 'daemon-process.v2',
   boot: readHostBootIdentity(),
   pid: child.pid,
   startTimeTicks: child.pid === undefined ? '0' : readProcessStartTime(child.pid),
   startedAt: '2026-10-26T12:00:00.000Z',
   end: { kind: 'started' },
+  lockFile: lockFileText(installation),
 });
 
 const writeRecord = (installation: UserInstallation, record: unknown): void => {
@@ -126,6 +132,7 @@ const recordedRun = {
   startTimeTicks: '100',
   startedAt: '2026-10-26T12:00:00.000Z',
   end: { kind: 'started' },
+  lockFile: '1:1',
 } as const;
 
 describe('work that needs an installation without a daemon', () => {
@@ -316,9 +323,12 @@ describe('the daemon that an installation names', () => {
       condition: process.platform === 'linux',
       reason: 'the start time of a process comes from /proc',
     });
-    const installation = installationIn(temporaryDirectory(), 'one');
+    const parent = temporaryDirectory();
+    const installation = installationIn(parent, 'one');
+    const other = installationIn(parent, 'other');
+    writeFileSync(lockFile(installation), '', { mode: 0o600 });
     const bystander = await otherProcess('undefined', '');
-    writeRecord(installation, recordOf(bystander));
+    writeRecord(installation, recordOf(bystander, installation));
     const signal = vi.fn();
     const question = { signal };
 
@@ -328,10 +338,13 @@ describe('the daemon that an installation names', () => {
     });
 
     const daemon = await otherProcess(locking, lockFile(installation));
+    const otherDaemon = await otherProcess(locking, lockFile(other));
+    const named = recordOf(daemon, installation);
     for (const record of [
-      recordOf(daemon, 'daemon-process.v1'),
-      { ...recordOf(daemon), startTimeTicks: '1' },
-      { ...recordOf(daemon), boot: { kind: 'known', id: '3aefaee4-d987-42b5-9c93-5f2f9627b829' } },
+      { ...named, version: 'daemon-process.v1', lockFile: undefined },
+      { ...named, startTimeTicks: '1' },
+      { ...named, boot: { kind: 'known', id: '3aefaee4-d987-42b5-9c93-5f2f9627b829' } },
+      recordOf(otherDaemon, other),
     ]) {
       writeRecord(installation, record);
       expect(await whileHeld(installation, () => undefined, question)).toEqual({
@@ -340,13 +353,13 @@ describe('the daemon that an installation names', () => {
       });
     }
 
-    writeRecord(installation, recordOf(daemon));
+    writeRecord(installation, named);
     const found = await whileHeld(installation, () => undefined, question);
     if (found.kind !== 'occupied' || found.occupied.kind !== 'runs') throw new Error('not named');
     expect(signal).not.toHaveBeenCalled();
     found.occupied.stop();
     expect(signal).toHaveBeenCalledExactlyOnceWith(
-      { pid: daemon.pid, startTime: recordOf(daemon).startTimeTicks },
+      { pid: daemon.pid, startTime: named.startTimeTicks },
       'SIGTERM',
     );
   });

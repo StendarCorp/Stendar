@@ -193,6 +193,7 @@ const createOwnerFileIfAbsent = (filePath: string): void => {
 
 export interface ExclusiveSqliteOccupancy {
   readonly database: SqliteConnection;
+  readonly file: fs.BigIntStats;
   readonly isAtPath: () => boolean;
 }
 
@@ -259,7 +260,7 @@ export const openExclusiveSqliteOccupancy = (input: OccupancyFile): ExclusiveSql
       opened = ownStateFileAt(databasePath);
       restrict();
       const database = lockOccupancyFile(input, restrict);
-      if (opened !== undefined && isAtPath()) return { database, isAtPath };
+      if (opened !== undefined && isAtPath()) return { database, file: opened, isAtPath };
       database.close();
     } catch (cause) {
       if (isAtPath()) throw cause;

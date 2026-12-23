@@ -41,6 +41,7 @@ if (input.takesLock) {
 }
 if (input.recordsItself) {
   const stat = fs.readFileSync('/proc/self/stat', 'utf8');
+  const file = fs.lstatSync(lock, { throwIfNoEntry: false });
   fs.writeFileSync(
     path.join(input.stateDirectory, 'daemon-process.json'),
     JSON.stringify({
@@ -50,6 +51,7 @@ if (input.recordsItself) {
       startTimeTicks: stat.slice(stat.lastIndexOf(')') + 2).split(' ')[19],
       startedAt: new Date().toISOString(),
       end: { kind: 'started' },
+      lockFile: file === undefined ? '1:1' : file.dev + ':' + file.ino,
     }) + '\\n',
     { mode: 0o600 },
   );

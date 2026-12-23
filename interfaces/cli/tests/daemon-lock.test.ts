@@ -524,6 +524,31 @@ describe('the lock of a running daemon', { timeout: 120_000 }, () => {
     });
   });
 
+  it('names nobody by the run record of another installation, so stop ends neither daemon', async () => {
+    const installed = installation();
+    const other = installation();
+    const pid = await startLocked(installed);
+    const otherPid = await startLocked(other);
+    const own = readFileSync(installed.recordPath);
+    copyFileSync(other.recordPath, installed.recordPath);
+
+    expect((await run(['daemon', 'status'], installed)).result).toMatchObject({
+      runState: 'unknown',
+    });
+    expect(await run(['daemon', 'stop'], installed)).toMatchObject({
+      code: 3,
+      result: { code: 'daemon_unconfirmed' },
+    });
+    expect([pid, otherPid].map((daemon) => processRunning(daemon))).toEqual([true, true]);
+
+    writeFileSync(installed.recordPath, own);
+    expect(await run(['daemon', 'stop'], installed)).toMatchObject({
+      code: 0,
+      result: { kind: 'stopped', pid },
+    });
+    expect(processRunning(otherPid)).toBe(true);
+  });
+
   it('survives every other read of the state directory, because the daemon opens the file once', async () => {
     const installed = installation();
     const pid = await startUnlocked(installed);

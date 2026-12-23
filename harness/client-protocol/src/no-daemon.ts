@@ -10,6 +10,7 @@ import {
   type InstallationInTheWay,
 } from './daemon-answers.js';
 import {
+  lockFileOf,
   takeDaemonLock,
   type DaemonLockAttempt,
   type DaemonLockHold,
@@ -20,7 +21,7 @@ import {
   confirmedDaemonProcess,
   readDaemonRunRecord,
   type DaemonRunHost,
-  type LaunchedDaemonRunRecord,
+  type OwnDaemonRunRecord,
 } from './installation.js';
 import { observeListenerAt, type ListenerObservation } from './listener.js';
 import { lookAtServiceLock, takeServiceLock, type HelperLaunch } from './service-lock.js';
@@ -62,10 +63,10 @@ export type SignalDaemon = (
 
 class RunningDaemon {
   readonly kind = 'runs';
-  readonly run: LaunchedDaemonRunRecord;
+  readonly run: OwnDaemonRunRecord;
   readonly #signal: SignalDaemon;
 
-  constructor(run: LaunchedDaemonRunRecord, signal: SignalDaemon) {
+  constructor(run: OwnDaemonRunRecord, signal: SignalDaemon) {
     this.run = run;
     this.#signal = signal;
   }
@@ -188,7 +189,11 @@ export class NoDaemon {
         });
       }
       if (attempt.kind === 'lock-unreadable') return attempt;
-      const run = confirmedDaemonProcess(readDaemonRunRecord(stateDirectory), host);
+      const run = confirmedDaemonProcess({
+        lockFile: lockFileOf(stateDirectory),
+        stored: readDaemonRunRecord(stateDirectory),
+        host,
+      });
       if (run !== undefined) return new RunningDaemon(run, question.signal ?? signalProcess);
       if (takes === takesFromUnnamedHolder) return attempt;
       await delay(takeAgainMilliseconds);

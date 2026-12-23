@@ -1,5 +1,13 @@
 import { randomBytes } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  lstatSync,
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -281,7 +289,11 @@ const hostFacts = (overrides: Partial<NonNullable<MCPServerConfig['host']>> = {}
   ...overrides,
 });
 
-const runRecordText = (input: { readonly boot?: string; readonly end: unknown }): string =>
+const runRecordText = (input: {
+  readonly boot?: string;
+  readonly end: unknown;
+  readonly lockFile?: string;
+}): string =>
   `${JSON.stringify({
     version: 'daemon-process.v2',
     boot: { kind: 'known', id: input.boot ?? CURRENT_BOOT },
@@ -289,6 +301,7 @@ const runRecordText = (input: { readonly boot?: string; readonly end: unknown })
     startTimeTicks: RECORDED_START_TICKS,
     startedAt: '2026-10-26T12:00:00.000Z',
     end: input.end,
+    lockFile: input.lockFile ?? '1:1',
   })}\n`;
 
 const writeRunRecordText = (stateDirectory: string, text: string) => {
@@ -300,10 +313,19 @@ const writeRunRecord = (
   stateDirectory: string,
   input: { readonly boot?: string; readonly end: unknown },
 ) => {
-  writeRunRecordText(stateDirectory, runRecordText(input));
+  const lock = lstatSync(join(stateDirectory, 'occupancy.sqlite'), { throwIfNoEntry: false });
+  writeRunRecordText(
+    stateDirectory,
+    runRecordText(
+      lock === undefined
+        ? input
+        : { ...input, lockFile: `${String(lock.dev)}:${String(lock.ino)}` },
+    ),
+  );
 };
 
 const holdDaemonLock = (stateDirectory: string): void => {
+  mkdirSync(stateDirectory, { recursive: true, mode: 0o700 });
   const holder = new DatabaseSync(join(stateDirectory, 'occupancy.sqlite'));
   holder.exec('BEGIN EXCLUSIVE');
   onTestFinished(() => {
@@ -2391,8 +2413,8 @@ describe('stendar_capabilities on a locked user installation', () => {
           })}\n`,
         );
       }
-      writeRunRecord(ready.world.state, { end: { kind: 'started' } });
       holdDaemonLock(ready.world.state);
+      writeRunRecord(ready.world.state, { end: { kind: 'started' } });
       mkdirSync(join(ready.world.state, 'ipc'), { mode: 0o700 });
       writeFileSync(join(ready.world.state, 'ipc', 'runtime-locked'), '{}\n', { mode: 0o600 });
       const { client } = await connect(ready.config);
@@ -2464,8 +2486,8 @@ describe('stendar_capabilities runtime_unreachable run state', () => {
       runState: 'not_responding',
       step: DOCTOR,
       arrange: (state: string) => {
-        writeRunRecord(state, { end: { kind: 'started' } });
         holdDaemonLock(state);
+        writeRunRecord(state, { end: { kind: 'started' } });
       },
       host: {
         processStartTime: (pid: number) =>

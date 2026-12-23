@@ -1,6 +1,11 @@
 import { lstatSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
-import { HeldDaemonLock, lookAtDaemonLock, type FileIdentity } from './daemon-lock.js';
+import {
+  fileIdentityText,
+  HeldDaemonLock,
+  lookAtDaemonLock,
+  type FileIdentity,
+} from './daemon-lock.js';
 
 const takeAttempts = 5;
 const takeAgainMilliseconds = 50;
@@ -11,8 +16,7 @@ export const freeAnswer = 'free\n';
 
 export type HelperRequest = 'hold' | 'look';
 
-export const heldAnswer = ({ dev, ino }: FileIdentity): string =>
-  `held ${String(dev)}:${String(ino)}\n`;
+export const heldAnswer = (file: FileIdentity): string => `held ${fileIdentityText(file)}\n`;
 
 const becomeOwnerOf = (stateDirectory: string): void => {
   const { getuid, geteuid, getgid, getegid, getgroups, setgroups, setgid, setuid } = process;

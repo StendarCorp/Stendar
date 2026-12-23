@@ -21,7 +21,13 @@ const absentCodes: ReadonlySet<unknown> = new Set(['ENOENT', 'ENOTDIR']);
 export const daemonLockPath = (stateDirectory: string): string =>
   join(stateDirectory, daemonLockFile);
 
-export type LockFault = StateFileFault | 'wrong-account' | 'unusable' | 'not-asked' | 'unanswered';
+export type LockFault =
+  | StateFileFault
+  | 'not-a-directory'
+  | 'wrong-account'
+  | 'unusable'
+  | 'not-asked'
+  | 'unanswered';
 
 export type LockInTheWay =
   | { readonly kind: 'lock-held'; readonly path: string }
@@ -45,6 +51,9 @@ export type DaemonLockAttempt =
   | LockInTheWay;
 
 export type FileIdentity = Pick<BigIntStats, 'dev' | 'ino'>;
+
+export const fileIdentityText = ({ dev, ino }: FileIdentity): string =>
+  `${String(dev)}:${String(ino)}`;
 
 const sqliteCode = (cause: unknown): number | undefined =>
   cause instanceof Error && 'errcode' in cause && typeof cause.errcode === 'number'
@@ -78,22 +87,26 @@ const refusedBy = (path: string, cause: unknown): LockInTheWay => {
     : unreadableBy(path, cause);
 };
 
-export const directoryPresent = (directory: string): boolean => {
+export const unlessAbsent = <Found>(look: () => Found): Found | undefined => {
   try {
-    statSync(directory);
-    return true;
+    return look();
   } catch (cause) {
-    if (cause instanceof Error && 'code' in cause && absentCodes.has(cause.code)) return false;
+    if (cause instanceof Error && 'code' in cause && absentCodes.has(cause.code)) return undefined;
     throw cause;
   }
 };
 
-const fileAt = (path: string): BigIntStats | undefined => {
+const directoryPresent = (directory: string): boolean =>
+  unlessAbsent(() => statSync(directory)) !== undefined;
+
+const fileAt = (path: string): BigIntStats | undefined => unlessAbsent(() => ownStateFileAt(path));
+
+export const lockFileOf = (stateDirectory: string): string | undefined => {
   try {
-    return ownStateFileAt(path);
-  } catch (cause) {
-    if (cause instanceof Error && 'code' in cause && absentCodes.has(cause.code)) return undefined;
-    throw cause;
+    const file = fileAt(daemonLockPath(stateDirectory));
+    return file === undefined ? undefined : fileIdentityText(file);
+  } catch {
+    return undefined;
   }
 };
 

@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { Deferred, Effect, Schedule } from 'effect';
+import { Deferred, Effect, Queue, Schedule } from 'effect';
 import type { Scope } from 'effect/Scope';
 import {
   daemonLockFile,
@@ -24,6 +24,8 @@ export interface StateDirectoryOccupancy {
   readonly databasePath: string;
   readonly lost: Effect.Effect<never, OccupancyLost>;
   readonly isHeld: () => boolean;
+  readonly file: () => fs.BigIntStats;
+  readonly retaken: Effect.Effect<void>;
   readonly [heldLock]: true;
 }
 
@@ -71,9 +73,9 @@ const staysUntilSeenElsewhere = ({ isAtPath }: ExclusiveSqliteOccupancy): boolea
   }
 };
 
-const holdFileAtPath = (held: HeldOccupancy): void => {
+const holdFileAtPath = (held: HeldOccupancy): 'kept' | 'retaken' => {
   const { databasePath, directory, occupancy } = held;
-  if (staysUntilSeenElsewhere(occupancy)) return;
+  if (staysUntilSeenElsewhere(occupancy)) return 'kept';
   requireSameDirectory(databasePath, directory);
   const retaken = openOccupancy(databasePath, 0);
   try {
@@ -84,17 +86,20 @@ const holdFileAtPath = (held: HeldOccupancy): void => {
   }
   held.occupancy = retaken;
   occupancy.database.close();
+  return 'retaken';
 };
 
 const loseWithPath = (
   stateDirectory: string,
   held: HeldOccupancy,
+  retakes: Queue.Queue<'retaken'>,
 ): Effect.Effect<never, OccupancyLost> =>
   Effect.try({
     try: () => holdFileAtPath(held),
     catch: (cause) => new OccupancyLost({ stateDirectory, cause }),
   }).pipe(
     Effect.retry({ schedule: Schedule.spaced(retakeInterval), times: retakeRetries }),
+    Effect.tap((found) => (found === 'retaken' ? Queue.offer(retakes, found) : Effect.void)),
     Effect.andThen(Effect.sleep(pathCheckInterval)),
     Effect.forever,
   );
@@ -122,7 +127,8 @@ export const acquireSqliteStateDirectoryOccupancy = (
         }),
     );
     const lost = yield* Deferred.make<never, OccupancyLost>();
-    yield* loseWithPath(stateDirectory, held).pipe(
+    const retakes = yield* Queue.sliding<'retaken'>(1);
+    yield* loseWithPath(stateDirectory, held, retakes).pipe(
       Effect.catch((cause) => Deferred.fail(lost, cause)),
       Effect.forkScoped,
     );
@@ -131,6 +137,8 @@ export const acquireSqliteStateDirectoryOccupancy = (
       databasePath: held.databasePath,
       lost: Deferred.await(lost),
       isHeld: () => held.occupancy.isAtPath(),
+      file: () => held.occupancy.file,
+      retaken: Effect.asVoid(Queue.take(retakes)),
       [heldLock]: true as const,
     };
   });
