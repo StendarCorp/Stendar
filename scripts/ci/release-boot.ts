@@ -3,6 +3,7 @@ import { randomBytes } from 'node:crypto';
 import {
   accessSync,
   constants,
+  mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
@@ -361,6 +362,17 @@ export async function bootReleaseTarball({
       throw new Error(
         `stendar daemon stop did not stop daemon ${String(daemon.pid)}\n${stopped.stdout}`,
       );
+    }
+
+    const lockDirectory = join(home, 'service-lock');
+    mkdirSync(lockDirectory, { mode: 0o700 });
+    const held = await launch({
+      command: stendar,
+      args: [internalRoleArguments['lock-holder'], 'hold', lockDirectory],
+    });
+    requireSuccess('the release lock holder', held);
+    if (!/^held \d+:\d+\n$/u.test(held.stdout) || readdirSync(lockDirectory).length > 0) {
+      throw new Error('the release lock holder did not take and release the daemon lock');
     }
 
     const leaked = outputs.some((text) => text.includes(login) || text.includes(unlock));
