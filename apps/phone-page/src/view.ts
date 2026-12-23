@@ -512,7 +512,7 @@ const decisionFailure: Readonly<Record<DecisionFailure, string>> = {
     'The phone confirmed without checking that it is you. Turn on Face ID, Touch ID, a fingerprint or a screen lock, then try again.',
   'passkey-missing': 'This phone has no passkey registered with Stendar.',
   'not-allowed-here':
-    'This phone may not decide this proposal. Its decision settings, the amount or an emergency stop rule it out.',
+    'This phone may not decide this proposal. Its decision settings or the amount rule it out, or an emergency stop holds it. An action that a stop holds never starts, so propose it again if you still want it.',
   stale: 'This proposal moved on. Open it again to see where it stands.',
   'challenge-rejected': 'This confirmation ran out, or it was already used. Decide again.',
   'assertion-rejected': 'Stendar did not accept the confirmation from this phone.',

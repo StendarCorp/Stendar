@@ -27,12 +27,12 @@ const cancelledBy = ({ cancelledActionCount, replayed }: StoppedAnswer): string 
 };
 
 export const stoppedText = (stop: StoppedAnswer): string =>
-  `Stendar recorded the stop of ${covered(stop.scopeKey)}. Nothing it covers can start until someone lifts it, and an action accepted before it never starts, even after that. ${cancelledBy(stop)}`;
+  `Stendar recorded the stop of ${covered(stop.scopeKey)}. Nothing it covers can start until someone lifts it, and what already waited there never starts, even after that. ${cancelledBy(stop)}`;
 
 export const newStopNeededText = ({ scopeKey, reason }: NewStopNeededAnswer): string => {
   switch (reason) {
     case 'lifted':
-      return `Someone lifted the stop of ${covered(scopeKey)} that this request recorded, so new actions can start there. An action accepted before that stop never starts.`;
+      return `Someone lifted the stop of ${covered(scopeKey)} that this request recorded.`;
     case 'unreadable':
       return `Stendar cannot read whether ${covered(scopeKey)} is stopped, so nothing starts there. This request recorded no new stop.`;
     case 'unconfirmed':
@@ -42,3 +42,6 @@ export const newStopNeededText = ({ scopeKey, reason }: NewStopNeededAnswer): st
 
 export const REUSED_STOP_KEY_TEXT =
   'The key of this request already belongs to a stop of another scope. Nothing new was stopped.';
+
+export const HELD_ACTION_TEXT =
+  'An emergency stop holds this action, so it never starts, even after someone lifts the stop. Propose it again after that if you still want it.';

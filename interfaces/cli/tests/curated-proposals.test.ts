@@ -268,6 +268,7 @@ const run = async (
 const decisionWorld = (
   pages: Readonly<Record<string, unknown>> | ((cursor: string, listCall: number) => unknown),
   beginResult: unknown = begun,
+  approved: unknown = decided('approved_once'),
 ) => {
   let listCalls = 0;
   const calls: { readonly operationId: string; readonly input: unknown }[] = [];
@@ -279,7 +280,7 @@ const decisionWorld = (
       return typeof pages === 'function' ? pages(cursor, listCalls) : pages[cursor];
     }
     if (operationId === 'authority.proposal-decision.begin') return beginResult;
-    if (operationId === 'authority.proposal-decision.approve') return decided('approved_once');
+    if (operationId === 'authority.proposal-decision.approve') return approved;
     if (operationId === 'authority.proposal-decision.decline') {
       return decided((input as { readonly outcome: string }).outcome);
     }
@@ -298,6 +299,9 @@ const decisionCall = (world: ReturnType<typeof decisionWorld>) =>
   );
 
 const decideInput = (world: ReturnType<typeof decisionWorld>) => decisionCall(world)?.input;
+
+const heldAction =
+  'An emergency stop holds this action, so it never starts, even after someone lifts the stop. Propose it again after that if you still want it.';
 
 const reviewIds = [
   `act_${'1'.repeat(32)}`,
@@ -745,6 +749,23 @@ describe('curated proposals commands', () => {
       expect(world.calls).toHaveLength(1);
       expect(world.proofs).toEqual([]);
     }
+  });
+
+  it('decide says why an emergency stop refused an approval, and that the action must be proposed again', async () => {
+    const held = {
+      kind: 'emergency_stop',
+      restrictionId: `emr_${'5'.repeat(32)}`,
+      scopeKey: 'global',
+    };
+    const world = decisionWorld({ first: listed([actionId], null) }, begun, held);
+
+    const result = await run(['proposals', 'decide', actionId, '--approve'], world.client, {
+      answer: 'yes',
+    });
+
+    expect(result.exitCode).toBe(2);
+    expect(JSON.parse(result.stdout)).toEqual(failureEnvelope(held));
+    expect(result.stderr.endsWith(`${heldAction}\n`)).toBe(true);
   });
 
   it('decide prints a stale begin result and exits two without signing or deciding', async () => {
@@ -1303,6 +1324,12 @@ describe('curated proposals commands', () => {
       { kind: 'challenge_expired' },
       'expired',
     ],
+    [
+      'an emergency stop holds it',
+      'approve',
+      { kind: 'emergency_stop', restrictionId: `emr_${'5'.repeat(32)}`, scopeKey: 'global' },
+      'emergency_stop',
+    ],
   ] as const)(
     'review skips a proposal when %s, says so, and still decides the next one',
     async (_case, step, answer, reason) => {
@@ -1312,9 +1339,11 @@ describe('curated proposals commands', () => {
 
       expect(result.exitCode).toBe(0);
       expect(result.stderr).toContain(
-        reason === 'changed'
-          ? `Skipped ${reviewIds[1]}: it changed or ended after its terms were shown. Nothing was decided.\n`
-          : `Skipped ${reviewIds[1]}: its decision challenge expired before the decision arrived. Nothing was decided.\n`,
+        {
+          changed: `Skipped ${reviewIds[1]}: it changed or ended after its terms were shown. Nothing was decided.\n`,
+          expired: `Skipped ${reviewIds[1]}: its decision challenge expired before the decision arrived. Nothing was decided.\n`,
+          emergency_stop: `${reviewIds[1]} was not approved. ${heldAction}\n`,
+        }[reason],
       );
       expect(JSON.parse(result.stdout)).toMatchObject({
         decided: [

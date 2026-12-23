@@ -297,7 +297,7 @@ describe('doctor.read emergency stop and restart hold parts on the composed daem
     );
   }, 180_000);
 
-  it('reports a stop it cannot read as stop_unreadable with the step that records it again, and one whose scope it cannot read as stop_scope_unreadable', async () => {
+  it('reports a stop it cannot read, or whose record it cannot read, as stop_unreadable with the step that records it again, and one whose scope it cannot read as stop_scope_unreadable', async () => {
     const layout = temporaryLayout();
     const daemon = await startInProcessDaemon({ layout });
     const human = await authenticateHuman(daemon, 'global');
@@ -310,6 +310,21 @@ describe('doctor.read emergency stop and restart hold parts on the composed daem
       );
     const stops = async (label: string) =>
       ofKind(await humanDoctor(daemon, human, label), 'emergency_stop');
+
+    alterDatabase(
+      layout,
+      "DROP TRIGGER stendar_authority_emergency_restrictions_kept_update; PRAGMA ignore_check_constraints = ON; UPDATE stendar_authority_emergency_restrictions SET recorded_at = 'yesterday'",
+    );
+    expect(await stops('record-lost')).toEqual([
+      {
+        kind: 'emergency_stop',
+        subjectId: 'connector:binding-a',
+        state: 'stopped',
+        cause: 'stop_unreadable',
+        needsAction: true,
+        step: 'Run `stendar emergency stop --scope connector:binding-a` to record the stop again. Resume it when you want work to continue.',
+      },
+    ]);
 
     damage("stop_number = 'none'");
     expect(await stops('unreadable')).toEqual([

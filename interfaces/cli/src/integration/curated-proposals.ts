@@ -13,6 +13,7 @@ import {
   type ProposalDecisionPrompt,
 } from '@stendar/control/authority/proposals';
 import { canonicalJsonBytes } from '@stendar/control/contracts';
+import { HELD_ACTION_TEXT } from '@stendar/control/contracts/emergency-answers';
 import { posixWord } from '@stendar/control/contracts/shell-words';
 import {
   CHALLENGE_BEGIN_METHOD,
@@ -380,11 +381,14 @@ export const submitProposalDecision = (
   challenge: SignedProposalChallenge,
   verdict: ProposalVerdict,
 ): Effect.Effect<number, unknown> =>
-  Effect.map(decisionResult(connection, challenge, verdict), (decided) =>
-    decided.kind === 'malformed'
-      ? malformed(runtime)
-      : report(runtime, decided.contract, decided.result),
-  );
+  Effect.map(decisionResult(connection, challenge, verdict), (decided) => {
+    if (decided.kind === 'malformed') return malformed(runtime);
+    const exitCode = report(runtime, decided.contract, decided.result);
+    if (record(decided.result)?.kind === 'emergency_stop') {
+      runtime.stderr.write(`${HELD_ACTION_TEXT}\n`);
+    }
+    return exitCode;
+  });
 
 interface PromptExpectation {
   readonly actionId: string;
@@ -804,7 +808,7 @@ const skippedLine = (actionId: string, reason: SkipReason): string => {
     case 'policy_denied':
       return `${actionId} was not approved, because your policy denies it.`;
     case 'emergency_stop':
-      return `${actionId} was not approved, because an emergency stop covers it.`;
+      return `${actionId} was not approved. ${HELD_ACTION_TEXT}`;
   }
 };
 

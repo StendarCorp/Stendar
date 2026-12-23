@@ -61,6 +61,7 @@ type MessagingTapEnd =
   | 'action_stale'
   | 'approval_expired'
   | 'not_allowed'
+  | 'emergency_stop'
   | 'clock_uncertain';
 
 export type MessagingDecisionResult =
@@ -236,6 +237,7 @@ export const decideMessagingTap = (
     case 'assignment_stale':
       return refused('binding_mismatch');
     case 'emergency_stop':
+      return decidedNothing('emergency_stop');
     case 'policy_denied':
       return decidedNothing('not_allowed');
   }

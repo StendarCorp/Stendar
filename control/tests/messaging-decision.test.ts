@@ -119,7 +119,9 @@ import {
   removeFinancialDatabases,
   withFinancialDatabase,
   type FinancialHarness,
+  seedAgentInWorkspace,
 } from './support/coordination-financial-harness.js';
+import { resume, selfScope } from './support/emergency-stop-fixtures.js';
 import { commitEnrolledPassphrase } from './support/enrolled-passphrase.js';
 import { matching } from '../../tests/matchers.js';
 
@@ -1616,38 +1618,48 @@ describe('messaging channel decisions', () => {
     });
   });
 
-  it('refuses an Approve tap while an emergency stop covers the plan, as a CLI approval is refused, and leaves the proposal waiting', async () => {
-    const result = await withHarness(async (harness) => {
-      await enableApprovals(harness);
-      const action = await harness.propose('stopped');
-      const delivered = await deliverOnce(harness);
-      await harness.financial.write((context) =>
-        recordStopEvent(context, {
-          access: harness.financial.access,
-          scope: { kind: 'self', principalKind: 'agent', principalId: 'agent-1' },
-          actor: { principalKind: 'agent', principalId: 'agent-1' },
-          authority: { kind: 'derived_self_stop' },
-          idempotency: {
-            workspaceId: 'default',
-            operationContractDigest: 'f'.repeat(64),
-            idempotencyKey: 'self-stop-1',
-            callerRequestId: 'caller-self-stop-1',
-          },
-          recordedAt: iso(financialStart),
-        }),
-      );
-      return {
-        stopped: await tap(harness, {
-          reference: referenceOf(sentFor(delivered, action), 'approve'),
-          messageId: sentFor(delivered, action).messageId,
-        }),
-        action: await actionOf(harness, action),
-      };
-    });
+  it.each([
+    ['while an emergency stop covers the plan', false],
+    ['after the emergency stop that covered the plan was lifted', true],
+  ])(
+    'refuses an Approve tap %s, as a CLI approval is refused, names the stop as the reason, and leaves the proposal waiting',
+    async (_when, isLifted) => {
+      const result = await withHarness(async (harness) => {
+        await enableApprovals(harness);
+        const action = await harness.propose('stopped');
+        const delivered = await deliverOnce(harness);
+        await harness.financial.write((context) =>
+          recordStopEvent(context, {
+            access: harness.financial.access,
+            scope: { kind: 'self', principalKind: 'agent', principalId: 'agent-1' },
+            actor: { principalKind: 'agent', principalId: 'agent-1' },
+            authority: { kind: 'derived_self_stop' },
+            idempotency: {
+              workspaceId: 'default',
+              operationContractDigest: 'f'.repeat(64),
+              idempotencyKey: 'self-stop-1',
+              callerRequestId: 'caller-self-stop-1',
+            },
+            recordedAt: iso(financialStart),
+          }),
+        );
+        if (isLifted) {
+          await seedAgentInWorkspace(harness.financial, 'agent-1', 'default');
+          await resume(harness.financial, selfScope('agent-1'), 'lift');
+        }
+        return {
+          stopped: await tap(harness, {
+            reference: referenceOf(sentFor(delivered, action), 'approve'),
+            messageId: sentFor(delivered, action).messageId,
+          }),
+          action: await actionOf(harness, action),
+        };
+      });
 
-    expect(result.stopped).toEqual({ kind: 'not_allowed' });
-    expect(result.action.record.state).toBe('awaiting_approval');
-  });
+      expect(result.stopped).toEqual({ kind: 'emergency_stop' });
+      expect(result.action.record.state).toBe('awaiting_approval');
+    },
+  );
 
   it('retires a reference that an earlier runtime instance issued', async () => {
     const result = await withHarness(async (harness) => {

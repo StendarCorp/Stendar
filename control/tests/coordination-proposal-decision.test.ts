@@ -1270,6 +1270,34 @@ describe('proposal decision emergency stop', () => {
     },
   );
 
+  it('decides nothing while the plan of a held action cannot be read, and names the lifted stop once it can be read again', async () => {
+    await withDecisions(async (harness) => {
+      const { financial } = harness;
+      const { action } = await routedProposal(harness);
+      const stop = await stopAgentSelf(harness);
+      await seedAgentInWorkspace(financial, 'agent-1', 'default');
+      await resume(financial, selfScope('agent-1'), 'lift');
+      const signed = await challengeFor(harness, action);
+      const [stored] = await financial.query('SELECT effect_facts_json FROM stendar_actions_plans');
+      await financial.execute(
+        "UPDATE stendar_actions_plans SET effect_facts_json = json_remove(effect_facts_json, '$.bindingId')",
+      );
+
+      expect((await attemptDecision(harness, action, signed))._tag).toBe('Failure');
+      await expectUndecided(harness, action);
+
+      await financial.execute('UPDATE stendar_actions_plans SET effect_facts_json = ?', [
+        stored?.['effect_facts_json'],
+      ]);
+      expect(await decide(harness, action, signed)).toStrictEqual({
+        kind: 'emergency_stop',
+        restrictionId: stop.id,
+        scopeKey: 'self:agent:agent-1',
+      });
+      await expectUndecided(harness, action);
+    });
+  });
+
   it('still records a rejection while the proposer self-stop is active', async () => {
     await withDecisions(async (harness) => {
       const { action } = await routedProposal(harness);

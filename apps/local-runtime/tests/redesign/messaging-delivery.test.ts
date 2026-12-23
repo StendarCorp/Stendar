@@ -9,6 +9,7 @@ import { readActionRow, transitionAction, type ActionRow } from '@stendar/contro
 import type { ActionTerminalCause, PlanDraft, StoredPlan } from '@stendar/control/actions';
 import { APPROVAL_SETTINGS_PERSISTENCE_DEFINITIONS } from '@stendar/control/authority/approval-settings/assembly';
 import { commitEnrollmentGlobalRoute } from '@stendar/control/authority/assembly';
+import { recordStopEvent } from '@stendar/control/authority/emergency/assembly';
 import {
   MESSAGING_PERSISTENCE_DEFINITIONS,
   advanceMessagingPollPosition,
@@ -51,6 +52,7 @@ import {
 } from '@stendar/control/authority/proposals/assembly';
 import { EffectFactsSchema } from '@stendar/control/contracts';
 import { NonHumanCredentialPrincipalContextSchema } from '@stendar/control/contracts/domain-envelopes';
+import { HELD_ACTION_TEXT } from '@stendar/control/contracts/emergency-answers';
 import {
   makeMessagingDeliveryPrograms,
   type MessagingDeliveryPrograms,
@@ -2133,6 +2135,33 @@ describe('messaging taps in the poll loop', () => {
         readActionRow(context, harness.financial.access, action.record.id),
       );
       expect(decided?.record.state).toBe('scheduled');
+    });
+  });
+
+  it('tells the enrolled user that an emergency stop holds the action, in the words of every other route', async () => {
+    await withDelivery(async (harness) => {
+      await harness.setSettings(approvals);
+      await harness.propose('proposal-1');
+      const sender = recordingTelegram();
+      await run(deliverOnce(harness, sender.transport));
+      const approve = keyboardOf(sender.of('sendMessage')[0])?.[0]?.[0]?.callback_data ?? '';
+      await harness.financial.write((context) =>
+        recordStopEvent(context, {
+          access: harness.financial.access,
+          scope: { kind: 'self', principalKind: 'agent', principalId: 'agent-1' },
+          actor: { principalKind: 'agent', principalId: 'agent-1' },
+          authority: { kind: 'derived_self_stop' },
+          idempotency: {
+            workspaceId: 'default',
+            operationContractDigest: 'f'.repeat(64),
+            idempotencyKey: 'stop-1',
+            callerRequestId: 'caller-stop-1',
+          },
+          recordedAt: new Date(harness.financial.readings.wallClockMilliseconds).toISOString(),
+        }),
+      );
+
+      expect(await answerToTap(harness, { messageId: 52, data: approve })).toBe(HELD_ACTION_TEXT);
     });
   });
 

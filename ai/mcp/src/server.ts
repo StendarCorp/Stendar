@@ -779,7 +779,7 @@ const ACTION_CANCEL_DESCRIPTION = [
 const EMERGENCY_STOP_DESCRIPTION = [
   'Stop new and unstarted financial work at an emergency scope this agent may stop, such as its own self scope built from the principal that stendar_capabilities reports.',
   'Creates an emergency stop that cancels unstarted work and denies new proposals at that scope.',
-  'An action accepted before the stop never starts, even after the stop is lifted.',
+  'An action the stop covers that has not started yet never starts, even after the stop is lifted.',
   'Only a human lifts the stop, in the CLI, and next names the commands the human runs.',
   ...keyedCallAdvice(KEYED_CALLS[EMERGENCY_STOP_TOOL]),
   'Follow the stop with stendar_query of authority.emergency.list.',
@@ -1451,6 +1451,9 @@ const proposalNext = (
   }
 };
 
+const isSettled = (card: CardOutcome): boolean =>
+  card.kind === 'decided' || (card.kind === 'not_decided' && card.reason === 'emergency_stop');
+
 const controlRequestNext = (
   created: z.infer<typeof controlChangeCreateContract.output>,
 ): NextStep | null => {
@@ -1785,7 +1788,7 @@ export function createMCPServer(config: MCPServerConfig): McpServer {
     return {
       outcome: 'succeeded' as const,
       result: state.proposal,
-      next: card.kind === 'decided' ? null : proposalNext(state.proposal),
+      next: isSettled(card) ? null : proposalNext(state.proposal),
       card,
     };
   };
@@ -1814,7 +1817,7 @@ export function createMCPServer(config: MCPServerConfig): McpServer {
     return {
       ...identity,
       card,
-      next: card.kind === 'decided' ? null : proposalNext(state.proposal, true),
+      next: isSettled(card) ? null : proposalNext(state.proposal, true),
     };
   };
   server.registerTool(

@@ -29,6 +29,7 @@ import {
   type DecisionMaterial,
 } from '@stendar/control/authority/proposals';
 import type { OperationReference } from '@stendar/control/contracts/domain-envelopes';
+import { HELD_ACTION_TEXT } from '@stendar/control/contracts/emergency-answers';
 import { posixCommand, posixWord } from '@stendar/control/contracts/shell-words';
 import { z } from 'zod';
 
@@ -67,6 +68,7 @@ export const CardOutcomeSchema = z.discriminatedUnion('kind', [
         'unknown',
         ...CARD_ANSWER_REFUSALS,
       ]),
+      guidance: z.literal(HELD_ACTION_TEXT).optional(),
     })
     .strict(),
   z.object({ kind: z.literal('outcome_unknown') }).strict(),
@@ -410,8 +412,9 @@ export const relayCardAnswer = async (request: {
     case 'above_cap':
     case 'not_asking':
     case 'stale':
-    case 'emergency_stop':
     case 'policy_denied':
       return { kind: 'not_decided', reason: result.kind };
+    case 'emergency_stop':
+      return { kind: 'not_decided', reason: result.kind, guidance: HELD_ACTION_TEXT };
   }
 };

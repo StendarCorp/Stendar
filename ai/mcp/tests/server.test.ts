@@ -3260,6 +3260,9 @@ const awaitingCardAction = actionDto({
 
 const cardAction = (state: string, version = 1) => ({ actionId: ACTION_ID, version, state });
 
+const HELD_ACTION =
+  'An emergency stop holds this action, so it never starts, even after someone lifts the stop. Propose it again after that if you still want it.';
+
 const DECIDE_STEP = {
   kind: 'human-step',
   command: `stendar proposals decide ${ACTION_ID}`,
@@ -3462,6 +3465,23 @@ describe('stendar_plan_propose approval card', () => {
     expect(result.structuredContent).toMatchObject({
       next: DECIDE_STEP,
       card: { kind: 'not_decided', reason: 'stale' },
+    });
+  });
+
+  it('says that an emergency stop holds the action, and names no way to approve it', async () => {
+    const ready = cardServer({
+      answered: { kind: 'emergency_stop', action: cardAction('awaiting_approval') },
+    });
+    const { client } = await connectCardClient(ready.config, {
+      action: 'accept',
+      content: { decision: 'approve' },
+    });
+
+    const result = await callPropose(client);
+
+    expect(result.structuredContent).toMatchObject({
+      next: null,
+      card: { kind: 'not_decided', reason: 'emergency_stop', guidance: HELD_ACTION },
     });
   });
 
@@ -4039,6 +4059,31 @@ describe('stendar_plan_propose approval card app', () => {
 
     expect(answered.structuredContent).toEqual(NOT_SHOWN);
     expect(operationIdsOf(ready.daemon.requests)).not.toContain('authority.proposal-card.answer');
+  });
+
+  it('shows on the card page that an emergency stop holds the action, and names no way to approve it', async () => {
+    const ready = cardServer({
+      answered: { kind: 'emergency_stop', action: cardAction('awaiting_approval') },
+    });
+    const { client } = await connectCardClient(
+      ready.config,
+      { action: 'cancel' },
+      MODERN,
+      APPS_ONLY,
+    );
+    const shown = await callPropose(client);
+    const page = openCardPage(client, shown);
+    await vi.waitFor(() => expect(page.root.text()).toContain('Buy 10 VTK'));
+
+    page.button('approve').click();
+
+    await vi.waitFor(() => expect(page.statusText()).toBe(HELD_ACTION));
+    expect(page.button('approve').disabled).toBe(true);
+    const answered = await answerAppCard(client, appCardOf(shown), 'approve');
+    expect(answered.structuredContent).toMatchObject({
+      card: { kind: 'not_decided', reason: 'emergency_stop', guidance: HELD_ACTION },
+      next: null,
+    });
   });
 
   it('offers only Reject in the app above the card approval cap and relays no Approve', async () => {
