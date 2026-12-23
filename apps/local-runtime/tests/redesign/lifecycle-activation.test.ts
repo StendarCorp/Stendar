@@ -44,6 +44,8 @@ import {
   openSqliteProductDatabase,
   type SqliteProductDatabaseResource,
 } from '../../src/adapters/sqlite-product-database.js';
+import { requireLane } from '../../../../tests/applicability.js';
+import { inspectSqliteArtifacts } from '../../src/adapters/owner-restricted-sqlite.js';
 import { acquireSqliteStateDirectoryOccupancy } from '../../src/adapters/sqlite-state-occupancy.js';
 import { operationPause } from '../fixtures/redesign/operation-pause.js';
 import { readStoredRecords } from '../fixtures/redesign/stored-records.js';
@@ -201,6 +203,7 @@ const runScoped = <A>(effect: Effect.Effect<A, unknown, Scope.Scope>): Promise<A
 
 afterEach(async () => {
   vi.unstubAllEnvs();
+  vi.restoreAllMocks();
   for (const child of childProcesses.splice(0)) {
     if (child.exitCode === null && child.signalCode === null) {
       child.kill('SIGKILL');
@@ -1261,19 +1264,164 @@ describe('lifecycle activation', () => {
     });
   });
 
-  it('refuses a log that is a link and keeps the file it points at', async () => {
-    const state = temporaryState();
-    expect(await activateAs(state, 'ordinary')).toBe('started');
-    const logPath = `${state.productDatabasePath}-wal`;
-    const target = path.join(state.stateDirectory, 'target');
-    fs.renameSync(logPath, target);
-    fs.symlinkSync(target, logPath);
-    const before = digestPreexistingArtifacts(state.stateDirectory);
+  describe('a database whose files are laid out in a way Stendar never makes', () => {
+    const entries = [
+      'product.sqlite',
+      'product.sqlite-wal',
+      'product.sqlite-shm',
+      'product.sqlite-journal',
+    ] as const;
+    type Entry = (typeof entries)[number];
+    const outside = 'outside';
 
-    expect(await activateAs(state, 'ordinary')).toMatchObject({
-      cause: { message: `${logPath} must be a real file` },
+    const storedDatabase = async () => {
+      const state = temporaryState();
+      expect(await activateAs(state, 'ordinary')).toBe('started');
+      const at = (name: Entry | typeof outside | 'missing') =>
+        path.join(state.stateDirectory, name);
+      fs.writeFileSync(at(outside), 'kept '.repeat(20_000));
+      return { state, at };
+    };
+
+    const contentOf = (entryPath: string): string => {
+      const stats = fs.lstatSync(entryPath, { throwIfNoEntry: false });
+      if (stats === undefined) return 'absent';
+      if (stats.isSymbolicLink()) return `link to ${fs.readlinkSync(entryPath)}`;
+      return stats.isFile() ? fs.readFileSync(entryPath).toString('base64') : 'directory';
+    };
+
+    const contents = (stateDirectory: string, names: readonly string[]) =>
+      Object.fromEntries(names.map((name) => [name, contentOf(path.join(stateDirectory, name))]));
+
+    const everyName = [...entries, outside, 'missing'];
+
+    const hardLink = (from: string, to: string): void => {
+      fs.rmSync(to, { force: true });
+      fs.linkSync(from, to);
+    };
+
+    const notARealFile = [
+      {
+        layout: 'a link to nothing',
+        place: (entryPath: string) =>
+          fs.symlinkSync(path.join(path.dirname(entryPath), 'missing'), entryPath),
+      },
+      {
+        layout: 'a link to another file',
+        place: (entryPath: string) =>
+          fs.symlinkSync(path.join(path.dirname(entryPath), outside), entryPath),
+      },
+      { layout: 'a directory', place: (entryPath: string) => fs.mkdirSync(entryPath) },
+    ];
+
+    it.for(entries.flatMap((entry) => notARealFile.map((layout) => ({ entry, ...layout }))))(
+      'refuses $layout at $entry and changes none of the files',
+      async ({ entry, place }, context) => {
+        requireLane(context, {
+          lane: 'ubuntu-latest',
+          condition: process.platform !== 'win32',
+          reason: 'creating a symbolic link needs elevated privileges on Windows',
+        });
+        const { state, at } = await storedDatabase();
+        fs.rmSync(at(entry), { force: true });
+        place(at(entry));
+        const before = contents(state.stateDirectory, everyName);
+
+        expect(await activateAs(state, 'ordinary')).toMatchObject({
+          cause: { message: `${at(entry)} must be a real file` },
+        });
+        expect(contents(state.stateDirectory, everyName)).toEqual(before);
+      },
+    );
+
+    it.each([
+      { entry: 'product.sqlite-wal', other: 'product.sqlite' },
+      { entry: 'product.sqlite-journal', other: 'product.sqlite' },
+      { entry: 'product.sqlite-journal', other: 'product.sqlite-wal' },
+    ] as const)(
+      'refuses one file under the names $entry and $other and changes none of the files',
+      async ({ entry, other }) => {
+        const { state, at } = await storedDatabase();
+        hardLink(at(other), at(entry));
+        const before = contents(state.stateDirectory, everyName);
+
+        expect(await activateAs(state, 'ordinary')).toMatchObject({
+          cause: { message: `${at(entry)} must not be the same file as ${at(other)}` },
+        });
+        expect(contents(state.stateDirectory, everyName)).toEqual(before);
+      },
+    );
+
+    it.each(['product.sqlite', 'product.sqlite-wal', 'product.sqlite-journal', outside] as const)(
+      'refuses a log index that is also %s and changes none of the files',
+      async (other) => {
+        const { state, at } = await storedDatabase();
+        if (other === 'product.sqlite-journal') fs.writeFileSync(at(other), 'kept');
+        hardLink(at(other), at('product.sqlite-shm'));
+        const before = contents(state.stateDirectory, everyName);
+
+        expect(await activateAs(state, 'ordinary')).toMatchObject({
+          cause: {
+            message: `${at('product.sqlite-shm')} must have no second name, because SQLite writes to it`,
+          },
+        });
+        expect(contents(state.stateDirectory, everyName)).toEqual(before);
+      },
+    );
+
+    it('refuses a rollback journal that is also a file elsewhere and changes none of the files', async () => {
+      const { state, at } = await storedDatabase();
+      hardLink(at(outside), at('product.sqlite-journal'));
+      const before = contents(state.stateDirectory, everyName);
+
+      expect(await activateAs(state, 'ordinary')).toMatchObject({
+        cause: { code: 'SQLITE_READONLY_ROLLBACK' },
+      });
+      expect(contents(state.stateDirectory, everyName)).toEqual(before);
     });
-    expect(digestPreexistingArtifacts(state.stateDirectory)).toEqual(before);
+
+    it('refuses a log without its database and changes none of the files', async () => {
+      const { state, at } = await storedDatabase();
+      fs.rmSync(at('product.sqlite'));
+      const before = contents(state.stateDirectory, everyName);
+
+      expect(await activateAs(state, 'ordinary')).toMatchObject({ reason: 'already-exists' });
+      expect(contents(state.stateDirectory, everyName)).toEqual(before);
+    });
+
+    it.each(['product.sqlite', 'product.sqlite-wal'] as const)(
+      'reads %s when it has a second name elsewhere and changes neither',
+      async (entry) => {
+        const { state, at } = await storedDatabase();
+        fs.rmSync(at(outside));
+        fs.linkSync(at(entry), at(outside));
+        const kept = everyName.filter((name) => name !== 'product.sqlite-shm');
+        const before = contents(state.stateDirectory, kept);
+
+        expect(await activateAs(state, 'verification_fixture')).toBeInstanceOf(
+          LineagePostureMismatch,
+        );
+        expect(contents(state.stateDirectory, kept)).toEqual(before);
+        expect(await activateAs(state, 'ordinary')).toBe('started');
+      },
+    );
+
+    it.for(entries)('refuses %s when another user owns it', async (entry, context) => {
+      requireLane(context, {
+        lane: 'ubuntu-latest',
+        condition: process.platform !== 'win32',
+        reason: 'Windows has no numeric file owner',
+      });
+      const { at } = await storedDatabase();
+      for (const other of entries) if (other !== entry) fs.rmSync(at(other), { force: true });
+      fs.writeFileSync(at(entry), 'kept');
+      vi.spyOn(process, 'getuid').mockReturnValue(fs.statSync(at(entry)).uid + 1);
+
+      expect(() => inspectSqliteArtifacts(at('product.sqlite'))).toThrow(
+        `${at(entry)} must be owned by the current user`,
+      );
+      expect(fs.readFileSync(at(entry), 'utf8')).toBe('kept');
+    });
   });
 
   it('records ordinary for a lineage with migration history and no posture table once the posture definition is appended', async () => {

@@ -1,10 +1,12 @@
-import { lstatSync, unlinkSync } from 'node:fs';
+import { unlinkSync } from 'node:fs';
 import path from 'node:path';
 import { Effect, Semaphore } from 'effect';
 import type { Scope } from 'effect/Scope';
 import { createStateFileSync } from '@stendar/control/resources/state-file';
 import {
+  isEnoent,
   ownerFileMode,
+  pathEntryExists,
   restrictOwnerDirectory,
   restrictSqliteArtifacts,
   sqliteArtifactPaths,
@@ -31,9 +33,6 @@ const minimumBusyTimeoutMs = 1;
 const maximumBusyTimeoutMs = 60_000;
 const productDatabaseApplicationId = 1_398_036_036;
 
-const isEnoent = (cause: unknown): boolean =>
-  cause instanceof Error && 'code' in cause && cause.code === 'ENOENT';
-
 const removePathIfPresent = (artifactPath: string): void => {
   try {
     unlinkSync(artifactPath);
@@ -41,18 +40,6 @@ const removePathIfPresent = (artifactPath: string): void => {
     if (!isEnoent(cause)) {
       throw cause;
     }
-  }
-};
-
-const pathEntryExists = (artifactPath: string): boolean => {
-  try {
-    lstatSync(artifactPath);
-    return true;
-  } catch (cause) {
-    if (isEnoent(cause)) {
-      return false;
-    }
-    throw cause;
   }
 };
 
@@ -545,20 +532,9 @@ export const openSqliteProductDatabase = (
       () => {
         validateOptions(options);
         restrictStateDirectory(options.databasePath);
-        restrictSqliteArtifacts(options.databasePath);
-        let stats;
-        try {
-          stats = lstatSync(options.databasePath);
-        } catch (cause) {
-          if (isEnoent(cause)) {
-            throw missingDatabaseError(options.databasePath);
-          }
-          throw cause;
-        }
-        if (!stats.isFile()) {
-          throw missingDatabaseError(options.databasePath);
-        }
-        if (stats.size === 0) {
+        const stored = restrictSqliteArtifacts(options.databasePath).get(options.databasePath);
+        if (stored === undefined) throw missingDatabaseError(options.databasePath);
+        if (stored.size === 0n) {
           return {
             database: null,
             resource: {

@@ -47,7 +47,7 @@ import {
   openSqliteProductDatabase,
   type SqliteProductDatabaseResource,
 } from '../adapters/sqlite-product-database.js';
-import { requireOwnedSqliteArtifacts } from '../adapters/owner-restricted-sqlite.js';
+import { inspectSqliteArtifacts } from '../adapters/owner-restricted-sqlite.js';
 import { openSqliteConnection, type SqliteConnection } from '../adapters/sqlite-connection.js';
 import { acquireSqliteStateDirectoryOccupancy } from '../adapters/sqlite-state-occupancy.js';
 import type { InstallationIdentityGenerationStore } from './installation-identity.js';
@@ -93,7 +93,7 @@ const sqliteLifecycleActivationStorage: LifecycleActivationStorage = {
   productDatabaseExists: fs.existsSync,
   inspectLegacyLayout: (input) =>
     Effect.try({
-      try: () => legacyLayoutDetected(input, databaseHasLegacyLayout),
+      try: () => legacyLayoutDetected(input),
       catch: (cause) =>
         new OccupancyUnavailable({
           stateDirectory: input.stateDirectory,
@@ -130,11 +130,12 @@ const schemaTableNames = (database: SqliteConnection): readonly string[] => {
   });
 };
 
-const withReadOnlyDatabase = <A>(
+const readStoredDatabase = <A>(
   databasePath: string,
-  read: (database: SqliteConnection) => A,
+  { whenEmpty, read }: { readonly whenEmpty: A; readonly read: (database: SqliteConnection) => A },
 ): A => {
-  requireOwnedSqliteArtifacts(databasePath);
+  const stored = inspectSqliteArtifacts(databasePath).get(databasePath);
+  if (stored === undefined || stored.size === 0n) return whenEmpty;
   const database = openSqliteConnection(databasePath, { readonly: true, fileMustExist: true });
   try {
     return read(database);
@@ -143,14 +144,14 @@ const withReadOnlyDatabase = <A>(
   }
 };
 
-const hasContent = (databasePath: string): boolean =>
-  (fs.statSync(databasePath, { throwIfNoEntry: false })?.size ?? 0) > 0;
-
-const legacyLayoutDetected = (
-  input: { readonly stateDirectory: string; readonly productDatabasePath: string },
-  databaseIsLegacy: (databasePath: string) => boolean,
-): boolean =>
-  (hasContent(input.productDatabasePath) && databaseIsLegacy(input.productDatabasePath)) ||
+const legacyLayoutDetected = (input: {
+  readonly stateDirectory: string;
+  readonly productDatabasePath: string;
+}): boolean =>
+  readStoredDatabase(input.productDatabasePath, {
+    whenEmpty: false,
+    read: databaseHasLegacyTables,
+  }) ||
   fs.existsSync(path.join(input.stateDirectory, legacyAuditFileName)) ||
   fs.existsSync(path.join(input.stateDirectory, legacyRuntimeStateFileName));
 
@@ -158,9 +159,6 @@ const databaseHasLegacyTables = (database: SqliteConnection): boolean => {
   const tableNames = schemaTableNames(database);
   return tableNames.length > 0 && !tableNames.includes(migrationHistoryTableName);
 };
-
-const databaseHasLegacyLayout = (databasePath: string): boolean =>
-  withReadOnlyDatabase(databasePath, databaseHasLegacyTables);
 
 const payloadDefinesLineagePosture = (payload: unknown): boolean =>
   typeof payload === 'object' &&
@@ -198,23 +196,23 @@ const lineagePostureTablePresent = (
     }),
   );
 
-const inspectSqliteLineagePosture = (productDatabasePath: string): 'fresh' | LineagePosture => {
-  if (!hasContent(productDatabasePath)) return 'fresh';
-  return withReadOnlyDatabase(productDatabasePath, (database) => {
-    const tableNames = schemaTableNames(database);
-    if (tableNames.length === 0) return 'fresh';
-    if (tableNames.includes(lineagePostureTableName)) {
-      const row: unknown = database.prepare(lineagePostureSelectStatement).get();
-      if (row === undefined) return 'fresh';
-      if (typeof row !== 'object' || row === null || !('posture' in row)) {
-        throw new TypeError('invalid lineage posture row');
-      }
-      return parseLineagePosture(row.posture);
+const recordedLineagePosture = (database: SqliteConnection): 'fresh' | LineagePosture => {
+  const tableNames = schemaTableNames(database);
+  if (tableNames.length === 0) return 'fresh';
+  if (tableNames.includes(lineagePostureTableName)) {
+    const row: unknown = database.prepare(lineagePostureSelectStatement).get();
+    if (row === undefined) return 'fresh';
+    if (typeof row !== 'object' || row === null || !('posture' in row)) {
+      throw new TypeError('invalid lineage posture row');
     }
-    if (tableNames.includes(migrationHistoryTableName)) return 'ordinary';
-    throw new TypeError('lineage posture inspection found tables without migration history');
-  });
+    return parseLineagePosture(row.posture);
+  }
+  if (tableNames.includes(migrationHistoryTableName)) return 'ordinary';
+  throw new TypeError('lineage posture inspection found tables without migration history');
 };
+
+const inspectSqliteLineagePosture = (productDatabasePath: string): 'fresh' | LineagePosture =>
+  readStoredDatabase(productDatabasePath, { whenEmpty: 'fresh', read: recordedLineagePosture });
 
 const makePersistence = (resource: SqliteProductDatabaseResource) =>
   makeLifecyclePersistence({

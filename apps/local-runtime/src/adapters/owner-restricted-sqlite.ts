@@ -7,8 +7,8 @@ const sqliteSidecarSuffixes = ['-wal', '-shm', '-journal'] as const;
 export const ownerDirectoryMode = 0o700;
 export const ownerFileMode = 0o600;
 
-const ownedByCurrentUser = (stats: fs.Stats): boolean =>
-  typeof process.getuid !== 'function' || stats.uid === process.getuid();
+const ownedByCurrentUser = (stats: fs.Stats | fs.BigIntStats): boolean =>
+  typeof process.getuid !== 'function' || Number(stats.uid) === process.getuid();
 
 const groupOrWorldWritable = 0o022;
 
@@ -43,33 +43,64 @@ export const restrictOwnerDirectory = ({
   }
 };
 
+const sqliteIndexPath = (databasePath: string): string => `${databasePath}-shm`;
+
 export const sqliteArtifactPaths = (databasePath: string): readonly string[] => [
   databasePath,
   ...sqliteSidecarSuffixes.map((suffix) => `${databasePath}${suffix}`),
 ];
 
-const restrictOwnerFileIfPresent = (filePath: string, tightenMode: boolean): void => {
-  if (!fs.existsSync(filePath)) return;
-  const stats = fs.lstatSync(filePath);
-  if (!stats.isFile() || stats.isSymbolicLink()) {
-    throw new Error(`${filePath} must be a real file`);
-  }
-  if (!ownedByCurrentUser(stats)) {
-    throw new Error(`${filePath} must be owned by the current user`);
-  }
-  if (tightenMode) fs.chmodSync(filePath, ownerFileMode);
-};
+export const isEnoent = (cause: unknown): boolean =>
+  cause instanceof Error && 'code' in cause && cause.code === 'ENOENT';
 
-export const restrictSqliteArtifacts = (databasePath: string): void => {
-  for (const artifactPath of sqliteArtifactPaths(databasePath)) {
-    restrictOwnerFileIfPresent(artifactPath, true);
+const pathEntry = (entryPath: string): fs.BigIntStats | undefined => {
+  try {
+    return fs.lstatSync(entryPath, { bigint: true });
+  } catch (cause) {
+    if (isEnoent(cause)) return undefined;
+    throw cause;
   }
 };
 
-export const requireOwnedSqliteArtifacts = (databasePath: string): void => {
-  for (const artifactPath of sqliteArtifactPaths(databasePath)) {
-    restrictOwnerFileIfPresent(artifactPath, false);
+export const pathEntryExists = (entryPath: string): boolean => pathEntry(entryPath) !== undefined;
+
+export type SqliteArtifacts = ReadonlyMap<string, fs.BigIntStats>;
+
+const requireSeparateFiles = (databasePath: string, artifacts: SqliteArtifacts): void => {
+  const pathByFile = new Map<string, string>();
+  for (const [artifactPath, stats] of artifacts) {
+    if (stats.nlink <= 1n) continue;
+    if (artifactPath === sqliteIndexPath(databasePath)) {
+      throw new Error(`${artifactPath} must have no second name, because SQLite writes to it`);
+    }
+    const file = `${String(stats.dev)}:${String(stats.ino)}`;
+    const samePath = pathByFile.get(file);
+    if (samePath !== undefined) {
+      throw new Error(`${artifactPath} must not be the same file as ${samePath}`);
+    }
+    pathByFile.set(file, artifactPath);
   }
+};
+
+export const inspectSqliteArtifacts = (databasePath: string): SqliteArtifacts => {
+  const artifacts = new Map<string, fs.BigIntStats>();
+  for (const artifactPath of sqliteArtifactPaths(databasePath)) {
+    const stats = pathEntry(artifactPath);
+    if (stats === undefined) continue;
+    if (!stats.isFile()) throw new Error(`${artifactPath} must be a real file`);
+    if (!ownedByCurrentUser(stats)) {
+      throw new Error(`${artifactPath} must be owned by the current user`);
+    }
+    artifacts.set(artifactPath, stats);
+  }
+  requireSeparateFiles(databasePath, artifacts);
+  return artifacts;
+};
+
+export const restrictSqliteArtifacts = (databasePath: string): SqliteArtifacts => {
+  const artifacts = inspectSqliteArtifacts(databasePath);
+  for (const artifactPath of artifacts.keys()) fs.chmodSync(artifactPath, ownerFileMode);
+  return artifacts;
 };
 
 export const isSqliteLocked = (cause: unknown): boolean =>
@@ -97,7 +128,7 @@ export const openExclusiveSqliteOccupancy = (input: {
 }): SqliteConnection => {
   const directoryPath = path.dirname(input.databasePath);
   const preexistingArtifacts = new Set(
-    sqliteArtifactPaths(input.databasePath).filter((artifactPath) => fs.existsSync(artifactPath)),
+    sqliteArtifactPaths(input.databasePath).filter(pathEntryExists),
   );
   const restrict = (): void => {
     restrictOwnerDirectory({
@@ -105,8 +136,8 @@ export const openExclusiveSqliteOccupancy = (input: {
       label: input.directoryLabel,
       ownership: input.directoryOwnership,
     });
-    for (const artifactPath of sqliteArtifactPaths(input.databasePath)) {
-      restrictOwnerFileIfPresent(artifactPath, !preexistingArtifacts.has(artifactPath));
+    for (const artifactPath of inspectSqliteArtifacts(input.databasePath).keys()) {
+      if (!preexistingArtifacts.has(artifactPath)) fs.chmodSync(artifactPath, ownerFileMode);
     }
   };
   restrict();
