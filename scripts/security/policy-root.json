@@ -35,6 +35,7 @@
     "tooling/typescript-config/**",
     "turbo.json",
     "ai/mcp/context-budget.json",
+    "ai/mcp/scripts/write-tool-listing.ts",
     "apps/local-runtime/scripts/build-native.ts",
     "apps/local-runtime/tests/redesign/assert-native-bindings-load.ts",
     "apps/phone-page/scripts/build.ts",
