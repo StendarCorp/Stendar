@@ -92,15 +92,34 @@ const workflowStep = Schema.Struct({
   'timeout-minutes': Schema.optionalKey(minutes),
 });
 const optionalWorkflowSteps = Schema.optionalKey(Schema.Array(workflowStep));
-const workflowJobs = Schema.Record(
-  Schema.String,
-  Schema.Struct({ 'timeout-minutes': Schema.optionalKey(minutes), steps: optionalWorkflowSteps }),
-);
+const jobMinutes = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 35 }));
+const longerJobs = new Map<string, Schema.Literal<number> | Schema.Literal<string>>([
+  ['review-plan', Schema.Literal(45)],
+  ['sea-addon-probe', Schema.Literal(45)],
+  ['mutation-baseline', Schema.Literal('${{ matrix.job-minutes }}')],
+]);
+const workflowJob = (name: string) =>
+  Schema.Union([
+    Schema.Struct({
+      'timeout-minutes': longerJobs.get(name) ?? jobMinutes,
+      steps: Schema.Array(workflowStep),
+    }),
+    Schema.Struct({
+      uses: Schema.String,
+      'timeout-minutes': Schema.optionalKey(Schema.Undefined),
+      steps: Schema.optionalKey(Schema.Undefined),
+    }),
+  ]);
 
 type WorkflowStep = typeof workflowStep.Type;
 
 const parseWorkflowJobs = (content: string) =>
-  readYaml(content, Schema.Struct({ jobs: workflowJobs })).jobs;
+  Object.fromEntries(
+    Object.entries(readYaml(content, Schema.Struct({ jobs: mapping })).jobs).map(([name, job]) => [
+      name,
+      Schema.decodeUnknownSync(workflowJob(name))(job),
+    ]),
+  );
 
 const parseWorkflowTriggers = (content: string) =>
   readYaml(content, Schema.Struct({ on: mapping })).on;
@@ -252,11 +271,38 @@ describe('workflow security and required CI contracts', () => {
     },
     {
       shape: 'a scalar in the job steps',
-      content: 'jobs:\n  scan:\n    steps: [true]',
+      content: 'jobs:\n  scan:\n    timeout-minutes: 5\n    steps: [true]',
       parse: parseWorkflowJobs,
     },
   ])('rejects $shape in the workflow contract', ({ content, parse }) => {
     expect(() => parse(content)).toThrow();
+  });
+
+  it('reads a job with steps only when its own limit is a whole number of minutes up to 35', () => {
+    const jobWith = (limit: string) => () =>
+      parseWorkflowJobs(`jobs:\n  scan:\n    ${limit}\n    steps: [{ run: pnpm test }]`);
+
+    for (const [file, content] of workflows()) {
+      expect(() => parseWorkflowJobs(content), file).not.toThrow();
+    }
+    for (const minutes of [1, 35]) {
+      expect(jobWith(`timeout-minutes: ${String(minutes)}`)).not.toThrow();
+    }
+    for (const limit of [
+      'runs-on: ubuntu-latest',
+      'timeout-minutes:',
+      'timeout-minutes: 0',
+      'timeout-minutes: 0.5',
+      'timeout-minutes: 5.9',
+      'timeout-minutes: 36',
+      'timeout-minutes: -5',
+      'timeout-minutes: .inf',
+      'timeout-minutes: .nan',
+      "timeout-minutes: '5'",
+      'timeout-minutes: ${{ inputs.minutes }}',
+    ]) {
+      expect(jobWith(limit), limit).toThrow();
+    }
   });
 
   it('turns OIDC off at the top of every workflow', () => {
@@ -1350,11 +1396,7 @@ describe('workflow security and required CI contracts', () => {
   });
 
   it('measures the performance budgets daily and by dispatch in its own workflow, never in CI, keeps only the measurements, the redacted summary and the history, and saves the history only from main', () => {
-    const performance = readYaml(
-      workflow('performance.yml'),
-      Schema.Struct({ on: mapping, jobs: workflowJobs }),
-    );
-    const steps = performance.jobs['performance-budgets']?.steps;
+    const steps = parseWorkflowJobs(workflow('performance.yml'))['performance-budgets']?.steps;
     assert(steps, 'performance.yml must define steps for performance-budgets');
     const measured = steps.findIndex(
       (step) =>
@@ -1362,7 +1404,10 @@ describe('workflow security and required CI contracts', () => {
     );
     const uploads = steps.filter((step) => step.uses?.startsWith('actions/upload-artifact@'));
 
-    expect(Object.keys(performance.on).sort()).toEqual(['schedule', 'workflow_dispatch']);
+    expect(Object.keys(parseWorkflowTriggers(workflow('performance.yml'))).sort()).toEqual([
+      'schedule',
+      'workflow_dispatch',
+    ]);
     expect(measured).toBeGreaterThan(-1);
     expect(steps[measured + 1]?.run).toBe(
       'cat "$RUNNER_TEMP"/stendar-performance-evidence/*/performance.md | tee -a "$GITHUB_STEP_SUMMARY"',

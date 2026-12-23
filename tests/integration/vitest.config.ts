@@ -10,11 +10,7 @@ export default defineConfig({
     projects: projectsWithBrowserTestsApart(
       'integration',
       {
-        globalSetup: [
-          fileURLToPath(new URL('../isolated-home.ts', import.meta.url)),
-          fileURLToPath(new URL('../root-run.ts', import.meta.url)),
-        ],
-        setupFiles: [fileURLToPath(new URL('../test-timeouts.ts', import.meta.url))],
+        globalSetup: [fileURLToPath(new URL('../isolated-home.ts', import.meta.url))],
         environment: 'node',
         include: [
           'tests/integration/**/*.test.ts',

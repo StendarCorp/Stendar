@@ -15,8 +15,8 @@ class RunningFiles implements Reporter {
   }
 
   #print(): void {
-    const names = this.#running.size === 0 ? 'nothing' : [...this.#running.values()].join(', ');
-    process.stderr.write(`Test files running now: ${names}\n`);
+    const names = this.#running.size === 0 ? 'none' : [...this.#running.values()].join(', ');
+    process.stderr.write(`Test files started and not finished: ${names}\n`);
   }
 }
 

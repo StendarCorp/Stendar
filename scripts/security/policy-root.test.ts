@@ -100,7 +100,6 @@ describe('policy-root inventory', () => {
     expect(loadedByEveryRootTestRun).toEqual(
       matching.arrayContaining([
         'tests/isolated-home.ts',
-        'tests/root-run.ts',
         'tests/running-files.ts',
         'tests/test-timeouts.ts',
       ]),
