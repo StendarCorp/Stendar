@@ -132,6 +132,7 @@ const installation = () => {
     root,
     stateDirectory,
     configDirectory,
+    socketPath: path.join(stateDirectory, 'ipc', 'runtime.sock'),
     lockPath: path.join(stateDirectory, lockRemoval.lockFileName),
     env: {
       HOME: path.join(root, 'home'),
@@ -184,6 +185,17 @@ const launchedChild = (stdio: readonly unknown[] = []): ChildProcess => {
     }),
   });
   return child as unknown as ChildProcess;
+};
+
+const listenAt = async (socketPath: string): Promise<void> => {
+  mkdirSync(path.dirname(socketPath), { recursive: true, mode: 0o700 });
+  const server = createServer((peer) => {
+    peer.destroy();
+  });
+  servers.push(server);
+  await new Promise<void>((resolve) => {
+    server.listen(socketPath, resolve);
+  });
 };
 
 const admittingDescriptor = async (root: string): Promise<Socket> => {
@@ -682,6 +694,25 @@ describe('stendar setup cleanup of a daemon it started that never answered admis
 
     expect(failed.code, failed.err).toBe(4);
     expect(failed.err.split('\n')).toContain(`The ${releaseFailedDetail(installed)}`);
+    expect(failed.err).not.toContain('could not be stopped');
+  });
+
+  it('says that the daemon has exited and names what is in the way when another program took the daemon socket meanwhile', async () => {
+    const installed = setupInstallation();
+    const daemon = launchedChild();
+
+    const failed = await runRealSetup(installed, () =>
+      Effect.promise(async () => {
+        await listenAt(installed.socketPath);
+        return startCollectingStartupFailure(daemon);
+      }),
+    );
+
+    expect(failed.code, failed.err).toBe(4);
+    expect(daemon.kill).toHaveBeenCalledExactlyOnceWith('SIGTERM');
+    expect(failed.err.split('\n')).toContain(
+      `The daemon that setup started has exited. A program answers on the daemon socket ${installed.socketPath}, but nothing holds the daemon lock. Remove the socket file.`,
+    );
     expect(failed.err).not.toContain('could not be stopped');
   });
 });

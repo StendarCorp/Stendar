@@ -44,13 +44,13 @@ export const explainOccupied = (
       };
     case 'socket-answers':
       return {
-        found: `a process answers on the daemon socket ${occupied.path}`,
-        step: `Find that process with ${findProcess(occupied.path, platform)} and end it`,
+        found: `a program answers on the daemon socket ${occupied.path}, but nothing holds the daemon lock`,
+        step: 'Remove the socket file',
       };
     case 'socket-unsettled':
       return {
-        found: `Stendar could not tell whether a process answers on the daemon socket ${occupied.path} (${occupied.detail})`,
-        step: `If ${findProcess(occupied.path, platform)} shows a process, end it. If it shows none, remove that file`,
+        found: `Stendar could not tell whether a program answers on the daemon socket ${occupied.path} (${occupied.detail}), but nothing holds the daemon lock`,
+        step: 'Remove the socket file',
       };
     case 'service-runs':
       return {
@@ -67,30 +67,28 @@ export const explainOccupied = (
             found: `systemd reports the Stendar service as ${occupied.state}`,
             step: 'Run `sudo stendar daemon stop`',
           };
-    case 'account-processes':
+    case 'service-lock-held': {
+      const { path, processes } = occupied;
+      return processes.length === 0
+        ? {
+            found: `a process outside the service holds the daemon lock ${path}`,
+            step: `Find that daemon with \`sudo fuser ${posixWord(path)}\` and end it`,
+          }
+        : {
+            found: `${listed(processes, 'holds', 'hold')} the daemon lock ${path} outside the service`,
+            step: `End that daemon with \`sudo kill ${processes.join(' ')}\``,
+          };
+    }
+    case 'service-lock-unreadable':
       return {
-        found: `${listed(occupied.processes, 'runs', 'run')} as the stendar account outside the service`,
-        step: `End ${occupied.processes.length === 1 ? 'it' : 'them'} with \`sudo kill ${occupied.processes.join(' ')}\``,
-      };
-    case 'account-unsettled':
-      return {
-        found: `the ${SYSTEM_INSTALLATION.serviceAccount} account could not be looked up: ${occupied.detail}`,
-        step: `Repair what \`getent passwd ${SYSTEM_INSTALLATION.serviceAccount}\` shows`,
-      };
-    case 'account-shares-root':
-      return {
-        found: `the ${SYSTEM_INSTALLATION.serviceAccount} account has the user ID of root, so its processes cannot be told from the processes of root`,
-        step: `Give it a user ID of its own with \`sudo usermod --uid\``,
-      };
-    case 'processes-hidden':
-      return {
-        found: `the processes of the ${SYSTEM_INSTALLATION.serviceAccount} account cannot be listed: ${occupied.detail}`,
-        step: 'Let root list every process with `sudo mount -o remount,hidepid=0 /proc`',
+        found: `Stendar could not tell whether a daemon holds the lock ${occupied.path} (${occupied.detail})`,
+        step: `Check with \`sudo fuser ${posixWord(occupied.path)}\`. If it shows no process, remove that file`,
       };
   }
 };
 
-const capitalized = (text: string): string => `${text.charAt(0).toUpperCase()}${text.slice(1)}`;
+export const capitalized = (text: string): string =>
+  `${text.charAt(0).toUpperCase()}${text.slice(1)}`;
 
 export const occupiedCommandMessage = (input: {
   readonly occupied: OccupiedInstallation | OccupiedService;

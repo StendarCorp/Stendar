@@ -37,7 +37,6 @@ import {
   type SpawnDaemon,
 } from '../src/integration/daemon-launch.js';
 import { integrationExitCodes, type IntegrationRuntime } from '../src/integration/execute.js';
-import type { AccountProcesses } from '../src/integration/account-processes.js';
 import type { HostFacts } from '../src/integration/host-platform.js';
 import {
   resolveIntegrationRuntime,
@@ -60,6 +59,7 @@ import {
 import type { SealingHost } from '../src/integration/unlock-key.js';
 import { adviceWords } from './advised-commands.js';
 import { damagedLockRows } from './damaged-lock.js';
+import { holdDaemonLock } from './daemon-lock-holder.js';
 import { releaseSourceAt, unpackedReleaseTree } from './unpacked-release.js';
 import { treeSnapshot } from './file-tree.js';
 import { heldLock, heldStartLock } from './start-lock.js';
@@ -120,9 +120,7 @@ interface FakeSystem {
   readonly inputs: { readonly line: string; readonly input: string }[];
   readonly credentialsAtStart: (string | undefined)[];
   service: string;
-  outside: AccountProcesses;
   accountUid: number;
-  accountLookup: 'works' | 'finds none' | 'fails';
   systemdRuns: boolean;
   stopsTo: string;
   installed: boolean;
@@ -195,17 +193,13 @@ const fakeSystem = (
     inputs: [],
     credentialsAtStart: [],
     service: 'inactive',
-    outside: { kind: 'listed', pids: [] },
     accountUid: serviceUid,
-    accountLookup: 'works',
     systemdRuns: true,
     stopsTo: 'inactive',
     installed: false,
     starts: () => 'ready',
     host: {
       systemdRuns: () => system.systemdRuns,
-      processesOf: (uid) =>
-        uid === system.accountUid ? system.outside : { kind: 'listed', pids: [] },
       installed: () => system.installed,
       uid: () => options.uid ?? testRunner,
       superuser: testRunner,
@@ -238,8 +232,6 @@ const fakeSystem = (
           return { code: 0, stdout: '' };
         }
         if (line === 'getent passwd stendar') {
-          if (system.accountLookup === 'fails') return { code: 127, stdout: '' };
-          if (system.accountLookup === 'finds none') return { code: 2, stdout: '' };
           return created.has('useradd')
             ? {
                 code: 0,
@@ -344,7 +336,6 @@ describe('stendar install --system refusals', () => {
   it('refuses a service account that is root, and names no process to end', async () => {
     const system = fakeSystem();
     system.accountUid = 0;
-    system.outside = { kind: 'listed', pids: [1] };
 
     const outcome = await run(['install', '--system'], {
       system,
@@ -520,24 +511,33 @@ describe('stendar install --system', () => {
   });
 });
 
-const leftoverDaemonPid = 4321;
+const lockFileOf = (system: FakeSystem): string =>
+  path.join(system.paths.stateDirectory, 'occupancy.sqlite');
 
 const leftoverHolds = {
   'a daemon that an earlier setup left running still runs': {
     hold: async (system: FakeSystem) => {
-      system.outside = { kind: 'listed', pids: [leftoverDaemonPid] };
-      return async () => undefined;
+      const daemon = await holdDaemonLock(system.paths.stateDirectory);
+      return {
+        release: daemon.end,
+        refusal: {
+          reason: 'daemon-lock-held',
+          path: lockFileOf(system),
+          holders: { kind: 'listed', processes: [daemon.pid] },
+        },
+        advice: `End that daemon with \`sudo kill ${String(daemon.pid)}\``,
+      };
     },
-    refusal: { reason: 'account-processes', processes: [leftoverDaemonPid] },
-    advice: `End it with \`sudo kill ${String(leftoverDaemonPid)}\``,
   },
   'a command that has not exited holds the daemon start lock': {
     hold: async (system: FakeSystem) => {
       const lock = await heldStartLock(system.paths.stateDirectory);
-      return () => lock.release();
+      return {
+        release: () => lock.release(),
+        refusal: { reason: 'daemon-starting' },
+        advice: 'Wait for that command to exit',
+      };
     },
-    refusal: { reason: 'daemon-starting' },
-    advice: 'Wait for that command to exit',
   },
 } as const;
 
@@ -572,7 +572,7 @@ describe('stendar install --system and uninstall --system while the service or a
       await run(['install', '--system'], { system, release: unpackedRelease(base, 1) });
       system.installed = true;
       rmSync(path.join(system.paths.launcherDirectory, 'stendar'));
-      const releaseHold = await held.hold(system);
+      const { release, refusal, advice } = await held.hold(system);
       try {
         const before = treeSnapshot(base);
 
@@ -583,14 +583,14 @@ describe('stendar install --system and uninstall --system while the service or a
 
         expect(refused.result).toEqual({
           kind: `system-${command}-refused`,
-          ...held.refusal,
+          ...refusal,
         });
         expect(refused.stderr).toContain(
-          `${held.advice}, then run sudo stendar ${command} --system again`,
+          `${advice}, then run sudo stendar ${command} --system again`,
         );
         expect(treeSnapshot(base)).toEqual(before);
       } finally {
-        await releaseHold();
+        await release();
       }
     },
   );
@@ -1133,7 +1133,13 @@ describe('system commands when systemd does not settle whether the service runs'
   );
 });
 
-describe('system commands while a process of the service account runs outside the service', () => {
+const holdOutsideService = async (system: FakeSystem) => {
+  const daemon = await holdDaemonLock(system.paths.stateDirectory);
+  const found = `process ${String(daemon.pid)} holds the daemon lock ${lockFileOf(system)} outside the service`;
+  return { ...daemon, found };
+};
+
+describe('system commands while a daemon runs outside the service', () => {
   it.each([
     { command: ['install', '--system'], kind: 'system-install-refused', code: 2 },
     { command: ['uninstall', '--system'], kind: 'system-uninstall-refused', code: 2 },
@@ -1147,62 +1153,89 @@ describe('system commands while a process of the service account runs outside th
       const release = unpackedRelease(path.dirname(system.paths.programDirectory), 1);
       await run(['install', '--system'], { system, release });
       system.installed = true;
-      const outside = spawn(process.execPath, ['-e', 'setInterval(() => undefined, 1000)'], {
-        stdio: 'ignore',
-      });
-      setupChildren.push(outside);
-      const pid = outside.pid ?? 0;
+      const outside = await holdOutsideService(system);
       writeFileSync(
         path.join(system.paths.stateDirectory, 'daemon-process.json'),
         `${JSON.stringify({
           version: 'daemon-process.v1',
           boot: { kind: 'unknown' },
-          pid,
-          startTimeTicks: readProcessStartTime(pid),
+          pid: outside.pid,
+          startTimeTicks: readProcessStartTime(outside.pid),
           startedAt: '2026-11-15T06:00:00.000Z',
           end: { kind: 'started' },
         })}\n`,
       );
-      system.outside = { kind: 'listed', pids: [pid] };
       const typed = command.includes('unlock') ? { typed: [fixturePassphrase] } : {};
 
       const refused = await run(command, { system, release, ...typed });
 
       expect(refused).toMatchObject({ code, result: { kind } });
-      expect(refused.stderr).toContain(
-        `process ${String(pid)} runs as the stendar account outside the service`,
-      );
-      expect(refused.stderr).toContain(`sudo kill ${String(pid)}`);
+      expect(refused.stderr).toContain(outside.found);
+      expect(refused.stderr).toContain(`sudo kill ${String(outside.pid)}`);
       expect(system.calls.filter((call) => /systemctl (?:re)?start/u.test(call))).toEqual([]);
-      expect(outside.signalCode).toBeNull();
+      expect(outside.runs()).toBe(true);
 
-      system.outside = { kind: 'listed', pids: [] };
+      await outside.end();
       expect((await run(command, { system, release, ...typed })).code).toBe(0);
     },
   );
 
+  it('takes no process for the daemon because it runs as the same user', async () => {
+    const system = installedSystem();
+    const elsewhere = await holdDaemonLock(path.dirname(system.paths.stateDirectory));
+
+    const outcomes = [
+      await run(['daemon', 'status'], { system }),
+      await run(['daemon', 'start'], { system }),
+      await run(['daemon', 'stop'], { system }),
+      await run(['uninstall', '--system'], { system }),
+    ];
+
+    expect(outcomes.map(({ code }) => code)).toEqual([0, 0, 0, 0]);
+    expect(outcomes.map(({ stderr }) => stderr).join('')).not.toContain('kill');
+    expect(elsewhere.runs()).toBe(true);
+  });
+
   it('daemon status and doctor do not call the service stopped', async () => {
     const system = installedSystem();
-    system.outside = { kind: 'listed', pids: [4711] };
+    const outside = await holdOutsideService(system);
 
     const status = await run(['daemon', 'status'], { system });
     const doctor = await run(['doctor'], { system });
 
     expect(status).toMatchObject({ code: 3, result: { service: 'inactive' } });
-    expect(status.stderr).toContain('process 4711 runs as the stendar account outside the service');
+    expect(status.stderr).toContain(outside.found);
     expect(doctor.result?.parts).toContainEqual(
       matching.objectContaining({ kind: 'service', cause: 'service_unknown' }),
     );
   });
 
-  it('daemon status says that it cannot tell when it may not list those processes', async () => {
-    const system = installedSystem();
-    system.outside = { kind: 'hidden', detail: '/proc does not list every process' };
+  it('daemon status without root reports the unit alone and names the command that sees more', async () => {
+    const system = fakeSystem({ uid: testRunner + 1 });
+    system.installed = true;
+    mkdirSync(system.paths.stateDirectory, { recursive: true });
+    await holdOutsideService(system);
 
-    expect(await run(['daemon', 'status'], { system })).toMatchObject({
-      code: 3,
-      stderr: matching.stringContaining('/proc does not list every process'),
-    });
+    const status = await run(['daemon', 'status'], { system });
+
+    expect(status).toMatchObject({ code: 0, result: { service: 'inactive' } });
+    expect(status.stderr).toContain('Run sudo stendar daemon status to check.');
+  });
+
+  it('goes on after the step it names when a link is at the path of the lock', async () => {
+    const system = installedSystem();
+    const target = path.join(path.dirname(system.paths.stateDirectory), 'elsewhere');
+    writeFileSync(target, 'kept');
+    symlinkSync(target, lockFileOf(system));
+
+    const refused = await run(['uninstall', '--system'], { system });
+    expect(refused.stderr).toContain(
+      `Check with \`sudo fuser ${lockFileOf(system)}\`. If it shows no process, remove that file, then run sudo stendar uninstall --system again`,
+    );
+    expect(readFileSync(target, 'utf8')).toBe('kept');
+    rmSync(lockFileOf(system));
+
+    expect((await run(['uninstall', '--system'], { system })).code).toBe(0);
   });
 });
 
@@ -1825,20 +1858,18 @@ describe('sudo stendar setup --system once the setup ceremony finishes', () => {
     );
   });
 
-  it('neither enables nor starts the service while another process of the service account runs, and names it', async () => {
+  it('neither enables nor starts the service while another daemon runs, and names it', async () => {
     const system = installedSystem();
     const daemon = await setupDaemonChild('clearInterval(keepAlive);');
-    system.outside = { kind: 'listed', pids: [4711] };
+    const outside = await holdOutsideService(system);
 
     const setup = setUpSystem(system, daemon, { exitWaitMs: 200 });
 
     expect(await setup.finished).toBe(integrationExitCodes.protocolError);
     expect(serviceTurnedOn(system)).toEqual([]);
+    expect(setup.stderr()).toContain(outside.found);
     expect(setup.stderr()).toContain(
-      'process 4711 runs as the stendar account outside the service',
-    );
-    expect(setup.stderr()).toContain(
-      '`sudo kill 4711`, then run sudo stendar setup --system again',
+      `\`sudo kill ${String(outside.pid)}\`, then run sudo stendar setup --system again`,
     );
   });
 
@@ -2118,111 +2149,121 @@ describe('every combination of what Stendar can learn about the system service',
       system.systemdRuns = false;
     },
   };
-  const accounts: Readonly<Record<string, (system: FakeSystem) => void>> = {
-    'has no process': () => undefined,
-    'does not exist': (system) => {
-      system.accountLookup = 'finds none';
-    },
-    'has a process': (system) => {
-      system.outside = { kind: 'listed', pids: [4711] };
-    },
-    'has hidden processes': (system) => {
-      system.outside = { kind: 'hidden', detail: 'the table is partial' };
-    },
-    'cannot be looked up': (system) => {
-      system.accountLookup = 'fails';
-    },
-    'shares the user ID of root': (system) => {
-      system.accountUid = 0;
+  const locks: Readonly<Record<string, (system: FakeSystem) => Promise<unknown>>> = {
+    free: async () => undefined,
+    held: (system) => holdDaemonLock(system.paths.stateDirectory),
+    'cannot be told': async (system) => {
+      symlinkSync('elsewhere', lockFileOf(system));
     },
   };
   const combinations = Object.keys(units).flatMap((unit) =>
-    Object.keys(accounts).map((account) => ({ unit, account })),
+    Object.keys(locks).map((lock) => ({ unit, lock })),
   );
   const noUnit = ['inactive', 'not told, because systemd does not run'];
-  const noProcess = ['has no process', 'does not exist'];
-  const usableAccount = ['has no process', 'has a process', 'has hidden processes'];
+  const unsettled = ['active', 'activating', 'deactivating'];
   const changed: string[] = [];
 
-  it.each(combinations)('unit $unit, account $account', async ({ unit, account }) => {
+  it.each(combinations)('unit $unit, lock $lock', async ({ unit, lock }) => {
     const system = fakeSystem();
     const release = unpackedRelease(path.dirname(system.paths.programDirectory), 1);
     expect((await run(['install', '--system'], { system, release })).code).toBe(0);
     system.installed = true;
     units[unit]?.(system);
-    accounts[account]?.(system);
+    await locks[lock]?.(system);
     system.service = system.stopsTo;
-    const clear = noUnit.includes(unit) && noProcess.includes(account);
+    const clear = noUnit.includes(unit) && lock === 'free';
 
     const status = await run(['daemon', 'status'], { system });
     const stop = await run(['daemon', 'stop'], { system });
     const install = await run(['install', '--system'], { system, release });
+    const daemon = await setupDaemonChild('clearInterval(keepAlive);');
+    const setup = setUpSystem(system, daemon, { exitWaitMs: 200 });
+    const setupCode = await setup.finished;
+    const turnedOn = serviceTurnedOn(system);
+    system.service = system.stopsTo;
     const uninstall = await run(['uninstall', '--system'], { system });
 
     expect(stop.code).toBe(clear ? 0 : 3);
     expect(stop.result?.kind === 'system-stopped').toBe(clear);
-    expect(install.code).toBe(clear && usableAccount.includes(account) ? 0 : 2);
+    expect(install.code).toBe(clear ? 0 : 2);
+    expect(setupCode).toBe(clear ? 0 : integrationExitCodes.protocolError);
+    expect(turnedOn.length > 0).toBe(clear);
     expect(uninstall.code).toBe(clear ? 0 : 2);
     expect(existsSync(path.join(system.paths.programDirectory, 'current'))).toBe(!clear);
     if (clear) return;
     const told = [status, stop, install, uninstall].map(({ stderr }) => stderr).join('');
-    expect(told).not.toMatch(/stendar daemon start|nothing runs|service stopped/iu);
-    const settling = ['active', 'activating', 'deactivating'].includes(unit);
+    expect(`${told}${setup.stderr()}`).not.toMatch(
+      /stendar daemon start|nothing runs|service stopped/iu,
+    );
+    const settling = unsettled.includes(unit);
     expect(status.code).toBe(settling ? 0 : 3);
 
     const mainWentOn = {
-      install: !settling && usableAccount.includes(account),
+      install: !settling,
+      setup: true,
       uninstall: unit === 'inactive',
       stop: !settling,
     };
     for (const [command, wentOn] of Object.entries(mainWentOn)) {
-      if (wentOn) changed.push(`${command}: unit ${unit}, account ${account}`);
+      if (wentOn) changed.push(`${command}: unit ${unit}, lock ${lock}`);
     }
   });
 
   it('stops where main went on only in the cases that are listed as changed', () => {
-    const cases = (command: string, unit: string, accountsThen: readonly string[]) =>
-      accountsThen.map((account) => `${command}: unit ${unit}, account ${account}`);
-    const all = Object.keys(accounts);
-    const unsettled = all.filter((account) => !noProcess.includes(account));
-    const inTheWay = ['has a process', 'has hidden processes'];
+    const cases = (command: string, unit: string, locksThen: readonly string[]) =>
+      locksThen.map((lock) => `${command}: unit ${unit}, lock ${lock}`);
+    const every = Object.keys(locks);
+    const inTheWay = ['held', 'cannot be told'];
 
     expect(changed.toSorted()).toEqual(
       [
         ...cases('install', 'inactive', inTheWay),
-        ...cases('install', 'not told', usableAccount),
+        ...cases('install', 'not told', every),
         ...cases('install', 'not told, because systemd does not run', inTheWay),
-        ...cases('uninstall', 'inactive', unsettled),
-        ...cases('stop', 'inactive', unsettled),
-        ...cases('stop', 'not told', all),
-        ...cases('stop', 'not told, because systemd does not run', unsettled),
+        ...cases('setup', 'inactive', inTheWay),
+        ...cases('setup', 'not told, because systemd does not run', inTheWay),
+        ...[...unsettled, 'not told'].flatMap((unit) => cases('setup', unit, every)),
+        ...cases('uninstall', 'inactive', inTheWay),
+        ...cases('stop', 'inactive', inTheWay),
+        ...cases('stop', 'not told', every),
+        ...cases('stop', 'not told, because systemd does not run', inTheWay),
       ].toSorted(),
     );
   });
 
   it.each([
-    ['starts', 'inactive', 'active'],
-    ['stops', 'active', 'inactive'],
-  ])(
-    'never says that nothing runs when the service %s between the look at its processes and the look at its unit',
-    async (_label, before, after) => {
-      const system = fakeSystem();
-      const release = unpackedRelease(path.dirname(system.paths.programDirectory), 1);
-      await run(['install', '--system'], { system, release });
-      system.installed = true;
-      system.stopsTo = before;
-      system.service = before;
-      Object.defineProperty(system, 'outside', {
-        get: () => {
-          const pids = system.service === 'active' ? [4711] : [];
-          system.service = after;
-          return { kind: 'listed', pids };
-        },
-      });
+    [['daemon', 'stop'], 3],
+    [['uninstall', '--system'], 2],
+  ] as const)(
+    '%s never says that nothing runs when a daemon starts or ends between the look at the lock and the look at the unit',
+    async (command, code) => {
+      const betweenLooks = async (system: FakeSystem, change: () => Promise<void>) => {
+        let looks = 0;
+        const changing: FakeSystem = {
+          ...system,
+          host: {
+            ...system.host,
+            run: async (program, args, input) => {
+              if (args[0] === 'is-active') {
+                looks += 1;
+                if (looks === 2) await change();
+              }
+              return system.host.run(program, args, input);
+            },
+          },
+        };
+        return run(command, { system: changing });
+      };
+      const starting = installedSystem();
+      const ending = installedSystem();
+      const daemon = await holdDaemonLock(ending.paths.stateDirectory);
 
-      expect(await run(['daemon', 'stop'], { system })).toMatchObject({ code: 3 });
-      system.service = before;
-      expect(await run(['uninstall', '--system'], { system })).toMatchObject({ code: 2 });
+      const started = await betweenLooks(starting, async () => {
+        starting.service = 'active';
+      });
+      const ended = await betweenLooks(ending, daemon.end);
+
+      expect([started.code, ended.code]).toEqual([code, code]);
     },
   );
 

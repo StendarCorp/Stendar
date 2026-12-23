@@ -1811,7 +1811,6 @@ describe('stendar install and uninstall on a computer that runs the system servi
     const touched: string[] = [];
     const systemHost: SystemHost = {
       systemdRuns: () => true,
-      processesOf: () => ({ kind: 'listed', pids: [] }),
       installed: () => true,
       uid: () => 0,
       superuser: 0,

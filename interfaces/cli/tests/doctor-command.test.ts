@@ -494,7 +494,6 @@ describe('stendar doctor install profile', () => {
     }
     return {
       systemdRuns: () => true,
-      processesOf: () => ({ kind: 'listed', pids: [] }),
       installed: () => true,
       uid: () => 0,
       superuser: 0,
@@ -1871,15 +1870,6 @@ const failingStarts: readonly {
     },
   },
   {
-    reason: 'socket_in_use',
-    when: 'another process listens on the daemon socket',
-    prepare: async () => {
-      const installed = await startedAndStopped();
-      await listenAt(path.join(installed.state, 'ipc', 'runtime.sock'));
-      return { installed };
-    },
-  },
-  {
     reason: 'untyped',
     when: 'the product database is not a database',
     prepare: async () => {
@@ -1894,7 +1884,7 @@ const failingStarts: readonly {
 
 describe('stendar doctor after a real daemon fails to start', () => {
   it.each(failingStarts)(
-    'records $reason when $when, and doctor shows the step of its row unless the socket is still held',
+    'records $reason when $when, and doctor shows the step of its row',
     async ({ reason, prepare }) => {
       const { installed, unlockText } = await prepare();
       liveDaemons.push(installed.recordPath);
@@ -1912,31 +1902,44 @@ describe('stendar doctor after a real daemon fails to start', () => {
       });
       const { out } = await run(['doctor'], { env: installed.env });
       const row = startFailureRows.find((candidate) => candidate.cause === reason);
-      expect(startReportOf(out)).toEqual(
-        reason === 'socket_in_use'
-          ? [
-              {
-                kind: 'last_start',
-                state: reason,
-                cause: 'last_start_failed',
-                needsAction: false,
-              },
-            ]
-          : [
-              {
-                kind: 'start_failure',
-                state: 'failed_to_start',
-                cause: reason,
-                needsAction: row?.needsAction,
-                step: renderedStep(row?.step ?? null),
-              },
-            ],
-      );
+      expect(startReportOf(out)).toEqual([
+        {
+          kind: 'start_failure',
+          state: 'failed_to_start',
+          cause: reason,
+          needsAction: row?.needsAction,
+          step: renderedStep(row?.step ?? null),
+        },
+      ]);
       expect(`${started.out}${started.err}${out}`).not.toContain(installed.root);
       expect(`${started.out}${started.err}${out}`).not.toContain(wrongUnlockPassphrase);
     },
     180_000,
   );
+});
+
+describe('stendar daemon start while another program listens on the daemon socket', () => {
+  it('reports socket_in_use with the step, keeps the run record, and starts once that step is done', async () => {
+    const installed = await startedAndStopped();
+    liveDaemons.push(installed.recordPath);
+    const socket = path.join(installed.state, 'ipc', 'runtime.sock');
+    await listenAt(socket);
+    const recorded = readFileSync(installed.recordPath, 'utf8');
+
+    const refused = await startDaemon(installed);
+
+    expect(refused.code).toBe(3);
+    expect(envelopeOf(refused.out).result).toMatchObject({
+      kind: 'command-failed',
+      code: 'socket_in_use',
+    });
+    expect(refused.err).toContain('Remove the socket file, then run `stendar daemon start` again.');
+    expect(readFileSync(installed.recordPath, 'utf8')).toBe(recorded);
+
+    rmSync(socket);
+    const started = await startDaemon(installed);
+    expect(started.code, started.err).toBe(0);
+  }, 180_000);
 });
 
 describe('stendar daemon start after a real daemon fails to start', () => {

@@ -1334,7 +1334,7 @@ describe('curated daemon lifecycle', () => {
     expect(spawnDaemon).not.toHaveBeenCalled();
   });
 
-  it('does not spawn or publish ownership, and records socket_in_use without a process identity, when the installation socket is already live', async () => {
+  it('does not spawn or write a run record, and says what is on the socket, when the installation socket is already live', async () => {
     const root = await mkdtemp(join(tmpdir(), 'stendar-curated-start-socket-'));
     roots.push(root);
     const spawnDaemon = vi.fn(() => {
@@ -1358,14 +1358,12 @@ describe('curated daemon lifecycle', () => {
       }),
     );
 
-    expect(result).toEqual({ kind: 'start-failed', reason: 'socket_in_use' });
-    expect(spawnDaemon).not.toHaveBeenCalled();
-    const recorded = readDaemonRunRecord(join(root, 'state'));
-    expect(recorded).toMatchObject({
-      kind: 'present',
-      record: { end: { kind: 'failed_to_start', reason: 'socket_in_use' } },
+    expect(result).toMatchObject({
+      kind: 'occupied',
+      occupied: { kind: 'socket-answers', path: join(root, 'state', 'ipc', 'runtime.sock') },
     });
-    expect(recorded.kind === 'present' && 'pid' in recorded.record).toBe(false);
+    expect(spawnDaemon).not.toHaveBeenCalled();
+    expect(readDaemonRunRecord(join(root, 'state'))).toEqual({ kind: 'absent' });
   });
 
   it('records release_files_missing, naming the missing shipped path and no process identity, when the running release is incomplete', async () => {
@@ -2040,13 +2038,15 @@ describe("setup's daemon start", () => {
       name: 'its files then appear',
       readyAfterExit: true,
       reason: 'socket_in_use',
-      message: /^Another process holds the daemon socket\.$/u,
+      message:
+        /^Another program holds the daemon socket\. Run `stendar daemon status` for the next step\.$/u,
     },
     {
       name: 'its files never appear',
       readyAfterExit: false,
       reason: 'socket_in_use',
-      message: /^Another process holds the daemon socket\.$/u,
+      message:
+        /^Another program holds the daemon socket\. Run `stendar daemon status` for the next step\.$/u,
     },
     {
       name: 'its socket directory is not private',
@@ -2120,7 +2120,8 @@ describe("setup's daemon start", () => {
 
     expect(prepared.admission).toEqual({
       kind: 'unavailable',
-      detail: 'Another process holds the daemon socket.',
+      detail:
+        'Another program holds the daemon socket. Run `stendar daemon status` for the next step.',
     });
     expect(readDaemonRunRecord(join(root, 'state'))).toMatchObject({
       kind: 'present',
@@ -2128,7 +2129,7 @@ describe("setup's daemon start", () => {
     });
   });
 
-  it('records socket_in_use without a process identity, reads no unlock passphrase, and spawns nothing when another process holds the runtime socket', async () => {
+  it('names the step, writes no run record, reads no unlock passphrase, and spawns nothing when another program answers on the runtime socket', async () => {
     const root = await mkdtemp(join(tmpdir(), 'stendar-setup-socket-held-'));
     roots.push(root);
     await listenOn(join(root, 'state', 'ipc', 'runtime.sock'));
@@ -2151,20 +2152,15 @@ describe("setup's daemon start", () => {
 
     expect(prepared).toEqual({
       spawned: false,
-      admission: { kind: 'unavailable', detail: 'Another process holds the daemon socket.' },
+      admission: {
+        kind: 'unavailable',
+        detail: `a program answers on the daemon socket ${join(root, 'state', 'ipc', 'runtime.sock')}, but nothing holds the daemon lock. Remove the socket file, then run setup again`,
+      },
       child: undefined,
     });
     expect(readUnlock).not.toHaveBeenCalled();
     expect(spawnDaemon).not.toHaveBeenCalled();
-    expect(readDaemonRunRecord(join(root, 'state'))).toEqual({
-      kind: 'present',
-      record: {
-        version: 'daemon-process.v1',
-        boot: { kind: 'known', id: recordedBoot },
-        startedAt: matching.any(String),
-        end: { kind: 'failed_to_start', reason: 'socket_in_use' },
-      },
-    });
+    expect(readDaemonRunRecord(join(root, 'state'))).toEqual({ kind: 'absent' });
   });
 
   it('reports a recorded daemon that is still running, reads no unlock passphrase, records no custody, and keeps its run record', async () => {

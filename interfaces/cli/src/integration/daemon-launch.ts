@@ -115,7 +115,8 @@ const startFailureMessages = {
   database_files_refused: `${daemonExited('database_files_refused')} ${refusedDatabaseFilesStep}`,
   untyped: daemonExited('untyped'),
   release_files_missing: 'The daemon release files are missing.',
-  socket_in_use: 'Another process holds the daemon socket.',
+  socket_in_use:
+    'Another program holds the daemon socket. Run `stendar daemon status` for the next step.',
   socket_not_private:
     'Another user owns the daemon socket or its directory, or others can open it. Remove it, then start again.',
   start_in_progress: 'Another daemon start is in progress.',
@@ -791,10 +792,8 @@ const endsWithProcess: Readonly<Record<OccupiedDaemon['kind'], boolean>> = {
   'socket-unsettled': false,
   'service-runs': true,
   'service-unsettled': true,
-  'account-processes': true,
-  'account-unsettled': false,
-  'account-shares-root': false,
-  'processes-hidden': false,
+  'service-lock-held': true,
+  'service-lock-unreadable': false,
 };
 
 const stopTarget = (input: StopWork): Effect.Effect<HeldStopResult, DaemonRunRecordUnwritable> =>
@@ -1286,23 +1285,18 @@ const startHoldingStartLock = (
       if (lock.kind === 'start-lock-unavailable') return lock;
       const installation = UserInstallation.of(layout);
       if (installation === undefined) return systemProfileOnly;
-      const occupiedBy = (occupied: OccupiedInstallation) =>
-        Effect.gen(function* () {
-          if (occupied.kind === 'socket-answers') {
-            yield* recordUnlaunchedRun(layout.stateDirectory, host, 'socket_in_use');
-            return { kind: 'start-failed' as const, reason: 'socket_in_use' as const };
-          }
-          if (occupied.kind !== 'runs') return { kind: 'occupied' as const, occupied };
-          const { pid } = occupied.run;
-          if (!runsLocked(layout)) {
-            return input.locked === true
-              ? { kind: 'running-unlocked' as const, pid }
-              : { kind: 'already-running' as const, pid };
-          }
+      const occupiedBy = (occupied: OccupiedInstallation) => {
+        if (occupied.kind !== 'runs') return { kind: 'occupied' as const, occupied };
+        const { pid } = occupied.run;
+        if (!runsLocked(layout)) {
           return input.locked === true
-            ? { kind: 'already-locked' as const, pid }
-            : { kind: 'running-locked' as const, pid };
-        });
+            ? { kind: 'running-unlocked' as const, pid }
+            : { kind: 'already-running' as const, pid };
+        }
+        return input.locked === true
+          ? { kind: 'already-locked' as const, pid }
+          : { kind: 'running-locked' as const, pid };
+      };
       const check = settled(() =>
         NoDaemon.onInstallation({
           installation,
@@ -1311,7 +1305,7 @@ const startHoldingStartLock = (
         }),
       );
       const before = yield* Effect.scoped(check);
-      if (before.kind !== 'absent') return yield* occupiedBy(before);
+      if (before.kind !== 'absent') return occupiedBy(before);
       const notSetUp = notSetUpReason(readEnrollmentClient(layout.configDirectory));
       if (notSetUp !== undefined) {
         return {
@@ -1324,7 +1318,7 @@ const startHoldingStartLock = (
         Effect.scoped(
           Effect.gen(function* () {
             const now = yield* check;
-            if (now.kind !== 'absent') return yield* occupiedBy(now);
+            if (now.kind !== 'absent') return occupiedBy(now);
             return yield* launchDaemon({
               layout,
               host,
@@ -1765,18 +1759,13 @@ const prepareHoldingStartLock = (
       const host = hostFactsOf(input);
       const settle = input.settle ?? setupPresenceOf(layout, host);
       if (settle === undefined) return unavailable(systemProfileOnly.detail);
-      const occupiedBy = (occupied: OccupiedDaemon) =>
-        Effect.gen(function* () {
-          if (occupied.kind === 'runs') return daemonRunning;
-          if (occupied.kind === 'socket-answers') {
-            yield* recordUnlaunchedRun(layout.stateDirectory, host, 'socket_in_use');
-            return unavailable(startFailureMessage('socket_in_use'));
-          }
-          const { found, step } = explainOccupied(occupied, input.platform);
-          return unavailable(`${found}. ${step}, then run setup again`);
-        });
+      const occupiedBy = (occupied: OccupiedDaemon): PreparedDaemon => {
+        if (occupied.kind === 'runs') return daemonRunning;
+        const { found, step } = explainOccupied(occupied, input.platform);
+        return unavailable(`${found}. ${step}, then run setup again`);
+      };
       const before = yield* Effect.scoped(settled(settle));
-      if (before.kind !== 'absent') return yield* occupiedBy(before);
+      if (before.kind !== 'absent') return occupiedBy(before);
       return yield* withUnlockPassphrase(
         input.readUnlockPassphrase,
         (message): PreparedDaemon => ({
@@ -1791,7 +1780,7 @@ const prepareHoldingStartLock = (
               catch: (cause) => new CustodyRecordUnwritable({ cause }),
             });
             const now = yield* settled(settle);
-            if (now.kind !== 'absent') return yield* occupiedBy(now);
+            if (now.kind !== 'absent') return occupiedBy(now);
             return yield* admitOnLaunchedDaemon({
               env: input.env,
               unlockPassphrase,

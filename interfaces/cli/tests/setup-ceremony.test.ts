@@ -2529,7 +2529,6 @@ describe('setup and login ceremonies', () => {
     const sealed: { readonly args: readonly string[]; readonly key: string }[] = [];
     const systemHost: NonNullable<IntegrationRuntime['systemHost']> = {
       systemdRuns: () => true,
-      processesOf: () => ({ kind: 'listed', pids: [] }),
       installed: () => true,
       uid: () => 0,
       superuser: 0,
@@ -4342,7 +4341,6 @@ describe("the agent's own computer profile", () => {
         stdin: secretStdin(''),
         systemHost: {
           systemdRuns: () => true,
-          processesOf: () => ({ kind: 'listed', pids: [] }),
           installed: () => true,
           uid: () => 0,
           superuser: 0,

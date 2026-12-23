@@ -50,6 +50,7 @@ import {
   type PreparedDaemon,
   type RetainedStartLock,
 } from './daemon-launch.js';
+import { capitalized, explainOccupied } from './daemon-occupied.js';
 import {
   enrollmentClientPath,
   hasEnrolledReceipt,
@@ -744,7 +745,12 @@ const stopUnenrolledDaemon = (
       retainedStartLock,
     });
     const found = stopOutcomeOf(stopped);
-    if (found.kind !== 'stopped' && found.kind !== 'not-running') {
+    if (found.kind === 'occupied') {
+      const { found: what, step } = explainOccupied(found.occupied, runtime.platform);
+      runtime.stderr.write(
+        `The daemon that setup started has exited. ${capitalized(what)}. ${step}.\n`,
+      );
+    } else if (found.kind !== 'stopped' && found.kind !== 'not-running') {
       runtime.stderr.write('The daemon that setup started could not be stopped.\n');
     }
     if (stopped.kind === 'start-lock-release-failed') {

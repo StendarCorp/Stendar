@@ -211,13 +211,7 @@ interface UnavailableStartLock {
 
 export type ReportedOccupant =
   | { readonly reason: 'daemon-running'; readonly pid: number }
-  | {
-      readonly reason:
-        | 'daemon-starting'
-        | 'processes-hidden'
-        | 'account-unsettled'
-        | 'account-shares-root';
-    }
+  | { readonly reason: 'daemon-starting' }
   | {
       readonly reason: 'daemon-lock-unreadable' | 'socket-in-use' | 'socket-unsettled';
       readonly path: string;
@@ -228,7 +222,6 @@ export type ReportedOccupant =
       readonly holders: DaemonLockHolders;
     }
   | { readonly reason: 'service-runs' | 'service-unsettled'; readonly state: string }
-  | { readonly reason: 'account-processes'; readonly processes: readonly number[] }
   | UnavailableStartLock;
 
 export type DaemonOccupant =
@@ -246,7 +239,14 @@ export const reportedOccupant = (occupant: DaemonOccupant): ReportedOccupant => 
       return { reason: 'daemon-running', pid: occupant.run.pid };
     case 'lock-held':
       return { reason: 'daemon-lock-held', path: occupant.path, holders: occupant.holders };
+    case 'service-lock-held': {
+      const { path: lock, processes } = occupant;
+      const holders: DaemonLockHolders =
+        processes.length === 0 ? { kind: 'unlisted' } : { kind: 'listed', processes };
+      return { reason: 'daemon-lock-held', path: lock, holders };
+    }
     case 'lock-unreadable':
+    case 'service-lock-unreadable':
       return { reason: 'daemon-lock-unreadable', path: occupant.path };
     case 'socket-answers':
       return { reason: 'socket-in-use', path: occupant.path };
@@ -255,12 +255,7 @@ export const reportedOccupant = (occupant: DaemonOccupant): ReportedOccupant => 
     case 'service-runs':
     case 'service-unsettled':
       return { reason: occupant.kind, state: occupant.state };
-    case 'account-processes':
-      return { reason: occupant.kind, processes: occupant.processes };
     case 'daemon-starting':
-    case 'processes-hidden':
-    case 'account-unsettled':
-    case 'account-shares-root':
       return { reason: occupant.kind };
     case 'start-lock-unavailable':
       return { reason: occupant.kind, path: occupant.path, detail: occupant.detail };
@@ -1173,10 +1168,8 @@ export const occupiedMessage = (
     case 'socket-unsettled':
     case 'service-runs':
     case 'service-unsettled':
-    case 'account-processes':
-    case 'account-unsettled':
-    case 'account-shares-root':
-    case 'processes-hidden': {
+    case 'service-lock-held':
+    case 'service-lock-unreadable': {
       const { found, step } = explainOccupied(occupant, input.platform);
       return `A daemon may still use the state in ${state}, so Stendar ${nothing}: ${found}. ${step}, then ${again}.`;
     }

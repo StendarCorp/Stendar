@@ -247,7 +247,7 @@ describe('every combination of what Stendar can learn about a user installation'
     const installed = userInstallation();
     await sockets['cannot be told'](installed);
     const refused = await run(['install'], installed);
-    expect(refused.err).toContain(`remove that file, then run stendar install again`);
+    expect(refused.err).toContain('Remove the socket file, then run stendar install again');
     rmSync(installed.socket);
 
     expect((await run(['install'], installed)).code).toBe(0);

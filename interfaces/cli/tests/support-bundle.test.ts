@@ -203,7 +203,6 @@ const systemService = (state: string): SystemHost => {
   roots.push(root);
   return {
     systemdRuns: () => true,
-    processesOf: () => ({ kind: 'listed', pids: [] }),
     installed: () => true,
     uid: () => 0,
     superuser: 0,

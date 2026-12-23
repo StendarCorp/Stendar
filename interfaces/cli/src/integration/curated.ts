@@ -980,13 +980,14 @@ const reportOccupied = (input: {
   readonly occupied: OccupiedDaemon;
   readonly outcome: string;
   readonly again: string;
+  readonly failureCode?: string;
 }): void => {
-  const { runtime } = input;
+  const { runtime, failureCode = 'daemon_unconfirmed' } = input;
   reportCommandFailure(
     runtime,
     integrationExitCodes.protocolError,
     occupiedCommandMessage({ ...input, platform: runtime.platform }),
-    { failureCode: 'daemon_unconfirmed' },
+    { failureCode },
   );
 };
 
@@ -1795,6 +1796,7 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
           occupied: result.occupied,
           outcome: 'Stendar started nothing.',
           again: 'stendar daemon start',
+          ...(result.occupied.kind === 'socket-answers' ? { failureCode: 'socket_in_use' } : {}),
         });
         return;
       }

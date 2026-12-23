@@ -381,7 +381,7 @@ const expectUnknownEverywhere = (
     bootIdentity: 'known',
   });
   expect(status.code).toBe(3);
-  expect(status.err).toMatch(/A daemon may still run: .*(?:`fuser |`kill )/u);
+  expect(status.err).toMatch(/A daemon may still run: .*(?:`kill |Remove the socket file\.)/u);
   expect(doctor.code).toBe(5);
   expect(doctor.result).toMatchObject({
     parts: matching.arrayContaining([

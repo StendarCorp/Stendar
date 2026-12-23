@@ -105,8 +105,8 @@ On a computer that runs the service, `stendar install` without `--system` refuse
 
 - With `service-running` while the service runs. Stop it with `sudo stendar daemon stop` first.
 - With `service-unsettled` while systemd runs but reports a unit state that does not show whether the service runs, such as `activating`. Run `sudo stendar daemon stop`, then run the command again. `sudo stendar uninstall --system` refuses the same way when the service does not settle after its stop.
-- With `account-processes` while a process of the `stendar` account runs outside the service, such as a daemon that an earlier `sudo stendar setup --system` left running. The message names each process and the command that ends it. `sudo stendar uninstall --system` refuses in the same case.
-- When it cannot tell whether such a process runs: with `processes-hidden` when `/proc` hides processes from root, with `account-unsettled` when the account cannot be looked up, and with `account-shares-root` when the account has the user ID of root. The message says what to repair. `sudo stendar uninstall --system` refuses in the same cases. An account that does not exist has no processes, and without systemd no service runs, so neither is a reason to refuse.
+- With `daemon-lock-held` while a daemon runs outside the service, such as one that an earlier `sudo stendar setup --system` left running. The message names its process and the command that ends it. `sudo stendar uninstall --system` refuses in the same case.
+- With `daemon-lock-unreadable` when it cannot tell whether such a daemon runs, for example because the daemon lock file is a link. The message says how to clear it. `sudo stendar uninstall --system` refuses in the same case.
 - With `kept-data-unknown`, `older-version` or `upgrade-unavailable`, as `stendar install` does, when another build set up the kept state in `/var/lib/stendar`, as `/etc/stendar/setup-release.json` records, or when that record is missing, unreadable, or names another state directory. With no database in `/var/lib/stendar`, it still refuses when that record names another build or cannot be read. [Move to a new build](/guides/headless-server/#move-to-a-new-build) moves the old data aside.
 - With `daemon-starting` while a command that has not exited is starting a daemon in `/var/lib/stendar`, and with `start-lock-unavailable` when that directory exists and it cannot take the daemon start lock there. `sudo stendar uninstall --system` refuses in the same cases.
 
@@ -471,7 +471,7 @@ Each refuses, and changes nothing, in these cases:
 - With `daemon-running` while the recorded daemon runs. Stop it with `stendar daemon stop`.
 - With `daemon-starting` while a `stendar daemon start` holds the state.
 - With `daemon-lock-held` while another process holds the daemon lock, and with `daemon-lock-unreadable` when the lock file cannot be opened.
-- With `socket-in-use` while a process answers on the state's socket, and with `socket-unsettled` when Stendar cannot tell whether one does.
+- With `socket-in-use` while a program answers on the state's socket, and with `socket-unsettled` when Stendar cannot tell whether one does.
 - With `start-lock-unavailable` when it cannot take the daemon start lock, for example because the lock file is damaged.
 
 Each message names the process or file in the way and the step that clears it, as [When a process is in the way](/guides/cli/#when-a-process-is-in-the-way) lists. On a computer with the system installation, `stendar uninstall` without `--system` removes only the program files in your home directory and says that the system installation stays.

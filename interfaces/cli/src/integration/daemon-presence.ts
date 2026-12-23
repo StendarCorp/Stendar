@@ -3,6 +3,7 @@ import {
   confirmedDaemonProcess,
   firstInTheWay,
   HeldDaemonLock,
+  listedDaemonLock,
   lockAnswer,
   readDaemonRunRecord,
   socketAnswer,
@@ -48,17 +49,34 @@ type UnitInTheWay =
   | { readonly kind: 'service-runs'; readonly state: string }
   | { readonly kind: 'service-unsettled'; readonly state: string };
 
-type AccountInTheWay =
-  | { readonly kind: 'account-processes'; readonly processes: readonly number[] }
-  | { readonly kind: 'account-unsettled' | 'processes-hidden'; readonly detail: string }
-  | { readonly kind: 'account-shares-root' };
+export type ServiceLockInTheWay =
+  | {
+      readonly kind: 'service-lock-held';
+      readonly path: string;
+      readonly processes: readonly number[];
+    }
+  | { readonly kind: 'service-lock-unreadable'; readonly path: string; readonly detail: string };
 
-export type OccupiedService = UnitInTheWay | AccountInTheWay;
+export type OccupiedService = UnitInTheWay | ServiceLockInTheWay;
 
-export type ServiceAnswers = Readonly<{
+type ServiceAnswers = Readonly<{
   unit: Answer<UnitInTheWay>;
-  account: Answer<AccountInTheWay>;
+  lock: Answer<ServiceLockInTheWay>;
 }>;
+
+export type ServiceUnitAnswer = ServiceAnswers['unit'];
+
+const serviceLockAnswer = (stateDirectory: string): ServiceAnswers['lock'] => {
+  const lock = listedDaemonLock(stateDirectory);
+  switch (lock.kind) {
+    case 'free':
+      return { kind: 'no' };
+    case 'held':
+      return { kind: 'service-lock-held', path: lock.path, processes: lock.processes };
+    case 'unreadable':
+      return { kind: 'service-lock-unreadable', path: lock.path, detail: lock.detail };
+  }
+};
 
 type DaemonAbsent = { readonly kind: 'absent'; readonly proof: NoDaemon };
 
@@ -115,7 +133,12 @@ export class NoDaemon {
     }
   }
 
-  static onService(answers: ServiceAnswers): ServicePresence {
+  static async onService(input: {
+    readonly stateDirectory: string;
+    readonly unit: () => Promise<ServiceUnitAnswer>;
+  }): Promise<ServicePresence> {
+    const lock = serviceLockAnswer(input.stateDirectory);
+    const answers: ServiceAnswers = { unit: await input.unit(), lock };
     return firstInTheWay<OccupiedService>(answers) ?? { kind: 'absent', proof: new NoDaemon() };
   }
 

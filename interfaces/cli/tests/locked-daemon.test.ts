@@ -557,7 +557,6 @@ describe('stendar daemon start --locked', () => {
     const installed = installation();
     const systemHost: SystemHost = {
       systemdRuns: () => true,
-      processesOf: () => ({ kind: 'listed', pids: [] }),
       installed: () => true,
       uid: () => 0,
       superuser: 0,
@@ -869,7 +868,7 @@ describe('stendar daemon unlock on a user profile', () => {
           relockReason: 'unavailable',
           relockDetail: 'the daemon launch could not create the state folder (ENOTDIR)',
           runState: 'unknown',
-          runStateDetail: `a process answers on the daemon socket ${installed.socketPath}`,
+          runStateDetail: `a program answers on the daemon socket ${installed.socketPath}, but nothing holds the daemon lock`,
           nothingRuns: false,
         });
         expect(failed.err).toContain('unlock passphrase rejected');
