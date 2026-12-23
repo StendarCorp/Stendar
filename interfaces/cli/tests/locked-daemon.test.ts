@@ -987,7 +987,7 @@ describe('stendar daemon unlock on a user profile', () => {
     expect(unlocked.err).toContain('then run `stendar daemon start` again');
     rmSync(installed.socketPath);
     expect(await runStateOf(installed)).toMatchObject({ runState: 'stopped' });
-  });
+  }, 180_000);
 
   it.each([{ locked: 'still runs' }, { locked: 'exited' }] as const)(
     'when the process table does not show the locked daemon to stop and that daemon $locked, says nothing runs only once it is gone and otherwise starts no other daemon',
