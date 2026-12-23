@@ -24,6 +24,7 @@ import {
   refusedWithNothingUnread,
   typedAheadRuling,
 } from '../src/integration/secret-input.ts';
+import { WatchedScreen } from '../src/integration/watched-screen.ts';
 import { defectOnRejection } from '@stendar/control/resources';
 import { harnessLoaded, holdUntilReleased, widenQuietWindowWhenAsked } from './pty-driver.ts';
 import {
@@ -68,18 +69,16 @@ const rawLine = (
     refusals: { unavailable: 'unavailable', unreadable: 'unreadable' },
   });
 
-const echoedAnswer = echoedAnswerAfterPrompt({
-  stream,
-  output: process.stderr,
-  prompt: terminalReadPrompt,
-  typedAheadShown: false,
-  echo: {
-    limit: lineLimit,
-    laidOutWidth: process.stderr.columns,
-    currentWidth: () => process.stderr.columns,
-  },
-  byteLimit: lineLimit,
-});
+const echoedAnswer = WatchedScreen.whileAsking(process.stderr, (screen) =>
+  echoedAnswerAfterPrompt({
+    stream,
+    output: process.stderr,
+    prompt: terminalReadPrompt,
+    typedAheadShown: false,
+    echo: { limit: lineLimit, screen },
+    byteLimit: lineLimit,
+  }),
+);
 
 const readThenDiscard = async (): Promise<unknown> => {
   process.stderr.write(terminalReadPrompt);

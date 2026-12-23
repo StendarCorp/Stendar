@@ -43,9 +43,11 @@ export type QueueFacts = {
   readonly statuses: readonly CommitStatus[];
 };
 
+export type Refusal = { readonly kind: 'waiting' | 'blocked'; readonly reason: string };
+
 export type Admission =
   | { readonly kind: 'admitted'; readonly pullRequestId: string }
-  | { readonly kind: 'refused'; readonly reasons: readonly [string, ...string[]] };
+  | { readonly kind: 'refused'; readonly reasons: readonly [Refusal, ...Refusal[]] };
 
 const queueBranch = 'main';
 const writeAccess: ReadonlySet<RepositoryAccess> = new Set(['admin', 'maintain', 'write']);
@@ -56,39 +58,43 @@ const pullRequestNodeId = /^PR_[A-Za-z0-9_-]+$/;
 
 const neverRan = 'skipped';
 
-function passes(check: RequiredCheck, facts: QueueFacts): boolean {
+function checkState(check: RequiredCheck, facts: QueueFacts): 'passed' | 'waiting' | 'blocked' {
   const runs = facts.checkRuns.filter(
     (candidate) => candidate.name === check.context && candidate.conclusion !== neverRan,
   );
   const statuses = facts.statuses.filter((candidate) => candidate.context === check.context);
-  const everyResultPassed =
-    runs.every((candidate) => candidate.conclusion === 'success') &&
-    statuses.every((candidate) => candidate.state === 'success');
   const qualifying =
     check.appId === undefined
-      ? runs.length + statuses.length
-      : runs.filter((candidate) => candidate.appId === check.appId).length;
-  return everyResultPassed && qualifying > 0;
+      ? [...runs, ...statuses]
+      : runs.filter((candidate) => candidate.appId === check.appId);
+  const results = [
+    ...runs.map((candidate) => candidate.conclusion),
+    ...statuses.map((candidate) => (candidate.state === 'pending' ? null : candidate.state)),
+  ];
+  if (results.some((result) => result !== null && result !== 'success')) return 'blocked';
+  if (qualifying.length > 0 && results.every((result) => result === 'success')) return 'passed';
+  return qualifying.length > 0 && results.includes(null) ? 'waiting' : 'blocked';
 }
 
 export function admit(request: QueueRequest, facts: QueueFacts): Admission {
   const { pullRequest } = facts;
-  const reasons: string[] = [];
+  const reasons: Refusal[] = [];
+  const blocked = (reason: string) => reasons.push({ kind: 'blocked', reason });
   if (!writeAccess.has(facts.actorAccess)) {
-    reasons.push(
+    blocked(
       `${request.actor} has ${facts.actorAccess} access; only an account with write access to the repository can queue a pull request`,
     );
   }
   if (pullRequest.state !== 'open' || pullRequest.merged) {
-    reasons.push(
+    blocked(
       `pull request ${request.pullRequest} is ${pullRequest.merged ? 'merged' : 'closed'}; queue only an open pull request`,
     );
   }
   if (pullRequest.draft) {
-    reasons.push(`pull request ${request.pullRequest} is a draft; queue it once it is ready`);
+    blocked(`pull request ${request.pullRequest} is a draft; queue it once it is ready`);
   }
   if (pullRequest.base !== queueBranch) {
-    reasons.push(
+    blocked(
       `pull request ${request.pullRequest} targets ${pullRequest.base}; only pull requests into ${queueBranch} use the merge queue`,
     );
   }
@@ -96,36 +102,39 @@ export function admit(request: QueueRequest, facts: QueueFacts): Admission {
     pullRequest.headRepositoryId === undefined ||
     pullRequest.headRepositoryId !== pullRequest.baseRepositoryId
   ) {
-    reasons.push(
+    blocked(
       `pull request ${request.pullRequest} ${pullRequest.headRepositoryId === undefined ? 'has no source repository that GitHub can name' : 'comes from another repository'}; only a branch in this repository is queued, and a maintainer re-makes an outside change in their own pull request`,
     );
   }
   if (pullRequest.head !== request.head) {
-    reasons.push(
+    blocked(
       `pull request ${request.pullRequest} is at ${pullRequest.head}, not the reviewed head ${request.head}; review the current head and queue it with that SHA`,
     );
   }
   if (pullRequest.author === undefined || !writeAccess.has(facts.authorAccess)) {
-    reasons.push(
+    blocked(
       `pull request ${request.pullRequest} ${pullRequest.author === undefined ? 'has no author that GitHub can name' : `was opened by ${pullRequest.author}, who has ${facts.authorAccess} access`}; only a pull request opened by an account with write access to the repository is queued, and a maintainer re-makes an outside change in their own pull request`,
     );
   }
   for (const label of pullRequest.labels.filter((name) =>
     name.toLowerCase().startsWith(heldLabelPrefix),
   )) {
-    reasons.push(
+    blocked(
       `pull request ${request.pullRequest} carries ${label}; it stays held until a maintainer approves it and removes the label`,
     );
   }
   if (facts.requiredChecks.length === 0) {
-    reasons.push(
+    blocked(
       `${queueBranch} names no required checks; the merge queue needs its ruleset's required checks to admit anything`,
     );
   }
-  for (const check of facts.requiredChecks.filter((required) => !passes(required, facts))) {
-    reasons.push(
-      `required check ${check.context} has not passed at ${request.head}; wait for it to succeed, or fix the change and review the new head`,
-    );
+  for (const check of facts.requiredChecks) {
+    const state = checkState(check, facts);
+    if (state !== 'passed')
+      reasons.push({
+        kind: state,
+        reason: `required check ${check.context} has not passed at ${request.head}; wait for it to succeed, or fix the change and review the new head`,
+      });
   }
   const [first, ...rest] = reasons;
   if (first !== undefined) return { kind: 'refused', reasons: [first, ...rest] };
@@ -472,7 +481,7 @@ async function main(): Promise<void> {
     await readQueueFacts(github, required('GITHUB_REPOSITORY'), request),
   );
   if (decision.kind === 'refused') {
-    process.stderr.write(decision.reasons.map((reason) => `${reason}\n`).join(''));
+    process.stderr.write(decision.reasons.map(({ reason }) => `${reason}\n`).join(''));
     process.exitCode = 1;
     return;
   }

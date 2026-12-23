@@ -137,7 +137,8 @@ async function prequeue(operation: 'queue' | 'check-only', value: unknown) {
   const { actor } = liveComparison(pullRequest, base, head);
   const request = { pullRequest, head, actor };
   const admission = admit(request, await readQueueFacts(ghReader(), repository, request));
-  if (admission.kind === 'refused') throw new Error(admission.reasons.join('\n'));
+  if (admission.kind === 'refused')
+    throw new Error(admission.reasons.map(({ reason }) => reason).join('\n'));
   confirmLatest(result);
   const checked = { ...first, prequeueRun };
   if (operation === 'check-only') return checked;

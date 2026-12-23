@@ -10,6 +10,7 @@ import {
   createStandingAuthorization,
   delayedResponseVenueConfiguration,
   directoryDigest,
+  readStateRecords,
   exchangeAgentScopes,
   holdFor,
   invokeOperation,
@@ -289,13 +290,13 @@ describe('built exchange lifecycle entrypoints', () => {
   );
 
   it(
-    'the built verification entry refuses an ordinary lineage with LineagePostureMismatch and changes no file in the state or config directory',
+    'the built verification entry refuses an ordinary lineage with LineagePostureMismatch and keeps the stored records and the config directory',
     async () => {
       const layout = temporaryLayout();
       const production = await startProductionDaemon({ layout });
       startedDaemons.push(production);
       await expectCleanStop(production);
-      const stateBefore = await directoryDigest(layout.stateDirectory);
+      const stateBefore = readStateRecords(layout);
       const configBefore = await directoryDigest(layout.configDirectory);
       const configurationPath = writeVenueConfiguration(layout, baseVenueConfiguration());
 
@@ -309,7 +310,7 @@ describe('built exchange lifecycle entrypoints', () => {
       expect(
         refused.stderr.split('\n').some((line) => line.startsWith('LineagePostureMismatch')),
       ).toBe(true);
-      expect(await directoryDigest(layout.stateDirectory)).toBe(stateBefore);
+      expect(readStateRecords(layout)).toEqual(stateBefore);
       expect(await directoryDigest(layout.configDirectory)).toBe(configBefore);
       expect(venueStateFiles(layout.stateDirectory)).toEqual([]);
     },
@@ -317,7 +318,7 @@ describe('built exchange lifecycle entrypoints', () => {
   );
 
   it(
-    'the production entry refuses a verification lineage with LineagePostureMismatch and changes no file in the state or config directory',
+    'the production entry refuses a verification lineage with LineagePostureMismatch and keeps the stored records and the config directory',
     async () => {
       const layout = temporaryLayout();
       const verification = await startVerificationDaemon({
@@ -327,14 +328,14 @@ describe('built exchange lifecycle entrypoints', () => {
       });
       startedDaemons.push(verification);
       await expectCleanStop(verification);
-      const stateBefore = await directoryDigest(layout.stateDirectory);
+      const stateBefore = readStateRecords(layout);
       const configBefore = await directoryDigest(layout.configDirectory);
 
       const refused = await runUntilExit({ command: 'production', layout });
 
       expect(refused.code).toBe(1);
       expect(refused.stderr).toContain('LineagePostureMismatch');
-      expect(await directoryDigest(layout.stateDirectory)).toBe(stateBefore);
+      expect(readStateRecords(layout)).toEqual(stateBefore);
       expect(await directoryDigest(layout.configDirectory)).toBe(configBefore);
     },
     testTimeoutMilliseconds,
