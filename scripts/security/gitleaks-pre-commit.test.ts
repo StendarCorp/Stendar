@@ -166,6 +166,51 @@ describe('gitleaks pre-commit platform install', () => {
   });
 });
 
+describe('gitleaks pre-commit program location', () => {
+  const programFrom = (directory: string, sharedGitDirectory = '') => {
+    const located = spawnSync(
+      'bash',
+      [
+        '-c',
+        [
+          'set -euo pipefail',
+          'git() {',
+          '  case "${SHARED_GIT_DIRECTORY:+named} $*" in',
+          '    "named "*--git-common-dir*) printf "%s\\n" "${SHARED_GIT_DIRECTORY}" ;;',
+          '    *) command git "$@" ;;',
+          '  esac',
+          '}',
+          'source "${HOOK}"',
+          'resolve_gitleaks_install_target',
+          'printf "%s" "${GITLEAKS_BIN}"',
+        ].join('\n'),
+      ],
+      {
+        cwd: directory,
+        encoding: 'utf8',
+        env: {
+          ...isolatedChildEnvironment(),
+          PATH: process.env.PATH,
+          HOOK: PRE_COMMIT_HOOK,
+          SHARED_GIT_DIRECTORY: sharedGitDirectory,
+        },
+      },
+    );
+    expect(located.status, located.stderr).toBe(0);
+    return located.stdout;
+  };
+
+  it('is the same file from every directory of the checkout', () => {
+    expect(programFrom(join(REPO_ROOT, 'scripts/security'))).toBe(programFrom(REPO_ROOT));
+  });
+
+  it('stays in the shared Git directory when Git names it with a Windows drive', () => {
+    expect(programFrom(REPO_ROOT, 'C:/work/stendar/.git')).toMatch(
+      /^C:\/work\/stendar\/\.git\/tools\/gitleaks\//u,
+    );
+  });
+});
+
 describe('gitleaks pre-commit fingerprint list', () => {
   it('refuses to scan while a .gitleaksignore exists in the checkout, staged or not', () => {
     const root = mkdtempSync(join(tmpdir(), 'stendar pre-commit ignore '));

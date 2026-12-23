@@ -3,11 +3,7 @@ set -euo pipefail
 
 REPO_ROOT="$(git rev-parse --show-toplevel)"
 GITLEAKS_VERSION=""
-GIT_COMMON_DIR="$(git rev-parse --git-common-dir)"
-case "${GIT_COMMON_DIR}" in
-  /*) ;;
-  *) GIT_COMMON_DIR="${REPO_ROOT}/${GIT_COMMON_DIR}" ;;
-esac
+GIT_COMMON_DIR="$(git rev-parse --path-format=absolute --git-common-dir)"
 CONFIG_PATH="${REPO_ROOT}/.gitleaks.toml"
 FORBIDDEN_PATHS_SCRIPT="${REPO_ROOT}/scripts/security/check-forbidden-paths.ts"
 OXC_UNSTAGED_STASHED=0
