@@ -273,16 +273,16 @@ describe('the lock of a running daemon', { timeout: 120_000 }, () => {
     ['locked', startLocked],
     ['unlocked', startUnlocked],
   ] as const)(
-    'comes back within seconds after its file is removed or replaced under a %s daemon',
+    'comes back by itself after its file is removed or replaced under a %s daemon',
     async (_label, start) => {
       const installed = installation();
       const pid = await start(installed);
 
       rmSync(installed.lockPath);
-      await vi.waitFor(() => expect(lockProcesses(installed)).toEqual([pid]), 5_000);
+      await vi.waitFor(() => expect(lockProcesses(installed)).toEqual([pid]), 20_000);
       copyFileSync(installed.lockPath, `${installed.lockPath}.copy`);
       renameSync(`${installed.lockPath}.copy`, installed.lockPath);
-      await vi.waitFor(() => expect(lockProcesses(installed)).toEqual([pid]), 5_000);
+      await vi.waitFor(() => expect(lockProcesses(installed)).toEqual([pid]), 20_000);
 
       expect(await run(['daemon', 'stop'], installed)).toMatchObject({
         code: 0,

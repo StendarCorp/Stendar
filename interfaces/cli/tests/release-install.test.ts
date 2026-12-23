@@ -2275,6 +2275,10 @@ describe('stendar install and uninstall beside the daemon lock', () => {
     const holding = { kind: 'listed', processes: [child.pid] };
     try {
       await vi.waitFor(() => expect(daemonLockHolders(lockPath)).toEqual(holding), 20_000);
+      await vi.waitFor(
+        () => expect(treeEntries(state)).toContain(path.join('ipc', 'runtime-locked')),
+        20_000,
+      );
       const before = treeEntries(state);
 
       const refused = await run(['install', '--set-aside-old-data'], {
