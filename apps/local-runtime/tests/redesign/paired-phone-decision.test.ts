@@ -369,7 +369,7 @@ const decideAtTheTerminal = (
     const precondition = proposalDecisionPreconditions(context, {
       dependencies,
       proposal,
-      humanId: enrolledHuman,
+      approvalValidity: null,
       pinPolicyRevision: false,
       expected: {
         actionVersion: proposal.action.record.version,
@@ -383,7 +383,6 @@ const decideAtTheTerminal = (
       dependencies,
       appendAudit: financialAuditAppender({ resource, access }),
       ready: precondition.decision,
-      approvalValidity: null,
       proof: {
         kind: 'session',
         sessionId: terminalSessionId,

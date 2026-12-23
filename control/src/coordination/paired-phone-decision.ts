@@ -248,12 +248,7 @@ export const makePairedPhoneDecisionPrograms = (
     });
     if (opened.kind === 'stopped') return opened.answer;
     if (opened.kind === 'unreadable') throw opened.cause;
-    if (
-      opened.kind !== 'awaiting' ||
-      opened.proposal.assignment.assignedHumanId !== input.phone.humanId
-    ) {
-      return refusal('not_found');
-    }
+    if (opened.kind !== 'awaiting') return refusal('not_found');
     const { proposal } = opened;
     if (
       !messagingSettingsAllowOutcome({
@@ -574,7 +569,7 @@ export const makePairedPhoneDecisionPrograms = (
             const precondition = proposalDecisionPreconditions(context, {
               dependencies,
               proposal,
-              humanId: serving.phone.humanId,
+              approvalValidity: null,
               pinPolicyRevision: false,
               expected: {
                 actionVersion: observed.binding.actionVersion,
@@ -624,7 +619,6 @@ export const makePairedPhoneDecisionPrograms = (
               dependencies,
               appendAudit,
               ready: precondition.decision,
-              approvalValidity: null,
               proof: {
                 kind: 'paired_device',
                 messagingChannelId: serving.phone.channelId,

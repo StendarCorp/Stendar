@@ -24,7 +24,6 @@ import {
 import { Effect } from 'effect';
 import {
   approvalValidityFromText,
-  changeState,
   containsSecretField,
   contractExitCode,
   CURSOR_PAGE_LIMIT,
@@ -46,6 +45,7 @@ import {
   simple,
   succeededOrReported,
   text,
+  changeState,
   collectCursorPages,
 } from './curated-support.js';
 import { automationRequested } from './login-passphrase.js';
@@ -998,7 +998,7 @@ const reviewProposals = (
 
 const retryRouting = (
   actionId: string,
-  runtime: CuratedRuntime,
+  runtime: TermsConfirmationRuntime,
   connection: CuratedConnection,
 ): Effect.Effect<number, unknown> =>
   Effect.gen(function* () {
@@ -1008,10 +1008,14 @@ const retryRouting = (
     if (visible.kind !== 'visible') return report(runtime, actionReadContract, read);
     const expectedActionVersion = integer(record(visible.action)?.version);
     if (expectedActionVersion === undefined) return malformed(runtime);
-    return yield* simple(runtime, connection, proposalRoutingRetryContract, {
+    const { operationId } = proposalRoutingRetryContract;
+    const result = yield* changeState(connection, succeededOrReported, operationId, {
       actionId,
       expectedActionVersion,
     });
+    const { exitCode, answered } = reported(runtime, proposalRoutingRetryContract, result);
+    yield* explainStop(runtime, connection, { answered, actionId });
+    return exitCode;
   });
 
 export const runProposalsCommand = (

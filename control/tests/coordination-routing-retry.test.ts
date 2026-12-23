@@ -507,7 +507,7 @@ describe('proposal routing retry staleness', () => {
         }),
       );
 
-      expect(await retry(harness, action)).toMatchObject({ kind: 'action_stale' });
+      expect(await retry(harness, action)).toMatchObject({ kind: 'emergency_stop' });
       await expectUnchangedPending(harness, action);
 
       const standings = 'stendar_authority_emergency_standings';
@@ -525,7 +525,7 @@ describe('proposal routing retry staleness', () => {
       await harness.execute(String(trigger?.['sql']));
       await seedAgentInWorkspace(harness, 'agent-1', 'default');
       await resume(harness, selfScope('agent-1'), 'lift');
-      expect(await retry(harness, action)).toMatchObject({ kind: 'action_stale' });
+      expect(await retry(harness, action)).toMatchObject({ kind: 'emergency_stop' });
       await expectUnchangedPending(harness, action);
     });
   });

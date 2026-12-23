@@ -1565,7 +1565,7 @@ describe('a decision kept from an earlier transaction', () => {
     proposalDecisionPreconditions(context, {
       dependencies: supportOf(harness),
       proposal,
-      humanId: enrolledHuman,
+      approvalValidity: null,
       pinPolicyRevision: false,
       expected: {
         actionVersion: proposal.action.record.version,
@@ -1604,7 +1604,6 @@ describe('a decision kept from an earlier transaction', () => {
             dependencies: supportOf(harness),
             appendAudit: () => undefined,
             ready,
-            approvalValidity: null,
             proof: {
               kind: 'session',
               sessionId: `hse_${'a'.repeat(32)}`,

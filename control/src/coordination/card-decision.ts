@@ -146,6 +146,7 @@ const observe = <Intent extends ProposalIntent, Answer>(
     case 'unassigned':
       return { kind: 'not_asking', action: opened.action };
     case 'missing':
+    case 'not_asked':
       return { kind: 'unknown' };
     case 'unreadable':
       throw opened.cause;
@@ -237,7 +238,7 @@ const answerOnContext = (
   const precondition = proposalDecisionPreconditions(context, {
     dependencies,
     proposal,
-    humanId: assignment.assignedHumanId,
+    approvalValidity: null,
     pinPolicyRevision: false,
     expected: {
       actionVersion: action.record.version,
@@ -262,7 +263,6 @@ const answerOnContext = (
     dependencies,
     appendAudit: input.appendAudit,
     ready: precondition.decision,
-    approvalValidity: null,
     proof: {
       kind: 'agent_app_card',
       credentialId: answerer.credentialId,

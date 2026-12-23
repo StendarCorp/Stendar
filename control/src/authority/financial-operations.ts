@@ -455,6 +455,7 @@ export const proposalRoutingRetryContract = {
         })
         .strict(),
       actionStaleSchema,
+      z.object({ kind: z.literal('emergency_stop'), ...actionShape }).strict(),
       bareKinds(['unknown', 'clock_uncertain']),
     ]),
     ['operation-reference.v1'],
@@ -464,6 +465,7 @@ export const proposalRoutingRetryContract = {
     'assignment-exists': 'succeeded' as const,
     pending: 'refused' as const,
     action_stale: 'refused' as const,
+    emergency_stop: 'refused' as const,
     unknown: 'refused' as const,
     clock_uncertain: 'refused' as const,
   }),
@@ -1193,7 +1195,7 @@ export interface ProposalOperationDependencies {
         readonly action: ProposalActionRow;
         readonly reason: 'approval_destination_unavailable';
       }
-    | { readonly kind: 'action_stale'; readonly action: ProposalActionRow }
+    | { readonly kind: 'action_stale' | 'emergency_stop'; readonly action: ProposalActionRow }
     | { readonly kind: 'unknown' }
     | { readonly kind: 'clock_uncertain' }
   >;
@@ -1370,6 +1372,7 @@ export const createProposalOperations = (dependencies: ProposalOperationDependen
           return { kind: result.kind, ...actionView(result.action), reason: result.reason };
         case 'assignment-exists':
         case 'action_stale':
+        case 'emergency_stop':
           return { kind: result.kind, ...actionView(result.action) };
         case 'clock_uncertain':
         case 'unknown':

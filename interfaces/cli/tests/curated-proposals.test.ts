@@ -1820,6 +1820,21 @@ describe('curated proposals commands', () => {
     expect(JSON.parse(result.stdout)).toEqual(exists);
   });
 
+  it('retry-routing says that an emergency stop is why nobody is asked', async () => {
+    const held = { kind: 'emergency_stop', actionId, version: 2, state: 'awaiting_approval' };
+    const invoke = vi.fn(async (operationId: string) =>
+      operationId === 'action.read'
+        ? { kind: 'visible', action: { id: actionId, version: 2, state: 'awaiting_approval' } }
+        : held,
+    );
+
+    const result = await run(['proposals', 'retry-routing', actionId], connection(invoke));
+
+    expect(result.exitCode).toBe(2);
+    expect(JSON.parse(result.stdout)).toEqual(failureEnvelope(held));
+    expect(result.stderr).toContain('Because of an emergency stop, this action never starts');
+  });
+
   it('retry-routing prints an unknown read and exits two without retrying', async () => {
     const invoke = vi.fn(async () => ({ kind: 'unknown' }));
 

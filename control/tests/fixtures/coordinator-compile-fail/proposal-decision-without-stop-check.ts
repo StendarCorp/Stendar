@@ -27,7 +27,6 @@ commitProposalDecision(context, {
   ...commit,
   ready: {
     proposal: commit.ready.proposal,
-    humanId: commit.ready.humanId,
-    pinnedPolicyRevision: null,
+    verdict: { outcome: 'rejected' },
   },
 });

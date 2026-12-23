@@ -117,7 +117,7 @@ const approve = (harness: FinancialHarness, { id }: Accepted): Promise<string> =
     const ready = proposalDecisionPreconditions(context, {
       dependencies: dependencies(harness),
       proposal: opened.proposal,
-      humanId: enrolledHuman,
+      approvalValidity: null,
       pinPolicyRevision: false,
       expected: {
         actionVersion: action.record.version,
@@ -131,7 +131,6 @@ const approve = (harness: FinancialHarness, { id }: Accepted): Promise<string> =
       dependencies: dependencies(harness),
       appendAudit: financialAuditAppender(harness),
       ready: ready.decision,
-      approvalValidity: null,
       proof: {
         kind: 'session',
         sessionId: `hse_${'a'.repeat(32)}`,
