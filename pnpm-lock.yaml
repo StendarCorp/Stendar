@@ -536,6 +536,9 @@ importers:
         specifier: 'catalog:'
         version: 4.6.7
     devDependencies:
+      '@stendar/core':
+        specifier: workspace:*
+        version: link:../../sdk/core
       '@stendar/typescript-config':
         specifier: workspace:*
         version: link:../../tooling/typescript-config
@@ -576,6 +579,9 @@ importers:
 
   harness/relay-channel:
     devDependencies:
+      '@stendar/core':
+        specifier: workspace:*
+        version: link:../../sdk/core
       '@stendar/typescript-config':
         specifier: workspace:*
         version: link:../../tooling/typescript-config
@@ -595,6 +601,9 @@ importers:
         specifier: 'catalog:'
         version: 4.6.7
     devDependencies:
+      '@stendar/core':
+        specifier: workspace:*
+        version: link:../../sdk/core
       '@stendar/typescript-config':
         specifier: workspace:*
         version: link:../../tooling/typescript-config
