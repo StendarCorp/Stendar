@@ -33,7 +33,7 @@ const refusalOf = (host: string, port: unknown): Error =>
 const targetOf = (args: readonly unknown[]): Target => {
   const [first, second] = args;
   if (isTarget(first)) return first;
-  return typeof first === 'number' ? { port: first, host: second } : { path: first };
+  return Number(first) >= 0 ? { port: first, host: second } : { path: first };
 };
 
 const isLookup = (value: unknown): value is LookupFunction => typeof value === 'function';

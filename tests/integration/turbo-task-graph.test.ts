@@ -16,6 +16,7 @@ import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
 
 import { posixWords } from '../../control/src/contracts/shell-words.ts';
+import { networkSettingNames } from '../../scripts/security/network-settings.ts';
 import { isolatedChildEnvironment } from '../isolated-home.ts';
 import { systemNow } from '../test-clock.ts';
 
@@ -81,11 +82,8 @@ const turboEnvironment = (): NodeJS.ProcessEnv => ({
   TURBO_TELEMETRY_DISABLED: '1',
 });
 
-function plannedTasks(
-  tasks: readonly string[] = ['build', 'typecheck', 'test'],
-  environment: NodeJS.ProcessEnv = turboEnvironment(),
-): readonly PlannedTask[] {
-  const plan: unknown = JSON.parse(
+const turboPlan = (tasks: readonly string[], environment: NodeJS.ProcessEnv): unknown =>
+  JSON.parse(
     execFileSync('corepack', ['pnpm', 'exec', 'turbo', 'run', ...tasks, '--dry=json'], {
       cwd: REPO_ROOT,
       encoding: 'utf8',
@@ -93,7 +91,12 @@ function plannedTasks(
       maxBuffer: 64 * 1024 * 1024,
     }),
   );
-  const planned = at(plan, ['tasks']);
+
+function plannedTasks(
+  tasks: readonly string[] = ['build', 'typecheck', 'test'],
+  environment: NodeJS.ProcessEnv = turboEnvironment(),
+): readonly PlannedTask[] {
+  const planned = at(turboPlan(tasks, environment), ['tasks']);
   if (!Array.isArray(planned)) throw new Error('turbo --dry=json must report a tasks list');
   return planned
     .map((task: unknown): PlannedTask => {
@@ -432,6 +435,17 @@ describe('turbo workspace task graph', () => {
     });
 
     expect(stripped).toEqual([]);
+  });
+
+  it('forwards every setting that a tool download reads to every task', () => {
+    const settings = [...networkSettingNames, 'XDG_CACHE_HOME'];
+    const plan = turboPlan(['test:integration'], {
+      ...turboEnvironment(),
+      ...Object.fromEntries(settings.map((name) => [name, 'set'])),
+    });
+    const forwarded = forwardedVariables(at(plan, ['globalCacheInputs']), 'global');
+
+    expect(settings.filter((name) => !forwarded.includes(name))).toEqual([]);
   });
 
   it('restores every ignored file a tsconfig names from the build cache of the package that writes it', () => {

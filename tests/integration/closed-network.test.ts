@@ -1,6 +1,6 @@
 import { once } from 'node:events';
 import { createServer } from 'node:http';
-import { connect } from 'node:net';
+import { connect, Socket } from 'node:net';
 import { describe, expect, it, onTestFinished } from 'vitest';
 import { runProgram } from '../../scripts/security/pinned-download.ts';
 import { closedNetwork, computerEnvironment, computerSettings } from '../closed-network.ts';
@@ -36,6 +36,13 @@ describe('a test run has no outside network', () => {
 
   it('refuses a plain connection to another computer and names its address', async () => {
     await expect(once(connect(443, outside), 'connect')).rejects.toThrow(refusal);
+  });
+
+  it('refuses a port given as text on a socket that already exists', async () => {
+    const socket = new Socket();
+    Reflect.apply(socket.connect, socket, ['443', outside]);
+
+    await expect(once(socket, 'connect')).rejects.toThrow(refusal);
   });
 
   it('refuses another computer that the caller looked up itself', async () => {

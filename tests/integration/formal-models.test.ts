@@ -40,6 +40,7 @@ describe('the formal models and the code each one describes', () => {
       'formal/check.ts',
       'formal/drift.ts',
       'formal/Pairing.tla',
+      'scripts/security/download-attempt.ts',
       'scripts/security/network-settings.ts',
       'scripts/security/pinned-download.ts',
       'scripts/security/download-limits.json',

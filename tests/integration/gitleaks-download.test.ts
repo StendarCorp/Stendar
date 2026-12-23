@@ -8,6 +8,7 @@ import {
   gitleaksInstallStep,
   recordingProgram,
 } from '../gitleaks-fixture.ts';
+import { matching } from '../matchers.ts';
 
 const answerAfter =
   (
@@ -102,7 +103,9 @@ describe('CI pinned gitleaks acquisition', () => {
 
     expect(result.status).toBe(1);
     expect(result.stderr.trimEnd().split('\n')).toEqual([
-      'http_proxy names a proxy that cannot be used here. Set it to an http://, https:// or socks5:// address',
+      matching.stringMatching(
+        / was not downloaded: http_proxy names a proxy that cannot be used here\. /u,
+      ),
       'gitleaks pre-commit: gitleaks fixture-version could not be installed, so nothing was scanned',
     ]);
     expect(checkout.release.requests()).toBe(0);

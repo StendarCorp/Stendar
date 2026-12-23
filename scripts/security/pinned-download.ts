@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { setTimeout as pause } from 'node:timers/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { useNetworkSettings } from './network-settings.ts';
+import { isFinal } from './download-attempt.ts';
 
 export interface PinnedFile {
   readonly url: string;
@@ -38,114 +38,85 @@ export const downloadLimits = readLimits();
 
 const milliseconds = (seconds: number): number => seconds * 1000;
 
-const passingStatus = (status: number): boolean =>
-  status === 408 || status === 429 || status >= 500;
+interface AttemptFailure {
+  readonly reason: string;
+  readonly final: boolean;
+  readonly stopped: boolean;
+}
 
-const droppedConnectionCodes: ReadonlySet<unknown> = new Set([
-  'EAI_AGAIN',
-  'ECONNRESET',
-  'EPIPE',
-  'ETIMEDOUT',
-  'UND_ERR_BODY_TIMEOUT',
-  'UND_ERR_CONNECT_TIMEOUT',
-  'UND_ERR_HEADERS_TIMEOUT',
-  'UND_ERR_SOCKET',
-]);
+const outOfTime = (totalSeconds: number): string =>
+  `it did not finish within ${totalSeconds} seconds`;
 
-class PassingFailure extends Error {}
+const attemptProgram = fileURLToPath(new URL('./download-attempt.ts', import.meta.url));
 
-const causeOf = (failure: unknown): unknown =>
-  failure instanceof Error && failure.cause !== undefined ? causeOf(failure.cause) : failure;
-
-const codeOf = (failure: unknown): unknown => {
-  const cause = causeOf(failure);
-  return cause instanceof Error && 'code' in cause ? cause.code : undefined;
-};
-
-const reasonOf = (failure: unknown): string => {
-  const cause = causeOf(failure);
-  return cause instanceof Error ? cause.message || String(codeOf(failure)) : String(cause);
-};
-
-const refusedTunnel = /^Proxy response \((?<status>\d{3})\)/u;
-
-const refusalFrom = (sender: string, status: number): Error => {
-  const refusal = `the ${sender} answered HTTP ${status}`;
-  return passingStatus(status) ? new PassingFailure(refusal) : new Error(refusal);
-};
-
-const settingsAdvice =
-  '. If this computer needs a proxy or its own certificates, set https_proxy or CURL_CA_BUNDLE, because .curlrc is not read here';
+const attempt = (
+  url: string,
+  stallSeconds: number,
+  secondsLeft: number,
+  env: NodeJS.ProcessEnv,
+): Promise<Buffer | AttemptFailure> =>
+  new Promise((resolve) => {
+    execFile(
+      process.execPath,
+      [
+        '--disable-warning=ExperimentalWarning',
+        attemptProgram,
+        url,
+        String(stallSeconds),
+        String(secondsLeft),
+      ],
+      {
+        env,
+        encoding: 'buffer',
+        maxBuffer: Number.POSITIVE_INFINITY,
+        timeout: Math.ceil(milliseconds(secondsLeft)),
+        killSignal: 'SIGKILL',
+      },
+      (failure, received, reason) => {
+        resolve(
+          failure === null
+            ? received
+            : {
+                reason: reason.toString().trim() || failure.message,
+                final: isFinal(failure.code),
+                stopped: failure.killed === true,
+              },
+        );
+      },
+    );
+  });
 
 const receive = async (
   url: string,
-  stallSeconds: number,
-  deadline: AbortSignal,
-): Promise<Buffer> => {
-  const request = new AbortController();
-  let stalled = false;
-  let answered = false;
-  const timer = setTimeout(() => {
-    stalled = true;
-    request.abort();
-  }, milliseconds(stallSeconds));
-  try {
-    const response = await fetch(url, { signal: AbortSignal.any([request.signal, deadline]) });
-    answered = true;
-    if (!response.ok) throw refusalFrom('server', response.status);
-    const chunks: Uint8Array[] = [];
-    for await (const chunk of response.body ?? []) {
-      timer.refresh();
-      chunks.push(chunk);
-    }
-    return Buffer.concat(chunks);
-  } catch (failure) {
-    const advice = answered ? '' : settingsAdvice;
-    if (stalled) {
-      throw new PassingFailure(`the server sent nothing for ${stallSeconds} seconds${advice}`);
-    }
-    const reason = reasonOf(failure);
-    const status = refusedTunnel.exec(reason)?.groups?.status;
-    if (status !== undefined) throw refusalFrom('proxy', Number(status));
-    if (droppedConnectionCodes.has(codeOf(failure))) throw new PassingFailure(reason + advice);
-    throw answered ? failure : new Error(reason + advice);
-  } finally {
-    clearTimeout(timer);
-    request.abort();
-  }
-};
-
-const receiveWithRetries = async (
-  url: string,
   { attempts, stallSeconds, totalSeconds }: DownloadLimits,
+  env: NodeJS.ProcessEnv,
 ): Promise<Buffer> => {
-  const deadline = AbortSignal.timeout(milliseconds(totalSeconds));
-  let failure: unknown;
-  for (let attempt = 0; attempt < attempts; attempt += 1) {
-    try {
-      if (attempt > 0) {
-        await pause(milliseconds(2 ** (attempt - 1)), undefined, { signal: deadline });
-      }
-      return await receive(url, stallSeconds, deadline);
-    } catch (cause) {
-      if (deadline.aborted) {
-        throw new Error(
-          `${url} was not downloaded: it did not finish within ${totalSeconds} seconds`,
-          { cause },
-        );
-      }
-      failure = cause;
-      if (!(cause instanceof PassingFailure)) break;
+  const deadline = performance.now() + milliseconds(totalSeconds);
+  const secondsLeft = () => (deadline - performance.now()) / 1000;
+  let reason = '';
+  for (let made = 0; made < attempts; made += 1) {
+    const wait = made === 0 ? 0 : 2 ** (made - 1);
+    if (secondsLeft() <= wait) {
+      reason = outOfTime(totalSeconds);
+      break;
     }
+    await pause(milliseconds(wait));
+    const outcome = await attempt(url, stallSeconds, secondsLeft(), env);
+    if (Buffer.isBuffer(outcome)) return outcome;
+    reason = outcome.stopped ? outOfTime(totalSeconds) : outcome.reason;
+    if (outcome.stopped || outcome.final) break;
   }
-  throw new Error(`${url} was not downloaded: ${reasonOf(failure)}`, { cause: failure });
+  throw new Error(`${url} was not downloaded: ${reason}`);
 };
 
 export const downloadPinned = async (
   { url, sha256 }: PinnedFile,
-  limits: DownloadLimits = downloadLimits,
+  {
+    limits = downloadLimits,
+    env = process.env,
+  }: { readonly limits?: DownloadLimits; readonly env?: NodeJS.ProcessEnv } = {},
 ): Promise<Buffer> => {
-  const received = await receiveWithRetries(url, limits);
+  const received = await receive(url, limits, env);
   const digest = createHash('sha256').update(received).digest('hex');
   if (digest !== sha256) {
     throw new Error(
@@ -183,13 +154,11 @@ export const runProgram = (
   });
 
 export const savePinned = async (
-  { url, sha256 }: PinnedFile,
+  file: PinnedFile,
   destination: string,
   env: NodeJS.ProcessEnv,
 ): Promise<void> => {
-  await runProgram(process.execPath, [fileURLToPath(import.meta.url), url, sha256, destination], {
-    env,
-  });
+  writeFileSync(destination, await downloadPinned(file, { env }), { flag: 'wx' });
 };
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
@@ -198,8 +167,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     throw new Error('Usage: pinned-download.ts <url> <sha256> <destination>');
   }
   try {
-    useNetworkSettings();
-    writeFileSync(destination, await downloadPinned({ url, sha256 }), { flag: 'wx' });
+    await savePinned({ url, sha256 }, destination, process.env);
   } catch (failure) {
     process.stderr.write(`${failure instanceof Error ? failure.message : String(failure)}\n`);
     process.exitCode = 1;

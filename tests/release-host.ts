@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { onTestFinished } from 'vitest';
 import { mintFakeCoinbaseTls } from '../tooling/verify-stendar/src/fake-coinbase/tls.ts';
 
-const listening = async (server: Server): Promise<number> => {
+export const listening = async (server: Server): Promise<number> => {
   onTestFinished(() => void server.close());
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
@@ -30,20 +30,25 @@ const relay = (client: Socket, port: number, answer: string | Buffer): void => {
   upstream.on('error', close);
 };
 
-export async function releaseHost(name: string, release: string | Buffer) {
+export async function hostIdentity(name: string) {
   const directory = mkdtempSync(join(tmpdir(), 'stendar-release-host-'));
   onTestFinished(() => rmSync(directory, { recursive: true, force: true }));
   const { caCertificatePath, certificatePath, privateKeyPath } = await mintFakeCoinbaseTls({
     directory,
     hosts: [name, 'localhost'],
   });
+  return {
+    certificate: caCertificatePath,
+    tls: { key: readFileSync(privateKeyPath), cert: readFileSync(certificatePath) },
+  };
+}
+
+export async function releaseHost(name: string, release: string | Buffer) {
+  const { certificate, tls } = await hostIdentity(name);
   const port = await listening(
-    createSecureServer(
-      { key: readFileSync(privateKeyPath), cert: readFileSync(certificatePath) },
-      (_request, response) => {
-        response.end(release);
-      },
-    ),
+    createSecureServer(tls, (_request, response) => {
+      response.end(release);
+    }),
   );
 
   const httpProxy = async (refusals: readonly number[] = []) => {
@@ -74,7 +79,7 @@ export async function releaseHost(name: string, release: string | Buffer) {
   };
 
   return {
-    certificate: caCertificatePath,
+    certificate,
     localUrl: `https://localhost:${port}/release`,
     httpProxy,
     socksProxy,

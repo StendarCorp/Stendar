@@ -6,6 +6,7 @@ import { afterEach, assert, expect, it } from 'vitest';
 import { MODELS } from '../../formal/drift.ts';
 import { isolatedChildEnvironment } from '../../tests/isolated-home.ts';
 import { matching } from '../../tests/matchers.ts';
+import { networkSettingNames } from '../security/network-settings.ts';
 
 const directories: string[] = [];
 afterEach(() => {
@@ -76,6 +77,7 @@ function fixture(proposedConfig = 'new-configuration') {
       import { readFileSync } from 'node:fs';
       import { MODELS } from './drift.ts';
       if (process.env.REVIEW_FIXTURE_LABEL !== undefined) throw new Error("inherited caller setting");
+      console.log('network settings ' + JSON.stringify(${JSON.stringify(networkSettingNames)}.map((name) => process.env[name])));
       if (readFileSync(process.env.STENDAR_TLA2TOOLS_JAR, 'utf8') !== 'selected tool') throw new Error("incorrect tool");
       if (readFileSync(new URL('Pairing.tla',import.meta.url),'utf8') !== 'new specification') throw new Error("incorrect model");
       for (const name of process.argv.slice(2)) {
@@ -89,7 +91,12 @@ function fixture(proposedConfig = 'new-configuration') {
       }
     `,
   );
-  for (const file of ['network-settings.ts', 'pinned-download.ts', 'download-limits.json'])
+  for (const file of [
+    'download-attempt.ts',
+    'network-settings.ts',
+    'pinned-download.ts',
+    'download-limits.json',
+  ])
     write('scripts/security/' + file, '');
   git('add', 'scripts');
   const base = commit('approved driver');
@@ -99,7 +106,12 @@ function fixture(proposedConfig = 'new-configuration') {
   write('formal/check.ts', 'throw new Error("proposed driver executed");');
   const head = commit('new specification');
   const plan = join(dir, 'plan.json');
-  const run = (checks: readonly string[], models: readonly string[], revision = head) => {
+  const run = (
+    checks: readonly string[],
+    models: readonly string[],
+    revision = head,
+    settings: NodeJS.ProcessEnv = {},
+  ) => {
     writeFileSync(plan, JSON.stringify({ version: 2, base, head: revision, checks, models }));
     return spawnSync(
       process.execPath,
@@ -112,6 +124,7 @@ function fixture(proposedConfig = 'new-configuration') {
           PATH: process.env.PATH,
           GIT_DIR: callerRepo,
           REVIEW_FIXTURE_LABEL: 'model runner',
+          ...settings,
           STENDAR_TLA2TOOLS_JAR: join(dir, 'fixture.jar'),
         },
       },
@@ -126,11 +139,12 @@ function fixture(proposedConfig = 'new-configuration') {
     );
     return commit('register expectations');
   };
-  const verify = (revision = head) =>
+  const verify = (revision = head, settings: NodeJS.ProcessEnv = {}) =>
     run(
       ['model:Pairing.tla', 'model:MoneyActions.tla', 'model-conformance'],
       ['Pairing.tla', 'MoneyActions.tla'],
       revision,
+      settings,
     );
   return { configurations, proposedConfig, commit, run, write, register, verify };
 }
@@ -142,6 +156,19 @@ it('requires the protected model driver to accept the newly registered proposed 
   expect(result.stdout.split('\n')).toEqual(
     matching.arrayContaining(configurations.map((name) => 'checked configuration ' + name)),
   );
+});
+
+it('gives the model driver every network setting that a download reads', () => {
+  const { verify } = fixture();
+  const files = new Set<string>(['CURL_CA_BUNDLE', 'SSL_CERT_FILE', 'NODE_EXTRA_CA_CERTS']);
+  const values = networkSettingNames.map((name) =>
+    files.has(name) ? resolve('package.json') : `value of ${name}`,
+  );
+  const settings = Object.fromEntries(networkSettingNames.map((name, at) => [name, values[at]]));
+
+  const result = verify(undefined, settings);
+
+  expect(result.stdout).toContain(`network settings ${JSON.stringify(values)}`);
 });
 
 it('fails the planned check when the protected driver rejects a proposed configuration', () => {
