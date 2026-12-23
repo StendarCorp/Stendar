@@ -19,8 +19,11 @@ const StartedSchema = z.object({ error: z.optional(z.undefined()), result: z.loo
 
 let holdsCard = false;
 
-const show = (...nodes: readonly HTMLElement[]) => {
+const place = (...nodes: readonly HTMLElement[]) =>
   document.querySelector('#card')?.replaceChildren(...nodes);
+
+const say = (advice: Advice) => {
+  place(statusLine(advice));
   resize();
 };
 
@@ -28,12 +31,12 @@ const host = connectHost((toolResult) => {
   if (holdsCard) return;
   const shown = shownCard(toolResult);
   if (shown.kind !== 'card') {
-    show(statusLine(shown.kind === 'no-card' ? NO_CARD : CANNOT_SHOW));
+    say(shown.kind === 'no-card' ? NO_CARD : CANNOT_SHOW);
     return;
   }
   holdsCard = true;
   const view = cardView(shown.card);
-  show(...view.nodes);
+  place(...view.nodes);
   const open = holdCard(shown.card, host.request, (state) => {
     view.draw(state);
     resize();
@@ -56,6 +59,6 @@ host.request(
   },
   (reply) => {
     if (StartedSchema.safeParse(reply).success) host.notify('ui/notifications/initialized', {});
-    else if (!holdsCard) show(statusLine(CANNOT_SHOW));
+    else if (!holdsCard) say(CANNOT_SHOW);
   },
 );
