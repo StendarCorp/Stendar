@@ -112,10 +112,11 @@ export const diagnosticQueue = ({
     held.push(Buffer.from(framed));
     heldBytes += bytes;
   };
-  const writeOnce = (): 'idle' | 'more' | 'full' => {
+  const writeOnce = (deadline = Number.POSITIVE_INFINITY): 'idle' | 'more' | 'full' | 'late' => {
     reportAnyDropped();
     const [line] = held;
     if (line === undefined) return 'idle';
+    if (writer.now() >= deadline) return 'late';
     const tried = attempt(writer, line.subarray(offset, offset + MOST_WRITTEN_BYTES), 0);
     if (tried === 'full') return 'full';
     if (tried === 'failed') {
@@ -149,9 +150,9 @@ export const diagnosticQueue = ({
     },
     writeRest: () => {
       const deadline = writer.now() + LONGEST_WAIT_MILLISECONDS;
-      while (writer.now() < deadline) {
-        const next = writeOnce();
-        if (next === 'idle') return;
+      for (;;) {
+        const next = writeOnce(deadline);
+        if (next === 'idle' || next === 'late') return;
         if (next === 'full') writer.wait();
       }
     },

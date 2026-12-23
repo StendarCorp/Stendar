@@ -32,24 +32,47 @@ const steps = fc.array(
 
 const errorWithCode = (code: string) => Object.assign(new Error(code), { code });
 
-interface Reader {
+type Timed = 'write' | 'wait' | 'clock' | 'notice';
+
+interface Pace {
   readonly mostPerWrite: number;
-  readonly millisecondsPerWrite: number;
+  readonly milliseconds: Readonly<Record<Timed, number>>;
 }
 
-const reader = (millisecondsPerWrite: fc.Arbitrary<number>): fc.Arbitrary<Reader> =>
-  fc.record({ mostPerWrite: fc.integer({ min: 512, max: 8192 }), millisecondsPerWrite });
+const mostPerWrite = fc.integer({ min: 512, max: 8192 });
 
-const run = ({ mostPerWrite, millisecondsPerWrite }: Reader) => {
+const instant: fc.Arbitrary<Pace> = fc.record({
+  mostPerWrite,
+  milliseconds: fc.constant({ write: 0, wait: 1, clock: 0, notice: 0 }),
+});
+
+const slow: fc.Arbitrary<Pace> = fc.record({
+  mostPerWrite,
+  milliseconds: fc.record({
+    write: fc.integer({ min: 0, max: 300 }),
+    wait: fc.integer({ min: 1, max: 300 }),
+    clock: fc.integer({ min: 0, max: 30 }),
+    notice: fc.integer({ min: 0, max: 300 }),
+  }),
+});
+
+const run = ({ mostPerWrite: mostTaken, milliseconds }: Pace) => {
   const sink = { room: 0, clock: 0, waits: 0, failsNext: false, taken: 0 };
   const chunks: Uint8Array[] = [];
-  const writes: { readonly at: number; readonly length: number }[] = [];
+  const writes: { readonly length: number; readonly clockReadJustBefore: number | undefined }[] =
+    [];
+  const clockReadings: number[] = [];
+  let clockReadJustBefore: number | undefined;
   const turns: (() => void)[] = [];
   const retries: (() => void)[] = [];
   const logged: { readonly text: string; readonly reports: number }[] = [];
   const moments: { readonly logged: number; readonly taken: number }[] = [];
   const most = { writesWhileLogging: 0, writesInTurn: 0 };
   let serial = 0;
+  const spendOn = (step: Timed) => {
+    clockReadJustBefore = step === 'clock' ? sink.clock : undefined;
+    sink.clock += milliseconds[step];
+  };
   const log = (text: string, reports = 0) => {
     queue.write(text);
     logged.push({ text, reports });
@@ -61,26 +84,32 @@ const run = ({ mostPerWrite, millisecondsPerWrite }: Reader) => {
   const queue = diagnosticQueue({
     writer: {
       write: (from, offset, length) => {
-        writes.push({ at: sink.clock, length });
-        sink.clock += millisecondsPerWrite;
+        writes.push({ length, clockReadJustBefore });
+        spendOn('write');
         if (sink.failsNext) {
           sink.failsNext = false;
           throw errorWithCode('EIO');
         }
-        const count = Math.min(length, sink.room, mostPerWrite);
+        const count = Math.min(length, sink.room, mostTaken);
         if (count === 0) throw errorWithCode('EAGAIN');
         chunks.push(from.slice(offset, offset + count));
         sink.room -= count;
         sink.taken += count;
         return count;
       },
-      now: () => sink.clock,
+      now: () => {
+        const reading = sink.clock;
+        clockReadings.push(reading);
+        spendOn('clock');
+        return reading;
+      },
       wait: () => {
         sink.waits += 1;
-        sink.clock += 1;
+        spendOn('wait');
       },
     },
     reportDropped: (lines) => {
+      spendOn('notice');
       log(nextName(), lines);
     },
     schedule: {
@@ -135,7 +164,7 @@ const run = ({ mostPerWrite, millisecondsPerWrite }: Reader) => {
         return { end, place: logged.findIndex((line) => line.text === text) };
       });
   };
-  return { sink, most, writes, logged, moments, queue, take, takeAll, output };
+  return { sink, most, writes, clockReadings, logged, moments, queue, take, takeAll, output };
 };
 
 type Run = ReturnType<typeof run>;
@@ -165,8 +194,8 @@ const ending = fc.constantFrom('turns' as const, 'exit' as const);
 describe('diagnostic lines behind any reader', () => {
   it('never holds more than 1 MiB', () => {
     assertProperty(
-      fc.property(steps, reader(fc.constant(0)), ending, (taken, behind, end) => {
-        const queued = run(behind);
+      fc.property(steps, instant, ending, (taken, pace, end) => {
+        const queued = run(pace);
         for (const step of taken) queued.take(step);
         endings[end](queued);
 
@@ -177,8 +206,8 @@ describe('diagnostic lines behind any reader', () => {
 
   it('writes nothing while it takes a line, never waits, and writes 4 KiB at most in a turn', () => {
     assertProperty(
-      fc.property(steps, reader(fc.constant(0)), (taken, behind) => {
-        const queued = run(behind);
+      fc.property(steps, instant, (taken, pace) => {
+        const queued = run(pace);
         for (const step of taken) queued.take(step);
 
         expect(queued.sink.waits).toBe(0);
@@ -193,8 +222,8 @@ describe('diagnostic lines behind any reader', () => {
 
   it('writes every line whole and in order, or counts it as dropped, while no write fails', () => {
     assertProperty(
-      fc.property(steps, reader(fc.constant(0)), ending, (taken, behind, end) => {
-        const queued = run(behind);
+      fc.property(steps, instant, ending, (taken, pace, end) => {
+        const queued = run(pace);
         for (const step of taken) if (step.kind !== 'failure') queued.take(step);
         endings[end](queued);
 
@@ -210,22 +239,22 @@ describe('diagnostic lines behind any reader', () => {
     );
   });
 
-  it('starts no write later than one second after exit begins', () => {
+  it('starts a write at exit only when the clock, read just before it, is within one second', () => {
     assertProperty(
-      fc.property(steps, reader(fc.integer({ min: 0, max: 300 })), bytes, (taken, behind, room) => {
-        const queued = run(behind);
+      fc.property(steps, slow, bytes, (taken, pace, room) => {
+        const queued = run(pace);
         for (const step of taken) queued.take(step);
-        const { clock } = queued.sink;
-        const before = queued.writes.length;
+        const writesBefore = queued.writes.length;
+        const readingsBefore = queued.clockReadings.length;
         queued.sink.room += room;
 
         queued.queue.writeRest();
 
-        const latest = Math.max(clock, ...queued.writes.slice(before).map(({ at }) => at));
-        expect(latest - clock).toBeLessThan(LONGEST_EXIT);
-        expect(queued.sink.clock - clock).toBeLessThanOrEqual(
-          LONGEST_EXIT + behind.millisecondsPerWrite,
-        );
+        const began = queued.clockReadings[readingsBefore] ?? 0;
+        const readings = queued.writes
+          .slice(writesBefore)
+          .map(({ clockReadJustBefore }) => clockReadJustBefore ?? Number.POSITIVE_INFINITY);
+        expect(Math.max(began, ...readings) - began).toBeLessThan(LONGEST_EXIT);
       }),
     );
   });

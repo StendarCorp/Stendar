@@ -82,6 +82,7 @@ const fillableSink = () => {
     output: '',
     elapsed: 0,
     millisecondsPerWrite: 0,
+    millisecondsPerNotice: 0,
     waits: 0,
     broken: false,
   };
@@ -106,6 +107,7 @@ const fillableSink = () => {
   const queue = diagnosticQueue({
     writer,
     reportDropped: (lines) => {
+      sink.elapsed += sink.millisecondsPerNotice;
       queue.write(`dropped ${String(lines)}`);
     },
     schedule: {
@@ -336,6 +338,19 @@ describe('diagnostic lines written while a server answers', () => {
     });
 
     expect(written).toEqual([4096, 8192, 10_000]);
+  });
+
+  it('does not start a notice at the end when one second is up by the time it is ready', () => {
+    const { sink, queue } = fillableSink();
+    const filling = 'x'.repeat(1024 * 1024 - 1);
+    queue.write(filling);
+    queue.write('dropped');
+    sink.millisecondsPerWrite = 3.9;
+    sink.millisecondsPerNotice = 2;
+
+    queue.writeRest();
+
+    expect(sink.output).toBe(`${filling}\n`);
   });
 
   it('starts no write at the end once one second is up, however slowly the sink takes them', () => {
