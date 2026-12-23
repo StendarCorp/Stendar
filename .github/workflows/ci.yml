@@ -1021,7 +1021,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-    timeout-minutes: 40
+    timeout-minutes: 25
     env:
       VITEST_MAX_WORKERS: 2
       STENDAR_TEST_LANE: ubuntu-latest
@@ -1078,10 +1078,10 @@ jobs:
         run: corepack pnpm turbo build
 
       - name: Run integration contracts and mock money paths
-        run: corepack pnpm turbo run test:integration --only -- --shard=${{ matrix.shard }}/${{ strategy.job-total }}
+        run: corepack pnpm turbo run test:integration --only --log-order=stream --log-prefix=none -- --shard=${{ matrix.shard }}/${{ strategy.job-total }}
 
       - name: Check the job stayed inside its time budget
-        run: node scripts/ci/job-time-budget.ts 40
+        run: node scripts/ci/job-time-budget.ts 25
 
   release-installed:
     name: Install the release tarball and verify it
