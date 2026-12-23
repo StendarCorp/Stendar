@@ -2,7 +2,6 @@ import { Buffer } from 'node:buffer';
 import { Effect } from 'effect';
 import { afterEach, describe, expect, it } from 'vitest';
 import { z } from 'zod';
-import { createActionRecord } from '@stendar/control/actions/assembly';
 import { APPROVAL_SETTINGS_PERSISTENCE_DEFINITIONS } from '@stendar/control/authority/approval-settings/assembly';
 import {
   makeFinancialAuthorityOperationComposition,
@@ -20,9 +19,7 @@ import {
   type InvocationDispatchResult,
   type VerifiedPrincipalContext,
 } from '@stendar/control/contracts/domain-envelopes';
-import { canonicalJsonSha256, EffectFactsSchema } from '@stendar/control/contracts';
 import { makeEmergencyStop } from '@stendar/control/coordination/emergency-stop';
-import { makePlanStorage } from '@stendar/control/coordination/plan-storage';
 import { makeFinancialAuthorityPrograms } from '@stendar/control/coordination/owner-programs';
 import {
   ControlChangeProposalV2Schema,
@@ -88,60 +85,6 @@ const selfScope = (principalId: string) => ({
   principalId,
 });
 
-const waitingAction = async (financial: FinancialHarness): Promise<string> => {
-  const envelope = { side: 'buy', quantity: '10' };
-  const plan = await Effect.runPromise(
-    makePlanStorage(financial)(agent, () => ({
-      kind: 'plan',
-      draft: {
-        effectType: 'exchange',
-        envelope,
-        digest: canonicalJsonSha256(envelope),
-        effectFacts: EffectFactsSchema.parse({
-          effectType: 'exchange',
-          workspaceId: 'default',
-          accountId: 'venue-account-1',
-          instrumentIds: ['VTK-USD'],
-          side: 'buy',
-          executionPosture: 'verification_fixture',
-          bindingId: 'venue-a',
-          bindingRevision: 1,
-          capabilityDigest: 'b'.repeat(64),
-          recoveryStrength: 'conclusive_lookup',
-          worstCaseNotional: '6',
-          count: 1,
-        }),
-        preview: { summary: 'Buy VTK' },
-        executionPosture: 'verification_fixture',
-        validUntil: iso(financialStart + 900_000),
-      },
-    })),
-  );
-  if (plan.kind !== 'stored') throw new Error(`expected a stored plan ${plan.kind}`);
-  const action = await financial.write((context) =>
-    createActionRecord(context, {
-      access: financial.access,
-      plan: plan.plan,
-      principal: NonHumanCredentialPrincipalContextSchema.parse({
-        ...agent,
-        credentialId: `ncr_${'a'.repeat(32)}`,
-      }),
-      callerRequestId: 'caller-waiting',
-      coverageCutoff: 1,
-      acceptedPolicyRevision: 1,
-      explanation: null,
-      initial: {
-        state: 'awaiting_approval',
-        coverage: { kind: 'human_approval' },
-        terminalCause: null,
-        pendingReason: null,
-      },
-      recordedAt: iso(financialStart),
-    }),
-  );
-  return action.record.id;
-};
-
 const unusedProposalPrograms = new Proxy({} as object, {
   get: () => () => {
     throw new Error('financial authority tests run no proposal program');
@@ -181,8 +124,7 @@ const withOperations = <A>(run: (harness: OperationsHarness) => Promise<A>): Pro
     const { registry } = makeFinancialAuthorityOperationComposition({
       proposal: unusedProposalPrograms,
       financial: {
-        emergencyStop: makeEmergencyStop({ ...dependencies, cancelling: financial.scope })
-          .emergencyStop,
+        emergencyStop: makeEmergencyStop(dependencies).emergencyStop,
         ...makeFinancialAuthorityPrograms(dependencies),
         now: () => financial.readings.wallClockMilliseconds,
       },
@@ -429,54 +371,16 @@ describe('financial authority operations over the coordination programs and SQLi
           kind: 'stopped',
           restrictionId: matching.stringMatching(/^emr_[0-9a-f]{32}$/u),
           scopeKey: 'self:agent:agent-1',
-          recordedAt: '2026-10-08T12:00:00.000Z',
           cancelledActionIds: [],
-          cancelledActionCount: 0,
           replayed: false,
         });
         expect(replay).toStrictEqual({
           ...(first as object),
           cancelledActionIds: null,
-          cancelledActionCount: null,
           replayed: true,
         });
       });
     });
-
-    it('answers a stop and a refused resume with up to 1,000 action IDs, and names no partial list of what it cancelled', async () => {
-      await withOperations(async ({ financial, invoke }) => {
-        await grantEmergency(financial, 'stop', globalScope);
-        await grantEmergency(financial, 'resume', globalScope);
-        const waiting: string[] = [];
-        for (let index = 0; index < 1_001; index += 1) waiting.push(await waitingAction(financial));
-        waiting.sort();
-        await financial.execute(
-          `CREATE TRIGGER refuse_ending BEFORE UPDATE ON stendar_actions_records BEGIN SELECT RAISE(ABORT, 'refused'); END`,
-        );
-        expect(
-          await invoke(human, 'authority.emergency.stop', stopRequest(globalScope, 'stop-1')),
-        ).toMatchObject({ kind: 'stopped', cancelledActionIds: null });
-        expect(
-          await invoke(human, 'authority.emergency.resume', stopRequest(globalScope, 'resume-1')),
-        ).toStrictEqual({
-          kind: 'work_waiting',
-          scopeKey: 'global',
-          waitingActionIds: waiting.slice(0, 1_000),
-          waitingActionCount: 1_001,
-          unplacedActionCount: 0,
-          unreadableActionIds: [],
-          unreadableActionCount: 0,
-        });
-        await financial.execute('DROP TRIGGER refuse_ending');
-
-        expect(
-          await invoke(human, 'authority.emergency.stop', stopRequest(globalScope, 'stop-2')),
-        ).toMatchObject({ kind: 'stopped', cancelledActionIds: null, replayed: false });
-        expect(
-          await invoke(human, 'authority.emergency.resume', stopRequest(globalScope, 'resume-1')),
-        ).toMatchObject({ kind: 'resumed' });
-      });
-    }, 60_000);
 
     it('rejects a stop key reused for a different scope as an idempotency mismatch', async () => {
       await withOperations(async ({ financial, invoke }) => {

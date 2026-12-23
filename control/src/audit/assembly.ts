@@ -10,7 +10,6 @@ import {
   parseCanonicalJson,
   parseJsonAnySpelling,
 } from '../contracts/index.js';
-import { sqlList } from '../contracts/persistence-checks.js';
 import { ResourceUnavailable, StorageTransactionError } from '../resources/index.js';
 import { replaceStateFile, requireReplaced } from '../resources/state-file.js';
 import type {
@@ -19,7 +18,6 @@ import type {
   TransactionContext,
 } from '../resources/index.js';
 import {
-  AUDIT_EMERGENCY_EVENT_TYPES,
   AUDIT_EVIDENCE_MANIFEST_DOMAIN_PREFIX,
   AuditEvidenceManifestBodySchema,
   AuditEvidenceManifestSchema,
@@ -107,30 +105,6 @@ export const AUDIT_PERSISTENCE_DEFINITIONS: readonly AuditPersistenceDefinition[
     tableName: 'stendar_audit_evidence_manifests_scope',
   },
 ];
-
-const emergencyEventTypes = sqlList(Object.values(AUDIT_EMERGENCY_EVENT_TYPES));
-
-const evidenceFieldPath = (evidenceField: string): string => {
-  if (!/^[a-zA-Z]+$/u.test(evidenceField)) {
-    throw new TypeError('evidence field must be a plain field name');
-  }
-  return `'$.${evidenceField}'`;
-};
-
-export const readableEvidence = (evidenceField: string): string =>
-  `CASE WHEN json_valid(evidence_json) THEN json_extract(evidence_json, ${evidenceFieldPath(evidenceField)}) END`;
-
-export const AUDIT_EMERGENCY_INDEX = 'stendar_audit_records_emergency';
-const emergencyScope = readableEvidence('scopeKey');
-
-export const AUDIT_EMERGENCY_INDEX_PERSISTENCE_DEFINITIONS: readonly AuditPersistenceDefinition[] =
-  [
-    {
-      createStatement: `CREATE INDEX IF NOT EXISTS ${AUDIT_EMERGENCY_INDEX} ON stendar_audit_records (${emergencyScope}, event_type, ordinal) WHERE event_type IN (${emergencyEventTypes})`,
-      factId: AUDIT_FACT_IDS.chainRecords,
-      tableName: AUDIT_EMERGENCY_INDEX,
-    },
-  ];
 
 export interface AuditPersistenceAccess {
   readonly queryRows: (
@@ -976,7 +950,10 @@ export const makeAuditPersistence = ({
                   },
                 };
               }
-              if (!isIntactRecord(record)) {
+              if (
+                canonicalJsonSha256(recordHashInput(record)) !== record.hash ||
+                !attributionMatchesColumns(record)
+              ) {
                 return {
                   ok: false,
                   checkedRecords: expectedOrdinal,
@@ -1067,52 +1044,17 @@ export const auditRecordNames = (
     readonly evidenceField: string;
     readonly value: string;
   },
-): boolean =>
-  input.access.queryRows(
-    context,
-    `SELECT 1 AS found FROM stendar_audit_records WHERE event_type = ? AND json_extract(evidence_json, ${evidenceFieldPath(input.evidenceField)}) = ? LIMIT 1`,
-    [input.eventType, input.value],
-  ).length > 0;
-
-const isIntactRecord = (record: AuditRecord): boolean =>
-  canonicalJsonSha256(recordHashInput(record)) === record.hash && attributionMatchesColumns(record);
-
-export const readAuditChainFrom = (
-  context: TransactionContext,
-  input: { readonly access: AuditPersistenceAccess; readonly recordId: string },
-): readonly AuditRecord[] => {
-  const { access, recordId } = input;
-  const records = access
-    .queryRows(
+): boolean => {
+  if (!/^[a-zA-Z]+$/u.test(input.evidenceField)) {
+    throw new TypeError('evidence field must be a plain field name');
+  }
+  return (
+    input.access.queryRows(
       context,
-      `SELECT ${auditRecordProjection} FROM stendar_audit_records WHERE ordinal >= (SELECT ordinal FROM stendar_audit_records WHERE id = ?) ORDER BY ordinal`,
-      [recordId],
-    )
-    .map(parseRecordRow);
-  const head = access.queryRows(
-    context,
-    'SELECT next_ordinal, head_hash FROM stendar_audit_chain_state WHERE singleton = 1',
-  )[0];
-  const last = records.at(-1);
-  if (
-    records[0]?.id !== recordId ||
-    last === undefined ||
-    last.hash !== head?.head_hash ||
-    last.ordinal + 1 !== head.next_ordinal
-  ) {
-    throw new AuditStateError({ record: { ordinal: records[0]?.ordinal ?? 1 } });
-  }
-  for (const [index, record] of records.entries()) {
-    const previous = records[index - 1];
-    if (
-      !isIntactRecord(record) ||
-      (previous !== undefined &&
-        (record.previousHash !== previous.hash || record.ordinal !== previous.ordinal + 1))
-    ) {
-      throw new AuditStateError({ record: safeReference(record) });
-    }
-  }
-  return records;
+      `SELECT 1 AS found FROM stendar_audit_records WHERE event_type = ? AND json_extract(evidence_json, '$.${input.evidenceField}') = ? LIMIT 1`,
+      [input.eventType, input.value],
+    ).length > 0
+  );
 };
 
 export const appendAuditRecord = (

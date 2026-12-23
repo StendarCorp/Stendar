@@ -65,10 +65,7 @@ import {
   EmergencyScopeSchema,
   EmergencySelfStopOutputSchema,
   EmergencyStopOutputSchema,
-  MAXIMUM_LISTED_ACTIONS,
-  MAXIMUM_LISTED_UNREADABLE_ACTIONS,
   type EmergencyCapability,
-  type EmergencyNewStopReason,
   type EmergencyScope,
   type EmergencySelfScope,
 } from './emergency/index.js';
@@ -607,12 +604,10 @@ export const emergencyStopContract = {
     emergencyRequestSchema,
     EmergencyStopOutputSchema,
     ['operation-reference.v1'],
-    2,
   ),
   execution: durableExecution,
   resultOutcomes: outcomesByKind({
     stopped: 'succeeded' as const,
-    needs_new_stop: 'refused' as const,
     forbidden: 'refused' as const,
     unknown: 'refused' as const,
     rejected: 'refused' as const,
@@ -630,12 +625,10 @@ export const emergencyResumeContract = {
     emergencyRequestSchema,
     EmergencyResumeOutputSchema,
     ['operation-reference.v1'],
-    2,
   ),
   execution: durableExecution,
   resultOutcomes: outcomesByKind({
     resumed: 'succeeded' as const,
-    work_waiting: 'refused' as const,
     not_stopped: 'refused' as const,
     forbidden: 'refused' as const,
     unknown: 'refused' as const,
@@ -1431,18 +1424,9 @@ export interface FinancialAuthorityOperationDependencies {
   }) => ProgramResult<
     | {
         readonly kind: 'stopped';
-        readonly restriction: {
-          readonly id: string;
-          readonly scopeKey: string;
-          readonly recordedAt: string;
-        };
+        readonly restriction: { readonly id: string; readonly scopeKey: string };
         readonly cancelledActionIds: readonly string[] | null;
         readonly replayed: boolean;
-      }
-    | {
-        readonly kind: 'needs_new_stop';
-        readonly scopeKey: string;
-        readonly reason: EmergencyNewStopReason;
       }
     | { readonly kind: 'forbidden' }
     | { readonly kind: 'unknown' }
@@ -1459,14 +1443,6 @@ export interface FinancialAuthorityOperationDependencies {
     | {
         readonly kind: 'resumed';
         readonly restriction: { readonly id: string; readonly scopeKey: string };
-      }
-    | {
-        readonly kind: 'work_waiting';
-        readonly scopeKey: string;
-        readonly waitingActionIds: readonly string[];
-        readonly unreadableActionIds: readonly string[];
-        readonly unreadableActionCount: number;
-        readonly unplacedActionCount: number;
       }
     | { readonly kind: 'not_stopped' }
     | { readonly kind: 'idempotency_conflict' }
@@ -1778,13 +1754,8 @@ export const createFinancialAuthorityOperations = (
         kind: result.kind,
         restrictionId: result.restriction.id,
         scopeKey: result.restriction.scopeKey,
-        recordedAt: result.restriction.recordedAt,
         cancelledActionIds:
-          result.cancelledActionIds === null ||
-          result.cancelledActionIds.length > MAXIMUM_LISTED_ACTIONS
-            ? null
-            : [...result.cancelledActionIds],
-        cancelledActionCount: result.cancelledActionIds?.length ?? null,
+          result.cancelledActionIds === null ? null : [...result.cancelledActionIds],
         replayed: result.replayed,
       };
     },
@@ -1808,19 +1779,6 @@ export const createFinancialAuthorityOperations = (
             kind: result.kind,
             restrictionId: result.restriction.id,
             scopeKey: result.restriction.scopeKey,
-          };
-        case 'work_waiting':
-          return {
-            kind: result.kind,
-            scopeKey: result.scopeKey,
-            waitingActionIds: result.waitingActionIds.slice(0, MAXIMUM_LISTED_ACTIONS),
-            waitingActionCount: result.waitingActionIds.length,
-            unplacedActionCount: result.unplacedActionCount,
-            unreadableActionIds: result.unreadableActionIds.slice(
-              0,
-              MAXIMUM_LISTED_UNREADABLE_ACTIONS,
-            ),
-            unreadableActionCount: result.unreadableActionCount,
           };
         case 'idempotency_conflict':
           return { kind: 'rejected' as const, reason: 'idempotency-mismatch' as const };

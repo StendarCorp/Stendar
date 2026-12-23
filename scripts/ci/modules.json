@@ -927,21 +927,13 @@
         "control/tests/coordination-proposal-decision.test.ts",
         "control/tests/coordination-routing-retry.test.ts",
         "control/tests/coordinator-type-contract.test.ts",
-        "control/tests/emergency-answers.test.ts",
-        "control/tests/emergency-stop-damage",
-        "control/tests/emergency-stop-request-identity.test.ts",
         "control/tests/financial-support.test.ts",
         "control/tests/fixtures/coordinator-compile-fail",
         "control/tests/kernel-coordinator.test.ts",
         "control/tests/messaging-decision.test.ts",
         "control/tests/paired-phone.test.ts",
         "control/tests/support/coordination-financial-harness.ts",
-        "control/tests/support/coordinator-participant.ts",
-        "control/tests/fixtures/stops-before-request-records.json",
-        "control/tests/support/damaged-stop-cases.ts",
-        "control/tests/support/damaged-stop-rules.ts",
-        "control/tests/support/emergency-stop-fixtures.ts",
-        "control/tests/support/interrupted-stop-contract.ts"
+        "control/tests/support/coordinator-participant.ts"
       ],
       "moneyPath": true
     },

@@ -23,13 +23,6 @@ import {
   text,
 } from './curated-support.js';
 import {
-  heldWorkText,
-  NEW_STOP_REACH_TEXT,
-  newStopNeededText,
-  REUSED_STOP_KEY_TEXT,
-  stoppedText,
-} from '@stendar/control/contracts/emergency-answers';
-import {
   emergencyGrantRevokeContract,
   emergencyListContract,
   emergencyResumeContract,
@@ -255,52 +248,16 @@ const listAdvice = (what: string): string =>
 const reusedKey = (change: EmergencyCapability, scope: EmergencyScope): string =>
   `Stendar refused the ${change} because its request key was already used, so nothing changed. ${listAdvice('stops')}If you still want to ${change} scope ${emergencyScopeKey(scope)} after that, run the ${change} again. Each run sends a new key.\n`;
 
-const emergencyCommand = (...words: readonly string[]): string =>
-  posixCommand(['stendar', 'emergency', ...words]);
-
-type Stopped = Extract<EmergencyStopOutput, { readonly kind: 'stopped' }>;
-type NewStopNeeded = Extract<EmergencyStopOutput, { readonly kind: 'needs_new_stop' }>;
-type WorkWaiting = Extract<EmergencyResumeOutput, { readonly kind: 'work_waiting' }>;
-
-const stopAgain = (scopeKey: string): string =>
-  `  ${emergencyCommand('stop', '--scope', scopeKey)}\n`;
-
-const uncountedStop = (result: Stopped): string =>
-  `${stoppedText(result)}\nThe audit log holds a record of each action it cancelled. ${NEW_STOP_REACH_TEXT} To send one:\n${stopAgain(result.scopeKey)}`;
-
-const neededNewStop = (result: NewStopNeeded): string =>
-  `${newStopNeededText(result)}\n${listAdvice('stops')}To stop the scope, run the stop again. Each run sends a new stop:\n${stopAgain(result.scopeKey)}`;
-
-const reusedStopKey = (scope: EmergencyScope): string =>
-  `${REUSED_STOP_KEY_TEXT}\n${listAdvice('stops')}To stop the scope, run the stop again. Each run sends a new key:\n${stopAgain(emergencyScopeKey(scope))}`;
-
-const workWaiting = (result: WorkWaiting): string => {
-  const { scopeKey } = result;
-  return [
-    `The stop at scope ${scopeKey} is still in force.\n`,
-    ...heldWorkText(result).map((text) => `${text}\n`),
-    ...(result.waitingActionCount === 0
-      ? []
-      : [
-          `${NEW_STOP_REACH_TEXT} To send one:\n${stopAgain(scopeKey)}`,
-          'This cancels one action in waitingActionIds and needs no stop authority:\n  stendar actions cancel <action-id>\n',
-        ]),
-    'Once nothing holds it back, the resume lifts the stop.\n',
-  ].join('');
-};
-
 const stopRefusal = (result: EmergencyStopOutput, scope: EmergencyScope): string | null => {
   switch (result.kind) {
     case 'stopped':
-      return result.cancelledActionCount === null ? uncountedStop(result) : null;
-    case 'needs_new_stop':
-      return neededNewStop(result);
+      return null;
     case 'forbidden':
       return missingAuthority('stop', scope);
     case 'unknown':
       return unknownScope(scope);
     case 'rejected':
-      return reusedStopKey(scope);
+      return reusedKey('stop', scope);
   }
 };
 
@@ -308,8 +265,6 @@ const resumeRefusal = (result: EmergencyResumeOutput, scope: EmergencyScope): st
   switch (result.kind) {
     case 'resumed':
       return null;
-    case 'work_waiting':
-      return workWaiting(result);
     case 'forbidden':
       return missingAuthority('resume', scope);
     case 'not_stopped':

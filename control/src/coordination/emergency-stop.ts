@@ -1,43 +1,33 @@
-import { Effect, Fiber, type Scope } from 'effect';
-import { z } from 'zod';
+import { Effect } from 'effect';
 import {
-  isExpiringState,
-  listUnstartedActions,
-  readActionRow,
+  listNonTerminalActions,
+  readActiveClaim,
   readStoredPlan,
+  releaseClaim,
+  transitionAction,
   type ActionRow,
-  type UnstartedAction,
 } from '../actions/assembly.js';
-import { ActionsStoredFactError, actionId, type ActionId } from '../actions/index.js';
+import { ActionsStoredFactError, type ActionId } from '../actions/index.js';
 import {
   emergencyScopeWorkspace,
-  EmergencyStoredFactError,
-  isStopInForce,
   lookupStopEvent,
   recordStopEvent,
   resolveStopAuthority,
   stopAuthorityHolds,
   type EmergencyEventAuthority,
-  type HeldWork,
-  type StopInForce,
+  type EmergencyRestriction,
 } from '../authority/emergency/assembly.js';
-import {
-  isAuditRecordIdTaken,
-  stopRequestRecordId,
-} from '../authority/emergency/audited-events.js';
 import type { MessagingChannelId } from '../authority/messaging/index.js';
 import {
   EmergencyScopeSchema,
   emergencyScopeKey,
-  placeUnderScope,
-  type EmergencyNewStopReason,
+  restrictionAppliesTo,
   type EmergencyPrincipal,
   type EmergencyScope,
-  type ScopePlace,
 } from '../authority/emergency/index.js';
-import { readAuditChainFrom } from '../audit/assembly.js';
+import { invalidateProposalAssignments } from '../authority/proposals/assembly.js';
+import { releaseReservations } from '../authority/reservations/assembly.js';
 import { canonicalJsonSha256 } from '../contracts/index.js';
-import type { StoredValue } from '../contracts/stored-value.js';
 import { DEFAULT_WORKSPACE_ID, type HumanId } from '../identity/index.js';
 import {
   VerifiedPrincipalContextSchema,
@@ -45,26 +35,16 @@ import {
   type VerifiedPrincipalContext,
 } from '../contracts/domain-envelopes.js';
 import type { StorageTransactionError, TransactionContext } from '../resources/index.js';
-import {
-  asStorageError,
-  endAction,
-  endedByStop,
-  requireEndable,
-  type AppendAudit,
-} from './execution-start.js';
+import { asStorageError, type AppendAudit } from './execution-start.js';
 import {
   FINANCIAL_AUDIT_EVENTS,
   financialAuditAppender,
   financialAuditRecord,
   financialNow,
-  type FinancialCoordinationAccess,
   type FinancialCoordinationDependencies,
 } from './financial-support.js';
-import { holdingFailures } from './outcome-recording.js';
 
-export type EmergencyStopDependencies = FinancialCoordinationDependencies & {
-  readonly cancelling: Scope.Scope;
-};
+export type EmergencyStopDependencies = FinancialCoordinationDependencies;
 
 export interface EmergencyStopInput {
   readonly principal: unknown;
@@ -77,14 +57,15 @@ export interface EmergencyStopInput {
 export type EmergencyStopResult =
   | {
       readonly kind: 'stopped';
-      readonly restriction: StopInForce;
-      readonly cancelledActionIds: readonly ActionId[] | null;
-      readonly replayed: boolean;
+      readonly restriction: EmergencyRestriction;
+      readonly cancelledActionIds: readonly ActionId[];
+      readonly replayed: false;
     }
   | {
-      readonly kind: 'needs_new_stop';
-      readonly scopeKey: string;
-      readonly reason: EmergencyNewStopReason;
+      readonly kind: 'stopped';
+      readonly restriction: EmergencyRestriction;
+      readonly cancelledActionIds: null;
+      readonly replayed: true;
     }
   | { readonly kind: 'forbidden' }
   | { readonly kind: 'unknown' }
@@ -128,27 +109,18 @@ interface StopStep {
 
 type RecognizedStopStep = StopStep & { readonly auditWorkspace: string };
 
+const UNSTARTED_STATES: ReadonlySet<ActionRow['record']['state']> = new Set([
+  'awaiting_approval',
+  'scheduled',
+]);
+
 export const PAIRED_PHONE_STOP_CONTRACT = 'paired-phone.emergency-stop.v1' as const;
 
 export const PAIRED_PHONE_STOP_CONTRACT_DIGEST = canonicalJsonSha256({
   route: PAIRED_PHONE_STOP_CONTRACT,
 });
 
-const EndedByStopSchema = z.object({
-  actionId: z.string(),
-  restrictionId: z.string().optional(),
-});
-
-const HELD_WORK = 'stopped work was not cancelled; it cannot start while the stop is in force';
-
-const UNCOUNTED_WORK = 'what a stop cancelled could not be read from the audit log';
-
 const unknownStop = { kind: 'unknown' } as const;
-const needsNewStop = (scopeKey: string, reason: EmergencyNewStopReason) => ({
-  kind: 'needs_new_stop' as const,
-  scopeKey,
-  reason,
-});
 const forbiddenStop = { kind: 'forbidden' } as const;
 const idempotencyMismatch = { kind: 'rejected', reason: 'idempotency-mismatch' } as const;
 
@@ -157,123 +129,46 @@ export const emergencyPrincipal = (principal: VerifiedPrincipalContext): Emergen
     ? { principalKind: 'human', principalId: principal.humanId }
     : { principalKind: principal.principalKind, principalId: principal.principalId };
 
-const readAction = (
-  context: TransactionContext,
-  access: FinancialCoordinationAccess,
-  id: ActionId,
-): ActionRow => {
-  const action = readActionRow(context, access, id);
-  if (action === null) throw new ActionsStoredFactError({ fact: 'action', id });
-  return action;
-};
+const compareIds = (left: ActionId, right: ActionId): number =>
+  left < right ? -1 : left > right ? 1 : 0;
 
-const unstarted = (action: ActionRow): UnstartedAction => ({
-  id: { kind: 'read', value: action.record.id },
-  planId: { kind: 'read', value: action.record.planId },
-  workspaceId: { kind: 'read', value: action.workspaceId },
-  principalKind: { kind: 'read', value: action.principalKind },
-  principalId: { kind: 'read', value: action.principalId },
-});
-
-const placeAction = (
-  context: TransactionContext,
-  access: FinancialCoordinationAccess,
-  { action, scope }: { readonly action: UnstartedAction; readonly scope: EmergencyScope },
-): ScopePlace =>
-  placeUnderScope(scope, {
-    ...action,
-    readBindingId: () => {
-      if (action.planId.kind === 'unreadable') return action.planId;
-      try {
-        const plan = readStoredPlan(context, access, action.planId.value);
-        return plan === null
-          ? { kind: 'unreadable' }
-          : { kind: 'read', value: plan.effectFacts.bindingId };
-      } catch {
-        return { kind: 'unreadable' };
+const unstartedInScope = (context: TransactionContext, step: StopStep): ActionRow[] => {
+  const { access } = step.dependencies;
+  return listNonTerminalActions(context, { access })
+    .filter((action) => UNSTARTED_STATES.has(action.record.state))
+    .filter((action) => {
+      const plan = readStoredPlan(context, access, action.record.planId);
+      if (plan === null) {
+        throw new ActionsStoredFactError({ fact: 'plan', id: action.record.planId });
       }
-    },
+      return restrictionAppliesTo(step.scope, {
+        workspaceId: plan.workspaceId,
+        bindingId: plan.effectFacts.bindingId,
+        principalKind: action.principalKind,
+        principalId: action.principalId,
+      });
+    })
+    .sort((left, right) => compareIds(left.record.id, right.record.id));
+};
+
+const cancelUnstarted = (context: TransactionContext, step: StopStep, action: ActionRow): void => {
+  const { access } = step.dependencies;
+  const { recordedAt } = step;
+  const actionId = action.record.id;
+  transitionAction(context, {
+    access,
+    actionId,
+    expectedVersion: action.record.version,
+    next: { state: 'cancelled', terminalCause: 'emergency_stop', pendingReason: null },
+    recordedAt,
   });
-
-const readEndable = (
-  context: TransactionContext,
-  access: FinancialCoordinationAccess,
-  { id }: UnstartedAction,
-): StoredValue<ActionId> => {
-  if (id.kind === 'unreadable') return id;
-  try {
-    requireEndable(context, access, readAction(context, access, id.value));
-    return id;
-  } catch {
-    return { kind: 'unreadable' };
-  }
+  releaseReservations(context, { access, actionId, recordedAt });
+  invalidateProposalAssignments(context, { access, actionId, recordedAt });
+  const claim = readActiveClaim(context, { access, actionId });
+  if (claim !== null) releaseClaim(context, { access, claim, recordedAt });
 };
 
-const readableIds = (ids: readonly StoredValue<ActionId>[]): readonly ActionId[] =>
-  ids.flatMap((id) => (id.kind === 'read' ? [id.value] : []));
-
-export const listHeldUnderStop = (
-  context: TransactionContext,
-  access: FinancialCoordinationAccess,
-  scope: EmergencyScope,
-): HeldWork => {
-  const placed = listUnstartedActions(context, { access }).map((action) => ({
-    action,
-    place: placeAction(context, access, { action, scope }),
-  }));
-  const inside = placed.filter(({ place }) => place === 'inside').map(({ action }) => action);
-  const checked = inside.map((action) => ({
-    id: action.id,
-    endable: readEndable(context, access, action),
-  }));
-  const unreadable = checked.filter(({ endable }) => endable.kind === 'unreadable');
-  return {
-    waitingActionIds: readableIds(checked.map(({ endable }) => endable)),
-    unreadableActionIds: readableIds(unreadable.map(({ id }) => id)),
-    unreadableActionCount: unreadable.length,
-    unplacedActionCount: placed.filter(({ place }) => place === 'unknown').length,
-  };
-};
-
-const cancelIfStopped = (
-  context: TransactionContext,
-  step: Pick<StopStep, 'dependencies' | 'appendAudit' | 'recordedAt'>,
-  { id, restriction }: { readonly id: ActionId; readonly restriction: StopInForce },
-): void => {
-  const { access } = step.dependencies;
-  const action = readAction(context, access, id);
-  if (!isExpiringState(action.record.state)) return;
-  if (!isStopInForce(context, access, restriction)) return;
-  const { scope } = restriction;
-  if (placeAction(context, access, { action: unstarted(action), scope }) !== 'inside') return;
-  endAction(context, { ...step, action }, endedByStop(restriction.id));
-};
-
-type StopDecision =
-  | {
-      readonly kind: 'recorded';
-      readonly restriction: StopInForce;
-      readonly stopRecordId: string;
-    }
-  | { readonly kind: 'answered'; readonly answer: EmergencyStopResult };
-
-const answered = (answer: EmergencyStopResult): StopDecision => ({ kind: 'answered', answer });
-
-const currentAuthority = (
-  context: TransactionContext,
-  step: StopStep,
-): EmergencyEventAuthority | null => {
-  const { access } = step.dependencies;
-  const authority =
-    step.authority ??
-    resolveStopAuthority(context, { access, principal: step.actor, scope: step.scope });
-  return authority.kind !== 'none' &&
-    stopAuthorityHolds(context, access, { actor: step.actor, scope: step.scope, authority })
-    ? authority
-    : null;
-};
-
-const earlierAnswer = (context: TransactionContext, step: StopStep): EmergencyStopResult | null => {
+const lookupStop = (context: TransactionContext, step: StopStep): EmergencyStopResult | null => {
   const use = lookupStopEvent(context, {
     access: step.dependencies.access,
     principal: step.actor,
@@ -286,15 +181,17 @@ const earlierAnswer = (context: TransactionContext, step: StopStep): EmergencySt
       return null;
     case 'bound-to-other-scope':
       return idempotencyMismatch;
-    case 'not-in-force':
-      return needsNewStop(emergencyScopeKey(step.scope), use.reason);
-    case 'in-force':
-      return {
-        kind: 'stopped',
-        restriction: use.restriction,
-        cancelledActionIds: null,
-        replayed: true,
-      };
+    case 'recorded':
+      return use.restriction.idempotency.intentDigest ===
+        canonicalJsonSha256({ scopeKey: emergencyScopeKey(step.scope) }) &&
+        use.restriction.idempotency.operationContractDigest === step.request.operationContractDigest
+        ? {
+            kind: 'stopped',
+            restriction: use.restriction,
+            cancelledActionIds: null,
+            replayed: true,
+          }
+        : idempotencyMismatch;
     default: {
       const unreachable: never = use;
       throw new TypeError(`unknown stop key use ${String(unreachable)}`);
@@ -306,7 +203,7 @@ const stopOnContext = (
   context: TransactionContext,
   step: RecognizedStopStep,
   authority: EmergencyEventAuthority,
-): StopDecision => {
+): EmergencyStopResult => {
   const { access } = step.dependencies;
   const restriction = recordStopEvent(context, {
     access,
@@ -321,167 +218,80 @@ const stopOnContext = (
     },
     recordedAt: step.recordedAt,
   });
-  const requestRecordId = stopRequestRecordId({
-    principal: step.actor,
-    workspaceId: step.workspaceId,
-    idempotencyKey: step.request.idempotencyKey,
-  });
-  const stopRecord = financialAuditRecord({
-    ...(isAuditRecordIdTaken(context, { access, id: requestRecordId })
-      ? {}
-      : { id: requestRecordId }),
-    scope: step.auditWorkspace,
-    eventType: FINANCIAL_AUDIT_EVENTS.emergencyStopped,
-    actorId: step.actorId,
-    evidence: {
-      restrictionId: restriction.id,
-      scopeKey: restriction.scopeKey,
-      authoritySource: authority.kind,
-      ...(step.phone === null
-        ? {}
-        : { messagingChannelId: step.phone.messagingChannelId, phoneName: step.phone.name }),
-    },
-    recordedAt: step.recordedAt,
-  });
-  step.appendAudit(context, stopRecord);
-  if (!isStopInForce(context, access, restriction)) {
-    throw new EmergencyStoredFactError({ fact: 'restriction', id: restriction.scopeKey });
-  }
-  return { kind: 'recorded', restriction, stopRecordId: stopRecord.id };
+  const unstarted = unstartedInScope(context, step);
+  for (const action of unstarted) cancelUnstarted(context, step, action);
+  step.appendAudit(
+    context,
+    financialAuditRecord({
+      scope: step.auditWorkspace,
+      eventType: FINANCIAL_AUDIT_EVENTS.emergencyStopped,
+      actorId: step.actorId,
+      evidence: {
+        restrictionId: restriction.id,
+        scopeKey: restriction.scopeKey,
+        authoritySource: authority.kind,
+        ...(step.phone === null
+          ? {}
+          : { messagingChannelId: step.phone.messagingChannelId, phoneName: step.phone.name }),
+        cancelled: unstarted.map((action) => ({
+          actionId: action.record.id,
+          executionPosture: action.executionPosture,
+        })),
+      },
+      recordedAt: step.recordedAt,
+    }),
+  );
+  return {
+    kind: 'stopped',
+    restriction,
+    cancelledActionIds: unstarted.map((action) => action.record.id),
+    replayed: false,
+  };
 };
 
-const decideOnContext = (context: TransactionContext, step: StopStep): StopDecision => {
+const decideOnContext = (context: TransactionContext, step: StopStep): EmergencyStopResult => {
   const auditWorkspace = emergencyScopeWorkspace(context, {
     access: step.dependencies.access,
     scope: step.scope,
   });
-  if (auditWorkspace === null) return answered(unknownStop);
-  const earlier = earlierAnswer(context, step);
-  if (earlier !== null) return answered(earlier);
-  const authority = currentAuthority(context, step);
-  if (authority === null) {
-    return answered(step.actor.principalKind === 'human' ? forbiddenStop : unknownStop);
+  if (auditWorkspace === null) return unknownStop;
+  const replay = lookupStop(context, step);
+  if (replay !== null) return replay;
+  const authority =
+    step.authority ??
+    resolveStopAuthority(context, {
+      access: step.dependencies.access,
+      principal: step.actor,
+      scope: step.scope,
+    });
+  if (
+    authority.kind === 'none' ||
+    !stopAuthorityHolds(context, step.dependencies.access, {
+      actor: step.actor,
+      scope: step.scope,
+      authority,
+    })
+  ) {
+    return step.actor.principalKind === 'human' ? forbiddenStop : unknownStop;
   }
   return stopOnContext(context, { ...step, auditWorkspace }, authority);
 };
 
 export const makeEmergencyStop = (dependencies: EmergencyStopDependencies): EmergencyStop => {
-  const { resource, access, clock, cancelling } = dependencies;
+  const { resource, access, clock } = dependencies;
   const appendAudit = financialAuditAppender({ resource, access });
-  const writeAt = <A>(write: (context: TransactionContext, recordedAt: string) => A) =>
-    resource.write((context) =>
-      Effect.gen(function* () {
-        const { recordedAt } = yield* financialNow(context, { clock, access });
-        return yield* Effect.try({
-          try: () => write(context, recordedAt),
-          catch: asStorageError,
-        });
-      }),
-    );
-  const readOnce = <A>(read: (context: TransactionContext) => A) =>
-    resource.read((context) => Effect.try({ try: () => read(context), catch: asStorageError }));
-  const cancelWaiting = (
-    restriction: StopInForce,
-  ): Effect.Effect<'finished' | 'unfinished', StorageTransactionError> =>
-    Effect.gen(function* () {
-      const { scope } = restriction;
-      const covered = yield* readOnce((context) =>
-        listUnstartedActions(context, { access })
-          .map((action) => ({ action, place: placeAction(context, access, { action, scope }) }))
-          .filter(({ place }) => place !== 'outside'),
-      );
-      const ids = readableIds(
-        covered.flatMap(({ action, place }) => (place === 'inside' ? [action.id] : [])),
-      );
-      const passed = yield* Effect.forEach(ids, (id) =>
-        holdingFailures<'finished' | 'unfinished', StorageTransactionError, never>(
-          writeAt((context, recordedAt) => {
-            cancelIfStopped(
-              context,
-              { dependencies, appendAudit, recordedAt },
-              { id, restriction },
-            );
-            return 'finished' as const;
-          }),
-          { whenHeld: 'unfinished', message: HELD_WORK, annotations: { actionId: id } },
-        ),
-      );
-      return ids.length < covered.length || passed.includes('unfinished')
-        ? 'unfinished'
-        : 'finished';
-    });
-  const readEnded = (
-    context: TransactionContext,
-    restriction: StopInForce,
-    stopRecordId: string,
-  ): readonly ActionId[] =>
-    readAuditChainFrom(context, { access, recordId: stopRecordId }).flatMap((record) => {
-      if (record.eventType !== FINANCIAL_AUDIT_EVENTS.executionEnded) return [];
-      const ended = EndedByStopSchema.parse(record.evidence);
-      return ended.restrictionId === restriction.id ? [actionId(ended.actionId)] : [];
-    });
-  const stoppedAnswer = (
-    restriction: StopInForce,
-    cancelledActionIds: readonly ActionId[] | null,
-  ): EmergencyStopResult => ({
-    kind: 'stopped',
-    restriction,
-    cancelledActionIds,
-    replayed: false,
-  });
-  const answerFor = (
-    restriction: StopInForce,
-    stopRecordId: string,
-    pass: 'finished' | 'unfinished',
-  ): Effect.Effect<EmergencyStopResult, StorageTransactionError> =>
-    resource.read((context) =>
-      Effect.gen(function* () {
-        const isInForce = yield* Effect.try({
-          try: () => isStopInForce(context, access, restriction),
-          catch: asStorageError,
-        });
-        if (!isInForce) return needsNewStop(restriction.scopeKey, 'lifted');
-        if (pass === 'unfinished') return stoppedAnswer(restriction, null);
-        const ended = Effect.try({
-          try: (): readonly ActionId[] | null => readEnded(context, restriction, stopRecordId),
-          catch: asStorageError,
-        });
-        return stoppedAnswer(
-          restriction,
-          yield* holdingFailures(ended, { whenHeld: null, message: UNCOUNTED_WORK }),
-        );
-      }),
-    );
-  const cancelAndAnswer = (
-    restriction: StopInForce,
-    stopRecordId: string,
-  ): Effect.Effect<EmergencyStopResult, StorageTransactionError> =>
-    holdingFailures(
-      Effect.gen(function* () {
-        const pass = yield* cancelWaiting(restriction);
-        return yield* answerFor(restriction, stopRecordId, pass);
-      }),
-      { whenHeld: stoppedAnswer(restriction, null), message: HELD_WORK },
-    );
   const stop = (
     step: (recordedAt: string) => StopStep,
   ): Effect.Effect<EmergencyStopResult, StorageTransactionError> =>
-    Effect.gen(function* () {
-      const outcome = yield* Effect.uninterruptible(
-        Effect.gen(function* () {
-          const decision = yield* writeAt((context, recordedAt) =>
-            decideOnContext(context, step(recordedAt)),
-          );
-          if (decision.kind === 'answered') return decision;
-          const { kind, restriction, stopRecordId } = decision;
-          return {
-            kind,
-            answer: yield* Effect.forkIn(cancelAndAnswer(restriction, stopRecordId), cancelling),
-          };
-        }),
-      );
-      return outcome.kind === 'answered' ? outcome.answer : yield* Fiber.join(outcome.answer);
-    });
+    resource.write((context) =>
+      Effect.gen(function* () {
+        const now = yield* financialNow(context, { clock, access });
+        return yield* Effect.try({
+          try: () => decideOnContext(context, step(now.recordedAt)),
+          catch: asStorageError,
+        });
+      }),
+    );
   const emergencyStop: EmergencyStop['emergencyStop'] = (request) => {
     const principal = VerifiedPrincipalContextSchema.safeParse(request.principal);
     const scope = EmergencyScopeSchema.safeParse(request.scope);

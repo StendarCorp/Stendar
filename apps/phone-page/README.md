@@ -80,7 +80,7 @@ When Stendar refuses the list, the page says that Stendar could not list the wai
 
 The daemon sends the decision outcomes allowed by the phone's mode and approval cap. The page shows only those buttons. In `notify` mode the page shows terms and directs the person to the terminal. Before either decision, the page asks for a challenge for that action and outcome. Approval signs the challenge with the phone's passkey and sends the assertion. An offered Approve button stays disabled until the phone holds a passkey. Rejection sends the challenge back without a passkey assertion. If Stendar refuses the decision, the page shows the reason.
 
-Emergency stop asks once and then stops everything, on the phone's key alone. The page says how many actions Stendar cancelled, or that some may still wait when the number is unknown, and names `stendar emergency resume` as the way back. Each press sends a stop with a new ID. When no answer comes, the page says that it does not know whether Stendar stopped.
+Emergency stop asks once and then stops everything, on the phone's key alone. The page says how many actions Stendar cancelled and names `stendar emergency resume` as the way back.
 
 ## Browser support
 

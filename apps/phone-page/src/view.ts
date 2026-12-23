@@ -1,9 +1,4 @@
 import {
-  NEW_STOP_REACH_TEXT,
-  newStopNeededText,
-  stoppedText,
-} from '@stendar/control/contracts/emergency-answers';
-import {
   TERMINAL_CODE_ATTEMPTS,
   type DecisionMaterial,
   type PhoneDecisionOutcomes,
@@ -74,8 +69,8 @@ type DecisionView =
     };
 
 type StopView =
-  | { readonly kind: 'none' | 'asking' | 'stopping' | 'lifted' }
-  | { readonly kind: 'stopped'; readonly cancelled: number | null }
+  | { readonly kind: 'none' | 'asking' | 'stopping' | 'already_stopped' }
+  | { readonly kind: 'stopped'; readonly cancelled: number }
   | { readonly kind: 'failed'; readonly reason: 'refused' | 'unanswered' };
 
 type PasskeyView =
@@ -634,40 +629,26 @@ const stopSection = (view: PairedView, actions: Actions): readonly Node[] => {
       return [
         heading('Emergency stop'),
         notice(
-          stoppedText({
-            scopeKey: 'global',
-            cancelledActionCount: stop.cancelled,
-            replayed: false,
-          }),
+          stop.cancelled === 0
+            ? 'Stendar is stopped. It had nothing to cancel.'
+            : `Stendar is stopped. It cancelled ${String(stop.cancelled)} action${stop.cancelled === 1 ? '' : 's'}.`,
         ),
-        ...(stop.cancelled === null
-          ? [
-              paragraph(NEW_STOP_REACH_TEXT),
-              button(
-                actions.askStop,
-                { id: 'ask-stop', ...(offline ? { disabled: '' } : {}) },
-                'Stop again',
-              ),
-            ]
-          : []),
         paragraph('Resume it at the terminal with ', command('stendar emergency resume'), '.'),
       ];
-    case 'lifted':
+    case 'already_stopped':
       return [
         heading('Emergency stop'),
-        notice(newStopNeededText({ scopeKey: 'global', reason: 'lifted' })),
-        button(
-          actions.askStop,
-          { id: 'ask-stop', ...(offline ? { disabled: '' } : {}) },
-          'Stop again',
+        notice(
+          'Stendar is stopped. It had already taken this stop, so it cancelled nothing more. The audit log names what that stop cancelled.',
         ),
+        paragraph('Resume it at the terminal with ', command('stendar emergency resume'), '.'),
       ];
     case 'failed':
       return [
         heading('Emergency stop'),
         paragraph(
           stop.reason === 'unanswered'
-            ? 'Stendar did not answer, so this page does not know whether it stopped. Try again to send a new stop.'
+            ? 'Stendar did not answer the stop. Try again.'
             : 'Stendar refused the stop.',
         ),
         button(

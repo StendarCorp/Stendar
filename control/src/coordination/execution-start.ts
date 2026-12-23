@@ -15,7 +15,6 @@ import {
 } from '../actions/assembly.js';
 import {
   ActionRecordSchema,
-  ActionsStoredFactError,
   EXECUTION_PORT_BLOCKERS,
   type ActionClaim,
   type ActionCoverage,
@@ -34,7 +33,6 @@ import {
   type LiveControlFactsReader,
 } from '../authority/capability-controls/index.js';
 import { activeRestrictionsForAction } from '../authority/emergency/assembly.js';
-import type { EmergencyRestrictionId } from '../authority/emergency/index.js';
 import type { PolicyEvaluation } from '../authority/policy/index.js';
 import {
   invalidateProposalAssignments,
@@ -43,7 +41,6 @@ import {
 import { approvalClaimsFor } from '../authority/proposals/index.js';
 import {
   capacityTotals,
-  listActiveReservations,
   releaseReservations,
   reserveCapacity,
 } from '../authority/reservations/assembly.js';
@@ -143,16 +140,12 @@ export interface StartContext<
   readonly recordedAt: string;
 }
 
-export type ExecutionEnding = Pick<ActionTransition, 'state' | 'terminalCause' | 'blocker'> & {
-  readonly restrictionId?: EmergencyRestrictionId;
-};
+export type ExecutionEnding = Pick<ActionTransition, 'state' | 'terminalCause' | 'blocker'>;
 
 export type EndingStep = Pick<
   StartContext<FinancialCoordinationDependencies>,
-  'dependencies' | 'appendAudit' | 'action' | 'recordedAt'
+  'dependencies' | 'appendAudit' | 'action' | 'plan' | 'recordedAt'
 >;
-
-export type PlannedEndingStep = EndingStep & Pick<StartContext, 'plan'>;
 
 export interface EndedExecution {
   readonly kind: 'ended';
@@ -170,9 +163,7 @@ export const restartHoldBlocksUnstartedAction = (
 ): boolean => hold.held && !(Date.parse(createdAt) >= Date.parse(activatedAt));
 
 export const executionAudit = (
-  start: Pick<StartContext, 'appendAudit' | 'recordedAt'> & {
-    readonly plan: Pick<StoredPlan, 'workspaceId' | 'executionPosture'>;
-  },
+  start: Pick<StartContext, 'appendAudit' | 'plan' | 'recordedAt'>,
   context: TransactionContext,
   eventType: FinancialAuditEvent,
   evidence: Readonly<Record<string, unknown>>,
@@ -190,36 +181,14 @@ export const executionAudit = (
   );
 };
 
-export const requireEndable = (
-  context: TransactionContext,
-  access: FinancialCoordinationAccess,
-  { record: { id, version } }: ActionRow,
-): void => {
-  if (!Number.isSafeInteger(version + 1)) throw new ActionsStoredFactError({ fact: 'action', id });
-  listActiveReservations(context, { access, actionId: id });
-  readActiveClaim(context, { access, actionId: id });
-};
-
 const releaseActiveClaim = (
   context: TransactionContext,
-  input: {
-    readonly access: FinancialCoordinationAccess;
-    readonly actionId: ActionRow['record']['id'];
-    readonly recordedAt: string;
-  },
+  start: Pick<EndingStep, 'dependencies' | 'recordedAt'>,
+  actionId: ActionRow['record']['id'],
 ): void => {
-  const { access, actionId, recordedAt } = input;
+  const { access } = start.dependencies;
   const claim = readActiveClaim(context, { access, actionId });
-  if (claim !== null) releaseClaim(context, { access, claim, recordedAt });
-};
-
-export const releaseHeldByAction = (
-  context: TransactionContext,
-  input: Parameters<typeof releaseActiveClaim>[1],
-): void => {
-  releaseReservations(context, input);
-  invalidateProposalAssignments(context, input);
-  releaseActiveClaim(context, input);
+  if (claim !== null) releaseClaim(context, { access, claim, recordedAt: start.recordedAt });
 };
 
 export const endAction = (
@@ -241,12 +210,13 @@ export const endAction = (
     },
     recordedAt: start.recordedAt,
   });
-  releaseHeldByAction(context, { access, actionId, recordedAt: start.recordedAt });
-  executionAudit({ ...start, plan: action }, context, FINANCIAL_AUDIT_EVENTS.executionEnded, {
+  releaseReservations(context, { access, actionId, recordedAt: start.recordedAt });
+  invalidateProposalAssignments(context, { access, actionId, recordedAt: start.recordedAt });
+  releaseActiveClaim(context, start, actionId);
+  executionAudit(start, context, FINANCIAL_AUDIT_EVENTS.executionEnded, {
     actionId,
     state: action.record.state,
     terminalCause: action.record.terminalCause,
-    ...(ending.restrictionId === undefined ? {} : { restrictionId: ending.restrictionId }),
   });
   return { kind: 'ended', action };
 };
@@ -461,7 +431,7 @@ export interface BlockedExecution {
 
 export const blockExecution = (
   context: TransactionContext,
-  step: PlannedEndingStep,
+  step: EndingStep,
   blocker: ActionBlocker,
 ): BlockedExecution => {
   const { access } = step.dependencies;
@@ -481,12 +451,6 @@ export const blockExecution = (
   return { kind: 'blocked', action };
 };
 
-export const endedByStop = (restrictionId: EmergencyRestrictionId): ExecutionEnding => ({
-  state: 'cancelled',
-  terminalCause: 'emergency_stop',
-  restrictionId,
-});
-
 export const deadlineOrStopEnding = (
   context: TransactionContext,
   start: StartContext<FinancialCoordinationDependencies>,
@@ -502,14 +466,14 @@ export const deadlineOrStopEnding = (
   ) {
     return { state: 'cancelled', terminalCause: 'approval_expired' };
   }
-  const stop = activeRestrictionsForAction(context, {
+  const stops = activeRestrictionsForAction(context, {
     access: start.dependencies.access,
     workspaceId: action.workspaceId,
     bindingId: plan.effectFacts.bindingId,
     principalKind: action.principalKind,
     principalId: action.principalId,
-  })[0];
-  return stop === undefined ? null : endedByStop(stop.id);
+  });
+  return stops.length === 0 ? null : { state: 'cancelled', terminalCause: 'emergency_stop' };
 };
 
 export const policyDeniedEnding = (evaluation: PolicyEvaluation): ExecutionEnding => ({
@@ -875,7 +839,7 @@ const releaseOnContext = (
   const plan = readStoredPlan(context, access, action.record.planId);
   if (plan === null) return { kind: 'not_eligible' };
   const actionId = action.record.id;
-  releaseActiveClaim(context, { access, actionId, recordedAt });
+  releaseActiveClaim(context, { dependencies, recordedAt }, actionId);
   releaseReservations(context, { access, actionId, recordedAt });
   executionAudit(
     { appendAudit: input.appendAudit, plan, recordedAt },

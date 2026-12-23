@@ -76,10 +76,7 @@ import {
   makeAuditService,
   makeAuditVerifyOperation,
 } from '@stendar/control/audit/assembly';
-import {
-  AUDIT_EMERGENCY_INDEX_PERSISTENCE_DEFINITIONS,
-  AUDIT_PERSISTENCE_DEFINITIONS,
-} from '@stendar/control/audit/assembly';
+import { AUDIT_PERSISTENCE_DEFINITIONS } from '@stendar/control/audit/assembly';
 import { AGENT_CARD_APPROVALS_PERSISTENCE_DEFINITIONS } from '@stendar/control/authority/approval-settings/assembly';
 import {
   createAuthorityOwner,
@@ -533,7 +530,6 @@ export const PRODUCTION_PERSISTENCE_DEFINITIONS = [
   ...CREDENTIAL_ASSOCIATION_PERSISTENCE_DEFINITIONS,
   ...ASSOCIATION_OFFER_PERSISTENCE_DEFINITIONS,
   ...PROPOSAL_REAL_INSTANT_PERSISTENCE_DEFINITIONS,
-  ...AUDIT_EMERGENCY_INDEX_PERSISTENCE_DEFINITIONS,
 ];
 
 type PersistenceDefinition =
@@ -1667,7 +1663,6 @@ export const productionDaemon = (
       nowMilliseconds: coinbaseConnection.nowMilliseconds,
     });
     const coordination = makeExchangeLifecycleCoordination({
-      cancelling: yield* Effect.scope,
       resource,
       access,
       clock: clocks.disclosed,

@@ -141,16 +141,12 @@ export interface TestStendar {
   readonly passkey: Promise<ReceivedPasskey>;
   readonly decisions: () => readonly RecordedDecision[];
   readonly stops: () => number;
-  readonly isStopped: () => boolean;
-  readonly resume: () => void;
   readonly pushServerKey: Uint8Array<ArrayBuffer>;
   readonly pushSubscription: () => PhonePushSubscription | null;
   readonly pinnedSessions: () => number;
   readonly refuse: (type: PhoneRequestType, code: PairedPhoneErrorCode) => void;
   readonly stopAnswering: () => void;
   readonly loseAnswerAndGoOffline: (type: PhoneRequestType) => void;
-  readonly holdAnswer: (type: PhoneRequestType) => void;
-  readonly sendHeldAnswer: () => Promise<void>;
   readonly stopAnsweringHandshakes: () => void;
   readonly goOffline: () => void;
   readonly comeOnline: () => Promise<void>;
@@ -217,10 +213,8 @@ export const startTestStendar = async (input: {
   const settled = new Set<string>();
   let held: WebAuthnCredential | null = null;
   let stops = 0;
-  const takenStops = new Map<string, 'in-force' | 'lifted'>();
+  const takenStops = new Set<string>();
   const lostAnswers = new Set<PhoneRequestType>();
-  const heldAnswers = new Set<PhoneRequestType>();
-  let sendHeldAnswer: () => Promise<void> = () => Promise.reject(new Error('no answer is held'));
 
   const randomBase64url = (): string =>
     btoa(
@@ -390,11 +384,11 @@ export const startTestStendar = async (input: {
         };
       }
       case 'emergency-stop': {
-        const taken = takenStops.get(request.stopId);
-        if (taken === 'in-force') return { version: 1, type: 'already-stopped', requestId };
-        if (taken === 'lifted') return refused(requestId, 'stale');
+        if (takenStops.has(request.stopId)) {
+          return { version: 1, type: 'already-stopped', requestId };
+        }
         stops += 1;
-        takenStops.set(request.stopId, 'in-force');
+        takenStops.add(request.stopId);
         const cancelled = waiting().map((proposal) => proposal.summary.actionId);
         for (const actionId of cancelled) settled.add(actionId);
         return { version: 1, type: 'stopped', requestId, cancelled: cancelled.length };
@@ -463,13 +457,6 @@ export const startTestStendar = async (input: {
         requests.push(parsed.request);
         if (!answering) return;
         const answered = await answer(parsed.request);
-        if (heldAnswers.delete(parsed.request.type)) {
-          sendHeldAnswer = async () => {
-            if (state.kind !== 'established') throw new Error('the phone is not connected');
-            socket.send(await sealedFrame(state.session, answered));
-          };
-          return;
-        }
         if (lostAnswers.delete(parsed.request.type)) {
           goOffline();
           return;
@@ -646,10 +633,6 @@ export const startTestStendar = async (input: {
     passkey,
     decisions: () => [...decisions],
     stops: () => stops,
-    isStopped: () => [...takenStops.values()].includes('in-force'),
-    resume: () => {
-      for (const stopId of takenStops.keys()) takenStops.set(stopId, 'lifted');
-    },
     pushServerKey,
     pushSubscription: () => pushSubscription,
     pinnedSessions: () => pinnedSessions,
@@ -665,10 +648,6 @@ export const startTestStendar = async (input: {
     loseAnswerAndGoOffline: (type) => {
       lostAnswers.add(type);
     },
-    holdAnswer: (type) => {
-      heldAnswers.add(type);
-    },
-    sendHeldAnswer: () => sendHeldAnswer(),
     goOffline,
     comeOnline: async () => {
       await Promise.all(mailboxes.map(connectMailbox));

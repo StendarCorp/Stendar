@@ -2,12 +2,9 @@ import { recordFixtureOwner } from './owner-decision.js';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { Effect, type Scope } from 'effect';
+import { Effect } from 'effect';
 import { ACTIONS_PERSISTENCE_DEFINITIONS } from '@stendar/control/actions/assembly';
-import {
-  AUDIT_EMERGENCY_INDEX_PERSISTENCE_DEFINITIONS,
-  AUDIT_PERSISTENCE_DEFINITIONS,
-} from '@stendar/control/audit/assembly';
+import { AUDIT_PERSISTENCE_DEFINITIONS } from '@stendar/control/audit/assembly';
 import { AUTHORITY_PERSISTENCE_DEFINITIONS } from '@stendar/control/authority/assembly';
 import {
   EMERGENCY_PERSISTENCE_DEFINITIONS,
@@ -33,11 +30,7 @@ import {
   type TransactionContext,
   type TrustedClockResource,
 } from '@stendar/control/resources';
-import {
-  openSqliteTestDatabase,
-  type AlterableTestDatabase,
-  type SqliteTestDatabase,
-} from './sqlite-test-database.js';
+import { openSqliteTestDatabase, type SqliteTestDatabase } from './sqlite-test-database.js';
 
 export const financialStart = Date.UTC(2026, 9, 8, 12);
 export const financialEpoch = 'financial-coordination-epoch';
@@ -48,9 +41,8 @@ interface ClockReadings {
   monotonicMilliseconds: number;
 }
 
-export interface FinancialHarness<Resource extends SqliteTestDatabase = SqliteTestDatabase> {
-  readonly scope: Scope.Scope;
-  readonly resource: Resource;
+export interface FinancialHarness {
+  readonly resource: SqliteTestDatabase;
   readonly access: FinancialCoordinationAccess;
   readonly clock: TrustedClockResource;
   readonly readings: ClockReadings;
@@ -96,22 +88,12 @@ export const removeFinancialDatabases = (): void => {
   }
 };
 
-export const newDatabasePath = (): string => {
+export const withFinancialDatabase = async <A>(
+  run: (harness: FinancialHarness) => Promise<A>,
+): Promise<A> => {
   const directory = mkdtempSync(join(tmpdir(), 'stendar-financial-coordination-'));
   directories.push(directory);
-  return join(directory, 'product.sqlite');
-};
-
-export const withFinancialResource = async <A, Resource extends SqliteTestDatabase>(
-  {
-    open,
-    isSeeded,
-  }: {
-    readonly open: Effect.Effect<Resource, unknown, Scope.Scope>;
-    readonly isSeeded: boolean;
-  },
-  run: (harness: FinancialHarness<Resource>) => Promise<A>,
-): Promise<A> => {
+  const databasePath = join(directory, 'product.sqlite');
   const readings: ClockReadings = {
     wallClockMilliseconds: financialStart,
     monotonicMilliseconds: financialStart,
@@ -128,50 +110,45 @@ export const withFinancialResource = async <A, Resource extends SqliteTestDataba
   return Effect.runPromise(
     Effect.scoped(
       Effect.gen(function* () {
-        const scope = yield* Effect.scope;
-        const resource = yield* open;
+        const resource = yield* openSqliteTestDatabase(databasePath, 2_000);
         const access: FinancialCoordinationAccess = {
           queryRows: (context, sql, parameters) =>
             resource.readTransaction(context).queryRows(sql, parameters),
           execute: (context, sql, parameters) =>
             resource.writeTransaction(context).execute(sql, parameters),
         };
-        if (!isSeeded) {
-          yield* resource.write((context) =>
-            Effect.sync(() => {
-              for (const definition of [
-                ...LIFECYCLE_PERSISTENCE_DEFINITIONS,
-                ...IDENTITY_PERSISTENCE_DEFINITIONS,
-                ...CREDENTIAL_PERSISTENCE_DEFINITIONS,
-                ...CREDENTIAL_OS_ACCOUNT_PERSISTENCE_DEFINITIONS,
-                ...ACTIONS_PERSISTENCE_DEFINITIONS,
-                ...POLICY_PERSISTENCE_DEFINITIONS,
-                ...RESERVATION_PERSISTENCE_DEFINITIONS,
-                ...AUTHORITY_PERSISTENCE_DEFINITIONS,
-                ...PROPOSAL_ASSIGNMENT_PERSISTENCE_DEFINITIONS,
-                ...STANDING_AUTHORIZATION_PERSISTENCE_DEFINITIONS,
-                ...EMERGENCY_PERSISTENCE_DEFINITIONS,
-                ...EMERGENCY_RESUME_INDEX_PERSISTENCE_DEFINITIONS,
-                ...AUDIT_PERSISTENCE_DEFINITIONS,
-                ...AUDIT_EMERGENCY_INDEX_PERSISTENCE_DEFINITIONS,
-              ]) {
-                access.execute(context, definition.createStatement);
-              }
-              commitEnrollmentHuman(context, {
-                access,
-                human: {
-                  id: enrolledHuman,
-                  displayName: 'Avery',
-                  createdAt: new Date(financialStart).toISOString(),
-                },
-              });
-              recordFixtureOwner(context, { access, ownerId: enrolledHuman });
-            }),
-          );
-        }
+        yield* resource.write((context) =>
+          Effect.sync(() => {
+            for (const definition of [
+              ...LIFECYCLE_PERSISTENCE_DEFINITIONS,
+              ...IDENTITY_PERSISTENCE_DEFINITIONS,
+              ...CREDENTIAL_PERSISTENCE_DEFINITIONS,
+              ...CREDENTIAL_OS_ACCOUNT_PERSISTENCE_DEFINITIONS,
+              ...ACTIONS_PERSISTENCE_DEFINITIONS,
+              ...POLICY_PERSISTENCE_DEFINITIONS,
+              ...RESERVATION_PERSISTENCE_DEFINITIONS,
+              ...AUTHORITY_PERSISTENCE_DEFINITIONS,
+              ...PROPOSAL_ASSIGNMENT_PERSISTENCE_DEFINITIONS,
+              ...STANDING_AUTHORIZATION_PERSISTENCE_DEFINITIONS,
+              ...EMERGENCY_PERSISTENCE_DEFINITIONS,
+              ...EMERGENCY_RESUME_INDEX_PERSISTENCE_DEFINITIONS,
+              ...AUDIT_PERSISTENCE_DEFINITIONS,
+            ]) {
+              access.execute(context, definition.createStatement);
+            }
+            commitEnrollmentHuman(context, {
+              access,
+              human: {
+                id: enrolledHuman,
+                displayName: 'Avery',
+                createdAt: new Date(financialStart).toISOString(),
+              },
+            });
+            recordFixtureOwner(context, { access, ownerId: enrolledHuman });
+          }),
+        );
         return yield* Effect.promise(() =>
           run({
-            scope,
             resource,
             access,
             clock,
@@ -197,18 +174,6 @@ export const withFinancialResource = async <A, Resource extends SqliteTestDataba
   );
 };
 
-export const withFinancialDatabase = <A>(
-  run: (harness: FinancialHarness<AlterableTestDatabase>) => Promise<A>,
-  snapshot?: Buffer,
-): Promise<A> =>
-  withFinancialResource(
-    {
-      open: openSqliteTestDatabase(snapshot ?? newDatabasePath(), 2_000),
-      isSeeded: snapshot !== undefined,
-    },
-    run,
-  );
-
 export const recordTrustedCheckpoint = (financial: FinancialHarness): Promise<void> => {
   const { wallClockMilliseconds, monotonicMilliseconds } = financial.readings;
   return financial.execute(
@@ -228,26 +193,4 @@ export const markTrustedTimeBehind = async (financial: FinancialHarness): Promis
   const { wallClockMilliseconds, monotonicMilliseconds } = financial.readings;
   financial.readings.wallClockMilliseconds = wallClockMilliseconds - 600_000;
   financial.readings.monotonicMilliseconds = monotonicMilliseconds + 1_000;
-};
-
-export const readableOnly = (
-  access: FinancialHarness['access'],
-  tables: readonly string[],
-): FinancialHarness['access'] => {
-  const refuseOthers = (sql: string) => {
-    for (const [, table = ''] of sql.matchAll(/(?:FROM|JOIN|INTO|UPDATE)\s+(stendar_\w+)/gu)) {
-      if (!tables.includes(table)) throw new Error(`${table} cannot be read`);
-    }
-  };
-  return {
-    ...access,
-    queryRows: (context, sql, parameters) => {
-      refuseOthers(sql);
-      return access.queryRows(context, sql, parameters);
-    },
-    execute: (context, sql, parameters) => {
-      refuseOthers(sql);
-      access.execute(context, sql, parameters);
-    },
-  };
 };

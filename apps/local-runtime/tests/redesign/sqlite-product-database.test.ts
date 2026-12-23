@@ -5,9 +5,9 @@ import { spawn, type ChildProcessByStdio } from 'node:child_process';
 import type { Readable } from 'node:stream';
 import { createHash } from 'node:crypto';
 import Database from 'better-sqlite3';
-import { Cause, Deferred, Effect, Exit, Fiber } from 'effect';
+import { Cause } from 'effect';
+import { Effect } from 'effect';
 import { afterEach, assert, describe, expect, it, onTestFinished } from 'vitest';
-import { describeInterruptedStops } from '../../../../control/tests/support/interrupted-stop-contract.js';
 import { requireLane } from '../../../../tests/applicability.js';
 import {
   StorageInitializationError,
@@ -310,108 +310,6 @@ describe('SQLite product database resource', () => {
               ),
           ),
       ),
-    );
-
-    expect(count).toBe(0);
-  });
-
-  it('rolls back a write whose owner Effect is interrupted, and keeps the resource usable', async () => {
-    const databasePath = createDatabasePath();
-    const labels = await withResource(databasePath, (resource) =>
-      Effect.gen(function* () {
-        const insert = (label: string) =>
-          resource.write((context) =>
-            Effect.sync(() => {
-              resource
-                .writeTransaction(context)
-                .execute('INSERT INTO fixture_values (label) VALUES (?)', [label]);
-            }),
-          );
-        yield* resource.write((context) =>
-          Effect.sync(() => {
-            resource
-              .writeTransaction(context)
-              .execute('CREATE TABLE fixture_values (label TEXT NOT NULL)');
-          }),
-        );
-        const written = yield* Deferred.make<void>();
-        const interrupted = yield* Effect.forkChild(
-          resource.write((context) =>
-            Effect.gen(function* () {
-              resource
-                .writeTransaction(context)
-                .execute('INSERT INTO fixture_values (label) VALUES (?)', ['interrupted']);
-              yield* Deferred.succeed(written, undefined);
-              return yield* Effect.never;
-            }),
-          ),
-        );
-        yield* Deferred.await(written);
-        yield* Fiber.interrupt(interrupted);
-        yield* insert('after');
-        return yield* resource.read((context) =>
-          Effect.sync(() =>
-            resource
-              .readTransaction(context)
-              .queryValue('SELECT group_concat(label) FROM fixture_values'),
-          ),
-        );
-      }),
-    );
-
-    expect(labels).toBe('after');
-  });
-
-  it('rolls back an operation that throws before it gives back an Effect, so the next write can begin', async () => {
-    const outcome = await withResource(createDatabasePath(), (resource) =>
-      Effect.gen(function* () {
-        const failed = yield* Effect.exit(
-          resource.write((context): Effect.Effect<void> => {
-            resource
-              .writeTransaction(context)
-              .execute('CREATE TABLE half_done (label TEXT NOT NULL)');
-            throw new Error('thrown while the operation is built');
-          }),
-        );
-        yield* resource.write((context) =>
-          Effect.sync(() => {
-            resource
-              .writeTransaction(context)
-              .execute('CREATE TABLE fixture_values (label TEXT NOT NULL)');
-          }),
-        );
-        const tables = yield* resource.read((context) =>
-          Effect.sync(() =>
-            resource
-              .readTransaction(context)
-              .queryValue("SELECT group_concat(name) FROM sqlite_schema WHERE type = 'table'"),
-          ),
-        );
-        return { failed: Exit.isFailure(failed), tables };
-      }),
-    );
-
-    expect(outcome).toEqual({ failed: true, tables: 'fixture_values' });
-  });
-
-  it('ends a read whose owner Effect is interrupted, so the next write can begin', async () => {
-    const databasePath = createDatabasePath();
-    const count = await withResource(databasePath, (resource) =>
-      Effect.gen(function* () {
-        const reading = yield* Deferred.make<void>();
-        const interrupted = yield* Effect.forkChild(
-          resource.read(() => Effect.andThen(Deferred.succeed(reading, undefined), Effect.never)),
-        );
-        yield* Deferred.await(reading);
-        yield* Fiber.interrupt(interrupted);
-        return yield* resource.write((context) =>
-          Effect.sync(() => {
-            const transaction = resource.writeTransaction(context);
-            transaction.execute('CREATE TABLE fixture_values (id INTEGER PRIMARY KEY)');
-            return transaction.queryValue('SELECT COUNT(*) FROM fixture_values');
-          }),
-        );
-      }),
     );
 
     expect(count).toBe(0);
@@ -1539,14 +1437,3 @@ describe('SQLite product database migration write', () => {
     expect(outcome.parents).toStrictEqual([{ id: 'parent' }]);
   });
 });
-
-describeInterruptedStops('the product database', (databasePath) =>
-  Effect.gen(function* () {
-    if (!fs.existsSync(databasePath)) {
-      yield* initializeFreshSqliteProductDatabase({ databasePath, busyTimeoutMs: 250 });
-    }
-    const resource = yield* openSqliteProductDatabase({ databasePath, busyTimeoutMs: 250 });
-    assert(resource.kind === 'healthy');
-    return resource;
-  }),
-);

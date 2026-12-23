@@ -4,6 +4,7 @@ import {
   relayPageUrl,
   type PairedPhoneErrorCode,
   type PairingCode,
+  type PhoneStopId,
   type TerminalCode,
 } from '@stendar/paired-phone-protocol';
 import { StaticKey } from '@stendar/relay-channel';
@@ -48,6 +49,7 @@ interface Offer {
 interface Paired {
   pairing: StoredPairing;
   view: PairedView;
+  unansweredStopId: PhoneStopId | null;
   pushServerKey: Uint8Array<ArrayBuffer> | null;
   readonly link: PairedLink;
 }
@@ -160,6 +162,7 @@ const startPaired = (
       stop: { kind: 'none' },
       offer,
     },
+    unansweredStopId: null,
     pushServerKey: null,
     link,
   };
@@ -512,28 +515,25 @@ const decide = (paired: Paired, actionId: string, outcome: DecisionOutcome): voi
 const stopEverything = (paired: Paired): void => {
   if (paired.view.link !== 'connected' || paired.view.stop.kind === 'stopping') return;
   updatePaired(paired, { stop: { kind: 'stopping' } });
-  const stopId = newPhoneStopId();
+  const stopId = paired.unansweredStopId ?? newPhoneStopId();
+  paired.unansweredStopId = stopId;
   void (async () => {
     const answer = await paired.link.ask({ type: 'emergency-stop', stopId });
     if (answer.kind === 'unanswered') {
       updatePaired(paired, { stop: { kind: 'failed', reason: 'unanswered' } });
       return;
     }
+    paired.unansweredStopId = null;
     const { message } = answer;
-    if (message.type === 'error' && message.code === 'stale') {
-      updatePaired(paired, { stop: { kind: 'lifted' } });
-      await listProposals(paired);
-      return;
-    }
     if (message.type !== 'stopped' && message.type !== 'already-stopped') {
       updatePaired(paired, { stop: { kind: 'failed', reason: 'refused' } });
       return;
     }
     updatePaired(paired, {
-      stop: {
-        kind: 'stopped',
-        cancelled: message.type === 'stopped' ? message.cancelled : null,
-      },
+      stop:
+        message.type === 'stopped'
+          ? { kind: 'stopped', cancelled: message.cancelled }
+          : { kind: 'already_stopped' },
     });
     await listProposals(paired);
   })().catch(broken);

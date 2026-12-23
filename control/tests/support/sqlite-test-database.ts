@@ -25,11 +25,6 @@ export interface SqliteTestDatabase extends ProductDatabaseResource {
   readonly writeTransaction: (context: TransactionContext) => SqliteTestWriteAccess;
 }
 
-export interface AlterableTestDatabase extends SqliteTestDatabase {
-  readonly snapshot: () => Buffer;
-  readonly alter: <A>(change: (database: SnapshotDatabase) => A) => A;
-}
-
 const issuedContexts = new WeakSet<object>();
 
 const isIssuedContext = (value: object): value is TransactionContext => issuedContexts.has(value);
@@ -57,32 +52,23 @@ const storage = <A>(statement: () => A): A => {
 const storageStep = <A>(statement: () => A) =>
   Effect.try({ try: statement, catch: storageTransactionError });
 
-const accessTo = (database: Database.Database): SqliteTestWriteAccess => {
-  const statements = new Map<string, Database.Statement>();
-  const prepared = (sql: string): Database.Statement => {
-    const known = statements.get(sql);
-    if (known !== undefined) return known;
-    const statement = database.prepare(sql);
-    statements.set(sql, statement);
-    return statement;
-  };
-  return {
-    execute: (sql, parameters = []) => {
-      storage(() => prepared(sql).run(...parameters));
-    },
-    queryValue: (sql, parameters = []) =>
-      storage(() => {
-        const row: unknown = prepared(sql).get(...parameters);
-        return isRow(row) ? Object.values(row)[0] : undefined;
-      }),
-    queryRows: (sql, parameters = []) =>
-      storage(() =>
-        prepared(sql)
-          .all(...parameters)
-          .filter(isRow),
-      ),
-  };
-};
+const accessTo = (database: Database.Database): SqliteTestWriteAccess => ({
+  execute: (sql, parameters = []) => {
+    storage(() => database.prepare(sql).run(...parameters));
+  },
+  queryValue: (sql, parameters = []) =>
+    storage(() => {
+      const row: unknown = database.prepare(sql).get(...parameters);
+      return isRow(row) ? Object.values(row)[0] : undefined;
+    }),
+  queryRows: (sql, parameters = []) =>
+    storage(() =>
+      database
+        .prepare(sql)
+        .all(...parameters)
+        .filter(isRow),
+    ),
+});
 
 const storageFailures = <A, E, R>(
   effect: Effect.Effect<A, E, R>,
@@ -96,29 +82,11 @@ const firstRow = (rows: unknown): Readonly<Record<string, unknown>> | undefined 
   return isRow(first) ? first : undefined;
 };
 
-const snapshotOf = (database: Database.Database): Buffer => {
-  const snapshot = database.serialize();
-  snapshot.fill(1, 18, 20);
-  return snapshot;
-};
-
-export type SnapshotDatabase = Database.Database;
-
-export const withSnapshot = <A>(snapshot: Buffer, use: (database: SnapshotDatabase) => A): A => {
-  const database = new Database(snapshot);
-  try {
-    return use(database);
-  } finally {
-    database.close();
-  }
-};
-
 const makeDatabase = (
   database: Database.Database,
   settings: ProductDatabaseResource['settings'],
-): AlterableTestDatabase => {
+): SqliteTestDatabase => {
   const permit = Semaphore.makeUnsafe(1);
-  const opened = accessTo(database);
   const readAccess = new Map<TransactionContext, SqliteTestReadAccess>();
   const writeAccess = new Map<TransactionContext, SqliteTestWriteAccess>();
   const transaction =
@@ -137,7 +105,7 @@ const makeDatabase = (
               }
             }
             const context = issueContext();
-            const access = opened;
+            const access = accessTo(database);
             readAccess.set(context, access);
             if (mode === 'write') writeAccess.set(context, access);
             return context;
@@ -173,8 +141,6 @@ const makeDatabase = (
   };
   return {
     settings,
-    snapshot: () => snapshotOf(database),
-    alter: (change) => change(database),
     inspect: () =>
       permit.withPermit(
         Effect.sync((): StorageInspection => {
@@ -201,9 +167,9 @@ const makeDatabase = (
 };
 
 export const openSqliteTestDatabase = (
-  source: string | Buffer,
+  databasePath: string,
   busyTimeoutMs = 250,
-): Effect.Effect<AlterableTestDatabase, never, Scope.Scope> => {
+): Effect.Effect<SqliteTestDatabase, never, Scope.Scope> => {
   const settings = {
     journalMode: 'wal',
     synchronous: 'full',
@@ -214,7 +180,7 @@ export const openSqliteTestDatabase = (
   return Effect.map(
     Effect.acquireRelease(
       Effect.sync(() => {
-        const database = new Database(source);
+        const database = new Database(databasePath);
         database.pragma(`journal_mode = ${settings.journalMode}`);
         database.pragma(`synchronous = ${settings.synchronous}`);
         database.pragma(`busy_timeout = ${String(settings.busyTimeoutMs)}`);

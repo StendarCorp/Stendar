@@ -30,7 +30,6 @@ const allowedIntegrationImports = new Set([
   '@stendar/control/contracts',
   '@stendar/control/contracts/decision-material',
   '@stendar/control/contracts/domain-envelopes',
-  '@stendar/control/contracts/emergency-answers',
   '@stendar/control/contracts/shell-words',
   '@stendar/control/doctor',
   '@stendar/control/identity',

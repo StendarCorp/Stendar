@@ -32,7 +32,6 @@ import {
   resolveRunningInstallationLayout,
 } from '@stendar/client-protocol/installation';
 import { enrollmentRequestCreateContract } from '@stendar/connections';
-import { NEW_STOP_REACH_TEXT, stoppedText } from '@stendar/control/contracts/emergency-answers';
 import { actionCancelContract, actionProposeContract } from '@stendar/control/actions/operations';
 import {
   emergencyListContract,
@@ -195,7 +194,7 @@ const NextStepSchema = z.discriminatedUnion('kind', [
     .object({
       kind: z.literal('human-steps'),
       commands: z.array(z.string().min(1).max(512)).length(2),
-      guidance: z.string().min(1).max(2048),
+      guidance: z.string().min(1).max(1024),
       secretGuidance: SecretGuidanceSchema,
     })
     .strict(),
@@ -411,9 +410,8 @@ const KEYED_CALLS = {
     emergencyStopContract,
     {
       sameKey: [
-        'A repeat with the same arguments and the same idempotencyKey only reads when that call took effect: it answers stopped while the first stop is in force, and cancels nothing.',
-        'For a first call or a repeat with the same idempotencyKey, needs_new_stop with reason lifted means that someone lifted its stop, and with reason unreadable that Stendar cannot read it; only a new idempotencyKey then stops the scope.',
-        'For a repeat with the same idempotencyKey at another scope, rejected means that nothing new was stopped.',
+        'A repeat with the same arguments and the same idempotencyKey returns the first stop when that call took effect.',
+        'After a human lifts the first stop, a repeat with the same idempotencyKey stops the scope again.',
       ],
       newKey: { kind: 'can-record-second', record: 'stop' },
     },
@@ -781,7 +779,6 @@ const ACTION_CANCEL_DESCRIPTION = [
 const EMERGENCY_STOP_DESCRIPTION = [
   'Stop new and unstarted financial work at an emergency scope this agent may stop, such as its own self scope built from the principal that stendar_capabilities reports.',
   'Creates an emergency stop that cancels unstarted work and denies new proposals at that scope.',
-  `When cancelledActionCount is null, some actions may still wait. None of them can start while the stop holds. ${NEW_STOP_REACH_TEXT}`,
   'Only a human lifts the stop, in the CLI, and next names the commands the human runs.',
   ...keyedCallAdvice(KEYED_CALLS[EMERGENCY_STOP_TOOL]),
   'Follow the stop with stendar_query of authority.emergency.list.',
@@ -1491,14 +1488,10 @@ const emergencyStopNext = (stop: z.infer<typeof emergencyStopContract.output>): 
     stop.scopeKey,
   ]);
   const resumeCommand = posixCommand(['stendar', 'emergency', 'resume', '--scope', stop.scopeKey]);
-  const waiting =
-    stop.cancelledActionCount === null
-      ? ` A resume is refused while an action still waits. ${NEW_STOP_REACH_TEXT} Send it with a new idempotencyKey.`
-      : '';
   return {
     kind: 'human-steps',
     commands: [authorityCommand, resumeCommand],
-    guidance: `${stoppedText(stop)}${waiting} A human obtains resume authority with \`${authorityCommand}\` if needed, then runs \`${resumeCommand}\`.`,
+    guidance: `A human obtains resume authority with \`${authorityCommand}\` if needed, then runs \`${resumeCommand}\`.`,
   };
 };
 

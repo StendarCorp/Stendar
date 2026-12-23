@@ -67,15 +67,11 @@ describe('financial authority operation contracts', () => {
     ]);
   });
 
-  it('declare each operation in its canonical capability family, owned by control.authority with exact version bounds', () => {
+  it('declare each operation in its canonical capability family, owned by control.authority with exact version 1 bounds', () => {
     for (const contract of financialAuthorityOperationScopeSources) {
       expect(contract, contract.operationId).toMatchObject({
         owner: 'control.authority',
-        contractVersion: ['authority.emergency.stop', 'authority.emergency.resume'].includes(
-          contract.operationId,
-        )
-          ? 2
-          : 1,
+        contractVersion: 1,
         capabilityFamily: families[contract.operationId as keyof typeof families],
         compatibility: { kind: 'exact' },
         access: {

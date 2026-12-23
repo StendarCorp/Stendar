@@ -7,7 +7,7 @@ import {
   makeAuditPersistence,
   type AuditPersistenceAccess,
 } from '../audit/assembly.js';
-import { AUDIT_EMERGENCY_EVENT_TYPES, type AuditRecordInput } from '../audit/index.js';
+import type { AuditRecordInput } from '../audit/index.js';
 import type { ApprovalSettingsPersistenceAccess } from '../authority/approval-settings/assembly.js';
 import type { EmergencyPersistenceAccess } from '../authority/emergency/assembly.js';
 import {
@@ -118,7 +118,7 @@ export const FINANCIAL_AUDIT_EVENTS = {
   withdrawn: 'action.withdrawn',
   expired: 'action.expired',
   uncertaintyAllowanceApplied: 'authority.uncertainty-allowance.applied',
-  emergencyStopped: AUDIT_EMERGENCY_EVENT_TYPES.stopped,
+  emergencyStopped: 'authority.emergency.stopped',
   restartClassified: 'action.restart.classified',
   restartReconciliationRequired: 'action.restart.reconciliation-required',
   startupObservationPublished: 'books.startup-observation.published',
@@ -129,7 +129,6 @@ export type FinancialAuditEvent =
   (typeof FINANCIAL_AUDIT_EVENTS)[keyof typeof FINANCIAL_AUDIT_EVENTS];
 
 export const financialAuditRecord = (input: {
-  readonly id?: string;
   readonly scope: string;
   readonly eventType: FinancialAuditEvent;
   readonly actorId: string | null;
@@ -137,7 +136,7 @@ export const financialAuditRecord = (input: {
   readonly executionPosture?: ExecutionPosture;
   readonly recordedAt: string;
 }): AuditRecordInput => ({
-  id: input.id ?? `aud_${randomBytes(16).toString('hex')}`,
+  id: `aud_${randomBytes(16).toString('hex')}`,
   recordedAt: input.recordedAt,
   scope: input.scope,
   eventType: input.eventType,

@@ -29,11 +29,6 @@ export const AUDIT_FACT_IDS = {
   evidenceSigningLineage: 'audit.evidence-signing-lineage',
 } as const;
 
-export const AUDIT_EMERGENCY_EVENT_TYPES = {
-  stopped: 'authority.emergency.stopped',
-  resumed: 'authority.emergency.resume',
-} as const;
-
 export const AUDIT_EVIDENCE_MANIFEST_SCHEMA_VERSION = 1 as const;
 export const AUDIT_EVIDENCE_MANIFEST_DOMAIN_PREFIX =
   'stendar:signed-artifact:v1:audit-evidence-manifest:v1' as const;
