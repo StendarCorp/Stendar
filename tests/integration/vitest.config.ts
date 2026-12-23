@@ -4,16 +4,17 @@ import { projectsWithBrowserTestsApart } from '../browser-test-group.js';
 import { nameRunningFiles } from '../running-files.js';
 import { IntegrationSequencer } from './shard-sequencer.js';
 
-const shared = (file: string): string => fileURLToPath(new URL(`../${file}`, import.meta.url));
-
 export default defineConfig({
   test: {
     sequence: { sequencer: IntegrationSequencer },
     projects: projectsWithBrowserTestsApart(
       'integration',
       {
-        globalSetup: [shared('isolated-home.ts'), shared('root-run.ts')],
-        setupFiles: [shared('test-timeouts.ts')],
+        globalSetup: [
+          fileURLToPath(new URL('../isolated-home.ts', import.meta.url)),
+          fileURLToPath(new URL('../root-run.ts', import.meta.url)),
+        ],
+        setupFiles: [fileURLToPath(new URL('../test-timeouts.ts', import.meta.url))],
         environment: 'node',
         include: [
           'tests/integration/**/*.test.ts',

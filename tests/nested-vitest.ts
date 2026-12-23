@@ -9,7 +9,7 @@ import { isolatedChildEnvironment } from './isolated-home.js';
 
 export const repositoryRoot = resolve(import.meta.dirname, '..');
 
-export const nestedRunLimitMilliseconds = 25_000;
+const nestedRunLimitMilliseconds = 25_000;
 
 export const temporaryTests = (files: Readonly<Record<string, string>>): string => {
   const directory = realpathSync(mkdtempSync(join(tmpdir(), 'stendar-nested-vitest-')));

@@ -95,15 +95,16 @@ describe('a GitHub step that runs root tests', () => {
 });
 
 describe('a run of the root tests', () => {
+  const intakeStep = {
+    GITHUB_ACTIONS: 'true',
+    GITHUB_JOB: 'pull-request-static',
+    GITHUB_ACTION: 'root-tests-intake',
+  };
   const quickTest = 'scripts/security/check-public-intake.test.ts';
 
   it('starts without --config in a GitHub step with a fitting limit, and names its files', async () => {
     const { exitCode, output } = await runVitest([quickTest], {
-      env: {
-        GITHUB_ACTIONS: 'true',
-        GITHUB_JOB: 'pull-request-static',
-        GITHUB_ACTION: 'root-tests-intake',
-      },
+      env: intakeStep,
     });
 
     expect(output).toContain(`Test files running now: ${quickTest}`);
@@ -128,10 +129,15 @@ describe('a run of the root tests', () => {
     expect(exitCode).toBe(1);
   });
 
-  it('fails a file whose tests may take longer than a root test may', async () => {
-    const { exitCode, output } = await runVitest([quickTest, '--retry=40']);
+  it.each([
+    ['its GitHub step', 12, intakeStep, 'its GitHub step root-tests-intake ends after 5 minutes.'],
+    ['a root test may', 40, {}, 'a root test may take 20 minutes.'],
+  ])('fails a file whose tests may take longer than %s', async (_name, retries, env, limit) => {
+    const { exitCode, output } = await runVitest([quickTest, `--retry=${String(retries)}`], {
+      env,
+    });
 
-    expect(output).toContain('retries and repeats included, but a root test may take 20 minutes.');
+    expect(output).toContain(`retries and repeats included, but ${limit}`);
     expect(output).not.toMatch(/Tests\s+\d+ passed/u);
     expect(exitCode).toBe(1);
   });
@@ -235,7 +241,9 @@ ${source}
 
     const { exitCode, output } = await runVitest(['--root', directory]);
 
-    expect(output).toContain('"hurries" has a timeout of 29999 ms, under the 30000 ms');
+    expect(output).toContain(
+      '"hurries" sets its timeout to 29999 ms, instead of at least the 30000 ms',
+    );
     expect(output).toMatch(/Test Files\s+1 failed \| 1 passed \(2\)/u);
     expect(exitCode).toBe(1);
   });

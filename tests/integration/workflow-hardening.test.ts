@@ -1486,7 +1486,7 @@ describe('workflow security and required CI contracts', () => {
     const integration = steps.findIndex(
       (step) =>
         step.run ===
-        'corepack pnpm turbo run test:integration --only -- --shard=${{ matrix.shard }}/${{ strategy.job-total }}',
+        'corepack pnpm turbo run test:integration --only --log-order=stream --log-prefix=none -- --shard=${{ matrix.shard }}/${{ strategy.job-total }}',
     );
 
     expect(build).toBeGreaterThanOrEqual(0);

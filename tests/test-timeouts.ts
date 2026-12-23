@@ -33,7 +33,7 @@ const problemsOf = (test: RunnerTestCase, { shortest, longest }: TestTimeouts): 
   const problems: string[] = [];
   if (shortest !== undefined && !(test.timeout >= shortest))
     problems.push(
-      `"${test.name}" has a timeout of ${String(test.timeout)} ms, under the ${String(shortest)} ms that a browser test needs for a cold start on a loaded runner. Raise it.`,
+      `"${test.name}" sets its timeout to ${String(test.timeout)} ms${test.timeout > 0 ? '' : ', which is no limit'}, instead of at least the ${String(shortest)} ms that a browser test needs for a cold start on a loaded runner.`,
     );
   const mayTake = allowedWithRepeats(test);
   if (longest !== undefined && mayTake > longest.milliseconds)

@@ -13,7 +13,7 @@
     "typecheck": "node scripts/ci/select-scope.ts --turbo typecheck",
     "typecheck:repository": "tsc -p tsconfig.json",
     "test:docs-contracts": "turbo run test:docs-contracts --filter=@stendar/docs --log-order=stream --log-prefix=none",
-    "test:integration": "vitest run --config tests/integration/vitest.config.ts",
+    "test:integration": "vitest run --config vitest.config.ts",
     "test:release-contents": "vitest run --config tests/integration/vitest.config.ts tests/integration/publish-hardening.test.ts",
     "test:security": "vitest run --config tests/integration/vitest.config.ts scripts/security/*.test.ts scripts/open-source/*.test.ts tests/integration/workflow-hardening.test.ts",
     "security:ioc": "node scripts/security/scan-supply-chain-ioc.ts",
