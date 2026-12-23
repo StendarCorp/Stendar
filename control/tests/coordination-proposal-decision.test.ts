@@ -1320,6 +1320,27 @@ describe('proposal decision emergency stop', () => {
     });
   });
 
+  it('tells nobody who was not asked that a stop holds an action without an active assignment', async () => {
+    await withDecisions(async (harness) => {
+      const { action } = await routedProposal(harness);
+      const signed = await challengeFor(harness, action);
+      await stopAgentSelf(harness);
+      await harness.financial.write((context) =>
+        invalidateProposalAssignments(context, {
+          access: harness.financial.access,
+          actionId: action.record.id,
+          recordedAt: iso(financialStart),
+        }),
+      );
+      const otherHuman = humanPrincipal('human-2', 'session-human-2');
+
+      expect(await decide(harness, action, signed, { principal: otherHuman })).toStrictEqual({
+        kind: 'forbidden',
+      });
+      expect(await decide(harness, action, signed)).toMatchObject({ kind: 'emergency_stop' });
+    });
+  });
+
   it('still answers action_stale for a revoked proposer credential when the stop cannot be read', async () => {
     await withDecisions(async (harness) => {
       const { financial } = harness;

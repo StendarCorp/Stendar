@@ -278,8 +278,6 @@ export const decideMessagingTap = (
       return decidedNothing('action_stale');
     case 'assignment_stale':
       return refused('binding_mismatch');
-    case 'emergency_stop':
-      return decidedNothing('emergency_stop');
     case 'policy_denied':
       return decidedNothing('not_allowed');
     case 'unreadable':

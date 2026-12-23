@@ -584,7 +584,6 @@ export const makePairedPhoneDecisionPrograms = (
               case 'action_stale':
               case 'assignment_stale':
                 return refusal('stale');
-              case 'emergency_stop':
               case 'policy_denied':
                 return refusal('not_allowed');
               case 'unreadable':

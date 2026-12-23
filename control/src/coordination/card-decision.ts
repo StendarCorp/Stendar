@@ -253,7 +253,6 @@ const answerOnContext = (
     case 'action_stale':
     case 'assignment_stale':
       return { kind: 'stale', action };
-    case 'emergency_stop':
     case 'policy_denied':
       return { kind: precondition.kind, action };
     case 'unreadable':

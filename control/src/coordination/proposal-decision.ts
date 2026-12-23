@@ -362,7 +362,6 @@ export type ProposalDecisionPrecondition =
   | { readonly kind: 'ready'; readonly decision: ReadyProposalDecision }
   | { readonly kind: 'action_stale'; readonly action: ActionRow }
   | { readonly kind: 'assignment_stale' }
-  | { readonly kind: 'emergency_stop'; readonly restrictionId: string; readonly scopeKey: string }
   | ({ readonly kind: 'policy_denied' } & Pick<
       PolicyExpectation,
       'revision' | 'ruleName' | 'control'
