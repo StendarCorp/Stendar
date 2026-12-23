@@ -74,6 +74,9 @@ const refusalFrom = (sender: string, status: number): Error => {
   return passingStatus(status) ? new PassingFailure(refusal) : new Error(refusal);
 };
 
+const settingsAdvice =
+  '. If this computer needs a proxy or its own certificates, set https_proxy or CURL_CA_BUNDLE, because .curlrc is not read here';
+
 const receive = async (
   url: string,
   stallSeconds: number,
@@ -81,12 +84,14 @@ const receive = async (
 ): Promise<Buffer> => {
   const request = new AbortController();
   let stalled = false;
+  let answered = false;
   const timer = setTimeout(() => {
     stalled = true;
     request.abort();
   }, milliseconds(stallSeconds));
   try {
     const response = await fetch(url, { signal: AbortSignal.any([request.signal, deadline]) });
+    answered = true;
     if (!response.ok) throw refusalFrom('server', response.status);
     const chunks: Uint8Array[] = [];
     for await (const chunk of response.body ?? []) {
@@ -95,14 +100,15 @@ const receive = async (
     }
     return Buffer.concat(chunks);
   } catch (failure) {
+    const advice = answered ? '' : settingsAdvice;
     if (stalled) {
-      throw new PassingFailure(`the server sent nothing for ${stallSeconds} seconds`);
+      throw new PassingFailure(`the server sent nothing for ${stallSeconds} seconds${advice}`);
     }
     const reason = reasonOf(failure);
     const status = refusedTunnel.exec(reason)?.groups?.status;
     if (status !== undefined) throw refusalFrom('proxy', Number(status));
-    if (droppedConnectionCodes.has(codeOf(failure))) throw new PassingFailure(reason);
-    throw failure;
+    if (droppedConnectionCodes.has(codeOf(failure))) throw new PassingFailure(reason + advice);
+    throw answered ? failure : new Error(reason + advice);
   } finally {
     clearTimeout(timer);
     request.abort();

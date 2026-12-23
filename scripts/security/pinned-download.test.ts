@@ -242,6 +242,23 @@ describe('pinned download', () => {
       expect(proxy.asked).toEqual([]);
     });
 
+    it.each([
+      [
+        'no server can be reached',
+        'http://127.0.0.1:2/release',
+        'connect ECONNREFUSED 127.0.0.1:2',
+      ],
+      ['the certificate is not trusted', undefined, 'unable to verify the first certificate'],
+    ])('says which settings to use instead of .curlrc when %s', async (_name, from, reason) => {
+      const host = await releaseHost('release.invalid', release);
+      const { saving } = await savedWith({}, from ?? host.localUrl);
+
+      await expect(saving).rejects.toThrow(reason);
+      await expect(saving).rejects.toThrow(
+        /\. If this computer needs a proxy or its own certificates, set https_proxy or CURL_CA_BUNDLE, because \.curlrc is not read here$/u,
+      );
+    });
+
     it('names a proxy setting it cannot use in one line, without its value', async () => {
       const { saving } = await savedWith({ HTTPS_PROXY: 'socks4://user:word@127.0.0.1:9' });
 
