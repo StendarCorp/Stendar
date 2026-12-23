@@ -161,7 +161,7 @@ const repositoryRootProblem = (run: {
       : 'no config file';
   return repositoryRootConfigs.has(config)
     ? undefined
-    : `This run starts at the repository root with ${config}, so a stalled test file would have no name in the log. Leave out --config to run the root tests, or start a package's tests from its own directory.`;
+    : `This run starts at the repository root with ${config}, which isn't set up for the root tests. Leave out --config to run the root tests, or start a package's tests from its own directory.`;
 };
 
 export const testClockProjectProblem = (config: {

@@ -285,9 +285,17 @@ describe('workflow security and required CI contracts', () => {
       () =>
         parseWorkflowJobs(`jobs:\n  ${name}:\n    ${limit}\n    steps: [{ run: pnpm test }]`);
 
-    for (const [file, content] of workflows()) {
-      expect(() => parseWorkflowJobs(content), file).not.toThrow();
-    }
+    const jobsWithTheirOwnLimit = [...workflows()].flatMap(([file, content]) =>
+      Object.keys(parseWorkflowJobs(content))
+        .filter((name) => jobsWithOneLimit.has(name))
+        .map((name) => `${file} ${name}`),
+    );
+    expect(jobsWithTheirOwnLimit.toSorted()).toEqual([
+      'ci.yml integration-test',
+      'ci.yml review-plan',
+      'mutation.yml mutation-baseline',
+      'nightly.yml sea-addon-probe',
+    ]);
     for (const minutes of [1, 35]) {
       expect(jobWith(`timeout-minutes: ${String(minutes)}`)).not.toThrow();
     }
