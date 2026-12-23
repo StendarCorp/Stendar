@@ -11,7 +11,6 @@ import {
   type CardApprovalClock,
   type CardApprovalLimit,
 } from '../authority/approval-settings/index.js';
-import { readActiveProposalAssignment } from '../authority/proposals/assembly.js';
 import {
   holdsCardScope,
   DecisionMaterialSchema,
@@ -38,8 +37,8 @@ import {
 } from './financial-support.js';
 import {
   commitProposalDecision,
+  openProposal,
   proposalDecisionPreconditions,
-  stopOverAnswer,
   type AwaitingProposalDecision,
 } from './proposal-decision.js';
 
@@ -103,40 +102,51 @@ const cardAnswerer = (principal: unknown): CardAnswererRead => {
     : notACardAnswerer;
 };
 
-type Observed =
-  | ({ readonly kind: 'asking' } & AwaitingProposalDecision)
+type Observed<Answer> =
+  | { readonly kind: 'asking'; readonly proposal: AwaitingProposalDecision }
+  | { readonly kind: 'stopped'; readonly answer: Answer }
   | { readonly kind: 'not_asking'; readonly action: ActionRow }
   | { readonly kind: 'unknown' };
 
-const observe = (
+const observe = <Answer>(
   context: TransactionContext,
   input: {
     readonly dependencies: FinancialCoordinationDependencies;
     readonly answerer: CardAnswerer;
     readonly actionId: string;
+    readonly answer: CardAnswer;
+    readonly whenStopped: (action: ActionRow) => Answer;
   },
-): Observed => {
+): Observed<Answer> => {
   const { access } = input.dependencies;
   const read = readActionForPrincipal(context, {
     access,
     principal: input.answerer,
     actionId: input.actionId,
   });
-  if (read.kind !== 'visible') return { kind: 'unknown' };
-  const { action } = read;
   if (
-    action.principalKind !== input.answerer.principalKind ||
-    action.principalId !== input.answerer.principalId
+    read.kind !== 'visible' ||
+    read.action.principalKind !== input.answerer.principalKind ||
+    read.action.principalId !== input.answerer.principalId
   ) {
     return { kind: 'unknown' };
   }
-  if (action.record.state !== 'awaiting_approval' || action.record.pendingReason !== null) {
-    return { kind: 'not_asking', action };
+  const opened = openProposal(context, { ...input, assignee: 'any' });
+  switch (opened.kind) {
+    case 'stopped':
+      return opened;
+    case 'awaiting':
+      return read.action.record.pendingReason === null
+        ? { kind: 'asking', proposal: opened.proposal }
+        : { kind: 'not_asking', action: read.action };
+    case 'ended':
+    case 'unassigned':
+      return { kind: 'not_asking', action: opened.action };
+    case 'missing':
+      return { kind: 'unknown' };
+    case 'unreadable':
+      throw opened.cause;
   }
-  const assignment = readActiveProposalAssignment(context, { access, actionId: action.record.id });
-  return assignment === null
-    ? { kind: 'not_asking', action }
-    : { kind: 'asking', action, assignment };
 };
 
 const cardLimit = (
@@ -217,20 +227,16 @@ const answerOnContext = (
     actionId: request.actionId,
     now,
   });
-  const observed = observe(context, { dependencies, answerer, actionId: request.actionId });
-  if (
-    observed.kind !== 'unknown' &&
-    stopOverAnswer(context, {
-      dependencies,
-      action: observed.action,
-      answer: request.answer,
-      assignee: 'any',
-    }) === 'rules-out'
-  ) {
-    return { kind: 'emergency_stop', action: observed.action };
-  }
+  const observed = observe(context, {
+    dependencies,
+    answerer,
+    actionId: request.actionId,
+    answer: request.answer,
+    whenStopped: (action): ProposalCardAnswerResult => ({ kind: 'emergency_stop', action }),
+  });
+  if (observed.kind === 'stopped') return observed.answer;
   if (observed.kind !== 'asking') return observed;
-  const proposal: AwaitingProposalDecision = observed;
+  const { proposal } = observed;
   const { action, assignment } = proposal;
   if (
     request.planDigest !== action.record.planDigest ||
@@ -272,12 +278,8 @@ const answerOnContext = (
   const committed = commitProposalDecision(context, {
     dependencies,
     appendAudit: input.appendAudit,
-    proposal,
-    plan: precondition.plan,
-    outcome,
+    ready: precondition.decision,
     approvalValidity: null,
-    pinnedPolicyRevision: precondition.pinnedPolicyRevision,
-    humanId: assignment.assignedHumanId,
     proof: {
       kind: 'agent_app_card',
       credentialId: answerer.credentialId,
@@ -312,12 +314,16 @@ export const makeProposalCards = (
                 dependencies,
                 answerer,
                 actionId: input.actionId,
+                answer: 'reject',
+                whenStopped: (action): ProposalCardReadResult => ({ kind: 'not_asking', action }),
               });
+              if (observed.kind === 'stopped') return observed.answer;
               if (observed.kind !== 'asking') return observed;
+              const { proposal } = observed;
               return {
                 kind: 'asking',
-                action: observed.action,
-                card: cardFor(context, { dependencies, proposal: observed, cap: limit.cap }),
+                action: proposal.action,
+                card: cardFor(context, { dependencies, proposal, cap: limit.cap }),
               };
             },
             catch: asStorageError,

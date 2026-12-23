@@ -48,6 +48,17 @@ describe('coordinator transaction context type contract', () => {
     expect(compilerOutput).toContain('not assignable to type');
   });
 
+  it('rejects a decision that names no answer for a stop, checks a proposal nobody opened or commits a decision nobody checked', () => {
+    const rejected = compilerOutput
+      .split('\n')
+      .filter((line) => line.includes('proposal-decision-without-stop-check.ts'));
+
+    expect(rejected).toHaveLength(3);
+    expect(compilerOutput).toContain("Property 'whenStopped' is missing");
+    expect(compilerOutput).toContain("Property '[AwaitingProposalTypeId]' is missing");
+    expect(compilerOutput).toContain("Property '[ReadyDecisionTypeId]' is missing");
+  });
+
   it('exposes no private-key export operation on protected secret custody', () => {
     expect(compilerStatus).not.toBe(0);
     expect(compilerOutput).toContain('protected-secret-private-export.ts');
@@ -133,5 +144,37 @@ describe('a control result that can be refused because the clock is uncertain', 
   it('is never dropped in the control source, so every caller decides what happens to the refused write', () => {
     expect(controlSourceFiles.length).toBeGreaterThan(0);
     expect(controlFindings).toEqual([]);
+  });
+});
+
+const sourcesUsing = (name: string): string[] =>
+  controlSourceFiles
+    .filter((sourceFile) => {
+      let isUsed = false;
+      const visit = (node: ts.Node): void => {
+        if (ts.isIdentifier(node) && node.text === name) isUsed = true;
+        ts.forEachChild(node, visit);
+      };
+      visit(sourceFile);
+      return isUsed;
+    })
+    .map(({ fileName }) => relative(sourceRoot, fileName))
+    .sort();
+
+describe('the way every route reaches a proposal it answers', () => {
+  it('keeps the waiting assignment with the one opening of a proposal, and with what only shows or sends it', () => {
+    expect(sourcesUsing('readActiveProposalAssignment')).toEqual([
+      'authority/proposals/assembly.ts',
+      'coordination/messaging-delivery.ts',
+      'coordination/paired-phone.ts',
+      'coordination/proposal-decision.ts',
+    ]);
+  });
+
+  it('records a decision in one place', () => {
+    expect(sourcesUsing('recordProposalDecision')).toEqual([
+      'authority/proposals/assembly.ts',
+      'coordination/proposal-decision.ts',
+    ]);
   });
 });

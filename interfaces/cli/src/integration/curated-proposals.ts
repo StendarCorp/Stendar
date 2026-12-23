@@ -13,6 +13,7 @@ import {
   type ProposalDecisionPrompt,
 } from '@stendar/control/authority/proposals';
 import { canonicalJsonBytes } from '@stendar/control/contracts';
+import { integrationExitCodes } from './execute.js';
 import { HELD_ACTION_TEXT } from '@stendar/control/contracts/emergency-answers';
 import { posixWord } from '@stendar/control/contracts/shell-words';
 import {
@@ -389,16 +390,31 @@ const isStopped = (connection: CuratedConnection, actionId: string): Effect.Effe
     Effect.orElseSucceed(() => false),
   );
 
+interface DecideAnswer {
+  readonly exitCode: number;
+  readonly answered: string | null;
+}
+
+const nothingAnswered = (exitCode: number): DecideAnswer => ({ exitCode, answered: null });
+
+const reported = (
+  runtime: CuratedRuntime,
+  contract: OutcomeContract,
+  result: unknown,
+): DecideAnswer => ({
+  exitCode: report(runtime, contract, result),
+  answered: text(record(result)?.kind) ?? null,
+});
+
 const explainStop = (
   runtime: TermsConfirmationRuntime,
   connection: CuratedConnection,
-  answer: { readonly kind: string | undefined; readonly actionId: string },
+  { answered, actionId }: { readonly answered: string | null; readonly actionId: string },
 ): Effect.Effect<void> =>
   Effect.gen(function* () {
-    const { kind, actionId } = answer;
     const stopped =
-      kind === 'emergency_stop' ||
-      (kind !== undefined && changedKinds.has(kind) && (yield* isStopped(connection, actionId)));
+      answered === 'emergency_stop' ||
+      (answered !== null && changedKinds.has(answered) && (yield* isStopped(connection, actionId)));
     if (stopped) runtime.afterOutput(`${HELD_ACTION_TEXT}\n`);
   });
 
@@ -407,17 +423,12 @@ export const submitProposalDecision = (
   connection: CuratedConnection,
   challenge: SignedProposalChallenge,
   verdict: ProposalVerdict,
-): Effect.Effect<number, unknown> =>
-  Effect.gen(function* () {
-    const decided = yield* decisionResult(connection, challenge, verdict);
-    if (decided.kind === 'malformed') return malformed(runtime);
-    const exitCode = report(runtime, decided.contract, decided.result);
-    yield* explainStop(runtime, connection, {
-      kind: text(record(decided.result)?.kind),
-      actionId: challenge.actionId,
-    });
-    return exitCode;
-  });
+): Effect.Effect<DecideAnswer, unknown> =>
+  Effect.map(decisionResult(connection, challenge, verdict), (decided) =>
+    decided.kind === 'malformed'
+      ? nothingAnswered(malformed(runtime))
+      : reported(runtime, decided.contract, decided.result),
+  );
 
 interface PromptExpectation {
   readonly actionId: string;
@@ -566,35 +577,36 @@ const signedChallenge = (
   };
 };
 
-const decideProposal = (
+const answerToDecide = (
   command: Extract<ProposalsCommand, { readonly kind: 'proposals-decide' }>,
   runtime: TermsConfirmationRuntime,
   connection: CuratedConnection,
-): Effect.Effect<number, unknown> =>
+): Effect.Effect<DecideAnswer, unknown> =>
   Effect.gen(function* () {
     const { actionId, decision } = command;
     if (decision.outcome === 'approved_once') {
       const unavailable = unavailableTerminal(runtime.input, runtime.stderr);
       if (unavailable !== undefined) {
-        return refuseProposalApproval(runtime, {
-          actionId,
-          confirmation: unavailable,
-          phrase: confirmationPhrase,
-        });
+        return nothingAnswered(
+          refuseProposalApproval(runtime, {
+            actionId,
+            confirmation: unavailable,
+            phrase: confirmationPhrase,
+          }),
+        );
       }
     }
     const listed = yield* findListedProposal(connection, {
       actionId,
       ...(command.cursor === undefined ? {} : { cursor: command.cursor }),
     });
-    if (listed.kind === 'malformed') return malformed(runtime);
+    if (listed.kind === 'malformed') return nothingAnswered(malformed(runtime));
     if (listed.kind === 'refused') {
-      return report(runtime, proposalAssignmentsListContract, listed.result);
+      return nothingAnswered(report(runtime, proposalAssignmentsListContract, listed.result));
     }
     if (listed.kind === 'missing') {
       output(runtime, { kind: 'unknown', actionId });
-      yield* explainStop(runtime, connection, { kind: 'unknown', actionId });
-      return 2;
+      return { exitCode: integrationExitCodes.rejection, answered: 'unknown' };
     }
     if (listed.kind === 'unfinished') {
       output(runtime, {
@@ -603,24 +615,32 @@ const decideProposal = (
         pages: CURSOR_PAGE_LIMIT,
         cursor: listed.cursor,
       });
-      yield* explainStop(runtime, connection, { kind: 'unknown', actionId });
-      return 2;
+      return { exitCode: integrationExitCodes.rejection, answered: 'unknown' };
     }
     const begun = yield* beginDecision(connection, actionId, listed.entry);
-    if (begun.kind === 'malformed') return malformed(runtime);
+    if (begun.kind === 'malformed') return nothingAnswered(malformed(runtime));
     if (begun.kind === 'answered') {
-      const exitCode = report(runtime, proposalDecisionBeginContract, begun.result);
-      yield* explainStop(runtime, connection, { kind: text(record(begun.result)?.kind), actionId });
-      return exitCode;
+      return reported(runtime, proposalDecisionBeginContract, begun.result);
     }
     const verdict = yield* verdictOf(runtime, decision, actionId, begun.prompt);
-    if (verdict.kind === 'refused') return verdict.exitCode;
+    if (verdict.kind === 'refused') return nothingAnswered(verdict.exitCode);
     return yield* submitProposalDecision(
       runtime,
       connection,
       signedChallenge(connection, begun),
       verdict.verdict,
     );
+  });
+
+const decideProposal = (
+  command: Extract<ProposalsCommand, { readonly kind: 'proposals-decide' }>,
+  runtime: TermsConfirmationRuntime,
+  connection: CuratedConnection,
+): Effect.Effect<number, unknown> =>
+  Effect.gen(function* () {
+    const { exitCode, answered } = yield* answerToDecide(command, runtime, connection);
+    yield* explainStop(runtime, connection, { answered, actionId: command.actionId });
+    return exitCode;
   });
 
 interface WaitingProposal {

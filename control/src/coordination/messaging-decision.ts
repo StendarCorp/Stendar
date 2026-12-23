@@ -1,4 +1,4 @@
-import { readActionRow, readStoredPlan } from '../actions/assembly.js';
+import { readStoredPlan } from '../actions/assembly.js';
 import {
   consumeMessagingReference,
   listMessagingReferencesOnMessage,
@@ -20,10 +20,7 @@ import {
   type TelegramMessageId,
   type TelegramUserId,
 } from '../authority/messaging/index.js';
-import {
-  readActiveProposalAssignment,
-  readProposalDecision,
-} from '../authority/proposals/assembly.js';
+import { readProposalDecision } from '../authority/proposals/assembly.js';
 import { DecisionMaterialSchema } from '../authority/proposals/index.js';
 import {
   readTrustedClockCheckpoint,
@@ -40,8 +37,8 @@ import type {
 } from './financial-support.js';
 import {
   commitProposalDecision,
+  openProposal,
   proposalDecisionPreconditions,
-  stopOverAnswer,
 } from './proposal-decision.js';
 
 export type MessagingTap =
@@ -167,18 +164,14 @@ export const decideMessagingTap = (
     actionId: reference.actionId,
     now,
   });
-  const action = readActionRow(context, access, reference.actionId);
-  if (
-    action !== null &&
-    stopOverAnswer(context, {
-      dependencies,
-      action,
-      answer: reference.outcome,
-      assignee: reference.humanId,
-    }) === 'rules-out'
-  ) {
-    return decidedNothing('emergency_stop');
-  }
+  const opened = openProposal(context, {
+    dependencies,
+    actionId: reference.actionId,
+    answer: reference.outcome,
+    assignee: reference.humanId,
+    whenStopped: () => decidedNothing('emergency_stop'),
+  });
+  if (opened.kind === 'stopped') return opened.answer;
   if (reference.state === 'consumed') return decidedNothing('already_decided');
   if (
     reference.state === 'retired' ||
@@ -189,25 +182,31 @@ export const decideMessagingTap = (
   }
   if (messagingChannelPaused(channel)) return decidedNothing('not_allowed');
   if (Date.parse(reference.expiresAt) <= nowMilliseconds) return decidedNothing('approval_expired');
-  if (action === null) return decidedNothing('action_stale');
-  if (action.record.state !== 'awaiting_approval') {
-    const decision = readProposalDecision(context, { access, actionId: reference.actionId });
-    if (decision?.assignmentVersion === reference.assignmentVersion) {
-      return decidedNothing('already_decided');
+  switch (opened.kind) {
+    case 'awaiting':
+      break;
+    case 'ended': {
+      const decision = readProposalDecision(context, { access, actionId: reference.actionId });
+      if (decision?.assignmentVersion === reference.assignmentVersion) {
+        return decidedNothing('already_decided');
+      }
+      const cause = opened.action.record.terminalCause;
+      return decidedNothing(
+        cause === 'plan_expired' || cause === 'approval_expired'
+          ? 'approval_expired'
+          : 'action_stale',
+      );
     }
-    const cause = action.record.terminalCause;
-    return decidedNothing(
-      cause === 'plan_expired' || cause === 'approval_expired'
-        ? 'approval_expired'
-        : 'action_stale',
-    );
+    case 'unassigned':
+      return refused('binding_mismatch');
+    case 'missing':
+      return decidedNothing('action_stale');
+    case 'unreadable':
+      throw opened.cause;
   }
-  const assignment = readActiveProposalAssignment(context, {
-    access,
-    actionId: reference.actionId,
-  });
+  const { proposal } = opened;
+  const { action, assignment } = proposal;
   if (
-    assignment === null ||
     action.record.version !== reference.actionVersion ||
     action.record.planDigest !== reference.planDigest ||
     assignment.assignedHumanId !== reference.humanId ||
@@ -230,7 +229,6 @@ export const decideMessagingTap = (
     return decidedNothing('not_allowed');
   }
   const outcome = reference.outcome === 'approve' ? 'approved_once' : 'rejected';
-  const proposal = { action, assignment };
   const precondition = proposalDecisionPreconditions(context, {
     dependencies,
     proposal,
@@ -259,12 +257,8 @@ export const decideMessagingTap = (
   commitProposalDecision(context, {
     dependencies,
     appendAudit: input.appendAudit,
-    proposal,
-    plan: precondition.plan,
-    outcome,
+    ready: precondition.decision,
     approvalValidity: null,
-    pinnedPolicyRevision: precondition.pinnedPolicyRevision,
-    humanId: reference.humanId,
     proof: {
       kind: 'messaging',
       messagingChannelId: channel.channelId,

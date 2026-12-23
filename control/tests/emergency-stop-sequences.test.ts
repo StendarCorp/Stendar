@@ -1,8 +1,7 @@
 import * as fc from 'fast-check';
 import { Effect } from 'effect';
 import { afterEach, expect, it } from 'vitest';
-import { actionId, type ActionClaim } from '@stendar/control/actions';
-import { readActionRow } from '@stendar/control/actions/assembly';
+import type { ActionClaim } from '@stendar/control/actions';
 import { APPROVAL_SETTINGS_PERSISTENCE_DEFINITIONS } from '@stendar/control/authority/approval-settings/assembly';
 import {
   emergencyScopeKey,
@@ -10,16 +9,14 @@ import {
   type EmergencyActionSubject,
   type EmergencyScope,
 } from '@stendar/control/authority/emergency';
-import {
-  PROPOSAL_DECISION_TABLE_DEFINITIONS,
-  readActiveProposalAssignment,
-} from '@stendar/control/authority/proposals/assembly';
+import { PROPOSAL_DECISION_TABLE_DEFINITIONS } from '@stendar/control/authority/proposals/assembly';
 import { makeCommitment } from '@stendar/control/coordination/commitment';
 import { makeExecutionStart } from '@stendar/control/coordination/execution-start';
 import { financialAuditAppender } from '@stendar/control/coordination/financial-support';
 import { makeFinancialAuthorityPrograms } from '@stendar/control/coordination/owner-programs';
 import {
   commitProposalDecision,
+  openProposal,
   proposalDecisionPreconditions,
 } from '@stendar/control/coordination/proposal-decision';
 import { propertyRunParameters } from '../../sdk/core/tests/support/property-runs.js';
@@ -107,18 +104,21 @@ const step: fc.Arbitrary<Step> = fc.oneof(
 
 const approve = (harness: FinancialHarness, { id }: Accepted): Promise<string> =>
   harness.write((context) => {
-    const { access } = harness;
-    const action = readActionRow(context, access, actionId(id));
-    const assignment = readActiveProposalAssignment(context, { access, actionId: id });
-    if (action === null || assignment === null) return 'not awaiting';
-    const common = {
+    const opened = openProposal(context, {
       dependencies: dependencies(harness),
-      proposal: { action, assignment },
-      humanId: enrolledHuman,
-      outcome: 'approved_once' as const,
-    };
+      actionId: id,
+      answer: 'approve',
+      assignee: enrolledHuman,
+      whenStopped: () => 'stopped',
+    });
+    if (opened.kind === 'stopped') return opened.answer;
+    if (opened.kind !== 'awaiting') return 'not awaiting';
+    const { action, assignment } = opened.proposal;
     const ready = proposalDecisionPreconditions(context, {
-      ...common,
+      dependencies: dependencies(harness),
+      proposal: opened.proposal,
+      humanId: enrolledHuman,
+      outcome: 'approved_once',
       pinPolicyRevision: false,
       expected: {
         actionVersion: action.record.version,
@@ -129,11 +129,10 @@ const approve = (harness: FinancialHarness, { id }: Accepted): Promise<string> =
     });
     if (ready.kind !== 'ready') return ready.kind;
     commitProposalDecision(context, {
-      ...common,
+      dependencies: dependencies(harness),
       appendAudit: financialAuditAppender(harness),
-      plan: ready.plan,
+      ready: ready.decision,
       approvalValidity: null,
-      pinnedPolicyRevision: ready.pinnedPolicyRevision,
       proof: {
         kind: 'session',
         sessionId: `hse_${'a'.repeat(32)}`,

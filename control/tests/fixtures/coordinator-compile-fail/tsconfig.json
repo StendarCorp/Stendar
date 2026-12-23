@@ -8,6 +8,7 @@
     "audit-append-without-context.ts",
     "coordinator-async-operation.ts",
     "coordinator-write-without-context.ts",
+    "proposal-decision-without-stop-check.ts",
     "protected-secret-private-export.ts"
   ]
 }

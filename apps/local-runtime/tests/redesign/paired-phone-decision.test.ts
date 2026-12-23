@@ -5,7 +5,6 @@ import { Effect } from 'effect';
 import { afterEach, describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { readActionRow, type ActionRow } from '@stendar/control/actions/assembly';
-import { readActiveProposalAssignment } from '@stendar/control/authority/proposals/assembly';
 import type { PlanDraft } from '@stendar/control/actions';
 import { APPROVAL_SETTINGS_PERSISTENCE_DEFINITIONS } from '@stendar/control/authority/approval-settings/assembly';
 import { commitEnrollmentGlobalRoute } from '@stendar/control/authority/assembly';
@@ -73,6 +72,7 @@ import { financialAuditAppender } from '@stendar/control/coordination/financial-
 import { makePlanStorage } from '@stendar/control/coordination/plan-storage';
 import {
   commitProposalDecision,
+  openProposal,
   proposalDecisionPreconditions,
 } from '@stendar/control/coordination/proposal-decision';
 import { makeProposalAcceptance } from '@stendar/control/coordination/proposal-acceptance';
@@ -356,13 +356,16 @@ const decideAtTheTerminal = (
   harness.financial.write((context) => {
     const { resource, access, clock } = harness.financial;
     const dependencies = { resource, access, clock };
-    const row = readActionRow(context, access, action.record.id);
-    const assignment = readActiveProposalAssignment(context, {
-      access,
+    const opened = openProposal(context, {
+      dependencies,
       actionId: action.record.id,
+      answer: outcome === 'approved_once' ? 'approve' : 'reject',
+      assignee: enrolledHuman,
+      whenStopped: () => 'emergency_stop' as const,
     });
-    if (row === null || assignment === null) return 'no_proposal' as const;
-    const proposal = { action: row, assignment };
+    if (opened.kind === 'stopped') return opened.answer;
+    if (opened.kind !== 'awaiting') return 'no_proposal' as const;
+    const { proposal } = opened;
     const precondition = proposalDecisionPreconditions(context, {
       dependencies,
       proposal,
@@ -370,9 +373,9 @@ const decideAtTheTerminal = (
       outcome,
       pinPolicyRevision: false,
       expected: {
-        actionVersion: row.record.version,
-        planDigest: row.record.planDigest,
-        assignmentVersion: assignment.assignmentVersion,
+        actionVersion: proposal.action.record.version,
+        planDigest: proposal.action.record.planDigest,
+        assignmentVersion: proposal.assignment.assignmentVersion,
       },
       nowMilliseconds: harness.financial.readings.wallClockMilliseconds,
     });
@@ -380,12 +383,8 @@ const decideAtTheTerminal = (
     commitProposalDecision(context, {
       dependencies,
       appendAudit: financialAuditAppender({ resource, access }),
-      proposal,
-      plan: precondition.plan,
-      outcome,
+      ready: precondition.decision,
       approvalValidity: null,
-      pinnedPolicyRevision: precondition.pinnedPolicyRevision,
-      humanId: enrolledHuman,
       proof: {
         kind: 'session',
         sessionId: terminalSessionId,
