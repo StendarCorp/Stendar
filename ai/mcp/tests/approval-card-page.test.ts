@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { APP_CARD_HTML } from '../src/approval-card-app.js';
 import { appCardMeta, type CardOutcome } from '../src/approval-card.js';
@@ -150,7 +150,7 @@ describe('approval card page', () => {
     ['an outcome Stendar itself could not confirm', answered({ kind: 'outcome_unknown' })],
   ])(
     'leaves a recorded decision uncertain and takes no second answer when the reply is %s',
-    (_reply, body) => {
+    async (_reply, body) => {
       const recorded: unknown[] = [];
       const page = openCard({
         called: ({ id, params }, deliver) => {
@@ -159,8 +159,9 @@ describe('approval card page', () => {
         },
       });
 
-      page.button('approve').click();
+      (await vi.waitFor(() => page.button('approve'))).click();
 
+      await vi.waitFor(() => expect(page.statusText()).toBe(UNCERTAIN));
       expect(afterClickingAgain(page)).toEqual(closed(UNCERTAIN, 'approve'));
       expect(recorded).toEqual(['approve']);
       expect(page.posted.at(-1)).toBe('ui/notifications/size-changed');
