@@ -271,9 +271,15 @@ Without `--expected-version`, `stendar emergency self-stop` first tries at versi
 
 A stop applies to one scope: self, workspace, connector, or global. `--scope` takes `global`, `workspace:<id>`, `connector:<bindingId>`, or `self:<agent|automation>:<principalId>`.
 
-A stop cancels in-scope work that has no submission attempt. It also durably denies new proposals in its scope. Resume runs no work and revives nothing the stop cancelled.
+A stop takes effect as soon as it is recorded. An action accepted before it that has no submission attempt never starts, even after a resume, and new proposals in its scope are durably denied until someone lifts the stop.
 
-A resume repeated with the same idempotency key returns the same resume while its scope stays resumed. Once the scope is stopped again, that key is refused as reused and the scope stays stopped, so a late retry never lifts a stop it did not see. Resume again with a new key. A stop repeated with its key after a resume stops the scope again. `stendar emergency stop` and `stendar emergency resume` send a new key on each run. When Stendar refuses one as reused, the command prints `rejected`, exits `2`, and names `stendar emergency list` on stderr, so you can check the current stops before you run it again.
+Stendar then cancels that waiting work, one action at a time, and carries on when whoever sent the stop disconnects. An action it cannot cancel stays listed as waiting, but never starts. The daemon tries again after the next stop and each time it starts. The answer gives the time of the stop in `recordedAt`, and what this request cancelled in `cancelledActionCount` and `cancelledActionIds`, which lists at most 1,000 actions. The count is `null` when some covered work may still be listed as waiting, and when the answer repeats an earlier stop. The audit log records the stop as `authority.emergency.stopped`, and each action that ended because of it as `action.execution.ended` with the ID of the stop as `restrictionId`.
+
+A resume lifts the stop of one scope for actions proposed after it. It never waits for old work, runs nothing, and revives nothing the stop covered. Propose that work again if you still want it.
+
+A resume repeated with the same idempotency key returns the same resume while its scope stays resumed. Once the scope is stopped again, that key is refused as reused and the scope stays stopped, so a late retry never lifts a stop it did not see. Resume again with a new key. A stop repeated with its key changes nothing. It answers `stopped` while a stop of that scope is in force, and `needs_new_stop` once someone lifted it. Only a stop with a new key then stops the scope again. `stendar emergency stop` and `stendar emergency resume` send a new key on each run. When Stendar refuses one as reused, the command prints `rejected`, exits `2`, and names `stendar emergency list` on stderr, so you can check the current stops before you run it again.
+
+When Stendar cannot read whether a scope is stopped, nothing in that scope starts. When it cannot read which scope a stored stop belongs to, nothing starts at all. `stendar emergency list` names both under `unreadableStops`, and `needs_new_stop` gives the reason `unreadable` or `unconfirmed`. A new stop of that scope followed by a resume makes a scope that Stendar can name readable again.
 
 Every agent can stop itself by default. An agent can never resume.
 
