@@ -82,6 +82,7 @@ export const openCardPage = (host: CardPageHost) => {
   const root = new PageNode('main');
   const listeners: ((event: PageEvent) => void)[] = [];
   const posted: string[] = [];
+  const messages: unknown[] = [];
   const calls: PageToolCall[] = [];
   const initializeIds: unknown[] = [];
   const deliverFrom = (source: unknown, data: unknown) => {
@@ -92,6 +93,7 @@ export const openCardPage = (host: CardPageHost) => {
     postMessage: (raw: unknown) => {
       const message = PageMessageSchema.parse(raw);
       posted.push(message.method ?? 'response');
+      messages.push(raw);
       if (message.method === 'ui/initialize') {
         initializeIds.push(message.id);
         if (host.answersInitialize === false) return;
@@ -129,5 +131,5 @@ export const openCardPage = (host: CardPageHost) => {
       .find((node) => node.className.startsWith('status'))
       .map((node) => node.textContent)
       .join(' ');
-  return { root, posted, calls, initializeIds, deliver, deliverFrom, button, statusText };
+  return { root, posted, messages, calls, initializeIds, deliver, deliverFrom, button, statusText };
 };

@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { APP_CARD_HTML } from '../src/approval-card-app.js';
 import { appCardMeta, type CardOutcome } from '../src/approval-card.js';
+import { matching } from '../../../tests/matchers.js';
 import { openCardPage, toolResultNotice, type CardPageHost } from './card-page.js';
 import { compileFailures } from './compile-fail.js';
 
@@ -316,6 +317,47 @@ describe('approval card page', () => {
     page.deliver(toolResultNotice(cardResult()));
 
     expect(page.button('approve').disabled).toBe(false);
+  });
+
+  it('sends an app only the messages that MCP Apps hosts accept', () => {
+    const page = openCard();
+    page.button('approve').click();
+    const sizeChanged = {
+      jsonrpc: '2.0',
+      method: 'ui/notifications/size-changed',
+      params: { width: 320, height: 480 },
+    };
+
+    expect(page.messages).toEqual([
+      {
+        jsonrpc: '2.0',
+        id: matching.any(String),
+        method: 'ui/initialize',
+        params: {
+          protocolVersion: '2026-01-26',
+          appCapabilities: {},
+          appInfo: { name: 'stendar-approval-card', version: '1.0.0' },
+        },
+      },
+      { jsonrpc: '2.0', method: 'ui/notifications/initialized', params: {} },
+      sizeChanged,
+      sizeChanged,
+      {
+        jsonrpc: '2.0',
+        id: matching.any(String),
+        method: 'tools/call',
+        params: {
+          name: 'stendar_approval_card_answer',
+          arguments: {
+            card: `token-for-${ACTION_ID}`,
+            actionId: ACTION_ID,
+            planDigest: 'a'.repeat(64),
+            materialDigest: 'b'.repeat(64),
+            decision: 'approve',
+          },
+        },
+      },
+    ]);
   });
 
   it('ends its script only where the page ends it', () => {
