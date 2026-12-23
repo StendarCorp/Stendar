@@ -218,10 +218,42 @@ describe('stendar owner confirmations confirm', () => {
       'whether the change was made is unknown',
     ],
     [
+      'ran the change but its reply failed the output check',
+      {
+        kind: 'not-applied',
+        confirmation: listed.confirmations[0],
+        invocation: { kind: 'rejected', code: 'OUTPUT_INVALID' },
+      },
+      6,
+      'whether the change was made is unknown',
+    ],
+    [
+      'ran the change but its reply was too large',
+      {
+        kind: 'not-applied',
+        confirmation: listed.confirmations[0],
+        invocation: { kind: 'refused', code: 'OUTPUT_TOO_LARGE' },
+      },
+      6,
+      'whether the change was made is unknown',
+    ],
+    [
       'closed the ask because what it was judged on changed',
       { kind: 'rejected', reason: 'state-changed' },
       2,
       'what the ask was judged on has changed since it was made',
+    ],
+    [
+      'could not run the change, so the ask still waits',
+      { kind: 'rejected', reason: 'not-answered' },
+      2,
+      'Nothing changed and the ask still waits',
+    ],
+    [
+      "could not run the change because a stored record it reads can't be read",
+      { kind: 'rejected', reason: 'stored-record-unreadable' },
+      2,
+      "a stored record the change has to read can't be read",
     ],
   ] as const)(
     'tells the owner when the answer %s, and exits with the code for that outcome',
@@ -275,7 +307,7 @@ const stateChangingOwnerConfirmationCommands = [
     argv: ['confirm', '--confirmation', confirmationId],
     write: 'identity.owner.confirmation.confirm',
     next: told(
-      `It may have confirmed ask ${confirmationId} and run the change it asked for. An ask is confirmed at most once. Check with: stendar owner confirmations show --confirmation ${confirmationId}. If its state is pending, it was not confirmed and still waits for your answer. If it is confirmed, check the state the change touches, such as stendar emergency list for an emergency resume or stendar credential list for card approvals. If it is declined, expired or withdrawn, nothing changed.`,
+      `It may have confirmed ask ${confirmationId} and run the change it asked for. An ask is confirmed at most once. Check with: stendar owner confirmations show --confirmation ${confirmationId}. If its state is pending, it was not confirmed and still waits for your answer. If it is confirmed, check the state the change touches, such as stendar emergency list for an emergency resume or stendar credential list for card approvals. If it is declined, expired, withdrawn or outdated, nothing changed.`,
     ),
     answers: { 'identity.owner.confirmations.list': listed },
     typed: 'yes\r',

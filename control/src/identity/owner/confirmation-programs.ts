@@ -18,7 +18,7 @@ type AppendAudit = (context: TransactionContext, record: AuditRecordInput) => vo
 
 export const OWNER_CONFIRMATION_LIST_MAXIMUM = 100;
 
-const OWNER_CONFIRMATION_REFUSALS = [
+export const OWNER_CONFIRMATION_REFUSALS = [
   'unknown-confirmation',
   'not-pending',
   'expired',
@@ -136,6 +136,10 @@ const pendingAnswerable = (
       recordedAt: input.now.recordedAt,
       ...(outcome === undefined ? {} : { outcome }),
     });
+  if (confirmation.state === 'outdated' && confirmation.judgedFactJson === null) {
+    settle('outdated');
+    return { kind: 'refused', reason: 'state-changed' };
+  }
   if (confirmation.state !== 'pending') return { kind: 'refused', reason: 'not-pending' };
   const standing = standingOf(context, { access: input.access, confirmation, now: input.now });
   if (standing === 'expired') {

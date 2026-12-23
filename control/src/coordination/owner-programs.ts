@@ -1,6 +1,10 @@
 import type { OperationGrantEvidence } from '../contracts/operation-contract.js';
-import { OwnerAnswerRefused, OwnerConfirmationNeeded } from '../contracts/operation-contract.js';
-import { canonicalJsonStringify } from '../contracts/canonical-json.js';
+import {
+  OwnerAnswerRefused,
+  OwnerConfirmationNeeded,
+  StoredRecordUnreadable,
+} from '../contracts/operation-contract.js';
+import { canonicalJsonSha256, canonicalJsonStringify } from '../contracts/canonical-json.js';
 import {
   confirmGrantInTransaction,
   recordOwnerDecidedThroughAssociation,
@@ -118,6 +122,7 @@ const readJudged =
 
 interface AskingJudge {
   readonly kind: 'owner-confirms-each-time' | 'written-fact';
+  readonly unreadable: (thrown: unknown) => boolean;
   readonly judgedFact: (context: TransactionContext, now: FinancialNow) => string;
   readonly begin: (
     context: TransactionContext,
@@ -133,6 +138,7 @@ export const ownerConfirmsEachTime = <T>(fact: FactSource<T>): AskingJudge => {
   const read = readJudged(fact);
   return {
     kind: 'owner-confirms-each-time',
+    unreadable: fact.unreadable,
     judgedFact: (context, now) => canonicalJsonStringify(read(context, now)),
     begin: () => () => true,
   };
@@ -144,6 +150,7 @@ export const judgedByWrittenFact = <T>(
   const read = readJudged(fact);
   return {
     kind: 'written-fact',
+    unreadable: fact.unreadable,
     judgedFact: (context, now) => canonicalJsonStringify(read(context, now)),
     begin: (context, now) => {
       const before = read(context, now);
@@ -230,6 +237,25 @@ const answerRefused = (
 const isAnswerRefused = (result: unknown): result is AnswerRefusedMark =>
   typeof result === 'object' && result !== null && answerRefusedMark in result;
 
+const NEWEST_STOPS_SHOWN = 5;
+
+const boundedStops = (stopIds: readonly string[]) => ({
+  count: stopIds.length,
+  digest: canonicalJsonSha256(stopIds),
+  newest: stopIds.slice(-NEWEST_STOPS_SHOWN),
+});
+
+const writeReading = <A>(write: () => A, judge: DecisionJudge | null): A => {
+  try {
+    return write();
+  } catch (thrown) {
+    if (judge !== null && judge.kind !== 'owner-session-only' && judge.unreadable(thrown)) {
+      throw new StoredRecordUnreadable(thrown);
+    }
+    throw thrown;
+  }
+};
+
 const makeOwnerWrite = ({ resource, access, clock }: FinancialCoordinationDependencies) => {
   const appendAudit = financialAuditAppender({ resource, access });
   return <A>(
@@ -309,11 +335,11 @@ const makeOwnerWrite = ({ resource, access, clock }: FinancialCoordinationDepend
                   (asking.kind === 'owner-confirms-each-time' ||
                     grant?.throughAssociation?.listedAs === 'always');
                 const judgedFactJson = asking === null ? null : asking.judgedFact(context, now);
+                const widens = asking === null ? null : asking.begin(context, now);
+                const result = writeReading(write, judge);
                 if (askedEachTime && judgedFactJson !== null) {
                   throw new OwnerConfirmationNeeded({ reason: 'always', judgedFactJson });
                 }
-                const widens = asking === null ? null : asking.begin(context, now);
-                const result = write();
                 if (widens?.(context) === true && judgedFactJson !== null) {
                   throw new OwnerConfirmationNeeded({ reason: 'widens', judgedFactJson });
                 }
@@ -756,7 +782,8 @@ export const makeFinancialAuthorityPrograms = (dependencies: FinancialCoordinati
         grant: input.grant,
         judge: ownerConfirmsEachTime({
           unreadable: (thrown) => thrown instanceof EmergencyStoredFactError,
-          read: (context) => stopsInForceForScope(context, { access, scope: input.scope }),
+          read: (context) =>
+            boundedStops(stopsInForceForScope(context, { access, scope: input.scope })),
         }),
         write: (context, { recordedAt, appendAudit }) =>
           resumeScope(context, {

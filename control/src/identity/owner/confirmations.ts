@@ -132,7 +132,7 @@ export interface OwnerConfirmation {
   readonly operationId: string;
   readonly inputJson: string;
   readonly inputDigest: string;
-  readonly judgedFactJson: string;
+  readonly judgedFactJson: string | null;
   readonly createdAt: string;
   readonly expiresAt: string;
   readonly state: OwnerConfirmationState;
@@ -157,8 +157,13 @@ const confirmationOf = (row: Readonly<Record<string, unknown>>): OwnerConfirmati
   if (row.ended_because !== null && row.ended_because !== OUTDATED_BECAUSE) {
     throw new TypeError('invalid owner confirmation ending');
   }
+  const judgedFactJson =
+    row.judged_fact_json === null ? null : text(row.judged_fact_json, 'judged fact');
   const state =
-    stored === 'withdrawn' && row.ended_because === OUTDATED_BECAUSE ? 'outdated' : stored;
+    (stored === 'withdrawn' && row.ended_because === OUTDATED_BECAUSE) ||
+    (stored === 'pending' && judgedFactJson === null)
+      ? 'outdated'
+      : stored;
   return {
     id: text(row.id, 'id'),
     ownerId: text(row.owner_id, 'owner'),
@@ -169,7 +174,7 @@ const confirmationOf = (row: Readonly<Record<string, unknown>>): OwnerConfirmati
     operationId: text(row.operation_id, 'operation'),
     inputJson: text(row.input_json, 'input'),
     inputDigest: text(row.input_digest, 'input digest'),
-    judgedFactJson: text(row.judged_fact_json, 'judged fact'),
+    judgedFactJson,
     createdAt: text(row.created_at, 'creation time'),
     expiresAt: text(row.expires_at, 'expiry'),
     state,
@@ -202,6 +207,7 @@ const askColumns = columns
 
 const standingAskSql = [
   "ask.state = 'pending'",
+  'ask.judged_fact_json IS NOT NULL',
   openAtSql('ask.expires_at'),
   'link.revoked_at IS NULL',
   "link.access = 'unrestricted'",

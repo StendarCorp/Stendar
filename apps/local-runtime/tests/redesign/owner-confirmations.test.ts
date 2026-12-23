@@ -491,6 +491,88 @@ describe('an ask to resume while the stops change', () => {
     expect(answered).toMatchObject({ kind: 'rejected', reason: 'state-changed' });
     await daemon.stop();
   }, 180_000);
+
+  it('asks the owner to resume a scope that holds hundreds of stops, judged on their count, a digest of the whole list and the newest few, and lifts them all once confirmed', async () => {
+    const layout = temporaryLayout();
+    const daemon = await startInProcessDaemon({ layout });
+    const owner = await authenticateHuman(daemon, 'global');
+    const agent = await issueAgent(daemon, owner, 'linked-credential', [
+      'emergency:request-resume',
+    ]);
+    await linkUnrestricted(daemon, owner, agent);
+    await stopEverything(daemon, owner);
+    const copies = 499;
+    const database = new Database(path.join(layout.stateDirectory, 'product.sqlite'), {
+      fileMustExist: true,
+    });
+    try {
+      const columns = (
+        database
+          .prepare("SELECT name FROM pragma_table_info('stendar_authority_emergency_restrictions')")
+          .all() as { readonly name: string }[]
+      ).map(({ name }) => name);
+      const first = database
+        .prepare(
+          "SELECT * FROM stendar_authority_emergency_restrictions WHERE event = 'stop' ORDER BY sequence DESC LIMIT 1",
+        )
+        .get() as Record<string, unknown>;
+      const insert = database.prepare(
+        `INSERT INTO stendar_authority_emergency_restrictions (${columns.join(', ')}) VALUES (${columns.map(() => '?').join(', ')})`,
+      );
+      for (let index = 1; index <= copies; index += 1) {
+        insert.run(
+          ...columns.map((column) => {
+            if (column === 'id') return `emr_${index.toString(16).padStart(32, '0')}`;
+            if (column === 'sequence') return Number(first.sequence) + index;
+            if (column === 'idempotency_key' || column === 'caller_request_id') {
+              return `copied-stop-${String(index)}`;
+            }
+            return first[column];
+          }),
+        );
+      }
+    } finally {
+      database.close();
+    }
+    const stopIds = readRows(
+      layout,
+      "SELECT id FROM stendar_authority_emergency_restrictions WHERE event = 'stop' ORDER BY sequence",
+    ).map((row) => String(row.id));
+    expect(stopIds).toHaveLength(copies + 1);
+
+    const confirmationId = waitingConfirmation(await askToResume(daemon, agent, 'many-stops'));
+    const judged = readRows(
+      layout,
+      'SELECT judged_fact_json FROM stendar_identity_owner_confirmations WHERE id = ?',
+      confirmationId,
+    )[0]?.judged_fact_json;
+    expect(JSON.parse(String(judged))).toEqual({
+      kind: 'read',
+      value: {
+        count: copies + 1,
+        digest: matching.stringMatching(/^[0-9a-f]{64}$/u),
+        newest: stopIds.slice(-5),
+      },
+    });
+
+    const listed = outputOf(
+      await owned(daemon, owner, 'identity.owner.confirmations.list', { confirmationId }),
+    );
+    const inputDigest = textField(
+      (listed?.confirmations as readonly unknown[] | undefined)?.[0],
+      'inputDigest',
+    );
+    expect(
+      outputOf(
+        await owned(daemon, owner, 'identity.owner.confirmation.confirm', {
+          confirmationId,
+          inputDigest,
+        }),
+      ),
+    ).toMatchObject({ kind: 'confirmed', invocation: { kind: 'succeeded' } });
+    expect(await activeStops(daemon, owner)).toBe(0);
+    await daemon.stop();
+  }, 180_000);
 });
 
 const allOwnerDecisionScopes = [
@@ -1686,4 +1768,218 @@ describe("the owner's answer to every ask, checked against the fact the ask was 
       await setting.daemon.stop();
     }
   }, 600_000);
+});
+
+const damage = (layout: CompositionLayout, sql: string, ...parameters: unknown[]) => {
+  const database = new Database(path.join(layout.stateDirectory, 'product.sqlite'), {
+    fileMustExist: true,
+  });
+  try {
+    database.pragma('ignore_check_constraints = ON');
+    expect(database.prepare(sql).run(...parameters).changes).toBe(1);
+  } finally {
+    database.close();
+  }
+};
+
+const unreadableRecordRejection = {
+  kind: 'invocation-rejected',
+  code: 'OPERATION_UNAVAILABLE',
+  fieldIssues: [
+    matching.objectContaining({
+      code: 'STORED_RECORD_UNREADABLE',
+      message:
+        "a stored record this change has to read can't be read, so nothing changed and no ask was made",
+    }),
+  ],
+};
+
+const damagedRecordCases: readonly {
+  readonly record: string;
+  readonly prepare: (setting: DecisionSetting) => Promise<void>;
+  readonly damage: (setting: DecisionSetting) => void;
+  readonly row: (setting: DecisionSetting) => readonly Record<string, unknown>[];
+  readonly change: (setting: DecisionSetting) => readonly [string, unknown];
+}[] = [
+  {
+    record: 'the card approval cap',
+    prepare: async ({ daemon, owner, layout }) => {
+      await owned(daemon, owner, 'authority.card-approval-cap.set', {
+        cap: { kind: 'bounded', amount: '100' },
+        expectedVersion: capVersion(layout),
+      });
+    },
+    damage: ({ layout }) =>
+      damage(
+        layout,
+        "UPDATE stendar_authority_card_approval_cap SET amount = 'garbage' WHERE singleton = 1",
+      ),
+    row: ({ layout }) =>
+      readRows(layout, 'SELECT * FROM stendar_authority_card_approval_cap WHERE singleton = 1'),
+    change: ({ layout }) => [
+      'authority.card-approval-cap.set',
+      { cap: { kind: 'bounded', amount: '200' }, expectedVersion: capVersion(layout) },
+    ],
+  },
+  {
+    record: 'the installation-wide approval validity',
+    prepare: async ({ daemon, owner, layout }) => {
+      await owned(daemon, owner, 'authority.approval-settings.set', {
+        settingKey: 'global',
+        value: { kind: 'milliseconds', milliseconds: 60_000 },
+        expectedVersion: settingVersion(layout, 'global'),
+      });
+    },
+    damage: ({ layout }) =>
+      damage(
+        layout,
+        "UPDATE stendar_authority_approval_settings SET milliseconds = -5 WHERE setting_key = 'global'",
+      ),
+    row: ({ layout }) =>
+      readRows(
+        layout,
+        "SELECT * FROM stendar_authority_approval_settings WHERE setting_key = 'global'",
+      ),
+    change: ({ layout }) => [
+      'authority.approval-settings.set',
+      {
+        settingKey: 'global',
+        value: { kind: 'no_expiry' },
+        expectedVersion: settingVersion(layout, 'global'),
+      },
+    ],
+  },
+  {
+    record: "another credential's card approvals",
+    prepare: async ({ daemon, owner, layout, other }) => {
+      await owned(daemon, owner, 'authority.agent-card-approvals.set', {
+        credentialId: other.credentialId,
+        approvals: {
+          kind: 'on',
+          cap: { kind: 'bounded', amount: '5' },
+          duration: { kind: 'no_end' },
+        },
+        expectedVersion: cardVersion(layout, other.credentialId),
+      });
+    },
+    damage: ({ layout, other }) =>
+      damage(
+        layout,
+        "UPDATE stendar_authority_agent_card_approvals SET state = 'garbage' WHERE credential_id = ?",
+        other.credentialId,
+      ),
+    row: ({ layout, other }) =>
+      readRows(
+        layout,
+        'SELECT * FROM stendar_authority_agent_card_approvals WHERE credential_id = ?',
+        other.credentialId,
+      ),
+    change: ({ layout, other }) => [
+      'authority.agent-card-approvals.set',
+      {
+        credentialId: other.credentialId,
+        approvals: { kind: 'on', cap: { kind: 'none' }, duration: { kind: 'no_end' } },
+        expectedVersion: cardVersion(layout, other.credentialId),
+      },
+    ],
+  },
+  {
+    record: "another principal's self-stop",
+    prepare: async ({ daemon, owner, layout, other }) => {
+      const principalId = principalOf(layout, other.credentialId);
+      await owned(daemon, owner, 'authority.emergency.self-stop.disable', {
+        principalKind: 'agent',
+        principalId,
+        expectedVersion: selfStopVersion(layout, principalId),
+      });
+    },
+    damage: ({ layout, other }) =>
+      damage(
+        layout,
+        "UPDATE stendar_authority_self_stop_settings SET enabled = 7 WHERE principal_kind = 'agent' AND principal_id = ?",
+        principalOf(layout, other.credentialId),
+      ),
+    row: ({ layout, other }) =>
+      readRows(
+        layout,
+        "SELECT * FROM stendar_authority_self_stop_settings WHERE principal_kind = 'agent' AND principal_id = ?",
+        principalOf(layout, other.credentialId),
+      ),
+    change: ({ layout, other }) => {
+      const principalId = principalOf(layout, other.credentialId);
+      return [
+        'authority.emergency.self-stop.enable',
+        {
+          principalKind: 'agent',
+          principalId,
+          expectedVersion: selfStopVersion(layout, principalId),
+        },
+      ];
+    },
+  },
+];
+
+describe("a damaged stored record, read by the change or only by the owner's judgement", () => {
+  it.each(damagedRecordCases)(
+    'fails with a named cause and makes no ask when the change itself reads $record, for the linked credential and the owner alike',
+    async (testCase) => {
+      const setting = await startDecisionSetting();
+      await testCase.prepare(setting);
+      testCase.damage(setting);
+      const damaged = testCase.row(setting);
+      const [operationId, input] = testCase.change(setting);
+      const asksBefore = confirmationRows(setting.layout);
+
+      expect(
+        await invokeSecret(setting.daemon, setting.linked.credentialSecret, operationId, input),
+      ).toMatchObject(unreadableRecordRejection);
+      expect(confirmationRows(setting.layout)).toEqual(asksBefore);
+      expect(testCase.row(setting)).toEqual(damaged);
+
+      expect(await owned(setting.daemon, setting.owner, operationId, input)).toMatchObject(
+        unreadableRecordRejection,
+      );
+      expect(confirmationRows(setting.layout)).toEqual(asksBefore);
+      expect(testCase.row(setting)).toEqual(damaged);
+      await setting.daemon.stop();
+    },
+    120_000,
+  );
+
+  it("asks the owner when only the judgement reads the damaged record: an effect type's own setting while the installation-wide one is damaged", async () => {
+    const setting = await startDecisionSetting();
+    await damagedRecordCases[1]?.prepare(setting);
+    damagedRecordCases[1]?.damage(setting);
+    const damaged = damagedRecordCases[1]?.row(setting);
+    const asksBefore = confirmationRows(setting.layout);
+
+    expect(
+      await invokeSecret(
+        setting.daemon,
+        setting.linked.credentialSecret,
+        'authority.approval-settings.set',
+        {
+          settingKey: 'effect_type:trade',
+          value: { kind: 'no_expiry' },
+          expectedVersion: settingVersion(setting.layout, 'effect_type:trade'),
+        },
+      ),
+    ).toMatchObject({ kind: 'invocation-rejected', code: 'OWNER_CONFIRMATION_REQUIRED' });
+    expect(confirmationRows(setting.layout)).toEqual([
+      ...asksBefore,
+      {
+        id: matching.any(String),
+        operation_id: 'authority.approval-settings.set',
+        state: 'pending',
+      },
+    ]);
+    expect(damagedRecordCases[1]?.row(setting)).toEqual(damaged);
+    expect(
+      readRows(
+        setting.layout,
+        "SELECT * FROM stendar_authority_approval_settings WHERE setting_key = 'effect_type:trade'",
+      ),
+    ).toEqual([]);
+    await setting.daemon.stop();
+  }, 120_000);
 });

@@ -12,6 +12,7 @@ import {
   ownerConfirmationConfirmContract,
   ownerConfirmationDeclineContract,
   ownerConfirmationsListContract,
+  confirmedChangeOutcome,
   type OwnerConfirmationView,
 } from '@stendar/control/identity/owner/operations';
 import { Effect } from 'effect';
@@ -313,7 +314,7 @@ export const registerOwnerAssociationsCommands = (
   const confirmations = owner
     .command('confirmations')
     .description(
-      'Answer what a linked credential asked you to confirm: lifting an emergency stop, or raising its own authority',
+      'Answer what a linked credential asked you to confirm: a change that would give a credential more authority, or one whose effect cannot be judged, such as lifting an emergency stop',
     );
   bind(
     confirmations
@@ -343,7 +344,7 @@ export const registerOwnerAssociationsCommands = (
     confirmations
       .command('show')
       .description(
-        'Show one ask from a linked credential and its state: pending, confirmed, declined, expired or withdrawn',
+        'Show one ask from a linked credential and its state: pending, confirmed, declined, expired, withdrawn, or outdated when what it was judged on has changed',
       )
       .requiredOption('--confirmation <id>')
       .option('--secret-fd <fd>'),
@@ -528,10 +529,30 @@ const valueRows = (value: unknown): readonly TermsText[] => {
       );
 };
 
-const factRows = (judgedFactJson: string): readonly TermsText[] => {
+const factRows = (judgedFactJson: string | null): readonly TermsText[] => {
+  if (judgedFactJson === null) {
+    return [
+      literal(
+        '  No state was recorded for this ask, so it cannot run. The linked credential has to ask again.',
+      ),
+    ];
+  }
   const judged = record(JSON.parse(judgedFactJson));
   if (judged?.kind === 'read') return valueRows(judged.value);
   return [literal("  The current value couldn't be read.")];
+};
+
+const confirmRejectionText = (reason: string): string | undefined => {
+  switch (reason) {
+    case 'state-changed':
+      return 'Nothing changed: what the ask was judged on has changed since it was made, so the ask ended. The linked credential has to ask again.\n';
+    case 'stored-record-unreadable':
+      return "Nothing changed and the ask still waits: a stored record the change has to read can't be read. Changing that setting again yourself fails the same way.\n";
+    case 'not-answered':
+      return 'Nothing changed and the ask still waits for your answer: the change could not run this time.\n';
+    default:
+      return undefined;
+  }
 };
 
 const askRows = (ask: OwnerConfirmationView): readonly TermsText[] => [
@@ -615,7 +636,7 @@ const confirmWaitingAsk = (
     if (!parsed.success) return contractExitCode(ownerConfirmationConfirmContract, answered);
     const result = parsed.data;
     if (result.kind === 'not-applied') {
-      if (result.invocation.kind === 'failed') {
+      if (confirmedChangeOutcome(result.invocation) === 'unknown') {
         runtime.afterOutput(
           'The ask closed, but whether the change was made is unknown. Check its current state before asking again.\n',
         );
@@ -626,10 +647,9 @@ const confirmWaitingAsk = (
       );
       return integrationExitCodes.rejection;
     }
-    if (result.kind === 'rejected' && result.reason === 'state-changed') {
-      runtime.afterOutput(
-        'Nothing changed: what the ask was judged on has changed since it was made, so the ask ended. The linked credential has to ask again.\n',
-      );
+    if (result.kind === 'rejected') {
+      const explained = confirmRejectionText(result.reason);
+      if (explained !== undefined) runtime.afterOutput(explained);
     }
     return contractExitCode(ownerConfirmationConfirmContract, answered);
   });

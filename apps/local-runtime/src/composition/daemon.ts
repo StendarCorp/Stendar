@@ -152,6 +152,7 @@ import {
 } from '@stendar/control/identity/owner/link-inventory';
 import {
   createOwnerAssociationOperations,
+  rejectedInvocationReason,
   type OwnerConfirmedInvocation,
 } from '@stendar/control/identity/owner/operations';
 import { makeOwnerCredentialAssociations } from '@stendar/control/coordination/owner-credential-associations';
@@ -1994,7 +1995,12 @@ export const productionDaemon = (
         ),
       );
       if (dispatched.kind === 'invocation-rejected') {
-        return { kind: 'rejected', code: dispatched.code };
+        const reason = rejectedInvocationReason(dispatched.code, dispatched.fieldIssues[0]?.code);
+        return {
+          kind: 'rejected',
+          code: dispatched.code,
+          ...(reason === undefined ? {} : { reason }),
+        };
       }
       if (dispatched.kind !== 'normalized-result') return { kind: 'failed' };
       const outcome = dispatcher.invocationOutcome(request.operationId, dispatched.output);

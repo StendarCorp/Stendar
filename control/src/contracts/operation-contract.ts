@@ -331,7 +331,7 @@ export class OwnerConfirmationNeeded extends Error {
   constructor(input: { readonly reason: 'always' | 'widens'; readonly judgedFactJson: string }) {
     super(
       input.reason === 'widens'
-        ? 'the change widens what a linked credential may do, so the owner confirms it'
+        ? "the change would give a credential more authority, or what it changes can't be judged, so the owner confirms it"
         : 'the owner confirms this decision each time',
     );
     this.name = 'OwnerConfirmationNeeded';
@@ -349,6 +349,23 @@ export class OwnerAnswerRefused extends Error {
   }
 }
 
+export const refusalIssueCode = (reason: string): string =>
+  reason.toUpperCase().replaceAll('-', '_');
+
+export const STORED_RECORD_UNREADABLE_ISSUE = 'STORED_RECORD_UNREADABLE';
+
+export const OUTPUT_REJECTION_CODES = ['OUTPUT_INVALID', 'OUTPUT_TOO_LARGE'] as const;
+
+export class StoredRecordUnreadable extends Error {
+  constructor(cause: unknown) {
+    super(
+      "a stored record this change has to read can't be read, so nothing changed and no ask was made",
+      { cause },
+    );
+    this.name = 'StoredRecordUnreadable';
+  }
+}
+
 const inCauses = <T>(thrown: unknown, found: (value: unknown) => value is T): T | undefined => {
   const seen = new Set<unknown>();
   let current = thrown;
@@ -362,6 +379,12 @@ const inCauses = <T>(thrown: unknown, found: (value: unknown) => value is T): T 
 
 export const ownerAnswerRefused = (thrown: unknown): OwnerAnswerRefused | undefined =>
   inCauses(thrown, (value): value is OwnerAnswerRefused => value instanceof OwnerAnswerRefused);
+
+export const storedRecordUnreadable = (thrown: unknown): StoredRecordUnreadable | undefined =>
+  inCauses(
+    thrown,
+    (value): value is StoredRecordUnreadable => value instanceof StoredRecordUnreadable,
+  );
 
 export const ownerConfirmationNeeded = (thrown: unknown): OwnerConfirmationNeeded | undefined =>
   inCauses(

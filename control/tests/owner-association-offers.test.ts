@@ -1074,6 +1074,113 @@ describe('owner association offers', () => {
     expect(seen).toEqual(newestFirst.map((ask) => ask.id));
   });
 
+  const waitingAsk = {
+    id: `oco_${'c'.repeat(32)}`,
+    ownerId: String(enrolledHuman),
+    associationId: `cra_${'a'.repeat(32)}`,
+    credentialId: 'cred-agent',
+    credentialRevocationVersion: 1,
+    agentId: 'principal-cred-agent',
+    operationId: 'authority.card-approval-cap.set',
+    inputJson: '{"cap":{"amount":"200","kind":"bounded"},"expectedVersion":1}',
+    inputDigest: 'd'.repeat(64),
+    judgedFactJson: '{"kind":"read","value":{"kind":"set"}}',
+    createdAt: iso(financialStart),
+    expiresAt: iso(financialStart + 10 * minute),
+    state: 'pending' as const,
+    resolvedAt: null,
+  };
+
+  it.each([
+    [
+      'ran the change',
+      { kind: 'succeeded', resultKind: 'set' },
+      { kind: 'confirmed', state: 'confirmed' },
+    ],
+    [
+      'refused the change',
+      { kind: 'refused', code: 'version_conflict' },
+      { kind: 'not-applied', state: 'confirmed' },
+    ],
+    [
+      'ran the change but its output was too large to return',
+      { kind: 'refused', code: 'OUTPUT_TOO_LARGE' },
+      { kind: 'not-applied', state: 'pending' },
+    ],
+    [
+      'ran the change but its output failed the contract',
+      { kind: 'rejected', code: 'OUTPUT_INVALID' },
+      { kind: 'not-applied', state: 'pending' },
+    ],
+    ['failed with no answer', { kind: 'failed' }, { kind: 'not-applied', state: 'pending' }],
+    [
+      'refused the answer because the judged state moved',
+      { kind: 'rejected', code: 'OWNER_CONFIRMATION_REQUIRED', reason: 'state-changed' },
+      { kind: 'rejected', reason: 'state-changed' },
+    ],
+    [
+      "refused before the change because a stored record it reads can't be read",
+      { kind: 'rejected', code: 'OPERATION_UNAVAILABLE', reason: 'stored-record-unreadable' },
+      { kind: 'rejected', reason: 'stored-record-unreadable' },
+    ],
+    [
+      'refused before the change for another reason',
+      { kind: 'rejected', code: 'INPUT_INVALID' },
+      { kind: 'rejected', reason: 'not-answered' },
+    ],
+  ] as const)(
+    "answers the owner from the confirmed change's own outcome when it %s, without reading the ask again",
+    async (_case, invocation, expected) => {
+      const unused = () => Promise.reject(new Error('not used'));
+      const operations = createOwnerAssociationOperations({
+        create: unused,
+        list: unused,
+        restrict: unused,
+        revoke: unused,
+        previewOffer: unused,
+        createOffer: unused,
+        readOffer: unused,
+        listOffers: unused,
+        withdrawOffer: unused,
+        inspectOffer: unused,
+        acceptOffer: unused,
+        listConfirmations: () => Promise.resolve({ kind: 'clock-uncertain' as const }),
+        settleConfirmation: () =>
+          Promise.resolve({ kind: 'answerable' as const, confirmation: waitingAsk }),
+        invokeAsOwner: () => Promise.resolve(invocation),
+        now: () => financialStart,
+      });
+      const confirming = operations.find(
+        (entry) => entry.contract.operationId === 'identity.owner.confirmation.confirm',
+      );
+      if (confirming === undefined) throw new Error('expected the confirm operation');
+      const handler = confirming.handler as (
+        input: unknown,
+        context: unknown,
+        grant: unknown,
+      ) => Promise<Record<string, unknown>>;
+      const answered = await handler(
+        { confirmationId: waitingAsk.id, inputDigest: waitingAsk.inputDigest },
+        ownerSession(),
+        grantFor('identity.owner.confirmation.confirm'),
+      );
+
+      expect(confirming.contract.output.safeParse(answered).success).toBe(true);
+      if (expected.kind === 'rejected') {
+        expect(answered).toEqual(expected);
+        return;
+      }
+      expect(answered).toEqual({
+        kind: expected.kind,
+        confirmation: matching.objectContaining({
+          confirmationId: waitingAsk.id,
+          state: expected.state,
+        }),
+        invocation,
+      });
+    },
+  );
+
   it('serves the offer and its acceptance only to agent credentials, and never to a human session', async () => {
     const unused = () => Promise.reject(new Error('not used'));
     const operations = createOwnerAssociationOperations({

@@ -6,6 +6,7 @@ import {
   ownerAnswerRefused,
   ownerConfirmationNeeded,
   parseDecimal,
+  storedRecordUnreadable,
   type OperationGrantEvidence,
 } from '@stendar/control/contracts';
 import {
@@ -26,6 +27,7 @@ import { ASSOCIATION_OFFER_PERSISTENCE_DEFINITIONS } from '@stendar/control/iden
 import {
   OWNER_CONFIRMATION_JUDGED_FACT_DEFINITIONS,
   OWNER_CONFIRMATION_PERSISTENCE_DEFINITIONS,
+  listStandingOwnerConfirmations,
   readOwnerConfirmation,
   requestOwnerConfirmation,
 } from '@stendar/control/identity/owner/confirmations';
@@ -115,6 +117,9 @@ const withAnswers = (
     readonly programs: ReturnType<typeof makeFinancialAuthorityPrograms>;
     readonly associationId: string;
   }) => Promise<void>,
+  before?: {
+    readonly judgedFacts: (harness: FinancialHarness, associationId: string) => Promise<void>;
+  },
 ) =>
   withFinancialDatabase(async (harness) => {
     const columns = await harness.query(
@@ -129,7 +134,6 @@ const withAnswers = (
         ...CREDENTIAL_ASSOCIATION_PERSISTENCE_DEFINITIONS,
         ...ASSOCIATION_OFFER_PERSISTENCE_DEFINITIONS,
         ...OWNER_CONFIRMATION_PERSISTENCE_DEFINITIONS,
-        ...OWNER_CONFIRMATION_JUDGED_FACT_DEFINITIONS,
       ]) {
         harness.access.execute(context, definition.createStatement);
       }
@@ -188,6 +192,12 @@ const withAnswers = (
         "UPDATE stendar_identity_owner_association_offers SET state = 'accepted', resolved_at = ?, association_id = ? WHERE id = ?",
         [iso(financialStart), association.id, `cao_${association.id.slice(4)}`],
       );
+    });
+    await before?.judgedFacts(harness, association.id);
+    await harness.write((context) => {
+      for (const definition of OWNER_CONFIRMATION_JUDGED_FACT_DEFINITIONS) {
+        harness.access.execute(context, definition.createStatement);
+      }
     });
     const failing: Failing = { match: null, remaining: 0 };
     const programs = makeFinancialAuthorityPrograms({
@@ -271,6 +281,29 @@ const askFor = (
       now: { milliseconds: financialStart, recordedAt: iso(financialStart) },
     }),
   );
+
+const recordAskWithoutJudgedState = (
+  harness: FinancialHarness,
+  associationId: string,
+  confirmationId: string,
+  input: unknown,
+) =>
+  harness.write((context) => {
+    harness.access.execute(
+      context,
+      "INSERT INTO stendar_identity_owner_confirmations (id, owner_id, association_id, credential_id, credential_revocation_version, agent_id, operation_id, input_json, input_digest, created_at, expires_at, state, resolved_at) VALUES (?, ?, ?, 'cred-asking', 1, 'principal-cred-asking', ?, ?, ?, ?, ?, 'pending', NULL)",
+      [
+        confirmationId,
+        String(enrolledHuman),
+        associationId,
+        operationId,
+        canonicalJsonStringify(input),
+        canonicalJsonSha256(input),
+        iso(financialStart - minute),
+        iso(financialStart + 9 * minute),
+      ],
+    );
+  });
 
 const askState = async (harness: FinancialHarness, confirmationId: string) =>
   harness.write(
@@ -364,6 +397,70 @@ describe("the owner's answer to an ask, checked and settled in the write that ma
     });
   });
 
+  it('reads an ask recorded before asks kept the state they were judged on as outdated: no list shows it, it never runs, and an answer closes it as outdated', async () => {
+    const input = capInput({ kind: 'bounded', amount: '200' }, 1);
+    const earlier = `oco_${'1'.repeat(32)}`;
+    await withAnswers(
+      async ({ harness, programs }) => {
+        await startAt100(programs);
+        expect(
+          await harness.write((context) =>
+            readOwnerConfirmation(context, { access: harness.access, confirmationId: earlier }),
+          ),
+        ).toMatchObject({ state: 'outdated', judgedFactJson: null });
+        expect(
+          await harness.write((context) =>
+            listStandingOwnerConfirmations(context, {
+              access: harness.access,
+              ownerId: String(enrolledHuman),
+              nowMilliseconds: financialStart,
+              after: null,
+              limit: 10,
+            }),
+          ),
+        ).toEqual([]);
+
+        const answering = grantFor(owner, input, { answering: { confirmationId: earlier } });
+        const refused = await setCap(programs, answering, input);
+        expect(refused._tag === 'Left' ? ownerAnswerRefused(refused.left)?.reason : null).toBe(
+          'state-changed',
+        );
+        expect(await storedCap(harness)).toEqual([
+          { cap_kind: 'bounded', amount: '100', version: 1 },
+        ]);
+        expect(
+          await harness.query(
+            'SELECT state, ended_because FROM stendar_identity_owner_confirmations WHERE id = ?',
+            [earlier],
+          ),
+        ).toEqual([{ state: 'withdrawn', ended_because: 'state-changed' }]);
+      },
+      {
+        judgedFacts: async (harness, associationId) => {
+          await recordAskWithoutJudgedState(harness, associationId, earlier, input);
+        },
+      },
+    );
+  });
+
+  it('closes an ask recorded before asks kept their judged state when the same request is asked again, and makes a new ask', async () => {
+    const input = capInput({ kind: 'bounded', amount: '200' }, 1);
+    const earlier = `oco_${'2'.repeat(32)}`;
+    await withAnswers(
+      async ({ harness, associationId }) => {
+        const again = await askFor(harness, associationId, input, judgedAt100);
+        expect(again).toMatchObject({ state: 'pending', judgedFactJson: judgedAt100 });
+        expect(again.id).not.toBe(earlier);
+        expect(await askState(harness, earlier)).toBe('outdated');
+      },
+      {
+        judgedFacts: async (harness, associationId) => {
+          await recordAskWithoutJudgedState(harness, associationId, earlier, input);
+        },
+      },
+    );
+  });
+
   it('lets only one of two answers given at the same moment make the change', async () => {
     await withAnswers(async ({ harness, programs, associationId }) => {
       await startAt100(programs);
@@ -385,8 +482,8 @@ describe("the owner's answer to an ask, checked and settled in the write that ma
     });
   });
 
-  it("asks the owner when the fact can't be read, and closes that ask as changed once the fact can be read again", async () => {
-    await withAnswers(async ({ harness, associationId }) => {
+  it("fails with a named cause and makes no ask when the restart hold that clearing reads can't be read, for the owner too, and asks once it can be read again", async () => {
+    await withAnswers(async ({ harness }) => {
       const hold = makeRestartHoldPrograms({
         resource: harness.resource,
         access: harness.access,
@@ -404,7 +501,7 @@ describe("the owner's answer to an ask, checked and settled in the write that ma
         Effect.runPromiseExit(
           hold.set({ humanId: String(enrolledHuman), expectedVersion: 1, held: false, grant }),
         );
-      const asLinked = await clearAs({
+      const asLinked: OperationGrantEvidence = {
         principal: linked,
         operationId: clearOperationId,
         inputDigest: canonicalJsonSha256(input),
@@ -413,29 +510,38 @@ describe("the owner's answer to an ask, checked and settled in the write that ma
           ownerConfirms: false,
           listedAs: 'always',
         },
-      });
-      const needed = Exit.isFailure(asLinked)
-        ? ownerConfirmationNeeded(Cause.squash(asLinked.cause))
-        : undefined;
-      expect(needed?.judgedFactJson).toBe(canonicalJsonStringify({ kind: 'unreadable' }));
-      const ask = await askFor(
-        harness,
-        associationId,
-        input,
-        needed?.judgedFactJson ?? '',
-        clearOperationId,
-      );
-      await harness.execute('UPDATE stendar_actions_restart_hold SET held = 1 WHERE singleton = 1');
-      const answered = await clearAs({
+      };
+      const asOwner: OperationGrantEvidence = {
         principal: owner,
         operationId: clearOperationId,
         inputDigest: canonicalJsonSha256(input),
-        answering: { confirmationId: ask.id },
-      });
+      };
+      for (const grant of [asLinked, asOwner]) {
+        const cleared = await clearAs(grant);
+        const thrown = Exit.isFailure(cleared) ? Cause.squash(cleared.cause) : undefined;
+        expect(storedRecordUnreadable(thrown)?.message).toBe(
+          "a stored record this change has to read can't be read, so nothing changed and no ask was made",
+        );
+        expect(ownerConfirmationNeeded(thrown)).toBeUndefined();
+      }
       expect(
-        Exit.isFailure(answered) ? ownerAnswerRefused(Cause.squash(answered.cause))?.reason : null,
-      ).toBe('state-changed');
-      expect(await askState(harness, ask.id)).toBe('outdated');
+        await harness.query('SELECT count(*) AS asks FROM stendar_identity_owner_confirmations'),
+      ).toEqual([{ asks: 0 }]);
+      expect(
+        await harness.query(
+          'SELECT held, version FROM stendar_actions_restart_hold WHERE singleton = 1',
+        ),
+      ).toEqual([{ held: 7, version: 1 }]);
+
+      await harness.execute('UPDATE stendar_actions_restart_hold SET held = 1 WHERE singleton = 1');
+      const repaired = await clearAs(asLinked);
+      const asked = ownerConfirmationNeeded(
+        Exit.isFailure(repaired) ? Cause.squash(repaired.cause) : undefined,
+      );
+      expect(JSON.parse(asked?.judgedFactJson ?? 'null')).toMatchObject({
+        kind: 'read',
+        value: { held: true },
+      });
       expect(
         await harness.query(
           'SELECT held, version FROM stendar_actions_restart_hold WHERE singleton = 1',

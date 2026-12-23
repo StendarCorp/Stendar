@@ -134,6 +134,7 @@ export const PRODUCED_ERROR_NAMES = [
   'StorageOpenError',
   'StorageSettingError',
   'StorageTransactionError',
+  'StoredRecordUnreadable',
   'SyntaxError',
   'SystemEndpointUntrusted',
   'TelegramConfigurationInvalid',

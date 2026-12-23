@@ -12,10 +12,13 @@ import {
   DISPATCHER_INVOCATION_REJECTION_CODES,
   defineOperation,
   grantsReversedBy,
+  OUTPUT_REJECTION_CODES,
   OWNER_CONFIRMATION_REJECTION_CODE,
   OperationScopeSchema,
   outcomesByKind,
+  refusalIssueCode,
   reversedBy,
+  STORED_RECORD_UNREADABLE_ISSUE,
   type KindOutcomes,
   type OperationContract,
   type OperationGrantEvidence,
@@ -40,13 +43,13 @@ import type {
 import { CREDENTIAL_ASSOCIATION_SCOPES_MAXIMUM } from './credential-associations.js';
 import {
   OWNER_CONFIRMATION_LIST_MAXIMUM,
+  OWNER_CONFIRMATION_REFUSALS,
   type OwnerConfirmationRefusal,
 } from './confirmation-programs.js';
 import {
   OWNER_CONFIRMATION_STATES,
   type OwnerConfirmation,
   type OwnerConfirmationPosition,
-  type OwnerConfirmationState,
 } from './confirmations.js';
 
 export const OWNER_ASSOCIATION_CREATE_OPERATION = 'identity.owner.association.create';
@@ -133,7 +136,7 @@ export const OwnerConfirmationViewSchema = z
     operationId: OperationIdSchema,
     inputJson: z.string().min(2).max(16_384),
     inputDigest: digestSchema,
-    judgedFactJson: z.string().min(1).max(16_384),
+    judgedFactJson: z.string().min(1).max(16_384).nullable(),
     credentialId: z.string().min(1).max(256),
     agentId: z.string().min(1).max(256),
     associationId: associationIdSchema,
@@ -166,9 +169,45 @@ const OwnerConfirmedInvocationSchema = z.discriminatedUnion('kind', [
     .object({ kind: z.literal('succeeded'), resultKind: z.string().min(1).max(64).nullable() })
     .strict(),
   z.object({ kind: z.literal('refused'), code: z.string().min(1).max(64) }).strict(),
-  z.object({ kind: z.literal('rejected'), code: z.string().min(1).max(64) }).strict(),
+  z
+    .object({
+      kind: z.literal('rejected'),
+      code: z.string().min(1).max(64),
+      reason: z.enum([...OWNER_CONFIRMATION_REFUSALS, 'stored-record-unreadable']).optional(),
+    })
+    .strict(),
   z.object({ kind: z.literal('failed') }).strict(),
 ]);
+
+export const rejectedInvocationReason = (
+  code: string,
+  issueCode: string | undefined,
+): OwnerConfirmationRefusal | 'stored-record-unreadable' | undefined => {
+  if (code === OWNER_CONFIRMATION_REJECTION_CODE) {
+    return OWNER_CONFIRMATION_REFUSALS.find((reason) => refusalIssueCode(reason) === issueCode);
+  }
+  return issueCode === STORED_RECORD_UNREADABLE_ISSUE ? 'stored-record-unreadable' : undefined;
+};
+
+export const confirmedChangeOutcome = (
+  invocation: OwnerConfirmedInvocation,
+): 'made' | 'refused' | 'unknown' | 'answer-refused' | 'not-run' => {
+  switch (invocation.kind) {
+    case 'succeeded':
+      return 'made';
+    case 'failed':
+      return 'unknown';
+    case 'refused':
+      return (OUTPUT_REJECTION_CODES as readonly string[]).includes(invocation.code)
+        ? 'unknown'
+        : 'refused';
+    case 'rejected':
+      if (invocation.code === OWNER_CONFIRMATION_REJECTION_CODE) return 'answer-refused';
+      return (OUTPUT_REJECTION_CODES as readonly string[]).includes(invocation.code)
+        ? 'unknown'
+        : 'not-run';
+  }
+};
 
 export type OwnerConfirmedInvocation = z.infer<typeof OwnerConfirmedInvocationSchema>;
 
@@ -507,7 +546,7 @@ export const ownerConfirmationsListContract = contractFor({
 export const ownerConfirmationConfirmContract = contractFor({
   operationId: OWNER_CONFIRMATION_CONFIRM_OPERATION,
   description:
-    "Confirm a linked credential's waiting ask, which then runs exactly as recorded as the owner's own decision, in the same step that closes the ask. If the state the ask was judged on has changed, nothing runs, the ask ends and the credential asks again. not-applied means the ask closed but the change itself was refused or its outcome is unknown",
+    "Confirm a linked credential's waiting ask, which then runs exactly as recorded as the owner's own decision, in the same step that closes the ask. If the state the ask was judged on has changed, nothing runs, the ask ends and the credential asks again. not-applied means the ask closed but the change itself was refused, or that whether it ran is unknown, in which case confirmation shows the ask as it stood before the answer. rejected with not-answered means nothing ran and the ask is as it was",
   input: z
     .object({ confirmationId: z.string().regex(/^oco_[0-9a-f]{32}$/u), inputDigest: digestSchema })
     .strict(),
@@ -693,24 +732,6 @@ const rejectedFor = (result: Refused | ClockUncertain) =>
     kind: 'rejected',
     reason: result.kind === 'clock-uncertain' ? 'clock-uncertain' : result.reason,
   }) as const;
-
-const unansweredReason = (state: OwnerConfirmationState | undefined): string => {
-  switch (state) {
-    case 'outdated':
-      return 'state-changed';
-    case 'expired':
-      return 'expired';
-    case 'withdrawn':
-      return 'link-ended';
-    case 'confirmed':
-    case 'declined':
-      return 'not-pending';
-    case 'pending':
-      return 'not-answered';
-    case undefined:
-      return 'unknown-confirmation';
-  }
-};
 
 const memberSession = (context: unknown) => {
   const parsed = VerifiedPrincipalContextSchema.safeParse(context);
@@ -980,24 +1001,33 @@ export const createOwnerAssociationOperations = (dependencies: OwnerAssociationD
           input: parseCanonicalJson(checked.confirmation.inputJson),
           answering: { confirmationId: checked.confirmation.id },
         });
-        const answered = await dependencies.listConfirmations({
-          grant: evidence,
-          after: null,
-          confirmationId: checked.confirmation.id,
-        });
-        const confirmation = answered.kind === 'listed' ? answered.confirmations[0] : undefined;
-        const answeredHere = !(
-          invocation.kind === 'rejected' && invocation.code === OWNER_CONFIRMATION_REJECTION_CODE
-        );
-        if (answeredHere && confirmation?.state === 'confirmed') {
+        const outcome = confirmedChangeOutcome(invocation);
+        if (outcome === 'answer-refused') {
           return {
-            kind:
-              invocation.kind === 'succeeded' ? ('confirmed' as const) : ('not-applied' as const),
-            confirmation: ownerConfirmationView(confirmation),
-            invocation,
-          };
+            kind: 'rejected',
+            reason:
+              invocation.kind === 'rejected'
+                ? (invocation.reason ?? 'not-answered')
+                : 'not-answered',
+          } as const;
         }
-        return { kind: 'rejected', reason: unansweredReason(confirmation?.state) } as const;
+        if (outcome === 'not-run') {
+          return {
+            kind: 'rejected',
+            reason:
+              invocation.kind === 'rejected' && invocation.reason === 'stored-record-unreadable'
+                ? invocation.reason
+                : 'not-answered',
+          } as const;
+        }
+        const asked = ownerConfirmationView(checked.confirmation);
+        const confirmation: OwnerConfirmationView =
+          outcome === 'unknown' ? asked : { ...asked, state: 'confirmed' };
+        return {
+          kind: outcome === 'made' ? ('confirmed' as const) : ('not-applied' as const),
+          confirmation,
+          invocation,
+        };
       },
     }),
     defineOperation({

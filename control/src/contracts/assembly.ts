@@ -56,6 +56,9 @@ import {
   invocationOutcome,
   ownerAnswerRefused,
   ownerConfirmationNeeded,
+  refusalIssueCode,
+  STORED_RECORD_UNREADABLE_ISSUE,
+  storedRecordUnreadable,
   type OwnerConfirmationNeeded,
   recoversByIdempotencyKey,
   type InvocationOutcome,
@@ -951,6 +954,7 @@ const withQueryRequestFields = (result: InvocationDispatchResult): InvocationDis
 const reject = (input: {
   readonly trace: TraceCorrelation;
   readonly code: string;
+  readonly issueCode?: string;
   readonly path: readonly (string | number)[];
   readonly message: string;
   readonly currentContract?: OperationReference;
@@ -966,7 +970,7 @@ const reject = (input: {
         revision: 'field-issue.v1',
         kind: 'field-issue',
         path: [...input.path],
-        code: input.code,
+        code: input.issueCode ?? input.code,
         message: input.message,
       },
     ],
@@ -1456,8 +1460,19 @@ export const makeOperationDispatcher = (input: {
         return reject({
           trace: request.trace,
           code: OWNER_CONFIRMATION_REJECTION_CODE,
+          issueCode: refusalIssueCode(refusedAnswer.reason),
           path: ['operation'],
           message: refusedAnswer.message,
+        });
+      }
+      const unreadableRecord = storedRecordUnreadable(thrown);
+      if (unreadableRecord !== undefined) {
+        return reject({
+          trace: request.trace,
+          code: 'OPERATION_UNAVAILABLE',
+          issueCode: STORED_RECORD_UNREADABLE_ISSUE,
+          path: ['operation'],
+          message: unreadableRecord.message,
         });
       }
       if (grant !== undefined) {

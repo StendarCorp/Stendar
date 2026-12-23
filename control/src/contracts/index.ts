@@ -46,6 +46,7 @@ export {
 export {
   OwnerAnswerRefused,
   OwnerConfirmationNeeded,
+  StoredRecordUnreadable,
   DISPATCHER_INVOCATION_REJECTION_CODES,
   DisclosureProfileSchema,
   OperationAccessSchema,
@@ -69,6 +70,9 @@ export {
   outcomesByKind,
   ownerAnswerRefused,
   ownerConfirmationNeeded,
+  refusalIssueCode,
+  STORED_RECORD_UNREADABLE_ISSUE,
+  storedRecordUnreadable,
   recoversByIdempotencyKey,
   reversedBy,
   requireGrantEvidence,
