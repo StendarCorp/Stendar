@@ -44,6 +44,9 @@ const holderOf = (path: string, platform: NodeJS.Platform, as: '' | 'sudo ' = ''
 const realDirectoryAt = (path: string): string =>
   `Put the real directory at ${posixWord(dirname(path))}, with no link in its place`;
 
+const steadyLock =
+  'Find the program that removes or replaces that file, or that ends stendar commands, and stop it';
+
 const unreadableLockStep = (
   { path, fault }: Extract<LockInTheWay, { readonly kind: 'lock-unreadable' }>,
   platform: NodeJS.Platform,
@@ -59,6 +62,8 @@ const unreadableLockStep = (
       return `Check with ${holderOf(path, platform, 'sudo ')}. ${endOrRemove}`;
     case 'unanswered':
       return retryAtDirectory(path);
+    case 'lost':
+      return steadyLock;
     case 'not-asked':
       return completeProgramFiles;
     case 'unusable':
@@ -89,6 +94,8 @@ const serviceLockStep = (lock: LockInTheWay): string => {
       return realDirectoryAt(lock.path);
     case 'not-a-file':
       return removeForeignLock(lock.path);
+    case 'lost':
+      return steadyLock;
     case 'not-asked':
       return completeProgramFiles;
     case 'unanswered':

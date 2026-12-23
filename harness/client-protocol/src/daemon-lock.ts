@@ -26,17 +26,18 @@ export type LockFault =
   | 'not-a-directory'
   | 'wrong-account'
   | 'unusable'
+  | 'lost'
   | 'not-asked'
   | 'unanswered';
 
-export type LockInTheWay =
-  | { readonly kind: 'lock-held'; readonly path: string }
-  | {
-      readonly kind: 'lock-unreadable';
-      readonly path: string;
-      readonly detail: string;
-      readonly fault: LockFault;
-    };
+export interface UnreadableLock {
+  readonly kind: 'lock-unreadable';
+  readonly path: string;
+  readonly detail: string;
+  readonly fault: LockFault;
+}
+
+export type LockInTheWay = { readonly kind: 'lock-held'; readonly path: string } | UnreadableLock;
 
 export type DaemonLockLook = { readonly kind: 'free' } | LockInTheWay;
 
@@ -70,10 +71,7 @@ export const belongsWithItsDirectory = (path: string): boolean =>
 const foreignFault = (path: string, { fault }: ForeignStateFile): LockFault =>
   fault === 'other-account' && belongsWithItsDirectory(path) ? 'wrong-account' : fault;
 
-const unreadableBy = (
-  path: string,
-  cause: unknown,
-): Extract<LockInTheWay, { readonly kind: 'lock-unreadable' }> => ({
+const unreadableBy = (path: string, cause: unknown): UnreadableLock => ({
   kind: 'lock-unreadable',
   path,
   detail: detailOf(cause),
@@ -101,10 +99,20 @@ const directoryPresent = (directory: string): boolean =>
 
 const fileAt = (path: string): BigIntStats | undefined => unlessAbsent(() => ownStateFileAt(path));
 
-export const lockFileOf = (stateDirectory: string): string | undefined => {
+export interface LockPlace {
+  readonly directory: string;
+  readonly lockFile: string;
+}
+
+export const lockPlaceOf = (stateDirectory: string): LockPlace | undefined => {
   try {
     const file = fileAt(daemonLockPath(stateDirectory));
-    return file === undefined ? undefined : fileIdentityText(file);
+    return file === undefined
+      ? undefined
+      : {
+          directory: fileIdentityText(statSync(stateDirectory, { bigint: true })),
+          lockFile: fileIdentityText(file),
+        };
   } catch {
     return undefined;
   }
@@ -119,7 +127,7 @@ const onUnreplacedFile = <Found>(input: {
   readonly path: string;
   readonly open: () => OpenedAtPath<Found>;
   readonly discard?: (found: Found) => void;
-}): Found | Extract<LockInTheWay, { readonly kind: 'lock-unreadable' }> => {
+}): Found | UnreadableLock => {
   const { path, open, discard } = input;
   for (let attempt = 0; attempt < openAttempts; attempt += 1) {
     const { file, found } = open();
@@ -135,7 +143,7 @@ const onUnreplacedFile = <Found>(input: {
     kind: 'lock-unreadable',
     path,
     detail: 'it was replaced each time Stendar opened it',
-    fault: 'unusable',
+    fault: 'lost',
   };
 };
 
@@ -269,11 +277,23 @@ export class HeldDaemonLock implements DaemonLockHold {
 
 export class DaemonLockLost extends Error {
   override readonly name = 'DaemonLockLost';
+  readonly found: UnreadableLock;
 
   constructor(path: string, detail: string) {
     super(`Stendar no longer holds the daemon lock ${path}, because ${detail}.`);
+    this.found = { kind: 'lock-unreadable', path, detail, fault: 'lost' };
   }
 }
+
+export const lostLock = (lock: DaemonLockHold): UnreadableLock | undefined => {
+  try {
+    lock.requireHeld();
+    return undefined;
+  } catch (cause) {
+    if (cause instanceof DaemonLockLost) return cause.found;
+    throw cause;
+  }
+};
 
 export const replacedDetail = 'its file was removed or replaced';
 

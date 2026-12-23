@@ -2695,6 +2695,21 @@ describe('a system service command that loses the daemon lock while it works', (
   );
 
   it.each(lossRows)(
+    'daemon stop says that a daemon may still run when %s while systemd is asked, and works when it runs again',
+    async (_loss, how) => {
+      const system = installedSystem();
+      const noting = notingItsHelpers(system);
+      system.before = onLook(2, () => how.lose(system, noting.latest()));
+
+      const failed = await run(['daemon', 'stop'], { system: noting.system });
+
+      expect(failed).toMatchObject({ code: 3, result: { code: 'run_state_unknown' } });
+      expect(failed.stderr).toContain(`${lockFileOf(system)} (${how.reason})`);
+      expect((await run(['daemon', 'stop'], { system })).code).toBe(0);
+    },
+  );
+
+  it.each(lossRows)(
     'daemon start does not ask systemd to start the service when %s',
     async (_loss, how) => {
       const system = installedSystem();
@@ -2734,6 +2749,7 @@ describe('a system service command that loses the daemon lock while it works', (
         detail: `Stendar no longer holds the daemon lock ${lockFileOf(system)}, because ${how.reason}.`,
         relocked: true,
       });
+      expect(failed.stderr).not.toContain('passphrase may be wrong');
       expect(system.credentialsAtStart).toEqual([undefined]);
       expect(existsSync(credentialPath(system))).toBe(false);
     },

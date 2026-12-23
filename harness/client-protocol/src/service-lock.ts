@@ -35,7 +35,7 @@ interface Asked {
   readonly late: boolean;
 }
 
-type ServiceLockFault = Exclude<LockFault, 'wrong-account'>;
+type ServiceLockFault = Exclude<LockFault, 'wrong-account' | 'lost'>;
 
 const entryAt = (path: string): BigIntStats | undefined =>
   unlessAbsent(() => lstatSync(path, { bigint: true }));

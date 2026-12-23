@@ -24,6 +24,7 @@ export interface StateDirectoryOccupancy {
   readonly databasePath: string;
   readonly lost: Effect.Effect<never, OccupancyLost>;
   readonly isHeld: () => boolean;
+  readonly directory: fs.BigIntStats;
   readonly file: () => fs.BigIntStats;
   readonly retaken: Effect.Effect<void>;
   readonly [heldLock]: true;
@@ -137,6 +138,7 @@ export const acquireSqliteStateDirectoryOccupancy = (
       databasePath: held.databasePath,
       lost: Deferred.await(lost),
       isHeld: () => held.occupancy.isAtPath(),
+      directory: held.directory,
       file: () => held.occupancy.file,
       retaken: Effect.asVoid(Queue.take(retakes)),
       [heldLock]: true as const,

@@ -10,12 +10,14 @@ import {
   type InstallationInTheWay,
 } from './daemon-answers.js';
 import {
-  lockFileOf,
+  lockPlaceOf,
+  lostLock,
   takeDaemonLock,
   type DaemonLockAttempt,
   type DaemonLockHold,
   type DaemonLockLook,
   type LockInTheWay,
+  type UnreadableLock,
 } from './daemon-lock.js';
 import {
   confirmedDaemonProcess,
@@ -160,12 +162,11 @@ export class NoDaemon {
     place: DaemonPlace,
     lock: DaemonLockHold,
     look: () => Promise<InTheWay | undefined>,
-  ): Promise<DaemonPresence<InTheWay>> {
+  ): Promise<DaemonPresence<InTheWay | UnreadableLock>> {
     let absent = false;
     try {
-      const inTheWay = await look();
+      const inTheWay = (await look()) ?? lostLock(lock);
       if (inTheWay !== undefined) return inTheWay;
-      lock.requireHeld();
       absent = true;
       return { kind: 'absent', held: new NoDaemon(place, lock) };
     } finally {
@@ -190,7 +191,7 @@ export class NoDaemon {
       }
       if (attempt.kind === 'lock-unreadable') return attempt;
       const run = confirmedDaemonProcess({
-        lockFile: lockFileOf(stateDirectory),
+        place: lockPlaceOf(stateDirectory),
         stored: readDaemonRunRecord(stateDirectory),
         host,
       });
@@ -235,8 +236,9 @@ export class NoDaemon {
     await this.#lock.release();
   }
 
-  vouch<T extends object>(value: T): T & NothingRuns {
-    this.requireHeld();
+  vouch<T extends object>(value: T): (T & NothingRuns) | UnreadableLock {
+    const lost = lostLock(this.#lock);
+    if (lost !== undefined) return lost;
     if (!this.#covers(value)) throw new TypeError('nothing vouches for this value');
     return value;
   }

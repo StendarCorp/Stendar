@@ -13,7 +13,7 @@ interface RecordedRun {
   readonly startTimeTicks: string;
   readonly startedAt: string;
   readonly end: DaemonRunEnd;
-  readonly lockFile?: string;
+  readonly place?: { readonly directory: string; readonly lockFile: string };
 }
 
 const writePrivateJson = (directory: string, name: string, value: unknown): string => {
@@ -25,10 +25,15 @@ const writePrivateJson = (directory: string, name: string, value: unknown): stri
   return text;
 };
 
-const lockFileIn = (stateDirectory: string): string => {
-  const file = lstatSync(join(stateDirectory, 'occupancy.sqlite'), { throwIfNoEntry: false });
-  return file === undefined ? '1:1' : `${String(file.dev)}:${String(file.ino)}`;
+const identityOf = (entry: string): string => {
+  const facts = lstatSync(entry, { throwIfNoEntry: false });
+  return facts === undefined ? '1:1' : `${String(facts.dev)}:${String(facts.ino)}`;
 };
+
+const placeIn = (stateDirectory: string) => ({
+  directory: identityOf(stateDirectory),
+  lockFile: identityOf(join(stateDirectory, 'occupancy.sqlite')),
+});
 
 export const writeRunRecord = (
   stateDirectory: string,
@@ -37,9 +42,7 @@ export const writeRunRecord = (
   writePrivateJson(
     stateDirectory,
     'daemon-process.json',
-    record.version === 'daemon-process.v2'
-      ? { lockFile: lockFileIn(stateDirectory), ...record }
-      : record,
+    record.version === 'daemon-process.v2' ? { place: placeIn(stateDirectory), ...record } : record,
   );
 
 export const lockHelper: HelperLaunch = () => ({

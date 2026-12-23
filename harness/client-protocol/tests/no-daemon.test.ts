@@ -61,8 +61,8 @@ const temporaryDirectory = (): string => {
 const lockFile = (installation: UserInstallation): string =>
   path.join(installation.stateDirectory, 'occupancy.sqlite');
 
-const lockFileText = (installation: UserInstallation): string => {
-  const { dev, ino } = statSync(lockFile(installation));
+const identityOf = (entry: string): string => {
+  const { dev, ino } = statSync(entry);
   return `${String(dev)}:${String(ino)}`;
 };
 
@@ -113,7 +113,10 @@ const recordOf = (child: ChildProcess, installation: UserInstallation) => ({
   startTimeTicks: child.pid === undefined ? '0' : readProcessStartTime(child.pid),
   startedAt: '2026-10-26T12:00:00.000Z',
   end: { kind: 'started' },
-  lockFile: lockFileText(installation),
+  place: {
+    directory: identityOf(installation.stateDirectory),
+    lockFile: identityOf(lockFile(installation)),
+  },
 });
 
 const writeRecord = (installation: UserInstallation, record: unknown): void => {
@@ -132,7 +135,7 @@ const recordedRun = {
   startTimeTicks: '100',
   startedAt: '2026-10-26T12:00:00.000Z',
   end: { kind: 'started' },
-  lockFile: '1:1',
+  place: { directory: '1:1', lockFile: '1:1' },
 } as const;
 
 describe('work that needs an installation without a daemon', () => {
@@ -164,14 +167,22 @@ describe('work that needs an installation without a daemon', () => {
     const installation = installationIn(temporaryDirectory(), 'one');
     const work = vi.fn();
 
-    await expect(
-      whileHeld(installation, work, {
+    expect(
+      await whileHeld(installation, work, {
         observeListener: async () => {
           replaceLock(installation);
           return { kind: 'absent' };
         },
       }),
-    ).rejects.toThrow('no longer holds the daemon lock');
+    ).toEqual({
+      kind: 'occupied',
+      occupied: {
+        kind: 'lock-unreadable',
+        path: lockFile(installation),
+        detail: 'its file was removed or replaced',
+        fault: 'lost',
+      },
+    });
     expect(work).not.toHaveBeenCalled();
   });
 
@@ -341,10 +352,11 @@ describe('the daemon that an installation names', () => {
     const otherDaemon = await otherProcess(locking, lockFile(other));
     const named = recordOf(daemon, installation);
     for (const record of [
-      { ...named, version: 'daemon-process.v1', lockFile: undefined },
+      { ...named, version: 'daemon-process.v1', place: undefined },
       { ...named, startTimeTicks: '1' },
       { ...named, boot: { kind: 'known', id: '3aefaee4-d987-42b5-9c93-5f2f9627b829' } },
       recordOf(otherDaemon, other),
+      { ...named, place: { ...named.place, directory: identityOf(other.stateDirectory) } },
     ]) {
       writeRecord(installation, record);
       expect(await whileHeld(installation, () => undefined, question)).toEqual({

@@ -624,7 +624,7 @@ describe('starting the daemon', () => {
     },
   );
 
-  it('removes the marker that a killed locked daemon left before it spawns an unlocked one', async () => {
+  it('leaves the lock marker to the daemon that it spawns, because another daemon may hold the lock by then', async () => {
     const installed = enrolled();
     writeFileSync(installed.lockMarker, '', { mode: 0o600 });
     const { spawnDaemon } = standInDaemon();
@@ -635,7 +635,7 @@ describe('starting the daemon', () => {
       return spawnDaemon(input);
     });
 
-    expect(markerAtSpawn).toEqual([false]);
+    expect(markerAtSpawn).toEqual([true]);
   });
 
   it('reports a refused unlock passphrase without spawning or recording a daemon', async () => {

@@ -279,10 +279,11 @@ describe('installation connector', () => {
 });
 
 const recordedPid = 4_194_304;
-const recordedLockFile = '2049:131';
+const recordedPlace = { directory: '2049:130', lockFile: '2049:131' };
 const heldBy = (stateDirectory: string, held = true) => ({
   stateDirectory,
   isHeld: () => held,
+  directory: { dev: 2049n, ino: 130n },
   file: () => ({ dev: 2049n, ino: 131n }),
 });
 const startedAt = new Date('2026-10-26T12:00:00.000Z');
@@ -300,7 +301,7 @@ const recordedRun = (
   } as const;
   return version === 'daemon-process.v1'
     ? { version, ...run }
-    : { version, ...run, lockFile: recordedLockFile };
+    : { version, ...run, place: recordedPlace };
 };
 
 const unlaunchedRun = (reason: RecordedStartFailureReason): UnlaunchedDaemonRunRecord => ({
@@ -348,7 +349,7 @@ describe('daemon run record reader', () => {
         startTimeTicks: stat.slice(stat.lastIndexOf(')') + 2).split(' ')[19],
         startedAt: '2026-10-26T12:00:00.000Z',
         end: { kind: 'started' },
-        lockFile: recordedLockFile,
+        place: recordedPlace,
       },
     });
   });
@@ -418,15 +419,18 @@ describe('daemon run record reader', () => {
       contents: JSON.stringify({ ...recordedRun({ kind: 'started' }), path: '/home/ada' }),
     },
     {
-      name: 'no lock file in the version that a daemon writes',
+      name: 'no place in the version that a daemon writes',
       contents: JSON.stringify({
         ...recordedRun({ kind: 'started' }, 'daemon-process.v1'),
         version: 'daemon-process.v2',
       }),
     },
     {
-      name: 'a lock file that is not a device and a file number',
-      contents: JSON.stringify({ ...recordedRun({ kind: 'started' }), lockFile: '/home/ada' }),
+      name: 'a place that is not two device and file numbers',
+      contents: JSON.stringify({
+        ...recordedRun({ kind: 'started' }),
+        place: { ...recordedPlace, lockFile: '/home/ada' },
+      }),
     },
     {
       name: 'an unknown end kind',
@@ -691,7 +695,7 @@ describe('daemon run state', () => {
           reportDaemonRun({
             record,
             lock: freeLock,
-            lockFile: recordedLockFile,
+            place: recordedPlace,
             socketPath: '/state/runtime.sock',
             endpoint: { kind: 'responding' },
             host: restartedHost,
@@ -730,7 +734,7 @@ describe('daemon run state', () => {
         reportDaemonRun({
           record,
           lock: freeLock,
-          lockFile: recordedLockFile,
+          place: recordedPlace,
           socketPath: '/state/runtime.sock',
           endpoint: { kind: 'absent' },
           host: sameBoot,
@@ -743,7 +747,7 @@ describe('daemon run state', () => {
         reportDaemonRun({
           record,
           lock: freeLock,
-          lockFile: recordedLockFile,
+          place: recordedPlace,
           socketPath: '/state/runtime.sock',
           endpoint: { kind: 'absent' },
           host: laterBoot,
@@ -764,13 +768,13 @@ describe('daemon run state', () => {
       readonly lock: typeof freeLock | typeof heldLock;
       readonly marker: boolean;
       readonly version?: LaunchedDaemonRunRecord['version'];
-      readonly lockFile?: string;
+      readonly place?: typeof recordedPlace;
     }) =>
       publicRunState(
         reportDaemonRun({
           record: { kind: 'present', record: recordedRun({ kind: 'started' }, input.version) },
           lock: input.lock,
-          lockFile: input.lockFile ?? recordedLockFile,
+          place: input.place ?? recordedPlace,
           socketPath: '/state/runtime.sock',
           endpoint: { kind: 'absent' },
           host: input.host,
@@ -785,9 +789,12 @@ describe('daemon run state', () => {
     expect(
       stateOf({ host: runs, lock: heldLock, marker: true, version: 'daemon-process.v1' }),
     ).toBe('unknown');
-    expect(stateOf({ host: runs, lock: heldLock, marker: true, lockFile: '2049:132' })).toBe(
-      'unknown',
-    );
+    for (const place of [
+      { ...recordedPlace, lockFile: '2049:132' },
+      { ...recordedPlace, directory: '2049:132' },
+    ]) {
+      expect(stateOf({ host: runs, lock: heldLock, marker: true, place })).toBe('unknown');
+    }
   });
 
   it('never takes a held lock as a locked daemon when the run record names no process, whatever an old marker says', () => {
@@ -796,7 +803,7 @@ describe('daemon run state', () => {
         reportDaemonRun({
           record,
           lock: heldLock,
-          lockFile: recordedLockFile,
+          place: recordedPlace,
           socketPath: '/state/runtime.sock',
           endpoint: { kind: 'absent' },
           host: { bootIdentity: () => ({ kind: 'unknown' }), processStartTime: () => undefined },
@@ -860,7 +867,7 @@ describe('daemon run state', () => {
             kind: reportDaemonRun({
               record,
               lock,
-              lockFile: recordedLockFile,
+              place: recordedPlace,
               socketPath: '/state/runtime.sock',
               endpoint,
               host: {

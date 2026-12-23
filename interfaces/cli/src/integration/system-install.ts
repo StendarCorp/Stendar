@@ -572,12 +572,19 @@ const unitInTheWay = (unit: UnitRun): UnitInTheWay | undefined => {
   }
 };
 
-const holdService = (host: SystemHost): HoldDaemon<OccupiedService> =>
+const holdService = (
+  host: SystemHost,
+  whenEnded?: (state: EndedState) => void,
+): HoldDaemon<OccupiedService> =>
   Effect.map(
     NoDaemon.onService<UnitInTheWay>({
       place: placeOf(host.paths),
       helper: host.lockHelper,
-      unit: async () => unitInTheWay(await systemUnitRun(host)) ?? { kind: 'no' },
+      unit: async () => {
+        const unit = await systemUnitRun(host);
+        if (unit.kind === 'does-not-run') whenEnded?.(unit.service);
+        return unitInTheWay(unit) ?? { kind: 'no' };
+      },
     }),
     (presence) =>
       presence.kind === 'lock-held' || presence.kind === 'lock-unreadable'
@@ -1382,9 +1389,10 @@ export const unlockSystemDaemon = async (runtime: IntegrationRuntime): Promise<v
     ...(relockDetail === undefined ? {} : { relockDetail }),
   });
   const log = daemonLogPath(host.paths.stateDirectory);
+  const suspicion = unlocked.kind === 'start-failed' ? 'The unlock passphrase may be wrong. ' : '';
   runtime.stderr.write(
     relockDetail === undefined
-      ? `Stendar did not unlock (${detail}), and it is locked again. The unlock passphrase may be wrong. Read the reason with sudo tail ${log}, then run sudo stendar daemon unlock again.\n`
+      ? `Stendar did not unlock (${detail}), and it is locked again. ${suspicion}Read the reason with sudo tail ${log}, then run sudo stendar daemon unlock again.\n`
       : `Stendar did not unlock (${detail}), and the service did not come back locked either (${relockDetail}). ${await lockHolderAdvice(host)}Read the reason with sudo tail ${log} and systemctl status ${SYSTEM_INSTALLATION.unitName}, then run sudo stendar daemon start.\n`,
   );
 };
@@ -1401,14 +1409,23 @@ export const runSystemDaemonStop = async (runtime: IntegrationRuntime): Promise<
     );
     return;
   }
-  const stopped = await whileNoDaemonRuns(holdService(host), (held) =>
-    held.vouch({ kind: 'system-stopped' as const }),
+  let state: EndedState = 'inactive';
+  const answered = await whileNoDaemonRuns(
+    holdService(host, (ended) => {
+      state = ended;
+    }),
+    (held) => held.vouch({ kind: 'system-stopped' as const, state }),
   );
-  if (stopped.kind === 'occupied') {
-    const { found, step } = explainOccupied(stopped.occupied, 'linux');
+  const stopped = answered.kind === 'done' ? answered.value : answered.occupied;
+  if (stopped.kind !== 'system-stopped') {
+    const occupied =
+      stopped.kind === 'lock-unreadable'
+        ? { kind: 'service-lock' as const, lock: stopped }
+        : stopped;
+    const { found, step } = explainOccupied(occupied, 'linux');
     const again = 'run sudo stendar daemon stop again';
     const next =
-      stopped.occupied.kind === 'service-lock'
+      occupied.kind === 'service-lock'
         ? step
         : `Read the reason with systemctl status ${SYSTEM_INSTALLATION.unitName}, or restart this computer`;
     const message = `Stendar asked systemd to stop the service, but a daemon may still run: ${found}. ${next}, then ${again}.`;
@@ -1417,10 +1434,7 @@ export const runSystemDaemonStop = async (runtime: IntegrationRuntime): Promise<
     });
     return;
   }
-  reportResult(runtime, integrationExitCodes.success, {
-    ...stopped.value,
-    state: await systemServiceState(host),
-  });
+  reportResult(runtime, integrationExitCodes.success, stopped);
 };
 
 type UnlockPlan =

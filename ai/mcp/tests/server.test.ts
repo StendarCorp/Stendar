@@ -292,7 +292,7 @@ const hostFacts = (overrides: Partial<NonNullable<MCPServerConfig['host']>> = {}
 const runRecordText = (input: {
   readonly boot?: string;
   readonly end: unknown;
-  readonly lockFile?: string;
+  readonly place?: { readonly directory: string; readonly lockFile: string };
 }): string =>
   `${JSON.stringify({
     version: 'daemon-process.v2',
@@ -301,7 +301,7 @@ const runRecordText = (input: {
     startTimeTicks: RECORDED_START_TICKS,
     startedAt: '2026-10-26T12:00:00.000Z',
     end: input.end,
-    lockFile: input.lockFile ?? '1:1',
+    place: input.place ?? { directory: '1:1', lockFile: '1:1' },
   })}\n`;
 
 const writeRunRecordText = (stateDirectory: string, text: string) => {
@@ -313,15 +313,15 @@ const writeRunRecord = (
   stateDirectory: string,
   input: { readonly boot?: string; readonly end: unknown },
 ) => {
-  const lock = lstatSync(join(stateDirectory, 'occupancy.sqlite'), { throwIfNoEntry: false });
-  writeRunRecordText(
-    stateDirectory,
-    runRecordText(
-      lock === undefined
-        ? input
-        : { ...input, lockFile: `${String(lock.dev)}:${String(lock.ino)}` },
-    ),
-  );
+  const identityOf = (entry: string): string => {
+    const facts = lstatSync(entry, { throwIfNoEntry: false });
+    return facts === undefined ? '1:1' : `${String(facts.dev)}:${String(facts.ino)}`;
+  };
+  const place = {
+    directory: identityOf(stateDirectory),
+    lockFile: identityOf(join(stateDirectory, 'occupancy.sqlite')),
+  };
+  writeRunRecordText(stateDirectory, runRecordText({ ...input, place }));
 };
 
 const holdDaemonLock = (stateDirectory: string): void => {

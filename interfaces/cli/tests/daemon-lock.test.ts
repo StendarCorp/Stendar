@@ -21,6 +21,7 @@ import { Readable, Writable } from 'node:stream';
 import { writeEnrollmentClient } from '@stendar/client-protocol/installation';
 import {
   processRunning,
+  signalProcess,
   stopChild,
   stopProcess,
   type RecordedProcess,
@@ -547,6 +548,71 @@ describe('the lock of a running daemon', { timeout: 120_000 }, () => {
       result: { kind: 'stopped', pid },
     });
     expect(processRunning(otherPid)).toBe(true);
+  });
+
+  it('names nobody in a hard-linked copy of a running installation, although both share one lock file', async () => {
+    const installed = installation();
+    const copy = installation();
+    const pid = await startLocked(installed);
+    rmSync(copy.state, { recursive: true });
+    execFileSync('cp', ['-al', installed.state, copy.state]);
+
+    expect(await run(['daemon', 'stop'], copy)).toMatchObject({
+      code: 3,
+      result: { code: 'daemon_unconfirmed' },
+    });
+    expect(processRunning(pid)).toBe(true);
+    rmSync(copy.state, { recursive: true });
+  });
+
+  it('keeps its marker and stays a locked daemon when a start took the lock while its file was gone', async () => {
+    const installed = installation();
+    const pid = await startLocked(installed);
+    const first = recordedDaemon(installed);
+    signalProcess(first, 'SIGSTOP');
+    rmSync(installed.lockPath);
+
+    const second = await Effect.runPromise(
+      startRecordedDaemon({
+        platform: 'linux',
+        env: installed.env,
+        locked: true,
+        dependencies: {
+          spawnLockedDaemon: (input) =>
+            Effect.gen(function* () {
+              signalProcess(first, 'SIGCONT');
+              yield* Effect.promise(() =>
+                vi.waitFor(() => expect(lockOwner(installed)).toBe(pid), 20_000),
+              );
+              return yield* spawnEnrollmentDaemonAs(undefined)(input);
+            }),
+        },
+      }),
+    );
+
+    expect(second).toEqual({ kind: 'start-failed', reason: 'installation_occupied' });
+    expect((await run(['daemon', 'status'], installed)).result).toMatchObject({
+      runState: 'locked',
+    });
+    expect(await run(['daemon', 'start', '--locked'], installed)).toMatchObject({
+      code: 0,
+      result: { kind: 'already-locked', pid },
+    });
+  });
+
+  it('is recorded as soon as the record can be written, also when that was not so at the start', async () => {
+    const installed = installation();
+    mkdirSync(installed.recordPath);
+
+    const started = await run(['daemon', 'start', '--locked'], installed);
+    rmSync(installed.recordPath, { recursive: true });
+    await vi.waitFor(() => expect(existsSync(installed.recordPath)).toBe(true), 20_000);
+
+    expect(started).toMatchObject({ code: 0, result: { kind: 'locked' } });
+    expect(await run(['daemon', 'stop'], installed)).toMatchObject({
+      code: 0,
+      result: { kind: 'stopped' },
+    });
   });
 
   it('survives every other read of the state directory, because the daemon opens the file once', async () => {

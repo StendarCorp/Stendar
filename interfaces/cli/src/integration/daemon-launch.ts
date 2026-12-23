@@ -1,5 +1,5 @@
 import { spawn, type ChildProcess } from 'node:child_process';
-import { closeSync, existsSync, mkdirSync, openSync, rmSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, openSync } from 'node:fs';
 import { Socket } from 'node:net';
 import { Readable } from 'node:stream';
 import { ClientProtocolError, nothingListensAt } from '@stendar/client-protocol';
@@ -689,6 +689,7 @@ const endsWithProcess = (occupied: OccupiedDaemon): boolean => {
     case 'service-lock':
       return occupied.lock.kind === 'lock-held';
     case 'lock-unreadable':
+      return occupied.fault === 'lost';
     case 'socket-answers':
     case 'socket-unsettled':
       return false;
@@ -707,10 +708,10 @@ const waitForLock = (
         if (presence.kind !== 'absent') return { stopped: undefined, occupied: presence };
         const { held } = presence;
         const history = recordsStop ? keepHistory(() => recordStoppedDaemon(held, pid)) : {};
-        return {
-          occupied: undefined,
-          stopped: held.vouch({ kind: 'stopped' as const, pid, ...history }),
-        };
+        const stopped = held.vouch({ kind: 'stopped' as const, pid, ...history });
+        return stopped.kind === 'stopped'
+          ? { stopped, occupied: undefined }
+          : { stopped: undefined, occupied: stopped };
       }),
     );
     for (;;) {
@@ -1104,7 +1105,6 @@ const launchDaemon = (input: {
       yield* Effect.try({
         try: () => {
           held.requireHeld();
-          rmSync(lockMarkerOf(layout), { force: true });
         },
         catch: (cause) => cause,
       });
@@ -1356,11 +1356,15 @@ const decideAfterFailedRelock = (
 ): Effect.Effect<AfterFailedRelock> =>
   Effect.scoped(
     Effect.gen(function* () {
-      const presence = yield* hold;
-      if (presence.kind === 'absent') {
-        const runState = endedRunState(readDaemonRunRecord(layout.stateDirectory), host);
-        return presence.held.vouch({ runState, nothingRuns: true as const });
-      }
+      const taken = yield* hold;
+      const presence =
+        taken.kind === 'absent'
+          ? taken.held.vouch({
+              runState: endedRunState(readDaemonRunRecord(layout.stateDirectory), host),
+              nothingRuns: true as const,
+            })
+          : taken;
+      if ('nothingRuns' in presence) return presence;
       const unknown = {
         runState: 'unknown' as const,
         runStateDetail: explainOccupied(presence, platform).found,

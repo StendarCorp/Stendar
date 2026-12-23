@@ -66,11 +66,12 @@ import {
   daemonLockPath,
   DaemonLockLost,
   fileIdentityText,
-  lockFileOf,
+  lockPlaceOf,
   lookAtDaemonLock,
   replacedDetail,
   type DaemonLockLook,
   type FileIdentity,
+  type LockPlace,
 } from './daemon-lock.js';
 import { observeListenerAt, type ListenerObservation } from './listener.js';
 import type { NoDaemon } from './no-daemon.js';
@@ -364,7 +365,7 @@ interface DaemonProcessRun {
 
 export interface OwnDaemonRunRecord extends DaemonProcessRun {
   readonly version: 'daemon-process.v2';
-  readonly lockFile: string;
+  readonly place: LockPlace;
 }
 
 export type LaunchedDaemonRunRecord =
@@ -444,7 +445,7 @@ export const daemonRunRecordPath = (stateDirectory: string): string =>
   join(stateDirectory, daemonRunRecordFileName);
 
 const bootIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u;
-const lockFilePattern = /^[0-9]{1,20}:[0-9]{1,20}$/u;
+const fileIdentityPattern = /^[0-9]{1,20}:[0-9]{1,20}$/u;
 const startTimeTicksPattern = /^[0-9]{1,20}$/u;
 const startedAtPattern = /^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z$/u;
 
@@ -487,7 +488,7 @@ const isRecordedStartTime = (value: unknown): value is string =>
   typeof value === 'string' && startedAtPattern.test(value) && !Number.isNaN(Date.parse(value));
 
 const launchedRunKeys = ['version', 'boot', 'pid', 'startTimeTicks', 'startedAt', 'end'];
-const ownRunKeys = [...launchedRunKeys, 'lockFile'];
+const ownRunKeys = [...launchedRunKeys, 'place'];
 const unlaunchedRunKeys = ['version', 'boot', 'startedAt', 'end'];
 
 const parseUnlaunchedRun = (
@@ -531,17 +532,27 @@ const parseProcessRun = (
   };
 };
 
+const isFileIdentity = (value: unknown): value is string =>
+  typeof value === 'string' && fileIdentityPattern.test(value);
+
+const parsePlace = (value: unknown): LockPlace | undefined =>
+  hasExactly(value, ['directory', 'lockFile']) &&
+  isFileIdentity(value.directory) &&
+  isFileIdentity(value.lockFile)
+    ? { directory: value.directory, lockFile: value.lockFile }
+    : undefined;
+
 const daemonRunRecordOf = (parsed: unknown): DaemonRunRecord | undefined => {
   if (hasExactly(parsed, launchedRunKeys) && parsed.version === 'daemon-process.v1') {
     const run = parseProcessRun(parsed);
     return run === undefined ? undefined : { version: 'daemon-process.v1', ...run };
   }
   if (hasExactly(parsed, ownRunKeys) && parsed.version === 'daemon-process.v2') {
-    const { lockFile } = parsed;
+    const place = parsePlace(parsed.place);
     const run = parseProcessRun(parsed);
-    return run === undefined || typeof lockFile !== 'string' || !lockFilePattern.test(lockFile)
+    return run === undefined || place === undefined
       ? undefined
-      : { version: 'daemon-process.v2', ...run, lockFile };
+      : { version: 'daemon-process.v2', ...run, place };
   }
   if (hasExactly(parsed, unlaunchedRunKeys) && parsed.version === 'daemon-process.v1') {
     return parseUnlaunchedRun(parsed);
@@ -799,14 +810,15 @@ const startTimeOf = (host: DaemonRunHost, pid: number): string | undefined => {
 };
 
 export const confirmedDaemonProcess = (input: {
-  readonly lockFile: string | undefined;
+  readonly place: LockPlace | undefined;
   readonly stored: ReadDaemonRunRecord;
   readonly host: DaemonRunHost;
 }): OwnDaemonRunRecord | undefined => {
-  const { lockFile, stored, host } = input;
+  const { place, stored, host } = input;
   if (stored.kind !== 'present' || stored.record.version !== 'daemon-process.v2') return undefined;
   const { record } = stored;
-  return record.lockFile === lockFile &&
+  return record.place.directory === place?.directory &&
+    record.place.lockFile === place.lockFile &&
     !bootChanged(record.boot, currentBootOf(host)) &&
     startTimeOf(host, record.pid) === record.startTimeTicks
     ? record
@@ -838,7 +850,7 @@ export const endedRunState = (
 };
 
 const daemonRunFinding = (input: {
-  readonly lockFile: string | undefined;
+  readonly place: LockPlace | undefined;
   readonly record: ReadDaemonRunRecord;
   readonly lock: DaemonLockLook;
   readonly socketPath: string;
@@ -846,11 +858,11 @@ const daemonRunFinding = (input: {
   readonly host: DaemonRunHost;
   readonly runtimeLocked: () => boolean;
 }): DaemonRunFinding => {
-  const { lockFile, record, endpoint, host } = input;
+  const { place, record, endpoint, host } = input;
   if (endpoint.kind === 'responding') return { kind: 'runs', runState: 'running' };
   if (
     input.lock.kind === 'lock-held' &&
-    confirmedDaemonProcess({ lockFile, stored: record, host }) !== undefined
+    confirmedDaemonProcess({ place, stored: record, host }) !== undefined
   ) {
     if (input.runtimeLocked()) return { kind: 'runs', runState: 'locked' };
     return endpoint.kind === 'unknown'
@@ -896,7 +908,7 @@ export const lookAtDaemon = async (input: {
       ...seen,
       record,
       lock,
-      lockFile: lockFileOf(stateDirectory),
+      place: lockPlaceOf(stateDirectory),
       runtimeLocked,
     });
     const unnamed = report.kind === 'unknown' && lock.kind === 'lock-held';
@@ -932,11 +944,12 @@ export const readHostBootIdentity = (): HostBootIdentity => {
 export interface OwnDaemonLock {
   readonly stateDirectory: string;
   readonly isHeld: () => boolean;
+  readonly directory: FileIdentity;
   readonly file: () => FileIdentity;
 }
 
 export const recordOwnDaemonRun = (
-  { stateDirectory, isHeld, file }: OwnDaemonLock,
+  { stateDirectory, isHeld, directory, file }: OwnDaemonLock,
   startedAt: Date,
 ): void => {
   if (!isHeld()) throw new DaemonLockLost(daemonLockPath(stateDirectory), replacedDetail);
@@ -949,7 +962,7 @@ export const recordOwnDaemonRun = (
     startTimeTicks,
     startedAt: startedAt.toISOString(),
     end: { kind: 'started' },
-    lockFile: fileIdentityText(file()),
+    place: { directory: fileIdentityText(directory), lockFile: fileIdentityText(file()) },
   });
 };
 
