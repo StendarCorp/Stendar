@@ -2,7 +2,6 @@ import { randomBytes } from 'node:crypto';
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { runInNewContext } from 'node:vm';
 
 import { Client, InMemoryTransport } from '@modelcontextprotocol/client';
 import {
@@ -34,7 +33,6 @@ import { exchangePlanContract } from '@stendar/feature-exchange/assembly';
 import { afterEach, assert, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 
-import { APP_CARD_HTML } from '../src/approval-card-app.js';
 import { parseCredentialName, type CredentialName } from '../src/credential.js';
 import {
   createMCPServer,
@@ -43,6 +41,7 @@ import {
 } from '../src/server.js';
 import { connectStdio } from '../src/transports/stdio.js';
 import { matching } from '../../../tests/matchers.js';
+import { openCardPage } from './card-page.js';
 
 const MODERN = { versionNegotiation: { mode: { pin: '2026-07-28' } } } as const;
 const LEGACY = { supportedProtocolVersions: ['2025-06-18'] };
@@ -3723,108 +3722,13 @@ const NOT_SHOWN = {
   next: null,
 } as const;
 
-class PageNode {
-  className = '';
-  textContent = '';
-  type = '';
-  disabled = false;
-  children: PageNode[] = [];
-  private readonly clicks: (() => void)[] = [];
-  readonly tag: string;
-
-  constructor(tag: string) {
-    this.tag = tag;
-  }
-
-  append(...nodes: PageNode[]) {
-    this.children.push(...nodes);
-  }
-
-  replaceChildren(...nodes: PageNode[]) {
-    this.children = [...nodes];
-  }
-
-  addEventListener(_type: string, listener: () => void) {
-    this.clicks.push(listener);
-  }
-
-  click() {
-    if (this.disabled) return;
-    for (const listener of this.clicks) listener();
-  }
-
-  text(): string {
-    return [this.textContent, ...this.children.map((child) => child.text())].join(' ').trim();
-  }
-
-  find(predicate: (node: PageNode) => boolean): PageNode[] {
-    return [
-      ...(predicate(this) ? [this] : []),
-      ...this.children.flatMap((child) => child.find(predicate)),
-    ];
-  }
-}
-
-type PageEvent = { readonly source: unknown; readonly data: unknown };
-
-const PageMessageSchema = z.looseObject({
-  id: z.number().optional(),
-  method: z.string().optional(),
-  params: z.unknown(),
-});
-
-const ToolCallParamsSchema = z.object({
-  name: z.string(),
-  arguments: z.record(z.string(), z.unknown()),
-});
-
-const openCardPage = (client: Client, toolResult: unknown) => {
-  const script = /<script>([\s\S]*)<\/script>/.exec(APP_CARD_HTML)?.[1];
-  if (script === undefined) throw new Error('expected the card page script');
-  const root = new PageNode('main');
-  const listeners: ((event: PageEvent) => void)[] = [];
-  const posted: string[] = [];
-  const deliver = (data: unknown) => {
-    for (const listener of listeners) listener({ source: parent, data });
-  };
-  const parent = {
-    postMessage: (raw: unknown) => {
-      const message = PageMessageSchema.parse(raw);
-      posted.push(message.method ?? 'response');
-      const reply = (result: unknown) => deliver({ jsonrpc: '2.0', id: message.id, result });
-      if (message.method === 'ui/initialize') reply({ protocolVersion: '2026-01-26' });
-      if (message.method === 'ui/notifications/initialized') {
-        deliver({ jsonrpc: '2.0', method: 'ui/notifications/tool-result', params: toolResult });
-      }
-      if (message.method === 'tools/call') {
-        void client.callTool(ToolCallParamsSchema.parse(message.params)).then(reply);
-      }
+const openClientCardPage = (client: Client, toolResult: unknown) =>
+  openCardPage({
+    toolResult,
+    called: ({ id, params }, deliver) => {
+      void client.callTool(params).then((result) => deliver({ jsonrpc: '2.0', id, result }));
     },
-  };
-  const window = {
-    parent,
-    addEventListener: (_type: string, listener: (event: PageEvent) => void) => {
-      listeners.push(listener);
-    },
-  };
-  const document = {
-    getElementById: () => root,
-    createElement: (tag: string) => new PageNode(tag),
-    documentElement: { scrollWidth: 320, scrollHeight: 480 },
-  };
-  runInNewContext(script, { window, document });
-  const button = (answer: string) => {
-    const [found] = root.find((node) => node.tag === 'button' && node.className === answer);
-    if (found === undefined) throw new Error(`expected a ${answer} button`);
-    return found;
-  };
-  const statusText = () =>
-    root
-      .find((node) => node.className.startsWith('status'))
-      .map((node) => node.textContent)
-      .join(' ');
-  return { root, posted, button, statusText };
-};
+  });
 
 describe('stendar_plan_propose approval card app', () => {
   it.each([
@@ -3865,14 +3769,9 @@ describe('stendar_plan_propose approval card app', () => {
         expiry: 'This request expires at 2026-10-26T07:00:00.000Z.',
         notice:
           'Approve lets Stendar run this action once. Reject denies it. Only you should answer.',
-        outcomes: {
-          approved_once: 'Approved. Stendar runs this action once.',
-          rejected: 'Rejected. Stendar will not run this action.',
-          outcome_unknown: `Stendar could not confirm your answer, so it may have been recorded. Run \`stendar actions show ${ACTION_ID}\` to see whether it decided the action.`,
-          above_cap: `This trade is above your card approval cap. To approve it, run \`stendar proposals decide ${ACTION_ID}\` or use your messaging channel.`,
-          retry:
-            'Your answer did not reach Stendar, and nothing was decided. You can answer again.',
-          not_decided: `Nothing was decided. Decide with \`stendar proposals decide ${ACTION_ID}\` or in your messaging channel.`,
+        commands: {
+          show: `stendar actions show ${ACTION_ID}`,
+          decide: `stendar proposals decide ${ACTION_ID}`,
         },
       });
       expect(textOf(result)).not.toContain(card.token);
@@ -3941,7 +3840,7 @@ describe('stendar_plan_propose approval card app', () => {
         MODERN,
         APPS_ONLY,
       );
-      const page = openCardPage(client, await callPropose(client));
+      const page = openClientCardPage(client, await callPropose(client));
       await vi.waitFor(() => expect(page.root.text()).toContain('Buy 10 VTK'));
 
       expect(page.root.text()).toContain('Account acct_1');
@@ -3982,14 +3881,14 @@ describe('stendar_plan_propose approval card app', () => {
       MODERN,
       APPS_ONLY,
     );
-    const page = openCardPage(client, await callPropose(client));
+    const page = openClientCardPage(client, await callPropose(client));
     await vi.waitFor(() => expect(page.root.text()).toContain('Buy 10 VTK'));
 
     page.button('approve').click();
 
     await vi.waitFor(() =>
       expect(page.statusText()).toBe(
-        'Your answer did not reach Stendar, and nothing was decided. You can answer again.',
+        `Stendar reported no decision for this answer. You can answer again, or decide with \`stendar proposals decide ${ACTION_ID}\`.`,
       ),
     );
     expect(page.button('approve').disabled).toBe(false);
@@ -3997,7 +3896,7 @@ describe('stendar_plan_propose approval card app', () => {
 
   it('shows no buttons on the card page for a result with no waiting card', async () => {
     const { client } = await connect(proposingServer().config);
-    const page = openCardPage(client, await callPropose(client));
+    const page = openClientCardPage(client, await callPropose(client));
 
     await vi.waitFor(() =>
       expect(page.statusText()).toBe('Stendar shows no approval card for this result.'),
