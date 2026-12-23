@@ -84,7 +84,7 @@ type Written<Field> = Field extends string
     ? Written<Item>[]
     : { [Name in keyof Field]-?: Written<NonNullable<Field[Name]>> };
 
-function manifestText(fields: Partial<Written<PstackManifest>> = {}): string {
+function manifestText(fields: Partial<Written<PstackManifest>> = {}, unknown: object = {}): string {
   return JSON.stringify({
     repository: 'https://example.invalid/pstack.git',
     ref: 'main',
@@ -95,6 +95,7 @@ function manifestText(fields: Partial<Written<PstackManifest>> = {}): string {
     exclude: [],
     skills: ['alpha'],
     ...fields,
+    ...unknown,
   });
 }
 
@@ -406,17 +407,12 @@ describe('pstack vendoring', () => {
 
   it('refuses a manifest field that it does not know', () => {
     const root = directory();
-    for (const [content, name] of [
-      [manifestText().replace('{', '{"folders":["../outside"],'), 'folders'],
-      [
-        manifestText({ forbiddenText: [{ paths: ['skills/alpha'], phrases: [] }] }).replace(
-          '"phrases"',
-          '"roots":["../outside"],"phrases"',
-        ),
-        'roots',
-      ],
+    const group = { paths: ['skills/alpha'], roots: ['../outside'], phrases: [] };
+    for (const [unknown, name] of [
+      [{ folders: ['../outside'] }, 'folders'],
+      [{ forbiddenText: [group] }, 'roots'],
     ] as const) {
-      write(root, '.agents/pstack.json', content);
+      write(root, '.agents/pstack.json', manifestText({}, unknown));
       expect(() => readManifest(root)).toThrow(`that the refresh does not know: ${name}.`);
     }
   });
