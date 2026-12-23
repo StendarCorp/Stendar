@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { assert, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { isolatedChildEnvironment } from '../../../tests/isolated-home.js';
 import { matching } from '../../../tests/matchers.js';
 import { diagnosticQueue, writeDiagnosticLine, type DiagnosticWriter } from '../src/logger-node.js';
 
@@ -421,7 +422,7 @@ describe('stderr as a pipe that fills', () => {
          }
          process.stdin.resume();`,
       ],
-      { stdio: ['pipe', 'pipe', 'pipe'] },
+      { env: isolatedChildEnvironment(), stdio: ['pipe', 'pipe', 'pipe'] },
     );
     onTestFinished(() => {
       child.kill('SIGKILL');
