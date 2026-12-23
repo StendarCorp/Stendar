@@ -1783,19 +1783,19 @@ describe('messaging channel decisions', () => {
   it.each([
     {
       fact: 'who was asked about a proposal that a stop ended',
-      isEnded: true,
+      stopped: 'ended',
       damage: damagedAssignment,
       answer: 'action_stale',
     },
     {
       fact: 'who was asked about a waiting proposal',
-      isEnded: false,
+      stopped: 'held',
       damage: damagedAssignment,
       answer: 'unreadable',
     },
     {
       fact: 'the plan of a waiting proposal',
-      isEnded: false,
+      stopped: 'held',
       damage: [
         "UPDATE stendar_actions_plans SET effect_facts_json = json_remove(effect_facts_json, '$.bindingId') WHERE id = (SELECT plan_id FROM stendar_actions_records WHERE id = ?)",
       ],
@@ -1803,23 +1803,32 @@ describe('messaging channel decisions', () => {
     },
     {
       fact: 'whether a stop holds a waiting proposal',
-      isEnded: false,
+      stopped: 'held',
       damage: [
         'DROP TRIGGER stendar_authority_emergency_standings_follows_records',
         "UPDATE stendar_authority_emergency_standings SET stop_number = 'none' WHERE ? <> ''",
       ],
       answer: 'unreadable',
     },
-  ])(
+    {
+      fact: 'the policy that a waiting proposal has to meet',
+      stopped: 'no',
+      damage: [
+        "INSERT INTO stendar_authority_policy_revisions (revision, document_json, document_digest, accepted_request_id, accepted_by_human_id, recorded_at) SELECT 2, 'damaged', 'damaged', ?, '', ''",
+        'INSERT OR REPLACE INTO stendar_authority_active_policy (singleton, revision) VALUES (1, 2)',
+      ],
+      answer: 'unreadable',
+    },
+  ] as const)(
     'answers an Approve tap when it cannot read $fact, and still decides the other tap that came with it',
-    async ({ isEnded, damage, answer }) => {
+    async ({ stopped, damage, answer }) => {
       const result = await withHarness(async (harness) => {
         await enableApprovals(harness);
         const damaged = await harness.propose('damaged');
         const other = await harness.propose('other');
         const delivered = await deliverOnce(harness);
-        await recordSelfStop(harness);
-        if (isEnded) {
+        if (stopped !== 'no') await recordSelfStop(harness);
+        if (stopped === 'ended') {
           await harness.financial.write((context) =>
             transitionAction(context, {
               access: harness.financial.access,
@@ -1859,7 +1868,7 @@ describe('messaging channel decisions', () => {
         { kind: answer },
         { kind: 'decided', outcome: 'rejected' },
       ]);
-      expect(result.state).toBe(isEnded ? 'cancelled' : 'awaiting_approval');
+      expect(result.state).toBe(stopped === 'ended' ? 'cancelled' : 'awaiting_approval');
     },
   );
 
