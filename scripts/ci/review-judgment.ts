@@ -2,7 +2,6 @@ import { isDeepStrictEqual } from 'node:util';
 import { describeAuthorization } from './emergency-review.ts';
 import {
   compareExceptions,
-  fileBlob,
   gitSucceeds,
   NoEmergency,
   observeEmergency,
@@ -17,13 +16,11 @@ import {
   type LiveComparison,
 } from './emergency-evidence.ts';
 import type { EmergencyAuthorization } from './emergency-review.ts';
-import { passedAhead, waitFor, type PassedAhead } from './queue-runs.ts';
 import { admit, ghReader, readQueueFacts, type Refusal } from './queue-admission.ts';
-import { githubJson } from './review-artifacts.ts';
 import { checkPlans } from './review-coverage-plans.ts';
 import { DecisionRefusal, type ReviewDecision } from './review-decision.ts';
-import { reason, reviewGitText } from './review-git.ts';
-import { observedRecord, observeHistory, readDecision } from './review-record.ts';
+import { reason } from './review-git.ts';
+import { observedRecord, readDecision } from './review-record.ts';
 import {
   compareRecords,
   knownConclusion,
@@ -31,11 +28,8 @@ import {
   type Candidate,
   type ReviewRecord,
 } from './review-run.ts';
-import { fieldOf } from './unknown-fields.ts';
 
-export const policyWorkflow = '.github/workflows/review-policy.yml';
-
-export type QueuedCandidate = Candidate & { readonly until: number };
+export type QueuedCandidate = Candidate & { readonly plan: Buffer };
 
 export type Context = {
   readonly cwd: string;
@@ -133,10 +127,8 @@ function latestException(repo: string, pullRequest: number, openedAt: string) {
   }
 }
 
-type Subject = Pick<Context, 'repo' | 'pullRequest' | 'head' | 'base' | 'candidate'>;
-
-function reviewed(subject: Subject, seen: ReviewRecord | undefined) {
-  const { repo, pullRequest, head, base, candidate } = subject;
+function reviewed(context: Context, seen: ReviewRecord | undefined) {
+  const { repo, pullRequest, head, base, candidate } = context;
   if (seen === undefined)
     return {
       kind: 'missing',
@@ -240,118 +232,6 @@ function requireQueuedOn(cwd: string, main: string | undefined, base: string) {
   return main;
 }
 
-async function confirmAhead(
-  { cwd, repo, policy }: Context,
-  { base, until, main }: QueuedCandidate & { readonly main: string },
-) {
-  const ahead: PassedAhead[] = [];
-  const queued = reviewGitText(cwd, 'rev-list', '--first-parent', '--parents', `${main}..${base}`);
-  for (const line of queued.split('\n').filter(Boolean)) {
-    const [commit = '', parent = ''] = line.split(' ');
-    const passed = await waitFor(
-      () => {
-        const now = fieldOf(githubJson(`repos/${repo}/commits/main`), 'sha');
-        if (typeof now === 'string' && gitSucceeds(cwd, 'merge-base', '--is-ancestor', commit, now))
-          return 'landed';
-        if (fileBlob(cwd, commit, policyWorkflow) !== fileBlob(cwd, policy, policyWorkflow))
-          throw new Error(
-            `A change queued ahead, at ${commit}, changes the review policy workflow, so its run cannot vouch for it`,
-          );
-        const path = `repos/${repo}/actions/workflows/review-policy.yml/runs?event=merge_group&head_sha=${commit}&per_page=100`;
-        return passedAhead(githubJson(path), repo, { base: parent, commit });
-      },
-      {
-        until,
-        missing: `The run ahead didn't finish: the review policy has not passed merge group ${commit}, which this candidate is queued on`,
-      },
-    );
-    if (passed === 'landed') break;
-    ahead.push(passed);
-  }
-  return ahead;
-}
-
-type AheadFault = { readonly kind: 'changed' | 'unconfirmed'; readonly fact: string };
-
-type AheadEvidence = PassedAhead & {
-  readonly openedAt?: string | undefined;
-  readonly record?: ReviewRecord | undefined;
-  readonly fault?: AheadFault | undefined;
-};
-
-const newerDecision = (run: number): AheadFault => ({
-  kind: 'changed',
-  fact: `has a newer decision than the one its review policy run ${run} passed. A new decision, including a hold, needs a new judgment`,
-});
-
-async function faultAhead(
-  { repo, candidate }: Context,
-  { pullRequest, base, run, judgedAt }: PassedAhead,
-  {
-    head,
-    record,
-    groupTree,
-  }: { head: string; record: ReviewRecord | undefined; groupTree: string | undefined },
-): Promise<AheadFault | undefined> {
-  if (record && record.recordedAt >= judgedAt) return newerDecision(run);
-  const review = reviewed({ repo, pullRequest, head, base, candidate }, record);
-  if (review.kind !== 'reviewed')
-    return { kind: 'unconfirmed', fact: `has no review that covers it. ${review.reason}` };
-  if (groupTree !== undefined && review.record.decision.groupTree !== groupTree)
-    return {
-      kind: 'unconfirmed',
-      fact: `was not reviewed on top of the changes ahead of it at ${base}`,
-    };
-  const request = { pullRequest, head, actor: review.record.actor };
-  const facts = await readQueueFacts(ghReader(), repo, request);
-  const result = admit(request, facts);
-  if (result.kind === 'admitted' || facts.pullRequest.merged) return undefined;
-  return { kind: 'changed', fact: `can no longer be queued. ${notAdmitted(result.reasons)}` };
-}
-
-async function collectAhead(context: Context, ahead: readonly PassedAhead[]) {
-  const { cwd, repo } = context;
-  const collected: AheadEvidence[] = [];
-  for (const passed of ahead) {
-    const { pullRequest, base } = passed;
-    try {
-      const { head, openedAt } = readLiveComparison(repo, pullRequest);
-      const record = observedRecord(repo, pullRequest, openedAt);
-      const groupTree =
-        passed === ahead.at(-1)
-          ? undefined
-          : reviewGitText(cwd, 'rev-parse', `${base}^{tree}`).trim();
-      const fault = await faultAhead(context, passed, { head, record, groupTree });
-      collected.push({ ...passed, openedAt, record, fault });
-    } catch (error) {
-      if (unread(error) || !(error instanceof Error)) throw error;
-      const fault: AheadFault =
-        error instanceof DecisionRefusal
-          ? { kind: 'changed', fact: `can no longer be queued. ${error.message}` }
-          : { kind: 'unconfirmed', fact: `could not be confirmed: ${error.message}` };
-      collected.push({ ...passed, fault });
-    }
-  }
-  return collected;
-}
-
-function requireAheadStands(
-  { pullRequest, openedAt, run, record, fault }: AheadEvidence,
-  history: ReturnType<typeof observeHistory>,
-) {
-  const change = fault ? undefined : compareRecords(record, history(pullRequest, openedAt));
-  const stop =
-    change?.kind === 'later'
-      ? newerDecision(run)
-      : change?.kind === 'unconfirmed'
-        ? ({
-            kind: 'unconfirmed',
-            fact: `has a review history that ${again}: ${change.fact}`,
-          } as const)
-        : fault;
-  if (stop) throw new JudgmentStop(stop.kind, `PR ${pullRequest}, queued ahead, ${stop.fact}`);
-}
-
 export const notAdmitted = (reasons: readonly Refusal[]) =>
   'PR admission requirements are not met: ' + reasons.map(({ reason }) => reason).join('; ');
 
@@ -389,23 +269,15 @@ export async function judgeCoverage(
   const { count, needsFixProof } = classified(() => checkPlans(repo, decision, queued));
   if (decision.verdict === 'primary-ready' && count === 2)
     throw new DecisionRefusal('second-review', 'The second reviewer is still required');
-  const ahead = queued ? await confirmAhead(context, queued) : [];
   const request = { pullRequest, head, actor };
   const queueFacts = await readQueueFacts(ghReader(), repo, request);
   const result = admit(request, queueFacts);
   if (result.kind !== 'admitted' && queueFacts.pullRequest.head !== head)
     throw new JudgmentStop('unconfirmed', notAdmitted(result.reasons));
-  const judgedAhead = await collectAhead(context, ahead);
   const last = readEvidence(() => {
     const now = confirmed(() => readLiveComparison(repo, pullRequest));
     if (candidate && !now.merged) requireQueuedOn(cwd, now.main, base);
-    const history = observeHistory(repo);
-    const record = confirmed(() => history(pullRequest, openedAt));
-    for (const member of judgedAhead) {
-      const { commit } = member;
-      if (gitSucceeds(cwd, 'merge-base', '--is-ancestor', commit, now.main)) continue;
-      confirmed(() => requireAheadStands(member, history));
-    }
+    const record = confirmed(() => observedRecord(repo, pullRequest, openedAt));
     const listed = authorization
       ? confirmed(() => {
           const now = latestException(repo, pullRequest, openedAt);

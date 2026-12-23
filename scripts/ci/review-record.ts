@@ -35,17 +35,6 @@ export function readDecision(repo: string, pullRequest: number, record: ReviewRe
   return { decision, actor: record.actor, recordId: record.id, record };
 }
 
-export function observeHistory(repo: string) {
-  const read = historyPage(repo);
-  const pages = new Map<number, unknown>();
-  const page = (number: number) => {
-    if (!pages.has(number)) pages.set(number, read(number));
-    return pages.get(number);
-  };
-  return (pullRequest: number, openedAt?: string) =>
-    observeRecord(page, repo, pullRequest, openedAt);
-}
-
 export function observedRecord(repo: string, pullRequest: number, openedAt?: string) {
-  return observeHistory(repo)(pullRequest, openedAt);
+  return observeRecord(historyPage(repo), repo, pullRequest, openedAt);
 }

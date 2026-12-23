@@ -21,12 +21,10 @@ import { enumerateWorkspacePackages } from '../../scripts/open-source/check-read
 import { deriveCiWorkflows, deriveWorkspacePackages } from '../../scripts/ci/repository-facts.ts';
 import { budgetShare } from '../../scripts/ci/job-time-budget.ts';
 import { mutatePattern, mutationSlices, sliceSetting } from '../../scripts/ci/mutation/slices.ts';
-import { planStep } from '../../scripts/ci/review-coverage-plans.ts';
-import { waitMinutes } from '../../scripts/ci/review-policy.ts';
+import { planWaitMinutes } from '../../scripts/ci/review-policy.ts';
 import { createTypeScriptImportResolver } from '../../scripts/ci/typescript-import-resolver.ts';
 import {
   passed,
-  planningJob,
   refused,
   reviewPolicyFixture,
   type Outcome,
@@ -1814,8 +1812,11 @@ describe('nightly and stable release contracts', () => {
     expect(call?.if).toBe("github.ref == 'refs/heads/main'");
     expect(call?.needs).toBe('admit');
     expect(call?.with?.phase).toBe('admission');
-    const planning = parsedWorkflow('ci.yml').jobs['review-plan'];
-    expect(planning?.steps?.map(({ name }) => name)).toContain(planStep);
+    const planning = parsedWorkflow('ci.yml').jobs['review-plan']?.steps ?? [];
+    const saved = planning.findIndex((step) => step.with?.name === 'stendar-review-plan');
+    const models = planning.findIndex((step) => step.run?.includes('run-planned-models.ts'));
+    expect(saved).toBeGreaterThan(-1);
+    expect(models).toBeGreaterThan(saved);
   });
 
   it('passes every operator input of the review coverage observer to the recorder', () => {
@@ -2033,7 +2034,7 @@ describe('nightly and stable release contracts', () => {
     expect(Object.keys(policy.on)).toContain('merge_group');
     expect(Object.keys(policy.jobs)).toEqual(['judge']);
     const setupMinutes = 1;
-    expect(waitMinutes.ahead + setupMinutes).toBeLessThanOrEqual(
+    expect(planWaitMinutes + setupMinutes).toBeLessThanOrEqual(
       Number(parseWorkflowJobs(workflow(reviewPolicyWorkflow)).judge?.['timeout-minutes']) *
         budgetShare,
     );
@@ -2063,11 +2064,10 @@ describe('nightly and stable release contracts', () => {
       ),
     ).toContain('not confirmed');
     const unplanned = fixture.queue();
-    fixture.api('actions/runs/5/jobs?per_page=100', {
-      total_count: 1,
-      jobs: [planningJob({ job: { status: 'completed', conclusion: 'failure' } })],
-    });
-    expect(refused(fixture.candidate(unplanned))).toContain('did not plan the candidate');
+    fixture.plan(5, fixture.base, unplanned.candidate, { reviewerCount: 2 });
+    expect(refused(fixture.candidate(unplanned))).toContain(
+      'Merge queue CI plan differs from the protected replay',
+    );
   });
 
   it(
@@ -2368,14 +2368,6 @@ describe('nightly and stable release contracts', () => {
           },
         ],
         [
-          'a review plan whose planning job is not listed',
-          () => {
-            const f = reviewed();
-            f.api('actions/runs/2/jobs?per_page=100', { total_count: 0, jobs: [] });
-            return f;
-          },
-        ],
-        [
           'an exception whose review plan has no artifact',
           () => {
             const f = excepted40();
@@ -2429,7 +2421,6 @@ describe('nightly and stable release contracts', () => {
       expect(ready(observed.handoff())).toContain('exception run 40');
 
       const ciRun = 'actions/runs/2';
-      const planningJobs = 'actions/runs/2/jobs?per_page=100';
       const exceptionListed = (change: Record<string, unknown>) => () => {
         const f = excepted40();
         f.api(f.emergencyHistory, relist(f, f.emergencyHistory, change));
@@ -2438,14 +2429,6 @@ describe('nightly and stable release contracts', () => {
       const ciListed = (change: Record<string, unknown>) => () => {
         const f = reviewed();
         f.api(ciRun, { ...(listed(f, ciRun) as Record<string, unknown>), ...change });
-        return f;
-      };
-      const planned = (job: Record<string, unknown>) => () => {
-        const f = reviewed();
-        f.api(planningJobs, {
-          total_count: 1,
-          jobs: [planningJob({ job: { ...job, run_id: 2 } })],
-        });
         return f;
       };
       const incomplete: readonly (readonly [string, () => Fixture])[] = [
@@ -2468,10 +2451,6 @@ describe('nightly and stable release contracts', () => {
           'a review CI run that has not finished',
           ciListed({ status: 'in_progress', conclusion: null }),
         ],
-        [
-          'a planning job that has not finished',
-          planned({ status: 'in_progress', conclusion: null }),
-        ],
       ];
       for (const [label, make] of incomplete) unconfirmed(label, make());
       for (const [label, make] of [
@@ -2489,7 +2468,6 @@ describe('nightly and stable release contracts', () => {
         ],
         ['a review CI run that was rerun', ciListed({ run_attempt: 2 })],
         ['a review CI run that failed', ciListed({ conclusion: 'failure' })],
-        ['a planning job that failed', planned({ status: 'completed', conclusion: 'failure' })],
       ] as const) {
         const summary = notReady(make().handoff());
         expect(summary, label).toContain('record its actual decision');

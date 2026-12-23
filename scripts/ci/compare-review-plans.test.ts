@@ -552,6 +552,11 @@ describe('queue behind other changes', { timeout: 30_000 }, () => {
     return {
       reviewers: planChange({ repo, base, head: candidate }).reviewerCount,
       judge: () => compareReviewPlans([...args, '--main', base, '--group-tree', tree]),
+      judgeLanded: ({ recorded }: { readonly recorded: boolean }) => {
+        artifact('queue.json', planChange({ repo, base: ahead, head: candidate }));
+        const record = recorded ? ['--group-tree', tree] : [];
+        return compareReviewPlans([...args, '--main', ahead, ...record]);
+      },
     };
   }
   const own = { path: 'docs/src/label.ts', reviewed: 'feat: add label', queued: 'feat: add label' };
@@ -572,6 +577,31 @@ describe('queue behind other changes', { timeout: 30_000 }, () => {
       expect(dual.reviewers).toBe(2);
       expect(dual.judge).toThrow('A change in this group needs two reviewers, so it lands alone');
     }
+  });
+
+  it('accepts what the review alone covers once the ones ahead have landed, recorded group or not', () => {
+    const store = 'interfaces/cli/src/integration/credential-store.ts';
+    const dual = group('notes/src/other.ts', { ...own, path: store });
+    expect(dual.judge).toThrow('needs two reviewers');
+    expect(dual.judgeLanded({ recorded: false })).toEqual({ status: 'plans-match' });
+    expect(dual.judgeLanded({ recorded: true })).toEqual({ status: 'plans-match' });
+  });
+
+  it('accepts a recorded group once the ones ahead have landed, where the review alone does not carry', () => {
+    const coupled = group('docs/src/other.ts', own);
+    expect(() => coupled.judgeLanded({ recorded: false })).toThrow(
+      'is coupled to the reviewed change',
+    );
+    expect(coupled.judgeLanded({ recorded: true })).toEqual({ status: 'plans-match' });
+  });
+
+  it('gives both reasons when neither the review alone nor the group covers the queue', () => {
+    const money = group('src/orders/other.ts', own);
+    const judge = () => money.judgeLanded({ recorded: true });
+    expect(judge).toThrow('changes the money-path or custody module control-actions');
+    expect(judge).toThrow(
+      'src/orders/other.ts touches money, so the change that holds it lands alone',
+    );
   });
 });
 

@@ -1,22 +1,17 @@
 import { appendFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { fileBlob, readLiveComparison, type LiveComparison } from './emergency-evidence.ts';
-import { queueRun, waitFor } from './queue-runs.ts';
+import { mergeGroupCi, waitFor } from './queue-runs.ts';
 import { githubJson } from './review-artifacts.ts';
-import { planSaved } from './review-coverage-plans.ts';
+import { planArtifact } from './review-coverage-plans.ts';
 import { fullSha } from './review-decision.ts';
 import { reason, reviewGitText } from './review-git.ts';
-import {
-  judgeCoverage,
-  notAdmitted,
-  policyWorkflow,
-  type QueuedCandidate,
-} from './review-judgment.ts';
+import { judgeCoverage, notAdmitted, type QueuedCandidate } from './review-judgment.ts';
 import { checkCandidate, queueCandidate } from './review-run.ts';
 
+const policyWorkflow = '.github/workflows/review-policy.yml';
 const policyCallers = [policyWorkflow, '.github/workflows/merge-queue.yml'];
-const minute = 60_000;
-export const waitMinutes = { plan: 4, ahead: 10 };
+export const planWaitMinutes = 4;
 
 function required(key: string) {
   const value = process.env[key];
@@ -24,20 +19,21 @@ function required(key: string) {
   return value;
 }
 
-function plannedRun(repo: string, head: string) {
+function savedPlan(repo: string, head: string) {
   const path = `repos/${repo}/actions/workflows/ci.yml/runs?event=merge_group&head_sha=${head}&per_page=100`;
-  const id = queueRun(githubJson(path), repo, 'ci.yml', head)?.id;
-  return id !== undefined && planSaved(repo, id) ? id : undefined;
+  const run = mergeGroupCi(githubJson(path), repo, head);
+  return run === undefined ? undefined : planArtifact(repo, run);
 }
 
 async function plannedCandidate(repo: string): Promise<QueuedCandidate> {
-  const started = Date.now();
+  const until = Date.now() + planWaitMinutes * 60_000;
   const [ref, base, head] = [required('GROUP_REF'), required('GROUP_BASE'), required('GROUP_HEAD')];
-  const run = await waitFor(() => plannedRun(repo, head), {
-    until: started + waitMinutes.plan * minute,
+  const candidate = queueCandidate(ref, base, head);
+  const plan = await waitFor(() => savedPlan(repo, head), {
+    until,
     missing: `Merge group CI has not saved a plan for candidate ${head}; the candidate stays unconfirmed`,
   });
-  return { ...queueCandidate(ref, base, head, run), until: started + waitMinutes.ahead * minute };
+  return { ...candidate, plan };
 }
 
 export function requireDefinition(input: {

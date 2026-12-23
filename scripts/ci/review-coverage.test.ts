@@ -124,18 +124,6 @@ if [ -f "$path.next.response" ]; then mv "$path.next.response" "$path.response";
   }
   function ci(id: number, base: string, head: string) {
     ciRun(id, head);
-    api(`actions/runs/${id}/jobs?per_page=100`, {
-      total_count: 1,
-      jobs: [
-        {
-          id,
-          run_id: id,
-          name: 'Plan change verification and review',
-          status: 'completed',
-          conclusion: 'success',
-        },
-      ],
-    });
     plan(id, base, head);
   }
   ci(1, original, reviewed);
@@ -180,7 +168,6 @@ if [ -f "$path.next.response" ]; then mv "$path.next.response" "$path.response";
       ...run,
       id,
       run_number: id,
-      created_at: '2026-01-02T00:00:00Z',
       status: 'completed',
       display_title: 'Review coverage for PR 7',
       event: 'workflow_dispatch',
@@ -202,7 +189,6 @@ if [ -f "$path.next.response" ]; then mv "$path.next.response" "$path.response";
       ...run,
       id,
       run_number: id,
-      created_at: '2026-01-02T00:00:00Z',
       status: 'completed',
       display_title: 'Review coverage for PR 7',
       event: 'workflow_dispatch',

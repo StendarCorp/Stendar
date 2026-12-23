@@ -62,7 +62,6 @@ function fixture() {
     ...main,
     id: 20,
     run_number: 8,
-    created_at: '2026-01-02T00:00:00Z',
     path: '.github/workflows/review-coverage.yml',
     display_title: 'Review coverage for PR 7',
   };

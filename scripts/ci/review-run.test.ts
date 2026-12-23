@@ -13,7 +13,6 @@ describe('review history', () => {
     display_title: 'Review coverage for PR 27',
     id: 42,
     run_number: 3,
-    created_at: '2026-03-02T00:00:00Z',
     run_attempt: 1,
     head_branch: 'main',
     head_sha: base,
@@ -43,7 +42,6 @@ describe('review history', () => {
       sequence: 4,
       base,
       actor: 'maintainer',
-      recordedAt: Date.UTC(2026, 2, 2),
     });
   });
 
@@ -243,7 +241,7 @@ describe('review history', () => {
 
 describe('merge queue comparison', () => {
   const ref = 'refs/heads/gh-readonly-queue/main/pr-27-' + base;
-  const candidate = queueCandidate(ref, base, head, 123);
+  const candidate = queueCandidate(ref, base, head);
   const commit = {
     sha: head,
     parents: [{ sha: base }],
@@ -261,7 +259,7 @@ describe('merge queue comparison', () => {
     ref.replace(base, head),
     'refs/heads/main',
   ])('refuses an ambiguous or unrelated queue ref %#', (other) => {
-    expect(() => queueCandidate(other, base, head, 123)).toThrow();
+    expect(() => queueCandidate(other, base, head)).toThrow();
   });
   it.each([
     [{ sha: base }, /is not the merge group head/],

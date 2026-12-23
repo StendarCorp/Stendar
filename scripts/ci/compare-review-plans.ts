@@ -163,6 +163,20 @@ function checkComparison(
     throw new ReviewRequired('The change requires additional verification or review');
 }
 
+function requireOne(ways: readonly (() => void)[], none: string) {
+  const refusals: string[] = [];
+  for (const way of ways) {
+    try {
+      way();
+      return;
+    } catch (error) {
+      if (!(error instanceof ReviewRequired)) throw error;
+      refusals.push(error.message);
+    }
+  }
+  throw new ReviewRequired(refusals.join('. ') || none);
+}
+
 const readPlan = (path: string): unknown => JSON.parse(readFileSync(path, 'utf8'));
 
 function matchArtifact(path: string, expected: ReviewPlan, source: string) {
@@ -239,14 +253,15 @@ export function compareReviewPlans(
         `Merge queue CI planned the candidate from ${planned.base}, which is not a main commit between the reviewed base and the queue base`,
       );
     matchArtifact(queueFile, plan(planned), 'Merge queue CI');
-    const queueTree = reviewGitText(repo, 'rev-parse', `${queue.base}^{tree}`).trim();
-    if (queue.base !== pr.base && queueTree === groupTree)
-      checkComparison(repo, pr, queue, 'group', plan);
-    else if (planned.base === queue.base) checkComparison(repo, reviewed, queue, 'candidate', plan);
-    else
-      throw new ReviewRequired(
-        `The change was not reviewed on top of the changes ahead of it at ${queue.base}`,
-      );
+    const alone = planned.base === queue.base;
+    const together = reviewGitText(repo, 'rev-parse', `${queue.base}^{tree}`).trim() === groupTree;
+    requireOne(
+      [
+        ...(alone ? [() => checkComparison(repo, reviewed, queue, 'candidate', plan)] : []),
+        ...(together ? [() => checkComparison(repo, pr, queue, 'group', plan)] : []),
+      ],
+      `The change was not reviewed on top of the changes ahead of it at ${queue.base}`,
+    );
     if (!withinPlan(plan(queue), plan(pr)))
       throw new ReviewRequired('The queue candidate requires additional verification or review');
   }

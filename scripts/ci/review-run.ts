@@ -1,8 +1,9 @@
+import { isDeepStrictEqual } from 'node:util';
 import { fieldOf } from './unknown-fields.ts';
 
-export type Candidate = { pullRequest: number; base: string; head: string; run: number };
+export type Candidate = { pullRequest: number; base: string; head: string };
 
-export function queueCandidate(ref: string, base: string, head: string, run: number): Candidate {
+export function queueCandidate(ref: string, base: string, head: string): Candidate {
   const match = /^(?:refs\/heads\/)?gh-readonly-queue\/main\/pr-([1-9]\d*)-([a-f0-9]{40})$/.exec(
     ref,
   );
@@ -10,12 +11,10 @@ export function queueCandidate(ref: string, base: string, head: string, run: num
     !match ||
     match[2] !== base ||
     !/^[a-f0-9]{40}$/.test(head) ||
-    !Number.isSafeInteger(Number(match[1])) ||
-    !Number.isSafeInteger(run) ||
-    run < 1
+    !Number.isSafeInteger(Number(match[1]))
   )
     throw new Error('Expected one main queue entry pinned to the group base');
-  return { pullRequest: Number(match[1]), base, head, run };
+  return { pullRequest: Number(match[1]), base, head };
 }
 
 export function runIdentity(run: unknown, repo: string, event: string, path: string) {
@@ -106,7 +105,7 @@ const historyPages = 10;
 const positive = (value: unknown): value is number =>
   typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
 
-export const filled = (value: unknown): value is string =>
+const filled = (value: unknown): value is string =>
   typeof value === 'string' && value.trim() !== '';
 
 const unfinished = new Set(['queued', 'in_progress', 'waiting', 'requested', 'pending']);
@@ -143,7 +142,7 @@ export function knownConclusion(row: unknown, history: string, id: number) {
 
 const isoTime = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$/;
 
-export function timeOf(value: unknown) {
+function timeOf(value: unknown) {
   if (typeof value !== 'string' || !isoTime.test(value)) return undefined;
   const time = Date.parse(value);
   if (!Number.isFinite(time)) return undefined;
@@ -184,7 +183,8 @@ export function completeRows(listing: unknown, kind: ListedKind, name: string) {
   const listed = rows.map((row) => {
     const id = fieldOf(row, 'id');
     if (!positive(id)) throw unconfirmed(`one of its ${kind} has no valid id`);
-    return { id, row, conclusion: knownConclusion(row, name, id) };
+    knownConclusion(row, name, id);
+    return { id, row };
   });
   if (new Set(listed.map(({ id }) => id)).size !== listed.length)
     throw unconfirmed(`it lists one of its ${kind} twice`);
@@ -276,7 +276,6 @@ export type ReviewRecord = {
   readonly sequence: number;
   readonly actor: string;
   readonly base: string;
-  readonly recordedAt: number;
 };
 
 function confirmRow(newest: HistoryRun, repo: string) {
@@ -288,10 +287,7 @@ function confirmRow(newest: HistoryRun, repo: string) {
   const base = fieldOf(row, 'head_sha');
   if (typeof base !== 'string' || !/^[a-f0-9]{40}$/.test(base))
     throw unconfirmedReview(`run ${id} is listed without a full main commit`);
-  const recordedAt = timeOf(fieldOf(row, 'created_at'));
-  if (recordedAt === undefined)
-    throw unconfirmedReview(`run ${id} is listed without a valid creation time`);
-  const record: ReviewRecord = { id, sequence, actor: identity.actor, base, recordedAt };
+  const record: ReviewRecord = { id, sequence, actor: identity.actor, base };
   return { record, conclusion: knownConclusion(row, 'Review history', id) };
 }
 
@@ -359,13 +355,12 @@ export function compareRecords(
       kind: 'unconfirmed',
       fact: `it lists no decision where it listed decision run ${read.id}`,
     };
+  if (isDeepStrictEqual(now, read)) return { kind: 'unchanged' };
   if (now.id === read.id)
-    return now.sequence === read.sequence && now.actor === read.actor && now.base === read.base
-      ? { kind: 'unchanged' }
-      : {
-          kind: 'unconfirmed',
-          fact: `it lists decision run ${read.id} again with different details`,
-        };
+    return {
+      kind: 'unconfirmed',
+      fact: `it lists decision run ${read.id} again with different details`,
+    };
   if (now.sequence > read.sequence) return { kind: 'later', now };
   return {
     kind: 'unconfirmed',

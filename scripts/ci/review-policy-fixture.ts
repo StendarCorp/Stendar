@@ -28,10 +28,6 @@ export const judgeWorkflow = '.github/workflows/review-policy.yml';
 const emergencyHistory =
   'actions/workflows/emergency-review.yml/runs?event=workflow_dispatch&per_page=100';
 
-const beforeQueueing = '2026-01-02T00:00:00Z';
-const whenQueued = '2026-01-03T00:00:00Z';
-export const afterQueueing = '2026-01-04T00:00:00Z';
-
 type PlannedHistory = {
   readonly directory: string;
   readonly original: string;
@@ -116,6 +112,7 @@ export function reviewPolicyFixture({ fix = false, dual = false } = {}) {
 [ "$1 $2 $3" = 'api --method GET' ] || exit 1
 cd .. || exit 1
 path="\${4#repos/org/app/}"
+printf '%s\\n' "$path" >> reads
 if [ -f "$path.waits" ]; then
   read -r until rest < "$path.waits"
   printf '%s\\n' "$rest" > "$path.waits"
@@ -175,14 +172,14 @@ fi
     status: 'completed',
     conclusion: 'success',
   };
-  function ciRun(id: number, sha: string, run_attempt = 1) {
+  function ciRun(id: number, sha: string, changes: Record<string, unknown> = {}) {
     api(`actions/runs/${id}`, {
       ...run,
       id,
       head_sha: sha,
-      run_attempt,
       event: 'pull_request',
       path: '.github/workflows/ci.yml',
+      ...changes,
     });
   }
   function plan(id: number, planBase: string, planHead: string, altered = {}) {
@@ -193,11 +190,7 @@ fi
     upload(id, 'stendar-review-plan');
   }
   function ci(id: number, ciBase: string, ciHead: string, conclusion = 'success') {
-    ciRun(id, ciHead);
-    api(`actions/runs/${id}/jobs?per_page=100`, {
-      total_count: 1,
-      jobs: [planningJob({ job: { run_id: id, status: 'completed', conclusion } })],
-    });
+    ciRun(id, ciHead, { conclusion });
     plan(id, ciBase, ciHead);
   }
   if (!planned) {
@@ -249,7 +242,6 @@ fi
     pullRequest: number,
     id: number,
     decision: { head: string; prRun: number; verdict: Verdict; groupTree?: string | undefined },
-    recordedAt = beforeQueueing,
   ) {
     write(
       join(root, 'review-decision.json'),
@@ -269,7 +261,6 @@ fi
       path: '.github/workflows/review-coverage.yml',
       head_branch: 'main',
       head_sha: base,
-      created_at: recordedAt,
     });
     api(pilotHistory, {
       total_count: decisions.size,
@@ -293,17 +284,13 @@ fi
     return {
       number,
       head: proposed,
-      decide: (
-        verdict: Verdict,
-        groupTree?: string,
-        { id = number * 10 + 1, recordedAt }: { id?: number; recordedAt?: string } = {},
-      ) =>
-        decidePullRequest(
-          number,
-          id,
-          { head: proposed, prRun: number * 10, verdict, groupTree },
-          recordedAt,
-        ),
+      decide: (verdict: Verdict, groupTree?: string) =>
+        decidePullRequest(number, number * 10 + 1, {
+          head: proposed,
+          prRun: number * 10,
+          verdict,
+          groupTree,
+        }),
     };
   }
 
@@ -316,6 +303,7 @@ fi
   ): Outcome {
     write(summary, '');
     write(output, '');
+    write(join(root, 'reads'), '');
     const result = spawnSync(process.execPath, [resolve(script), ...args], {
       cwd: repo,
       encoding: 'utf8',
@@ -411,25 +399,6 @@ fi
     publishEmergency();
   }
 
-  function judgedAhead(
-    number: number,
-    sha: string,
-    ...changes: readonly Record<string, unknown>[]
-  ) {
-    api(`actions/workflows/review-policy.yml/runs?event=merge_group&head_sha=${sha}&per_page=100`, {
-      total_count: changes.length,
-      workflow_runs: changes.map((change, index) => ({
-        ...run,
-        id: 200 + index,
-        head_sha: sha,
-        head_branch: `gh-readonly-queue/main/pr-${number}-${git('rev-parse', `${sha}^`)}`,
-        event: 'merge_group',
-        path: judgeWorkflow,
-        created_at: whenQueued,
-        ...change,
-      })),
-    });
-  }
   function enqueue(number: number, proposed: string, next: string, main: string, ciRunId: number) {
     const merged = git('merge-tree', '--write-tree', next, proposed);
     const candidate = git('commit-tree', merged, '-p', next, '-m', 'queue');
@@ -454,10 +423,6 @@ fi
         },
       ],
     });
-    api(`actions/runs/${ciRunId}/jobs?per_page=100`, {
-      total_count: 1,
-      jobs: [planningJob({ job: { run_id: ciRunId } })],
-    });
     plan(ciRunId, main, candidate);
     return {
       next,
@@ -479,12 +444,6 @@ fi
     git('switch', '--detach', base);
     const next = advance || ahead ? commit(path, text) : base;
     git('switch', '--detach', base);
-    if (ahead) {
-      pullRequestAt(next, {}, 8);
-      requiredCheck('success', next);
-      decidePullRequest(8, 1, { head: next, prRun: 80, verdict: 'primary-ready' });
-      judgedAhead(8, next, {});
-    }
     return enqueue(7, head, next, ahead ? base : next, 5);
   }
 
@@ -530,6 +489,7 @@ fi
     api,
     later,
     waitBefore,
+    reads: () => readFileSync(join(root, 'reads'), 'utf8').split('\n').filter(Boolean),
     pilotHistory,
     emergencyHistory,
     original,
@@ -550,7 +510,6 @@ fi
     emergency,
     pullRequest,
     enqueue,
-    judgedAhead,
     queue,
     admission,
     handoff,
@@ -559,25 +518,6 @@ fi
     candidate,
   };
 }
-
-export const planningJob = ({
-  job = {},
-  save = {},
-}: {
-  readonly job?: Record<string, unknown>;
-  readonly save?: Record<string, unknown>;
-} = {}) => ({
-  id: 1,
-  run_id: 5,
-  name: 'Plan change verification and review',
-  status: 'in_progress',
-  conclusion: null,
-  steps: [
-    { name: 'Save the plan', status: 'completed', conclusion: 'success', ...save },
-    { name: 'Verify the models in the protected plan', status: 'in_progress', conclusion: null },
-  ],
-  ...job,
-});
 
 export function passed(outcome: Outcome) {
   if (outcome.status !== 0)
