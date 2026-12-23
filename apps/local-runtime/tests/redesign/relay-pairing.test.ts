@@ -1,8 +1,12 @@
 import { createECDH, randomBytes } from 'node:crypto';
+import path from 'node:path';
+import { writeFileSync } from 'node:fs';
+import Database from 'better-sqlite3';
 import type { ProviderHttpRequest } from '@stendar/control/resources';
 import { Effect, type Clock } from 'effect';
 import { TestClock } from 'effect/testing';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { z } from 'zod';
 import { ExchangeQuoteSchema } from '@stendar/feature-exchange';
 import {
   PHONE_STOP_ID_BYTES,
@@ -32,6 +36,7 @@ import {
 import {
   authenticateHuman,
   cleanupCompositionHarness,
+  decideControlChange,
   invokeOperation,
   loginHuman,
   recordOf,
@@ -982,6 +987,78 @@ describe('a paired phone', () => {
     ).resolves.toEqual({ version: 1, type: 'already-stopped', requestId: 's2' });
   }, 120_000);
 
+  it('leaves one stopped scope after several stops, which one resume lifts', async () => {
+    const relay = await startTestRelay();
+    const daemon = await startDaemon(temporaryLayout(), verificationVenue);
+    const human = await authenticateHuman(daemon, 'global');
+    const agent = await issueAgent(daemon, human, 'proposer', M3_AGENT_SCOPES);
+    await enableRelay(daemon, human, relay);
+    const paired = await completePairing(daemon, human, relay);
+    const phone = await paired.connect();
+    const created = await invokeOperation(
+      daemon,
+      human.privateKey,
+      human.session,
+      'authority.control-change.create',
+      {
+        idempotencyKey: 'grant-resume',
+        callerRequestId: 'grant-resume',
+        proposal: {
+          kind: 'grant_emergency_authority',
+          capability: 'resume',
+          scope: { kind: 'global' },
+        },
+      },
+      'grant-resume',
+      { idempotencyKey: 'grant-resume', requestId: 'grant-resume' },
+    );
+    await decideControlChange(daemon, human, created, 'accepted', 'grant-resume');
+    const stops = [newStopId(), newStopId(), newStopId()];
+
+    for (const stopId of stops) {
+      await expect(
+        phone.request({ version: 1, type: 'emergency-stop', requestId: stopId, stopId }),
+      ).resolves.toMatchObject({ type: 'stopped' });
+    }
+
+    await expect(invoke(daemon, human, 'authority.emergency.list')).resolves.toMatchObject({
+      restrictions: [{ scope: { kind: 'global' } }],
+    });
+    const stoppedParts = async () => {
+      const { parts } = z
+        .object({ parts: z.array(z.object({ kind: z.string(), state: z.string() }).loose()) })
+        .parse(await invoke(daemon, human, 'doctor.read'));
+      return parts.filter(({ kind, state }) => kind === 'emergency_stop' && state === 'stopped');
+    };
+    await expect(stoppedParts()).resolves.toHaveLength(1);
+
+    await expect(
+      invokeOperation(
+        daemon,
+        human.privateKey,
+        human.session,
+        'authority.emergency.resume',
+        { idempotencyKey: 'lift', callerRequestId: 'lift', scope: { kind: 'global' } },
+        'lift',
+        { idempotencyKey: 'lift', requestId: 'lift' },
+      ),
+    ).resolves.toMatchObject({ output: { kind: 'resumed' } });
+
+    await expect(invoke(daemon, human, 'authority.emergency.list')).resolves.toMatchObject({
+      restrictions: [],
+    });
+    await expect(stoppedParts()).resolves.toEqual([]);
+    for (const stopId of stops) {
+      await expect(
+        phone.request({ version: 1, type: 'emergency-stop', requestId: stopId, stopId }),
+      ).resolves.toEqual({ version: 1, type: 'error', requestId: stopId, code: 'stale' });
+    }
+    await planAndPropose(daemon, agent.credentialSecret, 'after-resume');
+    await expect(
+      invoke(daemon, human, 'authority.proposal-assignments.list'),
+    ).resolves.toMatchObject({ proposals: [matching.objectContaining({})] });
+  }, 120_000);
+
   it('keeps its record when the relay is turned off, and is served again when it is turned back on', async () => {
     const relay = await startTestRelay();
     const daemon = await startDaemon();
@@ -1001,4 +1078,190 @@ describe('a paired phone', () => {
       phone.request({ version: 1, type: 'list-recent-decisions', requestId: 'again' }),
     ).resolves.toMatchObject({ type: 'recent-decisions', requestId: 'again' });
   }, 120_000);
+});
+
+describe('a phone stop that is cut off while it cancels', () => {
+  const actionRow = z.object({
+    state: z.string(),
+    endings: z.number(),
+  });
+
+  const readProduct = <A>(
+    layout: CompositionLayout,
+    read: (database: Database.Database) => A,
+  ): A => {
+    const database = new Database(path.join(layout.stateDirectory, 'product.sqlite'), {
+      readonly: true,
+      fileMustExist: true,
+    });
+    try {
+      return read(database);
+    } finally {
+      database.close();
+    }
+  };
+
+  const readActions = (layout: CompositionLayout) =>
+    readProduct(layout, (database) =>
+      z
+        .array(actionRow)
+        .parse(
+          database
+            .prepare(
+              "WITH ended AS (SELECT json_extract(evidence_json, '$.actionId') AS action_id, COUNT(*) AS endings FROM stendar_audit_records WHERE event_type = 'action.execution.ended' GROUP BY 1) SELECT state, coalesce(ended.endings, 0) AS endings FROM stendar_actions_records LEFT JOIN ended ON ended.action_id = stendar_actions_records.id",
+            )
+            .all(),
+        ),
+    );
+
+  interface CutOff {
+    readonly daemon: DaemonEndpoints;
+    readonly human: Human;
+    readonly layout: CompositionLayout;
+    readonly channelId: string;
+  }
+
+  const waitingActions = 6_000;
+
+  const repeatWaitingAction = (layout: CompositionLayout) => {
+    const database = new Database(path.join(layout.stateDirectory, 'product.sqlite'), {
+      fileMustExist: true,
+    });
+    try {
+      const columnsOf = (table: string, ...own: readonly string[]) =>
+        database
+          .prepare('SELECT name FROM pragma_table_info(?)')
+          .pluck()
+          .all(table)
+          .filter((name) => !own.includes(String(name)))
+          .join(', ');
+      const plan = columnsOf('stendar_actions_plans', 'id');
+      const action = columnsOf('stendar_actions_records', 'id', 'plan_id');
+      database
+        .prepare(
+          `WITH RECURSIVE copies (number) AS (SELECT 2 UNION ALL SELECT number + 1 FROM copies WHERE number < ?) INSERT INTO stendar_actions_plans (id, ${plan}) SELECT 'pln_' || lower(hex(randomblob(16))), ${plan} FROM stendar_actions_plans CROSS JOIN copies`,
+        )
+        .run(waitingActions);
+      database.exec(
+        `INSERT INTO stendar_actions_records (id, plan_id, ${action}) SELECT 'act_' || lower(hex(randomblob(16))), copy.id, ${action
+          .split(', ')
+          .map((name) => `original.${name}`)
+          .join(
+            ', ',
+          )} FROM stendar_actions_records AS original JOIN stendar_actions_plans AS copy ON copy.id <> original.plan_id`,
+      );
+    } finally {
+      database.close();
+    }
+  };
+
+  const waitingCount = (layout: CompositionLayout) =>
+    readProduct(layout, (database) =>
+      Number(
+        database
+          .prepare("SELECT COUNT(*) FROM stendar_actions_records WHERE state = 'awaiting_approval'")
+          .pluck()
+          .get(),
+      ),
+    );
+
+  const startWithWaitingWork = async () => {
+    const relay = await startTestRelay();
+    const layout = temporaryLayout();
+    const daemon = await startDaemon(layout, verificationVenue);
+    const human = await authenticateHuman(daemon, 'global');
+    const agent = await issueAgent(daemon, human, 'proposer', M3_AGENT_SCOPES);
+    await planAndPropose(daemon, agent.credentialSecret, 'cut-off');
+    repeatWaitingAction(layout);
+    await enableRelay(daemon, human, relay);
+    const paired = await completePairing(daemon, human, relay);
+    const phone = await paired.connect();
+    const stopId = newStopId();
+    const answer = phone
+      .request({ version: 1, type: 'emergency-stop', requestId: 'cut-off', stopId })
+      .catch(() => null);
+    await vi.waitFor(
+      () => {
+        expect(waitingCount(layout)).toBeLessThan(waitingActions);
+      },
+      { timeout: 30_000, interval: 1 },
+    );
+    return { layout, daemon, human, paired, stopId, answer };
+  };
+
+  const expectWholeEndings = (layout: CompositionLayout) => {
+    expect(
+      readActions(layout).filter(
+        ({ state, endings }) => endings !== (state === 'cancelled' ? 1 : 0),
+      ),
+    ).toEqual([]);
+  };
+
+  it.each([
+    {
+      how: 'the phone is removed',
+      cutOff: ({ daemon, human, channelId }: CutOff) =>
+        invoke(daemon, human, 'relay.device.revoke', { channelId }),
+    },
+    {
+      how: 'the phone is removed and its key cannot be deleted',
+      cutOff: ({ daemon, human, layout, channelId }: CutOff) => {
+        writeFileSync(path.join(layout.stateDirectory, 'protected-secrets.enc.json'), 'unreadable');
+        return invoke(daemon, human, 'relay.device.revoke', { channelId });
+      },
+    },
+    {
+      how: 'the relay is turned off',
+      cutOff: ({ daemon, human }: CutOff) => invoke(daemon, human, 'relay.disable'),
+    },
+  ])(
+    'finishes cancelling when $how',
+    async ({ cutOff }) => {
+      const { layout, daemon, human, paired } = await startWithWaitingWork();
+
+      await cutOff({ daemon, human, layout, channelId: paired.channelId });
+      expect(waitingCount(layout)).toBeGreaterThan(0);
+
+      await vi.waitFor(
+        () => {
+          expect(waitingCount(layout)).toBe(0);
+        },
+        { timeout: 60_000, interval: 100 },
+      );
+      expectWholeEndings(layout);
+      await expect(invoke(daemon, human, 'authority.emergency.list')).resolves.toMatchObject({
+        restrictions: [{ scope: { kind: 'global' } }],
+      });
+    },
+    180_000,
+  );
+
+  it('leaves whole actions waiting when the daemon stops, and ends them by itself once it runs again', async () => {
+    const { layout, daemon, human, paired, stopId } = await startWithWaitingWork();
+
+    await daemon.stop();
+    const left = waitingCount(layout);
+    expect(left).toBeGreaterThan(0);
+    expectWholeEndings(layout);
+
+    const restarted = await startDaemon(layout, verificationVenue);
+    await loginHuman(restarted, human.humanId);
+    const phone = await paired.connect();
+    const send = (id: ReturnType<typeof newStopId>) =>
+      phone.request({ version: 1, type: 'emergency-stop', requestId: id, stopId: id });
+
+    await expect(send(stopId)).resolves.toEqual({
+      version: 1,
+      type: 'already-stopped',
+      requestId: stopId,
+    });
+    await vi.waitFor(
+      () => {
+        expect(waitingCount(layout)).toBe(0);
+      },
+      { timeout: 60_000, interval: 200 },
+    );
+    await expect(send(newStopId())).resolves.toMatchObject({ type: 'stopped', cancelled: 0 });
+    expectWholeEndings(layout);
+  }, 180_000);
 });

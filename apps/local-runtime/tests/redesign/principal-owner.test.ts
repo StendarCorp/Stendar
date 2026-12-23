@@ -285,6 +285,8 @@ const tableContents = (layout: CompositionLayout) =>
           !name.startsWith('stendar_lifecycle_') &&
           !name.startsWith('stendar_identity_owner') &&
           name !== 'stendar_identity_credential_associations' &&
+          name !== 'stendar_authority_emergency_standings' &&
+          name !== 'stendar_authority_emergency_action_numbers' &&
           !name.startsWith('stendar_audit_') &&
           name !== 'stendar_identity_authentication_throttle' &&
           name !== 'stendar_connectors_revisions',

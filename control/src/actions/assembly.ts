@@ -1302,6 +1302,38 @@ export const isExpiringState = (
   state: ActionState,
 ): state is (typeof EXPIRING_ACTION_STATES)[number] => expiringStates.has(state);
 
+const WaitingActionSchema = z
+  .object({
+    id: ActionRecordSchema.shape.id,
+    workspace_id: ActionRowSchema.shape.workspaceId,
+    principal_kind: ActionRowSchema.shape.principalKind,
+    principal_id: ActionRowSchema.shape.principalId,
+    binding_id: z.string().nullable(),
+  })
+  .transform((row) => ({
+    id: row.id,
+    workspaceId: row.workspace_id,
+    principalKind: row.principal_kind,
+    principalId: row.principal_id,
+    bindingId: row.binding_id,
+  }));
+
+export type WaitingAction = z.infer<typeof WaitingActionSchema>;
+
+export const listWaitingActions = (
+  context: TransactionContext,
+  input: { readonly access: ActionsPersistenceAccess },
+): readonly (WaitingAction | 'unreadable')[] =>
+  input.access
+    .queryRows(
+      context,
+      `SELECT action.id, action.workspace_id, action.principal_kind, action.principal_id, CASE WHEN json_valid(plan.effect_facts_json) AND json_type(plan.effect_facts_json, '$.bindingId') = 'text' THEN json_extract(plan.effect_facts_json, '$.bindingId') END AS binding_id FROM ${recordsTable} AS action LEFT JOIN ${plansTable} AS plan ON plan.id = action.plan_id WHERE action.state IN (${sqlList(EXPIRING_ACTION_STATES)}) ORDER BY action.id ASC`,
+    )
+    .map((row) => {
+      const waiting = WaitingActionSchema.safeParse(row);
+      return waiting.success ? waiting.data : 'unreadable';
+    });
+
 const ExpiryCandidateSchema = z
   .object({
     id: ActionRecordSchema.shape.id,

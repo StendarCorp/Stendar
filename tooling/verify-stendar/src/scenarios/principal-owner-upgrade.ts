@@ -3,6 +3,11 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { RECOVERY_CODE_ALPHABET } from '@stendar/core/secret-forms';
 import { canonicalJsonSha256 } from '@stendar/control/contracts';
+import {
+  EMERGENCY_PERSISTENCE_DEFINITIONS,
+  EMERGENCY_RESUME_INDEX_PERSISTENCE_DEFINITIONS,
+  EMERGENCY_STANDING_PERSISTENCE_DEFINITIONS,
+} from '@stendar/control/authority/emergency/assembly';
 import { PROPOSAL_REAL_INSTANT_PERSISTENCE_DEFINITIONS } from '@stendar/control/authority/proposals/assembly';
 import { OWNER_PERSISTENCE_DEFINITIONS } from '@stendar/control/identity/owner/assembly';
 import { ASSOCIATION_OFFER_PERSISTENCE_DEFINITIONS } from '@stendar/control/identity/owner/association-offers';
@@ -58,14 +63,20 @@ const evidence = (outcome: CommandOutcome): string =>
 
 const migrationUnitChecksum = (
   unitId: string,
-  definition: { readonly createStatement: string; readonly factId: string },
+  definition: { readonly factId: string } & (
+    | { readonly createStatement: string }
+    | { readonly statements: readonly string[] }
+  ),
 ): string =>
   canonicalJsonSha256({
     id: unitId,
     kind: 'transactional',
     compatibilityClass: 'backward_compatible',
     semantics: 'production-composition-v1',
-    definition: { createStatement: definition.createStatement, factId: definition.factId },
+    definition:
+      'createStatement' in definition
+        ? { createStatement: definition.createStatement, factId: definition.factId }
+        : { factId: definition.factId, statements: definition.statements },
   });
 
 const historyRowSchema = z.object({
@@ -79,6 +90,7 @@ const ownerAndLaterUnits = [
   ...CREDENTIAL_ASSOCIATION_PERSISTENCE_DEFINITIONS,
   ...ASSOCIATION_OFFER_PERSISTENCE_DEFINITIONS,
   ...PROPOSAL_REAL_INSTANT_PERSISTENCE_DEFINITIONS,
+  ...EMERGENCY_STANDING_PERSISTENCE_DEFINITIONS,
 ] as const;
 
 const ownerSchemaObjects = [
@@ -105,6 +117,38 @@ const ownerSchemaObjects = [
 ] as const;
 
 type FixtureEdit = (database: DatabaseSync) => void;
+
+const columnsOf = (database: DatabaseSync, table: string): readonly string[] =>
+  z
+    .array(z.object({ name: z.string() }))
+    .parse(database.prepare(`PRAGMA table_info(${table})`).all())
+    .map((column) => column.name);
+
+const recordedStops = 'stendar_authority_emergency_restrictions';
+const laterRecordedStops = `${recordedStops}_later`;
+
+const recordedStopStatements = [
+  ...EMERGENCY_PERSISTENCE_DEFINITIONS,
+  ...EMERGENCY_RESUME_INDEX_PERSISTENCE_DEFINITIONS,
+].filter(({ tableName }) => tableName.startsWith(recordedStops));
+
+const withoutScopeStandings: FixtureEdit = (database) => {
+  database.exec(
+    [
+      'DROP TRIGGER stendar_authority_emergency_action_numbers_assigned',
+      'DROP TABLE stendar_authority_emergency_action_numbers',
+      'DROP TABLE stendar_authority_emergency_standings',
+      `DROP INDEX ${recordedStops}_scope`,
+      `DROP INDEX ${recordedStops}_resume`,
+      `ALTER TABLE ${recordedStops} RENAME TO ${laterRecordedStops}`,
+      ...recordedStopStatements.map(({ createStatement }) => createStatement),
+    ].join(';'),
+  );
+  const columns = columnsOf(database, recordedStops).join(', ');
+  database.exec(
+    `INSERT INTO ${recordedStops} (${columns}) SELECT ${columns} FROM ${laterRecordedStops}; DROP TABLE ${laterRecordedStops}`,
+  );
+};
 
 const seedBeforeOwners =
   (...edits: readonly FixtureEdit[]) =>
@@ -145,6 +189,7 @@ const seedBeforeOwners =
         database
           .prepare('DELETE FROM stendar_lifecycle_migration_history WHERE ordinal >= ?')
           .run(firstOrdinal);
+        withoutScopeStandings(database);
         for (const [kind, name] of ownerSchemaObjects) database.exec(`DROP ${kind} ${name}`);
         for (const edit of edits) edit(database);
         database.exec('COMMIT');
@@ -165,12 +210,6 @@ const firstMemberId = (database: DatabaseSync): string => {
   if (first === undefined) throw new Error('the installation has no member');
   return first.id;
 };
-
-const columnsOf = (database: DatabaseSync, table: string): readonly string[] =>
-  z
-    .array(z.object({ name: z.string() }))
-    .parse(database.prepare(`PRAGMA table_info(${table})`).all())
-    .map((column) => column.name);
 
 const copyRow = (
   database: DatabaseSync,

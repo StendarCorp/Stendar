@@ -813,6 +813,7 @@ const stoppedSchema = z.object({
     kind: z.literal('stopped'),
     restrictionId: z.string(),
     scopeKey: z.string(),
+    recordedAt: z.iso.datetime(),
     cancelledActionIds: z.array(z.string()).nullable(),
     replayed: z.boolean(),
   }),
@@ -845,10 +846,10 @@ const resumeAuthorityCommand = (scopeKey: string) =>
 const resumeCommand = (scopeKey: string) =>
   posixCommand(['stendar', 'emergency', 'resume', '--scope', scopeKey]);
 
-const resumeSteps = (scopeKey: string) => ({
+const resumeSteps = (scopeKey: string, recordedAt: string) => ({
   kind: 'human-steps',
   commands: [resumeAuthorityCommand(scopeKey), resumeCommand(scopeKey)],
-  guidance: `A human obtains resume authority with \`${resumeAuthorityCommand(scopeKey)}\` if needed, then runs \`${resumeCommand(scopeKey)}\`.`,
+  guidance: `Stendar recorded the stop of scope ${scopeKey} at ${recordedAt}. Nothing it covers can start until someone lifts it, and an action accepted before it never starts, even after that. This request cancelled 1 waiting action. A human obtains resume authority with \`${resumeAuthorityCommand(scopeKey)}\` if needed, then runs \`${resumeCommand(scopeKey)}\`.`,
 });
 
 const aboveProposal = ({ standing }: McpStdioSliceObservation) =>
@@ -897,7 +898,7 @@ const stopNamesResumeFailures = (observed: McpStdioSliceObservation): string[] =
   if (stop.result.scopeKey !== expectedKey) {
     return [`stop returned stopped at ${stop.result.scopeKey}, expected stopped at ${expectedKey}`];
   }
-  const expected = resumeSteps(expectedKey);
+  const expected = resumeSteps(expectedKey, stop.result.recordedAt);
   return JSON.stringify(stop.next) === JSON.stringify(expected)
     ? []
     : [`next was ${JSON.stringify(stop.next)}, expected ${JSON.stringify(expected)}`];

@@ -972,7 +972,7 @@ describe('doctor connection requests that wait on the human', () => {
                 },
               ],
             }),
-          readEmergencyStops: () => Effect.succeed({ restrictions: [] }),
+          readEmergencyStops: () => Effect.succeed({ restrictions: [], unreadableScopes: [] }),
           countAwaitingReconciliation: () => Effect.succeed(0),
           countWaitingForHuman: () => Effect.succeed(0),
           readRoutes: () => Effect.succeed([]),

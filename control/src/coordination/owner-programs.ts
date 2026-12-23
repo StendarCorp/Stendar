@@ -30,7 +30,7 @@ import type {
 } from '../authority/emergency/index.js';
 import {
   configureSelfStop,
-  listActiveRestrictions,
+  listActiveStops,
   listEmergencyGrants,
   readSelfStopSetting,
   resumeScope,
@@ -326,10 +326,11 @@ export const makeFinancialAuthorityPrograms = (dependencies: FinancialCoordinati
     listEmergency: (principal: VerifiedPrincipalContext) =>
       resource.read((context) =>
         Effect.sync(() => {
-          const restrictions = listActiveRestrictions(context, { access });
+          const { restrictions, unreadableScopes } = listActiveStops(context, { access });
           if (principal.kind === 'human-session') {
             return {
               restrictions,
+              unreadableScopes,
               grants: listEmergencyGrants(context, {
                 access,
                 holderHumanId: humanId(principal.humanId),
@@ -345,6 +346,9 @@ export const makeFinancialAuthorityPrograms = (dependencies: FinancialCoordinati
           return {
             restrictions: restrictions.filter((restriction) =>
               visibleToNonHuman(restriction.scope, principal),
+            ),
+            unreadableScopes: unreadableScopes.filter(
+              (scope) => scope === 'unreadable' || visibleToNonHuman(scope, principal),
             ),
             grants: [],
             selfStop: { enabled: setting.enabled },

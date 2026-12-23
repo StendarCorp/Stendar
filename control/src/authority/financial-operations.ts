@@ -65,9 +65,13 @@ import {
   EmergencyScopeSchema,
   EmergencySelfStopOutputSchema,
   EmergencyStopOutputSchema,
+  MAXIMUM_LISTED_CANCELLED_ACTIONS,
+  emergencyScopeKey,
   type EmergencyCapability,
+  type EmergencyNewStopReason,
   type EmergencyScope,
   type EmergencySelfScope,
+  type StoredEmergencyScope,
 } from './emergency/index.js';
 import { PolicyRevisionDocumentWireSchema, type PolicyControlReference } from './policy/index.js';
 import type {
@@ -604,10 +608,12 @@ export const emergencyStopContract = {
     emergencyRequestSchema,
     EmergencyStopOutputSchema,
     ['operation-reference.v1'],
+    2,
   ),
   execution: durableExecution,
   resultOutcomes: outcomesByKind({
     stopped: 'succeeded' as const,
+    needs_new_stop: 'refused' as const,
     forbidden: 'refused' as const,
     unknown: 'refused' as const,
     rejected: 'refused' as const,
@@ -658,6 +664,9 @@ export const emergencyListContract = {
             })
             .strict(),
         ),
+        unreadableStops: z.array(
+          z.object({ scopeKey: EmergencyScopeKeySchema.nullable() }).strict(),
+        ),
         grants: z.array(
           z
             .object({
@@ -671,6 +680,7 @@ export const emergencyListContract = {
       })
       .strict(),
     ['operation-reference.v1'],
+    2,
   ),
   resultOutcomes: outcomesByKind({ emergency: 'succeeded' as const }),
   stateEffect: { kind: 'read' as const },
@@ -1424,9 +1434,18 @@ export interface FinancialAuthorityOperationDependencies {
   }) => ProgramResult<
     | {
         readonly kind: 'stopped';
-        readonly restriction: { readonly id: string; readonly scopeKey: string };
+        readonly restriction: {
+          readonly id: string;
+          readonly scopeKey: string;
+          readonly recordedAt: string;
+        };
         readonly cancelledActionIds: readonly string[] | null;
         readonly replayed: boolean;
+      }
+    | {
+        readonly kind: 'needs_new_stop';
+        readonly scopeKey: string;
+        readonly reason: EmergencyNewStopReason;
       }
     | { readonly kind: 'forbidden' }
     | { readonly kind: 'unknown' }
@@ -1456,6 +1475,7 @@ export interface FinancialAuthorityOperationDependencies {
       readonly scope: EmergencyScope;
       readonly recordedAt: string;
     }[];
+    readonly unreadableScopes: readonly StoredEmergencyScope[];
     readonly grants: readonly {
       readonly id: string;
       readonly capability: EmergencyCapability;
@@ -1754,8 +1774,13 @@ export const createFinancialAuthorityOperations = (
         kind: result.kind,
         restrictionId: result.restriction.id,
         scopeKey: result.restriction.scopeKey,
+        recordedAt: result.restriction.recordedAt,
         cancelledActionIds:
-          result.cancelledActionIds === null ? null : [...result.cancelledActionIds],
+          result.cancelledActionIds === null ||
+          result.cancelledActionIds.length > MAXIMUM_LISTED_CANCELLED_ACTIONS
+            ? null
+            : [...result.cancelledActionIds],
+        cancelledActionCount: result.cancelledActionIds?.length ?? null,
         replayed: result.replayed,
       };
     },
@@ -1801,6 +1826,9 @@ export const createFinancialAuthorityOperations = (
           scopeKey: restriction.scopeKey,
           scope: restriction.scope,
           stoppedAt: restriction.recordedAt,
+        })),
+        unreadableStops: listed.unreadableScopes.map((scope) => ({
+          scopeKey: scope === 'unreadable' ? null : emergencyScopeKey(scope),
         })),
         grants: listed.grants.map((grant) => ({
           grantId: grant.id,

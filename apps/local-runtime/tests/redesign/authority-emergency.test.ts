@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Effect } from 'effect';
 import { afterEach, describe, expect, it } from 'vitest';
+import { ACTIONS_PERSISTENCE_DEFINITIONS } from '@stendar/control/actions/assembly';
 import {
   appendAuditRecord,
   makeAuditPersistence,
@@ -39,13 +40,15 @@ import type { EmergencyPrincipal, EmergencyScope } from '@stendar/control/author
 import {
   EMERGENCY_PERSISTENCE_DEFINITIONS,
   EMERGENCY_RESUME_INDEX_PERSISTENCE_DEFINITIONS,
+  EMERGENCY_STANDING_PERSISTENCE_DEFINITIONS,
   activeEmergencyGrantsWithTerms,
-  activeRestrictionsForAction,
-  listActiveRestrictions,
+  listActiveStops,
   listEmergencyGrants,
-  lookupStopEvent,
+  lookupStopKey,
   readSelfStopSetting,
   recordStopEvent,
+  resumeScope,
+  stopHolding,
   resolveStopAuthority,
   type EmergencyEventAuthority,
 } from '@stendar/control/authority/emergency/assembly';
@@ -218,8 +221,14 @@ const withDatabase = async <A>(run: (harness: Harness) => Promise<A>): Promise<A
               ...CONTROL_CHANGE_TERMS_DIGEST_PERSISTENCE_DEFINITIONS,
               ...EMERGENCY_PERSISTENCE_DEFINITIONS,
               ...EMERGENCY_RESUME_INDEX_PERSISTENCE_DEFINITIONS,
+              ...ACTIONS_PERSISTENCE_DEFINITIONS,
             ]) {
               resource.writeTransaction(context).execute(definition.createStatement);
+            }
+            for (const { statements } of EMERGENCY_STANDING_PERSISTENCE_DEFINITIONS) {
+              for (const statement of statements) {
+                resource.writeTransaction(context).execute(statement);
+              }
             }
             resource
               .writeTransaction(context)
@@ -540,19 +549,22 @@ const stop = (
     }),
   );
 
-const restrictionsFor = (
+const stopFor = (
   harness: Harness,
   subject: { readonly bindingId: string; readonly principal: EmergencyPrincipal },
 ) =>
   read(harness, (context) =>
-    activeRestrictionsForAction(context, {
+    stopHolding(context, {
       access: harness.access,
+      actionId: null,
       workspaceId: 'default',
       bindingId: subject.bindingId,
-      principalKind: subject.principal.principalKind,
-      principalId: subject.principal.principalId,
+      ...subject.principal,
     }),
   );
+
+const activeStops = (harness: Harness) =>
+  read(harness, (context) => listActiveStops(context, { access: harness.access }));
 
 const failureOf = (attempt: Promise<unknown>): Promise<string> =>
   attempt.then(
@@ -911,8 +923,8 @@ describe('authority emergency grants and stop authority', () => {
         recordedAt,
       });
       expect(
-        await restrictionsFor(harness, { bindingId: 'binding-a', principal: unissuedPrincipal }),
-      ).toStrictEqual([recorded]);
+        await stopFor(harness, { bindingId: 'binding-a', principal: unissuedPrincipal }),
+      ).toStrictEqual({ restrictionId: recorded.id, scopeKey: recorded.scopeKey, isInForce: true });
     });
     await withDatabase(async (harness) => {
       const { grant } = await acceptEmergencyAuthority(harness, 'idem-self', 'stop', unissued);
@@ -956,17 +968,16 @@ describe('authority emergency restrictions', () => {
         recordedAt,
       });
       const proposer: EmergencyPrincipal = { principalKind: 'agent', principalId: 'agent-1' };
-      expect(
-        await restrictionsFor(harness, { bindingId: 'binding-a', principal: proposer }),
-      ).toStrictEqual([restriction]);
-      expect(
-        await restrictionsFor(harness, { bindingId: 'binding-b', principal: proposer }),
-      ).toStrictEqual([]);
-      expect(
-        await read(harness, (context) =>
-          listActiveRestrictions(context, { access: harness.access }),
-        ),
-      ).toStrictEqual([restriction]);
+      expect(await stopFor(harness, { bindingId: 'binding-a', principal: proposer })).toStrictEqual(
+        { restrictionId: restriction.id, scopeKey: restriction.scopeKey, isInForce: true },
+      );
+      expect(await stopFor(harness, { bindingId: 'binding-b', principal: proposer })).toStrictEqual(
+        null,
+      );
+      expect(await activeStops(harness)).toStrictEqual({
+        restrictions: [restriction],
+        unreadableScopes: [],
+      });
     });
   });
 
@@ -980,15 +991,17 @@ describe('authority emergency restrictions', () => {
         idempotencyKey: 'idem-self',
       });
       expect(restriction.authority).toStrictEqual({ kind: 'derived_self_stop' });
+      expect(await stopFor(harness, { bindingId: 'binding-a', principal: issued })).toStrictEqual({
+        restrictionId: restriction.id,
+        scopeKey: restriction.scopeKey,
+        isInForce: true,
+      });
       expect(
-        await restrictionsFor(harness, { bindingId: 'binding-a', principal: issued }),
-      ).toStrictEqual([restriction]);
-      expect(
-        await restrictionsFor(harness, {
+        await stopFor(harness, {
           bindingId: 'binding-a',
           principal: { principalKind: 'agent', principalId: 'agent-other' },
         }),
-      ).toStrictEqual([]);
+      ).toStrictEqual(null);
     });
   });
 
@@ -1002,13 +1015,24 @@ describe('authority emergency restrictions', () => {
         authority,
         idempotencyKey: 'idem-first',
       });
-      await harness.execute(
-        `INSERT INTO ${restrictionsTable} (id, sequence, event, scope_kind, scope_key, scope_json, actor_kind, actor_id, authority_source, emergency_grant_id, principal_kind, principal_id, workspace_id, operation_contract_digest, idempotency_key, intent_digest, caller_request_id, recorded_at) VALUES (?, 2, 'resume', 'connector', 'connector:binding-a', '{"bindingId":"binding-a","kind":"connector"}', 'human', 'human-1', 'emergency_grant', ?, 'human', 'human-1', 'default', ?, 'idem-resume', ?, 'caller-idem-resume', ?)`,
-        [`emr_${'1'.repeat(32)}`, grant.id, digest, digest, recordedAt],
+      await acceptEmergencyAuthority(harness, 'idem-lift', 'resume', connectorA);
+      const lifted = await write(harness, (context) =>
+        resumeScope(context, {
+          access: harness.access,
+          principal: human,
+          scope: connectorA,
+          idempotency: {
+            workspaceId: 'default',
+            operationContractDigest: digest,
+            idempotencyKey: 'idem-resume',
+            callerRequestId: 'caller-idem-resume',
+          },
+          recordedAt,
+          appendAudit: harness.append,
+        }),
       );
-      const listed = () =>
-        read(harness, (context) => listActiveRestrictions(context, { access: harness.access }));
-      expect(await listed()).toStrictEqual([]);
+      expect(lifted).toMatchObject({ kind: 'resumed' });
+      expect(await activeStops(harness)).toStrictEqual({ restrictions: [], unreadableScopes: [] });
       const again = await stop(harness, {
         actor: human,
         scope: connectorA,
@@ -1017,7 +1041,10 @@ describe('authority emergency restrictions', () => {
       });
       expect(first.sequence).toBe(1);
       expect(again.sequence).toBe(3);
-      expect(await listed()).toStrictEqual([again]);
+      expect(await activeStops(harness)).toStrictEqual({
+        restrictions: [again],
+        unreadableScopes: [],
+      });
     });
   });
 
@@ -1033,7 +1060,7 @@ describe('authority emergency restrictions', () => {
       });
       const lookup = () =>
         read(harness, (context) =>
-          lookupStopEvent(context, {
+          lookupStopKey(context, {
             access: harness.access,
             principal: human,
             scope: connectorA,
@@ -1041,7 +1068,7 @@ describe('authority emergency restrictions', () => {
             idempotencyKey: 'idem-stop',
           }),
         );
-      expect(await lookup()).toStrictEqual({ kind: 'recorded', restriction: first });
+      expect(await lookup()).toBe('recorded');
       for (const repeat of [
         { scope: connectorB, operationContractDigest: digest },
         { scope: connectorA, operationContractDigest: otherDigest },
@@ -1052,7 +1079,7 @@ describe('authority emergency restrictions', () => {
           ),
         ).toContain('UNIQUE constraint failed');
       }
-      expect(await lookup()).toStrictEqual({ kind: 'recorded', restriction: first });
+      expect(await lookup()).toBe('recorded');
       expect(await harness.query(`SELECT id FROM ${restrictionsTable}`)).toStrictEqual([
         { id: first.id },
       ]);

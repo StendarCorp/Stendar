@@ -82,7 +82,7 @@ export type PhoneDecisionRefusal = PhoneProposalRefusal | 'passkey_missing' | 'c
 
 export type PhoneDecideRefusal = PhoneDecisionRefusal | 'challenge_rejected';
 
-export type PhoneRefusal = PhoneDecideRefusal | 'passkey_already_registered';
+export type PhoneRefusal = PhoneDecideRefusal | 'passkey_already_registered' | 'unconfirmed';
 
 export type PhoneRegistrationBegin =
   | { readonly kind: 'begun'; readonly challenge: RegistrationChallenge }
@@ -110,7 +110,7 @@ export type PhoneDecided =
 export type PhoneStopped =
   | { readonly kind: 'stopped'; readonly cancelledActionIds: readonly string[] }
   | { readonly kind: 'already_stopped' }
-  | { readonly kind: PhoneSurfaceRefusal };
+  | { readonly kind: PhoneSurfaceRefusal | 'stale' | 'unconfirmed' };
 
 export interface PairedPhoneDecisionPrograms {
   readonly beginPasskeyRegistration: (input: {
@@ -157,7 +157,9 @@ type DecisionProposal = {
 
 const refusal = <Kind extends PhoneRefusal>(kind: Kind): { readonly kind: Kind } => ({ kind });
 
-const refusedStop = (kind: PhoneSurfaceRefusal): PhoneStopped => ({ kind });
+const refusedStop = (kind: PhoneSurfaceRefusal | 'stale' | 'unconfirmed'): PhoneStopped => ({
+  kind,
+});
 
 const enabledSettings = (
   settings: RelaySettings,
@@ -663,8 +665,11 @@ export const makePairedPhoneDecisionPrograms = (
         idempotencyKey: key,
         callerRequestId: key,
       });
+      if (stopped.kind === 'needs_new_stop') {
+        return refusedStop(stopped.reason === 'lifted' ? 'stale' : 'unconfirmed');
+      }
       if (stopped.kind !== 'stopped') return refusedStop('not_found');
-      return stopped.replayed
+      return stopped.cancelledActionIds === null
         ? { kind: 'already_stopped' as const }
         : { kind: 'stopped' as const, cancelledActionIds: stopped.cancelledActionIds };
     });

@@ -41,8 +41,9 @@ import type { EmergencyPrincipal, EmergencyScope } from '@stendar/control/author
 import {
   EMERGENCY_PERSISTENCE_DEFINITIONS,
   EMERGENCY_RESUME_INDEX_PERSISTENCE_DEFINITIONS,
+  EMERGENCY_STANDING_PERSISTENCE_DEFINITIONS,
   configureSelfStop,
-  listActiveRestrictions,
+  listActiveStops,
   listEmergencyGrants,
   revokeEmergencyGrants,
   recordStopEvent,
@@ -109,6 +110,7 @@ const digest = 'ab'.repeat(32);
 const enrolledHuman = humanId('human-1');
 const human: EmergencyPrincipal = { principalKind: 'human', principalId: 'human-1' };
 const restrictionsTable = 'stendar_authority_emergency_restrictions';
+const standingsTable = 'stendar_authority_emergency_standings';
 const settingsTable = 'stendar_authority_self_stop_settings';
 const auditTable = 'stendar_audit_records';
 const globalScope: EmergencyScope = { kind: 'global' };
@@ -243,6 +245,11 @@ const withDatabase = async <A>(run: (harness: Harness) => Promise<A>): Promise<A
               ...PROPOSAL_DECISION_TABLE_DEFINITIONS,
             ]) {
               resource.writeTransaction(context).execute(definition.createStatement);
+            }
+            for (const { statements } of EMERGENCY_STANDING_PERSISTENCE_DEFINITIONS) {
+              for (const statement of statements) {
+                resource.writeTransaction(context).execute(statement);
+              }
             }
             resource
               .writeTransaction(context)
@@ -617,7 +624,7 @@ const configure = (
   });
 
 const activeRestrictions = (harness: Harness) =>
-  read(harness, (context) => listActiveRestrictions(context, { access: harness.access }));
+  read(harness, (context) => listActiveStops(context, { access: harness.access }).restrictions);
 
 const authorityOf = (harness: Harness, principal: EmergencyPrincipal) =>
   read(harness, (context) =>
@@ -661,7 +668,9 @@ const outsideResumeWrites = (
 ) =>
   Object.fromEntries(
     Object.entries(contents).filter(
-      ([name]) => name !== restrictionsTable && !name.startsWith('stendar_audit_'),
+      ([name]) =>
+        ![restrictionsTable, standingsTable, 'sqlite_sequence'].includes(name) &&
+        !name.startsWith('stendar_audit_'),
     ),
   );
 
@@ -857,6 +866,9 @@ describe('authority emergency resume', () => {
         ...(before[restrictionsTable] ?? []),
         matching.objectContaining({ id: resumed.restriction.id, event: 'resume' }),
       ]);
+      expect(after[standingsTable]).toStrictEqual(
+        before[standingsTable]?.map((row) => ({ ...row, lifted_by: resumed.restriction.id })),
+      );
       expect(after[auditTable]?.length).toBe((before[auditTable]?.length ?? 0) + 1);
       expect(await auditRecords(harness, 'authority.emergency.resume')).toStrictEqual([
         {

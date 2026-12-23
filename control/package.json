@@ -18,6 +18,10 @@
       "types": "./dist/contracts/assembly.d.ts",
       "import": "./dist/contracts/assembly.js"
     },
+    "./contracts/emergency-answers": {
+      "types": "./dist/contracts/emergency-answers.d.ts",
+      "import": "./dist/contracts/emergency-answers.js"
+    },
     "./contracts/decision-material": {
       "types": "./dist/contracts/decision-material.d.ts",
       "import": "./dist/contracts/decision-material.js"

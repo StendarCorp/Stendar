@@ -23,6 +23,11 @@ import {
   text,
 } from './curated-support.js';
 import {
+  newStopNeededText,
+  REUSED_STOP_KEY_TEXT,
+  stoppedText,
+} from '@stendar/control/contracts/emergency-answers';
+import {
   emergencyGrantRevokeContract,
   emergencyListContract,
   emergencyResumeContract,
@@ -245,19 +250,21 @@ const unknownScope = (scope: EmergencyScope): string =>
 const listAdvice = (what: string): string =>
   `See the active ${what} with:\n  stendar emergency list\n`;
 
-const reusedKey = (change: EmergencyCapability, scope: EmergencyScope): string =>
-  `Stendar refused the ${change} because its request key was already used, so nothing changed. ${listAdvice('stops')}If you still want to ${change} scope ${emergencyScopeKey(scope)} after that, run the ${change} again. Each run sends a new key.\n`;
+const runAgain = (change: EmergencyCapability, scope: EmergencyScope): string =>
+  `${listAdvice('stops')}If you still want to ${change} scope ${emergencyScopeKey(scope)} after that, run the ${change} again. Each run sends a new key.\n`;
 
 const stopRefusal = (result: EmergencyStopOutput, scope: EmergencyScope): string | null => {
   switch (result.kind) {
     case 'stopped':
-      return null;
+      return result.cancelledActionCount === null ? `${stoppedText(result)}\n` : null;
+    case 'needs_new_stop':
+      return `${newStopNeededText(result)}\n${runAgain('stop', scope)}`;
     case 'forbidden':
       return missingAuthority('stop', scope);
     case 'unknown':
       return unknownScope(scope);
     case 'rejected':
-      return reusedKey('stop', scope);
+      return `${REUSED_STOP_KEY_TEXT}\n${runAgain('stop', scope)}`;
   }
 };
 
@@ -272,7 +279,7 @@ const resumeRefusal = (result: EmergencyResumeOutput, scope: EmergencyScope): st
     case 'unknown':
       return unknownScope(scope);
     case 'rejected':
-      return reusedKey('resume', scope);
+      return `Stendar refused the resume because its request key was already used, so nothing changed. ${runAgain('resume', scope)}`;
   }
 };
 

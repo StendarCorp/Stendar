@@ -10,7 +10,7 @@ import type { ActionPendingReason, PolicyExpectation, StoredPlan } from '../acti
 import type { AuditRecordInput } from '../audit/index.js';
 import { resolveApprovalValidity } from '../authority/approval-settings/assembly.js';
 import { approvalDeadline, type ApprovalValidity } from '../authority/approval-settings/index.js';
-import { activeRestrictionsForAction } from '../authority/emergency/assembly.js';
+import { stopHolding } from '../authority/emergency/assembly.js';
 import {
   beginProposalChallenge,
   consumeProposalAssignment,
@@ -360,15 +360,18 @@ export const proposalDecisionPreconditions = (
   if (input.outcome !== 'approved_once') {
     return { kind: 'ready', plan, pinnedPolicyRevision: null };
   }
-  const stop = activeRestrictionsForAction(context, {
+  const stop = stopHolding(context, {
     access,
+    actionId: action.record.id,
     workspaceId: plan.workspaceId,
     bindingId: plan.effectFacts.bindingId,
     principalKind: action.principalKind,
     principalId: action.principalId,
-  })[0];
-  if (stop !== undefined) {
-    return { kind: 'emergency_stop', restrictionId: stop.id, scopeKey: stop.scopeKey };
+  });
+  if (stop !== null) {
+    return stop.isInForce
+      ? { kind: 'emergency_stop', restrictionId: stop.restrictionId, scopeKey: stop.scopeKey }
+      : { kind: 'action_stale', action };
   }
   const { evaluation } = evaluateCurrentPolicy(context, {
     access,

@@ -32,6 +32,7 @@ import {
   resolveRunningInstallationLayout,
 } from '@stendar/client-protocol/installation';
 import { enrollmentRequestCreateContract } from '@stendar/connections';
+import { stoppedText } from '@stendar/control/contracts/emergency-answers';
 import { actionCancelContract, actionProposeContract } from '@stendar/control/actions/operations';
 import {
   emergencyListContract,
@@ -194,7 +195,7 @@ const NextStepSchema = z.discriminatedUnion('kind', [
     .object({
       kind: z.literal('human-steps'),
       commands: z.array(z.string().min(1).max(512)).length(2),
-      guidance: z.string().min(1).max(1024),
+      guidance: z.string().min(1).max(2048),
       secretGuidance: SecretGuidanceSchema,
     })
     .strict(),
@@ -410,8 +411,8 @@ const KEYED_CALLS = {
     emergencyStopContract,
     {
       sameKey: [
-        'A repeat with the same arguments and the same idempotencyKey returns the first stop when that call took effect.',
-        'After a human lifts the first stop, a repeat with the same idempotencyKey stops the scope again.',
+        'A repeat with the same arguments and the same idempotencyKey changes nothing when that call took effect: it answers stopped while a stop of that scope is in force.',
+        'For a first call or a repeat with the same idempotencyKey, needs_new_stop means that someone lifted the stop or that Stendar cannot confirm it; only a new idempotencyKey then stops the scope again.',
       ],
       newKey: { kind: 'can-record-second', record: 'stop' },
     },
@@ -779,6 +780,7 @@ const ACTION_CANCEL_DESCRIPTION = [
 const EMERGENCY_STOP_DESCRIPTION = [
   'Stop new and unstarted financial work at an emergency scope this agent may stop, such as its own self scope built from the principal that stendar_capabilities reports.',
   'Creates an emergency stop that cancels unstarted work and denies new proposals at that scope.',
+  'An action accepted before the stop never starts, even after the stop is lifted.',
   'Only a human lifts the stop, in the CLI, and next names the commands the human runs.',
   ...keyedCallAdvice(KEYED_CALLS[EMERGENCY_STOP_TOOL]),
   'Follow the stop with stendar_query of authority.emergency.list.',
@@ -1491,7 +1493,7 @@ const emergencyStopNext = (stop: z.infer<typeof emergencyStopContract.output>): 
   return {
     kind: 'human-steps',
     commands: [authorityCommand, resumeCommand],
-    guidance: `A human obtains resume authority with \`${authorityCommand}\` if needed, then runs \`${resumeCommand}\`.`,
+    guidance: `${stoppedText(stop)} A human obtains resume authority with \`${authorityCommand}\` if needed, then runs \`${resumeCommand}\`.`,
   };
 };
 

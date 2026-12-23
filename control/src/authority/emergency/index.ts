@@ -17,6 +17,8 @@ const safeToken = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:@-]{0,127}$/u);
 
 export const EMERGENCY_SELF_PRINCIPAL_KINDS = ['agent', 'automation'] as const;
 export const EMERGENCY_CAPABILITIES = ['stop', 'resume'] as const;
+export const EMERGENCY_NEW_STOP_REASONS = ['lifted', 'unreadable', 'unconfirmed'] as const;
+export const MAXIMUM_LISTED_CANCELLED_ACTIONS = 1_000;
 
 const selfScopeSchema = z
   .object({
@@ -62,6 +64,7 @@ export const EmergencyAuthorityProposalSchema = z
 export type EmergencyScope = z.infer<typeof EmergencyScopeSchema>;
 export type EmergencySelfScope = z.infer<typeof selfScopeSchema>;
 export type EmergencyCapability = z.infer<typeof EmergencyCapabilitySchema>;
+export type EmergencyNewStopReason = (typeof EMERGENCY_NEW_STOP_REASONS)[number];
 export type EmergencyAuthorityProposal = z.infer<typeof EmergencyAuthorityProposalSchema>;
 
 export const EmergencyRestrictionIdSchema = z.string().regex(emergencyRestrictionIdPattern);
@@ -92,8 +95,20 @@ export const EmergencyStopOutputSchema = z.union([
       kind: z.literal('stopped'),
       restrictionId: EmergencyRestrictionIdSchema,
       scopeKey: EmergencyScopeKeySchema,
-      cancelledActionIds: z.array(cancelledActionIdSchema).nullable(),
+      recordedAt: z.iso.datetime({ offset: true }),
+      cancelledActionIds: z
+        .array(cancelledActionIdSchema)
+        .max(MAXIMUM_LISTED_CANCELLED_ACTIONS)
+        .nullable(),
+      cancelledActionCount: z.number().int().nonnegative().nullable(),
       replayed: z.boolean(),
+    })
+    .strict(),
+  z
+    .object({
+      kind: z.literal('needs_new_stop'),
+      scopeKey: EmergencyScopeKeySchema,
+      reason: z.enum(EMERGENCY_NEW_STOP_REASONS),
     })
     .strict(),
   bareResult(['forbidden', 'unknown']),
@@ -132,7 +147,8 @@ export type EmergencyResumeOutput = z.infer<typeof EmergencyResumeOutputSchema>;
 export type EmergencySelfStopOutput = z.infer<typeof EmergencySelfStopOutputSchema>;
 export type EmergencyGrantRevokeOutput = z.infer<typeof EmergencyGrantRevokeOutputSchema>;
 
-export type EmergencyActionSubject = Pick<EffectFacts, 'workspaceId' | 'bindingId'> & {
+export type EmergencyActionSubject = Pick<EffectFacts, 'workspaceId'> & {
+  readonly bindingId: string | null;
   readonly principalKind: 'human' | EmergencySelfScope['principalKind'];
   readonly principalId: string;
 };
@@ -187,6 +203,23 @@ export const emergencyScopeKey = (scope: EmergencyScope): string => {
       throw new TypeError(`unknown emergency scope ${String(unreachable)}`);
     }
   }
+};
+
+export type StoredEmergencyScope = EmergencyScope | 'unreadable';
+
+export const emergencyScopeFromKey = (key: unknown): StoredEmergencyScope => {
+  if (typeof key !== 'string') return 'unreadable';
+  const [kind, ...rest] = key.split(':');
+  const [principalKind, ...principalId] = rest;
+  const scope = EmergencyScopeSchema.safeParse(
+    {
+      global: { kind },
+      workspace: { kind, workspaceId: rest.join(':') },
+      connector: { kind, bindingId: rest.join(':') },
+      self: { kind, principalKind, principalId: principalId.join(':') },
+    }[kind ?? ''],
+  );
+  return scope.success && emergencyScopeKey(scope.data) === key ? scope.data : 'unreadable';
 };
 
 const isSelfScopeOf = (scope: EmergencyScope, principal: EmergencyPrincipal): boolean =>

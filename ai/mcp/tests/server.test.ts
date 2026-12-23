@@ -1,3 +1,4 @@
+import { stoppedText, type StoppedAnswer } from '@stendar/control/contracts/emergency-answers';
 import { randomBytes } from 'node:crypto';
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -4559,7 +4560,7 @@ describe('operation tool output schemas', () => {
       'authority.emergency.stop',
       ['blocked', 'lost', 'refused', 'rejected', 'succeeded', 'unavailable'],
       ['stopped'],
-      ['forbidden', 'rejected', 'unknown'],
+      ['forbidden', 'needs_new_stop', 'rejected', 'unknown'],
     ],
     [
       'stendar_owner_association_accept',
@@ -4945,11 +4946,13 @@ const stoppedCancellation = (replayed: boolean) => ({
   replayed,
 });
 
-const recordedStop = (overrides: Record<string, unknown> = {}) => ({
+const recordedStop = (overrides: Partial<StoppedAnswer> & Record<string, unknown> = {}) => ({
   kind: 'stopped',
   restrictionId: RESTRICTION_ID,
   scopeKey: SELF_SCOPE_KEY,
+  recordedAt: '2026-12-22T19:00:00.000Z',
   cancelledActionIds: [ACTION_ID],
+  cancelledActionCount: 1,
   replayed: false,
   ...overrides,
 });
@@ -4962,6 +4965,11 @@ const resumeSteps = (scopeKey: string) => ({
   ],
   guidance: `A human obtains resume authority with \`stendar emergency authority --capability resume --scope ${scopeKey}\` if needed, then runs \`stendar emergency resume --scope ${scopeKey}\`.`,
 });
+
+const stopSteps = (stop: ReturnType<typeof recordedStop>) => {
+  const steps = resumeSteps(stop.scopeKey);
+  return { ...steps, guidance: `${stoppedText(stop)} ${steps.guidance}` };
+};
 
 describe.each([
   {
@@ -5228,7 +5236,7 @@ describe('stendar_emergency_stop resume guidance', () => {
       operation: 'authority.emergency.stop',
       outcome: 'succeeded',
       result: recordedStop(),
-      next: resumeSteps(SELF_SCOPE_KEY),
+      next: stopSteps(recordedStop()),
     });
     expect(JSON.parse(textOf(result))).toEqual(result.structuredContent);
     expect(ready.daemon.requests.map((request) => request.kind)).not.toContain('ceremony');
@@ -5237,9 +5245,15 @@ describe('stendar_emergency_stop resume guidance', () => {
     ).toEqual(['authority.emergency.stop']);
   });
 
-  it('names the commands for the scope key the runtime recorded, not the scope the agent sent', async () => {
+  it('names the commands for the scope key the runtime recorded, and says that some work may still be listed when the stop could not cancel it all', async () => {
     const ready = invokedOperation('authority.emergency.stop', () =>
-      normalized(recordedStop({ scopeKey: 'workspace:default', cancelledActionIds: null })),
+      normalized(
+        recordedStop({
+          scopeKey: 'workspace:default',
+          cancelledActionIds: null,
+          cancelledActionCount: null,
+        }),
+      ),
     );
     const { client } = await connect(ready.config);
 
@@ -5247,7 +5261,10 @@ describe('stendar_emergency_stop resume guidance', () => {
 
     expect(result.structuredContent).toMatchObject({
       outcome: 'succeeded',
-      next: resumeSteps('workspace:default'),
+      next: {
+        ...resumeSteps('workspace:default'),
+        guidance: `Stendar recorded the stop of scope workspace:default at 2026-12-22T19:00:00.000Z. Nothing it covers can start until someone lifts it, and an action accepted before it never starts, even after that. Some of those actions may still be listed as waiting. ${resumeSteps('workspace:default').guidance}`,
+      },
     });
   });
 
@@ -5262,7 +5279,7 @@ describe('stendar_emergency_stop resume guidance', () => {
     expect(result.structuredContent).toMatchObject({
       outcome: 'succeeded',
       result: { kind: 'stopped', replayed: true },
-      next: resumeSteps(SELF_SCOPE_KEY),
+      next: stopSteps(recordedStop({ replayed: true })),
     });
   });
 
@@ -5279,7 +5296,7 @@ describe('stendar_emergency_stop resume guidance', () => {
     expect(result.isError).not.toBe(true);
     expect(result.structuredContent).toMatchObject({
       outcome: 'succeeded',
-      next: resumeSteps(scopeKey),
+      next: stopSteps(recordedStop({ scopeKey })),
     });
   });
 
@@ -5835,8 +5852,8 @@ const SAME_KEY_REPEAT = [
 ] as const;
 
 const STOP_SAME_KEY_REPEAT = [
-  'A repeat with the same arguments and the same idempotencyKey returns the first stop when that call took effect.',
-  'After a human lifts the first stop, a repeat with the same idempotencyKey stops the scope again.',
+  'A repeat with the same arguments and the same idempotencyKey changes nothing when that call took effect: it answers stopped while a stop of that scope is in force.',
+  'For a first call or a repeat with the same idempotencyKey, needs_new_stop means that someone lifted the stop or that Stendar cannot confirm it; only a new idempotencyKey then stops the scope again.',
 ] as const;
 
 const NEW_KEY_NEW_CALL = 'A repeat under a new idempotencyKey starts a new call.';

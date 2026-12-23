@@ -89,7 +89,10 @@ import {
   createControlChangeOwner,
 } from '@stendar/control/authority/control-changes/assembly';
 import { createDecisionOwner } from '@stendar/control/authority/decisions/assembly';
-import { EMERGENCY_RESUME_INDEX_PERSISTENCE_DEFINITIONS } from '@stendar/control/authority/emergency/assembly';
+import {
+  EMERGENCY_RESUME_INDEX_PERSISTENCE_DEFINITIONS,
+  EMERGENCY_STANDING_PERSISTENCE_DEFINITIONS,
+} from '@stendar/control/authority/emergency/assembly';
 import { PROPOSAL_REAL_INSTANT_PERSISTENCE_DEFINITIONS } from '@stendar/control/authority/proposals/assembly';
 import {
   MESSAGING_CHANNEL_RECORD_TYPE,
@@ -530,6 +533,7 @@ export const PRODUCTION_PERSISTENCE_DEFINITIONS = [
   ...CREDENTIAL_ASSOCIATION_PERSISTENCE_DEFINITIONS,
   ...ASSOCIATION_OFFER_PERSISTENCE_DEFINITIONS,
   ...PROPOSAL_REAL_INSTANT_PERSISTENCE_DEFINITIONS,
+  ...EMERGENCY_STANDING_PERSISTENCE_DEFINITIONS,
 ];
 
 type PersistenceDefinition =
@@ -1663,6 +1667,7 @@ export const productionDaemon = (
       nowMilliseconds: coinbaseConnection.nowMilliseconds,
     });
     const coordination = makeExchangeLifecycleCoordination({
+      cancelling: yield* Effect.scope,
       resource,
       access,
       clock: clocks.disclosed,
@@ -2001,6 +2006,7 @@ export const productionDaemon = (
       ),
       'phone-push': phonePush.run,
     };
+    yield* Effect.forkScoped(coordination.endStoppedWork);
     const ownedFibers: Fiber.Fiber<never>[] = [];
     for (const name of DAEMON_OWNED_FIBERS) {
       ownedFibers.push(yield* Effect.forkScoped(ownedPrograms[name]));

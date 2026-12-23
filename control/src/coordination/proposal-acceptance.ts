@@ -20,7 +20,7 @@ import {
 } from '../actions/index.js';
 import type { AuditRecordInput } from '../audit/index.js';
 import type { LiveControlFactsReader } from '../authority/capability-controls/index.js';
-import { activeRestrictionsForAction } from '../authority/emergency/assembly.js';
+import { stopHolding } from '../authority/emergency/assembly.js';
 import type { PolicyEvaluation } from '../authority/policy/index.js';
 import { insertProposalAssignment, resolveProposalRoute } from '../authority/proposals/assembly.js';
 import {
@@ -251,14 +251,15 @@ const initialDecision = (
   },
 ): InitialDecision => {
   const { dependencies, plan, proposer, evaluation } = input;
-  const stop = activeRestrictionsForAction(context, {
+  const stop = stopHolding(context, {
     access: dependencies.access,
+    actionId: null,
     workspaceId: plan.workspaceId,
     bindingId: plan.effectFacts.bindingId,
     principalKind: proposer.kind,
     principalId: proposer.id,
-  })[0];
-  if (stop !== undefined) {
+  });
+  if (stop !== null) {
     return {
       initial: {
         state: 'denied',
@@ -268,7 +269,7 @@ const initialDecision = (
         blocker: {
           code: 'EMERGENCY_STOP',
           message: `emergency stop at ${stop.scopeKey} is active`,
-          details: { restrictionId: stop.id, scopeKey: stop.scopeKey },
+          details: { restrictionId: stop.restrictionId, scopeKey: stop.scopeKey },
         },
       },
       route: null,

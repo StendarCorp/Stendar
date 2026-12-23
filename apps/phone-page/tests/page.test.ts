@@ -1,3 +1,4 @@
+import { newStopNeededText, stoppedText } from '@stendar/control/contracts/emergency-answers';
 import { createECDH, createPublicKey, randomBytes } from 'node:crypto';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -21,6 +22,10 @@ import {
   type TestStendar,
 } from './test-stendar.js';
 import { matching } from '../../../tests/matchers.js';
+
+const RECORDED = 'Stendar recorded the stop of everything.';
+const UNCONFIRMED =
+  'Stendar did not confirm the stop, so this page does not know whether it holds. Try again to send a new stop.';
 
 const pageDirectory = resolve(dirname(fileURLToPath(import.meta.url)), '..', 'dist', 'page');
 const legalLinks = ['https://stendar.com/legal/privacy', 'https://stendar.com/legal/terms'];
@@ -944,7 +949,11 @@ describe('the phone page in headless Chrome', () => {
     await harness.page.waitForText('Stop everything now?');
     await harness.page.click('#stop');
     await harness.page.waitForText(
-      `Stendar is stopped. It cancelled ${String(proposals.length)} actions.`,
+      stoppedText({
+        scopeKey: 'global',
+        cancelledActionCount: proposals.length,
+        replayed: false,
+      }),
     );
 
     expect(harness.stendar.stops()).toBe(1);
@@ -969,7 +978,67 @@ describe('the phone page in headless Chrome', () => {
     expect(harness.stendar.stops()).toBe(0);
   }, 60_000);
 
-  it('says that Stendar did not answer the stop when it stays silent', async (context) => {
+  it.for([
+    ['not-found', 'Stendar refused the stop.', 'Try again'],
+    ['unavailable', UNCONFIRMED, 'Try again'],
+    ['stale', newStopNeededText({ scopeKey: 'global', reason: 'lifted' }), 'Stop again'],
+  ] as const)(
+    'does not say that it stopped when the answer is %s, and offers to send a new stop',
+    { timeout: 60_000 },
+    async ([code, text, next], context) => {
+      requireLane(context, {
+        lane: 'ubuntu-latest',
+        condition: browserPath !== undefined,
+        reason: noBrowser,
+      });
+      const harness = await setUp();
+      await pairPage(harness);
+      harness.stendar.refuse('emergency-stop', code);
+
+      await harness.page.click('#ask-stop');
+      await harness.page.click('#stop');
+      await harness.page.waitForText(text);
+
+      expect(await buttonLabels(harness.page)).toContain(next);
+      expect(await harness.page.text()).not.toContain(RECORDED);
+    },
+  );
+
+  it.for(['still in force', 'lifted in between'] as const)(
+    'sends a new stop for the press after one whose answer never came, which was %s, and says that Stendar stopped only once that press is answered',
+    { timeout: 60_000 },
+    async (first, context) => {
+      requireLane(context, {
+        lane: 'ubuntu-latest',
+        condition: browserPath !== undefined,
+        reason: noBrowser,
+      });
+      const harness = await setUp();
+      await pairPage(harness);
+      harness.stendar.loseAnswerAndGoOffline('emergency-stop');
+
+      await harness.page.click('#ask-stop');
+      await harness.page.click('#stop');
+      await harness.page.waitForText(UNCONFIRMED);
+      expect(await harness.page.text()).not.toContain(RECORDED);
+      expect(await buttonLabels(harness.page)).toContain('Try again');
+      if (first === 'lifted in between') harness.stendar.resume();
+      await harness.stendar.comeOnline();
+      await harness.page.waitForText('Connected');
+      expect(await harness.page.text()).not.toContain(RECORDED);
+
+      await harness.page.click('#ask-stop');
+      await harness.page.click('#stop');
+      await harness.page.waitForText(
+        stoppedText({ scopeKey: 'global', cancelledActionCount: 0, replayed: false }),
+      );
+
+      expect(harness.stendar.stops()).toBe(2);
+      expect(harness.stendar.isStopped()).toBe(true);
+    },
+  );
+
+  it('stops once when the person presses twice in a row', async (context) => {
     requireLane(context, {
       lane: 'ubuntu-latest',
       condition: browserPath !== undefined,
@@ -977,42 +1046,16 @@ describe('the phone page in headless Chrome', () => {
     });
     const harness = await setUp();
     await pairPage(harness);
-    harness.stendar.refuse('emergency-stop', 'not-found');
 
     await harness.page.click('#ask-stop');
-    await harness.page.click('#stop');
-    await harness.page.waitForText('Stendar refused the stop.');
-
-    expect(await buttonLabels(harness.page)).toContain('Try again');
-  }, 60_000);
-
-  it('sends the same stop again when the person retries a stop whose answer never came, so Stendar stops once and says it already had', async (context) => {
-    requireLane(context, {
-      lane: 'ubuntu-latest',
-      condition: browserPath !== undefined,
-      reason: noBrowser,
-    });
-    const harness = await setUp();
-    await pairPage(harness);
-    harness.stendar.loseAnswerAndGoOffline('emergency-stop');
-
-    await harness.page.click('#ask-stop');
-    await harness.page.click('#stop');
-    await harness.page.waitForText('Stendar did not answer the stop. Try again.');
-    await harness.stendar.comeOnline();
-    await harness.page.waitForText('Connected');
-    await harness.page.click('#ask-stop');
-    await harness.page.click('#stop');
-    await harness.page.waitForText(
-      'Stendar is stopped. It had already taken this stop, so it cancelled nothing more.',
+    await harness.page.waitForText('Stop everything now?');
+    await harness.page.evaluate(
+      `(() => { const stop = document.querySelector('#stop'); stop.click(); stop.click(); })()`,
     );
+    await harness.page.waitForText(RECORDED);
 
-    const stopIds = harness.stendar
-      .requests()
-      .flatMap((request) => (request.type === 'emergency-stop' ? [request.stopId] : []));
-    expect(stopIds).toHaveLength(2);
-    expect(new Set(stopIds).size).toBe(1);
     expect(harness.stendar.stops()).toBe(1);
+    expect(harness.stendar.isStopped()).toBe(true);
   }, 60_000);
 
   it('says that Stendar could not list the waiting proposals when Stendar refuses the list', async (context) => {

@@ -28,6 +28,8 @@ const CARD_APPROVAL_TABLES_IN_APPEND_ORDER = [
   'stendar_authority_proposal_card_decisions',
 ];
 
+const REBUILT_TABLE = 'stendar_authority_emergency_restrictions';
+
 const TABLES_AFTER_M4_IN_APPEND_ORDER = [
   ...M5_TABLES_IN_APPEND_ORDER,
   ...CARD_APPROVAL_TABLES_IN_APPEND_ORDER,
@@ -39,6 +41,9 @@ const TABLES_AFTER_M4_IN_APPEND_ORDER = [
   'stendar_identity_owner_associations',
   'stendar_identity_credential_associations',
   'stendar_identity_owner_association_offers',
+  REBUILT_TABLE,
+  'stendar_authority_emergency_standings',
+  'stendar_authority_emergency_action_numbers',
 ];
 
 const MIGRATION_UNIT_IDS_AFTER_M4 = FROZEN_MIGRATION_UNITS.slice(POST_M4_MIGRATION_COUNT).map(
@@ -115,7 +120,7 @@ describe('coinbase exchange composition', () => {
       tablesInCreationOrder(layout).filter((table) =>
         TABLES_AFTER_M4_IN_APPEND_ORDER.includes(table),
       ),
-    ).toEqual([]);
+    ).toEqual([REBUILT_TABLE]);
 
     await runOnce(layout);
     const history = migrationHistory(layout);

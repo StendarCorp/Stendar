@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { matching } from '../../../tests/matchers.js';
 import { startRelayEdgeFixture } from '../../../tooling/verify-stendar/src/relay-edge-fixture.js';
+import { newPhoneStopId } from '../src/passkey.js';
 import { openPairedLink, type LinkStatus, type LinkTiming } from '../src/paired-link.js';
 import { pairWithCode } from '../src/pairing.js';
 import { closeTestStendars, startTestStendar, type TestStendar } from './test-stendar.js';
@@ -115,6 +116,31 @@ describe('the paired link between the phone page and Stendar', () => {
     await vi.waitFor(() => {
       expect(harness.stendar.pinnedSessions()).toBe(2);
     });
+  });
+
+  it('gives a new stop its own answer when the answer to an earlier one arrives after a resume', async () => {
+    const harness = await setUp();
+    const { link } = await openLink(harness);
+    await vi.waitFor(() => {
+      expect(harness.stendar.pinnedSessions()).toBe(1);
+    });
+    harness.stendar.holdAnswer('emergency-stop');
+
+    expect(await link.ask({ type: 'emergency-stop', stopId: newPhoneStopId() })).toEqual({
+      kind: 'unanswered',
+    });
+    harness.stendar.resume();
+    await vi.waitFor(() => {
+      expect(harness.stendar.pinnedSessions()).toBe(2);
+    });
+    harness.stendar.refuse('emergency-stop', 'unavailable');
+    await harness.stendar.sendHeldAnswer();
+
+    expect(await link.ask({ type: 'emergency-stop', stopId: newPhoneStopId() })).toMatchObject({
+      kind: 'answered',
+      message: { type: 'error', code: 'unavailable' },
+    });
+    expect(harness.stendar.isStopped()).toBe(false);
   });
 
   it('gives up on a handshake that Stendar never answers and tries again, instead of waiting for ever', async () => {

@@ -368,6 +368,7 @@ const errorMessage = (requestId: string | null, code: PairedPhoneErrorCode): Run
 const refusalCode = (refusal: PhoneRefusal): PairedPhoneErrorCode => {
   switch (refusal) {
     case 'relay_disabled':
+    case 'unconfirmed':
       return 'unavailable';
     case 'not_found':
       return 'not-found';
