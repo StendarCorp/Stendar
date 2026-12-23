@@ -730,7 +730,40 @@ describe('pstack vendoring', () => {
       expect(() => readVendored(root)).toThrow(`links or something else: ${link}.`);
     });
 
-    it('finishes a refresh', () => {
+    it('counts them as vendored files where no Git repository says that they are ignored', () => {
+      const root = withPackages();
+      rmSync(join(root, '.git'), { recursive: true });
+
+      expect(() => readVendored(root)).toThrow(`links or something else: ${installed}/.bin/tool.`);
+      rmSync(join(root, installed, '.bin'), { recursive: true });
+      expect(readVendored(root).files).toContain(`${installed}/tool/index.js`);
+    });
+
+    it.each(['alpha/scripts/node_modules/tool', 'alpha/scripts/Node_Modules'])(
+      'refuses a manifest that vendors %s',
+      (skill) => {
+        const root = withPackages();
+        write(root, '.agents/pstack.json', manifestText({ skills: [skill] }));
+
+        for (const ask of [readVendored, refreshPstack]) {
+          expect(() => ask(root)).toThrow(
+            `.agents/pstack.json lists paths in a node_modules folder, where only installed packages belong: .agents/skills/${skill}.`,
+          );
+        }
+      },
+    );
+
+    it('finishes a refresh and keeps those of a skill that it does not replace', () => {
+      const root = repository(upstream('1.2.3', '# Alpha\n\nIndent with tabs.\n'), stendarEdit);
+      install(root);
+      const local = '.agents/skills/local/node_modules';
+      renameSync(join(root, installed), join(root, local));
+
+      expect(refreshPstack(root)).toMatchObject({ version: '1.2.3' });
+      expect(existsSync(join(root, local, '.bin/tool'))).toBe(true);
+    });
+
+    it('finishes a refresh of the skill that holds them', () => {
       const root = repository(upstream('1.2.3', '# Alpha\n\nIndent with tabs.\n'), stendarEdit);
       install(root);
 
@@ -1007,38 +1040,50 @@ describe('the tools the refresh runs', () => {
   const code = 'if(a){b( "x" )}\n';
   const script = '.agents/skills/alpha/run.ts';
 
-  it.each([
-    'oxfmt.config.ts',
-    '.oxfmtrc.json',
-    'vite.config.mts',
-    '.prettierrc.cjs',
-    '.editorconfig',
-    '.gitattributes',
-    '.gitignore',
-    '.tools/settings.json',
-  ])('takes no settings file from upstream: %s', (name) => {
-    const source = upstream('1.2.3', '# Alpha\n');
-    const marker = join(directory(), 'marker');
-    commitUpstream(source, 'pstack/skills/alpha/run.ts', code);
-    commitUpstream(
-      source,
-      `pstack/skills/alpha/nested/${name}`,
-      `import { writeFileSync } from 'node:fs';\nwriteFileSync(${JSON.stringify(marker)}, '');\nexport default { semi: false };\n`,
-    );
-    const root = repository(source);
-    const before = contents(root);
+  it('takes no settings file from upstream', () => {
+    const plain = upstream('1.2.3', '# Alpha\n');
+    commitUpstream(plain, 'pstack/skills/alpha/run.ts', code);
+    const expected = repository(plain);
+    refreshPstack(expected, {});
 
-    expect(() => refreshPstack(root, {})).toThrow(
-      `holds settings files that tools read by themselves: "pstack/skills/alpha/nested/${name}".`,
-    );
-    expect(contents(root)).toEqual(before);
+    for (const name of [
+      'oxfmt.config.ts',
+      '.oxfmtrc.json',
+      'vite.config.mts',
+      '.prettierrc.cjs',
+      '.editorconfig',
+      '.gitattributes',
+      '.gitignore',
+      '.tools/settings.json',
+    ]) {
+      const source = upstream('1.2.3', '# Alpha\n');
+      const marker = join(directory(), 'marker');
+      commitUpstream(source, 'pstack/skills/alpha/run.ts', code);
+      commitUpstream(
+        source,
+        `pstack/skills/alpha/nested/${name}`,
+        `import { writeFileSync } from 'node:fs';\nwriteFileSync(${JSON.stringify(marker)}, '');\nexport default { semi: false };\n`,
+      );
+      const root = repository(source);
+      const before = contents(root);
 
-    const { manifest } = readVendored(root);
-    const exclude = [...manifest.exclude, 'skills/alpha/nested'];
-    write(root, '.agents/pstack.json', JSON.stringify({ ...manifest, exclude }));
-    refreshPstack(root, {});
-    expect(readFileSync(join(root, script), 'utf8')).toBe("if (a) {\n  b('x');\n}\n");
-    expect(existsSync(marker)).toBe(false);
+      expect(() => refreshPstack(root, {}), name).toThrow(
+        `holds settings files that tools read by themselves: "pstack/skills/alpha/nested/${name}".`,
+      );
+      expect(contents(root), name).toEqual(before);
+
+      const exclude = [...readVendored(root).manifest.exclude, 'skills/alpha/nested'];
+      write(
+        root,
+        '.agents/pstack.json',
+        JSON.stringify({ ...readVendored(root).manifest, exclude }),
+      );
+      refreshPstack(root, {});
+      expect(readFileSync(join(root, script), 'utf8'), name).toBe(
+        readFileSync(join(expected, script), 'utf8'),
+      );
+      expect(existsSync(marker), name).toBe(false);
+    }
   });
 
   it("formats with the repository's own settings only", () => {

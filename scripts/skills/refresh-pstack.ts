@@ -185,7 +185,11 @@ export function vendoredPaths(manifest: PstackManifest): string[] {
   return [...manifest.files.map(inAgents), ...manifest.skills.map(inSkills)];
 }
 
-function agentFiles(root: string, isLeftOut = (_folder: string): boolean => false): string[] {
+const installedPackages = 'node_modules';
+
+function agentFiles(root: string, replaced: readonly string[] = []): string[] {
+  const isLeftOut = (folder: string): boolean =>
+    !replaced.some((path) => covers(path, folder)) && holdsInstalledPackages(root, folder);
   const files: string[] = [];
   const others: string[] = [];
   const visit = (folder: string, entries: readonly Dirent[]): void => {
@@ -210,9 +214,13 @@ function agentFiles(root: string, isLeftOut = (_folder: string): boolean => fals
 }
 
 function holdsInstalledPackages(root: string, folder: string): boolean {
-  if (basename(folder) !== 'node_modules') return false;
+  if (basename(folder) !== installedPackages) return false;
   const ignored = ['ls-files', '--others', '--ignored', '--exclude-standard', '--directory'];
-  return git(['--literal-pathspecs', ...ignored, '-z', '--', folder], root) === `${folder}/\0`;
+  try {
+    return git(['--literal-pathspecs', ...ignored, '-z', '--', folder], root) === `${folder}/\0`;
+  } catch {
+    return false;
+  }
 }
 
 export interface VendoredFiles {
@@ -221,7 +229,7 @@ export interface VendoredFiles {
 }
 
 export function readVendored(root: string): VendoredFiles {
-  const files = agentFiles(root, (folder) => holdsInstalledPackages(root, folder));
+  const files = agentFiles(root);
   const manifest = manifestOf(JSON.parse(readFileSync(join(root, manifestFile), 'utf8')));
   const inputs = vendoredPaths(manifest).filter((path) =>
     [manifestFile, patchDirectory].some(
@@ -231,6 +239,14 @@ export function readVendored(root: string): VendoredFiles {
   if (inputs.length > 0) {
     throw new Error(
       `${manifestFile} lists paths that hold the refresh's own inputs: ${inputs.join(', ')}.`,
+    );
+  }
+  const installed = vendoredPaths(manifest).filter((path) =>
+    path.toLowerCase().split('/').includes(installedPackages),
+  );
+  if (installed.length > 0) {
+    throw new Error(
+      `${manifestFile} lists paths in a ${installedPackages} folder, where only installed packages belong: ${installed.join(', ')}.`,
     );
   }
   return { manifest, files };
@@ -451,7 +467,7 @@ function replaceVendored(
       git(['apply', '--whitespace=nowarn', '-'], root, content);
     }
     problem = 'The patches left more than files and folders.';
-    const files = agentFiles(root);
+    const files = agentFiles(root, vendoredPaths(manifest));
     problem = 'The wording check failed.';
     requireWording(root, { manifest, files });
     problem = `Recording the upstream commit in ${manifestFile} failed.`;
