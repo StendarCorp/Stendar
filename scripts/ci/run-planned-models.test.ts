@@ -1,12 +1,20 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  cpSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join, relative, resolve } from 'node:path';
 import { afterEach, assert, expect, it } from 'vitest';
 import { MODELS } from '../../formal/drift.ts';
 import { isolatedChildEnvironment } from '../../tests/isolated-home.ts';
 import { matching } from '../../tests/matchers.ts';
-import { networkSettingNames } from '../security/network-settings.ts';
+import { pinnedTool } from '../../tests/pinned-tool.ts';
 
 const directories: string[] = [];
 afterEach(() => {
@@ -14,7 +22,7 @@ afterEach(() => {
     rmSync(directory, { recursive: true, force: true });
 });
 
-function fixture(proposedConfig = 'new-configuration') {
+function repository() {
   const dir = mkdtempSync(join(tmpdir(), 'planned-model-fixture-'));
   directories.push(dir);
   const git = (...args: string[]) =>
@@ -35,16 +43,21 @@ function fixture(proposedConfig = 'new-configuration') {
         env: { ...isolatedChildEnvironment(), PATH: process.env.PATH },
       },
     ).trim();
-  const write = (name: string, text: string) => {
-    mkdirSync(dirname(join(dir, name)), { recursive: true });
-    writeFileSync(join(dir, name), text);
-  };
   const commit = (message: string) => {
     git('add', 'formal');
     git('commit', '-qm', message);
     return git('rev-parse', 'HEAD');
   };
   git('init', '-q');
+  return { dir, git, commit };
+}
+
+function fixture(proposedConfig = 'new-configuration') {
+  const { dir, git, commit } = repository();
+  const write = (name: string, text: string) => {
+    mkdirSync(dirname(join(dir, name)), { recursive: true });
+    writeFileSync(join(dir, name), text);
+  };
   const callerRepo = join(dir, 'caller.git');
   git('init', '-q', '--bare', callerRepo);
   write('fixture.jar', 'selected tool');
@@ -77,7 +90,6 @@ function fixture(proposedConfig = 'new-configuration') {
       import { readFileSync } from 'node:fs';
       import { MODELS } from './drift.ts';
       if (process.env.REVIEW_FIXTURE_LABEL !== undefined) throw new Error("inherited caller setting");
-      console.log('network settings ' + JSON.stringify(${JSON.stringify(networkSettingNames)}.map((name) => process.env[name])));
       if (readFileSync(process.env.STENDAR_TLA2TOOLS_JAR, 'utf8') !== 'selected tool') throw new Error("incorrect tool");
       if (readFileSync(new URL('Pairing.tla',import.meta.url),'utf8') !== 'new specification') throw new Error("incorrect model");
       for (const name of process.argv.slice(2)) {
@@ -91,14 +103,6 @@ function fixture(proposedConfig = 'new-configuration') {
       }
     `,
   );
-  for (const file of [
-    'download-attempt.ts',
-    'network-settings.ts',
-    'pinned-download.ts',
-    'download-limits.json',
-  ])
-    write('scripts/security/' + file, '');
-  git('add', 'scripts');
   const base = commit('approved driver');
   write(target.model, 'new specification');
   write('formal/models.json', JSON.stringify([{ ...target, configurations }]));
@@ -106,12 +110,7 @@ function fixture(proposedConfig = 'new-configuration') {
   write('formal/check.ts', 'throw new Error("proposed driver executed");');
   const head = commit('new specification');
   const plan = join(dir, 'plan.json');
-  const run = (
-    checks: readonly string[],
-    models: readonly string[],
-    revision = head,
-    settings: NodeJS.ProcessEnv = {},
-  ) => {
+  const run = (checks: readonly string[], models: readonly string[], revision = head) => {
     writeFileSync(plan, JSON.stringify({ version: 2, base, head: revision, checks, models }));
     return spawnSync(
       process.execPath,
@@ -124,7 +123,6 @@ function fixture(proposedConfig = 'new-configuration') {
           PATH: process.env.PATH,
           GIT_DIR: callerRepo,
           REVIEW_FIXTURE_LABEL: 'model runner',
-          ...settings,
           STENDAR_TLA2TOOLS_JAR: join(dir, 'fixture.jar'),
         },
       },
@@ -139,12 +137,11 @@ function fixture(proposedConfig = 'new-configuration') {
     );
     return commit('register expectations');
   };
-  const verify = (revision = head, settings: NodeJS.ProcessEnv = {}) =>
+  const verify = (revision = head) =>
     run(
       ['model:Pairing.tla', 'model:MoneyActions.tla', 'model-conformance'],
       ['Pairing.tla', 'MoneyActions.tla'],
       revision,
-      settings,
     );
   return { configurations, proposedConfig, commit, run, write, register, verify };
 }
@@ -156,19 +153,6 @@ it('requires the protected model driver to accept the newly registered proposed 
   expect(result.stdout.split('\n')).toEqual(
     matching.arrayContaining(configurations.map((name) => 'checked configuration ' + name)),
   );
-});
-
-it('gives the model driver every network setting that a download reads', () => {
-  const { verify } = fixture();
-  const files = new Set<string>(['CURL_CA_BUNDLE', 'SSL_CERT_FILE', 'NODE_EXTRA_CA_CERTS']);
-  const values = networkSettingNames.map((name) =>
-    files.has(name) ? resolve('package.json') : `value of ${name}`,
-  );
-  const settings = Object.fromEntries(networkSettingNames.map((name, at) => [name, values[at]]));
-
-  const result = verify(undefined, settings);
-
-  expect(result.stdout).toContain(`network settings ${JSON.stringify(values)}`);
 });
 
 it('fails the planned check when the protected driver rejects a proposed configuration', () => {
@@ -210,3 +194,60 @@ it('refuses to change a protected expectation while adding a configuration', () 
   expect(result.stderr).toContain('Changed protected expectation');
   expect(result.status).not.toBe(0);
 });
+
+it('runs the real driver on the real model and accepts only the committed conformance traces', () => {
+  const { dir, commit } = repository();
+  for (const path of [
+    'formal',
+    'scripts/ci/run-planned-models.ts',
+    'scripts/ci/review-git.ts',
+    'scripts/security/pinned-tools.ts',
+    'scripts/security/pinned-gitleaks.ts',
+  ])
+    cpSync(resolve(path), join(dir, path), { recursive: true });
+  symlinkSync(resolve('node_modules'), join(dir, 'node_modules'));
+  const money = MODELS.find(({ model }) => model === 'formal/MoneyActions.tla');
+  const invariant = money?.violations['repro-weak-close'];
+  assert(money !== undefined && invariant !== undefined);
+  const quick = {
+    ...money,
+    configurations: ['one-plan', 'repro-weak-close'],
+    violations: { 'repro-weak-close': invariant },
+  };
+  rmSync(join(dir, 'formal/configs'), { recursive: true });
+  for (const name of quick.configurations)
+    cpSync(resolve(`formal/configs/${name}.cfg`), join(dir, `formal/configs/${name}.cfg`));
+  writeFileSync(join(dir, 'formal/models.json'), JSON.stringify([quick]));
+  const base = commit('protected driver');
+  const verify = (head: string) => {
+    const plan = join(dir, 'plan.json');
+    const checks = ['model:MoneyActions.tla', 'model-conformance'];
+    writeFileSync(
+      plan,
+      JSON.stringify({ version: 2, base, head, checks, models: ['MoneyActions.tla'] }),
+    );
+    return spawnSync(process.execPath, ['scripts/ci/run-planned-models.ts', base, head, plan], {
+      cwd: dir,
+      encoding: 'utf8',
+      env: {
+        ...isolatedChildEnvironment(),
+        PATH: process.env.PATH,
+        STENDAR_TLA2TOOLS_JAR: relative(dir, pinnedTool('tla2tools')),
+      },
+    });
+  };
+  writeFileSync(join(dir, 'formal/README.md'), 'a change under formal');
+
+  const accepted = verify(commit('unchanged model'));
+
+  expect(accepted.status, accepted.stderr).toBe(0);
+  expect(accepted.stdout).toMatch(/^ok {3}one-plan .*\nok {3}repro-weak-close /u);
+  expect(accepted.stdout).toContain('conformance traces are current');
+
+  const traces = join(dir, 'formal/conformance/traces.json');
+  writeFileSync(traces, readFileSync(traces, 'utf8').replace('"scheduled"', '"submitted"'));
+  const refused = verify(commit('altered trace'));
+
+  expect(refused.status).not.toBe(0);
+  expect(refused.stderr).toContain('formal/conformance/traces.json is out of date');
+}, 180_000);

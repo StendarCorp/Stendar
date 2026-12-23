@@ -12,11 +12,10 @@ import {
 } from 'node:fs';
 import { createServer, type ServerResponse } from 'node:http';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { delimiter, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { onTestFinished } from 'vitest';
 import { isMap, isSeq, parseDocument } from 'yaml';
-import type { DownloadLimits } from '../scripts/security/pinned-download.ts';
 import { isolatedChildEnvironment } from './isolated-home.ts';
 
 const checkout = fileURLToPath(new URL('../', import.meta.url));
@@ -70,19 +69,25 @@ export async function gitleaksRelease({
   const pinned = [
     'gitleaks.tar.gz',
     archiveSha256 ?? digestOf(archive),
-    `http://127.0.0.1:${address.port}/gitleaks.tar.gz`,
     programSha256 ?? digestOf(program),
   ].join('\n');
+  const bin = join(directory, 'bin');
+  mkdirSync(bin);
+  const curl = execFileSync('bash', ['-c', 'command -v curl'], { encoding: 'utf8' }).trim();
+  writeFileSync(
+    join(bin, 'curl'),
+    `#!/usr/bin/env bash\nexec '${curl}' "\${@/#https:\\/\\/github.com\\/*/http://127.0.0.1:${address.port}/}"\n`,
+    { mode: 0o755 },
+  );
   return {
+    archive,
+    path: `${bin}${delimiter}${process.env.PATH ?? ''}`,
     address: `localhost:${address.port}`,
     requests: () => requests,
-    useIn: (repository: string, limits?: DownloadLimits) => {
+    useIn: (repository: string) => {
       const security = join(repository, 'scripts', 'security');
       for (const directory of ['.githooks', 'scripts/security']) {
         cpSync(join(checkout, directory), join(repository, directory), { recursive: true });
-      }
-      if (limits !== undefined) {
-        writeFileSync(join(security, 'download-limits.json'), JSON.stringify(limits));
       }
       writeFileSync(
         join(security, 'gitleaks-artifact.ts'),
@@ -127,7 +132,7 @@ export async function gitleaksCheckout(input: GitleaksRelease) {
       cwd: repository,
       env: {
         ...isolatedChildEnvironment(),
-        PATH: process.env.PATH,
+        PATH: release.path,
         GITHUB_PATH: publishedPath,
         GITLEAKS_TEST_INVOCATIONS: invocations,
       },

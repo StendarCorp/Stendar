@@ -460,16 +460,7 @@ const selection = {
 const rootTests = (changed: string[]) =>
   rootTestArguments({ changed, packages, selection, shard: '2/3' });
 
-const rootProject = [
-  'pnpm',
-  'exec',
-  'vitest',
-  'run',
-  '--config',
-  'tests/integration/vitest.config.ts',
-  '--shard=2/3',
-  '--passWithNoTests',
-];
+const rootProject = ['pnpm', 'run', 'test:integration', '--shard=2/3', '--passWithNoTests'];
 
 const alwaysExcluded = [
   '--exclude',
@@ -591,7 +582,7 @@ describe('the pull request fast lane runs the root contract tests a change can b
       shard: '1/1',
     });
     if (args === null) throw new Error('a root script change must run the root project');
-    const [, , , , ...options] = args;
+    const [, , , ...options] = args;
     const excluded = options.filter((_, index) => options[index - 1] === '--exclude');
     const listed: unknown = JSON.parse(
       execFileSync(
@@ -601,6 +592,8 @@ describe('the pull request fast lane runs the root contract tests a change can b
           'exec',
           'vitest',
           'list',
+          '--config',
+          'tests/integration/vitest.config.ts',
           '--filesOnly',
           '--json',
           ...options.filter((option) => !option.startsWith('--shard=')),

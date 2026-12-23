@@ -44,28 +44,14 @@ const pinnedChecksum = (checksums: Checksums, platform: string): string => {
   return sha256;
 };
 
-function gitleaksArtifact(platform: string): {
-  readonly archive: string;
-  readonly sha256: string;
-  readonly url: string;
-  readonly programSha256: string;
-} {
-  const extension = platform.startsWith('windows_') ? 'zip' : 'tar.gz';
-  const archive = `gitleaks_${manifest.version}_${platform}.${extension}`;
-  return {
-    archive,
-    sha256: pinnedChecksum(manifest.checksums, platform),
-    url: `https://github.com/gitleaks/gitleaks/releases/download/v${manifest.version}/${archive}`,
-    programSha256: pinnedChecksum(manifest.programs, platform),
-  };
-}
-
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const [platform] = process.argv.slice(2);
+  const platform = String(process.argv[2]);
   if (platform === '--version') {
     console.log(manifest.version);
   } else {
-    const { archive, sha256, url, programSha256 } = gitleaksArtifact(String(platform));
-    console.log([archive, sha256, url, programSha256].join('\n'));
+    const extension = platform.startsWith('windows_') ? 'zip' : 'tar.gz';
+    console.log(`gitleaks_${manifest.version}_${platform}.${extension}`);
+    console.log(pinnedChecksum(manifest.checksums, platform));
+    console.log(pinnedChecksum(manifest.programs, platform));
   }
 }

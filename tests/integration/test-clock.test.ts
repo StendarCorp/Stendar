@@ -357,7 +357,7 @@ describe('the test clock every test process runs on', () => {
       ['-e', "console.log(JSON.stringify(process.env.NODE_OPTIONS ?? ''))"],
       { env: isolatedChildEnvironment(), encoding: 'utf8' },
     );
-    expect(JSON.parse(seen)).not.toContain(testClockOption);
+    expect(JSON.parse(seen)).toBe('');
   });
 
   it.each(['clean', 'clocked'] as const)(

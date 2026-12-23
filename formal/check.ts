@@ -1,14 +1,13 @@
 #!/usr/bin/env node
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, readdir, rename, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
-import { basename, dirname, join } from 'node:path';
+import { basename, dirname, join, resolve as absolute } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { savePinned } from '../scripts/security/pinned-download.ts';
 import { MODELS } from './drift.ts';
 
-const TLA2TOOLS = {
+export const TLA2TOOLS = {
   version: '1.7.4',
   url: 'https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar',
   sha256: '936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88',
@@ -32,10 +31,12 @@ export const specificationFor = (configuration: string): string => {
 
 const sha256 = (bytes: Buffer): string => createHash('sha256').update(bytes).digest('hex');
 
-export const cachedJar = async (env: NodeJS.ProcessEnv = process.env): Promise<string> => {
-  const override = env.STENDAR_TLA2TOOLS_JAR;
-  const cacheRoot = env.XDG_CACHE_HOME ?? join(env.HOME ?? homedir(), '.cache');
-  const path = override ?? join(cacheRoot, 'stendar', `tla2tools-${TLA2TOOLS.version}.jar`);
+export const cachedJar = async (): Promise<string> => {
+  const override = process.env.STENDAR_TLA2TOOLS_JAR;
+  const cacheRoot = process.env.XDG_CACHE_HOME ?? join(homedir(), '.cache');
+  const path = absolute(
+    override ?? join(cacheRoot, 'stendar', `tla2tools-${TLA2TOOLS.version}.jar`),
+  );
   const existing = await readFile(path).catch(() => null);
   if (existing !== null) {
     if (sha256(existing) !== TLA2TOOLS.sha256) {
@@ -44,15 +45,18 @@ export const cachedJar = async (env: NodeJS.ProcessEnv = process.env): Promise<s
     return path;
   }
   if (override !== undefined) throw new Error(`STENDAR_TLA2TOOLS_JAR names a missing file`);
-  await mkdir(dirname(path), { recursive: true });
-  const staging = await mkdtemp(`${path}.`);
-  try {
-    const received = join(staging, basename(path));
-    await savePinned(TLA2TOOLS, received, env);
-    await rename(received, path);
-  } finally {
-    await rm(staging, { recursive: true, force: true });
+  const response = await fetch(TLA2TOOLS.url);
+  if (!response.ok) throw new Error(`downloading tla2tools failed with HTTP ${response.status}`);
+  const bytes = Buffer.from(await response.arrayBuffer());
+  if (sha256(bytes) !== TLA2TOOLS.sha256) {
+    throw new Error(
+      `the downloaded tla2tools ${TLA2TOOLS.version} does not match its pinned digest`,
+    );
   }
+  await mkdir(dirname(path), { recursive: true });
+  const partial = `${path}.${process.pid}.partial`;
+  await writeFile(partial, bytes);
+  await rename(partial, path);
   return path;
 };
 

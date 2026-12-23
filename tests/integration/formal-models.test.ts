@@ -1,21 +1,12 @@
 import { spawnSync } from 'node:child_process';
-import {
-  copyFileSync,
-  mkdirSync,
-  mkdtempSync,
-  readdirSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { cachedJar, relevantSpecifications, specificationFor } from '../../formal/check.ts';
+import { relevantSpecifications, specificationFor } from '../../formal/check.ts';
 import { driftProblem, MODELS } from '../../formal/drift.ts';
 import { isolatedChildEnvironment } from '../isolated-home.ts';
 import { pinnedTool } from '../pinned-tool.ts';
-import { noProxies, releaseHost } from '../release-host.ts';
 
 const root = resolve(import.meta.dirname, '..', '..');
 
@@ -33,22 +24,12 @@ describe('the formal models and the code each one describes', () => {
     const dir = mkdtempSync(resolve(tmpdir(), 'stendar-counterexample-'));
     onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
     const name = 'repro-new-pairing';
-    const formal = resolve(dir, 'formal');
-    mkdirSync(resolve(formal, 'configs'), { recursive: true });
-    mkdirSync(resolve(dir, 'scripts/security'), { recursive: true });
-    for (const file of [
-      'formal/check.ts',
-      'formal/drift.ts',
-      'formal/Pairing.tla',
-      'scripts/security/download-attempt.ts',
-      'scripts/security/network-settings.ts',
-      'scripts/security/pinned-download.ts',
-      'scripts/security/download-limits.json',
-    ])
-      copyFileSync(resolve(root, file), resolve(dir, file));
+    for (const file of ['check.ts', 'drift.ts', 'Pairing.tla'])
+      copyFileSync(resolve(root, 'formal', file), resolve(dir, file));
+    mkdirSync(resolve(dir, 'configs'));
     copyFileSync(
       resolve(root, 'formal/configs/repro-pairing-phone-count.cfg'),
-      resolve(formal, 'configs', name + '.cfg'),
+      resolve(dir, 'configs', name + '.cfg'),
     );
     const jar = pinnedTool('tla2tools');
     const check = (property: string) => {
@@ -58,9 +39,9 @@ describe('the formal models and the code each one describes', () => {
         configurations: [name],
         violations: { [name]: property },
       };
-      writeFileSync(resolve(formal, 'models.json'), JSON.stringify([model]));
+      writeFileSync(resolve(dir, 'models.json'), JSON.stringify([model]));
       return spawnSync(process.execPath, ['check.ts', name], {
-        cwd: formal,
+        cwd: dir,
         encoding: 'utf8',
         env: { ...isolatedChildEnvironment(), PATH: process.env.PATH, STENDAR_TLA2TOOLS_JAR: jar },
       });
@@ -72,35 +53,6 @@ describe('the formal models and the code each one describes', () => {
     expect(mismatch.stdout).toContain(
       'expected TypeOK to be violated, got: Error: Invariant GuessesWithinAttempts',
     );
-  });
-
-  it('downloads the model checker beside what an interrupted download left, and leaves nothing else', async ({
-    onTestFinished,
-  }) => {
-    const cache = mkdtempSync(resolve(tmpdir(), 'stendar-model-checker-'));
-    onTestFinished(() => rmSync(cache, { recursive: true, force: true }));
-    const jar = readFileSync(pinnedTool('tla2tools'));
-    const host = await releaseHost('github.com', jar);
-    const proxy = await host.httpProxy();
-    const interrupted = `tla2tools-1.7.4.jar.${process.pid}.partial`;
-    mkdirSync(resolve(cache, 'stendar'));
-    writeFileSync(resolve(cache, 'stendar', interrupted), 'half of it');
-
-    const path = await cachedJar({
-      ...isolatedChildEnvironment(),
-      ...noProxies,
-      PATH: process.env.PATH,
-      XDG_CACHE_HOME: cache,
-      CURL_CA_BUNDLE: host.certificate,
-      ALL_PROXY: proxy.address,
-    });
-
-    expect(readFileSync(path).equals(jar)).toBe(true);
-    expect(proxy.asked).toEqual(['github.com:443']);
-    expect(readdirSync(resolve(cache, 'stendar')).toSorted()).toEqual([
-      'tla2tools-1.7.4.jar',
-      interrupted,
-    ]);
   });
 
   it('runs every configuration in formal/configs against the one model that lists it', () => {

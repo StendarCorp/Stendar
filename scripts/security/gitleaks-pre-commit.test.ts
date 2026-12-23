@@ -18,6 +18,7 @@ import { Schema } from 'effect';
 import { assert, describe, expect, it } from 'vitest';
 import { gitleaksRelease, run } from '../../tests/gitleaks-fixture.ts';
 import { isolatedChildEnvironment } from '../../tests/isolated-home.ts';
+import { matching } from '../../tests/matchers.ts';
 import { pinnedTool } from '../../tests/pinned-tool.ts';
 
 const PRE_COMMIT_HOOK = fileURLToPath(new URL('../../.githooks/pre-commit', import.meta.url));
@@ -106,13 +107,10 @@ describe('gitleaks pre-commit platform install', () => {
       );
 
       expect(result.status, result.stderr).toBe(0);
-      const [resolvedOsArch, archive, sha256, url, programSha256] = result.stdout
-        .trim()
-        .split('\n');
+      const [resolvedOsArch, archive, sha256, programSha256] = result.stdout.trim().split('\n');
       expect(resolvedOsArch).toBe(osArch);
       expect(archive).toBe(pinned.archive);
       expect(sha256).toBe(pinned.sha256);
-      expect(url?.endsWith(`/${pinned.archive}`)).toBe(true);
       expect(programSha256).toMatch(/^[0-9a-f]{64}$/);
       expect(programSha256).toBe(pinned.programSha256);
     }
@@ -265,6 +263,7 @@ describe('gitleaks pre-commit first run', () => {
       mkdirSync(repository);
       mkdirSync(hookTmp);
       const release = await gitleaksRelease({ program: readFileSync(pinnedTool('gitleaks')) });
+      env.PATH = release.path;
       release.useIn(repository);
       copyFileSync(join(REPO_ROOT, '.gitleaks.toml'), join(repository, '.gitleaks.toml'));
       symlinkSync(join(REPO_ROOT, 'node_modules'), join(repository, 'node_modules'));
@@ -344,7 +343,7 @@ describe('gitleaks pre-commit concurrent first installs', () => {
               cwd: repository,
               env: {
                 ...isolatedChildEnvironment(),
-                PATH: process.env.PATH,
+                PATH: release.path,
                 TMPDIR: hookTmp,
                 ARRIVALS: arrivals,
                 EXPECTED_ARRIVALS: String(installsAtOnce),
@@ -377,7 +376,7 @@ describe('gitleaks pre-commit concurrent first installs', () => {
     expect(result.installs).toEqual(
       Array.from({ length: installsAtOnce }, () => ({
         status: 0,
-        stdout: `${version}\n`,
+        stdout: matching.stringMatching(new RegExp(`OK\\n${version}\\n$`, 'u')),
         stderr: '',
       })),
     );
@@ -391,8 +390,7 @@ describe('gitleaks pre-commit concurrent first installs', () => {
 
     for (const install of result.installs) {
       expect(install.status).toBe(1);
-      expect(install.stdout).toBe('');
-      expect(install.stderr).toContain(`not the pinned ${archiveSha256}`);
+      expect(install.stdout).toMatch(/gitleaks\.tar\.gz: FAILED\n$/u);
     }
     expect(result.toolFiles).toEqual([]);
     expect(result.leftInTemporaryDirectory).toEqual([]);

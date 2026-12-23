@@ -4,7 +4,6 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { TestProject } from 'vitest/node';
 import type { installationLayoutEnvironmentKeys } from '../control/src/lifecycle/installation-layout.ts';
-import { closedNetwork, closedNetworkOf, computerSettings } from './closed-network.ts';
 import { anchorTestClock } from './test-clock-option.ts';
 
 export const isolatedHomeSetup = fileURLToPath(import.meta.url);
@@ -90,6 +89,19 @@ const realToolLocations = (
   };
 };
 
+const closedProxy = 'http://tests-have-no-outside-network.invalid:9';
+const closedNetwork = {
+  NODE_USE_ENV_PROXY: '1',
+  HTTP_PROXY: closedProxy,
+  http_proxy: closedProxy,
+  HTTPS_PROXY: closedProxy,
+  https_proxy: closedProxy,
+  ALL_PROXY: closedProxy,
+  all_proxy: closedProxy,
+  NO_PROXY: 'localhost,127.0.0.1,::1',
+  no_proxy: 'localhost,127.0.0.1,::1',
+} as const;
+
 const absentEntryCodes: ReadonlySet<unknown> = new Set(['ENOENT', 'ENOTDIR']);
 
 const runtimeVariablePrefix = 'STENDAR_LOCAL_RUNTIME_';
@@ -97,15 +109,18 @@ const keychainServiceVariable = `${runtimeVariablePrefix}SECRET_SERVICE`;
 
 export const isolatedChildEnvironment = (
   env: NodeJS.ProcessEnv = process.env,
-): Readonly<Record<string, string>> => ({
-  ...closedNetworkOf(env),
-  ...Object.fromEntries(
-    [...homeVariableNames, keychainServiceVariable, ...toolLocationVariables].flatMap((name) => {
+): Readonly<Record<string, string>> =>
+  Object.fromEntries(
+    [
+      ...homeVariableNames,
+      keychainServiceVariable,
+      ...toolLocationVariables,
+      ...Object.keys(closedNetwork),
+    ].flatMap((name) => {
       const value = present(env[name]);
       return value === undefined ? [] : [[name, value]];
     }),
-  ),
-});
+  );
 
 export interface TestHost {
   readonly platform: NodeJS.Platform;
@@ -131,7 +146,7 @@ export const isolateHome = (
   for (const name of Object.keys(env)) {
     if (name.startsWith(runtimeVariablePrefix)) delete env[name];
   }
-  Object.assign(env, homeVariables(root));
+  Object.assign(env, homeVariables(root), closedNetwork);
   env[keychainServiceVariable] = home.keychainService;
   return {
     home,
@@ -166,7 +181,6 @@ export default async function setup(
     throw new Error(problem);
   }
   const { SYSTEM_INSTALLATION } = await import('../control/src/lifecycle/system-installation.ts');
-  const settings = computerSettings(process.env);
   const { home, restore } = isolateHome(process.env, {
     platform: process.platform,
     systemInstallation: () => {
@@ -179,7 +193,6 @@ export default async function setup(
     },
   });
   const restoreClock = anchorTestClock(process.env);
-  Object.assign(process.env, closedNetwork(process.env), settings);
   project.provide('isolatedHome', home);
   return () => {
     restoreClock();

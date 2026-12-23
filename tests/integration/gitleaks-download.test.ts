@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import type { ServerResponse } from 'node:http';
 import { dirname } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -8,7 +8,6 @@ import {
   gitleaksInstallStep,
   recordingProgram,
 } from '../gitleaks-fixture.ts';
-import { matching } from '../matchers.ts';
 
 const answerAfter =
   (
@@ -38,6 +37,70 @@ describe('CI pinned gitleaks acquisition', () => {
     expect(`${checkout.published().trim()}/gitleaks`).toBe(installed[0]);
   });
 
+  it('installs the verified scanner through the hook after one HTTP 504 response', async () => {
+    const checkout = await gitleaksCheckout({ answer: answerAfter(1, gatewayTimeout) });
+
+    const result = await checkout.bash('source .githooks/pre-commit; install_gitleaks');
+
+    expect(result.status, result.stderr).toBe(0);
+    expect(checkout.release.requests()).toBe(2);
+    expect(checkout.installed()).toHaveLength(1);
+  });
+
+  it('installs the verified scanner after a host that fails for longer than four quick attempts', async () => {
+    const checkout = await gitleaksCheckout({ answer: answerAfter(4, gatewayTimeout) });
+
+    const result = await checkout.bash('source .githooks/pre-commit; install_gitleaks');
+
+    expect(result.status, result.stderr).toBe(0);
+    expect(checkout.release.requests()).toBe(5);
+  }, 60_000);
+
+  it('gives up inside its time limit when the host never recovers, and leaves nothing behind', async () => {
+    const checkout = await gitleaksCheckout({
+      answer: answerAfter(Number.POSITIVE_INFINITY, gatewayTimeout),
+    });
+
+    const result = await checkout.bash(
+      `bash scripts/security/download.sh http://${checkout.release.address}/ received 5 || ls received*`,
+    );
+
+    expect(result.stdout).toBe('');
+    expect(result.stderr).toContain('The requested URL returned error: 504');
+    expect(checkout.release.requests()).toBeGreaterThan(1);
+  });
+
+  it('never puts a half-received scanner in place, also while another install runs', async () => {
+    const half = Promise.withResolvers<ServerResponse>();
+    const checkout = await gitleaksCheckout({
+      answer: (response, request, release) => {
+        if (request > 1) {
+          response.end(release);
+          return;
+        }
+        response.writeHead(200, { 'content-length': release.length });
+        response.write(release.subarray(0, release.length / 2), () => half.resolve(response));
+      },
+    });
+    const install = 'source .githooks/pre-commit; install_gitleaks';
+    const { stdout: scanner } = await checkout.bash(
+      'source .githooks/pre-commit; resolve_gitleaks_install_target; printf "%s" "${GITLEAKS_BIN}"',
+    );
+
+    const interrupted = checkout.bash(install);
+    const response = await half.promise;
+    expect(existsSync(scanner)).toBe(false);
+    const other = await checkout.bash(install);
+    expect(other.status, other.stderr).toBe(0);
+    expect(readFileSync(scanner)).toEqual(recordingProgram);
+    response.destroy();
+
+    expect((await interrupted).status).toBe(0);
+    expect(checkout.installed()).toEqual([scanner]);
+    expect(readFileSync(scanner)).toEqual(recordingProgram);
+    expect(checkout.invocations()).toBe('');
+  });
+
   it('installs the verified scanner after one response that never comes', async () => {
     const checkout = await gitleaksCheckout({ answer: answerAfter(1, () => {}) });
 
@@ -50,23 +113,27 @@ describe('CI pinned gitleaks acquisition', () => {
 
   it.each<[string, GitleaksRelease, number, string]>([
     [
-      'every attempt gets HTTP 504',
-      { answer: answerAfter(Number.POSITIVE_INFINITY, gatewayTimeout) },
-      4,
-      'the server answered HTTP 504',
+      'the server answers HTTP 404',
+      {
+        answer: (response) => {
+          response.writeHead(404).end();
+        },
+      },
+      1,
+      'The requested URL returned error: 404',
     ],
     [
       'the archive has another checksum',
       { archiveSha256: '0'.repeat(64) },
       1,
-      `not the pinned ${'0'.repeat(64)}`,
+      'gitleaks.tar.gz: FAILED',
     ],
     ['the archive cannot be unpacked', { served: Buffer.from('invalid archive') }, 1, 'tar:'],
     [
       'the program in the archive has another checksum',
       { programSha256: '0'.repeat(64) },
       1,
-      'the program in gitleaks.tar.gz does not match its pinned SHA-256',
+      '/gitleaks: FAILED',
     ],
   ])('refuses to run or publish the scanner when %s', async (_name, input, requests, reason) => {
     const checkout = await gitleaksCheckout(input);
@@ -74,7 +141,7 @@ describe('CI pinned gitleaks acquisition', () => {
     const result = await checkout.bash(gitleaksInstallStep().script);
 
     expect(result.status).toBe(1);
-    expect(result.stderr).toContain(reason);
+    expect(result.stdout + result.stderr).toContain(reason);
     expect(result.stderr).toContain(
       'gitleaks pre-commit: gitleaks fixture-version could not be installed, so nothing was scanned',
     );
@@ -84,9 +151,9 @@ describe('CI pinned gitleaks acquisition', () => {
     expect(checkout.installed()).toEqual([]);
   });
 
-  it('installs the verified scanner through a proxy named without a scheme', async () => {
+  it('goes through the proxy that the computer names, as every curl command does', async () => {
     const checkout = await gitleaksCheckout({});
-    const proxied = `export http_proxy=${checkout.release.address} no_proxy= NO_PROXY=`;
+    const proxied = `export http_proxy=${checkout.release.address} no_proxy= NO_PROXY= NODE_USE_ENV_PROXY=`;
 
     const result = await checkout.bash(`${proxied}\n${gitleaksInstallStep().script}`);
 
@@ -94,21 +161,68 @@ describe('CI pinned gitleaks acquisition', () => {
     expect(checkout.installed()).toHaveLength(1);
   });
 
-  it('says in plain words that it cannot use a proxy setting', async () => {
-    const checkout = await gitleaksCheckout({});
+  it.each<[string, (response: ServerResponse) => void]>([
+    [
+      'drops the connection',
+      (response) => {
+        response.destroy();
+      },
+    ],
+    [
+      'stops partway',
+      (response) => {
+        response.writeHead(200, { 'content-length': 1000 });
+        response.write('part', () => {
+          response.destroy();
+        });
+      },
+    ],
+  ])('installs the verified scanner after a server that once %s', async (_name, fail) => {
+    const checkout = await gitleaksCheckout({ answer: answerAfter(1, fail) });
 
-    const result = await checkout.bash(
-      'export http_proxy=socks4://localhost:9; source .githooks/pre-commit; install_gitleaks',
-    );
+    const result = await checkout.bash(gitleaksInstallStep().script);
+
+    expect(result.status, result.stderr).toBe(0);
+    expect(checkout.release.requests()).toBe(2);
+  });
+
+  it.each([true, false])(
+    'stops an oversized download at the byte limit after one request (size announced: %s)',
+    async (announced) => {
+      let sent = 0;
+      const block = Buffer.alloc(1_048_576);
+      const checkout = await gitleaksCheckout({
+        answer: (response) => {
+          if (announced) response.setHeader('content-length', 1_073_741_824);
+          const send = (failure?: Error | null) => {
+            if (failure || !response.writable || response.socket?.destroyed !== false) return;
+            sent += block.length;
+            response.write(block, send);
+          };
+          send();
+        },
+      });
+
+      const result = await checkout.bash(
+        'source .githooks/pre-commit; install_gitleaks || find .git/tools -type f',
+      );
+
+      expect(result.stdout).toBe('');
+      expect(result.stderr).toContain('it is larger than 67108864 bytes');
+      expect(checkout.release.requests()).toBe(1);
+      expect(sent).toBeLessThan(80_000_000);
+    },
+  );
+
+  it('ends every download at its time limit', async () => {
+    const checkout = await gitleaksCheckout({ answer: () => {} });
+    const url = `http://${checkout.release.address}/`;
+
+    const result = await checkout.bash(`bash scripts/security/download.sh ${url} received 1`);
 
     expect(result.status).toBe(1);
-    expect(result.stderr.trimEnd().split('\n')).toEqual([
-      matching.stringMatching(
-        / was not downloaded: http_proxy names a proxy that cannot be used here\. /u,
-      ),
-      'gitleaks pre-commit: gitleaks fixture-version could not be installed, so nothing was scanned',
-    ]);
-    expect(checkout.release.requests()).toBe(0);
+    expect(result.stderr).toContain('timed out');
+    expect(checkout.release.requests()).toBe(1);
   });
 
   it('stops at a failed checksum when the caller handles the failure itself', async () => {
@@ -118,7 +232,7 @@ describe('CI pinned gitleaks acquisition', () => {
       'source .githooks/pre-commit; install_gitleaks || echo refused',
     );
 
-    expect(result.stdout).toBe('refused\n');
+    expect(result.stdout).toMatch(/FAILED\nrefused\n$/u);
     expect(checkout.installed()).toEqual([]);
   });
 

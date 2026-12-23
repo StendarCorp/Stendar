@@ -200,15 +200,7 @@ export function rootTestArguments(options: {
       `Unexpected root test shard: ${shard}. Pass the shard as index/count, such as 1/3.`,
     );
   const { testPrefixes, fastLane } = selection;
-  const rootProject = [
-    'exec',
-    'vitest',
-    'run',
-    '--config',
-    'tests/integration/vitest.config.ts',
-    `--shard=${shard}`,
-    '--passWithNoTests',
-  ];
+  const rootProject = ['run', 'test:integration', `--shard=${shard}`, '--passWithNoTests'];
   const rootChanges = changed.filter((file) => !insidePackage(file, packages));
   if (rootChanges.length === 0) {
     const packageTests = new Set(
