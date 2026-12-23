@@ -220,8 +220,12 @@ const answerOnContext = (
   const observed = observe(context, { dependencies, answerer, actionId: request.actionId });
   if (
     observed.kind !== 'unknown' &&
-    stopOverAnswer(context, { dependencies, action: observed.action, answer: request.answer }) ===
-      'rules-out'
+    stopOverAnswer(context, {
+      dependencies,
+      action: observed.action,
+      answer: request.answer,
+      assignee: 'any',
+    }) === 'rules-out'
   ) {
     return { kind: 'emergency_stop', action: observed.action };
   }

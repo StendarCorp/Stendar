@@ -344,12 +344,21 @@ export const stopOverAnswer = (
     readonly dependencies: FinancialCoordinationDependencies;
     readonly action: ActionRow;
     readonly answer: 'approve' | 'reject';
+    readonly assignee: HumanId | 'any';
   },
 ): StopOverAnswer => {
-  const { dependencies, action } = input;
-  if (action.record.terminalCause === 'emergency_stop') return 'rules-out';
-  if (input.answer === 'reject' || action.record.state !== 'awaiting_approval') return 'none';
+  const { dependencies, action, assignee } = input;
+  const { access } = dependencies;
   try {
+    if (
+      assignee !== 'any' &&
+      readLatestProposalAssignment(context, { access, actionId: action.record.id })
+        ?.assignedHumanId !== assignee
+    ) {
+      return 'none';
+    }
+    if (action.record.terminalCause === 'emergency_stop') return 'rules-out';
+    if (input.answer === 'reject' || action.record.state !== 'awaiting_approval') return 'none';
     const plan = requiredPlan(context, { dependencies, action });
     const stop = stopHoldingProposal(context, { dependencies, action, plan });
     return stop === null ? 'none' : 'rules-out';
@@ -357,17 +366,6 @@ export const stopOverAnswer = (
     return 'unreadable';
   }
 };
-
-export const stopOverAnswerOf = (
-  context: TransactionContext,
-  input: Parameters<typeof stopOverAnswer>[1] & { readonly humanId: HumanId },
-): StopOverAnswer =>
-  readLatestProposalAssignment(context, {
-    access: input.dependencies.access,
-    actionId: input.action.record.id,
-  })?.assignedHumanId === input.humanId
-    ? stopOverAnswer(context, input)
-    : 'none';
 
 export const proposalDecisionPreconditions = (
   context: TransactionContext,

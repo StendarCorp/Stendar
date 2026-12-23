@@ -66,7 +66,7 @@ import {
 import {
   commitProposalDecision,
   proposalDecisionPreconditions,
-  stopOverAnswerOf,
+  stopOverAnswer,
 } from './proposal-decision.js';
 
 export interface PairedPhoneDecisionDependencies extends FinancialCoordinationDependencies {
@@ -248,11 +248,11 @@ export const makePairedPhoneDecisionPrograms = (
     const action = readActionRow(context, access, input.actionId);
     if (
       action !== null &&
-      stopOverAnswerOf(context, {
+      stopOverAnswer(context, {
         dependencies,
         action,
         answer: input.outcome,
-        humanId: input.phone.humanId,
+        assignee: input.phone.humanId,
       }) === 'rules-out'
     ) {
       return refusal('not_allowed');

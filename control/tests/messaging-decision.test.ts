@@ -1746,7 +1746,18 @@ describe('messaging channel decisions', () => {
     expect(result.reject).toMatchObject({ kind: 'decided', outcome: 'rejected' });
   });
 
-  it('keeps the answer of a retired button when it cannot be read whether a stop holds the action', async () => {
+  it.each([
+    [
+      'whether a stop holds the action',
+      'DROP TRIGGER stendar_authority_emergency_standings_follows_records',
+      "UPDATE stendar_authority_emergency_standings SET stop_number = 'none'",
+    ],
+    [
+      'who was asked to decide',
+      'PRAGMA foreign_keys = OFF',
+      "UPDATE stendar_authority_proposal_assignments SET material_digest = 'damaged'",
+    ],
+  ])('keeps the answer of a retired button when %s cannot be read', async (_fact, ...damage) => {
     const answered = await withHarness(async (harness) => {
       await enableApprovals(harness);
       const action = await harness.propose('unreadable');
@@ -1754,12 +1765,7 @@ describe('messaging channel decisions', () => {
       await recordSelfStop(harness);
       await enableApprovals(harness, '1');
       await harness.financial.execute('PRAGMA ignore_check_constraints = ON');
-      await harness.financial.execute(
-        'DROP TRIGGER stendar_authority_emergency_standings_follows_records',
-      );
-      await harness.financial.execute(
-        "UPDATE stendar_authority_emergency_standings SET stop_number = 'none'",
-      );
+      for (const statement of damage) await harness.financial.execute(statement);
       return tap(harness, {
         reference: referenceOf(sentFor(delivered, action), 'approve'),
         messageId: sentFor(delivered, action).messageId,
