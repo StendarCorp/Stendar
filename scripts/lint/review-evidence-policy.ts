@@ -1,17 +1,8 @@
-import type { Node, Plugin, SourceCode } from './plugin-api.ts';
+import type { Plugin } from './plugin-api.ts';
 import { memberName, nameOrValue, specifierName, staticString } from './scope-binding.ts';
 
 const listings: ReadonlySet<unknown> = new Set(['workflow_runs', 'jobs']);
 const decisionHistory = 'review-coverage.yml/runs';
-
-function fieldRead(node: Node, sourceCode: SourceCode): unknown {
-  if (node.type === 'MemberExpression') return memberName(node, sourceCode);
-  return node.type === 'CallExpression' &&
-    node.callee.type === 'Identifier' &&
-    node.callee.name === 'fieldOf'
-    ? staticString(node.arguments[1], sourceCode)
-    : undefined;
-}
 
 const plugin: Plugin = {
   meta: { name: 'review-evidence-policy' },
@@ -26,11 +17,21 @@ const plugin: Plugin = {
         },
       },
       create(context) {
-        const report = (node: Node) => {
-          if (listings.has(fieldRead(node, context.sourceCode)))
-            context.report({ node, messageId: 'owner' });
+        const sourceCode = context.sourceCode;
+        return {
+          CallExpression(node) {
+            if (
+              node.callee.type === 'Identifier' &&
+              node.callee.name === 'fieldOf' &&
+              listings.has(staticString(node.arguments[1], sourceCode))
+            )
+              context.report({ node, messageId: 'owner' });
+          },
+          MemberExpression(node) {
+            if (memberName(node, sourceCode) === 'workflow_runs')
+              context.report({ node, messageId: 'owner' });
+          },
         };
-        return { CallExpression: report, MemberExpression: report };
       },
     },
     'one-decision-reader': {

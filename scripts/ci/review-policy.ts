@@ -13,7 +13,6 @@ import {
   type QueuedCandidate,
 } from './review-judgment.ts';
 import { checkCandidate, queueCandidate } from './review-run.ts';
-import { fieldOf } from './unknown-fields.ts';
 
 const policyCallers = [policyWorkflow, '.github/workflows/merge-queue.yml'];
 const minute = 60_000;
