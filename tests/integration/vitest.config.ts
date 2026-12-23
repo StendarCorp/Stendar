@@ -1,10 +1,10 @@
 import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'vitest/config';
 import { projectsWithBrowserTestsApart } from '../browser-test-group.js';
-import { nameRunningFiles, runningFileNoticeSeconds } from '../running-files.js';
+import { nameRunningFiles } from '../running-files.js';
 import { IntegrationSequencer } from './shard-sequencer.js';
 
-const plugins = [nameRunningFiles(runningFileNoticeSeconds)];
+const shared = (file: string): string => fileURLToPath(new URL(`../${file}`, import.meta.url));
 
 export default defineConfig({
   test: {
@@ -12,7 +12,8 @@ export default defineConfig({
     projects: projectsWithBrowserTestsApart(
       'integration',
       {
-        globalSetup: [fileURLToPath(new URL('../isolated-home.ts', import.meta.url))],
+        globalSetup: [shared('isolated-home.ts'), shared('root-run.ts')],
+        setupFiles: [shared('test-timeouts.ts')],
         environment: 'node',
         include: [
           'tests/integration/**/*.test.ts',
@@ -30,6 +31,6 @@ export default defineConfig({
         },
       },
       ['tests/integration/browser-warm-up.test.ts', 'tests/integration/chrome-page.test.ts'],
-    ).map((project) => ({ ...project, plugins })),
+    ).map((project) => ({ ...project, plugins: [nameRunningFiles] })),
   },
 });

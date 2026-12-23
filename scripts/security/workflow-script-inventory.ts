@@ -147,38 +147,6 @@ function turboPlanner(root: string) {
   };
 }
 
-export interface VitestRun {
-  readonly config: string | undefined;
-  readonly filters: readonly string[];
-  readonly timeouts: readonly number[];
-  readonly heldOutput: boolean;
-}
-
-export interface TestCommandReader {
-  readonly mentionsTests: (text: string) => boolean;
-  readonly onRun: (run: VitestRun) => void;
-}
-
-const dynamicWord = /[$`]/u;
-const fileOutput = new Set(['>', '>>', '>|', '&>', '&>>']);
-const capturedNodes = new Set(['CommandExpansion', 'ProcessSubstitution', 'Pipeline']);
-
-const sendsOutputAway = (node: SyntaxNode): boolean =>
-  capturedNodes.has(node.type) ||
-  ((node.type === 'Command' || node.type === 'Redirected') &&
-    node.redirects.some(
-      (redirect) => redirect.type === 'Redirect' && fileOutput.has(redirect.operator),
-    ));
-
-const turboStreams = '--log-order=stream --log-prefix=none';
-
-const turboHoldsOutput = (words: readonly string[]): boolean =>
-  words
-    .slice(0, words.includes('--') ? words.indexOf('--') : undefined)
-    .filter((word) => /^--(?:log-order|log-prefix|output-logs|ui)\b/u.test(word))
-    .sort()
-    .join(' ') !== turboStreams;
-
 export function workflowScriptReferences(
   run: string,
   workingDirectory: string,
@@ -186,12 +154,8 @@ export function workflowScriptReferences(
   packages: Packages = new Map(),
   planTurbo?: ReturnType<typeof turboPlanner>,
   scriptsAt = (directory: string) => packages.get(directory)?.scripts,
-  tests?: TestCommandReader,
 ): string[] {
   const files = new Set<string>();
-  const mentionsTests = tests?.mentionsTests(run) === true;
-  let vitestRuns = 0;
-  let heldOutput = false;
   const active = new Set<string>();
   const dynamicDirectory = /[$`*?[]|(?:^|\/)~(?:\/|$)/u;
   function nearestManifest(directory: string) {
@@ -210,13 +174,6 @@ export function workflowScriptReferences(
   }
   function scan(command: string, dir: string): void {
     function visit(node: SyntaxNode, dirs: string[]): string[] {
-      const heldOutside = heldOutput;
-      heldOutput ||= sendsOutputAway(node);
-      const after = follow(node, dirs);
-      heldOutput = heldOutside;
-      return after;
-    }
-    function follow(node: SyntaxNode, dirs: string[]): string[] {
       if (node.type === 'Command' && node.name) {
         forEachChild(node, (child) => {
           visit(child, dirs);
@@ -228,13 +185,7 @@ export function workflowScriptReferences(
           const target = args[0] === '-' ? '$OLDPWD' : (args[0] ?? '$HOME');
           return dirs.map((from) => (posix.isAbsolute(target) ? target : posix.join(from, target)));
         }
-        const words = [node.name.value, ...args];
-        for (const from of dirs) {
-          const runsBefore = vitestRuns;
-          launch([...words], from);
-          if (vitestRuns === runsBefore && words.some((word) => tests?.mentionsTests(word)))
-            throw new Error('Unresolved test command ' + words.join(' '));
-        }
+        for (const from of dirs) launch([node.name.value, ...args], from);
         return dirs;
       }
       const alternatives =
@@ -304,7 +255,6 @@ export function workflowScriptReferences(
       }
       const script = words.shift();
       if (!script) return;
-      if (tests && dynamicWord.test(script)) throw new Error('Unresolved pnpm script ' + script);
       if (!explicit && (script === 'install' || script === 'i')) {
         if (
           words.includes('--ignore-scripts') &&
@@ -339,11 +289,8 @@ export function workflowScriptReferences(
       return;
     }
     if (command === 'turbo') {
-      const heldOutside = heldOutput;
-      heldOutput ||= turboHoldsOutput(words);
       for (const task of planTurbo?.(words, dir) ?? [])
         runScript(task.directory || '.', task.task, task.cliArguments);
-      heldOutput = heldOutside;
       return;
     }
     if (command === 'node' && words[0] === '--run' && words[1]) {
@@ -354,15 +301,6 @@ export function workflowScriptReferences(
     if (command === 'vitest') {
       const { options, filter } = parseCLI([command, ...words]);
       operands = options.config ? [options.config, ...filter] : filter;
-      vitestRuns += 1;
-      if (tests && (options.root !== undefined || options.dir !== undefined))
-        throw new Error('Unresolved Vitest root in ' + words.join(' '));
-      tests?.onRun({
-        config: typeof options.config === 'string' ? posix.join(dir, options.config) : undefined,
-        filters: filter.map((word) => posix.join(dir, word)),
-        timeouts: [options.testTimeout, options.hookTimeout].filter((value) => value !== undefined),
-        heldOutput,
-      });
     } else if (command === 'stryker' && words[0] === 'run') {
       operands = [words[1]];
     } else if (command === 'node' || command === 'tsx') {
@@ -405,8 +343,6 @@ export function workflowScriptReferences(
     } else if (command && /^(?:python3?|source|\.)$/u.test(command)) {
       operands = [words.find((word) => !word.startsWith('-'))];
     } else {
-      if (mentionsTests && command && dynamicWord.test(command))
-        throw new Error('Unresolved command ' + command);
       if (pnpmExecutable && command && !scripts.has(posix.join(dir, command)))
         throw new Error('Unresolved pnpm executable ' + command);
       operands = [command];
@@ -426,14 +362,13 @@ export function workflowScriptReferences(
     }
   }
   scan(run, posix.normalize(workingDirectory));
-  if (mentionsTests && vitestRuns === 0)
-    throw new Error('Unresolved test command in ' + run.trim());
   return [...files];
 }
 
-export function workflowScriptReader(
-  root: string,
-): (run: string, workingDirectory: string, tests?: TestCommandReader) => string[] {
+export function workflowScriptInventoryIssues(root: string): string[] {
+  const { protectedPaths } = Schema.decodeUnknownSync(
+    Schema.Struct({ protectedPaths: Schema.Array(Schema.String) }),
+  )(JSON.parse(readFileSync(join(root, 'scripts/security/policy-root.json'), 'utf8')));
   const { scripts, manifestDirectories } = trackedWorkflowFiles(root);
   const packages = workspaceManifests(root);
   const scriptTables = new Map([...packages].map(([path, pkg]) => [path, pkg.scripts]));
@@ -453,22 +388,20 @@ export function workflowScriptReader(
     return scriptTables.get(directory);
   }
   const planTurbo = turboPlanner(root);
-  return (run, workingDirectory, tests) =>
-    workflowScriptReferences(run, workingDirectory, scripts, packages, planTurbo, scriptsAt, tests);
-}
-
-export function workflowScriptInventoryIssues(root: string): string[] {
-  const { protectedPaths } = Schema.decodeUnknownSync(
-    Schema.Struct({ protectedPaths: Schema.Array(Schema.String) }),
-  )(JSON.parse(readFileSync(join(root, 'scripts/security/policy-root.json'), 'utf8')));
-  const readScripts = workflowScriptReader(root);
   const missing = new Set<string>();
   const unresolved: string[] = [];
   for (const workflow of deriveCiWorkflows(root)) {
     for (const job of workflow.jobs) {
       for (const [index, step] of job.steps.entries()) {
         try {
-          for (const file of readScripts(step.run ?? '', step.workingDirectory ?? '.')) {
+          for (const file of workflowScriptReferences(
+            step.run ?? '',
+            step.workingDirectory ?? '.',
+            scripts,
+            packages,
+            planTurbo,
+            scriptsAt,
+          )) {
             if (!protectedPaths.some((glob) => posix.matchesGlob(file, glob))) missing.add(file);
           }
         } catch (error) {

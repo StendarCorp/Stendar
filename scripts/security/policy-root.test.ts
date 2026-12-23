@@ -37,7 +37,11 @@ async function filesEveryRootTestRunLoads(): Promise<string[]> {
   const packages = deriveWorkspacePackages(REPO_ROOT).map((entry) => entry.path);
   const resolver = createTypeScriptImportResolver({ repoRoot: REPO_ROOT });
   const { specs } = await discoverRun(REPO_ROOT, '.', ROOT_TEST_CONFIG);
-  const loaded = new Set([ROOT_TEST_CONFIG, ...specs.flatMap((spec) => spec.globalSetup)]);
+  const loaded = new Set([
+    'vitest.config.ts',
+    ROOT_TEST_CONFIG,
+    ...specs.flatMap((spec) => [...spec.globalSetup, ...spec.setupFiles]),
+  ]);
   for (const file of loaded)
     for (const edge of resolver.resolve(file))
       if (
@@ -94,7 +98,12 @@ describe('policy-root inventory', () => {
 
   it('protects every shared file that each root test run loads', () => {
     expect(loadedByEveryRootTestRun).toEqual(
-      matching.arrayContaining(['tests/running-files.ts', 'tests/isolated-home.ts']),
+      matching.arrayContaining([
+        'tests/isolated-home.ts',
+        'tests/root-run.ts',
+        'tests/running-files.ts',
+        'tests/test-timeouts.ts',
+      ]),
     );
     expect(loadedByEveryRootTestRun.filter((file) => !isPolicyRootPath(file))).toEqual([]);
   });

@@ -142,6 +142,28 @@ export const isolateHome = (
   };
 };
 
+const repositoryRoot = path.resolve(import.meta.dirname, '..');
+
+const repositoryRootConfigs: ReadonlySet<string> = new Set([
+  'vitest.config.ts',
+  'tests/integration/vitest.config.ts',
+  'scripts/ci/mutation/vitest.config.ts',
+]);
+
+const repositoryRootProblem = (run: {
+  readonly root: string;
+  readonly config: string | false | undefined;
+}): string | undefined => {
+  if (path.resolve(run.root) !== repositoryRoot) return undefined;
+  const config =
+    typeof run.config === 'string'
+      ? path.relative(repositoryRoot, run.config).split(path.sep).join('/')
+      : 'no config file';
+  return repositoryRootConfigs.has(config)
+    ? undefined
+    : `This run starts at the repository root with ${config}, so a stalled test file would have no name in the log and no limit. Leave out --config to run the root tests, or start a package's tests from its own directory.`;
+};
+
 export const testClockProjectProblem = (config: {
   readonly pool: string;
   readonly env?: Readonly<Record<string, unknown>> | undefined;
@@ -156,9 +178,14 @@ export const testClockProjectProblem = (config: {
 };
 
 export default async function setup(
-  project: Pick<TestProject, 'provide' | 'config'>,
+  project: Pick<TestProject, 'provide' | 'config' | 'vitest'>,
 ): Promise<() => void> {
-  const problem = testClockProjectProblem(project.config);
+  const problem =
+    testClockProjectProblem(project.config) ??
+    repositoryRootProblem({
+      root: project.config.root,
+      config: project.vitest.vite.config.configFile,
+    });
   if (problem !== undefined) {
     throw new Error(problem);
   }

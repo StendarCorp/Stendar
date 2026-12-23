@@ -10,28 +10,16 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join, posix, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 
 import { Schema } from 'effect';
 import { load } from 'js-yaml';
-import { afterEach, assert, beforeAll, describe, expect, it } from 'vitest';
+import { afterEach, assert, describe, expect, it } from 'vitest';
 
 import { MODELLED_PATHS, MODEL_PATHS } from '../../formal/drift.ts';
 import { enumerateWorkspacePackages } from '../../scripts/open-source/check-readiness-classifications.ts';
-import {
-  deriveCiWorkflows,
-  deriveWorkspacePackages,
-  readCiWorkflow,
-  workspaceManifests,
-} from '../../scripts/ci/repository-facts.ts';
+import { deriveCiWorkflows, deriveWorkspacePackages } from '../../scripts/ci/repository-facts.ts';
 import { budgetShare } from '../../scripts/ci/job-time-budget.ts';
-import { readIntegrationSelection, rootTestArguments } from '../../scripts/ci/select-scope.ts';
-import { discoverRun } from '../../scripts/security/check-browser-test-timeout.ts';
-import { declaredTestTimeouts } from '../../scripts/security/declared-test-timeouts.ts';
-import {
-  workflowScriptReader,
-  type VitestRun,
-} from '../../scripts/security/workflow-script-inventory.ts';
 import { mutatePattern, mutationSlices, sliceSetting } from '../../scripts/ci/mutation/slices.ts';
 import { createTypeScriptImportResolver } from '../../scripts/ci/typescript-import-resolver.ts';
 import {
@@ -42,7 +30,6 @@ import {
 } from '../../scripts/ci/review-policy-fixture.ts';
 import { matching } from '../matchers.js';
 import { isolatedChildEnvironment } from '../isolated-home.js';
-import { runningFileNoticeSeconds } from '../running-files.js';
 
 const root = process.cwd();
 const releaseBuildWorkflow = 'release-build.yml';
@@ -229,219 +216,6 @@ function jobsOffStandardRunners(workflows: readonly CiWorkflow[]): string[] {
     ),
   );
 }
-
-const rootTestConfig = 'tests/integration/vitest.config.ts';
-
-interface RootTestFile {
-  readonly file: string;
-  readonly longestMilliseconds: number;
-  readonly unread: readonly string[];
-}
-
-const declaredLongest = (file: string, floors: readonly number[] = []): RootTestFile => {
-  const { milliseconds, unread } = declaredTestTimeouts(
-    file,
-    readFileSync(join(root, file), 'utf8'),
-  );
-  return { file, longestMilliseconds: Math.max(0, ...floors, ...milliseconds), unread };
-};
-
-const rootTestFiles = async (): Promise<RootTestFile[]> => {
-  const { specs } = await discoverRun(root, '.', rootTestConfig);
-  return specs.map(({ file, testTimeout, hookTimeout }) =>
-    declaredLongest(file, [testTimeout, hookTimeout]),
-  );
-};
-
-const rootTestHelpers = (): RootTestFile[] =>
-  execFileSync('git', ['ls-files', '-z', 'tests', 'scripts'], { cwd: root, encoding: 'utf8' })
-    .split('\0')
-    .filter((file) => /(?<!\.test)\.[cm]?tsx?$/u.test(file))
-    .map((file) => declaredLongest(file));
-
-const readWorkflowScripts = workflowScriptReader(root);
-const scriptsReadPerCommand: ReadonlySet<string> = new Set(['scripts/ci/select-scope.ts']);
-const scriptsThatOnlyListRootTests: ReadonlySet<string> = new Set([
-  'scripts/security/check-browser-test-timeout.ts',
-  'scripts/security/check-test-discovery.ts',
-]);
-
-const rootTestScripts = ((): ReadonlySet<string> => {
-  const scripts = [...workspaceManifests(root).values()].flatMap((manifest) =>
-    Object.entries(manifest.scripts),
-  );
-  const names = new Set<string>();
-  const leadsThere = (body: string) =>
-    body.includes(rootTestConfig) || body.split(/\s+/u).some((word) => names.has(word));
-  for (let known = -1; known < names.size; ) {
-    known = names.size;
-    for (const [name, body] of scripts) if (leadsThere(body)) names.add(name);
-  }
-  return names;
-})();
-
-const namesRootTests = (text: string): boolean =>
-  text.includes(rootTestConfig) ||
-  text.includes('--root-tests') ||
-  text.split(/[^\w:-]+/u).some((word) => rootTestScripts.has(word));
-
-const mentionsRootTests = (text: string): boolean =>
-  /\bvitest\b/u.test(text) || namesRootTests(text);
-
-const rootTestsNamedIn = (value: unknown): string[] => {
-  if (typeof value === 'string') return mentionsRootTests(value) ? [value] : [];
-  return typeof value === 'object' && value !== null
-    ? Object.values(value).flatMap(rootTestsNamedIn)
-    : [];
-};
-
-const withoutKeys = (value: unknown, keys: readonly string[]): unknown =>
-  isRecord(value)
-    ? Object.fromEntries(Object.entries(value).filter(([key]) => !keys.includes(key)))
-    : value;
-
-const rootTestsNamedOutsideRun = (content: string): string[] => {
-  const { env, jobs } = readYaml(
-    content,
-    Schema.Struct({
-      env: Schema.optionalKey(Schema.Unknown),
-      jobs: Schema.Record(Schema.String, mapping),
-    }),
-  );
-  return rootTestsNamedIn([
-    env,
-    ...Object.values(jobs).flatMap((job) => [
-      withoutKeys(job, ['name', 'steps']),
-      ...(Array.isArray(job.steps) ? job.steps : []).map((step: unknown) =>
-        withoutKeys(step, ['name', 'run']),
-      ),
-    ]),
-  ]);
-};
-
-interface RootTestRun {
-  readonly files: readonly RootTestFile[];
-  readonly timeouts: readonly number[];
-  readonly heldOutput: boolean;
-}
-
-const filesNamedBy = (
-  filters: readonly string[],
-  files: readonly RootTestFile[],
-): readonly RootTestFile[] => {
-  const named = filters.map((filter) =>
-    files.filter(({ file }) => file === filter || posix.matchesGlob(file, filter)),
-  );
-  return named.length === 0 || named.some((matches) => matches.length === 0)
-    ? files
-    : [...new Set(named.flat())];
-};
-
-const filesTheSelectorRuns = (files: readonly RootTestFile[]): readonly RootTestFile[] => {
-  const args = rootTestArguments({
-    changed: files.map(({ file }) => file),
-    packages: [],
-    selection: readIntegrationSelection(),
-    shard: '1/1',
-  });
-  const excluded = (args ?? []).filter((_, index, all) => all[index - 1] === '--exclude');
-  return files.filter(({ file }) => !excluded.some((glob) => posix.matchesGlob(file, glob)));
-};
-
-const rootTestRuns = (
-  run: string,
-  directory: string,
-  files: readonly RootTestFile[],
-): RootTestRun[] => {
-  if (/^node scripts\/ci\/select-scope\.ts --root-tests [^;&|<>\n]+$/u.test(run.trim()))
-    return [{ files: filesTheSelectorRuns(files), timeouts: [], heldOutput: false }];
-  const runs: VitestRun[] = [];
-  const started = readWorkflowScripts(run, directory, {
-    mentionsTests: mentionsRootTests,
-    onRun: (found) => {
-      runs.push(found);
-    },
-  });
-  const starter = started.find(
-    (file) =>
-      file !== rootTestConfig &&
-      !file.endsWith('.test.ts') &&
-      !scriptsReadPerCommand.has(file) &&
-      !scriptsThatOnlyListRootTests.has(file) &&
-      namesRootTests(readFileSync(join(root, file), 'utf8')),
-  );
-  if (starter !== undefined) throw new Error(`Unresolved root tests in ${starter}`);
-  return runs.flatMap(({ config, filters, timeouts, heldOutput }) => {
-    if (config !== undefined && /[$`]/u.test(config))
-      throw new Error(`Unresolved Vitest config ${config}`);
-    return config === rootTestConfig
-      ? [{ files: filesNamedBy(filters, files), timeouts, heldOutput }]
-      : [];
-  });
-};
-
-const rootTestStepsWithoutFittingLimit = (
-  contents: ReadonlyMap<string, string>,
-  files: readonly RootTestFile[],
-  helpers: readonly RootTestFile[],
-): string[] =>
-  [...contents].flatMap(([path, content]) => {
-    const jobs = parseWorkflowJobs(content);
-    const outside = rootTestsNamedOutsideRun(content).map(
-      (text) => `${path} names the root tests outside a run command: ${text}`,
-    );
-    const steps = readCiWorkflow(path, content).jobs.flatMap(({ id, steps }) =>
-      steps.flatMap(({ name, run, uses, workingDirectory }, index) => {
-        const where = `${path} ${id}: ${name ?? run ?? uses ?? String(index)}`;
-        if (uses?.startsWith('.') === true) return [`${where} runs a local action no check reads`];
-        if (run === null) return [];
-        let runs: RootTestRun[];
-        try {
-          runs = rootTestRuns(run, workingDirectory ?? '.', files);
-        } catch (error) {
-          return [`${where} cannot be read: ${error instanceof Error ? error.message : 'unknown'}`];
-        }
-        if (runs.length === 0) return [];
-        const held = runs.some(({ heldOutput }) => heldOutput)
-          ? [`${where} holds back the name of a stalled file until it ends`]
-          : [];
-        const limit = jobs[id]?.steps?.[index]?.['timeout-minutes'];
-        const jobLimit = jobs[id]?.['timeout-minutes'];
-        if (typeof limit !== 'number' || typeof jobLimit !== 'number')
-          return [
-            ...held,
-            `${where} runs root tests without its own timeout-minutes in a job that has one`,
-          ];
-        const running = [...new Set(runs.flatMap((found) => found.files)), ...helpers];
-        const unread = running.flatMap(({ file, unread: expressions }) =>
-          expressions.map(
-            (expression) => `${file} declares a timeout no check can read: ${expression}`,
-          ),
-        );
-        const tooShort = [
-          ...running.map(({ file, longestMilliseconds }) => ({ file, longestMilliseconds })),
-          ...runs.flatMap(({ timeouts }) =>
-            timeouts.map((longestMilliseconds) => ({ file: 'its command', longestMilliseconds })),
-          ),
-        ]
-          .filter(({ longestMilliseconds }) => limit * 60_000 <= longestMilliseconds)
-          .map(
-            ({ file, longestMilliseconds }) =>
-              `${where} ends after ${String(limit)} minutes, but ${file} may take ${String(longestMilliseconds / 60_000)}`,
-          );
-        return [
-          ...held,
-          ...(limit < jobLimit ? [] : [`${where} may run as long as its job`]),
-          ...(limit * 60 > runningFileNoticeSeconds * 2
-            ? []
-            : [`${where} ends before a stalled file is named`]),
-          ...unread,
-          ...tooShort,
-        ];
-      }),
-    );
-    return [...outside, ...steps];
-  });
 
 const installedRunOrder = (steps: readonly WorkflowStep[]) => ({
   build: steps.findIndex((step) =>
@@ -1712,7 +1486,7 @@ describe('workflow security and required CI contracts', () => {
     const integration = steps.findIndex(
       (step) =>
         step.run ===
-        'corepack pnpm turbo run test:integration --only --log-order=stream --log-prefix=none -- --shard=${{ matrix.shard }}/${{ strategy.job-total }}',
+        'corepack pnpm turbo run test:integration --only -- --shard=${{ matrix.shard }}/${{ strategy.job-total }}',
     );
 
     expect(build).toBeGreaterThanOrEqual(0);
@@ -1724,178 +1498,6 @@ describe('workflow security and required CI contracts', () => {
     expect(job(ci, 'build-test')).not.toContain('test:integration');
     expect(job(ci, 'build-test')).toContain('corepack pnpm check:test-discovery');
     expect(ci).toContain('.agents/skills/verify-stendar/helpers/verify-stendar.sh');
-  });
-
-  describe('steps that run root tests', () => {
-    const streamed = '--log-order=stream --log-prefix=none';
-    const everyFile = `corepack pnpm turbo run test:integration --only ${streamed} -- --shard=1/12`;
-    const contracts = 'node scripts/ci/select-scope.ts --root-tests 1/3';
-    const oneFile = `corepack pnpm exec vitest run --config ${rootTestConfig} tests/integration/docs-telemetry.test.ts`;
-    const slowest = 'tests/integration/squashed-tree.test.ts';
-    const helpers = rootTestHelpers();
-    let files: RootTestFile[];
-    beforeAll(async () => {
-      files = await rootTestFiles();
-    });
-
-    const issuesOf = (
-      step: Readonly<Record<string, unknown>>,
-      job = {},
-      workflow = {},
-      shared = helpers,
-    ) =>
-      rootTestStepsWithoutFittingLimit(
-        new Map([
-          [
-            'ci.yml',
-            JSON.stringify({
-              ...workflow,
-              jobs: {
-                tests: { 'timeout-minutes': 30, ...job, steps: [{ name: 'Test', ...step }] },
-              },
-            }),
-          ],
-        ]),
-        files,
-        shared,
-      );
-    const limited = (run: string, step?: number, job = 30) =>
-      issuesOf(
-        { run, ...(step === undefined ? {} : { 'timeout-minutes': step }) },
-        { 'timeout-minutes': job },
-      );
-
-    it('end before their job does, after the longest time a test in them may take, and pass on the name of a stalled file at once', () => {
-      expect(rootTestStepsWithoutFittingLimit(workflows(), files, helpers)).toEqual([]);
-    });
-
-    it('need a limit that fits the files they run', () => {
-      expect(limited(everyFile, 21)).toEqual([]);
-      expect(limited(everyFile, 20)).toEqual([
-        `ci.yml tests: Test ends after 20 minutes, but ${slowest} may take 20`,
-      ]);
-      expect(limited(contracts, 5)).toEqual([]);
-      expect(limited(contracts, 4)).toEqual([
-        'ci.yml tests: Test ends before a stalled file is named',
-        'ci.yml tests: Test ends after 4 minutes, but tests/integration/workflow-hardening.test.ts may take 4',
-      ]);
-      expect(limited(oneFile, 5)).toEqual([]);
-      expect(limited(oneFile, 5, 5)).toEqual(['ci.yml tests: Test may run as long as its job']);
-      expect(limited(`${oneFile} --testTimeout=600000`, 5)).toEqual([
-        'ci.yml tests: Test ends after 5 minutes, but its command may take 10',
-      ]);
-      expect(limited('corepack pnpm turbo test --concurrency=2 --filter=@stendar/core')).toEqual(
-        [],
-      );
-    });
-
-    it.each([
-      everyFile,
-      contracts,
-      oneFile,
-      'corepack pnpm test:security',
-      'if [[ "$selected" == true ]]; then corepack pnpm test:docs-contracts; fi',
-    ])('need a limit of their own for %s', (run) => {
-      expect(limited(run)).toEqual([
-        'ci.yml tests: Test runs root tests without its own timeout-minutes in a job that has one',
-      ]);
-    });
-
-    it.each([
-      `${oneFile} unknown-name`,
-      `corepack pnpm exec vitest run --config ${rootTestConfig} integration/docs-telemetry`,
-    ])('count every file when a filter names no known one, as in %s', (run) => {
-      expect(limited(run, 20)).toEqual([
-        `ci.yml tests: Test ends after 20 minutes, but ${slowest} may take 20`,
-      ]);
-    });
-
-    it.each([
-      'corepack pnpm turbo run test:integration --only -- --shard=1/12',
-      'corepack pnpm turbo run test:docs-contracts --filter=@stendar/docs',
-      'corepack pnpm turbo run test:docs-contracts --filter=@stendar/docs --log-order=stream',
-      `corepack pnpm turbo run test:integration ${streamed} --output-logs=errors-only`,
-      `corepack pnpm turbo run test:integration -- ${streamed}`,
-      `${oneFile} > tests.log`,
-      `output=$(${oneFile})`,
-    ])('may not hold back their output, as in %s', (run) => {
-      expect(limited(run, 25)).toEqual([
-        'ci.yml tests: Test holds back the name of a stalled file until it ends',
-      ]);
-    });
-
-    it.each([
-      'timeout 10m corepack pnpm test:security',
-      `nice ${oneFile}`,
-      `echo tests/integration/docs-telemetry.test.ts | xargs corepack pnpm exec vitest run --config ${rootTestConfig}`,
-      'npm run test:security',
-      `npx vitest run --config ${rootTestConfig}`,
-      `node node_modules/vitest/vitest.mjs run --config ${rootTestConfig}`,
-      'corepack pnpm exec vitest run --config "$CONFIG"',
-      'corepack pnpm exec vitest run --config ${{ matrix.config }}',
-      `corepack pnpm exec vitest run --root tests --config integration/vitest.config.ts`,
-      'corepack pnpm run ${{ matrix.script }}',
-      'corepack pnpm turbo run ${{ matrix.task }}',
-      '"$RUNNER" test:security',
-      `${contracts} | tee tests.log`,
-      'node scripts/ci/select-scope.ts --turbo test:integration',
-      'node scripts/ci/verify-change.ts HEAD~1 HEAD',
-      'corepack pnpm verify:change HEAD~1 HEAD',
-    ])('are refused when no check can tell which files they run: %s', (run) => {
-      expect(limited(run, 25)).toEqual([stringMatching(/^ci\.yml tests: Test cannot be read: /u)]);
-    });
-
-    it('are found in the directory that the job or the workflow sets', () => {
-      const run = 'corepack pnpm exec vitest run --config vitest.config.ts';
-      const inIntegration = { defaults: { run: { 'working-directory': 'tests/integration' } } };
-      const missing = [
-        'ci.yml tests: Test runs root tests without its own timeout-minutes in a job that has one',
-      ];
-      expect(issuesOf({ run })).toEqual([]);
-      expect(issuesOf({ run, 'working-directory': 'tests/integration' })).toEqual(missing);
-      expect(issuesOf({ run }, inIntegration)).toEqual(missing);
-      expect(issuesOf({ run }, {}, inIntegration)).toEqual(missing);
-    });
-
-    it('count what a shared helper declares for the tests that use it', () => {
-      const step = { run: oneFile, 'timeout-minutes': 5 };
-      const helper = (longestMilliseconds: number, unread: readonly string[] = []) =>
-        issuesOf(step, {}, {}, [{ file: 'tests/helper.ts', longestMilliseconds, unread }]);
-      expect(helper(299_999)).toEqual([]);
-      expect(helper(300_000)).toEqual([
-        'ci.yml tests: Test ends after 5 minutes, but tests/helper.ts may take 5',
-      ]);
-      expect(helper(0, ['minutes(2)'])).toEqual([
-        'tests/helper.ts declares a timeout no check can read: minutes(2)',
-      ]);
-    });
-
-    it.each([
-      [{ uses: 'owner/retry@v1', with: { command: 'pnpm test:security' } }, {}, {}],
-      [{ uses: 'owner/display@v1', with: { run: 'pnpm test:security' } }, {}, {}],
-      [{ run: '$COMMAND', env: { COMMAND: 'pnpm test:security' } }, {}, {}],
-      [{ run: '$COMMAND' }, { env: { COMMAND: 'pnpm test:security' } }, {}],
-      [{ run: '$COMMAND' }, {}, { env: { COMMAND: 'pnpm test:security' } }],
-    ])('are refused when they are named outside a run command, as in %j', (step, job, workflow) => {
-      expect(issuesOf(step, job, workflow)).toEqual([
-        'ci.yml names the root tests outside a run command: pnpm test:security',
-      ]);
-    });
-
-    it('are refused when a matrix names their command', () => {
-      expect(
-        issuesOf(
-          { run: '${{ matrix.command }}' },
-          { strategy: { matrix: { command: ['test:security'] } } },
-        ),
-      ).toEqual(['ci.yml names the root tests outside a run command: test:security']);
-    });
-
-    it('may not hide in a local action', () => {
-      expect(issuesOf({ uses: './.github/actions/test' })).toEqual([
-        'ci.yml tests: Test runs a local action no check reads',
-      ]);
-    });
   });
 
   it("pins Node from .nvmrc before any step runs a TypeScript script with node, because a runner's default Node may not strip types", () => {

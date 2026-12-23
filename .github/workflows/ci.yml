@@ -326,18 +326,22 @@ jobs:
         run: corepack pnpm check:agent-reads
 
       - name: Test the workflow hardening, public intake and agent reads checks
+        id: root-tests-intake
         timeout-minutes: 5
         run: corepack pnpm exec vitest run --config tests/integration/vitest.config.ts scripts/security/check-workflow-hardening.test.ts scripts/security/check-public-intake.test.ts scripts/security/check-agent-reads.test.ts
 
       - name: Test the verifier diagnostics catalog
+        id: root-tests-diagnostics
         timeout-minutes: 5
         run: corepack pnpm exec vitest run --config tests/integration/vitest.config.ts scripts/security/verification-diagnostics.test.ts
 
       - name: Test the Oxc lint and format configuration
+        id: root-tests-oxc
         timeout-minutes: 5
         run: corepack pnpm exec vitest run --config tests/integration/vitest.config.ts tests/integration/oxc-tooling.test.ts
 
       - name: Test the lockfile overrides and remediated release floors
+        id: root-tests-lockfile
         timeout-minutes: 5
         run: corepack pnpm exec vitest run --config tests/integration/vitest.config.ts tests/integration/pnpm-lockfile-overrides.test.ts
 
@@ -360,6 +364,7 @@ jobs:
         run: node scripts/ci/select-scope.ts --turbo typecheck
 
       - name: Test the Doctor and MCP documentation against the workspace
+        id: root-tests-docs-contracts
         timeout-minutes: 5
         run: |
           selected=$(node scripts/ci/select-scope.ts --docs-contracts)
@@ -395,10 +400,12 @@ jobs:
         run: corepack pnpm skills:check-wording
 
       - name: Test the agent skill sources check
+        id: root-tests-skill-sources
         timeout-minutes: 5
         run: corepack pnpm exec vitest run --config tests/integration/vitest.config.ts scripts/skills/check-skill-sources.test.ts
 
       - name: Test the policy inventory and agent context limits
+        id: root-tests-policy-root
         timeout-minutes: 5
         run: corepack pnpm exec vitest run --config tests/integration/vitest.config.ts scripts/security/policy-root.test.ts
 
@@ -406,10 +413,12 @@ jobs:
         run: corepack pnpm check:docs-style
 
       - name: Test the documentation style check
+        id: root-tests-docs-style
         timeout-minutes: 5
         run: corepack pnpm exec vitest run --config tests/integration/vitest.config.ts scripts/open-source/check-docs-style.test.ts
 
       - name: Test that the docs commands disable Astro telemetry
+        id: root-tests-docs-telemetry
         timeout-minutes: 5
         run: corepack pnpm exec vitest run --config tests/integration/vitest.config.ts tests/integration/docs-telemetry.test.ts
 
@@ -474,6 +483,7 @@ jobs:
         run: node scripts/ci/select-scope.ts
 
       - name: Run the root contract tests before any package build
+        id: root-tests-contracts
         timeout-minutes: 23
         run: node scripts/ci/select-scope.ts --root-tests ${{ matrix.shard }}/3
 
@@ -1088,6 +1098,7 @@ jobs:
         run: corepack pnpm turbo build
 
       - name: Run integration contracts and mock money paths
+        id: root-tests-integration
         timeout-minutes: 25
         run: corepack pnpm turbo run test:integration --only --log-order=stream --log-prefix=none -- --shard=${{ matrix.shard }}/${{ strategy.job-total }}
 
@@ -1136,6 +1147,7 @@ jobs:
           node scripts/ci/release-tarball.ts --test-install --commit "$GITHUB_SHA" --beta "$RELEASE_BETA" --out "$RUNNER_TEMP/release"
 
       - name: Check the release tarball contents
+        id: root-tests-release-installed
         timeout-minutes: 5
         shell: bash
         env:

@@ -152,47 +152,51 @@ function workflowStep(step: JsonRecord, directory: string | null): CiWorkflowSte
   };
 }
 
-export function readCiWorkflow(workflowPath: string, source: string): CiWorkflow {
-  const workflow = objectValue(load(source) ?? {}, workflowPath);
-  if (
-    workflow.jobs !== undefined &&
-    (typeof workflow.jobs !== 'object' || workflow.jobs === null || Array.isArray(workflow.jobs))
-  ) {
-    throw new Error(`${workflowPath}: expected jobs to be an object`);
-  }
-  const jobs = workflow.jobs ?? {};
-  return {
-    path: workflowPath,
-    name: optionalString(workflow.name, `${workflowPath}: name`),
-    jobs: Object.entries(jobs).map(([id, value]) => {
-      const job = objectValue(value, `${workflowPath}: jobs.${id}`);
-      const strategy =
-        job.strategy === undefined
-          ? {}
-          : objectValue(job.strategy, `${workflowPath}: jobs.${id}.strategy`);
-      const directory = defaultWorkingDirectory(job) ?? defaultWorkingDirectory(workflow);
-      const steps = job.steps ?? [];
-      if (!Array.isArray(steps)) {
-        throw new Error(`${workflowPath}: jobs.${id}.steps expected an array`);
-      }
-      return {
-        id,
-        name: optionalString(job.name, `${workflowPath}: jobs.${id}.name`),
-        runsOn: job['runs-on'] ?? null,
-        uses: optionalString(job.uses, `${workflowPath}: jobs.${id}.uses`),
-        matrix: strategy.matrix ?? null,
-        steps: steps.map((step, index) =>
-          workflowStep(objectValue(step, `${workflowPath}: jobs.${id}.steps[${index}]`), directory),
-        ),
-      };
-    }),
-  };
-}
-
 export function deriveCiWorkflows(repoRoot: string): CiWorkflow[] {
   return trackedFiles(repoRoot)
     .filter((file) => /^\.github\/workflows\/[^/]+\.ya?ml$/.test(file))
-    .map((workflowPath) =>
-      readCiWorkflow(workflowPath, readFileSync(join(repoRoot, workflowPath), 'utf8')),
-    );
+    .map((workflowPath) => {
+      const workflow = objectValue(
+        load(readFileSync(join(repoRoot, workflowPath), 'utf8')) ?? {},
+        workflowPath,
+      );
+      if (
+        workflow.jobs !== undefined &&
+        (typeof workflow.jobs !== 'object' ||
+          workflow.jobs === null ||
+          Array.isArray(workflow.jobs))
+      ) {
+        throw new Error(`${workflowPath}: expected jobs to be an object`);
+      }
+      const jobs = workflow.jobs ?? {};
+      return {
+        path: workflowPath,
+        name: optionalString(workflow.name, `${workflowPath}: name`),
+        jobs: Object.entries(jobs).map(([id, value]) => {
+          const job = objectValue(value, `${workflowPath}: jobs.${id}`);
+          const strategy =
+            job.strategy === undefined
+              ? {}
+              : objectValue(job.strategy, `${workflowPath}: jobs.${id}.strategy`);
+          const directory = defaultWorkingDirectory(job) ?? defaultWorkingDirectory(workflow);
+          const steps = job.steps ?? [];
+          if (!Array.isArray(steps)) {
+            throw new Error(`${workflowPath}: jobs.${id}.steps expected an array`);
+          }
+          return {
+            id,
+            name: optionalString(job.name, `${workflowPath}: jobs.${id}.name`),
+            runsOn: job['runs-on'] ?? null,
+            uses: optionalString(job.uses, `${workflowPath}: jobs.${id}.uses`),
+            matrix: strategy.matrix ?? null,
+            steps: steps.map((step, index) =>
+              workflowStep(
+                objectValue(step, `${workflowPath}: jobs.${id}.steps[${index}]`),
+                directory,
+              ),
+            ),
+          };
+        }),
+      };
+    });
 }

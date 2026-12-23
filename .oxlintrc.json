@@ -1169,10 +1169,6 @@
                 "reason": "polls a built daemon process or bounds it with a kill timer"
               },
               {
-                "path": "tests/running-files.ts",
-                "reason": "prints which test files are still running after a set time, and neither ends nor fails a test"
-              },
-              {
                 "path": "tooling/verification-venue/tests/entrypoint.test.ts",
                 "reason": "polls a built venue entry until it is ready"
               },
