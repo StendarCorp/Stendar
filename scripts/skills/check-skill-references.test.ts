@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { describe, expect, it } from 'vitest';
@@ -139,6 +139,27 @@ describe('skill references in instruction files', () => {
       expect(() => checkSkillReferences(checkout)).toThrow(
         'these are links or something else: .agents/skills/tdd/SKILL.md.',
       );
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('refuses a linked manifest and a linked .agents folder by name', () => {
+    const root = mkdtempSync(join(tmpdir(), 'skill-references-test-'));
+    try {
+      writeFileSync(join(root, 'pstack.json'), 'not JSON');
+      for (const [target, link] of [
+        [join(root, 'pstack.json'), '.agents/pstack.json'],
+        [root, '.agents'],
+      ] as const) {
+        const checkout = mkdtempSync(join(root, 'checkout-'));
+        mkdirSync(dirname(join(checkout, link)), { recursive: true });
+        symlinkSync(target, join(checkout, link));
+
+        expect(() => checkSkillReferences(checkout)).toThrow(
+          `.agents may hold only files and folders, and these are links or something else: ${link}.`,
+        );
+      }
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

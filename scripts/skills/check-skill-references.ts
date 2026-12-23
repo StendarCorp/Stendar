@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { agentFiles, readManifest, vendoredPaths } from './refresh-pstack.ts';
+import { readVendored, vendoredPaths } from './refresh-pstack.ts';
 
 const skillRoot = '.agents/skills';
 const instructionFile = /\.(md|mdc)$/;
@@ -104,8 +104,8 @@ export function findDanglingSkillReferences({
 }
 
 export function checkSkillReferences(root: string): DanglingSkillReference[] {
-  const present = new Set(agentFiles(root));
-  const manifest = readManifest(root);
+  const { manifest, files } = readVendored(root);
+  const present = new Set(files);
   return findDanglingSkillReferences({
     files: trackedFiles(root),
     read: (file) => readFileSync(join(root, file), 'utf8'),

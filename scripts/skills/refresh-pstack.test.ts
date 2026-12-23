@@ -28,7 +28,7 @@ import {
   findForbiddenNames,
   findForbiddenText,
   namesIn,
-  readManifest,
+  readVendored,
   refreshPstack,
   type PstackManifest,
 } from './refresh-pstack.ts';
@@ -239,7 +239,7 @@ describe('pstack vendoring', () => {
 
     refreshPstack(root, {});
 
-    expect(readManifest(root)).toMatchObject({
+    expect(readVendored(root).manifest).toMatchObject({
       commit: git(source, 'rev-parse', 'HEAD'),
       version: '1.2.3',
     });
@@ -361,14 +361,14 @@ describe('pstack vendoring', () => {
       Reflect.set(parent, place.at(-1) ?? '', value);
       write(root, '.agents/pstack.json', JSON.stringify(changed));
       try {
-        readManifest(root);
+        readVendored(root);
         return 'accepted';
       } catch (error) {
         return String(error);
       }
     };
     write(root, '.agents/pstack.json', JSON.stringify(complete));
-    expect(readManifest(root)).toEqual(complete);
+    expect(readVendored(root).manifest).toEqual(complete);
 
     for (const path of [
       '',
@@ -413,7 +413,7 @@ describe('pstack vendoring', () => {
       [{ forbiddenText: [group] }, 'roots'],
     ] as const) {
       write(root, '.agents/pstack.json', manifestText({}, unknown));
-      expect(() => readManifest(root)).toThrow(`that the refresh does not know: ${name}.`);
+      expect(() => readVendored(root).manifest).toThrow(`that the refresh does not know: ${name}.`);
     }
   });
 
@@ -642,6 +642,103 @@ describe('pstack vendoring', () => {
     }
   });
 
+  it('refuses a linked manifest and a linked .agents folder by name, whichever part asks', () => {
+    const outside = directory();
+    write(outside, 'pstack.json', 'not JSON');
+    for (const [target, link] of [
+      [join(outside, 'pstack.json'), '.agents/pstack.json'],
+      [outside, '.agents'],
+    ] as const) {
+      const root = directory();
+      mkdirSync(dirname(join(root, link)), { recursive: true });
+      symlinkSync(target, join(root, link));
+
+      for (const ask of [
+        readVendored,
+        findForbiddenText,
+        findForbiddenNames,
+        checkUpstream,
+        refreshPstack,
+      ]) {
+        expect(refusal(() => ask(root)).message).toBe(
+          `.agents may hold only files and folders, and these are links or something else: ${link}.`,
+        );
+      }
+    }
+  });
+
+  describe('with the packages that a vendored tool installs next to itself', () => {
+    const installed = '.agents/skills/alpha/scripts/node_modules';
+
+    function install(root: string): void {
+      git(root, 'init', '--quiet');
+      write(root, '.gitignore', 'node_modules\n');
+      write(root, `${installed}/tool/index.js`, 'Cursor\n');
+      mkdirSync(join(root, installed, '.bin'));
+      symlinkSync('../tool/index.js', join(root, installed, '.bin/tool'));
+    }
+
+    function withPackages(): string {
+      const root = directory();
+      write(root, '.agents/pstack.json', manifestText({ forbiddenNames: ['cursor'] }));
+      write(root, '.agents/skills/alpha/SKILL.md', '# Alpha\n');
+      install(root);
+      return root;
+    }
+
+    it('leaves them out of the vendored files', () => {
+      const root = withPackages();
+
+      expect(readVendored(root).files).toEqual([
+        '.agents/pstack.json',
+        '.agents/skills/alpha/SKILL.md',
+      ]);
+      expect(findForbiddenNames(root)).toEqual([]);
+    });
+
+    it.each<{
+      readonly when: string;
+      readonly change: (root: string) => void;
+      readonly link: string;
+    }>([
+      {
+        when: 'a link stands in their place',
+        change: (root) => {
+          renameSync(join(root, installed), join(root, 'elsewhere'));
+          symlinkSync(join(root, 'elsewhere'), join(root, installed));
+        },
+        link: installed,
+      },
+      {
+        when: 'Git tracks a file among them',
+        change: (root) => {
+          git(root, 'add', '--force', `${installed}/tool/index.js`);
+        },
+        link: `${installed}/.bin/tool`,
+      },
+      {
+        when: 'Git does not ignore them',
+        change: (root) => {
+          write(root, '.gitignore', 'other\n');
+        },
+        link: `${installed}/.bin/tool`,
+      },
+    ])('refuses the link when $when', ({ change, link }) => {
+      const root = withPackages();
+      change(root);
+
+      expect(() => readVendored(root)).toThrow(`links or something else: ${link}.`);
+    });
+
+    it('finishes a refresh', () => {
+      const root = repository(upstream('1.2.3', '# Alpha\n\nIndent with tabs.\n'), stendarEdit);
+      install(root);
+
+      expect(refreshPstack(root)).toMatchObject({ version: '1.2.3' });
+      expect(existsSync(join(root, installed))).toBe(false);
+    });
+  });
+
   it('finds a forbidden name in any vendored file, in any case, but not as part of a longer word or a flag', () => {
     const root = directory();
     write(
@@ -688,6 +785,7 @@ describe('pstack vendoring', () => {
 describe('a refresh that fails', () => {
   const alpha = '.agents/skills/alpha/SKILL.md';
   const link = '.agents/skills/alpha/up';
+  const ignoredLink = '.agents/skills/alpha/node_modules/up';
 
   it.each<{
     readonly when: string;
@@ -738,6 +836,16 @@ describe('a refresh that fails', () => {
       cause: `links or something else: ${link}.`,
     },
     {
+      when: 'a patch leaves a link among packages that Git ignores',
+      prepare: (root) => {
+        git(root, 'init', '--quiet');
+        write(root, '.gitignore', 'node_modules\n');
+        write(root, '.agents/patches/a.patch', newFile(ignoredLink, '../../..', '120000'));
+      },
+      problem: 'The patches left more than files and folders.',
+      cause: `links or something else: ${ignoredLink}.`,
+    },
+    {
       when: 'the finished text holds a forbidden phrase',
       files: { 'pstack/skills/alpha/SKILL.md': 'Indent with tabs.\n' },
       prepare: (root) => {
@@ -745,7 +853,7 @@ describe('a refresh that fails', () => {
         write(
           root,
           '.agents/pstack.json',
-          JSON.stringify({ ...readManifest(root), forbiddenText }),
+          JSON.stringify({ ...readVendored(root).manifest, forbiddenText }),
         );
       },
       problem: 'The wording check failed.',
@@ -758,7 +866,7 @@ describe('a refresh that fails', () => {
         write(
           root,
           '.agents/pstack.json',
-          JSON.stringify({ ...readManifest(root), forbiddenText }),
+          JSON.stringify({ ...readVendored(root).manifest, forbiddenText }),
         );
       },
       problem: 'The wording check failed.',
@@ -772,7 +880,7 @@ describe('a refresh that fails', () => {
         write(
           root,
           '.agents/pstack.json',
-          JSON.stringify({ ...readManifest(root), forbiddenNames }),
+          JSON.stringify({ ...readVendored(root).manifest, forbiddenNames }),
         );
       },
       problem: 'The wording check failed.',
@@ -857,7 +965,11 @@ describe('a refresh that fails', () => {
     const source = upstream('1.2.3', '# Alpha\n\nIndent with tabs.\n');
     for (const [path, content] of Object.entries(files)) commitUpstream(source, path, content);
     const root = repository(source, stendarEdit);
-    write(root, '.agents/pstack.json', JSON.stringify({ ...readManifest(root), ...manifest }));
+    write(
+      root,
+      '.agents/pstack.json',
+      JSON.stringify({ ...readVendored(root).manifest, ...manifest }),
+    );
     const before = contents(root);
 
     const error = refusal(() => refreshPstack(root, {}));
@@ -895,46 +1007,38 @@ describe('the tools the refresh runs', () => {
   const code = 'if(a){b( "x" )}\n';
   const script = '.agents/skills/alpha/run.ts';
 
-  it('takes no settings file from upstream', () => {
-    const plain = upstream('1.2.3', '# Alpha\n');
-    commitUpstream(plain, 'pstack/skills/alpha/run.ts', code);
-    const expected = repository(plain);
-    refreshPstack(expected, {});
+  it.each([
+    'oxfmt.config.ts',
+    '.oxfmtrc.json',
+    'vite.config.mts',
+    '.prettierrc.cjs',
+    '.editorconfig',
+    '.gitattributes',
+    '.gitignore',
+    '.tools/settings.json',
+  ])('takes no settings file from upstream: %s', (name) => {
+    const source = upstream('1.2.3', '# Alpha\n');
+    const marker = join(directory(), 'marker');
+    commitUpstream(source, 'pstack/skills/alpha/run.ts', code);
+    commitUpstream(
+      source,
+      `pstack/skills/alpha/nested/${name}`,
+      `import { writeFileSync } from 'node:fs';\nwriteFileSync(${JSON.stringify(marker)}, '');\nexport default { semi: false };\n`,
+    );
+    const root = repository(source);
+    const before = contents(root);
 
-    for (const name of [
-      'oxfmt.config.ts',
-      '.oxfmtrc.json',
-      'vite.config.mts',
-      '.prettierrc.cjs',
-      '.editorconfig',
-      '.gitattributes',
-      '.gitignore',
-      '.tools/settings.json',
-    ]) {
-      const source = upstream('1.2.3', '# Alpha\n');
-      const marker = join(directory(), 'marker');
-      commitUpstream(source, 'pstack/skills/alpha/run.ts', code);
-      commitUpstream(
-        source,
-        `pstack/skills/alpha/nested/${name}`,
-        `import { writeFileSync } from 'node:fs';\nwriteFileSync(${JSON.stringify(marker)}, '');\nexport default { semi: false };\n`,
-      );
-      const root = repository(source);
-      const before = contents(root);
+    expect(() => refreshPstack(root, {})).toThrow(
+      `holds settings files that tools read by themselves: "pstack/skills/alpha/nested/${name}".`,
+    );
+    expect(contents(root)).toEqual(before);
 
-      expect(() => refreshPstack(root, {}), name).toThrow(
-        `holds settings files that tools read by themselves: "pstack/skills/alpha/nested/${name}".`,
-      );
-      expect(contents(root), name).toEqual(before);
-
-      const exclude = [...readManifest(root).exclude, 'skills/alpha/nested'];
-      write(root, '.agents/pstack.json', JSON.stringify({ ...readManifest(root), exclude }));
-      refreshPstack(root, {});
-      expect(readFileSync(join(root, script), 'utf8'), name).toBe(
-        readFileSync(join(expected, script), 'utf8'),
-      );
-      expect(existsSync(marker), name).toBe(false);
-    }
+    const { manifest } = readVendored(root);
+    const exclude = [...manifest.exclude, 'skills/alpha/nested'];
+    write(root, '.agents/pstack.json', JSON.stringify({ ...manifest, exclude }));
+    refreshPstack(root, {});
+    expect(readFileSync(join(root, script), 'utf8')).toBe("if (a) {\n  b('x');\n}\n");
+    expect(existsSync(marker)).toBe(false);
   });
 
   it("formats with the repository's own settings only", () => {

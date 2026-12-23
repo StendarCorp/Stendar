@@ -9,13 +9,7 @@ import { instructionRoots } from '../security/check-agent-reads.ts';
 import { withoutRepositoryEnvironment } from '../security/git-environment.ts';
 import { isDirectInvocation } from '../security/yaml-config.ts';
 
-import {
-  agentFiles,
-  findForbiddenNames,
-  findForbiddenText,
-  namesIn,
-  readManifest,
-} from './refresh-pstack.ts';
+import { findForbiddenNames, findForbiddenText, namesIn, readVendored } from './refresh-pstack.ts';
 
 export interface ForbiddenWording {
   readonly file: string;
@@ -50,9 +44,10 @@ function readableText(root: string, file: string): string | undefined {
   return readFileSync(target, 'utf8');
 }
 
-export function findForbiddenInstructionNames(root: string): ForbiddenWording[] {
-  agentFiles(root);
-  const { forbiddenNames = [] } = readManifest(root);
+export function findForbiddenInstructionNames(
+  root: string,
+  { manifest: { forbiddenNames = [] } } = readVendored(root),
+): ForbiddenWording[] {
   const files = trackedInstructions(root);
   if (!files.includes('AGENTS.md')) {
     throw new Error(
@@ -66,10 +61,11 @@ export function findForbiddenInstructionNames(root: string): ForbiddenWording[] 
 }
 
 export function findForbiddenWording(root: string): ForbiddenWording[] {
+  const vendored = readVendored(root);
   return [
-    ...findForbiddenNames(root),
-    ...findForbiddenInstructionNames(root),
-    ...findForbiddenText(root).map(({ file, phrase }) => ({ file, name: phrase })),
+    ...findForbiddenNames(root, vendored),
+    ...findForbiddenInstructionNames(root, vendored),
+    ...findForbiddenText(root, vendored).map(({ file, phrase }) => ({ file, name: phrase })),
   ];
 }
 
