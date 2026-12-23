@@ -35,6 +35,7 @@ import {
   readSelfStopSetting,
   resumeScope,
   revokeEmergencyGrants,
+  whenReadable,
 } from '../authority/emergency/assembly.js';
 import { readActivePolicy, readPolicyRevision } from '../authority/policy/assembly.js';
 import {
@@ -331,18 +332,15 @@ export const makeFinancialAuthorityPrograms = (dependencies: FinancialCoordinati
             return {
               restrictions,
               unreadableScopes,
-              grants: listEmergencyGrants(context, {
-                access,
-                holderHumanId: humanId(principal.humanId),
-              }).filter((grant) => grant.status === 'active'),
+              grants: whenReadable(() =>
+                listEmergencyGrants(context, {
+                  access,
+                  holderHumanId: humanId(principal.humanId),
+                }).filter((grant) => grant.status === 'active'),
+              ),
               selfStop: null,
             };
           }
-          const setting = readSelfStopSetting(context, {
-            access,
-            principalKind: principal.principalKind,
-            principalId: principal.principalId,
-          });
           return {
             restrictions: restrictions.filter((restriction) =>
               visibleToNonHuman(restriction.scope, principal),
@@ -351,7 +349,14 @@ export const makeFinancialAuthorityPrograms = (dependencies: FinancialCoordinati
               (scope) => scope === 'unreadable' || visibleToNonHuman(scope, principal),
             ),
             grants: [],
-            selfStop: { enabled: setting.enabled },
+            selfStop: whenReadable(
+              () =>
+                readSelfStopSetting(context, {
+                  access,
+                  principalKind: principal.principalKind,
+                  principalId: principal.principalId,
+                }).enabled,
+            ),
           };
         }),
       ),

@@ -667,16 +667,18 @@ export const emergencyListContract = {
         unreadableStops: z.array(
           z.object({ scopeKey: EmergencyScopeKeySchema.nullable() }).strict(),
         ),
-        grants: z.array(
-          z
-            .object({
-              grantId: emergencyGrantId,
-              capability: EmergencyCapabilitySchema,
-              scopeKey: EmergencyScopeKeySchema,
-            })
-            .strict(),
-        ),
-        selfStop: z.object({ enabled: z.boolean() }).strict().nullable(),
+        grants: z
+          .array(
+            z
+              .object({
+                grantId: emergencyGrantId,
+                capability: EmergencyCapabilitySchema,
+                scopeKey: EmergencyScopeKeySchema,
+              })
+              .strict(),
+          )
+          .nullable(),
+        selfStop: z.object({ enabled: z.boolean().nullable() }).strict().nullable(),
       })
       .strict(),
     ['operation-reference.v1'],
@@ -1475,12 +1477,14 @@ export interface FinancialAuthorityOperationDependencies {
       readonly record: { readonly recordedAt: string } | 'unreadable';
     }[];
     readonly unreadableScopes: readonly StoredEmergencyScope[];
-    readonly grants: readonly {
-      readonly id: string;
-      readonly capability: EmergencyCapability;
-      readonly scopeKey: string;
-    }[];
-    readonly selfStop: { readonly enabled: boolean } | null;
+    readonly grants:
+      | readonly {
+          readonly id: string;
+          readonly capability: EmergencyCapability;
+          readonly scopeKey: string;
+        }[]
+      | 'unreadable';
+    readonly selfStop: boolean | 'unreadable' | null;
   }>;
   readonly configureSelfStop: (
     input: {
@@ -1828,12 +1832,18 @@ export const createFinancialAuthorityOperations = (
         unreadableStops: listed.unreadableScopes.map((scope) => ({
           scopeKey: scope === 'unreadable' ? null : emergencyScopeKey(scope),
         })),
-        grants: listed.grants.map((grant) => ({
-          grantId: grant.id,
-          capability: grant.capability,
-          scopeKey: grant.scopeKey,
-        })),
-        selfStop: listed.selfStop === null ? null : { enabled: listed.selfStop.enabled },
+        grants:
+          listed.grants === 'unreadable'
+            ? null
+            : listed.grants.map((grant) => ({
+                grantId: grant.id,
+                capability: grant.capability,
+                scopeKey: grant.scopeKey,
+              })),
+        selfStop:
+          listed.selfStop === null
+            ? null
+            : { enabled: listed.selfStop === 'unreadable' ? null : listed.selfStop },
       };
     },
   }),

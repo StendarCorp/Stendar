@@ -856,11 +856,13 @@ const standingFromRow = (row: Row): Standing => {
 
 const standingColumns = 'scope_key, stop_id, stop_number, lifted_by, lifted_number';
 
-const readStandings = (context: TransactionContext, access: EmergencyPersistenceAccess) =>
+export const readStandings = (context: TransactionContext, access: EmergencyPersistenceAccess) =>
   access.queryRows(context, `SELECT ${standingColumns} FROM ${standingsTable}`).map((row) => ({
     scope: emergencyScopeFromKey(row.scope_key),
     standing: standingFromRow(row),
   }));
+
+export type Standings = ReturnType<typeof readStandings>;
 
 const standingOf = (
   context: TransactionContext,
@@ -911,15 +913,17 @@ const acceptedAfter = (
   return typeof number === 'number' ? number : 0;
 };
 
-export const stopHolding = (
+type HoldingSubject = {
+  readonly access: EmergencyPersistenceAccess;
+  readonly actionId: string | null;
+} & EmergencyActionSubject;
+
+export const stopHoldingAmong = (
   context: TransactionContext,
-  input: {
-    readonly access: EmergencyPersistenceAccess;
-    readonly actionId: string | null;
-  } & EmergencyActionSubject,
+  standings: Standings,
+  { access, actionId, ...subject }: HoldingSubject,
 ): HoldingStop | null => {
-  const { access, actionId, ...subject } = input;
-  const covering = readStandings(context, access).filter(
+  const covering = standings.filter(
     ({ scope }) => scope === 'unreadable' || restrictionAppliesTo(scope, subject),
   );
   if (covering.length === 0) return null;
@@ -938,6 +942,11 @@ export const stopHolding = (
   }
   return null;
 };
+
+export const stopHolding = (
+  context: TransactionContext,
+  input: HoldingSubject,
+): HoldingStop | null => stopHoldingAmong(context, readStandings(context, input.access), input);
 
 export type StopKeyUse = 'unused' | 'recorded' | 'bound-to-other-scope';
 
@@ -1153,24 +1162,28 @@ export const configureSelfStop = (
   return { kind: 'set', setting };
 };
 
-const recordedStop = (
-  context: TransactionContext,
-  access: EmergencyPersistenceAccess,
-  stopId: EmergencyRestrictionId,
-): EmergencyRestriction | 'unreadable' => {
-  const row = access.queryRows(
-    context,
-    `SELECT ${eventColumns} FROM ${restrictionsTable} WHERE id = ?`,
-    [stopId],
-  )[0];
-  if (row === undefined) return 'unreadable';
+export const whenReadable = <Fact>(read: () => Fact): Fact | 'unreadable' => {
   try {
-    const event = eventFromRow(row);
-    return isRestriction(event) ? event : 'unreadable';
+    return read();
   } catch {
     return 'unreadable';
   }
 };
+
+const recordedStop = (
+  context: TransactionContext,
+  access: EmergencyPersistenceAccess,
+  stopId: EmergencyRestrictionId,
+): EmergencyRestriction | 'unreadable' =>
+  whenReadable(() => {
+    const row = access.queryRows(
+      context,
+      `SELECT ${eventColumns} FROM ${restrictionsTable} WHERE id = ?`,
+      [stopId],
+    )[0];
+    const event = row === undefined ? null : eventFromRow(row);
+    return event !== null && isRestriction(event) ? event : 'unreadable';
+  });
 
 export type ActiveStop = StopInForce & {
   readonly scope: EmergencyScope;

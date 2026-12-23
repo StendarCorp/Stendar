@@ -284,7 +284,10 @@ export const makeEmergencyStop = (dependencies: EmergencyStopDependencies): Emer
         scope,
         cancelledActionIds: left.some(isCovered)
           ? null
-          : ended.filter(isCovered).map(({ id }) => id),
+          : ended
+              .filter(isCovered)
+              .map(({ id }) => id)
+              .toSorted(),
         replayed: false,
         whenUnreadable: 'unconfirmed',
       });

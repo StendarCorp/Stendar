@@ -1,13 +1,17 @@
 import { Effect } from 'effect';
 import {
   isExpiringState,
-  listWaitingActions,
   readActionRow,
   readStoredPlan,
+  waitingActionsBefore,
   type WaitingAction,
 } from '../actions/assembly.js';
 import { ActionsStoredFactError, type ActionId } from '../actions/index.js';
-import { stopHolding } from '../authority/emergency/assembly.js';
+import {
+  readStandings,
+  stopHoldingAmong,
+  type Standings,
+} from '../authority/emergency/assembly.js';
 import type { TransactionContext } from '../resources/index.js';
 import { asStorageError, endAction, stopEnding, type AppendAudit } from './execution-start.js';
 import { financialNow, type FinancialCoordinationDependencies } from './financial-support.js';
@@ -22,19 +26,44 @@ export interface StoppedWork {
 
 const HELD_WORK = 'stopped work was not cancelled; it never starts';
 
+const MAXIMUM_ACTIONS_IN_ONE_READ = 100;
+
 const isUnplaceable = (action: WaitingAction | 'unreadable'): action is Unplaceable =>
   action === 'unreadable' || action.bindingId === null;
 
 const isHeld = (
   context: TransactionContext,
   { access }: FinancialCoordinationDependencies,
+  standings: Standings,
   { id, ...subject }: WaitingAction,
 ): boolean => {
   try {
-    return stopHolding(context, { access, actionId: id, ...subject }) !== null;
+    return stopHoldingAmong(context, standings, { access, actionId: id, ...subject }) !== null;
   } catch {
     return true;
   }
+};
+
+const heldPageBefore = (
+  context: TransactionContext,
+  dependencies: FinancialCoordinationDependencies,
+  position: number,
+) => {
+  const { access } = dependencies;
+  const standings = readStandings(context, access);
+  const page = waitingActionsBefore(context, {
+    access,
+    position,
+    limit: MAXIMUM_ACTIONS_IN_ONE_READ,
+  });
+  return {
+    held: page
+      .map(({ action }) => action)
+      .filter(
+        (action) => isUnplaceable(action) || isHeld(context, dependencies, standings, action),
+      ),
+    next: page.at(-1)?.position ?? null,
+  };
 };
 
 const endIfStopped = (
@@ -78,28 +107,33 @@ export const endStoppedWork = (
         });
       }),
     );
-  return Effect.gen(function* () {
-    const waiting = yield* resource.read((context) =>
+  const settle = (action: WaitingAction | 'unreadable') =>
+    isUnplaceable(action)
+      ? Effect.succeed<StoppedWork>({ ended: [], left: [action] })
+      : Effect.andThen(
+          Effect.yieldNow,
+          holdingFailures(end(action), {
+            whenHeld: { ended: [], left: [action] },
+            message: HELD_WORK,
+            annotations: { actionId: action.id },
+          }),
+        );
+  const heldBefore = (position: number) =>
+    resource.read((context) =>
       Effect.try({
-        try: () =>
-          listWaitingActions(context, { access }).filter(
-            (action) => isUnplaceable(action) || isHeld(context, dependencies, action),
-          ),
+        try: () => heldPageBefore(context, dependencies, position),
         catch: asStorageError,
       }),
     );
-    const results = yield* Effect.forEach(waiting, (action) =>
-      isUnplaceable(action)
-        ? Effect.succeed<StoppedWork>({ ended: [], left: [action] })
-        : Effect.andThen(
-            Effect.yieldNow,
-            holdingFailures(end(action), {
-              whenHeld: { ended: [], left: [action] },
-              message: HELD_WORK,
-              annotations: { actionId: action.id },
-            }),
-          ),
-    );
+  return Effect.gen(function* () {
+    const results: StoppedWork[] = [];
+    let position: number | null = Number.MAX_SAFE_INTEGER;
+    while (position !== null) {
+      yield* Effect.yieldNow;
+      const { held, next }: ReturnType<typeof heldPageBefore> = yield* heldBefore(position);
+      results.push(...(yield* Effect.forEach(held, settle)));
+      position = next;
+    }
     return {
       ended: results.flatMap(({ ended }) => ended),
       left: results.flatMap(({ left }) => left),
