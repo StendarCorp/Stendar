@@ -1286,6 +1286,26 @@ describe('proposal decision emergency stop', () => {
     });
   });
 
+  it('still answers action_stale for a revoked proposer credential when the stop cannot be read', async () => {
+    await withDecisions(async (harness) => {
+      const { financial } = harness;
+      const { action } = await routedProposal(harness);
+      await stopAgentSelf(harness);
+      const signed = await challengeFor(harness, action);
+      await revokeProposerCredential(harness);
+      for (const damage of [
+        'PRAGMA ignore_check_constraints = ON',
+        'DROP TRIGGER stendar_authority_emergency_standings_follows_records',
+        "UPDATE stendar_authority_emergency_standings SET stop_number = 'none'",
+      ]) {
+        await financial.execute(damage);
+      }
+
+      expect(await decide(harness, action, signed)).toMatchObject({ kind: 'action_stale' });
+      await expectUndecided(harness, action);
+    });
+  });
+
   it('decides nothing while the plan of a held action cannot be read, and names the lifted stop once it can be read again', async () => {
     await withDecisions(async (harness) => {
       const { financial } = harness;

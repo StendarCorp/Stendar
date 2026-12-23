@@ -10,7 +10,7 @@ import type { ActionPendingReason, PolicyExpectation, StoredPlan } from '../acti
 import type { AuditRecordInput } from '../audit/index.js';
 import { resolveApprovalValidity } from '../authority/approval-settings/assembly.js';
 import { approvalDeadline, type ApprovalValidity } from '../authority/approval-settings/index.js';
-import { stopHolding } from '../authority/emergency/assembly.js';
+import { stopHolding, whenReadable } from '../authority/emergency/assembly.js';
 import {
   beginProposalChallenge,
   consumeProposalAssignment,
@@ -349,7 +349,7 @@ export const stopOverAnswer = (
 ): StopOverAnswer => {
   const { dependencies, action, assignee } = input;
   const { access } = dependencies;
-  try {
+  return whenReadable(() => {
     if (
       assignee !== 'any' &&
       readLatestProposalAssignment(context, { access, actionId: action.record.id })
@@ -362,9 +362,7 @@ export const stopOverAnswer = (
     const plan = requiredPlan(context, { dependencies, action });
     const stop = stopHoldingProposal(context, { dependencies, action, plan });
     return stop === null ? 'none' : 'rules-out';
-  } catch {
-    return 'unreadable';
-  }
+  });
 };
 
 export const proposalDecisionPreconditions = (
@@ -396,24 +394,21 @@ export const proposalDecisionPreconditions = (
     return { kind: 'assignment_stale' };
   }
   const plan = requiredPlan(context, { dependencies, action });
-  const stop =
-    input.outcome === 'approved_once'
-      ? stopHoldingProposal(context, { dependencies, action, plan })
-      : null;
-  if (stop !== null) {
-    return { kind: 'emergency_stop', restrictionId: stop.restrictionId, scopeKey: stop.scopeKey };
-  }
-  if (
+  const isStale =
     Date.parse(plan.validUntil) <= input.nowMilliseconds ||
     !proposerCredentialCurrent(context, {
       access,
       credentialId: action.proposerCredential?.credentialId ?? null,
       revocationVersion: action.proposerCredential?.revocationVersion ?? null,
       nowMilliseconds: input.nowMilliseconds,
-    })
-  ) {
-    return { kind: 'action_stale', action };
+    });
+  const readStop = () => stopHoldingProposal(context, { dependencies, action, plan });
+  const stop =
+    input.outcome !== 'approved_once' ? null : isStale ? whenReadable(readStop) : readStop();
+  if (stop !== null && stop !== 'unreadable') {
+    return { kind: 'emergency_stop', restrictionId: stop.restrictionId, scopeKey: stop.scopeKey };
   }
+  if (isStale) return { kind: 'action_stale', action };
   if (input.outcome !== 'approved_once') {
     return { kind: 'ready', plan, pinnedPolicyRevision: null };
   }
