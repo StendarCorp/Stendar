@@ -821,6 +821,26 @@ describe('curated proposals commands', () => {
     },
   );
 
+  it('decide prints the request ID of the answer it reports, not of the look that explains it', async () => {
+    const world = decisionWorld({ first: listed([actionId], null) }, ended, ended, stoppedAction);
+    const sent = () => `req_${String(world.calls.length).padStart(32, '0')}`;
+
+    const result = await run(['proposals', 'decide', actionId, '--reject'], {
+      ...world.client,
+      lastRequestId: sent,
+    });
+
+    expect(world.calls.map((call) => call.operationId)).toEqual([
+      'authority.proposal-assignments.list',
+      'authority.proposal-decision.begin',
+      readAction,
+    ]);
+    expect(JSON.parse(result.stdout)).toEqual({
+      requestId: `req_${'2'.padStart(32, '0')}`,
+      result: ended,
+    });
+  });
+
   it.each([
     ['ended for another reason', { kind: 'visible', action: { terminalCause: 'plan_expired' } }],
     ['cannot be read', new Error('the daemon did not answer')],

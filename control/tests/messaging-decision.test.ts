@@ -770,6 +770,23 @@ const decisionOutcomes = async (harness: Harness, action: ActionRow): Promise<re
     )
   ).map((row) => row.outcome);
 
+const recordSelfStop = (harness: Harness) =>
+  harness.financial.write((context) =>
+    recordStopEvent(context, {
+      access: harness.financial.access,
+      scope: selfScope('agent-1'),
+      actor: { principalKind: 'agent', principalId: 'agent-1' },
+      authority: { kind: 'derived_self_stop' },
+      idempotency: {
+        workspaceId: 'default',
+        operationContractDigest: 'f'.repeat(64),
+        idempotencyKey: 'self-stop-1',
+        callerRequestId: 'caller-self-stop-1',
+      },
+      recordedAt: iso(financialStart),
+    }),
+  );
+
 const enableApprovals = async (harness: Harness, cap = '1000') => {
   const changed = await changeSettings(harness, approveUpTo(cap));
   if (changed.kind !== 'changed') throw new Error(`expected changed settings ${changed.kind}`);
@@ -1634,21 +1651,7 @@ describe('messaging channel decisions', () => {
         await enableApprovals(harness);
         const action = await harness.propose('stopped');
         const delivered = await deliverOnce(harness);
-        await harness.financial.write((context) =>
-          recordStopEvent(context, {
-            access: harness.financial.access,
-            scope: { kind: 'self', principalKind: 'agent', principalId: 'agent-1' },
-            actor: { principalKind: 'agent', principalId: 'agent-1' },
-            authority: { kind: 'derived_self_stop' },
-            idempotency: {
-              workspaceId: 'default',
-              operationContractDigest: 'f'.repeat(64),
-              idempotencyKey: 'self-stop-1',
-              callerRequestId: 'caller-self-stop-1',
-            },
-            recordedAt: iso(financialStart),
-          }),
-        );
+        await recordSelfStop(harness);
         if (isLifted) {
           await seedAgentInWorkspace(harness.financial, 'agent-1', 'default');
           await resume(harness.financial, selfScope('agent-1'), 'lift');
@@ -1698,6 +1701,50 @@ describe('messaging channel decisions', () => {
       expect(result.action.record.state).toBe('cancelled');
     },
   );
+
+  it('names the stop to another tap on an approval that the stop cancelled before it started', async () => {
+    const result = await withHarness(async (harness) => {
+      await enableApprovals(harness);
+      const action = await harness.propose('approved');
+      const delivered = await deliverOnce(harness);
+      const approve = {
+        reference: referenceOf(sentFor(delivered, action), 'approve'),
+        messageId: sentFor(delivered, action).messageId,
+      };
+      const first = await tap(harness, approve);
+      await seedAgentInWorkspace(harness.financial, 'agent-1', 'default');
+      await stop(harness.financial, stopInput(stoppingAgent, selfScope('agent-1'), 'self-stop-1'));
+      return {
+        first,
+        second: await tap(harness, approve),
+        action: await actionOf(harness, action),
+      };
+    });
+
+    expect(result.first).toMatchObject({ kind: 'decided', outcome: 'approved_once' });
+    expect(result.second).toEqual({ kind: 'emergency_stop' });
+    expect(result.action.record.state).toBe('cancelled');
+  });
+
+  it('names the stop that holds the action to an Approve tap on a button that a settings change retired', async () => {
+    const result = await withHarness(async (harness) => {
+      await enableApprovals(harness);
+      const action = await harness.propose('held');
+      const delivered = await deliverOnce(harness);
+      await recordSelfStop(harness);
+      await enableApprovals(harness, '1');
+      const { messageId } = sentFor(delivered, action);
+      const tapped = (outcome: 'approve' | 'reject') =>
+        tap(harness, { reference: referenceOf(sentFor(delivered, action), outcome), messageId });
+      return {
+        approve: await tapped('approve'),
+        reject: await tapped('reject'),
+      };
+    });
+
+    expect(result.approve).toEqual({ kind: 'emergency_stop' });
+    expect(result.reject).toMatchObject({ kind: 'decided', outcome: 'rejected' });
+  });
 
   it('retires a reference that an earlier runtime instance issued', async () => {
     const result = await withHarness(async (harness) => {

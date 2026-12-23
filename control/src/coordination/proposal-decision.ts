@@ -317,6 +317,40 @@ export type ProposalDecisionPrecondition =
       'revision' | 'ruleName' | 'control'
     >);
 
+const stopHoldingProposal = (
+  context: TransactionContext,
+  input: {
+    readonly dependencies: FinancialCoordinationDependencies;
+    readonly action: ActionRow;
+    readonly plan: StoredPlan;
+  },
+) => {
+  const { action, plan } = input;
+  return stopHolding(context, {
+    access: input.dependencies.access,
+    actionId: action.record.id,
+    workspaceId: plan.workspaceId,
+    bindingId: plan.effectFacts.bindingId,
+    principalKind: action.principalKind,
+    principalId: action.principalId,
+  });
+};
+
+export const stopRulesOut = (
+  context: TransactionContext,
+  input: {
+    readonly dependencies: FinancialCoordinationDependencies;
+    readonly action: ActionRow;
+    readonly answer: 'approve' | 'reject';
+  },
+): boolean => {
+  const { dependencies, action } = input;
+  if (action.record.terminalCause === 'emergency_stop') return true;
+  if (input.answer === 'reject' || action.record.state !== 'awaiting_approval') return false;
+  const plan = readStoredPlan(context, dependencies.access, action.record.planId);
+  return plan !== null && stopHoldingProposal(context, { dependencies, action, plan }) !== null;
+};
+
 export const proposalDecisionPreconditions = (
   context: TransactionContext,
   input: {
@@ -346,6 +380,13 @@ export const proposalDecisionPreconditions = (
     return { kind: 'assignment_stale' };
   }
   const plan = requiredPlan(context, { dependencies, action });
+  const stop =
+    input.outcome === 'approved_once'
+      ? stopHoldingProposal(context, { dependencies, action, plan })
+      : null;
+  if (stop !== null) {
+    return { kind: 'emergency_stop', restrictionId: stop.restrictionId, scopeKey: stop.scopeKey };
+  }
   if (
     Date.parse(plan.validUntil) <= input.nowMilliseconds ||
     !proposerCredentialCurrent(context, {
@@ -359,17 +400,6 @@ export const proposalDecisionPreconditions = (
   }
   if (input.outcome !== 'approved_once') {
     return { kind: 'ready', plan, pinnedPolicyRevision: null };
-  }
-  const stop = stopHolding(context, {
-    access,
-    actionId: action.record.id,
-    workspaceId: plan.workspaceId,
-    bindingId: plan.effectFacts.bindingId,
-    principalKind: action.principalKind,
-    principalId: action.principalId,
-  });
-  if (stop !== null) {
-    return { kind: 'emergency_stop', restrictionId: stop.restrictionId, scopeKey: stop.scopeKey };
   }
   const { evaluation } = evaluateCurrentPolicy(context, {
     access,

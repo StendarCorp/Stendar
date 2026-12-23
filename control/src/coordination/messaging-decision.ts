@@ -38,7 +38,11 @@ import type {
   FinancialCoordinationDependencies,
   TrustedFinancialNow,
 } from './financial-support.js';
-import { commitProposalDecision, proposalDecisionPreconditions } from './proposal-decision.js';
+import {
+  commitProposalDecision,
+  proposalDecisionPreconditions,
+  stopRulesOut,
+} from './proposal-decision.js';
 
 export type MessagingTap =
   | {
@@ -163,9 +167,14 @@ export const decideMessagingTap = (
     actionId: reference.actionId,
     now,
   });
-  if (reference.state === 'consumed') return decidedNothing('already_decided');
   const action = readActionRow(context, access, reference.actionId);
-  if (action?.record.terminalCause === 'emergency_stop') return decidedNothing('emergency_stop');
+  if (
+    action !== null &&
+    stopRulesOut(context, { dependencies, action, answer: reference.outcome })
+  ) {
+    return decidedNothing('emergency_stop');
+  }
+  if (reference.state === 'consumed') return decidedNothing('already_decided');
   if (
     reference.state === 'retired' ||
     reference.runtimeInstanceId !== input.runtimeInstanceId ||

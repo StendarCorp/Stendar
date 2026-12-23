@@ -39,6 +39,7 @@ import {
 import {
   commitProposalDecision,
   proposalDecisionPreconditions,
+  stopRulesOut,
   type AwaitingProposalDecision,
 } from './proposal-decision.js';
 
@@ -217,7 +218,10 @@ const answerOnContext = (
     now,
   });
   const observed = observe(context, { dependencies, answerer, actionId: request.actionId });
-  if (observed.kind === 'not_asking' && observed.action.record.terminalCause === 'emergency_stop') {
+  if (
+    observed.kind !== 'unknown' &&
+    stopRulesOut(context, { dependencies, action: observed.action, answer: request.answer })
+  ) {
     return { kind: 'emergency_stop', action: observed.action };
   }
   if (observed.kind !== 'asking') return observed;
@@ -229,6 +233,12 @@ const answerOnContext = (
     request.assignmentVersion !== assignment.assignmentVersion
   ) {
     return { kind: 'stale', action };
+  }
+  if (
+    request.answer === 'approve' &&
+    approveOffer(context, { dependencies, proposal, cap: limit.cap }) !== 'offered'
+  ) {
+    return { kind: 'above_cap', action };
   }
   const outcome = request.answer === 'approve' ? 'approved_once' : 'rejected';
   const precondition = proposalDecisionPreconditions(context, {
@@ -244,21 +254,15 @@ const answerOnContext = (
     },
     nowMilliseconds,
   });
-  if (precondition.kind === 'emergency_stop') return { kind: 'emergency_stop', action };
-  if (
-    request.answer === 'approve' &&
-    approveOffer(context, { dependencies, proposal, cap: limit.cap }) !== 'offered'
-  ) {
-    return { kind: 'above_cap', action };
-  }
   switch (precondition.kind) {
     case 'ready':
       break;
     case 'action_stale':
     case 'assignment_stale':
       return { kind: 'stale', action };
+    case 'emergency_stop':
     case 'policy_denied':
-      return { kind: 'policy_denied', action };
+      return { kind: precondition.kind, action };
   }
   const committed = commitProposalDecision(context, {
     dependencies,

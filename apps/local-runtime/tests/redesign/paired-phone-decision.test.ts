@@ -1580,7 +1580,13 @@ describe('stopping from a paired phone', () => {
         first: await run(interrupted.stopFromPhone(request)),
         resumed: await resume('resume-1'),
         again: await run(harness.decisions.stopFromPhone(request)),
-        decided: await decide(harness, { action: waiting, outcome: 'approve' }),
+        decided: await run(
+          harness.decisions.beginDecision({
+            channelId: harness.channelId,
+            actionId: waiting.record.id,
+            outcome: 'approve',
+          }),
+        ),
         left: (await actionOf(harness, waiting)).record.state,
         action: await run(harness.stop.endStoppedWork).then(() => actionOf(harness, waiting)),
       };

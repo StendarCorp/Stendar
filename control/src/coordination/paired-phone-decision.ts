@@ -64,7 +64,11 @@ import {
   type FinancialCoordinationDependencies,
   type FinancialNow,
 } from './financial-support.js';
-import { commitProposalDecision, proposalDecisionPreconditions } from './proposal-decision.js';
+import {
+  commitProposalDecision,
+  proposalDecisionPreconditions,
+  stopRulesOut,
+} from './proposal-decision.js';
 
 export interface PairedPhoneDecisionDependencies extends FinancialCoordinationDependencies {
   readonly stop: EmergencyStop;
@@ -244,9 +248,10 @@ export const makePairedPhoneDecisionPrograms = (
     }
     const action = readActionRow(context, access, input.actionId);
     if (
-      action?.record.terminalCause === 'emergency_stop' &&
+      action !== null &&
       readLatestProposalAssignment(context, { access, actionId: input.actionId })
-        ?.assignedHumanId === input.phone.humanId
+        ?.assignedHumanId === input.phone.humanId &&
+      stopRulesOut(context, { dependencies, action, answer: input.outcome })
     ) {
       return refusal('not_allowed');
     }

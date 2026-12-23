@@ -597,15 +597,17 @@ const unconfirmed = (
   const exitCode = integrationExitCodes.outcomeUnknown;
   writeCommandResults(runtime.stdout, {
     printed: [
-      JSON.stringify({
-        kind: input.kind,
-        channel: input.channel ?? null,
-        operationId: input.unknown.operationId,
-        code: input.unknown.code,
-      }),
+      {
+        line: JSON.stringify({
+          kind: input.kind,
+          channel: input.channel ?? null,
+          operationId: input.unknown.operationId,
+          code: input.unknown.code,
+        }),
+        requestId: input.lostRequestId,
+      },
     ],
     exitCode,
-    connection: { lastRequestId: () => input.lostRequestId },
   });
   runtime.stderr.write(
     `${outcomeUnknownStatement(input.unknown, { advice: lostAnswerReport(input.unknown).advice })}\n`,

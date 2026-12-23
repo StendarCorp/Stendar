@@ -1270,6 +1270,22 @@ describe('proposal decision emergency stop', () => {
     },
   );
 
+  it('names the stop when the proposer was stopped and its credential revoked', async () => {
+    await withDecisions(async (harness) => {
+      const { action } = await routedProposal(harness);
+      const stop = await stopAgentSelf(harness);
+      const signed = await challengeFor(harness, action);
+      await revokeProposerCredential(harness);
+
+      expect(await decide(harness, action, signed)).toStrictEqual({
+        kind: 'emergency_stop',
+        restrictionId: stop.id,
+        scopeKey: 'self:agent:agent-1',
+      });
+      await expectUndecided(harness, action);
+    });
+  });
+
   it('decides nothing while the plan of a held action cannot be read, and names the lifted stop once it can be read again', async () => {
     await withDecisions(async (harness) => {
       const { financial } = harness;
