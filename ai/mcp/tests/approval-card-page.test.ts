@@ -82,10 +82,16 @@ const answered = (card: unknown, actionId = ACTION_ID) => ({
   result: answerResult(card, actionId),
 });
 
-const openCard = (options: Partial<CardPageHost> = {}) =>
+const openPage = (options: Partial<CardPageHost> = {}) =>
   openCardPage({ toolResult: cardResult(), called: () => undefined, ...options });
 
-type CardPage = ReturnType<typeof openCard>;
+type CardPage = ReturnType<typeof openPage>;
+
+const openCard = async (options: Partial<CardPageHost> = {}): Promise<CardPage> => {
+  const page = openPage(options);
+  await vi.waitFor(() => page.button('approve'));
+  return page;
+};
 
 const reply = (page: CardPage, body: object, call = page.calls.length - 1) =>
   page.deliver({ jsonrpc: '2.0', id: page.calls[call]?.id, ...body });
@@ -153,14 +159,14 @@ describe('approval card page', () => {
     'leaves a recorded decision uncertain and takes no second answer when the reply is %s',
     async (_reply, body) => {
       const recorded: unknown[] = [];
-      const page = openCard({
+      const page = await openCard({
         called: ({ id, params }, deliver) => {
           recorded.push(params.arguments.decision);
           deliver({ jsonrpc: '2.0', id, ...body });
         },
       });
 
-      (await vi.waitFor(() => page.button('approve'))).click();
+      page.button('approve').click();
 
       await vi.waitFor(() => expect(page.statusText()).toBe(UNCERTAIN));
       expect(afterClickingAgain(page)).toEqual(closed(UNCERTAIN, 'approve'));
@@ -169,8 +175,8 @@ describe('approval card page', () => {
     },
   );
 
-  it('says how to check the action while no reply has come, however often the app shows the result again', () => {
-    const page = openCard();
+  it('says how to check the action while no reply has come, however often the app shows the result again', async () => {
+    const page = await openCard();
 
     page.button('approve').click();
     page.deliver(toolResultNotice(cardResult()));
@@ -181,8 +187,8 @@ describe('approval card page', () => {
     expect(page.root.text()).toContain(`Buy 10 VTK for ${ACTION_ID}`);
   });
 
-  it('keeps an uncertain answer closed when a retryable refusal or a decision arrives after the host error', () => {
-    const page = openCard();
+  it('keeps an uncertain answer closed when a retryable refusal or a decision arrives after the host error', async () => {
+    const page = await openCard();
     page.button('approve').click();
     reply(page, { error: { code: -32_000 } });
 
@@ -194,8 +200,8 @@ describe('approval card page', () => {
 
   it.each(['not_sent', 'clock_uncertain', 'unknown'] as const)(
     'takes one deliberate retry after Stendar reports %s, and settles it only with its own reply',
-    (reason) => {
-      const page = openCard();
+    async (reason) => {
+      const page = await openCard();
       page.button('approve').click();
       reply(page, answered(notDecided(reason)));
       expect(page.statusText()).toBe(AGAIN);
@@ -218,8 +224,8 @@ describe('approval card page', () => {
     ['approve', notDecided('emergency_stop'), DECIDE_ELSEWHERE],
     ['approve', notDecided('policy_denied'), DECIDE_ELSEWHERE],
     ['approve', notDecided('above_cap'), ABOVE_CAP],
-  ] as const)('settles %s for good on %j', (decision, outcome, advice) => {
-    const page = openCard();
+  ] as const)('settles %s for good on %j', async (decision, outcome, advice) => {
+    const page = await openCard();
 
     page.button(decision).click();
     reply(page, answered(outcome));
@@ -227,8 +233,8 @@ describe('approval card page', () => {
     expect(afterClickingAgain(page)).toEqual(closed(advice, decision));
   });
 
-  it('settles for good on a card that Stendar did not show, whose answer names no next step', () => {
-    const page = openCard();
+  it('settles for good on a card that Stendar did not show, whose answer names no next step', async () => {
+    const page = await openCard();
 
     page.button('approve').click();
     const { structuredContent } = answerResult(notDecided('not_shown'));
@@ -237,8 +243,8 @@ describe('approval card page', () => {
     expect(afterClickingAgain(page)).toEqual(closed(CARD_IS_OVER, 'approve'));
   });
 
-  it('believes a decision from a host that marks the result as no error', () => {
-    const page = openCard();
+  it('believes a decision from a host that marks the result as no error', async () => {
+    const page = await openCard();
 
     page.button('approve').click();
     reply(page, { result: { ...answerResult(decided('approved_once')), isError: false } });
@@ -246,8 +252,8 @@ describe('approval card page', () => {
     expect(afterClickingAgain(page)).toEqual(closed(APPROVED, 'approve'));
   });
 
-  it('sends one answer for quick clicks on both buttons', () => {
-    const page = openCard();
+  it('sends one answer for quick clicks on both buttons', async () => {
+    const page = await openCard();
 
     page.button('approve').click();
     page.button('approve').click();
@@ -256,8 +262,8 @@ describe('approval card page', () => {
     expect(decisionsSent(page)).toEqual(['approve']);
   });
 
-  it('does not take the second click of a double click as a retry', () => {
-    const page = openCard();
+  it('does not take the second click of a double click as a retry', async () => {
+    const page = await openCard();
 
     page.button('approve').click();
     reply(page, answered(notDecided('not_sent')));
@@ -267,9 +273,9 @@ describe('approval card page', () => {
     expect(decisionsSent(page)).toEqual(['approve']);
   });
 
-  it("ignores the reply to another card's answer", () => {
-    const page = openCard();
-    const other = openCard({ toolResult: cardResult(OTHER_ACTION_ID) });
+  it("ignores the reply to another card's answer", async () => {
+    const page = await openCard();
+    const other = await openCard({ toolResult: cardResult(OTHER_ACTION_ID) });
     page.button('approve').click();
     other.button('approve').click();
 
@@ -282,8 +288,8 @@ describe('approval card page', () => {
     expect(afterClickingAgain(page)).toEqual(closed(SENDING, 'approve'));
   });
 
-  it('ignores a reply that does not come from the host window', () => {
-    const page = openCard();
+  it('ignores a reply that does not come from the host window', async () => {
+    const page = await openCard();
     page.button('approve').click();
 
     page.deliverFrom(
@@ -299,7 +305,7 @@ describe('approval card page', () => {
   });
 
   it('keeps the advice when the host refuses the start of the app after it showed the card', () => {
-    const page = openCard({ answersInitialize: false });
+    const page = openPage({ answersInitialize: false });
     page.deliver(toolResultNotice(cardResult()));
     page.button('approve').click();
 
@@ -309,7 +315,7 @@ describe('approval card page', () => {
   });
 
   it('says that it cannot show a card it cannot read, and still shows one that follows', () => {
-    const page = openCard({
+    const page = openPage({
       toolResult: { _meta: { 'stendar/approval-card': { token: 'only-a-token' } } },
     });
     expect(page.statusText()).toBe('This app could not show the approval card.');
@@ -319,8 +325,8 @@ describe('approval card page', () => {
     expect(page.button('approve').disabled).toBe(false);
   });
 
-  it('sends an app only the messages that MCP Apps hosts accept', () => {
-    const page = openCard();
+  it('sends an app only the messages that MCP Apps hosts accept', async () => {
+    const page = await openCard();
     page.button('approve').click();
     const sizeChanged = {
       jsonrpc: '2.0',

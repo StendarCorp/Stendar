@@ -116,6 +116,7 @@ export const openCardPage = (host: CardPageHost) => {
     },
   };
   const document = {
+    getElementById: () => root,
     querySelector: () => root,
     createElement: (tag: string) => new PageNode(tag),
     documentElement: { scrollWidth: 320, scrollHeight: 480 },
