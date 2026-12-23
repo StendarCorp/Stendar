@@ -311,14 +311,12 @@ async function faultAhead(
 
 async function collectAhead(context: Context, ahead: readonly PassedAhead[]) {
   const { cwd, repo } = context;
-  const history = observeHistory(repo);
   const collected: AheadEvidence[] = [];
   for (const passed of ahead) {
     const { pullRequest, base } = passed;
     try {
-      const { head, merged, openedAt } = readLiveComparison(repo, pullRequest);
-      if (merged) continue;
-      const record = history(pullRequest, openedAt);
+      const { head, openedAt } = readLiveComparison(repo, pullRequest);
+      const record = observedRecord(repo, pullRequest, openedAt);
       const groupTree =
         passed === ahead.at(-1)
           ? undefined
@@ -405,7 +403,7 @@ export async function judgeCoverage(
     const record = confirmed(() => history(pullRequest, openedAt));
     for (const member of judgedAhead) {
       const { commit } = member;
-      if (now.main && gitSucceeds(cwd, 'merge-base', '--is-ancestor', commit, now.main)) continue;
+      if (gitSucceeds(cwd, 'merge-base', '--is-ancestor', commit, now.main)) continue;
       confirmed(() => requireAheadStands(member, history));
     }
     const listed = authorization

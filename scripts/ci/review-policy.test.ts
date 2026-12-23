@@ -767,19 +767,53 @@ describe('protected review policy judge', { timeout: 120_000 }, () => {
       fixture.judgedAhead(8, two.candidate, {});
       const three = enqueue(7, fixture.head, two.candidate);
       fixture.decide('primary-ready', fixture.head, 3, three.tree);
-      return { fixture, first, two, three };
+      return { fixture, first, one, two, three };
     }
 
     it('and refuses the third when the first is held after its own run passed, unless it landed', () => {
-      const { fixture, first, two, three } = threeInARow();
+      const { fixture, first, one, two, three } = threeInARow();
       passed(fixture.candidate(three));
       first.decide('hold', undefined, { id: 95, recordedAt: afterQueueing });
       for (const behind of [two, three])
         expect(refused(fixture.candidate(behind))).toContain(
           'PR 9, queued ahead, has a newer decision than the one its review policy run 200 passed',
         );
-      fixture.pullRequestAt(first.head, { merged: true }, 9);
+      for (const merged of [null, true]) {
+        fixture.pullRequestAt(first.head, { merged }, 9);
+        refused(fixture.candidate(three));
+      }
+      fixture.api('commits/main', { sha: one.candidate });
       passed(fixture.candidate(three));
+    });
+
+    it('and passes the third when an unrelated decision arrives between the reads of the two', () => {
+      const { fixture, three } = threeInARow();
+      type Run = Record<string, unknown>;
+      const { workflow_runs: runs } = response(fixture, fixture.pilotHistory) as {
+        workflow_runs: Run[];
+      };
+      const [first = {}, second = {}, own = {}] = runs;
+      expect(first.id).toBe(91);
+      const others = Array.from({ length: 99 }, (_, index) => ({
+        ...first,
+        id: 1000 + index,
+        display_title: `Review coverage for PR ${1000 + index}`,
+      }));
+      const pages = (rows: readonly Run[]) => {
+        const listed = rows.map((row, index) => ({ ...row, run_number: rows.length - index }));
+        return [listed.slice(0, 100), listed.slice(100)].map((workflow_runs) => ({
+          total_count: rows.length,
+          workflow_runs,
+        }));
+      };
+      const [arrival = {}, ...earlier] = others;
+      const before = pages([second, own, ...earlier, first]);
+      const after = pages([arrival, second, own, ...earlier, first]);
+      fixture.api(fixture.pilotHistory, before[0]);
+      fixture.later(fixture.pilotHistory, before[0], after[0]);
+      fixture.api(`${fixture.pilotHistory}&page=2`, after[1]);
+      passed(fixture.candidate(three));
+      expect(response(fixture, fixture.pilotHistory)).toEqual(after[0]);
     });
 
     it('and refuses the third when the first gets a hold label or loses a required check', () => {
@@ -955,6 +989,15 @@ describe('protected review policy judge', { timeout: 120_000 }, () => {
       expect(response(fixture, 'commits/main')).toEqual(landed);
     });
 
+    it('and still passes when the first lands while its admission is read', () => {
+      const { fixture, two } = twoInARow();
+      const open = response(fixture, 'pulls/9') as Record<string, unknown>;
+      const landed = { ...open, state: 'closed', merged: true };
+      fixture.later('pulls/9', landed);
+      passed(fixture.candidate(two));
+      expect(response(fixture, 'pulls/9')).toEqual(landed);
+    });
+
     it('and still passes when the first is held while it lands', () => {
       const { fixture, first, one, two } = twoInARow();
       first.decide('hold');
@@ -1097,6 +1140,26 @@ describe('protected review policy judge', { timeout: 120_000 }, () => {
     fixture.later(jobs, { total_count: 1, jobs: [queued] }, started);
     passed(fixture.candidate(group));
     expect(response(fixture, jobs)).toEqual(started);
+  });
+
+  it('reads the job list again while a step of the planning job cannot be identified', () => {
+    const fixture = reviewPolicyFixture();
+    const group = fixture.queue({ ahead: true });
+    fixture.decide('primary-ready', fixture.head, 3, group.tree);
+    const jobs = 'actions/runs/5/jobs?per_page=100';
+    const job = planningJob();
+    const listing = (...steps: readonly unknown[]) => ({
+      total_count: 1,
+      jobs: [{ ...job, steps: [...job.steps, ...steps] }],
+    });
+    fixture.api(jobs, listing({ name: ' ', status: 'queued', conclusion: null }));
+    fixture.later(
+      jobs,
+      listing({ name: 'Another step', status: 'mystery', conclusion: null }),
+      listing(),
+    );
+    passed(fixture.candidate(group));
+    expect(response(fixture, jobs)).toEqual(listing());
   });
 
   type Row = Record<string, unknown>;

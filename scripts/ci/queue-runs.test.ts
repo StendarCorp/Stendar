@@ -26,6 +26,7 @@ describe('the run directly ahead in the queue', () => {
   it('counts only the review policy run GitHub made for that exact merge group', () => {
     expect(ahead(run)).toEqual({
       pullRequest: 8,
+      base,
       commit,
       run: 1,
       judgedAt: Date.UTC(2026, 0, 2),
