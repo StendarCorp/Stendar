@@ -15,9 +15,9 @@ import {
   type LiveComparison,
 } from './emergency-evidence.ts';
 import type { EmergencyAuthorization } from './emergency-review.ts';
-import { admit, ghReader, readQueueFacts } from './queue-admission.ts';
+import { admit, ghReader, readQueueFacts, type Refusal } from './queue-admission.ts';
 import { checkPlans } from './review-coverage-plans.ts';
-import type { ReviewDecision } from './review-decision.ts';
+import { DecisionRefusal, type ReviewDecision } from './review-decision.ts';
 import { reason } from './review-git.ts';
 import { observedRecord, readDecision } from './review-record.ts';
 import {
@@ -135,7 +135,8 @@ function reviewed(context: Context, seen: ReviewRecord | undefined) {
   const record = confirmed(() => readDecision(repo, pullRequest, seen));
   const { decision } = record;
   if (decision.verdict === 'hold')
-    throw new Error(
+    throw new DecisionRefusal(
+      'hold',
       `Review of PR ${pullRequest} is on hold. A hold stays in force until a new decision replaces it, and an emergency exception does not lift it`,
     );
   if (decision.verdict === 'emergency')
@@ -159,7 +160,7 @@ function reviewed(context: Context, seen: ReviewRecord | undefined) {
   return { kind: 'reviewed', seen, record } as const;
 }
 
-export type Evaluation = {
+type Evaluation = {
   readonly record: ReviewRecord | undefined;
   readonly decision: ReviewDecision;
   readonly actor: string;
@@ -219,7 +220,27 @@ function evaluate(
   };
 }
 
-export async function judgeCoverage(context: Context, live: LiveComparison, openedAt: string) {
+export const notAdmitted = (reasons: readonly Refusal[]) =>
+  'PR admission requirements are not met: ' + reasons.map(({ reason }) => reason).join('; ');
+
+export type Judgment =
+  | {
+      readonly kind: 'ready';
+      readonly evaluation: Evaluation;
+      readonly count: 1 | 2;
+      readonly needsFixProof: boolean;
+    }
+  | {
+      readonly kind: 'blocked';
+      readonly evaluation: Evaluation;
+      readonly reasons: readonly [Refusal, ...Refusal[]];
+    };
+
+export async function judgeCoverage(
+  context: Context,
+  live: LiveComparison,
+  openedAt: string,
+): Promise<Judgment> {
   const { repo, pullRequest, head, base, candidate } = context;
   const first = readEvidence(() =>
     evaluate(
@@ -234,11 +255,12 @@ export async function judgeCoverage(context: Context, live: LiveComparison, open
   if (authorization) requireUnexpired(authorization, first.at);
   const { count, needsFixProof } = classified(() => checkPlans(repo, decision, candidate));
   if (decision.verdict === 'primary-ready' && count === 2)
-    throw new Error('The second reviewer is still required');
+    throw new DecisionRefusal('second-review', 'The second reviewer is still required');
   const request = { pullRequest, head, actor };
-  const result = admit(request, await readQueueFacts(ghReader(), repo, request));
-  if (result.kind !== 'admitted')
-    throw new Error('PR admission requirements are not met: ' + result.reasons.join('; '));
+  const queueFacts = await readQueueFacts(ghReader(), repo, request);
+  const result = admit(request, queueFacts);
+  if (result.kind !== 'admitted' && queueFacts.pullRequest.head !== head)
+    throw new JudgmentStop('unconfirmed', notAdmitted(result.reasons));
   const last = readEvidence(() => {
     const now = confirmed(() => readLiveComparison(repo, pullRequest));
     const record = confirmed(() => observedRecord(repo, pullRequest, openedAt));
@@ -294,5 +316,7 @@ export async function judgeCoverage(context: Context, live: LiveComparison, open
       'unconfirmed',
       'Review evidence changed during comparison. The evidence read again at the end is not the evidence that was judged',
     );
-  return { evaluation: judged, count, needsFixProof };
+  if (result.kind !== 'admitted')
+    return { kind: 'blocked', evaluation: judged, reasons: result.reasons };
+  return { kind: 'ready', evaluation: judged, count, needsFixProof };
 }

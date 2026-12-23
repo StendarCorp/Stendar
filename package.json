@@ -156,6 +156,21 @@
           "tests/fixtures/*-compile-fail/*.ts"
         ]
       },
+      "harness/messaging": {
+        "ignoreDependencies": [
+          "@stendar/core"
+        ]
+      },
+      "harness/relay-channel": {
+        "ignoreDependencies": [
+          "@stendar/core"
+        ]
+      },
+      "harness/relay-protocol": {
+        "ignoreDependencies": [
+          "@stendar/core"
+        ]
+      },
       "interfaces/cli": {
         "entry": [
           "tests/fixtures/*-compile-fail/*.ts"
