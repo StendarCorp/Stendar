@@ -576,4 +576,20 @@ describe('the stored standing of a scope', () => {
       expect(before.equals(harness.resource.snapshot())).toBe(true);
     }, seeded.snapshot);
   });
+
+  it('refuses a write that gives the resume that lifted it another number', async () => {
+    const [route] = STOP_ROUTES;
+    if (route === undefined) throw new Error('expected a route');
+    const seeded = await seedStops(route, { isInterrupted: true });
+    await withFinancialDatabase(async (harness) => {
+      expect(await resumeFrom(harness, route.scope, 'unlock')).toMatchObject({ kind: 'resumed' });
+      const before = harness.resource.snapshot();
+      await expect(
+        harness.execute(
+          'UPDATE stendar_authority_emergency_standings SET lifted_number = lifted_number + 1',
+        ),
+      ).rejects.toThrow();
+      expect(before.equals(harness.resource.snapshot())).toBe(true);
+    }, seeded.snapshot);
+  });
 });
