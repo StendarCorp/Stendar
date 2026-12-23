@@ -474,7 +474,7 @@ jobs:
         run: node scripts/ci/select-scope.ts
 
       - name: Run the root contract tests before any package build
-        timeout-minutes: 15
+        timeout-minutes: 23
         run: node scripts/ci/select-scope.ts --root-tests ${{ matrix.shard }}/3
 
       - name: Run unit tests

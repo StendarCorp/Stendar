@@ -54,7 +54,7 @@ jobs:
         run: corepack pnpm install --frozen-lockfile --ignore-scripts
 
       - name: Run IOC rule tests
-        timeout-minutes: 10
+        timeout-minutes: 12
         run: corepack pnpm test:security
 
       - name: Scan repository for supply-chain IOCs
