@@ -615,7 +615,7 @@ describe('SQLite product database resource', () => {
     expect(fs.readlinkSync(sharedMemoryPath)).toBe(sharedMemoryTarget);
   });
 
-  it('failed fresh initialization beside a shared-memory directory reports the SQLite failure and keeps the directory', async () => {
+  it('failed fresh initialization beside a shared-memory directory names it and keeps the directory', async () => {
     const databasePath = createDatabasePath();
     const sharedMemoryPath = `${databasePath}-shm`;
     fs.mkdirSync(sharedMemoryPath);
@@ -634,7 +634,7 @@ describe('SQLite product database resource', () => {
       expect(result.failure).toMatchObject({
         reason: 'open-failed',
         path: databasePath,
-        cause: { code: 'SQLITE_READONLY' },
+        cause: { _tag: 'SqliteFileRefused', path: sharedMemoryPath, fault: 'not_a_real_file' },
       });
     }
     expect(fs.existsSync(databasePath)).toBe(false);

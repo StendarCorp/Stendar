@@ -26,9 +26,10 @@ import {
   daemonLogPath,
   daemonLogLockRetryMilliseconds,
 } from '@stendar/client-protocol/installation';
-import { disclosureDiagnosticsLockPath } from '@stendar/control/lifecycle';
+import { disclosureDiagnosticsLockPath, OccupancyUnavailable } from '@stendar/control/lifecycle';
 import { StateFileShortWrite } from '@stendar/control/resources/state-file';
 import { createDaemonLogger } from '../../src/composition/daemon.js';
+import { SqliteFileRefused } from '../../src/adapters/owner-restricted-sqlite.js';
 import { logDaemonFailure } from '../../src/composition/executable-entry.js';
 import { executableEntry, packageRoot } from './composition-harness.js';
 import { isolatedChildEnvironment } from '../../../../tests/isolated-home.js';
@@ -663,6 +664,29 @@ describe('daemon failure line', () => {
     });
     expect(line).not.toContain(workspaceRoot);
   });
+  it('names the refused database file and its fault without the directory it is in', () => {
+    const installed = installation();
+    const logger = daemonLogger(installed);
+
+    logDaemonFailure(
+      logger,
+      new OccupancyUnavailable({
+        stateDirectory: installed.state,
+        cause: new SqliteFileRefused({
+          path: path.join(installed.state, 'product.sqlite-shm'),
+          fault: 'second_name',
+        }),
+      }),
+    );
+
+    const [line] = lines(installed.currentLog);
+    expect(line).not.toContain(installed.root);
+    expect(JSON.parse(line ?? '')).toMatchObject({
+      msg: 'OccupancyUnavailable product.sqlite-shm second_name',
+      context: { errors: [{ error: 'OccupancyUnavailable' }, { error: 'SqliteFileRefused' }] },
+    });
+  });
+
   it('writes DaemonStartupFailed and Unclassified for a daemon failure whose tag and cause name are API-key-shaped, and never the names', () => {
     const installed = installation();
     const logger = daemonLogger(installed);

@@ -233,7 +233,11 @@ import { webSocketRelayTransport, type RelayTransport } from '../adapters/relay-
 import { makeRelayLinks } from './relay-links.js';
 import { makeProviderHttpTransport } from '../adapters/provider-http-transport.js';
 import { makePhonePush } from './phone-push.js';
-import { ownerDirectoryMode, ownerFileMode } from '../adapters/owner-restricted-sqlite.js';
+import {
+  ownerDirectoryMode,
+  ownerFileMode,
+  SqliteFileRefused,
+} from '../adapters/owner-restricted-sqlite.js';
 import {
   packagedText,
   programFilesRoot,
@@ -1167,6 +1171,7 @@ const startupFailureReasonOf = (cause: unknown): DaemonStartupFailureReason | un
   if (cause instanceof LegacyStateLayout) return 'legacy_state_layout';
   if (cause instanceof MigrationHistoryBlocker) return 'migration_blocked';
   if (cause instanceof LineagePostureMismatch) return 'lineage_mismatch';
+  if (cause instanceof SqliteFileRefused) return 'database_files_refused';
   if (cause instanceof LocalIpcSocketOccupied || cause instanceof LocalIpcStartupOccupied) {
     return 'socket_in_use';
   }
