@@ -1,17 +1,17 @@
 ## Problem
 
-<!-- Describe the problem this pull request solves for a person who uses Stendar. -->
+<!-- What problem does the user face? -->
 
 ## Solution
 
-<!-- Briefly explain how this change solves it. Do not list changes file by file. -->
+<!-- How does this fix it? Skip the file list. -->
 
 ## Validation
 
-<!-- List the commands you ran and what they printed. -->
+<!-- Commands and output -->
 
 ## Checklist for outside contributors
 
-- [ ] I followed [CONTRIBUTING.md](https://github.com/StendarCorp/Stendar/blob/main/CONTRIBUTING.md), and this change stays outside the paths it lists as closed
-- [ ] I added or updated tests for the behavior this changes, and updated `docs/` if behavior a user sees changed
-- [ ] This change adds no secret, key, credential, or personal data
+- [ ] I followed [CONTRIBUTING.md](https://github.com/StendarCorp/Stendar/blob/main/CONTRIBUTING.md) and avoided closed paths.
+- [ ] I added or updated tests for changed behaviour and updated `docs/` for user-visible changes.
+- [ ] No secrets, keys, credentials or personal data added.
