@@ -13,6 +13,12 @@ import {
 } from '../fixtures/query-with-input-elements.js';
 
 const builtHttpEntry = fileURLToPath(new URL('../../dist/bin/streamable-http.js', import.meta.url));
+const errorsWithoutText = fileURLToPath(
+  new URL('../fixtures/errors-without-text.ts', import.meta.url),
+);
+const fillingStderr = fileURLToPath(
+  new URL('../../../../tests/fixtures/stderr-that-fills.ts', import.meta.url),
+);
 const roots: string[] = [];
 
 afterEach(() => {
@@ -53,11 +59,16 @@ const writeRemoteToken = (configDirectory: string, token: string) => {
   );
 };
 
-const listening = async (args: readonly string[], env: NodeJS.ProcessEnv) => {
-  const child = spawn(process.execPath, [builtHttpEntry, '--credential', 'grok-bot', ...args], {
-    env,
-    stdio: ['ignore', 'ignore', 'pipe'],
-  });
+const listening = async (
+  args: readonly string[],
+  env: NodeJS.ProcessEnv,
+  nodeArguments: readonly string[] = [],
+) => {
+  const child = spawn(
+    process.execPath,
+    [...nodeArguments, builtHttpEntry, '--credential', 'grok-bot', ...args],
+    { env, stdio: ['ignore', 'ignore', 'pipe'] },
+  );
   let stderr = '';
   const url = await new Promise<string>((resolve, reject) => {
     child.once('exit', (code) => {
@@ -230,6 +241,64 @@ describe('stendar-mcp-http binary', () => {
       expect(stderr.split('Refused an MCP HTTP request: unauthorized')).toHaveLength(2);
       expect(stderr).not.toContain(wrongToken);
       expect(stderr).not.toContain('secret-body');
+    } finally {
+      server.kill();
+    }
+  });
+
+  it('answers a refused request while stderr takes no more lines', async () => {
+    const server = await listening(
+      ['--listen', '127.0.0.1:0'],
+      { ...emptyInstallation(), STDERR_TAKES_LINES: '1' },
+      ['--import', fillingStderr],
+    );
+    try {
+      const refused = await fetch(server.url, { method: 'POST', body: '{}' });
+
+      expect(refused.status).toBe(401);
+    } finally {
+      server.kill();
+    }
+  });
+
+  it('answers and logs a failed request when the error has no text', async () => {
+    const env = emptyInstallation();
+    const token = `stendar_mcp_${'C'.repeat(43)}`;
+    writeRemoteToken(env.STENDAR_LOCAL_RUNTIME_CONFIG_DIR, token);
+    const server = await listening(
+      ['--listen', '127.0.0.1:0'],
+      { ...env, FAILS_WITHOUT_TEXT_AT: 'request' },
+      ['--import', errorsWithoutText],
+    );
+    const statusOfInitialize = async () => {
+      const response = await fetch(server.url, {
+        method: 'POST',
+        headers: {
+          accept: 'application/json, text/event-stream',
+          'content-type': 'application/json',
+          authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'initialize',
+          params: {
+            protocolVersion: '2025-06-18',
+            capabilities: {},
+            clientInfo: { name: 'http-test-client', version: '0.0.0' },
+          },
+        }),
+      });
+      return response.status;
+    };
+    try {
+      const statuses = [await statusOfInitialize(), await statusOfInitialize()];
+      const stderr = await server.stop();
+
+      expect(statuses).toEqual([500, 500]);
+      expect(stderr).toContain(
+        'MCP HTTP request failed: (an error that cannot be turned into text)',
+      );
     } finally {
       server.kill();
     }

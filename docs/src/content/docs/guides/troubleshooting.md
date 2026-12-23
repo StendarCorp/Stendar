@@ -238,6 +238,7 @@ Each remote token that `stendar mcp remote add` wrote gets a `remote_token` part
 | `legacy_state_layout`        | Yes          | Send this report to support.                                                                                                                                                                                                                                                                                               | No             |
 | `migration_blocked`          | Yes          | This build cannot open the stored state. If a newer build last ran this state, install that build again. If a build from before the beta wrote it, start over with the steps under "Start over on the same version" on the Installation page. Otherwise keep the state directory as it is and send this report to support. | Yes            |
 | `lineage_mismatch`           | Yes          | Send this report to support.                                                                                                                                                                                                                                                                                               | No             |
+| `database_files_refused`     | Yes          | The daemon did not open its database, because one of the product.sqlite files in the state directory is a link or a directory, has a second name, or belongs to another user. The daemon log names the file and the fault. Keep the files as they are and follow the Troubleshooting page.                                 | No             |
 | `release_files_missing`      | Yes          | Install the release again.                                                                                                                                                                                                                                                                                                 | No             |
 | `directory_refused`          | Yes          | Choose a directory in the Linux file system and set the state or config directory variable to it.                                                                                                                                                                                                                          | No             |
 | `socket_in_use`              | Yes          | Another process holds the daemon socket. Run `stendar daemon stop`.                                                                                                                                                                                                                                                        | No             |
@@ -248,7 +249,18 @@ Each remote token that `stendar mcp remote add` wrote gets a `remote_token` part
 
 For `migration_blocked`, the daemon opens state that any earlier build from the beta on wrote, even though `stendar install` still refuses to install one beta build over another. So the daemon refuses state only when a newer build ran it or a build from before the beta wrote it. Start over, as [Start over on the same version](/getting-started/installation/#start-over-on-the-same-version) describes, only when a build from before the beta wrote the state. Otherwise keep the state directory unchanged, because it holds the audit log and the books.
 
+For `database_files_refused`, the last start in the daemon log names one of `product.sqlite`, `product.sqlite-wal`, `product.sqlite-shm` and `product.sqlite-journal`, followed by the fault:
+
+- `not_a_real_file`: the name is a link or a directory. A link counts even when it points to nothing.
+- `owned_by_another_user`: another user owns the file.
+- `same_file_as_another`: the name leads to the same file as another of the four.
+- `second_name`: the file has a hard link somewhere else. This applies to `product.sqlite-shm` alone, because SQLite writes to it even when it only reads. Copying the state directory with hard links, as `cp -al` does, causes it.
+
+The daemon stops before it changes any of them. When the log names `product.sqlite-shm`, stop every daemon and close every other program that uses the state directory, remove that one name, and run `stendar daemon start`. SQLite makes the file again. In every other case keep the files as they are, because they can hold the audit log and the books, and send the report to support.
+
 `untyped` means the daemon exited without reporting a reason. Doctor names the daemon log but does not print its path or any line from it. Review any log line before you share it, because logs can hold more than the report does.
+
+One cause of `untyped` is too little memory. When a build starts on data that an older build wrote, it can index a whole table, and SQLite sorts that table in memory. In our tests that needed about 200 MB of extra memory for 1 million records, 600 MB for 3 million and 2 GB for 10 million, and about a third of that for short records. That comes on top of the memory that the daemon and the rest of the computer already use. The upgrade steps that finished are kept, and an unfinished one can be tried again when there is enough memory and the start checks allow it. Free some memory or use a computer with more, then run `stendar daemon start`.
 
 ### Login
 

@@ -118,10 +118,9 @@ const cliSlice = (mutate: MutationSlice['mutate']): MutationSlice => ({
     'interfaces/cli/tests/acceptance-proof.test.ts',
     'interfaces/cli/tests/consent-prompt-guard.test.ts',
     'interfaces/cli/tests/held-process-lock.test.ts',
-    'interfaces/cli/tests/outcome-unknown-type-contract.test.ts',
     'interfaces/cli/tests/proposal-approval-proof.test.ts',
     'interfaces/cli/tests/real-terminal-proofs.test.ts',
-    'interfaces/cli/tests/settled-refusal-type-contract.test.ts',
+    'interfaces/cli/tests/release-version.test.ts',
     'interfaces/cli/tests/terms-text-types.test.ts',
   ],
   sourcePackages: [],
@@ -163,7 +162,13 @@ export const mutationSlices: ReadonlyMap<string, MutationSlice> = new Map([
       dryRunMinutes: 5,
     },
   ],
-  ['cli-consent-prompt', cliSlice(['interfaces/cli/src/integration/consent-prompt.ts'])],
+  [
+    'cli-consent-prompt',
+    cliSlice([
+      'interfaces/cli/src/integration/consent-prompt.ts',
+      'interfaces/cli/src/integration/watched-screen.ts',
+    ]),
+  ],
   [
     'cli-terms-screens',
     cliSlice([
@@ -198,10 +203,21 @@ export const mutationSlices: ReadonlyMap<string, MutationSlice> = new Map([
 
 export const reloadsModules = (source: string): boolean => /\bvi\.resetModules\(/u.test(source);
 
-export const testsReloadingModules = (slice: MutationSlice): readonly string[] =>
+const runsTypeScriptCompiler = (source: string): boolean => source.includes('typescript/bin/tsc');
+
+const testsWhoseSource = (
+  matches: (source: string) => boolean,
+  slice: MutationSlice,
+): readonly string[] =>
   slice.tests
     .flatMap((pattern) => globSync(pattern, { cwd: root }))
-    .filter((path) => reloadsModules(readFileSync(`${root}${path}`, 'utf8')));
+    .filter((path) => matches(readFileSync(`${root}${path}`, 'utf8')));
+
+export const testsReloadingModules = (slice: MutationSlice): readonly string[] =>
+  testsWhoseSource(reloadsModules, slice);
+
+export const testsRunningTypeScriptCompiler = (slice: MutationSlice): readonly string[] =>
+  testsWhoseSource(runsTypeScriptCompiler, slice);
 
 export const sliceSetting = 'STENDAR_MUTATION_SLICE';
 

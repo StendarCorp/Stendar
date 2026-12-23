@@ -333,6 +333,15 @@ const loginCommands: readonly LoginCommand[] = [
     '--association',
     'cra_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
   ]),
+  enrolled(['owner', 'associations', 'offers', 'list']),
+  enrolled(['owner', 'associations', 'offers', 'show'], () => [
+    '--offer',
+    'cao_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+  ]),
+  enrolled(['owner', 'associations', 'offers', 'withdraw'], () => [
+    '--offer',
+    'cao_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+  ]),
   enrolled(['messaging', 'telegram', 'connect']),
   enrolled(['messaging', 'telegram', 'decisions'], () => ['--mode', 'notify']),
   enrolled(['messaging', 'telegram', 'token', 'replace']),

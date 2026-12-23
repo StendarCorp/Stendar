@@ -179,7 +179,10 @@ describe('integration: package distribution', () => {
           import: './dist/release/release-layout.js',
         },
       },
-      'ai/mcp': { '.': { types: './dist/index.d.ts', import: './dist/index.js' } },
+      'ai/mcp': {
+        '.': { types: './dist/index.d.ts', import: './dist/index.js' },
+        './stdio': { types: './dist/programs/stdio.d.ts', import: './dist/programs/stdio.js' },
+      },
     };
     for (const packagePath of ['interfaces/cli', 'ai/mcp']) {
       const manifest = readManifest(packagePath);

@@ -8,8 +8,10 @@ import { cachedJar, MONEY_SPECIFICATION, modelRelevant, runTlc } from '../check.
 
 const directory = dirname(fileURLToPath(import.meta.url));
 const output = join(directory, 'traces.json');
+const interruptedOutput = join(directory, 'interrupted.json');
 const SEED = '20261123';
 const WALKS = '6000';
+const INTERRUPTED_WALKS = '100000';
 const DEPTH = '24';
 const KEEP = 24;
 
@@ -28,6 +30,12 @@ interface WalkEntry {
 }
 
 type Walk = readonly WalkEntry[];
+
+interface InterruptedEntry {
+  readonly step: readonly TlaValue[];
+  readonly state: TlaValue | undefined;
+  readonly budget: TlaValue | undefined;
+}
 
 const isList = (value: TlaValue | undefined): value is readonly TlaValue[] => Array.isArray(value);
 
@@ -234,7 +242,51 @@ export const chooseCovering = (walks: readonly Walk[]): Walk[] => {
   return chosen;
 };
 
-const simulate = async (jar: string, metadir: string, traces: string): Promise<void> => {
+const label = (state: TraceState): string =>
+  JSON.stringify(asList(state.step).filter((part) => part !== 'a1'));
+
+const DECIDED = JSON.stringify(['Decide', 'approve', 'terminal']);
+const SUBMITTED = JSON.stringify(['Submit']);
+const RESTARTED = JSON.stringify(['Restart']);
+const SETTLED = JSON.stringify(['Lookup', ['found', 'partially_succeeded']]);
+
+const UNCONFIRMED = new Set([
+  JSON.stringify(['Lookup', ['found', 'uncertain']]),
+  JSON.stringify(['Lookup', ['not_found', 'open']]),
+]);
+
+export const interruptedPrefix = (states: readonly TraceState[]): TraceState[] | null => {
+  const labels = states.slice(1).map(label);
+  const submitted = labels.indexOf(SUBMITTED);
+  const restarted = labels.indexOf(RESTARTED);
+  const settled = labels.indexOf(SETTLED);
+  if (!labels.slice(0, submitted).includes(DECIDED) || restarted < submitted) return null;
+  if (labels.slice(submitted, restarted).some((step) => step.startsWith('["SubmitReturns"'))) {
+    return null;
+  }
+  const lookups = labels.slice(restarted, settled).filter((step) => step.startsWith('["Lookup"'));
+  if (
+    settled < restarted ||
+    lookups.length === 0 ||
+    !lookups.every((step) => UNCONFIRMED.has(step))
+  ) {
+    return null;
+  }
+  const prefix = states.slice(0, settled + 2);
+  const scriptable = prefix.slice(1).every((state) => {
+    const step = asList(state.step).filter((part) => part !== 'a1');
+    return UNCONFIRMED.has(JSON.stringify(step)) || !harnessCannotScript(step);
+  });
+  return scriptable ? prefix : null;
+};
+
+const simulate = async (
+  jar: string,
+  metadir: string,
+  traces: string,
+  config: string,
+  walks: string,
+): Promise<void> => {
   const { status, output } = await runTlc(jar, MONEY_SPECIFICATION, [
     '-workers',
     '1',
@@ -242,9 +294,9 @@ const simulate = async (jar: string, metadir: string, traces: string): Promise<v
     '-metadir',
     metadir,
     '-config',
-    join(directory, 'replay.cfg'),
+    config,
     '-simulate',
-    `file=${traces},num=${WALKS}`,
+    `file=${traces},num=${walks}`,
     '-depth',
     DEPTH,
     '-seed',
@@ -253,27 +305,63 @@ const simulate = async (jar: string, metadir: string, traces: string): Promise<v
   if (status !== 0) throw new Error(`TLC simulation failed:\n${output}`);
 };
 
-export const generate = async (): Promise<Walk[]> => {
-  const jar = await cachedJar();
+const eachSimulatedTrace = async (
+  jar: string,
+  config: string,
+  walks: string,
+  visit: (states: TraceState[]) => void,
+): Promise<void> => {
   const scratch = await mkdtemp(join(tmpdir(), 'stendar-traces-'));
   try {
-    await simulate(jar, join(scratch, 'meta'), join(scratch, 'tr'));
+    await simulate(jar, join(scratch, 'meta'), join(scratch, 'tr'), config, walks);
     const files = (await readdir(scratch)).filter((name) => name.startsWith('tr_')).sort();
-    const seen = new Set<string>();
-    const walks: Walk[] = [];
-    for (const name of files) {
-      const states = parseTrace(await readFile(join(scratch, name), 'utf8'));
-      if (!replayable(states)) continue;
-      const walk = simplify(states);
-      const key = JSON.stringify(walk);
-      if (seen.has(key)) continue;
-      seen.add(key);
-      walks.push(walk);
-    }
-    return chooseCovering(walks);
+    for (const name of files) visit(parseTrace(await readFile(join(scratch, name), 'utf8')));
   } finally {
     await rm(scratch, { recursive: true, force: true });
   }
+};
+
+export const generate = async (jar: string): Promise<Walk[]> => {
+  const seen = new Set<string>();
+  const walks: Walk[] = [];
+  await eachSimulatedTrace(jar, join(directory, 'replay.cfg'), WALKS, (states) => {
+    if (!replayable(states)) return;
+    const walk = simplify(states);
+    const key = JSON.stringify(walk);
+    if (seen.has(key)) return;
+    seen.add(key);
+    walks.push(walk);
+  });
+  return chooseCovering(walks);
+};
+
+export const generateInterrupted = async (jar: string): Promise<InterruptedEntry[]> => {
+  const best: { shortest?: { readonly walk: InterruptedEntry[]; readonly key: string } } = {};
+  await eachSimulatedTrace(jar, join(directory, 'interrupted.cfg'), INTERRUPTED_WALKS, (states) => {
+    const prefix = interruptedPrefix(states);
+    if (prefix === null) return;
+    const walk = prefix.slice(1).map((state) => ({
+      step: asList(state.step).filter((part) => part !== 'a1'),
+      state: field(state.st, 'a1'),
+      budget: field(field(state.rsv, 'a1'), 'budget'),
+    }));
+    const key = JSON.stringify(walk);
+    const { shortest } = best;
+    if (
+      shortest === undefined ||
+      walk.length < shortest.walk.length ||
+      (walk.length === shortest.walk.length && key.localeCompare(shortest.key) < 0)
+    ) {
+      best.shortest = { walk, key };
+    }
+  });
+  const { shortest } = best;
+  if (shortest === undefined) {
+    throw new Error(
+      'no simulated walk approves, submits, restarts with the submission outstanding, and settles after only unconfirmed lookups',
+    );
+  }
+  return shortest.walk;
 };
 
 const main = async (): Promise<void> => {
@@ -290,31 +378,36 @@ const main = async (): Promise<void> => {
       return;
     }
   }
-  const traces = { seed: SEED, walks: await generate() };
+  const jar = await cachedJar();
+  const generated = [
+    { path: output, value: { seed: SEED, walks: await generate(jar) } },
+    { path: interruptedOutput, value: { seed: SEED, walk: await generateInterrupted(jar) } },
+  ];
   if (process.argv.includes('--check')) {
-    const committed = await readFile(output, 'utf8')
-      .then((text) => {
-        const parsed: unknown = JSON.parse(text);
-        return JSON.stringify(parsed);
-      })
-      .catch(() => '');
-    if (committed !== JSON.stringify(traces)) {
-      console.error(
-        'formal/conformance/traces.json is out of date: run node formal/conformance/generate.ts',
-      );
-      process.exitCode = 1;
-      return;
+    for (const { path, value } of generated) {
+      const committed = await readFile(path, 'utf8')
+        .then((text) => {
+          const parsed: unknown = JSON.parse(text);
+          return JSON.stringify(parsed);
+        })
+        .catch(() => '');
+      if (committed !== JSON.stringify(value)) {
+        console.error(`${path} is out of date: run node formal/conformance/generate.ts`);
+        process.exitCode = 1;
+      }
     }
-    console.log('conformance traces are current');
+    if (process.exitCode !== 1) console.log('conformance traces are current');
     return;
   }
-  await writeFile(output, `${JSON.stringify(traces, null, 2)}\n`);
-  const formatted = spawnSync('corepack', ['pnpm', 'exec', 'oxfmt', output], { stdio: 'inherit' });
-  if (formatted.status !== 0) {
-    console.error(`the repository formatter failed on ${output}`);
-    process.exitCode = 1;
+  for (const { path, value } of generated) {
+    await writeFile(path, `${JSON.stringify(value, null, 2)}\n`);
+    const formatted = spawnSync('corepack', ['pnpm', 'exec', 'oxfmt', path], { stdio: 'inherit' });
+    if (formatted.status !== 0) {
+      console.error(`the repository formatter failed on ${path}`);
+      process.exitCode = 1;
+    }
+    console.log(`wrote ${path}`);
   }
-  console.log(`wrote ${output}`);
 };
 
 if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) {

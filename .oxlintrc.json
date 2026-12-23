@@ -565,10 +565,6 @@
                 "reason": "appends lines to the call record, an append-only log that only the daemon writes, and renames the full file over the previous one"
               },
               {
-                "path": "apps/local-runtime/src/composition/lifecycle-activation.ts",
-                "reason": "copies the database and its SQLite companion files into a private temporary directory to read the schema, and database files are outside this rule"
-              },
-              {
                 "path": "control/src/resources/state-file.ts",
                 "reason": "is the state-file helper, which writes a temporary file in full, syncs it, renames or links it into place, and syncs the directory"
               },
@@ -898,6 +894,10 @@
               {
                 "path": "interfaces/cli/tests/curated-daemon.test.ts",
                 "reason": "writes stand-in daemon programs that exit after SIGTERM or a failed start, as the daemon does"
+              },
+              {
+                "path": "tests/fixtures/stderr-that-fills.ts",
+                "reason": "stands in for a server that waits for a full stderr, which never reaches its next answer"
               },
               {
                 "path": "tests/integration/connection-lifecycle-harness.ts",

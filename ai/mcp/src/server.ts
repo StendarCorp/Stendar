@@ -39,6 +39,7 @@ import {
   proposalCardAnswerContract,
 } from '@stendar/control/authority/financial-operations';
 import { controlChangeCreateContract } from '@stendar/control/authority/operations';
+import { ownerAssociationOfferAcceptContract } from '@stendar/control/identity/owner/operations';
 import {
   invocationOutcome,
   isPostHandlerInvocationRejectionCode,
@@ -72,10 +73,9 @@ import { z } from 'zod';
 
 import { ownAccountHome } from './account-home.js';
 import { APP_CARD_HTML } from './approval-card-app.js';
+import { APP_CARD_URI, registerApprovalCard } from './approval-card-resource.js';
 import {
   APP_CARD_ANSWER_TOOL,
-  APP_CARD_MIME_TYPE,
-  APP_CARD_URI,
   type AppCardAnswer,
   AppCardAnswerSchema,
   appCardMeta,
@@ -104,7 +104,17 @@ import {
   type CredentialName,
 } from './credential.js';
 import { retryableProtocolCode, sendChange, settleRead } from './lost-answer.js';
+import {
+  EMERGENCY_STOP_EFFECT,
+  EMERGENCY_STOP_TOOL,
+  SENT_WORK_MAY_FINISH,
+  serverIdentity,
+  serverOptions,
+} from './server-options.js';
+import { defineTool, type ToolDefinition } from './tool-definition.js';
 import type { MaxToolInputElements } from './tool-input-limit.js';
+import type { ToolListing } from './tool-listing.js';
+import { registerTools } from './tool-registration.js';
 
 export type InstallationConnector = (
   input: Parameters<typeof createInstallationClient>[0],
@@ -139,8 +149,6 @@ const SERVER_INSTRUCTIONS = [
   'Follow the continuation timing.',
 ].join('\n');
 
-export const SUPPORTED_PROTOCOL_VERSIONS = ['2026-07-28', '2025-11-25', '2025-06-18', '2025-03-26'];
-const ONE_HOUR_PRIVATE = { ttlMs: 3_600_000, cacheScope: 'private' } as const;
 const CAPABILITIES_TOOL = 'stendar_capabilities';
 const CAPABILITIES_FACILITY = 'capabilities';
 const QUERY_TOOL = 'stendar_query';
@@ -150,7 +158,7 @@ const PLAN_PROPOSE_TOOL = 'stendar_plan_propose';
 const CONTROL_REQUEST_TOOL = 'stendar_control_request_create';
 const CONNECTION_REQUEST_TOOL = 'stendar_connection_request_create';
 const ACTION_CANCEL_TOOL = 'stendar_action_cancel';
-const EMERGENCY_STOP_TOOL = 'stendar_emergency_stop';
+const OWNER_OFFER_ACCEPT_TOOL = 'stendar_owner_association_accept';
 const TRUST_FAILURE_CODES: readonly unknown[] = [
   'INSTALLATION_TRUST_UNAVAILABLE',
   'INSTALLATION_IDENTITY_MISMATCH',
@@ -165,6 +173,7 @@ const ToolNameSchema = z.enum([
   CONNECTION_REQUEST_TOOL,
   ACTION_CANCEL_TOOL,
   EMERGENCY_STOP_TOOL,
+  OWNER_OFFER_ACCEPT_TOOL,
 ]);
 
 type ToolName = z.infer<typeof ToolNameSchema>;
@@ -450,6 +459,14 @@ const UnkeyedLostSchema = z
   })
   .strict();
 
+const RepeatableLostSchema = z
+  .object({
+    outcome: z.literal('lost'),
+    error: z.object({ code: z.literal('response_lost'), retryable: z.literal(true) }).strict(),
+    next: z.null(),
+  })
+  .strict();
+
 const WaitOutcomeSchema = z
   .object({
     kind: z.enum(['record-changed', 'record-unchanged']),
@@ -578,6 +595,16 @@ const exchangePlanIdentity = operationIdentity(
 const ExchangePlanEnvelopeSchema = z.discriminatedUnion('outcome', [
   ...operationVariants(exchangePlanIdentity, exchangePlanContract),
   UnkeyedLostSchema.extend(exchangePlanIdentity),
+]);
+
+const ownerOfferAcceptIdentity = operationIdentity(
+  OWNER_OFFER_ACCEPT_TOOL,
+  ownerAssociationOfferAcceptContract.operationId,
+);
+
+const OwnerOfferAcceptEnvelopeSchema = z.discriminatedUnion('outcome', [
+  ...operationVariants(ownerOfferAcceptIdentity, ownerAssociationOfferAcceptContract),
+  RepeatableLostSchema.extend(ownerOfferAcceptIdentity),
 ]);
 
 const planProposeIdentity = operationIdentity(PLAN_PROPOSE_TOOL, actionProposeContract.operationId);
@@ -750,17 +777,28 @@ const CONNECTION_REQUEST_DESCRIPTION = [
 
 const ACTION_CANCEL_DESCRIPTION = [
   'Request cancellation of one action this agent can see, named by its actionId, including an action that waits for approval.',
-  'Creates a cancellation request. The runtime cancels an action that has not started, and work already sent to a venue may still finish.',
+  `Creates a cancellation request. The runtime cancels an action that has not started, and ${SENT_WORK_MAY_FINISH}.`,
   ...keyedCallAdvice(KEYED_CALLS[ACTION_CANCEL_TOOL]),
   'Follow the action with stendar_query.',
 ].join(' ');
 
 const EMERGENCY_STOP_DESCRIPTION = [
   'Stop new and unstarted financial work at an emergency scope this agent may stop, such as its own self scope built from the principal that stendar_capabilities reports.',
-  'Creates an emergency stop that cancels unstarted work and denies new proposals at that scope.',
+  `Creates an emergency stop that ${EMERGENCY_STOP_EFFECT} at that scope.`,
   'Only a human lifts the stop, in the CLI, and next names the commands the human runs.',
   ...keyedCallAdvice(KEYED_CALLS[EMERGENCY_STOP_TOOL]),
   'Follow the stop with stendar_query of authority.emergency.list.',
+].join(' ');
+
+const OWNER_OFFER_ACCEPT_DESCRIPTION = [
+  "Accept the owner's pending offer of an unrestricted owner association for this agent's credential, named by its offerId and the termsDigest of the exact terms.",
+  'Read the offer first with stendar_query of identity.owner.association.offer.inspect, and accept only terms you were told to expect.',
+  'The association takes effect when this call succeeds and lets this credential use every owner view the terms list. The owner can narrow or revoke it at any time.',
+  'An offer lasts ten minutes. A refusal names its reason and says whether it is retryable.',
+  'clock-uncertain is the one retryable refusal: it changed nothing and the offer still waits.',
+  'terms-digest-mismatch leaves the offer waiting: read it again with inspect before accepting.',
+  'Every other refusal is final for this offer, and the owner offers again.',
+  'Repeating the same call after it succeeded returns the same association while it is active, so after a lost response, which is retryable, repeat it unchanged.',
 ].join(' ');
 
 type NextStep = z.infer<typeof NextStepSchema>;
@@ -818,6 +856,7 @@ export const operationToolEntries = [
   [CONNECTION_REQUEST_TOOL, enrollmentRequestCreateContract.operationId],
   [ACTION_CANCEL_TOOL, actionCancelContract.operationId],
   [EMERGENCY_STOP_TOOL, emergencyStopContract.operationId],
+  [OWNER_OFFER_ACCEPT_TOOL, ownerAssociationOfferAcceptContract.operationId],
 ] as const;
 
 const operationEntry = (
@@ -1327,6 +1366,7 @@ const runQuery = async (
 
 type Lost = z.infer<ReturnType<typeof keyedLostSchema>>;
 type UnkeyedLost = z.infer<typeof UnkeyedLostSchema>;
+type RepeatableLost = z.infer<typeof RepeatableLostSchema>;
 type Unavailable = z.infer<typeof UnavailableSchema>;
 
 const unavailableOperation = (
@@ -1357,6 +1397,12 @@ const answeredAfterHandler = (
 const unkeyedResponseLost: UnkeyedLost = {
   outcome: 'lost',
   error: { code: 'response_lost', retryable: false },
+  next: null,
+};
+
+const repeatableResponseLost: RepeatableLost = {
+  outcome: 'lost',
+  error: { code: 'response_lost', retryable: true },
   next: null,
 };
 
@@ -1463,6 +1509,7 @@ interface DurableContract {
 
 type Invocation =
   | { readonly kind: 'unkeyed'; readonly input: unknown }
+  | { readonly kind: 'repeatable'; readonly input: unknown }
   | {
       readonly kind: 'keyed';
       readonly input: unknown;
@@ -1492,7 +1539,8 @@ type OperationRun<Output> =
   | Failure
   | Unavailable
   | Lost
-  | UnkeyedLost;
+  | UnkeyedLost
+  | RepeatableLost;
 
 const runOperation = async <Output extends KindedOutput>(request: {
   readonly tool: ToolName;
@@ -1519,11 +1567,13 @@ const runOperation = async <Output extends KindedOutput>(request: {
   const lost =
     invocation.kind === 'unkeyed'
       ? unkeyedResponseLost
-      : responseLost({
-          requestId,
-          idempotencyKey: invocation.idempotencyKey,
-          check: invocation.lostCheck,
-        });
+      : invocation.kind === 'repeatable'
+        ? repeatableResponseLost
+        : responseLost({
+            requestId,
+            idempotencyKey: invocation.idempotencyKey,
+            check: invocation.lostCheck,
+          });
   const change = await sendChange(async () => {
     const result = await request.client.invoke({
       operation: description.contract,
@@ -1694,20 +1744,14 @@ const cardRelay =
     }
   };
 
-export function createMCPServer(config: MCPServerConfig): McpServer {
+export interface ToolSet {
+  readonly tools: readonly ToolDefinition[];
+  readonly definition: (name: string) => ToolDefinition;
+  readonly verifyRequestState: (state: string, context: ServerContext) => Promise<unknown>;
+}
+
+export function createToolSet(server: McpServer, config: MCPServerConfig): ToolSet {
   const cardStates = createCardVerifier();
-  const { maxToolInputElements } = config;
-  const server = new McpServer(
-    { name: config.name ?? 'stendar', version: config.version ?? '0.1.0' },
-    {
-      supportedProtocolVersions: SUPPORTED_PROTOCOL_VERSIONS,
-      ...(maxToolInputElements === undefined ? {} : { maxToolInputElements }),
-      capabilities: { tools: { listChanged: false }, resources: { listChanged: false } },
-      cacheHints: { 'tools/list': ONE_HOUR_PRIVATE, 'server/discover': ONE_HOUR_PRIVATE },
-      instructions: SERVER_INSTRUCTIONS,
-      requestState: { verify: (state, context) => cardStates.verify(state, context) },
-    },
-  );
   const described: DescribedContracts = { catalogRevision: undefined, contracts: new Map() };
   const cardSession = async (client: ClientProtocolClient) =>
     cardRelay((await openSession(PLAN_PROPOSE_TOOL, client, described)).session);
@@ -1772,314 +1816,367 @@ export function createMCPServer(config: MCPServerConfig): McpServer {
       next: card.kind === 'decided' ? null : proposalNext(state.proposal, true),
     };
   };
-  server.registerTool(
-    CAPABILITIES_TOOL,
-    {
-      description:
-        'Report what this agent can use now: the Stendar protocol facts, its principal, each Stendar tool with its availability, restoring unit, and blocker, and the capability family statuses. Creates no state. Call it first, then use the tools it reports as available.',
-      inputSchema: z.object({}).strict(),
-      outputSchema: CapabilitiesEnvelopeSchema,
-      annotations: {
-        readOnlyHint: true,
-        destructiveHint: false,
-        idempotentHint: true,
-        openWorldHint: false,
-      },
-    },
-    async (_input, context) => {
-      const outcome = await withRuntime(config, context.mcpReq.signal, (client) =>
-        reportCapabilities(client, described),
-      );
-      const envelope = { ...CAPABILITIES_IDENTITY, ...outcome };
-      return toolResult(envelope, envelope);
-    },
-  );
-  server.registerTool(
-    QUERY_TOOL,
-    {
-      description: QUERY_DESCRIPTION,
-      inputSchema: QueryInputSchema,
-      outputSchema: QueryEnvelopeSchema,
-      annotations: {
-        readOnlyHint: true,
-        destructiveHint: false,
-        idempotentHint: true,
-        openWorldHint: false,
-      },
-    },
-    async (input, context) => {
-      const outcome = await withRuntime(config, context.mcpReq.signal, (client) =>
-        runQuery(client, described, input, config.now ?? (() => new Date())),
-      );
-      const envelope: QueryEnvelope = { tool: QUERY_TOOL, operation: input.kind, ...outcome };
-      return toolResult(envelope, queryText(envelope));
-    },
-  );
-  server.registerTool(
-    EXCHANGE_PLAN_TOOL,
-    {
-      description: EXCHANGE_PLAN_DESCRIPTION,
-      inputSchema: exchangePlanContract.input,
-      outputSchema: ExchangePlanEnvelopeSchema,
-      annotations: {
-        readOnlyHint: false,
-        destructiveHint: false,
-        idempotentHint: false,
-        openWorldHint: true,
-      },
-    },
-    async (input, context) => {
-      const outcome = await withRuntime(config, context.mcpReq.signal, (client) =>
-        runOperation({
-          tool: EXCHANGE_PLAN_TOOL,
-          client,
-          described,
-          contract: exchangePlanContract,
-          invocation: () => ({ kind: 'unkeyed', input }),
-          next: () => null,
-        }),
-      );
-      const envelope = {
-        tool: EXCHANGE_PLAN_TOOL,
-        operation: exchangePlanContract.operationId,
-        ...outcome,
-      };
-      return toolResult(envelope, operationText(envelope));
-    },
-  );
-  server.registerTool(
-    PLAN_PROPOSE_TOOL,
-    {
-      description: PLAN_PROPOSE_DESCRIPTION,
-      inputSchema: PlanProposeInputSchema,
-      outputSchema: PlanProposeEnvelopeSchema,
-      annotations: {
-        readOnlyHint: false,
-        destructiveHint: true,
-        idempotentHint: true,
-        openWorldHint: true,
-      },
-      _meta: { ui: APP_CARD_TOOL_UI },
-    },
-    async (input, context) => {
-      const identity = { tool: PLAN_PROPOSE_TOOL, operation: actionProposeContract.operationId };
-      const { idempotencyKey } = ProposeKeySchema.parse(input);
-      const returned = returnedCard(context, idempotencyKey);
-      if (returned.kind === 'card') {
-        const envelope = { ...identity, ...(await answeredCard(returned.state, context)) };
-        return toolResult(envelope, operationText(envelope));
-      }
-      const hostRead = cardHost(server, context);
-      const shown = hostRead.kind === 'host' ? hostRead.host : null;
-      const asked: { card: CardShown | null } = { card: null };
-      const outcome = await withRuntime(config, context.mcpReq.signal, async (client) => {
-        const proposed = await runOperation({
-          tool: PLAN_PROPOSE_TOOL,
-          client,
-          described,
-          contract: actionProposeContract,
-          invocation: durableInvocation(KEYED_CALLS[PLAN_PROPOSE_TOOL], input),
-          next: proposalNext,
-        });
-        if (shown === null || proposed.outcome !== 'succeeded') return proposed;
-        const relay = await cardSessionAfterProposal(client);
-        if (relay === null) return proposed;
-        const card = await readCard({
-          relay,
-          proposal: proposed.result,
-          idempotencyKey,
-          host: shown.host,
-        });
-        if (card.kind === 'ask') asked.card = card.card;
-        return proposed;
-      });
-      if (asked.card !== null && shown?.surface === 'form') {
-        return inputRequired({
-          inputRequests: { [CARD_INPUT_KEY]: cardRequest(asked.card) },
-          requestState: await cardStates.mint(asked.card.state),
-        });
-      }
-      if (asked.card !== null && outcome.outcome === 'succeeded') {
-        const envelope = {
-          ...identity,
-          ...outcome,
-          next: proposalNext(outcome.result, true),
-        };
-        return {
-          ...toolResult(envelope, operationText(envelope)),
-          _meta: appCardMeta(asked.card, await cardStates.mint(asked.card.state)),
-        };
-      }
-      const envelope = { ...identity, ...outcome };
-      return toolResult(envelope, operationText(envelope));
-    },
-  );
-  server.registerTool(
-    CONTROL_REQUEST_TOOL,
-    {
-      description: CONTROL_REQUEST_DESCRIPTION,
-      inputSchema: ControlRequestInputSchema,
-      outputSchema: ControlRequestEnvelopeSchema,
-      annotations: {
-        readOnlyHint: false,
-        destructiveHint: false,
-        idempotentHint: true,
-        openWorldHint: false,
-      },
-    },
-    async (input, context) => {
-      const outcome = await withRuntime(config, context.mcpReq.signal, (client) =>
-        runOperation({
-          tool: CONTROL_REQUEST_TOOL,
-          client,
-          described,
-          contract: controlChangeCreateContract,
-          invocation: durableInvocation(KEYED_CALLS[CONTROL_REQUEST_TOOL], input),
-          next: controlRequestNext,
-        }),
-      );
-      const envelope = {
-        tool: CONTROL_REQUEST_TOOL,
-        operation: controlChangeCreateContract.operationId,
-        ...outcome,
-      };
-      return toolResult(envelope, operationText(envelope));
-    },
-  );
-  server.registerTool(
-    CONNECTION_REQUEST_TOOL,
-    {
-      description: CONNECTION_REQUEST_DESCRIPTION,
-      inputSchema: ConnectionRequestInputSchema,
-      outputSchema: ConnectionRequestEnvelopeSchema,
-      annotations: {
-        readOnlyHint: false,
-        destructiveHint: false,
-        idempotentHint: true,
-        openWorldHint: false,
-      },
-    },
-    async (input, context) => {
-      const outcome = await withRuntime(config, context.mcpReq.signal, (client) =>
-        runOperation({
-          tool: CONNECTION_REQUEST_TOOL,
-          client,
-          described,
-          contract: enrollmentRequestCreateContract,
-          invocation: durableInvocation(KEYED_CALLS[CONNECTION_REQUEST_TOOL], input),
-          next: connectionRequestNext,
-        }),
-      );
-      const envelope = {
-        tool: CONNECTION_REQUEST_TOOL,
-        operation: enrollmentRequestCreateContract.operationId,
-        ...outcome,
-      };
-      return toolResult(envelope, operationText(envelope));
-    },
-  );
-  server.registerTool(
-    ACTION_CANCEL_TOOL,
-    {
-      description: ACTION_CANCEL_DESCRIPTION,
-      inputSchema: ActionCancelInputSchema,
-      outputSchema: ActionCancelEnvelopeSchema,
-      annotations: {
-        readOnlyHint: false,
-        destructiveHint: true,
-        idempotentHint: true,
-        openWorldHint: false,
-      },
-    },
-    async (input, context) => {
-      const outcome = await withRuntime(config, context.mcpReq.signal, (client) =>
-        runOperation({
-          tool: ACTION_CANCEL_TOOL,
-          client,
-          described,
-          contract: actionCancelContract,
-          invocation: durableInvocation(KEYED_CALLS[ACTION_CANCEL_TOOL], input),
-          next: () => null,
-        }),
-      );
-      const envelope = {
-        tool: ACTION_CANCEL_TOOL,
-        operation: actionCancelContract.operationId,
-        ...outcome,
-      };
-      return toolResult(envelope, operationText(envelope));
-    },
-  );
-  server.registerTool(
-    EMERGENCY_STOP_TOOL,
-    {
-      description: EMERGENCY_STOP_DESCRIPTION,
-      inputSchema: EmergencyStopInputSchema,
-      outputSchema: EmergencyStopEnvelopeSchema,
-      annotations: {
-        readOnlyHint: false,
-        destructiveHint: true,
-        idempotentHint: true,
-        openWorldHint: false,
-      },
-    },
-    async (input, context) => {
-      const outcome = await withRuntime(config, context.mcpReq.signal, (client) =>
-        runOperation({
-          tool: EMERGENCY_STOP_TOOL,
-          client,
-          described,
-          contract: emergencyStopContract,
-          invocation: durableInvocation(KEYED_CALLS[EMERGENCY_STOP_TOOL], input),
-          next: emergencyStopNext,
-        }),
-      );
-      const envelope = {
-        tool: EMERGENCY_STOP_TOOL,
-        operation: emergencyStopContract.operationId,
-        ...outcome,
-      };
-      return toolResult(envelope, operationText(envelope));
-    },
-  );
-  server.registerResource(
-    'stendar_approval_card',
-    APP_CARD_URI,
-    {
-      title: 'Stendar approval card',
-      description:
-        "Shows Stendar's terms for a proposal that waits for the human, with Approve and Reject.",
-      mimeType: APP_CARD_MIME_TYPE,
-    },
-    (uri) => ({
-      contents: [
-        {
-          uri: uri.href,
-          mimeType: APP_CARD_MIME_TYPE,
-          text: APP_CARD_HTML,
-          _meta: { ui: { prefersBorder: true } },
+  const tools: readonly ToolDefinition[] = [
+    defineTool(
+      CAPABILITIES_TOOL,
+      {
+        description:
+          'Report what this agent can use now: the Stendar protocol facts, its principal, each Stendar tool with its availability, restoring unit, and blocker, and the capability family statuses. Creates no state. Call it first, then use the tools it reports as available.',
+        inputSchema: z.object({}).strict(),
+        outputSchema: CapabilitiesEnvelopeSchema,
+        annotations: {
+          readOnlyHint: true,
+          destructiveHint: false,
+          idempotentHint: true,
+          openWorldHint: false,
         },
-      ],
-    }),
-  );
-  server.registerTool(
-    APP_CARD_ANSWER_TOOL,
-    {
-      description: APP_CARD_ANSWER_DESCRIPTION,
-      inputSchema: AppCardAnswerSchema,
-      outputSchema: AppCardAnswerEnvelopeSchema,
-      annotations: {
-        readOnlyHint: false,
-        destructiveHint: true,
-        idempotentHint: true,
-        openWorldHint: true,
       },
-      _meta: { ui: { ...APP_CARD_TOOL_UI, visibility: ['app'] } },
+      async (_input, context) => {
+        const outcome = await withRuntime(config, context.mcpReq.signal, (client) =>
+          reportCapabilities(client, described),
+        );
+        const envelope = { ...CAPABILITIES_IDENTITY, ...outcome };
+        return toolResult(envelope, envelope);
+      },
+    ),
+    defineTool(
+      QUERY_TOOL,
+      {
+        description: QUERY_DESCRIPTION,
+        inputSchema: QueryInputSchema,
+        outputSchema: QueryEnvelopeSchema,
+        annotations: {
+          readOnlyHint: true,
+          destructiveHint: false,
+          idempotentHint: true,
+          openWorldHint: false,
+        },
+      },
+      async (input, context) => {
+        const outcome = await withRuntime(config, context.mcpReq.signal, (client) =>
+          runQuery(client, described, input, config.now ?? (() => new Date())),
+        );
+        const envelope: QueryEnvelope = { tool: QUERY_TOOL, operation: input.kind, ...outcome };
+        return toolResult(envelope, queryText(envelope));
+      },
+    ),
+    defineTool(
+      EXCHANGE_PLAN_TOOL,
+      {
+        description: EXCHANGE_PLAN_DESCRIPTION,
+        inputSchema: exchangePlanContract.input,
+        outputSchema: ExchangePlanEnvelopeSchema,
+        annotations: {
+          readOnlyHint: false,
+          destructiveHint: false,
+          idempotentHint: false,
+          openWorldHint: true,
+        },
+      },
+      async (input, context) => {
+        const outcome = await withRuntime(config, context.mcpReq.signal, (client) =>
+          runOperation({
+            tool: EXCHANGE_PLAN_TOOL,
+            client,
+            described,
+            contract: exchangePlanContract,
+            invocation: () => ({ kind: 'unkeyed', input }),
+            next: () => null,
+          }),
+        );
+        const envelope = {
+          tool: EXCHANGE_PLAN_TOOL,
+          operation: exchangePlanContract.operationId,
+          ...outcome,
+        };
+        return toolResult(envelope, operationText(envelope));
+      },
+    ),
+    defineTool(
+      PLAN_PROPOSE_TOOL,
+      {
+        description: PLAN_PROPOSE_DESCRIPTION,
+        inputSchema: PlanProposeInputSchema,
+        outputSchema: PlanProposeEnvelopeSchema,
+        annotations: {
+          readOnlyHint: false,
+          destructiveHint: true,
+          idempotentHint: true,
+          openWorldHint: true,
+        },
+        _meta: { ui: APP_CARD_TOOL_UI },
+      },
+      async (input, context) => {
+        const identity = { tool: PLAN_PROPOSE_TOOL, operation: actionProposeContract.operationId };
+        const { idempotencyKey } = ProposeKeySchema.parse(input);
+        const returned = returnedCard(context, idempotencyKey);
+        if (returned.kind === 'card') {
+          const envelope = { ...identity, ...(await answeredCard(returned.state, context)) };
+          return toolResult(envelope, operationText(envelope));
+        }
+        const hostRead = cardHost(server, context);
+        const shown = hostRead.kind === 'host' ? hostRead.host : null;
+        const asked: { card: CardShown | null } = { card: null };
+        const outcome = await withRuntime(config, context.mcpReq.signal, async (client) => {
+          const proposed = await runOperation({
+            tool: PLAN_PROPOSE_TOOL,
+            client,
+            described,
+            contract: actionProposeContract,
+            invocation: durableInvocation(KEYED_CALLS[PLAN_PROPOSE_TOOL], input),
+            next: proposalNext,
+          });
+          if (shown === null || proposed.outcome !== 'succeeded') return proposed;
+          const relay = await cardSessionAfterProposal(client);
+          if (relay === null) return proposed;
+          const card = await readCard({
+            relay,
+            proposal: proposed.result,
+            idempotencyKey,
+            host: shown.host,
+          });
+          if (card.kind === 'ask') asked.card = card.card;
+          return proposed;
+        });
+        if (asked.card !== null && shown?.surface === 'form') {
+          return inputRequired({
+            inputRequests: { [CARD_INPUT_KEY]: cardRequest(asked.card) },
+            requestState: await cardStates.mint(asked.card.state),
+          });
+        }
+        if (asked.card !== null && outcome.outcome === 'succeeded') {
+          const envelope = {
+            ...identity,
+            ...outcome,
+            next: proposalNext(outcome.result, true),
+          };
+          return {
+            ...toolResult(envelope, operationText(envelope)),
+            _meta: appCardMeta(asked.card, await cardStates.mint(asked.card.state)),
+          };
+        }
+        const envelope = { ...identity, ...outcome };
+        return toolResult(envelope, operationText(envelope));
+      },
+    ),
+    defineTool(
+      CONTROL_REQUEST_TOOL,
+      {
+        description: CONTROL_REQUEST_DESCRIPTION,
+        inputSchema: ControlRequestInputSchema,
+        outputSchema: ControlRequestEnvelopeSchema,
+        annotations: {
+          readOnlyHint: false,
+          destructiveHint: false,
+          idempotentHint: true,
+          openWorldHint: false,
+        },
+      },
+      async (input, context) => {
+        const outcome = await withRuntime(config, context.mcpReq.signal, (client) =>
+          runOperation({
+            tool: CONTROL_REQUEST_TOOL,
+            client,
+            described,
+            contract: controlChangeCreateContract,
+            invocation: durableInvocation(KEYED_CALLS[CONTROL_REQUEST_TOOL], input),
+            next: controlRequestNext,
+          }),
+        );
+        const envelope = {
+          tool: CONTROL_REQUEST_TOOL,
+          operation: controlChangeCreateContract.operationId,
+          ...outcome,
+        };
+        return toolResult(envelope, operationText(envelope));
+      },
+    ),
+    defineTool(
+      CONNECTION_REQUEST_TOOL,
+      {
+        description: CONNECTION_REQUEST_DESCRIPTION,
+        inputSchema: ConnectionRequestInputSchema,
+        outputSchema: ConnectionRequestEnvelopeSchema,
+        annotations: {
+          readOnlyHint: false,
+          destructiveHint: false,
+          idempotentHint: true,
+          openWorldHint: false,
+        },
+      },
+      async (input, context) => {
+        const outcome = await withRuntime(config, context.mcpReq.signal, (client) =>
+          runOperation({
+            tool: CONNECTION_REQUEST_TOOL,
+            client,
+            described,
+            contract: enrollmentRequestCreateContract,
+            invocation: durableInvocation(KEYED_CALLS[CONNECTION_REQUEST_TOOL], input),
+            next: connectionRequestNext,
+          }),
+        );
+        const envelope = {
+          tool: CONNECTION_REQUEST_TOOL,
+          operation: enrollmentRequestCreateContract.operationId,
+          ...outcome,
+        };
+        return toolResult(envelope, operationText(envelope));
+      },
+    ),
+    defineTool(
+      ACTION_CANCEL_TOOL,
+      {
+        description: ACTION_CANCEL_DESCRIPTION,
+        inputSchema: ActionCancelInputSchema,
+        outputSchema: ActionCancelEnvelopeSchema,
+        annotations: {
+          readOnlyHint: false,
+          destructiveHint: true,
+          idempotentHint: true,
+          openWorldHint: false,
+        },
+      },
+      async (input, context) => {
+        const outcome = await withRuntime(config, context.mcpReq.signal, (client) =>
+          runOperation({
+            tool: ACTION_CANCEL_TOOL,
+            client,
+            described,
+            contract: actionCancelContract,
+            invocation: durableInvocation(KEYED_CALLS[ACTION_CANCEL_TOOL], input),
+            next: () => null,
+          }),
+        );
+        const envelope = {
+          tool: ACTION_CANCEL_TOOL,
+          operation: actionCancelContract.operationId,
+          ...outcome,
+        };
+        return toolResult(envelope, operationText(envelope));
+      },
+    ),
+    defineTool(
+      EMERGENCY_STOP_TOOL,
+      {
+        description: EMERGENCY_STOP_DESCRIPTION,
+        inputSchema: EmergencyStopInputSchema,
+        outputSchema: EmergencyStopEnvelopeSchema,
+        annotations: {
+          readOnlyHint: false,
+          destructiveHint: true,
+          idempotentHint: true,
+          openWorldHint: false,
+        },
+      },
+      async (input, context) => {
+        const outcome = await withRuntime(config, context.mcpReq.signal, (client) =>
+          runOperation({
+            tool: EMERGENCY_STOP_TOOL,
+            client,
+            described,
+            contract: emergencyStopContract,
+            invocation: durableInvocation(KEYED_CALLS[EMERGENCY_STOP_TOOL], input),
+            next: emergencyStopNext,
+          }),
+        );
+        const envelope = {
+          tool: EMERGENCY_STOP_TOOL,
+          operation: emergencyStopContract.operationId,
+          ...outcome,
+        };
+        return toolResult(envelope, operationText(envelope));
+      },
+    ),
+    defineTool(
+      OWNER_OFFER_ACCEPT_TOOL,
+      {
+        description: OWNER_OFFER_ACCEPT_DESCRIPTION,
+        inputSchema: ownerAssociationOfferAcceptContract.input,
+        outputSchema: OwnerOfferAcceptEnvelopeSchema,
+        annotations: {
+          readOnlyHint: false,
+          destructiveHint: false,
+          idempotentHint: true,
+          openWorldHint: false,
+        },
+      },
+      async (input, context) => {
+        const outcome = await withRuntime(config, context.mcpReq.signal, (client) =>
+          runOperation({
+            tool: OWNER_OFFER_ACCEPT_TOOL,
+            client,
+            described,
+            contract: ownerAssociationOfferAcceptContract,
+            invocation: () => ({ kind: 'repeatable', input }),
+            next: () => null,
+          }),
+        );
+        const envelope = {
+          tool: OWNER_OFFER_ACCEPT_TOOL,
+          operation: ownerAssociationOfferAcceptContract.operationId,
+          ...outcome,
+        };
+        return toolResult(envelope, operationText(envelope));
+      },
+    ),
+    defineTool(
+      APP_CARD_ANSWER_TOOL,
+      {
+        description: APP_CARD_ANSWER_DESCRIPTION,
+        inputSchema: AppCardAnswerSchema,
+        outputSchema: AppCardAnswerEnvelopeSchema,
+        annotations: {
+          readOnlyHint: false,
+          destructiveHint: true,
+          idempotentHint: true,
+          openWorldHint: true,
+        },
+        _meta: { ui: { ...APP_CARD_TOOL_UI, visibility: ['app'] } },
+      },
+      async (input, context) => {
+        const envelope = await answeredAppCard(input, context);
+        return toolResult(envelope, envelope);
+      },
+    ),
+  ];
+  return {
+    tools,
+    definition: (name) => {
+      const found = tools.find((tool) => tool.description.name === name);
+      if (found === undefined) throw new Error(`Stendar's MCP server defines no tool ${name}.`);
+      return found;
     },
-    async (input, context) => {
-      const envelope = await answeredAppCard(input, context);
-      return toolResult(envelope, envelope);
-    },
-  );
+    verifyRequestState: (state, context) => cardStates.verify(state, context),
+  };
+}
+
+export function createMCPServer(config: MCPServerConfig): McpServer {
+  const { maxToolInputElements } = config;
+  const server: McpServer = new McpServer(serverIdentity(config), {
+    ...serverOptions,
+    ...(maxToolInputElements === undefined ? {} : { maxToolInputElements }),
+    instructions: SERVER_INSTRUCTIONS,
+    requestState: { verify: (state, context) => toolSet.verifyRequestState(state, context) },
+  });
+  const toolSet = createToolSet(server, config);
+  registerTools(server, toolSet.tools, (name) => Promise.resolve(toolSet.definition(name)));
+  registerApprovalCard(server, () => APP_CARD_HTML);
   return server;
 }
+
+export const toolListing = (): ToolListing => {
+  const server = new McpServer(serverIdentity({}), serverOptions);
+  const { tools } = createToolSet(server, {
+    credentialName: undefined,
+    platform: process.platform,
+    env: {},
+  });
+  return {
+    instructions: SERVER_INSTRUCTIONS,
+    tools: tools.map(({ description, inputSchema, outputSchema }) => ({
+      ...description,
+      inputSchema: inputSchema(),
+      outputSchema: outputSchema(),
+    })),
+  };
+};
