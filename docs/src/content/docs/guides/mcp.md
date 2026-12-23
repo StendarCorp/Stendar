@@ -385,6 +385,8 @@ Each of these steps tells you to run it yourself in a terminal and never to give
 
 An expired or revoked credential returns `AUTHENTICATION_REJECTED` with `stendar mcp setup <client>` as its next step.
 
+If the stdio server cannot load the code that runs its tools, every call returns `isError: true` and plain text, with no code. The text says that the call sent nothing to Stendar and to restart your AI app. For `stendar_emergency_stop` it also names `stendar emergency stop --scope global`, who can run it, and what that stop does not reach. The server writes the cause to stderr.
+
 ## Reach Stendar from an agent that runs elsewhere
 
 An agent that runs on a hosted platform connects to `stendar-mcp-http`, which `stendar install` also links. It serves the same tools over MCP Streamable HTTP and listens on `127.0.0.1:7341` by default. You provide the tunnel that determines who on the network can reach the port. The [remote agents guide](/guides/remote-agents/) covers Cloudflare Tunnel and Tailscale Serve, what a stolen token can do, and how to turn off the endpoint.
