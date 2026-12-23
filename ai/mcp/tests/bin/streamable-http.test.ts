@@ -16,6 +16,7 @@ const builtHttpEntry = fileURLToPath(new URL('../../dist/bin/streamable-http.js'
 const errorsWithoutText = fileURLToPath(
   new URL('../fixtures/errors-without-text.ts', import.meta.url),
 );
+const fillingStderr = fileURLToPath(new URL('../fixtures/stderr-that-fills.ts', import.meta.url));
 const roots: string[] = [];
 
 afterEach(() => {
@@ -238,6 +239,21 @@ describe('stendar-mcp-http binary', () => {
       expect(stderr.split('Refused an MCP HTTP request: unauthorized')).toHaveLength(2);
       expect(stderr).not.toContain(wrongToken);
       expect(stderr).not.toContain('secret-body');
+    } finally {
+      server.kill();
+    }
+  });
+
+  it('answers a refused request while stderr takes no more lines', async () => {
+    const server = await listening(
+      ['--listen', '127.0.0.1:0'],
+      { ...emptyInstallation(), STDERR_TAKES_LINES: '1' },
+      ['--import', fillingStderr],
+    );
+    try {
+      const refused = await fetch(server.url, { method: 'POST', body: '{}' });
+
+      expect(refused.status).toBe(401);
     } finally {
       server.kill();
     }

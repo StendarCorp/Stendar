@@ -10,6 +10,7 @@ import { isolatedChildEnvironment } from '../../../../tests/isolated-home.js';
 
 const builtStdioEntry = fileURLToPath(new URL('../../dist/bin/stdio.js', import.meta.url));
 const brokenLoad = fileURLToPath(new URL('../fixtures/tools-that-cannot-load.ts', import.meta.url));
+const fillingStderr = fileURLToPath(new URL('../fixtures/stderr-that-fills.ts', import.meta.url));
 
 const CREDENTIAL = 'kestrel-desk';
 const SECRET = `${STENDAR_SECRET_PREFIXES.mcp}${'A1b2'.repeat(12)}`;
@@ -45,11 +46,12 @@ const line = (message: object) => `${JSON.stringify({ jsonrpc: '2.0', ...message
 interface Trouble {
   readonly environment?: NodeJS.ProcessEnv;
   readonly closedStderr?: boolean;
+  readonly stderrTakesLines?: number;
 }
 
 const answersInTurn = (
   requests: readonly Request[],
-  { environment = {}, closedStderr = false }: Trouble = {},
+  { environment = {}, closedStderr = false, stderrTakesLines }: Trouble = {},
 ) =>
   new Promise<{
     answers: readonly Answer[];
@@ -61,13 +63,21 @@ const answersInTurn = (
     const home = mkdtempSync(join(tmpdir(), 'stendar-mcp-not-loaded-'));
     const child = spawn(
       process.execPath,
-      ['--import', brokenLoad, builtStdioEntry, '--credential', CREDENTIAL],
+      [
+        ...(stderrTakesLines === undefined ? [] : ['--import', fillingStderr]),
+        '--import',
+        brokenLoad,
+        builtStdioEntry,
+        '--credential',
+        CREDENTIAL,
+      ],
       {
         env: {
           ...isolatedChildEnvironment(),
           PATH: process.env.PATH,
           HOME: home,
           TOOL_LOAD_FAILURE: `Cannot read ${home}/stendar/server.js with ${SECRET}`,
+          STDERR_TAKES_LINES: String(stderrTakesLines),
           ...environment,
         },
         stdio: ['pipe', 'pipe', 'pipe'],
@@ -146,6 +156,8 @@ describe('the built stdio server when the code that runs its tools cannot load',
     ['the logger throws', { environment: { LOGGER_THROWS: 'yes' } }],
     ['the cause has no text', { environment: { TOOL_LOAD_THROWS: 'no-text' } }],
     ['stderr is closed', { closedStderr: true }],
+    ['stderr takes no line', { stderrTakesLines: 0 }],
+    ['stderr takes the start line and no other', { stderrTakesLines: 1 }],
   ])('and %s', (_label, trouble) => {
     it.each([
       ['listing first', [list, stop, call('stendar_capabilities'), stop, readCard]],
@@ -168,6 +180,23 @@ describe('the built stdio server when the code that runs its tools cannot load',
       60_000,
     );
   });
+
+  it.each([
+    ['a call', stop, { result: refusal(STOP_ANYWAY) }],
+    ['a read of the approval card', readCard, { error: { message: SENT_NOTHING } }],
+  ])(
+    'answers %s before it writes the log line, so a stderr that blocks for ever cannot hold the answer',
+    async (_label, request, answer) => {
+      const { answers, status } = await answersInTurn([request], {
+        stderrTakesLines: 1,
+        environment: { STDERR_THEN_BLOCKS: 'yes' },
+      });
+
+      expect(answers).toEqual([{ id: 1, ...answer }]);
+      expect(status).toBe(1);
+    },
+    60_000,
+  );
 
   it('answers a read of the approval card with the same sentence', async () => {
     const { answers } = await answersInTurn([readCard]);

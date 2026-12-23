@@ -892,6 +892,10 @@
                 "reason": "writes a program that logs and then exits at once, to show the MCP logger's records reach stderr before an abrupt exit"
               },
               {
+                "path": "ai/mcp/tests/fixtures/stderr-that-fills.ts",
+                "reason": "stands in for a server that waits for a full stderr, which never reaches its next answer"
+              },
+              {
                 "path": "interfaces/cli/tests/consent-pty-harness.ts",
                 "reason": "stops setup at once when it reaches the step after a consent, so the test sees the state at that step and nothing after it"
               },

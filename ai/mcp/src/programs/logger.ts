@@ -2,7 +2,7 @@ import { realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 
 import { ConsoleLogger, type Logger, type PathPlaceholder } from '@stendar/core/logger';
-import { writeDiagnosticLine } from '@stendar/core/logger-node';
+import { queuedStderr } from '@stendar/core/logger-node';
 
 const spellingsOfHome = (): readonly string[] => {
   const spellings = [];
@@ -20,12 +20,16 @@ const homePlaceholders: readonly PathPlaceholder[] = spellingsOfHome().map((pref
   placeholder: '<home>',
 }));
 
+const writeLine = queuedStderr((lines) => {
+  logger.warn('Log lines were dropped while stderr was full', { lines });
+});
+
 export const logger: Logger = new ConsoleLogger(
   { service: 'stendar-mcp' },
   {
     pathPlaceholders: homePlaceholders,
     write: (_level, payload) => {
-      writeDiagnosticLine(payload);
+      writeLine(payload);
     },
   },
 );

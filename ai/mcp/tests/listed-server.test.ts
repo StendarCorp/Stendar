@@ -1,6 +1,6 @@
 import { Client, InMemoryTransport, type ClientOptions } from '@modelcontextprotocol/client';
 import type { McpServer } from '@modelcontextprotocol/server';
-import { describe, expect, it } from 'vitest';
+import { assert, describe, expect, it } from 'vitest';
 import { z } from 'zod';
 
 import { createListedServer } from '../src/listed-server.js';
@@ -114,6 +114,67 @@ describe('the server that answers from the built tool list', () => {
       expect(listed).toEqual(loaded);
     },
   );
+
+  describe('checks what a tool answers against the schema it lists', () => {
+    const answerOf = async (change: (answer: Record<string, unknown>) => unknown) => {
+      const loaded = await loadTools();
+      assert(loaded.kind === 'loaded');
+      const real = await withClient(servers.loaded, FIRST_ENVELOPED_REVISION, (client) =>
+        client.callTool({ name: 'stendar_capabilities', arguments: {} }),
+      );
+      const structuredContent = change(
+        z.record(z.string(), z.unknown()).parse(real.structuredContent),
+      );
+      const answering: ToolLoader = () =>
+        Promise.resolve({
+          kind: 'loaded',
+          code: {
+            ...loaded.code,
+            createToolSet: (server, serverConfig) => {
+              const tools = loaded.code.createToolSet(server, serverConfig);
+              return {
+                ...tools,
+                definition: (name) => ({
+                  ...tools.definition(name),
+                  accept: () =>
+                    Promise.resolve({
+                      value: () => Promise.resolve({ content: [], structuredContent }),
+                    }),
+                }),
+              };
+            },
+          },
+        });
+      const answer = await withClient(listedWith(answering), FIRST_ENVELOPED_REVISION, (client) =>
+        client.request(
+          { method: 'tools/call', params: { name: 'stendar_capabilities', arguments: {} } },
+          z.looseObject({}),
+        ),
+      );
+      return { answer, structuredContent };
+    };
+
+    it('passes on an answer that fits', async () => {
+      const { answer, structuredContent } = await answerOf((fits) => fits);
+
+      expect(answer).toMatchObject({ structuredContent });
+      expect(answer.isError).toBeUndefined();
+    });
+
+    it.each<[string, (answer: Record<string, unknown>) => unknown]>([
+      ['a value outside the schema', (answer) => ({ ...answer, outcome: 'finished' })],
+      ['a missing field', ({ outcome: _outcome, ...rest }) => rest],
+      ['an answer without the listed output', () => undefined],
+    ])('refuses %s, and passes none of it on', async (_label, change) => {
+      const { answer } = await answerOf(change);
+
+      expect(answer).toMatchObject({
+        isError: true,
+        content: [{ type: 'text', text: matching.stringMatching(/^Output validation error: /u) }],
+      });
+      expect(answer.structuredContent).toBeUndefined();
+    });
+  });
 
   it('serves the same approval card page as the fully loaded server', async () => {
     const { listed, loaded } = await onBoth(FIRST_ENVELOPED_REVISION, (client) =>
