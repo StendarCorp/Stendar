@@ -387,10 +387,13 @@ const makeResource = (
       Effect.flatMap(acquire, (context) =>
         Effect.matchCauseEffect(
           restore(
-            Effect.catchDefect(operation(context), (defect) => {
-              const failure = transactionFailureFromDefect(defect);
-              return failure === undefined ? Effect.die(defect) : Effect.fail(failure);
-            }),
+            Effect.catchDefect(
+              Effect.suspend(() => operation(context)),
+              (defect) => {
+                const failure = transactionFailureFromDefect(defect);
+                return failure === undefined ? Effect.die(defect) : Effect.fail(failure);
+              },
+            ),
           ),
           {
             onFailure: (operationFailure) =>

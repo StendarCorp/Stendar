@@ -5,7 +5,7 @@ import { spawn, type ChildProcessByStdio } from 'node:child_process';
 import type { Readable } from 'node:stream';
 import { createHash } from 'node:crypto';
 import Database from 'better-sqlite3';
-import { Cause, Deferred, Effect, Fiber } from 'effect';
+import { Cause, Deferred, Effect, Exit, Fiber } from 'effect';
 import { afterEach, assert, describe, expect, it, onTestFinished } from 'vitest';
 import { describeInterruptedStops } from '../../../../control/tests/support/interrupted-stop-contract.js';
 import { requireLane } from '../../../../tests/applicability.js';
@@ -360,6 +360,38 @@ describe('SQLite product database resource', () => {
     );
 
     expect(labels).toBe('after');
+  });
+
+  it('rolls back an operation that throws before it gives back an Effect, so the next write can begin', async () => {
+    const outcome = await withResource(createDatabasePath(), (resource) =>
+      Effect.gen(function* () {
+        const failed = yield* Effect.exit(
+          resource.write((context) => {
+            resource
+              .writeTransaction(context)
+              .execute('CREATE TABLE half_done (label TEXT NOT NULL)');
+            throw new Error('thrown while the operation is built');
+          }),
+        );
+        yield* resource.write((context) =>
+          Effect.sync(() => {
+            resource
+              .writeTransaction(context)
+              .execute('CREATE TABLE fixture_values (label TEXT NOT NULL)');
+          }),
+        );
+        const tables = yield* resource.read((context) =>
+          Effect.sync(() =>
+            resource
+              .readTransaction(context)
+              .queryValue("SELECT group_concat(name) FROM sqlite_schema WHERE type = 'table'"),
+          ),
+        );
+        return { failed: Exit.isFailure(failed), tables };
+      }),
+    );
+
+    expect(outcome).toEqual({ failed: true, tables: 'fixture_values' });
   });
 
   it('ends a read whose owner Effect is interrupted, so the next write can begin', async () => {
