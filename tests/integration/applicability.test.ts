@@ -23,7 +23,10 @@ function ciLaneFixtureEnv(lane: string): NodeJS.ProcessEnv {
 function runLaneFixture(input: { readonly lane: string; readonly condition: boolean }) {
   const source = `import { it, expect } from 'vitest';\nimport { requireLane } from '../applicability.js';\nit('observes the declared lane', (context) => { requireLane(context, { lane: 'macos-latest', condition: ${String(input.condition)}, reason: 'fixture condition is unmet' }); expect(JSON.parse('1')).toBe(1); });\n`;
   return withWorkspaceFixture(
-    { parent: 'tests', files: { 'contract.test.ts': source } },
+    {
+      parent: 'tests',
+      files: { 'contract.test.ts': source, 'vitest.config.ts': 'export default {};\n' },
+    },
     (directory) => {
       const result = spawnSync(
         'corepack',
