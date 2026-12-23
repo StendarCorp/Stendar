@@ -62,7 +62,9 @@ export interface DiagnosticQueue {
 
 const NEW_LINE = 0x0a;
 
-const MOST_QUEUED_BYTES = 1024 * 1024;
+const MOST_HELD_BYTES = 1024 * 1024;
+
+const MOST_WRITTEN_BYTES = 4096;
 
 export interface DiagnosticSchedule {
   readonly afterThisTurn: (run: () => void) => void;
@@ -87,65 +89,70 @@ export const diagnosticQueue = ({
   readonly reportDropped: (lines: number) => void;
   readonly schedule?: DiagnosticSchedule;
 }): DiagnosticQueue => {
-  const nothing = Buffer.alloc(0);
-  let queued: Buffer = nothing;
-  let scheduled = false;
+  const held: Buffer[] = [];
+  let heldBytes = 0;
+  let offset = 0;
   let insideLine = false;
   let dropped = 0;
-  let reporting = false;
+  let scheduled = false;
   const reportAnyDropped = (): void => {
-    if (dropped === 0) return;
+    if (dropped === 0 || held.length > 0) return;
     const lines = dropped;
     dropped = 0;
-    reporting = true;
-    try {
-      reportDropped(lines);
-    } finally {
-      reporting = false;
-    }
+    reportDropped(lines);
   };
-  const writeUntilFull = (): void => {
-    while (queued.length > 0) {
-      const tried = attempt(writer, queued, 0);
-      if (tried === 'full') return;
-      if (tried === 'failed') {
-        queued = nothing;
-        return;
+  const hold = (payload: string): void => {
+    const start = held.length === 0 && insideLine ? '\n' : '';
+    const framed = `${start}${payload}\n`;
+    const bytes = Buffer.byteLength(framed);
+    if (dropped > 0 || heldBytes + bytes > MOST_HELD_BYTES) {
+      dropped += 1;
+      return;
+    }
+    held.push(Buffer.from(framed));
+    heldBytes += bytes;
+  };
+  const writeOnce = (): 'idle' | 'more' | 'full' => {
+    reportAnyDropped();
+    const [line] = held;
+    if (line === undefined) return 'idle';
+    const tried = attempt(writer, line.subarray(offset, offset + MOST_WRITTEN_BYTES), 0);
+    if (tried === 'full') return 'full';
+    if (tried === 'failed') {
+      held.length = 0;
+      heldBytes = 0;
+      offset = 0;
+    } else {
+      offset += tried;
+      insideLine = line[offset - 1] !== NEW_LINE;
+      if (offset === line.length) {
+        held.shift();
+        heldBytes -= line.length;
+        offset = 0;
       }
-      insideLine = queued[tried - 1] !== NEW_LINE;
-      queued = queued.subarray(tried);
-      if (queued.length === 0) reportAnyDropped();
     }
+    return held.length > 0 || dropped > 0 ? 'more' : 'idle';
   };
-  const writeWithoutWaiting = (): void => {
-    scheduled = false;
-    writeUntilFull();
-    if (queued.length === 0) return;
-    scheduled = true;
-    schedule.onceThereMayBeRoom(writeWithoutWaiting);
+  const takeTurn = (): void => {
+    const next = writeOnce();
+    scheduled = next !== 'idle';
+    if (next === 'more') schedule.afterThisTurn(takeTurn);
+    if (next === 'full') schedule.onceThereMayBeRoom(takeTurn);
   };
   return {
     write: (payload) => {
-      const bytes = Buffer.byteLength(payload) + 1;
-      if (!reporting) {
-        if (queued.length > 0 && queued.length + bytes > MOST_QUEUED_BYTES) {
-          dropped += 1;
-          return;
-        }
-        reportAnyDropped();
-      }
-      const start = queued.length === 0 && insideLine ? '\n' : '';
-      queued = Buffer.concat([queued, Buffer.from(`${start}${payload}\n`)]);
-      if (scheduled || reporting) return;
+      reportAnyDropped();
+      hold(payload);
+      if (scheduled) return;
       scheduled = true;
-      schedule.afterThisTurn(writeWithoutWaiting);
+      schedule.afterThisTurn(takeTurn);
     },
     writeRest: () => {
       const deadline = writer.now() + LONGEST_WAIT_MILLISECONDS;
-      writeUntilFull();
-      while (queued.length > 0 && writer.now() < deadline) {
-        writer.wait();
-        writeUntilFull();
+      while (writer.now() < deadline) {
+        const next = writeOnce();
+        if (next === 'idle') return;
+        if (next === 'full') writer.wait();
       }
     },
   };

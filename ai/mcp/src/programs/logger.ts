@@ -21,7 +21,7 @@ const homePlaceholders: readonly PathPlaceholder[] = spellingsOfHome().map((pref
 }));
 
 const writeLine = queuedStderr((lines) => {
-  logger.warn('Log lines were dropped while stderr was full', { lines });
+  logger.warn('Log lines were dropped because they did not fit in the log queue', { lines });
 });
 
 export const logger: Logger = new ConsoleLogger(
