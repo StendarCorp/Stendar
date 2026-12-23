@@ -768,7 +768,7 @@ describe('protected review policy judge', { timeout: 120_000 }, () => {
     expect(asked(fixture.queue({ ahead: true }))).toEqual(alone);
   });
 
-  it.each<[string, (fixture: Fixture) => void, string]>([
+  it.each<[string, (fixture: Fixture, queueBase: string) => void, string]>([
     [
       'a hold is recorded',
       (fixture) => {
@@ -791,6 +791,16 @@ describe('protected review policy judge', { timeout: 120_000 }, () => {
       'The queue was rebuilt',
     ],
     [
+      'another change lands on its queue base',
+      (fixture, queueBase) => {
+        fixture.git('switch', '--detach', queueBase);
+        const other = fixture.commit('notes/unrelated.md', 'unrelated');
+        fixture.git('switch', '--detach', fixture.base);
+        fixture.later('commits/main', { sha: other });
+      },
+      'The queue was rebuilt',
+    ],
+    [
       'it turns out to be merged already',
       (fixture) => {
         fixture.pullRequestAt(fixture.head, { merged: true });
@@ -810,7 +820,7 @@ describe('protected review policy judge', { timeout: 120_000 }, () => {
     const fixture = reviewPolicyFixture();
     const group = fixture.queue({ ahead: true });
     fixture.decide('primary-ready', fixture.head, 3, group.tree);
-    change(fixture);
+    change(fixture, group.next);
     expect(refused(fixture.candidate(group))).toContain(why);
   });
 
@@ -849,7 +859,7 @@ describe('protected review policy judge', { timeout: 120_000 }, () => {
     for (const copies of [[], [...saved, ...saved]]) {
       fixture.api(artifacts, { total_count: copies.length, artifacts: copies });
       expect(refused(fixture.candidate(group, waited))).toContain(
-        `Merge group CI has not saved a plan for candidate ${group.candidate}; the candidate stays unconfirmed. Expected one stendar-review-plan artifact for run 5`,
+        `Merge group CI has not saved one readable plan for candidate ${group.candidate}; the candidate stays unconfirmed. Expected one stendar-review-plan artifact for run 5`,
       );
     }
   });

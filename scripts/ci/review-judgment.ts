@@ -235,7 +235,7 @@ function queuedOn(cwd: string, { main }: OpenComparison, { base, head }: Candida
   if (contains(main, head)) return base;
   throw new JudgmentStop(
     'changed',
-    `Main is at ${main}, which queue base ${base} does not build on. The queue was rebuilt or has moved on, so this queue commit can no longer land`,
+    `Main is at ${main}, which queue base ${base} does not build on. The queue was rebuilt or has moved on, so this queue commit can no longer be judged`,
   );
 }
 

@@ -31,7 +31,7 @@ async function plannedCandidate(repo: string): Promise<QueuedCandidate> {
   const candidate = queueCandidate(ref, base, head);
   const plan = await waitFor(() => savedPlan(repo, head), {
     until,
-    missing: `Merge group CI has not saved a plan for candidate ${head}; the candidate stays unconfirmed`,
+    missing: `Merge group CI has not saved one readable plan for candidate ${head}; the candidate stays unconfirmed`,
   });
   return { ...candidate, plan };
 }
