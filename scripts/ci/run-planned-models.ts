@@ -3,9 +3,8 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { Schema } from 'effect';
-import { MONEY_SPECIFICATION, relevantSpecifications } from '../../formal/check.ts';
+import { savedJar, MONEY_SPECIFICATION, relevantSpecifications } from '../../formal/check.ts';
 import { decodeModelRegistry, MODELS } from '../../formal/drift.ts';
-import { pinnedTools } from '../security/pinned-tools.ts';
 import { reviewGit, reviewGitText } from './review-git.ts';
 
 const plan = Schema.decodeUnknownSync(
@@ -126,9 +125,7 @@ if (models.length === 0) {
     const configs = models.flatMap(({ configurations }) => configurations);
     for (const { model } of models) copyBlob(head, model);
     for (const config of configs) copyBlob(head, 'formal/configs/' + config + '.cfg');
-    const { locate, ready } = pinnedTools.tla2tools;
-    if (process.env.STENDAR_TLA2TOOLS_JAR === undefined) ready();
-    const jar = process.env.STENDAR_TLA2TOOLS_JAR ?? locate().path;
+    const jar = process.env.STENDAR_TLA2TOOLS_JAR ?? savedJar();
     const runDriver = (file: string, ...args: string[]) =>
       execFileSync(process.execPath, [join(scratch, file), ...args], {
         env: {

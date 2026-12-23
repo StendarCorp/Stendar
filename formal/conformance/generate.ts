@@ -4,7 +4,7 @@ import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { cachedJar, MONEY_SPECIFICATION, modelRelevant, runTlc } from '../check.ts';
+import { copyCheckedJar, MONEY_SPECIFICATION, modelRelevant, runTlc } from '../check.ts';
 
 const directory = dirname(fileURLToPath(import.meta.url));
 const output = join(directory, 'traces.json');
@@ -306,13 +306,13 @@ const simulate = async (
 };
 
 const eachSimulatedTrace = async (
-  jar: string,
   config: string,
   walks: string,
   visit: (states: TraceState[]) => void,
 ): Promise<void> => {
   const scratch = await mkdtemp(join(tmpdir(), 'stendar-traces-'));
   try {
+    const jar = copyCheckedJar(scratch);
     await simulate(jar, join(scratch, 'meta'), join(scratch, 'tr'), config, walks);
     const files = (await readdir(scratch)).filter((name) => name.startsWith('tr_')).sort();
     for (const name of files) visit(parseTrace(await readFile(join(scratch, name), 'utf8')));
@@ -321,10 +321,10 @@ const eachSimulatedTrace = async (
   }
 };
 
-export const generate = async (jar: string): Promise<Walk[]> => {
+export const generate = async (): Promise<Walk[]> => {
   const seen = new Set<string>();
   const walks: Walk[] = [];
-  await eachSimulatedTrace(jar, join(directory, 'replay.cfg'), WALKS, (states) => {
+  await eachSimulatedTrace(join(directory, 'replay.cfg'), WALKS, (states) => {
     if (!replayable(states)) return;
     const walk = simplify(states);
     const key = JSON.stringify(walk);
@@ -335,9 +335,9 @@ export const generate = async (jar: string): Promise<Walk[]> => {
   return chooseCovering(walks);
 };
 
-export const generateInterrupted = async (jar: string): Promise<InterruptedEntry[]> => {
+export const generateInterrupted = async (): Promise<InterruptedEntry[]> => {
   const best: { shortest?: { readonly walk: InterruptedEntry[]; readonly key: string } } = {};
-  await eachSimulatedTrace(jar, join(directory, 'interrupted.cfg'), INTERRUPTED_WALKS, (states) => {
+  await eachSimulatedTrace(join(directory, 'interrupted.cfg'), INTERRUPTED_WALKS, (states) => {
     const prefix = interruptedPrefix(states);
     if (prefix === null) return;
     const walk = prefix.slice(1).map((state) => ({
@@ -378,10 +378,9 @@ const main = async (): Promise<void> => {
       return;
     }
   }
-  const jar = await cachedJar();
   const generated = [
-    { path: output, value: { seed: SEED, walks: await generate(jar) } },
-    { path: interruptedOutput, value: { seed: SEED, walk: await generateInterrupted(jar) } },
+    { path: output, value: { seed: SEED, walks: await generate() } },
+    { path: interruptedOutput, value: { seed: SEED, walk: await generateInterrupted() } },
   ];
   if (process.argv.includes('--check')) {
     for (const { path, value } of generated) {

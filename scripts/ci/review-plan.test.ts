@@ -480,7 +480,6 @@ describe('review plan', { timeout: 30_000 }, () => {
       'tests/gitleaks-fixture.ts',
       'tests/isolated-home.ts',
       'tests/matchers.ts',
-      'tests/pinned-tool.ts',
       'tests/rule-owners.ts',
       'tests/run-on-test-clock.ts',
       'tests/test-clock-option.ts',

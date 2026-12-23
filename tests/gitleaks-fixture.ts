@@ -37,13 +37,11 @@ export async function gitleaksRelease({
   program,
   served,
   archiveSha256,
-  programSha256,
   answer = (response, _request, release) => response.end(release),
 }: {
   readonly program: Buffer;
   readonly served?: Buffer;
   readonly archiveSha256?: string;
-  readonly programSha256?: string;
   readonly answer?: (response: ServerResponse, request: number, release: Buffer) => void;
 }) {
   const directory = mkdtempSync(join(tmpdir(), 'stendar-gitleaks-release-'));
@@ -66,11 +64,7 @@ export async function gitleaksRelease({
   });
   const address = server.address();
   if (!address || typeof address === 'string') throw new Error('Missing HTTP fixture address');
-  const pinned = [
-    'gitleaks.tar.gz',
-    archiveSha256 ?? digestOf(archive),
-    programSha256 ?? digestOf(program),
-  ].join('\n');
+  const sha256 = archiveSha256 ?? digestOf(archive);
   const bin = join(directory, 'bin');
   mkdirSync(bin);
   const curl = execFileSync('bash', ['-c', 'command -v curl'], { encoding: 'utf8' }).trim();
@@ -79,8 +73,12 @@ export async function gitleaksRelease({
     `#!/usr/bin/env bash\nexec '${curl}' "\${@/#https:\\/\\/github.com\\/*/http://127.0.0.1:${address.port}/}"\n`,
     { mode: 0o755 },
   );
+  const pauses = join(directory, 'pauses');
+  writeFileSync(join(bin, 'sleep'), `#!/bin/sh\necho "$1" >> '${pauses}'\n`, { mode: 0o755 });
   return {
     archive,
+    sha256,
+    pauses: () => readFileSync(pauses, 'utf8').trim().split('\n').map(Number),
     path: `${bin}${delimiter}${process.env.PATH ?? ''}`,
     address: `localhost:${address.port}`,
     requests: () => requests,
@@ -91,7 +89,7 @@ export async function gitleaksRelease({
       }
       writeFileSync(
         join(security, 'gitleaks-artifact.ts'),
-        `console.log(process.argv[2] === '--version' ? 'fixture-version' : ${JSON.stringify(pinned)});\n`,
+        `console.log(process.argv[2] === '--version' ? 'fixture-version' : ${JSON.stringify(`gitleaks.tar.gz\n${sha256}`)});\n`,
       );
     },
   };
@@ -114,7 +112,7 @@ export const recordingProgram = Buffer.from(
   '#!/bin/sh\nprintf "%s\\n" "$*" >> "$GITLEAKS_TEST_INVOCATIONS"\nprintf "fixture-version\\n"\n',
 );
 
-export type GitleaksRelease = Omit<Parameters<typeof gitleaksRelease>[0], 'program'>;
+export type GitleaksRelease = Partial<Parameters<typeof gitleaksRelease>[0]>;
 
 export async function gitleaksCheckout(input: GitleaksRelease) {
   const directory = mkdtempSync(join(tmpdir(), 'stendar-gitleaks-download-'));
@@ -134,17 +132,21 @@ export async function gitleaksCheckout(input: GitleaksRelease) {
         ...isolatedChildEnvironment(),
         PATH: release.path,
         GITHUB_PATH: publishedPath,
+        RUNNER_TEMP: directory,
         GITLEAKS_TEST_INVOCATIONS: invocations,
       },
     });
   const tools = join(repository, '.git', 'tools');
+  const unpacked = join(directory, 'gitleaks');
   return {
     bash,
     release,
     repository,
+    unpacked,
+    archive: join(tools, 'gitleaks', 'gitleaks.tar.gz'),
     published: () => readFileSync(publishedPath, 'utf8'),
     invocations: () => (existsSync(invocations) ? readFileSync(invocations, 'utf8') : ''),
-    installed: () =>
+    saved: () =>
       existsSync(tools)
         ? readdirSync(tools, { recursive: true, withFileTypes: true })
             .filter((entry) => entry.isFile())

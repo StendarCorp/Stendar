@@ -12,8 +12,7 @@ GITLEAKS_OS_ARCH=""
 GITLEAKS_ARCHIVE=""
 GITLEAKS_SHA256=""
 GITLEAKS_URL=""
-GITLEAKS_PROGRAM_SHA256=""
-TOOL_DIR=""
+GITLEAKS_PROGRAM=""
 GITLEAKS_BIN=""
 
 normalize_gitleaks_os_arch() {
@@ -47,7 +46,7 @@ gitleaks_artifact_for() {
 }
 
 resolve_gitleaks_install_target() {
-  local uname_s uname_m archive sha256 program_sha256 binary_name
+  local uname_s uname_m archive sha256
   GITLEAKS_VERSION="$(node "${REPO_ROOT}/scripts/security/gitleaks-artifact.ts" --version)"
 
   uname_s="$(uname -s)"
@@ -67,37 +66,19 @@ resolve_gitleaks_install_target() {
 
   archive="$(printf '%s\n' "${artifact_meta}" | sed -n '1p')"
   sha256="$(printf '%s\n' "${artifact_meta}" | sed -n '2p')"
-  program_sha256="$(printf '%s\n' "${artifact_meta}" | sed -n '3p')"
-  if [ -z "${archive}" ] || [ -z "${sha256}" ] || [ -z "${program_sha256}" ]; then
+  if [ -z "${archive}" ] || [ -z "${sha256}" ]; then
     echo "gitleaks pre-commit: incomplete release artifact mapping for ${GITLEAKS_OS_ARCH}" >&2
     return 1
   fi
 
-  GITLEAKS_ARCHIVE="${archive}"
   GITLEAKS_SHA256="${sha256}"
   GITLEAKS_URL="https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/${archive}"
-  GITLEAKS_PROGRAM_SHA256="${program_sha256}"
-  TOOL_DIR="${GIT_COMMON_DIR}/tools/gitleaks/${GITLEAKS_VERSION}/${GITLEAKS_OS_ARCH}"
+  GITLEAKS_ARCHIVE="${GIT_COMMON_DIR}/tools/gitleaks/${archive}"
 
   case "${archive}" in
-    *.zip) binary_name="gitleaks.exe" ;;
-    *) binary_name="gitleaks" ;;
+    *.zip) GITLEAKS_PROGRAM="gitleaks.exe" ;;
+    *) GITLEAKS_PROGRAM="gitleaks" ;;
   esac
-  GITLEAKS_BIN="${TOOL_DIR}/${binary_name}"
-}
-
-verify_sha256() {
-  local expected="$1"
-  local file="$2"
-
-  if command -v sha256sum >/dev/null 2>&1; then
-    printf '%s  %s\n' "${expected}" "${file}" | sha256sum -c -
-  elif command -v shasum >/dev/null 2>&1; then
-    printf '%s  %s\n' "${expected}" "${file}" | shasum -a 256 -c -
-  else
-    echo "gitleaks pre-commit: sha256sum or shasum is required to verify gitleaks" >&2
-    return 1
-  fi
 }
 
 extract_gitleaks_archive() {
@@ -119,32 +100,26 @@ extract_gitleaks_archive() {
   esac
 }
 
-place_verified_gitleaks() (
-  staging="$(mktemp -d "${TOOL_DIR}/install.XXXXXX")" || exit 1
-  trap 'rm -rf "${staging}"' EXIT
-
-  binary_name="$(basename "${GITLEAKS_BIN}")"
-  archive_path="${staging}/${GITLEAKS_ARCHIVE}"
-
-  bash "${REPO_ROOT}/scripts/security/download.sh" "${GITLEAKS_URL}" "${archive_path}" || exit 1
-  verify_sha256 "${GITLEAKS_SHA256}" "${archive_path}" || exit 1
-  extract_gitleaks_archive "${archive_path}" "${staging}" "${binary_name}" || exit 1
-  verify_sha256 "${GITLEAKS_PROGRAM_SHA256}" "${staging}/${binary_name}" || exit 1
-  install -m 0755 "${staging}/${binary_name}" "${staging}/installed" || exit 1
-  mv "${staging}/installed" "${GITLEAKS_BIN}"
-)
-
-install_gitleaks() {
+save_gitleaks_archive() {
   resolve_gitleaks_install_target || return 1
-
-  if [ -x "${GITLEAKS_BIN}" ] && verify_sha256 "${GITLEAKS_PROGRAM_SHA256}" "${GITLEAKS_BIN}" >/dev/null 2>&1; then
-    return 0
-  fi
-
-  if ! mkdir -p "${TOOL_DIR}" || ! place_verified_gitleaks; then
-    echo "gitleaks pre-commit: gitleaks ${GITLEAKS_VERSION} could not be installed, so nothing was scanned" >&2
+  if ! bash "${REPO_ROOT}/scripts/security/pinned-file.sh" "${GITLEAKS_URL}" "${GITLEAKS_SHA256}" "${GITLEAKS_ARCHIVE}"; then
+    echo "gitleaks pre-commit: gitleaks ${GITLEAKS_VERSION} is not available, so nothing was scanned" >&2
     return 1
   fi
+}
+
+unpack_gitleaks() {
+  local directory="$1"
+  local archive
+
+  save_gitleaks_archive || return 1
+  archive="${directory}/$(basename "${GITLEAKS_ARCHIVE}")"
+  mkdir -p "${directory}" || return 1
+  cp "${GITLEAKS_ARCHIVE}" "${archive}" || return 1
+  bash "${REPO_ROOT}/scripts/security/pinned-file.sh" "${GITLEAKS_URL}" "${GITLEAKS_SHA256}" "${archive}" || return 1
+  extract_gitleaks_archive "${archive}" "${directory}" "${GITLEAKS_PROGRAM}" || return 1
+  rm -f "${archive}"
+  GITLEAKS_BIN="${directory}/${GITLEAKS_PROGRAM}"
 }
 
 check_forbidden_staged_paths() {
@@ -301,6 +276,14 @@ scan_staged() {
     --no-banner
 }
 
+scan_staged_with_pinned_gitleaks() (
+  mkdir -p "${GIT_COMMON_DIR}/tools" || exit 1
+  program="$(mktemp -d "${GIT_COMMON_DIR}/tools/hook.XXXXXX")" || exit 1
+  trap 'rm -rf "${program}"' EXIT
+  unpack_gitleaks "${program}" || exit 1
+  scan_staged
+)
+
 main() {
   if git diff --cached --quiet --; then
     return 0
@@ -308,9 +291,7 @@ main() {
 
   check_forbidden_staged_paths
   refuse_gitleaks_ignore
-  install_gitleaks
-
-  scan_staged
+  scan_staged_with_pinned_gitleaks
 
   check_staged_oxc
 }

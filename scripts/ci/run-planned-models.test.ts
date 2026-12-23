@@ -1,5 +1,6 @@
 import { execFileSync, spawnSync } from 'node:child_process';
 import {
+  copyFileSync,
   cpSync,
   mkdirSync,
   mkdtempSync,
@@ -9,12 +10,12 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join, relative, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { afterEach, assert, expect, it } from 'vitest';
+import { savedJar } from '../../formal/check.ts';
 import { MODELS } from '../../formal/drift.ts';
 import { isolatedChildEnvironment } from '../../tests/isolated-home.ts';
 import { matching } from '../../tests/matchers.ts';
-import { pinnedTool } from '../../tests/pinned-tool.ts';
 
 const directories: string[] = [];
 afterEach(() => {
@@ -201,11 +202,13 @@ it('runs the real driver on the real model and accepts only the committed confor
     'formal',
     'scripts/ci/run-planned-models.ts',
     'scripts/ci/review-git.ts',
-    'scripts/security/pinned-tools.ts',
-    'scripts/security/pinned-gitleaks.ts',
+    'scripts/security/pinned-file.sh',
   ])
     cpSync(resolve(path), join(dir, path), { recursive: true });
   symlinkSync(resolve('node_modules'), join(dir, 'node_modules'));
+  const jar = savedJar();
+  mkdirSync(join(dir, '.git/tools'));
+  copyFileSync(jar, join(dir, '.git/tools', basename(jar)));
   const money = MODELS.find(({ model }) => model === 'formal/MoneyActions.tla');
   const invariant = money?.violations['repro-weak-close'];
   assert(money !== undefined && invariant !== undefined);
@@ -232,7 +235,6 @@ it('runs the real driver on the real model and accepts only the committed confor
       env: {
         ...isolatedChildEnvironment(),
         PATH: process.env.PATH,
-        STENDAR_TLA2TOOLS_JAR: relative(dir, pinnedTool('tla2tools')),
       },
     });
   };

@@ -1,18 +1,10 @@
 import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 
-type Checksums = { readonly [platform: string]: string };
-
 type GitleaksManifest = {
   readonly version: string;
-  readonly checksums: Checksums;
-  readonly programs: Checksums;
+  readonly checksums: { readonly [platform: string]: string };
 };
-
-const isChecksums = (value: unknown): value is Checksums =>
-  typeof value === 'object' &&
-  value !== null &&
-  Object.values(value).every((checksum) => typeof checksum === 'string');
 
 const isGitleaksManifest = (value: unknown): value is GitleaksManifest =>
   typeof value === 'object' &&
@@ -20,38 +12,54 @@ const isGitleaksManifest = (value: unknown): value is GitleaksManifest =>
   'version' in value &&
   typeof value.version === 'string' &&
   'checksums' in value &&
-  isChecksums(value.checksums) &&
-  'programs' in value &&
-  isChecksums(value.programs);
+  typeof value.checksums === 'object' &&
+  value.checksums !== null &&
+  Object.values(value.checksums).every((checksum) => typeof checksum === 'string');
 
 const parsedManifest: unknown = JSON.parse(
   readFileSync(new URL('./gitleaks-artifacts.json', import.meta.url), 'utf8'),
 );
 if (!isGitleaksManifest(parsedManifest)) {
   throw new Error(
-    'scripts/security/gitleaks-artifacts.json must hold a version string and two objects of SHA-256 strings: checksums for the release archives and programs for the gitleaks program in each',
+    'scripts/security/gitleaks-artifacts.json must hold a version string and a checksums object of SHA-256 strings',
   );
 }
 const manifest: GitleaksManifest = parsedManifest;
 
-const pinnedChecksum = (checksums: Checksums, platform: string): string => {
-  const sha256 = checksums[platform];
+export function gitleaksArtifact(platform: string): {
+  readonly version: string;
+  readonly archive: string;
+  readonly sha256: string;
+  readonly url: string;
+} {
+  const sha256 = manifest.checksums[platform];
   if (typeof sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(sha256)) {
     throw new Error(
-      `scripts/security/gitleaks-artifacts.json has no artifact for ${platform}. In a reviewed change, add the 64-character SHA-256 from the gitleaks release checksums for that platform, and the SHA-256 of the program in that archive, or run on a listed platform; do not skip the secret scan.`,
+      `scripts/security/gitleaks-artifacts.json has no artifact for ${platform}. Add the 64-character SHA-256 from the gitleaks release checksums for that platform in a reviewed change, or run on a listed platform; do not skip the secret scan.`,
     );
   }
-  return sha256;
-};
+  const extension = platform.startsWith('windows_') ? 'zip' : 'tar.gz';
+  const archive = `gitleaks_${manifest.version}_${platform}.${extension}`;
+  return {
+    version: manifest.version,
+    archive,
+    sha256,
+    url: `https://github.com/gitleaks/gitleaks/releases/download/v${manifest.version}/${archive}`,
+  };
+}
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const platform = String(process.argv[2]);
+  const [platform, format] = process.argv.slice(2);
   if (platform === '--version') {
     console.log(manifest.version);
   } else {
-    const extension = platform.startsWith('windows_') ? 'zip' : 'tar.gz';
-    console.log(`gitleaks_${manifest.version}_${platform}.${extension}`);
-    console.log(pinnedChecksum(manifest.checksums, platform));
-    console.log(pinnedChecksum(manifest.programs, platform));
+    const artifact = gitleaksArtifact(String(platform));
+    if (format === '--env') {
+      console.log(
+        `GITLEAKS_VERSION=${artifact.version}\nGITLEAKS_URL=${artifact.url}\nGITLEAKS_SHA256=${artifact.sha256}`,
+      );
+    } else {
+      console.log(`${artifact.archive}\n${artifact.sha256}`);
+    }
   }
 }

@@ -224,9 +224,9 @@ jobs:
         shell: bash
         run: |
           source .githooks/pre-commit
-          install_gitleaks
+          unpack_gitleaks "${RUNNER_TEMP}/gitleaks"
           "${GITLEAKS_BIN}" version
-          dirname "${GITLEAKS_BIN}" >> "${GITHUB_PATH}"
+          echo "${RUNNER_TEMP}/gitleaks" >> "${GITHUB_PATH}"
 
       - name: Scan the working tree and check that gitleaks read every tracked file
         run: node scripts/security/check-gitleaks-coverage.ts
