@@ -1,5 +1,13 @@
-import { readFileSync, renameSync, rmSync, statSync, type BigIntStats } from 'node:fs';
-import { join } from 'node:path';
+import {
+  lstatSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  statSync,
+  type BigIntStats,
+} from 'node:fs';
+import { basename, dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { daemonLockFile } from '@stendar/control/lifecycle';
@@ -40,9 +48,14 @@ const refusedBy = (
     ? { kind: 'held', path }
     : { kind: 'unreadable', path, detail: detailOf(cause) };
 
-const presentFile = (path: string): BigIntStats | undefined => {
+type ReadFileFacts = (path: string, options: { readonly bigint: true }) => BigIntStats;
+
+const presentFile = (
+  path: string,
+  readFacts: ReadFileFacts = statSync,
+): BigIntStats | undefined => {
   try {
-    return statSync(path, { bigint: true });
+    return readFacts(path, { bigint: true });
   } catch (cause) {
     if (cause instanceof Error && 'code' in cause && absentCodes.has(cause.code)) return undefined;
     throw cause;
@@ -52,11 +65,19 @@ const presentFile = (path: string): BigIntStats | undefined => {
 const sameFile = (left: BigIntStats | undefined, right: BigIntStats | undefined): boolean =>
   left?.dev === right?.dev && left?.ino === right?.ino;
 
-const staysAt = (path: string, opened: BigIntStats | undefined): boolean => {
+type LastCheck =
+  | { readonly kind: 'same' | 'replaced' }
+  | { readonly kind: 'unknown'; readonly detail: string };
+
+const lastCheckOf = (
+  path: string,
+  opened: BigIntStats | undefined,
+  readFacts: ReadFileFacts | undefined,
+): LastCheck => {
   try {
-    return sameFile(opened, presentFile(path));
-  } catch {
-    return true;
+    return { kind: sameFile(opened, presentFile(path, readFacts)) ? 'same' : 'replaced' };
+  } catch (cause) {
+    return { kind: 'unknown', detail: detailOf(cause) };
   }
 };
 
@@ -65,15 +86,19 @@ interface OpenedAtPath<Found> {
   readonly found: Found;
 }
 
-const onUnreplacedFile = <Found>(
-  path: string,
-  open: () => OpenedAtPath<Found>,
-  discard?: (found: Found) => void,
-): Found | Extract<DaemonLockObservation, { readonly kind: 'unreadable' }> => {
+const onUnreplacedFile = <Found>(input: {
+  readonly path: string;
+  readonly open: () => OpenedAtPath<Found>;
+  readonly discard?: (found: Found) => void;
+  readonly readFacts?: ReadFileFacts;
+}): Found | Extract<DaemonLockObservation, { readonly kind: 'unreadable' }> => {
+  const { path, open, discard, readFacts } = input;
   for (let attempt = 0; attempt < openAttempts; attempt += 1) {
     const { file, found } = open();
-    if (staysAt(path, file)) return found;
+    const last = lastCheckOf(path, file, readFacts);
+    if (last.kind === 'same') return found;
     discard?.(found);
+    if (last.kind === 'unknown') return { kind: 'unreadable', path, detail: last.detail };
   }
   return { kind: 'unreadable', path, detail: 'it was replaced each time Stendar opened it' };
 };
@@ -99,7 +124,7 @@ const readLock = (path: string): OpenedAtPath<DaemonLockObservation> => {
 
 export const observeDaemonLock = (stateDirectory: string): DaemonLockObservation => {
   const path = daemonLockPath(stateDirectory);
-  return onUnreplacedFile(path, () => readLock(path));
+  return onUnreplacedFile({ path, open: () => readLock(path) });
 };
 
 const existingFile = (path: string): URL => {
@@ -154,13 +179,13 @@ export class HeldDaemonLock {
   }
 
   static take(stateDirectory: string): DaemonLockAttempt {
-    return onUnreplacedFile<DaemonLockAttempt>(
-      daemonLockPath(stateDirectory),
-      () => HeldDaemonLock.#open(stateDirectory),
-      (attempt) => {
+    return onUnreplacedFile<DaemonLockAttempt>({
+      path: daemonLockPath(stateDirectory),
+      open: () => HeldDaemonLock.#open(stateDirectory),
+      discard: (attempt) => {
         if (attempt.kind === 'taken') attempt.lock.release();
       },
-    );
+    });
   }
 
   requireHeld(): void {
@@ -196,7 +221,27 @@ const deviceOf = (device: bigint): string => {
   return [major, minor].map((part) => part.toString(16).padStart(2, '0')).join(':');
 };
 
-const lockLine = /^\d+: \S+ +\S+ +WRITE +(\d+) ([0-9a-f]+:[0-9a-f]+):(\d+) /u;
+const lockLine = /^\d+: \S+ +\S+ +WRITE +(-?\d+) ([0-9a-f]+:[0-9a-f]+):(\d+) /u;
+
+const kernelFiles = '/proc';
+
+interface LockHolders {
+  readonly processes: readonly number[];
+  readonly held: boolean;
+}
+
+const holdersOn = (device: string, inode: bigint, kernel: string): LockHolders => {
+  const holders = readFileSync(join(kernel, 'locks'), 'utf8')
+    .split('\n')
+    .flatMap((line) => {
+      const [, pid, lockedDevice, lockedInode] = lockLine.exec(line) ?? [];
+      return lockedDevice === device && lockedInode === String(inode) ? [Number(pid)] : [];
+    });
+  return {
+    processes: [...new Set(holders)].filter((pid) => pid > 0),
+    held: holders.length > 0,
+  };
+};
 
 export type DaemonLockHolders =
   | { readonly kind: 'listed'; readonly processes: readonly number[] }
@@ -206,15 +251,72 @@ export const daemonLockHolders = (path: string): DaemonLockHolders => {
   try {
     const file = presentFile(path);
     if (file === undefined) return { kind: 'unlisted' };
-    const holders = readFileSync('/proc/locks', 'utf8')
-      .split('\n')
-      .flatMap((line) => {
-        const [, pid, device, inode] = lockLine.exec(line) ?? [];
-        return device === deviceOf(file.dev) && inode === String(file.ino) ? [Number(pid)] : [];
-      });
-    const processes = [...new Set(holders)].filter((pid) => pid > 0);
+    const { processes } = holdersOn(deviceOf(file.dev), file.ino, kernelFiles);
     return processes.length === 0 ? { kind: 'unlisted' } : { kind: 'listed', processes };
   } catch {
     return { kind: 'unlisted' };
   }
+};
+
+const mountPointEscape = /\\([0-7]{3})/gu;
+
+const mountedDevice = (path: string, kernel: string): string => {
+  const file = join(realpathSync(dirname(path)), basename(path));
+  const mounts = readFileSync(join(kernel, 'self', 'mountinfo'), 'utf8')
+    .split('\n')
+    .flatMap((line) => {
+      const [, , device, , escaped] = line.split(' ');
+      if (device === undefined || escaped === undefined) return [];
+      const at = escaped.replace(mountPointEscape, (_escape, digits: string) =>
+        String.fromCharCode(Number.parseInt(digits, 8)),
+      );
+      return file === at || file.startsWith(at === '/' ? at : `${at}/`) ? [{ device, at }] : [];
+    });
+  const mount = mounts.reduce<(typeof mounts)[number] | undefined>(
+    (deepest, next) => (next.at.length >= (deepest?.at.length ?? 0) ? next : deepest),
+    undefined,
+  );
+  if (mount === undefined) throw new Error(`no mount in ${kernel}/self/mountinfo holds it`);
+  return mount.device
+    .split(':')
+    .map((part) => Number(part).toString(16).padStart(2, '0'))
+    .join(':');
+};
+
+export type ListedDaemonLock =
+  | { readonly kind: 'free' }
+  | { readonly kind: 'held'; readonly path: string; readonly processes: readonly number[] }
+  | { readonly kind: 'unreadable'; readonly path: string; readonly detail: string };
+
+const readListedLock = (path: string, kernel: string): OpenedAtPath<ListedDaemonLock> => {
+  let file: BigIntStats | undefined;
+  try {
+    file = presentFile(path, lstatSync);
+    if (file === undefined) return { file, found: { kind: 'free' } };
+    if (!file.isFile()) throw new Error('it is not a regular file');
+    const device = deviceOf(file.dev);
+    const { held, processes } = holdersOn(device, file.ino, kernel);
+    if (held) return { file, found: { kind: 'held', path, processes } };
+    const mounted = mountedDevice(path, kernel);
+    if (mounted !== device && holdersOn(mounted, file.ino, kernel).held) {
+      throw new Error(
+        `${join(kernel, 'locks')} lists a lock that may be on it, on a disk that numbers its files in several sets`,
+      );
+    }
+    return { file, found: { kind: 'free' } };
+  } catch (cause) {
+    return { file, found: { kind: 'unreadable', path, detail: detailOf(cause) } };
+  }
+};
+
+export const listedDaemonLock = (
+  stateDirectory: string,
+  kernel = kernelFiles,
+): ListedDaemonLock => {
+  const path = daemonLockPath(stateDirectory);
+  return onUnreplacedFile({
+    path,
+    open: () => readListedLock(path, kernel),
+    readFacts: lstatSync,
+  });
 };

@@ -1,16 +1,18 @@
-import { spawn, type ChildProcess } from 'node:child_process';
+import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
 import fs, {
   chmodSync,
   chownSync,
   existsSync,
   linkSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
   renameSync,
   rmSync,
   statSync,
+  symlinkSync,
   truncateSync,
   writeFileSync,
 } from 'node:fs';
@@ -22,10 +24,12 @@ import {
   daemonLockHolders,
   daemonLockPath,
   HeldDaemonLock,
+  listedDaemonLock,
   observeDaemonLock,
 } from '../src/installation.js';
 import { interruptedBefore, type StepSource } from '../../../tests/between-steps.js';
 import { matching } from '../../../tests/matchers.js';
+import { requireLane } from '../../../tests/applicability.js';
 
 const directories: string[] = [];
 const children: ChildProcess[] = [];
@@ -55,6 +59,19 @@ setInterval(() => undefined, 1000);`,
   await once(child.stdout, 'data');
   return child;
 };
+
+const observeInAnotherProcess = (state: string): string =>
+  execFileSync(
+    process.execPath,
+    [
+      '-e',
+      `const { DatabaseSync } = require('node:sqlite');
+const database = new DatabaseSync(process.argv[1]);
+try { database.exec('BEGIN EXCLUSIVE'); process.stdout.write('free'); } catch { process.stdout.write('held'); }`,
+      daemonLockPath(state),
+    ],
+    { encoding: 'utf8' },
+  );
 
 const kill = async (child: ChildProcess): Promise<void> => {
   if (child.exitCode !== null || child.signalCode !== null) return;
@@ -314,6 +331,44 @@ describe('the daemon lock while another process acts between two steps', () => {
     expect(seen.filter(([, kind]) => kind !== 'held')).toEqual([]);
   });
 
+  it('is looked at again when the first look at its file fails, and cannot be told when the last one does', async () => {
+    const failing = {
+      sources: [{ owner: fs, methods: ['statSync'] }],
+      interrupt: () => {
+        throw Object.assign(new Error('EIO: i/o error, stat'), { code: 'EIO' });
+      },
+    };
+    const looks = await atEveryStep(async (state, step) => {
+      writeFileSync(daemonLockPath(state), '');
+      const { step: reached, outcome } = await interruptedBefore({
+        ...failing,
+        step,
+        work: () => observeDaemonLock(state),
+      });
+      return { step: reached, found: outcome.kind };
+    });
+    const attempts = await atEveryStep(async (state, step) => {
+      const file = daemonLockPath(state);
+      writeFileSync(file, '');
+      const { step: reached, outcome } = await interruptedBefore({
+        ...failing,
+        step,
+        work: () => HeldDaemonLock.take(state),
+      });
+      const contender = lockedElsewhere(file);
+      contender?.close();
+      if (outcome.kind === 'taken') outcome.lock.release();
+      return { step: reached, found: [outcome.kind, contender === undefined] };
+    });
+
+    expect(looks.map(([, kind]) => kind)).toEqual(['free', 'unreadable']);
+    expect(attempts.map(([, found]) => found)).toEqual([
+      ['taken', true],
+      ['unreadable', false],
+      ['unreadable', false],
+    ]);
+  });
+
   it('is let go without losing the file of a daemon that starts meanwhile, also when the command made the file', async () => {
     const released = await atEveryStep(async (state, step) => {
       const lock = taken(state);
@@ -381,5 +436,180 @@ describe('a daemon lock file that this account may only read', () => {
       detail: matching.any(String),
     });
     expect(asOrdinaryUser(state, () => observeDaemonLock(state))).toEqual({ kind: 'free' });
+  });
+});
+
+describe('the daemon lock as the kernel lists it', () => {
+  const kernelListing = (state: string, files: { locks?: string; mounts?: string }): string => {
+    const kernel = path.join(state, 'kernel');
+    mkdirSync(path.join(kernel, 'self'), { recursive: true });
+    if (files.locks !== undefined) writeFileSync(path.join(kernel, 'locks'), files.locks);
+    if (files.mounts !== undefined) {
+      writeFileSync(path.join(kernel, 'self', 'mountinfo'), files.mounts);
+    }
+    return kernel;
+  };
+
+  const lockOn = (device: string, inode: number, pid = 4321): string =>
+    `7: POSIX  ADVISORY  WRITE ${String(pid)} ${device}:${String(inode)} 1073741826 1073742335\n`;
+
+  const mountAt = (device: string, at: string): string =>
+    `31 23 ${device} / ${at} rw,relatime shared:1 - btrfs /dev/sdb rw\n`;
+
+  it('is free without a file or a state directory', () => {
+    const state = stateDirectory();
+
+    expect(listedDaemonLock(state)).toEqual({ kind: 'free' });
+    expect(listedDaemonLock(path.join(state, 'absent'))).toEqual({ kind: 'free' });
+    expect(readdirSync(state)).toEqual([]);
+  });
+
+  it('names the process that has it, also when its file is empty or damaged, and is free once that process ends', async (context) => {
+    requireLane(context, {
+      lane: 'ubuntu-latest',
+      condition: process.platform === 'linux',
+      reason: 'the kernel lists its file locks in /proc only on Linux',
+    });
+    for (const damage of [
+      () => undefined,
+      (file: string) => truncateSync(file, 0),
+      (file: string) => writeFileSync(file, 'not a database '.repeat(900)),
+    ]) {
+      const state = stateDirectory();
+      const file = daemonLockPath(state);
+      const holder = await inAnotherProcess(state, "database.exec('BEGIN EXCLUSIVE');");
+      damage(file);
+
+      expect(listedDaemonLock(state)).toEqual({
+        kind: 'held',
+        path: file,
+        processes: [holder.pid],
+      });
+      await kill(holder);
+      expect(listedDaemonLock(state)).toEqual({ kind: 'free' });
+    }
+  });
+
+  it('is seen without opening the file, so a lock of this process survives the look', async (context) => {
+    requireLane(context, {
+      lane: 'ubuntu-latest',
+      condition: process.platform === 'linux',
+      reason: 'the kernel lists its file locks in /proc only on Linux',
+    });
+    const state = stateDirectory();
+    const lock = taken(state);
+
+    expect(listedDaemonLock(state)).toMatchObject({ kind: 'held', processes: [process.pid] });
+    expect(observeInAnotherProcess(state)).toBe('held');
+    lock.release();
+    expect(observeInAnotherProcess(state)).toBe('free');
+  });
+
+  it('is never read through a link, or from a path that is not a file', async () => {
+    const elsewhere = stateDirectory();
+    await inAnotherProcess(elsewhere, "database.exec('BEGIN EXCLUSIVE');");
+    for (const place of [
+      (file: string) => symlinkSync(daemonLockPath(elsewhere), file),
+      (file: string) => symlinkSync('missing', file),
+      (file: string) => symlinkSync(file, file),
+      (file: string) => mkdirSync(file),
+    ]) {
+      const state = stateDirectory();
+      place(daemonLockPath(state));
+
+      expect(listedDaemonLock(state)).toEqual({
+        kind: 'unreadable',
+        path: daemonLockPath(state),
+        detail: 'it is not a regular file',
+      });
+    }
+  });
+
+  it('is held, without a name, when the kernel lists a holder that this process cannot see', (context) => {
+    requireLane(context, {
+      lane: 'ubuntu-latest',
+      condition: process.platform === 'linux',
+      reason: 'the kernel lists its file locks in /proc only on Linux',
+    });
+    const state = stateDirectory();
+    writeFileSync(daemonLockPath(state), '');
+    const { dev, ino } = lstatSync(daemonLockPath(state));
+    const device = [Math.trunc(dev / 256), dev % 256]
+      .map((part) => part.toString(16).padStart(2, '0'))
+      .join(':');
+
+    for (const pid of [0, -1]) {
+      const kernel = kernelListing(state, { locks: lockOn(device, ino, pid) });
+      expect(listedDaemonLock(state, kernel)).toMatchObject({ kind: 'held', processes: [] });
+    }
+  });
+
+  it('is never called free when the kernel files cannot be read or do not cover its disk', () => {
+    const state = stateDirectory();
+    writeFileSync(daemonLockPath(state), '');
+
+    for (const files of [{}, { locks: '' }, { locks: '', mounts: '' }]) {
+      const kernel = kernelListing(stateDirectory(), files);
+      expect(listedDaemonLock(state, kernel)).toMatchObject({ kind: 'unreadable' });
+    }
+  });
+
+  it('cannot be told when a lock is listed under the number of the mount and not of the file', (context) => {
+    requireLane(context, {
+      lane: 'ubuntu-latest',
+      condition: process.platform === 'linux',
+      reason: 'the kernel lists its file locks in /proc only on Linux',
+    });
+    const parent = stateDirectory();
+    const state = path.join(parent, 'state of\ta user');
+    mkdirSync(state);
+    writeFileSync(daemonLockPath(state), '');
+    const { ino } = lstatSync(daemonLockPath(state));
+    const at = state.replaceAll(' ', '\\040').replaceAll('\t', '\\011');
+    const mounts = `${mountAt('0:1', '/')}${mountAt('0:171', at)}${mountAt('0:2', `${at}-other`)}`;
+
+    const listing = (locks: string) =>
+      listedDaemonLock(state, kernelListing(parent, { locks, mounts }));
+
+    expect(listing(lockOn('00:ab', ino))).toEqual({
+      kind: 'unreadable',
+      path: daemonLockPath(state),
+      detail: matching.stringContaining('lists a lock that may be on it'),
+    });
+    expect(listing(lockOn('00:ab', ino + 1))).toEqual({ kind: 'free' });
+    expect(listing(`${lockOn('00:01', ino)}${lockOn('00:02', ino)}`)).toEqual({ kind: 'free' });
+  });
+
+  it('is not read from a file that a daemon has left for a new one at the same path', async (context) => {
+    requireLane(context, {
+      lane: 'ubuntu-latest',
+      condition: process.platform === 'linux',
+      reason: 'the kernel lists its file locks in /proc only on Linux',
+    });
+    const state = stateDirectory();
+    const file = daemonLockPath(state);
+    writeFileSync(file, '');
+    const sources = [{ owner: fs, methods: ['lstatSync', 'readFileSync'] }];
+    const kinds: string[] = [];
+    for (let step = 1; ; step += 1) {
+      let daemon: DatabaseSync | undefined;
+      const { step: reached, outcome } = await interruptedBefore({
+        step,
+        sources,
+        interrupt: () => {
+          writeFileSync(`${file}.new`, '');
+          daemon = new DatabaseSync(`${file}.new`);
+          daemon.exec('BEGIN EXCLUSIVE');
+          renameSync(`${file}.new`, file);
+        },
+        work: () => listedDaemonLock(state),
+      });
+      daemon?.close();
+      if (reached === undefined) break;
+      kinds.push(outcome.kind);
+    }
+
+    expect(kinds.length).toBeGreaterThan(2);
+    expect(new Set(kinds)).toEqual(new Set(['held']));
   });
 });

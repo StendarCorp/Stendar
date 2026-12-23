@@ -84,10 +84,12 @@ export {
   daemonLockHolders,
   daemonLockPath,
   HeldDaemonLock,
+  listedDaemonLock,
   observeDaemonLock,
   type DaemonLockAttempt,
   type DaemonLockHolders,
   type DaemonLockObservation,
+  type ListedDaemonLock,
 } from './daemon-lock.js';
 
 export { callRecordPath, clearCallRecord, previousCallRecordPath } from './call-record-file.js';
