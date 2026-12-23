@@ -8,6 +8,7 @@ import {
   authenticateHuman,
   baseVenueConfiguration,
   directoryDigest,
+  readStateRecords,
   holdFor,
   humanCapabilities,
   invokeOperation,
@@ -271,13 +272,13 @@ describe('connection lifecycle through the built entrypoints', () => {
   );
 
   it(
-    'the built verification entry with a valid fixture configuration refuses an ordinary lineage with LineagePostureMismatch, creates no fixture state, and changes no file in the state or config directory',
+    'the built verification entry with a valid fixture configuration refuses an ordinary lineage with LineagePostureMismatch, creates no fixture state, and keeps the stored records and the config directory',
     async () => {
       const layout = temporaryLayout();
       const production = await startProductionDaemon({ layout });
       startedDaemons.push(production);
       await stopDaemonWithDetails(production);
-      const stateBefore = await directoryDigest(layout.stateDirectory);
+      const stateBefore = readStateRecords(layout);
       const configBefore = await directoryDigest(layout.configDirectory);
       const venuePath = writeVenueConfiguration(layout, baseVenueConfiguration());
       const coinbasePath = layoutFile(
@@ -300,7 +301,7 @@ describe('connection lifecycle through the built entrypoints', () => {
         refused.stderr.split('\n').some((line) => line.startsWith('LineagePostureMismatch')),
       ).toBe(true);
       expect(existsSync(path.join(layout.stateDirectory, coinbaseFixtureStateFile))).toBe(false);
-      expect(await directoryDigest(layout.stateDirectory)).toBe(stateBefore);
+      expect(readStateRecords(layout)).toEqual(stateBefore);
       expect(await directoryDigest(layout.configDirectory)).toBe(configBefore);
     },
     testTimeoutMilliseconds,

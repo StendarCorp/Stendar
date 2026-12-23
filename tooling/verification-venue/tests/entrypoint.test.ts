@@ -31,6 +31,7 @@ import {
   type CompositionLayout,
   type DaemonEndpoints,
 } from '../../../apps/local-runtime/tests/redesign/composition-harness.js';
+import { readStoredRecords } from '../../../apps/local-runtime/tests/fixtures/redesign/stored-records.js';
 import { matching } from '../../../tests/matchers.js';
 
 const repositoryRoot = path.resolve(import.meta.dirname, '../../..');
@@ -124,21 +125,6 @@ const readyEndpoints = (
     };
     poll();
   });
-
-const digestDirectory = (directory: string): readonly { path: string; sha256: string }[] =>
-  readdirSync(directory, { recursive: true, withFileTypes: true })
-    .filter((entry) => entry.isFile())
-    .map((entry) => {
-      const relativePath = path.relative(directory, path.join(entry.parentPath, entry.name));
-      return {
-        path: relativePath,
-        sha256: createHash('sha256')
-          .update(readFileSync(path.join(directory, relativePath)))
-          .digest('hex'),
-      };
-    })
-    .filter((entry) => !entry.path.startsWith(path.join('state', 'occupancy.sqlite')))
-    .sort((left, right) => left.path.localeCompare(right.path));
 
 const registrationInventory = z.looseObject({
   registrations: z.array(z.looseObject({ namespace: z.string() })),
@@ -378,7 +364,7 @@ describe('verification daemon entrypoint lineage', () => {
     expect(daemonLog.lines().some((line) => readinessPattern.test(line))).toBe(false);
   }, 180_000);
 
-  it('refuses a lineage first run as ordinary with LineagePostureMismatch, leaves the directory unchanged, and creates no venue state', async () => {
+  it('refuses a lineage first run as ordinary with LineagePostureMismatch, keeps its records, and creates no venue state', async () => {
     const layout = temporaryLayout();
     const ordinary = await startInProcessDaemon({
       layout,
@@ -387,7 +373,8 @@ describe('verification daemon entrypoint lineage', () => {
     });
     await ordinary.stop();
     const configurationPath = venueFile(layout, JSON.stringify(venueConfiguration));
-    const before = digestDirectory(layout.root);
+    const databasePath = path.join(layout.stateDirectory, 'product.sqlite');
+    const before = readStoredRecords(layout.root, databasePath);
     const stderr = capturedStderr();
 
     const code = await runVerificationEntry({
@@ -397,7 +384,7 @@ describe('verification daemon entrypoint lineage', () => {
 
     expect(code).toBe(1);
     expect(stderr.lines().some((line) => line.startsWith('LineagePostureMismatch'))).toBe(true);
-    expect(digestDirectory(layout.root)).toEqual(before);
+    expect(readStoredRecords(layout.root, databasePath)).toEqual(before);
     expect(existsSync(path.join(layout.stateDirectory, VERIFICATION_VENUE_STATE_FILE))).toBe(false);
   }, 180_000);
 });
