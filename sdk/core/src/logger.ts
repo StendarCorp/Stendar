@@ -108,17 +108,21 @@ const pathPlaceholderReplacer = (
     `${PATH_START}(?=(?:${anyDirectory})${PATH_END})${eachDirectory}`,
     'gu',
   );
+  const startFrom = (text: string, position: number): RegExpExecArray | null => {
+    directoryStart.lastIndex = position;
+    return directoryStart.exec(text);
+  };
+  const longestAt = (start: RegExpExecArray): { placeholder: string; length: number } =>
+    directories
+      .map(({ placeholder }, order) => ({ placeholder, length: start[order + 1]?.length ?? 0 }))
+      .reduce((longest, other) => (other.length > longest.length ? other : longest));
   return (text) => {
     let replaced = '';
     let end = 0;
-    for (const start of text.matchAll(directoryStart)) {
-      if (start.index < end) continue;
-      const coveredLengths = directories.map((_, order) => start[order + 1]?.length ?? 0);
-      const longest = Math.max(...coveredLengths);
-      const winner = directories[coveredLengths.indexOf(longest)];
-      if (winner === undefined) continue;
-      replaced += text.slice(end, start.index) + winner.placeholder;
-      end = start.index + longest;
+    for (let start = startFrom(text, end); start !== null; start = startFrom(text, end)) {
+      const { placeholder, length } = longestAt(start);
+      replaced += text.slice(end, start.index) + placeholder;
+      end = start.index + length;
     }
     return replaced + text.slice(end);
   };
