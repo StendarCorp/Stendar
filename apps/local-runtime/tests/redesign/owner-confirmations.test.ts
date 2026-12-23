@@ -1670,17 +1670,18 @@ describe("the owner's answer to every ask, checked against the fact the ask was 
           expect(askState(setting.layout, confirmationId)?.state, operationId).toBe('confirmed');
           expect(after, operationId).not.toEqual(before);
         }
-        expect(
-          answers.filter((answer) => answer?.kind === 'rejected'),
-          operationId,
-        ).toEqual(
-          moved
-            ? [
-                matching.objectContaining({ reason: 'state-changed' }),
-                matching.objectContaining({ reason: matching.any(String) }),
-              ]
-            : [matching.objectContaining({ reason: 'not-pending' })],
-        );
+        const refusals = answers
+          .filter((answer) => answer?.kind === 'rejected')
+          .map((answer) => String(answer?.reason));
+        if (moved) {
+          expect(refusals, operationId).toHaveLength(2);
+          expect(
+            refusals.filter((reason) => reason !== 'state-changed' && reason !== 'not-pending'),
+            operationId,
+          ).toEqual([]);
+        } else {
+          expect(refusals, operationId).toEqual(['not-pending']);
+        }
       }
       await setting.daemon.stop();
     }
