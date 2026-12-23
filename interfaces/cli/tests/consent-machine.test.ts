@@ -11,7 +11,6 @@ import { literal } from '../src/integration/terminal-terms.js';
 const typedYes: ConsentEvent = {
   kind: 'read',
   typed: { kind: 'answered', answer: 'yes' },
-  readable: true,
 };
 
 const yesStep = phraseStep({ shown: literal('Type yes: '), phrase: 'yes' });
@@ -20,7 +19,7 @@ const progress = {
   screens: [{ above: literal(''), steps: [yesStep, yesStep] }],
   at: { screen: 0, step: 1 },
   step: yesStep,
-  shown: { visible: 'Type yes: yes\n', view: { screen: { rows: 24, columns: 80 }, width: 80 } },
+  shown: { visible: 'Type yes: yes\n' },
 };
 
 const quiet = { typedAheadShown: false, nothingUnread: nothingReadBeforeThePrompt() };

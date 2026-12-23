@@ -1,15 +1,33 @@
-export type ReviewDecision = {
+type Recorded = {
   pullRequest: number;
   base: string;
   head: string;
   prRun: number;
-  reviewedRun?: number;
   round: number;
   goAhead?: string;
-  refreshOf?: string;
-  groupTree?: string;
-  verdict: 'primary-ready' | 'both-ready' | 'hold' | 'emergency';
 };
+
+type Origin =
+  | { reviewedRun?: never; refreshOf?: never }
+  | { reviewedRun: number; refreshOf?: never }
+  | { reviewedRun?: never; refreshOf: string };
+
+export type ReviewDecision =
+  | (Recorded & Origin & { verdict: 'primary-ready' | 'both-ready'; groupTree?: string })
+  | (Recorded & {
+      verdict: 'hold' | 'emergency';
+      reviewedRun?: never;
+      refreshOf?: never;
+      groupTree?: never;
+    });
+
+export class DecisionRefusal extends Error {
+  readonly kind: 'hold' | 'second-review';
+  constructor(kind: DecisionRefusal['kind'], message: string) {
+    super(message);
+    this.kind = kind;
+  }
+}
 
 function hasFields(value: unknown, fields: string[]): value is Record<string, unknown> {
   return (
@@ -70,32 +88,28 @@ export function parseDecision(value: unknown): ReviewDecision {
     round > 3 !== Object.hasOwn(value, 'goAhead')
   )
     throw new Error('Invalid review decision');
-  const decision: ReviewDecision = { pullRequest, base, head, prRun, round, verdict };
-  if (Object.hasOwn(value, 'reviewedRun')) {
-    if (!positiveId(value.reviewedRun) || verdict === 'emergency' || verdict === 'hold')
-      throw new Error('Invalid review decision');
-    decision.reviewedRun = value.reviewedRun;
-  }
-  if (Object.hasOwn(value, 'goAhead')) {
-    if (!publicGoAhead(value.goAhead)) throw new Error('Invalid review decision');
-    decision.goAhead = value.goAhead;
-  }
-  if (Object.hasOwn(value, 'refreshOf')) {
-    if (
-      !fullSha(value.refreshOf) ||
-      value.refreshOf === head ||
-      decision.reviewedRun !== undefined ||
-      (verdict !== 'primary-ready' && verdict !== 'both-ready')
-    )
-      throw new Error('Invalid review decision');
-    decision.refreshOf = value.refreshOf;
-  }
-  if (Object.hasOwn(value, 'groupTree')) {
-    if (!fullSha(value.groupTree) || (verdict !== 'primary-ready' && verdict !== 'both-ready'))
-      throw new Error('Invalid review decision');
-    decision.groupTree = value.groupTree;
-  }
-  return decision;
+  const { reviewedRun, goAhead, refreshOf, groupTree } = value;
+  const carried = Object.hasOwn(value, 'reviewedRun');
+  const refreshed = Object.hasOwn(value, 'refreshOf');
+  const grouped = Object.hasOwn(value, 'groupTree');
+  if (
+    (carried && !positiveId(reviewedRun)) ||
+    (refreshed && (!fullSha(refreshOf) || refreshOf === head)) ||
+    (carried && refreshed) ||
+    (grouped && !fullSha(groupTree)) ||
+    ((carried || refreshed || grouped) && (verdict === 'hold' || verdict === 'emergency')) ||
+    (Object.hasOwn(value, 'goAhead') && !publicGoAhead(goAhead))
+  )
+    throw new Error('Invalid review decision');
+  const note = typeof goAhead === 'string' ? { goAhead } : {};
+  if (verdict === 'hold' || verdict === 'emergency')
+    return { pullRequest, base, head, prRun, round, verdict, ...note };
+  const group = fullSha(groupTree) ? { groupTree } : {};
+  if (positiveId(reviewedRun))
+    return { pullRequest, base, head, prRun, round, verdict, reviewedRun, ...note, ...group };
+  if (fullSha(refreshOf))
+    return { pullRequest, base, head, prRun, round, verdict, ...note, refreshOf, ...group };
+  return { pullRequest, base, head, prRun, round, verdict, ...note, ...group };
 }
 
 export function describeRound({ round, goAhead, refreshOf, groupTree }: ReviewDecision): string {
@@ -152,12 +166,13 @@ export function assessDecision(
 ): string {
   switch (decision.verdict) {
     case 'primary-ready':
-      if (reviewerCount === 2) throw new Error('The second reviewer is still required');
+      if (reviewerCount === 2)
+        throw new DecisionRefusal('second-review', 'The second reviewer is still required');
       return 'Primary review reported ready';
     case 'both-ready':
       return 'Both reviewers reported ready';
     case 'hold':
-      throw new Error('Review is on hold');
+      throw new DecisionRefusal('hold', 'Review is on hold');
     case 'emergency':
       throw new Error(simulateEmergency(decision, emergencySetting, now));
   }

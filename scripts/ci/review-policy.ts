@@ -6,7 +6,12 @@ import { githubJson } from './review-artifacts.ts';
 import { planSaved } from './review-coverage-plans.ts';
 import { fullSha, positiveId } from './review-decision.ts';
 import { reason, reviewGitText } from './review-git.ts';
-import { judgeCoverage, policyWorkflow, type QueuedCandidate } from './review-judgment.ts';
+import {
+  judgeCoverage,
+  notAdmitted,
+  policyWorkflow,
+  type QueuedCandidate,
+} from './review-judgment.ts';
 import { checkCandidate, queueCandidate } from './review-run.ts';
 import { fieldOf } from './unknown-fields.ts';
 
@@ -118,7 +123,9 @@ async function judge(): Promise<Judged> {
     checkCandidate(githubJson(`repos/${repo}/commits/${candidate.head}`), candidate, tree);
   }
   const context = { cwd, repo, policy, pullRequest, head, base, candidate };
-  const { evaluation, count, needsFixProof } = await judgeCoverage(context, live, openedAt);
+  const judged = await judgeCoverage(context, live, openedAt);
+  if (judged.kind === 'blocked') throw new Error(notAdmitted(judged.reasons));
+  const { evaluation, count, needsFixProof } = judged;
   const queue = candidate ? `, queue ${candidate.base}..${candidate.head}` : '';
   const proof = needsFixProof
     ? '\n\nPR fix proof is checked privately before queueing and cannot be supplied or waived here.'

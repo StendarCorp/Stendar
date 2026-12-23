@@ -79,6 +79,41 @@ describe('public decision fields', () => {
   });
 });
 
+describe('decision origins', () => {
+  const earlier = 'c'.repeat(40);
+  const fields = { pullRequest: 17, base: primary.base, head: primary.head, prRun: 12, round: 1 };
+  const accepted = <const Shape>(shape: [Shape] extends [ReviewDecision] ? Shape : never) => shape;
+  const refused = <const Shape>(shape: [Shape] extends [ReviewDecision] ? never : Shape): unknown =>
+    shape;
+
+  it('keeps a carried review and a refresh-only review as separate ready origins', () => {
+    for (const decision of [
+      accepted({ ...fields, verdict: 'primary-ready', reviewedRun: 42 }),
+      accepted({ ...fields, verdict: 'both-ready', refreshOf: earlier }),
+    ])
+      expect(parseDecision(decision)).toEqual(decision);
+  });
+
+  it.each([
+    ['a hold that carries a review', refused({ ...fields, verdict: 'hold', reviewedRun: 42 })],
+    ['a hold that refreshes a review', refused({ ...fields, verdict: 'hold', refreshOf: earlier })],
+    [
+      'an emergency that carries a review',
+      refused({ ...fields, verdict: 'emergency', reviewedRun: 42 }),
+    ],
+    [
+      'an emergency that refreshes a review',
+      refused({ ...fields, verdict: 'emergency', refreshOf: earlier }),
+    ],
+    [
+      'a ready result that is both carried and refresh-only',
+      refused({ ...fields, verdict: 'primary-ready', reviewedRun: 42, refreshOf: earlier }),
+    ],
+  ])('refuses %s in the compiler and at the parser', (_case, input) => {
+    expect(() => parseDecision(input)).toThrow(/^Invalid review decision$/);
+  });
+});
+
 describe('extra review rounds', () => {
   const goAhead = 'A maintainer gave the go-ahead for this extra round';
 

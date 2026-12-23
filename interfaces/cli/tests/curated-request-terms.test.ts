@@ -9,6 +9,7 @@ import { humanId } from '@stendar/control/identity';
 import { Schema } from 'effect';
 import { describe, expect, it, vi } from 'vitest';
 import { onceTheCommandReads, unshownAnswerText } from './passphrase-terminal-harness.js';
+import { shownAgainNotice } from '../src/integration/watched-screen.js';
 import { executeCuratedCommand, type CuratedConnection } from '../src/integration/curated.js';
 import type { ConnectionsRuntime } from '../src/integration/curated-connections.js';
 import { markerGate } from '../src/integration/login-passphrase.js';
@@ -263,6 +264,7 @@ const terminal = (
     };
   }
   let prompted = false;
+  let showings = 0;
   let answeredPageAt = 0;
   let latest = '';
   const screens: (readonly string[])[] = [];
@@ -293,7 +295,14 @@ const terminal = (
         });
         return;
       }
-      if (prompted || !written.endsWith(prompt)) return;
+      if (!written.endsWith(prompt) || written.split(shownAgainNotice).length === showings) return;
+      showings = written.split(shownAgainNotice).length;
+      if (prompted) {
+        onceTheCommandReads(stdin, () => {
+          if (afterPrompt !== undefined) stdin.write(afterPrompt);
+        });
+        return;
+      }
       prompted = true;
       transcripts.push(written);
       screens.push(visibleOnScreen(written, delayedWrapRows, screen));
