@@ -1531,6 +1531,30 @@ describe('stopping from a paired phone', () => {
     expect(result.action.record.state).toBe('cancelled');
   });
 
+  it('names no stop for an action that another person was asked to decide', async () => {
+    const begun = await withHarness(async (harness) => {
+      await harness.settings(approveUpTo('1000'));
+      const action = await harness.propose('of-someone-else');
+      await run(
+        harness.decisions.stopFromPhone({ channelId: harness.channelId, stopId: stopId() }),
+      );
+      await harness.financial.execute('PRAGMA foreign_keys = OFF');
+      await harness.financial.execute(
+        "UPDATE stendar_authority_proposal_assignments SET assigned_human_id = 'human-2' WHERE action_id = ?",
+        [action.record.id],
+      );
+      return run(
+        harness.decisions.beginDecision({
+          channelId: harness.channelId,
+          actionId: action.record.id,
+          outcome: 'reject',
+        }),
+      );
+    });
+
+    expect(begun).toEqual({ kind: 'not_found' });
+  });
+
   it('says that it stopped, without a number, when a phone stop is interrupted, and never starts what waited, also once a person resumes', async () => {
     const result = await withHarness(async (harness) => {
       const { resource, access, clock } = harness.financial;
