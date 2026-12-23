@@ -433,7 +433,7 @@ Each unrevoked, unexpired credential with `actions:approve-on-card` gets an `age
 
 Each active [emergency stop](/guides/financial-controls/#emergency-stop-and-resume) gets an `emergency_stop` part with the state `stopped`. `subjectId` holds the stop's scope, such as `global`, `workspace:<id>`, `connector:<bindingId>`, or `self:agent:<principalId>`, and doctor fills `<scope>` in the step with it. The cause says who placed the stop: a human, an agent, or an automation. Doctor never names who placed it. A stop is a deliberate state, so a stop you placed needs no action. A stop that an agent or an automation placed needs action, because only a human can resume it. The resume needs emergency resume authority for that scope.
 
-A stored stop that Stendar cannot read has the state `unreadable`, and nothing it covers starts. `stop_unreadable` names its scope. With `stop_scope_unreadable`, the scope itself cannot be read, so nothing starts at all until the product database is repaired.
+`stop_unreadable` names a scope whose stop Stendar cannot read in full. The state is `stopped` when Stendar still knows that the scope is stopped, and `unreadable` when it cannot tell. Either way nothing the stop covers starts. With `stop_scope_unreadable`, the scope itself cannot be read, so nothing starts at all until the product database is repaired.
 
 ### Restart hold
 
