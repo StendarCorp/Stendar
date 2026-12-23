@@ -22,10 +22,50 @@ describe('suite', { timeout: suiteMilliseconds }, () => {
 });
 
 it.each([
+  [
+    'options named by a constant',
+    "const slow = { timeout: 9_000 }; it('a', slow, () => {});",
+    9_000,
+  ],
+  [
+    'settings named by a constant',
+    'const slow = { hookTimeout: 8_000 }; vi.setConfig(slow);',
+    8_000,
+  ],
+  [
+    'a test imported under another name',
+    "import { it as check } from 'vitest'; check('a', () => {}, 7_000);",
+    7_000,
+  ],
+  [
+    'a test called through the module',
+    "import * as suite from 'vitest'; suite.it.only('a', { timeout: 6_000 }, () => {});",
+    6_000,
+  ],
+  [
+    'an extended test',
+    "const withHome = it.extend({}); const only = withHome.skipIf(false); only('a', () => {}, 5_000);",
+    5_000,
+  ],
+  [
+    'a test chosen by a condition',
+    "const onLinux = linux ? it : it.skip; onLinux('a', () => {}, 4_000);",
+    4_000,
+  ],
+])('reads the timeout from %s', (_, source, expected) => {
+  expect(declaredTestTimeouts('some.test.ts', source)).toEqual({
+    milliseconds: [expected],
+    unread: [],
+  });
+});
+
+it.each([
   ['an imported constant', "it('a', () => {}, imported);", 'imported'],
   ['a call', "it('a', { timeout: minutes(2) }, () => {});", 'minutes(2)'],
   ['a variable that can change', "let wait = 1; it('a', () => {}, wait);", 'wait'],
   ['spread options', "it('a', { ...options }, () => {});", '...options'],
+  ['options from elsewhere', "it('a', options, () => {});", 'options'],
+  ['options from a call', "it('a', slow(), () => {});", 'slow()'],
   ['settings from elsewhere', 'vi.setConfig(settings);', 'settings'],
 ])('reports %s that it cannot read', (_, source, expression) => {
   expect(declaredTestTimeouts('some.test.ts', source)).toEqual({

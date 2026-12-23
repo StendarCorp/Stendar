@@ -14,16 +14,24 @@ import { dirname, join, posix, resolve } from 'node:path';
 
 import { Schema } from 'effect';
 import { load } from 'js-yaml';
-import { afterEach, assert, describe, expect, it } from 'vitest';
+import { afterEach, assert, beforeAll, describe, expect, it } from 'vitest';
 
 import { MODELLED_PATHS, MODEL_PATHS } from '../../formal/drift.ts';
 import { enumerateWorkspacePackages } from '../../scripts/open-source/check-readiness-classifications.ts';
-import { deriveCiWorkflows, deriveWorkspacePackages } from '../../scripts/ci/repository-facts.ts';
+import {
+  deriveCiWorkflows,
+  deriveWorkspacePackages,
+  readCiWorkflow,
+  workspaceManifests,
+} from '../../scripts/ci/repository-facts.ts';
 import { budgetShare } from '../../scripts/ci/job-time-budget.ts';
 import { readIntegrationSelection, rootTestArguments } from '../../scripts/ci/select-scope.ts';
 import { discoverRun } from '../../scripts/security/check-browser-test-timeout.ts';
 import { declaredTestTimeouts } from '../../scripts/security/declared-test-timeouts.ts';
-import { workflowScriptReader } from '../../scripts/security/workflow-script-inventory.ts';
+import {
+  workflowScriptReader,
+  type VitestRun,
+} from '../../scripts/security/workflow-script-inventory.ts';
 import { mutatePattern, mutationSlices, sliceSetting } from '../../scripts/ci/mutation/slices.ts';
 import { createTypeScriptImportResolver } from '../../scripts/ci/typescript-import-resolver.ts';
 import {
@@ -247,54 +255,142 @@ const rootTestFiles = async (): Promise<RootTestFile[]> => {
 };
 
 const readWorkflowScripts = workflowScriptReader(root);
+const scriptsReadPerCommand: ReadonlySet<string> = new Set(['scripts/ci/select-scope.ts']);
+const scriptsThatOnlyListRootTests: ReadonlySet<string> = new Set([
+  'scripts/security/check-browser-test-timeout.ts',
+  'scripts/security/check-test-discovery.ts',
+]);
 
-const filesTheStepRuns = (
-  step: WorkflowStep,
+const rootTestScripts = ((): ReadonlySet<string> => {
+  const scripts = [...workspaceManifests(root).values()].flatMap((manifest) =>
+    Object.entries(manifest.scripts),
+  );
+  const names = new Set<string>();
+  const leadsThere = (body: string) =>
+    body.includes(rootTestConfig) || body.split(/\s+/u).some((word) => names.has(word));
+  for (let known = -1; known < names.size; ) {
+    known = names.size;
+    for (const [name, body] of scripts) if (leadsThere(body)) names.add(name);
+  }
+  return names;
+})();
+
+const namesRootTests = (text: string): boolean =>
+  text.includes(rootTestConfig) ||
+  text.includes('--root-tests') ||
+  text.split(/[^\w:-]+/u).some((word) => rootTestScripts.has(word));
+
+const mentionsRootTests = (text: string): boolean =>
+  /\bvitest\b/u.test(text) || namesRootTests(text);
+
+interface RootTestRun {
+  readonly files: readonly RootTestFile[];
+  readonly timeouts: readonly number[];
+  readonly heldOutput: boolean;
+}
+
+const filesNamedBy = (
+  filters: readonly string[],
   files: readonly RootTestFile[],
 ): readonly RootTestFile[] => {
-  if (step.run === undefined) return [];
-  if (/select-scope\.ts --root-tests\b/u.test(step.run)) {
-    const args = rootTestArguments({
-      changed: files.map(({ file }) => file),
-      packages: [],
-      selection: readIntegrationSelection(),
-      shard: '1/1',
-    });
-    const excluded = (args ?? []).filter((_, index, all) => all[index - 1] === '--exclude');
-    return files.filter(({ file }) => !excluded.some((glob) => posix.matchesGlob(file, glob)));
-  }
-  const scripts = readWorkflowScripts(step.run, step['working-directory'] ?? '.');
-  if (!scripts.includes(rootTestConfig)) return [];
-  const named = files.filter(({ file }) => scripts.includes(file));
-  return named.length === 0 ? files : named;
+  const named = filters.map((filter) =>
+    files.filter(({ file }) => file === filter || posix.matchesGlob(file, filter)),
+  );
+  return named.length === 0 || named.some((matches) => matches.length === 0)
+    ? files
+    : [...new Set(named.flat())];
+};
+
+const filesTheSelectorRuns = (files: readonly RootTestFile[]): readonly RootTestFile[] => {
+  const args = rootTestArguments({
+    changed: files.map(({ file }) => file),
+    packages: [],
+    selection: readIntegrationSelection(),
+    shard: '1/1',
+  });
+  const excluded = (args ?? []).filter((_, index, all) => all[index - 1] === '--exclude');
+  return files.filter(({ file }) => !excluded.some((glob) => posix.matchesGlob(file, glob)));
+};
+
+const rootTestRuns = (
+  run: string,
+  directory: string,
+  files: readonly RootTestFile[],
+): RootTestRun[] => {
+  if (/^node scripts\/ci\/select-scope\.ts --root-tests [^;&|<>\n]+$/u.test(run.trim()))
+    return [{ files: filesTheSelectorRuns(files), timeouts: [], heldOutput: false }];
+  const runs: VitestRun[] = [];
+  const started = readWorkflowScripts(run, directory, {
+    mentionsTests: mentionsRootTests,
+    onRun: (found) => {
+      runs.push(found);
+    },
+  });
+  const starter = started.find(
+    (file) =>
+      file !== rootTestConfig &&
+      !file.endsWith('.test.ts') &&
+      !scriptsReadPerCommand.has(file) &&
+      !scriptsThatOnlyListRootTests.has(file) &&
+      namesRootTests(readFileSync(join(root, file), 'utf8')),
+  );
+  if (starter !== undefined) throw new Error(`Unresolved root tests in ${starter}`);
+  return runs.flatMap(({ config, filters, timeouts, heldOutput }) => {
+    if (config !== undefined && /[$`]/u.test(config))
+      throw new Error(`Unresolved Vitest config ${config}`);
+    return config === rootTestConfig
+      ? [{ files: filesNamedBy(filters, files), timeouts, heldOutput }]
+      : [];
+  });
 };
 
 const rootTestStepsWithoutFittingLimit = (
   contents: ReadonlyMap<string, string>,
   files: readonly RootTestFile[],
 ): string[] =>
-  [...contents].flatMap(([path, content]) =>
-    Object.entries(parseWorkflowJobs(content)).flatMap(([name, definition]) =>
-      (definition.steps ?? []).flatMap((step) => {
-        const running = filesTheStepRuns(step, files);
-        if (running.length === 0) return [];
-        const where = `${path} ${name}: ${step.name ?? String(step.run)}`;
-        const limit = step['timeout-minutes'];
-        const jobLimit = definition['timeout-minutes'];
+  [...contents].flatMap(([path, content]) => {
+    const jobs = parseWorkflowJobs(content);
+    return readCiWorkflow(path, content).jobs.flatMap(({ id, steps }) =>
+      steps.flatMap(({ name, run, uses, workingDirectory }, index) => {
+        const where = `${path} ${id}: ${name ?? run ?? uses ?? String(index)}`;
+        if (uses?.startsWith('.') === true) return [`${where} runs a local action no check reads`];
+        if (run === null) return [];
+        let runs: RootTestRun[];
+        try {
+          runs = rootTestRuns(run, workingDirectory ?? '.', files);
+        } catch (error) {
+          return [`${where} cannot be read: ${error instanceof Error ? error.message : 'unknown'}`];
+        }
+        if (runs.length === 0) return [];
+        const held = runs.some(({ heldOutput }) => heldOutput)
+          ? [`${where} holds back the name of a stalled file until it ends`]
+          : [];
+        const limit = jobs[id]?.steps?.[index]?.['timeout-minutes'];
+        const jobLimit = jobs[id]?.['timeout-minutes'];
         if (typeof limit !== 'number' || typeof jobLimit !== 'number')
-          return [`${where} runs root tests without its own timeout-minutes in a job that has one`];
+          return [
+            ...held,
+            `${where} runs root tests without its own timeout-minutes in a job that has one`,
+          ];
+        const running = [...new Set(runs.flatMap((found) => found.files))];
         const unread = running.flatMap(({ file, unread: expressions }) =>
           expressions.map(
             (expression) => `${file} declares a timeout no check can read: ${expression}`,
           ),
         );
-        const tooShort = running
+        const tooShort = [
+          ...running.map(({ file, longestMilliseconds }) => ({ file, longestMilliseconds })),
+          ...runs.flatMap(({ timeouts }) =>
+            timeouts.map((longestMilliseconds) => ({ file: 'its command', longestMilliseconds })),
+          ),
+        ]
           .filter(({ longestMilliseconds }) => limit * 60_000 <= longestMilliseconds)
           .map(
             ({ file, longestMilliseconds }) =>
               `${where} ends after ${String(limit)} minutes, but ${file} may take ${String(longestMilliseconds / 60_000)}`,
           );
         return [
+          ...held,
           ...(limit < jobLimit ? [] : [`${where} may run as long as its job`]),
           ...(limit * 60 > runningFileNoticeSeconds * 2
             ? []
@@ -303,8 +399,8 @@ const rootTestStepsWithoutFittingLimit = (
           ...tooShort,
         ];
       }),
-    ),
-  );
+    );
+  });
 
 const installedRunOrder = (steps: readonly WorkflowStep[]) => ({
   build: steps.findIndex((step) =>
@@ -1589,56 +1685,135 @@ describe('workflow security and required CI contracts', () => {
     expect(ci).toContain('.agents/skills/verify-stendar/helpers/verify-stendar.sh');
   });
 
-  it('ends each step that runs root tests before its job does, and after the longest time a test in it may take', async () => {
-    const files = await rootTestFiles();
-    const limited = (run: string, step: number, job = 30) =>
+  describe('steps that run root tests', () => {
+    const streamed = '--log-order=stream --log-prefix=none';
+    const everyFile = `corepack pnpm turbo run test:integration --only ${streamed} -- --shard=1/12`;
+    const contracts = 'node scripts/ci/select-scope.ts --root-tests 1/3';
+    const oneFile = `corepack pnpm exec vitest run --config ${rootTestConfig} tests/integration/docs-telemetry.test.ts`;
+    const slowest = 'tests/integration/squashed-tree.test.ts';
+    let files: RootTestFile[];
+    beforeAll(async () => {
+      files = await rootTestFiles();
+    });
+
+    const issuesOf = (step: Readonly<Record<string, unknown>>, job = {}, workflow = {}) =>
       rootTestStepsWithoutFittingLimit(
         new Map([
           [
             'ci.yml',
             JSON.stringify({
+              ...workflow,
               jobs: {
-                tests: {
-                  'timeout-minutes': job,
-                  steps: [
-                    { name: 'Test', run, ...(step === 0 ? {} : { 'timeout-minutes': step }) },
-                  ],
-                },
+                tests: { 'timeout-minutes': 30, ...job, steps: [{ name: 'Test', ...step }] },
               },
             }),
           ],
         ]),
         files,
       );
-    const everyFile = 'corepack pnpm turbo run test:integration --only -- --shard=1/12';
-    const contracts = 'node scripts/ci/select-scope.ts --root-tests 1/3';
-    const oneFile = `corepack pnpm exec vitest run --config ${rootTestConfig} tests/integration/docs-telemetry.test.ts`;
+    const limited = (run: string, step?: number, job = 30) =>
+      issuesOf(
+        { run, ...(step === undefined ? {} : { 'timeout-minutes': step }) },
+        { 'timeout-minutes': job },
+      );
 
-    expect(rootTestStepsWithoutFittingLimit(workflows(), files)).toEqual([]);
-    expect(limited(everyFile, 21)).toEqual([]);
-    expect(limited(everyFile, 20)).toEqual([
-      'ci.yml tests: Test ends after 20 minutes, but tests/integration/squashed-tree.test.ts may take 20',
-    ]);
-    expect(limited(contracts, 5)).toEqual([]);
-    expect(limited(contracts, 4)).toEqual([
-      'ci.yml tests: Test ends before a stalled file is named',
-      'ci.yml tests: Test ends after 4 minutes, but tests/integration/workflow-hardening.test.ts may take 4',
-    ]);
-    expect(limited(oneFile, 5)).toEqual([]);
-    expect(limited(oneFile, 5, 5)).toEqual(['ci.yml tests: Test may run as long as its job']);
-    for (const run of [
+    it('end before their job does, after the longest time a test in them may take, and pass on the name of a stalled file at once', () => {
+      expect(rootTestStepsWithoutFittingLimit(workflows(), files)).toEqual([]);
+    });
+
+    it('need a limit that fits the files they run', () => {
+      expect(limited(everyFile, 21)).toEqual([]);
+      expect(limited(everyFile, 20)).toEqual([
+        `ci.yml tests: Test ends after 20 minutes, but ${slowest} may take 20`,
+      ]);
+      expect(limited(contracts, 5)).toEqual([]);
+      expect(limited(contracts, 4)).toEqual([
+        'ci.yml tests: Test ends before a stalled file is named',
+        'ci.yml tests: Test ends after 4 minutes, but tests/integration/workflow-hardening.test.ts may take 4',
+      ]);
+      expect(limited(oneFile, 5)).toEqual([]);
+      expect(limited(oneFile, 5, 5)).toEqual(['ci.yml tests: Test may run as long as its job']);
+      expect(limited(`${oneFile} --testTimeout=600000`, 5)).toEqual([
+        'ci.yml tests: Test ends after 5 minutes, but its command may take 10',
+      ]);
+      expect(limited('corepack pnpm turbo test --concurrency=2 --filter=@stendar/core')).toEqual(
+        [],
+      );
+    });
+
+    it.each([
       everyFile,
       contracts,
       oneFile,
       'corepack pnpm test:security',
       'if [[ "$selected" == true ]]; then corepack pnpm test:docs-contracts; fi',
-    ])
-      expect(limited(run, 0)).toEqual([
+    ])('need a limit of their own for %s', (run) => {
+      expect(limited(run)).toEqual([
         'ci.yml tests: Test runs root tests without its own timeout-minutes in a job that has one',
       ]);
-    expect(limited('corepack pnpm turbo test --concurrency=2 --filter=@stendar/core', 0)).toEqual(
-      [],
-    );
+    });
+
+    it.each([
+      `${oneFile} unknown-name`,
+      `corepack pnpm exec vitest run --config ${rootTestConfig} integration/docs-telemetry`,
+    ])('count every file when a filter names no known one, as in %s', (run) => {
+      expect(limited(run, 20)).toEqual([
+        `ci.yml tests: Test ends after 20 minutes, but ${slowest} may take 20`,
+      ]);
+    });
+
+    it.each([
+      'corepack pnpm turbo run test:integration --only -- --shard=1/12',
+      'corepack pnpm turbo run test:docs-contracts --filter=@stendar/docs',
+      'corepack pnpm turbo run test:docs-contracts --filter=@stendar/docs --log-order=stream',
+      `corepack pnpm turbo run test:integration ${streamed} --output-logs=errors-only`,
+      `corepack pnpm turbo run test:integration -- ${streamed}`,
+      `${oneFile} > tests.log`,
+      `output=$(${oneFile})`,
+    ])('may not hold back their output, as in %s', (run) => {
+      expect(limited(run, 25)).toEqual([
+        'ci.yml tests: Test holds back the name of a stalled file until it ends',
+      ]);
+    });
+
+    it.each([
+      'timeout 10m corepack pnpm test:security',
+      `nice ${oneFile}`,
+      `echo tests/integration/docs-telemetry.test.ts | xargs corepack pnpm exec vitest run --config ${rootTestConfig}`,
+      'npm run test:security',
+      `npx vitest run --config ${rootTestConfig}`,
+      `node node_modules/vitest/vitest.mjs run --config ${rootTestConfig}`,
+      'corepack pnpm exec vitest run --config "$CONFIG"',
+      'corepack pnpm exec vitest run --config ${{ matrix.config }}',
+      `corepack pnpm exec vitest run --root tests --config integration/vitest.config.ts`,
+      'corepack pnpm run ${{ matrix.script }}',
+      'corepack pnpm turbo run ${{ matrix.task }}',
+      '"$RUNNER" test:security',
+      `${contracts} | tee tests.log`,
+      'node scripts/ci/select-scope.ts --turbo test:integration',
+      'node scripts/ci/verify-change.ts HEAD~1 HEAD',
+      'corepack pnpm verify:change HEAD~1 HEAD',
+    ])('are refused when no check can tell which files they run: %s', (run) => {
+      expect(limited(run, 25)).toEqual([stringMatching(/^ci\.yml tests: Test cannot be read: /u)]);
+    });
+
+    it('are found in the directory that the job or the workflow sets', () => {
+      const run = 'corepack pnpm exec vitest run --config vitest.config.ts';
+      const inIntegration = { defaults: { run: { 'working-directory': 'tests/integration' } } };
+      const missing = [
+        'ci.yml tests: Test runs root tests without its own timeout-minutes in a job that has one',
+      ];
+      expect(issuesOf({ run })).toEqual([]);
+      expect(issuesOf({ run, 'working-directory': 'tests/integration' })).toEqual(missing);
+      expect(issuesOf({ run }, inIntegration)).toEqual(missing);
+      expect(issuesOf({ run }, {}, inIntegration)).toEqual(missing);
+    });
+
+    it('may not hide in a local action', () => {
+      expect(issuesOf({ uses: './.github/actions/test' })).toEqual([
+        'ci.yml tests: Test runs a local action no check reads',
+      ]);
+    });
   });
 
   it("pins Node from .nvmrc before any step runs a TypeScript script with node, because a runner's default Node may not strip types", () => {

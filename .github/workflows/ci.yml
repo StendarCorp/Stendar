@@ -360,7 +360,7 @@ jobs:
         run: node scripts/ci/select-scope.ts --turbo typecheck
 
       - name: Test the Doctor and MCP documentation against the workspace
-        timeout-minutes: 8
+        timeout-minutes: 5
         run: |
           selected=$(node scripts/ci/select-scope.ts --docs-contracts)
           if [[ "$selected" == true ]]; then corepack pnpm test:docs-contracts; fi

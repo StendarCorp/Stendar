@@ -6,6 +6,10 @@ import { fileURLToPath } from 'node:url';
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
+import { matching } from '../../tests/matchers.ts';
+import { deriveWorkspacePackages } from '../ci/repository-facts.ts';
+import { createTypeScriptImportResolver } from '../ci/typescript-import-resolver.ts';
+import { discoverRun } from './check-browser-test-timeout.ts';
 import { parseDependencyConfiguration } from './ioc-rules.ts';
 import { agentContextIssues } from './check-agent-context.ts';
 import { isPolicyRootPath } from './policy-root.ts';
@@ -26,6 +30,26 @@ function stringEntriesOf(container: unknown, key: string): string[] {
   }
   return Object.values(value).filter((entry): entry is string => typeof entry === 'string');
 }
+
+const ROOT_TEST_CONFIG = 'tests/integration/vitest.config.ts';
+
+async function filesEveryRootTestRunLoads(): Promise<string[]> {
+  const packages = deriveWorkspacePackages(REPO_ROOT).map((entry) => entry.path);
+  const resolver = createTypeScriptImportResolver({ repoRoot: REPO_ROOT });
+  const { specs } = await discoverRun(REPO_ROOT, '.', ROOT_TEST_CONFIG);
+  const loaded = new Set([ROOT_TEST_CONFIG, ...specs.flatMap((spec) => spec.globalSetup)]);
+  for (const file of loaded)
+    for (const edge of resolver.resolve(file))
+      if (
+        edge.kind === 'repository' &&
+        !edge.typeOnly &&
+        !packages.some((directory) => edge.resolvedFile.startsWith(`${directory}/`))
+      )
+        loaded.add(edge.resolvedFile);
+  return [...loaded];
+}
+
+const loadedByEveryRootTestRun = await filesEveryRootTestRunLoads();
 
 describe('policy-root inventory', () => {
   it('protects agent instruction paths and leaves neighboring documents outside the inventory', () => {
@@ -66,6 +90,13 @@ describe('policy-root inventory', () => {
     ]) {
       expect(isPolicyRootPath(file), file).toBe(true);
     }
+  });
+
+  it('protects every shared file that each root test run loads', () => {
+    expect(loadedByEveryRootTestRun).toEqual(
+      matching.arrayContaining(['tests/running-files.ts', 'tests/isolated-home.ts']),
+    );
+    expect(loadedByEveryRootTestRun.filter((file) => !isPolicyRootPath(file))).toEqual([]);
   });
 
   it.each(['formal/drift.ts', 'formal/check.ts', 'formal/conformance/generate.ts'])(

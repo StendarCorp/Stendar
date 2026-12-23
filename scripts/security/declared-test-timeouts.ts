@@ -15,14 +15,25 @@ const hookCalls = new Set([
   'onTestFinished',
   'onTestFailed',
 ]);
+const vitestNamespace = '*';
 const callTimeouts = new Set(['timeout']);
 const configTimeouts = new Set(['testTimeout', 'hookTimeout']);
 const callBuilders = new Set(['each', 'for', 'skipIf', 'runIf', 'extend']);
 
-const calledName = (expression: ts.Expression): string | undefined => {
-  if (ts.isIdentifier(expression)) return expression.text;
-  if (ts.isPropertyAccessExpression(expression)) return calledName(expression.expression);
-  if (ts.isCallExpression(expression)) return calledName(expression.expression);
+type Names = ReadonlyMap<string, string>;
+
+const vitestCall = (expression: ts.Expression, names: Names): string | undefined => {
+  if (ts.isIdentifier(expression)) return names.get(expression.text) ?? expression.text;
+  if (ts.isPropertyAccessExpression(expression)) {
+    const owner = vitestCall(expression.expression, names);
+    return owner === vitestNamespace ? expression.name.text : owner;
+  }
+  if (ts.isCallExpression(expression)) return vitestCall(expression.expression, names);
+  if (ts.isParenthesizedExpression(expression)) return vitestCall(expression.expression, names);
+  if (ts.isConditionalExpression(expression))
+    return [expression.whenTrue, expression.whenFalse]
+      .map((branch) => vitestCall(branch, names))
+      .find((name) => name !== undefined && testCalls.has(name));
   return undefined;
 };
 
@@ -39,6 +50,32 @@ const constantsOf = (parsed: ts.SourceFile): ReadonlyMap<string, ts.Expression> 
         ts.isIdentifier(name) && initializer !== undefined ? [[name.text, initializer]] : [],
       ),
   );
+
+const vitestNames = (
+  parsed: ts.SourceFile,
+  constants: ReadonlyMap<string, ts.Expression>,
+): Names => {
+  const names = new Map<string, string>();
+  for (const statement of parsed.statements) {
+    if (
+      !ts.isImportDeclaration(statement) ||
+      !ts.isStringLiteral(statement.moduleSpecifier) ||
+      statement.moduleSpecifier.text !== 'vitest'
+    )
+      continue;
+    const bindings = statement.importClause?.namedBindings;
+    if (bindings === undefined) continue;
+    if (ts.isNamespaceImport(bindings)) names.set(bindings.name.text, vitestNamespace);
+    else
+      for (const { name, propertyName } of bindings.elements)
+        if (propertyName !== undefined) names.set(name.text, propertyName.text);
+  }
+  for (const [name, initializer] of constants) {
+    const called = vitestCall(initializer, names);
+    if (called !== undefined && testCalls.has(called)) names.set(name, called);
+  }
+  return names;
+};
 
 const valueOf = (
   node: ts.Expression,
@@ -75,31 +112,46 @@ const settingsNamed = (
 const setsVitestConfig = ({ expression }: ts.CallExpression): boolean =>
   ts.isPropertyAccessExpression(expression) && expression.name.text === 'setConfig';
 
-const timeoutExpressions = (call: ts.CallExpression): ts.Node[] => {
-  const [settings] = call.arguments;
+const settingsIn = (
+  argument: ts.Expression,
+  names: ReadonlySet<string>,
+  constants: ReadonlyMap<string, ts.Expression>,
+): ts.Node[] => {
+  const settings = ts.isIdentifier(argument) ? constants.get(argument.text) : argument;
+  return settings !== undefined && ts.isObjectLiteralExpression(settings)
+    ? settingsNamed(settings, names)
+    : [argument];
+};
+
+const timeoutExpressions = (
+  call: ts.CallExpression,
+  constants: ReadonlyMap<string, ts.Expression>,
+  names: Names,
+): ts.Node[] => {
+  const [settings, second, third] = call.arguments;
   if (setsVitestConfig(call) && settings !== undefined)
-    return ts.isObjectLiteralExpression(settings)
-      ? settingsNamed(settings, configTimeouts)
-      : [settings];
-  const name = calledName(call.expression) ?? '';
-  const hook = hookCalls.has(name);
-  if ((!hook && !testCalls.has(name)) || buildsAnotherCall(call)) return [];
-  return call.arguments.slice(1).flatMap((argument, index): ts.Node[] => {
-    if (ts.isObjectLiteralExpression(argument)) return settingsNamed(argument, callTimeouts);
-    const follows = hook || index > 0;
-    return follows && !ts.isFunctionLike(argument) ? [argument] : [];
-  });
+    return settingsIn(settings, configTimeouts, constants);
+  const name = vitestCall(call.expression, names) ?? '';
+  if (buildsAnotherCall(call)) return [];
+  if (hookCalls.has(name)) return second === undefined ? [] : [second];
+  if (!testCalls.has(name) || second === undefined || ts.isFunctionLike(second)) {
+    return testCalls.has(name) && third !== undefined ? [third] : [];
+  }
+  if (ts.isObjectLiteralExpression(second) || (third !== undefined && ts.isFunctionLike(third)))
+    return settingsIn(second, callTimeouts, constants);
+  return third === undefined ? [] : [third];
 };
 
 export const declaredTestTimeouts = (file: string, source: string): DeclaredTestTimeouts => {
   const parsed = parseScript(file, source);
   if (parsed === undefined) return { milliseconds: [], unread: [] };
   const constants = constantsOf(parsed);
+  const names = vitestNames(parsed, constants);
   const milliseconds: number[] = [];
   const unread: string[] = [];
   const read = (node: ts.Node): void => {
     if (ts.isCallExpression(node)) {
-      for (const declared of timeoutExpressions(node)) {
+      for (const declared of timeoutExpressions(node, constants, names)) {
         const value = ts.isExpression(declared) ? valueOf(declared, constants) : undefined;
         if (value === undefined) unread.push(declared.getText(parsed));
         else milliseconds.push(value);
