@@ -12,6 +12,7 @@ export const githubReadTimeoutMs = 30_000;
 const limits = {
   maxBuffer: 16 * 1024 * 1024,
   timeout: githubReadTimeoutMs,
+  killSignal: 'SIGKILL',
   stdio: 'pipe',
 } as const;
 

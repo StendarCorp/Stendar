@@ -12,8 +12,8 @@
     "test": "turbo run test",
     "typecheck": "node scripts/ci/select-scope.ts --turbo typecheck",
     "typecheck:repository": "tsc -p tsconfig.json",
-    "test:docs-contracts": "turbo run test:docs-contracts --filter=@stendar/docs",
-    "test:integration": "vitest run --config tests/integration/vitest.config.ts",
+    "test:docs-contracts": "turbo run test:docs-contracts --filter=@stendar/docs --log-order=stream --log-prefix=none",
+    "test:integration": "vitest run --config vitest.config.ts",
     "test:release-contents": "vitest run --config tests/integration/vitest.config.ts tests/integration/publish-hardening.test.ts",
     "test:security": "vitest run --config tests/integration/vitest.config.ts scripts/security/*.test.ts scripts/open-source/*.test.ts tests/integration/workflow-hardening.test.ts",
     "security:ioc": "node scripts/security/scan-supply-chain-ioc.ts",
@@ -79,7 +79,7 @@
     "oxfmt": "catalog:",
     "oxlint": "catalog:",
     "oxlint-tsgolint": "catalog:",
-    "parse5": "7.3.0",
+    "parse5": "8.1.1",
     "semver": "7.8.0",
     "toml-eslint-parser": "1.0.3",
     "turbo": "catalog:",
@@ -124,7 +124,12 @@
       "ai/mcp": {
         "entry": [
           "tests/fixtures/*-compile-fail/*.ts"
-        ]
+        ],
+        "paths": {
+          "#tool-listing": [
+            "./src/built-tool-listing.d.ts"
+          ]
+        }
       },
       "apps/local-runtime": {
         "entry": [
@@ -154,6 +159,21 @@
       "harness/connections": {
         "entry": [
           "tests/fixtures/*-compile-fail/*.ts"
+        ]
+      },
+      "harness/messaging": {
+        "ignoreDependencies": [
+          "@stendar/core"
+        ]
+      },
+      "harness/relay-channel": {
+        "ignoreDependencies": [
+          "@stendar/core"
+        ]
+      },
+      "harness/relay-protocol": {
+        "ignoreDependencies": [
+          "@stendar/core"
         ]
       },
       "interfaces/cli": {

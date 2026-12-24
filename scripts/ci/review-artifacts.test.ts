@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -107,4 +107,21 @@ it('bounds decompressed output and cleans up after a failed read', () => {
   const before = readdirSync(root);
   expect(read).toThrow();
   expect(readdirSync(root)).toEqual(before);
+});
+
+it('ends an unzip that ignores a request to stop once its output passes the limit', () => {
+  list([upload()]);
+  writeFileSync(
+    join(root, 'unzip'),
+    `#!/bin/sh
+trap '' TERM
+case "$1" in
+  -Z1) echo ${filename} ;;
+  *) head -c ${16 * 1024 * 1024 + 1} /dev/zero; sleep 3; : > "$(dirname "$0")/outlived" ;;
+esac
+`,
+    { mode: 0o700 },
+  );
+  expect(read).toThrow();
+  expect(existsSync(join(root, 'outlived'))).toBe(false);
 });

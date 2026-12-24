@@ -5,6 +5,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Schema } from 'effect';
 import ts from 'typescript';
 import { createVitest } from 'vitest/node';
+import { minimumBrowserTestTimeout } from '../../tests/browser-test-group.ts';
 import { parseScript } from '../ci/typescript-source.ts';
 import { fieldOf, textOf } from '../ci/unknown-fields.ts';
 import {
@@ -14,11 +15,11 @@ import {
 
 const scriptPath = fileURLToPath(import.meta.url);
 
-export const minimumBrowserTestTimeout = 30_000;
-
 export const sharedChromeLauncher = 'tests/chrome.ts';
 
 const browserWarmUpSetup = 'tests/browser-warm-up.ts';
+
+const testTimeoutsSetup = 'tests/test-timeouts.ts';
 
 const plannerEnvironmentNames = ['PATH', 'HOME', 'TMPDIR', 'CI'] as const;
 
@@ -158,16 +159,7 @@ const browserLaunchFinder = (repoRoot: string, trackedFiles: readonly string[]) 
   return launches;
 };
 
-const timeoutHolders = new Set([
-  'it',
-  'test',
-  'describe',
-  'suite',
-  'beforeAll',
-  'beforeEach',
-  'afterAll',
-  'afterEach',
-]);
+const hooks = new Set(['beforeAll', 'beforeEach', 'afterAll', 'afterEach']);
 
 const calledName = (expression: ts.Expression): string | undefined => {
   if (ts.isIdentifier(expression)) return expression.text;
@@ -179,22 +171,15 @@ const calledName = (expression: ts.Expression): string | undefined => {
 const literalMilliseconds = (node: ts.Node): number | undefined =>
   ts.isNumericLiteral(node) ? Number(node.text.replaceAll('_', '')) : undefined;
 
-const declaredTimeouts = (file: string, source: string): number[] => {
+const declaredHookTimeouts = (file: string, source: string): number[] => {
   const parsed = parseScript(file, source);
   if (parsed === undefined) return [];
   const declared: number[] = [];
   const read = (node: ts.Node): void => {
-    if (ts.isCallExpression(node) && timeoutHolders.has(calledName(node.expression) ?? '')) {
+    if (ts.isCallExpression(node) && hooks.has(calledName(node.expression) ?? '')) {
       for (const argument of node.arguments) {
         const direct = literalMilliseconds(argument);
         if (direct !== undefined) declared.push(direct);
-        if (!ts.isObjectLiteralExpression(argument)) continue;
-        for (const property of argument.properties) {
-          if (!ts.isPropertyAssignment(property)) continue;
-          if (property.name.getText(parsed) !== 'timeout') continue;
-          const given = literalMilliseconds(property.initializer);
-          if (given !== undefined) declared.push(given);
-        }
       }
     }
     ts.forEachChild(node, read);
@@ -210,6 +195,8 @@ const plannedSpecSchema = Schema.Struct({
   hookTimeout: Schema.Number,
   groupOrder: Schema.Number,
   globalSetup: Schema.Array(Schema.String),
+  setupFiles: Schema.Array(Schema.String),
+  shortestTest: Schema.Number,
 });
 const discoveredRunSchema = Schema.Struct({
   projects: Schema.Array(Schema.String),
@@ -264,6 +251,8 @@ const discoverInProcess = async (
         hookTimeout: project.config.hookTimeout,
         groupOrder: project.config.sequence.groupOrder,
         globalSetup: [project.config.globalSetup].flat().map(repositoryPath),
+        setupFiles: [project.config.setupFiles].flat().map(repositoryPath),
+        shortestTest: project.config.provide.shortestTestMilliseconds ?? 0,
       })),
     };
   } finally {
@@ -349,13 +338,13 @@ export async function browserTestTimeoutIssues({
     if (launchers.length === 0) continue;
     checked += 1;
     for (const launcher of launchers) {
-      for (const declared of declaredTimeouts(
+      for (const declared of declaredHookTimeouts(
         launcher,
         readFileSync(join(repoRoot, launcher), 'utf8'),
       )) {
         if (declared < minimumBrowserTestTimeout) {
           issues.push(
-            `${launcher} launches a browser and declares a ${declared} ms timeout, under the ${minimumBrowserTestTimeout} ms a cold browser start on a loaded runner needs; raise it.`,
+            `${launcher} launches a browser and gives a hook a ${declared} ms timeout, under the ${minimumBrowserTestTimeout} ms a cold browser start on a loaded runner needs; raise it.`,
           );
         }
       }
@@ -402,6 +391,18 @@ export async function browserTestTimeoutIssues({
           `${where} runs ${spec.file}, which launches a browser, without ${browserWarmUpSetup} in its test.globalSetup; add it, so the browser's one-off cold start on a fresh runner happens before any test's timeout starts.`,
         );
       }
+      if (
+        !(
+          spec.setupFiles.includes(testTimeoutsSetup) &&
+          spec.shortestTest >= minimumBrowserTestTimeout
+        ) &&
+        !reported.has(`${spec.project}\u0000test-timeouts`)
+      ) {
+        reported.add(`${spec.project}\u0000test-timeouts`);
+        issues.push(
+          `${where} runs ${spec.file}, which launches a browser, and lets its tests declare a timeout under ${minimumBrowserTestTimeout} ms; build its projects with projectsWithBrowserTestsApart, which refuses one.`,
+        );
+      }
       const neighbours = run.filter(
         (other) => other.groupOrder === spec.groupOrder && !launching.has(other.file),
       );
@@ -445,7 +446,7 @@ if (process.argv[2] === '--plan') {
     process.exitCode = 1;
   } else {
     process.stdout.write(
-      `Browser test timeout passed: ${checked} test homes that launch a browser hold every test, hook and suite timeout at or above ${minimumBrowserTestTimeout} ms warm the browser up before their tests and start it in a test group of their own.\n`,
+      `Browser test timeout passed: ${checked} test homes that launch a browser hold their tests and hooks to ${minimumBrowserTestTimeout} ms or more, warm the browser up before their tests and start it in a test group of their own.\n`,
     );
   }
 }
