@@ -968,10 +968,9 @@ describe('stendar daemon unlock on a user profile', () => {
     });
 
     expect(unlocked.code).toBe(3);
-    expect(unlocked.err).toContain(
-      'Stendar sent the stop signal to the locked daemon, and started no unlocked one.',
-    );
+    expect(unlocked.err).toContain('Stendar started nothing.');
     expect(unlocked.err).toContain('then run `stendar daemon start` again');
+    expect(unlocked.err).toMatch(/Stendar sent the stop signal to daemon process \d+\./u);
     rmSync(installed.socketPath);
     expect(await runStateOf(installed)).toMatchObject({ runState: 'exited_unexpectedly' });
   }, 180_000);
@@ -1021,7 +1020,7 @@ describe('stendar daemon unlock on a user profile', () => {
             : {
                 kind: 'occupied',
                 occupied: { kind: 'lock-held', path: lockPathOf(installed) },
-                lockedDaemonSignalled: false,
+                made: { entries: [] },
               },
         );
         expect(await startLockIsFree(installed)).toBe(true);
@@ -1197,6 +1196,7 @@ describe('stendar daemon unlock on a user profile', () => {
     try {
       const failed = await unlockAtTerminalAndRelock(installed, (input) =>
         spawnEnrollmentDaemonAs(undefined)({
+          turn: input.turn,
           env: input.env,
           stateDirectory: input.stateDirectory,
           logDescriptor: input.logDescriptor,
@@ -1229,7 +1229,7 @@ describe('stendar daemon unlock on a user profile', () => {
         nothingRuns: false,
       });
       expect(failed.err).toContain('unlock passphrase rejected');
-      expect(failed.err).toContain('run state: running');
+      expect(failed.err).toContain('the run state is running');
       expect(failed.err).toContain('stendar doctor');
       expect(failed.err).not.toContain('Nothing runs now.');
       expect(await startLockIsFree(installed)).toBe(true);

@@ -10,9 +10,13 @@ import {
   readProcessStartTime,
   writeEnrollmentClient,
 } from '@stendar/client-protocol/installation';
-import { DaemonHold, UserInstallation } from '@stendar/client-protocol/no-daemon';
+import {
+  DaemonHold,
+  UserInstallation,
+  type RecordedChange,
+} from '@stendar/client-protocol/no-daemon';
 import { Effect } from 'effect';
-import { describe, expect, it, onTestFinished } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import cliPackage from '../package.json' with { type: 'json' };
 import { interruptedBefore, type StepSource } from '../../../tests/between-steps.js';
 import {
@@ -22,22 +26,24 @@ import {
   stopRecordedDaemon,
   unlockRecordedDaemon,
 } from '../src/integration/daemon-launch.js';
-import { explainOccupied, type OccupiedDaemon } from '../src/integration/daemon-occupied.js';
+import { occupiedCommandMessage, unlockAgain } from '../src/integration/daemon-occupied.js';
+import { reportedUnlockFailure } from '../src/integration/unlock-failure.js';
 import { defaultHostFacts } from '../src/integration/host-platform.js';
 import { runIntegrationArgv, type SecretInputStream } from '../src/integration/index.js';
 import {
+  fakeSystem,
   fixturePassphrase,
   installedSystem,
   lockedSystem,
   run as runOnSystem,
   setUpSystem,
-  startCalls,
   unpackedRelease,
   type FakeSystem,
 } from './fake-system.js';
 import { codesOf, diagnosticCodes } from './diagnostic-codes.js';
 import { compileDiagnostics } from './type-probe.js';
 import { standInDaemon, type StandIn } from './stand-in-daemon.js';
+import { expectRecordIsTrue, expectSentenceIsTrue, treeOf, type Computer } from './told-changes.js';
 import { releaseSourceAt } from './unpacked-release.js';
 
 const steadyLock =
@@ -53,46 +59,64 @@ const ownSteps: readonly StepSource[] = [
   { owner: DatabaseSync.prototype, methods: ['exec', 'close'] },
 ];
 
-const replaceLock = (stateDirectory: string): void => {
-  const file = daemonLockPath(stateDirectory);
-  if (!existsSync(stateDirectory)) return;
-  writeFileSync(`${file}.new`, '', { mode: 0o600 });
-  renameSync(`${file}.new`, file);
+const holds: DaemonHold<unknown>[] = [];
+
+const watchHolds = (): void => {
+  const { onInstallation, onService } = DaemonHold;
+  vi.spyOn(DaemonHold, 'onInstallation').mockImplementation((question) => {
+    const hold = onInstallation.call(DaemonHold, question);
+    holds.push(hold);
+    return hold;
+  });
+  vi.spyOn(DaemonHold, 'onService').mockImplementation((question) => {
+    const hold = onService.call(DaemonHold, question);
+    holds.push(hold);
+    return hold;
+  });
 };
 
-type Ending = 'works' | 'lost' | { readonly unexpected: unknown };
+afterEach(() => {
+  vi.restoreAllMocks();
+});
 
-interface Attempt {
-  readonly stateDirectory: string;
+const recorded = (): readonly RecordedChange[] => holds.flatMap(({ made }) => made.entries);
+
+const lockDirectory = (stateDirectory: string): string | undefined => {
+  const moved = recorded().flatMap(({ change }) =>
+    change.kind === 'moved-aside' && change.from === stateDirectory ? [change.to] : [],
+  );
+  return [stateDirectory, ...moved].find((directory) => existsSync(directory));
+};
+
+const replaceLock = (stateDirectory: string): boolean => {
+  const directory = lockDirectory(stateDirectory);
+  if (directory === undefined) return false;
+  const file = daemonLockPath(directory);
+  writeFileSync(`${file}.new`, '', { mode: 0o600 });
+  renameSync(`${file}.new`, file);
+  return true;
+};
+
+interface Told {
+  readonly works: boolean;
+  readonly sentence: string;
+}
+
+interface Attempt extends Computer {
   readonly steps: readonly StepSource[];
   readonly loses?: () => boolean;
-  readonly work: () => Promise<Ending>;
-  readonly launched: () => number;
+  readonly unlocksAfterTakingAgain?: () => number;
+  readonly work: () => Promise<Told>;
 }
 
 type Prepare = (patience: number) => Promise<Attempt>;
 
-const ofResult = (result: { readonly kind: string }, works: readonly string[]): Ending => {
-  if (works.includes(result.kind)) return 'works';
-  if (!('occupied' in result)) return { unexpected: result };
-  const { occupied } = result as { readonly occupied: OccupiedDaemon };
-  return occupied.kind === 'lock-lost' && explainOccupied(occupied, 'linux').step === steadyLock
-    ? 'lost'
-    : { unexpected: result };
-};
+const works: Told = { works: true, sentence: '' };
 
-const ofCommand = (outcome: {
-  readonly code: number;
-  readonly result?: Record<string, unknown> | undefined;
-  readonly stderr: string;
-}): Ending => {
-  if (outcome.code === 0) return 'works';
-  return outcome.stderr.includes('Stendar could not rely on the daemon lock ') &&
-    outcome.stderr.includes(steadyLock) &&
-    !/^\s+at /mu.test(outcome.stderr)
-    ? 'lost'
-    : { unexpected: outcome };
-};
+const toldBy = (outcome: { readonly code: number; readonly stderr: string }): Told => ({
+  works: outcome.code === 0,
+  sentence: outcome.stderr,
+});
 
 const userInstallation = () => {
   const root = mkdtempSync(path.join(tmpdir(), 'stendar-lost-lock-'));
@@ -116,6 +140,7 @@ const userInstallation = () => {
   return {
     root,
     stateDirectory,
+    configDirectory,
     place,
     marker: path.join(stateDirectory, 'ipc', 'runtime-locked'),
     env: {
@@ -148,6 +173,8 @@ const admission = JSON.stringify({
   attemptId: 'attempt-1',
 });
 
+const noCalls = (): readonly string[] => [];
+
 const userCommand = async (
   installed: ReturnType<typeof userInstallation>,
   argv: readonly string[],
@@ -176,7 +203,7 @@ const userCommand = async (
 const stopOfSetupDaemon =
   (alreadyEnded: boolean): Prepare =>
   async (waitMilliseconds) => {
-    const { stateDirectory, place } = userInstallation();
+    const { root, stateDirectory, configDirectory, place } = userInstallation();
     const child = await running(stateDirectory);
     if (alreadyEnded) {
       const ended = once(child, 'exit');
@@ -184,79 +211,118 @@ const stopOfSetupDaemon =
       await ended;
     }
     return {
+      root,
       stateDirectory,
+      configDirectory,
+      ...(alreadyEnded ? {} : { target: child }),
       steps: ownSteps,
       loses: () => hasEnded(child),
-      launched: () => 0,
-      work: async () =>
-        ofResult(
-          await Effect.runPromise(
-            stopLaunchedDaemon({
-              stateDirectory,
-              child,
-              hold: DaemonHold.onInstallation({ installation: place, host: defaultHostFacts }),
-              recordsStop: true,
-              waitMilliseconds,
-            }),
-          ),
-          ['stopped', 'not-running'],
-        ),
+      launched: () => [],
+      calls: noCalls,
+      work: async () => {
+        const stopped = await Effect.runPromise(
+          stopLaunchedDaemon({
+            stateDirectory,
+            child,
+            hold: DaemonHold.onInstallation({ installation: place, host: defaultHostFacts }),
+            recordsStop: true,
+            waitMilliseconds,
+          }),
+        );
+        if (stopped.kind === 'stopped' || stopped.kind === 'not-running') return works;
+        if (stopped.kind !== 'occupied') throw new Error(`the stop ended as ${stopped.kind}`);
+        return {
+          works: false,
+          sentence: occupiedCommandMessage({
+            answer: stopped,
+            command: 'stop',
+            again: 'stop it again',
+            platform: 'linux',
+          }),
+        };
+      },
     };
   };
 
 const userCommands: Readonly<Record<string, Prepare>> = {
   'daemon start': async () => {
-    const { stateDirectory, env } = userInstallation();
+    const { root, stateDirectory, configDirectory, env } = userInstallation();
     const daemon = standInDaemon();
     return {
+      root,
       stateDirectory,
+      configDirectory,
       steps: ownSteps,
-      launched: () => daemon.children.length,
-      work: async () =>
-        ofResult(
-          await Effect.runPromise(
-            startRecordedDaemon({
-              platform: 'linux',
-              env,
-              host: defaultHostFacts,
-              readUnlockPassphrase: passphrase,
-              dependencies: { spawnDaemon: daemon.spawnDaemon },
-            }),
-          ),
-          ['started'],
-        ),
+      launched: () => daemon.children,
+      calls: noCalls,
+      work: async () => {
+        const started = await Effect.runPromise(
+          startRecordedDaemon({
+            platform: 'linux',
+            env,
+            host: defaultHostFacts,
+            readUnlockPassphrase: passphrase,
+            dependencies: { spawnDaemon: daemon.spawnDaemon },
+          }),
+        );
+        if (started.kind === 'started') return works;
+        if (started.kind !== 'occupied') throw new Error(`the start ended as ${started.kind}`);
+        return {
+          works: false,
+          sentence: occupiedCommandMessage({
+            answer: started,
+            command: 'start',
+            again: 'start it again',
+            platform: 'linux',
+          }),
+        };
+      },
     };
   },
   'daemon stop': async (waitMilliseconds) => {
-    const { stateDirectory, place } = userInstallation();
-    const daemon = await running(stateDirectory);
+    const { root, stateDirectory, configDirectory, place } = userInstallation();
+    const target = await running(stateDirectory);
     return {
+      root,
       stateDirectory,
+      configDirectory,
+      target,
       steps: ownSteps,
-      loses: () => hasEnded(daemon),
-      launched: () => 0,
-      work: async () =>
-        ofResult(
-          await Effect.runPromise(
-            stopRecordedDaemon({
-              installation: place,
-              host: defaultHostFacts,
-              waitMilliseconds,
-            }),
-          ),
-          ['stopped'],
-        ),
+      loses: () => hasEnded(target),
+      launched: () => [],
+      calls: noCalls,
+      work: async () => {
+        const stopped = await Effect.runPromise(
+          stopRecordedDaemon({ installation: place, host: defaultHostFacts, waitMilliseconds }),
+        );
+        if (stopped.kind === 'stopped') return works;
+        if (stopped.kind !== 'occupied') throw new Error(`the stop ended as ${stopped.kind}`);
+        return {
+          works: false,
+          sentence: occupiedCommandMessage({
+            answer: stopped,
+            command: 'stop',
+            again: 'stop it again',
+            platform: 'linux',
+          }),
+        };
+      },
     };
   },
   'daemon unlock': async () => {
-    const { stateDirectory, env, marker } = userInstallation();
-    const locked = await running(stateDirectory, { says: 'locked', marker });
+    const { root, stateDirectory, configDirectory, env, marker } = userInstallation();
+    const target = await running(stateDirectory, { says: 'locked', marker });
     const daemon = standInDaemon();
     return {
+      root,
       stateDirectory,
+      configDirectory,
+      target,
       steps: ownSteps,
-      loses: () => hasEnded(locked),
-      launched: () => daemon.passphrases.length,
+      loses: () => hasEnded(target),
+      unlocksAfterTakingAgain: () => daemon.passphrases.length,
+      launched: () => daemon.children,
+      calls: noCalls,
       work: async () => {
         const unlocked = await Effect.runPromise(
           unlockRecordedDaemon({
@@ -270,19 +336,33 @@ const userCommands: Readonly<Record<string, Prepare>> = {
             },
           }),
         );
-        return ofResult(unlocked.kind === 'unlock-failed' ? unlocked.failed : unlocked, [
-          'unlocked',
-        ]);
+        if (unlocked.kind === 'unlocked') return works;
+        if (unlocked.kind === 'unlock-failed') {
+          return { works: false, sentence: reportedUnlockFailure(unlocked, 'linux').message };
+        }
+        if (unlocked.kind !== 'occupied') throw new Error(`the unlock ended as ${unlocked.kind}`);
+        return {
+          works: false,
+          sentence: occupiedCommandMessage({
+            answer: unlocked,
+            command: 'unlock',
+            again: unlockAgain(unlocked.made),
+            platform: 'linux',
+          }),
+        };
       },
     };
   },
   setup: async () => {
-    const { stateDirectory, env } = userInstallation();
+    const { root, stateDirectory, configDirectory, env } = userInstallation();
     const daemon = standInDaemon({ admission });
     return {
+      root,
       stateDirectory,
+      configDirectory,
       steps: ownSteps,
-      launched: () => daemon.children.length,
+      launched: () => daemon.children,
+      calls: noCalls,
       work: async () => {
         const prepared = await Effect.runPromise(
           prepareDaemonAdmission({
@@ -295,54 +375,88 @@ const userCommands: Readonly<Record<string, Prepare>> = {
             dependencies: { spawnDaemon: daemon.spawnDaemon },
           }),
         );
-        return ofResult(prepared.admission, ['admitted']);
+        if (prepared.admission.kind === 'admitted') return works;
+        if (prepared.admission.kind !== 'occupied') {
+          throw new Error(`the setup ended as ${prepared.admission.kind}`);
+        }
+        return {
+          works: false,
+          sentence: occupiedCommandMessage({
+            answer: prepared.admission,
+            command: 'setup',
+            again: 'run setup again',
+            platform: 'linux',
+          }),
+        };
       },
     };
   },
   'the stop of the daemon that setup started': stopOfSetupDaemon(false),
   'the stop of a daemon that setup started and that already ended': stopOfSetupDaemon(true),
-  install: async () => {
-    const installed = userInstallation();
-    const release = unpackedRelease(installed.root, 1);
-    return {
-      stateDirectory: installed.stateDirectory,
-      steps: ownSteps,
-      launched: () => 0,
-      work: async () => ofCommand(await userCommand(installed, ['install'], release)),
-    };
-  },
-  uninstall: async () => {
-    const installed = userInstallation();
-    const release = unpackedRelease(installed.root, 1);
-    expect(await userCommand(installed, ['install'], release)).toMatchObject({ code: 0 });
-    return {
-      stateDirectory: installed.stateDirectory,
-      steps: ownSteps,
-      launched: () => 0,
-      work: async () => ofCommand(await userCommand(installed, ['uninstall'])),
-    };
-  },
+  ...Object.fromEntries(
+    (
+      [
+        { argv: ['install'], installedBefore: false },
+        { argv: ['install', '--set-aside-old-data'], installedBefore: false },
+        { argv: ['uninstall'], installedBefore: true },
+      ] as const
+    ).map(({ argv, installedBefore }): readonly [string, Prepare] => [
+      argv.join(' '),
+      async () => {
+        const installed = userInstallation();
+        const release = unpackedRelease(installed.root, 1);
+        if (installedBefore) {
+          expect(await userCommand(installed, ['install'], release)).toMatchObject({ code: 0 });
+        }
+        return {
+          root: installed.root,
+          stateDirectory: installed.stateDirectory,
+          configDirectory: installed.configDirectory,
+          steps: ownSteps,
+          launched: () => [],
+          calls: noCalls,
+          work: async () => toldBy(await userCommand(installed, argv, release)),
+        };
+      },
+    ]),
+  ),
 };
 
-const onService = (system: FakeSystem, work: () => Promise<Ending>): Attempt => ({
-  stateDirectory: system.paths.stateDirectory,
-  steps: [changes],
-  work,
-  launched: () => startCalls(system).length,
-});
+const onService = (system: FakeSystem, work: () => Promise<Told>): Attempt => {
+  const {
+    stateDirectory,
+    configDirectory,
+    credentialDirectory,
+    runtimeDirectory,
+    programDirectory,
+  } = system.paths;
+  const earlier = system.calls.length;
+  return {
+    root: path.resolve(system.paths.programDirectory, '../..'),
+    stateDirectory,
+    configDirectory,
+    credentialDirectory,
+    runtimeDirectory,
+    programDirectory,
+    steps: [changes],
+    work,
+    launched: () => [],
+    calls: () => system.calls.slice(earlier),
+  };
+};
 
 const serviceCommands: Readonly<Record<string, Prepare>> = {
   'sudo daemon start': async () => {
     const system = installedSystem();
     return onService(system, async () =>
-      ofCommand(await runOnSystem(['daemon', 'start'], { system })),
+      toldBy(await runOnSystem(['daemon', 'start'], { system })),
     );
   },
   'sudo daemon stop': async (settleMilliseconds) => {
     const system = installedSystem();
     const patient = { ...system, host: { ...system.host, settleMilliseconds } };
     return onService(system, async () =>
-      ofCommand(await runOnSystem(['daemon', 'stop'], { system: patient })),
+      toldBy(await runOnSystem(['daemon', 'stop'], { system: patient })),
     );
   },
   'sudo daemon unlock': async () => {
@@ -350,39 +464,96 @@ const serviceCommands: Readonly<Record<string, Prepare>> = {
     system.starts = (credential) => (credential === undefined ? 'locked' : 'ready');
     return {
       ...onService(system, async () =>
-        ofCommand(await runOnSystem(['daemon', 'unlock'], { system, typed: [fixturePassphrase] })),
+        toldBy(await runOnSystem(['daemon', 'unlock'], { system, typed: [fixturePassphrase] })),
       ),
       loses: () => system.service !== 'active',
-      launched: () =>
+      unlocksAfterTakingAgain: () =>
         system.credentialsAtStart.filter((credential) => credential !== undefined).length,
     };
   },
   'sudo setup --system': async (exitWaitMs) => {
     const system = installedSystem();
-    return onService(system, async () => {
-      const setup = setUpSystem(system, { exitWaitMs });
-      const code = await setup.finished;
-      return ofCommand({ code, stderr: setup.stderr() });
+    const daemons: ChildProcess[] = [];
+    return {
+      ...onService(system, async () => {
+        const setup = setUpSystem(system, {
+          exitWaitMs,
+          afterCeremony: (daemon) => daemons.push(daemon),
+        });
+        const code = await setup.finished;
+        return toldBy({ code, stderr: setup.stderr() });
+      }),
+      launched: () => daemons,
+    };
+  },
+  'sudo install --system': async () => {
+    const system = fakeSystem();
+    const release = unpackedRelease(path.dirname(system.paths.programDirectory), 1);
+    return onService(system, async () =>
+      toldBy(await runOnSystem(['install', '--system'], { system, release })),
+    );
+  },
+  'sudo uninstall --system': async () => {
+    const system = fakeSystem();
+    const release = unpackedRelease(path.dirname(system.paths.programDirectory), 1);
+    expect(await runOnSystem(['install', '--system'], { system, release })).toMatchObject({
+      code: 0,
     });
+    system.installed = true;
+    return onService(system, async () =>
+      toldBy(await runOnSystem(['uninstall', '--system'], { system })),
+    );
   },
 };
 
+const isLoss = ({ works: finished, sentence }: Told): boolean =>
+  !finished &&
+  sentence.includes('Stendar could not rely on the daemon lock ') &&
+  sentence.includes(steadyLock) &&
+  !/^\s+at /mu.test(sentence);
+
+const attempted = async (prepare: Prepare, step: number | 'each', patience: number) => {
+  const attempt = await prepare(patience);
+  holds.length = 0;
+  watchHolds();
+  const before = treeOf(attempt.root);
+  let replaced = 0;
+  let recordedAtLoss: readonly RecordedChange[] = [];
+  const { step: reached, outcome } = await interruptedBefore({
+    step,
+    sources: attempt.steps,
+    interrupt: () => {
+      if (!(attempt.loses?.() ?? true) || !replaceLock(attempt.stateDirectory)) return;
+      replaced += 1;
+      recordedAtLoss = recorded();
+    },
+    work: attempt.work,
+  });
+  vi.restoreAllMocks();
+  const facts = {
+    computer: attempt,
+    entries: recorded(),
+    before,
+    after: treeOf(attempt.root),
+  };
+  expectRecordIsTrue(facts);
+  if (!outcome.works) {
+    expectSentenceIsTrue({ ...facts, sentence: outcome.sentence });
+    if (attempt.unlocksAfterTakingAgain === undefined) {
+      expect(facts.entries.map(({ change }) => change)).toEqual(
+        recordedAtLoss.map(({ change }) => change),
+      );
+    } else expect(attempt.unlocksAfterTakingAgain()).toBe(0);
+  }
+  return { reached, replaced, outcome, attempt };
+};
+
 const atEveryStep = async (prepare: Prepare) => {
-  const seen: { step: string; ending: Ending; launched: number }[] = [];
+  const seen: Omit<Awaited<ReturnType<typeof attempted>>, 'attempt'>[] = [];
   for (let step = 1; ; step += 1) {
-    const attempt = await prepare(10_000);
-    let lost = false;
-    const { step: reached, outcome } = await interruptedBefore({
-      step,
-      sources: attempt.steps,
-      interrupt: () => {
-        lost = attempt.loses?.() ?? true;
-        if (lost) replaceLock(attempt.stateDirectory);
-      },
-      work: attempt.work,
-    });
-    if (reached === undefined) return seen;
-    seen.push({ step: reached, ending: outcome, launched: attempt.launched() });
+    const { attempt: _attempt, ...result } = await attempted(prepare, step, 10_000);
+    if (result.reached === undefined) return seen;
+    seen.push(result);
   }
 };
 
@@ -395,32 +566,26 @@ const waitsOut = new Set([
 
 describe.each(Object.entries({ ...userCommands, ...serviceCommands }))('%s', (name, prepare) => {
   it(
-    'works or gives the one answer of a lost lock when the lock file is replaced before any step',
-    { timeout: 180_000 },
+    'works or gives the one answer of a lost lock, and tells what the record and the files show, when the lock file is replaced before any step',
+    { timeout: 300_000 },
     async () => {
       const seen = await atEveryStep(prepare);
-      const lost = seen.filter(({ ending }) => ending === 'lost');
+      const lost = seen.filter(({ outcome }) => isLoss(outcome));
 
-      expect(seen.filter(({ ending }) => typeof ending !== 'string')).toEqual([]);
+      expect(seen.filter(({ outcome }) => !outcome.works && !isLoss(outcome))).toEqual([]);
+      expect(seen.some(({ replaced }) => replaced === 1)).toBe(true);
+      expect(lost.every(({ replaced }) => replaced === 1)).toBe(true);
       expect(lost.length > 0).toBe(!waitsOut.has(name));
-      expect(lost.filter(({ launched }) => launched > 0)).toEqual([]);
     },
   );
 
   it('gives that answer and launches nothing when the lock file is replaced before each step', async () => {
-    const attempt = await prepare(500);
+    const { outcome, attempt, replaced } = await attempted(prepare, 'each', 500);
 
-    const { outcome } = await interruptedBefore({
-      step: 'each',
-      sources: attempt.steps,
-      interrupt: () => {
-        if (attempt.loses?.() ?? true) replaceLock(attempt.stateDirectory);
-      },
-      work: attempt.work,
-    });
-
-    expect(outcome).toBe('lost');
-    expect(attempt.launched()).toBe(0);
+    expect(replaced).toBeGreaterThan(0);
+    expect(outcome).toSatisfy(isLoss);
+    expect(attempt.launched()).toEqual([]);
+    expect(attempt.calls().filter((call) => call.startsWith('systemctl start '))).toEqual([]);
   }, 30_000);
 });
 
@@ -431,7 +596,8 @@ const lockUses = compileDiagnostics(
 } from '@stendar/client-protocol/no-daemon';
 declare const answer: WhileNoDaemonRuns<OccupiedInstallation, string>;
 declare const place: DaemonPlace;
-declare const ownLock: { readonly release: () => Promise<void> };`,
+declare const ownLock: { readonly release: () => Promise<void> };
+declare const ownRecord: { readonly begin: () => void };`,
   {
     everyAnswer: `export const said = (): string => {
   if (answer.kind === 'done') return answer.value;
@@ -451,7 +617,7 @@ declare const ownLock: { readonly release: () => Promise<void> };`,
   }
 };`,
     withoutAnyAnswer: `export const value: string = answer.value;`,
-    ownHold: `export const held = new NoDaemon(place, ownLock);`,
+    ownHold: `export const held = new NoDaemon(place, ownLock, ownRecord);`,
     ownQuestion: `export const hold = new DaemonHold(async () => ({ kind: 'free' }));`,
     rawLayout: `export const installation: UserInstallation = place;`,
     rawLock: `import { takeDaemonLock } from '@stendar/client-protocol/no-daemon';

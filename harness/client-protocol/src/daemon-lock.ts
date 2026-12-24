@@ -89,8 +89,10 @@ const unreadableBy = (path: string, cause: unknown): UnreadableLock => ({
   fault: cause instanceof ForeignStateFile ? foreignFault(path, cause) : 'unusable',
 });
 
-const isAbsence = (cause: unknown): boolean =>
-  cause instanceof Error && 'code' in cause && absentCodes.has(cause.code);
+const isSystemError = (cause: unknown): cause is Error & { readonly code: string } =>
+  cause instanceof Error && 'code' in cause && typeof cause.code === 'string';
+
+const isAbsence = (cause: unknown): boolean => isSystemError(cause) && absentCodes.has(cause.code);
 
 export const lostLock = (path: string, detail: string): LostLock => ({
   kind: 'lock-lost',
@@ -111,6 +113,15 @@ export const unlessAbsent = <Found>(look: () => Found): Found | undefined => {
     return look();
   } catch (cause) {
     if (isAbsence(cause)) return undefined;
+    throw cause;
+  }
+};
+
+export const unlessUnreachable = <Found>(look: () => Found): Found | undefined => {
+  try {
+    return look();
+  } catch (cause) {
+    if (isSystemError(cause)) return undefined;
     throw cause;
   }
 };
@@ -278,7 +289,7 @@ export class HeldDaemonLock implements DaemonLockHold {
     if (this.#released) return;
     this.#released = true;
     try {
-      if (this.#created && this.#isAtPath()) unlessAbsent(() => rmSync(this.#path));
+      if (this.#created && this.#isAtPath()) unlessUnreachable(() => rmSync(this.#path));
     } finally {
       this.#database.close();
     }
@@ -308,7 +319,7 @@ export class AbsentStateDirectory implements DaemonLockHold {
 
   lost(): LostLock | undefined {
     if (this.#released) throw new TypeError(`the hold on ${this.#directory} was released`);
-    return directoryPresent(this.#directory)
+    return unlessUnreachable(() => statSync(this.#directory)) !== undefined
       ? lostLock(daemonLockPath(this.#directory), `${this.#directory} appeared meanwhile`)
       : undefined;
   }

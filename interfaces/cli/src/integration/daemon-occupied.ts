@@ -9,7 +9,11 @@ import {
   type LostLock,
 } from '@stendar/client-protocol/installation';
 import type {
+  ChangesMade,
+  DataMove,
+  Occupied,
   OccupiedInstallation,
+  RecordedChange,
   ServiceLockInTheWay,
   ServiceSocketInTheWay,
 } from '@stendar/client-protocol/no-daemon';
@@ -25,7 +29,7 @@ export const isUnitInTheWay = (occupied: OccupiedService): occupied is UnitInThe
 
 export type OccupiedDaemon = OccupiedInstallation | OccupiedService;
 
-export interface OccupiedExplanation {
+interface OccupiedExplanation {
   readonly found: string;
   readonly step: string;
 }
@@ -117,7 +121,7 @@ const serviceLockStep = (lock: ServiceLockInTheWay['lock']): string => {
   }
 };
 
-export const explainOccupied = (
+const explainOccupied = (
   occupied: OccupiedDaemon,
   platform: NodeJS.Platform,
 ): OccupiedExplanation => {
@@ -166,14 +170,184 @@ export const explainOccupied = (
 };
 
 export const capitalized = (text: string): string =>
-  `${text.charAt(0).toUpperCase()}${text.slice(1)}`;
+  text.startsWith('systemd ') ? text : `${text.charAt(0).toUpperCase()}${text.slice(1)}`;
+
+export const inTheWaySentence = (occupied: OccupiedDaemon, platform: NodeJS.Platform): string => {
+  const { found, step } = explainOccupied(occupied, platform);
+  return `${capitalized(found)}. ${step}.`;
+};
+
+export const mayStillRun = (occupied: OccupiedDaemon, platform: NodeJS.Platform): string => {
+  const { found, step } = explainOccupied(occupied, platform);
+  return `A daemon may still run: ${found}. ${step}.`;
+};
+
+export class OccupiedDetail {
+  readonly #found: string;
+
+  constructor(occupied: OccupiedDaemon, platform: NodeJS.Platform) {
+    this.#found = explainOccupied(occupied, platform).found;
+  }
+
+  toJSON(): string {
+    return this.#found;
+  }
+}
+
+const listed = (items: readonly string[]): string =>
+  items.length < 2 ? items.join('') : `${items.slice(0, -1).join(', ')} and ${items.at(-1) ?? ''}`;
+
+const isDone = ({ outcome }: RecordedChange): boolean => outcome !== 'unfinished';
+
+const daemonStopOf = (made: ChangesMade) =>
+  made.entries.flatMap(({ change, outcome }) =>
+    change.kind === 'daemon-stop' ? [{ pid: change.pid, sent: outcome === 'done' }] : [],
+  )[0];
+
+const startsMade = (made: ChangesMade): string => {
+  if (made.outcomeOf('service-start') !== undefined) {
+    return 'Stendar asked systemd to start the service.';
+  }
+  const daemon = made.outcomeOf('daemon-start');
+  if (daemon === undefined) return 'Stendar started nothing.';
+  if (daemon === 'unfinished') return 'Stendar tried to start a daemon.';
+  return daemon === 'ended'
+    ? 'Stendar started a daemon and ended it again.'
+    : 'Stendar started a daemon.';
+};
+
+const stopsMade = (made: ChangesMade): string => {
+  const service = made.outcomeOf('service-stop');
+  if (service !== undefined) {
+    return service === 'done'
+      ? 'Stendar asked systemd to stop the service, but a daemon may still run.'
+      : 'Stendar asked systemd to stop the service, and systemd reported a failure.';
+  }
+  const daemon = daemonStopOf(made);
+  if (daemon === undefined) return 'Stendar sent no signal.';
+  return daemon.sent
+    ? `Stendar sent the stop signal to daemon process ${String(daemon.pid)}.`
+    : `Daemon process ${String(daemon.pid)} had ended before Stendar sent it the stop signal.`;
+};
+
+const unlocksMade = (made: ChangesMade): string =>
+  daemonStopOf(made) === undefined && made.outcomeOf('daemon-start') === undefined
+    ? 'Nothing was unlocked.'
+    : `${stopsMade(made)} ${startsMade(made)}`;
+
+export const serviceTurnedOn = (made: ChangesMade): string => {
+  if (made.outcomeOf('service-start') !== undefined) {
+    return 'Setup asked systemd to start the service.';
+  }
+  switch (made.outcomeOf('service-enable')) {
+    case undefined:
+      return 'Setup did not enable or start the service.';
+    case 'done':
+      return 'Setup enabled the service but did not start it, so systemd starts it when this computer restarts.';
+    case 'unfinished':
+    case 'ended':
+      return `Setup asked systemd to enable the service and did not start it. Check with \`systemctl is-enabled ${SYSTEM_INSTALLATION.unitName}\` whether systemd starts it when this computer restarts.`;
+  }
+};
+
+const commandReports = {
+  start: startsMade,
+  stop: stopsMade,
+  unlock: unlocksMade,
+  setup: startsMade,
+  'setup --system': serviceTurnedOn,
+} as const;
 
 export const occupiedCommandMessage = (input: {
-  readonly occupied: OccupiedDaemon;
-  readonly outcome: string;
+  readonly answer: Occupied<OccupiedDaemon>;
+  readonly command: keyof typeof commandReports;
   readonly again: string;
   readonly platform: NodeJS.Platform;
 }): string => {
-  const { found, step } = explainOccupied(input.occupied, input.platform);
-  return `${capitalized(found)}. ${input.outcome} ${step}, then run \`${input.again}\` again.`;
+  const { answer, command, again, platform } = input;
+  const { occupied, made } = answer;
+  const { found, step } = explainOccupied(occupied, platform);
+  const next =
+    command === 'stop' &&
+    (occupied.kind === 'service-runs' || occupied.kind === 'service-unsettled')
+      ? `Read the reason with \`systemctl status ${SYSTEM_INSTALLATION.unitName}\`, or restart this computer`
+      : step;
+  return `${capitalized(found)}. ${commandReports[command](made)} ${next}, then ${again}.`;
+};
+
+export const unlockAgain = (made: ChangesMade): string =>
+  daemonStopOf(made) === undefined ? 'stendar daemon unlock' : 'stendar daemon start';
+
+export const dataSetAside = (made: ChangesMade): readonly DataMove[] => {
+  const movesOf = (kind: 'moved-aside' | 'moved-back') =>
+    made.entries.filter(isDone).flatMap(({ change }) => (change.kind === kind ? [change] : []));
+  const back = movesOf('moved-back');
+  return movesOf('moved-aside')
+    .filter(({ from }) => !back.some((move) => move.from === from))
+    .map(({ directory, from, to }) => ({ directory, from, to }));
+};
+
+export type FileCommand = 'install' | 'install --set-aside-old-data' | 'uninstall';
+
+const nothingChanged: Readonly<Record<FileCommand, string>> = {
+  install: 'changed nothing',
+  'install --set-aside-old-data': 'moved nothing',
+  uninstall: 'removed nothing',
+};
+
+const beganChanges = (made: ChangesMade): boolean =>
+  made.entries.some(({ change }) => change.kind !== 'service-stop');
+
+export const filesMade = (made: ChangesMade, command: FileCommand): string => {
+  const pathsOf = (kind: 'placed' | 'removed', done: boolean) =>
+    made.entries.flatMap((entry) =>
+      entry.change.kind === kind && isDone(entry) === done ? [posixWord(entry.change.path)] : [],
+    );
+  const phrase = (words: string, paths: readonly string[], after = ''): readonly string[] =>
+    paths.length === 0 ? [] : [`${words} ${listed(paths)}${after}`];
+  const programFiles = [
+    ...phrase('put', pathsOf('placed', true), ' in place'),
+    ...phrase('began to put', pathsOf('placed', false), ' in place'),
+    ...phrase('removed', pathsOf('removed', true)),
+    ...phrase('began to remove', pathsOf('removed', false)),
+  ];
+  return listed([
+    ...(made.outcomeOf('service-stop') === undefined ? [] : ['asked systemd to stop the service']),
+    ...dataSetAside(made).map(
+      ({ directory, from, to }) =>
+        `moved the old ${directory} from ${posixWord(from)} to ${posixWord(to)}`,
+    ),
+    ...phrase(
+      'created the accounts',
+      made.entries.flatMap((entry) =>
+        entry.change.kind === 'account' && isDone(entry) ? [entry.change.name] : [],
+      ),
+    ),
+    ...(made.outcomeOf('service-disable') === undefined
+      ? []
+      : ['asked systemd not to start the service any more']),
+    ...programFiles,
+    ...(programFiles.length > 0
+      ? []
+      : [beganChanges(made) ? 'changed no program file' : nothingChanged[command]]),
+  ]);
+};
+
+export const occupiedFilesMessage = (input: {
+  readonly occupied: OccupiedDaemon;
+  readonly made: ChangesMade;
+  readonly command: FileCommand;
+  readonly state: string;
+  readonly again: string;
+  readonly platform: NodeJS.Platform;
+}): string => {
+  const { occupied, made, command, state, again } = input;
+  const { found, step } = explainOccupied(occupied, input.platform);
+  const changed = filesMade(made, command);
+  if (changed === nothingChanged[command]) {
+    return `A daemon may still use the state in ${state}, so Stendar ${changed}: ${found}. ${step}, then ${again}.`;
+  }
+  return beganChanges(made)
+    ? `${capitalized(found)}. Stendar ${changed}, and may not have finished. ${step}, then ${again}.`
+    : `A daemon may still use the state in ${state}: ${found}. Stendar ${changed}. ${step}, then ${again}.`;
 };

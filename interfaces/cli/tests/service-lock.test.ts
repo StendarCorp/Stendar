@@ -1,5 +1,6 @@
 import {
   chownSync,
+  existsSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
@@ -12,6 +13,7 @@ import {
 } from 'node:fs';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
+import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -30,10 +32,12 @@ import {
   type NoDaemon,
 } from '@stendar/client-protocol/no-daemon';
 import { requireLane } from '../../../tests/applicability.js';
-import { explainOccupied } from '../src/integration/daemon-occupied.js';
+import { inTheWaySentence } from '../src/integration/daemon-occupied.js';
 import { ReleaseFilesMissing } from '../src/release/internal-program.js';
 import { holdDaemonLock } from './daemon-lock-holder.js';
 import { elevation, lockHelper } from './daemon-fixtures.js';
+
+const ownAccount = process.getuid?.() ?? -1;
 
 const placeOfService = () => {
   const root = mkdtempSync(path.join(tmpdir(), 'stendar-service-lock-'));
@@ -54,11 +58,13 @@ const whileHeld = <T>(
   work: (held: NoDaemon) => Promise<T> | T,
   options: {
     readonly helper?: HelperLaunch;
+    readonly superuser?: number;
     readonly unit?: () => Promise<{ readonly kind: 'no' } | { readonly kind: 'service-runs' }>;
   } = {},
 ) =>
   DaemonHold.onService<{ readonly kind: 'service-runs' }>({
     place,
+    superuser: options.superuser ?? -1,
     helper: options.helper ?? lockHelper,
     unit: options.unit ?? (async () => ({ kind: 'no' })),
   }).settledWhileNoDaemonRuns(work);
@@ -81,6 +87,34 @@ const saying =
     command: process.execPath,
     args: ['-e', `process.stdout.write(${JSON.stringify(text)});${after}`, '--'],
   });
+
+describe('the socket of the system service', () => {
+  it.each([
+    { owner: 'the service account', superuser: -1, contacts: 1, kind: 'socket-answers' },
+    { owner: 'another account', superuser: ownAccount, contacts: 0, kind: 'socket-unsettled' },
+  ])(
+    'is contacted $contacts times when it belongs to $owner, and is in the way either way',
+    async ({ superuser, contacts, kind }) => {
+      const { place } = placeOfService();
+      let contacted = 0;
+      const server = createServer((contact) => {
+        contacted += 1;
+        contact.destroy();
+      });
+      server.listen(place.socketPath);
+      await once(server, 'listening');
+      onTestFinished(() => {
+        server.close();
+      });
+
+      expect(await whileHeld(place, () => 'done', { superuser })).toMatchObject({
+        kind: 'occupied',
+        occupied: { kind: 'service-socket', socket: { kind, path: place.socketPath } },
+      });
+      expect(contacted).toBe(contacts);
+    },
+  );
+});
 
 describe('the lock of the system service', () => {
   it('is held by a helper process while systemd is asked and until the work ends, and nothing is left behind', async () => {
@@ -120,7 +154,7 @@ describe('the lock of the system service', () => {
     const { place } = placeOfService();
 
     const outcome = await whileHeld(place, async (held) => {
-      await held.handOver();
+      await Effect.runPromise(held.launch({ kind: 'service-start' }, () => Effect.void));
       return {
         children: childrenOfThisProcess(),
         lock: await lookForDaemonBesideService({ place, helper: lockHelper }),
@@ -133,13 +167,13 @@ describe('the lock of the system service', () => {
   it('is not taken while another process holds it or while the service runs', async () => {
     const { place, lock } = placeOfService();
     const running = async () => ({ kind: 'service-runs' as const });
-    expect(await whileHeld(place, () => 'done', { unit: running })).toEqual({
+    expect(await whileHeld(place, () => 'done', { unit: running })).toMatchObject({
       kind: 'occupied',
       occupied: { kind: 'service-runs' },
     });
     await holdDaemonLock(place.stateDirectory);
 
-    expect(await whileHeld(place, () => 'done')).toEqual({
+    expect(await whileHeld(place, () => 'done')).toMatchObject({
       kind: 'occupied',
       occupied: { kind: 'service-lock', lock: { kind: 'lock-held', path: lock } },
     });
@@ -164,10 +198,18 @@ describe('the lock of the system service', () => {
       },
     ],
     [
-      'the file becomes a link to itself',
+      'the file becomes a link to the locked one',
       (lock: string) => {
         renameSync(lock, `${lock}.moved`);
         symlinkSync(`${lock}.moved`, lock);
+      },
+    ],
+    [
+      'its directory becomes a link to itself',
+      (lock: string) => {
+        const state = path.dirname(lock);
+        renameSync(state, `${state}.moved`);
+        symlinkSync(state, state);
       },
     ],
   ])('no longer covers a write once %s', async (_label, change) => {
@@ -242,7 +284,7 @@ describe('the lock of the system service', () => {
         fault: 'not-a-directory' as const,
       };
 
-      expect(await whileHeld(place, () => 'done')).toEqual({
+      expect(await whileHeld(place, () => 'done')).toMatchObject({
         kind: 'occupied',
         occupied: { kind: 'service-lock', lock: unreadable },
       });
@@ -250,8 +292,8 @@ describe('the lock of the system service', () => {
         kind: 'service-lock',
         lock: unreadable,
       });
-      expect(explainOccupied({ kind: 'service-lock', lock: unreadable }, 'linux').step).toBe(
-        `Put the real directory at ${place.stateDirectory}, with no link in its place`,
+      expect(inTheWaySentence({ kind: 'service-lock', lock: unreadable }, 'linux')).toContain(
+        `. Put the real directory at ${place.stateDirectory}, with no link in its place.`,
       );
       expect(childrenOfThisProcess()).toEqual([]);
     },
@@ -278,7 +320,7 @@ describe('the lock of the system service', () => {
     const { place, lock } = placeOfService();
     const lost = { kind: 'lock-lost', path: lock, detail: 'its file was removed or replaced' };
 
-    expect(await whileHeld(place, () => 'done', { helper })).toEqual({
+    expect(await whileHeld(place, () => 'done', { helper })).toMatchObject({
       kind: 'occupied',
       occupied: lost,
     });
@@ -303,8 +345,43 @@ describe('the lock of the system service', () => {
     expect(outcome).toMatchObject({ kind: 'occupied', occupied: beside });
     expect(await lookForDaemonBesideService({ place, helper })).toMatchObject(beside);
     expect(
-      explainOccupied({ kind: 'service-lock', lock: { ...occupied, detail: '' } }, 'linux').step,
-    ).toMatch(/^Leave that file in place\. /u);
+      inTheWaySentence({ kind: 'service-lock', lock: { ...occupied, detail: '' } }, 'linux'),
+    ).toContain('. Leave that file in place. ');
+  });
+
+  it.each([
+    ['is killed before it answers', saying('', "process.kill(process.pid, 'SIGKILL')")],
+    [
+      'is killed in the middle of its answer',
+      saying('held 1', "process.kill(process.pid, 'SIGKILL')"),
+    ],
+    ['closes its output in the middle of its answer', saying('held 1', 'process.exitCode = 0')],
+  ])('counts as lost when the helper %s', async (_label, helper) => {
+    const { place, lock } = placeOfService();
+    const lost = { kind: 'lock-lost', path: lock, detail: 'the process that locks it was ended' };
+
+    expect(await whileHeld(place, () => 'done', { helper })).toMatchObject({
+      kind: 'occupied',
+      occupied: lost,
+    });
+    expect(childrenOfThisProcess()).toEqual([]);
+  });
+
+  it('counts as lost when its directory goes away before the helper looks', async () => {
+    const { place, lock } = placeOfService();
+
+    const outcome = await whileHeld(place, () => 'done', {
+      helper: () => {
+        rmSync(place.stateDirectory, { recursive: true });
+        return lockHelper();
+      },
+    });
+
+    expect(outcome).toMatchObject({
+      kind: 'occupied',
+      occupied: { kind: 'lock-lost', path: lock },
+    });
+    expect(existsSync(place.stateDirectory)).toBe(false);
   });
 
   it('names no file to remove when the helper cannot make one', async () => {
@@ -320,9 +397,9 @@ describe('the lock of the system service', () => {
       occupied: { kind: 'service-lock', lock: occupied },
     });
     expect(
-      explainOccupied({ kind: 'service-lock', lock: { ...occupied, detail: '' } }, 'linux').step,
-    ).toBe(
-      `Check that the owner of ${place.stateDirectory} can write there and that the disk has space`,
+      inTheWaySentence({ kind: 'service-lock', lock: { ...occupied, detail: '' } }, 'linux'),
+    ).toContain(
+      `. Check that the owner of ${place.stateDirectory} can write there and that the disk has space.`,
     );
   });
 

@@ -14,7 +14,7 @@ import {
 } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
-import type { Socket } from 'node:net';
+import { connect, type Socket } from 'node:net';
 import { dirname, join } from 'node:path';
 import {
   parseSetupReleaseRecord,
@@ -53,6 +53,8 @@ import {
   createPinnedLocalIpcClientProtocolTransport,
   type ClientProtocolClient,
   type ClientProtocolCredential,
+  ClientProtocolTransportNotSent,
+  nothingListensAt,
 } from './index.js';
 import {
   firstInTheWay,
@@ -70,11 +72,11 @@ import {
   lookAtDaemonLock,
   lostLock,
   replacedDetail,
+  unlessAbsent,
   type DaemonLockLook,
   type FileIdentity,
   type LockPlace,
 } from './daemon-lock.js';
-import { observeListenerAt, type ListenerObservation } from './listener.js';
 import type { NoDaemon } from './no-daemon.js';
 
 export {
@@ -208,9 +210,9 @@ const endpointEntryTypes = {
 
 export const requireSystemEndpointOwner = (input: {
   readonly socketPath: string;
-  readonly trustRecordPath: string;
+  readonly trustRecordPath?: string | undefined;
   readonly serviceDirectory?: string;
-  readonly superuser?: number;
+  readonly superuser?: number | undefined;
 }): void => {
   const serviceUid = lstatSync(input.serviceDirectory ?? SYSTEM_INSTALLATION.stateDirectory).uid;
   const owned = (entry: string, kind: keyof typeof endpointEntryTypes): boolean => {
@@ -225,7 +227,7 @@ export const requireSystemEndpointOwner = (input: {
     [input.socketPath, 'socket'],
     [input.trustRecordPath, 'file'],
   ] as const) {
-    if (!owned(entry, kind)) throw new SystemEndpointUntrusted(entry);
+    if (entry !== undefined && !owned(entry, kind)) throw new SystemEndpointUntrusted(entry);
   }
 };
 
@@ -266,15 +268,39 @@ export const createInstallationClient = ({
     }),
   });
 
+export type ListenerObservation =
+  | { readonly kind: 'answers' }
+  | { readonly kind: 'absent' }
+  | { readonly kind: 'unknown'; readonly detail: string };
+
+const observeListenerAt = (socketPath: string, signal: AbortSignal): Promise<ListenerObservation> =>
+  new Promise((resolve) => {
+    const socket = connect({ path: socketPath, signal });
+    socket.once('connect', () => {
+      socket.destroy();
+      resolve({ kind: 'answers' });
+    });
+    socket.once('error', (cause) => {
+      resolve(
+        nothingListensAt(
+          socketPath,
+          new ClientProtocolTransportNotSent({ reason: 'connect', cause }),
+        )
+          ? { kind: 'absent' }
+          : { kind: 'unknown', detail: cause.message },
+      );
+    });
+  });
+
 export interface SystemEndpointOwner {
   readonly serviceDirectory: string;
-  readonly superuser?: number;
+  readonly superuser?: number | undefined;
 }
 
 export const observeDaemonListener = async (
   endpoint: {
     readonly socketPath: string;
-    readonly trustRecordPath: string;
+    readonly trustRecordPath?: string | undefined;
     readonly system?: SystemEndpointOwner | undefined;
   },
   signal: AbortSignal,
@@ -285,6 +311,7 @@ export const observeDaemonListener = async (
       ? { serviceDirectory: SYSTEM_INSTALLATION.stateDirectory }
       : undefined);
   if (system !== undefined) {
+    if (unlessAbsent(() => lstatSync(endpoint.socketPath)) === undefined) return { kind: 'absent' };
     try {
       requireSystemEndpointOwner({ ...endpoint, ...system });
     } catch (cause) {
@@ -681,15 +708,16 @@ export const writeSetupReleaseRecord = (held: NoDaemon, release: string): void =
       `the record would exceed ${String(setupReleaseRecordMaximumBytes)} bytes, so a later read could not use it`,
     );
   }
-  held.requireHeld();
-  mkdirSync(configDirectory, { recursive: true, mode: 0o700 });
-  requireReplaced(
-    replaceStateFileSync({
-      path: setupReleaseRecordPath(configDirectory),
-      contents,
-      mode: 0o600,
-    }),
-  );
+  held.change({ kind: 'setup-release' }, () => {
+    mkdirSync(configDirectory, { recursive: true, mode: 0o700 });
+    requireReplaced(
+      replaceStateFileSync({
+        path: setupReleaseRecordPath(configDirectory),
+        contents,
+        mode: 0o600,
+      }),
+    );
+  });
 };
 
 export const removeInstallationProfileRecord = (configDirectory: string): void => {
@@ -785,10 +813,11 @@ export const readCustodyRecord = (configDirectory: string): ReadCustodyRecord =>
 
 export const recordEncryptedFileCustody = (held: NoDaemon): void => {
   const { configDirectory } = held;
-  held.requireHeld();
-  writeOwnerOnlyRecord(configDirectory, custodyRecordPath(configDirectory), {
-    version: 'custody.v1',
-    mode: 'encrypted-file',
+  held.change({ kind: 'custody' }, () => {
+    writeOwnerOnlyRecord(configDirectory, custodyRecordPath(configDirectory), {
+      version: 'custody.v1',
+      mode: 'encrypted-file',
+    });
   });
 };
 
@@ -976,19 +1005,22 @@ export const recordStoppedDaemon = (held: NoDaemon, pid: number): void => {
   if (kept.kind === 'absent' || !('pid' in kept.record)) return;
   const { record } = kept;
   if (record.pid !== pid || record.end.kind !== 'started') return;
-  writeDaemonRunRecord(stateDirectory, { ...record, end: { kind: 'stopped' } });
+  held.change({ kind: 'run-history' }, () => {
+    writeDaemonRunRecord(stateDirectory, { ...record, end: { kind: 'stopped' } });
+  });
 };
 
 export const recordFailedDaemonStart = (
   held: NoDaemon,
   failure: { readonly host: DaemonRunHost; readonly reason: RecordedStartFailureReason },
 ): void => {
-  held.requireHeld();
-  writeDaemonRunRecord(held.stateDirectory, {
-    version: 'daemon-process.v1',
-    boot: failure.host.bootIdentity(),
-    startedAt: new Date().toISOString(),
-    end: { kind: 'failed_to_start', reason: failure.reason },
+  held.change({ kind: 'run-history' }, () => {
+    writeDaemonRunRecord(held.stateDirectory, {
+      version: 'daemon-process.v1',
+      boot: failure.host.bootIdentity(),
+      startedAt: new Date().toISOString(),
+      end: { kind: 'failed_to_start', reason: failure.reason },
+    });
   });
 };
 

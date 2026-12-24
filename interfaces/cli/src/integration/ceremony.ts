@@ -50,7 +50,7 @@ import {
   type PreparedDaemon,
   type RetainedStartLock,
 } from './daemon-launch.js';
-import { capitalized, explainOccupied } from './daemon-occupied.js';
+import { inTheWaySentence, occupiedCommandMessage } from './daemon-occupied.js';
 import {
   enrollmentClientPath,
   hasEnrolledReceipt,
@@ -747,9 +747,8 @@ const stopUnenrolledDaemon = (
     });
     const found = stopOutcomeOf(stopped);
     if (found.kind === 'occupied') {
-      const { found: what, step } = explainOccupied(found.occupied, runtime.platform);
       runtime.stderr.write(
-        `The daemon that setup started has exited. ${capitalized(what)}. ${step}.\n`,
+        `The daemon that setup started has exited. ${inTheWaySentence(found.occupied, runtime.platform)}\n`,
       );
     } else if (found.kind !== 'stopped' && found.kind !== 'not-running') {
       runtime.stderr.write('The daemon that setup started could not be stopped.\n');
@@ -1262,9 +1261,8 @@ const executeSetup = (
       },
     });
     spawnedDaemon = admitted.child;
-    if (admitted.historyDetail !== undefined) {
-      runtime.stderr.write(`${historyWarning(admitted.historyDetail)}\n`);
-    }
+    const unrecorded = historyWarning(admitted, runtime.platform);
+    if (unrecorded !== undefined) runtime.stderr.write(`${unrecorded}\n`);
     if (admitted.admission.kind === 'release-unrecorded') {
       const { refusal: unrecorded } = admitted.admission;
       return fail(runtime, unrecorded.code, requestId, unrecorded.message);
@@ -1283,12 +1281,16 @@ const executeSetup = (
       });
     }
     if (admitted.admission.kind === 'occupied') {
-      const { found, step } = explainOccupied(admitted.admission.occupied, runtime.platform);
       return fail(
         runtime,
         integrationExitCodes.connectionFailure,
         requestId,
-        `${found}. ${step}, then run setup again`,
+        occupiedCommandMessage({
+          answer: admitted.admission,
+          command: 'setup',
+          again: 'run setup again',
+          platform: runtime.platform,
+        }),
       );
     }
     if (

@@ -10,6 +10,10 @@
     { "name": "outcome-policy", "specifier": "./scripts/lint/outcome-policy.ts" },
     { "name": "time-policy", "specifier": "./scripts/lint/time-policy.ts" },
     { "name": "file-write-policy", "specifier": "./scripts/lint/file-write-policy.ts" },
+    {
+      "name": "installation-change-policy",
+      "specifier": "./scripts/lint/installation-change-policy.ts"
+    },
     { "name": "stored-json", "specifier": "./scripts/lint/stored-json.ts" },
     { "name": "signal-policy", "specifier": "./scripts/lint/signal-policy.ts" },
     { "name": "abort-policy", "specifier": "./scripts/lint/abort-policy.ts" },
@@ -629,12 +633,8 @@
                 "reason": "empties the append-only daemon log in place, because the running daemon keeps writing to the same file"
               },
               {
-                "path": "interfaces/cli/src/integration/daemon-launch.ts",
-                "reason": "opens the append-only daemon log in append mode as the daemon's standard error"
-              },
-              {
-                "path": "interfaces/cli/src/integration/release-install.ts",
-                "reason": "copies a release tree into a staged directory that it then renames into place, and writes no state file"
+                "path": "interfaces/cli/src/integration/installation-changes.ts",
+                "reason": "opens the append-only daemon log in append mode as the daemon's standard error, and copies a release tree into a staged directory that it then renames into place"
               },
               {
                 "path": "interfaces/cli/src/integration/secret-input.ts",
@@ -643,6 +643,62 @@
               {
                 "path": "sdk/core/src/logger-node.ts",
                 "reason": "writes diagnostic lines to standard error with its own partial-write loop"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "files": ["interfaces/cli/src/**/*.{js,mjs,cjs,ts,mts,cts,jsx,tsx}"],
+      "rules": {
+        "installation-change-policy/recorded-change": [
+          "error",
+          {
+            "owners": [
+              {
+                "path": "interfaces/cli/src/integration/installation-changes.ts",
+                "reason": "is the one module that changes the installation, through the held daemon lock that records each change"
+              },
+              {
+                "path": "interfaces/cli/src/integration/agent-account.ts",
+                "reason": "adds an agent's own account to the client group, which no daemon lock covers"
+              },
+              {
+                "path": "interfaces/cli/src/integration/child-env.ts",
+                "reason": "creates the state directory for the daemon start lock file, which a command takes before the daemon lock"
+              },
+              {
+                "path": "interfaces/cli/src/integration/credential-store.ts",
+                "reason": "writes the credential files of AI clients, which no daemon lock covers"
+              },
+              {
+                "path": "interfaces/cli/src/integration/host-platform.ts",
+                "reason": "ends a system command that it ran itself and that took too long"
+              },
+              {
+                "path": "interfaces/cli/src/integration/mcp-client-config.ts",
+                "reason": "writes the configuration of AI clients and runs their own programs, which no daemon lock covers"
+              },
+              {
+                "path": "interfaces/cli/src/integration/process-lock.ts",
+                "reason": "makes and removes the lock files between commands, among them the daemon start lock"
+              },
+              {
+                "path": "interfaces/cli/src/integration/remote-service.ts",
+                "reason": "writes the service file of the remote MCP server, which is another service than the daemon"
+              },
+              {
+                "path": "interfaces/cli/src/integration/secret-input.ts",
+                "reason": "opens the controlling terminal for the passphrase prompt and writes to it"
+              },
+              {
+                "path": "interfaces/cli/src/integration/support-bundle.ts",
+                "reason": "writes the support bundle to the path that the user names"
+              },
+              {
+                "path": "interfaces/cli/src/integration/unlock-key.ts",
+                "reason": "seals the unlock key in the encrypted credential directory before setup asks for the daemon lock"
               }
             ]
           }

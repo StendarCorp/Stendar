@@ -306,6 +306,8 @@ describe('stendar install --system', () => {
 const outsideHolder = (system: FakeSystem): string =>
   `a process outside the service holds the daemon lock ${lockFileOf(system)}`;
 
+const capital = (text: string): string => `${text.charAt(0).toUpperCase()}${text.slice(1)}`;
+
 const findHolder = (system: FakeSystem): string =>
   `Find that process with \`sudo fuser ${lockFileOf(system)}\`. If no other stendar command runs, end it`;
 
@@ -319,7 +321,11 @@ const leftoverHolds = {
           reason: 'daemon-lock-held',
           path: lockFileOf(system),
         },
-        advice: `${outsideHolder(system)}. ${findHolder(system)}`,
+        found: {
+          install: `so Stendar changed nothing: ${outsideHolder(system)}. `,
+          uninstall: `${outsideHolder(system)}. Stendar asked systemd to stop the service and removed nothing. `,
+        },
+        advice: findHolder(system),
       };
     },
   },
@@ -329,6 +335,7 @@ const leftoverHolds = {
       return {
         release: () => lock.release(),
         refusal: { reason: 'daemon-starting' },
+        found: { install: '', uninstall: '' },
         advice: 'Wait for that command to exit',
       };
     },
@@ -366,7 +373,7 @@ describe('stendar install --system and uninstall --system while the service or a
       await run(['install', '--system'], { system, release: unpackedRelease(base, 1) });
       system.installed = true;
       rmSync(path.join(system.paths.launcherDirectory, 'stendar'));
-      const { release, refusal, advice } = await held.hold(system);
+      const { release, refusal, found, advice } = await held.hold(system);
       try {
         const before = treeSnapshot(base);
 
@@ -382,6 +389,7 @@ describe('stendar install --system and uninstall --system while the service or a
         expect(refused.stderr).toContain(
           `${advice}, then run sudo stendar ${command} --system again`,
         );
+        expect(refused.stderr).toContain(found[command]);
         expect(treeSnapshot(base)).toEqual(before);
       } finally {
         await release();
@@ -1092,7 +1100,7 @@ describe('system commands while a daemon runs outside the service', () => {
       const refused = await run(command, { system, release, ...typed });
 
       expect(refused).toMatchObject({ code, result: { kind } });
-      expect(refused.stderr).toContain(outsideHolder(system));
+      expect(refused.stderr.toLowerCase()).toContain(outsideHolder(system).toLowerCase());
       expect(refused.stderr).toContain(findHolder(system));
       expect(startCalls(system)).toEqual([]);
       expect(outside.runs()).toBe(true);
@@ -1123,7 +1131,6 @@ describe('system commands while a daemon runs outside the service', () => {
   it.each([
     { command: ['daemon', 'start'], code: 2 },
     { command: ['daemon', 'stop'], code: 3 },
-    { command: ['install', '--system'], code: 2 },
     { command: ['uninstall', '--system'], code: 2 },
   ])(
     '$command names the program that listens at the socket of the stopped service, and starts nothing',
@@ -1139,8 +1146,11 @@ describe('system commands while a daemon runs outside the service', () => {
       });
 
       expect(refused.code).toBe(code);
-      expect(refused.stderr).toContain(
-        `a program answers on the daemon socket ${system.paths.socketPath}, but nothing holds the daemon lock. Find the program that listens there with \`sudo fuser ${system.paths.socketPath}\` and stop it, then run sudo stendar ${command.join(' ')} again.`,
+      expect(refused.stderr).toMatch(
+        new RegExp(
+          `a program answers on the daemon socket ${system.paths.socketPath}, but nothing holds the daemon lock\\..*Find the program that listens there with \`sudo fuser ${system.paths.socketPath}\` and stop it, then run sudo stendar ${command.join(' ')} again\\.`,
+          'iu',
+        ),
       );
       expect(startCalls(system)).toEqual([]);
     },
@@ -1392,9 +1402,11 @@ describe('sudo stendar daemon unlock', () => {
       relockDetail: outsideHolder(system),
     });
     expect(outcome.stderr).toContain(
-      `Stendar did not unlock (${failed}), and the service did not come back locked either (${outsideHolder(system)}).`,
+      `Stendar did not unlock. ${capital(failed)}. ${capital(outsideHolder(system))}. ${findHolder(system)}. Read the reason with sudo tail`,
     );
-    expect(outcome.stderr).toContain(`(${outsideHolder(system)}). ${findHolder(system)}`);
+    expect(outcome.stderr).toContain(
+      `The service did not come back locked either. ${capital(outsideHolder(system))}. ${findHolder(system)}. Then run sudo stendar daemon start.`,
+    );
     expect(startCalls(system)).toHaveLength(1);
   });
 });
@@ -1804,17 +1816,17 @@ describe('sudo stendar setup --system once the setup ceremony finishes', () => {
 
   it('neither enables nor starts the service while another daemon runs, and gives the command that finds it', async () => {
     const system = installedSystem();
-    await holdDaemonLock(system.paths.stateDirectory);
 
     const setup = setUpSystem(system, {
       daemon: { takesLock: false, recordsItself: false },
       exitWaitMs: 200,
+      afterCeremony: () => holdDaemonLock(system.paths.stateDirectory),
     });
 
     expect(await setup.finished).toBe(integrationExitCodes.protocolError);
     expect(serviceTurnedOn(system)).toEqual([]);
     expect(setup.stderr()).toContain(
-      `Setup finished, but ${outsideHolder(system)}, so setup did not enable or start the service. ${findHolder(system)}, then run sudo stendar setup --system again.`,
+      `Setup finished, but it could not start the service. ${capital(outsideHolder(system))}. Setup did not enable or start the service. ${findHolder(system)}, then run sudo stendar setup --system again.`,
     );
   });
 
@@ -2143,7 +2155,7 @@ describe('every combination of what Stendar can learn about the system service',
     expect(stop.code).toBe(clear ? 0 : 3);
     expect(stop.result?.kind === 'system-stopped').toBe(clear);
     expect(install.code).toBe(clear ? 0 : 2);
-    expect(setupCode).toBe(clear ? 0 : integrationExitCodes.protocolError);
+    expect(setupCode).toBe(clear ? 0 : integrationExitCodes.connectionFailure);
     expect(turnedOn > 0).toBe(clear);
     expect(uninstall.code).toBe(clear ? 0 : 2);
     expect(existsSync(path.join(system.paths.programDirectory, 'current'))).toBe(!clear);
@@ -2156,6 +2168,30 @@ describe('every combination of what Stendar can learn about the system service',
     const settling = unsettled.includes(unit);
     expect(status.code).toBe(settling ? 0 : 3);
   });
+
+  it.each(combinations)(
+    'unit $unit, lock $lock, only once the ceremony of setup --system finished',
+    { timeout: 60_000 },
+    async ({ unit, lock }) => {
+      const system = installedSystem();
+      const clear = noUnit.includes(unit) && lock === 'free';
+
+      const setup = setUpSystem(system, {
+        daemon: { takesLock: false, recordsItself: false },
+        exitWaitMs: 200,
+        afterCeremony: async () => {
+          units[unit]?.(system);
+          system.service = system.stopsTo;
+          rmSync(lockFileOf(system), { force: true });
+          await locks[lock]?.(system);
+        },
+      });
+
+      expect(await setup.finished).toBe(clear ? 0 : integrationExitCodes.protocolError);
+      expect(serviceTurnedOn(system).length > 0).toBe(clear);
+      expect(setup.stderr().includes('Setup did not enable or start the service.')).toBe(!clear);
+    },
+  );
 
   it.each([
     { command: ['daemon', 'start'], look: 2, code: 2 },
@@ -2360,7 +2396,7 @@ describe('a system service command that loses the daemon lock while it works', (
 
       expect(failed).toMatchObject({ code: 3, result: { code: 'run_state_unknown' } });
       expect(failed.stderr).toContain(
-        `Stendar could not rely on the daemon lock ${lockFileOf(system)}, because ${how.reason}. ${steadyLock}, then run sudo stendar daemon stop again.`,
+        `Stendar could not rely on the daemon lock ${lockFileOf(system)}, because ${how.reason}. Stendar asked systemd to stop the service, but a daemon may still run. ${steadyLock}, then run sudo stendar daemon stop again.`,
       );
       expect(stoppedOnce).toMatchObject({ code: 0, result: { kind: 'system-stopped' } });
     },
@@ -2382,7 +2418,7 @@ describe('a system service command that loses the daemon lock while it works', (
         result: { reason: 'daemon-lock-lost', path: lockFileOf(system) },
       });
       expect(failed.stderr).toContain(
-        `Stendar could not rely on the daemon lock ${lockFileOf(system)}, because ${how.reason}. ${steadyLock}, then run sudo stendar daemon start again.`,
+        `Stendar could not rely on the daemon lock ${lockFileOf(system)}, because ${how.reason}. Stendar started nothing. ${steadyLock}, then run sudo stendar daemon start again.`,
       );
       expect(startCalls(system)).toEqual([]);
     },
@@ -2410,7 +2446,7 @@ describe('a system service command that loses the daemon lock while it works', (
         relocked: true,
       });
       expect(failed.stderr).toContain(
-        `it is locked again. ${steadyLock}, then run sudo stendar daemon unlock again.`,
+        `because ${how.reason}. ${steadyLock}. The service runs locked again. Then run sudo stendar daemon unlock again.`,
       );
       expect(failed.stderr).not.toContain('passphrase may be wrong');
       expect(system.credentialsAtStart).toEqual([undefined]);
@@ -2419,7 +2455,7 @@ describe('a system service command that loses the daemon lock while it works', (
   );
 
   it.each(lossRows)(
-    'setup --system does not start the service when %s after the ceremony',
+    'setup --system says that it enabled the service and did not start it when %s after the ceremony',
     async (_loss, how) => {
       const system = installedSystem();
       const noting = notingItsHelpers(system);
@@ -2431,9 +2467,9 @@ describe('a system service command that loses the daemon lock while it works', (
 
       expect(await setup.finished).toBe(integrationExitCodes.protocolError);
       expect(setup.stderr()).toContain(
-        `Stendar could not rely on the daemon lock ${lockFileOf(system)}, because ${how.reason}, so setup did not enable or start the service. ${steadyLock}, then run sudo stendar setup --system again.`,
+        `Stendar could not rely on the daemon lock ${lockFileOf(system)}, because ${how.reason}. Setup enabled the service but did not start it, so systemd starts it when this computer restarts. ${steadyLock}, then run sudo stendar setup --system again.`,
       );
-      expect(startCalls(system)).toEqual([]);
+      expect(serviceTurnedOn(system)).toEqual(['systemctl enable stendar.service']);
       expect(existsSync(credentialPath(system))).toBe(false);
     },
   );

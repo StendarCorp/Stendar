@@ -15,6 +15,7 @@ import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { Effect } from 'effect';
 import { onTestFinished, describe, expect, it, vi } from 'vitest';
 import {
   readHostBootIdentity,
@@ -144,6 +145,9 @@ const recordedRun = {
   place: { directory: '1:1', lockFile: '1:1' },
 } as const;
 
+const launching = (held: NoDaemon, start: Effect.Effect<string> = Effect.succeed('')) =>
+  Effect.runPromise(held.launch({ kind: 'daemon-start' }, () => start));
+
 describe('work that needs an installation without a daemon', () => {
   it('holds the lock from before the socket is asked until the work ends, also when it fails', async () => {
     const installation = installationIn(temporaryDirectory(), 'one');
@@ -180,7 +184,7 @@ describe('work that needs an installation without a daemon', () => {
           return { kind: 'absent' };
         },
       }),
-    ).toEqual({
+    ).toMatchObject({
       kind: 'occupied',
       occupied: lostAt(installation),
     });
@@ -227,7 +231,7 @@ describe('work that needs an installation without a daemon', () => {
   ])('gives the answer of a lost lock when the work loses it and %s', async (_label, work) => {
     const installation = installationIn(temporaryDirectory(), 'one');
 
-    expect(await whileHeld(installation, (held) => work(held, installation))).toEqual({
+    expect(await whileHeld(installation, (held) => work(held, installation))).toMatchObject({
       kind: 'occupied',
       occupied: lostAt(installation),
     });
@@ -237,7 +241,7 @@ describe('work that needs an installation without a daemon', () => {
     const installation = installationIn(temporaryDirectory(), 'one');
 
     const outcome = await whileHeld(installation, async (held) => {
-      await held.handOver();
+      await launching(held);
       replaceLock(installation);
       return held.isHeld;
     });
@@ -259,11 +263,11 @@ describe('work that needs an installation without a daemon', () => {
         rmSync(lost(lockFile(installation), path.join(moved, 'occupancy.sqlite')));
       });
 
-    expect(await losing((current) => current)).toEqual({
+    expect(await losing((current) => current)).toMatchObject({
       kind: 'occupied',
       occupied: lostAt(installation),
     });
-    expect(await losing((_current, old) => old)).toEqual({
+    expect(await losing((_current, old) => old)).toMatchObject({
       kind: 'occupied',
       occupied: { ...lostAt(installation), path: path.join(moved, 'occupancy.sqlite') },
     });
@@ -281,7 +285,7 @@ describe('work that needs an installation without a daemon', () => {
     });
     const work = vi.fn();
 
-    expect(await whileHeld(installation, work)).toEqual({
+    expect(await whileHeld(installation, work)).toMatchObject({
       kind: 'occupied',
       occupied: { kind: 'socket-answers', path: installation.socketPath },
     });
@@ -293,7 +297,7 @@ describe('work that needs an installation without a daemon', () => {
     const installation = installationIn(temporaryDirectory(), 'one');
 
     const used = await whileHeld(installation, async (held) => {
-      await held.handOver();
+      await launching(held);
       const free = canBeLocked(installation);
       return { free, again: () => held.requireHeld() };
     });
@@ -301,6 +305,91 @@ describe('work that needs an installation without a daemon', () => {
     if (used.kind !== 'done') throw new Error('the installation is occupied');
     expect(used.value.free).toBe(true);
     expect(used.value.again).toThrow('was handed over');
+  });
+});
+
+describe('the record of what a command changed', () => {
+  const own = (file: string) => ({ kind: 'own-file' as const, path: file });
+
+  it('says for each change whether it was made, only began, or never came because the lock was lost', async () => {
+    const installation = installationIn(temporaryDirectory(), 'one');
+    const hold = DaemonHold.onInstallation({ installation, host });
+
+    const answer = await hold.settledWhileNoDaemonRuns(async (held) => {
+      held.change(own('a'), () => undefined);
+      expect(() =>
+        held.change(own('b'), () => {
+          throw new Error('the disk is full');
+        }),
+      ).toThrow('the disk is full');
+      await held.changeByCommand({ kind: 'service-enable' }, async () => ({ code: 0 }));
+      await held.changeByCommand({ kind: 'service-disable' }, async () => ({ code: 1 }));
+      replaceLock(installation);
+      held.change(own('c'), () => undefined);
+    });
+
+    expect(answer).toMatchObject({ kind: 'occupied', occupied: lostAt(installation) });
+    expect(answer.kind === 'occupied' && answer.made.entries).toEqual([
+      { change: own('a'), outcome: 'done' },
+      { change: own('b'), outcome: 'unfinished' },
+      { change: { kind: 'service-enable' }, outcome: 'done' },
+      { change: { kind: 'service-disable' }, outcome: 'unfinished' },
+    ]);
+  });
+
+  it('covers all that one command does with its hold, from the stop signal to the launch and its end', async () => {
+    const installation = installationIn(temporaryDirectory(), 'one');
+    const holder = await otherProcess(locking, lockFile(installation));
+    writeRecord(installation, recordOf(holder, installation));
+    const hold = DaemonHold.onInstallation({
+      installation,
+      host,
+      signal: ({ pid }) => (holder.kill('SIGKILL') && pid === holder.pid ? 'sent' : 'gone'),
+    });
+    const moved = `${installation.stateDirectory}-old`;
+
+    const exited = once(holder, 'exit');
+    const found = await hold.settledWhileNoDaemonRuns(() => undefined);
+    if (found.kind === 'occupied' && found.occupied.kind === 'runs') found.occupied.stop();
+    await exited;
+    await hold.requestStop(
+      { kind: 'service-stop' },
+      () => 'refused',
+      (said) => said === 'done',
+    );
+    await hold.settledWhileNoDaemonRuns(async (held) => {
+      held.moveState(moved);
+      const { launched, hasEnded } = await launching(held, Effect.succeed('a daemon'));
+      expect(launched).toBe('a daemon');
+      expect(hold.made.outcomeOf('daemon-start')).toBe('done');
+      hasEnded();
+    });
+    await hold.settledWhileNoDaemonRuns(async (held) => {
+      await Effect.runPromise(
+        held.launch(
+          { kind: 'service-start' },
+          () => Effect.succeed('refused'),
+          (said) => said === 'done',
+        ),
+      );
+    });
+
+    expect(hold.made.entries).toEqual([
+      { change: { kind: 'daemon-stop', pid: holder.pid }, outcome: 'done' },
+      { change: { kind: 'service-stop' }, outcome: 'unfinished' },
+      {
+        change: {
+          kind: 'moved-aside',
+          directory: 'state',
+          from: installation.stateDirectory,
+          to: moved,
+        },
+        outcome: 'done',
+      },
+      { change: { kind: 'daemon-start' }, outcome: 'ended' },
+      { change: { kind: 'service-start' }, outcome: 'unfinished' },
+    ]);
+    expect(hold.made.outcomeOf('service-enable')).toBeUndefined();
   });
 });
 
@@ -343,7 +432,7 @@ describe('the records that need the held lock', () => {
           replaceLock(held);
           write(proof);
         }),
-      ).toEqual({ kind: 'occupied', occupied: lostAt(held) });
+      ).toMatchObject({ kind: 'occupied', occupied: lostAt(held), made: { entries: [] } });
       expect(filesOf(held)).toEqual(before);
 
       await whileHeld(held, write);
@@ -442,7 +531,7 @@ describe('the daemon that an installation names', () => {
       { ...named, place: { ...named.place, directory: identityOf(other.stateDirectory) } },
     ]) {
       writeRecord(installation, record);
-      expect(await whileHeld(installation, () => undefined, question)).toEqual({
+      expect(await whileHeld(installation, () => undefined, question)).toMatchObject({
         kind: 'occupied',
         occupied: { kind: 'lock-held', path: lockFile(installation) },
       });

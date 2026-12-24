@@ -17,7 +17,8 @@ import { readProcessStartTime } from '@stendar/client-protocol/installation';
 import { Effect } from 'effect';
 import { onTestFinished } from 'vitest';
 import cliPackage from '../package.json' with { type: 'json' };
-import type { SpawnDaemon } from '../src/integration/daemon-launch.js';
+import { prepareDaemonAdmission, type SpawnDaemon } from '../src/integration/daemon-launch.js';
+import { occupiedCommandMessage } from '../src/integration/daemon-occupied.js';
 import { integrationExitCodes, type IntegrationRuntime } from '../src/integration/execute.js';
 import type { HostFacts } from '../src/integration/host-platform.js';
 import {
@@ -442,6 +443,12 @@ const completedWithoutCodes = (setupRuntime: IntegrationRuntime): SetupRun => ({
   },
 });
 
+const admittedByDaemon = JSON.stringify({
+  version: 'enrollment-admission.v1',
+  kind: 'admitted',
+  attemptId: 'attempt-1',
+});
+
 export const timesIn = (text: string, part: string): number => text.split(part).length - 1;
 
 export const setUpSystem = (
@@ -450,26 +457,46 @@ export const setUpSystem = (
     readonly daemon?: StandIn;
     readonly exitWaitMs?: number;
     readonly codesNotShown?: boolean;
-    readonly afterCeremony?: (daemon: ChildProcess) => void;
+    readonly afterCeremony?: (daemon: ChildProcess) => unknown;
   } = {},
 ) => {
-  const daemon = standInDaemon(options.daemon);
+  const daemon = standInDaemon({ admission: admittedByDaemon, ...options.daemon });
   const { runtime, stderr } = systemSetupRuntime(system, daemon.spawnDaemon, options.exitWaitMs);
   const finished = Effect.runPromise(
     executeSystemSetup(
       runtime,
       (setupRuntime) =>
         Effect.gen(function* () {
-          const spawnDaemon = setupRuntime.spawnSetupDaemon;
-          if (spawnDaemon === undefined) return stopped(integrationExitCodes.protocolError);
-          const { child, startup } = yield* spawnDaemon({
-            env: {},
-            stateDirectory: system.paths.stateDirectory,
-            logDescriptor: process.stderr.fd,
-            unlockPassphrase: Buffer.from(fixturePassphrase),
+          const { admission, child } = yield* prepareDaemonAdmission({
+            hold: setupRuntime.holdSetupDaemon,
+            prepareLaunch: setupRuntime.prepareSetupLaunch,
+            recordRelease: () => undefined,
+            platform: 'linux',
+            env: {
+              STENDAR_LOCAL_RUNTIME_CONFIG_DIR: system.paths.configDirectory,
+              STENDAR_LOCAL_RUNTIME_STATE_DIR: system.paths.stateDirectory,
+            },
+            readUnlockPassphrase: Effect.sync(() => ({
+              kind: 'unlock' as const,
+              bytes: Buffer.from(fixturePassphrase),
+            })),
+            publicKey: new Uint8Array(32),
+            dependencies: { spawnDaemon: setupRuntime.spawnSetupDaemon ?? daemon.spawnDaemon },
           });
-          yield* startup;
-          options.afterCeremony?.(child);
+          if (admission.kind === 'occupied') {
+            setupRuntime.stderr.write(
+              `${occupiedCommandMessage({
+                answer: admission,
+                command: 'setup',
+                again: 'run setup again',
+                platform: 'linux',
+              })}\n`,
+            );
+          }
+          if (admission.kind !== 'admitted' || child === undefined) {
+            return stopped(integrationExitCodes.connectionFailure);
+          }
+          yield* Effect.promise(async () => options.afterCeremony?.(child));
           return options.codesNotShown === true ? completedWithoutCodes(setupRuntime) : completed();
         }),
       { requested: 'passphrase', choose: Effect.succeed('passphrase') },

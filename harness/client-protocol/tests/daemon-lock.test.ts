@@ -181,6 +181,27 @@ for (let row = 0; row < 200; row += 1) insert.run('x'.repeat(4000));`,
     expect(readdirSync(state).toSorted()).toEqual(['kept', 'occupancy.sqlite']);
   });
 
+  it('is let go when a directory takes the place of its file just before the removal', async () => {
+    const state = stateDirectory();
+    const lock = taken(state);
+
+    const { outcome } = await interruptedBefore({
+      step: 1,
+      sources: [{ owner: fs, methods: ['rmSync'] }],
+      interrupt: () => {
+        renameSync(daemonLockPath(state), path.join(state, 'kept'));
+        mkdirSync(daemonLockPath(state));
+      },
+      work: () => {
+        lock.letGo();
+        return 'let go';
+      },
+    });
+
+    expect(outcome).toBe('let go');
+    expect(readdirSync(state).toSorted()).toEqual(['kept', 'occupancy.sqlite']);
+  });
+
   it('goes with a directory that it moves, and covers nothing at the old path', () => {
     const parent = stateDirectory();
     const from = path.join(parent, 'state');

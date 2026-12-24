@@ -33,6 +33,7 @@ const estimatedSeconds = new Map<string, number>([
   ['feature-verification', 20],
   ['exchange-lifecycle-built-process', 15],
   ['file-write-policy', 15],
+  ['installation-change-policy', 15],
   ['connection-lifecycle-entrypoints', 15],
   ['exchange-lifecycle-storage-fault', 15],
   ['verification-diagnostics', 15],

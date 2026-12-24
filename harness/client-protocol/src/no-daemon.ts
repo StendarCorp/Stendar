@@ -4,6 +4,13 @@ import { defectOnRejection } from '@stendar/control/resources';
 import { signalProcess, type SignalOutcome } from '@stendar/control/resources/process-signal';
 import { Cause, Effect, Exit } from 'effect';
 import {
+  ChangeRecord,
+  type ChangesMade,
+  type DaemonChange,
+  type DaemonLaunch,
+  type StopRequest,
+} from './change-record.js';
+import {
   firstInTheWay,
   socketAnswer,
   type Answer,
@@ -21,14 +28,23 @@ import {
 } from './daemon-lock.js';
 import {
   confirmedDaemonProcess,
+  observeDaemonListener,
   readDaemonRunRecord,
   type DaemonRunHost,
+  type ListenerObservation,
   type OwnDaemonRunRecord,
 } from './installation.js';
-import { observeListenerAt, type ListenerObservation } from './listener.js';
 import { lookAtServiceLock, takeServiceLock, type HelperLaunch } from './service-lock.js';
 
 export type { HelperLaunch } from './service-lock.js';
+export type {
+  ChangesMade,
+  DaemonChange,
+  DaemonLaunch,
+  DataMove,
+  RecordedChange,
+  StopRequest,
+} from './change-record.js';
 
 const takeAgainMilliseconds = 50;
 const takesFromUnnamedHolder = 4;
@@ -75,10 +91,12 @@ class RunningDaemon {
   readonly kind = 'runs';
   readonly run: OwnDaemonRunRecord;
   readonly #signal: SignalDaemon;
+  readonly #record: ChangeRecord;
 
-  constructor(run: OwnDaemonRunRecord, signal: SignalDaemon) {
+  constructor(run: OwnDaemonRunRecord, signal: SignalDaemon, record: ChangeRecord) {
     this.run = run;
     this.#signal = signal;
+    this.#record = record;
   }
 
   isSameAs({ run }: RunningDaemon): boolean {
@@ -86,7 +104,9 @@ class RunningDaemon {
   }
 
   stop(): void {
-    this.#signal({ pid: this.run.pid, startTime: this.run.startTimeTicks }, 'SIGTERM');
+    const { pid, startTimeTicks: startTime } = this.run;
+    const stop = this.#record.begin({ kind: 'daemon-stop', pid });
+    if (this.#signal({ pid, startTime }, 'SIGTERM') !== 'gone') stop.settle('done');
   }
 }
 
@@ -96,8 +116,10 @@ export type OccupiedInstallation = RunningDaemon | InstallationInTheWay;
 
 export type ObserveListener = (socketPath: string) => Promise<ListenerObservation>;
 
+const listenerTimeout = (): AbortSignal => AbortSignal.timeout(listenerTimeoutMilliseconds);
+
 const observeListener: ObserveListener = (socketPath) =>
-  observeListenerAt(socketPath, AbortSignal.timeout(listenerTimeoutMilliseconds));
+  observeDaemonListener({ socketPath }, listenerTimeout());
 
 export interface InstallationQuestion {
   readonly installation: UserInstallation;
@@ -108,6 +130,7 @@ export interface InstallationQuestion {
 
 export interface ServiceQuestion<InTheWay> {
   readonly place: DaemonPlace;
+  readonly superuser?: number | undefined;
   readonly helper: HelperLaunch;
   readonly unit: () => Promise<Answer<InTheWay>>;
 }
@@ -166,7 +189,6 @@ class HeldLocks {
   }
 
   moveDirectory(move: { readonly from: string; readonly to: string }): void {
-    this.requireHeld();
     this.#locks[0]?.moveDirectory(move);
   }
 
@@ -181,13 +203,34 @@ class HeldLocks {
   }
 }
 
+class LaunchTurn {
+  readonly #launch: DaemonLaunch;
+
+  constructor(launch: DaemonLaunch) {
+    this.#launch = launch;
+  }
+
+  get launches(): DaemonLaunch['kind'] {
+    return this.#launch.kind;
+  }
+}
+
+export type { LaunchTurn };
+
+export interface LaunchedUnderNoLock<T> {
+  readonly launched: T;
+  readonly hasEnded: () => void;
+}
+
 export class NoDaemon {
   readonly #place: DaemonPlace;
   readonly #locks: HeldLocks;
+  readonly #record: ChangeRecord;
 
-  constructor(place: DaemonPlace, locks: HeldLocks) {
+  constructor(place: DaemonPlace, locks: HeldLocks, record: ChangeRecord) {
     this.#place = place;
     this.#locks = locks;
+    this.#record = record;
   }
 
   get stateDirectory(): string {
@@ -206,12 +249,44 @@ export class NoDaemon {
     this.#locks.requireHeld();
   }
 
-  moveState(to: string): void {
-    this.#locks.moveDirectory({ from: this.stateDirectory, to });
+  change<T extends number | boolean | void>(change: DaemonChange, make: () => T): T {
+    this.requireHeld();
+    const begun = this.#record.begin(change);
+    const made = make();
+    begun.settle('done');
+    return made;
   }
 
-  handOver(): Promise<void> {
-    return this.#locks.handOver();
+  async changeByCommand<T extends { readonly code: number }>(
+    change: DaemonChange,
+    run: () => Promise<T>,
+  ): Promise<T> {
+    this.requireHeld();
+    const begun = this.#record.begin(change);
+    const ran = await run();
+    if (ran.code === 0) begun.settle('done');
+    return ran;
+  }
+
+  moveState(to: string): void {
+    const move = { from: this.stateDirectory, to };
+    this.change({ kind: 'moved-aside', directory: 'state', ...move }, () => {
+      this.#locks.moveDirectory(move);
+    });
+  }
+
+  launch<T, E, R>(
+    launch: DaemonLaunch,
+    start: (turn: LaunchTurn) => Effect.Effect<T, E, R>,
+    hasStarted: (launched: T) => boolean = () => true,
+  ): Effect.Effect<LaunchedUnderNoLock<T>, E, R> {
+    return Effect.gen({ self: this }, function* () {
+      yield* defectOnRejection(() => this.#locks.handOver());
+      const begun = this.#record.begin(launch);
+      const launched = yield* start(new LaunchTurn(launch));
+      if (hasStarted(launched)) begun.settle('done');
+      return { launched, hasEnded: () => begun.settle('ended') };
+    });
   }
 
   vouch<T extends object>(value: T): T & NothingRuns {
@@ -228,6 +303,7 @@ export class NoDaemon {
 export interface Occupied<InTheWay> {
   readonly kind: 'occupied';
   readonly occupied: InTheWay | LostLock;
+  readonly made: ChangesMade;
 }
 
 export type WhileNoDaemonRuns<InTheWay, T> =
@@ -236,11 +312,13 @@ export type WhileNoDaemonRuns<InTheWay, T> =
 
 type Asked<InTheWay> =
   | { readonly kind: 'free'; readonly place: DaemonPlace; readonly locks: HeldLocks }
-  | Occupied<InTheWay>;
+  | Omit<Occupied<InTheWay>, 'made'>;
 
 export type TakeAgain<InTheWay> = () => Promise<InTheWay | LostLock | undefined>;
 
-const occupiedBy = <InTheWay>(occupied: InTheWay | LostLock): Occupied<InTheWay> => ({
+const occupiedBy = <InTheWay>(
+  occupied: InTheWay | LostLock,
+): Extract<Asked<InTheWay>, { readonly kind: 'occupied' }> => ({
   kind: 'occupied',
   occupied,
 });
@@ -264,6 +342,7 @@ const underLock = async <InTheWay>(
 
 const askInstallation = async (
   question: InstallationQuestion,
+  record: ChangeRecord,
 ): Promise<Asked<OccupiedInstallation>> => {
   const { installation, host } = question;
   const { stateDirectory, socketPath } = installation;
@@ -284,7 +363,7 @@ const askInstallation = async (
       host,
     });
     if (run !== undefined) {
-      return occupiedBy(new RunningDaemon(run, question.signal ?? signalProcess));
+      return occupiedBy(new RunningDaemon(run, question.signal ?? signalProcess, record));
     }
     if (takes === takesFromUnnamedHolder) return occupiedBy(attempt);
     await delay(takeAgainMilliseconds);
@@ -294,7 +373,7 @@ const askInstallation = async (
 const askService = async <InTheWay extends { readonly kind: string }>(
   question: ServiceQuestion<InTheWay>,
 ): Promise<Asked<InTheWay | ServiceLockInTheWay | ServiceSocketInTheWay>> => {
-  const { place, helper, unit } = question;
+  const { place, superuser, helper, unit } = question;
   const attempt = await takeServiceLock({ launch: helper, stateDirectory: place.stateDirectory });
   const unitInTheWay = async () => firstInTheWay<InTheWay>({ unit: await unit() });
   if (attempt.kind !== 'taken') {
@@ -307,7 +386,16 @@ const askService = async <InTheWay extends { readonly kind: string }>(
       (await unitInTheWay()) ??
       firstInTheWay<ServiceSocketInTheWay>({
         socket: serviceSocketAnswer(
-          socketAnswer(place.socketPath, await observeListener(place.socketPath)),
+          socketAnswer(
+            place.socketPath,
+            await observeDaemonListener(
+              {
+                socketPath: place.socketPath,
+                system: { serviceDirectory: place.stateDirectory, superuser },
+              },
+              listenerTimeout(),
+            ),
+          ),
         ),
       }),
   );
@@ -315,19 +403,43 @@ const askService = async <InTheWay extends { readonly kind: string }>(
 
 export class DaemonHold<InTheWay> {
   readonly #ask: () => Promise<Asked<InTheWay>>;
+  readonly #record: ChangeRecord;
 
-  private constructor(ask: () => Promise<Asked<InTheWay>>) {
+  private constructor(record: ChangeRecord, ask: () => Promise<Asked<InTheWay>>) {
+    this.#record = record;
     this.#ask = ask;
   }
 
   static onInstallation(question: InstallationQuestion): DaemonHold<OccupiedInstallation> {
-    return new DaemonHold(() => askInstallation(question));
+    const record = new ChangeRecord();
+    return new DaemonHold(record, () => askInstallation(question, record));
   }
 
   static onService<InTheWay extends { readonly kind: string }>(
     question: ServiceQuestion<InTheWay>,
   ): DaemonHold<InTheWay | ServiceLockInTheWay | ServiceSocketInTheWay> {
-    return new DaemonHold(() => askService(question));
+    return new DaemonHold(new ChangeRecord(), () => askService(question));
+  }
+
+  get made(): ChangesMade {
+    return this.#record.made;
+  }
+
+  occupiedBy<Found extends InTheWay | LostLock>(
+    occupied: Found,
+  ): Occupied<InTheWay> & { readonly occupied: Found } {
+    return { kind: 'occupied', occupied, made: this.made };
+  }
+
+  async requestStop<T>(
+    request: StopRequest,
+    ask: () => Promise<T> | T,
+    wasSent: (asked: T) => boolean,
+  ): Promise<T> {
+    const begun = this.#record.begin(request);
+    const asked = await ask();
+    if (wasSent(asked)) begun.settle('done');
+    return asked;
   }
 
   whileNoDaemonRuns<T, E>(
@@ -336,7 +448,7 @@ export class DaemonHold<InTheWay> {
     return Effect.acquireUseRelease(
       defectOnRejection(this.#ask),
       (asked): Effect.Effect<WhileNoDaemonRuns<InTheWay, T>, E> => {
-        if (asked.kind === 'occupied') return Effect.succeed(asked);
+        if (asked.kind === 'occupied') return Effect.succeed(this.occupiedBy(asked.occupied));
         const { place, locks } = asked;
         const takeAgain = async () => {
           const again = await this.#ask();
@@ -345,13 +457,15 @@ export class DaemonHold<InTheWay> {
           return undefined;
         };
         return Effect.flatMap(
-          Effect.exit(Effect.suspend(() => work(new NoDaemon(place, locks), takeAgain))),
+          Effect.exit(
+            Effect.suspend(() => work(new NoDaemon(place, locks, this.#record), takeAgain)),
+          ),
           (ended): Effect.Effect<WhileNoDaemonRuns<InTheWay, T>, E> => {
             const interrupted = Exit.isFailure(ended) && Cause.hasInterruptsOnly(ended.cause);
             const lost = interrupted ? undefined : locks.lost();
             return lost === undefined
               ? Effect.map(ended, (value) => ({ kind: 'done', value }))
-              : Effect.succeed(occupiedBy<InTheWay>(lost));
+              : Effect.succeed(this.occupiedBy(lost));
           },
         );
       },

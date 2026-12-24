@@ -4,6 +4,7 @@ import {
   fileIdentityText,
   HeldDaemonLock,
   lookAtDaemonLock,
+  unlessUnreachable,
   type FileIdentity,
   type LockInTheWay,
 } from './daemon-lock.js';
@@ -36,7 +37,7 @@ const refusedAnswer = (refused: LockInTheWay): string | undefined => {
   }
 };
 
-const becomeOwnerOf = (stateDirectory: string): void => {
+const becomeOwnerOf = (stateDirectory: string): boolean => {
   const { getuid, geteuid, getgid, getegid, getgroups, setgroups, setgid, setuid } = process;
   if (
     getuid === undefined ||
@@ -47,9 +48,9 @@ const becomeOwnerOf = (stateDirectory: string): void => {
   ) {
     throw new Error('this platform has no accounts');
   }
-  const facts = lstatSync(stateDirectory);
-  if (!facts.isDirectory()) throw new Error('the state directory is not a directory');
-  if (getuid() !== superuser || facts.uid === superuser) return;
+  const facts = unlessUnreachable(() => lstatSync(stateDirectory));
+  if (facts?.isDirectory() !== true) return false;
+  if (getuid() !== superuser || facts.uid === superuser) return true;
   setgroups?.([]);
   setgid?.(facts.gid);
   setuid?.(facts.uid);
@@ -60,6 +61,7 @@ const becomeOwnerOf = (stateDirectory: string): void => {
     getegid() === facts.gid &&
     getgroups().every((group) => group === facts.gid);
   if (!changed) throw new Error('the account did not change');
+  return true;
 };
 
 const takePatiently = async (
@@ -94,8 +96,9 @@ const answerOf = async (
 export const runServiceLockHelper = async (argv: readonly string[]): Promise<void> => {
   const [request, stateDirectory] = argv;
   if (stateDirectory === undefined) throw new Error('the state directory is missing');
-  becomeOwnerOf(stateDirectory);
-  const answer = await answerOf(request, stateDirectory);
+  const answer = becomeOwnerOf(stateDirectory)
+    ? await answerOf(request, stateDirectory)
+    : lostAnswer;
   if (answer === undefined) {
     process.exitCode = 1;
     return;

@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync } from 'node:fs';
+import { mkdirSync, readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { posixCommand, posixWord } from '@stendar/control/contracts/shell-words';
 import {
@@ -6,6 +6,7 @@ import {
   AGENT_REMOTE_DEFAULT_PORT,
   type AgentCredentialName,
 } from '@stendar/control/lifecycle';
+import { replaceStateFileSync, requireReplaced } from '@stendar/control/resources/state-file';
 
 type RemoteSecondLock =
   | { readonly kind: 'none' }
@@ -22,6 +23,11 @@ export const noRemoteServerOptions: RemoteServerOptions = {
   port: undefined,
   allowedHosts: [],
   secondLock: { kind: 'none' },
+};
+
+export const writeRemoteServiceFile = (file: string, contents: string): void => {
+  mkdirSync(path.dirname(file), { recursive: true, mode: 0o755 });
+  requireReplaced(replaceStateFileSync({ path: file, contents, mode: 0o644 }));
 };
 
 export const servedPort = (options: RemoteServerOptions): number =>

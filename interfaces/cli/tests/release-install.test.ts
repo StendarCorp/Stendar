@@ -58,13 +58,17 @@ import {
   composedDaemonStartLockPath,
 } from '../src/integration/child-env.js';
 import {
-  placeRelease,
   ReleaseChange,
-  removeInstalled,
-  replaceWithLink,
   type DaemonScope,
   type OccupantAdvice,
 } from '../src/integration/release-install.js';
+import {
+  makeDirectory,
+  moveDataAside,
+  placeRelease,
+  removeInstalled,
+  replaceWithLink,
+} from '../src/integration/installation-changes.js';
 import { spawnEnrollmentDaemonAs } from '../src/integration/daemon-launch.js';
 import { systemPaths, type SystemHost } from '../src/integration/system-install.js';
 import {
@@ -98,7 +102,8 @@ const testAdvice: OccupantAdvice = {
 };
 
 const changeErrors = compileDiagnostics(
-  `import { placeRelease, ReleaseChange, type DaemonScope, type OccupantAdvice, type ReleaseLayout } from './release-install.js';
+  `import { ReleaseChange, type DaemonScope, type OccupantAdvice, type ReleaseLayout } from './release-install.js';
+import { placeRelease } from './installation-changes.js';
 import type { HeldProcessLock } from './process-lock.js';
 declare const lock: HeldProcessLock;
 declare const layout: ReleaseLayout;
@@ -110,7 +115,7 @@ declare const warn: (line: string) => void;`,
   placeRelease(change, '/unpacked', '/releases/0.1.0-beta.3');
 });`,
     minted: `placeRelease(new ReleaseChange(lock, layout), '/unpacked', '/releases/0.1.0-beta.3');`,
-    forged: `placeRelease({ requireOpen: () => undefined }, '/unpacked', '/releases/0.1.0-beta.3');`,
+    forged: `placeRelease({ held: { change: () => undefined } }, '/unpacked', '/releases/0.1.0-beta.3');`,
   },
 );
 
@@ -1306,7 +1311,9 @@ describe('stendar install --set-aside-old-data', () => {
         { directory: 'state', from: state, to: `${state}-old` },
       ],
     });
-    expect(installed.stderr).toContain('moved the old data aside but changed no program file');
+    expect(installed.stderr).toContain(
+      `Stendar moved the old config from ${config} to ${config}-old, moved the old state from ${state} to ${state}-old and changed no program file.`,
+    );
     expect({
       releasePlaced: existsSync(path.join(paths.releases, release.version)),
       launcherLinked: existsSync(path.join(paths.bin, 'stendar')),
@@ -2045,7 +2052,7 @@ describe('a change to the installed release', () => {
   it('compiles only with the evidence that the daemon guard hands its work', () => {
     expect(changeErrors.guarded).toStrictEqual([]);
     expect(codesOf(changeErrors.minted)).toStrictEqual([diagnosticCodes.privateConstructor]);
-    expect(codesOf(changeErrors.forged)).toStrictEqual([diagnosticCodes.argumentNotAssignable]);
+    expect(codesOf(changeErrors.forged)).toStrictEqual([diagnosticCodes.typeNotAssignable]);
   });
 
   it('refuses to place a release through a change that the guarded work kept after the guard ended, and places nothing', async () => {
@@ -2315,14 +2322,29 @@ describe('stendar install and uninstall beside the daemon lock', () => {
       STENDAR_LOCAL_RUNTIME_STATE_DIR: state,
       STENDAR_LOCAL_RUNTIME_CONFIG_DIR: path.join(home, 'daemon-config'),
     };
-    const { child, startup } = await Effect.runPromise(
-      spawnEnrollmentDaemonAs(undefined)({
-        env,
-        stateDirectory: state,
-        logDescriptor: process.stderr.fd,
-        locked: true,
-      }),
+    const installation = UserInstallation.of({
+      profile: 'same-user',
+      configDirectory: env.STENDAR_LOCAL_RUNTIME_CONFIG_DIR,
+      stateDirectory: state,
+      socketPath: path.join(state, 'ipc', 'runtime.sock'),
+    });
+    if (installation === undefined) throw new Error('the test installation belongs to this user');
+    const started = await Effect.runPromise(
+      DaemonHold.onInstallation({ installation, host: defaultHostFacts }).whileNoDaemonRuns(
+        (held) =>
+          held.launch({ kind: 'daemon-start' }, (turn) =>
+            spawnEnrollmentDaemonAs(undefined)({
+              turn,
+              env,
+              stateDirectory: state,
+              logDescriptor: process.stderr.fd,
+              locked: true,
+            }),
+          ),
+      ),
     );
+    if (started.kind !== 'done') throw new Error('nothing holds the lock of the test installation');
+    const { child, startup } = started.value.launched;
     const setAside = () =>
       run(['install', '--set-aside-old-data'], { env: baseEnv(home), release, host: thisComputer });
     try {
@@ -2411,13 +2433,17 @@ describe('stendar install and uninstall beside the daemon lock', () => {
     {
       change: 'makes a directory',
       attempt: async (change: ReleaseChange, at: string) => {
-        change.makeDirectory(path.join(at, 'bin'));
+        makeDirectory(change, path.join(at, 'bin'));
       },
     },
     {
       change: 'moves the config aside',
       attempt: async (change: ReleaseChange, at: string) => {
-        change.moveAside({ from: path.join(at, 'state'), to: path.join(at, 'config-old') });
+        moveDataAside(change.held, {
+          directory: 'config',
+          from: path.join(at, 'state'),
+          to: path.join(at, 'config-old'),
+        });
       },
     },
     {
@@ -2458,9 +2484,9 @@ describe('stendar install and uninstall beside the daemon lock', () => {
         );
         const startLock = path.relative(at, composedDaemonStartLockPath(state));
 
-        expect(outcome).toEqual({
-          kind: 'stopped-midway',
-          lost: {
+        expect(outcome).toMatchObject({
+          kind: 'occupied',
+          occupant: {
             kind: 'lock-lost',
             path: lockFileIn(state),
             detail: 'its file was removed or replaced',
@@ -2515,7 +2541,7 @@ describe('stendar install and uninstall beside the daemon lock', () => {
         setAside: [{ directory: 'config', from: config, to: `${config}-old` }],
       });
       expect(refused.stderr).toContain(
-        `Stendar stopped before it moved the old state in ${state}. ${steadyLock}. Move ${config}-old back to ${config}, then run stendar install --set-aside-old-data again.`,
+        `Stendar moved the old config from ${config} to ${config}-old and changed no program file, and may not have finished. ${steadyLock}, then move ${config}-old back to ${config} and run stendar install --set-aside-old-data again.`,
       );
       expect(existsSync(config)).toBe(false);
       expect(existsSync(path.join(state, 'product.sqlite'))).toBe(true);

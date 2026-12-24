@@ -8,7 +8,7 @@ import {
   daemonLockPath,
   lostLock,
   replacedDetail,
-  unlessAbsent,
+  unlessUnreachable,
   type DaemonLockAttempt,
   type DaemonLockHold,
   type DaemonLockLook,
@@ -40,13 +40,14 @@ export type HelperLaunch = () => HelperProgram;
 interface Asked {
   readonly helper: ChildProcess | undefined;
   readonly answer: string | undefined;
+  readonly cutOff: boolean;
   readonly late: boolean;
 }
 
 type ServiceLockFault = Exclude<LockFault, 'wrong-account'>;
 
 const entryAt = (path: string): BigIntStats | undefined =>
-  unlessAbsent(() => lstatSync(path, { bigint: true }));
+  unlessUnreachable(() => lstatSync(path, { bigint: true }));
 
 const faultDetails: Readonly<Record<ServiceLockFault, string>> = {
   'not-a-directory': 'its directory is a link or no directory at all',
@@ -72,11 +73,15 @@ const unreadable = (path: string, fault: ServiceLockFault): LockInTheWay => ({
   fault,
 });
 
+const endedDetail = 'the process that locks it was ended';
+
+const wasEnded = ({ helper, cutOff, late }: Asked): boolean =>
+  !late && (cutOff || (helper?.signalCode ?? null) !== null);
+
 const refusedByHelper = (path: string, asked: Asked): LockInTheWay => {
   if (asked.answer === busyAnswer) return { kind: 'lock-held', path };
-  return asked.answer === lostAnswer
-    ? lostLock(path, replacedDetail)
-    : unreadable(path, faultOf(path, asked));
+  if (asked.answer === lostAnswer) return lostLock(path, replacedDetail);
+  return wasEnded(asked) ? lostLock(path, endedDetail) : unreadable(path, faultOf(path, asked));
 };
 
 const hasEnded = (helper: ChildProcess): boolean =>
@@ -115,21 +120,21 @@ const endHelper = async (helper: ChildProcess | undefined): Promise<void> => {
   await ends(helper, endMilliseconds);
 };
 
-const firstLineOf = (helper: ChildProcess): Promise<Pick<Asked, 'answer' | 'late'>> =>
+const firstLineOf = (helper: ChildProcess): Promise<Omit<Asked, 'helper'>> =>
   new Promise((resolve) => {
     let received = '';
-    const finish = (answer: string | undefined, late = false): void => {
+    const finish = (asked: Partial<Omit<Asked, 'helper'>> = {}): void => {
       clearTimeout(timer);
-      resolve({ answer, late });
+      resolve({ answer: undefined, cutOff: false, late: false, ...asked });
     };
-    const timer = setTimeout(() => finish(undefined, true), answerMilliseconds);
-    helper.once('error', () => finish(undefined));
+    const timer = setTimeout(() => finish({ late: true }), answerMilliseconds);
+    helper.once('error', () => finish());
     helper.stdout?.on('data', (chunk: Buffer) => {
       received += chunk.toString('latin1');
-      if (received.length > answerByteLimit) finish(undefined);
-      else if (received.includes('\n')) finish(received);
+      if (received.length > answerByteLimit) finish();
+      else if (received.includes('\n')) finish({ answer: received });
     });
-    helper.stdout?.once('close', () => finish(undefined));
+    helper.stdout?.once('close', () => finish({ cutOff: received.length > 0 }));
   });
 
 const startHelper = (
@@ -160,7 +165,7 @@ const askHelper = async (
 ): Promise<Asked> => {
   const helper = startHelper(launch, request, stateDirectory);
   return helper === undefined
-    ? { helper, answer: undefined, late: false }
+    ? { helper, answer: undefined, cutOff: false, late: false }
     : { helper, ...(await firstLineOf(helper)) };
 };
 

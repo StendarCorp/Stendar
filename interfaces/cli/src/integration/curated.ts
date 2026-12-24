@@ -1,5 +1,4 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { mkdirSync } from 'node:fs';
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import type { Command } from 'commander';
@@ -21,11 +20,7 @@ import {
   ROUTES_LIST_OPERATION,
 } from '@stendar/control/authority';
 import { Secret } from '@stendar/control/resources';
-import {
-  nodeStateFileSystem,
-  replaceStateFileSync,
-  writeAllSync,
-} from '@stendar/control/resources/state-file';
+import { nodeStateFileSystem, writeAllSync } from '@stendar/control/resources/state-file';
 import {
   exitingOnTermination,
   reportOnCutOff,
@@ -122,11 +117,12 @@ import {
   type StartLockUnavailable,
 } from './daemon-launch.js';
 import { reportedUnlockFailure } from './unlock-failure.js';
-import { occupiedCommandMessage, type OccupiedDaemon } from './daemon-occupied.js';
-import { UserInstallation } from '@stendar/client-protocol/no-daemon';
+import { occupiedCommandMessage, unlockAgain, type OccupiedDaemon } from './daemon-occupied.js';
+import { UserInstallation, type Occupied } from '@stendar/client-protocol/no-daemon';
 import { invalidUnlockDescriptorMessage, readUnlockPassphrase } from './unlock-passphrase.js';
 import { registerDiagnosticsCommands } from './diagnostics.js';
 import { describeMountRefusal, hostFactsOf, windowsMountedLocations } from './host-platform.js';
+import { writeRemoteServiceFile } from './remote-service.js';
 import { registerMcpCommands, runMcpSetupCommand, type McpSetupCommand } from './mcp-setup.js';
 import { nodeMcpClientHost } from './mcp-client-host.js';
 import {
@@ -974,22 +970,31 @@ const unlockNotResponding =
 
 const reportOccupied = (input: {
   readonly runtime: IntegrationRuntime;
-  readonly occupied: OccupiedDaemon;
-  readonly outcome: string;
+  readonly answer: Occupied<OccupiedDaemon>;
+  readonly command: 'start' | 'stop' | 'unlock';
   readonly again: string;
   readonly failureCode?: string;
 }): void => {
-  const { runtime, failureCode = 'daemon_unconfirmed' } = input;
+  const { runtime, answer, command, again, failureCode = 'daemon_unconfirmed' } = input;
   reportCommandFailure(
     runtime,
     integrationExitCodes.protocolError,
-    occupiedCommandMessage({ ...input, platform: runtime.platform }),
+    occupiedCommandMessage({
+      answer,
+      command,
+      again: `run \`${again}\` again`,
+      platform: runtime.platform,
+    }),
     { failureCode },
   );
 };
 
-const warnOfHistory = (runtime: IntegrationRuntime, detail: string | undefined): void => {
-  if (detail !== undefined) runtime.stderr.write(`${historyWarning(detail)}\n`);
+const warnOfHistory = (
+  runtime: IntegrationRuntime,
+  result: Parameters<typeof historyWarning>[0],
+): void => {
+  const warning = historyWarning(result, runtime.platform);
+  if (warning !== undefined) runtime.stderr.write(`${warning}\n`);
 };
 
 const daemonLogAdvice = (runtime: IntegrationRuntime): string => {
@@ -1780,7 +1785,7 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
           startFailedMessage(result),
           { failureCode: result.reason },
         );
-        warnOfHistory(runtime, result.historyDetail);
+        warnOfHistory(runtime, result);
         return;
       }
       if (result.kind === 'start-lock-unavailable' || result.kind === 'start-lock-release-failed') {
@@ -1795,8 +1800,8 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
       if (result.kind === 'occupied') {
         reportOccupied({
           runtime,
-          occupied: result.occupied,
-          outcome: 'Stendar started nothing.',
+          answer: result,
+          command: 'start',
           again: 'stendar daemon start',
           ...(result.occupied.kind === 'socket-answers' ? { failureCode: 'socket_in_use' } : {}),
         });
@@ -1879,11 +1884,9 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
         case 'occupied':
           reportOccupied({
             runtime,
-            occupied: result.occupied,
-            outcome: result.lockedDaemonSignalled
-              ? 'Stendar sent the stop signal to the locked daemon, and started no unlocked one.'
-              : 'Nothing was unlocked.',
-            again: result.lockedDaemonSignalled ? 'stendar daemon start' : 'stendar daemon unlock',
+            answer: result,
+            command: 'unlock',
+            again: unlockAgain(result.made),
           });
           return;
         case 'unlock-failed': {
@@ -1925,10 +1928,8 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
     if (result.kind === 'occupied') {
       reportOccupied({
         runtime,
-        occupied: result.occupied,
-        outcome: result.signalled
-          ? 'Stendar sent the stop signal to the daemon that the run record names.'
-          : 'Stendar sent no signal.',
+        answer: result,
+        command: 'stop',
         again: 'stendar daemon stop',
       });
       return;
@@ -1942,7 +1943,7 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
           : integrationExitCodes.rejection,
       result,
     );
-    if (result.kind === 'stopped') warnOfHistory(runtime, result.historyDetail);
+    if (result.kind === 'stopped') warnOfHistory(runtime, result);
   });
   daemon.command('status').action(async () => {
     if (installationProfileOf(runtime) === 'system') {
@@ -1950,7 +1951,7 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
       return;
     }
     const endpoint = locateInstallationEndpoint({ platform: runtime.platform, env: runtime.env });
-    const { report, step } = await reportRecordedDaemonRun({
+    const { report, inTheWay } = await reportRecordedDaemonRun({
       platform: runtime.platform,
       env: runtime.env,
       host: hostFactsOf(runtime),
@@ -1962,9 +1963,7 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
         : integrationExitCodes.success,
       { kind: 'daemon-status', ...publicRunState(report), bootIdentity: report.bootIdentity },
     );
-    if (report.kind === 'unknown' && step !== undefined) {
-      runtime.stderr.write(`A daemon may still run: ${report.detail}. ${step}.\n`);
-    }
+    if (inTheWay !== undefined) runtime.stderr.write(`${inTheWay}\n`);
     if (report.kind === 'runs' && report.runState === 'locked') {
       runtime.stderr.write(`The daemon is running locked and runs nothing. ${userUnlockStep}\n`);
     }
@@ -2052,15 +2051,7 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
             writeDescriptor: (fd, value) => {
               writeAllSync(fd, value);
             },
-            writeServiceFile: (file, contents) => {
-              mkdirSync(path.dirname(file), { recursive: true, mode: 0o755 });
-              const written = replaceStateFileSync({
-                path: file,
-                contents: Buffer.from(contents, 'utf8'),
-                mode: 0o644,
-              });
-              if (written.kind === 'not-replaced') throw written.cause;
-            },
+            writeServiceFile: writeRemoteServiceFile,
           },
           runtime.env.HOME,
         ),

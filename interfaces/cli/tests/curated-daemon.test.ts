@@ -25,9 +25,15 @@ import {
   readProcessStartTime,
   writeEnrollmentClient,
 } from '@stendar/client-protocol/installation';
-import { UserInstallation, type SignalDaemon } from '@stendar/client-protocol/no-daemon';
+import {
+  DaemonHold,
+  UserInstallation,
+  type SignalDaemon,
+} from '@stendar/client-protocol/no-daemon';
 import { signalProcess } from '@stendar/control/resources/process-signal';
 import {
+  historyWarning,
+  stopLaunchedDaemon,
   prepareDaemonAdmission,
   spawnEnrollmentDaemonAs,
   startRecordedDaemon,
@@ -348,6 +354,59 @@ const startLockFaults = [
   },
 ] as const;
 
+describe('the warning about a run history that could not be written', () => {
+  it('names what is in the way and the step that clears it', async () => {
+    const installed = withState();
+    const daemon = standInDaemon({ says: undefined, exits: 'after-saying' });
+
+    const prepared = await setUp(installed, (input) =>
+      daemon.spawnDaemon(input).pipe(
+        Effect.tap(({ child }) =>
+          Effect.promise(async () => {
+            await once(child, 'exit');
+            await holdDaemonLock(installed.stateDirectory);
+          }),
+        ),
+      ),
+    );
+
+    const lock = path.join(installed.stateDirectory, 'occupancy.sqlite');
+    expect(historyWarning(prepared, 'linux')).toBe(
+      `The daemon run history could not be updated, so \`stendar daemon status\` may show an older run. A process holds the daemon lock ${lock}, and the daemon run record does not name it. Find that process with \`fuser ${lock}\`. If no other stendar command runs, end it. If that shows no process, restart this computer.`,
+    );
+  });
+});
+
+describe('the stop of the daemon that setup started', () => {
+  it('does not wait for another daemon that runs once its own daemon has ended', async () => {
+    const installed = withState();
+    const own = await runningDaemon(installed);
+    await killed(own);
+    const other = await runningDaemon(installed);
+    const started = performance.now();
+
+    const stopped = await Effect.runPromise(
+      stopLaunchedDaemon({
+        stateDirectory: installed.stateDirectory,
+        child: own,
+        hold: DaemonHold.onInstallation({
+          installation: installed.place,
+          host: defaultHostFacts,
+        }),
+        recordsStop: true,
+        waitMilliseconds: 10_000,
+      }),
+    );
+
+    expect(stopped).toMatchObject({
+      kind: 'occupied',
+      occupied: { kind: 'runs', run: { pid: other.pid } },
+    });
+    expect(performance.now() - started).toBeLessThan(5_000);
+    expect(runs(other)).toBe(true);
+  }, 30_000);
+});
+
 describe('stopping the recorded daemon', () => {
   it.each([matchingRecord, ...recordsOfNoDaemon])(
     'finds nothing running and sends no signal while the daemon lock is free and the run record %s',
@@ -370,13 +429,13 @@ describe('stopping the recorded daemon', () => {
       const holder = await holdDaemonLock(installed.stateDirectory);
       const signal = vi.fn<SignalDaemon>();
 
-      expect(await stop(installed, { signal, waitMilliseconds: 60 })).toEqual({
+      expect(await stop(installed, { signal, waitMilliseconds: 60 })).toMatchObject({
         kind: 'occupied',
         occupied: {
           kind: 'lock-held',
           path: path.join(installed.stateDirectory, 'occupancy.sqlite'),
         },
-        signalled: false,
+        made: { entries: [] },
       });
       expect(signal).not.toHaveBeenCalled();
       expect(holder.runs()).toBe(true);
@@ -458,7 +517,7 @@ describe('stopping the recorded daemon', () => {
       result: () => ({
         kind: 'occupied',
         occupied: { kind: 'lock-held', path: matching.stringMatching(/occupancy\.sqlite$/u) },
-        signalled: true,
+        made: { entries: [{ change: { kind: 'daemon-stop' }, outcome: 'done' }] },
       }),
     },
   ])(
@@ -480,7 +539,7 @@ describe('stopping the recorded daemon', () => {
           signal,
           waitMilliseconds: 60,
         }),
-      ).toEqual(result(pid));
+      ).toMatchObject(result(pid));
       expect(signal).toHaveBeenCalledTimes(1);
       expect(runs(daemon)).toBe(true);
       expect(recordText(installed)).toBe(before);
@@ -679,7 +738,7 @@ describe('starting the daemon', () => {
 
       expect(
         await start(installed, daemon.spawnDaemon, { readUnlockPassphrase: prompt.effect }),
-      ).toEqual(result(taker));
+      ).toMatchObject(result(taker));
       expect(daemon.children).toEqual([]);
       expect(prompt.bytes.every((byte) => byte === 0)).toBe(true);
       expect(recordText(installed)).toBe(atPrompt);
@@ -705,7 +764,7 @@ describe('starting the daemon', () => {
     onTestFinished(listener.close);
     const daemon = standInDaemon();
 
-    expect(await start(installed, daemon.spawnDaemon)).toEqual({
+    expect(await start(installed, daemon.spawnDaemon)).toMatchObject({
       kind: 'occupied',
       occupied: { kind: 'socket-answers', path: installed.socketPath },
     });
@@ -1033,7 +1092,7 @@ describe('unlocking the daemon', () => {
     expect(result).toMatchObject({
       kind: 'occupied',
       occupied: { kind: 'runs', run: { pid: pidOf(second) } },
-      lockedDaemonSignalled: false,
+      made: { entries: [] },
     });
     await delay(100);
     expect(second === undefined ? false : runs(second)).toBe(true);
@@ -1219,7 +1278,7 @@ describe("setup's daemon start", () => {
             ? Effect.succeed(refusedWithoutAPrompt('refused unlock'))
             : prompt.effect,
         }),
-      ).toEqual({ spawned: false, admission: expected, child: undefined });
+      ).toMatchObject({ spawned: false, admission: expected, child: undefined });
       expect(prompts).toHaveBeenCalledTimes(atPrompt === undefined ? 0 : 1);
       expect(daemon.children).toEqual([]);
       expect(recordRelease).not.toHaveBeenCalled();
@@ -1321,7 +1380,7 @@ describe("setup's daemon start", () => {
 
       const prepared = await setUp(installed, daemon.spawnDaemon);
 
-      expect(prepared.admission).toEqual(expected);
+      expect(prepared.admission).toMatchObject(expected);
       expect(recorded(installed)).toEqual(failedToStart(reason));
     },
   );
@@ -1349,9 +1408,17 @@ describe("setup's daemon start", () => {
       admission: admitted,
     });
 
-    expect((await setUp(installed, daemon.spawnDaemon)).admission).toEqual({
+    const prepared = await setUp(installed, daemon.spawnDaemon);
+
+    expect(prepared.admission).toMatchObject({
       kind: 'occupied',
       occupied: { kind: 'socket-answers', path: installed.socketPath },
+      made: {
+        entries: matching.arrayContaining([
+          { change: { kind: 'daemon-start' }, outcome: 'ended' },
+          { change: { kind: 'run-history' }, outcome: 'unfinished' },
+        ]),
+      },
     });
   });
 
