@@ -7,6 +7,7 @@ import {
   listActiveStops,
   revokeEmergencyGrants,
   stopHolding,
+  EmergencyStoredFactError,
 } from '@stendar/control/authority/emergency/assembly';
 import type { EmergencyScope } from '@stendar/control/authority/emergency';
 import { NonHumanCredentialPrincipalContextSchema } from '@stendar/control/contracts/domain-envelopes';
@@ -1210,28 +1211,58 @@ describe('work held by a stop', () => {
     });
   });
 
-  it('lets other requests in between two reads of the waiting work, also when it cancels none of it', async () => {
-    await withWaitingWork(500, async (harness) => {
-      await stop(harness, stopInput(human, { kind: 'connector', bindingId: venueB }, 'stop-key-1'));
-      let reads = 0;
-      const resource = afterEachRead(harness, async (read) => {
-        reads = read;
+  it.each([
+    ['cancels all of it', venueA, 'cancelled'],
+    ['cancels none of it', venueB, 'awaiting_approval'],
+  ])(
+    'records another stop between two reads of the waiting work when it %s',
+    async (_name, bindingId, left) => {
+      await withWaitingWork(500, async (harness, waiting) => {
+        await interruptedStop(
+          harness,
+          stopInput(human, { kind: 'connector', bindingId }, 'stop-key-1'),
+        );
+        let reads = 0;
+        const recordAnotherStop = async () => {
+          let recordedAfter = Number.POSITIVE_INFINITY;
+          const { write } = harness.resource;
+          await Effect.runPromise(
+            makeEmergencyStop({
+              ...dependencies(harness),
+              resource: {
+                ...harness.resource,
+                write: (operation) =>
+                  Effect.tap(write(operation), () =>
+                    Effect.sync(() => {
+                      recordedAfter = Math.min(recordedAfter, reads);
+                    }),
+                  ),
+              },
+            }).emergencyStop(
+              stopInput(human, { kind: 'connector', bindingId: 'other' }, 'stop-key-2'),
+            ),
+          );
+          return recordedAfter;
+        };
+        const resource = afterEachRead(harness, async (read) => {
+          reads = read;
+        });
+
+        const cleanup = Effect.runPromise(
+          makeEmergencyStop({ ...dependencies(harness), resource }).endStoppedWork,
+        );
+        await Effect.runPromise(Effect.yieldNow);
+        const other = recordAnotherStop();
+        await cleanup;
+
+        expect(reads).toBe(6);
+        expect(await other).toBeLessThan(reads);
+        expect(new Set(await actionStates(harness))).toStrictEqual(new Set([left]));
+        expect(waiting).toHaveLength(500);
       });
-
-      const cleanup = Effect.runPromise(
-        makeEmergencyStop({ ...dependencies(harness), resource }).endStoppedWork,
-      );
-      const readsBefore: number[] = [];
-      for (let request = 0; request < 3; request += 1) {
-        await Effect.runPromise(harness.resource.read(() => Effect.void));
-        readsBefore.push(reads);
-      }
-      await cleanup;
-
-      expect(reads).toBe(6);
-      expect(Math.max(...readsBefore)).toBeLessThan(reads);
-    });
-  });
+    },
+    60_000,
+  );
 
   it.each([99, 100, 101])(
     'cancels %i approved and as many unapproved actions, whatever order they were accepted in',
@@ -1582,7 +1613,18 @@ describe('work held by a stop', () => {
         await harness.write((context) => listActiveStops(context, { access: harness.access })),
       ).toStrictEqual({
         restrictions: [
-          { id: stopIdOf(repeated), scope: globalScope, scopeKey: 'global', record: 'unreadable' },
+          {
+            id: stopIdOf(repeated),
+            scope: globalScope,
+            scopeKey: 'global',
+            record: {
+              kind: 'unreadable',
+              cause: new EmergencyStoredFactError({
+                fact: 'restriction',
+                id: stopIdOf(repeated) ?? '',
+              }),
+            },
+          },
         ],
         unreadableScopes: [],
       });
@@ -1726,6 +1768,27 @@ describe('work held by a stop', () => {
       });
     },
   );
+
+  it('cannot confirm a stop whose standing is gone, and does not say that nothing starts there', async () => {
+    await withWaitingWork(0, async (harness) => {
+      const input = stopInput(human, globalScope, 'stop-key-1');
+      await stop(harness, input);
+      harness.resource.alter((database) => {
+        database.pragma('foreign_keys = OFF');
+        database.exec(
+          'DROP TRIGGER stendar_authority_emergency_standings_kept; DELETE FROM stendar_authority_emergency_standings',
+        );
+      });
+
+      const repeated = await stop(harness, input);
+
+      if (repeated.kind !== 'needs_new_stop') throw new Error(`expected doubt ${repeated.kind}`);
+      expect(newStopNeededText(repeated)).toBe(
+        'Stendar recorded the stop of everything, but cannot confirm that it is still in force.',
+      );
+      expect((await pendingAction(harness)).record.state).toBe('awaiting_approval');
+    });
+  });
 
   it('says only that its own stop was lifted while a wider stop holds the same scope', async () => {
     const scope: EmergencyScope = { kind: 'connector', bindingId: venueA };

@@ -1,4 +1,3 @@
-import { whenReadable } from '../authority/emergency/assembly.js';
 import { Effect } from 'effect';
 import {
   isExpiringState,
@@ -22,7 +21,12 @@ import {
 } from '../authority/reservations/assembly.js';
 import { standingAuthorizationId } from '../authority/standing-authorizations/index.js';
 import { readStandingAuthorization } from '../authority/standing-authorizations/assembly.js';
-import type { StorageTransactionError, TransactionContext } from '../resources/index.js';
+import {
+  attemptRead,
+  type AttemptedRead,
+  type StorageTransactionError,
+  type TransactionContext,
+} from '../resources/index.js';
 import { asStorageError, type AppendAudit } from './execution-start.js';
 import {
   FINANCIAL_AUDIT_EVENTS,
@@ -175,12 +179,18 @@ const endOnContext = (context: TransactionContext, input: StepInput): Step => {
 export const expireActionWhenDue = (
   context: TransactionContext,
   input: Omit<StepInput, 'observed'> & { readonly actionId: string },
-): Step => {
-  const due = whenReadable(() => {
+): AttemptedRead<Step> => {
+  const due = attemptRead(() => {
     const action = readActionRow(context, input.dependencies.access, input.actionId);
-    return action === null ? null : dueActionOf(context, input, action);
+    return action === null || !isExpiringState(action.record.state)
+      ? null
+      : dueActionOf(context, input, action);
   });
-  return due === null || due === 'unreadable' ? 'skipped' : endDueAction(context, input, due);
+  if (due.kind === 'unreadable') return due;
+  return {
+    kind: 'read',
+    fact: due.fact === null ? 'skipped' : endDueAction(context, input, due.fact),
+  };
 };
 
 const coveredByStandingAuthorization = (action: ActionRow): boolean =>

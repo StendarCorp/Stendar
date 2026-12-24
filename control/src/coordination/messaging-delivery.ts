@@ -1,11 +1,7 @@
-import { Effect } from 'effect';
+import { Cause, Effect } from 'effect';
 import { Buffer } from 'node:buffer';
 import { randomBytes as nodeRandomBytes } from 'node:crypto';
-import {
-  readActionRow,
-  readStoredPlan,
-  type ActionsPersistenceAccess,
-} from '../actions/assembly.js';
+import { readActionRow } from '../actions/assembly.js';
 import type { ActionTerminalCause } from '../actions/index.js';
 import {
   bindMessagingReferences,
@@ -52,7 +48,6 @@ import type {
 import {
   PROPOSAL_ASSIGNMENT_LIST_MAXIMUM_LIMIT,
   listActiveProposalAssignmentsForHuman,
-  readActiveProposalAssignment,
   readLatestProposalAssignment,
   readProposalDecision,
   type ListedProposalAssignment,
@@ -65,19 +60,21 @@ import {
 } from '../authority/proposals/index.js';
 import type { HumanId } from '../identity/index.js';
 import { readTrustedClockDiscontinuityCount } from '../lifecycle/assembly.js';
-import type {
-  ProductDatabaseResource,
-  StorageTransactionError,
-  TransactionContext,
-  TrustedClockResource,
+import {
+  annotateLog,
+  type ProductDatabaseResource,
+  type StorageTransactionError,
+  type TransactionContext,
+  type TrustedClockResource,
 } from '../resources/index.js';
 import { asStorageError } from './execution-start.js';
 import { financialNow } from './financial-support.js';
+import { openProposal, type ProposalReadDependencies } from './proposal-decision.js';
 import { makeSingleOwnerWrite } from './owner-programs.js';
 
 export type MessagingDeliveryAccess = MessagingPersistenceAccess &
   ProposalPersistenceAccess &
-  ActionsPersistenceAccess;
+  ProposalReadDependencies['access'];
 
 export interface MessagingDeliveryDependencies {
   readonly resource: ProductDatabaseResource;
@@ -191,6 +188,7 @@ const subjectKey = (subject: MessagingDeliverySubject): string =>
   `${subject.actionId}#${String(subject.assignmentVersion)}`;
 
 interface DeliveryPlan {
+  readonly unread: readonly { readonly actionId: string; readonly cause: unknown }[];
   readonly work: readonly MessagingDeliveryWork[];
   readonly compactable: readonly (MessagingDeliveryRecordInput & { readonly version: number })[];
   readonly retirable: readonly MessagingReferenceId[];
@@ -249,22 +247,35 @@ export const makeMessagingDeliveryPrograms = (
     if (decision !== null && decision.assignmentVersion === subject.assignmentVersion) {
       return { title, result: decidedResults[decision.outcome] };
     }
-    const cause = readActionRow(context, access, subject.actionId)?.record.terminalCause ?? null;
-    return { title, result: cause === null ? 'no_longer_waiting' : endedActionResults[cause] };
+    const action = readActionRow(context, access, subject.actionId);
+    const cause = action?.record.terminalCause ?? null;
+    if (cause !== null) return { title, result: endedActionResults[cause] };
+    const opened = viewed(context, { ...subject, humanId: latest.assignedHumanId });
+    return { title, result: opened.kind === 'stopped' ? 'stopped' : 'no_longer_waiting' };
   };
 
-  const offerFor = (
+  const viewed = (
     context: TransactionContext,
+    { actionId, humanId }: { readonly actionId: string; readonly humanId: HumanId },
+  ) =>
+    openProposal(context, {
+      dependencies,
+      actionId,
+      intent: 'view',
+      assignee: humanId,
+      whenStopped: () => ({ kind: 'emergency_stop' as const }),
+    });
+
+  const offerFor = (
+    opened: ReturnType<typeof viewed>,
     input: {
       readonly settings: MessagingDecisionSettings;
-      readonly actionId: string;
       readonly material: DecisionMaterial;
       readonly nowMilliseconds: number | null;
     },
   ): MessagingDecisionOffer | { readonly kind: 'plan_ended' } => {
-    const action = readActionRow(context, access, input.actionId);
-    const plan = action === null ? null : readStoredPlan(context, access, action.record.planId);
-    if (action === null || plan === null) return { kind: 'none' };
+    if (opened.kind !== 'awaiting') return { kind: 'none' };
+    const { plan } = opened.proposal;
     if (input.nowMilliseconds !== null && planEndedBy(plan, input.nowMilliseconds)) {
       return { kind: 'plan_ended' };
     }
@@ -290,6 +301,7 @@ export const makeMessagingDeliveryPrograms = (
 
   const plan = (context: TransactionContext, nowMilliseconds: number | null): DeliveryPlan => {
     const work: MessagingDeliveryWork[] = [];
+    const unread: DeliveryPlan['unread'][number][] = [];
     const compactable: (MessagingDeliveryRecordInput & { readonly version: number })[] = [];
     const retirable: MessagingReferenceId[] = [];
     for (const channel of listOpenTelegramChannels(context, { access })) {
@@ -301,10 +313,14 @@ export const makeMessagingDeliveryPrograms = (
         chatId: channel.status.account.chatId,
         credentialHandle: channel.credentialHandle,
       };
-      const assignments = activeAssignmentsOldestFirst(context, channel.humanId);
+      const listed = activeAssignmentsOldestFirst(context, channel.humanId).map((assignment) => ({
+        assignment,
+        opened: viewed(context, { actionId: assignment.actionId, humanId: channel.humanId }),
+      }));
+      const waiting = listed.filter(({ opened }) => opened.kind !== 'stopped');
       const deliveries = listMessagingDeliveries(context, { access, channelId: channel.channelId });
       const deliveryOf = new Map(deliveries.map((delivery) => [subjectKey(delivery), delivery]));
-      const active = new Set(assignments.map(subjectKey));
+      const active = new Set(waiting.map(({ assignment }) => subjectKey(assignment)));
       const pending = listPendingMessagingReferences(context, {
         access,
         channelId: channel.channelId,
@@ -346,7 +362,7 @@ export const makeMessagingDeliveryPrograms = (
           compactable.push({ channelId: channel.channelId, subject, version: delivery.version });
         }
       }
-      for (const assignment of assignments) {
+      for (const { assignment, opened } of waiting) {
         const subject = {
           actionId: assignment.actionId,
           assignmentVersion: assignment.assignmentVersion,
@@ -364,9 +380,8 @@ export const makeMessagingDeliveryPrograms = (
           });
           continue;
         }
-        const settled = offerFor(context, {
+        const settled = offerFor(opened, {
           settings,
-          actionId: assignment.actionId,
           material,
           nowMilliseconds,
         });
@@ -376,6 +391,12 @@ export const makeMessagingDeliveryPrograms = (
           : pollStale
             ? { kind: 'none' }
             : settled;
+        const send = (replaces: TelegramMessageId | null) => {
+          if (opened.kind === 'unreadable') {
+            unread.push({ actionId: assignment.actionId, cause: opened.cause });
+          }
+          work.push({ kind: 'send', target, subject, material, offer, replaces });
+        };
         if (delivery?.state === 'sent') {
           if (nowMilliseconds === null) continue;
           const displayed = listMessagingReferencesOnMessage(context, {
@@ -399,22 +420,16 @@ export const makeMessagingDeliveryPrograms = (
           ) {
             continue;
           }
-          work.push({
-            kind: 'send',
-            target,
-            subject,
-            material,
-            offer,
-            replaces: delivery.messageId,
-          });
+          send(delivery.messageId);
           continue;
         }
-        work.push({ kind: 'send', target, subject, material, offer, replaces: null });
+        send(null);
       }
     }
     const expiredBy = nowMilliseconds === null ? null : new Date(nowMilliseconds).toISOString();
     return {
       work,
+      unread,
       compactable,
       retirable,
       compactReferencesBy:
@@ -426,14 +441,25 @@ export const makeMessagingDeliveryPrograms = (
 
   const deliveryWork: MessagingDeliveryPrograms['deliveryWork'] = () =>
     Effect.flatMap(
-      resource.read((context) =>
-        Effect.flatMap(financialNow(context, { clock, access }), (now) =>
-          Effect.try({
-            try: () => plan(context, now.kind === 'trusted' ? now.nowMilliseconds : null),
-            catch: asStorageError,
-          }),
+      resource
+        .read((context) =>
+          Effect.flatMap(financialNow(context, { clock, access }), (now) =>
+            Effect.try({
+              try: () => plan(context, now.kind === 'trusted' ? now.nowMilliseconds : null),
+              catch: asStorageError,
+            }),
+          ),
+        )
+        .pipe(
+          Effect.tap(({ unread }) =>
+            Effect.forEach(unread, ({ actionId, cause }) =>
+              Effect.logWarning(
+                'a Telegram message offers no decision, because what it needs cannot be read',
+                Cause.fail(cause),
+              ).pipe(annotateLog({ actionId })),
+            ),
+          ),
         ),
-      ),
       ({ work, compactable, retirable, compactReferencesBy }) =>
         compactable.length === 0 && retirable.length === 0 && compactReferencesBy === null
           ? Effect.succeed(work)
@@ -464,21 +490,16 @@ export const makeMessagingDeliveryPrograms = (
         requireTrustedTime: true,
         write: (context, { recordedAt, now }): MessagingReferenceIssue => {
           const channel = readTelegramChannel(context, { access, channelId: input.channelId });
-          const assignment = readActiveProposalAssignment(context, {
-            access,
+          if (channel?.status.state !== 'active') return { kind: 'stale' };
+          const opened = viewed(context, {
             actionId: input.subject.actionId,
+            humanId: channel.humanId,
           });
-          const action = readActionRow(context, access, input.subject.actionId);
-          const storedPlan =
-            action === null ? null : readStoredPlan(context, access, action.record.planId);
+          if (opened.kind !== 'awaiting') return { kind: 'stale' };
+          const { action, assignment, plan: storedPlan } = opened.proposal;
           if (
-            channel?.status.state !== 'active' ||
             messagingChannelPaused(channel) ||
-            assignment === null ||
             assignment.assignmentVersion !== input.subject.assignmentVersion ||
-            assignment.assignedHumanId !== channel.humanId ||
-            action === null ||
-            storedPlan === null ||
             planEndedBy(storedPlan, Date.parse(recordedAt)) ||
             !messagingChannelPolledRecently(context, {
               access,

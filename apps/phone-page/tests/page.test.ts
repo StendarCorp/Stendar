@@ -23,6 +23,8 @@ import {
 } from './test-stendar.js';
 import { matching } from '../../../tests/matchers.js';
 
+const HELD_ACTION =
+  'Because of an emergency stop, this action never starts, even after someone lifts the stop. Propose it again after that if you still want it.';
 const RECORDED = 'Stendar recorded the stop of everything.';
 const UNCONFIRMED =
   'Stendar did not confirm the stop, so this page does not know whether it holds. Try again to send a new stop.';
@@ -895,12 +897,33 @@ describe('the phone page in headless Chrome', () => {
 
     await harness.page.click('#approve');
     await harness.page.waitForText(
-      'This phone may not decide this proposal. Its decision settings, the amount or your policy rule it out, or an emergency stop holds it. If a stop is the reason, this action never starts. Propose it again after someone lifts the stop if you still want it.',
+      'This phone may not decide this proposal. Its decision settings, the amount or your policy rule it out.',
     );
 
     expect(harness.stendar.decisions()).toEqual([]);
     expect(await harness.page.credentialCount()).toBe(1);
   }, 60_000);
+
+  it.for(['begin-decision', 'read-decision-material'] as const)(
+    'names the emergency stop, and that the action must be proposed again, when Stendar answers %s with it',
+    { timeout: 60_000 },
+    async (refused, context) => {
+      requireLane(context, {
+        lane: 'ubuntu-latest',
+        condition: browserPath !== undefined,
+        reason: noBrowser,
+      });
+      const harness = await setUp();
+      await pairPage(harness);
+      harness.stendar.refuse(refused, 'emergency-stop');
+
+      await harness.page.click(`[data-action-id="${actionId}"]`);
+      if (refused === 'begin-decision') await harness.page.click('#reject');
+      await harness.page.waitForText(HELD_ACTION);
+
+      expect(harness.stendar.decisions()).toEqual([]);
+    },
+  );
 
   it('says that the proposal moved on when Stendar no longer has it to decide', async (context) => {
     requireLane(context, {

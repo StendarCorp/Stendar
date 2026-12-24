@@ -634,6 +634,29 @@ describe('approval cards in the agent app', () => {
         kind: 'emergency_stop',
       });
       expect(await storedState(harness, action)).toBe('awaiting_approval');
+      expect(await readCard(harness, action)).toMatchObject({ kind: 'not_asking' });
+      expect(await answer(harness, action, card, { answer: 'reject' })).toMatchObject({
+        kind: 'decided',
+        outcome: 'rejected',
+      });
+    });
+  });
+
+  it('decides nothing on a card whose expired plan cannot be ended', async () => {
+    await withCards(async (harness) => {
+      const action = await routedProposal(harness);
+      const card = await cardOf(harness, action);
+      for (const statement of [
+        'PRAGMA ignore_check_constraints = ON',
+        'PRAGMA foreign_keys = OFF',
+        "UPDATE stendar_actions_plans SET valid_until = '2026-01-01T00:00:00.000Z'",
+        "INSERT INTO stendar_actions_claims (action_id, admission_epoch, execution_generation, instance_id, claimed_at, status) SELECT id, 'damaged', 1, 'worker', '', 'active' FROM stendar_actions_records",
+      ]) {
+        await harness.financial.execute(statement);
+      }
+
+      await expect(answer(harness, action, card, { answer: 'reject' })).rejects.toThrow();
+      expect(await storedState(harness, action)).toBe('awaiting_approval');
     });
   });
 

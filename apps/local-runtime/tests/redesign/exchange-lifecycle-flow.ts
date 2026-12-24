@@ -187,6 +187,7 @@ export const beginProposalDecision = async (
     'authority.proposal-decision.begin',
     {
       actionId,
+      outcome: 'approved_once',
       sessionId: human.session.sessionId,
       proof: {
         ...proofFields,

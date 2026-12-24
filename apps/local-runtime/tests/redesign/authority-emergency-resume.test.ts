@@ -44,7 +44,7 @@ import {
   EMERGENCY_STANDING_PERSISTENCE_DEFINITIONS,
   configureSelfStop,
   listActiveStops,
-  listEmergencyGrants,
+  listActiveEmergencyGrants,
   revokeEmergencyGrants,
   recordStopEvent,
   resolveStopAuthority,
@@ -496,9 +496,11 @@ const acceptEmergencyAuthority = async (
   await accept(harness, request);
   const grant = (
     await read(harness, (context) =>
-      listEmergencyGrants(context, { access: harness.access, holderHumanId: enrolledHuman }),
+      listActiveEmergencyGrants(context, { access: harness.access, holderHumanId: enrolledHuman }),
     )
-  ).find((candidate) => candidate.acceptedRequestId === request.id);
+  )
+    .flatMap((candidate) => (candidate.kind === 'read' ? [candidate.fact] : []))
+    .find((candidate) => candidate.acceptedRequestId === request.id);
   if (grant === undefined) throw new Error('expected an emergency grant');
   return grant;
 };
@@ -625,7 +627,9 @@ const configure = (
 
 const activeRestrictions = (harness: Harness) =>
   read(harness, (context) =>
-    listActiveStops(context, { access: harness.access }).restrictions.map(({ record }) => record),
+    listActiveStops(context, { access: harness.access }).restrictions.map(({ record }) =>
+      record.kind === 'read' ? record.fact : record,
+    ),
   );
 
 const authorityOf = (harness: Harness, principal: EmergencyPrincipal) =>
@@ -1182,12 +1186,13 @@ const revokeGrants = (
     }),
   );
 
-const grantStatuses = async (harness: Harness) =>
-  (
-    await read(harness, (context) =>
-      listEmergencyGrants(context, { access: harness.access, holderHumanId: enrolledHuman }),
-    )
-  ).map((grant) => ({ id: grant.id, status: grant.status }));
+const grantStatuses = (harness: Harness) =>
+  read(harness, (context) =>
+    harness.access.queryRows(
+      context,
+      'SELECT id, status FROM stendar_authority_emergency_grants ORDER BY rowid',
+    ),
+  );
 
 describe('authority emergency grant revocation', () => {
   it('ends a resume grant that another human revokes, so its holder can no longer resume, and audits who revoked which grant', async () => {

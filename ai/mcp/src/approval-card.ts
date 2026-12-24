@@ -270,11 +270,15 @@ export const showsApps = (server: McpServer, context: ServerContext): boolean =>
   return read.kind === 'facts' && declaresApps(read.facts.capabilities);
 };
 
+export const isHeld = ({ blocker }: Extract<Proposal, { readonly kind: 'accepted' }>['action']) =>
+  blocker?.code === 'EMERGENCY_STOP';
+
 const awaitingHuman = (
   proposal: Proposal,
 ): proposal is Extract<Proposal, { readonly kind: 'accepted' }> =>
   proposal.kind === 'accepted' &&
   proposal.action.state === 'awaiting_approval' &&
+  !isHeld(proposal.action) &&
   proposal.action.pendingReason === null;
 
 export const readCard = async (request: {

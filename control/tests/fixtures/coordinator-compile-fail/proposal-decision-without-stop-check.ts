@@ -12,6 +12,9 @@ declare const commit: Parameters<typeof commitProposalDecision>[1];
 declare const onlyViewed: AwaitingProposal<'view'>;
 
 openProposal(context, opening);
+openProposal(context, { ...opening, whenStopped: () => ({ kind: 'not_allowed' as const }) });
+openProposal(context, { ...opening, whenStopped: () => ({ kind: 'emergency_stop' as const }) });
+openProposal(context, { ...opening, whenStopped: ({ action }) => ({ kind: 'ended', action }) });
 proposalDecisionPreconditions(context, {
   ...check,
   proposal: {

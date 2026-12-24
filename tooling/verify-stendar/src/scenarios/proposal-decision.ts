@@ -307,7 +307,12 @@ const runProposalDecision = async (context: ScenarioContext): Promise<InvariantR
   const beginBefore = await invokeGuessed(context, {
     secret: agent.secret,
     operationId: 'authority.proposal-decision.begin',
-    input: { actionId: p1.action.id, sessionId: 'agent-session', proof: 'cHJvb2Y' },
+    input: {
+      actionId: p1.action.id,
+      outcome: 'approved_once',
+      sessionId: 'agent-session',
+      proof: 'cHJvb2Y',
+    },
   });
   const decideBefore = await invokeGuessed(context, {
     secret: agent.secret,

@@ -8,7 +8,7 @@ import {
 } from '../../contracts/index.js';
 import { generatedIdCheck, safeTokenCheck, sqlList } from '../../contracts/persistence-checks.js';
 import { DEFAULT_WORKSPACE_ID, humanId, type HumanId } from '../../identity/index.js';
-import type { TransactionContext } from '../../resources/index.js';
+import { attemptRead, type AttemptedRead, type TransactionContext } from '../../resources/index.js';
 import type { ControlChangeProposalV2, ControlChangeRequest } from '../control-changes/index.js';
 import { ControlChangeAcceptanceRejected } from '../decisions/assembly.js';
 import { readPairedPhoneChannel } from '../messaging/assembly.js';
@@ -550,11 +550,8 @@ const grantFromRow = (row: Row): EmergencyGrant => {
 };
 
 const readableGrant = (row: Row): readonly EmergencyGrant[] => {
-  try {
-    return [grantFromRow(row)];
-  } catch {
-    return [];
-  }
+  const read = attemptRead(() => grantFromRow(row));
+  return read.kind === 'read' ? [read.fact] : [];
 };
 
 const eventColumns =
@@ -644,17 +641,17 @@ export const readSelfStopSetting = (
   };
 };
 
-export const listEmergencyGrants = (
+export const listActiveEmergencyGrants = (
   context: TransactionContext,
   input: { readonly access: EmergencyPersistenceAccess; readonly holderHumanId: HumanId },
-): readonly EmergencyGrant[] =>
+): readonly AttemptedRead<EmergencyGrant>[] =>
   input.access
     .queryRows(
       context,
-      `SELECT ${grantColumns} FROM ${grantsTable} WHERE holder_human_id = ? ORDER BY rowid`,
+      `SELECT ${grantColumns} FROM ${grantsTable} WHERE holder_human_id = ? AND status <> 'revoked' ORDER BY rowid`,
       [input.holderHumanId],
     )
-    .map(grantFromRow);
+    .map((row) => attemptRead(() => grantFromRow(row)));
 
 const principalWorkspace = (
   context: TransactionContext,
@@ -881,7 +878,7 @@ export type StopInForce = Pick<EmergencyRestriction, 'id' | 'scopeKey'>;
 
 export type ScopeStanding =
   | { readonly kind: 'stopped'; readonly restriction: StopInForce }
-  | { readonly kind: 'lifted' | 'unreadable' };
+  | { readonly kind: 'lifted' | 'unreadable' | 'missing' };
 
 export const readScopeStanding = (
   context: TransactionContext,
@@ -892,7 +889,7 @@ export const readScopeStanding = (
   const standing = standingOf(context, access, scopeKey);
   return standing?.kind === 'stopped'
     ? { kind: 'stopped', restriction: { id: standing.stopId, scopeKey } }
-    : { kind: standing?.kind ?? 'unreadable' };
+    : { kind: standing?.kind ?? 'missing' };
 };
 
 export interface HoldingStop {
@@ -1162,32 +1159,28 @@ export const configureSelfStop = (
   return { kind: 'set', setting };
 };
 
-export const whenReadable = <Fact>(read: () => Fact): Fact | 'unreadable' => {
-  try {
-    return read();
-  } catch {
-    return 'unreadable';
-  }
-};
-
 const recordedStop = (
   context: TransactionContext,
   access: EmergencyPersistenceAccess,
   stopId: EmergencyRestrictionId,
-): EmergencyRestriction | 'unreadable' =>
-  whenReadable(() => {
-    const row = access.queryRows(
-      context,
-      `SELECT ${eventColumns} FROM ${restrictionsTable} WHERE id = ?`,
-      [stopId],
-    )[0];
-    const event = row === undefined ? null : eventFromRow(row);
-    return event !== null && isRestriction(event) ? event : 'unreadable';
-  });
+): AttemptedRead<EmergencyRestriction> =>
+  attemptRead(
+    () => {
+      const row = access.queryRows(
+        context,
+        `SELECT ${eventColumns} FROM ${restrictionsTable} WHERE id = ?`,
+        [stopId],
+      )[0];
+      const event = row === undefined ? null : eventFromRow(row);
+      if (event !== null && isRestriction(event)) return event;
+      throw new EmergencyStoredFactError({ fact: 'restriction', id: stopId });
+    },
+    { alsoAfter: 'storage failures' },
+  );
 
 export type ActiveStop = StopInForce & {
   readonly scope: EmergencyScope;
-  readonly record: Pick<EmergencyRestriction, 'actor' | 'recordedAt'> | 'unreadable';
+  readonly record: AttemptedRead<Pick<EmergencyRestriction, 'actor' | 'recordedAt'>>;
 };
 
 export interface ActiveStops {

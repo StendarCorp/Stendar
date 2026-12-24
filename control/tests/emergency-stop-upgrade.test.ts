@@ -163,7 +163,7 @@ describe('a database that already holds stops', () => {
     },
   );
 
-  it('holds an action from before the upgrade while a stop covers it, and lets it go on once each of them is lifted', async () => {
+  it('counts an action from before the upgrade as accepted after every stop of that time: one in force holds it only until it is lifted', async () => {
     const { snapshot, waiting } = await upgradedDatabase();
     await withFinancialDatabase(async (harness) => {
       const holding = () =>

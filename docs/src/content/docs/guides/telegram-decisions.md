@@ -122,6 +122,8 @@ Stendar sends these messages:
 
 A result shows one of: approved, rejected, changes requested, expired, cancelled, stopped by an emergency stop, or no longer waits on you. You see the same result whether the proposal ended by your tap, in the CLI, by expiry, or by the agent's cancel.
 
+When an emergency stop is why a proposal never starts, its message says so, says that it must be proposed again, and loses its buttons. That holds even while Stendar still lists the proposal as waiting, and after the stop is lifted. While `stendar proposals list` still shows it, you can reject it with `stendar proposals decide`.
+
 ## Decide from Telegram
 
 Tap a button on the newest message. Telegram shows the answer, and Stendar edits the message to show the result without buttons.

@@ -328,6 +328,8 @@ const decisionFailureOf = (code: PairedPhoneErrorCode): DecisionFailure => {
       return 'passkey-missing';
     case 'not-allowed':
       return 'not-allowed-here';
+    case 'emergency-stop':
+      return 'emergency-stop';
     case 'stale':
     case 'not-found':
       return 'stale';
@@ -549,6 +551,9 @@ const openedFrom = (actionId: string, answer: Answer): OpenedProposal => {
     return { kind: 'shown', actionId, material: message.material, outcomes: message.outcomes };
   }
   if (message.type === 'error' && message.code === 'not-found') return { kind: 'gone', actionId };
+  if (message.type === 'error' && message.code === 'emergency-stop') {
+    return { kind: 'stopped', actionId };
+  }
   return { kind: 'unreadable', actionId };
 };
 

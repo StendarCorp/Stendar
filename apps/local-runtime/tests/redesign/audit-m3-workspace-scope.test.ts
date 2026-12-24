@@ -447,6 +447,7 @@ const approve = async (
     programs.beginProposalDecision({
       principal: humanIn(workspaceId),
       actionId: action.record.id,
+      outcome: 'approved_once',
       sessionId: session.sessionId,
       proof: {
         ...proofFields,

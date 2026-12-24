@@ -1066,6 +1066,7 @@ const challengeFor = async (
     harness.programs.beginProposalDecision({
       principal: human,
       actionId: action.record.id,
+      outcome: 'approved_once',
       sessionId: harness.session.sessionId,
       proof: proofFor(harness, material),
     }),

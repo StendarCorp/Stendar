@@ -1876,6 +1876,28 @@ const stopCall = ({
   );
 const repeatedStopCall = (overrides: Parameters<typeof stopCall>[0] = {}) =>
   stopCall({ cancelledActionIds: null, replayed: true, ...overrides });
+const stopAfterResumeCall = ({
+  result = { kind: 'needs_new_stop', scopeKey: mcpSelfScopeKey, reason: 'lifted' },
+  idempotencyKey = 'mcp-stop-key',
+}: {
+  readonly result?: unknown;
+  readonly idempotencyKey?: string;
+} = {}) =>
+  toolCall(
+    'stendar_emergency_stop',
+    {
+      idempotencyKey,
+      scope: { kind: 'self', principalKind: 'agent', principalId: mcpPrincipalId },
+    },
+    {
+      tool: 'stendar_emergency_stop',
+      operation: 'authority.emergency.stop',
+      outcome: 'refused',
+      result,
+      next: null,
+    },
+    true,
+  );
 const deniedProposalCall = ({
   state = 'denied',
   blocker = { code: 'EMERGENCY_STOP', message: `emergency stop at ${mcpSelfScopeKey} is active` },
@@ -1921,6 +1943,7 @@ const passingMcpEmergency: McpStdioSliceObservation['emergency'] = {
     commands: [authorityCommand, resumeCommand],
     printed: ['emergency-authority-granted', 'resumed'],
   },
+  stopAfterResume: stopAfterResumeCall(),
   routed: coveredProposalCall({
     id: routedActionId,
     state: 'awaiting_approval',
@@ -2067,6 +2090,7 @@ const mcpInvariantIds = [
   'mcp-emergency-stop-cancels-pending-proposal',
   'mcp-emergency-later-proposal-denied',
   'mcp-emergency-human-runs-named-resume-commands',
+  'mcp-emergency-stop-repeat-after-resume-stops-nothing',
   'mcp-emergency-proposal-after-resume-routes-to-human',
   'mcp-connection-request-missing-scope',
   'mcp-connection-request-pending-on-fixture-rail',
@@ -2867,6 +2891,27 @@ const failingMcp: readonly {
     detail: 'next was null',
   },
   {
+    id: 'mcp-emergency-stop-repeat-after-resume-stops-nothing',
+    observation: withEmergency({ stopAfterResume: repeatedStopCall() }),
+    detail: '"kind":"stopped"',
+  },
+  {
+    id: 'mcp-emergency-stop-repeat-after-resume-stops-nothing',
+    observation: withEmergency({
+      stopAfterResume: stopAfterResumeCall({
+        result: { kind: 'needs_new_stop', scopeKey: mcpSelfScopeKey, reason: 'unreadable' },
+      }),
+    }),
+    detail: '"reason":"unreadable"',
+  },
+  {
+    id: 'mcp-emergency-stop-repeat-after-resume-stops-nothing',
+    observation: withEmergency({
+      stopAfterResume: stopAfterResumeCall({ idempotencyKey: 'mcp-other-key' }),
+    }),
+    detail: 'the stop was not repeated with the same arguments after the resume',
+  },
+  {
     id: 'mcp-emergency-proposal-after-resume-routes-to-human',
     observation: withEmergency({ routed: undefined }),
     detail: 'the proposal after the resume did not succeed',
@@ -3044,7 +3089,7 @@ const failingMcp: readonly {
 ];
 
 describe('mcp stdio slice invariants', () => {
-  it('passes all thirty-one invariants, in declaration order, for both revisions listing the nine tools, reporting the issued agent, reading and waiting on its action, refusing a human-only kind, planning, proposing, deciding through the named command, following, and submitting once, requesting a standing authorization that the human accepts through the named command, seeing it, executing inside it, and waiting above it, then cancelling the waiting proposal, stopping the self scope, being denied, resuming through the named commands, and routing to the human again, then refusing a connection request without connections:request, creating a pending verification fixture request that names the fulfill command and the Coinbase setup guide, reading and listing it, and reading a request of another principal as unknown, with every tool that tools/list shows taking an idempotencyKey answering a repeat with the same arguments and key with the record of the first call, and no secret in any artifact', () => {
+  it('passes all thirty-two invariants, in declaration order, for both revisions listing the nine tools, reporting the issued agent, reading and waiting on its action, refusing a human-only kind, planning, proposing, deciding through the named command, following, and submitting once, requesting a standing authorization that the human accepts through the named command, seeing it, executing inside it, and waiting above it, then cancelling the waiting proposal, stopping the self scope, being denied, resuming through the named commands, stopping nothing under the old idempotencyKey, and routing to the human again, then refusing a connection request without connections:request, creating a pending verification fixture request that names the fulfill command and the Coinbase setup guide, reading and listing it, and reading a request of another principal as unknown, with every tool that tools/list shows taking an idempotencyKey answering a repeat with the same arguments and key with the record of the first call, and no secret in any artifact', () => {
     expect(mcpStdioSliceInvariants(passingMcp)).toEqual(
       mcpInvariantIds.map((id) => ({ id, status: 'passed' })),
     );

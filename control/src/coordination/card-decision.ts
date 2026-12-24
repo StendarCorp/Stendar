@@ -42,6 +42,7 @@ import {
   proposalDecisionPreconditions,
   type AwaitingProposal,
   type ProposalIntent,
+  type StopAnswer,
   type StoppedProposal,
 } from './proposal-decision.js';
 
@@ -111,7 +112,7 @@ type Observed<Intent extends ProposalIntent, Answer> =
   | { readonly kind: 'not_asking'; readonly action: ActionRow }
   | { readonly kind: 'unknown' };
 
-const observe = <Intent extends ProposalIntent, Answer>(
+const observe = <Intent extends ProposalIntent, Answer extends StopAnswer>(
   context: TransactionContext,
   input: {
     readonly dependencies: FinancialCoordinationDependencies;
@@ -208,18 +209,19 @@ const answerOnContext = (
   const { nowMilliseconds, recordedAt } = now;
   const limit = cardLimit(context, { dependencies, answerer, clock: now });
   if (limit.kind === 'off') return { kind: 'unknown' };
-  expireActionWhenDue(context, {
+  const expiry = expireActionWhenDue(context, {
     dependencies,
     appendAudit: input.appendAudit,
     actionId: request.actionId,
     now,
   });
+  if (expiry.kind === 'unreadable') throw expiry.cause;
   const observed = observe(context, {
     dependencies,
     answerer,
     actionId: request.actionId,
     intent: answerIntents[request.answer],
-    whenStopped: ({ action }): ProposalCardAnswerResult => ({ kind: 'emergency_stop', action }),
+    whenStopped: ({ action }) => ({ kind: 'emergency_stop' as const, action }),
   });
   if (observed.kind === 'stopped') return observed.answer;
   if (observed.kind !== 'asking') return observed;
@@ -297,10 +299,7 @@ export const makeProposalCards = (
                 answerer,
                 actionId: input.actionId,
                 intent: 'view',
-                whenStopped: ({ action }): ProposalCardReadResult => ({
-                  kind: 'not_asking',
-                  action,
-                }),
+                whenStopped: ({ action }) => ({ kind: 'not_asking' as const, action }),
               });
               if (observed.kind === 'stopped') return observed.answer;
               if (observed.kind !== 'asking') return observed;

@@ -32,7 +32,6 @@ import {
   type CapabilityControlsDocument,
   type LiveControlFactsReader,
 } from '../authority/capability-controls/index.js';
-import { stopHolding } from '../authority/emergency/assembly.js';
 import type { EmergencyRestrictionId } from '../authority/emergency/index.js';
 import type { PolicyEvaluation } from '../authority/policy/index.js';
 import {
@@ -72,6 +71,7 @@ import {
   financialNow,
   policyBlocker,
   policyBudgetCapacityRequests,
+  stopHoldingAction,
   type FinancialAuditEvent,
   type FinancialCoordinationAccess,
   type FinancialCoordinationDependencies,
@@ -459,14 +459,7 @@ export const stopEnding = (
   context: TransactionContext,
   { dependencies, action, plan }: Pick<EndingStep, 'dependencies' | 'action' | 'plan'>,
 ): ExecutionEnding | null => {
-  const stop = stopHolding(context, {
-    access: dependencies.access,
-    actionId: action.record.id,
-    workspaceId: action.workspaceId,
-    bindingId: plan.effectFacts.bindingId,
-    principalKind: action.principalKind,
-    principalId: action.principalId,
-  });
+  const stop = stopHoldingAction(context, { access: dependencies.access, action, plan });
   return stop === null
     ? null
     : {

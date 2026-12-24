@@ -649,7 +649,10 @@ describe('Telegram proposal notice rendering', () => {
     ['changes_requested', 'Changes requested'],
     ['expired', 'Expired'],
     ['cancelled', 'Cancelled'],
-    ['stopped', 'Stopped by an emergency stop'],
+    [
+      'stopped',
+      'Because of an emergency stop, this action never starts, even after someone lifts the stop. Propose it again after that if you still want it.\nWhile stendar proposals list still shows it, you can reject it with stendar proposals decide.',
+    ],
     ['no_longer_waiting', 'No longer waits on you'],
   ] as const)('shows the %s result with the title and without the list command', (result, line) => {
     expect(renderProposalNoticeResult({ title: 'Buy 0.5 BTC-USD', result })).toBe(

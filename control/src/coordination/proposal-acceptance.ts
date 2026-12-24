@@ -3,9 +3,11 @@ import {
   classifyIdempotency,
   createActionRecord,
   insertIdempotencyBinding,
+  isExpiringState,
   lookupIdempotencyBinding,
   readActionForPlan,
   readActionForPrincipal,
+  readStoredPlan,
   readStoredPlanForPrincipal,
   transitionAction,
   type ActionInitialState,
@@ -20,7 +22,7 @@ import {
 } from '../actions/index.js';
 import type { AuditRecordInput } from '../audit/index.js';
 import type { LiveControlFactsReader } from '../authority/capability-controls/index.js';
-import { stopHolding } from '../authority/emergency/assembly.js';
+import { stopHolding, type HoldingStop } from '../authority/emergency/assembly.js';
 import type { PolicyEvaluation } from '../authority/policy/index.js';
 import { insertProposalAssignment, resolveProposalRoute } from '../authority/proposals/assembly.js';
 import {
@@ -45,6 +47,7 @@ import {
   verifiedPrincipalId,
   type VerifiedPrincipalContext,
 } from '../contracts/domain-envelopes.js';
+import { HELD_ACTION_TEXT } from '../contracts/emergency-answers.js';
 import type { ClockUncertaintyReport } from '../lifecycle/index.js';
 import { StorageTransactionError, type TransactionContext } from '../resources/index.js';
 import {
@@ -56,6 +59,7 @@ import {
   policyBlocker,
   policyBudgetCapacityRequests,
   policyExpectationFrom,
+  stopHoldingAction,
   type FinancialCoordinationDependencies,
 } from './financial-support.js';
 import { liveControlFailure, type LiveControlReference } from './live-controls.js';
@@ -239,6 +243,28 @@ const liveControlDenial = (
   );
 };
 
+const stopBlocker = (stop: HoldingStop, message: string) => ({
+  code: 'EMERGENCY_STOP',
+  message,
+  details: { restrictionId: stop.restrictionId, scopeKey: stop.scopeKey },
+});
+
+const repeatedProposal = (
+  context: TransactionContext,
+  { access }: ProposalAcceptanceDependencies,
+  action: ActionRow,
+): ProposalAcceptanceResult => {
+  const plan = isExpiringState(action.record.state)
+    ? readStoredPlan(context, access, action.record.planId)
+    : null;
+  const stop = plan === null ? null : stopHoldingAction(context, { access, action, plan });
+  return {
+    kind: 'accepted',
+    action: stop === null ? action : { ...action, blocker: stopBlocker(stop, HELD_ACTION_TEXT) },
+    replayed: true,
+  };
+};
+
 const initialDecision = (
   context: TransactionContext,
   input: {
@@ -266,11 +292,7 @@ const initialDecision = (
         terminalCause: 'emergency_stop',
         pendingReason: null,
         coverage: { kind: 'pending_selection' },
-        blocker: {
-          code: 'EMERGENCY_STOP',
-          message: `emergency stop at ${stop.scopeKey} is active`,
-          details: { restrictionId: stop.restrictionId, scopeKey: stop.scopeKey },
-        },
+        blocker: stopBlocker(stop, `emergency stop at ${stop.scopeKey} is active`),
       },
       route: null,
       grant: null,
@@ -436,7 +458,7 @@ const replayedAction = (
   if (read.kind !== 'visible') {
     throw new ActionsStoredFactError({ fact: 'idempotency_binding', id: input.idempotencyKey });
   }
-  return { kind: 'accepted', action: read.action, replayed: true };
+  return repeatedProposal(context, input.dependencies, read.action);
 };
 
 const boundKeyAnswer = (
@@ -520,7 +542,7 @@ const acceptOnContext = (
   const existing = readActionForPlan(context, { access, principal, planId: plan.id });
   if (existing !== null) {
     bindKey(existing);
-    return { kind: 'accepted', action: existing, replayed: true };
+    return repeatedProposal(context, dependencies, existing);
   }
   if (Date.parse(plan.validUntil) <= input.nowMilliseconds) {
     return { kind: 'rejected', reason: 'plan-expired' };

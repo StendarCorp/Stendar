@@ -26,7 +26,7 @@ import {
   readTrustedClockDiscontinuityCount,
 } from '../lifecycle/assembly.js';
 import { TRUSTED_TIME_STABILITY_WINDOW_MILLISECONDS } from '../lifecycle/index.js';
-import type { TransactionContext } from '../resources/index.js';
+import { attemptRead, type TransactionContext } from '../resources/index.js';
 import type { AppendAudit } from './execution-start.js';
 import { expireActionWhenDue } from './expiry.js';
 import type {
@@ -81,6 +81,11 @@ export interface MessagingDecisionDependencies extends FinancialCoordinationDepe
   readonly access: MessagingDecisionAccess;
 }
 
+export interface UnreadFact {
+  readonly actionId: string | null;
+  readonly cause: unknown;
+}
+
 export type MessagingTapDecision =
   | {
       readonly result: { readonly kind: 'refused' };
@@ -89,7 +94,7 @@ export type MessagingTapDecision =
   | {
       readonly result: { readonly kind: 'unreadable' };
       readonly refusedReason: null;
-      readonly unreadable: { readonly actionId: string | null; readonly cause: unknown };
+      readonly unreadable: UnreadFact;
     }
   | {
       readonly result: Exclude<
@@ -115,18 +120,6 @@ const unreadable = (actionId: string | null, cause: unknown): MessagingTapDecisi
   unreadable: { actionId, cause },
 });
 
-type Read<Fact> =
-  | { readonly kind: 'read'; readonly fact: Fact }
-  | { readonly kind: 'unreadable'; readonly cause: unknown };
-
-const attemptRead = <Fact>(read: () => Fact): Read<Fact> => {
-  try {
-    return { kind: 'read', fact: read() };
-  } catch (cause) {
-    return { kind: 'unreadable', cause };
-  }
-};
-
 export const decideMessagingTap = (
   context: TransactionContext,
   input: {
@@ -136,6 +129,7 @@ export const decideMessagingTap = (
     readonly channel: TelegramChannel;
     readonly tap: MessagingTap;
     readonly now: TrustedFinancialNow;
+    readonly noteUnread: (unread: UnreadFact) => void;
   },
 ): MessagingTapDecision => {
   const { dependencies, channel, tap, now } = input;
@@ -188,18 +182,24 @@ export const decideMessagingTap = (
   ) {
     return refused('binding_mismatch');
   }
-  expireActionWhenDue(context, {
+  const expiry = expireActionWhenDue(context, {
     dependencies,
     appendAudit: input.appendAudit,
     actionId: reference.actionId,
     now,
   });
+  if (expiry.kind === 'unreadable') {
+    input.noteUnread({ actionId: reference.actionId, cause: expiry.cause });
+  }
   const opened = openProposal(context, {
     dependencies,
     actionId: reference.actionId,
     intent: answerIntents[reference.outcome],
     assignee: reference.humanId,
-    whenStopped: () => decidedNothing('emergency_stop'),
+    whenStopped: () => ({
+      result: { kind: 'emergency_stop' as const },
+      refusedReason: null,
+    }),
   });
   if (opened.kind === 'stopped') return opened.answer;
   if (reference.state === 'consumed') return decidedNothing('already_decided');

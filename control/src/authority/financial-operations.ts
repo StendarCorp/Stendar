@@ -27,6 +27,7 @@ import {
   IDENTITY_ID_PATTERN,
   type HumanId,
 } from '../identity/index.js';
+import type { AttemptedRead } from '../resources/index.js';
 import { ClockUncertaintyReportSchema, type ClockUncertaintyReport } from '../lifecycle/index.js';
 import type { SessionProof } from '../identity/sessions/assembly.js';
 import {
@@ -89,6 +90,7 @@ import {
   type CardDecidedOutcome,
   DecisionMaterialSchema,
   PROPOSAL_DECISION_BEGIN_OPERATION,
+  PROPOSAL_DECISION_OUTCOMES,
   type AgentAppHost,
   type CardAnswer,
   type CardApproveOffer,
@@ -200,6 +202,7 @@ const PROPOSAL_BEGIN_SHAPES: ResultShapes<ProposalDecisionBeginResult, 'action',
   material_changed: 'bare',
   assignment_stale: 'bare',
   action_stale: 'with-action',
+  emergency_stop: 'with-action',
 };
 
 const accessFor = (operationId: string, presence: 'none' | 'fresh-human-presence') => ({
@@ -259,6 +262,7 @@ export const proposalDecisionBeginContract = {
     z
       .object({
         actionId,
+        outcome: z.enum(PROPOSAL_DECISION_OUTCOMES),
         sessionId: token,
         proof: sessionProofSchema,
       })
@@ -289,9 +293,11 @@ export const proposalDecisionBeginContract = {
         .strict(),
     ]),
     ['operation-reference.v1', 'proposal-decision-prompt.v1'],
+    2,
   ),
   resultOutcomes: outcomesByKind({
     begun: 'succeeded' as const,
+    emergency_stop: 'refused' as const,
     unknown: 'refused' as const,
     forbidden: 'refused' as const,
     authentication_required: 'refused' as const,
@@ -680,6 +686,7 @@ export const emergencyListContract = {
               .strict(),
           )
           .nullable(),
+        unreadableGrantCount: z.number().int().nonnegative().nullable(),
         selfStop: z.object({ enabled: z.boolean().nullable() }).strict().nullable(),
       })
       .strict(),
@@ -1127,6 +1134,7 @@ export type ProposalDecisionBeginResult =
   | { readonly kind: 'unknown' }
   | { readonly kind: 'forbidden' }
   | { readonly kind: 'action_stale'; readonly action: ProposalActionRow }
+  | { readonly kind: 'emergency_stop'; readonly action: ProposalActionRow }
   | { readonly kind: 'authentication_required' }
   | { readonly kind: 'challenge_limit' }
   | { readonly kind: 'challenge_capacity' }
@@ -1138,6 +1146,7 @@ export interface ProposalOperationDependencies {
   readonly beginProposalDecision: (input: {
     readonly principal: unknown;
     readonly actionId: string;
+    readonly outcome: ProposalDecisionOutcome;
     readonly sessionId: string;
     readonly proof: SessionProof;
   }) => ProgramResult<ProposalDecisionBeginResult>;
@@ -1295,6 +1304,7 @@ export const createProposalOperations = (dependencies: ProposalOperationDependen
         dependencies.beginProposalDecision({
           principal: context,
           actionId: input.actionId,
+          outcome: input.outcome,
           sessionId: input.sessionId,
           proof: { ...input.proof, signature: decodeBytes(input.proof.signature) },
         }),
@@ -1314,6 +1324,7 @@ export const createProposalOperations = (dependencies: ProposalOperationDependen
             },
           };
         case 'action_stale':
+        case 'emergency_stop':
           return { kind: result.kind, ...actionView(result.action) };
         case 'assignment_stale':
         case 'authentication_required':
@@ -1477,17 +1488,17 @@ export interface FinancialAuthorityOperationDependencies {
       readonly id: string;
       readonly scopeKey: string;
       readonly scope: EmergencyScope;
-      readonly record: { readonly recordedAt: string } | 'unreadable';
+      readonly record: AttemptedRead<{ readonly recordedAt: string }>;
     }[];
     readonly unreadableScopes: readonly StoredEmergencyScope[];
-    readonly grants:
-      | readonly {
-          readonly id: string;
-          readonly capability: EmergencyCapability;
-          readonly scopeKey: string;
-        }[]
-      | 'unreadable';
-    readonly selfStop: boolean | 'unreadable' | null;
+    readonly grants: AttemptedRead<
+      readonly AttemptedRead<{
+        readonly id: string;
+        readonly capability: EmergencyCapability;
+        readonly scopeKey: string;
+      }>[]
+    >;
+    readonly selfStop: AttemptedRead<boolean> | null;
   }>;
   readonly configureSelfStop: (
     input: {
@@ -1824,29 +1835,35 @@ export const createFinancialAuthorityOperations = (
     contract: emergencyListContract,
     handler: async (_input, context) => {
       const listed = await Effect.runPromise(dependencies.listEmergency(verifiedCaller(context)));
+      const grants = listed.grants.kind === 'read' ? listed.grants.fact : null;
       return {
         kind: 'emergency' as const,
         restrictions: listed.restrictions.map((restriction) => ({
           restrictionId: restriction.id,
           scopeKey: restriction.scopeKey,
           scope: restriction.scope,
-          stoppedAt: restriction.record === 'unreadable' ? null : restriction.record.recordedAt,
+          stoppedAt: restriction.record.kind === 'read' ? restriction.record.fact.recordedAt : null,
         })),
         unreadableStops: listed.unreadableScopes.map((scope) => ({
           scopeKey: scope === 'unreadable' ? null : emergencyScopeKey(scope),
         })),
         grants:
-          listed.grants === 'unreadable'
-            ? null
-            : listed.grants.map((grant) => ({
-                grantId: grant.id,
-                capability: grant.capability,
-                scopeKey: grant.scopeKey,
-              })),
+          grants?.flatMap((grant) =>
+            grant.kind === 'read'
+              ? [
+                  {
+                    grantId: grant.fact.id,
+                    capability: grant.fact.capability,
+                    scopeKey: grant.fact.scopeKey,
+                  },
+                ]
+              : [],
+          ) ?? null,
+        unreadableGrantCount: grants?.filter(({ kind }) => kind === 'unreadable').length ?? null,
         selfStop:
           listed.selfStop === null
             ? null
-            : { enabled: listed.selfStop === 'unreadable' ? null : listed.selfStop },
+            : { enabled: listed.selfStop.kind === 'read' ? listed.selfStop.fact : null },
       };
     },
   }),

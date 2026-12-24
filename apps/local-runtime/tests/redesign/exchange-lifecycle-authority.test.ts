@@ -5,7 +5,7 @@ import { Effect } from 'effect';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { AuthorityPersistenceAccess } from '@stendar/control/authority/assembly';
 import { CONTROL_CHANGE_V2_TABLES } from '@stendar/control/authority/control-changes/assembly';
-import { listEmergencyGrants } from '@stendar/control/authority/emergency/assembly';
+import { listActiveEmergencyGrants } from '@stendar/control/authority/emergency/assembly';
 import { readActivePolicy } from '@stendar/control/authority/policy/assembly';
 import { listStandingAuthorizationsForPrincipal } from '@stendar/control/authority/standing-authorizations/assembly';
 import {
@@ -534,16 +534,20 @@ describe('exchange lifecycle authority composition', () => {
     });
     await daemon.stop();
     const grants = await readState(layout, (context, access) =>
-      listEmergencyGrants(context, { access, holderHumanId: humanId(human.humanId) }),
+      listActiveEmergencyGrants(context, { access, holderHumanId: humanId(human.humanId) }),
     );
     expect(
-      grants.map((grant) => ({
-        holderHumanId: grant.holderHumanId,
-        capability: grant.capability,
-        scope: grant.scope,
-        acceptedRequestId: grant.acceptedRequestId,
-        status: grant.status,
-      })),
+      grants.map((read) => {
+        if (read.kind !== 'read') throw new Error('expected a readable grant');
+        const { fact: grant } = read;
+        return {
+          holderHumanId: grant.holderHumanId,
+          capability: grant.capability,
+          scope: grant.scope,
+          acceptedRequestId: grant.acceptedRequestId,
+          status: grant.status,
+        };
+      }),
     ).toEqual([
       {
         holderHumanId: human.humanId,

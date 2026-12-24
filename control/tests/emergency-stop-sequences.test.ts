@@ -109,9 +109,9 @@ const approve = (harness: FinancialHarness, { id }: Accepted): Promise<string> =
       actionId: id,
       intent: 'approved_once',
       assignee: enrolledHuman,
-      whenStopped: () => 'stopped',
+      whenStopped: () => ({ kind: 'emergency_stop' as const }),
     });
-    if (opened.kind === 'stopped') return opened.answer;
+    if (opened.kind === 'stopped') return opened.kind;
     if (opened.kind !== 'awaiting') return 'not awaiting';
     const { action, assignment } = opened.proposal;
     const ready = proposalDecisionPreconditions(context, {

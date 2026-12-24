@@ -60,6 +60,7 @@ const storageStep = <A>(statement: () => A) =>
 const accessTo = (database: Database.Database): SqliteTestWriteAccess => {
   const statements = new Map<string, Database.Statement>();
   const prepared = (sql: string): Database.Statement => {
+    if (!database.inTransaction) throw new Error('the transaction has already ended');
     const known = statements.get(sql);
     if (known !== undefined) return known;
     const statement = database.prepare(sql);

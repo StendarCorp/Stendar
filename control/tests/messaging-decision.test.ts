@@ -725,6 +725,7 @@ const beginCliDecision = async (
     harness.cli.beginProposalDecision({
       principal,
       actionId: action.record.id,
+      outcome: 'approved_once',
       sessionId: harness.session.sessionId,
       proof,
     }),
@@ -1784,7 +1785,7 @@ describe('messaging channel decisions', () => {
       fact: 'who was asked about a proposal that a stop ended',
       stopped: 'ended',
       damage: damagedAssignment,
-      answer: 'action_stale',
+      answer: 'unreadable',
     },
     {
       fact: 'who was asked about a waiting proposal',
@@ -1924,6 +1925,49 @@ describe('messaging channel decisions', () => {
       );
     },
   );
+
+  it('decides no tap of a batch when the storage fails under one of them, and decides them all once it works again', async () => {
+    const result = await withHarness(async (harness) => {
+      await enableApprovals(harness);
+      const first = await harness.propose('first');
+      const second = await harness.propose('second');
+      const delivered = await deliverOnce(harness);
+      const taps = () =>
+        tapsOf(
+          harness,
+          [second, first].map((action) => ({
+            kind: 'decision' as const,
+            callbackQueryId: TelegramCallbackQueryIdSchema.parse(`query-${action.record.id}`),
+            platformUserId: enrolledUser,
+            chatId: enrolledChat,
+            messageId: sentFor(delivered, action).messageId,
+            reference: MessagingDecisionReferenceSchema.parse(
+              referenceOf(sentFor(delivered, action), 'reject'),
+            ),
+          })),
+        );
+      const movePlans = (from: string, to: string) =>
+        harness.financial.execute(`ALTER TABLE ${from} RENAME TO ${to}`);
+      await harness.financial.execute('PRAGMA legacy_alter_table = ON');
+      await movePlans('stendar_actions_plans', 'elsewhere');
+      const failed = await taps().then(
+        () => 'decided',
+        () => 'failed',
+      );
+      await movePlans('elsewhere', 'stendar_actions_plans');
+      const states = await harness.financial.query(
+        'SELECT DISTINCT state FROM stendar_actions_records',
+      );
+      return { failed, states, again: await taps() };
+    });
+
+    expect(result.failed).toBe('failed');
+    expect(result.states).toEqual([{ state: 'awaiting_approval' }]);
+    expect(result.again).toMatchObject([
+      { kind: 'decided', outcome: 'rejected' },
+      { kind: 'decided', outcome: 'rejected' },
+    ]);
+  });
 
   it('names no stop for an action that another person was asked to decide since', async () => {
     const answered = await withHarness(async (harness) => {

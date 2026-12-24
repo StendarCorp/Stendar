@@ -7,7 +7,7 @@ import { createHash } from 'node:crypto';
 import Database from 'better-sqlite3';
 import { Cause, Deferred, Effect, Exit, Fiber } from 'effect';
 import { afterEach, assert, describe, expect, it, onTestFinished } from 'vitest';
-import { describeInterruptedStops } from '../../../../control/tests/support/interrupted-stop-contract.js';
+import { describeTransactionPromises } from '../../../../control/tests/support/transaction-promises-contract.js';
 import { requireLane } from '../../../../tests/applicability.js';
 import {
   StorageInitializationError,
@@ -1540,7 +1540,7 @@ describe('SQLite product database migration write', () => {
   });
 });
 
-describeInterruptedStops((databasePath) =>
+describeTransactionPromises('the database that Stendar ships', (databasePath) =>
   Effect.gen(function* () {
     if (!fs.existsSync(databasePath)) {
       yield* initializeFreshSqliteProductDatabase({ databasePath, busyTimeoutMs: 250 });

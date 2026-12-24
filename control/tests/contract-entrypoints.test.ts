@@ -165,7 +165,7 @@ const providerTransportAndSecretEffectExports = [
   'providerRequestTarget',
   'secretEffectRecoveryStep',
 ];
-const readSnapshotExports = ['ReadSnapshot', 'Unchanged'];
+const readSnapshotExports = ['ReadSnapshot', 'Unchanged', 'attemptRead'];
 
 const secretHolderExports = ['SECRET_REDACTION_MARKER', 'Secret', 'SecretWiped'];
 

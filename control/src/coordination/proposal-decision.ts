@@ -11,7 +11,7 @@ import type { ActionPendingReason, PolicyExpectation, StoredPlan } from '../acti
 import type { AuditRecordInput } from '../audit/index.js';
 import { resolveApprovalValidity } from '../authority/approval-settings/assembly.js';
 import { approvalDeadline, type ApprovalValidity } from '../authority/approval-settings/index.js';
-import { stopHolding, whenReadable, type HoldingStop } from '../authority/emergency/assembly.js';
+import type { HoldingStop } from '../authority/emergency/assembly.js';
 import {
   beginProposalChallenge,
   consumeProposalAssignment,
@@ -51,6 +51,8 @@ import type {
 import type { ClockUncertaintyReport } from '../lifecycle/index.js';
 import {
   StorageTransactionError,
+  attemptRead,
+  type AttemptedRead,
   type ResourceUnavailable,
   type TransactionContext,
 } from '../resources/index.js';
@@ -62,6 +64,7 @@ import {
   financialNow,
   policyExpectationFrom,
   proposerCredentialCurrent,
+  stopHoldingAction,
   type FinancialCoordinationDependencies,
 } from './financial-support.js';
 import { assignForApproval, type ProposalAcceptanceDependencies } from './proposal-acceptance.js';
@@ -73,6 +76,7 @@ export interface ProposalDecisionDependencies extends FinancialCoordinationDepen
 export interface ProposalDecisionBeginInput {
   readonly principal: unknown;
   readonly actionId: string;
+  readonly outcome: ProposalDecisionOutcome;
   readonly sessionId: string;
   readonly proof: SessionProof;
 }
@@ -98,6 +102,7 @@ export type ProposalDecisionBeginResult =
       readonly expected: ProposalDecisionExpectation;
     }
   | HiddenProposal
+  | { readonly kind: 'emergency_stop'; readonly action: ActionRow }
   | { readonly kind: 'authentication_required' }
   | { readonly kind: 'clock_uncertain' }
   | Exclude<ProposalChallengeBeginResult, { readonly kind: 'challenge' }>;
@@ -203,7 +208,7 @@ const storageFailure = (cause: unknown): StorageTransactionError =>
 const attempt = <A>(operation: () => A): Effect.Effect<A, StorageTransactionError> =>
   Effect.try({ try: operation, catch: storageFailure });
 
-const reviewProposal = <Intent extends ProposalIntent, Answer>(
+const reviewProposal = <Intent extends ProposalIntent, Answer extends StopAnswer>(
   context: TransactionContext,
   input: {
     readonly dependencies: ProposalDecisionDependencies;
@@ -251,7 +256,7 @@ const reviewProposal = <Intent extends ProposalIntent, Answer>(
 
 const requiredPlan = (
   context: TransactionContext,
-  input: { readonly dependencies: FinancialCoordinationDependencies; readonly action: ActionRow },
+  input: { readonly dependencies: ProposalReadDependencies; readonly action: ActionRow },
 ): StoredPlan => {
   const plan = readStoredPlan(context, input.dependencies.access, input.action.record.planId);
   if (plan === null) {
@@ -320,10 +325,7 @@ export type ProposalIntent = ProposalDecisionOutcome | 'view';
 
 export const answerIntents = { approve: 'approved_once', reject: 'rejected' } as const;
 
-interface Unreadable {
-  readonly kind: 'unreadable';
-  readonly cause: unknown;
-}
+type Unreadable = Extract<AttemptedRead<unknown>, { readonly kind: 'unreadable' }>;
 
 export interface AwaitingProposal<Intent extends ProposalIntent> {
   readonly [AwaitingProposalTypeId]: true;
@@ -371,7 +373,7 @@ export type ProposalDecisionPrecondition =
 const readStop = (
   context: TransactionContext,
   input: {
-    readonly dependencies: FinancialCoordinationDependencies;
+    readonly dependencies: ProposalReadDependencies;
     readonly intent: ProposalIntent;
     readonly action: ActionRow;
   },
@@ -379,28 +381,32 @@ const readStop = (
   | { readonly kind: 'none' }
   | { readonly kind: 'holding'; readonly holding: HoldingStop }
   | Unreadable => {
-  if (input.intent !== 'approved_once') return { kind: 'none' };
+  if (input.intent === 'rejected' || input.intent === 'changes_requested') return { kind: 'none' };
   const { action } = input;
-  try {
-    const plan = requiredPlan(context, input);
-    const holding = stopHolding(context, {
+  const holding = attemptRead(() =>
+    stopHoldingAction(context, {
       access: input.dependencies.access,
-      actionId: action.record.id,
-      workspaceId: plan.workspaceId,
-      bindingId: plan.effectFacts.bindingId,
-      principalKind: action.principalKind,
-      principalId: action.principalId,
-    });
-    return holding === null ? { kind: 'none' } : { kind: 'holding', holding };
-  } catch (cause) {
-    return { kind: 'unreadable', cause };
-  }
+      action,
+      plan: requiredPlan(context, input),
+    }),
+  );
+  if (holding.kind === 'unreadable') return holding;
+  return holding.fact === null ? { kind: 'none' } : { kind: 'holding', holding: holding.fact };
 };
 
 export interface StoppedProposal {
   readonly action: ActionRow;
   readonly holding: HoldingStop | null;
 }
+
+type StopReason = { readonly kind: 'emergency_stop' };
+
+export type StopAnswer =
+  | StopReason
+  | { readonly result: StopReason }
+  | { readonly action: ActionRow };
+
+export type ProposalReadDependencies = Pick<FinancialCoordinationDependencies, 'access'>;
 
 export type OpenedProposal<Intent extends ProposalIntent, Answer> =
   | { readonly kind: 'stopped'; readonly answer: Answer }
@@ -409,25 +415,23 @@ export type OpenedProposal<Intent extends ProposalIntent, Answer> =
   | { readonly kind: 'missing' | 'not_asked' }
   | Unreadable;
 
-interface ProposalOpening<Intent extends ProposalIntent, Answer> {
-  readonly dependencies: FinancialCoordinationDependencies;
+interface ProposalOpening<Intent extends ProposalIntent, Answer extends StopAnswer> {
+  readonly dependencies: ProposalReadDependencies;
   readonly actionId: string;
   readonly intent: Intent;
   readonly assignee: HumanId | 'any';
   readonly whenStopped: (stopped: StoppedProposal) => Answer;
 }
 
-export const openProposal = <Intent extends ProposalIntent, Answer>(
+export const openProposal = <Intent extends ProposalIntent, Answer extends StopAnswer>(
   context: TransactionContext,
   { dependencies, actionId, intent, assignee, whenStopped }: ProposalOpening<Intent, Answer>,
 ): OpenedProposal<Intent, Answer> => {
   const { access } = dependencies;
-  const wasLastAsked = (): boolean => {
-    if (assignee === 'any') return true;
-    const latest = whenReadable(() => readLatestProposalAssignment(context, { access, actionId }));
-    return latest !== 'unreadable' && latest?.assignedHumanId === assignee;
-  };
-  try {
+  const wasLastAsked = (): boolean =>
+    assignee === 'any' ||
+    readLatestProposalAssignment(context, { access, actionId })?.assignedHumanId === assignee;
+  const opened = attemptRead((): OpenedProposal<Intent, Answer> => {
     const action = readActionRow(context, access, actionId);
     if (action === null) return { kind: 'missing' };
     if (action.record.state !== 'awaiting_approval') {
@@ -444,11 +448,8 @@ export const openProposal = <Intent extends ProposalIntent, Answer>(
     if (stop.kind === 'holding') {
       return { kind: 'stopped', answer: whenStopped({ action, holding: stop.holding }) };
     }
-    if (assignment === null) {
-      return stop.kind === 'unreadable' && assignee === 'any'
-        ? stop
-        : { kind: 'unassigned', action };
-    }
+    if (stop.kind === 'unreadable' && (intent === 'view' || assignee === 'any')) return stop;
+    if (assignment === null) return { kind: 'unassigned', action };
     const plan = requiredPlan(context, { dependencies, action });
     const proposal = Object.freeze({ intent, action, assignment, plan, stop });
     awaitingProposals.set(proposal, context);
@@ -456,9 +457,8 @@ export const openProposal = <Intent extends ProposalIntent, Answer>(
       throw new TypeError(`proposal ${action.record.id} was not opened`);
     }
     return { kind: 'awaiting', proposal };
-  } catch (cause) {
-    return { kind: 'unreadable', cause };
-  }
+  });
+  return opened.kind === 'read' ? opened.fact : opened;
 };
 
 const readyDecision = (
@@ -557,11 +557,8 @@ export const proposalDecisionPreconditions = (
       `proposal ${input.proposal.action.record.id} was opened in another transaction`,
     );
   }
-  try {
-    return checkDecision(context, input);
-  } catch (cause) {
-    return { kind: 'unreadable', cause };
-  }
+  const checked = attemptRead(() => checkDecision(context, input));
+  return checked.kind === 'read' ? checked.fact : checked;
 };
 
 const decisionRecord = (
@@ -746,11 +743,8 @@ export const makeProposalDecision = (
                 dependencies,
                 principal,
                 actionId: input.actionId,
-                intent: 'view',
-                whenStopped: ({ action }): ProposalDecisionBeginResult => ({
-                  kind: 'action_stale',
-                  action,
-                }),
+                intent: input.outcome === 'approved_once' ? 'view' : input.outcome,
+                whenStopped: ({ action }) => ({ kind: 'emergency_stop' as const, action }),
               }),
             );
             if (review.kind !== 'awaiting') return review;
@@ -830,10 +824,10 @@ export const makeProposalDecision = (
               principal,
               actionId: request.actionId,
               intent: request.outcome,
-              whenStopped: ({ action, holding }): ProposalDecisionResult =>
+              whenStopped: ({ action, holding }) =>
                 holding === null
-                  ? { kind: 'action_stale', action }
-                  : { kind: 'emergency_stop', ...holding },
+                  ? { kind: 'action_stale' as const, action }
+                  : { kind: 'emergency_stop' as const, ...holding },
             }),
           );
           if (review.kind !== 'awaiting') return review;
@@ -893,7 +887,7 @@ const retryOnContext = (
     actionId: action.record.id,
     intent: 'approved_once',
     assignee: 'any',
-    whenStopped: (): ProposalRoutingRetryResult => ({ kind: 'emergency_stop', action }),
+    whenStopped: () => ({ kind: 'emergency_stop' as const, action }),
   });
   switch (opened.kind) {
     case 'stopped':

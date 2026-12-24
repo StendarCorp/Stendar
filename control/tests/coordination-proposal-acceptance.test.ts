@@ -21,6 +21,7 @@ import {
   controlChangeRevisionDigest,
 } from '@stendar/control/authority/control-changes';
 import { recordStopEvent } from '@stendar/control/authority/emergency/assembly';
+import { HELD_ACTION_TEXT } from '@stendar/control/contracts/emergency-answers';
 import { applyAcceptedPolicyChange } from '@stendar/control/authority/policy/assembly';
 import type { DecisionMaterialBuilder } from '@stendar/control/authority/proposals';
 import { StandingAuthorizationDocumentSchema } from '@stendar/control/authority/standing-authorizations';
@@ -50,7 +51,9 @@ import {
   removeFinancialDatabases,
   withFinancialDatabase,
   type FinancialHarness,
+  seedAgentInWorkspace,
 } from './support/coordination-financial-harness.js';
+import { resume, selfScope } from './support/emergency-stop-fixtures.js';
 import { propertyRunParameters } from '../../sdk/core/tests/support/property-runs.js';
 import { matching } from '../../tests/matchers.js';
 
@@ -636,6 +639,46 @@ describe('proposal acceptance coordinated transition', () => {
       expect(await acceptanceAudits(harness)).toHaveLength(1);
     });
   });
+
+  it.each([
+    ['while the stop is in force', false],
+    ['after the stop is lifted', true],
+  ])(
+    'answers a repeated proposal of work that a stop holds with that stop and the words to propose it again, and writes nothing about the action, %s',
+    async (_when, isLifted) => {
+      await withFinancialDatabase(async (harness) => {
+        await installGlobalRoute(harness);
+        const plan = await storedPlan(harness, agent);
+        const first = await accepted(harness, agent, proposalBody(plan));
+        const stop = await stopAgentSelf(harness);
+        if (isLifted) {
+          await seedAgentInWorkspace(harness, 'agent-1', 'default');
+          await resume(harness, selfScope('agent-1'), 'lift');
+        }
+        const before = harness.resource.snapshot();
+        const outsideBindings = await stateOutsideBindings(harness);
+        const held = {
+          kind: 'accepted',
+          replayed: true,
+          action: {
+            ...first.action,
+            blocker: {
+              code: 'EMERGENCY_STOP',
+              message: HELD_ACTION_TEXT,
+              details: { restrictionId: stop.id, scopeKey: 'self:agent:agent-1' },
+            },
+          },
+        };
+
+        expect(await accepted(harness, agent, proposalBody(plan))).toStrictEqual(held);
+        expect(harness.resource.snapshot().equals(before)).toBe(true);
+        expect(
+          await accepted(harness, agent, proposalBody(plan, { idempotencyKey: 'proposal-key-2' })),
+        ).toStrictEqual(held);
+        expect(await stateOutsideBindings(harness)).toStrictEqual(outsideBindings);
+      });
+    },
+  );
 
   it('rejects a repeated key under a changed operation contract digest as an idempotency mismatch and writes nothing', async () => {
     await withFinancialDatabase(async (harness) => {

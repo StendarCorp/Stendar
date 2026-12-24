@@ -274,15 +274,20 @@ const storableParameters = (parameters: readonly unknown[]): readonly unknown[] 
   return parameters;
 };
 
+const statementIn = (database: SqliteConnection, sql: string) => {
+  if (!database.inTransaction) throw new Error('the transaction has already ended');
+  return database.prepare(sql);
+};
+
 const makeTransactionAccess = (database: SqliteConnection): SqliteWriteAccess => ({
   execute: (sql, parameters = []) => {
     runSqlite(() => {
-      database.prepare(sql).run(...storableParameters(parameters));
+      statementIn(database, sql).run(...storableParameters(parameters));
     });
   },
   queryValue: (sql, parameters = []) =>
     runSqlite(() => {
-      const row: unknown = database.prepare(sql).get(...storableParameters(parameters));
+      const row: unknown = statementIn(database, sql).get(...storableParameters(parameters));
       if (row === undefined) {
         return undefined;
       }
@@ -290,8 +295,7 @@ const makeTransactionAccess = (database: SqliteConnection): SqliteWriteAccess =>
     }),
   queryRows: (sql, parameters = []) =>
     runSqlite(() =>
-      database
-        .prepare(sql)
+      statementIn(database, sql)
         .all(...storableParameters(parameters))
         .map(sqliteRow),
     ),
@@ -417,7 +421,7 @@ const makeResource = (
               ).pipe(Effect.ensuring(cleanup(context))),
             onSuccess: (value) =>
               Effect.matchEffect(
-                storageFailure(() => database.exec('COMMIT'), transactionError),
+                storageFailure(() => statementIn(database, 'COMMIT').run(), transactionError),
                 {
                   onFailure: (finalizationFailure) =>
                     Effect.matchEffect(invalidateConnection(), {

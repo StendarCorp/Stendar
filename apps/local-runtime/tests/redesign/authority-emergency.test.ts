@@ -43,7 +43,7 @@ import {
   EMERGENCY_STANDING_PERSISTENCE_DEFINITIONS,
   activeEmergencyGrantsWithTerms,
   listActiveStops,
-  listEmergencyGrants,
+  listActiveEmergencyGrants,
   lookupStopKey,
   readSelfStopSetting,
   recordStopEvent,
@@ -514,10 +514,12 @@ const read = <A>(harness: Harness, run: (context: TransactionContext) => A) =>
 const write = <A>(harness: Harness, run: (context: TransactionContext) => A) =>
   Effect.runPromise(harness.resource.write((context) => Effect.sync(() => run(context))));
 
-const grants = (harness: Harness) =>
-  read(harness, (context) =>
-    listEmergencyGrants(context, { access: harness.access, holderHumanId: enrolledHuman }),
-  );
+const grants = async (harness: Harness) =>
+  (
+    await read(harness, (context) =>
+      listActiveEmergencyGrants(context, { access: harness.access, holderHumanId: enrolledHuman }),
+    )
+  ).flatMap((grant) => (grant.kind === 'read' ? [grant.fact] : []));
 
 const authorityOf = (harness: Harness, principal: EmergencyPrincipal, scope: EmergencyScope) =>
   read(harness, (context) =>
@@ -568,7 +570,7 @@ const listed = (record: EmergencyRestriction) => ({
   id: record.id,
   scope: record.scope,
   scopeKey: record.scopeKey,
-  record,
+  record: { kind: 'read', fact: record },
 });
 
 const activeStops = (harness: Harness) =>

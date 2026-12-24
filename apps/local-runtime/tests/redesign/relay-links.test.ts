@@ -25,6 +25,7 @@ import {
   parsePairingLink,
   parseRuntimeMessage,
   type PairingProof,
+  type PhoneRequest,
   type RecentDecision,
   type RuntimeMessage,
 } from '@stendar/paired-phone-protocol';
@@ -127,6 +128,7 @@ const programsWith = (
   readActiveLink: () => Effect.succeed(phone),
   recoverAtStartup: unused,
   listWaitingProposals: unused,
+  listProposalsToNotify: unused,
   readDecisionMaterial: unused,
   listRecentDecisions: unused,
   readNotifications: unused,
@@ -1132,6 +1134,7 @@ describe('a paired phone session', () => {
   const establish = async (options: {
     readonly contacts: string[];
     readonly recentDecisions?: readonly RecentDecision[];
+    readonly programs?: Partial<PairedPhoneLinkPrograms>;
   }) => {
     const daemonKey = await StaticKey.generate();
     const phoneKey = await StaticKey.generate();
@@ -1151,6 +1154,7 @@ describe('a paired phone session', () => {
           Effect.sync(() => {
             options.contacts.push(contactedAt);
           }),
+        ...options.programs,
       },
     });
     const connection = await connectionAt(harness.connections, 0);
@@ -1177,15 +1181,15 @@ describe('a paired phone session', () => {
     const established = await awaiting.readResponse(response);
     if (established.kind !== 'established') throw new Error('the pinned handshake failed');
     connection.events.onBinary(established.frame);
-    const request = async (requestId: string) => {
+    const ask = async (message: PhoneRequest) => {
       const sealed = await established.session.seal(
-        new TextEncoder().encode(
-          encodePhoneMessage({ version: 1, type: 'list-recent-decisions', requestId }),
-        ),
+        new TextEncoder().encode(encodePhoneMessage(message)),
       );
       if (sealed.kind !== 'sealed') throw new Error('the phone session closed');
       connection.events.onBinary(sealed.frame);
     };
+    const request = (requestId: string) =>
+      ask({ version: 1, type: 'list-recent-decisions', requestId });
     const initiate = async () => {
       const next = await initiateHandshake({
         prologue: pairedPhonePrologue(mailboxId),
@@ -1204,7 +1208,7 @@ describe('a paired phone session', () => {
       if (opened.kind !== 'opened') throw new Error('the answer did not open');
       return parseRuntimeMessage(new TextDecoder().decode(opened.plaintext));
     };
-    return { ...harness, connection, request, initiate, answerAt };
+    return { ...harness, connection, ask, request, initiate, answerAt };
   };
 
   it('writes the last contact of a phone at most once a minute', async () => {
@@ -1268,6 +1272,39 @@ describe('a paired phone session', () => {
       message: { version: 1, type: 'error', requestId: 'r1', code: 'unavailable' },
     });
     expect(warnings).toContain('a paired phone answer did not fit the protocol (recent-decisions)');
+    await Effect.runPromise(Fiber.interrupt(supervised));
+  });
+
+  it('gives an emergency stop as its own reason when the phone opens, begins or sends a decision on work that a stop holds', async () => {
+    const held = () => Effect.succeed({ kind: 'emergency_stop' } as const);
+    const { ask, answerAt, supervised } = await establish({
+      contacts: [],
+      programs: { readDecisionMaterial: held, beginDecision: held, decide: held },
+    });
+    const actionId = `act_${'0'.repeat(32)}`;
+    const asked: readonly PhoneRequest[] = [
+      { version: 1, type: 'read-decision-material', requestId: 'r1', actionId },
+      { version: 1, type: 'begin-decision', requestId: 'r2', actionId, outcome: 'approve' },
+      {
+        version: 1,
+        type: 'decide',
+        requestId: 'r3',
+        challengeId: `ppc_${'0'.repeat(32)}`,
+      },
+    ];
+
+    for (const [index, message] of asked.entries()) {
+      await ask(message);
+      await expect(answerAt(index + 1)).resolves.toEqual({
+        kind: 'message',
+        message: {
+          version: 1,
+          type: 'error',
+          requestId: `r${String(index + 1)}`,
+          code: 'emergency-stop',
+        },
+      });
+    }
     await Effect.runPromise(Fiber.interrupt(supervised));
   });
 

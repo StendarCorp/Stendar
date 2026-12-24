@@ -818,61 +818,6 @@ describe('what a paired phone reads', () => {
     });
   });
 
-  it("reads the decision material of the human's waiting proposal, and nothing for another human's proposal or a revoked phone", async () => {
-    await withOwner(async (owner) => {
-      await relayOn(owner);
-      const channelId = await pairedChannel(owner);
-      await assign(owner, {
-        actionId: actionId('1'),
-        to: human,
-        title: 'Buy 0.01 BTC',
-        at: '2026-11-23T11:00:00.000Z',
-      });
-      await assign(owner, {
-        actionId: actionId('2'),
-        to: otherHuman,
-        title: 'Sell 1 ETH',
-        at: '2026-11-23T11:30:00.000Z',
-      });
-
-      await expect(
-        run(owner.programs.readDecisionMaterial({ channelId, actionId: actionId('1') })),
-      ).resolves.toEqual({
-        kind: 'read',
-        value: { material: material('Buy 0.01 BTC'), outcomes: [] },
-      });
-      await expect(
-        run(owner.programs.readDecisionMaterial({ channelId, actionId: actionId('2') })),
-      ).resolves.toEqual({ kind: 'not-found' });
-
-      await run(owner.programs.revokePhone({ humanId: human, channelId }));
-      await expect(
-        run(owner.programs.readDecisionMaterial({ channelId, actionId: actionId('1') })),
-      ).resolves.toEqual({ kind: 'not-found' });
-      await expect(run(owner.programs.listWaitingProposals({ channelId }))).resolves.toEqual({
-        kind: 'not-found',
-      });
-    });
-  });
-
-  it('answers unavailable, rather than not found, when the waiting proposal holds material it cannot read', async () => {
-    await withOwner(async (owner) => {
-      await relayOn(owner);
-      const channelId = await pairedChannel(owner);
-      await assign(owner, {
-        actionId: actionId('1'),
-        to: human,
-        title: 'Sell 1 ETH',
-        at: '2026-11-23T11:30:00.000Z',
-        material: { revision: 'decision-material.v1', title: 'Sell 1 ETH' },
-      });
-
-      await expect(
-        run(owner.programs.readDecisionMaterial({ channelId, actionId: actionId('1') })),
-      ).resolves.toEqual({ kind: 'unavailable' });
-    });
-  });
-
   it('answers unavailable, rather than a decision with no title, when a decided proposal holds material it cannot read', async () => {
     await withOwner(async (owner) => {
       await relayOn(owner);

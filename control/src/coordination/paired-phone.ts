@@ -2,11 +2,9 @@ import type { OperationGrantEvidence } from '../contracts/operation-contract.js'
 import { Buffer } from 'node:buffer';
 import { randomBytes as nodeRandomBytes } from 'node:crypto';
 import { Effect } from 'effect';
-import { readActionRow, readStoredPlan } from '../actions/assembly.js';
 import {
   listActiveProposalAssignmentsForHuman,
   listRecentProposalDecisionsForHuman,
-  readActiveProposalAssignment,
   readLatestProposalAssignment,
 } from '../authority/proposals/assembly.js';
 import { DecisionMaterialSchema, type DecisionMaterial } from '../authority/proposals/index.js';
@@ -68,11 +66,17 @@ import {
   type ResourceUnavailable,
   type SecretEffectKind,
   type SecretEffectRecoveryStep,
+  storageTransactionError,
   type StorageTransactionError,
   type TransactionContext,
   type TrustedClockResource,
 } from '../resources/index.js';
 import type { MessagingCoordinationAccess } from './messaging-channel.js';
+import {
+  openProposal,
+  type AwaitingProposal,
+  type ProposalReadDependencies,
+} from './proposal-decision.js';
 import {
   makeSingleOwnerGrantWrite,
   makeSingleOwnerWrite,
@@ -81,7 +85,7 @@ import {
 
 export interface PairedPhoneDependencies {
   readonly resource: ProductDatabaseResource;
-  readonly access: MessagingCoordinationAccess;
+  readonly access: MessagingCoordinationAccess & ProposalReadDependencies['access'];
   readonly clock: TrustedClockResource;
   readonly custody: RelayCredentialCustody;
   readonly randomBytes?: (size: number) => Uint8Array;
@@ -118,7 +122,12 @@ export type PairedPhoneChangeResult =
 
 export type PhoneRead<A> =
   | { readonly kind: 'read'; readonly value: A }
-  | { readonly kind: 'not-found' | 'relay-disabled' | 'unavailable' };
+  | { readonly kind: 'not-found' | 'relay-disabled' | 'unavailable' | 'emergency_stop' };
+
+export interface ProposalsToNotify {
+  readonly waiting: readonly Pick<WaitingProposalSummary, 'actionId' | 'assignedAt'>[];
+  readonly unread: readonly { readonly actionId: string; readonly cause: unknown }[];
+}
 
 export interface PairedPhoneReadPort {
   readonly listWaitingProposals: (input: {
@@ -145,6 +154,9 @@ export interface PairedPhoneReadPort {
 }
 
 export interface PairedPhonePrograms extends PairedPhoneReadPort {
+  readonly listProposalsToNotify: (input: {
+    readonly channelId: MessagingChannelId;
+  }) => Effect.Effect<PhoneRead<ProposalsToNotify>, StorageTransactionError>;
   readonly readRelaySettings: () => Effect.Effect<RelaySettings, StorageTransactionError>;
   readonly readRelayAdmission: (
     settings: RelaySettings,
@@ -477,25 +489,38 @@ export const makePairedPhonePrograms = (
     return parsed.success ? { kind: 'material', material: parsed.data } : { kind: 'malformed' };
   };
 
+  const waitingPage = (context: TransactionContext, phone: PairedPhoneChannel) =>
+    listActiveProposalAssignmentsForHuman(context, {
+      access,
+      humanId: phone.humanId,
+      cursor: null,
+      limit: PAIRED_PHONE_LIST_LIMIT,
+    });
+
+  const viewed = (context: TransactionContext, phone: PairedPhoneChannel, actionId: string) =>
+    openProposal(context, {
+      dependencies,
+      actionId,
+      intent: 'view',
+      assignee: phone.humanId,
+      whenStopped: () => ({ kind: 'emergency_stop' as const }),
+    });
+
   const offeredOutcomes = (
-    context: TransactionContext,
     phone: PairedPhoneChannel,
-    actionId: string,
-  ): PhoneDecisionOutcomes => {
-    if (phone.status.state !== 'active') return [];
-    const action = readActionRow(context, access, actionId);
-    const plan = action === null ? null : readStoredPlan(context, access, action.record.planId);
-    if (plan === null) return [];
-    return [
-      ...messagingOfferOutcomes(
-        messagingDecisionOffer({
-          settings: phone.status.settings,
-          worstCaseNotional: plan.effectFacts.worstCaseNotional,
-          showsEveryTermsLine: true,
-        }),
-      ),
-    ];
-  };
+    { plan }: AwaitingProposal<'view'>,
+  ): PhoneDecisionOutcomes =>
+    phone.status.state === 'active'
+      ? [
+          ...messagingOfferOutcomes(
+            messagingDecisionOffer({
+              settings: phone.status.settings,
+              worstCaseNotional: plan.effectFacts.worstCaseNotional,
+              showsEveryTermsLine: true,
+            }),
+          ),
+        ]
+      : [];
 
   const pushServiceOf = (push: PhonePushSubscription): string => new URL(push.endpoint).hostname;
 
@@ -892,14 +917,28 @@ export const makePairedPhonePrograms = (
         Effect.catchTag('ProtectedSecretMissing', (missing) => Effect.die(missing)),
       ),
     recoverAtStartup,
+    listProposalsToNotify: ({ channelId }) =>
+      readForPhone(channelId, (context, phone) => {
+        const page = waitingPage(context, phone);
+        if (page.kind !== 'listed') return { kind: 'unavailable' };
+        const proposals = page.proposals.map(({ actionId, assignedAt }) => ({
+          actionId,
+          assignedAt,
+          opened: viewed(context, phone, actionId),
+        }));
+        return {
+          kind: 'read',
+          value: {
+            waiting: proposals.filter(({ opened }) => opened.kind === 'awaiting'),
+            unread: proposals.flatMap(({ actionId, opened }) =>
+              opened.kind === 'unreadable' ? [{ actionId, cause: opened.cause }] : [],
+            ),
+          },
+        };
+      }),
     listWaitingProposals: ({ channelId }) =>
       readForPhone(channelId, (context, phone) => {
-        const page = listActiveProposalAssignmentsForHuman(context, {
-          access,
-          humanId: phone.humanId,
-          cursor: null,
-          limit: PAIRED_PHONE_LIST_LIMIT,
-        });
+        const page = waitingPage(context, phone);
         if (page.kind !== 'listed') return { kind: 'unavailable' };
         const summaries: WaitingProposalSummary[] = [];
         for (const proposal of page.proposals) {
@@ -918,17 +957,17 @@ export const makePairedPhonePrograms = (
       }),
     readDecisionMaterial: ({ channelId, actionId }) =>
       readForPhone(channelId, (context, phone) => {
-        const assignment = readActiveProposalAssignment(context, { access, actionId });
-        if (assignment === null || assignment.assignedHumanId !== phone.humanId) {
-          return { kind: 'not-found' };
-        }
-        const read = materialOf(assignment.material);
+        const opened = viewed(context, phone, actionId);
+        if (opened.kind === 'stopped') return opened.answer;
+        if (opened.kind === 'unreadable') throw storageTransactionError(opened.cause);
+        if (opened.kind !== 'awaiting') return { kind: 'not-found' };
+        const read = materialOf(opened.proposal.assignment.material);
         return read.kind === 'material'
           ? {
               kind: 'read',
               value: {
                 material: read.material,
-                outcomes: offeredOutcomes(context, phone, actionId),
+                outcomes: offeredOutcomes(phone, opened.proposal),
               },
             }
           : { kind: 'unavailable' };

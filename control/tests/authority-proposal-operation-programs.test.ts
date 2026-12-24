@@ -491,6 +491,7 @@ interface Begun {
 const begin = async (harness: OperationsHarness, proposal: ListedProposal): Promise<Begun> => {
   const begun = (await harness.invoke(harness.human, 'authority.proposal-decision.begin', {
     actionId: proposal.actionId,
+    outcome: 'approved_once',
     sessionId: harness.session.sessionId,
     proof: proofFor(harness, challengeMaterialOf(proposal)),
   })) as Begun | { readonly kind: string };
@@ -650,6 +651,26 @@ describe('authority proposal decision operations', () => {
 
       expect(begun.challenge).toMatch(/^[0-9a-f]{64}$/u);
       expect(decided).toMatchObject({ kind: 'decided', actionId: action.record.id });
+    });
+  });
+
+  it('refuse to begin a decision that names no outcome, or one that Stendar does not know, and begin it once it names one', async () => {
+    await withOperations(async (harness) => {
+      await accept(harness, 'proposal-unnamed-outcome');
+      const [proposal] = (await list(harness)).proposals;
+      if (proposal === undefined) throw new Error('expected one listed proposal');
+      const beginWith = (outcome: Readonly<Record<string, unknown>>) =>
+        harness.invoke(harness.human, 'authority.proposal-decision.begin', {
+          actionId: proposal.actionId,
+          sessionId: harness.session.sessionId,
+          proof: proofFor(harness, challengeMaterialOf(proposal)),
+          ...outcome,
+        });
+
+      for (const outcome of [{}, { outcome: 'approve' }, { outcome: null }]) {
+        await expect(beginWith(outcome)).rejects.toThrow(/INPUT_INVALID/u);
+      }
+      expect(await beginWith({ outcome: 'rejected' })).toMatchObject({ kind: 'begun' });
     });
   });
 
@@ -819,6 +840,7 @@ describe('authority proposal operation visibility', () => {
       expect(
         await handler('authority.proposal-decision.begin')({
           actionId: action.record.id,
+          outcome: 'approved_once',
           sessionId: harness.session.sessionId,
           proof: proofFor(harness, challengeMaterialOf(proposal)),
         }),

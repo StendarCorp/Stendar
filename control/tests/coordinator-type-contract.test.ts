@@ -48,16 +48,19 @@ describe('coordinator transaction context type contract', () => {
     expect(compilerOutput).toContain('not assignable to type');
   });
 
-  it('rejects a decision that names no answer for a stop, checks a proposal nobody opened or only looked at, or commits a decision nobody checked', () => {
+  it('rejects a decision that names no answer for a stop or answers one with another reason, checks a proposal nobody opened or only looked at, or commits a decision nobody checked', () => {
     const rejected = compilerOutput
       .split('\n')
       .filter((line) => line.includes('proposal-decision-without-stop-check.ts'));
 
-    expect(rejected).toHaveLength(4);
+    expect(rejected).toHaveLength(5);
     expect(compilerOutput).toContain(
       `Type 'AwaitingProposal<"view">' is not assignable to type 'AwaitingProposalDecision'`,
     );
     expect(compilerOutput).toContain("Property 'whenStopped' is missing");
+    expect(compilerOutput).toContain(
+      `Type '"not_allowed"' is not assignable to type '"emergency_stop"'`,
+    );
     expect(compilerOutput).toContain("Property '[AwaitingProposalTypeId]' is missing");
     expect(compilerOutput).toContain("Property '[ReadyDecisionTypeId]' is missing");
   });
@@ -168,12 +171,7 @@ describe('the way every route reaches a proposal it answers', () => {
   it.each([
     [
       'readActiveProposalAssignment',
-      [
-        'authority/proposals/assembly.ts',
-        'coordination/messaging-delivery.ts',
-        'coordination/paired-phone.ts',
-        'coordination/proposal-decision.ts',
-      ],
+      ['authority/proposals/assembly.ts', 'coordination/proposal-decision.ts'],
     ],
     [
       'readLatestProposalAssignment',

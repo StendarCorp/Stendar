@@ -391,12 +391,18 @@ const proofFor = (
   return { ...fields, signature: signBytes(sessionProofSigningBytes(fields), harness.privateKey) };
 };
 
-const beginFor = (harness: DecisionHarness, action: ActionRow, principal: unknown) =>
+const beginFor = (
+  harness: DecisionHarness,
+  action: ActionRow,
+  principal: unknown,
+  outcome: ProposalDecisionOutcome = 'approved_once',
+) =>
   materialFor(harness, action).then((material) =>
     Effect.runPromise(
       harness.programs.beginProposalDecision({
         principal,
         actionId: action.record.id,
+        outcome,
         sessionId: harness.session.sessionId,
         proof: proofFor(harness, material),
       }),
@@ -430,8 +436,12 @@ const signChallenge = (
   ),
 });
 
-const challengeFor = async (harness: DecisionHarness, action: ActionRow) => {
-  const begun = await beginFor(harness, action, harness.human);
+const challengeFor = async (
+  harness: DecisionHarness,
+  action: ActionRow,
+  outcome?: ProposalDecisionOutcome,
+) => {
+  const begun = await beginFor(harness, action, harness.human, outcome);
   if (begun.kind !== 'begun') throw new Error(`expected a begun decision ${begun.kind}`);
   return signChallenge(harness, begun, await materialFor(harness, action));
 };
@@ -826,12 +836,37 @@ describe('proposal decision begin', () => {
         harness.programs.beginProposalDecision({
           principal: harness.human,
           actionId: action.record.id,
+          outcome: 'approved_once',
           sessionId: `hse_${'0'.repeat(32)}`,
           proof: proofFor(harness, await materialFor(harness, action)),
         }),
       );
 
       expect(begun).toStrictEqual({ kind: 'authentication_required' });
+    });
+  });
+
+  it('begins no approval while it cannot be read whether a stop holds the action, and still begins a rejection', async () => {
+    await withDecisions(async (harness) => {
+      const { action } = await routedProposal(harness);
+      await stopAgentSelf(harness);
+      for (const statement of [
+        'PRAGMA ignore_check_constraints = ON',
+        'DROP TRIGGER stendar_authority_emergency_standings_follows_records',
+        "UPDATE stendar_authority_emergency_standings SET stop_number = 'none'",
+      ]) {
+        await harness.financial.execute(statement);
+      }
+
+      const approval = await beginFor(harness, action, harness.human).then(
+        ({ kind }) => kind,
+        () => 'failed',
+      );
+
+      expect(approval).toBe('failed');
+      expect(await beginFor(harness, action, harness.human, 'rejected')).toMatchObject({
+        kind: 'begun',
+      });
     });
   });
 
@@ -865,6 +900,7 @@ describe('proposal decision begin', () => {
         harness.programs.beginProposalDecision({
           principal: harness.human,
           actionId: action.record.id,
+          outcome: 'approved_once',
           sessionId: harness.session.sessionId,
           proof: proofFor(harness, otherMaterial),
         }),
@@ -1103,6 +1139,7 @@ describe('proposal decision authority', () => {
         harness.programs.beginProposalDecision({
           principal: harness.human,
           actionId: missingActionId,
+          outcome: 'approved_once',
           sessionId: harness.session.sessionId,
           proof: proofFor(harness, await materialFor(harness, action)),
         }),
@@ -1262,15 +1299,20 @@ describe('proposal decision emergency stop', () => {
     async (_when, isLifted) => {
       await withDecisions(async (harness) => {
         const { action } = await routedProposal(harness);
+        const signed = await challengeFor(harness, action);
         const stop = await stopAgentSelf(harness);
         if (isLifted) {
           await seedAgentInWorkspace(harness.financial, 'agent-1', 'default');
           await resume(harness.financial, selfScope('agent-1'), 'lift');
         }
-        const signed = await challengeFor(harness, action);
+        const begun = await beginFor(harness, action, harness.human);
 
         const result = await decide(harness, action, signed);
 
+        expect(begun).toMatchObject({
+          kind: 'emergency_stop',
+          action: { record: { id: action.record.id, version: 1, state: 'awaiting_approval' } },
+        });
         expect(result).toStrictEqual({
           kind: 'emergency_stop',
           restrictionId: stop.id,
@@ -1284,8 +1326,8 @@ describe('proposal decision emergency stop', () => {
   it('names the stop when the proposer was stopped and its credential revoked', async () => {
     await withDecisions(async (harness) => {
       const { action } = await routedProposal(harness);
-      const stop = await stopAgentSelf(harness);
       const signed = await challengeFor(harness, action);
+      const stop = await stopAgentSelf(harness);
       await revokeProposerCredential(harness);
 
       expect(await decide(harness, action, signed)).toStrictEqual({
@@ -1303,8 +1345,8 @@ describe('proposal decision emergency stop', () => {
   ])('names the stop that holds the action to an approval of %s', async (_what, expected) => {
     await withDecisions(async (harness) => {
       const { action } = await routedProposal(harness);
-      const stop = await stopAgentSelf(harness);
       const signed = await challengeFor(harness, action);
+      const stop = await stopAgentSelf(harness);
       const request = decisionRequest(harness, action, signed);
 
       const result = await Effect.runPromise(
@@ -1345,8 +1387,8 @@ describe('proposal decision emergency stop', () => {
     await withDecisions(async (harness) => {
       const { financial } = harness;
       const { action } = await routedProposal(harness);
-      await stopAgentSelf(harness);
       const signed = await challengeFor(harness, action);
+      await stopAgentSelf(harness);
       await revokeProposerCredential(harness);
       for (const damage of [
         'PRAGMA ignore_check_constraints = ON',
@@ -1361,18 +1403,36 @@ describe('proposal decision emergency stop', () => {
     });
   });
 
-  it('decides nothing while the plan of a held action cannot be read, and names the lifted stop once it can be read again', async () => {
+  it('approves nothing while it cannot be read whether a stop holds the action', async () => {
+    await withDecisions(async (harness) => {
+      const { action } = await routedProposal(harness);
+      const signed = await challengeFor(harness, action);
+      await stopAgentSelf(harness);
+      for (const damage of [
+        'PRAGMA ignore_check_constraints = ON',
+        'DROP TRIGGER stendar_authority_emergency_standings_follows_records',
+        "UPDATE stendar_authority_emergency_standings SET stop_number = 'none'",
+      ]) {
+        await harness.financial.execute(damage);
+      }
+
+      expect((await attemptDecision(harness, action, signed))._tag).toBe('Failure');
+      await expectUndecided(harness, action);
+    });
+  });
+
+  it('decides nothing while a plan that could not be read since before a stop that is lifted cannot be read, and names that stop once it can be read again', async () => {
     await withDecisions(async (harness) => {
       const { financial } = harness;
       const { action } = await routedProposal(harness);
-      const stop = await stopAgentSelf(harness);
-      await seedAgentInWorkspace(financial, 'agent-1', 'default');
-      await resume(financial, selfScope('agent-1'), 'lift');
       const signed = await challengeFor(harness, action);
       const [stored] = await financial.query('SELECT effect_facts_json FROM stendar_actions_plans');
       await financial.execute(
         "UPDATE stendar_actions_plans SET effect_facts_json = json_remove(effect_facts_json, '$.bindingId')",
       );
+      const stop = await stopAgentSelf(harness);
+      await seedAgentInWorkspace(financial, 'agent-1', 'default');
+      await resume(financial, selfScope('agent-1'), 'lift');
 
       expect((await attemptDecision(harness, action, signed))._tag).toBe('Failure');
       await expectUndecided(harness, action);
@@ -1393,7 +1453,7 @@ describe('proposal decision emergency stop', () => {
     await withDecisions(async (harness) => {
       const { action } = await routedProposal(harness);
       await stopAgentSelf(harness);
-      const signed = await challengeFor(harness, action);
+      const signed = await challengeFor(harness, action, 'rejected');
 
       const result = await decide(harness, action, signed, { outcome: 'rejected' });
 
@@ -1609,7 +1669,7 @@ describe('a decision kept from an earlier transaction', () => {
         actionId: action.record.id,
         intent: 'approved_once',
         assignee: enrolledHuman,
-        whenStopped: () => 'stopped',
+        whenStopped: () => ({ kind: 'emergency_stop' as const }),
       });
       if (opened.kind !== 'awaiting') throw new Error(`expected a proposal, not ${opened.kind}`);
       const checked = check(context, harness, opened.proposal);

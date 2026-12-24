@@ -4,6 +4,7 @@ import {
   type StoredEmergencyScope,
 } from '@stendar/control/authority/emergency';
 import type { VerifiedPrincipalContext } from '@stendar/control/contracts/domain-envelopes';
+import type { AttemptedRead } from '@stendar/control/resources';
 import type { DoctorCauseRow, DoctorPartSource, DoctorStep } from '@stendar/control/doctor';
 import { Effect } from 'effect';
 
@@ -11,7 +12,7 @@ export type EmergencyStopsReader = (principal: VerifiedPrincipalContext) => Effe
   {
     readonly restrictions: readonly {
       readonly scopeKey: string;
-      readonly record: { readonly actor: Pick<EmergencyPrincipal, 'principalKind'> } | 'unreadable';
+      readonly record: AttemptedRead<{ readonly actor: Pick<EmergencyPrincipal, 'principalKind'> }>;
     }[];
     readonly unreadableScopes: readonly StoredEmergencyScope[];
   },
@@ -87,9 +88,9 @@ export const makeDoctorEmergencyStopPart = (input: {
     return [
       ...listed.restrictions.map((restriction) => ({
         cause:
-          restriction.record === 'unreadable'
-            ? unreadable.scope
-            : causes[restriction.record.actor.principalKind],
+          restriction.record.kind === 'read'
+            ? causes[restriction.record.fact.actor.principalKind]
+            : unreadable.scope,
         state: 'stopped',
         subjectId: restriction.scopeKey,
       })),

@@ -49,6 +49,7 @@ import {
   type OperationContract as ControlOperationContract,
   type OperationLifecycle,
 } from '@stendar/control/contracts';
+import { HELD_ACTION_TEXT } from '@stendar/control/contracts/emergency-answers';
 import { posixCommand } from '@stendar/control/contracts/shell-words';
 import {
   BlockerSchema,
@@ -93,6 +94,7 @@ import {
   type CardState,
   createCardVerifier,
   decideCommand,
+  isHeld,
   readCard,
   relayCardAnswer,
   returnedCard,
@@ -1438,6 +1440,13 @@ const proposalNext = (
   shownInApp = false,
 ): NextStep | null => {
   if (proposal.kind !== 'accepted' || proposal.action.state !== 'awaiting_approval') return null;
+  if (isHeld(proposal.action)) {
+    const command = 'stendar emergency list';
+    return humanStep(
+      command,
+      `${HELD_ACTION_TEXT} A human sees with \`${command}\` if it is lifted.`,
+    );
+  }
   const actionId = proposal.action.id;
   switch (proposal.action.pendingReason) {
     case null: {

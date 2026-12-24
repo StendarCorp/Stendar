@@ -47,6 +47,7 @@ import {
 import { DEFAULT_WORKSPACE_ID } from '../identity/index.js';
 import {
   defectOnRejection,
+  storageTransactionError,
   type StorageTransactionError,
   type TransactionContext,
 } from '../resources/index.js';
@@ -63,7 +64,8 @@ import {
   commitProposalDecision,
   openProposal,
   proposalDecisionPreconditions,
-  type AwaitingProposalDecision,
+  type AwaitingProposal,
+  type ProposalIntent,
 } from './proposal-decision.js';
 
 export interface PairedPhoneDecisionDependencies extends FinancialCoordinationDependencies {
@@ -73,7 +75,7 @@ export interface PairedPhoneDecisionDependencies extends FinancialCoordinationDe
 
 export type PhoneSurfaceRefusal = 'relay_disabled' | 'not_found';
 
-export type PhoneProposalRefusal = PhoneSurfaceRefusal | 'not_allowed' | 'stale';
+export type PhoneProposalRefusal = PhoneSurfaceRefusal | 'not_allowed' | 'emergency_stop' | 'stale';
 
 export type PhoneRegistrationRefusal = PhoneSurfaceRefusal | 'passkey_already_registered';
 
@@ -169,7 +171,7 @@ const activePhoneOf = (channel: PairedPhoneChannel | null): ActivePhone | null =
 };
 
 const bindingOf = (
-  proposal: AwaitingProposalDecision,
+  proposal: AwaitingProposal<ProposalIntent>,
   outcome: MessagingDecisionOutcome,
 ): PairedPhoneChallengeBinding => ({
   actionId: proposal.action.record.id,
@@ -220,34 +222,36 @@ export const makePairedPhoneDecisionPrograms = (
     return { kind: 'serving', phone, pageOrigin, relyingPartyId };
   };
 
-  const proposalFor = (
+  const proposalFor = <Intent extends ProposalIntent>(
     context: TransactionContext,
     input: {
       readonly phone: ActivePhone;
       readonly actionId: string;
       readonly outcome: MessagingDecisionOutcome;
+      readonly intent: Intent;
       readonly now: FinancialNow;
     },
   ):
-    | { readonly kind: 'open'; readonly proposal: AwaitingProposalDecision }
+    | { readonly kind: 'open'; readonly proposal: AwaitingProposal<Intent> }
     | { readonly kind: PhoneProposalRefusal } => {
     if (input.now.kind === 'trusted') {
-      expireActionWhenDue(context, {
+      const expiry = expireActionWhenDue(context, {
         dependencies,
         appendAudit,
         actionId: input.actionId,
         now: input.now,
       });
+      if (expiry.kind === 'unreadable') throw storageTransactionError(expiry.cause);
     }
     const opened = openProposal(context, {
       dependencies,
       actionId: input.actionId,
-      intent: answerIntents[input.outcome],
+      intent: input.intent,
       assignee: input.phone.humanId,
-      whenStopped: () => refusal('not_allowed'),
+      whenStopped: () => refusal('emergency_stop'),
     });
     if (opened.kind === 'stopped') return opened.answer;
-    if (opened.kind === 'unreadable') throw opened.cause;
+    if (opened.kind === 'unreadable') throw storageTransactionError(opened.cause);
     if (opened.kind !== 'awaiting') return refusal('not_found');
     const { proposal } = opened;
     if (
@@ -439,6 +443,7 @@ export const makePairedPhoneDecisionPrograms = (
             phone: serving.phone,
             actionId: input.actionId,
             outcome: input.outcome,
+            intent: input.outcome === 'approve' ? 'view' : answerIntents[input.outcome],
             now,
           });
           if (opened.kind !== 'open') return opened;
@@ -559,6 +564,7 @@ export const makePairedPhoneDecisionPrograms = (
               phone: serving.phone,
               actionId: observed.binding.actionId,
               outcome,
+              intent: answerIntents[outcome],
               now,
             });
             if (opened.kind !== 'open') return opened;
@@ -587,7 +593,7 @@ export const makePairedPhoneDecisionPrograms = (
               case 'policy_denied':
                 return refusal('not_allowed');
               case 'unreadable':
-                throw precondition.cause;
+                throw storageTransactionError(precondition.cause);
             }
             if (
               !consumePairedPhoneChallenge(context, {

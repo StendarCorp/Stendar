@@ -378,6 +378,8 @@ const refusalCode = (refusal: PhoneRefusal): PairedPhoneErrorCode => {
       return 'passkey-already-registered';
     case 'not_allowed':
       return 'not-allowed';
+    case 'emergency_stop':
+      return 'emergency-stop';
     case 'stale':
       return 'stale';
     case 'challenge_rejected':
@@ -659,6 +661,8 @@ export const makeRelayLinks = (dependencies: RelayLinksDependencies): RelayLinks
             return answer(result.value);
           case 'not-found':
             return Effect.succeed(errorMessage(requestId, 'not-found'));
+          case 'emergency_stop':
+            return Effect.succeed(errorMessage(requestId, 'emergency-stop'));
           case 'relay-disabled':
           case 'unavailable':
             return Effect.succeed(errorMessage(requestId, 'unavailable'));

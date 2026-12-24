@@ -80,7 +80,7 @@ The helper waits through `stendar invoke action.read` until the action inside th
 1. One 2026-07-28 session calls `stendar_action_cancel` on the proposal above the limits with idempotency key `mcp-cancel-01`, then repeats the same call, and `stendar_query` reads that action. It then calls `stendar_emergency_stop` with idempotency key `mcp-stop-01` on the self scope `{ kind: 'self', principalKind: 'agent', principalId }`, built from the principal that the 2026-07-28 `stendar_capabilities` call reported, then repeats the same call. `stendar_query` reads the action proposed through the CLI at the start, which is the agent's one proposal still waiting for approval, and the session plans a 6 BTC buy at 1 USD.
 2. One session proposes that plan.
 3. The helper takes `next.commands` from the stop, drops the leading `stendar` from each, and runs them in order as the human through the CLI.
-4. One session plans a 6 BTC buy at 1 USD, and one more session proposes it.
+4. One session repeats the stop with the same arguments and plans a 6 BTC buy at 1 USD, and one more session proposes it.
 
 It then drives the connection request end state:
 
@@ -116,6 +116,7 @@ The feature passes when:
 - The stop's `cancelledActionIds` is exactly the action proposed through the CLI, and `stendar_query` reads it `cancelled` with cause `emergency_stop`.
 - The proposal after the stop succeeds with an action `denied` under blocker `EMERGENCY_STOP` and no `next`.
 - The human commands print `emergency-authority-granted` and then `resumed`.
+- The stop repeated after the resume returns outcome `refused` and kind `needs_new_stop` at the same scope key, with reason `lifted`. It stops nothing, so the next proposal still waits for a human.
 - The proposal after the resume succeeds with an action in `awaiting_approval` under `human_approval`, and its `next` names `stendar proposals decide <actionId>` with the messaging channel sentence.
 - The connection request without `connections:request` returns `isError` with outcome `rejected` and code `MISSING_SCOPE`.
 - The first connection request succeeds with an accepted request in `pending` for `coinbase-advanced-trade` on `verification_fixture`, and `setupGuideUrl` is `https://docs.stendar.com/guides/coinbase/`.
@@ -181,7 +182,7 @@ No human decides the CLI-created action, so its wait normally ends `record-uncha
 
 The standing authorization end state runs after the exchange end state, so the proposal above the default policy there still waits for a human. Neither earlier action counts against the authorization, because a human approved one and the other still waits.
 
-The cancel and stop end state runs last. By then the exchange action and the action inside the limits have succeeded, and the agent cancels the proposal above the limits, so the action proposed through the CLI at the start is the only one waiting for approval when the agent stops. The proposals after the stop and after the resume are above the authorization's limits, so the one after the resume waits for a human instead of executing. The stop is repeated before the human resume, because after a resume the same `idempotencyKey` stops the scope again.
+The cancel and stop end state runs last. By then the exchange action and the action inside the limits have succeeded, and the agent cancels the proposal above the limits, so the action proposed through the CLI at the start is the only one waiting for approval when the agent stops. The proposals after the stop and after the resume are above the authorization's limits, so the one after the resume waits for a human instead of executing. The stop is repeated twice: before the human resume, where the same `idempotencyKey` returns the stop in force, and after it, where the same `idempotencyKey` stops nothing and only a new one would.
 
 The connection request end state runs after the stop and resume, and it uses separate agents so the first agent keeps its scopes unchanged. The other agent's request goes through `stendar invoke` after the trusted clock is ready, so the first MCP connection request does not meet `clock_uncertain`. The helper does not run `stendar connections fulfill`, because fulfilling needs a Coinbase configuration that `connection-enrollment-observation` already proves. The final audit chain verification runs after this end state, so its evidence file number is lower than the connection files.
 

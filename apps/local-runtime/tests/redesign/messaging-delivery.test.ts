@@ -90,9 +90,11 @@ import {
   financialStart,
   recordTrustedCheckpoint,
   removeFinancialDatabases,
+  seedAgentInWorkspace,
   withFinancialDatabase,
   type FinancialHarness,
 } from '../../../../control/tests/support/coordination-financial-harness.js';
+import { resume, selfScope } from '../../../../control/tests/support/emergency-stop-fixtures.js';
 import { matching } from '../../../../tests/matchers.js';
 
 const sha256 = (text: string): string => createHash('sha256').update(text, 'utf8').digest('hex');
@@ -461,6 +463,23 @@ const endWithoutDecision = (
 
 const firstMessage = TelegramMessageIdSchema.parse(52);
 
+const holdWaitingWork = (harness: DeliveryHarness) =>
+  harness.financial.write((context) =>
+    recordStopEvent(context, {
+      access: harness.financial.access,
+      scope: selfScope('agent-1'),
+      actor: { principalKind: 'agent', principalId: 'agent-1' },
+      authority: { kind: 'derived_self_stop' },
+      idempotency: {
+        workspaceId: 'default',
+        operationContractDigest: 'f'.repeat(64),
+        idempotencyKey: 'stop-1',
+        callerRequestId: 'caller-stop-1',
+      },
+      recordedAt: new Date(harness.financial.readings.wallClockMilliseconds).toISOString(),
+    }),
+  );
+
 const sendAndRecord = async (harness: DeliveryHarness, action: ActionRow): Promise<void> => {
   await run(
     harness.programs.recordSent({
@@ -591,6 +610,66 @@ describe('messaging delivery work', () => {
       });
     },
   );
+
+  it('ends the message of work that a stop holds, sends no message for more of it, and issues no button, also once the stop is lifted', async () => {
+    await withDelivery(async (harness) => {
+      await harness.setSettings(approvals);
+      const sent = await harness.propose('proposal-1');
+      await sendAndRecord(harness, sent);
+      const unsent = await harness.propose('proposal-2');
+      await holdWaitingWork(harness);
+      const issue = () =>
+        run(
+          harness.programs.issueReferences({
+            channelId: harness.channelId,
+            subject: { actionId: unsent.record.id, assignmentVersion: 1 },
+            outcomes: ['approve', 'reject'],
+          }),
+        );
+      const stopped = [{ kind: 'edit', messageId: 52, result: 'stopped' }];
+
+      expect(await run(harness.programs.deliveryWork())).toMatchObject(stopped);
+      expect(await issue()).toEqual({ kind: 'stale' });
+
+      await seedAgentInWorkspace(harness.financial, 'agent-1', 'default');
+      await resume(harness.financial, selfScope('agent-1'), 'lift');
+      expect(await run(harness.programs.deliveryWork())).toMatchObject(stopped);
+      expect(await issue()).toEqual({ kind: 'stale' });
+
+      const later = await harness.propose('proposal-3');
+      expect(await run(harness.programs.deliveryWork())).toMatchObject([
+        ...stopped,
+        { kind: 'send', subject: { actionId: later.record.id } },
+      ]);
+    });
+  });
+
+  it('offers no button while it cannot be read whether a stop holds the action, and says why in the daemon log', async () => {
+    await withDelivery(async (harness) => {
+      await harness.setSettings(approvals);
+      const action = await harness.propose('proposal-1');
+      await holdWaitingWork(harness);
+      await harness.financial.execute('PRAGMA ignore_check_constraints = ON');
+      await harness.financial.execute(
+        'DROP TRIGGER stendar_authority_emergency_standings_follows_records',
+      );
+      await harness.financial.execute(
+        "UPDATE stendar_authority_emergency_standings SET stop_number = 'none'",
+      );
+
+      const logs = daemonLogs();
+      const work = await run(harness.programs.deliveryWork().pipe(Effect.provide(logs.layer)));
+
+      expect(work).toMatchObject([{ kind: 'send', offer: { kind: 'none' } }]);
+      expect(logs.entries).toMatchObject([
+        {
+          level: 'warn',
+          message: 'a Telegram message offers no decision, because what it needs cannot be read',
+          context: { actionId: action.record.id },
+        },
+      ]);
+    });
+  });
 
   it('shows an assignment that ended while its action still awaits approval as no longer waiting', async () => {
     await withDelivery(async (harness) => {
@@ -2145,23 +2224,42 @@ describe('messaging taps in the poll loop', () => {
       const sender = recordingTelegram();
       await run(deliverOnce(harness, sender.transport));
       const approve = keyboardOf(sender.of('sendMessage')[0])?.[0]?.[0]?.callback_data ?? '';
-      await harness.financial.write((context) =>
-        recordStopEvent(context, {
-          access: harness.financial.access,
-          scope: { kind: 'self', principalKind: 'agent', principalId: 'agent-1' },
-          actor: { principalKind: 'agent', principalId: 'agent-1' },
-          authority: { kind: 'derived_self_stop' },
-          idempotency: {
-            workspaceId: 'default',
-            operationContractDigest: 'f'.repeat(64),
-            idempotencyKey: 'stop-1',
-            callerRequestId: 'caller-stop-1',
-          },
-          recordedAt: new Date(harness.financial.readings.wallClockMilliseconds).toISOString(),
-        }),
-      );
+      await holdWaitingWork(harness);
 
       expect(await answerToTap(harness, { messageId: 52, data: approve })).toBe(HELD_ACTION_TEXT);
+    });
+  });
+
+  it('names the action in the daemon log when a late tap cannot end its expired plan', async () => {
+    await withDelivery(async (harness) => {
+      await harness.setSettings(approvals);
+      const action = await harness.propose('proposal-1');
+      const sender = recordingTelegram();
+      await run(deliverOnce(harness, sender.transport));
+      const approve = keyboardOf(sender.of('sendMessage')[0])?.[0]?.[0]?.callback_data ?? '';
+      await harness.financial.execute('PRAGMA ignore_check_constraints = ON');
+      await harness.financial.execute('PRAGMA foreign_keys = OFF');
+      await harness.financial.execute(
+        "UPDATE stendar_actions_plans SET valid_until = '2026-01-01T00:00:00.000Z'",
+      );
+      await harness.financial.execute(
+        "INSERT INTO stendar_actions_claims (action_id, admission_epoch, execution_generation, instance_id, claimed_at, status) VALUES (?, 'damaged', 1, 'worker', '', 'active')",
+        [action.record.id],
+      );
+      const telegram = polledOnceWith([
+        tapUpdate({ updateId: 9_001, fromId: 4_200_001, messageId: 52, data: approve }),
+      ]);
+      const logs = daemonLogs();
+
+      await run(pollOnce(harness, telegram.transport).pipe(Effect.provide(logs.layer)));
+
+      expect(logs.entries).toMatchObject([
+        {
+          level: 'warn',
+          message: 'a Telegram tap decided nothing, because what it needs cannot be read',
+          context: { actionId: action.record.id },
+        },
+      ]);
     });
   });
 

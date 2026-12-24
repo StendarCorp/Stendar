@@ -3413,6 +3413,38 @@ describe('stendar_plan_propose approval card', () => {
     },
   );
 
+  it('shows no card and names no way to approve a proposal that an emergency stop holds', async () => {
+    const heldAction = actionDto({
+      state: 'awaiting_approval',
+      blocker: {
+        code: 'EMERGENCY_STOP',
+        message: HELD_ACTION,
+        details: { restrictionId: `emr_${'5'.repeat(32)}`, scopeKey: 'global' },
+      },
+    });
+    const { daemon, config } = queryServer((request) =>
+      request.kind === 'invoke' ? normalized(acceptedProposal(heldAction, true)) : undefined,
+    );
+    const { client, asked } = await connectCardClient(config, {
+      action: 'accept',
+      content: { decision: 'approve' },
+    });
+
+    const result = await callPropose(client);
+
+    expect(asked).toEqual([]);
+    expect(result.structuredContent).toMatchObject({
+      next: {
+        kind: 'human-step',
+        command: 'stendar emergency list',
+        guidance: `${HELD_ACTION} A human sees with \`stendar emergency list\` if it is lifted.`,
+      },
+    });
+    expect(result.structuredContent).not.toHaveProperty('card');
+    expect(JSON.stringify(result)).not.toContain('proposals decide');
+    expect(operationIdsOf(daemon.requests)).toEqual(['action.propose']);
+  });
+
   it.each([['a Reject choice', { action: 'accept', content: { decision: 'reject' } }]] as const)(
     'relays %s as a rejection',
     async (_case, reply) => {

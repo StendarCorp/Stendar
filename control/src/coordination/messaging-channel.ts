@@ -104,6 +104,7 @@ import {
   type MessagingDecisionAccess,
   type MessagingDecisionResult,
   type MessagingTap,
+  type UnreadFact,
 } from './messaging-decision.js';
 import { financialAuditAppender, financialNow, type FinancialNow } from './financial-support.js';
 import { makeSingleOwnerGrantWrite, makeSingleOwnerWrite } from './owner-programs.js';
@@ -980,7 +981,7 @@ export const makeMessagingChannelPrograms = (
     );
 
   const commitPollBatch: MessagingChannelPrograms['commitPollBatch'] = (input) => {
-    const undecided: { readonly actionId: string | null; readonly cause: unknown }[] = [];
+    const undecided: UnreadFact[] = [];
     return runSingleOwnerWrite({
       requireTrustedTime: true,
       write: (context, { recordedAt, appendAudit, now }): MessagingPollBatchResult => {
@@ -1027,6 +1028,9 @@ export const makeMessagingChannelPrograms = (
             channel,
             tap,
             now,
+            noteUnread: (unread) => {
+              undecided.push(unread);
+            },
           });
           if (decided.refusedReason !== null) {
             incrementMessagingRefusedTaps(context, {

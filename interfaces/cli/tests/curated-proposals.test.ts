@@ -315,8 +315,16 @@ const decisionCall = (world: ReturnType<typeof decisionWorld>) =>
 
 const decideInput = (world: ReturnType<typeof decisionWorld>) => decisionCall(world)?.input;
 
+const beginInput = (world: ReturnType<typeof decisionWorld>) =>
+  world.calls.find((call) => call.operationId === 'authority.proposal-decision.begin')?.input;
+
 const heldAction =
   'Because of an emergency stop, this action never starts, even after someone lifts the stop. Propose it again after that if you still want it.';
+
+const heldBegin = {
+  kind: 'emergency_stop',
+  action: { actionId, version: 3, state: 'awaiting_approval' },
+};
 
 const reviewIds = [
   `act_${'1'.repeat(32)}`,
@@ -523,6 +531,7 @@ describe('curated proposals commands', () => {
     );
     expect(world.calls[1]?.input).toEqual({
       actionId,
+      outcome: 'approved_once',
       sessionId: 'session-1',
       proof: matching.objectContaining({
         payloadDigest: world.proofs[0]?.payloadDigest,
@@ -595,6 +604,7 @@ describe('curated proposals commands', () => {
 
     expect(rejected.exitCode).toBe(0);
     expect(decisionCall(rejecting)?.operationId).toBe('authority.proposal-decision.decline');
+    expect(beginInput(rejecting)).toMatchObject({ actionId, outcome: 'rejected' });
     expect(decideInput(rejecting)).toMatchObject({ outcome: 'rejected' });
     expect(decideInput(rejecting)).not.toHaveProperty('pinPolicyRevision');
     expect(decideInput(rejecting)).not.toHaveProperty('approvalValidity');
@@ -607,6 +617,7 @@ describe('curated proposals commands', () => {
 
     expect(requested.exitCode).toBe(0);
     expect(decisionCall(requesting)?.operationId).toBe('authority.proposal-decision.decline');
+    expect(beginInput(requesting)).toMatchObject({ actionId, outcome: 'changes_requested' });
     expect(decideInput(requesting)).toMatchObject({ outcome: 'changes_requested' });
     expect(decideInput(requesting)).not.toHaveProperty('pinPolicyRevision');
     expect(decideInput(requesting)).not.toHaveProperty('approvalValidity');
@@ -795,6 +806,19 @@ describe('curated proposals commands', () => {
     expect(result.exitCode).toBe(2);
     expect(JSON.parse(result.stdout)).toEqual(failureEnvelope(held));
     expect(result.stderr.endsWith(`${heldAction}\n`)).toBe(true);
+  });
+
+  it('decide sends no decision when an emergency stop already holds the action, and says that it must be proposed again', async () => {
+    const world = decisionWorld({ first: listed([actionId], null) }, heldBegin);
+
+    const result = await run(['proposals', 'decide', actionId, '--approve'], world.client, {
+      answer: 'yes',
+    });
+
+    expect(result.exitCode).toBe(2);
+    expect(JSON.parse(result.stdout)).toEqual(failureEnvelope(heldBegin));
+    expect(result.stderr.endsWith(`${heldAction}\n`)).toBe(true);
+    expect(decisionCall(world)).toBeUndefined();
   });
 
   it.each([
@@ -1165,6 +1189,15 @@ describe('curated proposals commands', () => {
       begin(reviewIds[2]),
       decline(reviewIds[2]),
     ]);
+    expect(
+      world.calls
+        .filter((call) => call.operationId === 'authority.proposal-decision.begin')
+        .map((call) => call.input),
+    ).toMatchObject([
+      { actionId: reviewIds[0], outcome: 'approved_once' },
+      { actionId: reviewIds[1], outcome: 'rejected' },
+      { actionId: reviewIds[2], outcome: 'changes_requested' },
+    ]);
     const decisions = world.calls.filter(
       (call) =>
         call.operationId === 'authority.proposal-decision.approve' ||
@@ -1416,6 +1449,12 @@ describe('curated proposals commands', () => {
       'an emergency stop holds it',
       'approve',
       { kind: 'emergency_stop', restrictionId: `emr_${'5'.repeat(32)}`, scopeKey: 'global' },
+      'emergency_stop',
+    ],
+    [
+      'an emergency stop already holds it when its challenge would begin',
+      'begin',
+      { kind: 'emergency_stop', action: { ...heldBegin.action, actionId: reviewIds[1] } },
       'emergency_stop',
     ],
     [

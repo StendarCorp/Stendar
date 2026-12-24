@@ -504,7 +504,7 @@ type DecisionStart =
 
 const beginDecision = (
   connection: CuratedConnection,
-  actionId: string,
+  { actionId, outcome }: { readonly actionId: string; readonly outcome: ProposalOutcome },
   item: RecordValue,
 ): Effect.Effect<DecisionStart, unknown> =>
   Effect.gen(function* () {
@@ -525,6 +525,7 @@ const beginDecision = (
     const proofRequestId = `decision-proof-${randomBytes(12).toString('hex')}`;
     const begun = yield* invoke(connection, proposalDecisionBeginContract.operationId, {
       actionId,
+      outcome,
       sessionId: connection.session.sessionId,
       proof: connection.sessionProof(CHALLENGE_BEGIN_METHOD, proofPayload, proofRequestId),
     });
@@ -617,7 +618,11 @@ const decideProposal = (
       });
       return { exitCode: integrationExitCodes.rejection, answered: 'unknown' };
     }
-    const begun = yield* beginDecision(connection, actionId, listed.entry);
+    const begun = yield* beginDecision(
+      connection,
+      { actionId, outcome: decision.outcome },
+      listed.entry,
+    );
     if (begun.kind === 'malformed') return nothingAnswered(malformed(runtime));
     if (begun.kind === 'answered') {
       return reported(runtime, proposalDecisionBeginContract, begun.result);
@@ -799,7 +804,11 @@ const reviewOne = (
     const current = yield* currentAssignment(connection, shown);
     if (current.kind === 'changed') return { kind: 'skipped', reason: 'changed' };
     if (current.kind !== 'current') return current;
-    const begun = yield* beginDecision(connection, actionId, current.proposal.item);
+    const begun = yield* beginDecision(
+      connection,
+      { actionId, outcome: answer.kind === 'approved' ? 'approved_once' : answer.kind },
+      current.proposal.item,
+    );
     if (begun.kind === 'malformed') return begun;
     if (begun.kind === 'answered') {
       if (text(record(begun.result)?.kind) !== 'material_changed') {

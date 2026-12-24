@@ -1276,6 +1276,7 @@ export const decideProposal = async (input: {
     'authority.proposal-decision.begin',
     {
       actionId,
+      outcome: 'approved_once',
       sessionId: human.session.sessionId,
       proof: { ...proof, signature: Buffer.from(proof.signature).toString('base64url') },
     },

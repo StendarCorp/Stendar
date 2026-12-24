@@ -366,13 +366,18 @@ const proposalNoticeEndedHeading = 'Stendar: this proposal no longer waits for y
 const termsTooLongLine = 'The terms are too long to show here.';
 const proposalListCommandLine = 'Decide with: stendar proposals list';
 
+const heldActionText =
+  'Because of an emergency stop, this action never starts, even after someone lifts the stop. Propose it again after that if you still want it.';
+const rejectHeldLine =
+  'While stendar proposals list still shows it, you can reject it with stendar proposals decide.';
+
 const proposalNoticeResultLines: Readonly<Record<ProposalNoticeResult, string>> = {
   approved: 'Approved',
   rejected: 'Rejected',
   changes_requested: 'Changes requested',
   expired: 'Expired',
   cancelled: 'Cancelled',
-  stopped: 'Stopped by an emergency stop',
+  stopped: `${heldActionText}\n${rejectHeldLine}`,
   no_longer_waiting: 'No longer waits on you',
 };
 
@@ -446,8 +451,7 @@ const tapAnswerTexts: Readonly<Record<TelegramTapAnswer, string>> = {
   action_stale: 'This proposal changed or ended. Nothing was decided.',
   approval_expired: 'This proposal expired. Nothing was decided.',
   not_allowed: 'Your Telegram decision settings do not allow this. Nothing was decided.',
-  emergency_stop:
-    'Because of an emergency stop, this action never starts, even after someone lifts the stop. Propose it again after that if you still want it.',
+  emergency_stop: heldActionText,
   unreadable: 'Stendar cannot read what it stored about this proposal. Nothing was decided.',
   clock_uncertain: 'Stendar cannot trust its clock right now. Try again in a minute.',
   refused: 'This button cannot decide anything.',

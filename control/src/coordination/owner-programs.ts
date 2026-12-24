@@ -1,6 +1,6 @@
 import type { OperationGrantEvidence } from '../contracts/operation-contract.js';
 import { confirmGrantInTransaction } from '../identity/owner/assembly.js';
-import { Effect } from 'effect';
+import { Cause, Effect } from 'effect';
 import type { SelfStopChange } from '../authority/financial-operations.js';
 import {
   readRestartHoldSetting,
@@ -31,11 +31,10 @@ import type {
 import {
   configureSelfStop,
   listActiveStops,
-  listEmergencyGrants,
+  listActiveEmergencyGrants,
   readSelfStopSetting,
   resumeScope,
   revokeEmergencyGrants,
-  whenReadable,
 } from '../authority/emergency/assembly.js';
 import { readActivePolicy, readPolicyRevision } from '../authority/policy/assembly.js';
 import {
@@ -47,7 +46,11 @@ import type { StandingAuthorizationId } from '../authority/standing-authorizatio
 import type { VerifiedPrincipalContext } from '../contracts/domain-envelopes.js';
 import { humanId, type HumanId } from '../identity/index.js';
 import type { ClockUncertaintyReport, TrustedTimeObservation } from '../lifecycle/index.js';
-import type { StorageTransactionError, TransactionContext } from '../resources/index.js';
+import {
+  attemptRead,
+  type StorageTransactionError,
+  type TransactionContext,
+} from '../resources/index.js';
 import { emergencyPrincipal } from './emergency-stop.js';
 import { asStorageError, type AppendAudit } from './execution-start.js';
 import {
@@ -325,41 +328,63 @@ export const makeFinancialAuthorityPrograms = (dependencies: FinancialCoordinati
         }),
       ),
     listEmergency: (principal: VerifiedPrincipalContext) =>
-      resource.read((context) =>
-        Effect.sync(() => {
-          const { restrictions, unreadableScopes } = listActiveStops(context, { access });
-          if (principal.kind === 'human-session') {
+      resource
+        .read((context) =>
+          Effect.sync(() => {
+            const { restrictions, unreadableScopes } = listActiveStops(context, { access });
+            if (principal.kind === 'human-session') {
+              return {
+                restrictions,
+                unreadableScopes,
+                grants: attemptRead(
+                  () =>
+                    listActiveEmergencyGrants(context, {
+                      access,
+                      holderHumanId: humanId(principal.humanId),
+                    }),
+                  { alsoAfter: 'storage failures' },
+                ),
+                selfStop: null,
+              };
+            }
             return {
-              restrictions,
-              unreadableScopes,
-              grants: whenReadable(() =>
-                listEmergencyGrants(context, {
-                  access,
-                  holderHumanId: humanId(principal.humanId),
-                }).filter((grant) => grant.status === 'active'),
+              restrictions: restrictions.filter((restriction) =>
+                visibleToNonHuman(restriction.scope, principal),
               ),
-              selfStop: null,
+              unreadableScopes: unreadableScopes.filter(
+                (scope) => scope === 'unreadable' || visibleToNonHuman(scope, principal),
+              ),
+              grants: { kind: 'read' as const, fact: [] },
+              selfStop: attemptRead(
+                () =>
+                  readSelfStopSetting(context, {
+                    access,
+                    principalKind: principal.principalKind,
+                    principalId: principal.principalId,
+                  }).enabled,
+                { alsoAfter: 'storage failures' },
+              ),
             };
-          }
-          return {
-            restrictions: restrictions.filter((restriction) =>
-              visibleToNonHuman(restriction.scope, principal),
+          }),
+        )
+        .pipe(
+          Effect.tap(({ restrictions, grants, selfStop }) =>
+            Effect.forEach(
+              [
+                ...restrictions.map(({ record }) => record),
+                ...(grants.kind === 'read' ? grants.fact : [grants]),
+                ...(selfStop === null ? [] : [selfStop]),
+              ],
+              (read) =>
+                read.kind === 'read'
+                  ? Effect.void
+                  : Effect.logWarning(
+                      'the list of emergency stops leaves out what cannot be read',
+                      Cause.fail(read.cause),
+                    ),
             ),
-            unreadableScopes: unreadableScopes.filter(
-              (scope) => scope === 'unreadable' || visibleToNonHuman(scope, principal),
-            ),
-            grants: [],
-            selfStop: whenReadable(
-              () =>
-                readSelfStopSetting(context, {
-                  access,
-                  principalKind: principal.principalKind,
-                  principalId: principal.principalId,
-                }).enabled,
-            ),
-          };
-        }),
-      ),
+          ),
+        ),
     configureSelfStop: (
       input: {
         readonly humanId: HumanId;

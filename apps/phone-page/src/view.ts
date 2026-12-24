@@ -1,4 +1,8 @@
-import { newStopNeededText, stoppedText } from '@stendar/control/contracts/emergency-answers';
+import {
+  HELD_ACTION_TEXT,
+  newStopNeededText,
+  stoppedText,
+} from '@stendar/control/contracts/emergency-answers';
 import {
   TERMINAL_CODE_ATTEMPTS,
   type DecisionMaterial,
@@ -42,6 +46,7 @@ export type DecisionFailure =
   | PasskeyFailureReason
   | 'passkey-missing'
   | 'not-allowed-here'
+  | 'emergency-stop'
   | 'stale'
   | 'challenge-rejected'
   | 'assertion-rejected'
@@ -87,7 +92,7 @@ export type NotificationsView =
 
 export type OpenedProposal =
   | {
-      readonly kind: 'reading' | 'gone' | 'unanswered' | 'unreadable';
+      readonly kind: 'reading' | 'gone' | 'stopped' | 'unanswered' | 'unreadable';
       readonly actionId: string;
     }
   | {
@@ -512,7 +517,8 @@ const decisionFailure: Readonly<Record<DecisionFailure, string>> = {
     'The phone confirmed without checking that it is you. Turn on Face ID, Touch ID, a fingerprint or a screen lock, then try again.',
   'passkey-missing': 'This phone has no passkey registered with Stendar.',
   'not-allowed-here':
-    'This phone may not decide this proposal. Its decision settings, the amount or your policy rule it out, or an emergency stop holds it. If a stop is the reason, this action never starts. Propose it again after someone lifts the stop if you still want it.',
+    'This phone may not decide this proposal. Its decision settings, the amount or your policy rule it out.',
+  'emergency-stop': HELD_ACTION_TEXT,
   stale: 'This proposal moved on. Open it again to see where it stands.',
   'challenge-rejected': 'This confirmation ran out, or it was already used. Decide again.',
   'assertion-rejected': 'Stendar did not accept the confirmation from this phone.',
@@ -674,6 +680,8 @@ const openedProposal = (view: PairedView, actions: Actions): readonly Node[] => 
         return [paragraph('Reading the terms.')];
       case 'gone':
         return [paragraph('This proposal no longer waits for your decision.')];
+      case 'stopped':
+        return [paragraph(HELD_ACTION_TEXT)];
       case 'unanswered':
         return [paragraph('Stendar did not answer.'), retry()];
       case 'unreadable':

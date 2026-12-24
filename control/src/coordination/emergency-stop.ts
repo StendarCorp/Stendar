@@ -130,6 +130,20 @@ export const emergencyPrincipal = (principal: VerifiedPrincipalContext): Emergen
     ? { principalKind: 'human', principalId: principal.humanId }
     : { principalKind: principal.principalKind, principalId: principal.principalId };
 
+const newStopReason = (
+  standing: Exclude<ScopeStanding['kind'], 'stopped'>,
+  whenUnreadable: EmergencyNewStopReason,
+): EmergencyNewStopReason => {
+  switch (standing) {
+    case 'lifted':
+      return 'lifted';
+    case 'missing':
+      return 'unconfirmed';
+    case 'unreadable':
+      return whenUnreadable;
+  }
+};
+
 const inForce = (
   standing: ScopeStanding,
   answer: {
@@ -149,7 +163,7 @@ const inForce = (
     : {
         kind: 'needs_new_stop',
         scopeKey: emergencyScopeKey(answer.scope),
-        reason: standing.kind === 'lifted' ? 'lifted' : answer.whenUnreadable,
+        reason: newStopReason(standing.kind, answer.whenUnreadable),
       };
 
 const repeatedAnswer = (
