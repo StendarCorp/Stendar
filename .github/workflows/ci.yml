@@ -743,7 +743,7 @@ jobs:
         run: node scripts/ci/job-time-budget.ts 10
 
   build-test:
-    name: Build and test (${{ matrix.os }}, ${{ matrix.packages }})
+    name: Build and test (${{ matrix.os }}, ${{ matrix.packages }}, ${{ matrix.shard }})
     needs: scope
     runs-on: ${{ matrix.os }}
     permissions:
@@ -758,6 +758,7 @@ jobs:
       matrix:
         os: [ubuntu-latest]
         packages: ['@stendar/cli', '!@stendar/cli']
+        shard: ${{ fromJSON((github.event_name == 'schedule' || inputs.coverage) && '[1]' || '[1,2]') }}
     steps:
       - name: Start the job clock
         run: echo "STENDAR_JOB_STARTED_AT=$(date +%s)" >> "$GITHUB_ENV"
@@ -821,7 +822,7 @@ jobs:
 
       - name: Run unit tests
         if: github.event_name != 'schedule' && !inputs.coverage
-        run: corepack pnpm turbo test --concurrency=2 --filter=${{ matrix.packages }}
+        run: corepack pnpm turbo test --concurrency=2 --filter=${{ matrix.packages }} -- --shard=${{ matrix.shard }}/2
 
       - name: Run unit tests with coverage
         id: coverage
@@ -846,7 +847,7 @@ jobs:
         run: corepack pnpm check:browser-test-timeout
 
       - name: Save the Turbo build cache from main
-        if: github.ref == 'refs/heads/main' && matrix.packages == '@stendar/cli'
+        if: github.ref == 'refs/heads/main' && matrix.packages == '@stendar/cli' && matrix.shard == 1
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: .turbo/cache
