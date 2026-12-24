@@ -61,7 +61,7 @@ export interface LocalIpcRequestInit {
   readonly signal?: AbortSignal;
 }
 
-export interface TlsLocalIpcTestListener extends AsyncDisposable {
+export interface TlsLocalIpcTestListener {
   readonly socketPath: string;
   readonly transport: (credential?: ClientProtocolCredential) => ClientProtocolTransport;
   readonly fetch: (path: string, init?: LocalIpcRequestInit) => Promise<Response>;
@@ -90,7 +90,7 @@ const flattenedHeaders = (headers: Readonly<Record<string, string | string[] | u
         : [[name, value]],
   );
 
-const fetchOver = (
+export const fetchOver = (
   connectClient: () => TLSSocket,
   path: string,
   init: LocalIpcRequestInit = {},
@@ -125,69 +125,52 @@ const fetchOver = (
     request.end(init.body);
   });
 
-export const fetchOverLocalIpc = (
-  socketPath: string,
-  path: string,
-  init?: LocalIpcRequestInit,
-): Promise<Response> => fetchOver(() => connectToLocalIpc(socketPath), path, init);
+type TlsLocalIpcTestListenerOptions = ClientProtocolListenerOptions & {
+  readonly peerUidReader?: PeerUidReader;
+};
+
+export const startTlsLocalIpcTestListenerIn = async (
+  root: string,
+  options: TlsLocalIpcTestListenerOptions,
+): Promise<TlsLocalIpcTestListener> => {
+  const identity = await createTlsListenerIdentity();
+  const socketPath = join(root, 'ipc', 'runtime.sock');
+  const listener = await createTlsLocalIpcClientProtocolListener({
+    ...options,
+    socketPath,
+    secureContext: identity.secureContext,
+  });
+  const trustRecordReader = {
+    read: () =>
+      Effect.succeed({
+        certificatePem: identity.certificatePem,
+        generation: 1,
+        publicKeyFingerprint: identity.fingerprint,
+      }),
+  };
+  return {
+    socketPath,
+    transport: (credential) =>
+      createPinnedLocalIpcClientProtocolTransport({
+        socketPath,
+        trustRecordReader,
+        ...(credential === undefined ? {} : { credential }),
+      }),
+    fetch: (path, init) => fetchOver(() => connectToLocalIpc(socketPath), path, init),
+    connect: () => connectToLocalIpc(socketPath),
+    close: listener.close,
+  };
+};
 
 export const startTlsLocalIpcTestListener = async (
-  options: ClientProtocolListenerOptions & { readonly peerUidReader?: PeerUidReader },
+  options: TlsLocalIpcTestListenerOptions,
 ): Promise<TlsLocalIpcTestListener> => {
-  const root = await mkdtemp(join(tmpdir(), 'stendar-ipc-listener-'));
-  try {
-    const identity = await createTlsListenerIdentity();
-    const socketPath = join(root, 'ipc', 'runtime.sock');
-    const listener = await createTlsLocalIpcClientProtocolListener({
-      ...options,
-      socketPath,
-      secureContext: identity.secureContext,
-    });
-    const trustRecordReader = {
-      read: () =>
-        Effect.succeed({
-          certificatePem: identity.certificatePem,
-          generation: 1,
-          publicKeyFingerprint: identity.fingerprint,
-        }),
-    };
-    const clients: TLSSocket[] = [];
-    const connectClient = (): TLSSocket => {
-      const client = connectToLocalIpc(socketPath);
-      clients.push(client);
-      return client;
-    };
-    const closeAndRemove = async (): Promise<void> => {
-      try {
-        await listener.close();
-      } finally {
-        await rm(root, { recursive: true, force: true });
-      }
-    };
-    let firstClose: Promise<void> | undefined;
-    const close = (): Promise<void> => {
-      const closing = closeAndRemove();
-      firstClose ??= closing;
-      return closing;
-    };
-    return {
-      socketPath,
-      transport: (credential) =>
-        createPinnedLocalIpcClientProtocolTransport({
-          socketPath,
-          trustRecordReader,
-          ...(credential === undefined ? {} : { credential }),
-        }),
-      fetch: (path, init) => fetchOver(connectClient, path, init),
-      connect: connectClient,
-      close,
-      [Symbol.asyncDispose]: async () => {
-        for (const client of clients) client.destroy();
-        await (firstClose ?? close());
-      },
-    };
-  } catch (cause) {
-    await rm(root, { recursive: true, force: true });
-    throw cause;
-  }
+  await using opened = new AsyncDisposableStack();
+  const root = opened.adopt(await mkdtemp(join(tmpdir(), 'stendar-ipc-listener-')), (directory) =>
+    rm(directory, { recursive: true, force: true }),
+  );
+  const listener = await startTlsLocalIpcTestListenerIn(root, options);
+  opened.defer(listener.close);
+  const running = opened.move();
+  return { ...listener, close: () => running.disposeAsync() };
 };
