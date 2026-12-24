@@ -18,6 +18,7 @@ import {
 } from '../src/integration/curated.js';
 import { registerProposalsCommands } from '../src/integration/curated-proposals.js';
 import { approvalValidityFromText } from '../src/integration/curated-support.js';
+import { consentSites } from './consent-inventory.js';
 import { failureEnvelope } from './failure-envelope.js';
 import { onceTheCommandReads, unshownAnswerText } from './passphrase-terminal-harness.js';
 import { checkWith, failingAt, outcomeUnknownCases } from './outcome-unknown.js';
@@ -53,6 +54,7 @@ const listItem = (id: string, material: DecisionMaterial = shownMaterial) => ({
   materialDigest: decisionMaterialDigest(material),
   material,
   assignedAt: '2026-10-11T12:00:00.000Z',
+  approval: 'offered',
 });
 
 const listed = (
@@ -1429,6 +1431,104 @@ describe('curated proposals commands', () => {
       `Stopped after deciding 0 of 1 proposals. Nothing more was decided. The daemon's answer for ${reviewIds[0]} was malformed.\n`,
     );
   });
+
+  it.each([
+    [
+      'emergency_stop',
+      `Nothing was decided for ${reviewIds[1]}. ${heldAction} To reject it, run stendar proposals decide ${reviewIds[1]} --reject.\n`,
+    ],
+    [
+      'unavailable',
+      `Skipped ${reviewIds[1]}: Stendar cannot read what it needs to offer this approval. Nothing was decided.\n`,
+    ],
+  ])(
+    'review asks for no answer on a proposal whose approval is listed as %s, says why, and still asks about the others',
+    async (approval, line) => {
+      const newestFirst = [...reviewIds].reverse();
+      const proposals = newestFirst.map((id) => ({
+        ...listItem(id),
+        approval: id === reviewIds[1] ? approval : 'offered',
+      }));
+      const world = reviewWorld(newestFirst, {}, () => ({
+        kind: 'listed',
+        proposals,
+        nextCursor: null,
+      }));
+
+      const result = await run(['proposals', 'review'], world.client, { answer: 'yes' });
+
+      expect(result.exitCode).toBe(0);
+      expect(result.stderr).toContain(`\nProposal 2 of 3\n${line}`);
+      expect(operations(world)).toEqual([
+        list,
+        list,
+        begin(reviewIds[0]),
+        approve(reviewIds[0]),
+        list,
+        begin(reviewIds[2]),
+        approve(reviewIds[2]),
+      ]);
+      expect(JSON.parse(result.stdout)).toMatchObject({
+        decided: [{ actionId: reviewIds[0] }, { actionId: reviewIds[2] }],
+        skipped: [{ actionId: reviewIds[1], reason: approval }],
+        stopped: null,
+      });
+    },
+  );
+
+  const heldAnswers: Readonly<Record<string, readonly string[]>> = {
+    'proposal-review': ['proposals', 'review'],
+    'proposal-approve': ['proposals', 'decide', actionId, '--approve'],
+  };
+
+  it('asks for no approval of work that a stop holds, at any prompt that can approve a proposal', async () => {
+    const promptsForProposals = consentSites.filter(({ route }) =>
+      route.some(
+        ({ file, scope }) =>
+          file === 'integration/curated-proposals.ts' ||
+          scope === 'answerProposal' ||
+          scope === 'confirmProposalApproval',
+      ),
+    );
+    expect(promptsForProposals.map(({ site }) => site).toSorted()).toEqual(
+      Object.keys(heldAnswers).toSorted(),
+    );
+
+    for (const argv of Object.values(heldAnswers)) {
+      const world = decisionWorld(
+        {
+          first: {
+            kind: 'listed',
+            proposals: [{ ...listItem(actionId), approval: 'emergency_stop' }],
+            nextCursor: null,
+          },
+        },
+        heldBegin,
+      );
+
+      const result = await run(argv, world.client, { answer: 'yes' });
+
+      expect(result.stderr).toContain(heldAction);
+      expect(result.stderr).not.toContain(shownMaterial.title);
+      expect(decisionCall(world)).toBeUndefined();
+    }
+  });
+
+  it.each([undefined, 'granted'])(
+    'review shows nothing for approval when the list answers %s for whether it is offered',
+    async (approval) => {
+      const world = reviewWorld([reviewIds[0]], {}, () => ({
+        kind: 'listed',
+        proposals: [{ ...listItem(reviewIds[0]), approval }],
+        nextCursor: null,
+      }));
+
+      const result = await run(['proposals', 'review'], world.client, { answer: 'yes' });
+
+      expect(result.exitCode).toBe(3);
+      expect(operations(world)).toEqual([list]);
+    },
+  );
 
   it.each([
     ['its begin finds the assignment stale', 'begin', { kind: 'assignment_stale' }, 'changed'],

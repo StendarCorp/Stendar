@@ -53,6 +53,7 @@ import {
   ProposalAssignmentStale,
   type ApprovalClaims,
   type ProposalAssignment,
+  type ProposalApproval,
   type ProposalAssignmentCause,
   type ProposalDecision,
   type ProposalDecisionProof,
@@ -931,13 +932,17 @@ export interface ListedProposalAssignment {
   readonly assignedAt: string;
 }
 
-export type ProposalAssignmentPage =
+export type ProposalAssignmentPage<Listed = ListedProposalAssignment> =
   | {
       readonly kind: 'listed';
-      readonly proposals: readonly ListedProposalAssignment[];
+      readonly proposals: readonly Listed[];
       readonly nextCursor: string | null;
     }
   | { readonly kind: 'invalid-request' };
+
+export type OfferedProposalAssignment = ListedProposalAssignment & {
+  readonly approval: ProposalApproval;
+};
 
 const humanBinding = (human: HumanId): string =>
   createHash('sha256').update(human, 'utf8').digest('hex');
@@ -1045,6 +1050,10 @@ export const createProposalAssignmentReader = (input: {
   readonly resource: Pick<ProductDatabaseResource, 'read'>;
   readonly access: ProposalPersistenceAccess;
   readonly now: () => number;
+  readonly approvalOf: (
+    context: TransactionContext,
+    proposal: { readonly actionId: string; readonly humanId: HumanId },
+  ) => ProposalApproval;
 }) => {
   const cursors = signedCursors({
     claims: z
@@ -1057,11 +1066,13 @@ export const createProposalAssignmentReader = (input: {
       readonly humanId: HumanId;
       readonly cursor: string | null;
       readonly limit: number;
-    }): Effect.Effect<ProposalAssignmentPage, StorageTransactionError> =>
+    }): Effect.Effect<ProposalAssignmentPage<OfferedProposalAssignment>, StorageTransactionError> =>
       Effect.suspend(() => {
         const now = input.now();
         if (!Number.isSafeInteger(now)) {
-          return Effect.succeed({ kind: 'invalid-request' } satisfies ProposalAssignmentPage);
+          return Effect.succeed({
+            kind: 'invalid-request',
+          } satisfies ProposalAssignmentPage<OfferedProposalAssignment>);
         }
         let cursor: string | null = null;
         if (request.cursor !== null) {
@@ -1070,27 +1081,37 @@ export const createProposalAssignmentReader = (input: {
             opened.kind === 'invalid' ||
             opened.claims.binding !== humanBinding(request.humanId)
           ) {
-            return Effect.succeed({ kind: 'invalid-request' } satisfies ProposalAssignmentPage);
+            return Effect.succeed({
+              kind: 'invalid-request',
+            } satisfies ProposalAssignmentPage<OfferedProposalAssignment>);
           }
           cursor = opened.claims.cursor;
         }
         return input.resource.read((context) =>
           Effect.try({
-            try: (): ProposalAssignmentPage => {
+            try: (): ProposalAssignmentPage<OfferedProposalAssignment> => {
               const page = listActiveProposalAssignmentsForHuman(context, {
                 access: input.access,
                 humanId: request.humanId,
                 cursor,
                 limit: request.limit,
               });
-              if (page.kind !== 'listed' || page.nextCursor === null) return page;
+              if (page.kind !== 'listed') return page;
+              const { humanId } = request;
               return {
-                ...page,
-                nextCursor: cursors.seal({
-                  cursor: page.nextCursor,
-                  binding: humanBinding(request.humanId),
-                  expiresAt: now + listCursorWindowMilliseconds,
-                }),
+                kind: 'listed',
+                proposals: page.proposals.map((proposal) => ({
+                  ...proposal,
+                  approval: input.approvalOf(context, { actionId: proposal.actionId, humanId }),
+                })),
+                nextCursor:
+                  page.nextCursor === null
+                    ? null
+                    : cursors.seal({
+                        cursor: page.nextCursor,
+                        binding: humanBinding(humanId),
+                        expiresAt: now + listCursorWindowMilliseconds,
+                      }),
               };
             },
             catch: (cause) =>

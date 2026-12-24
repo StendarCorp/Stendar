@@ -77,7 +77,7 @@ stendar proposals review
 
 Ctrl-C, Ctrl-D, or `no` at a prompt that pages through a long proposal stops the review. An answer that holds a character the prompt did not show, such as a longer answer or a key that does not print, also stops it, and the command says it did not take that answer. Nothing is decided without its own answer, and there is no way to approve them all at once. Before it sends a decision, the command reads your assignment list again, up to ten pages, and checks that the proposal still has the terms it showed you. Each decision then signs that proposal's own decision challenge. An approval from `proposals review` uses your configured approval validity and does not pin the policy revision. To pin it or set a validity, use `proposals decide`.
 
-After each answer the command prints what it decided. A proposal that changed or ended after its terms were shown is skipped with a line that says so, and so is one that policy or an emergency stop does not allow.
+After each answer the command prints what it decided. A proposal that changed or ended after its terms were shown is skipped with a line that says so, and so is one that policy or an emergency stop does not allow. When the daemon already lists a proposal as held by an emergency stop, the command asks nothing about it. It names the stop and the command that rejects the proposal. It also asks nothing about a proposal when Stendar cannot read what it needs to offer the approval.
 
 When the daemon no longer accepts your login session part way through, the command stops, says how many it decided, decides nothing more, and exits `2`. It stops the same way when the daemon refuses a decision challenge, which can mean that your session ended.
 

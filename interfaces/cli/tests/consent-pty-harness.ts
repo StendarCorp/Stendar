@@ -382,6 +382,7 @@ const answers = (operationId: string, input: unknown): unknown => {
             decisionEpoch: 1,
             humanAuthorityEpoch: 1,
             material: decisionMaterial,
+            approval: 'offered',
           },
         ],
         nextCursor: null,

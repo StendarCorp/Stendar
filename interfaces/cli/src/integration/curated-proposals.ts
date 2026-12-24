@@ -3,6 +3,7 @@ import { isDeepStrictEqual } from 'node:util';
 import type { Command } from 'commander';
 import type { ApprovalValidity } from '@stendar/control/authority/approval-settings';
 import {
+  PROPOSAL_APPROVALS,
   PROPOSAL_DECISION_DECIDE_OPERATION,
   DecisionMaterialSchema,
   ProposalDecisionPromptSchema,
@@ -10,6 +11,7 @@ import {
   proposalDecisionChallengeMaterial,
   type DecisionMaterial,
   type PROPOSAL_DECISION_OUTCOMES,
+  type ProposalApproval,
   type ProposalDecisionPrompt,
 } from '@stendar/control/authority/proposals';
 import { canonicalJsonBytes } from '@stendar/control/contracts';
@@ -653,6 +655,7 @@ interface WaitingProposal {
   readonly item: RecordValue;
   readonly material: DecisionMaterial;
   readonly materialVersions: Readonly<Record<string, number>>;
+  readonly approval: ProposalApproval;
 }
 
 type WaitingProposals =
@@ -676,7 +679,9 @@ const waitingProposal = (entry: unknown): WaitingEntry => {
   if (item === undefined || actionId === undefined) return malformedEntry;
   const parsed = DecisionMaterialSchema.safeParse(item.material);
   const materialVersions = challengeMaterial(actionId, item);
+  const approval = PROPOSAL_APPROVALS.find((known) => known === item.approval);
   if (
+    approval === undefined ||
     !parsed.success ||
     materialVersions === undefined ||
     decisionMaterialDigest(parsed.data) !== text(item.materialDigest)
@@ -685,7 +690,7 @@ const waitingProposal = (entry: unknown): WaitingEntry => {
   }
   return {
     kind: 'waiting',
-    proposal: { actionId, item, material: parsed.data, materialVersions },
+    proposal: { actionId, item, material: parsed.data, materialVersions, approval },
   };
 };
 
@@ -713,7 +718,13 @@ const waitingProposals = (
   );
 };
 
-type SkipReason = 'skipped' | 'changed' | 'expired' | 'policy_denied' | 'emergency_stop';
+type SkipReason =
+  | 'skipped'
+  | 'changed'
+  | 'expired'
+  | 'policy_denied'
+  | 'emergency_stop'
+  | 'unavailable';
 
 type StopReason =
   | 'authentication_required'
@@ -790,7 +801,8 @@ const reviewOne = (
   shown: WaitingProposal,
 ): Effect.Effect<Reviewed, unknown> =>
   Effect.gen(function* () {
-    const { actionId, material } = shown;
+    const { actionId, material, approval } = shown;
+    if (approval !== 'offered') return { kind: 'skipped', reason: approval };
     const answer = yield* answerProposal(runtime, {
       actionId,
       material,
@@ -863,6 +875,8 @@ const skippedLine = (actionId: string, reason: SkipReason): string => {
       return `${actionId} was not approved, because your policy denies it.`;
     case 'emergency_stop':
       return `Nothing was decided for ${actionId}. ${HELD_ACTION_TEXT}`;
+    case 'unavailable':
+      return `Skipped ${actionId}: Stendar cannot read what it needs to offer this approval. Nothing was decided.`;
   }
 };
 
@@ -995,7 +1009,11 @@ const reviewProposals = (
         runtime.stderr.write(`${decidedLine(shown.actionId, reviewed.outcome)}\n`);
       } else {
         skipped.push({ actionId: shown.actionId, reason: reviewed.reason });
-        runtime.stderr.write(`${skippedLine(shown.actionId, reviewed.reason)}\n`);
+        const rejection =
+          shown.approval === 'emergency_stop'
+            ? ` To reject it, run stendar proposals decide ${posixWord(shown.actionId)} --reject.`
+            : '';
+        runtime.stderr.write(`${skippedLine(shown.actionId, reviewed.reason)}${rejection}\n`);
       }
     }
     output(runtime, { kind: 'reviewed', decided, skipped, stopped: null, more: waiting.more });

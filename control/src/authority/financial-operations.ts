@@ -76,7 +76,7 @@ import {
 } from './emergency/index.js';
 import { PolicyRevisionDocumentWireSchema, type PolicyControlReference } from './policy/index.js';
 import type {
-  ProposalAssignmentPage,
+  OfferedProposalAssignment,
   createProposalAssignmentReader,
 } from './proposals/assembly.js';
 import {
@@ -90,6 +90,7 @@ import {
   type CardDecidedOutcome,
   DecisionMaterialSchema,
   PROPOSAL_DECISION_BEGIN_OPERATION,
+  PROPOSAL_APPROVALS,
   PROPOSAL_DECISION_OUTCOMES,
   type AgentAppHost,
   type CardAnswer,
@@ -503,6 +504,7 @@ export const proposalAssignmentsListContract = {
                   materialDigest: digest,
                   material: DecisionMaterialSchema,
                   assignedAt: timestamp,
+                  approval: z.enum(PROPOSAL_APPROVALS),
                 })
                 .strict(),
             )
@@ -513,6 +515,7 @@ export const proposalAssignmentsListContract = {
       z.object({ kind: z.literal('invalid-request') }).strict(),
     ]),
     ['operation-reference.v1', 'pagination.v1'],
+    2,
   ),
   resultOutcomes: outcomesByKind({
     listed: 'succeeded' as const,
@@ -1227,7 +1230,7 @@ const humanCaller = (context: unknown) => {
   return parsed.data;
 };
 
-const listedBytes = (proposals: Extract<ProposalAssignmentPage, { kind: 'listed' }>['proposals']) =>
+const listedBytes = (proposals: readonly OfferedProposalAssignment[]) =>
   Buffer.byteLength(
     JSON.stringify({ kind: 'listed', proposals, nextCursor: 'x'.repeat(cursorCharacters) }),
   );
@@ -1429,6 +1432,7 @@ export const createProposalOperations = (dependencies: ProposalOperationDependen
           materialDigest: proposal.materialDigest,
           material: DecisionMaterialSchema.parse(proposal.material),
           assignedAt: proposal.assignedAt,
+          approval: proposal.approval,
         })),
         nextCursor: page.nextCursor,
       };

@@ -28,6 +28,9 @@ export const PROPOSAL_ROUTING_RETRY_OPERATION = 'authority.proposal-routing.retr
 
 export { PROPOSAL_DECISION_OUTCOMES, type ProposalDecisionOutcome };
 
+export const PROPOSAL_APPROVALS = ['offered', 'emergency_stop', 'unavailable'] as const;
+export type ProposalApproval = (typeof PROPOSAL_APPROVALS)[number];
+
 export type ProposalApprovalDeadline =
   | { readonly approvalValidUntil: string; readonly approvalNoExpiry: false }
   | { readonly approvalValidUntil: null; readonly approvalNoExpiry: true };

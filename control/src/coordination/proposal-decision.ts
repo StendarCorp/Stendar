@@ -34,6 +34,7 @@ import {
   type ProposalAssignment,
   type ProposalDecision,
   type ProposalDecisionProof,
+  type ProposalApproval,
   type ProposalDecisionOutcome,
   type ProposalDecisionPrompt,
 } from '../authority/proposals/index.js';
@@ -325,7 +326,7 @@ export type ProposalIntent = ProposalDecisionOutcome | 'view';
 
 export const answerIntents = { approve: 'approved_once', reject: 'rejected' } as const;
 
-type Unreadable = Extract<AttemptedRead<unknown>, { readonly kind: 'unreadable' }>;
+export type Unreadable = Extract<AttemptedRead<unknown>, { readonly kind: 'unreadable' }>;
 
 export interface AwaitingProposal<Intent extends ProposalIntent> {
   readonly [AwaitingProposalTypeId]: true;
@@ -460,6 +461,40 @@ export const openProposal = <Intent extends ProposalIntent, Answer extends StopA
   });
   return opened.kind === 'read' ? opened.fact : opened;
 };
+
+export const readApprovalOffer = (
+  context: TransactionContext,
+  input: Pick<ProposalOpening<'view', StopReason>, 'dependencies' | 'actionId' | 'assignee'>,
+): { readonly kind: 'offered' | 'emergency_stop' | 'ended' } | Unreadable => {
+  const opened = openProposal(context, {
+    ...input,
+    intent: 'view',
+    whenStopped: () => ({ kind: 'emergency_stop' as const }),
+  });
+  switch (opened.kind) {
+    case 'awaiting':
+      return { kind: 'offered' };
+    case 'stopped':
+      return opened.answer;
+    case 'unreadable':
+      return opened;
+    case 'ended':
+    case 'unassigned':
+    case 'missing':
+    case 'not_asked':
+      return { kind: 'ended' };
+  }
+};
+
+export const proposalApprovalOf =
+  (dependencies: ProposalReadDependencies) =>
+  (
+    context: TransactionContext,
+    { actionId, humanId }: { readonly actionId: string; readonly humanId: HumanId },
+  ): ProposalApproval => {
+    const { kind } = readApprovalOffer(context, { dependencies, actionId, assignee: humanId });
+    return kind === 'offered' || kind === 'emergency_stop' ? kind : 'unavailable';
+  };
 
 const readyDecision = (
   context: TransactionContext,

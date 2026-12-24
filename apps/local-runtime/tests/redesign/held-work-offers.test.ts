@@ -1,6 +1,4 @@
-import { execFileSync } from 'node:child_process';
 import { createECDH, createHash, randomBytes } from 'node:crypto';
-import { fileURLToPath } from 'node:url';
 import { Effect } from 'effect';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { ActionRow } from '@stendar/control/actions/assembly';
@@ -35,7 +33,10 @@ import {
   readTelegramChannel,
 } from '@stendar/control/authority/messaging/assembly';
 import { ACTIONS_APPROVE_ON_CARD_SCOPE } from '@stendar/control/authority/proposals';
-import { PROPOSAL_DECISION_TABLE_DEFINITIONS } from '@stendar/control/authority/proposals/assembly';
+import {
+  PROPOSAL_DECISION_TABLE_DEFINITIONS,
+  createProposalAssignmentReader,
+} from '@stendar/control/authority/proposals/assembly';
 import { NonHumanCredentialPrincipalContextSchema } from '@stendar/control/contracts/domain-envelopes';
 import { PhonePushSubscriptionSchema } from '@stendar/control/contracts/paired-phone';
 import { makeProposalCards } from '@stendar/control/coordination/card-decision';
@@ -44,7 +45,10 @@ import { makeMessagingDeliveryPrograms } from '@stendar/control/coordination/mes
 import { makePairedPhonePrograms } from '@stendar/control/coordination/paired-phone';
 import { makePairedPhoneDecisionPrograms } from '@stendar/control/coordination/paired-phone-decision';
 import { makeProposalAcceptance } from '@stendar/control/coordination/proposal-acceptance';
-import { makeProposalDecision } from '@stendar/control/coordination/proposal-decision';
+import {
+  makeProposalDecision,
+  proposalApprovalOf,
+} from '@stendar/control/coordination/proposal-decision';
 import {
   createCredentialOwner,
   decisionReference,
@@ -77,6 +81,12 @@ import {
   selfScope,
 } from '../../../../control/tests/support/emergency-stop-fixtures.js';
 import { ownerGrant } from '../../../../control/tests/support/owner-decision.js';
+import type { ProviderRequestDestination } from '@stendar/control/resources';
+import type { PhoneRequestType } from '@stendar/paired-phone-protocol';
+import {
+  publishedOperation,
+  publishedOperationIds,
+} from '../fixtures/redesign/published-operations.js';
 import { daemonLogs } from './daemon-logs.js';
 import { newPhoneAuthenticator } from './passkey-phone.js';
 
@@ -255,20 +265,20 @@ const pairPhone = async (financial: FinancialHarness) => {
   await run(
     phones.setNotifications({
       channelId,
-      push: PhonePushSubscriptionSchema.parse({
-        endpoint: 'https://fcm.googleapis.com/fcm/send/phone-1',
-        p256dh: newPushKey(),
-        auth: randomBytes(16).toString('base64url'),
-      }),
+      push: newSubscription(),
     }),
   );
   return { channelId, phones, decisions, custody };
 };
 
-const newPushKey = (): string => {
+const newSubscription = () => {
   const receiver = createECDH('prime256v1');
   receiver.generateKeys();
-  return receiver.getPublicKey().toString('base64url');
+  return PhonePushSubscriptionSchema.parse({
+    endpoint: 'https://fcm.googleapis.com/fcm/send/phone-1',
+    p256dh: receiver.getPublicKey().toString('base64url'),
+    auth: randomBytes(16).toString('base64url'),
+  });
 };
 
 const prepare = async (financial: FinancialHarness) => {
@@ -332,16 +342,14 @@ const phonePushOf = (
   return { sent, pass };
 };
 
-interface Offer {
-  readonly name: string;
-  readonly madeIn: string;
+interface Offer<Name extends string = string> {
+  readonly name: Name;
   readonly isMade: (prepared: Prepared, action: ActionRow) => Promise<boolean>;
 }
 
-const offers: readonly Offer[] = [
+const offers = [
   {
     name: 'an approval card',
-    madeIn: 'control/src/coordination/card-decision.ts',
     isMade: async ({ financial, proposer }, action) => {
       const cards = makeProposalCards(dependencies(financial));
       const read = await run(
@@ -352,7 +360,6 @@ const offers: readonly Offer[] = [
   },
   {
     name: 'the buttons of a new Telegram message',
-    madeIn: 'control/src/coordination/messaging-delivery.ts',
     isMade: async (prepared) =>
       (await run(deliveriesOf(prepared).deliveryWork())).some(
         (work) => work.kind === 'send' && work.offer.kind === 'approve_and_reject',
@@ -360,7 +367,6 @@ const offers: readonly Offer[] = [
   },
   {
     name: 'the buttons of a Telegram message that was already prepared',
-    madeIn: 'control/src/coordination/messaging-delivery.ts',
     isMade: async (prepared, action) => {
       const issued = await run(
         deliveriesOf(prepared).issueReferences({
@@ -374,7 +380,6 @@ const offers: readonly Offer[] = [
   },
   {
     name: 'a notification on a paired phone',
-    madeIn: 'apps/local-runtime/src/composition/phone-push.ts',
     isMade: async (prepared) => {
       const { sent, pass } = phonePushOf(prepared);
       await run(pass);
@@ -383,7 +388,6 @@ const offers: readonly Offer[] = [
   },
   {
     name: 'the buttons on a paired phone',
-    madeIn: 'control/src/coordination/paired-phone.ts',
     isMade: async ({ phone }, action) => {
       const read = await run(
         phone.phones.readDecisionMaterial({
@@ -396,7 +400,6 @@ const offers: readonly Offer[] = [
   },
   {
     name: 'the confirmation on a paired phone',
-    madeIn: 'control/src/coordination/paired-phone-decision.ts',
     isMade: async ({ phone }, action) => {
       const begun = await run(
         phone.decisions.beginDecision({
@@ -410,7 +413,6 @@ const offers: readonly Offer[] = [
   },
   {
     name: 'the first step at the terminal',
-    madeIn: 'control/src/coordination/proposal-decision.ts',
     isMade: async ({ financial }, action) => {
       const begun = await run(
         Effect.scoped(
@@ -448,7 +450,6 @@ const offers: readonly Offer[] = [
   },
   {
     name: "the answer to an agent's repeated proposal",
-    madeIn: 'control/src/coordination/proposal-acceptance.ts',
     isMade: async ({ financial, proposer }, action) => {
       const repeated = await run(
         makeProposalAcceptance(acceptanceDependencies(financial)).acceptProposal({
@@ -466,7 +467,84 @@ const offers: readonly Offer[] = [
       return repeated.kind === 'accepted' && repeated.action.blocker === null;
     },
   },
-];
+  {
+    name: "the terminal's review of waiting proposals",
+    isMade: async ({ financial }, action) => {
+      const listed = await run(
+        createProposalAssignmentReader({
+          resource: financial.resource,
+          access: financial.access,
+          now: () => financial.readings.wallClockMilliseconds,
+          approvalOf: proposalApprovalOf({ access: financial.access }),
+        }).list({ humanId: enrolledHuman, cursor: null, limit: 10 }),
+      );
+      if (listed.kind !== 'listed') throw new Error(`expected a list ${listed.kind}`);
+      const [proposal] = listed.proposals;
+      expect(proposal?.actionId).toBe(action.record.id);
+      return proposal?.approval === 'offered';
+    },
+  },
+] as const satisfies readonly Offer[];
+
+type OfferName = (typeof offers)[number]['name'];
+type Ruling = { readonly offers: readonly OfferName[] } | { readonly offersNothing: string };
+
+const phoneRequests: Readonly<Record<PhoneRequestType, Ruling>> = {
+  'begin-decision': { offers: ['the confirmation on a paired phone'] },
+  'read-decision-material': { offers: ['the buttons on a paired phone'] },
+  'list-waiting-proposals': { offersNothing: 'names what waits, and held work can be rejected' },
+  decide: { offersNothing: 'answers the confirmation' },
+  'list-recent-decisions': { offersNothing: 'names what was decided' },
+  'emergency-stop': { offersNothing: 'stops work' },
+  'register-passkey': { offersNothing: 'registers a key' },
+  'begin-passkey-registration': { offersNothing: 'registers a key' },
+  'read-notifications': { offersNothing: 'reads a setting' },
+  'turn-on-notifications': { offersNothing: 'changes a setting' },
+  'turn-off-notifications': { offersNothing: 'changes a setting' },
+};
+
+const senders: Readonly<Record<ProviderRequestDestination['kind'], Ruling>> = {
+  telegram: {
+    offers: [
+      'the buttons of a new Telegram message',
+      'the buttons of a Telegram message that was already prepared',
+    ],
+  },
+  web_push: { offers: ['a notification on a paired phone'] },
+  connector_rail: { offersNothing: 'reaches a provider, never a person' },
+};
+
+const recordsAnAction = { offersNothing: 'shows a record, and names no way to decide' };
+const answersAnOffer = { offersNothing: 'answers an offer that was made before' };
+
+const operationsOnActions: Readonly<Record<string, Ruling>> = {
+  'action.propose': { offers: ["the answer to an agent's repeated proposal"] },
+  'authority.proposal-card.read': { offers: ['an approval card'] },
+  'authority.proposal-decision.begin': { offers: ['the first step at the terminal'] },
+  'authority.proposal-assignments.list': {
+    offers: ["the terminal's review of waiting proposals"],
+  },
+  'authority.proposal-card.answer': answersAnOffer,
+  'authority.proposal-decision.approve': answersAnOffer,
+  'authority.proposal-decision.decline': answersAnOffer,
+  'authority.proposal-routing.retry': {
+    offersNothing: 'assigns a human, and the offer goes out by the senders',
+  },
+  'authority.emergency.stop': { offersNothing: 'names what it stopped' },
+  'action.cancel': recordsAnAction,
+  'action.list': recordsAnAction,
+  'action.read': recordsAnAction,
+  'action.withdraw': recordsAnAction,
+  'authority.standing-authorization.list': recordsAnAction,
+  'books.acquisitions.list': recordsAnAction,
+  'books.fees.list': recordsAnAction,
+  'books.fills.list': recordsAnAction,
+  'books.orders.list': recordsAnAction,
+  'connections.disconnect': recordsAnAction,
+};
+
+const namesAnAction = (operationId: string): boolean =>
+  JSON.stringify(publishedOperation(operationId).artifact).includes('^act_');
 
 const damageStops = async (financial: FinancialHarness): Promise<void> => {
   for (const statement of [
@@ -524,56 +602,105 @@ describe('every place that offers a decision', () => {
     });
   });
 
-  it('says once in the daemon log why a phone gets no notification of a proposal, and still sends the one of another', async () => {
+  const renamedKey = (table: string, column: string, from: string, to: string): string =>
+    `UPDATE ${table} SET ${column} = replace(${column}, '"${from}":', '"${to}":')`;
+  const damaged = {
+    plan: renamedKey('stendar_actions_plans', 'effect_facts_json', 'bindingId', 'unknown'),
+    terms: renamedKey(
+      'stendar_authority_proposal_assignments',
+      'material_json',
+      'title',
+      'unknown',
+    ),
+  };
+  const repairedPlan = renamedKey(
+    'stendar_actions_plans',
+    'effect_facts_json',
+    'unknown',
+    'bindingId',
+  );
+  const unreadableLine = (action: ActionRow) => ({
+    level: 'warn',
+    message: 'a phone gets no notification of a proposal, because what it needs cannot be read',
+    context: { actionId: action.record.id },
+  });
+
+  it.each([
+    { what: 'its plan', damage: damaged.plan },
+    { what: 'its terms', damage: damaged.terms },
+  ])(
+    'says once in the daemon log that a phone gets no notification of a proposal, because $what cannot be read, and still sends the one of another',
+    async ({ damage }) => {
+      await withFinancialDatabase(async (financial) => {
+        const prepared = await prepare(financial);
+        const unread = await propose(financial, prepared.proposer, 'proposal-1');
+        await financial.execute(damage);
+        const { sent, pass } = phonePushOf(prepared);
+        const logs = daemonLogs();
+
+        await run(Effect.provide(pass, logs.layer));
+        expect(sent).toEqual([]);
+        await propose(financial, prepared.proposer, 'proposal-2');
+        await run(Effect.provide(pass, logs.layer));
+
+        expect(sent).toHaveLength(1);
+        expect(logs.entries).toMatchObject([unreadableLine(unread)]);
+      });
+    },
+  );
+
+  it('sends no second notification of a proposal that could not be read for a while', async () => {
     await withFinancialDatabase(async (financial) => {
       const prepared = await prepare(financial);
-      const damaged = await propose(financial, prepared.proposer, 'proposal-1');
-      await financial.execute(
-        "UPDATE stendar_actions_plans SET effect_facts_json = json_remove(effect_facts_json, '$.bindingId')",
-      );
+      const action = await propose(financial, prepared.proposer, 'proposal-1');
       const { sent, pass } = phonePushOf(prepared);
       const logs = daemonLogs();
+      await run(Effect.provide(pass, logs.layer));
 
-      await run(Effect.provide(pass, logs.layer));
-      expect(sent).toEqual([]);
-      await propose(financial, prepared.proposer, 'proposal-2');
-      await run(Effect.provide(pass, logs.layer));
+      for (const statement of [damaged.plan, repairedPlan, damaged.plan, repairedPlan]) {
+        await financial.execute(statement);
+        await run(Effect.provide(pass, logs.layer));
+      }
 
       expect(sent).toHaveLength(1);
-      expect(logs.entries).toMatchObject([
-        {
-          level: 'warn',
-          message:
-            'a phone gets no notification of a proposal, because what it needs cannot be read',
-          context: { actionId: damaged.record.id },
-        },
-      ]);
+      expect(logs.entries).toMatchObject([unreadableLine(action)]);
     });
   });
 
-  it('is in the list above, or only lists proposals or answers a decision that was offered before', () => {
-    const reachingProposals = execFileSync(
-      'git',
-      [
-        'grep',
-        '-lE',
-        String.raw`\b(openProposal|repeatedProposal|listActiveProposalAssignmentsForHuman|listProposalsToNotify|listWaitingProposals)\(`,
-        '--',
-        'control/src',
-        'apps/local-runtime/src',
-      ],
-      { cwd: fileURLToPath(new URL('../../../../', import.meta.url)), encoding: 'utf8' },
-    )
-      .trim()
-      .split('\n');
+  it('sends no notification of a proposal that waited before the phone turned them on, also when it could not be read then', async () => {
+    await withFinancialDatabase(async (financial) => {
+      const prepared = await prepare(financial);
+      await propose(financial, prepared.proposer, 'proposal-1');
+      financial.readings.wallClockMilliseconds += 1_000;
+      financial.readings.monotonicMilliseconds += 1_000;
+      await recordTrustedCheckpoint(financial);
+      const { channelId, phones } = prepared.phone;
+      await run(phones.setNotifications({ channelId, push: null }));
+      await run(phones.setNotifications({ channelId, push: newSubscription() }));
+      const { sent, pass } = phonePushOf(prepared);
 
-    expect(new Set(reachingProposals)).toEqual(
-      new Set([
-        ...offers.map(({ madeIn }) => madeIn),
-        'apps/local-runtime/src/composition/relay-links.ts',
-        'control/src/authority/proposals/assembly.ts',
-        'control/src/coordination/messaging-decision.ts',
-      ]),
+      await financial.execute(damaged.plan);
+      await run(pass);
+      await financial.execute(repairedPlan);
+      await run(pass);
+      expect(sent).toEqual([]);
+      await propose(financial, prepared.proposer, 'proposal-2');
+      await run(pass);
+
+      expect(sent).toHaveLength(1);
+    });
+  });
+
+  it('is one that an operation, a phone request or a sender makes, each of which has a ruling', () => {
+    const rulings = [operationsOnActions, phoneRequests, senders].flatMap((ruled) =>
+      Object.values(ruled),
+    );
+
+    expect(Object.keys(operationsOnActions).toSorted()).toEqual(
+      publishedOperationIds.filter(namesAnAction).toSorted(),
+    );
+    expect(new Set(rulings.flatMap((ruling) => ('offers' in ruling ? ruling.offers : [])))).toEqual(
+      new Set(offers.map(({ name }) => name)),
     );
   });
 });

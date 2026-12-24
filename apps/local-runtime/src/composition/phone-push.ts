@@ -1,5 +1,8 @@
 import type { MessagingChannelId } from '@stendar/control/authority/messaging';
-import type { PairedPhonePrograms } from '@stendar/control/coordination/paired-phone';
+import type {
+  PairedPhonePrograms,
+  ProposalToNotify,
+} from '@stendar/control/coordination/paired-phone';
 import type { PhonePushSubscription } from '@stendar/control/contracts/paired-phone';
 import { relayPageUrl } from '@stendar/control/contracts/relay-wire';
 import {
@@ -30,7 +33,7 @@ export interface PhonePushDependencies {
 interface PhoneWatch {
   readonly endpoint: string;
   notified: ReadonlySet<string>;
-  unread: ReadonlySet<string>;
+  reported: Set<string>;
   failures: number;
   retryAt: number;
 }
@@ -46,6 +49,22 @@ const retryDelay = (failures: number): number =>
     PHONE_PUSH_RETRY_BASE_MILLISECONDS * 2 ** (failures - 1),
   );
 
+type Notices = ReadonlyMap<string, ProposalToNotify>;
+
+const entryOf = ({ actionId, assignedAt }: ProposalToNotify): string => `${actionId} ${assignedAt}`;
+
+const entriesWhere = (
+  notices: Notices,
+  matches: (listed: ProposalToNotify, entry: string) => boolean,
+): readonly string[] =>
+  [...notices].filter(([entry, listed]) => matches(listed, entry)).map(([entry]) => entry);
+
+const dueNotices = (notices: Notices, watch: PhoneWatch): readonly string[] =>
+  entriesWhere(notices, ({ notice }, entry) => notice.kind === 'due' && !watch.notified.has(entry));
+
+const stillListed = (notices: Notices, entries: ReadonlySet<string>): readonly string[] =>
+  entriesWhere(notices, (_listed, entry) => entries.has(entry));
+
 export const makePhonePush = (dependencies: PhonePushDependencies): PhonePush => {
   const { programs, transport, loadKey, now, logWarning } = dependencies;
   const watches = new Map<MessagingChannelId, PhoneWatch>();
@@ -56,22 +75,9 @@ export const makePhonePush = (dependencies: PhonePushDependencies): PhonePush =>
     logWarning(`a push to a paired phone did not go through (${reason})`);
   };
 
-  const isAnnounced = (waiting: ReadonlySet<string>, watch: PhoneWatch): boolean =>
-    [...waiting].every((entry) => watch.notified.has(entry));
-
   const readNotices = (channelId: MessagingChannelId) =>
     Effect.map(programs.listProposalsToNotify({ channelId }), (read) =>
-      read.kind === 'read'
-        ? {
-            assignedAt: new Map(
-              read.value.waiting.map(({ actionId, assignedAt }) => [
-                `${actionId} ${assignedAt}`,
-                assignedAt,
-              ]),
-            ),
-            unread: read.value.unread,
-          }
-        : null,
+      read.kind === 'read' ? new Map(read.value.map((listed) => [entryOf(listed), listed])) : null,
     );
 
   const pushTo = (input: {
@@ -93,8 +99,9 @@ export const makePhonePush = (dependencies: PhonePushDependencies): PhonePush =>
         return;
       }
       const notices = yield* readNotices(channelId);
-      const waiting = new Set(notices?.assignedAt.keys());
-      if (isAnnounced(waiting, watch)) return;
+      if (notices === null) return;
+      const due = dueNotices(notices, watch);
+      if (due.length === 0) return;
       const outcome = yield* sendProposalWaitingPush({
         transport,
         key: loaded.key,
@@ -104,7 +111,7 @@ export const makePhonePush = (dependencies: PhonePushDependencies): PhonePush =>
       });
       switch (outcome.kind) {
         case 'sent':
-          watch.notified = waiting;
+          watch.notified = new Set([...stillListed(notices, watch.notified), ...due]);
           watch.failures = 0;
           watch.retryAt = 0;
           return;
@@ -148,31 +155,27 @@ export const makePhonePush = (dependencies: PhonePushDependencies): PhonePush =>
           : {
               endpoint: subscription.endpoint,
               notified: new Set(
-                [...notices.assignedAt]
-                  .filter(
-                    ([, assignedAt]) => Date.parse(assignedAt) < Date.parse(subscription.enabledAt),
-                  )
-                  .map(([entry]) => entry),
+                entriesWhere(
+                  notices,
+                  ({ assignedAt }) => Date.parse(assignedAt) < Date.parse(subscription.enabledAt),
+                ),
               ),
-              unread: new Set<string>(),
+              reported: new Set<string>(),
               failures: 0,
               retryAt: 0,
             };
       watches.set(link.channelId, watch);
-      yield* Effect.forEach(
-        notices.unread.filter(({ actionId }) => !watch.unread.has(actionId)),
-        ({ actionId, cause }) =>
-          Effect.logWarning(
-            'a phone gets no notification of a proposal, because what it needs cannot be read',
-            Cause.fail(cause),
-          ).pipe(annotateLog({ actionId })),
-      );
-      watch.unread = new Set(notices.unread.map(({ actionId }) => actionId));
-      const waiting = new Set(notices.assignedAt.keys());
-      if (isAnnounced(waiting, watch)) {
-        watch.notified = waiting;
-        continue;
+      watch.notified = new Set(stillListed(notices, watch.notified));
+      watch.reported = new Set(stillListed(notices, watch.reported));
+      for (const [entry, { actionId, notice }] of notices) {
+        if (notice.kind !== 'unreadable' || watch.reported.has(entry)) continue;
+        yield* Effect.logWarning(
+          'a phone gets no notification of a proposal, because what it needs cannot be read',
+          Cause.fail(notice.cause),
+        ).pipe(annotateLog({ actionId }));
+        watch.reported.add(entry);
       }
+      if (dueNotices(notices, watch).length === 0) continue;
       if (now() < watch.retryAt) continue;
       yield* pushTo({ channelId: link.channelId, watch, subscription, contact });
     }
