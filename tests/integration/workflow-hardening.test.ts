@@ -738,15 +738,20 @@ describe('workflow security and required CI contracts', () => {
     );
   });
 
-  it('splits the fast-lane unit tests of the affected packages and their readers into three shards', () => {
-    const unitTests = job(workflow('ci.yml'), 'pull-request-unit-tests');
+  it('runs every root and package shard on separate runners and waits for failures in both suites', () => {
+    const unitTests = parsedWorkflow('ci.yml').jobs['pull-request-unit-tests'];
+    expect(unitTests?.strategy).toEqual({
+      'fail-fast': false,
+      matrix: { suite: ['packages', 'root'], shard: ['1/6', '2/6', '3/6', '4/6', '5/6', '6/6'] },
+    });
     const steps = jobSteps('pull-request-unit-tests');
+    const rootTests = steps.find((step) => step.run?.includes('--root-tests'));
     const tests = steps.find((step) => step.name === 'Run unit tests');
-
-    expect(unitTests).toMatch(/^      fail-fast: false$/m);
-    expect(unitTests).toMatch(/^        shard: \[1, 2, 3\]$/m);
+    expect(rootTests?.if).toBe("matrix.suite == 'root'");
+    expect(rootTests?.run).toBe('node scripts/ci/select-scope.ts --root-tests ${{ matrix.shard }}');
+    expect(tests?.if).toBe("matrix.suite == 'packages'");
     expect(tests?.run).toBe(
-      'node scripts/ci/select-scope.ts --turbo test --concurrency=2 -- --shard=${{ matrix.shard }}/3 --passWithNoTests',
+      'node scripts/ci/select-scope.ts --turbo test --concurrency=2 -- --shard=${{ matrix.shard }} --passWithNoTests',
     );
     expect(tests?.env).toEqual({
       CI_AFFECTED: '${{ steps.scope.outputs.affected }}',
