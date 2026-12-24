@@ -56,7 +56,7 @@ Setup refuses, before it asks, when `/etc/credstore.encrypted/stendar.unlock-key
 Run human commands, such as `stendar proposals decide` and `stendar messaging telegram connect`, from your own account. Add it to the group once, then log in again. Doctor treats every member of the group as an agent account, so when your account is in `sudo`, `sudo stendar doctor` reports it as `agent_account_privileged`. That warning is about an agent that would run as your account.
 
 ```sh
-sudo usermod -aG stendar-clients <your-account>
+sudo usermod -aG stendar-clients "$(id -un)"
 ```
 
 If you chose a passphrase at each start and the service is locked, run `sudo stendar daemon unlock` first. Then [connect Coinbase](/guides/coinbase/) from your own account and check the install with `sudo stendar doctor`. Check for the `system` profile and an active service. [Troubleshooting](/guides/troubleshooting/#install-profile) explains the rest of the report.
@@ -81,7 +81,7 @@ sudo stendar mcp setup "${client:?}" --for-user "${agent_account:?}"
 
 Setup adds the account to `stendar-clients` and writes the credential into that account's home, readable by the account alone. The daemon binds the credential to the account and refuses it from any other. Setup always refuses root and the `stendar` account. It refuses an account in one of those groups, since an agent running as it can become root and read custody, unless you add `--accept-privileged-account`.
 
-Setup then asks whether a person watches the client and answers its approval cards. Answer for each agent:
+The unlock setting controls whether the daemon can start on its own. Choose separately whether someone watches each client and answers its approval cards.
 
 - **Watched.** An app you watch, such as Claude Code or Claude Desktop on your own computer. It gets the approval card scope, and setup turns card approvals on for its credential, so your answer on the card counts as your approval. When the account had a credential for this client before, setup can keep a stricter setting or leave card approvals off, so check the setting it prints. `--watched` answers without the question.
 - **Unattended.** An agent nobody watches, such as a bot or a scheduled job on the server. It never gets the card scope, so a card answer from it decides nothing. Enter, `--unattended`, and a run with no terminal all choose this.
@@ -92,10 +92,12 @@ For a hosted agent that connects to MCP by URL, follow [Remote agents](/guides/r
 
 ## Approve from a computer you watch, over SSH
 
-An app on your own computer can start Stendar's MCP server on the server over SSH. MCP passes through SSH unchanged, so the approval card appears on your screen. Run setup with `--ssh`, naming the agent's account and the server:
+An app on your computer can start the MCP server over SSH. A supported app can then show approval cards. Anyone who can use the same SSH key can also answer them. For a client you watch, enter the agent account and server name below.
 
 ```sh
-sudo stendar mcp setup claude-code --for-user <agent-user> --watched --ssh <agent-user>@<host>
+agent_account=
+host=
+sudo stendar mcp setup claude-code --for-user "${agent_account:?}" --watched --ssh "${agent_account:?}@${host:?}"
 ```
 
 It prints the client entries for your computer, which run `ssh -T <agent-user>@<host> /usr/local/bin/stendar-mcp-stdio --credential <name>`, and one line for `authorized_keys`:
@@ -116,14 +118,7 @@ If you run the app on the server itself, in an SSH session as the agent's accoun
 
 ## Approve for unattended agents with Telegram
 
-An unattended agent gets no approval card. When a proposal needs your decision, decide it in the CLI or in another place to decide, such as Telegram. Connect Telegram from your own account, and turn approvals on with a cap:
-
-```sh
-stendar messaging telegram connect
-stendar messaging telegram decisions --mode approve-and-reject --cap <usd>
-```
-
-[Telegram decisions](/guides/telegram-decisions/) explains each step and the weakness of a tap. Telegram adds protection only while it is not signed in on the server, so keep it on your phone. To decide a proposal that is waiting for you, run `stendar proposals decide <action-id>` in an interactive SSH session.
+For an unattended client, use `stendar proposals decide` in an interactive SSH session or [connect a Telegram bot](/guides/telegram-decisions/). Keep Telegram signed out on the server. Before enabling buttons, review [what a tap authorizes](/guides/telegram-decisions/#the-weakness) and [choose a per-action cap](/guides/telegram-decisions/#choose-a-mode).
 
 Setup and `stendar doctor` warn when you have no place to decide away from the terminal. You can still decide from the server's terminal over SSH. A proposal that still needs your decision waits until it expires. [Off-host approvals](/guides/troubleshooting/#off-host-approvals) lists what counts as a place to decide away from the terminal.
 
@@ -135,7 +130,7 @@ Setup and `stendar doctor` warn when you have no place to decide away from the t
 - **Telegram unreachable.** Proposals keep waiting, and a plan whose expiry passes fails closed. `stendar messaging status` and doctor show the time since the last successful poll. [Sleep and restart](/guides/telegram-decisions/#sleep-and-restart) says when earlier buttons stop working.
 - **The SSH connection drops before you answer a card.** The card decides nothing, and the proposal keeps waiting for you to decide in another place.
 
-Stopping never waits for an approval. Obtain the authority to stop once, right after setup, with `stendar emergency authority --capability stop --scope global`, so that `stendar emergency stop --scope global` works from the CLI over SSH when you need it. [Emergency stop and resume](/guides/financial-controls/#emergency-stop-and-resume) lists the commands. `stendar credential revoke <credential-id>` cuts off one agent.
+Before trading, [check your authority to stop and resume](/guides/financial-controls/#emergency-stop-and-resume) from a terminal over SSH. An emergency stop cannot recall orders already sent to Coinbase. To cut off one credential, use `stendar credential revoke <credential-id>`.
 
 ## Move to a new build
 

@@ -11,9 +11,9 @@ A newly paired phone can show proposals and send an emergency stop. To approve a
 
 Before you start, [set up Stendar](/getting-started/#4-run-setup) and make sure the daemon is running. Use current Safari on an iPhone or iPad, or current Chrome on Android. The phone page needs a secure browser context, WebCrypto X25519, IndexedDB, and a built-in authenticator for its passkey.
 
-Every `stendar relay` command needs your login passphrase. Enter it at the prompt, or, with `--automation`, pass it on an inherited file descriptor with `--secret-fd <fd>`, as [Automation](/guides/cli/#automation) describes.
+For commands that need your login passphrase, enter it at the prompt. See [Automation](/guides/cli/#automation) for scripts and [agent access](/guides/agent-computer/#let-the-agent-read-status) for read-only checks.
 
-Choose and enable a relay, check the page it serves, and pair the phone. Then register the passkey and choose what the phone may decide. Notifications are optional.
+After you enable a relay, [check its page](#check-the-page-the-relay-serves) before pairing. Repeat this check after updating Stendar or changing relays.
 
 This guide writes each result in its JSON form. At a terminal, the result shows one field per line, as [How results print](/guides/cli/#how-results-print) describes.
 
@@ -27,7 +27,7 @@ The relay host also serves the phone page. The pairing link carries a one-time s
 
 Choose `stendar relay enable --hosted` to use the Stendar-operated relay at `wss://relay.stendar.com/relay`. Stendar Corp. runs the relay and serves the phone page from it. [Check the page from your computer](#check-the-page-the-relay-serves) before pairing.
 
-A relay you run yourself takes that trust back to you. The `stendar-relay` program and its container image are in the source repository, and the image holds the phone page built from the same commit. Two builds of one commit write the same page bytes, so a relay built from your release's commit serves the page that release expects. The [relay README](https://github.com/StendarCorp/Stendar/blob/main/apps/relay/README.md) says how to build and run it behind a reverse proxy that serves `wss:`, and the [phone page README](https://github.com/StendarCorp/Stendar/blob/main/apps/phone-page/README.md) says how to build and check the page. Then turn the relay on with its address, as below.
+If you run your own relay, build it from the same source as your installation. Follow the [relay setup instructions](https://github.com/StendarCorp/Stendar/blob/main/apps/relay/README.md) and [phone page build instructions](https://github.com/StendarCorp/Stendar/blob/main/apps/phone-page/README.md). Check the page before pairing, just as you would with the hosted relay.
 
 Either way, the relay forwards only end-to-end encrypted frames and sees the connection metadata that [What the relay sees](#what-the-relay-sees) describes.
 
@@ -41,22 +41,13 @@ stendar relay enable --url wss://relay.example.com/relay
 
 If the relay needs a shared secret, add `--shared-secret` to enter it at a prompt, or `--shared-secret-fd <fd>` to read it from an inherited file descriptor. A `ws:` address works only on this computer, at `127.0.0.1`, `[::1]` or `localhost`, for a test relay. The address must be at most 1,024 characters and carry no user name, password, query or fragment. Stendar refuses an address that looks like a credential, key or recovery code, and an address whose page address would look like one, with `relay_url_invalid`.
 
-For the Stendar-operated relay at `wss://relay.stendar.com/relay`, pass `--hosted`:
+Using the Stendar-operated relay accepts the [Terms of Service](https://stendar.com/legal/terms-of-service/). Read them and the [Privacy Policy](https://stendar.com/legal/privacy-policy/#6-the-optional-relay) before you enable it. The command proceeds without a separate confirmation.
 
 ```bash
 stendar relay enable --hosted
 ```
 
-Add `--admission-token` or `--admission-token-fd <fd>` when you have an admission token. Before it turns the relay on, the command prints this notice to stderr:
-
-```text
-Stendar Corp. operates the Stendar-operated Relay.
-It sees connection metadata, such as IP addresses and connection times, but it cannot decrypt the traffic it forwards between this computer and your phone.
-Using the Stendar-operated Relay accepts the Terms: https://stendar.com/legal/terms
-Privacy: https://stendar.com/legal/privacy
-```
-
-The notice informs you and asks nothing. The [Terms](https://stendar.com/legal/terms) and the [privacy notice](https://stendar.com/legal/privacy) describe the service.
+If you have an admission token, add `--admission-token` or `--admission-token-fd <fd>`. The terminal displays the operator's notice and links to the terms and privacy information.
 
 The command prints `{"kind":"enabled","relay":{"kind":"user-operated","url":"wss://relay.example.com/relay"}}`, with `stendar-operated` for `--hosted`, and exits `0`. Stendar holds the shared secret or admission token in its protected secret custody and never prints it. Running `stendar relay enable` again replaces the address and the secret, and closes every relay connection before it opens new ones. The command exits `2` with `custody_unavailable` when custody cannot hold the secret or the daemon's relay key.
 
@@ -83,20 +74,26 @@ An agent credential that holds `messaging:read` can run `stendar relay status`, 
 stendar relay check-page
 ```
 
-The command reads the six phone page files from the relay's page address: `index.html`, `page.js`, `service-worker.js`, `page.css`, `manifest.webmanifest` and `licenses.txt`. It hashes them the way the release records the page, as the SHA-256 of the `sha256sum` listing of the files sorted by name, and compares that with the phone page SHA-256 that `stendar --version` prints. It follows no redirect, gives each file 15 seconds, and stops reading a file at 4 MiB. It prints `{"kind":"page-check","check":{...}}` and one sentence on stderr. The check `kind` is one of:
+The phone page displays proposals and sends your decisions. Your installed build records the page it expects. This command downloads the files from the relay and compares their combined SHA-256 with the value in `stendar --version`. Check the result even if the command exits successfully.
 
-| `kind`             | Meaning                                                                                                                                                   | Exit |
-| ------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------- | ---- |
-| `match`            | The relay serves the page this release expects.                                                                                                           | `0`  |
-| `changed`          | The page differs, with the `expected` and `served` hashes. Do not approve from the phone until the relay serves the expected page, or run your own relay. | `2`  |
-| `no-expected-hash` | This build records no page hash, as a build from source does. Compare `served` with the phone page SHA-256 on the release page.                           | `0`  |
-| `unreachable`      | A page file could not be read, with the `file` and the `reason`, so nothing was compared.                                                                 | `4`  |
+| `kind`             | Meaning                                                                                                                           | Exit |
+| ------------------ | --------------------------------------------------------------------------------------------------------------------------------- | ---- |
+| `match`            | The relay served the files your installation expects.                                                                             | `0`  |
+| `changed`          | The `expected` and `served` hashes differ. Use the terminal.                                                                      | `2`  |
+| `no-expected-hash` | This installation has no reference hash. Compare `served` with the SHA-256 for the phone page from the exact build you installed. | `0`  |
+| `unreachable`      | A page file could not be read, with the `file` and the `reason`, so nothing was compared.                                         | `4`  |
 
 While the relay is off, the command reads nothing, prints `{"kind":"command-failed","code":"RELAY_DISABLED"}`, and exits `2`. `stendar doctor` runs the same check while the relay is on and reports it in its phone page part.
 
-A match says the relay served the expected files to this computer when you ran the check. It cannot prove that the relay serves the same files to your phone, because the relay host chooses what it answers to each request. Run your own relay when that is not enough.
+:::caution
+If the page differs or you cannot verify it, stop before pairing. For an existing pair, use [`stendar proposals decide`](/guides/financial-controls/#decide-proposals) at the terminal instead of approving on the phone. Wait for a match or [run your own relay](#choose-the-hosted-relay-or-your-own).
+:::
+
+A match covers the files your computer received at the time of the check. The relay host can choose which files it sends to your phone.
 
 ## Pair a phone
+
+First [verify the phone page](#check-the-page-the-relay-serves). Pair only when you trust the host to serve that page.
 
 On an iPhone or iPad, open the new pairing link in Safari and add the page to the Home Screen before entering the pairing code. Open the Home Screen app to finish pairing. Safari and the Home Screen app keep separate storage. If the Home Screen app opens an expired or already used link, start a new pairing and paste the new link into **Pairing link**.
 
@@ -145,17 +142,11 @@ The start exits `2` with `relay_disabled` while the relay is off, `too_many_phon
 
 ## Register a passkey on the phone
 
-The page's Register a passkey button registers one passkey with your daemon:
+As soon as you pair, select **Register a passkey** on the phone. Complete the device's identity check, then run `stendar relay devices list` on your computer. Confirm the registration time. If you see a registration you did not make, [revoke the phone](#if-you-lose-the-phone).
 
-1. The page asks the daemon for a registration challenge. The daemon mints 32 random bytes for that phone and keeps them for 2 minutes. They work once.
-2. The phone makes a platform passkey and checks that it is you with Face ID, Touch ID, a fingerprint or its screen lock.
-3. The page sends the credential ID, the client data and the attestation object. The daemon verifies them the way [Verifying an Authentication Assertion](https://www.w3.org/TR/webauthn-3/) and its registration counterpart describe. It checks the type, the challenge and the cross-origin field in the client data, the origin in the client data against the page origin of the relay this daemon connects to, the relying-party hash and the user-present and user-verified flags in the authenticator data, that the credential ID the page sent is the one the authenticator attested, and that the credential public key is an ES256 key on P-256 that this runtime can import. It requires the attestation format `none`, because it checks no attestation statement: it reads the public key the authenticator attested and nothing about the authenticator itself. It stores the credential ID, that public key and the signature counter, and writes an audit record.
+Stendar trusts the first passkey registered for that phone. It checks the page's origin and the registration response, but cannot establish that the phone's hardware holds the key. A malicious page served by the relay host could register its own key first and approve proposals up to the limit you set.
 
-The origin comes from the signed client data, not from anything the page says about itself, so a page served from another origin cannot register a passkey for your phone. The page served from the relay's own origin can: the daemon reads the key the registration carries and cannot tell a key the phone's hardware holds from one the page made up, and the user-verified flag is the page's claim, not something the daemon can check. So a relay host that serves a hostile page can register its own passkey on a phone that has none, and then approve up to the cap with nobody there. Register the passkey yourself as soon as you pair.
-
-The daemon answers `passkey-registered`, or refuses with `assertion-rejected` and the check that failed, one of `malformed`, `type_mismatch`, `origin_mismatch`, `challenge_mismatch`, `rp_id_mismatch`, `user_not_present`, `user_not_verified`, `algorithm_unsupported`, `credential_mismatch`, `signature_invalid` or `counter_not_increasing`. It refuses an unknown, expired or already used challenge with `challenge-rejected`, a second passkey with `passkey-already-registered`, a revoked phone with `not-found`, and everything with `unavailable` while the relay is off.
-
-A phone registers one passkey. The daemon refuses a second one, so to change the passkey, revoke the phone and pair it again. `stendar relay devices list` says whether a phone registered one and when, so a registration you did not make is visible there. A phone with no passkey still rejects and stops; only an approval needs the passkey.
+If the challenge expires, start registration again. If a passkey is already registered, you must revoke the phone and pair it again to change the key. Approval requires a passkey. Rejection and emergency stop do not.
 
 ## Get notifications on the phone
 
@@ -169,7 +160,7 @@ The page's Stop notifications button tells the daemon to delete the subscription
 
 ## Set what a phone may decide
 
-```bash
+```text
 stendar relay devices decisions <channelId> --mode <notify|reject|approve-and-reject> [--cap <usd|no-limit>] [--accept-weakness] [--confirm-no-per-action-limit]
 ```
 
@@ -185,9 +176,7 @@ When you turn a decision on or raise the cap, the command asks you to confirm th
 
 The command prints `{"kind":"changed","channelId","version"}`, or exits `2` with `declined` when you turn the statement down, `WEAKNESS_CONFIRMATION_REQUIRED` when no terminal can show the statement and you passed no `--accept-weakness`, and `NO_ACTIVE_PHONE` when that channel ID is not an active phone of this Stendar. `stendar relay devices list` shows each phone's settings.
 
-This is the statement, with the last sentence only for `approve-and-reject`:
-
-> Phone decisions are weaker than the CLI. You decide in a browser on the phone, on a page the relay host serves. The relay forwards only encrypted frames and cannot read them, but a relay host that serves a hostile page can read what Stendar sends the phone and show you terms that are not the ones Stendar sent. An approval needs a signature from the one passkey this phone registered, and the page says a person unlocked it. Stendar cannot check that claim, and it cannot tell a passkey the phone holds from one a page made up: the first passkey to register is the one it trusts, so a relay host that serves a hostile page can register its own and approve up to the cap with nobody there. Register the passkey yourself as soon as you pair, and check when it was registered with stendar relay devices list. A rejection and a stop need no passkey, so anyone holding the unlocked phone, and a hostile page, can reject a proposal or stop everything. Approvals from this phone are limited to {cap} USD worst-case notional per action.
+Read the warning in your terminal before you confirm. A changed page can show different terms or misuse a [passkey registration](#register-a-passkey-on-the-phone). Someone with your unlocked phone can stop trading and, if you allow rejections, reject proposals without a passkey.
 
 [What the relay sees](#what-the-relay-sees) describes the relay host's position in full. Your agent cannot see or change these settings.
 
@@ -211,31 +200,34 @@ A decision from the phone records the method `paired-device` in the audit log, w
 
 ## Stop everything from the phone
 
-The page's Emergency stop asks once, then stops everything. It needs nothing but the phone's own key: no passkey, no decision setting above notify, and no emergency authority. Stendar cancels every action that has not started, starts nothing new, and never waits for an approval. The page says how many actions it cancelled.
+Choose **Emergency stop** and confirm to stop trading globally. Even in notify mode, the paired phone can stop trading with its own key. It needs no passkey or separate stop grant. The page reports how many actions Stendar cancelled. An order with a recorded attempt can still settle.
 
-The stop covers everything, as `stendar emergency stop --scope global` does. Resume it at the terminal with `stendar emergency resume --scope global`, which needs the resume authority you obtain once with `stendar emergency authority --capability resume --scope global`. [Emergency stop and resume](/guides/financial-controls/#emergency-stop-and-resume) describes both. When Stendar's answer to a stop does not arrive, the page says so, and Try again sends that same stop until an answer comes. Stendar answers a stop it already took without stopping again or cancelling more, and the page then says that Stendar had already taken the stop rather than a count. The audit log names what the stop cancelled. A stop after a resume stops again and cancels whatever waits by then. A revoked phone cannot stop, and no phone can while the relay is off.
+If the answer is lost, **Try again** repeats the same stop. Check the audit log for cancellations. If someone resumed trading in the meantime, another stop takes effect again. A revoked phone cannot stop trading, and no phone can while the relay is off.
+
+Only a person with global resume authority can [resume from the terminal](/guides/financial-controls/#emergency-stop-and-resume).
 
 ## Rename and revoke a paired phone
 
 ```bash
 stendar relay devices list
-stendar relay devices rename <channelId> "Work phone"
-stendar relay devices revoke <channelId>
 ```
 
 `stendar relay devices list` prints `{"kind":"devices","devices":[...]}` with each paired phone, its state, its name, its decision settings, and whether it registered a passkey. Rename and revoke print `{"kind":"changed","channelId","version"}`, or exit `2` with `not_active` for a revoked phone and `unknown` for a channel that is not one of your phones.
+
+To rename a phone, use `stendar relay devices rename <channelId> "Work phone"` with the ID from the list. To [revoke the phone](#if-you-lose-the-phone), check the ID first.
 
 Revoking takes effect at once. The daemon closes the phone's relay connection and deletes its relay token from custody. Stendar keeps the phone's record, marked revoked. A revoked phone reads nothing, registers no passkey, decides nothing and cannot stop.
 
 ## If you lose the phone
 
-Revoke it from your computer:
+Run `stendar relay devices list` on your computer. Enter the lost phone's channel ID after `channel=` to revoke it.
 
 ```bash
-stendar relay devices revoke <channelId>
+channel=
+stendar relay devices revoke "${channel:?}"
 ```
 
-`stendar relay devices list` gives the channel ID. Until you revoke it, whoever holds the phone needs its screen lock to open it. An approval also needs the passkey, which asks for Face ID, Touch ID, a fingerprint or the screen lock, and only up to the phone's cap. A rejection and an emergency stop need only the open page, so someone holding the unlocked phone can reject proposals or stop everything. The phone cannot unlock the daemon or change what it may decide.
+Until you revoke it, whoever holds the phone needs its screen lock to open it. An approval also needs the passkey, which asks for Face ID, Touch ID, a fingerprint or the screen lock, and only up to the phone's cap. A rejection and an emergency stop need only the open page, so someone holding the unlocked phone can reject proposals or stop everything. The phone cannot unlock the daemon or change what it may decide.
 
 ## If the phone's browser storage is cleared
 

@@ -1,19 +1,25 @@
 ---
 title: Connect an AI client
-description: Connect Claude Code, Codex CLI, Cursor, Claude Desktop, or the ChatGPT desktop app to Stendar, and look up the nine MCP tools your agent uses and the one tool the approval card uses.
+description: Connect a local AI client, see which tools the agent can call, and check whether its app can return an approval card answer.
 sidebar:
   order: 2
 ---
 
-Connect your AI client to Stendar so your agent can plan and propose trades. The client talks to Stendar through the Model Context Protocol, or MCP. Your agent connects with its own Stendar credential, and your Coinbase key stays with your local daemon. The daemon applies your policy, handles approvals, sends authorized orders, and keeps the audit log.
+Your AI client uses the Model Context Protocol (MCP) to plan and propose trades. The client's Stendar credential gives it permission to call specific tools. The daemon keeps your Coinbase key, checks your trading and approval rules, submits eligible orders, and records what happened.
 
 Before you start, [install Stendar and run setup](/getting-started/) so that the daemon runs. Have your login passphrase ready. You do not need a Coinbase account to connect a client.
 
 ## Choose an AI client
 
-The beta supports five AI clients: Claude Code, Codex CLI, Cursor, Claude Desktop, and the ChatGPT desktop app. Each one starts `stendar-mcp-stdio --credential <name>` with absolute paths. To connect one, run `stendar mcp setup <client>` at a terminal, with the client's setup name from the table below. The command asks for your login passphrase, issues the credential, and adds the `stendar` entry to the client.
+Each client in the table starts `stendar-mcp-stdio --credential <name>` with absolute paths. [Check whether your app can show approval cards](#approve-on-a-card) separately. You can always review waiting proposals at your terminal.
 
-Use `codex` for both Codex CLI and the ChatGPT desktop app, which reads Codex's configuration, so one entry serves both.
+:::caution
+For a new watched client, setup turns on card approvals by default. A credential holder can answer a card without showing it to you. Stendar records that answer as yours. Use `--unattended` to leave card permission out. [Review card settings](/guides/financial-controls/#turn-card-approvals-on-or-off-for-one-agent) before trading.
+:::
+
+Run `stendar mcp setup <client>` at a terminal with the setup name from the table. Enter your login passphrase yourself. The command issues the credential and either adds the `stendar` entry to the client or prints it for you to add.
+
+Use `codex` for Codex CLI and the ChatGPT desktop app. When both read the same entry, they share a credential. Stendar applies the same scopes and card settings to both and records their calls under the same agent identity.
 
 | Client              | Setup name       | On Linux, setup                                                   | Windows file                                                       |
 | ------------------- | ---------------- | ----------------------------------------------------------------- | ------------------------------------------------------------------ |
@@ -167,9 +173,12 @@ Your agent can follow these steps once your client is connected. They check the 
 
 To check an existing action, call `stendar_query` with `kind` set to `action.read` and pass the action ID as `arguments.actionId`. If a decision is pending or a proposal response was lost, see [where a decision waits](#find-where-a-decision-waits) and [lost-answer recovery](#lost-answers).
 
-## Use the nine tools
+<span id="use-the-eight-tools"></span>
+<span id="use-the-nine-tools"></span>
 
-The server registers ten tools. Every agent gets the nine in this table, and the list does not change with authority, scopes, or daemon state. The tenth, `stendar_approval_card_answer`, is the tool that Stendar's approval card app calls when you press Approve or Reject, as [Approve on a card](#approve-on-a-card) describes.
+## Agent tools
+
+The server lists the same tools for every agent. Call `stendar_capabilities` to check which ones the credential can use now. The app-only tool `stendar_approval_card_answer` carries answers from [approval cards](#approve-on-a-card).
 
 | Tool                                | What it does                                                                                                                                                                                                                              |
 | ----------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -179,15 +188,15 @@ The server registers ten tools. Every agent gets the nine in this table, and the
 | `stendar_plan_propose`              | Calls `action.propose` with a stored plan and the agent's `idempotencyKey`. The action may run at once when policy allows it or a standing authorization covers it. The default policy is `approval_required`. One plan makes one action. |
 | `stendar_control_request_create`    | Calls `authority.control-change.create` with the agent's proposal, such as a standing authorization or a policy change. The request grants nothing until a human accepts it.                                                              |
 | `stendar_connection_request_create` | Calls `connections.enrollment-request.create` to ask a human to connect an account, such as Coinbase, for a connector and rail. The request holds no secret and grants nothing.                                                           |
-| `stendar_action_cancel`             | Calls `action.cancel` to request cancellation of any visible action that has not ended, including one that waits for approval.                                                                                                            |
+| `stendar_action_cancel`             | Calls `action.cancel` to request cancellation of the agent's own action, including one that waits for approval.                                                                                                                           |
 | `stendar_emergency_stop`            | Calls `authority.emergency.stop` at a scope the agent may stop, such as its own self scope. Only a human lifts the stop.                                                                                                                  |
 | `stendar_owner_association_accept`  | Calls `identity.owner.association.offer.accept` to accept the owner's pending offer of an unrestricted association for the agent's own credential, quoting the digest of the exact terms. It grants nothing the owner did not offer.      |
 
-`stendar_capabilities` and `stendar_query` create no state. The other tools each call one operation.
+`stendar_capabilities` and `stendar_query` read information. An [owner association](/guides/cli/#let-an-agent-credential-read-the-owners-view) can let the credential read workspace-wide actions and audit records. The daemon logs use of that access. The agent still proposes and cancels as itself.
 
 Before accepting an offer, the agent reads it with `stendar_query` of `identity.owner.association.offer.inspect`, which returns the offer's terms and `termsDigest`, or `none`. `stendar_owner_association_accept` takes no `idempotencyKey`: repeating an acceptance that took effect returns the same association while that association is active, so a lost answer comes back as `response_lost` with `retryable: true` and the agent repeats the call unchanged. A refusal carries `retryable` too. Only `clock-uncertain` is retryable, and the offer still waits for the same call. After `terms-digest-mismatch` the offer still waits, and the agent reads it again before it accepts. Every other refusal ends the agent's chance to accept that offer, and the owner offers again. See [Offer an agent credential an unrestricted association](/guides/cli/#offer-an-agent-credential-an-unrestricted-association).
 
-Every durable tool takes an `idempotencyKey`, and the same key returns the same record. Give each new change a new key. A key starts with a letter or digit and holds only letters, digits, `.`, `_`, `:`, `@`, or `-`, because the check after a lost answer names the call by it. It has at most 128 characters for a proposal, a cancellation, or a connection request, and at most 256 for a control request or a stop. After a lost answer, check the call with `stendar_query`, or repeat it with the same arguments and the same key, as [lost answers](#lost-answers) describes. A repeat after a Stendar upgrade changed that operation's contract is refused as a reused `idempotencyKey` and records nothing new.
+For a proposal, cancellation, connection request, control request, or stop, give each new change a new `idempotencyKey`. A key starts with a letter or digit and holds only letters, digits, `.`, `_`, `:`, `@`, or `-`, because the check after a lost answer names the call by it. It has at most 128 characters for a proposal, a cancellation, or a connection request, and at most 256 for a control request or a stop. After a lost answer, check the call with `stendar_query`, or repeat it with the same arguments and the same key, as [lost answers](#lost-answers) describes. A repeat after a Stendar upgrade changed that operation's contract is refused as a reused `idempotencyKey` and records nothing new.
 
 A stored plan also makes at most one action. Proposing a plan that already has an action under a new key returns that action with `replayed: true`, even after the plan expired, and records nothing new apart from the key. Policy is not evaluated again, so a denied action stays denied. To trade again, store a new plan.
 
@@ -249,7 +258,7 @@ On a same-user install, every agent runs as your OS account. An agent that can r
 
 The agent never asks for, receives, or relays the key. You run `stendar connections fulfill <requestId>` and type the key at its protected prompt. The [connections guide](/guides/connections/) describes requests and fulfillment. The agent reads its request with `stendar_query` of `connections.enrollment-request.read` and lists its requests with `connections.enrollment-request.list`. Another principal's request reads as `unknown`.
 
-A durable state such as `denied`, `cancelled`, `failed`, or `reconciliation_required` is a successful tool result, because local-runtime accepted and recorded the call. A repeat of the same call with the same `idempotencyKey` returns the recorded result, which is also successful, unless a Stendar upgrade changed that operation's contract in between.
+A durable state such as `denied`, `cancelled`, `failed`, or `reconciliation_required` is a successful tool result, because local-runtime accepted and recorded the call. A repeat of the same proposal with the same `idempotencyKey` returns the recorded result, which is also successful, unless a Stendar upgrade changed that operation's contract in between.
 
 Stendar never sends an order again on its own. An action that ends `failed` or `cancelled` before a fill moved no money: nothing was charged and its reserved capacity is free again, so a new plan for the same trade, once proposed, is a new order that counts once against your limits. Proposing the old plan again only returns the ended action. An action in `reconciliation_required` may have executed. Its exposure stays reserved until Stendar learns the outcome, and a new plan for the same trade, once proposed, is a second order that may execute too. Limits count both, so the two together stay within them, apart from any uncertainty allowance you set.
 
@@ -259,7 +268,9 @@ When local-runtime answers but records nothing for the call, the result is `isEr
 
 If the connection fails after the server sent a durable call, or local-runtime answers `REQUEST_TIMEOUT` because it did not finish the call in time, or answers `MALFORMED_RESPONSE`, `DISCLOSURE_FAILED`, `OUTPUT_INVALID`, or `OUTPUT_TOO_LARGE` after its handler ran, the call may have taken effect. The result is `isError: true` with outcome `lost`, code `response_lost`, `retryable: true`, the `requestId` the server sent, and the call's `idempotencyKey`. Its next step has kind `check` and names the `stendar_query` arguments that check the call. The server never retries a durable call by itself.
 
-The agent may repeat the call with the same arguments and the same `idempotencyKey`. Local-runtime looks up the key in the same write that records the call, so the repeat makes no second change, even while the first call still runs. When the first call took effect, the repeat returns that call's record. That holds only for the same `idempotencyKey`. A repeat under a new key starts a new call. For `stendar_control_request_create` and `stendar_connection_request_create`, that new call can record a second request, and for `stendar_emergency_stop` it can record a second stop. `stendar_emergency_stop` is the exception to the same-key rule. A repeat with the same key returns the first stop, but after you lift that stop, a repeat with that key stops the scope again.
+A repeated `stendar_emergency_stop` can stop the scope again after a human resumes it, even with the original key. Check `authority.emergency.list` with `stendar_query` before retrying.
+
+For a proposal, cancellation, or request, retry with the original arguments and `idempotencyKey`. The daemon checks the key in the same write that records the call. A retry returns the first record if the change took effect, even while the first call still runs. A new key can create a second control or connection request.
 
 For `stendar_plan_propose`, `stendar_control_request_create`, `stendar_connection_request_create`, and `stendar_action_cancel`, the check is `stendar_query` with the call's operation ID as `kind` and `recover: {"idempotencyKey": ...}`. It asks local-runtime for the record that key made and invokes nothing. The check returns one of two answers:
 
@@ -299,7 +310,7 @@ On every tool call the server reads `<config directory>/agent-credentials/<name>
 
 A replaced file takes effect on the next call, so you rotate the credential by replacing the file. The server reads no secret from an environment variable, an argument, or stdin. No tool result or diagnostic contains the secret, the file contents, or the credential name.
 
-`stendar mcp setup <client>` writes this file for you. `<client>` is `claude-code`, `codex`, `claude-desktop`, or `cursor`, and the `codex` entry also serves the ChatGPT desktop app. The command needs your login passphrase. It issues an agent credential named after the client, or after `--name`, with the scopes that the nine tools use and a 90-day lifetime. `--scope` narrows the scopes and `--expires-in` shortens the lifetime. `--scope` also accepts `messaging:read`, which lets the agent run the read-only relay and messaging status commands with `--credential <name>`, as [Let the agent read status](/guides/agent-computer/#let-the-agent-read-status) describes. Setup grants `messaging:read` without `--scope` only on [the agent's own computer profile](/getting-started/installation/#the-agents-own-computer).
+`stendar mcp setup <client>` writes this file for you. The command needs your login passphrase. It issues a credential named after the [client](#choose-an-ai-client), or after `--name`, with a 90-day lifetime. `--scope` narrows the scopes and `--expires-in` shortens the lifetime. `--scope` also accepts `messaging:read`, which lets the agent run the read-only relay and messaging status commands with `--credential <name>`, as [Let the agent read status](/guides/agent-computer/#let-the-agent-read-status) describes. Setup grants `messaging:read` without `--scope` only on [the agent's own computer profile](/getting-started/installation/#the-agents-own-computer).
 
 It writes the file through a temporary file and a rename, then revokes every unrevoked credential that the daemon lists with the same name for the same OS account, expired ones included, so running it again rotates the credential. The daemon's list decides which credentials setup replaces. The file is only a hint, so a deleted or rewritten file leaves no old credential behind. Setup asks the daemon for the credentials under that name and account, so the credentials of your other agents never crowd that answer out. The daemon answers with the unrevoked ones alone and says whether a revoked one is left under that name, so the credentials that earlier runs revoked never crowd it out, however many times you run setup for one name. Setup revokes the credential the old file names only when the daemon lists it under that name and account. When the daemon lists it for another name or account, does not list it, or does not answer about it, setup neither revokes it nor carries its card setting over, exits `3`, and names it to check with `stendar credential list`.
 
@@ -329,7 +340,7 @@ Setup there asks whether a person watches the client and answers Stendar's appro
 - On [the agent's own computer profile](/getting-started/installation/#the-agents-own-computer), setup sets up every client as unattended, and refuses `--watched` and `--scope actions:approve-on-card`.
 - On any other install, setup treats the client as watched, and `--unattended` still leaves out the card scope.
 
-A watched client gets the default scopes, including `actions:approve-on-card`. Setup then prints a warning that says what a card from the client could approve, turns card approvals on for its credential with no agent cap and no end time, and prints that setting. A card answer from the client then counts as your approval. The result gives the setting as `cardApprovals`. [Turn card approvals on or off for one agent](/guides/financial-controls/#turn-card-approvals-on-or-off-for-one-agent) shows how to add a cap or an end time, or turn them off. An unattended client cannot approve a trade by card. If a proposal needs your decision, review it with `stendar proposals` or decide it in another place you configured, such as Telegram. Setup refuses `--unattended` with `--scope actions:approve-on-card`. The result gives the answer as `attendance`, `watched` or `unattended`.
+A new watched client gets `actions:approve-on-card` by default. Setup prints a warning and enables card approvals without an agent cap or a separate end time. On replacement, [existing settings can carry over](/guides/financial-controls/#turn-card-approvals-on-or-off-for-one-agent). A card answer from the client then counts as your approval. The result gives the setting as `cardApprovals`. [Turn card approvals on or off for one agent](/guides/financial-controls/#turn-card-approvals-on-or-off-for-one-agent) shows how to add a cap or an end time, or turn them off. An unattended credential lacks card permission. If a proposal needs your decision, review it with `stendar proposals` or decide it in another place you configured, such as Telegram. Setup refuses `--unattended` with `--scope actions:approve-on-card`. The result gives the answer as `attendance`, `watched` or `unattended`.
 
 Setup uses the watched default only when the daemon lists no credential with that name for that OS account, revoked ones included. When it replaces credentials, it reads the card setting of each one from the daemon before it revokes them, so the credential file does not decide the setting. An expired credential that was never revoked counts too, so renewing an expired credential keeps its setting. The new credential gets the strictest setting among them:
 
@@ -393,14 +404,12 @@ An agent that runs on a hosted platform connects to `stendar-mcp-http`, which `s
 
 By default, a Streamable HTTP tool call can have up to 16,384 object members and array items combined across its arguments, including nested values. A call over the limit returns a tool error before Stendar runs the tool. A higher limit lets one request use more memory and can make the server stop responding. To change the limit, add `--max-tool-input-elements <count>` to `stendar-mcp-http`. Use a positive decimal integer up to `9007199254740991`. Above the default, the server warns on stderr at startup.
 
-Give each remote agent its own name:
+Give each remote agent its own name. These commands have different effects.
 
-```bash
-stendar mcp remote add grok-bot
-stendar mcp remote list
-stendar mcp remote rotate grok-bot
-stendar mcp remote revoke grok-bot
-```
+- `stendar mcp remote add <name>` sets up a credential and token.
+- `stendar mcp remote list` lists remote agents.
+- `stendar mcp remote rotate <name>` replaces the token.
+- `stendar mcp remote revoke <name>` removes the token and revokes the credential.
 
 `stendar mcp remote add <name>` issues an agent credential the same way as `stendar mcp setup`, so the audit names that agent. It writes the credential to `agent-credentials/<name>.credential`. It also writes a remote token's SHA-256 digest, creation time and expiry to `agent-credentials/<name>.remote-token`. Both files are owner-only.
 

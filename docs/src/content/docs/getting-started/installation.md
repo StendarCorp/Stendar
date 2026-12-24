@@ -14,7 +14,7 @@ The beta supports linux-x64 with glibc:
 - Ubuntu 24.04 LTS and Debian 13, natively.
 - Ubuntu 24.04 in WSL 2 on Windows 11.
 
-Other glibc distributions may work, with no support promise. WSL 1, linux-arm64, and native Windows are not supported. macOS support is coming soon.
+Other glibc distributions may work, with no support promise. The beta does not support WSL 1, linux-arm64, native Windows, or macOS.
 
 ## What the attestation proves
 
@@ -60,11 +60,6 @@ The release sends nothing to Stendar Corp. unless you turn on the Stendar-operat
 ## A headless Linux server
 
 On a headless Linux server where you have root, such as a VPS, install Stendar as a system service instead. The daemon then runs under systemd as its own `stendar` account, so an agent that runs as another account cannot read Stendar's files. [Run Stendar on a headless Linux server](/guides/headless-server/) walks through the setup, the places to decide away from the server, and what the hosting company can read. This section lists what the install writes and how the service behaves. The system service profile needs linux-x64 with glibc and systemd 251 or later, as on Ubuntu 24.04 and Debian 13. It refuses WSL.
-
-```sh
-sudo ./stendar-<version>/bin/stendar install --system
-sudo stendar setup --system
-```
 
 `stendar install --system` creates the `stendar` system account and the `stendar-clients` group, and writes these paths. It enables nothing until setup.
 
@@ -188,28 +183,31 @@ The setting has a cost. Every WSL distribution, not only the one that runs Stend
 
 ## Move to a new beta build
 
-Each new beta build is a fresh install with fresh data, because `stendar install` does not upgrade an install in place. Set the old data aside to keep it for reference. `stendar install` refuses to replace one installed beta build with another. Install and uninstall each hold `~/.stendar-install.lock` while they work, so a second one started at the same time refuses with `in-progress` and changes nothing.
+The beta installer refuses to replace one installed build with another, even if the new daemon can read the old database. Set the old data aside for reference and start the new build with fresh data. For a system service, follow [Move to a new build on a headless server](/guides/headless-server/#move-to-a-new-build) instead.
+
+Install and uninstall each hold `~/.stendar-install.lock` while they work, so a second one started at the same time refuses with `in-progress` and changes nothing.
 
 When `stendar daemon start` fails with `migration_blocked` on the version you already installed, follow [Start over on the same version](#start-over-on-the-same-version) instead.
 
-To move to a new beta build:
+First [verify the tarball](/getting-started/#1-check-the-tarball) for the new build and unpack it. Leave the current installation running until you finish step 1.
 
-1. Settle or cancel any open Coinbase orders, and wait for any action you started to finish.
+1. Settle or cancel any open Coinbase orders. Check `stendar actions list` for work that [can still settle](/guides/troubleshooting/#work-that-can-still-settle). Wait for those actions to finish before you stop the daemon.
 2. Stop the daemon and uninstall:
 
    ```sh
-   stendar daemon stop
-   stendar uninstall
+   stendar daemon stop &&
+     stendar uninstall
    ```
 
 3. Install the new release and move the old data aside, so that the new build starts fresh and you keep the old files until you no longer need them.
 
    When you set `STENDAR_LOCAL_RUNTIME_SECRET_STORE_FILE`, do not run the command below. It moves only the two directories, and a secret file kept anywhere else stays where it is. Move the data by hand instead, as steps 2 and 3 of [Start over on the same version](#start-over-on-the-same-version) describe, then run `./stendar-<version>/bin/stendar install` from the unpacked release, without `--set-aside-old-data`.
 
-   Otherwise, run this from the unpacked new release:
+   Otherwise, open the directory that contains the unpacked release. Enter the version from its folder name after `version=`.
 
    ```sh
-   ./stendar-<version>/bin/stendar install --set-aside-old-data
+   version=
+   "./stendar-${version:?}/bin/stendar" install --set-aside-old-data
    ```
 
    It moves the state directory and the config directory to siblings whose names end in `-old`, such as `~/.config/stendar-old`, or `-old-2` when that name is taken. It keeps every file and reports each move on stderr as it makes it. It lists the moves under `setAside`, each with its `directory`, `from` and `to`, and then installs as a fresh install. When the state holds no database, it moves the config directory aside even when this build set it up. When state that this build set up is there, it moves nothing and repairs the install as plain `stendar install` does.

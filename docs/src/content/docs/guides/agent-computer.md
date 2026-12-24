@@ -5,7 +5,7 @@ sidebar:
   order: 5
 ---
 
-This guide is experimental. Use it to install Stendar on a hosted computer that an agent controls, such as Grok Bot's cloud computer. Some of its steps have not been tested on every such computer, and [What has not been tested](#what-has-not-been-tested) lists them.
+This experimental guide covers installation on a hosted computer that an agent controls. Read [what remains untested](#what-has-not-been-tested) before you start.
 
 Before you start, you need:
 
@@ -55,12 +55,13 @@ A matching digest shows that the file arrived unchanged. It does not prove that 
 
 ## Install and set up
 
-Put the checked tarball in your home directory on the agent's computer. Unpack it there, replacing `<version>` with the version in its filename. Keep the unpacked directory in your home directory, because [Repair the install](#repair-the-install) runs it again.
+Put the checked tarball in your home directory on the agent's computer. Enter the version from the filename after `version=`. Keep the unpacked directory in your home directory, because [Repair the install](#repair-the-install) runs it again.
 
 ```sh
-cd ~
-tar -xzf stendar-<version>-linux-x64.tar.gz
-./stendar-<version>/bin/stendar install
+version=
+cd ~ &&
+  tar -xzf "stendar-${version:?}-linux-x64.tar.gz" &&
+  "./stendar-${version:?}/bin/stendar" install
 ```
 
 [Add `~/.local/bin` to PATH](/getting-started/#3-add-localbin-to-path) if the installer asks you to. While you control the computer, run setup and follow the prompts for the unlock and login passphrases.
@@ -79,9 +80,9 @@ On this profile, Stendar asks for no approval card, because the credential lacks
 
 ## Let the agent read status
 
-On this profile, `stendar mcp setup` also gives the credential the `messaging:read` scope. With it, the agent can run these four commands without the login passphrase, naming the credential that setup wrote:
+On this profile, `stendar mcp setup` also gives the credential the `messaging:read` scope. The agent can run these commands without the login passphrase. Replace `<name>` with the credential name from setup.
 
-```sh
+```text
 stendar relay status --credential <name>
 stendar relay check-page --credential <name>
 stendar relay devices list --credential <name>
@@ -130,12 +131,7 @@ The daemon's database keeps recent changes in a second file beside `product.sqli
 
 ### After an update or a reset
 
-Check the install and start the daemon while you control the computer:
-
-```sh
-stendar doctor
-stendar daemon start
-```
+While you control the computer, run `stendar doctor`. Check that the installation still uses your state and configuration. If the daemon stopped and the files are intact, run `stendar daemon start`.
 
 If you are not at the computer, the agent can start the daemon locked:
 
@@ -151,11 +147,12 @@ When the program files or launchers are gone, [repair the install](#repair-the-i
 
 ## Repair the install
 
-When the state and config directories are still there but the program files or the launchers are gone, run `stendar install` again from the unpacked release in your home directory:
+When the state and config directories are still there but the program files or the launchers are gone, run `stendar install` again from the unpacked release in your home directory. Enter the version from its folder name after `version=`.
 
 ```sh
-~/stendar-<version>/bin/stendar install
-stendar daemon start
+version=
+"$HOME/stendar-${version:?}/bin/stendar" install &&
+  stendar daemon start
 ```
 
 `stendar install` reports `repaired`. It copies the release back, links the launchers again, keeps every file in the state and config directories, and asks no question. It prints both directories and says to run `stendar daemon start`, or to restart the daemon when it is still running.
@@ -180,7 +177,7 @@ The export lands in `~/stendar/state/audit-exports`, as a JSONL file and a signe
 
 ## Worked example: Grok Bot
 
-Grok Bot's cloud computer is one hosted agent computer. The agent runs there as the OS account `box` with passwordless sudo, so assume it has root.
+The agent runs as `box` with passwordless sudo, so assume it has root. The server listed its tools on this computer, but the [connector itself remains untested](#what-has-not-been-tested).
 
 ### Install on Grok Bot's computer
 
@@ -201,7 +198,7 @@ The command asks for the login passphrase and prints an `mcpServers` entry. `--p
 3. Add `--credential` and `grok-bot` as separate arguments.
 4. Choose **Add plugin**.
 
-[Grok Bot connector setup](https://docs.grok.com/grok-bot/computer-and-apps#connect-an-app) describes both connector types. On Grok Bot's computer, the installed `stendar-mcp-stdio` starts and lists its ten tools. [Use the nine tools](/guides/mcp/#use-the-nine-tools) describes the nine that the agent calls and the one that only the approval card calls.
+[Grok Bot connector setup](https://docs.grok.com/grok-bot/computer-and-apps#connect-an-app) describes both connector types. See [Agent tools](/guides/mcp/#agent-tools) for what a connected client can call.
 
 Grok Bot's client could not show an approval card even with the card scope. A test server on its computer found that the client declares form elicitation and MCP Apps, declines the server's form at once, and returns an MCP App page as plain text.
 

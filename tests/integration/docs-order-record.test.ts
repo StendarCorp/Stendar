@@ -6,6 +6,7 @@ import {
   isAllowedActionMove,
   type ActionState,
 } from '@stendar/control/actions';
+import { EMERGENCY_CAPABILITIES } from '@stendar/control/authority/emergency';
 import { readDocsPage } from './docs-pages.ts';
 
 const ownerPage = 'guides/live-controls.md';
@@ -72,4 +73,21 @@ describe('docs: what an order record proves matches the shipped action states', 
   it.each(linkingPages)('links %s to the section', (page) => {
     expect(linkTargets(readDocsPage(page))).toContain(sectionLink);
   });
+});
+
+describe('docs: emergency controls for live orders', () => {
+  const guide = readDocsPage('guides/financial-controls.md');
+  const blocks = [...guide.matchAll(/^```(?:ba)?sh\r?\n(?<body>[\s\S]*?)^```$/gmu)].map((match) =>
+    match.groups?.['body']?.trim(),
+  );
+
+  it.each(EMERGENCY_CAPABILITIES)(
+    'shows how to obtain global %s authority before a separately copyable command',
+    (capability) => {
+      const grant = `stendar emergency authority --capability ${capability} --scope global`;
+      const command = `stendar emergency ${capability} --scope global`;
+      expect(blocks).toContain(grant);
+      expect(blocks.indexOf(command), command).toBeGreaterThan(blocks.indexOf(grant));
+    },
+  );
 });

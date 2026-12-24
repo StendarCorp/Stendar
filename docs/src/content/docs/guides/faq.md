@@ -1,60 +1,66 @@
 ---
 title: FAQ
-description: Short answers to the questions people ask before and just after they install Stendar, with a link to the page behind each answer.
+description: What Stendar can trade, who can approve a proposal, which data leaves your computer, and how to manage your installation.
 ---
 
 ## Before you install
 
 ### What is Stendar and who is it for?
 
-Stendar connects an agent to your trading account. The agent can propose market orders, and you choose what it may trade, how much it may spend, and when it needs your approval. Stendar is for people who want an agent in their AI client to trade on Coinbase under their own limits, with the key and the record kept on their own computer. [How Stendar works](/getting-started/how-it-works/) describes the parts.
+Stendar lets you set rules for an agent that trades on Coinbase Advanced Trade. A plan previews an order. Proposing it can place a real trade immediately if your rules allow it or a standing authorization covers it. Read [How Stendar works](/getting-started/how-it-works/) and the [Risk Disclosure](https://stendar.com/legal/risk/) before connecting an account.
 
 ### Can the agent withdraw or transfer my money?
 
-The agent's tools can plan and propose exchange orders, and none of them transfers or withdraws funds. Connect a Coinbase key with view and trade permission and no transfer permission. Stendar refuses a key that can transfer funds unless you pass `--accept-withdrawal-risk`. A trade-only key can still lose money through bad trades, so fund its portfolio with only what you are willing to lose, as [Connect Coinbase](/guides/coinbase/) explains.
+Stendar has no withdrawal or transfer tool. Use a dedicated Coinbase portfolio and a view-only key for balances. Add trade permission only if you intend to trade. Leave transfer off. Stendar refuses a transfer-enabled key unless you pass `--accept-withdrawal-risk`. Anyone who obtains the key can use its Coinbase permissions directly. Even a trade-only key can lose the portfolio through bad trades. See [Connect Coinbase](/guides/coinbase/).
 
 ### Does Stendar Corp. see my keys, orders, or balances?
 
-No. Your exchange key, your orders, your balances, and your audit log stay on your computer, and Stendar has no telemetry, crash reporting, update check, or upload. The one exception is the optional Stendar-operated relay for a paired phone, which is off until you turn it on. It forwards end-to-end encrypted traffic that it cannot read and sees connection metadata such as IP addresses, and the same host serves the phone page, which reads what the daemon sends the phone. [Approve from your phone](/guides/paired-phones/) explains the relay.
+The installed software does not automatically send your exchange key, orders, balances, or audit log to Stendar Corp. Coinbase receives order requests. Your AI client can send context to its provider. If you connect Telegram, it can read proposal messages. A hosted computer's operator can access its files.
+
+The optional [phone relay](/guides/paired-phones/#what-the-relay-sees) sees connection metadata and forwards encrypted traffic. Its host also serves the page that displays your proposals. See the [Privacy Policy](https://stendar.com/legal/privacy-policy/) for details about the software and website.
 
 ### What does it cost?
 
-The beta is free to download and run. Its source is open under the licences that [Installation](/getting-started/installation/) names. Coinbase charges its own trading fees, and each plan shows the most its fee can be.
+The beta and the Stendar-operated phone relay are free. You can [install Stendar](/getting-started/) without a Coinbase account. Coinbase charges trading fees. Your AI client and hosting provider may also charge you.
 
 ### Which exchanges and AI clients work?
 
-The beta supports market orders on Coinbase Advanced Trade. It names five AI clients: Claude Code, Codex CLI, Cursor, Claude Desktop, and the ChatGPT desktop app. The ChatGPT desktop app has no Linux version, and on Windows it reads the same configuration as Codex CLI. [Connect an AI client](/guides/mcp/) covers each client.
+The beta supports market orders on Coinbase Advanced Trade. [Choose an AI client](/guides/mcp/#choose-an-ai-client) lists setup options for Linux and Windows. Check the [Windows setup notes](/guides/mcp/#print-the-entry-instead) for Cursor on WSL. A connected client may run tools without showing [approval cards](/guides/mcp/#approve-on-a-card).
 
 ### Is macOS supported?
 
-macOS support is coming soon. Today Stendar runs on Linux and on Windows 11 with WSL 2. [Installation](/getting-started/installation/) lists the supported platforms.
+The beta supports Linux and Windows 11 with WSL 2. It has no native macOS build. Check the [supported platforms](/getting-started/installation/#supported-platforms) before downloading.
 
 ### Can I practise without real money?
 
-No. Stendar has no paper trading, and Coinbase's sandbox does not simulate fills. You can install Stendar and connect an AI client without an exchange account, and you can read balances with a view-only key. A plan places no order, so your agent can plan without trading. [Live trading controls](/guides/live-controls/) says what planning needs.
+Stendar has no paper trading. You can connect an AI client without Coinbase or read balances with a view-only key. Planning a Coinbase order requires trade permission and acceptance of [weak recovery](/guides/live-controls/#weak-recovery). Once you accept that risk, you can [plan with live trading off](/guides/live-controls/#no-paper-mode-on-coinbase) if the other checks pass. A plan alone places no order.
 
 ## After you install
 
 ### What happens when my computer is off or asleep?
 
-While the daemon is down, nothing in Stendar runs. Proposals wait, standing authorizations do not run, messaging channels stop sending and reading messages, and your AI client gets a `runtime_unreachable` result. Sleep pauses the daemon, and a plan whose expiry passes while the computer sleeps fails closed. After a reboot, run `stendar daemon start` and type your unlock passphrase, as [Installation](/getting-started/installation/) explains.
+The daemon stops processing proposals and messages. Orders already at Coinbase can still fill. Check [outstanding actions](/guides/troubleshooting/#work-that-can-still-settle) before proposing another order.
+
+After a reboot, a local install needs `stendar daemon start`. A [locked daemon](/guides/cli/#start-locked-and-unlock-later) needs `stendar daemon unlock`. A [system service](/guides/headless-server/#reboots-outages-and-a-locked-service) starts at boot and can unlock automatically.
 
 ### What if I forget a passphrase?
 
-A recovery code replaces a forgotten login passphrase through `stendar recover`, if you have recovery codes. The beta cannot recover a forgotten unlock passphrase. Without it the daemon cannot decrypt its secrets, so you start again with a fresh install and lose its audit log and books. [Installation](/getting-started/installation/) explains both passphrases.
+If you saved a recovery code, `stendar recover` lets you replace your login passphrase. Recovery codes cannot open the encrypted secret file. If you forget your unlock passphrase, [check the recovery steps](/guides/troubleshooting/#you-forgot-a-passphrase) before starting over. A fresh installation has empty books and a new audit log.
 
 ### Can the agent approve its own orders?
 
-Through its tools, an agent cannot decide a proposal or accept its own request. An agent that can run code as you on your OS account can still do more, such as answer its own approval card. [Security model](/guides/security/) lists what such an agent can do and how a trade-only key bounds it.
+The ordinary trading tools cannot approve a proposal. A client with card approvals enabled can answer a card without showing it to you. Stendar records that answer as yours. A new watched client starts with cards on by default. Run `stendar credential list` to review each setting. To review every trade yourself, check [your approval rules](/guides/financial-controls/#require-approval-for-each-trade) and the [limits of sharing an OS account](/guides/security/#agents-on-your-os-account).
 
 ### How do I approve an order when I am away from my computer?
 
-Connect a [Telegram bot that you own](/guides/telegram-decisions/) or [pair a phone](/guides/paired-phones/), then turn on decisions for it with a cap you choose. The daemon must be running and awake to send the message and read your answer. [How approvals work](/guides/financial-controls/#how-approvals-work) compares what each place trusts.
+Keep the daemon awake and enable decisions for the channel you choose. A [paired phone](/guides/paired-phones/) needs a passkey to approve. [Check the phone page](/guides/paired-phones/#check-the-page-the-relay-serves) before pairing. If it differs from the expected page, use the terminal until it matches.
+
+A [Telegram tap](/guides/telegram-decisions/#the-weakness) requires only access to your Telegram account. A channel cap limits one approval. Set [rolling limits](/guides/live-controls/#capability-controls) to bound repeated orders.
 
 ### How do I update to a new build?
 
-Each new beta build starts with fresh data, and Stendar does not check for updates itself. Watch the [releases page](https://github.com/StendarCorp/Stendar/releases). To move, stop the daemon, uninstall, install the new build with `--set-aside-old-data`, run setup, and set up each AI client again, as [Move to a new beta build](/getting-started/installation/#move-to-a-new-beta-build) describes.
+Check open orders at Coinbase and wait for outstanding actions to settle before stopping the daemon. Each beta build starts with fresh data. Follow the instructions for a [local installation](/getting-started/installation/#move-to-a-new-beta-build) or [system service](/guides/headless-server/#move-to-a-new-build). Stendar makes no automatic update checks. Watch the [releases page](https://github.com/StendarCorp/Stendar/releases).
 
 ### Where do I get help or report a bug or a vulnerability?
 
-Run `stendar doctor` first, and read [Troubleshooting](/guides/troubleshooting/) for each cause it reports. [Get help](/guides/troubleshooting/#get-help) says where to ask a question and how to report a bug or a vulnerability.
+Report vulnerabilities [privately](/guides/security/#report-a-vulnerability). For setup help, run `stendar doctor` and follow [Troubleshooting](/guides/troubleshooting/). [Review diagnostic files](/guides/troubleshooting/#share-the-report-with-support) before emailing them. Keep secrets and account identifiers out of [public reports](/guides/troubleshooting/#get-help).

@@ -40,9 +40,21 @@ describe('docs: the MCP tools match the tools the MCP server registers', () => {
     expect(appOnlyTools.length).toBeGreaterThan(0);
   });
 
-  it('lists exactly the agent tools on the page that owns the tool list', () => {
-    expect(listedTools(readDocsPage(toolListOwner)).toSorted()).toEqual(agentTools.toSorted());
+  it('keeps the registered agent tools together at the stable guide link', () => {
+    const section = readDocsPage(toolListOwner)
+      .split(/^## Agent tools\s*$/mu)[1]
+      ?.split(/^## /mu)[0];
+    expect(listedTools(section ?? '').toSorted()).toEqual(agentTools.toSorted());
   });
+
+  it.each(['getting-started/how-it-works.md', 'guides/glossary.md'])(
+    'links %s to the tool list instead of maintaining a second copy',
+    (page) => {
+      const text = readDocsPage(page);
+      expect(text).toContain('](/guides/mcp/#agent-tools)');
+      expect(listedTools(text)).toEqual([]);
+    },
+  );
 
   it('lists exactly the agent tools and names every app-only tool on each page that lists tools', () => {
     const pages = pagesListingTools();

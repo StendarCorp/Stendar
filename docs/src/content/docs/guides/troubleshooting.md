@@ -9,6 +9,10 @@ This page starts with the problems people hit most often and how to fix each one
 
 ## Common problems
 
+### The phone page changed
+
+If `stendar doctor` reports `phone_page_changed`, use [the terminal](/guides/financial-controls/#decide-proposals) for approvals. Run `stendar relay check-page` and follow [the page check instructions](/guides/paired-phones/#check-the-page-the-relay-serves) before you pair or approve from a phone.
+
 ### The AI client does not list the Stendar tools
 
 `stendar-mcp-stdio` starts without a running daemon, a trust record, or a credential, so a missing tool list points at the client's configuration.
@@ -521,5 +525,5 @@ Stderr names the file, says what it holds, and says that Stendar sent nothing. R
 ## Get help
 
 - **Questions.** Ask in [GitHub Discussions Q&A](https://github.com/StendarCorp/Stendar/discussions/categories/q-a) or email [support@stendar.com](mailto:support@stendar.com). Discussions are public, so never post a passphrase, a recovery code, an API key, a bot token, an agent credential, or an account identifier.
-- **Bugs.** Open a [GitHub issue](https://github.com/StendarCorp/Stendar/issues/new/choose) from one of the issue templates. Give the steps that reproduce the bug and the output of `stendar --version`. Review a doctor report or support bundle before you attach it.
+- **Bugs.** Open a [GitHub issue](https://github.com/StendarCorp/Stendar/issues/new/choose) from one of the issue templates. Give the steps that reproduce the bug and the output of `stendar --version`. Keep full reports and support bundles private. Share only a reviewed excerpt with secrets and account identifiers removed. You can [send a reviewed report to support](#share-the-report-with-support) by email.
 - **Security vulnerabilities.** Report them privately, as [Report a vulnerability](/guides/security/#report-a-vulnerability) describes. Do not open a public issue.

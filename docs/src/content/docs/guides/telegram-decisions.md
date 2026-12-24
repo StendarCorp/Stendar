@@ -9,7 +9,7 @@ Connect a Telegram bot you own to your Stendar daemon. The bot sends you a priva
 
 You need Stendar set up with the daemon running, and a Telegram account on a phone or another device you control.
 
-Anyone with access to your Telegram account can tap a decision button. Read [what a Telegram decision trusts](#the-weakness) before you enable buttons.
+Even in `notify` mode, Telegram can read the [proposal terms in the message](#what-a-message-shows). Anyone with access to your Telegram account can tap a decision button. Read [what a Telegram decision trusts](#the-weakness) before you enable buttons.
 
 On a [headless Linux server](/guides/headless-server/#approve-for-unattended-agents-with-telegram), Telegram is the place to decide proposals from agents that nobody watches.
 
@@ -67,7 +67,7 @@ If the daemon answers `500 MALFORMED_RESPONSE` or `503 REQUEST_TIMEOUT` after it
 
 After `stendar messaging status` shows the channel as active, choose what its proposal messages can do. Keep `notify` if you want to read the messages and decide at the terminal.
 
-```bash
+```text
 stendar messaging telegram decisions --mode <notify|reject|approve-and-reject> [--cap <usd|no-limit>] [--accept-weakness] [--confirm-no-per-action-limit]
 ```
 
@@ -76,6 +76,8 @@ stendar messaging telegram decisions --mode <notify|reject|approve-and-reject> [
 | `notify`             | No buttons. The message names `stendar proposals list`.                      |
 | `reject`             | A Reject button.                                                             |
 | `approve-and-reject` | Approve and Reject buttons. Approve appears only for a plan inside your cap. |
+
+The Telegram cap applies to each approval. It does not limit how many proposals someone can approve. Review [rolling limits](/guides/live-controls/#capability-controls) for the connection before enabling approvals.
 
 `approve-and-reject` needs `--cap`. It takes a positive USD amount of worst-case notional per action, or `no-limit`. The other modes refuse `--cap`. A plan above the cap gets no Approve button, and its message says that Approve is above your Telegram approval cap. Choose a cap you would accept losing to someone who controls your Telegram account. Stendar sets no default. `--cap no-limit` stores an unbounded cap. With it, every plan whose message shows all its terms gets an Approve button, and the weakness statement adds that approvals from Telegram have no per-action limit. After you confirm the weakness statement, type `no per-action limit`. Without a terminal, pass `--confirm-no-per-action-limit`. Moving from no limit to a cap is a reduction.
 
