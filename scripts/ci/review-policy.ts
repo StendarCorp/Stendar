@@ -26,11 +26,10 @@ function savedPlan(repo: string, head: string) {
 }
 
 async function plannedCandidate(repo: string): Promise<QueuedCandidate> {
-  const until = Date.now() + planWaitMinutes * 60_000;
   const [ref, base, head] = [required('GROUP_REF'), required('GROUP_BASE'), required('GROUP_HEAD')];
   const candidate = queueCandidate(ref, base, head);
   const plan = await waitFor(() => savedPlan(repo, head), {
-    until,
+    within: planWaitMinutes * 60_000,
     missing: `Merge group CI has not saved one readable plan for candidate ${head}; the candidate stays unconfirmed`,
   });
   return { ...candidate, plan };

@@ -1,6 +1,11 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mergeGroupCi, waitFor } from './queue-runs.ts';
+import { reason } from './review-git.ts';
 import { UnavailableEvidence } from './review-run.ts';
+
+vi.mock('node:timers/promises', () => ({
+  setTimeout: (pause: number) => vi.advanceTimersByTimeAsync(pause),
+}));
 
 const head = 'c'.repeat(40);
 const repository = { full_name: 'org/app' };
@@ -57,29 +62,77 @@ describe('the CI run of a merge group', () => {
     ] as const)
       expect(() => listed(total, ...rows)).toThrow(fact);
   });
+});
 
-  it('stops waiting at its limit and says what was missing', async () => {
-    const wait = (read: () => string | undefined) =>
-      waitFor(read, { until: Date.now() + 40, pause: 10, missing: 'CI has not saved a plan' });
-    const read = vi.fn(() => undefined);
-    await expect(wait(read)).rejects.toThrow('CI has not saved a plan');
-    expect(read.mock.calls.length).toBeGreaterThan(1);
-    expect(read.mock.calls.length).toBeLessThan(6);
+describe('the wait for evidence', () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['performance'] });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
   });
 
-  it('reads an incomplete answer again, but not a refusal', async () => {
-    const wait = (read: () => string) =>
-      waitFor(read, { until: Date.now() + 40, pause: 10, missing: 'nothing' });
-    const incomplete = () => {
-      throw new UnavailableEvidence('The list is incomplete');
+  async function waiting(within: number, look: (at: number) => string | undefined) {
+    const start = performance.now();
+    const looks: number[] = [];
+    const read = () => {
+      const at = performance.now() - start;
+      looks.push(at);
+      return look(at);
     };
-    await expect(wait(incomplete)).rejects.toThrow('nothing. The list is incomplete');
-    const settled = vi.fn(() => 'complete').mockImplementationOnce(incomplete);
-    await expect(wait(settled)).resolves.toBe('complete');
-    const refusal = vi.fn(() => {
-      throw new Error('CI was rerun');
+    const outcome = await waitFor(read, { within, missing: 'CI has not saved a plan' }).then(
+      (evidence) => ({ evidence }),
+      (error: unknown) => ({ refusal: reason(error) }),
+    );
+    return { ...outcome, ended: performance.now() - start, looks };
+  }
+  const incomplete = () => {
+    throw new UnavailableEvidence('The list is incomplete');
+  };
+
+  it('accepts evidence that arrives during the last partial pause', async () => {
+    const saved = (at: number) => (at > 20_001 ? 'plan' : incomplete());
+    expect(await waiting(25_000, saved)).toEqual({
+      evidence: 'plan',
+      ended: 25_000,
+      looks: [0, 10_000, 20_000, 25_000],
     });
-    await expect(wait(refusal)).rejects.toThrow('CI was rerun');
-    expect(refusal).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    [25_000, [0, 10_000, 20_000, 25_000]],
+    [20_000, [0, 10_000, 20_000]],
+    [3_000, [0, 3_000]],
+  ])('refuses missing evidence only once all %i ms have passed', async (within, looks) => {
+    expect(await waiting(within, () => undefined)).toEqual({
+      refusal: 'CI has not saved a plan',
+      ended: within,
+      looks,
+    });
+    expect(await waiting(within, incomplete)).toEqual({
+      refusal: 'CI has not saved a plan. The list is incomplete',
+      ended: within,
+      looks,
+    });
+  });
+
+  it('looks once more when a slow answer outlasts the time', async () => {
+    const slow = (at: number) => {
+      if (at > 0) return 'plan';
+      vi.advanceTimersByTime(4_000);
+      return undefined;
+    };
+    expect(await waiting(3_000, slow)).toEqual({
+      evidence: 'plan',
+      ended: 4_000,
+      looks: [0, 4_000],
+    });
+  });
+
+  it('passes on a refusal at once', async () => {
+    const rerun = () => {
+      throw new Error('CI was rerun');
+    };
+    expect(await waiting(25_000, rerun)).toEqual({ refusal: 'CI was rerun', ended: 0, looks: [0] });
   });
 });

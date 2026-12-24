@@ -4,9 +4,11 @@ import { fieldOf } from './unknown-fields.ts';
 
 export async function waitFor<Evidence>(
   read: () => Evidence | undefined,
-  { until, pause = 10_000, missing }: { until: number; pause?: number; missing: string },
+  { within, pause = 10_000, missing }: { within: number; pause?: number; missing: string },
 ): Promise<Evidence> {
+  const deadline = performance.now() + within;
   for (;;) {
+    const last = performance.now() >= deadline;
     let gap = missing;
     try {
       const evidence = read();
@@ -15,8 +17,8 @@ export async function waitFor<Evidence>(
       if (!(error instanceof UnavailableEvidence)) throw error;
       gap = `${missing}. ${error.message}`;
     }
-    if (Date.now() + pause > until) throw new UnavailableEvidence(gap);
-    await sleep(pause);
+    if (last) throw new UnavailableEvidence(gap);
+    await sleep(Math.min(pause, Math.max(0, deadline - performance.now())));
   }
 }
 
