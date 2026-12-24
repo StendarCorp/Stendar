@@ -76,9 +76,16 @@ export const toolResultNotice = (params: unknown) => ({
   params,
 });
 
+const pageScript = (html: string) => {
+  const tags = html.toLowerCase();
+  const opened = tags.indexOf('<script>');
+  const closed = tags.indexOf('</script', opened);
+  if (opened === -1 || closed === -1) throw new Error('expected the card page script');
+  return html.slice(opened + '<script>'.length, closed);
+};
+
 export const openCardPage = (host: CardPageHost) => {
-  const script = /<script>([\s\S]*)<\/script>/.exec(APP_CARD_HTML)?.[1];
-  if (script === undefined) throw new Error('expected the card page script');
+  const script = pageScript(APP_CARD_HTML);
   const root = new PageNode('main');
   const listeners: ((event: PageEvent) => void)[] = [];
   const posted: string[] = [];
