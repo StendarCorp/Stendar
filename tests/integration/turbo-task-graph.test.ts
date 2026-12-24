@@ -366,7 +366,7 @@ describe('turbo workspace task graph', () => {
     }
   });
 
-  it("runs each package's unit tests in exactly one build-test leg, so splitting the job skips and repeats none", () => {
+  it("selects each package's unit tests in exactly one build-test package group", () => {
     const legs = stringList(
       at(ciWorkflow(), ['jobs', 'build-test', 'strategy', 'matrix', 'packages']),
       'jobs.build-test.strategy.matrix.packages',
@@ -393,11 +393,21 @@ describe('turbo workspace task graph', () => {
     if (typeof matrix !== 'object' || matrix === null) {
       throw new Error('jobs.build-test.strategy.matrix must be a mapping');
     }
-    const legCount = Object.entries(matrix).reduce(
-      (count, [name, values]) =>
-        count * stringList(values, `jobs.build-test.strategy.matrix.${name}`).length,
-      1,
-    );
+    const legCount = Object.entries(matrix).reduce((count, [name, values]) => {
+      const source = `jobs.build-test.strategy.matrix.${name}`;
+      if (name !== 'shard') return count * stringList(values, source).length;
+      const expression = requiredString(values, source);
+      const coverage =
+        /^\$\{\{ fromJSON\(\(github\.event_name == 'schedule' \|\| inputs\.coverage\) && '([^']+)' \|\| '[^']+'\) \}\}$/u.exec(
+          expression,
+        )?.[1];
+      if (!coverage)
+        throw new Error(`${source} must select shards for nightly and manual coverage`);
+      const shards: unknown = JSON.parse(coverage);
+      if (!Array.isArray(shards)) throw new Error(`${source} must produce a coverage shard list`);
+      expect(shards).toEqual([1]);
+      return count * shards.length;
+    }, 1);
     const artifactNames = (jobName: string, action: string): readonly unknown[] => {
       const steps = at(ciWorkflow(), ['jobs', jobName, 'steps']);
       if (!Array.isArray(steps)) throw new Error(`jobs.${jobName}.steps must be a list`);
