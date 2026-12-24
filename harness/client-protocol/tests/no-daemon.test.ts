@@ -26,10 +26,10 @@ import {
   type DaemonRunHost,
 } from '../src/installation.js';
 import {
-  NoDaemon,
+  DaemonHold,
   UserInstallation,
-  whileNoDaemonRuns,
   type InstallationQuestion,
+  type NoDaemon,
 } from '../src/no-daemon.js';
 import { requireLane } from '../../../tests/applicability.js';
 
@@ -73,7 +73,7 @@ const whileHeld = <T>(
   installation: UserInstallation,
   work: (held: NoDaemon) => Promise<T> | T,
   question: Partial<InstallationQuestion> = {},
-) => whileNoDaemonRuns(NoDaemon.onInstallation({ installation, host, ...question }), work);
+) => DaemonHold.onInstallation({ installation, host, ...question }).settledWhileNoDaemonRuns(work);
 
 const canBeLocked = (installation: UserInstallation): boolean => {
   const database = new DatabaseSync(lockFile(installation), { timeout: 0 });
@@ -122,6 +122,12 @@ const recordOf = (child: ChildProcess, installation: UserInstallation) => ({
 const writeRecord = (installation: UserInstallation, record: unknown): void => {
   writeFileSync(runRecord(installation), `${JSON.stringify(record)}\n`, { mode: 0o600 });
 };
+
+const lostAt = (installation: UserInstallation) => ({
+  kind: 'lock-lost',
+  path: lockFile(installation),
+  detail: 'its file was removed or replaced',
+});
 
 const replaceLock = (installation: UserInstallation): void => {
   writeFileSync(`${lockFile(installation)}.new`, '');
@@ -176,14 +182,91 @@ describe('work that needs an installation without a daemon', () => {
       }),
     ).toEqual({
       kind: 'occupied',
-      occupied: {
-        kind: 'lock-unreadable',
-        path: lockFile(installation),
-        detail: 'its file was removed or replaced',
-        fault: 'lost',
-      },
+      occupied: lostAt(installation),
     });
     expect(work).not.toHaveBeenCalled();
+  });
+
+  it.each<[string, (held: NoDaemon, installation: UserInstallation) => unknown]>([
+    [
+      'swallows the refused write',
+      (held, installation) => {
+        replaceLock(installation);
+        try {
+          held.requireHeld();
+        } catch {
+          return 'went on';
+        }
+        return 'was not refused';
+      },
+    ],
+    [
+      'fails for another reason',
+      (_held, installation) => {
+        replaceLock(installation);
+        throw new Error('no such file');
+      },
+    ],
+    [
+      'finishes without asking for the lock',
+      (_held, installation) => {
+        replaceLock(installation);
+        return 'finished';
+      },
+    ],
+    [
+      'gets its lock file back after a refused write',
+      (held, installation) => {
+        const file = lockFile(installation);
+        renameSync(file, `${file}.kept`);
+        expect(held.isHeld).toBe(false);
+        renameSync(`${file}.kept`, file);
+        return 'finished';
+      },
+    ],
+  ])('gives the answer of a lost lock when the work loses it and %s', async (_label, work) => {
+    const installation = installationIn(temporaryDirectory(), 'one');
+
+    expect(await whileHeld(installation, (held) => work(held, installation))).toEqual({
+      kind: 'occupied',
+      occupied: lostAt(installation),
+    });
+  });
+
+  it('keeps the result of work that handed the lock over, whatever happens to the file afterwards', async () => {
+    const installation = installationIn(temporaryDirectory(), 'one');
+
+    const outcome = await whileHeld(installation, async (held) => {
+      await held.handOver();
+      replaceLock(installation);
+      return held.isHeld;
+    });
+
+    expect(outcome).toEqual({ kind: 'done', value: false });
+  });
+
+  it('covers the old and the new state directory once the work has moved the state and taken the lock again', async () => {
+    const installation = installationIn(temporaryDirectory(), 'one');
+    const moved = `${installation.stateDirectory}-old`;
+    const hold = DaemonHold.onInstallation({ installation, host });
+    const losing = (lost: (current: string, old: string) => string) =>
+      hold.settledWhileNoDaemonRuns(async (held, takeAgain) => {
+        rmSync(moved, { recursive: true, force: true });
+        held.moveState(moved);
+        mkdirSync(installation.stateDirectory, { mode: 0o700 });
+        expect(await takeAgain()).toBeUndefined();
+        held.requireHeld();
+        rmSync(lost(lockFile(installation), path.join(moved, 'occupancy.sqlite')));
+      });
+
+    expect(await losing((current) => current)).toEqual({
+      kind: 'occupied',
+      occupied: lostAt(installation),
+    });
+    expect(await losing((_current, old) => old)).toEqual({
+      kind: 'occupied',
+      occupied: { ...lostAt(installation), path: path.join(moved, 'occupancy.sqlite') },
+    });
   });
 
   it('does not run while a program answers on the socket, and leaves the lock free', async () => {
@@ -217,7 +300,7 @@ describe('work that needs an installation without a daemon', () => {
 
     if (used.kind !== 'done') throw new Error('the installation is occupied');
     expect(used.value.free).toBe(true);
-    expect(used.value.again).toThrow('was released');
+    expect(used.value.again).toThrow('was handed over');
   });
 });
 
@@ -255,12 +338,12 @@ describe('the records that need the held lock', () => {
       writeRecord(other, recordedRun);
       const before = filesOf(held);
 
-      await expect(
-        whileHeld(held, (proof) => {
+      expect(
+        await whileHeld(held, (proof) => {
           replaceLock(held);
           write(proof);
         }),
-      ).rejects.toThrow('no longer holds the daemon lock');
+      ).toEqual({ kind: 'occupied', occupied: lostAt(held) });
       expect(filesOf(held)).toEqual(before);
 
       await whileHeld(held, write);

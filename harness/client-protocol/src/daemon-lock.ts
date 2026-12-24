@@ -18,6 +18,9 @@ const takeWaitMilliseconds = 100;
 const openAttempts = 5;
 const absentCodes: ReadonlySet<unknown> = new Set(['ENOENT', 'ENOTDIR']);
 
+export const replacedDetail = 'its file was removed or replaced';
+const removedDetail = 'its file was removed while Stendar opened it';
+
 export const daemonLockPath = (stateDirectory: string): string =>
   join(stateDirectory, daemonLockFile);
 
@@ -26,23 +29,31 @@ export type LockFault =
   | 'not-a-directory'
   | 'wrong-account'
   | 'unusable'
-  | 'lost'
   | 'not-asked'
   | 'unanswered';
 
-export interface UnreadableLock {
+interface UnreadableLock {
   readonly kind: 'lock-unreadable';
   readonly path: string;
   readonly detail: string;
   readonly fault: LockFault;
 }
 
-export type LockInTheWay = { readonly kind: 'lock-held'; readonly path: string } | UnreadableLock;
+export interface LostLock {
+  readonly kind: 'lock-lost';
+  readonly path: string;
+  readonly detail: string;
+}
+
+export type LockInTheWay =
+  | { readonly kind: 'lock-held'; readonly path: string }
+  | UnreadableLock
+  | LostLock;
 
 export type DaemonLockLook = { readonly kind: 'free' } | LockInTheWay;
 
 export interface DaemonLockHold {
-  readonly requireHeld: () => void;
+  readonly lost: () => LostLock | undefined;
   readonly moveDirectory: (move: { readonly from: string; readonly to: string }) => void;
   readonly release: () => Promise<void>;
 }
@@ -78,7 +89,17 @@ const unreadableBy = (path: string, cause: unknown): UnreadableLock => ({
   fault: cause instanceof ForeignStateFile ? foreignFault(path, cause) : 'unusable',
 });
 
+const isAbsence = (cause: unknown): boolean =>
+  cause instanceof Error && 'code' in cause && absentCodes.has(cause.code);
+
+export const lostLock = (path: string, detail: string): LostLock => ({
+  kind: 'lock-lost',
+  path,
+  detail,
+});
+
 const refusedBy = (path: string, cause: unknown): LockInTheWay => {
+  if (isAbsence(cause)) return lostLock(path, removedDetail);
   const code = sqliteCode(cause);
   return code !== undefined && (code & primaryCodeMask) === sqliteBusy
     ? { kind: 'lock-held', path }
@@ -89,7 +110,7 @@ export const unlessAbsent = <Found>(look: () => Found): Found | undefined => {
   try {
     return look();
   } catch (cause) {
-    if (cause instanceof Error && 'code' in cause && absentCodes.has(cause.code)) return undefined;
+    if (isAbsence(cause)) return undefined;
     throw cause;
   }
 };
@@ -127,7 +148,7 @@ const onUnreplacedFile = <Found>(input: {
   readonly path: string;
   readonly open: () => OpenedAtPath<Found>;
   readonly discard?: (found: Found) => void;
-}): Found | UnreadableLock => {
+}): Found | UnreadableLock | LostLock => {
   const { path, open, discard } = input;
   for (let attempt = 0; attempt < openAttempts; attempt += 1) {
     const { file, found } = open();
@@ -139,12 +160,7 @@ const onUnreplacedFile = <Found>(input: {
     }
     discard?.(found);
   }
-  return {
-    kind: 'lock-unreadable',
-    path,
-    detail: 'it was replaced each time Stendar opened it',
-    fault: 'lost',
-  };
+  return lostLock(path, 'its file was replaced each time Stendar opened it');
 };
 
 const readLock = (path: string): OpenedAtPath<DaemonLockLook> => {
@@ -213,7 +229,7 @@ export class HeldDaemonLock implements DaemonLockHold {
         created = creation.kind !== 'exists';
         file = fileAt(path);
       }
-      if (file === undefined) throw new Error('it was removed while Stendar opened it');
+      if (file === undefined) return { file, found: lostLock(path, removedDetail) };
       database = new DatabaseSync(existingFile(path), { timeout: takeWaitMilliseconds });
       database.exec(lockUncommitted);
       const lock = new HeldDaemonLock({ path, database, file, created });
@@ -237,9 +253,9 @@ export class HeldDaemonLock implements DaemonLockHold {
     });
   }
 
-  requireHeld(): void {
+  lost(): LostLock | undefined {
     if (this.#released) throw new TypeError(`the daemon lock ${this.#path} was released`);
-    if (!this.#isAtPath()) throw new DaemonLockLost(this.#path, replacedDetail);
+    return this.#isAtPath() ? undefined : lostLock(this.#path, replacedDetail);
   }
 
   #isAtPath(): boolean {
@@ -251,7 +267,6 @@ export class HeldDaemonLock implements DaemonLockHold {
   }
 
   moveDirectory(move: { readonly from: string; readonly to: string }): void {
-    this.requireHeld();
     if (this.#path !== daemonLockPath(move.from)) {
       throw new TypeError(`the daemon lock ${this.#path} does not cover ${move.from}`);
     }
@@ -263,7 +278,7 @@ export class HeldDaemonLock implements DaemonLockHold {
     if (this.#released) return;
     this.#released = true;
     try {
-      if (this.#created && this.#isAtPath()) rmSync(this.#path, { force: true });
+      if (this.#created && this.#isAtPath()) unlessAbsent(() => rmSync(this.#path));
     } finally {
       this.#database.close();
     }
@@ -277,25 +292,11 @@ export class HeldDaemonLock implements DaemonLockHold {
 
 export class DaemonLockLost extends Error {
   override readonly name = 'DaemonLockLost';
-  readonly found: UnreadableLock;
 
-  constructor(path: string, detail: string) {
+  constructor({ path, detail }: LostLock) {
     super(`Stendar no longer holds the daemon lock ${path}, because ${detail}.`);
-    this.found = { kind: 'lock-unreadable', path, detail, fault: 'lost' };
   }
 }
-
-export const lostLock = (lock: DaemonLockHold): UnreadableLock | undefined => {
-  try {
-    lock.requireHeld();
-    return undefined;
-  } catch (cause) {
-    if (cause instanceof DaemonLockLost) return cause.found;
-    throw cause;
-  }
-};
-
-export const replacedDetail = 'its file was removed or replaced';
 
 export class AbsentStateDirectory implements DaemonLockHold {
   #directory: string;
@@ -305,18 +306,14 @@ export class AbsentStateDirectory implements DaemonLockHold {
     this.#directory = directory;
   }
 
-  requireHeld(): void {
+  lost(): LostLock | undefined {
     if (this.#released) throw new TypeError(`the hold on ${this.#directory} was released`);
-    if (directoryPresent(this.#directory)) {
-      throw new DaemonLockLost(
-        daemonLockPath(this.#directory),
-        `${this.#directory} appeared meanwhile`,
-      );
-    }
+    return directoryPresent(this.#directory)
+      ? lostLock(daemonLockPath(this.#directory), `${this.#directory} appeared meanwhile`)
+      : undefined;
   }
 
   moveDirectory(move: { readonly from: string; readonly to: string }): void {
-    this.requireHeld();
     renameSync(move.from, move.to);
     this.#directory = move.to;
   }

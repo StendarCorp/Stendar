@@ -43,6 +43,7 @@ import {
 import { defaultHostFacts, type HostFacts } from '../src/integration/host-platform.js';
 import { runIntegrationArgv, type SecretInputStream } from '../src/integration/index.js';
 import { systemPaths, type SystemHost } from '../src/integration/system-install.js';
+import { reportedUnlockFailure } from '../src/integration/unlock-failure.js';
 import { codesOf, diagnosticCodes } from './diagnostic-codes.js';
 import { tlsIdentity, writeTrust } from './owned-human-harness.js';
 import { lockHelper, recordCustody, writeRunRecord } from './daemon-fixtures.js';
@@ -53,37 +54,31 @@ import { standInDaemon } from './stand-in-daemon.js';
 import { compileDiagnostics } from './type-probe.js';
 
 const unlockFailures = compileDiagnostics(
-  `import type { Effect } from 'effect';
-import { unlockFailedStopped } from './unlock-failure.js';
-import { unlockRecordedDaemon } from './daemon-launch.js';
-import type { NothingRuns } from '@stendar/client-protocol/no-daemon';
+  `import type { NothingRuns } from '@stendar/client-protocol/no-daemon';
+import type { UnlockFailed } from './daemon-launch.js';
+import { reportedUnlockFailure } from './unlock-failure.js';
+type AfterFailedRelock = Extract<UnlockFailed['relock'], { readonly kind: 'failed' }>['after'];
 declare const nothingRuns: NothingRuns;
-type NotRelocked = Extract<
-  Effect.Success<ReturnType<typeof unlockRecordedDaemon>>,
-  { readonly kind: 'unlock-failed'; readonly relocked: false }
->;
-const failure = {
-  kind: 'unlock-failed',
-  reason: 'unlock_passphrase_rejected',
-  detail: 'unlock passphrase rejected',
-  relocked: false,
-  relockReason: 'unavailable',
-  relockDetail: 'the locked relaunch failed',
-} as const;`,
+const because = { kind: 'unavailable', detail: 'no answer' } as const;
+const rendered = (after: AfterFailedRelock) =>
+  reportedUnlockFailure({ kind: 'unlock-failed', failed: because, relock: { kind: 'failed', failed: because, after } }, 'linux');`,
   {
-    returnedAbsent: `export const result: NotRelocked = { ...failure, ...nothingRuns, runState: 'failed_to_start', nothingRuns: true };`,
-    returnedAbsentUnproven: `export const result: NotRelocked = { ...failure, runState: 'failed_to_start', nothingRuns: true };`,
-    returnedRunningUnconfirmed: `export const result: NotRelocked = { ...failure, runState: 'running', nothingRuns: false };`,
-    returnedUnknownUnconfirmed: `export const result: NotRelocked = { ...failure, runState: 'unknown', runStateDetail: 'no answer', nothingRuns: false };`,
-    returnedAbsentUnconfirmed: `export const result: NotRelocked = { ...failure, runState: 'stopped', nothingRuns: false };`,
-    returnedRunning: `export const result: NotRelocked = { ...failure, ...nothingRuns, runState: 'running', nothingRuns: true };`,
-    returnedUnknown: `export const result: NotRelocked = { ...failure, ...nothingRuns, runState: 'unknown', runStateDetail: 'no answer', nothingRuns: true };`,
-    renderedAbsent: `export const text = unlockFailedStopped({ ...nothingRuns, relockDetail: 'the locked relaunch failed', runState: 'stopped', nothingRuns: true });`,
-    renderedAbsentUnproven: `export const text = unlockFailedStopped({ relockDetail: 'the locked relaunch failed', runState: 'stopped', nothingRuns: true });`,
-    renderedRunning: `export const text = unlockFailedStopped({ ...nothingRuns, relockDetail: 'the locked relaunch failed', runState: 'running', nothingRuns: true });`,
-    renderedUnknown: `export const text = unlockFailedStopped({ ...nothingRuns, relockDetail: 'the locked relaunch failed', runState: 'unknown', runStateDetail: 'no answer', nothingRuns: true });`,
+    returnedAbsent: `export const result: AfterFailedRelock = { ...nothingRuns, runState: 'failed_to_start', nothingRuns: true };`,
+    returnedAbsentUnproven: `export const result: AfterFailedRelock = { runState: 'failed_to_start', nothingRuns: true };`,
+    returnedRunningUnconfirmed: `export const result: AfterFailedRelock = { runState: 'running', nothingRuns: false };`,
+    returnedUnknownUnconfirmed: `export const result: AfterFailedRelock = { runState: 'unknown', because, nothingRuns: false };`,
+    returnedAbsentUnconfirmed: `export const result: AfterFailedRelock = { runState: 'stopped', nothingRuns: false };`,
+    returnedRunning: `export const result: AfterFailedRelock = { ...nothingRuns, runState: 'running', nothingRuns: true };`,
+    returnedUnknown: `export const result: AfterFailedRelock = { ...nothingRuns, runState: 'unknown', because, nothingRuns: true };`,
+    renderedAbsent: `export const text = rendered({ ...nothingRuns, runState: 'stopped', nothingRuns: true });`,
+    renderedAbsentUnproven: `export const text = rendered({ runState: 'stopped', nothingRuns: true });`,
+    renderedRunning: `export const text = rendered({ ...nothingRuns, runState: 'running', nothingRuns: true });`,
+    renderedUnknown: `export const text = rendered({ ...nothingRuns, runState: 'unknown', because, nothingRuns: true });`,
   },
 );
+
+const reportOf = (result: Effect.Success<ReturnType<typeof unlockRecordedDaemon>>): object =>
+  result.kind === 'unlock-failed' ? reportedUnlockFailure(result, 'linux').result : result;
 
 const roots: string[] = [];
 const recordPaths: string[] = [];
@@ -788,7 +783,7 @@ describe('stendar daemon unlock on a user profile', () => {
       }),
     );
 
-    expect(result).toEqual({
+    expect(reportOf(result)).toEqual({
       kind: 'unlock-failed',
       reason: 'unlock_passphrase_rejected',
       detail: 'unlock passphrase rejected',
@@ -812,7 +807,7 @@ describe('stendar daemon unlock on a user profile', () => {
       unstartableLaunch(installed, () => undefined),
     );
 
-    expect(result).toEqual({
+    expect(reportOf(result)).toEqual({
       kind: 'unlock-failed',
       reason: 'unlock_passphrase_rejected',
       detail: 'unlock passphrase rejected',
@@ -1015,7 +1010,7 @@ describe('stendar daemon unlock on a user profile', () => {
           }),
         );
 
-        expect(result).toMatchObject(
+        expect(reportOf(result)).toMatchObject(
           target === 'exited'
             ? {
                 kind: 'unlock-failed',
@@ -1106,7 +1101,7 @@ describe('stendar daemon unlock on a user profile', () => {
         }),
       );
 
-      expect(result).toMatchObject({
+      expect(reportOf(result)).toMatchObject({
         kind: 'unlock-failed',
         detail: launchFailedDetail,
         relocked: false,
@@ -1180,7 +1175,7 @@ describe('stendar daemon unlock on a user profile', () => {
       }),
     );
 
-    expect(result).toEqual({
+    expect(reportOf(result)).toEqual({
       kind: 'unlock-failed',
       reason: 'unlock_passphrase_rejected',
       detail: 'unlock passphrase rejected',

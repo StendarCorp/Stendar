@@ -5,6 +5,7 @@ import {
   HeldDaemonLock,
   lookAtDaemonLock,
   type FileIdentity,
+  type LockInTheWay,
 } from './daemon-lock.js';
 
 const takeAttempts = 5;
@@ -13,10 +14,27 @@ const superuser = 0;
 
 export const busyAnswer = 'busy\n';
 export const freeAnswer = 'free\n';
+export const lostAnswer = 'lost\n';
+const heldPrefix = 'held ';
 
 export type HelperRequest = 'hold' | 'look';
 
-export const heldAnswer = (file: FileIdentity): string => `held ${fileIdentityText(file)}\n`;
+export const heldAnswer = (file: FileIdentity): string =>
+  `${heldPrefix}${fileIdentityText(file)}\n`;
+
+export const isHeldAnswer = (answer: string | undefined): boolean =>
+  answer?.startsWith(heldPrefix) === true;
+
+const refusedAnswer = (refused: LockInTheWay): string | undefined => {
+  switch (refused.kind) {
+    case 'lock-held':
+      return busyAnswer;
+    case 'lock-lost':
+      return lostAnswer;
+    case 'lock-unreadable':
+      return undefined;
+  }
+};
 
 const becomeOwnerOf = (stateDirectory: string): void => {
   const { getuid, geteuid, getgid, getegid, getgroups, setgroups, setgid, setuid } = process;
@@ -60,13 +78,11 @@ const answerOf = async (
 ): Promise<string | undefined> => {
   if (request === 'look') {
     const look = lookAtDaemonLock(stateDirectory);
-    if (look.kind === 'free') return freeAnswer;
-    return look.kind === 'lock-held' ? busyAnswer : undefined;
+    return look.kind === 'free' ? freeAnswer : refusedAnswer(look);
   }
   if (request !== 'hold') return undefined;
   const attempt = await takePatiently(stateDirectory);
-  if (attempt.kind === 'lock-held') return busyAnswer;
-  if (attempt.kind !== 'taken') return undefined;
+  if (attempt.kind !== 'taken') return refusedAnswer(attempt);
   process.stdin.once('close', () => {
     attempt.lock.letGo();
     process.exit(0);

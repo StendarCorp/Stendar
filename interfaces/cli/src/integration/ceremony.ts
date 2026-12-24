@@ -1282,6 +1282,15 @@ const executeSetup = (
         again,
       });
     }
+    if (admitted.admission.kind === 'occupied') {
+      const { found, step } = explainOccupied(admitted.admission.occupied, runtime.platform);
+      return fail(
+        runtime,
+        integrationExitCodes.connectionFailure,
+        requestId,
+        `${found}. ${step}, then run setup again`,
+      );
+    }
     if (
       admitted.admission.kind === 'unavailable' ||
       admitted.admission.kind === 'start-lock-release-failed'

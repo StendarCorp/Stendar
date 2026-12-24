@@ -68,6 +68,7 @@ import {
   fileIdentityText,
   lockPlaceOf,
   lookAtDaemonLock,
+  lostLock,
   replacedDetail,
   type DaemonLockLook,
   type FileIdentity,
@@ -91,8 +92,9 @@ export {
   type Answer,
   type InstallationAnswers,
   type InstallationInTheWay,
+  type SocketInTheWay,
 } from './daemon-answers.js';
-export { daemonLockPath, DaemonLockLost, type LockInTheWay } from './daemon-lock.js';
+export { daemonLockPath, type LockInTheWay, type LostLock } from './daemon-lock.js';
 
 export { callRecordPath, clearCallRecord, previousCallRecordPath } from './call-record-file.js';
 
@@ -952,7 +954,7 @@ export const recordOwnDaemonRun = (
   { stateDirectory, isHeld, directory, file }: OwnDaemonLock,
   startedAt: Date,
 ): void => {
-  if (!isHeld()) throw new DaemonLockLost(daemonLockPath(stateDirectory), replacedDetail);
+  if (!isHeld()) throw new DaemonLockLost(lostLock(daemonLockPath(stateDirectory), replacedDetail));
   const startTimeTicks = readProcessStartTime(process.pid);
   if (startTimeTicks === undefined) throw new Error('the start time of this process is unknown');
   writeDaemonRunRecord(stateDirectory, {

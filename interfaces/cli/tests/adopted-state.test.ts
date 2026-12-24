@@ -10,7 +10,7 @@ import {
   setupReleaseRecordPath,
   setupReleaseRecordText,
 } from '@stendar/control/lifecycle';
-import { NoDaemon, UserInstallation, whileNoDaemonRuns } from '@stendar/client-protocol/no-daemon';
+import { DaemonHold, UserInstallation } from '@stendar/client-protocol/no-daemon';
 import { afterEach, describe, expect, it } from 'vitest';
 import { defaultHostFacts } from '../src/integration/host-platform.js';
 import { recordSetupRelease, type StateRefusal } from '../src/integration/state-tie.js';
@@ -77,13 +77,13 @@ const recordWhileNoDaemonRuns = async (
     profile: 'same-user',
   });
   if (installation === undefined) throw new Error('expected a user installation');
-  const outcome = await whileNoDaemonRuns(
-    NoDaemon.onInstallation({ installation, host: defaultHostFacts }),
-    (held) => {
-      beforeRecording();
-      return recordSetupRelease(developmentRelease, held);
-    },
-  );
+  const outcome = await DaemonHold.onInstallation({
+    installation,
+    host: defaultHostFacts,
+  }).settledWhileNoDaemonRuns((held) => {
+    beforeRecording();
+    return recordSetupRelease(developmentRelease, held);
+  });
   if (outcome.kind === 'occupied') throw new Error(`occupied by ${outcome.occupied.kind}`);
   return outcome.value;
 };
@@ -186,9 +186,7 @@ describe('the setup release record', () => {
       writeFileSync(lock, '', { mode: 0o600 });
     });
 
-    await expect(recording).rejects.toThrow(
-      `Stendar no longer holds the daemon lock ${lock}, because its file was removed or replaced.`,
-    );
+    await expect(recording).rejects.toThrow('occupied by lock-lost');
     expect(existsSync(setupReleaseRecordPath(layout.configDirectory))).toBe(false);
   });
 });

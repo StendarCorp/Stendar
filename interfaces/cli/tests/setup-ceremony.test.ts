@@ -4764,6 +4764,7 @@ describe('the release record and the custody mode when setup is refused', () => 
         expect(refused.code).toBe(4);
         expect(refused.err).toContain(found);
         expect(refused.err).toContain('sudo stendar daemon stop');
+        expect(refused.err).toContain(', then run setup again');
         expect(stdin.reads).toBe(0);
         expect(spawned).toBe(false);
         expect(treeSnapshot(paths.config)).toEqual(before);

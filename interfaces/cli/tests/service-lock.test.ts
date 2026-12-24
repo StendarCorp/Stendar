@@ -24,10 +24,10 @@ import {
 import { Effect } from 'effect';
 import { describe, expect, it, onTestFinished } from 'vitest';
 import {
+  DaemonHold,
   lookForDaemonBesideService,
-  NoDaemon,
-  whileNoDaemonRuns,
   type HelperLaunch,
+  type NoDaemon,
 } from '@stendar/client-protocol/no-daemon';
 import { requireLane } from '../../../tests/applicability.js';
 import { explainOccupied } from '../src/integration/daemon-occupied.js';
@@ -57,14 +57,11 @@ const whileHeld = <T>(
     readonly unit?: () => Promise<{ readonly kind: 'no' } | { readonly kind: 'service-runs' }>;
   } = {},
 ) =>
-  whileNoDaemonRuns(
-    NoDaemon.onService<{ readonly kind: 'service-runs' }>({
-      place,
-      helper: options.helper ?? lockHelper,
-      unit: options.unit ?? (async () => ({ kind: 'no' })),
-    }),
-    work,
-  );
+  DaemonHold.onService<{ readonly kind: 'service-runs' }>({
+    place,
+    helper: options.helper ?? lockHelper,
+    unit: options.unit ?? (async () => ({ kind: 'no' })),
+  }).settledWhileNoDaemonRuns(work);
 
 const childrenOf = (pid: number): readonly number[] =>
   readFileSync(`/proc/${String(pid)}/task/${String(pid)}/children`, 'utf8')
@@ -90,7 +87,8 @@ describe('the lock of the system service', () => {
     const { place } = placeOfService();
     const looks: Record<string, string> = {};
     const look = async (when: string) => {
-      looks[when] = (await lookForDaemonBesideService({ place, helper: lockHelper })).kind;
+      const found = await lookForDaemonBesideService({ place, helper: lockHelper });
+      looks[when] = found?.kind === 'service-lock' ? found.lock.kind : (found?.kind ?? 'free');
     };
 
     const held = await whileHeld(
@@ -129,7 +127,7 @@ describe('the lock of the system service', () => {
       };
     });
 
-    expect(outcome).toEqual({ kind: 'done', value: { children: [], lock: { kind: 'free' } } });
+    expect(outcome).toEqual({ kind: 'done', value: { children: [], lock: undefined } });
   });
 
   it('is not taken while another process holds it or while the service runs', async () => {
@@ -143,7 +141,7 @@ describe('the lock of the system service', () => {
 
     expect(await whileHeld(place, () => 'done')).toEqual({
       kind: 'occupied',
-      occupied: { kind: 'lock-held', path: lock },
+      occupied: { kind: 'service-lock', lock: { kind: 'lock-held', path: lock } },
     });
     expect(childrenOfThisProcess()).toHaveLength(1);
   });
@@ -202,7 +200,10 @@ describe('the lock of the system service', () => {
   ])('cannot be told when %s is at its path', async (_label, place_, fault) => {
     const { place, lock } = placeOfService();
     place_(lock);
-    const unreadable = { kind: 'lock-unreadable', path: lock, fault };
+    const unreadable = {
+      kind: 'service-lock',
+      lock: { kind: 'lock-unreadable', path: lock, fault },
+    };
 
     expect(await whileHeld(place, () => 'done')).toMatchObject({
       kind: 'occupied',
@@ -243,9 +244,12 @@ describe('the lock of the system service', () => {
 
       expect(await whileHeld(place, () => 'done')).toEqual({
         kind: 'occupied',
-        occupied: unreadable,
+        occupied: { kind: 'service-lock', lock: unreadable },
       });
-      expect(await lookForDaemonBesideService({ place, helper: lockHelper })).toEqual(unreadable);
+      expect(await lookForDaemonBesideService({ place, helper: lockHelper })).toEqual({
+        kind: 'service-lock',
+        lock: unreadable,
+      });
       expect(explainOccupied({ kind: 'service-lock', lock: unreadable }, 'linux').step).toBe(
         `Put the real directory at ${place.stateDirectory}, with no link in its place`,
       );
@@ -255,7 +259,6 @@ describe('the lock of the system service', () => {
 
   it.each([
     ['says nothing and ends', saying('', 'undefined')],
-    ['names another file', saying('held 1:1\n')],
     ['says more than its answer', saying('busy\nheld 1:1\n')],
     ['talks without an end of line', saying('x'.repeat(1_000))],
   ])('cannot be told when the helper %s', async (_label, helper) => {
@@ -263,7 +266,21 @@ describe('the lock of the system service', () => {
 
     expect(await whileHeld(place, () => 'done', { helper })).toMatchObject({
       kind: 'occupied',
-      occupied: { kind: 'lock-unreadable', path: lock },
+      occupied: { kind: 'service-lock', lock: { kind: 'lock-unreadable', path: lock } },
+    });
+    expect(childrenOfThisProcess()).toEqual([]);
+  });
+
+  it.each([
+    ['names a file that is no longer there', saying('held 1:1\n')],
+    ['finds that the file goes away while it opens it', saying('lost\n')],
+  ])('counts as lost when the helper %s', async (_label, helper) => {
+    const { place, lock } = placeOfService();
+    const lost = { kind: 'lock-lost', path: lock, detail: 'its file was removed or replaced' };
+
+    expect(await whileHeld(place, () => 'done', { helper })).toEqual({
+      kind: 'occupied',
+      occupied: lost,
     });
     expect(childrenOfThisProcess()).toEqual([]);
   });
@@ -282,8 +299,9 @@ describe('the lock of the system service', () => {
 
     const outcome = await whileHeld(place, () => 'done', { helper });
 
-    expect(outcome).toMatchObject({ kind: 'occupied', occupied });
-    expect(await lookForDaemonBesideService({ place, helper })).toMatchObject(occupied);
+    const beside = { kind: 'service-lock', lock: occupied };
+    expect(outcome).toMatchObject({ kind: 'occupied', occupied: beside });
+    expect(await lookForDaemonBesideService({ place, helper })).toMatchObject(beside);
     expect(
       explainOccupied({ kind: 'service-lock', lock: { ...occupied, detail: '' } }, 'linux').step,
     ).toMatch(/^Leave that file in place\. /u);
@@ -297,7 +315,10 @@ describe('the lock of the system service', () => {
       helper: saying('', 'process.exitCode = 1'),
     });
 
-    expect(outcome).toMatchObject({ kind: 'occupied', occupied });
+    expect(outcome).toMatchObject({
+      kind: 'occupied',
+      occupied: { kind: 'service-lock', lock: occupied },
+    });
     expect(
       explainOccupied({ kind: 'service-lock', lock: { ...occupied, detail: '' } }, 'linux').step,
     ).toBe(
@@ -338,16 +359,14 @@ describe('the lock of the system service', () => {
     const { place } = placeOfService();
     const { command, args } = lockHelper();
     const program = `
-import { NoDaemon, whileNoDaemonRuns } from '@stendar/client-protocol/no-daemon';
+import { DaemonHold } from '@stendar/client-protocol/no-daemon';
 const place = ${JSON.stringify(place)};
 const helper = () => (${JSON.stringify({ command, args })});
-await whileNoDaemonRuns(
-  NoDaemon.onService({ place, helper, unit: async () => ({ kind: 'no' }) }),
-  () => new Promise(() => {
-    process.stdout.write('held');
-    process.stdin.resume();
-  }),
-);`;
+const hold = DaemonHold.onService({ place, helper, unit: async () => ({ kind: 'no' }) });
+await hold.settledWhileNoDaemonRuns(() => new Promise(() => {
+  process.stdout.write('held');
+  process.stdin.resume();
+}));`;
     const holder = spawn(process.execPath, ['--input-type=module', '-e', program], {
       cwd: fileURLToPath(new URL('..', import.meta.url)),
       detached: true,
@@ -418,13 +437,14 @@ describe('a hold that is interrupted', () => {
     const { place } = placeOfService();
     const controller = new AbortController();
     const running = Effect.runPromise(
-      Effect.scoped(
-        Effect.andThen(
-          NoDaemon.onService({ place, helper: lockHelper, unit: async () => ({ kind: 'no' }) }),
-          Effect.sync(() => {
-            controller.abort();
-          }).pipe(Effect.andThen(Effect.never)),
-        ),
+      DaemonHold.onService({
+        place,
+        helper: lockHelper,
+        unit: async () => ({ kind: 'no' }),
+      }).whileNoDaemonRuns(() =>
+        Effect.sync(() => {
+          controller.abort();
+        }).pipe(Effect.andThen(Effect.never)),
       ),
       { signal: controller.signal },
     );

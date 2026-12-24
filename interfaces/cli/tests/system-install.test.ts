@@ -1,6 +1,4 @@
-import type { ChildProcess } from 'node:child_process';
 import {
-  chmodSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -15,14 +13,10 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
-import { createServer, type Server } from 'node:net';
-import { Readable, Writable } from 'node:stream';
 import { Effect } from 'effect';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { signalProcess } from '@stendar/control/resources/process-signal';
 import { readProcessStartTime } from '@stendar/client-protocol/installation';
-import cliPackage from '../package.json' with { type: 'json' };
 import { NO_OFF_HOST_APPROVAL_ROUTE_NOTICE } from '@stendar/control/authority/proposals';
 import {
   setupReleaseRecordPath,
@@ -30,24 +24,14 @@ import {
   SYSTEM_INSTALLATION,
 } from '@stendar/control/lifecycle';
 import { composedDaemonStartLockPath } from '../src/integration/child-env.js';
-import type { SpawnDaemon } from '../src/integration/daemon-launch.js';
-import { integrationExitCodes, type IntegrationRuntime } from '../src/integration/execute.js';
-import type { HostFacts } from '../src/integration/host-platform.js';
-import {
-  resolveIntegrationRuntime,
-  runIntegrationArgv,
-  type ReleaseStamp,
-  type SecretInputStream,
-} from '../src/integration/index.js';
+import { integrationExitCodes } from '../src/integration/execute.js';
 import { LocalWorkFailed } from '../src/integration/local-work.js';
 import {
   executeSystemSetup,
   prepareSetupUnlock,
   systemSetupFinishedMessage,
   unlockKeyOf,
-  type SetupRun,
   type SystemHost,
-  type SystemPaths,
   type UnlockSourceChoice,
   systemdRunsAt,
 } from '../src/integration/system-install.js';
@@ -56,313 +40,47 @@ import { adviceWords } from './advised-commands.js';
 import { damagedLockRows } from './damaged-lock.js';
 import { lockHelper, recordCustody, writeRunRecord } from './daemon-fixtures.js';
 import { holdDaemonLock, type LockHolder } from './daemon-lock-holder.js';
-import { releaseSourceAt, unpackedReleaseTree } from './unpacked-release.js';
+import { listenOnSocket } from './daemon-socket-listener.js';
 import { treeSnapshot } from './file-tree.js';
-import { standInDaemon, type StandIn } from './stand-in-daemon.js';
+import {
+  codesNotShown,
+  completed,
+  credentialPath,
+  fakeSystem,
+  fixturePassphrase,
+  installedSystem,
+  lockedSystem,
+  lockFileOf,
+  lockStateOf,
+  onFirst,
+  onLook,
+  run,
+  serviceGid,
+  serviceUid,
+  settleMilliseconds,
+  setUpSystem,
+  startCalls,
+  stopped,
+  systemSetupRuntime,
+  testRunner,
+  timesIn,
+  unpackedRelease,
+  type FakeSystem,
+  type ServiceStep,
+} from './fake-system.js';
 import { heldLock, heldStartLock } from './start-lock.js';
-import { promptedTerminal } from './passphrase-terminal-harness.js';
 import { matching } from '../../../tests/matchers.js';
 
 vi.setConfig({ testTimeout: 20_000 });
 
 const roots: string[] = [];
-const servers: Server[] = [];
 
-afterEach(async () => {
-  await Promise.all(
-    servers.splice(0).map(
-      (server) =>
-        new Promise((resolve) => {
-          server.close(resolve);
-        }),
-    ),
-  );
+afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 
-const commit = '0123456789abcdef0123456789abcdef01234567';
-const serviceUid = 991;
-const serviceGid = 991;
-const clientGid = 992;
-
-const unpackedRelease = (root: string, beta: number) => {
-  const version = `0.1.0-beta.${String(beta)}`;
-  const releaseRoot = unpackedReleaseTree({
-    root: path.join(root, `unpacked-${String(beta)}`),
-    version,
-  });
-  const stamp: ReleaseStamp = { kind: 'release', version, commit };
-  return { version, root: releaseRoot, stamp };
-};
-
-const facts = (
-  kernelRelease = '6.8.0-45-generic',
-  processStartTime: HostFacts['processStartTime'] = () => undefined,
-): HostFacts => ({
-  kernelRelease: () => kernelRelease,
-  mountTable: () => '/dev/sdc / ext4 rw,relatime 0 0\n',
-  linuxUser: () => 'root',
-  nodeVersion: () => 'v26.14.0',
-  windowsProfileDirectory: async () => ({ kind: 'unavailable', reason: 'not used' }),
-  wslVersion: async () => ({ kind: 'unavailable', reason: 'not used' }),
-  bootIdentity: () => ({ kind: 'unknown' }),
-  processStartTime,
-});
-
-type StartResult = 'ready' | 'locked' | 'failed';
-
-interface ServiceStep {
-  readonly line: string;
-  readonly lock: 'free' | 'held';
-  readonly credential: string | undefined;
-}
-
-interface FakeSystem {
-  readonly host: SystemHost;
-  readonly paths: SystemPaths;
-  readonly calls: string[];
-  readonly owners: Map<string, readonly [number, number]>;
-  readonly inputs: { readonly line: string; readonly input: string }[];
-  readonly credentialsAtStart: (string | undefined)[];
-  readonly steps: ServiceStep[];
-  readonly begin: () => Promise<void>;
-  readonly halt: () => Promise<void>;
-  contacts: number;
-  before: (line: string) => Promise<void> | void;
-  service: string;
-  accountUid: number;
-  systemdRuns: boolean;
-  stopsTo: string;
-  installed: boolean;
-  starts: (credential: string | undefined) => StartResult;
-}
-
 const systemLockCommandsRefuse =
   'sudo stendar setup --system, sudo stendar install --system, sudo stendar uninstall --system, sudo stendar daemon start and sudo stendar daemon unlock refuse';
-
-const testRunner = process.getuid?.() ?? 0;
-const fakeRoot = testRunner + 1;
-const settleMilliseconds = 300;
-
-const lockStateOf = (stateDirectory: string): ServiceStep['lock'] => {
-  const file = path.join(stateDirectory, 'occupancy.sqlite');
-  if (!existsSync(file)) return 'free';
-  const database = new DatabaseSync(file, { readOnly: true, timeout: 0 });
-  try {
-    database.exec('SELECT count(*) FROM sqlite_schema');
-    return 'free';
-  } catch {
-    return 'held';
-  } finally {
-    database.close();
-  }
-};
-
-const fakeSystem = (
-  options: {
-    readonly asRoot?: boolean;
-    readonly arch?: string;
-    readonly systemd?: number;
-    readonly accounts?: boolean;
-  } = {},
-): FakeSystem => {
-  const root = mkdtempSync(path.join(tmpdir(), 'stendar-system-install-'));
-  roots.push(root);
-  const paths: SystemPaths = {
-    programDirectory: path.join(root, 'opt', 'stendar'),
-    launcherDirectory: path.join(root, 'usr', 'local', 'bin'),
-    configDirectory: path.join(root, 'etc', 'stendar'),
-    stateDirectory: path.join(root, 'var', 'lib', 'stendar'),
-    runtimeDirectory: path.join(root, 'run', 'stendar'),
-    socketPath: path.join(root, 'run', 'stendar', 'runtime.sock'),
-    trustRecordPath: path.join(root, 'run', 'stendar', 'installation-trust.json'),
-    unitPath: path.join(root, 'etc', 'systemd', 'system', 'stendar.service'),
-    lockMarkerPath: path.join(root, 'run', 'stendar', 'runtime-locked'),
-    credentialDirectory: path.join(root, 'run', 'credstore'),
-    encryptedCredentialDirectory: path.join(root, 'etc', 'credstore.encrypted'),
-  };
-  mkdirSync(path.dirname(paths.unitPath), { recursive: true });
-  const calls: string[] = [];
-  const owners = new Map<string, readonly [number, number]>();
-  const created = new Set<string>(options.accounts === true ? ['useradd', 'groupadd'] : []);
-  const credentialFile = path.join(paths.credentialDirectory, 'stendar.unlock-passphrase');
-  const credentialNow = (): string | undefined =>
-    existsSync(credentialFile) ? readFileSync(credentialFile, 'utf8') : undefined;
-  let serviceDaemon: LockHolder | undefined;
-  const halt = async (): Promise<void> => {
-    await serviceDaemon?.end();
-    serviceDaemon = undefined;
-    system.service = system.stopsTo;
-  };
-  const startService = async (): Promise<void> => {
-    const credential = credentialNow();
-    rmSync(paths.runtimeDirectory, { recursive: true, force: true });
-    const result =
-      lockStateOf(paths.stateDirectory) === 'held' ? 'failed' : system.starts(credential);
-    if (result === 'failed') {
-      system.service = 'failed';
-      return;
-    }
-    serviceDaemon = await holdDaemonLock(paths.stateDirectory);
-    mkdirSync(paths.runtimeDirectory, { recursive: true, mode: 0o750 });
-    system.service = 'active';
-    if (result === 'locked') {
-      writeFileSync(paths.lockMarkerPath, '{"version":"runtime-lock.v1"}\n', { mode: 0o600 });
-      return;
-    }
-    writeFileSync(paths.trustRecordPath, '{}\n', { mode: 0o640 });
-    const server = createServer((socket) => {
-      system.contacts += 1;
-      socket.destroy();
-    });
-    servers.push(server);
-    await new Promise<void>((resolve) => {
-      server.listen(paths.socketPath, resolve);
-    });
-    chmodSync(paths.socketPath, 0o660);
-  };
-  const system: FakeSystem = {
-    paths,
-    calls,
-    owners,
-    inputs: [],
-    credentialsAtStart: [],
-    steps: [],
-    begin: startService,
-    halt,
-    contacts: 0,
-    before: () => undefined,
-    service: 'inactive',
-    accountUid: serviceUid,
-    systemdRuns: true,
-    stopsTo: 'inactive',
-    installed: false,
-    starts: () => 'ready',
-    host: {
-      systemdRuns: () => system.systemdRuns,
-      installed: () => system.installed,
-      uid: () => (options.asRoot === false ? fakeRoot + 1 : fakeRoot),
-      superuser: fakeRoot,
-      arch: options.arch ?? 'x64',
-      glibc: true,
-      paths,
-      chown: (entry, uid, gid) => {
-        owners.set(entry, [uid, gid]);
-      },
-      lockHelper,
-      settleMilliseconds,
-      run: async (command, args, input) => {
-        const line = [command, ...args].join(' ');
-        await system.before(line);
-        calls.push(line);
-        if (/^systemctl (?:stop|reset-failed|start|enable) /u.test(line)) {
-          system.steps.push({
-            line,
-            lock: lockStateOf(paths.stateDirectory),
-            credential: credentialNow(),
-          });
-        }
-        if (input !== undefined) system.inputs.push({ line, input: input.toString('utf8') });
-        if (command === 'systemd-creds' && args[0] === 'encrypt') {
-          writeFileSync(args.at(-1) ?? '', 'sealed');
-          return { code: 0, stdout: '' };
-        }
-        if (line === 'systemctl start stendar.service') {
-          system.credentialsAtStart.push(credentialNow());
-          await startService();
-          return { code: system.service === 'failed' ? 1 : 0, stdout: '' };
-        }
-        if (line === 'systemctl --version') {
-          return { code: 0, stdout: `systemd ${String(options.systemd ?? 255)} (255.4)\n` };
-        }
-        if (command === 'useradd' || command === 'groupadd') {
-          created.add(command);
-          return { code: 0, stdout: '' };
-        }
-        if (line === 'getent passwd stendar') {
-          return created.has('useradd')
-            ? {
-                code: 0,
-                stdout: `stendar:x:${String(system.accountUid)}:${String(serviceGid)}::/var/lib/stendar:/usr/sbin/nologin\n`,
-              }
-            : { code: 2, stdout: '' };
-        }
-        if (line === 'getent group stendar-clients') {
-          return created.has('groupadd')
-            ? { code: 0, stdout: `stendar-clients:x:${String(clientGid)}:\n` }
-            : { code: 2, stdout: '' };
-        }
-        if (line === 'systemctl stop stendar.service') {
-          await halt();
-          return { code: 0, stdout: '' };
-        }
-        if (line === 'systemctl is-active stendar.service') {
-          return { code: system.service === 'active' ? 0 : 3, stdout: `${system.service}\n` };
-        }
-        return { code: 0, stdout: '' };
-      },
-    },
-  };
-  return system;
-};
-
-const hostFor = (argv: readonly string[], { host }: FakeSystem): SystemHost =>
-  argv[0] === 'install' && host.uid() === host.superuser
-    ? { ...host, uid: () => testRunner, superuser: testRunner }
-    : host;
-
-const reportedResult = (stdout: string): Record<string, unknown> | undefined => {
-  const line = stdout.trim().split('\n').at(-1) ?? '';
-  const parsed: unknown = line.length === 0 ? undefined : JSON.parse(line);
-  const envelope =
-    typeof parsed === 'object' && parsed !== null && 'result' in parsed ? parsed.result : parsed;
-  return envelope as Record<string, unknown> | undefined;
-};
-
-const run = async (
-  argv: readonly string[],
-  input: {
-    readonly system: FakeSystem;
-    readonly release?: { readonly root: string; readonly stamp: ReleaseStamp };
-    readonly kernelRelease?: string;
-    readonly processStartTime?: HostFacts['processStartTime'];
-    readonly typed?: readonly string[];
-  },
-) => {
-  const terminal = input.typed === undefined ? undefined : promptedTerminal(input.typed);
-  let stdout = '';
-  let stderr = '';
-  const sink = (append: (chunk: string) => void) =>
-    new Writable({
-      write(chunk, _encoding, callback) {
-        append(String(chunk));
-        callback();
-      },
-    });
-  const code = await runIntegrationArgv(argv, {
-    stdin: terminal?.input ?? (Readable.from([]) as SecretInputStream),
-    stdout: sink((chunk) => {
-      stdout += chunk;
-    }),
-    stderr:
-      terminal?.output.stream ??
-      sink((chunk) => {
-        stderr += chunk;
-      }),
-    env: { HOME: '/root', PATH: '/usr/bin' },
-    platform: 'linux',
-    stdinIsTTY: terminal !== undefined,
-    host: facts(input.kernelRelease, input.processStartTime),
-    nodeEngineRange: cliPackage.engines.node,
-    systemHost: hostFor(argv, input.system),
-    ...(input.release === undefined ? {} : { release: releaseSourceAt(input.release) }),
-  });
-  return {
-    code,
-    result: reportedResult(stdout),
-    stderr: terminal?.output.text() ?? stderr,
-  };
-};
 
 const modeOf = (entry: string): number => lstatSync(entry).mode & 0o777;
 
@@ -584,9 +302,6 @@ describe('stendar install --system', () => {
     });
   });
 });
-
-const lockFileOf = (system: FakeSystem): string =>
-  path.join(system.paths.stateDirectory, 'occupancy.sqlite');
 
 const outsideHolder = (system: FakeSystem): string =>
   `a process outside the service holds the daemon lock ${lockFileOf(system)}`;
@@ -964,19 +679,6 @@ describe('stendar uninstall --system', () => {
   });
 });
 
-const installedSystem = (): FakeSystem => {
-  const system = fakeSystem({ accounts: true });
-  system.installed = true;
-  for (const directory of [
-    system.paths.programDirectory,
-    system.paths.stateDirectory,
-    system.paths.configDirectory,
-  ]) {
-    mkdirSync(directory, { recursive: true });
-  }
-  return system;
-};
-
 describe('a system service command while another one runs', () => {
   it.each([
     [['install', '--system'], fakeSystem],
@@ -1000,35 +702,6 @@ describe('a system service command while another one runs', () => {
   });
 });
 
-const lockedSystem = async (): Promise<FakeSystem> => {
-  const system = installedSystem();
-  system.starts = () => 'locked';
-  await system.begin();
-  system.starts = () => 'ready';
-  return system;
-};
-
-const startCalls = (system: FakeSystem): string[] =>
-  system.calls.filter((call) => /^systemctl (?:re)?start/u.test(call));
-
-const onLook = (look: number, change: () => Promise<void> | void): FakeSystem['before'] => {
-  let looks = 0;
-  return async (line) => {
-    if (line !== 'systemctl is-active stendar.service') return;
-    looks += 1;
-    if (looks === look) await change();
-  };
-};
-
-const onFirst = (command: string, change: () => Promise<void> | void): FakeSystem['before'] => {
-  let changed = false;
-  return async (line) => {
-    if (changed || line !== command) return;
-    changed = true;
-    await change();
-  };
-};
-
 const sealUnlockKey = (system: FakeSystem): void => {
   mkdirSync(system.paths.encryptedCredentialDirectory, { recursive: true });
   writeFileSync(
@@ -1036,11 +709,6 @@ const sealUnlockKey = (system: FakeSystem): void => {
     'sealed',
   );
 };
-
-const credentialPath = (system: FakeSystem): string =>
-  path.join(system.paths.credentialDirectory, 'stendar.unlock-passphrase');
-
-const fixturePassphrase = 'fixture-unlock-passphrase-correct';
 
 it('keeps the sealed unlock key with the kept custody on uninstall, and says so', async () => {
   const system = fakeSystem();
@@ -1452,6 +1120,45 @@ describe('system commands while a daemon runs outside the service', () => {
     expect(startCalls(system)).toEqual([]);
   });
 
+  it.each([
+    { command: ['daemon', 'start'], code: 2 },
+    { command: ['daemon', 'stop'], code: 3 },
+    { command: ['install', '--system'], code: 2 },
+    { command: ['uninstall', '--system'], code: 2 },
+  ])(
+    '$command names the program that listens at the socket of the stopped service, and starts nothing',
+    async ({ command, code }) => {
+      const system = installedSystem();
+      mkdirSync(system.paths.runtimeDirectory, { recursive: true });
+      const listener = await listenOnSocket(system.paths.socketPath, 'closes');
+      onTestFinished(listener.close);
+
+      const refused = await run(command, {
+        system,
+        release: unpackedRelease(path.dirname(system.paths.programDirectory), 1),
+      });
+
+      expect(refused.code).toBe(code);
+      expect(refused.stderr).toContain(
+        `a program answers on the daemon socket ${system.paths.socketPath}, but nothing holds the daemon lock. Find the program that listens there with \`sudo fuser ${system.paths.socketPath}\` and stop it, then run sudo stendar ${command.join(' ')} again.`,
+      );
+      expect(startCalls(system)).toEqual([]);
+    },
+  );
+
+  it('daemon stop reports the state that systemd gave while the lock was held', async () => {
+    const system = installedSystem();
+    const states = ['inactive', 'failed', 'inactive'];
+    system.before = (line) => {
+      if (line === 'systemctl is-active stendar.service') system.service = states.shift() ?? '';
+    };
+
+    expect((await run(['daemon', 'stop'], { system })).result).toEqual({
+      kind: 'system-stopped',
+      state: 'failed',
+    });
+  });
+
   it('takes no process for the daemon because it runs as the same user', async () => {
     const system = installedSystem();
     const elsewhere = await holdDaemonLock(path.dirname(system.paths.stateDirectory));
@@ -1687,7 +1394,7 @@ describe('sudo stendar daemon unlock', () => {
     expect(outcome.stderr).toContain(
       `Stendar did not unlock (${failed}), and the service did not come back locked either (${outsideHolder(system)}).`,
     );
-    expect(outcome.stderr).toContain(findHolder(system));
+    expect(outcome.stderr).toContain(`(${outsideHolder(system)}). ${findHolder(system)}`);
     expect(startCalls(system)).toHaveLength(1);
   });
 });
@@ -1970,97 +1677,6 @@ describe('the message a finished system setup prints', () => {
   );
 });
 
-const systemSetupRuntime = (
-  system: FakeSystem,
-  spawnSetupDaemon?: SpawnDaemon,
-  setupDaemonExitWaitMs?: number,
-) => {
-  let stderr = '';
-  let stdout = '';
-  const runtime = resolveIntegrationRuntime({
-    stdin: Readable.from([]) as SecretInputStream,
-    stdout: new Writable({
-      write(chunk, _encoding, callback) {
-        stdout += String(chunk);
-        callback();
-      },
-    }),
-    stderr: new Writable({
-      write(chunk, _encoding, callback) {
-        stderr += String(chunk);
-        callback();
-      },
-    }),
-    env: { HOME: '/root', PATH: '/usr/bin' },
-    platform: 'linux',
-    stdinIsTTY: false,
-    setExitCode: () => undefined,
-    host: facts(undefined, readProcessStartTime),
-    systemHost: system.host,
-    ...(spawnSetupDaemon === undefined ? {} : { spawnSetupDaemon }),
-    ...(setupDaemonExitWaitMs === undefined ? {} : { setupDaemonExitWaitMs }),
-  });
-  return { runtime, stderr: () => stderr, result: () => reportedResult(stdout) };
-};
-
-const stopped = (exitCode: number): SetupRun => ({ kind: 'stopped', exitCode });
-
-const completed = (): SetupRun => ({
-  kind: 'completed',
-  finish: () => integrationExitCodes.success,
-  beforeFailure: () => undefined,
-});
-
-const codesNotShown = 'Enrollment completed, but its recovery codes were never shown.';
-
-const completedWithoutCodes = (setupRuntime: IntegrationRuntime): SetupRun => ({
-  kind: 'completed',
-  finish: () => {
-    setupRuntime.stderr.write(`${codesNotShown}\n`);
-    setupRuntime.setExitCode(integrationExitCodes.rejection);
-    return integrationExitCodes.rejection;
-  },
-  beforeFailure: () => {
-    setupRuntime.stderr.write(`${codesNotShown}\n`);
-  },
-});
-
-const timesIn = (text: string, part: string): number => text.split(part).length - 1;
-
-const setUpSystem = (
-  system: FakeSystem,
-  options: {
-    readonly daemon?: StandIn;
-    readonly exitWaitMs?: number;
-    readonly codesNotShown?: boolean;
-    readonly afterCeremony?: (daemon: ChildProcess) => void;
-  } = {},
-) => {
-  const daemon = standInDaemon(options.daemon);
-  const { runtime, stderr } = systemSetupRuntime(system, daemon.spawnDaemon, options.exitWaitMs);
-  const finished = Effect.runPromise(
-    executeSystemSetup(
-      runtime,
-      (setupRuntime) =>
-        Effect.gen(function* () {
-          const spawnDaemon = setupRuntime.spawnSetupDaemon;
-          if (spawnDaemon === undefined) return stopped(integrationExitCodes.protocolError);
-          const { child, startup } = yield* spawnDaemon({
-            env: {},
-            stateDirectory: system.paths.stateDirectory,
-            logDescriptor: process.stderr.fd,
-            unlockPassphrase: Buffer.from(fixturePassphrase),
-          });
-          yield* startup;
-          options.afterCeremony?.(child);
-          return options.codesNotShown === true ? completedWithoutCodes(setupRuntime) : completed();
-        }),
-      { requested: 'passphrase', choose: Effect.succeed('passphrase') },
-    ),
-  );
-  return { finished, stderr, children: daemon.children };
-};
-
 const runRecordPath = (system: FakeSystem): string =>
   path.join(system.paths.stateDirectory, 'daemon-process.json');
 
@@ -2146,6 +1762,27 @@ describe('sudo stendar setup --system once the setup ceremony finishes', () => {
     expect(await setup.finished).toBe(integrationExitCodes.protocolError);
     expect(timesIn(setup.stderr(), codesNotShown)).toBe(1);
     expect(timesIn(setup.stderr(), 'the Stendar service did not become ready')).toBe(1);
+  });
+
+  it('gives the command that finds the process that took the daemon lock when the service fails to start at the end of setup', async () => {
+    const system = installedSystem();
+    let failed = false;
+    let held = false;
+    system.starts = () => {
+      failed = true;
+      return 'failed';
+    };
+    system.before = async () => {
+      if (!failed || held) return;
+      held = true;
+      await holdDaemonLock(system.paths.stateDirectory);
+    };
+
+    const setup = setUpSystem(system);
+
+    expect(await setup.finished).toBe(integrationExitCodes.protocolError);
+    expect(setup.stderr()).toContain('the Stendar service did not become ready');
+    expect(setup.stderr()).toContain(findHolder(system));
   });
 
   it('neither enables nor starts the service, names the process and says how to stop it, when the daemon that setup started still runs after the stop wait', async () => {
@@ -2582,6 +2219,9 @@ const lossOfTheLock = {
 
 const lossRows = Object.entries(lossOfTheLock);
 
+const steadyLock =
+  'Find the program that removes or replaces that file, or that ends stendar commands, and stop it';
+
 const notingItsHelpers = (system: FakeSystem) => {
   const directory = mkdtempSync(path.join(tmpdir(), 'stendar-lock-helpers-'));
   roots.push(directory);
@@ -2628,7 +2268,7 @@ describe('a system service command that loses the daemon lock while it works', (
 
     const failed = await run(['daemon', 'start'], { system: { ...system, host } });
 
-    expect(failed.code).toBe(3);
+    expect(failed.code).toBe(2);
     expect(given).toContain(system.paths.configDirectory);
     expect(given).not.toContain(system.paths.stateDirectory);
     expect(startCalls(system)).toEqual([]);
@@ -2662,9 +2302,11 @@ describe('a system service command that loses the daemon lock while it works', (
         result: { kind: `system-${command}-refused`, reason: 'daemon-lock-lost' },
       });
       expect(refused.stderr).toContain(
-        `Stendar no longer holds the daemon lock ${lockFileOf(system)}, because ${how.reason}.`,
+        `Stendar could not rely on the daemon lock ${lockFileOf(system)}, because ${how.reason}.`,
       );
-      expect(refused.stderr).toContain(`Run sudo stendar ${command} --system again.`);
+      expect(refused.stderr).toContain(
+        `${steadyLock}, then run sudo stendar ${command} --system again.`,
+      );
       expect(installationTree(system)).toEqual(before);
       expect((await run([command, '--system'], { system, release })).code).toBe(0);
     },
@@ -2687,6 +2329,7 @@ describe('a system service command that loses the daemon lock while it works', (
       expect(refused.result).toEqual({
         kind: 'system-uninstall-refused',
         reason: 'daemon-lock-lost',
+        path: lockFileOf(system),
       });
       expect(existsSync(system.paths.unitPath)).toBe(false);
       expect(treeSnapshot(system.paths.programDirectory)).toEqual(programFiles);
@@ -2695,17 +2338,31 @@ describe('a system service command that loses the daemon lock while it works', (
   );
 
   it.each(lossRows)(
-    'daemon stop says that a daemon may still run when %s while systemd is asked, and works when it runs again',
+    'daemon stop looks again when %s once while systemd is asked, and names the lock when that goes on',
     async (_loss, how) => {
       const system = installedSystem();
       const noting = notingItsHelpers(system);
-      system.before = onLook(2, () => how.lose(system, noting.latest()));
+      const patient = {
+        ...noting.system,
+        host: { ...noting.system.host, settleMilliseconds: 10_000 },
+      };
+      const losing = () => how.lose(system, noting.latest());
+      let looks = 0;
+      system.before = async (line) => {
+        if (line !== 'systemctl is-active stendar.service') return;
+        looks += 1;
+        if (looks > 1) await losing();
+      };
 
       const failed = await run(['daemon', 'stop'], { system: noting.system });
+      system.before = onLook(2, losing);
+      const stoppedOnce = await run(['daemon', 'stop'], { system: patient });
 
       expect(failed).toMatchObject({ code: 3, result: { code: 'run_state_unknown' } });
-      expect(failed.stderr).toContain(`${lockFileOf(system)} (${how.reason})`);
-      expect((await run(['daemon', 'stop'], { system })).code).toBe(0);
+      expect(failed.stderr).toContain(
+        `Stendar could not rely on the daemon lock ${lockFileOf(system)}, because ${how.reason}. ${steadyLock}, then run sudo stendar daemon stop again.`,
+      );
+      expect(stoppedOnce).toMatchObject({ code: 0, result: { kind: 'system-stopped' } });
     },
   );
 
@@ -2720,9 +2377,12 @@ describe('a system service command that loses the daemon lock while it works', (
 
       const failed = await run(['daemon', 'start'], { system: noting.system });
 
-      expect(failed.code).toBe(3);
+      expect(failed).toMatchObject({
+        code: 2,
+        result: { reason: 'daemon-lock-lost', path: lockFileOf(system) },
+      });
       expect(failed.stderr).toContain(
-        `Stendar no longer holds the daemon lock ${lockFileOf(system)}, because ${how.reason}.`,
+        `Stendar could not rely on the daemon lock ${lockFileOf(system)}, because ${how.reason}. ${steadyLock}, then run sudo stendar daemon start again.`,
       );
       expect(startCalls(system)).toEqual([]);
     },
@@ -2746,9 +2406,12 @@ describe('a system service command that loses the daemon lock while it works', (
       expect(failed.code).toBe(2);
       expect(failed.result).toEqual({
         kind: 'system-unlock-failed',
-        detail: `Stendar no longer holds the daemon lock ${lockFileOf(system)}, because ${how.reason}.`,
+        detail: `Stendar could not rely on the daemon lock ${lockFileOf(system)}, because ${how.reason}`,
         relocked: true,
       });
+      expect(failed.stderr).toContain(
+        `it is locked again. ${steadyLock}, then run sudo stendar daemon unlock again.`,
+      );
       expect(failed.stderr).not.toContain('passphrase may be wrong');
       expect(system.credentialsAtStart).toEqual([undefined]);
       expect(existsSync(credentialPath(system))).toBe(false);
@@ -2766,8 +2429,9 @@ describe('a system service command that loses the daemon lock while it works', (
 
       const setup = setUpSystem(noting.system);
 
-      await expect(setup.finished).rejects.toThrow(
-        `Stendar no longer holds the daemon lock ${lockFileOf(system)}, because ${how.reason}.`,
+      expect(await setup.finished).toBe(integrationExitCodes.protocolError);
+      expect(setup.stderr()).toContain(
+        `Stendar could not rely on the daemon lock ${lockFileOf(system)}, because ${how.reason}, so setup did not enable or start the service. ${steadyLock}, then run sudo stendar setup --system again.`,
       );
       expect(startCalls(system)).toEqual([]);
       expect(existsSync(credentialPath(system))).toBe(false);

@@ -15,4 +15,6 @@ export const diagnosticCodes = {
   unexportedLocal: 2459,
   privateConstructor: 2673,
   missingPrivateProperty: 2739,
+  missingReturn: 2366,
+  unexportedMember: 2305,
 } as const;

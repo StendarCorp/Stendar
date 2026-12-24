@@ -162,9 +162,7 @@ for (let row = 0; row < 200; row += 1) insert.run('x'.repeat(4000));`,
       const lock = taken(state);
       expect(statSync(daemonLockPath(state)).mode & 0o077).toBe(state === empty ? 0 : 0o044);
       lock.letGo();
-      expect(() => {
-        lock.requireHeld();
-      }).toThrow('was released');
+      expect(() => lock.lost()).toThrow('was released');
     }
 
     expect(readdirSync(empty)).toEqual([]);
@@ -234,13 +232,15 @@ describe('the daemon lock at the path of the file that was locked', () => {
     const state = path.join(parent, 'state');
     mkdirSync(state);
     const lock = taken(state);
-    lock.requireHeld();
+    expect(lock.lost()).toBeUndefined();
 
     change(daemonLockPath(state));
 
-    expect(() => {
-      lock.requireHeld();
-    }).toThrow('no longer holds the daemon lock');
+    expect(lock.lost()).toEqual({
+      kind: 'lock-lost',
+      path: daemonLockPath(state),
+      detail: 'its file was removed or replaced',
+    });
     lock.letGo();
   });
 
@@ -268,16 +268,17 @@ describe('a state directory that is not there', () => {
     const { lock } = attempt;
     expect(lock).toBeInstanceOf(AbsentStateDirectory);
 
-    lock.requireHeld();
+    expect(lock.lost()).toBeUndefined();
     lock.moveDirectory({ from: state, to: `${state}-old` });
     expect(readdirSync(parent)).toEqual(['state-old']);
     mkdirSync(state);
-    lock.requireHeld();
+    expect(lock.lost()).toBeUndefined();
     mkdirSync(path.join(parent, 'gone'));
 
-    expect(() => {
-      lock.requireHeld();
-    }).toThrow('appeared meanwhile');
+    expect(lock.lost()).toMatchObject({
+      kind: 'lock-lost',
+      detail: matching.stringContaining('appeared meanwhile'),
+    });
   });
 });
 
@@ -464,11 +465,32 @@ describe('the daemon lock while another process acts between two steps', () => {
     });
     try {
       expect(HeldDaemonLock.take(state)).toMatchObject({
-        kind: 'lock-unreadable',
+        kind: 'lock-lost',
         detail: matching.stringContaining('replaced each time'),
       });
     } finally {
       exec.mockRestore();
+    }
+  });
+});
+
+describe('a daemon lock file that goes away while it is opened', () => {
+  it('counts as lost, also when its directory goes with it', async () => {
+    for (const gone of [daemonLockPath, (state: string) => state]) {
+      const state = stateDirectory();
+      const { outcome } = await interruptedBefore({
+        step: 'each',
+        sources: [{ owner: fs, methods: ['lstatSync'] }],
+        interrupt: () => rmSync(gone(state), { recursive: true, force: true }),
+        work: () => HeldDaemonLock.take(state),
+      });
+
+      expect(outcome).toEqual({
+        kind: 'lock-lost',
+        path: daemonLockPath(state),
+        detail: 'its file was removed while Stendar opened it',
+      });
+      directories.splice(directories.indexOf(state), 1);
     }
   });
 });

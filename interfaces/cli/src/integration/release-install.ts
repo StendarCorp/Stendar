@@ -14,9 +14,14 @@ import {
   type Stats,
 } from 'node:fs';
 import path from 'node:path';
-import { NoDaemon, UserInstallation, type HoldDaemon } from '@stendar/client-protocol/no-daemon';
 import {
-  DaemonLockLost,
+  DaemonHold,
+  UserInstallation,
+  type NoDaemon,
+  type TakeAgain,
+} from '@stendar/client-protocol/no-daemon';
+import {
+  type LostLock,
   installationHoldsState,
   readSetupReleaseRecord,
   resolveRunningInstallationLayout,
@@ -32,7 +37,6 @@ import {
   type SetupReleaseRecord,
 } from '@stendar/control/lifecycle';
 import { Option, type Command } from 'commander';
-import { Effect, Exit, Scope } from 'effect';
 import {
   attemptComposedDaemonStartLock,
   composedDaemonStartLockPath,
@@ -40,7 +44,7 @@ import {
   daemonStartLockRefuses,
 } from './child-env.js';
 import { reportResult } from './curated-support.js';
-import { explainOccupied, type OccupiedDaemon } from './daemon-occupied.js';
+import { capitalized, explainOccupied, type OccupiedDaemon } from './daemon-occupied.js';
 import { integrationExitCodes, type IntegrationRuntime } from './execute.js';
 import { errnoCodeOf } from './errno.js';
 import { hostFactsOf, isMissingFile, resolvedLocation } from './host-platform.js';
@@ -210,6 +214,7 @@ export type ReportedOccupant =
       readonly reason:
         | 'daemon-lock-held'
         | 'daemon-lock-unreadable'
+        | 'daemon-lock-lost'
         | 'socket-in-use'
         | 'socket-unsettled';
       readonly path: string;
@@ -233,8 +238,12 @@ export const reportedOccupant = (occupant: DaemonOccupant): ReportedOccupant => 
       return { reason: 'daemon-lock-held', path: occupant.path };
     case 'lock-unreadable':
       return { reason: 'daemon-lock-unreadable', path: occupant.path };
+    case 'lock-lost':
+      return { reason: 'daemon-lock-lost', path: occupant.path };
     case 'service-lock':
       return reportedOccupant(occupant.lock);
+    case 'service-socket':
+      return reportedOccupant(occupant.socket);
     case 'socket-answers':
       return { reason: 'socket-in-use', path: occupant.path };
     case 'socket-unsettled':
@@ -252,13 +261,13 @@ export const reportedOccupant = (occupant: DaemonOccupant): ReportedOccupant => 
 
 export interface DaemonScope {
   readonly stateDirectory: string;
-  readonly hold: HoldDaemon<OccupiedDaemon>;
+  readonly hold: DaemonHold<OccupiedDaemon>;
 }
 
 export type ReleaseChangeOutcome<T> =
   | { readonly kind: 'changed'; readonly value: T }
   | { readonly kind: 'occupied'; readonly occupant: DaemonOccupant }
-  | { readonly kind: 'lock-lost'; readonly detail: string };
+  | { readonly kind: 'stopped-midway'; readonly lost: LostLock };
 
 export type UnusableLock = {
   readonly reason: 'lock-unavailable';
@@ -288,9 +297,8 @@ export class ReleaseChange {
   readonly #layout: ReleaseLayout;
   readonly #made: ReadonlySet<string>;
   readonly #daemon: DaemonScope;
-  readonly #hold: () => Promise<Effect.Success<DaemonScope['hold']>>;
   readonly #held: NoDaemon;
-  #heldAfterMove: NoDaemon | undefined;
+  readonly #takeAgain: TakeAgain<OccupiedDaemon>;
   readonly #retaken: HeldProcessLock[] = [];
   #stateMoved = false;
   #open = true;
@@ -300,12 +308,11 @@ export class ReleaseChange {
     readonly layout: ReleaseLayout;
     readonly made: ReadonlySet<string>;
     readonly daemon: DaemonScope;
-    readonly hold: () => Promise<Effect.Success<DaemonScope['hold']>>;
     readonly held: NoDaemon;
+    readonly takeAgain: TakeAgain<OccupiedDaemon>;
   }) {
-    input.held.requireHeld();
-    this.#hold = input.hold;
     this.#held = input.held;
+    this.#takeAgain = input.takeAgain;
     this.#lock = input.lock;
     this.#layout = input.layout;
     this.#made = input.made;
@@ -348,25 +355,24 @@ export class ReleaseChange {
       return { kind: 'occupied', occupant: untakenStartLock(startLock, startLockPath) };
     }
     let change: ReleaseChange | undefined;
-    const holds = Effect.runSync(Scope.make());
-    const hold = () => Effect.runPromise(Scope.provide(daemon.hold, holds));
     try {
-      const found = await hold();
-      if (found.kind !== 'absent') return { kind: 'occupied', occupant: found };
-      change = new ReleaseChange({
-        lock: input.lock,
-        layout: input.layout,
-        made: new Set(madeDirectories),
-        daemon,
-        hold,
-        held: found.held,
+      const answer = await daemon.hold.settledWhileNoDaemonRuns((held, takeAgain) => {
+        change = new ReleaseChange({
+          lock: input.lock,
+          layout: input.layout,
+          made: new Set(madeDirectories),
+          daemon,
+          held,
+          takeAgain,
+        });
+        return work(change);
       });
-      return { kind: 'changed', value: await work(change) };
-    } catch (cause) {
-      if (!(cause instanceof DaemonLockLost)) throw cause;
-      return { kind: 'lock-lost', detail: cause.message };
+      if (answer.kind === 'done') return { kind: 'changed', value: answer.value };
+      const { occupied } = answer;
+      return occupied.kind === 'lock-lost' && change !== undefined
+        ? { kind: 'stopped-midway', lost: occupied }
+        : { kind: 'occupied', occupant: occupied };
     } finally {
-      await Effect.runPromise(Scope.close(holds, Exit.void));
       if (change !== undefined) {
         change.#open = false;
         for (const retaken of change.#retaken) {
@@ -409,10 +415,8 @@ export class ReleaseChange {
       };
     }
     this.#retaken.push(attempt.lock);
-    const found = await this.#hold();
-    if (found.kind !== 'absent') return { kind: 'occupied', occupant: found };
-    this.#heldAfterMove = found.held;
-    return { kind: 'moved' };
+    const occupant = await this.#takeAgain();
+    return occupant === undefined ? { kind: 'moved' } : { kind: 'occupied', occupant };
   }
 
   makeDirectory(directory: string): void {
@@ -422,7 +426,7 @@ export class ReleaseChange {
 
   get held(): NoDaemon {
     this.requireOpen();
-    return this.#heldAfterMove ?? this.#held;
+    return this.#held;
   }
 
   madeHere(directory: string): boolean {
@@ -434,7 +438,10 @@ export class ReleaseChange {
     if (!this.#open) throw new TypeError(`the release change in ${this.#layout.data} ended`);
     this.#lock.requireFor(this.#layout.lock);
     this.#held.requireHeld();
-    this.#heldAfterMove?.requireHeld();
+  }
+
+  get isHeld(): boolean {
+    return this.#held.isHeld;
   }
 }
 
@@ -694,12 +701,7 @@ const pathHasDirectory = (env: NodeJS.ProcessEnv, directory: string): boolean =>
     .split(path.delimiter)
     .some((entry) => entry.length > 0 && path.resolve(entry) === directory);
 
-export interface DaemonLockLostRefusal {
-  readonly reason: 'daemon-lock-lost';
-}
-
 type InstallRefusal =
-  | DaemonLockLostRefusal
   | {
       readonly reason: 'not-a-release' | 'invalid-home' | 'system-installation';
     }
@@ -721,7 +723,6 @@ type InstallRefusal =
     };
 
 type UninstallRefusal =
-  | DaemonLockLostRefusal
   | { readonly reason: 'in-progress'; readonly path: string }
   | UnusableLock
   | ReportedOccupant
@@ -1103,8 +1104,7 @@ const moveAside = async (
       }
     }
   } catch (cause) {
-    const mayWrite = !(cause instanceof DaemonLockLost);
-    if (mayWrite && !done.some(({ directory }) => directory === 'state')) {
+    if (change.isHeld && !done.some(({ directory }) => directory === 'state')) {
       moveBack(runtime, done);
     }
     throw cause;
@@ -1147,7 +1147,7 @@ const daemonScopeOf = (
     ? undefined
     : {
         stateDirectory: layout.stateDirectory,
-        hold: NoDaemon.onInstallation({ installation, host: hostFactsOf(runtime) }),
+        hold: DaemonHold.onInstallation({ installation, host: hostFactsOf(runtime) }),
       };
 };
 
@@ -1188,11 +1188,13 @@ export const occupiedMessage = (
       return `${advice.starter} is starting a daemon on the state in ${state}, so Stendar ${nothing}. ${advice.afterStart}, then ${again}.`;
     case 'lock-held':
     case 'lock-unreadable':
+    case 'lock-lost':
     case 'socket-answers':
     case 'socket-unsettled':
     case 'service-runs':
     case 'service-unsettled':
-    case 'service-lock': {
+    case 'service-lock':
+    case 'service-socket': {
       const { found, step } = explainOccupied(occupant, input.platform);
       return `A daemon may still use the state in ${state}, so Stendar ${nothing}: ${found}. ${step}, then ${again}.`;
     }
@@ -1204,10 +1206,12 @@ export const occupiedMessage = (
 };
 
 export const lockLostMessage = (
-  outcome: Extract<ReleaseChangeOutcome<unknown>, { readonly kind: 'lock-lost' }>,
-  again: string,
-): string =>
-  `${outcome.detail} Stendar stopped before it finished, so some of its program files may have changed. Run ${again} again.`;
+  lost: LostLock,
+  input: { readonly again: string; readonly platform: NodeJS.Platform },
+): string => {
+  const { found, step } = explainOccupied(lost, input.platform);
+  return `${capitalized(found)}. Stendar may not have finished, so some of its program files may have changed. ${step}, then run ${input.again} again.`;
+};
 
 const ownAccountAdvice: OccupantAdvice = {
   stopRecorded: () => 'Stop it with stendar daemon stop',
@@ -1230,17 +1234,21 @@ const setupAgainStep = (installation: LocatedInstallation): string =>
     : 'Run stendar setup to set Stendar up again, then stendar mcp setup for each AI client.';
 
 const lostWhileMovingMessage = (input: {
-  readonly outcome: Extract<ReleaseChangeOutcome<unknown>, { readonly kind: 'lock-lost' }>;
+  readonly lost: LostLock;
   readonly moved: readonly SetAsideMove[];
   readonly installation: LocatedInstallation;
+  readonly platform: NodeJS.Platform;
 }): string => {
-  const { outcome, moved, installation } = input;
-  if (moved.length === 0) return lockLostMessage(outcome, 'stendar install --set-aside-old-data');
+  const { lost, moved, installation, platform } = input;
+  if (moved.length === 0) {
+    return lockLostMessage(lost, { again: 'stendar install --set-aside-old-data', platform });
+  }
   if (moved.some(({ directory }) => directory === 'state')) {
-    return `${lockLostMessage(outcome, 'stendar install')} The old data is set aside. ${setupAgainStep(installation)}`;
+    return `${lockLostMessage(lost, { again: 'stendar install', platform })} The old data is set aside. ${setupAgainStep(installation)}`;
   }
   const back = moved.map(({ from, to }) => `Move ${posixWord(to)} back to ${posixWord(from)}`);
-  return `${outcome.detail} Stendar stopped before it moved the old state in ${posixWord(installation.stateDirectory)}. ${back.join('. ')}, then run stendar install --set-aside-old-data again.`;
+  const { found, step } = explainOccupied(lost, platform);
+  return `${capitalized(found)}. Stendar stopped before it moved the old state in ${posixWord(installation.stateDirectory)}. ${step}. ${back.join('. ')}, then run stendar install --set-aside-old-data again.`;
 };
 
 const installUnderLock = async (
@@ -1366,17 +1374,22 @@ const installUnderLock = async (
     );
     return;
   }
-  if (changed.kind === 'lock-lost') {
+  if (changed.kind === 'stopped-midway') {
     refuse(
       runtime,
       {
         kind: 'install-refused',
-        reason: 'daemon-lock-lost',
+        ...reportedOccupant(changed.lost),
         ...(movedAside.length === 0 ? {} : { setAside: movedAside }),
       },
       freshStart
-        ? lostWhileMovingMessage({ outcome: changed, moved: movedAside, installation })
-        : lockLostMessage(changed, 'stendar install'),
+        ? lostWhileMovingMessage({
+            lost: changed.lost,
+            moved: movedAside,
+            installation,
+            platform: runtime.platform,
+          })
+        : lockLostMessage(changed.lost, { again: 'stendar install', platform: runtime.platform }),
     );
     return;
   }
@@ -1539,11 +1552,11 @@ const uninstallUnderLock = async (
     );
     return;
   }
-  if (changed.kind === 'lock-lost') {
+  if (changed.kind === 'stopped-midway') {
     refuse(
       runtime,
-      { kind: 'uninstall-refused', reason: 'daemon-lock-lost' },
-      lockLostMessage(changed, 'stendar uninstall'),
+      { kind: 'uninstall-refused', ...reportedOccupant(changed.lost) },
+      lockLostMessage(changed.lost, { again: 'stendar uninstall', platform: runtime.platform }),
     );
     return;
   }

@@ -121,7 +121,7 @@ import {
   type StartLockReleaseFailed,
   type StartLockUnavailable,
 } from './daemon-launch.js';
-import { unlockFailedStopped } from './unlock-failure.js';
+import { reportedUnlockFailure } from './unlock-failure.js';
 import { occupiedCommandMessage, type OccupiedDaemon } from './daemon-occupied.js';
 import { UserInstallation } from '@stendar/client-protocol/no-daemon';
 import { invalidUnlockDescriptorMessage, readUnlockPassphrase } from './unlock-passphrase.js';
@@ -968,9 +968,6 @@ const unlockWithoutDaemon =
 
 const runningUnlocked =
   'The daemon already runs unlocked, and `--locked` does not lock a running daemon. To run it locked, run `stendar daemon stop`, then `stendar daemon start --locked`.';
-
-const unlockFailedRelocked =
-  'The daemon did not unlock, and it is locked again. Run `stendar daemon unlock` to try again.';
 
 const unlockNotResponding =
   'The recorded daemon process runs but neither answers nor waits locked, so nothing was unlocked. Run `stendar doctor` for the next step.';
@@ -1889,12 +1886,12 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
             again: result.lockedDaemonSignalled ? 'stendar daemon start' : 'stendar daemon unlock',
           });
           return;
-        case 'unlock-failed':
-          reportResult(runtime, integrationExitCodes.rejection, result);
-          runtime.stderr.write(
-            `${result.detail}\n${result.relocked ? unlockFailedRelocked : unlockFailedStopped(result)} ${daemonLogAdvice(runtime)}\n`,
-          );
+        case 'unlock-failed': {
+          const failure = reportedUnlockFailure(result, runtime.platform);
+          reportResult(runtime, integrationExitCodes.rejection, failure.result);
+          runtime.stderr.write(`${failure.message} ${daemonLogAdvice(runtime)}\n`);
           return;
+        }
         case 'start-lock-unavailable':
         case 'start-lock-release-failed':
           reportStartLockFailure(runtime, result);

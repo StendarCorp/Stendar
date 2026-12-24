@@ -5,8 +5,8 @@ import { isSameStateFile } from '@stendar/control/resources/state-file';
 import {
   AbsentStateDirectory,
   belongsWithItsDirectory,
-  DaemonLockLost,
   daemonLockPath,
+  lostLock,
   replacedDetail,
   unlessAbsent,
   type DaemonLockAttempt,
@@ -15,8 +15,16 @@ import {
   type FileIdentity,
   type LockFault,
   type LockInTheWay,
+  type LostLock,
 } from './daemon-lock.js';
-import { busyAnswer, freeAnswer, heldAnswer, type HelperRequest } from './lock-helper.js';
+import {
+  busyAnswer,
+  freeAnswer,
+  heldAnswer,
+  isHeldAnswer,
+  lostAnswer,
+  type HelperRequest,
+} from './lock-helper.js';
 
 const answerMilliseconds = 5_000;
 const endMilliseconds = 2_000;
@@ -35,7 +43,7 @@ interface Asked {
   readonly late: boolean;
 }
 
-type ServiceLockFault = Exclude<LockFault, 'wrong-account' | 'lost'>;
+type ServiceLockFault = Exclude<LockFault, 'wrong-account'>;
 
 const entryAt = (path: string): BigIntStats | undefined =>
   unlessAbsent(() => lstatSync(path, { bigint: true }));
@@ -63,6 +71,13 @@ const unreadable = (path: string, fault: ServiceLockFault): LockInTheWay => ({
   detail: faultDetails[fault],
   fault,
 });
+
+const refusedByHelper = (path: string, asked: Asked): LockInTheWay => {
+  if (asked.answer === busyAnswer) return { kind: 'lock-held', path };
+  return asked.answer === lostAnswer
+    ? lostLock(path, replacedDetail)
+    : unreadable(path, faultOf(path, asked));
+};
 
 const hasEnded = (helper: ChildProcess): boolean =>
   helper.pid === undefined || helper.exitCode !== null || helper.signalCode !== null;
@@ -168,15 +183,15 @@ class ServiceLock implements DaemonLockHold {
     });
   }
 
-  requireHeld(): void {
+  lost(): LostLock | undefined {
     if (this.#released) throw new TypeError(`the service lock ${this.#path} was released`);
     if (!this.#silent || !isRunning(this.#helper)) {
-      throw new DaemonLockLost(this.#path, 'the process that held it ended');
+      return lostLock(this.#path, 'the process that held it ended');
     }
     const present = entryAt(this.#path);
-    if (present?.isFile() !== true || !isSameStateFile(this.#file, present)) {
-      throw new DaemonLockLost(this.#path, replacedDetail);
-    }
+    return present?.isFile() === true && isSameStateFile(this.#file, present)
+      ? undefined
+      : lostLock(this.#path, replacedDetail);
   }
 
   moveDirectory(move: { readonly from: string }): never {
@@ -208,9 +223,7 @@ export const takeServiceLock = async (input: {
     return { kind: 'taken', lock: new ServiceLock(helper, path, file) };
   }
   await endHelper(helper);
-  return answer === busyAnswer
-    ? { kind: 'lock-held', path }
-    : unreadable(path, faultOf(path, asked));
+  return isHeldAnswer(answer) ? lostLock(path, replacedDetail) : refusedByHelper(path, asked);
 };
 
 export const lookAtServiceLock = async (input: {
@@ -225,8 +238,5 @@ export const lookAtServiceLock = async (input: {
   const asked = await askHelper(launch, 'look', stateDirectory);
   const { helper, answer } = asked;
   await endHelper(helper);
-  if (answer === freeAnswer) return { kind: 'free' };
-  return answer === busyAnswer
-    ? { kind: 'lock-held', path }
-    : unreadable(path, faultOf(path, asked));
+  return answer === freeAnswer ? { kind: 'free' } : refusedByHelper(path, asked);
 };

@@ -1159,10 +1159,8 @@ describe("setup's daemon start", () => {
         onTestFinished((await listenOnSocket(socketPath, 'closes')).close);
       },
       admission: {
-        kind: 'unavailable',
-        detail: matching.stringMatching(
-          /^a program answers on the daemon socket \S+runtime\.sock, but nothing holds the daemon lock\. Find the program that listens there with `[^`]+` and stop it, then run setup again$/u,
-        ),
+        kind: 'occupied',
+        occupied: { kind: 'socket-answers', path: matching.stringMatching(/runtime\.sock$/u) },
       },
     },
     ...startLockFaults.map(({ lock, take, setUp: detail }) => ({
@@ -1189,10 +1187,8 @@ describe("setup's daemon start", () => {
       when: 'another process takes the daemon lock during the prompt',
       atPrompt: ({ stateDirectory }) => holdDaemonLock(stateDirectory),
       admission: {
-        kind: 'unavailable',
-        detail: matching.stringMatching(
-          /^a process holds the daemon lock \S+occupancy\.sqlite, and the daemon run record does not name it\. .+, then run setup again$/u,
-        ),
+        kind: 'occupied',
+        occupied: { kind: 'lock-held', path: matching.stringMatching(/occupancy\.sqlite$/u) },
       },
     },
     {
@@ -1302,9 +1298,8 @@ describe("setup's daemon start", () => {
       exit: 'answers admission and then exits because the socket is in use',
       behaviour: { says: 'socket_in_use', admission: admitted },
       admission: {
-        kind: 'unavailable',
-        detail:
-          'Another program holds the daemon socket. Run `stendar daemon status` for the next step.',
+        kind: 'occupied',
+        occupied: { kind: 'socket-answers', path: matching.stringMatching(/runtime\.sock$/u) },
       },
       reason: 'socket_in_use',
     },
@@ -1355,9 +1350,8 @@ describe("setup's daemon start", () => {
     });
 
     expect((await setUp(installed, daemon.spawnDaemon)).admission).toEqual({
-      kind: 'unavailable',
-      detail:
-        'Another program holds the daemon socket. Run `stendar daemon status` for the next step.',
+      kind: 'occupied',
+      occupied: { kind: 'socket-answers', path: installed.socketPath },
     });
   });
 

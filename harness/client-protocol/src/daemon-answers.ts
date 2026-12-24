@@ -19,6 +19,8 @@ export const foundInTheWay = (found: InstallationInTheWay): string => {
       return `a process holds the daemon lock ${found.path}, and the daemon run record does not name it`;
     case 'lock-unreadable':
       return `Stendar could not tell whether a daemon holds the lock ${found.path} (${found.detail})`;
+    case 'lock-lost':
+      return `Stendar could not rely on the daemon lock ${found.path}, because ${found.detail}`;
     case 'socket-answers':
       return `a program answers on the daemon socket ${found.path}, but nothing holds the daemon lock`;
     case 'socket-unsettled':

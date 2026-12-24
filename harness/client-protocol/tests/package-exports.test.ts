@@ -19,5 +19,5 @@ it('exports no way to take or read the daemon lock, or to look at the daemon soc
   );
 
   expect(Object.keys(entries)).toEqual(Object.keys(packageManifest.exports));
-  expect(reaching).toEqual(['./installation DaemonLockLost', './lock-helper runServiceLockHelper']);
+  expect(reaching).toEqual(['./lock-helper runServiceLockHelper']);
 });

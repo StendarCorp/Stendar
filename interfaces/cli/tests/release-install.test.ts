@@ -42,7 +42,7 @@ import {
   readProcessStartTime,
   type DaemonRunEnd,
 } from '@stendar/client-protocol/installation';
-import { NoDaemon, UserInstallation } from '@stendar/client-protocol/no-daemon';
+import { DaemonHold, UserInstallation } from '@stendar/client-protocol/no-daemon';
 import { Effect } from 'effect';
 import * as fc from 'fast-check';
 import { encryptedFileProtectedSecretCustody } from 'local-runtime/composition';
@@ -2037,7 +2037,7 @@ const daemonScopeAt = (stateDirectory: string, home: string): DaemonScope => {
   if (installation === undefined) throw new Error('the test installation belongs to this user');
   return {
     stateDirectory,
-    hold: NoDaemon.onInstallation({ installation, host: host() }),
+    hold: DaemonHold.onInstallation({ installation, host: host() }),
   };
 };
 
@@ -2459,8 +2459,12 @@ describe('stendar install and uninstall beside the daemon lock', () => {
         const startLock = path.relative(at, composedDaemonStartLockPath(state));
 
         expect(outcome).toEqual({
-          kind: 'lock-lost',
-          detail: `Stendar no longer holds the daemon lock ${lockFileIn(state)}, because its file was removed or replaced.`,
+          kind: 'stopped-midway',
+          lost: {
+            kind: 'lock-lost',
+            path: lockFileIn(state),
+            detail: 'its file was removed or replaced',
+          },
         });
         expect(before).not.toEqual([]);
         expect(treeSnapshot(at)).toEqual(
@@ -2477,6 +2481,9 @@ describe('stendar install and uninstall beside the daemon lock', () => {
     rmSync(setupReleaseRecordPath(installed.config));
     return installed;
   };
+
+  const steadyLock =
+    'Find the program that removes or replaces that file, or that ends stendar commands, and stop it';
 
   const replacedLockOnce =
     (text: string, state: string) =>
@@ -2508,7 +2515,7 @@ describe('stendar install and uninstall beside the daemon lock', () => {
         setAside: [{ directory: 'config', from: config, to: `${config}-old` }],
       });
       expect(refused.stderr).toContain(
-        `Stendar stopped before it moved the old state in ${state}. Move ${config}-old back to ${config}, then run stendar install --set-aside-old-data again.`,
+        `Stendar stopped before it moved the old state in ${state}. ${steadyLock}. Move ${config}-old back to ${config}, then run stendar install --set-aside-old-data again.`,
       );
       expect(existsSync(config)).toBe(false);
       expect(existsSync(path.join(state, 'product.sqlite'))).toBe(true);
@@ -2541,7 +2548,7 @@ describe('stendar install and uninstall beside the daemon lock', () => {
         { directory: 'state', from: state, to: `${state}-old` },
       ],
     });
-    expect(refused.stderr).toContain('Run stendar install again.');
+    expect(refused.stderr).toContain(`${steadyLock}, then run stendar install again.`);
     expect(refused.stderr).toContain('Run stendar setup --profile agent-computer');
     expect((await run(['install'], { env: baseEnv(home), release })).code).toBe(0);
   });

@@ -202,7 +202,7 @@ describe(
         expect(stop.out.includes('"not-running"')).toBe(clear);
         expect(startAdvice.test(unlock.err)).toBe(clear);
         expect(start.code).toBe(clear ? 2 : 3);
-        expect(setup).toBe(clear ? 'unlock-refused' : 'unavailable');
+        expect(setup).toBe(clear ? 'unlock-refused' : 'occupied');
         expect([install.code, uninstall.code]).toEqual(clear ? [0, 0] : [2, 2]);
         expect(existsSync(installed.current)).toBe(false);
         if (clear) return;

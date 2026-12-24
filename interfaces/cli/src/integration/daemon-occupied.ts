@@ -4,20 +4,24 @@ import { SYSTEM_INSTALLATION } from '@stendar/control/lifecycle';
 import {
   foundInTheWay,
   type InstallationInTheWay,
+  type SocketInTheWay,
   type LockInTheWay,
+  type LostLock,
 } from '@stendar/client-protocol/installation';
-import type { OccupiedInstallation } from '@stendar/client-protocol/no-daemon';
+import type {
+  OccupiedInstallation,
+  ServiceLockInTheWay,
+  ServiceSocketInTheWay,
+} from '@stendar/client-protocol/no-daemon';
 
 export type UnitInTheWay =
   | { readonly kind: 'service-runs'; readonly state: string }
   | { readonly kind: 'service-unsettled'; readonly state: string };
 
-type ServiceLockInTheWay = {
-  readonly kind: 'service-lock';
-  readonly lock: LockInTheWay;
-};
+export type OccupiedService = UnitInTheWay | ServiceLockInTheWay | ServiceSocketInTheWay | LostLock;
 
-export type OccupiedService = UnitInTheWay | ServiceLockInTheWay;
+export const isUnitInTheWay = (occupied: OccupiedService): occupied is UnitInTheWay =>
+  occupied.kind === 'service-runs' || occupied.kind === 'service-unsettled';
 
 export type OccupiedDaemon = OccupiedInstallation | OccupiedService;
 
@@ -62,8 +66,6 @@ const unreadableLockStep = (
       return `Check with ${holderOf(path, platform, 'sudo ')}. ${endOrRemove}`;
     case 'unanswered':
       return retryAtDirectory(path);
-    case 'lost':
-      return steadyLock;
     case 'not-asked':
       return completeProgramFiles;
     case 'unusable':
@@ -71,20 +73,30 @@ const unreadableLockStep = (
   }
 };
 
+const socketStep = (
+  { kind, path }: SocketInTheWay,
+  platform: NodeJS.Platform,
+  as: '' | 'sudo ' = '',
+): string =>
+  kind === 'socket-answers'
+    ? `Find the program that listens there with ${holderOf(path, platform, as)} and stop it`
+    : `Check with ${holderOf(path, platform, as)} whether a program listens there. If one does, stop it. If none does, remove the socket file`;
+
 const inTheWayStep = (found: InstallationInTheWay, platform: NodeJS.Platform): string => {
   switch (found.kind) {
     case 'lock-held':
       return `Find that process with ${holderOf(found.path, platform)}. If no other stendar command runs, end it. If that shows no process, restart this computer`;
     case 'lock-unreadable':
       return unreadableLockStep(found, platform);
+    case 'lock-lost':
+      return steadyLock;
     case 'socket-answers':
-      return `Find the program that listens there with ${holderOf(found.path, platform)} and stop it`;
     case 'socket-unsettled':
-      return `Check with ${holderOf(found.path, platform)} whether a program listens there. If one does, stop it. If none does, remove the socket file`;
+      return socketStep(found, platform);
   }
 };
 
-const serviceLockStep = (lock: LockInTheWay): string => {
+const serviceLockStep = (lock: ServiceLockInTheWay['lock']): string => {
   const holder = `\`sudo fuser ${posixWord(lock.path)}\``;
   if (lock.kind === 'lock-held') {
     return `Find that process with ${holder}. If no other stendar command runs, end it`;
@@ -94,8 +106,6 @@ const serviceLockStep = (lock: LockInTheWay): string => {
       return realDirectoryAt(lock.path);
     case 'not-a-file':
       return removeForeignLock(lock.path);
-    case 'lost':
-      return steadyLock;
     case 'not-asked':
       return completeProgramFiles;
     case 'unanswered':
@@ -119,6 +129,7 @@ export const explainOccupied = (
       };
     case 'lock-held':
     case 'lock-unreadable':
+    case 'lock-lost':
     case 'socket-answers':
     case 'socket-unsettled':
       return { found: foundInTheWay(occupied), step: inTheWayStep(occupied, platform) };
@@ -146,6 +157,10 @@ export const explainOccupied = (
             : foundInTheWay(lock),
         step: serviceLockStep(lock),
       };
+    }
+    case 'service-socket': {
+      const { socket } = occupied;
+      return { found: foundInTheWay(socket), step: socketStep(socket, platform, 'sudo ') };
     }
   }
 };

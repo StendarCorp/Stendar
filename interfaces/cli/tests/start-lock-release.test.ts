@@ -15,7 +15,11 @@ import { Readable, Writable } from 'node:stream';
 import { Effect } from 'effect';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { readDaemonRunRecord, writeEnrollmentClient } from '@stendar/client-protocol/installation';
-import { NoDaemon, UserInstallation, type SignalDaemon } from '@stendar/client-protocol/no-daemon';
+import {
+  DaemonHold,
+  UserInstallation,
+  type SignalDaemon,
+} from '@stendar/client-protocol/no-daemon';
 import cliPackage from '../package.json' with { type: 'json' };
 import {
   prepareDaemonAdmission,
@@ -650,7 +654,7 @@ const stopUnderRetainedLock = ({
     stopLaunchedDaemon({
       stateDirectory: installed.stateDirectory,
       child,
-      hold: NoDaemon.onInstallation({
+      hold: DaemonHold.onInstallation({
         installation: installationAt(installed),
         host: defaultHostFacts,
       }),

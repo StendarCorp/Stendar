@@ -1,7 +1,6 @@
 import path from 'node:path';
 import type { NoDaemon } from '@stendar/client-protocol/no-daemon';
 import {
-  DaemonLockLost,
   enrollmentClientPath,
   installationHoldsState,
   readEnrollmentClient,
@@ -166,7 +165,6 @@ export const recordSetupRelease = (
     writeSetupReleaseRecord(held, stamp.kind === 'release' ? stamp.version : 'development');
     return undefined;
   } catch (cause) {
-    if (cause instanceof DaemonLockLost) throw cause;
     return {
       code: integrationExitCodes.protocolError,
       message: `The setup release record ${setupReleaseRecordPath(held.configDirectory)} could not be written${errnoSuffix(cause)}. ${setupStopped}`,

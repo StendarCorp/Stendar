@@ -21,7 +21,7 @@ import {
   type WaitRequest,
 } from '@stendar/client-protocol';
 import { createInstallationClient } from '@stendar/client-protocol/installation';
-import type { HoldDaemon, NoDaemon } from '@stendar/client-protocol/no-daemon';
+import type { DaemonHold, NoDaemon } from '@stendar/client-protocol/no-daemon';
 import type { SpawnDaemon, SpawnLockedDaemon } from './daemon-launch.js';
 import type { OccupiedDaemon } from './daemon-occupied.js';
 import type { SystemHost } from './system-install.js';
@@ -180,7 +180,7 @@ export interface IntegrationRuntime {
   readonly expectedPhonePage?: ExpectedPhonePage;
   readonly fetchPageFile?: PageFileFetch;
   readonly spawnSetupDaemon?: SpawnDaemon;
-  readonly holdSetupDaemon?: HoldDaemon<OccupiedDaemon>;
+  readonly holdSetupDaemon?: DaemonHold<OccupiedDaemon>;
   readonly prepareSetupLaunch?: (held: NoDaemon) => void;
   readonly spawnRelockedDaemon?: SpawnLockedDaemon;
   readonly setupDaemonExitWaitMs?: number;
