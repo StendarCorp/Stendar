@@ -3925,6 +3925,12 @@ describe('client protocol listener unfinished TLS handshakes', () => {
   const connectWithoutHandshake = (server: TlsLocalIpcTestListener) =>
     rawSocketExchange(new Socket().connect(server.socketPath));
 
+  const closeTiming = (closedAfterMs: number | undefined, limitMs: number): string => {
+    if (closedAfterMs === undefined) return 'still open';
+    const onTime = closedAfterMs >= limitMs - 50 && closedAfterMs <= limitMs + 1000;
+    return onTime ? 'on time' : `closed after ${closedAfterMs} ms`;
+  };
+
   const livenessStatus = async (server: TlsLocalIpcTestListener): Promise<number> =>
     (await server.fetch('/stendar/v1/live', { headers: { 'stendar-protocol-major': '1' } })).status;
 
@@ -3941,8 +3947,10 @@ describe('client protocol listener unfinished TLS handshakes', () => {
           silent.closedWithin(15_000),
           sending.closedWithin(15_000),
         ]);
-        expect(closedAfter).toEqual([matching.any(Number), matching.any(Number)]);
-        expect(Math.min(...closedAfter.map(Number))).toBeGreaterThan(9_500);
+        expect(closedAfter.map((closedAfterMs) => closeTiming(closedAfterMs, 10_000))).toEqual([
+          'on time',
+          'on time',
+        ]);
       } finally {
         clearInterval(keepSending);
         silent.close();
@@ -3975,18 +3983,21 @@ describe('client protocol listener unfinished TLS handshakes', () => {
   });
 
   it.each([
-    ['at once without a shutdown bound', {}],
-    ['at its shutdown bound', { shutdownBoundMs: 300 }],
+    ['at once without a shutdown bound', 0, {}],
+    ['at its shutdown bound', 300, { shutdownBoundMs: 300 }],
   ] as const)(
     'closes a connection that is still in the TLS handshake %s when it closes',
-    async (_case, overrides) => {
+    async (_case, limitMs, overrides) => {
       const listener = await startTlsLocalIpcTestListener(listenerTestOptions(overrides));
       const unfinished = connectWithoutHandshake(listener);
       let closing: Promise<void> | undefined;
       try {
         await expect(livenessStatus(listener)).resolves.toBe(200);
+        const closeRequestedAt = Date.now();
         closing = listener.close();
-        await expect(unfinished.closedWithin(3000)).resolves.toEqual(matching.any(Number));
+        const closed = (await unfinished.closedWithin(3000)) !== undefined;
+        const closedAfterMs = closed ? Date.now() - closeRequestedAt : undefined;
+        expect(closeTiming(closedAfterMs, limitMs)).toBe('on time');
       } finally {
         unfinished.close();
         await (closing ?? listener.close());
