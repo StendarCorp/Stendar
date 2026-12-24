@@ -22,6 +22,7 @@
     { "name": "effect-generator-policy", "specifier": "./scripts/lint/effect-generator-policy.ts" },
     { "name": "shell-command-policy", "specifier": "./scripts/lint/shell-command-policy.ts" },
     { "name": "temp-directory-policy", "specifier": "./scripts/lint/temp-directory-policy.ts" },
+    { "name": "opener-policy", "specifier": "./scripts/lint/opener-policy.ts" },
     { "name": "launch-policy", "specifier": "./scripts/lint/launch-policy.ts" },
     { "name": "secret-form-policy", "specifier": "./scripts/lint/secret-form-policy.ts" },
     { "name": "log-annotation-policy", "specifier": "./scripts/lint/log-annotation-policy.ts" },
@@ -952,6 +953,79 @@
                 "path": "interfaces/cli/tests/pty-driver.ts",
                 "reason": "bundles the program it drives in a terminal with esbuild, which keeps packages external, so the bundle sits under the package's node_modules/.cache, where Node resolves those packages"
               }
+            ]
+          }
+        ],
+        "opener-policy/owned": [
+          "error",
+          {
+            "owners": [
+              {
+                "path": "apps/local-runtime/tests/fixtures/redesign/owned-local-ipc.ts",
+                "reason": "registers the close of each listener and client with the running test, then opens it"
+              },
+              {
+                "path": "apps/local-runtime/tests/fixtures/redesign/tls-local-ipc-listener.ts",
+                "reason": "defines the openers that owned-local-ipc.ts registers with the running test and that unmoved files still close by hand"
+              },
+              {
+                "path": "interfaces/cli/tests/network-guard.ts",
+                "reason": "replaces the connect of a child process to refuse the network, and opens nothing"
+              },
+              {
+                "path": "tests/owned-resources.ts",
+                "reason": "registers the close of each server, connection and directory with the running test, then opens it"
+              },
+              {
+                "path": "tooling/verify-stendar/tests/fake-daemon.ts",
+                "reason": "is a stand-in daemon program that ends with its own process"
+              }
+            ],
+            "unmoved": [
+              "ai/mcp/tests/credential.test.ts",
+              "ai/mcp/tests/streamable-http.test.ts",
+              "apps/local-runtime/tests/fixtures/redesign/isolated-composition.ts",
+              "apps/local-runtime/tests/redesign/client-protocol-listener-call-record.test.ts",
+              "apps/local-runtime/tests/redesign/client-protocol-listener-properties.test.ts",
+              "apps/local-runtime/tests/redesign/client-protocol-query-route.ts",
+              "apps/local-runtime/tests/redesign/client-protocol-transport-dispatch.test.ts",
+              "apps/local-runtime/tests/redesign/composition-harness.ts",
+              "apps/local-runtime/tests/redesign/daemon-startup-failure.test.ts",
+              "apps/local-runtime/tests/redesign/enrollment-admission.test.ts",
+              "apps/local-runtime/tests/redesign/identity-governance-operations.test.ts",
+              "apps/local-runtime/tests/redesign/installation-connector.test.ts",
+              "apps/local-runtime/tests/redesign/paired-phone-harness.ts",
+              "apps/local-runtime/tests/redesign/production-composition.test.ts",
+              "apps/local-runtime/tests/redesign/provider-http-transport.test.ts",
+              "apps/local-runtime/tests/redesign/relay-websocket.test.ts",
+              "apps/local-runtime/tests/redesign/scoped-discovery.test.ts",
+              "apps/relay/tests/contract-entrypoints.test.ts",
+              "apps/relay/tests/edge.test.ts",
+              "apps/relay/tests/limits.test.ts",
+              "apps/relay/tests/page.test.ts",
+              "apps/relay/tests/relay-harness.ts",
+              "harness/client-protocol/tests/installation.test.ts",
+              "harness/relay-channel/tests/browser.test.ts",
+              "interfaces/cli/tests/curated-daemon.test.ts",
+              "interfaces/cli/tests/descriptor-matrix-harness.ts",
+              "interfaces/cli/tests/doctor-command.test.ts",
+              "interfaces/cli/tests/integration-commands.test.ts",
+              "interfaces/cli/tests/locked-daemon.test.ts",
+              "interfaces/cli/tests/owned-human-harness.ts",
+              "interfaces/cli/tests/phone-page-check.test.ts",
+              "interfaces/cli/tests/release-install.test.ts",
+              "interfaces/cli/tests/setup-ceremony.test.ts",
+              "interfaces/cli/tests/start-lock-release.test.ts",
+              "interfaces/cli/tests/system-install.test.ts",
+              "scripts/ci/verifier-native-dependencies.test.ts",
+              "tests/chrome.ts",
+              "tests/integration/built-process-lifecycle.test.ts",
+              "tests/integration/chrome-page.test.ts",
+              "tests/integration/gitleaks-download.test.ts",
+              "tooling/verify-stendar/tests/composed-client.test.ts",
+              "tooling/verify-stendar/tests/daemon-http.test.ts",
+              "tooling/verify-stendar/tests/fake-coinbase-server.test.ts",
+              "tooling/verify-stendar/tests/runner.test.ts"
             ]
           }
         ],
