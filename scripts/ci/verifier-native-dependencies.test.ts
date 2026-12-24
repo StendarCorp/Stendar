@@ -24,10 +24,10 @@ import { fieldOf } from './unknown-fields.ts';
 const workflow = new URL('../../.github/workflows/ci.yml', import.meta.url);
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const runnerSourcePath = '/etc/apt/sources.list.d/ubuntu.sources';
-const packages = ['libsecret-1-0', 'libsecret-1-dev', 'pkg-config'];
+const packages = ['ccache', 'libsecret-1-0', 'libsecret-1-dev', 'pkg-config'];
 const index = '/dists/fixture/main/binary-amd64/Packages';
 const firstPackage = `/pool/main/${packages[0] ?? ''}_`;
-const devPackage = `/pool/main/${packages[1] ?? ''}_`;
+const devPackage = '/pool/main/libsecret-1-dev_';
 const pacedGapMs = 3000;
 const trickleGapMs = 2000;
 const failure =
@@ -452,8 +452,7 @@ describe('source verifier native dependencies', () => {
     expect(run.calls).toEqual([update, download, install]);
     expect(pool(run.requests).map((request) => [request.mirror, request.outcome])).toEqual([
       [run.preferred, 'paced'],
-      [run.preferred, 'ok'],
-      [run.preferred, 'ok'],
+      ...packages.slice(1).map(() => [run.preferred, 'ok']),
     ]);
     expect(run.archivesAtInstall).toEqual(fixture.archives);
   });

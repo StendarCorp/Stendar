@@ -7,7 +7,7 @@ trap 'sudo -n rm -rf -- "$apt_workspace"' EXIT
 chmod 0755 "$apt_workspace"
 mkdir "$apt_workspace/empty-sources" "$apt_workspace/lists" "$apt_workspace/archives"
 
-packages=(libsecret-1-0 libsecret-1-dev pkg-config)
+packages=(ccache libsecret-1-0 libsecret-1-dev pkg-config)
 sources="$apt_workspace/ubuntu.sources"
 mirror_list="$apt_workspace/mirrors.txt"
 cp -- "$runner_sources" "$sources"
