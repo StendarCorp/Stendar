@@ -17,7 +17,7 @@ import {
 } from '../../contracts/paired-phone.js';
 import { RELAY_URL_MAXIMUM_LENGTH } from '../../contracts/relay-wire.js';
 import { signCountAdvances } from '../../contracts/webauthn.js';
-import { humanId, type HumanId } from '../../identity/index.js';
+import { HumanIdSchema, humanId, type HumanId } from '../../identity/index.js';
 import {
   SECRET_EFFECT_KINDS,
   SECRET_EFFECT_STATES,
@@ -2171,10 +2171,7 @@ const referenceSchema = z.object({
   materialDigest: sha256Hex,
   assignmentVersion: positiveVersion,
   decisionEpoch: positiveVersion,
-  humanId: z
-    .string()
-    .min(1)
-    .transform((value) => humanId(value)),
+  humanId: HumanIdSchema,
   humanAuthorityEpoch: positiveVersion,
   runtimeInstanceId: z.string().min(1),
   discontinuityCount: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),

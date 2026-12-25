@@ -1846,6 +1846,14 @@ describe('messaging channel decisions', () => {
       answer: 'unreadable',
     },
     {
+      fact: 'whose button was tapped',
+      stopped: 'no',
+      damage: [
+        "UPDATE stendar_authority_messaging_references SET human_id = 'gar\u0001bage' WHERE action_id = ? AND outcome = 'approve'",
+      ],
+      answer: 'unreadable',
+    },
+    {
       fact: 'the other button of the same message',
       stopped: 'no',
       damage: [

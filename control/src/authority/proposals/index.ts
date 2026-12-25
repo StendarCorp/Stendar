@@ -8,7 +8,7 @@ import {
 } from '../../contracts/decision-material.js';
 import { decisionPromptShape, type SessionMethodClass } from '../../contracts/domain-envelopes.js';
 import { canonicalJsonSha256, type EffectFacts } from '../../contracts/index.js';
-import { humanId, type HumanId } from '../../identity/index.js';
+import { HumanIdSchema, type HumanId } from '../../identity/index.js';
 import type { AgentCardApprovalsState } from '../approval-settings/index.js';
 import type {
   MessagingChannelId,
@@ -222,12 +222,7 @@ export const ProposalAssignmentSchema = z
     decisionEpoch: positiveInteger,
     selectorKey: z.string().min(1),
     routeRevision: positiveInteger,
-    assignedHumanId: z
-      .string()
-      .min(1)
-      .max(128)
-      .refine((value) => !/[\u0000-\u001f\u007f]/u.test(value))
-      .transform((value) => humanId(value)),
+    assignedHumanId: HumanIdSchema,
     cause: z.enum(PROPOSAL_ASSIGNMENT_CAUSES),
     status: z.enum(PROPOSAL_ASSIGNMENT_STATUSES),
     assignedAt: z.iso.datetime({ precision: 3 }),

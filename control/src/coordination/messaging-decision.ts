@@ -142,11 +142,13 @@ export const decideMessagingTap = (
       recordedAt,
     });
   }
-  const stored = attemptRead(context, 'button', channel.channelId, () =>
-    readMessagingReferenceByHash(context, {
-      access,
-      referenceHash: messagingReferenceHash(tap.reference),
-    }),
+  const referenceHash = messagingReferenceHash(tap.reference);
+  const stored = attemptRead(
+    context,
+    'button',
+    channel.channelId,
+    () => readMessagingReferenceByHash(context, { access, referenceHash }),
+    referenceHash,
   );
   if (stored.kind === 'unreadable') return decidedNothing(stored.kind);
   const reference = stored.fact;

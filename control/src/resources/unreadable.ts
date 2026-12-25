@@ -65,14 +65,15 @@ export const attemptRead = <Fact>(
   fact: StoredFact,
   id: string,
   read: () => Fact,
+  record = id,
 ): AttemptedRead<Fact> => {
   try {
     const value = read();
-    note(context, `${fact} ${id}`, 'read');
+    note(context, `${fact} ${record}`, 'read');
     return { kind: 'read', fact: value };
   } catch (cause) {
     if (!isUnreadable(fact, cause)) throw cause;
-    note(context, `${fact} ${id}`, lineFor(fact, id, cause));
+    note(context, `${fact} ${record}`, lineFor(fact, id, cause));
     return { kind: 'unreadable', [madeByAttemptRead]: true };
   }
 };

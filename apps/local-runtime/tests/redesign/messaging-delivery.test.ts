@@ -2408,6 +2408,53 @@ describe('messaging taps in the poll loop', () => {
     });
   });
 
+  it('names each button that cannot be read once in the log, however often it is tapped and other buttons are read in between', async () => {
+    await withDelivery(async (harness) => {
+      await harness.setSettings(approvals);
+      const sender = recordingTelegram();
+      const actions: ActionRow[] = [];
+      for (const quantity of ['10', '11', '12']) {
+        actions.push(
+          await harness.propose(`proposal-${quantity}`, { validUntil: planValidUntil, quantity }),
+        );
+      }
+      for (let pass = 0; pass < 3; pass += 1) await run(deliverOnce(harness, sender.transport));
+      const callbacks = sender
+        .of('sendMessage')
+        .map((request) => keyboardOf(request)?.[0]?.[1]?.callback_data ?? '');
+      await harness.financial.execute('PRAGMA ignore_check_constraints = ON');
+      for (const action of actions.slice(1)) {
+        await harness.financial.execute(
+          "UPDATE stendar_authority_messaging_references SET assignment_version = 'damaged' WHERE action_id = ?",
+          [action.record.id],
+        );
+      }
+      const logs = daemonLogs();
+      let updateId = 9_000;
+
+      for (const index of [1, 0, 1, 2, 0, 2, 1]) {
+        updateId += 1;
+        const telegram = polledOnceWith([
+          tapUpdate({
+            updateId,
+            fromId: 4_200_001,
+            messageId: 52 + index,
+            data: callbacks[index] ?? '',
+          }),
+        ]);
+        await run(pollOnce(harness, telegram.transport).pipe(Effect.provide(logs.layer)));
+        expect(telegram.of('answerCallbackQuery')).toHaveLength(1);
+      }
+
+      const line = {
+        level: 'warn',
+        message: 'the button of a Telegram message cannot be read, so a tap on it decides nothing',
+        context: { channelId: harness.channelId },
+      };
+      expect(logs.entries).toMatchObject([line, line]);
+    });
+  });
+
   it('answers a tap whichever one stored value about its proposal is damaged, so no damage keeps the chat from being answered', async () => {
     const aboutProposals = [
       'stendar_actions_records',

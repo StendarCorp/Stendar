@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import { createHash } from 'node:crypto';
 import { canonicalJsonBytes } from '../contracts/canonical-json.js';
 export { OS_ACCOUNT_NAME_PATTERN, OsAccountSchema, type OsAccount } from './os-account.js';
@@ -82,6 +83,7 @@ const isHumanId = (value: string): value is HumanId => isIdentityIdText(value);
 const isWorkspaceId = (value: string): value is WorkspaceId => isIdentityIdText(value);
 
 export const humanId = (value: string): HumanId => identityId(value, isHumanId, 'human ID');
+export const HumanIdSchema = z.string().refine(isHumanId);
 export const workspaceId = (value: string): WorkspaceId =>
   identityId(value, isWorkspaceId, 'workspace ID');
 export const DEFAULT_WORKSPACE_ID = workspaceId('default');
