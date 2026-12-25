@@ -567,7 +567,14 @@ describe('change verification replays the cases of a touched model against its c
       "export default { test: { include: ['src/**/*.test.ts'] } };\n",
       'the file: Vitest did not collect this file',
     ],
-  ])('fails when a replay %s', (_name, path, text, problem) => {
+    [
+      'writes the answer that it compares with',
+      crossingTest,
+      "import { expect, it } from 'vitest';\nit('replays one', () => expect('go').toMatchSnapshot());\n",
+      matching.stringContaining('replays one: Error: Snapshot'),
+    ],
+  ])('fails when a replay %s, also outside CI', (_name, path, text, problem) => {
+    vi.stubEnv('CI', undefined);
     const repo = crossingRepository();
     repo.write('lib/src/crossing.ts', "export const says = () => 'stop' as const;\n");
     repo.write(path, text);

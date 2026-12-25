@@ -8,18 +8,8 @@ const lists: Readonly<Record<string, string>> = {
   PROPERTIES: 'PROPERTY',
   PROPERTY: 'PROPERTY',
 };
-const singles = new Set([
-  'ALIAS',
-  'CHECK_DEADLOCK',
-  'INIT',
-  'NEXT',
-  'POSTCONDITION',
-  'SPECIFICATION',
-  'SYMMETRY',
-  'TYPE',
-  'TYPE_CONSTRAINT',
-  'VIEW',
-]);
+const singles = new Set(['INIT', 'NEXT', 'SPECIFICATION', 'SYMMETRY', 'VIEW']);
+const unread = new Set(['ALIAS', 'CHECK_DEADLOCK', 'POSTCONDITION', 'TYPE', 'TYPE_CONSTRAINT']);
 const constantHeadings = new Set(['CONSTANT', 'CONSTANTS']);
 const isTruth = (token: string) => token === 'TRUE' || token === 'FALSE';
 
@@ -40,8 +30,9 @@ function tokensOf(source: string): readonly string[] {
     /([ \t\r\n]+)|([A-Za-z_]\w*|-?\d+(?!\w)|"[\w ./-]*"|[={},])|([^])/gu,
   );
   return [...parts].flatMap(([, space, token, other]) => {
-    if (other !== undefined)
-      throw new Error(`holds ${JSON.stringify(other)}, which no setting needs`);
+    const useless = other ?? (token !== undefined && unread.has(token) ? token : undefined);
+    if (useless !== undefined)
+      throw new Error(`holds ${JSON.stringify(useless)}, which no setting needs`);
     return space === undefined && token !== undefined ? [token] : [];
   });
 }
@@ -87,9 +78,8 @@ export function parseSetting(source: string): Setting {
     const heading = take();
     if (!isHeading(heading))
       throw new Error(`holds ${JSON.stringify(heading)} where a heading belongs`);
-    const belongs = heading === 'CHECK_DEADLOCK' ? isTruth : isName;
-    if (!belongs(next())) throw new Error(`names nothing under ${heading}`);
-    while (belongs(next()))
+    if (!isName(next())) throw new Error(`names nothing under ${heading}`);
+    while (isName(next()))
       if (constantHeadings.has(heading)) constant();
       else entry(lists[heading] ?? heading);
   }

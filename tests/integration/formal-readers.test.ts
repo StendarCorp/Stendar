@@ -11,7 +11,7 @@ describe('the reader of model settings', () => {
         '  Names = {a, "b c", {}}   Quiet = FALSE',
         'INVARIANT TypeOK',
         'INVARIANTS NeverOpen NoQueue CONSTANT Low = -2',
-        'CHECK_DEADLOCK FALSE',
+        'SYMMETRY Swaps',
       ].join('\r\n'),
     );
     expect(Object.fromEntries(constants)).toEqual({
@@ -23,7 +23,7 @@ describe('the reader of model settings', () => {
     expect(Object.fromEntries(named)).toEqual({
       SPECIFICATION: ['Spec'],
       INVARIANT: ['TypeOK', 'NeverOpen', 'NoQueue'],
-      CHECK_DEADLOCK: ['FALSE'],
+      SYMMETRY: ['Swaps'],
     });
   });
 
@@ -34,7 +34,11 @@ describe('the reader of model settings', () => {
     ['INVARIANT', 'names nothing under INVARIANT'],
     ['INVARIANT CONSTANT Small = 1', 'names nothing under INVARIANT'],
     ['INVARIANT TRUE', 'names nothing under INVARIANT'],
-    ['CHECK_DEADLOCK Spec', 'names nothing under CHECK_DEADLOCK'],
+    ['CONSTRAINT Short ALIAS Shown', 'holds "ALIAS", which no setting needs'],
+    ['CONSTRAINT Short POSTCONDITION Done', 'holds "POSTCONDITION", which no setting needs'],
+    ['CHECK_DEADLOCK TRUE', 'holds "CHECK_DEADLOCK", which no setting needs'],
+    ['TYPE Ghost', 'holds "TYPE", which no setting needs'],
+    ['TYPE_CONSTRAINT Ghost', 'holds "TYPE_CONSTRAINT", which no setting needs'],
     ['CONSTANT Small', 'gives Small no value'],
     ['CONSTANT Small = ', 'gives Small no value'],
     ['CONSTANT Small = INVARIANT TypeOK', 'gives Small no value'],

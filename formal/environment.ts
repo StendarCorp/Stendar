@@ -26,5 +26,6 @@ export const javaEnvironment = () => passing([...machine, 'JAVA_HOME']);
 
 export const pnpmEnvironment = () => ({
   ...passing([...machine, ...network, ...packageManager]),
+  CI: 'true',
   pnpm_config_verify_deps_before_run: 'false',
 });

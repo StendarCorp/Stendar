@@ -354,6 +354,7 @@ const coveringWalks = async (
     seen.add(key);
     walks.push(walk);
   });
+  if (walks.length === 0) throw new Error(`no simulated walk of ${specification} can be replayed`);
   return chooseCovering(walks);
 };
 

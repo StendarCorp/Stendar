@@ -312,7 +312,7 @@ const weakened: readonly (readonly [string, Files, string])[] = [
   [
     'turns an invariant into a type',
     { [cfg('gate')]: gateSettings.replace('  NeverOpen', '  TYPE NeverOpen') },
-    'formal/configs/gate.cfg no longer sets INVARIANT NeverOpen',
+    'formal/configs/gate.cfg holds "TYPE", which no setting needs',
   ],
   [
     'replaces what an invariant means',
@@ -377,7 +377,7 @@ const weakened: readonly (readonly [string, Files, string])[] = [
   ],
   [
     'moves an invariant under another heading',
-    { [cfg('gate')]: gateSettings.replace('  NeverOpen\n', 'ALIAS\n  NeverOpen\n') },
+    { [cfg('gate')]: gateSettings.replace('  NeverOpen\n', 'PROPERTY\n  NeverOpen\n') },
     'formal/configs/gate.cfg no longer sets INVARIANT NeverOpen',
   ],
   [
@@ -396,7 +396,6 @@ const weakened: readonly (readonly [string, Files, string])[] = [
     'VIEW CarsAlone',
     'SYMMETRY SameCars',
     'INIT Parked',
-    'TYPE_CONSTRAINT Parked',
   ].map((line): readonly [string, Files, string] => [
     `adds ${line}`,
     { [cfg('gate')]: `${gateSettings}${line}\n` },
@@ -876,6 +875,68 @@ describe.concurrent('the protected model check with its own drivers', { timeout:
     expect(stdout).toContain(refusal);
     expect(stdout).not.toContain('Passed protected model checks');
     expect(status).not.toBe(0);
+  });
+
+  it('refuses a constraint that a new setting hides behind a heading TLC does not know', async () => {
+    const { status, stderr } = await propose({
+      ...registered({ ...signal, configurations: [...signal.configurations, 'signal-new'] }),
+      'formal/Signal.tla': signalModel('ALIAS == TRUE', 'Green == light = "green"'),
+      [cfg('signal-new')]: settings('TRUE').replace('INV', 'CONSTRAINT ALIAS Green\nINV'),
+    });
+    expect(stderr).toContain('signal-new.cfg holds "ALIAS", which no setting needs');
+    expect(status).not.toBe(0);
+  });
+
+  it('refuses walks that no longer replay a step', async () => {
+    const files = (first: string): Files => ({
+      ...registered(signal, {
+        model: 'formal/Stairs.tla',
+        paths: [],
+        configurations: [],
+        violations: {},
+        replays: [
+          {
+            configuration: 'stairs',
+            cases: 'formal/conformance/stairs.json',
+            keep: 'covering-walks',
+            test: 'code/signal.test.ts',
+          },
+        ],
+      }),
+      'formal/conformance/stairs.cfg': 'SPECIFICATION Spec\n',
+      'formal/Stairs.tla': tla(
+        'Stairs',
+        'stairs model',
+        'EXTENDS Naturals, Sequences',
+        'VARIABLES n, step, st, rsv, creq',
+        `Labels == <<<<"${first}", "reserved">>, <<"Commit", "committed">>, <<"Submit">>,`,
+        '  <<"SubmitReturns">>, <<"Expire">>>>',
+        'Init == n = 0 /\\ step = <<"Init">> /\\ st = [a1 |-> "new"]',
+        '  /\\ rsv = [a1 |-> [grant |-> 1]] /\\ creq = [a1 |-> FALSE]',
+        "Next == n < Len(Labels) /\\ n' = n + 1 /\\ step' = Labels[n + 1] /\\ UNCHANGED <<st, rsv, creq>>",
+        'Spec == Init /\\ [][Next]_<<n, step, st, rsv, creq>>',
+      ),
+      'formal/conformance/stairs.json': JSON.stringify({
+        seed: '20261123',
+        walks:
+          first === 'Start'
+            ? [
+                [
+                  ['Start', 'reserved'],
+                  ['Commit', 'committed'],
+                  ['Submit'],
+                  ['SubmitReturns'],
+                  ['Expire'],
+                ].map((step) => ({ step, state: 'new', grant: 1, cancellation: false })),
+              ]
+            : [],
+      }),
+    });
+    const sound = await propose(files('Start'));
+    expect(sound.status, sound.stdout + sound.stderr).toBe(0);
+    const empty = await propose(files('Begin'));
+    expect(empty.stderr).toContain('no simulated walk of Stairs.tla can be replayed');
+    expect(empty.status).not.toBe(0);
   });
 
   it('refuses a new replay whose file holds no case', async () => {
