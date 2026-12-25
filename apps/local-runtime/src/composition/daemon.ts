@@ -97,6 +97,7 @@ import { PROPOSAL_REAL_INSTANT_PERSISTENCE_DEFINITIONS } from '@stendar/control/
 import {
   MESSAGING_CHANNEL_RECORD_TYPE,
   MessagingChannelIdSchema,
+  MessagingReferenceIdSchema,
   MessagingSecretEffectIdSchema,
 } from '@stendar/control/authority/messaging';
 import {
@@ -1285,6 +1286,7 @@ const FORWARDED_LOG_ANNOTATIONS = closedLogAnnotations({
     z.union([SecretEffectIdSchema, MessagingSecretEffectIdSchema]),
   ),
   channelId: identifierLogAnnotation(MessagingChannelIdSchema),
+  referenceId: identifierLogAnnotation(MessagingReferenceIdSchema),
   requestId: identifierLogAnnotation(EnrollmentRequestIdSchema),
   error: listedLogAnnotation(LOG_ERROR_TAGS),
   sweep: listedLogAnnotation(REGISTERED_SWEEPS),

@@ -143,6 +143,7 @@ describe('a closed log annotation reads a value its schema or list accepts and w
         connectionId: listedLogAnnotation(['con_1']),
         secretEffectId: listedLogAnnotation(['sef_1']),
         channelId: listedLogAnnotation(['mch_1']),
+        referenceId: listedLogAnnotation(['mrf_1']),
         requestId: listedLogAnnotation(['cer_1']),
         error: listedLogAnnotation(['StorageOpenError']),
         sweep: forged,

@@ -1,7 +1,7 @@
 import { Cause, Data, Effect } from 'effect';
 import { z } from 'zod';
 import type { TransactionContext } from './index.js';
-import { annotateLog } from './log-annotations.js';
+import { annotateLog, type LogAnnotations } from './log-annotations.js';
 
 const UNREADABLE_FACTS = {
   proposal: 'a proposal cannot be read, so an answer to it decides nothing',
@@ -47,11 +47,15 @@ type Line = Effect.Effect<void> | 'read';
 
 const linesIn = new WeakMap<TransactionContext, Map<string, Line>>();
 
+const annotationsFor = (fact: StoredFact, id: string, cause: unknown): LogAnnotations => {
+  if (fact !== 'button') return id.startsWith('act_') ? { actionId: id } : {};
+  const referenceId = cause instanceof Error && 'id' in cause ? String(cause.id) : '';
+  return { channelId: id, ...(referenceId.startsWith('mrf_') ? { referenceId } : {}) };
+};
+
 const lineFor = (fact: StoredFact, id: string, cause: unknown): Line =>
   Effect.logWarning(UNREADABLE_FACTS[fact], Cause.fail(cause)).pipe(
-    annotateLog(
-      /^(?:act|mch)_/u.test(id) ? { [fact === 'button' ? 'channelId' : 'actionId']: id } : {},
-    ),
+    annotateLog(annotationsFor(fact, id, cause)),
   );
 
 const note = (context: TransactionContext, key: string, line: Line): void => {

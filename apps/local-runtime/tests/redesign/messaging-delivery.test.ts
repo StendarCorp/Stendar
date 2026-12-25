@@ -2455,12 +2455,26 @@ describe('messaging taps in the poll loop', () => {
         expect(telegram.of('answerCallbackQuery')).toHaveLength(1);
       }
 
-      const line = {
-        level: 'warn',
-        message: 'the button of a Telegram message cannot be read, so a tap on it decides nothing',
-        context: { channelId: harness.channelId },
-      };
-      expect(logs.entries).toMatchObject([line, line]);
+      const damaged = await harness.financial.query(
+        "SELECT reference_id FROM stendar_authority_messaging_references WHERE assignment_version = 'damaged' AND outcome = 'reject'",
+      );
+      expect(damaged).toHaveLength(2);
+      expect(
+        logs.entries.toSorted((left, right) =>
+          String(left.context['referenceId']).localeCompare(String(right.context['referenceId'])),
+        ),
+      ).toMatchObject(
+        damaged
+          .map((row) => String(row['reference_id']))
+          .toSorted()
+          .map((referenceId) => ({
+            level: 'warn',
+            message:
+              'the button of a Telegram message cannot be read, so a tap on it decides nothing',
+            context: { channelId: harness.channelId, referenceId },
+          })),
+      );
+      expect(logs.entries).toHaveLength(2);
     });
   });
 

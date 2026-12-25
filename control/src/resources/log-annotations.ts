@@ -11,6 +11,7 @@ export interface LogAnnotations<Sweep extends string = never> {
   readonly connectionId?: string;
   readonly secretEffectId?: string;
   readonly channelId?: string;
+  readonly referenceId?: string;
   readonly requestId?: string;
   readonly error?: LogErrorTag;
   readonly sweep?: Sweep;
