@@ -135,7 +135,7 @@ describe('the cases a model gives to a replay', { timeout: 120_000 }, () => {
       [first, ...rest, first.replace(/"colour":"[a-z]+"/u, '"colour":"green"')],
       [first, ...rest, flipped],
       [first, ...rest, first],
-      [first.replace('{', '{"skip":true,'), ...rest],
+      [`{"skip":true,${first.slice(1)}`, ...rest],
       [first, ...rest].map(unmarked),
     ].map((kept) => {
       write(cases, `${kept.join('\n')}\n`);
