@@ -1,8 +1,9 @@
-import { Cause, Effect } from 'effect';
+import { Effect } from 'effect';
 import { Buffer } from 'node:buffer';
 import { randomBytes as nodeRandomBytes } from 'node:crypto';
 import { readActionRow } from '../actions/assembly.js';
 import type { ActionTerminalCause } from '../actions/index.js';
+import { readStandings } from '../authority/emergency/assembly.js';
 import {
   bindMessagingReferences,
   clearMessagingDeliveryReplaced,
@@ -60,12 +61,11 @@ import {
 } from '../authority/proposals/index.js';
 import type { HumanId } from '../identity/index.js';
 import { readTrustedClockDiscontinuityCount } from '../lifecycle/assembly.js';
-import {
-  annotateLog,
-  type ProductDatabaseResource,
-  type StorageTransactionError,
-  type TransactionContext,
-  type TrustedClockResource,
+import type {
+  ProductDatabaseResource,
+  StorageTransactionError,
+  TransactionContext,
+  TrustedClockResource,
 } from '../resources/index.js';
 import { asStorageError } from './execution-start.js';
 import { financialNow } from './financial-support.js';
@@ -188,7 +188,6 @@ const subjectKey = (subject: MessagingDeliverySubject): string =>
   `${subject.actionId}#${String(subject.assignmentVersion)}`;
 
 interface DeliveryPlan {
-  readonly unread: readonly { readonly actionId: string; readonly cause: unknown }[];
   readonly work: readonly MessagingDeliveryWork[];
   readonly compactable: readonly (MessagingDeliveryRecordInput & { readonly version: number })[];
   readonly retirable: readonly MessagingReferenceId[];
@@ -235,6 +234,7 @@ export const makeMessagingDeliveryPrograms = (
   const endedProposal = (
     context: TransactionContext,
     subject: MessagingDeliverySubject,
+    reading: ProposalReadDependencies,
   ): { readonly title: string; readonly result: MessagingProposalResult } => {
     const latest = readLatestProposalAssignment(context, { access, actionId: subject.actionId });
     if (latest === null) {
@@ -250,16 +250,17 @@ export const makeMessagingDeliveryPrograms = (
     const action = readActionRow(context, access, subject.actionId);
     const cause = action?.record.terminalCause ?? null;
     if (cause !== null) return { title, result: endedActionResults[cause] };
-    const opened = viewed(context, { ...subject, humanId: latest.assignedHumanId });
+    const opened = viewed(context, { ...subject, humanId: latest.assignedHumanId }, reading);
     return { title, result: opened.kind === 'stopped' ? 'stopped' : 'no_longer_waiting' };
   };
 
   const viewed = (
     context: TransactionContext,
     { actionId, humanId }: { readonly actionId: string; readonly humanId: HumanId },
+    reading: ProposalReadDependencies = dependencies,
   ) =>
     openProposal(context, {
-      dependencies,
+      dependencies: reading,
       actionId,
       intent: 'view',
       assignee: humanId,
@@ -301,7 +302,7 @@ export const makeMessagingDeliveryPrograms = (
 
   const plan = (context: TransactionContext, nowMilliseconds: number | null): DeliveryPlan => {
     const work: MessagingDeliveryWork[] = [];
-    const unread: DeliveryPlan['unread'][number][] = [];
+    const reading = { access, standings: readStandings(context, access) };
     const compactable: (MessagingDeliveryRecordInput & { readonly version: number })[] = [];
     const retirable: MessagingReferenceId[] = [];
     for (const channel of listOpenTelegramChannels(context, { access })) {
@@ -315,7 +316,7 @@ export const makeMessagingDeliveryPrograms = (
       };
       const listed = activeAssignmentsOldestFirst(context, channel.humanId).map((assignment) => ({
         assignment,
-        opened: viewed(context, { actionId: assignment.actionId, humanId: channel.humanId }),
+        opened: viewed(context, { ...assignment, humanId: channel.humanId }, reading),
       }));
       const waiting = listed.filter(({ opened }) => opened.kind !== 'stopped');
       const deliveries = listMessagingDeliveries(context, { access, channelId: channel.channelId });
@@ -351,13 +352,11 @@ export const makeMessagingDeliveryPrograms = (
           assignmentVersion: delivery.assignmentVersion,
         };
         if (delivery.state === 'sent') {
-          work.push({
-            kind: 'edit',
-            target,
-            subject,
-            messageId: delivery.messageId,
-            ...endedProposal(context, subject),
-          });
+          const ended = endedProposal(context, subject, reading);
+          const { messageId, replacedMessageId: older } = delivery;
+          if (older === null) work.push({ kind: 'edit', target, subject, messageId, ...ended });
+          else
+            work.push({ kind: 'replaced', target, subject, messageId: older, title: ended.title });
         } else {
           compactable.push({ channelId: channel.channelId, subject, version: delivery.version });
         }
@@ -392,9 +391,6 @@ export const makeMessagingDeliveryPrograms = (
             ? { kind: 'none' }
             : settled;
         const send = (replaces: TelegramMessageId | null) => {
-          if (opened.kind === 'unreadable') {
-            unread.push({ actionId: assignment.actionId, cause: opened.cause });
-          }
           work.push({ kind: 'send', target, subject, material, offer, replaces });
         };
         if (delivery?.state === 'sent') {
@@ -429,7 +425,6 @@ export const makeMessagingDeliveryPrograms = (
     const expiredBy = nowMilliseconds === null ? null : new Date(nowMilliseconds).toISOString();
     return {
       work,
-      unread,
       compactable,
       retirable,
       compactReferencesBy:
@@ -441,25 +436,14 @@ export const makeMessagingDeliveryPrograms = (
 
   const deliveryWork: MessagingDeliveryPrograms['deliveryWork'] = () =>
     Effect.flatMap(
-      resource
-        .read((context) =>
-          Effect.flatMap(financialNow(context, { clock, access }), (now) =>
-            Effect.try({
-              try: () => plan(context, now.kind === 'trusted' ? now.nowMilliseconds : null),
-              catch: asStorageError,
-            }),
-          ),
-        )
-        .pipe(
-          Effect.tap(({ unread }) =>
-            Effect.forEach(unread, ({ actionId, cause }) =>
-              Effect.logWarning(
-                'a Telegram message offers no decision, because what it needs cannot be read',
-                Cause.fail(cause),
-              ).pipe(annotateLog({ actionId })),
-            ),
-          ),
+      resource.read((context) =>
+        Effect.flatMap(financialNow(context, { clock, access }), (now) =>
+          Effect.try({
+            try: () => plan(context, now.kind === 'trusted' ? now.nowMilliseconds : null),
+            catch: asStorageError,
+          }),
         ),
+      ),
       ({ work, compactable, retirable, compactReferencesBy }) =>
         compactable.length === 0 && retirable.length === 0 && compactReferencesBy === null
           ? Effect.succeed(work)

@@ -725,7 +725,6 @@ const beginCliDecision = async (
     harness.cli.beginProposalDecision({
       principal,
       actionId: action.record.id,
-      outcome: 'approved_once',
       sessionId: harness.session.sessionId,
       proof,
     }),

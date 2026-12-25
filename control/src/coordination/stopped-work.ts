@@ -5,6 +5,7 @@ import {
   readStoredPlan,
   waitingActionsBefore,
   type WaitingAction,
+  type WaitingPosition,
 } from '../actions/assembly.js';
 import { ActionsStoredFactError, type ActionId } from '../actions/index.js';
 import {
@@ -12,7 +13,7 @@ import {
   stopHoldingAmong,
   type Standings,
 } from '../authority/emergency/assembly.js';
-import type { TransactionContext } from '../resources/index.js';
+import { attemptRead, type TransactionContext } from '../resources/index.js';
 import { asStorageError, endAction, stopEnding, type AppendAudit } from './execution-start.js';
 import { financialNow, type FinancialCoordinationDependencies } from './financial-support.js';
 import { holdingFailures } from './outcome-recording.js';
@@ -35,13 +36,14 @@ const isHeld = (
   context: TransactionContext,
   { access }: FinancialCoordinationDependencies,
   standings: Standings,
-  { id, ...subject }: WaitingAction,
+  { action, position }: WaitingPosition,
 ): boolean => {
-  try {
-    return stopHoldingAmong(context, standings, { access, actionId: id, ...subject }) !== null;
-  } catch {
-    return true;
-  }
+  const actionId = action === 'unreadable' ? String(position) : action.id;
+  const holding = attemptRead(context, 'stop', actionId, () => {
+    if (isUnplaceable(action)) throw new ActionsStoredFactError({ fact: 'action', id: actionId });
+    return stopHoldingAmong(context, standings, { ...action, access, actionId });
+  });
+  return holding.kind === 'unreadable' || holding.fact !== null;
 };
 
 const heldPageBefore = (
@@ -58,10 +60,8 @@ const heldPageBefore = (
   });
   return {
     held: page
-      .map(({ action }) => action)
-      .filter(
-        (action) => isUnplaceable(action) || isHeld(context, dependencies, standings, action),
-      ),
+      .filter((waiting) => isHeld(context, dependencies, standings, waiting))
+      .map(({ action }) => action),
     next: page.at(-1)?.position ?? null,
   };
 };

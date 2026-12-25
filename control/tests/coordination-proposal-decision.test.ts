@@ -391,18 +391,12 @@ const proofFor = (
   return { ...fields, signature: signBytes(sessionProofSigningBytes(fields), harness.privateKey) };
 };
 
-const beginFor = (
-  harness: DecisionHarness,
-  action: ActionRow,
-  principal: unknown,
-  outcome: ProposalDecisionOutcome = 'approved_once',
-) =>
+const beginFor = (harness: DecisionHarness, action: ActionRow, principal: unknown) =>
   materialFor(harness, action).then((material) =>
     Effect.runPromise(
       harness.programs.beginProposalDecision({
         principal,
         actionId: action.record.id,
-        outcome,
         sessionId: harness.session.sessionId,
         proof: proofFor(harness, material),
       }),
@@ -436,12 +430,8 @@ const signChallenge = (
   ),
 });
 
-const challengeFor = async (
-  harness: DecisionHarness,
-  action: ActionRow,
-  outcome?: ProposalDecisionOutcome,
-) => {
-  const begun = await beginFor(harness, action, harness.human, outcome);
+const challengeFor = async (harness: DecisionHarness, action: ActionRow) => {
+  const begun = await beginFor(harness, action, harness.human);
   if (begun.kind !== 'begun') throw new Error(`expected a begun decision ${begun.kind}`);
   return signChallenge(harness, begun, await materialFor(harness, action));
 };
@@ -836,7 +826,6 @@ describe('proposal decision begin', () => {
         harness.programs.beginProposalDecision({
           principal: harness.human,
           actionId: action.record.id,
-          outcome: 'approved_once',
           sessionId: `hse_${'0'.repeat(32)}`,
           proof: proofFor(harness, await materialFor(harness, action)),
         }),
@@ -846,29 +835,57 @@ describe('proposal decision begin', () => {
     });
   });
 
-  it('begins no approval while it cannot be read whether a stop holds the action, and still begins a rejection', async () => {
-    await withDecisions(async (harness) => {
-      const { action } = await routedProposal(harness);
-      await stopAgentSelf(harness);
-      for (const statement of [
-        'PRAGMA ignore_check_constraints = ON',
-        'DROP TRIGGER stendar_authority_emergency_standings_follows_records',
-        "UPDATE stendar_authority_emergency_standings SET stop_number = 'none'",
-      ]) {
-        await harness.financial.execute(statement);
-      }
+  const nothingHappens = () => Promise.resolve();
+  const damageTheStop = async (harness: DecisionHarness) => {
+    await stopAgentSelf(harness);
+    for (const statement of [
+      'PRAGMA ignore_check_constraints = ON',
+      'DROP TRIGGER stendar_authority_emergency_standings_follows_records',
+      "UPDATE stendar_authority_emergency_standings SET stop_number = 'none'",
+    ]) {
+      await harness.financial.execute(statement);
+    }
+  };
 
-      const approval = await beginFor(harness, action, harness.human).then(
-        ({ kind }) => kind,
-        () => 'failed',
-      );
+  it.each([
+    {
+      work: 'that waits',
+      before: nothingHappens,
+      approval: 'offered',
+      allowedDecisions: ['approved_once', 'changes_requested', 'rejected'],
+    },
+    {
+      work: 'that a stop holds',
+      before: stopAgentSelf,
+      approval: 'emergency_stop',
+      allowedDecisions: ['changes_requested', 'rejected'],
+    },
+    {
+      work: 'whose stop cannot be read',
+      before: damageTheStop,
+      approval: 'unavailable',
+      allowedDecisions: ['changes_requested', 'rejected'],
+    },
+  ])(
+    'offers $allowedDecisions for work $work, and a rejection goes through to the end',
+    async ({ before, approval, allowedDecisions }) => {
+      await withDecisions(async (harness) => {
+        const { action } = await routedProposal(harness);
+        await before(harness);
 
-      expect(approval).toBe('failed');
-      expect(await beginFor(harness, action, harness.human, 'rejected')).toMatchObject({
-        kind: 'begun',
+        const begun = await beginFor(harness, action, harness.human);
+
+        if (begun.kind !== 'begun') throw new Error(`expected a begun decision ${begun.kind}`);
+        expect(begun.prompt).toMatchObject({ approval, allowedDecisions });
+        const signed = signChallenge(harness, begun, await materialFor(harness, action));
+        expect(await decide(harness, action, signed, { outcome: 'rejected' })).toMatchObject({
+          kind: 'decided',
+          outcome: 'rejected',
+          action: { record: { state: 'denied', terminalCause: 'rejected' } },
+        });
       });
-    });
-  });
+    },
+  );
 
   it('refuses a begin past the open decision challenge limit as challenge_limit', async () => {
     await withDecisions(async (harness) => {
@@ -900,7 +917,6 @@ describe('proposal decision begin', () => {
         harness.programs.beginProposalDecision({
           principal: harness.human,
           actionId: action.record.id,
-          outcome: 'approved_once',
           sessionId: harness.session.sessionId,
           proof: proofFor(harness, otherMaterial),
         }),
@@ -1139,7 +1155,6 @@ describe('proposal decision authority', () => {
         harness.programs.beginProposalDecision({
           principal: harness.human,
           actionId: missingActionId,
-          outcome: 'approved_once',
           sessionId: harness.session.sessionId,
           proof: proofFor(harness, await materialFor(harness, action)),
         }),
@@ -1310,8 +1325,13 @@ describe('proposal decision emergency stop', () => {
         const result = await decide(harness, action, signed);
 
         expect(begun).toMatchObject({
-          kind: 'emergency_stop',
-          action: { record: { id: action.record.id, version: 1, state: 'awaiting_approval' } },
+          kind: 'begun',
+          prompt: {
+            requestId: action.record.id,
+            requestVersion: 1,
+            approval: 'emergency_stop',
+            allowedDecisions: ['changes_requested', 'rejected'],
+          },
         });
         expect(result).toStrictEqual({
           kind: 'emergency_stop',
@@ -1453,7 +1473,7 @@ describe('proposal decision emergency stop', () => {
     await withDecisions(async (harness) => {
       const { action } = await routedProposal(harness);
       await stopAgentSelf(harness);
-      const signed = await challengeFor(harness, action, 'rejected');
+      const signed = await challengeFor(harness, action);
 
       const result = await decide(harness, action, signed, { outcome: 'rejected' });
 

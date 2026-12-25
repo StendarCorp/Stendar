@@ -227,6 +227,7 @@ const RuntimeMessageSchema = z.discriminatedUnion('type', [
     actionId: ActionIdSchema,
     material: DecisionMaterialSchema,
     outcomes: PhoneDecisionOutcomesSchema,
+    approval: z.enum(['emergency_stop', 'unavailable']).optional(),
   }),
   z.strictObject({
     version,

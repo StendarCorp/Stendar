@@ -7,7 +7,6 @@ import { createHash } from 'node:crypto';
 import Database from 'better-sqlite3';
 import { Cause, Deferred, Effect, Exit, Fiber } from 'effect';
 import { afterEach, assert, describe, expect, it, onTestFinished } from 'vitest';
-import { describeTransactionPromises } from '../../../../control/tests/support/transaction-promises-contract.js';
 import { requireLane } from '../../../../tests/applicability.js';
 import {
   StorageInitializationError,
@@ -1539,14 +1538,3 @@ describe('SQLite product database migration write', () => {
     expect(outcome.parents).toStrictEqual([{ id: 'parent' }]);
   });
 });
-
-describeTransactionPromises('the database that Stendar ships', (databasePath) =>
-  Effect.gen(function* () {
-    if (!fs.existsSync(databasePath)) {
-      yield* initializeFreshSqliteProductDatabase({ databasePath, busyTimeoutMs: 250 });
-    }
-    const resource = yield* openSqliteProductDatabase({ databasePath, busyTimeoutMs: 250 });
-    assert(resource.kind === 'healthy');
-    return resource;
-  }),
-);

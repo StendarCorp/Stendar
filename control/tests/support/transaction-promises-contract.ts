@@ -1,9 +1,15 @@
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import Database from 'better-sqlite3-multiple-ciphers';
-import { Effect, Exit, Fiber, Scheduler, Scope } from 'effect';
+import { Effect, Exit, Fiber, Scheduler, Scope, type Layer } from 'effect';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { z } from 'zod';
 import { makeEmergencyStop } from '@stendar/control/coordination/emergency-stop';
-import { StorageTransactionError, type TransactionContext } from '@stendar/control/resources';
+import {
+  attemptRead,
+  StorageTransactionError,
+  StoredFactError,
+  type TransactionContext,
+} from '@stendar/control/resources';
 import {
   newDatabasePath,
   removeFinancialDatabases,
@@ -230,7 +236,7 @@ const createValues: Batch = (resource, context) =>
     .writeTransaction(context)
     .execute('CREATE TABLE promised_values (id TEXT PRIMARY KEY) STRICT');
 
-const stored = (resource: SqliteTestDatabase) =>
+const valuesIn = (resource: SqliteTestDatabase) =>
   resource.read((context) =>
     Effect.sync(() =>
       resource
@@ -284,9 +290,9 @@ const describeEndedTransactions = (open: OpenResource): void => {
           ),
         ),
       );
-      const left = await withStored(databasePath, stored);
+      const left = await withStored(databasePath, valuesIn);
       await withStored(databasePath, (resource) => batchOf(resource, [store('next')]));
-      return { exit, left, afterwards: await withStored(databasePath, stored) };
+      return { exit, left, afterwards: await withStored(databasePath, valuesIn) };
     };
 
     it.each(endings)(
@@ -379,9 +385,9 @@ const describeEndedTransactions = (open: OpenResource): void => {
                 }),
               ),
             );
-            const kept = yield* stored(resource);
+            const kept = yield* valuesIn(resource);
             yield* batchOf(resource, [store('next')]);
-            return { failed: Exit.isFailure(exit), kept, afterwards: yield* stored(resource) };
+            return { failed: Exit.isFailure(exit), kept, afterwards: yield* valuesIn(resource) };
           }),
         );
 
@@ -414,9 +420,200 @@ const describeEndedTransactions = (open: OpenResource): void => {
   });
 };
 
-export const describeTransactionPromises = (name: string, open: OpenResource): void => {
-  describe(`what a transaction of ${name} promises`, () => {
+type LogTo = (write: (line: string) => void) => Layer.Layer<never>;
+
+const WrittenLineSchema = z.object({ msg: z.string(), context: z.record(z.string(), z.unknown()) });
+
+interface WrittenLine {
+  readonly message: string;
+  readonly context: Readonly<Record<string, unknown>>;
+  readonly databaseIsFree: boolean;
+  readonly stored: readonly unknown[];
+}
+
+const unreadableAction = `act_${'5'.repeat(32)}`;
+const unreadablePlan =
+  'the plan of an action cannot be read, so nothing offers to decide it and it does not start';
+
+const meetDamage = (context: TransactionContext): void => {
+  attemptRead(context, 'plan', unreadableAction, () => {
+    throw new StoredFactError({ message: 'damaged' });
+  });
+};
+
+const named = {
+  message: unreadablePlan,
+  context: { actionId: unreadableAction, error: 'StoredFactError' },
+  databaseIsFree: true,
+};
+
+const describeUnreadableRecords = (open: OpenResource, logTo: LogTo): void => {
+  describe('a record that a transaction could not read', () => {
+    afterAll(removeFinancialDatabases);
+
+    const isFree = (other: Database.Database): boolean => {
+      try {
+        other.exec('BEGIN IMMEDIATE; ROLLBACK');
+        return true;
+      } catch {
+        return false;
+      }
+    };
+
+    const linesOf = (databasePath: string) => {
+      const lines: WrittenLine[] = [];
+      const layer = logTo((line) => {
+        const written = WrittenLineSchema.parse(JSON.parse(line));
+        const other = new Database(databasePath, { timeout: 0 });
+        try {
+          lines.push({
+            message: written.msg,
+            context: written.context,
+            databaseIsFree: isFree(other),
+            stored: other.prepare('SELECT id FROM promised_values ORDER BY id').pluck().all(),
+          });
+        } finally {
+          other.close();
+        }
+      });
+      return { lines, layer };
+    };
+
+    const withValues = async <A>(
+      use: (
+        resource: SqliteTestDatabase,
+        databasePath: string,
+      ) => Effect.Effect<A, unknown, Scope.Scope>,
+    ): Promise<A> => {
+      const databasePath = newDatabasePath();
+      return Effect.runPromise(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const resource = yield* open(databasePath);
+            yield* resource.write((context) =>
+              Effect.sync(() => {
+                createValues(resource, context);
+              }),
+            );
+            return yield* use(resource, databasePath);
+          }),
+        ),
+      );
+    };
+
+    const batch = (
+      resource: SqliteTestDatabase,
+      ending: Effect.Effect<unknown, unknown>,
+      mode: 'read' | 'write' = 'write',
+    ) =>
+      resource[mode]((context) =>
+        Effect.gen(function* () {
+          if (mode === 'write') store('written')(resource, context);
+          meetDamage(context);
+          return yield* ending;
+        }),
+      );
+
+    it.each([
+      ['a write commits', 'write', Effect.succeed('answer'), ['written']],
+      ['a write fails', 'write', Effect.fail('refused'), []],
+      ['a write breaks', 'write', Effect.die(new Error('broken')), []],
+      ['a write is interrupted', 'write', Effect.interrupt, []],
+      ['a read ends', 'read', Effect.succeed('answer'), []],
+      ['a read fails', 'read', Effect.fail('refused'), []],
+    ] as const)(
+      'is named once in the log after %s, when the database is free again',
+      async (_name, mode, ending, stored) => {
+        const lines = await withValues((resource, databasePath) => {
+          const log = linesOf(databasePath);
+          return batch(resource, ending, mode).pipe(
+            Effect.exit,
+            Effect.andThen(Effect.exit(batch(resource, ending, 'read'))),
+            Effect.provide(log.layer),
+            Effect.as(log.lines),
+          );
+        });
+
+        expect(lines).toEqual([{ ...named, stored }]);
+      },
+    );
+
+    it.each(endings)('is named after %s ended the transaction early', async (_name, code) => {
+      const lines = await withValues((resource, databasePath) => {
+        const log = linesOf(databasePath);
+        const ended = resource.write((context) =>
+          Effect.sync(() => {
+            store('written')(resource, context);
+            meetDamage(context);
+            resource.readTransaction(context).queryValue(endingSql);
+          }),
+        );
+        return Effect.promise(() =>
+          endingTheTransactionWith(code, () =>
+            Effect.runPromiseExit(Effect.provide(ended, log.layer)),
+          ),
+        ).pipe(Effect.as(log.lines));
+      });
+
+      expect(lines).toEqual([{ ...named, stored: [] }]);
+    });
+
+    it.each([
+      ['commits', Effect.succeed('answer'), ['written']],
+      ['fails', Effect.fail('refused'), []],
+    ] as const)(
+      'leaves the result and the write as they are when the log breaks after a write that %s',
+      async (_name, ending, stored) => {
+        let written = 0;
+        const breaking = logTo(() => {
+          written += 1;
+          throw new Error('the log is full');
+        });
+
+        const { exit, kept } = await withValues((resource) =>
+          Effect.gen(function* () {
+            const exit = yield* Effect.exit(Effect.provide(batch(resource, ending), breaking));
+            return { exit, kept: yield* valuesIn(resource) };
+          }),
+        );
+
+        expect(written).toBe(1);
+        expect(exit).toEqual(await Effect.runPromiseExit(ending));
+        expect(kept).toEqual(stored);
+      },
+    );
+
+    it('is named by the next run when the process ends after the commit and before the line', async () => {
+      let files: StoredFiles = [];
+      await withValues((resource, databasePath) =>
+        Effect.provide(
+          batch(resource, Effect.void),
+          logTo(() => {
+            files = readFiles(databasePath);
+          }),
+        ),
+      );
+      const databasePath = writeCopy(files);
+      const log = linesOf(databasePath);
+
+      await Effect.runPromise(
+        Effect.scoped(
+          Effect.flatMap(open(databasePath), (resource) => batch(resource, Effect.void, 'read')),
+        ).pipe(Effect.provide(log.layer)),
+      );
+
+      expect(log.lines).toMatchObject([{ ...named, stored: ['written'] }]);
+    });
+  });
+};
+
+export const describeTransactionPromises = (
+  databases: Readonly<Record<string, OpenResource>>,
+  logTo: LogTo,
+): void => {
+  describe.each(Object.entries(databases))('what a transaction of %s promises', (_name, open) => {
     describeInterruptedStops(open);
     describeEndedTransactions(open);
+    describeUnreadableRecords(open, logTo);
   });
 };

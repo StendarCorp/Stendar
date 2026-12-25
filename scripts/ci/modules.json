@@ -942,8 +942,7 @@
         "control/tests/support/coordinator-participant.ts",
         "control/tests/support/emergency-stop-fixtures.ts",
         "control/tests/support/emergency-stop-routes.ts",
-        "control/tests/support/transaction-promises-contract.ts",
-        "control/tests/transaction-promises.test.ts"
+        "control/tests/support/transaction-promises-contract.ts"
       ],
       "moneyPath": true
     },

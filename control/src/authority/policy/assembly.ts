@@ -4,7 +4,7 @@ import {
   parseCanonicalJson,
 } from '../../contracts/index.js';
 import { DEFAULT_WORKSPACE_ID, type HumanId } from '../../identity/index.js';
-import type { TransactionContext } from '../../resources/index.js';
+import { StoredFactError, type TransactionContext } from '../../resources/index.js';
 import type { ControlChangeProposalV2, ControlChangeRequest } from '../control-changes/index.js';
 import { ControlChangeAcceptanceRejected } from '../decisions/assembly.js';
 import {
@@ -75,24 +75,24 @@ export class PolicyChangeRejected extends ControlChangeAcceptanceRejected {
 
 const storedRevision = (value: unknown): number => {
   if (!Number.isSafeInteger(value) || Number(value) <= BUILT_IN_POLICY_REVISION.revision) {
-    throw new TypeError('invalid stored policy revision');
+    throw new StoredFactError({ message: 'invalid stored policy revision' });
   }
   return Number(value);
 };
 
 const storedDocument = (row: Readonly<Record<string, unknown>>): PolicyRevisionDocument => {
   if (typeof row.document_json !== 'string' || typeof row.document_digest !== 'string') {
-    throw new TypeError('invalid stored policy revision');
+    throw new StoredFactError({ message: 'invalid stored policy revision' });
   }
   let document: unknown;
   try {
     document = parseCanonicalJson(row.document_json);
-  } catch (cause) {
-    throw new TypeError('invalid stored policy revision', { cause });
+  } catch {
+    throw new StoredFactError({ message: 'invalid stored policy revision' });
   }
   const parsed = PolicyRevisionDocumentSchema.safeParse(document);
   if (!parsed.success || canonicalJsonSha256(parsed.data) !== row.document_digest) {
-    throw new TypeError('invalid stored policy revision');
+    throw new StoredFactError({ message: 'invalid stored policy revision' });
   }
   return parsed.data;
 };

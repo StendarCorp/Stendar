@@ -309,7 +309,6 @@ const runProposalDecision = async (context: ScenarioContext): Promise<InvariantR
     operationId: 'authority.proposal-decision.begin',
     input: {
       actionId: p1.action.id,
-      outcome: 'approved_once',
       sessionId: 'agent-session',
       proof: 'cHJvb2Y',
     },

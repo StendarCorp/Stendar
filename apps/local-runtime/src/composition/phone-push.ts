@@ -5,13 +5,12 @@ import type {
 } from '@stendar/control/coordination/paired-phone';
 import type { PhonePushSubscription } from '@stendar/control/contracts/paired-phone';
 import { relayPageUrl } from '@stendar/control/contracts/relay-wire';
-import {
-  annotateLog,
-  type ProviderHttpTransport,
-  type ResourceUnavailable,
-  type StorageTransactionError,
+import type {
+  ProviderHttpTransport,
+  ResourceUnavailable,
+  StorageTransactionError,
 } from '@stendar/control/resources';
-import { Cause, Effect } from 'effect';
+import { Effect } from 'effect';
 import type { WebPushKey } from '@stendar/control/resources/protected-secret-custody';
 import { sendProposalWaitingPush } from '../adapters/web-push.js';
 
@@ -33,7 +32,6 @@ export interface PhonePushDependencies {
 interface PhoneWatch {
   readonly endpoint: string;
   notified: ReadonlySet<string>;
-  reported: Set<string>;
   failures: number;
   retryAt: number;
 }
@@ -60,7 +58,7 @@ const entriesWhere = (
   [...notices].filter(([entry, listed]) => matches(listed, entry)).map(([entry]) => entry);
 
 const dueNotices = (notices: Notices, watch: PhoneWatch): readonly string[] =>
-  entriesWhere(notices, ({ notice }, entry) => notice.kind === 'due' && !watch.notified.has(entry));
+  entriesWhere(notices, ({ isDue }, entry) => isDue && !watch.notified.has(entry));
 
 const stillListed = (notices: Notices, entries: ReadonlySet<string>): readonly string[] =>
   entriesWhere(notices, (_listed, entry) => entries.has(entry));
@@ -160,21 +158,11 @@ export const makePhonePush = (dependencies: PhonePushDependencies): PhonePush =>
                   ({ assignedAt }) => Date.parse(assignedAt) < Date.parse(subscription.enabledAt),
                 ),
               ),
-              reported: new Set<string>(),
               failures: 0,
               retryAt: 0,
             };
       watches.set(link.channelId, watch);
       watch.notified = new Set(stillListed(notices, watch.notified));
-      watch.reported = new Set(stillListed(notices, watch.reported));
-      for (const [entry, { actionId, notice }] of notices) {
-        if (notice.kind !== 'unreadable' || watch.reported.has(entry)) continue;
-        yield* Effect.logWarning(
-          'a phone gets no notification of a proposal, because what it needs cannot be read',
-          Cause.fail(notice.cause),
-        ).pipe(annotateLog({ actionId }));
-        watch.reported.add(entry);
-      }
       if (dueNotices(notices, watch).length === 0) continue;
       if (now() < watch.retryAt) continue;
       yield* pushTo({ channelId: link.channelId, watch, subscription, contact });
@@ -184,15 +172,17 @@ export const makePhonePush = (dependencies: PhonePushDependencies): PhonePush =>
     }
   });
 
+  let hasFailed = false;
   const run: PhonePush['run'] = Effect.forever(
     pass.pipe(
-      Effect.catchTag('StorageTransactionError', (error) =>
-        Effect.sync(() => {
-          logWarning(
-            `the paired phone push pass failed (${error._tag} ${error.kind}); the next pass retries`,
-          );
-        }),
-      ),
+      Effect.map(() => {
+        hasFailed = false;
+      }),
+      Effect.catchCause((cause) => {
+        if (hasFailed) return Effect.void;
+        hasFailed = true;
+        return Effect.logWarning('the paired phone push pass failed; the next pass retries', cause);
+      }),
       Effect.andThen(Effect.sleep(PHONE_PUSH_PASS_MILLISECONDS)),
     ),
   );

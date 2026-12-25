@@ -412,6 +412,7 @@ const answers = (operationId: string, input: unknown): unknown => {
           revisionDigest: planDigest,
           consequences: decisionMaterial.consequences,
           authorityRequested: 'financial_authority',
+          approval: 'offered',
           allowedDecisions: ['approved_once', 'changes_requested', 'rejected'],
           material: decisionMaterial,
         },

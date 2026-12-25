@@ -7,7 +7,7 @@ import {
   listRecentProposalDecisionsForHuman,
   readLatestProposalAssignment,
 } from '../authority/proposals/assembly.js';
-import { DecisionMaterialSchema, type DecisionMaterial } from '../authority/proposals/index.js';
+import { DecisionMaterialSchema } from '../authority/proposals/index.js';
 import type { AuditRecordInput } from '../audit/index.js';
 import {
   PAIRED_PHONE_LIST_LIMIT,
@@ -60,7 +60,6 @@ import {
 import { DEFAULT_WORKSPACE_ID, type HumanId } from '../identity/index.js';
 import {
   attemptRead,
-  type AttemptedRead,
   leaveSecretEffectForRecovery,
   secretEffectRecoveryStep,
   type ProductDatabaseResource,
@@ -68,7 +67,6 @@ import {
   type ResourceUnavailable,
   type SecretEffectKind,
   type SecretEffectRecoveryStep,
-  storageTransactionError,
   type StorageTransactionError,
   type TransactionContext,
   type TrustedClockResource,
@@ -76,8 +74,7 @@ import {
 import type { MessagingCoordinationAccess } from './messaging-channel.js';
 import {
   openProposal,
-  readApprovalOffer,
-  type Unreadable,
+  proposalApprovalOf,
   type AwaitingProposal,
   type ProposalReadDependencies,
 } from './proposal-decision.js';
@@ -129,7 +126,7 @@ export type PhoneRead<A> =
   | { readonly kind: 'not-found' | 'relay-disabled' | 'unavailable' | 'emergency_stop' };
 
 export type ProposalToNotify = Pick<WaitingProposalSummary, 'actionId' | 'assignedAt'> & {
-  readonly notice: { readonly kind: 'due' | 'none' } | Unreadable;
+  readonly isDue: boolean;
 };
 
 export interface PairedPhoneReadPort {
@@ -483,8 +480,8 @@ export const makePairedPhonePrograms = (
       }),
     );
 
-  const materialOf = (material: unknown): AttemptedRead<DecisionMaterial> =>
-    attemptRead(() => DecisionMaterialSchema.parse(material));
+  const materialOf = (context: TransactionContext, id: string, material: unknown) =>
+    attemptRead(context, 'terms', id, () => DecisionMaterialSchema.parse(material));
 
   const waitingPage = (context: TransactionContext, phone: PairedPhoneChannel) =>
     listActiveProposalAssignmentsForHuman(context, {
@@ -494,21 +491,9 @@ export const makePairedPhonePrograms = (
       limit: PAIRED_PHONE_LIST_LIMIT,
     });
 
-  const noticeOf = (
-    context: TransactionContext,
-    phone: PairedPhoneChannel,
-    { actionId, material }: { readonly actionId: string; readonly material: unknown },
-  ): ProposalToNotify['notice'] => {
-    const offer = readApprovalOffer(context, { dependencies, actionId, assignee: phone.humanId });
-    if (offer.kind === 'unreadable') return offer;
-    if (offer.kind !== 'offered') return { kind: 'none' };
-    const read = materialOf(material);
-    return read.kind === 'unreadable' ? read : { kind: 'due' };
-  };
-
   const offeredOutcomes = (
     phone: PairedPhoneChannel,
-    { plan }: AwaitingProposal<'view'>,
+    { plan }: AwaitingProposal<'rejected'>,
   ): PhoneDecisionOutcomes =>
     phone.status.state === 'active'
       ? [
@@ -921,12 +906,15 @@ export const makePairedPhonePrograms = (
       readForPhone(channelId, (context, phone) => {
         const page = waitingPage(context, phone);
         if (page.kind !== 'listed') return { kind: 'unavailable' };
+        const approvalOf = proposalApprovalOf(dependencies)(context, phone.humanId);
         return {
           kind: 'read',
           value: page.proposals.map(({ actionId, assignedAt, material }) => ({
             actionId,
             assignedAt,
-            notice: noticeOf(context, phone, { actionId, material }),
+            isDue:
+              approvalOf(actionId) === 'offered' &&
+              materialOf(context, actionId, material).kind === 'read',
           })),
         };
       }),
@@ -936,7 +924,7 @@ export const makePairedPhonePrograms = (
         if (page.kind !== 'listed') return { kind: 'unavailable' };
         const summaries: WaitingProposalSummary[] = [];
         for (const proposal of page.proposals) {
-          const read = materialOf(proposal.material);
+          const read = materialOf(context, proposal.actionId, proposal.material);
           if (read.kind === 'unreadable') return { kind: 'unavailable' };
           const material = read.fact;
           summaries.push({
@@ -954,23 +942,20 @@ export const makePairedPhonePrograms = (
         const opened = openProposal(context, {
           dependencies,
           actionId,
-          intent: 'view',
+          intent: 'rejected',
           assignee: phone.humanId,
           whenStopped: () => ({ kind: 'emergency_stop' as const }),
         });
         if (opened.kind === 'stopped') return opened.answer;
-        if (opened.kind === 'unreadable') throw storageTransactionError(opened.cause);
+        if (opened.kind === 'unreadable') return { kind: 'unavailable' };
         if (opened.kind !== 'awaiting') return { kind: 'not-found' };
-        const read = materialOf(opened.proposal.assignment.material);
-        return read.kind === 'read'
-          ? {
-              kind: 'read',
-              value: {
-                material: read.fact,
-                outcomes: offeredOutcomes(phone, opened.proposal),
-              },
-            }
-          : { kind: 'unavailable' };
+        const read = materialOf(context, actionId, opened.proposal.assignment.material);
+        if (read.kind === 'unreadable') return { kind: 'unavailable' };
+        const approval = proposalApprovalOf(dependencies)(context, phone.humanId)(actionId);
+        const outcomes = offeredOutcomes(phone, opened.proposal).filter(
+          (outcome) => approval === 'offered' || outcome === 'reject',
+        );
+        return { kind: 'read', value: { material: read.fact, outcomes, approval } };
       }),
     readNotifications: ({ channelId }) =>
       readForPhone(
@@ -994,7 +979,8 @@ export const makePairedPhonePrograms = (
             access,
             actionId: decision.actionId,
           });
-          const latestMaterial = latest === null ? null : materialOf(latest.material);
+          const latestMaterial =
+            latest === null ? null : materialOf(context, decision.actionId, latest.material);
           if (latestMaterial?.kind === 'unreadable') return { kind: 'unavailable' };
           decisions.push({
             actionId: decision.actionId,

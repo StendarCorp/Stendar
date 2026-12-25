@@ -91,7 +91,6 @@ import {
   DecisionMaterialSchema,
   PROPOSAL_DECISION_BEGIN_OPERATION,
   PROPOSAL_APPROVALS,
-  PROPOSAL_DECISION_OUTCOMES,
   type AgentAppHost,
   type CardAnswer,
   type CardApproveOffer,
@@ -263,7 +262,6 @@ export const proposalDecisionBeginContract = {
     z
       .object({
         actionId,
-        outcome: z.enum(PROPOSAL_DECISION_OUTCOMES),
         sessionId: token,
         proof: sessionProofSchema,
       })
@@ -1149,7 +1147,6 @@ export interface ProposalOperationDependencies {
   readonly beginProposalDecision: (input: {
     readonly principal: unknown;
     readonly actionId: string;
-    readonly outcome: ProposalDecisionOutcome;
     readonly sessionId: string;
     readonly proof: SessionProof;
   }) => ProgramResult<ProposalDecisionBeginResult>;
@@ -1307,7 +1304,6 @@ export const createProposalOperations = (dependencies: ProposalOperationDependen
         dependencies.beginProposalDecision({
           principal: context,
           actionId: input.actionId,
-          outcome: input.outcome,
           sessionId: input.sessionId,
           proof: { ...input.proof, signature: decodeBytes(input.proof.signature) },
         }),

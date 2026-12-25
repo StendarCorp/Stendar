@@ -180,7 +180,7 @@ export const expireActionWhenDue = (
   context: TransactionContext,
   input: Omit<StepInput, 'observed'> & { readonly actionId: string },
 ): AttemptedRead<Step> => {
-  const due = attemptRead(() => {
+  const due = attemptRead(context, 'expiry', input.actionId, () => {
     const action = readActionRow(context, input.dependencies.access, input.actionId);
     return action === null || !isExpiringState(action.record.state)
       ? null

@@ -150,7 +150,7 @@ const observe = <Intent extends ProposalIntent, Answer extends StopAnswer>(
     case 'not_asked':
       return { kind: 'unknown' };
     case 'unreadable':
-      throw opened.cause;
+      throw new TypeError(`proposal ${input.actionId} cannot be read`);
   }
 };
 
@@ -215,7 +215,7 @@ const answerOnContext = (
     actionId: request.actionId,
     now,
   });
-  if (expiry.kind === 'unreadable') throw expiry.cause;
+  if (expiry.kind === 'unreadable') throw new TypeError('the proposal cannot be read');
   const observed = observe(context, {
     dependencies,
     answerer,
@@ -258,7 +258,7 @@ const answerOnContext = (
     case 'policy_denied':
       return { kind: precondition.kind, action };
     case 'unreadable':
-      throw precondition.cause;
+      throw new TypeError(`proposal ${request.actionId} cannot be checked`);
   }
   const committed = commitProposalDecision(context, {
     dependencies,

@@ -18,6 +18,7 @@ import {
   StorageOpenError,
   StorageSettingError,
   StorageTransactionError,
+  makeUnreadableLog,
   storageTransactionError as transactionError,
   type CheckpointFacts,
   type ProductDatabaseOpenOptions,
@@ -330,6 +331,7 @@ const makeResource = (
   settings: VerifiedConnectionSettings,
 ): SqliteProductDatabaseResource => {
   const connectionPermit = Semaphore.makeUnsafe(1);
+  const logUnreadable = makeUnreadableLog();
   const readAccess = new Map<TransactionContext, SqliteReadAccess>();
   const writeAccess = new Map<TransactionContext, SqliteWriteAccess>();
   const withConnection = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
@@ -373,7 +375,7 @@ const makeResource = (
         if (queryOnly && database.open) {
           database.pragma('query_only = OFF');
         }
-      });
+      }).pipe(Effect.ensuring(logUnreadable(context)));
 
     return Effect.uninterruptibleMask((restore) =>
       Effect.flatMap(acquire, (context) =>

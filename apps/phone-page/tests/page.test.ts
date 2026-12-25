@@ -904,10 +904,18 @@ describe('the phone page in headless Chrome', () => {
     expect(await harness.page.credentialCount()).toBe(1);
   }, 60_000);
 
-  it.for(['begin-decision', 'read-decision-material'] as const)(
-    'names the emergency stop, and that the action must be proposed again, when Stendar answers %s with it',
+  const withheld = [
+    { approval: 'emergency_stop', reason: HELD_ACTION },
+    {
+      approval: 'unavailable',
+      reason: 'Stendar cannot read all it needs, so nobody can approve this proposal now.',
+    },
+  ] as const;
+
+  it.for(withheld)(
+    'opens a proposal whose approval is withheld for $approval with the reason, its terms and Reject alone, and records a rejection without a passkey',
     { timeout: 60_000 },
-    async (refused, context) => {
+    async ({ approval, reason }, context) => {
       requireLane(context, {
         lane: 'ubuntu-latest',
         condition: browserPath !== undefined,
@@ -915,17 +923,56 @@ describe('the phone page in headless Chrome', () => {
       });
       const harness = await setUp();
       await pairPage(harness);
-      harness.stendar.refuse(refused, 'emergency-stop');
+      harness.stendar.withhold(actionId, approval);
 
-      await harness.page.click(`[data-action-id="${actionId}"]`);
-      if (refused === 'begin-decision') await harness.page.click('#reject');
-      await harness.page.waitForText(HELD_ACTION);
+      await openProposal(harness.page, `[data-action-id="${actionId}"]`);
+      await harness.page.waitForText(reason);
+      expect(await decisionButtonIds(harness.page)).toEqual(['reject']);
+      expect(await harness.page.text()).not.toContain(
+        'Register a passkey for this phone to approve',
+      );
+      await harness.page.click('#reject');
+      await harness.page.waitForText('Rejected: Buy 0.01 BTC with USD');
 
-      expect(harness.stendar.decisions()).toEqual([]);
+      expect(harness.stendar.decisions()).toEqual([{ actionId, outcome: 'rejected' }]);
     },
   );
 
-  it('says that the proposal moved on when Stendar no longer has it to decide', async (context) => {
+  it.for([
+    { ...withheld[0], refused: 'begin-decision', failure: 'An emergency stop holds it.' },
+    { ...withheld[0], refused: 'decide', failure: 'An emergency stop holds it.' },
+    { ...withheld[1], refused: 'begin-decision', failure: 'This proposal was not approved.' },
+    { ...withheld[1], refused: 'decide', failure: 'This proposal was not approved.' },
+  ] as const)(
+    'takes Approve away and keeps Reject once $refused refuses an approval for $approval',
+    { timeout: 60_000 },
+    async ({ approval, refused, reason, failure }, context) => {
+      requireLane(context, {
+        lane: 'ubuntu-latest',
+        condition: browserPath !== undefined,
+        reason: noBrowser,
+      });
+      const harness = await setUp();
+      await harness.page.addPlatformAuthenticator({ verifiesUser: true });
+      await pairPage(harness);
+      await registerPasskey(harness);
+      await openProposal(harness.page, `[data-action-id="${actionId}"]`);
+      expect(await decisionButtonIds(harness.page)).toEqual(['approve', 'reject']);
+      harness.stendar.withholdBefore(refused, actionId, approval);
+
+      await harness.page.click('#approve');
+      await harness.page.waitForText(reason);
+      expect(await harness.page.text()).toContain(failure);
+      expect(await decisionButtonIds(harness.page)).toEqual(['reject']);
+      expect(harness.stendar.decisions()).toEqual([]);
+      await harness.page.click('#reject');
+      await harness.page.waitForText('Rejected: Buy 0.01 BTC with USD');
+
+      expect(harness.stendar.decisions()).toEqual([{ actionId, outcome: 'rejected' }]);
+    },
+  );
+
+  it('names the stop, and offers no button, once its own stop ended the proposal that is open', async (context) => {
     requireLane(context, {
       lane: 'ubuntu-latest',
       condition: browserPath !== undefined,
@@ -933,13 +980,113 @@ describe('the phone page in headless Chrome', () => {
     });
     const harness = await setUp();
     await pairPage(harness);
-    harness.stendar.refuse('begin-decision', 'not-found');
     await openProposal(harness.page, `[data-action-id="${actionId}"]`);
+    expect(await decisionButtonIds(harness.page)).toEqual(['approve', 'reject']);
+
+    await harness.page.click('#ask-stop');
+    await harness.page.click('#stop');
+    await harness.page.waitForText(HELD_ACTION);
+
+    expect(await decisionButtonIds(harness.page)).toEqual([]);
+    expect(harness.stendar.stops()).toBe(1);
+  }, 60_000);
+
+  it.for(withheld)(
+    'names the command that rejects a proposal withheld for $approval on a phone that decides nothing',
+    { timeout: 60_000 },
+    async ({ approval, reason }, context) => {
+      requireLane(context, {
+        lane: 'ubuntu-latest',
+        condition: browserPath !== undefined,
+        reason: noBrowser,
+      });
+      const harness = await setUp();
+      await pairPage(harness);
+      harness.stendar.withhold(notifiedActionId, approval);
+
+      await openProposal(harness.page, `[data-action-id="${notifiedActionId}"]`);
+      await harness.page.waitForText(reason);
+      await harness.page.waitForText(`stendar proposals decide ${notifiedActionId} --reject`);
+
+      expect(await decisionButtonIds(harness.page)).toEqual([]);
+    },
+  );
+
+  it.for([
+    {
+      by: 'expiry',
+      pressed: 'approve',
+      said: [
+        'This proposal was not approved.',
+        'This proposal moved on, so this page reads it again.',
+      ],
+      afterwards: 'This proposal no longer waits for your decision.',
+    },
+    {
+      by: 'expiry',
+      pressed: 'reject',
+      said: [
+        'This proposal was not rejected.',
+        'This proposal moved on, so this page reads it again.',
+      ],
+      afterwards: 'This proposal no longer waits for your decision.',
+    },
+    {
+      by: 'stop',
+      pressed: 'approve',
+      said: ['This proposal was not approved.', 'An emergency stop holds it.'],
+      afterwards: HELD_ACTION,
+    },
+    {
+      by: 'stop',
+      pressed: 'reject',
+      said: ['This proposal was not rejected.', 'An emergency stop holds it.'],
+      afterwards: HELD_ACTION,
+    },
+  ] as const)(
+    'says what became of a press on $pressed, and of the proposal, when its $by ended it elsewhere while it was open',
+    { timeout: 60_000 },
+    async ({ by, pressed, said, afterwards }, context) => {
+      requireLane(context, {
+        lane: 'ubuntu-latest',
+        condition: browserPath !== undefined,
+        reason: noBrowser,
+      });
+      const harness = await setUp();
+      await harness.page.addPlatformAuthenticator({ verifiesUser: true });
+      await pairPage(harness);
+      await registerPasskey(harness);
+      await openProposal(harness.page, `[data-action-id="${actionId}"]`);
+      harness.stendar.endElsewhere(actionId, by);
+
+      await harness.page.click(`#${pressed}`);
+      await harness.page.waitForText(afterwards);
+
+      const shown = await harness.page.text();
+      for (const sentence of said) expect(shown).toContain(sentence);
+      expect(await decisionButtonIds(harness.page)).toEqual([]);
+      expect(harness.stendar.decisions()).toEqual([]);
+    },
+  );
+
+  it('does not say that a proposal was not rejected when the answer to the rejection is lost', async (context) => {
+    requireLane(context, {
+      lane: 'ubuntu-latest',
+      condition: browserPath !== undefined,
+      reason: noBrowser,
+    });
+    const harness = await setUp();
+    await pairPage(harness);
+    await openProposal(harness.page, `[data-action-id="${actionId}"]`);
+    harness.stendar.loseAnswerAndGoOffline('decide');
 
     await harness.page.click('#reject');
-    await harness.page.waitForText('This proposal moved on.');
+    await harness.page.waitForText(
+      'Stendar did not answer. Open the proposal again to see where it stands.',
+    );
 
-    expect(harness.stendar.decisions()).toEqual([]);
+    expect(await harness.page.text()).not.toContain('This proposal was not rejected.');
+    expect(harness.stendar.decisions()).toEqual([{ actionId, outcome: 'rejected' }]);
   }, 60_000);
 
   it('says that Stendar did not accept the confirmation when it refuses the assertion', async (context) => {

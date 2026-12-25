@@ -105,6 +105,7 @@ export type PhoneDecisionOutcomes = z.infer<typeof PhoneDecisionOutcomesSchema>;
 export interface OpenedProposal {
   readonly material: DecisionMaterial;
   readonly outcomes: PhoneDecisionOutcomes;
+  readonly approval: 'offered' | 'emergency_stop' | 'unavailable';
 }
 
 export const WaitingProposalSummarySchema = z.strictObject({

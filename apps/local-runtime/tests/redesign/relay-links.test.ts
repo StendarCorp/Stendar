@@ -62,6 +62,15 @@ import {
 } from '../../src/composition/relay-links.js';
 
 const owner = humanId('human-1');
+const terms: Extract<RuntimeMessage, { readonly type: 'decision-material' }>['material'] = {
+  revision: 'decision-material.v1',
+  effectType: 'exchange-order',
+  title: 'Buy 0.01 BTC',
+  lines: [{ label: 'Amount', value: '0.01 BTC', disclosureClass: 'terms' }],
+  consequences: 'Coinbase fills a market order.',
+  feeExplanation: 'Coinbase charges its taker fee.',
+  expiresAt: '2026-11-23T12:10:00.000Z',
+};
 const relayUrl = RelayUrlSchema.parse('wss://relay.example.test/relay');
 const enabled: RelaySettings = {
   state: 'enabled',
@@ -1307,6 +1316,43 @@ describe('a paired phone session', () => {
     }
     await Effect.runPromise(Fiber.interrupt(supervised));
   });
+
+  it.each([
+    { approval: 'offered', outcomes: ['approve', 'reject'], sent: {} },
+    { approval: 'emergency_stop', outcomes: ['reject'], sent: { approval: 'emergency_stop' } },
+    { approval: 'unavailable', outcomes: ['reject'], sent: { approval: 'unavailable' } },
+  ] as const)(
+    'sends the terms with the outcomes the phone may record, and a reason only when the approval is withheld, for $approval',
+    async ({ approval, outcomes, sent }) => {
+      const { ask, answerAt, supervised } = await establish({
+        contacts: [],
+        programs: {
+          readDecisionMaterial: () =>
+            Effect.succeed({
+              kind: 'read',
+              value: { material: terms, outcomes: [...outcomes], approval },
+            }),
+        },
+      });
+      const actionId = `act_${'0'.repeat(32)}`;
+
+      await ask({ version: 1, type: 'read-decision-material', requestId: 'r1', actionId });
+
+      await expect(answerAt(1)).resolves.toEqual({
+        kind: 'message',
+        message: {
+          version: 1,
+          type: 'decision-material',
+          requestId: 'r1',
+          actionId,
+          material: terms,
+          outcomes: [...outcomes],
+          ...sent,
+        },
+      });
+      await Effect.runPromise(Fiber.interrupt(supervised));
+    },
+  );
 
   it('closes the connection of a session that sends more requests in a minute than it may', async () => {
     const { connection, request, warnings, supervised } = await establish({ contacts: [] });

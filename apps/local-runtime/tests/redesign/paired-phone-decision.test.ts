@@ -531,6 +531,26 @@ const decide = async (
 
 const stopId = (): PhoneStopId => PhoneStopIdSchema.parse(base64url32());
 
+const stopWithoutEndingWork = async (harness: Harness): Promise<void> => {
+  await run(harness.decisions.stopFromPhone({ channelId: harness.channelId, stopId: stopId() }));
+  for (const statement of [
+    "UPDATE stendar_actions_records SET state = 'awaiting_approval', terminal_cause = NULL",
+    "UPDATE stendar_authority_proposal_assignments SET status = 'active', resolved_at = NULL",
+  ]) {
+    await harness.financial.execute(statement);
+  }
+};
+
+const damageStops = async (harness: Harness): Promise<void> => {
+  for (const statement of [
+    'PRAGMA ignore_check_constraints = ON',
+    'DROP TRIGGER stendar_authority_emergency_standings_follows_records',
+    "UPDATE stendar_authority_emergency_standings SET stop_number = 'none'",
+  ]) {
+    await harness.financial.execute(statement);
+  }
+};
+
 const grantResume = (harness: Harness): Promise<void> =>
   harness.financial.write((context) => {
     const { access } = harness.financial;
@@ -1662,9 +1682,11 @@ describe('stopping from a paired phone', () => {
     });
     expect(result.after.entries).toMatchObject([
       { level: 'warn', message: 'the list of emergency stops leaves out what cannot be read' },
-      { level: 'warn', message: 'the list of emergency stops leaves out what cannot be read' },
+      {
+        level: 'warn',
+        message: 'a permission to stop or resume cannot be read, so it allows nothing',
+      },
     ]);
-    expect(new Set(result.after.lines).size).toBe(2);
   });
 
   it('says that it stopped, without a number, when a phone stop is interrupted, and never starts what waited, also once a person resumes', async () => {
@@ -1740,7 +1762,10 @@ describe('stopping from a paired phone', () => {
     expect(result.resumed).toMatchObject({ kind: 'resumed' });
     expect(result.again).toEqual({ kind: 'stale' });
     expect(result.decided).toEqual({ kind: 'emergency_stop' });
-    expect(result.opened).toEqual({ kind: 'emergency_stop' });
+    expect(result.opened).toMatchObject({
+      kind: 'read',
+      value: { approval: 'emergency_stop', outcomes: ['reject'] },
+    });
     expect(result.rejectable).toMatchObject({ kind: 'begun' });
     expect(result.left).toBe('awaiting_approval');
     expect(result.action.record).toMatchObject({
@@ -2041,63 +2066,76 @@ describe('what a paired phone may decide on a waiting proposal', () => {
       await harness.settings(approveUpTo('1000'));
       await enrolPasskey(harness);
       const action = await harness.propose('unreadable');
-      await run(
-        harness.decisions.stopFromPhone({ channelId: harness.channelId, stopId: stopId() }),
-      );
-      for (const statement of [
-        "UPDATE stendar_actions_records SET state = 'awaiting_approval', terminal_cause = NULL",
-        "UPDATE stendar_authority_proposal_assignments SET status = 'active', resolved_at = NULL",
-      ]) {
-        await harness.financial.execute(statement);
-      }
+      await stopWithoutEndingWork(harness);
       const held = await opened(harness, action);
-      await harness.financial.execute('PRAGMA ignore_check_constraints = ON');
-      await harness.financial.execute(
-        'DROP TRIGGER stendar_authority_emergency_standings_follows_records',
-      );
-      await harness.financial.execute(
-        "UPDATE stendar_authority_emergency_standings SET stop_number = 'none'",
-      );
+      await damageStops(harness);
       const begin = (outcome: 'approve' | 'reject') =>
-        Effect.runPromise(
-          Effect.result(
-            harness.decisions.beginDecision({
-              channelId: harness.channelId,
-              actionId: action.record.id,
-              outcome,
-            }),
-          ),
+        run(
+          harness.decisions.beginDecision({
+            channelId: harness.channelId,
+            actionId: action.record.id,
+            outcome,
+          }),
         );
       return {
         held,
-        unread: await Promise.allSettled([opened(harness, action)]),
+        unread: await opened(harness, action),
         approval: await begin('approve'),
         rejection: await begin('reject'),
       };
     });
 
-    expect(result.held).toEqual({ kind: 'emergency_stop' });
-    expect(result.unread).toMatchObject([{ status: 'rejected' }]);
-    expect(result.approval).toMatchObject({ failure: { _tag: 'StorageTransactionError' } });
-    expect(result.rejection).toMatchObject({ success: { kind: 'begun' } });
+    expect(result.held).toMatchObject({
+      kind: 'read',
+      value: { approval: 'emergency_stop', outcomes: ['reject'] },
+    });
+    expect(result.unread).toMatchObject({
+      kind: 'read',
+      value: { approval: 'unavailable', outcomes: ['reject'] },
+    });
+    expect(result.approval).toEqual({ kind: 'unavailable' });
+    expect(result.rejection).toMatchObject({ kind: 'begun' });
+  });
+
+  it('decides nothing on a confirmed approval once it cannot be read whether a stop holds the action, and still records a rejection', async () => {
+    const result = await withHarness(async (harness) => {
+      await harness.settings(approveUpTo('1000'));
+      await enrolPasskey(harness);
+      await run(
+        harness.decisions.stopFromPhone({ channelId: harness.channelId, stopId: stopId() }),
+      );
+      await resumeEverything(harness);
+      const action = await harness.propose('unreadable');
+      const approval = await openDecision(harness, { action, outcome: 'approve' });
+      await damageStops(harness);
+      const approved = await confirm(harness, { ...approval });
+      const undecided = {
+        action: await actionOf(harness, action),
+        decision: await decisionOf(harness, action),
+      };
+      return { approved, undecided, rejected: await rejectWithoutPasskey(harness, { action }) };
+    });
+
+    expect(result.approved).toEqual({ kind: 'unavailable' });
+    expect(result.undecided.action.record.state).toBe('awaiting_approval');
+    expect(result.undecided.decision).toBeNull();
+    expect(result.rejected.decided).toMatchObject({ kind: 'decided', outcome: 'rejected' });
   });
 
   it('answers a phone, rather than dropping it, when a late decision cannot end its expired plan', async () => {
     const begun = await withHarness(async (harness) => {
       const action = await harness.propose('expired');
       await expireBeyondReading(harness, action);
-      return Effect.runPromise(
-        Effect.result(
-          harness.decisions.beginDecision({
-            channelId: harness.channelId,
-            actionId: action.record.id,
-            outcome: 'reject',
-          }),
-        ),
+      return run(
+        harness.decisions.beginDecision({
+          channelId: harness.channelId,
+          actionId: action.record.id,
+          outcome: 'reject',
+        }),
       );
     });
 
-    expect(begun).toMatchObject({ failure: { _tag: 'StorageTransactionError' } });
+    expect(begun).toEqual({ kind: 'unavailable' });
   });
 });
 

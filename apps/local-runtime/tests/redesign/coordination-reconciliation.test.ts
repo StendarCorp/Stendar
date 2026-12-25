@@ -1486,7 +1486,7 @@ describe('reconciliation after a submission attempt', () => {
     });
   });
 
-  it('a reconciling action whose stored plan no longer parses is skipped and logged with its action id, while another reconciling action in the same pass is still looked up', async () => {
+  it('a reconciling action whose stored plan no longer parses is skipped on every pass and logged once with its action id, while another reconciling action in the same pass is still looked up', async () => {
     await withWorld(async (world) => {
       const { harness, venue } = world;
       const { action: first } = await scheduleExchange(harness, {
@@ -1512,6 +1512,11 @@ describe('reconciliation after a submission attempt', () => {
       expect(pass.warnings).toHaveLength(1);
       expect(pass.warnings[0]?.actionId).toBe(corrupt);
       expect(pass.warnings[0]?.error).toBe('ActionsStoredFactError');
+      for (let next = 0; next < 60; next += 1) {
+        const later = await reconcileCapturingWarnings(world);
+        expect(later.result).toMatchObject({ lookups: 1 });
+        expect(later.warnings).toEqual([]);
+      }
       expect(await actionState(harness, corrupt)).toBe('reconciliation_required');
     });
   });

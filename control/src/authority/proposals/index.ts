@@ -310,16 +310,17 @@ export const ProposalDecisionPromptSchema = z
     revision: z.literal('proposal-decision-prompt.v1'),
     kind: z.literal('decision-prompt'),
     authorityRequested: z.literal('financial_authority'),
-    allowedDecisions: z.tuple([
-      z.literal('approved_once'),
-      z.literal('changes_requested'),
-      z.literal('rejected'),
+    approval: z.enum(PROPOSAL_APPROVALS),
+    allowedDecisions: z.union([
+      z.tuple([z.literal('approved_once'), z.literal('changes_requested'), z.literal('rejected')]),
+      z.tuple([z.literal('changes_requested'), z.literal('rejected')]),
     ]),
     material: DecisionMaterialSchema,
   })
   .strict()
   .refine(
     (prompt) =>
+      (prompt.approval === 'offered') === (prompt.allowedDecisions[0] === 'approved_once') &&
       prompt.requestKind === prompt.material.effectType &&
       prompt.disclosureDigest === decisionMaterialDigest(prompt.material),
   );
@@ -337,6 +338,7 @@ export const proposalDecisionPrompt = (input: {
   readonly action: ProposalDecisionPromptAction;
   readonly assignment: ProposalAssignment;
   readonly material: DecisionMaterial;
+  readonly approval: ProposalApproval;
   readonly planValidUntil: string;
   readonly challengeExpiresAt: string;
 }): ProposalDecisionPrompt =>
@@ -359,6 +361,9 @@ export const proposalDecisionPrompt = (input: {
     revisionDigest: input.action.planDigest,
     consequences: input.material.consequences,
     authorityRequested: 'financial_authority',
-    allowedDecisions: PROPOSAL_DECISION_OUTCOMES,
+    approval: input.approval,
+    allowedDecisions: PROPOSAL_DECISION_OUTCOMES.filter(
+      (outcome) => input.approval === 'offered' || outcome !== 'approved_once',
+    ),
     material: input.material,
   });

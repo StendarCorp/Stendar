@@ -418,6 +418,7 @@ const explainStop = (
       answered === 'emergency_stop' ||
       (answered !== null && changedKinds.has(answered) && (yield* isStopped(connection, actionId)));
     if (stopped) runtime.afterOutput(`${HELD_ACTION_TEXT}\n`);
+    if (answered === 'unavailable') runtime.afterOutput(`${skippedLine(actionId, answered)}\n`);
   });
 
 export const submitProposalDecision = (
@@ -502,6 +503,7 @@ interface BegunDecision {
 type DecisionStart =
   | BegunDecision
   | { readonly kind: 'answered'; readonly result: unknown }
+  | { readonly kind: 'withheld'; readonly approval: Exclude<ProposalApproval, 'offered'> }
   | { readonly kind: 'malformed' };
 
 const beginDecision = (
@@ -527,7 +529,6 @@ const beginDecision = (
     const proofRequestId = `decision-proof-${randomBytes(12).toString('hex')}`;
     const begun = yield* invoke(connection, proposalDecisionBeginContract.operationId, {
       actionId,
-      outcome,
       sessionId: connection.session.sessionId,
       proof: connection.sessionProof(CHALLENGE_BEGIN_METHOD, proofPayload, proofRequestId),
     });
@@ -536,19 +537,17 @@ const beginDecision = (
     if (started.kind !== 'begun') return { kind: 'answered', result: begun };
     const challenge = begunChallenge(started);
     if (challenge === undefined) return { kind: 'malformed' };
-    return {
-      kind: 'begun',
+    const prompt = begunPrompt(started, {
       actionId,
-      materialVersions,
+      planDigest: listedPlanDigest,
       materialDigest,
-      challenge,
-      prompt: begunPrompt(started, {
-        actionId,
-        planDigest: listedPlanDigest,
-        materialDigest,
-        challengePlanDigest: challenge.planDigest,
-      }),
-    };
+      challengePlanDigest: challenge.planDigest,
+    });
+    if (prompt.kind === 'prompt' && outcome === 'approved_once') {
+      const { approval } = prompt.prompt;
+      if (approval !== 'offered') return { kind: 'withheld', approval };
+    }
+    return { kind: 'begun', actionId, materialVersions, materialDigest, challenge, prompt };
   });
 
 const signedChallenge = (
@@ -628,6 +627,10 @@ const decideProposal = (
     if (begun.kind === 'malformed') return nothingAnswered(malformed(runtime));
     if (begun.kind === 'answered') {
       return reported(runtime, proposalDecisionBeginContract, begun.result);
+    }
+    if (begun.kind === 'withheld') {
+      output(runtime, { kind: begun.approval, actionId });
+      return { exitCode: integrationExitCodes.rejection, answered: begun.approval };
     }
     const verdict = yield* verdictOf(runtime, decision, actionId, begun.prompt);
     if (verdict.kind === 'refused') return nothingAnswered(verdict.exitCode);
@@ -822,6 +825,7 @@ const reviewOne = (
       current.proposal.item,
     );
     if (begun.kind === 'malformed') return begun;
+    if (begun.kind === 'withheld') return { kind: 'skipped', reason: begun.approval };
     if (begun.kind === 'answered') {
       if (text(record(begun.result)?.kind) !== 'material_changed') {
         return reviewedFrom(begun.result, actionId);

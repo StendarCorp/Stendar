@@ -1,6 +1,7 @@
-import { createECDH, createHash, randomBytes } from 'node:crypto';
-import { Effect } from 'effect';
-import { afterEach, describe, expect, it } from 'vitest';
+import { createECDH, createHash, generateKeyPairSync, randomBytes, sign } from 'node:crypto';
+import { Effect, Exit, Fiber, Layer } from 'effect';
+import { TestClock } from 'effect/testing';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ActionRow } from '@stendar/control/actions/assembly';
 import {
   AGENT_CARD_APPROVALS_PERSISTENCE_DEFINITIONS,
@@ -32,7 +33,12 @@ import {
   readPairedPhoneChannel,
   readTelegramChannel,
 } from '@stendar/control/authority/messaging/assembly';
-import { ACTIONS_APPROVE_ON_CARD_SCOPE } from '@stendar/control/authority/proposals';
+import {
+  ACTIONS_APPROVE_ON_CARD_SCOPE,
+  PROPOSAL_DECISION_DECIDE_OPERATION,
+  proposalDecisionChallengeMaterial,
+} from '@stendar/control/authority/proposals';
+import { canonicalJsonBytes } from '@stendar/control/contracts';
 import {
   PROPOSAL_DECISION_TABLE_DEFINITIONS,
   createProposalAssignmentReader,
@@ -53,7 +59,14 @@ import {
   createCredentialOwner,
   decisionReference,
 } from '@stendar/control/identity/credentials/assembly';
-import { acquireHumanSessions } from '@stendar/control/identity/sessions/assembly';
+import {
+  AUTHENTICATION_SETTINGS_PERSISTENCE_DEFINITION,
+  CHALLENGE_BEGIN_METHOD,
+  acquireHumanSessions,
+  authenticationChallengeSigningBytes,
+  sessionProofSigningBytes,
+  type HumanSession,
+} from '@stendar/control/identity/sessions/assembly';
 import {
   createProtectedSecretCustodyResource,
   relayCredentialCustody,
@@ -80,17 +93,29 @@ import {
   resume,
   selfScope,
 } from '../../../../control/tests/support/emergency-stop-fixtures.js';
+import { commitEnrolledPassphrase } from '../../../../control/tests/support/enrolled-passphrase.js';
 import { ownerGrant } from '../../../../control/tests/support/owner-decision.js';
-import type { ProviderRequestDestination } from '@stendar/control/resources';
+import {
+  StorageTransactionError,
+  type ProviderRequestDestination,
+} from '@stendar/control/resources';
 import type { PhoneRequestType } from '@stendar/paired-phone-protocol';
 import {
   publishedOperation,
   publishedOperationIds,
 } from '../fixtures/redesign/published-operations.js';
+import { matching } from '../../../../tests/matchers.js';
 import { daemonLogs } from './daemon-logs.js';
 import { newPhoneAuthenticator } from './passkey-phone.js';
 
 afterEach(removeFinancialDatabases);
+
+const settled = Effect.promise(
+  () =>
+    new Promise<void>((resolve) => {
+      setImmediate(resolve);
+    }),
+);
 
 const run = <A, E>(effect: Effect.Effect<A, E>): Promise<A> => Effect.runPromise(effect);
 
@@ -281,9 +306,10 @@ const newSubscription = () => {
   });
 };
 
-const prepare = async (financial: FinancialHarness) => {
+const prepare = async (financial: FinancialHarness, logLayer: Layer.Layer<never> = Layer.empty) => {
   await financial.write((context) => {
     for (const { createStatement } of [
+      AUTHENTICATION_SETTINGS_PERSISTENCE_DEFINITION,
       ...PROPOSAL_DECISION_TABLE_DEFINITIONS,
       ...APPROVAL_SETTINGS_PERSISTENCE_DEFINITIONS,
       ...CARD_APPROVAL_CAP_PERSISTENCE_DEFINITIONS,
@@ -297,6 +323,17 @@ const prepare = async (financial: FinancialHarness) => {
       for (const statement of statements) financial.access.execute(context, statement);
     }
   });
+  await run(
+    commitEnrolledPassphrase({
+      resource: financial.resource,
+      access: financial.access,
+      derivation: {
+        derive: () => Effect.succeed({ kind: 'derived', verifier: new Uint8Array(32) }),
+      },
+      humanId: enrolledHuman,
+      secret: 'abcdefghijklmno',
+    }),
+  );
   await installGlobalRoute(financial);
   await recordTrustedCheckpoint(financial);
   const proposer = await enableCards(financial);
@@ -305,7 +342,13 @@ const prepare = async (financial: FinancialHarness) => {
   financial.readings.wallClockMilliseconds += 1_000;
   financial.readings.monotonicMilliseconds += 1_000;
   await recordTrustedCheckpoint(financial);
-  return { financial, proposer, telegram, phone };
+  return {
+    financial,
+    proposer,
+    telegram,
+    phone,
+    run: <A, E>(effect: Effect.Effect<A, E>) => run(Effect.provide(effect, logLayer)),
+  };
 };
 
 type Prepared = Awaited<ReturnType<typeof prepare>>;
@@ -320,14 +363,17 @@ const deliveriesOf = ({ financial }: Prepared) =>
 const phonePushOf = (
   { financial, phone }: Prepared,
   beforeSending: () => Promise<unknown> = async () => undefined,
+  programs = phone.phones,
 ) => {
   const sent: unknown[] = [];
-  const { pass } = makePhonePush({
-    programs: phone.phones,
+  const arrival = Promise.withResolvers<void>();
+  const push = makePhonePush({
+    programs,
     transport: {
       send: (request) =>
         Effect.sync(() => {
           sent.push(request);
+          arrival.resolve();
           return { status: 201, headers: {}, body: '' };
         }),
     },
@@ -339,137 +385,238 @@ const phonePushOf = (
     now: () => financial.readings.wallClockMilliseconds,
     logWarning: () => undefined,
   });
-  return { sent, pass };
+  return { sent, arrived: arrival.promise, ...push };
+};
+
+const atTheTerminal = <A>(
+  { financial, run }: Prepared,
+  use: (terminal: {
+    readonly programs: ReturnType<typeof makeProposalDecision>;
+    readonly session: HumanSession;
+    readonly signed: (bytes: Uint8Array) => Uint8Array;
+  }) => Effect.Effect<A, unknown>,
+): Promise<A> =>
+  run(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const sessions = yield* acquireHumanSessions({
+          ...dependencies(financial),
+          verifyPassphrase: () => Effect.succeed({ kind: 'verified', humanId: enrolledHuman }),
+          admissionEpoch: { epoch: 1, instanceId: 'runtime-1' },
+          permittedScopes: [],
+          appendAudit: () => undefined,
+        });
+        const { privateKey, publicKey } = generateKeyPairSync('ed25519');
+        const signed = (bytes: Uint8Array) =>
+          new Uint8Array(sign(null, Buffer.from(bytes), privateKey));
+        const begun = yield* sessions.beginAuthentication({
+          humanId: enrolledHuman,
+          clientPublicKey: new Uint8Array(
+            publicKey.export({ format: 'der', type: 'spki' }).subarray(-32),
+          ),
+        });
+        if (begun.kind !== 'challenge') throw new Error(`expected a challenge ${begun.kind}`);
+        const authenticated = yield* sessions.completeAuthentication({
+          challengeId: begun.challengeId,
+          passphrase: 'verified by the port above',
+          signature: signed(
+            authenticationChallengeSigningBytes({
+              challengeId: begun.challengeId,
+              challenge: begun.challenge,
+              humanId: enrolledHuman,
+              admissionEpoch: 1,
+              runtimeInstanceId: 'runtime-1',
+            }),
+          ),
+        });
+        if (authenticated.kind !== 'authenticated') {
+          throw new Error(`expected a session ${authenticated.kind}`);
+        }
+        return yield* use({
+          programs: makeProposalDecision({ ...dependencies(financial), sessions }),
+          session: authenticated.session,
+          signed,
+        });
+      }),
+    ),
+  );
+
+const beginAtTheTerminal = async (prepared: Prepared, action: ActionRow) => {
+  const { financial } = prepared;
+  const [assignment] = await financial.query(
+    "SELECT material_digest, assignment_version, decision_epoch, human_authority_epoch FROM stendar_authority_proposal_assignments WHERE action_id = ? AND status = 'active'",
+    [action.record.id],
+  );
+  const payload = canonicalJsonBytes({
+    materialVersions: proposalDecisionChallengeMaterial({
+      actionId: action.record.id,
+      actionVersion: action.record.version,
+      planDigest: action.record.planDigest,
+      materialDigest: String(assignment?.material_digest),
+      assignmentVersion: Number(assignment?.assignment_version),
+      decisionEpoch: Number(assignment?.decision_epoch),
+      humanAuthorityEpoch: Number(assignment?.human_authority_epoch),
+    }),
+    operation: PROPOSAL_DECISION_DECIDE_OPERATION,
+  });
+  return atTheTerminal(prepared, ({ programs, session, signed }) => {
+    const proof = {
+      runtimeInstanceId: session.runtimeInstanceId,
+      sessionId: session.sessionId,
+      use: { kind: 'method' as const, methodId: CHALLENGE_BEGIN_METHOD },
+      payloadDigest: createHash('sha256').update(payload).digest('hex'),
+      requestId: 'request-1',
+      clientTimestamp: iso(financial.readings.wallClockMilliseconds),
+    };
+    return programs.beginProposalDecision({
+      principal: human,
+      actionId: action.record.id,
+      sessionId: session.sessionId,
+      proof: { ...proof, signature: signed(sessionProofSigningBytes(proof)) },
+    });
+  });
 };
 
 interface Offer<Name extends string = string> {
   readonly name: Name;
-  readonly isMade: (prepared: Prepared, action: ActionRow) => Promise<boolean>;
+  readonly answer: (prepared: Prepared, action: ActionRow) => Promise<unknown>;
+  readonly waiting: unknown;
+  readonly held: unknown;
+  readonly unreadable: unknown;
 }
 
 const offers = [
   {
     name: 'an approval card',
-    isMade: async ({ financial, proposer }, action) => {
-      const cards = makeProposalCards(dependencies(financial));
-      const read = await run(
-        cards.readProposalCard({ principal: proposer, actionId: action.record.id }),
-      );
-      return read.kind === 'asking';
-    },
+    answer: ({ financial, proposer, run }, action) =>
+      run(
+        makeProposalCards(dependencies(financial))
+          .readProposalCard({ principal: proposer, actionId: action.record.id })
+          .pipe(
+            Effect.match({
+              onSuccess: ({ kind }) => kind,
+              onFailure: ({ cause }) => (cause instanceof Error ? cause.message : cause),
+            }),
+          ),
+      ).then((answered) => String(answered).replace(action.record.id, 'it')),
+    waiting: 'asking',
+    held: 'not_asking',
+    unreadable: 'proposal it cannot be read',
   },
   {
     name: 'the buttons of a new Telegram message',
-    isMade: async (prepared) =>
-      (await run(deliveriesOf(prepared).deliveryWork())).some(
-        (work) => work.kind === 'send' && work.offer.kind === 'approve_and_reject',
+    answer: async (prepared) =>
+      (await prepared.run(deliveriesOf(prepared).deliveryWork())).map((work) =>
+        work.kind === 'send' ? work.offer.kind : work.kind,
       ),
+    waiting: ['approve_and_reject'],
+    held: [],
+    unreadable: ['none'],
   },
   {
     name: 'the buttons of a Telegram message that was already prepared',
-    isMade: async (prepared, action) => {
-      const issued = await run(
+    answer: async (prepared, action) => {
+      const { kind } = await prepared.run(
         deliveriesOf(prepared).issueReferences({
           channelId: prepared.telegram,
           subject: { actionId: action.record.id, assignmentVersion: 1 },
           outcomes: ['approve', 'reject'],
         }),
       );
-      return issued.kind === 'issued';
+      return kind;
     },
+    waiting: 'issued',
+    held: 'stale',
+    unreadable: 'stale',
   },
   {
     name: 'a notification on a paired phone',
-    isMade: async (prepared) => {
+    answer: async (prepared) => {
       const { sent, pass } = phonePushOf(prepared);
-      await run(pass);
-      return sent.length > 0;
+      await prepared.run(pass);
+      return sent.length;
     },
+    waiting: 1,
+    held: 0,
+    unreadable: 0,
   },
   {
     name: 'the buttons on a paired phone',
-    isMade: async ({ phone }, action) => {
+    answer: async ({ phone, run }, action) => {
       const read = await run(
         phone.phones.readDecisionMaterial({
           channelId: phone.channelId,
           actionId: action.record.id,
         }),
       );
-      return read.kind === 'read' && read.value.outcomes.includes('approve');
+      if (read.kind !== 'read') return read.kind;
+      const { approval, outcomes } = read.value;
+      return { approval, outcomes };
     },
+    waiting: { approval: 'offered', outcomes: ['approve', 'reject'] },
+    held: { approval: 'emergency_stop', outcomes: ['reject'] },
+    unreadable: { approval: 'unavailable', outcomes: ['reject'] },
   },
   {
     name: 'the confirmation on a paired phone',
-    isMade: async ({ phone }, action) => {
-      const begun = await run(
+    answer: async ({ phone, run }, action) => {
+      const { kind } = await run(
         phone.decisions.beginDecision({
           channelId: phone.channelId,
           actionId: action.record.id,
           outcome: 'approve',
         }),
       );
-      return begun.kind === 'begun';
+      return kind;
     },
+    waiting: 'begun',
+    held: 'emergency_stop',
+    unreadable: 'unavailable',
   },
   {
     name: 'the first step at the terminal',
-    isMade: async ({ financial }, action) => {
-      const begun = await run(
-        Effect.scoped(
-          Effect.gen(function* () {
-            const sessions = yield* acquireHumanSessions({
-              ...dependencies(financial),
-              verifyPassphrase: () => Effect.die(new Error('nobody signs in here')),
-              admissionEpoch: { epoch: 1, instanceId: 'runtime-1' },
-              permittedScopes: [],
-              appendAudit: () => undefined,
-            });
-            return yield* makeProposalDecision({
-              ...dependencies(financial),
-              sessions,
-            }).beginProposalDecision({
-              principal: human,
-              actionId: action.record.id,
-              outcome: 'approved_once',
-              sessionId: human.sessionId,
-              proof: {
-                runtimeInstanceId: 'runtime-1',
-                sessionId: human.sessionId,
-                use: { kind: 'method', methodId: 'begin' },
-                payloadDigest: 'a'.repeat(64),
-                requestId: 'request-1',
-                clientTimestamp: iso(financialStart),
-                signature: new Uint8Array(64),
-              },
-            });
-          }),
-        ),
-      );
-      return begun.kind === 'authentication_required';
+    answer: async (prepared, action) => {
+      const begun = await beginAtTheTerminal(prepared, action);
+      if (begun.kind !== 'begun') return begun.kind;
+      const { approval, allowedDecisions } = begun.prompt;
+      return { approval, allowedDecisions };
     },
+    waiting: {
+      approval: 'offered',
+      allowedDecisions: ['approved_once', 'changes_requested', 'rejected'],
+    },
+    held: { approval: 'emergency_stop', allowedDecisions: ['changes_requested', 'rejected'] },
+    unreadable: { approval: 'unavailable', allowedDecisions: ['changes_requested', 'rejected'] },
   },
   {
     name: "the answer to an agent's repeated proposal",
-    isMade: async ({ financial, proposer }, action) => {
+    answer: async ({ financial, proposer, run }, action) => {
       const repeated = await run(
-        makeProposalAcceptance(acceptanceDependencies(financial)).acceptProposal({
-          principal: proposer,
-          body: {
-            planId: action.record.planId,
-            planDigest: action.record.planDigest,
-            idempotencyKey: `repeat-${randomBytes(4).toString('hex')}`,
-            callerRequestId: 'caller-repeat',
-            explanation: null,
-            operationContractDigest: 'e'.repeat(64),
-          },
-        }),
+        makeProposalAcceptance(acceptanceDependencies(financial))
+          .acceptProposal({
+            principal: proposer,
+            body: {
+              planId: action.record.planId,
+              planDigest: action.record.planDigest,
+              idempotencyKey: `repeat-${randomBytes(4).toString('hex')}`,
+              callerRequestId: 'caller-repeat',
+              explanation: null,
+              operationContractDigest: 'e'.repeat(64),
+            },
+          })
+          .pipe(Effect.result),
       );
-      return repeated.kind === 'accepted' && repeated.action.blocker === null;
+      if (repeated._tag === 'Failure') return repeated.failure.cause;
+      const accepted = repeated.success;
+      return accepted.kind === 'accepted' ? accepted.action.blocker : accepted.kind;
     },
+    waiting: null,
+    held: matching.objectContaining({ code: 'EMERGENCY_STOP' }),
+    unreadable: matching.objectContaining({ _tag: 'EmergencyStoredFactError' }),
   },
   {
     name: "the terminal's review of waiting proposals",
-    isMade: async ({ financial }, action) => {
+    answer: async ({ financial, run }, action) => {
       const listed = await run(
         createProposalAssignmentReader({
           resource: financial.resource,
@@ -478,11 +625,13 @@ const offers = [
           approvalOf: proposalApprovalOf({ access: financial.access }),
         }).list({ humanId: enrolledHuman, cursor: null, limit: 10 }),
       );
-      if (listed.kind !== 'listed') throw new Error(`expected a list ${listed.kind}`);
-      const [proposal] = listed.proposals;
-      expect(proposal?.actionId).toBe(action.record.id);
-      return proposal?.approval === 'offered';
+      if (listed.kind !== 'listed') return listed.kind;
+      expect(listed.proposals.map(({ actionId }) => actionId)).toEqual([action.record.id]);
+      return listed.proposals[0]?.approval;
     },
+    waiting: 'offered',
+    held: 'emergency_stop',
+    unreadable: 'unavailable',
   },
 ] as const satisfies readonly Offer[];
 
@@ -558,34 +707,32 @@ const damageStops = async (financial: FinancialHarness): Promise<void> => {
 
 describe('every place that offers a decision', () => {
   it.each(offers)(
-    'offers an approval of waiting work, and none once a stop holds it, nor after the stop is lifted, in $name',
-    async ({ isMade }) => {
+    'offers an approval of waiting work, and says that a stop holds it, also after the stop is lifted, in $name',
+    async ({ answer, waiting, held }) => {
       await withFinancialDatabase(async (financial) => {
         const prepared = await prepare(financial);
         const action = await propose(financial, prepared.proposer, 'proposal-1');
 
-        expect(await isMade(prepared, action)).toBe(true);
+        expect(await answer(prepared, action)).toEqual(waiting);
         await holdWork(financial);
-        expect(await isMade(prepared, action)).toBe(false);
+        expect(await answer(prepared, action)).toEqual(held);
         await seedAgentInWorkspace(financial, agent.principalId, 'default');
         await resume(financial, selfScope(agent.principalId), 'lift');
-        expect(await isMade(prepared, action)).toBe(false);
+        expect(await answer(prepared, action)).toEqual(held);
       });
     },
   );
 
   it.each(offers)(
-    'offers no approval while it cannot be read whether a stop holds the work, in $name',
-    async ({ isMade }) => {
+    'offers no approval, and fails in no other way, while it cannot be read whether a stop holds the work, in $name',
+    async ({ answer, unreadable }) => {
       await withFinancialDatabase(async (financial) => {
         const prepared = await prepare(financial);
         const action = await propose(financial, prepared.proposer, 'proposal-1');
         await holdWork(financial);
         await damageStops(financial);
 
-        const [asked] = await Promise.allSettled([isMade(prepared, action)]);
-
-        expect(asked).not.toMatchObject({ value: true });
+        expect(await answer(prepared, action)).toEqual(unreadable);
       });
     },
   );
@@ -619,18 +766,28 @@ describe('every place that offers a decision', () => {
     'unknown',
     'bindingId',
   );
-  const unreadableLine = (action: ActionRow) => ({
+  const unreadableLine = (action: ActionRow, message: string) => ({
     level: 'warn',
-    message: 'a phone gets no notification of a proposal, because what it needs cannot be read',
+    message,
     context: { actionId: action.record.id },
   });
+  const damagedTerms =
+    'what a proposal shows cannot be read, so no phone or message offers to decide it';
+  const damagedStop =
+    'whether an emergency stop holds an action cannot be read, so nothing offers to approve it and it does not start';
+  const unreadablePlan =
+    'the plan of an action cannot be read, so nothing offers to decide it and it does not start';
 
   it.each([
-    { what: 'its plan', damage: damaged.plan },
-    { what: 'its terms', damage: damaged.terms },
+    { what: 'its plan', damage: damaged.plan, message: unreadablePlan },
+    {
+      what: 'its terms',
+      damage: damaged.terms,
+      message: damagedTerms,
+    },
   ])(
-    'says once in the daemon log that a phone gets no notification of a proposal, because $what cannot be read, and still sends the one of another',
-    async ({ damage }) => {
+    'says once in the daemon log that $what cannot be read, and still notifies the phone of another proposal',
+    async ({ damage, message }) => {
       await withFinancialDatabase(async (financial) => {
         const prepared = await prepare(financial);
         const unread = await propose(financial, prepared.proposer, 'proposal-1');
@@ -644,12 +801,12 @@ describe('every place that offers a decision', () => {
         await run(Effect.provide(pass, logs.layer));
 
         expect(sent).toHaveLength(1);
-        expect(logs.entries).toMatchObject([unreadableLine(unread)]);
+        expect(logs.entries).toMatchObject([unreadableLine(unread, message)]);
       });
     },
   );
 
-  it('sends no second notification of a proposal that could not be read for a while', async () => {
+  it('sends no second notification of a proposal that could not be read for a while, and names it again each time it was read in between', async () => {
     await withFinancialDatabase(async (financial) => {
       const prepared = await prepare(financial);
       const action = await propose(financial, prepared.proposer, 'proposal-1');
@@ -663,7 +820,10 @@ describe('every place that offers a decision', () => {
       }
 
       expect(sent).toHaveLength(1);
-      expect(logs.entries).toMatchObject([unreadableLine(action)]);
+      expect(logs.entries).toMatchObject([
+        unreadableLine(action, unreadablePlan),
+        unreadableLine(action, unreadablePlan),
+      ]);
     });
   });
 
@@ -688,6 +848,195 @@ describe('every place that offers a decision', () => {
       await run(pass);
 
       expect(sent).toHaveLength(1);
+    });
+  });
+
+  it.each([
+    {
+      what: 'its plan',
+      damage: (financial: FinancialHarness) => financial.execute(damaged.plan),
+      message: unreadablePlan,
+      whenAnswered: ['whether an action has expired cannot be read, so it stays as it is'],
+    },
+    {
+      what: 'its terms',
+      damage: (financial: FinancialHarness) => financial.execute(damaged.terms),
+      message: damagedTerms,
+      whenAnswered: [],
+    },
+    {
+      what: 'whether a stop holds it',
+      damage: async (financial: FinancialHarness) => {
+        await holdWork(financial);
+        await damageStops(financial);
+      },
+      message: damagedStop,
+      whenAnswered: [],
+    },
+  ])(
+    'writes one line in the daemon log when $what cannot be read, over sixty passes of both loops that reach nobody, and no other for the same fact when every place is asked twice',
+    async ({ damage, message, whenAnswered }) => {
+      await withFinancialDatabase(async (financial) => {
+        const logs = daemonLogs();
+        const prepared = await prepare(financial, logs.layer);
+        const action = await propose(financial, prepared.proposer, 'proposal-1');
+        await damage(financial);
+        const { pass } = phonePushOf(prepared, async () => {
+          throw new Error('nobody is reached');
+        });
+
+        for (let turn = 0; turn < 60; turn += 1) {
+          await prepared.run(Effect.exit(deliveriesOf(prepared).deliveryWork()));
+          await prepared.run(Effect.exit(pass));
+        }
+        expect(logs.entries).toMatchObject([unreadableLine(action, message)]);
+        for (const { answer } of [...offers, ...offers]) {
+          await answer(prepared, action).catch(() => undefined);
+        }
+
+        expect(logs.entries).toMatchObject(
+          [message, ...whenAnswered].map((line) => unreadableLine(action, line)),
+        );
+      });
+    },
+  );
+
+  it('says nothing about a pass that ends because the daemon stops', async () => {
+    await withFinancialDatabase(async (financial) => {
+      const prepared = await prepare(financial);
+      const logs = daemonLogs();
+      const reached = Promise.withResolvers<void>();
+      const { run: loop } = phonePushOf(prepared, async () => undefined, {
+        ...prepared.phone.phones,
+        readRelaySettings: () =>
+          Effect.suspend(() => {
+            reached.resolve();
+            return Effect.never;
+          }),
+      });
+
+      const ended = await run(
+        Effect.gen(function* () {
+          const fiber = yield* Effect.forkChild(loop);
+          yield* Effect.promise(() => reached.promise);
+          yield* Fiber.interrupt(fiber);
+          return yield* Fiber.await(fiber);
+        }).pipe(Effect.provide(logs.layer)),
+      );
+
+      expect(Exit.hasInterrupts(ended)).toBe(true);
+      expect(logs.entries).toEqual([]);
+    });
+  });
+
+  it.each([
+    [
+      'a mistake in the program',
+      () => Effect.die(new TypeError('a mistake')),
+      { error: 'TypeError' },
+    ],
+    [
+      'a storage failure',
+      () =>
+        Effect.fail(
+          new StorageTransactionError({ kind: 'operation-failed', cause: new Error('disk') }),
+        ),
+      { error: 'StorageTransactionError' },
+    ],
+    ['an interruption of its own', () => Effect.interrupt, {}],
+  ] as const)(
+    'notifies a phone in the first pass that works after %s in every pass before it, and says so once until a pass works again',
+    async (_name, failure, context) => {
+      await withFinancialDatabase(async (financial) => {
+        const prepared = await prepare(financial);
+        const logs = daemonLogs();
+        const { phones } = prepared.phone;
+        let passes = 0;
+        let isFailing = true;
+        await propose(financial, prepared.proposer, 'proposal-1');
+        const {
+          run: loop,
+          sent,
+          arrived,
+        } = phonePushOf(prepared, async () => undefined, {
+          ...phones,
+          readRelaySettings: () => {
+            passes += 1;
+            return isFailing ? failure() : phones.readRelaySettings();
+          },
+        });
+        const passesUntil = (count: number) =>
+          Effect.andThen(TestClock.adjust(2_000), settled).pipe(
+            Effect.repeat({ until: () => passes >= count }),
+          );
+
+        const ended = await run(
+          Effect.gen(function* () {
+            const fiber = yield* Effect.forkChild(loop);
+            yield* settled;
+            yield* passesUntil(60);
+            expect(sent).toEqual([]);
+            isFailing = false;
+            yield* passesUntil(61);
+            yield* Effect.promise(() => arrived);
+            isFailing = true;
+            yield* passesUntil(90);
+            yield* Fiber.interrupt(fiber);
+            return yield* Fiber.await(fiber);
+          }).pipe(Effect.provide(TestClock.layer()), Effect.provide(logs.layer)),
+        );
+
+        const line = {
+          level: 'warn',
+          message: 'the paired phone push pass failed; the next pass retries',
+          context,
+        };
+        expect(passes).toBe(90);
+        expect(sent).toHaveLength(1);
+        expect(logs.entries).toMatchObject([line, line]);
+        expect(Exit.hasInterrupts(ended)).toBe(true);
+      });
+    },
+  );
+
+  it.each([
+    [
+      'the list for Telegram messages',
+      (prepared: Prepared) => prepared.run(deliveriesOf(prepared).deliveryWork()),
+    ],
+    [
+      'the list for phone notifications',
+      ({ phone, run }: Prepared) =>
+        run(phone.phones.listProposalsToNotify({ channelId: phone.channelId })),
+    ],
+    [
+      'the list at the terminal',
+      ({ financial, run }: Prepared) =>
+        run(
+          createProposalAssignmentReader({
+            resource: financial.resource,
+            access: financial.access,
+            now: () => financial.readings.wallClockMilliseconds,
+            approvalOf: proposalApprovalOf({ access: financial.access }),
+          }).list({ humanId: enrolledHuman, cursor: null, limit: 25 }),
+        ),
+    ],
+  ])('reads the stops once and each plan once for %s', async (_name, list) => {
+    await withFinancialDatabase(async (financial) => {
+      const prepared = await prepare(financial);
+      const waiting: ActionRow[] = [];
+      for (let index = 0; index < 20; index += 1) {
+        waiting.push(await propose(financial, prepared.proposer, `proposal-${String(index)}`));
+      }
+      const read = vi.spyOn(financial.access, 'queryRows');
+
+      await list(prepared);
+
+      const readsOf = (table: string) =>
+        read.mock.calls.filter(([, sql]) => sql.includes(`FROM ${table}`)).length;
+      expect(readsOf('stendar_authority_emergency_standings')).toBe(1);
+      expect(readsOf('stendar_actions_plans')).toBe(waiting.length);
+      read.mockRestore();
     });
   });
 

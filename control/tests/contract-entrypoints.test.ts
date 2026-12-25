@@ -165,7 +165,9 @@ const providerTransportAndSecretEffectExports = [
   'providerRequestTarget',
   'secretEffectRecoveryStep',
 ];
-const readSnapshotExports = ['ReadSnapshot', 'Unchanged', 'attemptRead'];
+const readSnapshotExports = ['ReadSnapshot', 'Unchanged'];
+
+const unreadableFactExports = ['attemptRead', 'makeUnreadableLog', 'StoredFactError'];
 
 const secretHolderExports = ['SECRET_REDACTION_MARKER', 'Secret', 'SecretWiped'];
 
@@ -264,6 +266,7 @@ describe('control contract entrypoints', () => {
         ...releasedResourcesExports,
         ...providerTransportAndSecretEffectExports,
         ...readSnapshotExports,
+        ...unreadableFactExports,
         ...secretHolderExports,
         ...logAnnotationExports,
       ].sort(),

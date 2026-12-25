@@ -368,6 +368,7 @@ const errorMessage = (requestId: string | null, code: PairedPhoneErrorCode): Run
 const refusalCode = (refusal: PhoneRefusal): PairedPhoneErrorCode => {
   switch (refusal) {
     case 'relay_disabled':
+    case 'unavailable':
     case 'unconfirmed':
       return 'unavailable';
     case 'not_found':
@@ -745,6 +746,7 @@ export const makeRelayLinks = (dependencies: RelayLinksDependencies): RelayLinks
             actionId: request.actionId,
             material: opened.material,
             outcomes: [...opened.outcomes],
+            ...(opened.approval === 'offered' ? {} : { approval: opened.approval }),
           }),
         );
       case 'list-recent-decisions':

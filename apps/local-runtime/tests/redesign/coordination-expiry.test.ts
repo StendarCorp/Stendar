@@ -426,7 +426,6 @@ const approve = async (
     harness.decisions.beginProposalDecision({
       principal: harness.human,
       actionId: action.record.id,
-      outcome: 'approved_once',
       sessionId: harness.session.sessionId,
       proof: {
         ...proofFields,

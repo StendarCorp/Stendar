@@ -27,6 +27,8 @@ export {
   type LogErrorTag,
 } from './log-error-tags.js';
 export { SECRET_REDACTION_MARKER, Secret, SecretWiped } from './secret.js';
+export { attemptRead, makeUnreadableLog, StoredFactError } from './unreadable.js';
+export type { AttemptedRead, Unreadable } from './unreadable.js';
 
 declare const TransactionContextTypeId: unique symbol;
 declare const PassphraseProfileIdTypeId: unique symbol;
@@ -465,24 +467,6 @@ export const storageTransactionError = (cause: unknown): StorageTransactionError
         : 'operation-failed',
     cause,
   });
-
-export type AttemptedRead<Fact> =
-  | { readonly kind: 'read'; readonly fact: Fact }
-  | { readonly kind: 'unreadable'; readonly cause: unknown };
-
-const wasRead = (cause: unknown): boolean => !(cause instanceof StorageTransactionError);
-
-export const attemptRead = <Fact>(
-  read: () => Fact,
-  { alsoAfter }: { readonly alsoAfter?: 'storage failures' } = {},
-): AttemptedRead<Fact> => {
-  try {
-    return { kind: 'read', fact: read() };
-  } catch (cause) {
-    if (alsoAfter === undefined && !wasRead(cause)) throw cause;
-    return { kind: 'unreadable', cause };
-  }
-};
 
 export type StorageResourceError = StorageOpenError | StorageSettingError;
 

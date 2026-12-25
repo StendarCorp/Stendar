@@ -81,26 +81,13 @@ export interface MessagingDecisionDependencies extends FinancialCoordinationDepe
   readonly access: MessagingDecisionAccess;
 }
 
-export interface UnreadFact {
-  readonly actionId: string | null;
-  readonly cause: unknown;
-}
-
 export type MessagingTapDecision =
   | {
       readonly result: { readonly kind: 'refused' };
       readonly refusedReason: MessagingRefusedTapReason;
     }
   | {
-      readonly result: { readonly kind: 'unreadable' };
-      readonly refusedReason: null;
-      readonly unreadable: UnreadFact;
-    }
-  | {
-      readonly result: Exclude<
-        MessagingDecisionResult,
-        { readonly kind: 'refused' } | { readonly kind: 'unreadable' }
-      >;
+      readonly result: Exclude<MessagingDecisionResult, { readonly kind: 'refused' }>;
       readonly refusedReason: null;
     };
 
@@ -109,15 +96,9 @@ const refused = (reason: MessagingRefusedTapReason): MessagingTapDecision => ({
   refusedReason: reason,
 });
 
-const decidedNothing = (kind: MessagingTapEnd): MessagingTapDecision => ({
+const decidedNothing = (kind: MessagingTapEnd | 'unreadable'): MessagingTapDecision => ({
   result: { kind },
   refusedReason: null,
-});
-
-const unreadable = (actionId: string | null, cause: unknown): MessagingTapDecision => ({
-  result: { kind: 'unreadable' },
-  refusedReason: null,
-  unreadable: { actionId, cause },
 });
 
 export const decideMessagingTap = (
@@ -129,7 +110,6 @@ export const decideMessagingTap = (
     readonly channel: TelegramChannel;
     readonly tap: MessagingTap;
     readonly now: TrustedFinancialNow;
-    readonly noteUnread: (unread: UnreadFact) => void;
   },
 ): MessagingTapDecision => {
   const { dependencies, channel, tap, now } = input;
@@ -162,13 +142,13 @@ export const decideMessagingTap = (
       recordedAt,
     });
   }
-  const stored = attemptRead(() =>
+  const stored = attemptRead(context, 'button', channel.channelId, () =>
     readMessagingReferenceByHash(context, {
       access,
       referenceHash: messagingReferenceHash(tap.reference),
     }),
   );
-  if (stored.kind === 'unreadable') return unreadable(null, stored.cause);
+  if (stored.kind === 'unreadable') return decidedNothing(stored.kind);
   const reference = stored.fact;
   if (reference === null || reference.channelId !== channel.channelId) {
     return refused('unknown_reference');
@@ -182,15 +162,12 @@ export const decideMessagingTap = (
   ) {
     return refused('binding_mismatch');
   }
-  const expiry = expireActionWhenDue(context, {
+  expireActionWhenDue(context, {
     dependencies,
     appendAudit: input.appendAudit,
     actionId: reference.actionId,
     now,
   });
-  if (expiry.kind === 'unreadable') {
-    input.noteUnread({ actionId: reference.actionId, cause: expiry.cause });
-  }
   const opened = openProposal(context, {
     dependencies,
     actionId: reference.actionId,
@@ -216,10 +193,10 @@ export const decideMessagingTap = (
     case 'awaiting':
       break;
     case 'ended': {
-      const decision = attemptRead(() =>
+      const decision = attemptRead(context, 'decision', reference.actionId, () =>
         readProposalDecision(context, { access, actionId: reference.actionId }),
       );
-      if (decision.kind === 'unreadable') return unreadable(reference.actionId, decision.cause);
+      if (decision.kind === 'unreadable') return decidedNothing(decision.kind);
       if (decision.fact?.assignmentVersion === reference.assignmentVersion) {
         return decidedNothing('already_decided');
       }
@@ -236,7 +213,7 @@ export const decideMessagingTap = (
     case 'missing':
       return decidedNothing('action_stale');
     case 'unreadable':
-      return unreadable(reference.actionId, opened.cause);
+      return decidedNothing(opened.kind);
   }
   const { proposal } = opened;
   const { action, assignment } = proposal;
@@ -281,9 +258,9 @@ export const decideMessagingTap = (
     case 'policy_denied':
       return decidedNothing('not_allowed');
     case 'unreadable':
-      return unreadable(reference.actionId, precondition.cause);
+      return decidedNothing(precondition.kind);
   }
-  const shown = attemptRead(() => ({
+  const shown = attemptRead(context, 'terms', reference.actionId, () => ({
     title: DecisionMaterialSchema.parse(assignment.material).title,
     references: listMessagingReferencesOnMessage(context, {
       access,
@@ -291,7 +268,7 @@ export const decideMessagingTap = (
       messageId: tap.messageId,
     }).map((other) => other.referenceId),
   }));
-  if (shown.kind === 'unreadable') return unreadable(reference.actionId, shown.cause);
+  if (shown.kind === 'unreadable') return decidedNothing(shown.kind);
   commitProposalDecision(context, {
     dependencies,
     appendAudit: input.appendAudit,

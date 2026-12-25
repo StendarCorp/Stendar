@@ -458,6 +458,7 @@ const decide = (paired: Paired, actionId: string, outcome: DecisionOutcome): voi
   if (paired.view.link !== 'connected' || paired.view.decision.kind === 'deciding') return;
   const refused = (reason: DecisionFailure): void => {
     updatePaired(paired, { decision: { kind: 'failed', actionId, outcome, reason } });
+    if (reason !== 'unanswered') void readOpened(paired).catch(broken);
   };
   updatePaired(paired, { decision: { kind: 'deciding', actionId, outcome } });
   void (async () => {
@@ -524,7 +525,7 @@ const stopEverything = (paired: Paired): void => {
     const { message } = answer;
     if (message.type === 'error' && message.code === 'stale') {
       updatePaired(paired, { stop: { kind: 'lifted' } });
-      await listProposals(paired);
+      await Promise.all([listProposals(paired), readOpened(paired)]);
       return;
     }
     if (message.type !== 'stopped' && message.type !== 'already-stopped') {
@@ -540,7 +541,7 @@ const stopEverything = (paired: Paired): void => {
         cancelled: message.type === 'stopped' ? message.cancelled : null,
       },
     });
-    await listProposals(paired);
+    await Promise.all([listProposals(paired), readOpened(paired)]);
   })().catch(broken);
 };
 
@@ -548,7 +549,8 @@ const openedFrom = (actionId: string, answer: Answer): OpenedProposal => {
   if (answer.kind === 'unanswered') return { kind: 'unanswered', actionId };
   const { message } = answer;
   if (message.type === 'decision-material' && message.actionId === actionId) {
-    return { kind: 'shown', actionId, material: message.material, outcomes: message.outcomes };
+    const { material, outcomes, approval = null } = message;
+    return { kind: 'shown', actionId, material, outcomes, withheld: approval };
   }
   if (message.type === 'error' && message.code === 'not-found') return { kind: 'gone', actionId };
   if (message.type === 'error' && message.code === 'emergency-stop') {
@@ -557,11 +559,17 @@ const openedFrom = (actionId: string, answer: Answer): OpenedProposal => {
   return { kind: 'unreadable', actionId };
 };
 
-const openProposal = async (paired: Paired, actionId: string): Promise<void> => {
-  updatePaired(paired, { opened: { kind: 'reading', actionId } });
+const readOpened = async (paired: Paired): Promise<void> => {
+  const actionId = paired.view.opened?.actionId;
+  if (actionId === undefined) return;
   const answer = await paired.link.ask({ type: 'read-decision-material', actionId });
   if (paired.view.opened?.actionId !== actionId) return;
   updatePaired(paired, { opened: openedFrom(actionId, answer) });
+};
+
+const openProposal = async (paired: Paired, actionId: string): Promise<void> => {
+  updatePaired(paired, { opened: { kind: 'reading', actionId } });
+  await readOpened(paired);
 };
 
 const offerFromStorage = async (codeText: string): Promise<void> => {

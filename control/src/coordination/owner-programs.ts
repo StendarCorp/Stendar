@@ -1,6 +1,6 @@
 import type { OperationGrantEvidence } from '../contracts/operation-contract.js';
 import { confirmGrantInTransaction } from '../identity/owner/assembly.js';
-import { Cause, Effect } from 'effect';
+import { Effect } from 'effect';
 import type { SelfStopChange } from '../authority/financial-operations.js';
 import {
   readRestartHoldSetting,
@@ -328,63 +328,44 @@ export const makeFinancialAuthorityPrograms = (dependencies: FinancialCoordinati
         }),
       ),
     listEmergency: (principal: VerifiedPrincipalContext) =>
-      resource
-        .read((context) =>
-          Effect.sync(() => {
-            const { restrictions, unreadableScopes } = listActiveStops(context, { access });
-            if (principal.kind === 'human-session') {
-              return {
-                restrictions,
-                unreadableScopes,
-                grants: attemptRead(
-                  () =>
-                    listActiveEmergencyGrants(context, {
-                      access,
-                      holderHumanId: humanId(principal.humanId),
-                    }),
-                  { alsoAfter: 'storage failures' },
-                ),
-                selfStop: null,
-              };
-            }
+      resource.read((context) =>
+        Effect.sync(() => {
+          const { restrictions, unreadableScopes } = listActiveStops(context, { access });
+          if (principal.kind === 'human-session') {
             return {
-              restrictions: restrictions.filter((restriction) =>
-                visibleToNonHuman(restriction.scope, principal),
+              restrictions,
+              unreadableScopes,
+              grants: attemptRead(context, 'stop list', principal.humanId, () =>
+                listActiveEmergencyGrants(context, {
+                  access,
+                  holderHumanId: humanId(principal.humanId),
+                }),
               ),
-              unreadableScopes: unreadableScopes.filter(
-                (scope) => scope === 'unreadable' || visibleToNonHuman(scope, principal),
-              ),
-              grants: { kind: 'read' as const, fact: [] },
-              selfStop: attemptRead(
-                () =>
-                  readSelfStopSetting(context, {
-                    access,
-                    principalKind: principal.principalKind,
-                    principalId: principal.principalId,
-                  }).enabled,
-                { alsoAfter: 'storage failures' },
-              ),
+              selfStop: null,
             };
-          }),
-        )
-        .pipe(
-          Effect.tap(({ restrictions, grants, selfStop }) =>
-            Effect.forEach(
-              [
-                ...restrictions.map(({ record }) => record),
-                ...(grants.kind === 'read' ? grants.fact : [grants]),
-                ...(selfStop === null ? [] : [selfStop]),
-              ],
-              (read) =>
-                read.kind === 'read'
-                  ? Effect.void
-                  : Effect.logWarning(
-                      'the list of emergency stops leaves out what cannot be read',
-                      Cause.fail(read.cause),
-                    ),
+          }
+          return {
+            restrictions: restrictions.filter((restriction) =>
+              visibleToNonHuman(restriction.scope, principal),
             ),
-          ),
-        ),
+            unreadableScopes: unreadableScopes.filter(
+              (scope) => scope === 'unreadable' || visibleToNonHuman(scope, principal),
+            ),
+            grants: { kind: 'read' as const, fact: [] },
+            selfStop: attemptRead(
+              context,
+              'stop list',
+              principal.principalId,
+              () =>
+                readSelfStopSetting(context, {
+                  access,
+                  principalKind: principal.principalKind,
+                  principalId: principal.principalId,
+                }).enabled,
+            ),
+          };
+        }),
+      ),
     configureSelfStop: (
       input: {
         readonly humanId: HumanId;

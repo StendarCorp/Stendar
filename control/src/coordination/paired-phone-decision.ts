@@ -47,7 +47,6 @@ import {
 import { DEFAULT_WORKSPACE_ID } from '../identity/index.js';
 import {
   defectOnRejection,
-  storageTransactionError,
   type StorageTransactionError,
   type TransactionContext,
 } from '../resources/index.js';
@@ -73,7 +72,7 @@ export interface PairedPhoneDecisionDependencies extends FinancialCoordinationDe
   readonly randomBytes?: (size: number) => Uint8Array;
 }
 
-export type PhoneSurfaceRefusal = 'relay_disabled' | 'not_found';
+export type PhoneSurfaceRefusal = 'relay_disabled' | 'not_found' | 'unavailable';
 
 export type PhoneProposalRefusal = PhoneSurfaceRefusal | 'not_allowed' | 'emergency_stop' | 'stale';
 
@@ -241,7 +240,7 @@ export const makePairedPhoneDecisionPrograms = (
         actionId: input.actionId,
         now: input.now,
       });
-      if (expiry.kind === 'unreadable') throw storageTransactionError(expiry.cause);
+      if (expiry.kind === 'unreadable') return refusal('unavailable');
     }
     const opened = openProposal(context, {
       dependencies,
@@ -251,7 +250,7 @@ export const makePairedPhoneDecisionPrograms = (
       whenStopped: () => refusal('emergency_stop'),
     });
     if (opened.kind === 'stopped') return opened.answer;
-    if (opened.kind === 'unreadable') throw storageTransactionError(opened.cause);
+    if (opened.kind === 'unreadable') return refusal('unavailable');
     if (opened.kind !== 'awaiting') return refusal('not_found');
     const { proposal } = opened;
     if (
@@ -593,7 +592,7 @@ export const makePairedPhoneDecisionPrograms = (
               case 'policy_denied':
                 return refusal('not_allowed');
               case 'unreadable':
-                throw storageTransactionError(precondition.cause);
+                return refusal('unavailable');
             }
             if (
               !consumePairedPhoneChallenge(context, {

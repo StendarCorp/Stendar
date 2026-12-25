@@ -10,9 +10,11 @@ import {
 import type { AuditRecordInput } from '../audit/index.js';
 import type { ApprovalSettingsPersistenceAccess } from '../authority/approval-settings/assembly.js';
 import {
-  stopHolding,
+  readStandings,
+  stopHoldingAmong,
   type EmergencyPersistenceAccess,
   type HoldingStop,
+  type Standings,
 } from '../authority/emergency/assembly.js';
 import {
   readActivePolicy,
@@ -97,10 +99,11 @@ export const stopHoldingAction = (
     readonly access: EmergencyPersistenceAccess;
     readonly action: ActionRow;
     readonly plan: StoredPlan;
+    readonly standings?: Standings;
   },
 ): HoldingStop | null => {
-  const { access, action, plan } = input;
-  return stopHolding(context, {
+  const { access, action, plan, standings = readStandings(context, access) } = input;
+  return stopHoldingAmong(context, standings, {
     access,
     actionId: action.record.id,
     workspaceId: action.workspaceId,

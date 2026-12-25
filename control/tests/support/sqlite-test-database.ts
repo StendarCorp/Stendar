@@ -1,6 +1,7 @@
 import Database from 'better-sqlite3-multiple-ciphers';
 import { Effect, Semaphore, type Scope } from 'effect';
 import {
+  makeUnreadableLog,
   StorageTransactionError,
   storageTransactionError,
   type ProductDatabaseResource,
@@ -108,6 +109,7 @@ const makeDatabase = (
   settings: ProductDatabaseResource['settings'],
 ): AlterableTestDatabase => {
   const permit = Semaphore.makeUnsafe(1);
+  const logUnreadable = makeUnreadableLog();
   const opened = accessTo(database);
   const readAccess = new Map<TransactionContext, SqliteTestReadAccess>();
   const writeAccess = new Map<TransactionContext, SqliteTestWriteAccess>();
@@ -148,7 +150,7 @@ const makeDatabase = (
               } finally {
                 if (mode === 'read') database.pragma('query_only = OFF');
               }
-            }),
+            }).pipe(Effect.ensuring(logUnreadable(context))),
         ),
       );
   const accessFor = <Access>(

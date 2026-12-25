@@ -1320,7 +1320,7 @@ const WaitingActionSchema = z
 
 export type WaitingAction = z.infer<typeof WaitingActionSchema>;
 
-interface WaitingPosition {
+export interface WaitingPosition {
   readonly position: number;
   readonly action: WaitingAction | 'unreadable';
 }

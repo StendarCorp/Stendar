@@ -3,6 +3,7 @@ import { Effect } from 'effect';
 import {
   PASSPHRASE_SCRYPT_PROFILE_ID,
   StorageTransactionError,
+  StoredFactError,
   passphraseDerivationProfiles,
   type PassphraseDerivationResource,
   type PassphraseProfileId,
@@ -113,7 +114,7 @@ export const readHumanAuthority = (
   ) {
     return { state: row.authority_state, epoch: Number(row.authority_epoch) };
   }
-  throw new TypeError('invalid human authority record');
+  throw new StoredFactError({ message: 'invalid human authority record' });
 };
 
 const PRINCIPAL_DISPLAY_NAME_MAXIMUM_LENGTH = 256;

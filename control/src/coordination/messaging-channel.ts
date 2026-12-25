@@ -1,7 +1,7 @@
 import { confirmGrantInTransaction } from '../identity/owner/assembly.js';
 import { Buffer } from 'node:buffer';
 import { randomBytes as nodeRandomBytes } from 'node:crypto';
-import { Cause, Effect } from 'effect';
+import { Effect } from 'effect';
 import { readActionRow, readStoredPlan } from '../actions/assembly.js';
 import { readLatestProposalAssignment } from '../authority/proposals/assembly.js';
 import { DecisionMaterialSchema } from '../authority/proposals/index.js';
@@ -84,7 +84,6 @@ import {
   ReadSnapshot,
   Unchanged,
   leaveSecretEffectForRecovery,
-  annotateLog,
   secretEffectRecoveryStep,
   type MessagingCredentialCustody,
   type ProductDatabaseResource,
@@ -104,7 +103,6 @@ import {
   type MessagingDecisionAccess,
   type MessagingDecisionResult,
   type MessagingTap,
-  type UnreadFact,
 } from './messaging-decision.js';
 import { financialAuditAppender, financialNow, type FinancialNow } from './financial-support.js';
 import { makeSingleOwnerGrantWrite, makeSingleOwnerWrite } from './owner-programs.js';
@@ -981,7 +979,6 @@ export const makeMessagingChannelPrograms = (
     );
 
   const commitPollBatch: MessagingChannelPrograms['commitPollBatch'] = (input) => {
-    const undecided: UnreadFact[] = [];
     return runSingleOwnerWrite({
       requireTrustedTime: true,
       write: (context, { recordedAt, appendAudit, now }): MessagingPollBatchResult => {
@@ -1028,9 +1025,6 @@ export const makeMessagingChannelPrograms = (
             channel,
             tap,
             now,
-            noteUnread: (unread) => {
-              undecided.push(unread);
-            },
           });
           if (decided.refusedReason !== null) {
             incrementMessagingRefusedTaps(context, {
@@ -1040,7 +1034,6 @@ export const makeMessagingChannelPrograms = (
               minuteStartedAt,
             });
           }
-          if ('unreadable' in decided) undecided.push(decided.unreadable);
           return { callbackQueryId: tap.callbackQueryId, result: decided.result };
         });
         for (const closed of takeClosedMessagingRefusedTaps(context, {
@@ -1072,21 +1065,7 @@ export const makeMessagingChannelPrograms = (
         });
         return { kind: 'committed', claimed, taps };
       },
-    }).pipe(
-      Effect.tap(() =>
-        Effect.forEach(undecided, ({ actionId, cause }) =>
-          Effect.logWarning(
-            'a Telegram tap decided nothing, because what it needs cannot be read',
-            Cause.fail(cause),
-          ).pipe(
-            annotateLog({
-              channelId: input.channelId,
-              ...(actionId === null ? {} : { actionId }),
-            }),
-          ),
-        ),
-      ),
-    );
+    });
   };
 
   const commitRecoveryStep = (

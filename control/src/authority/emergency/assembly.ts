@@ -549,10 +549,8 @@ const grantFromRow = (row: Row): EmergencyGrant => {
   };
 };
 
-const readableGrant = (row: Row): readonly EmergencyGrant[] => {
-  const read = attemptRead(() => grantFromRow(row));
-  return read.kind === 'read' ? [read.fact] : [];
-};
+const attemptGrant = (context: TransactionContext, row: Row): AttemptedRead<EmergencyGrant> =>
+  attemptRead(context, 'stop permission', String(row.id), () => grantFromRow(row));
 
 const eventColumns =
   'id, sequence, event, scope_kind, scope_key, scope_json, actor_kind, actor_id, authority_source, emergency_grant_id, messaging_channel_id, principal_kind, principal_id, workspace_id, operation_contract_digest, idempotency_key, intent_digest, caller_request_id, recorded_at';
@@ -651,7 +649,7 @@ export const listActiveEmergencyGrants = (
       `SELECT ${grantColumns} FROM ${grantsTable} WHERE holder_human_id = ? AND status <> 'revoked' ORDER BY rowid`,
       [input.holderHumanId],
     )
-    .map((row) => attemptRead(() => grantFromRow(row)));
+    .map((row) => attemptGrant(context, row));
 
 const principalWorkspace = (
   context: TransactionContext,
@@ -705,7 +703,8 @@ const coveringGrants = (
       `SELECT ${grantColumns} FROM ${grantsTable} WHERE holder_human_id = ? AND capability = ? AND status = 'active' ORDER BY rowid`,
       [input.holder, input.capability],
     )
-    .flatMap(readableGrant);
+    .map((row) => attemptGrant(context, row))
+    .flatMap((read) => (read.kind === 'read' ? [read.fact] : []));
   if (scope.kind !== 'self') {
     return grants.filter((grant) => grantCovers({ grantScope: grant.scope, targetScope: scope }));
   }
@@ -1164,19 +1163,16 @@ const recordedStop = (
   access: EmergencyPersistenceAccess,
   stopId: EmergencyRestrictionId,
 ): AttemptedRead<EmergencyRestriction> =>
-  attemptRead(
-    () => {
-      const row = access.queryRows(
-        context,
-        `SELECT ${eventColumns} FROM ${restrictionsTable} WHERE id = ?`,
-        [stopId],
-      )[0];
-      const event = row === undefined ? null : eventFromRow(row);
-      if (event !== null && isRestriction(event)) return event;
-      throw new EmergencyStoredFactError({ fact: 'restriction', id: stopId });
-    },
-    { alsoAfter: 'storage failures' },
-  );
+  attemptRead(context, 'stop list', stopId, () => {
+    const row = access.queryRows(
+      context,
+      `SELECT ${eventColumns} FROM ${restrictionsTable} WHERE id = ?`,
+      [stopId],
+    )[0];
+    const event = row === undefined ? null : eventFromRow(row);
+    if (event !== null && isRestriction(event)) return event;
+    throw new EmergencyStoredFactError({ fact: 'restriction', id: stopId });
+  });
 
 export type ActiveStop = StopInForce & {
   readonly scope: EmergencyScope;

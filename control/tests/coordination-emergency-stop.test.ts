@@ -7,7 +7,6 @@ import {
   listActiveStops,
   revokeEmergencyGrants,
   stopHolding,
-  EmergencyStoredFactError,
 } from '@stendar/control/authority/emergency/assembly';
 import type { EmergencyScope } from '@stendar/control/authority/emergency';
 import { NonHumanCredentialPrincipalContextSchema } from '@stendar/control/contracts/domain-envelopes';
@@ -1226,7 +1225,7 @@ describe('work held by a stop', () => {
         const recordAnotherStop = async () => {
           let recordedAfter = Number.POSITIVE_INFINITY;
           const { write } = harness.resource;
-          await Effect.runPromise(
+          const answer = await Effect.runPromise(
             makeEmergencyStop({
               ...dependencies(harness),
               resource: {
@@ -1242,21 +1241,36 @@ describe('work held by a stop', () => {
               stopInput(human, { kind: 'connector', bindingId: 'other' }, 'stop-key-2'),
             ),
           );
-          return recordedAfter;
+          return { recordedAfter, answer };
         };
+        const others: ReturnType<typeof recordAnotherStop>[] = [];
         const resource = afterEachRead(harness, async (read) => {
           reads = read;
+          if (read === 1) others.push(recordAnotherStop());
         });
 
-        const cleanup = Effect.runPromise(
+        await Effect.runPromise(
           makeEmergencyStop({ ...dependencies(harness), resource }).endStoppedWork,
         );
-        await Effect.runPromise(Effect.yieldNow);
-        const other = recordAnotherStop();
-        await cleanup;
 
         expect(reads).toBe(6);
-        expect(await other).toBeLessThan(reads);
+        const [other] = await Promise.all(others);
+        expect(other?.recordedAfter).toBeGreaterThanOrEqual(1);
+        expect(other?.recordedAfter).toBeLessThan(reads);
+        expect(other?.answer).toMatchObject({ kind: 'stopped', replayed: false });
+        const stopId = other?.answer.kind === 'stopped' ? stopIdOf(other.answer) : null;
+        expect(
+          await harness.query(
+            'SELECT scope_key, event FROM stendar_authority_emergency_restrictions WHERE id = ?',
+            [stopId],
+          ),
+        ).toEqual([{ scope_key: 'connector:other', event: 'stop' }]);
+        expect(
+          await harness.query(
+            "SELECT COUNT(*) AS count FROM stendar_audit_records WHERE event_type = 'authority.emergency.stopped' AND instr(evidence_json, ?) > 0",
+            [stopId],
+          ),
+        ).toEqual([{ count: 1 }]);
         expect(new Set(await actionStates(harness))).toStrictEqual(new Set([left]));
         expect(waiting).toHaveLength(500);
       });
@@ -1609,25 +1623,21 @@ describe('work held by a stop', () => {
       const repeated = await stop(harness, input);
       expect(repeated).toMatchObject({ kind: 'stopped', replayed: true });
       expect(before.equals(harness.resource.snapshot())).toBe(true);
-      expect(
-        await harness.write((context) => listActiveStops(context, { access: harness.access })),
-      ).toStrictEqual({
-        restrictions: [
-          {
-            id: stopIdOf(repeated),
-            scope: globalScope,
-            scopeKey: 'global',
-            record: {
-              kind: 'unreadable',
-              cause: new EmergencyStoredFactError({
-                fact: 'restriction',
-                id: stopIdOf(repeated) ?? '',
-              }),
-            },
-          },
-        ],
-        unreadableScopes: [],
-      });
+      const { restrictions, unreadableScopes } = await harness.write((context) =>
+        listActiveStops(context, { access: harness.access }),
+      );
+      expect(restrictions).toStrictEqual([
+        {
+          id: stopIdOf(repeated),
+          scope: globalScope,
+          scopeKey: 'global',
+          record: matching.any(Object),
+        },
+      ]);
+      expect(restrictions.map(({ record }) => Object.entries(record))).toStrictEqual([
+        [['kind', 'unreadable']],
+      ]);
+      expect(unreadableScopes).toStrictEqual([]);
       expect(await propose(harness, agent, 'proposal-key-1')).toMatchObject({
         record: { terminalCause: 'emergency_stop' },
       });

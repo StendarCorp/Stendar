@@ -8,6 +8,7 @@ import {
   proposalDecisionChallengeMaterial,
   proposalDecisionPrompt,
   type DecisionMaterial,
+  type ProposalApproval,
 } from '@stendar/control/authority/proposals';
 import { DecisionPromptSchema } from '@stendar/control/contracts/domain-envelopes';
 
@@ -179,7 +180,7 @@ describe('proposal decision prompt', () => {
     assignedAt: '2026-10-08T12:00:00.000Z',
   });
 
-  const prompt = () =>
+  const prompt = (approval: ProposalApproval = 'offered') =>
     proposalDecisionPrompt({
       action: {
         id: actionId,
@@ -189,6 +190,7 @@ describe('proposal decision prompt', () => {
       },
       assignment,
       material,
+      approval,
       planValidUntil: '2026-10-08T12:10:00.000Z',
       challengeExpiresAt: '2026-10-08T12:02:00.000Z',
     });
@@ -213,10 +215,30 @@ describe('proposal decision prompt', () => {
       revisionDigest: planDigest,
       consequences: 'Approving submits one buy order for up to 10 VTK.',
       authorityRequested: 'financial_authority',
+      approval: 'offered',
       allowedDecisions: ['approved_once', 'changes_requested', 'rejected'],
       material,
     });
   });
+
+  it.each(['emergency_stop', 'unavailable'] as const)(
+    'lists no approval, and says %s, for work that nobody can approve now',
+    (approval) => {
+      const withheld = prompt(approval);
+
+      expect(withheld).toMatchObject({
+        approval,
+        allowedDecisions: ['changes_requested', 'rejected'],
+      });
+      expect(ProposalDecisionPromptSchema.safeParse(withheld).success).toBe(true);
+      expect(
+        ProposalDecisionPromptSchema.safeParse({
+          ...withheld,
+          allowedDecisions: prompt().allowedDecisions,
+        }).success,
+      ).toBe(false);
+    },
+  );
 
   it('parses with the proposal prompt schema and fails the control-change prompt schema', () => {
     const value: unknown = prompt();
@@ -230,6 +252,10 @@ describe('proposal decision prompt', () => {
     [
       'the proposal outcomes in another order',
       { allowedDecisions: ['rejected', 'changes_requested', 'approved_once'] },
+    ],
+    [
+      'fewer choices than an offered approval has',
+      { allowedDecisions: ['changes_requested', 'rejected'] },
     ],
     ['another requested authority', { authorityRequested: 'policy' }],
     ['the control-change revision', { revision: 'decision-prompt.v1' }],
