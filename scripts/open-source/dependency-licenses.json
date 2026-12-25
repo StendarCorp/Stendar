@@ -775,6 +775,9 @@
   "boolbase@1.0.0": {
     "license": "ISC"
   },
+  "boolbase@2.0.0": {
+    "license": "ISC"
+  },
   "buffer-from@1.1.2": {
     "license": "MIT"
   },
@@ -844,7 +847,7 @@
   "crossws@0.3.5": {
     "license": "MIT"
   },
-  "css-select@6.0.0": {
+  "css-select@7.0.0": {
     "license": "BSD-2-Clause"
   },
   "css-selector-parser@3.3.0": {
@@ -901,16 +904,16 @@
   "direction@2.0.1": {
     "license": "MIT"
   },
-  "dom-serializer@2.0.0": {
+  "dom-serializer@3.2.0": {
     "license": "MIT"
   },
-  "domelementtype@2.3.0": {
+  "domelementtype@3.0.0": {
     "license": "BSD-2-Clause"
   },
-  "domhandler@5.0.3": {
+  "domhandler@6.0.1": {
     "license": "BSD-2-Clause"
   },
-  "domutils@3.2.2": {
+  "domutils@4.1.2": {
     "license": "BSD-2-Clause"
   },
   "dset@3.1.4": {
@@ -921,9 +924,6 @@
   },
   "end-of-stream@1.4.5": {
     "license": "MIT"
-  },
-  "entities@4.5.0": {
-    "license": "BSD-2-Clause"
   },
   "entities@9.0.0": {
     "license": "BSD-2-Clause"
@@ -1469,6 +1469,9 @@
     "license": "MIT"
   },
   "nth-check@2.1.1": {
+    "license": "BSD-2-Clause"
+  },
+  "nth-check@3.0.1": {
     "license": "BSD-2-Clause"
   },
   "obug@3.0.0": {

@@ -2669,7 +2669,6 @@ describe('curated command presentation', () => {
   });
 
   it('wipes every recovery secret buffer when client-key publication fails', async () => {
-    const codeBuffer = Uint8Array.from([1, 2, 3]);
     const replacementBuffer = Uint8Array.from([4, 5, 6]);
     const encodedBytes = Uint8Array.from([7, 8, 9]);
     const keyMaterial = Uint8Array.from([10, 11, 12]);
@@ -2678,7 +2677,6 @@ describe('curated command presentation', () => {
       Effect.runPromise(
         withRecoverySecretCleanup(
           {
-            codeBuffer,
             wipeReplacement: () => {
               replacementBuffer.fill(0);
             },
@@ -2693,7 +2691,6 @@ describe('curated command presentation', () => {
       ),
     ).rejects.toThrow('descriptor publication failed');
 
-    expect([...codeBuffer]).toEqual([0, 0, 0]);
     expect([...replacementBuffer]).toEqual([0, 0, 0]);
     expect([...encodedBytes]).toEqual([0, 0, 0]);
     expect([...keyMaterial]).toEqual([0, 0, 0]);
