@@ -1810,6 +1810,17 @@ describe('messaging channel decisions', () => {
       answer: 'unreadable',
     },
     {
+      fact: 'whether a waiting proposal came before a stop that was lifted',
+      stopped: 'held',
+      damage: [
+        'DROP TRIGGER stendar_authority_emergency_standings_follows_records',
+        "UPDATE stendar_authority_emergency_standings SET lifted_by = stop_id, lifted_number = stop_number + 1 WHERE ? <> ''",
+        'DROP TRIGGER stendar_authority_emergency_action_numbers_kept_update',
+        "UPDATE stendar_authority_emergency_action_numbers SET accepted_after = 'damaged' WHERE action_id = ?",
+      ],
+      answer: 'unreadable',
+    },
+    {
       fact: 'the policy that a waiting proposal has to meet',
       stopped: 'no',
       damage: [

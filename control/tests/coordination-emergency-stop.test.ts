@@ -1582,31 +1582,40 @@ describe('work held by a stop', () => {
     },
   );
 
-  it('counts an action whose number cannot be read as accepted before every stop', async () => {
-    await withWaitingWork(0, async (harness) => {
-      await stop(harness, stopInput(human, globalScope, 'stop-key-1'));
-      await resumeWork(harness);
-      const later = await pendingAction(harness);
-      const holding = () =>
-        harness.write((context) =>
-          stopHolding(context, {
-            access: harness.access,
-            actionId: later.record.id,
-            workspaceId: 'default',
-            bindingId: venueA,
-            principalKind: 'agent',
-            principalId: 'agent-1',
-          }),
-        );
-      expect(await holding()).toBeNull();
-      harness.resource.alter((database) => {
-        database.exec(
-          "DROP TRIGGER stendar_authority_emergency_action_numbers_kept_update; PRAGMA ignore_check_constraints = ON; UPDATE stendar_authority_emergency_action_numbers SET accepted_after = 'unreadable'",
-        );
+  it.each(["'unreadable'", "''", '-1', '0.5', '1e300'])(
+    'neither ends nor offers an action whose number reads %s after a lifted stop, and holds it under the next stop',
+    async (number) => {
+      await withWaitingWork(0, async (harness) => {
+        await stop(harness, stopInput(human, globalScope, 'stop-key-1'));
+        await resumeWork(harness);
+        const later = await pendingAction(harness);
+        const holding = () =>
+          harness.write((context) =>
+            stopHolding(context, {
+              access: harness.access,
+              actionId: later.record.id,
+              workspaceId: 'default',
+              bindingId: venueA,
+              principalKind: 'agent',
+              principalId: 'agent-1',
+            }),
+          );
+        expect(await holding()).toBeNull();
+        harness.resource.alter((database) => {
+          database.exec(
+            `DROP TRIGGER stendar_authority_emergency_action_numbers_kept_update; PRAGMA ignore_check_constraints = ON; UPDATE stendar_authority_emergency_action_numbers SET accepted_after = ${number}`,
+          );
+        });
+
+        await expect(holding()).rejects.toMatchObject({ _tag: 'EmergencyStoredFactError' });
+        await Effect.runPromise(makeEmergencyStop(dependencies(harness)).endStoppedWork);
+        expect(await actionStates(harness)).toEqual([later.record.state]);
+
+        await stop(harness, stopInput(human, globalScope, 'stop-key-2'));
+        expect(await holding()).toMatchObject({ scopeKey: 'global' });
       });
-      expect(await holding()).toMatchObject({ scopeKey: 'global' });
-    });
-  });
+    },
+  );
 
   it('says that a scope is stopped although the record of its stop cannot be read, and gives no time for it', async () => {
     await withWaitingWork(0, async (harness) => {

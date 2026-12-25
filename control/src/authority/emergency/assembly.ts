@@ -900,13 +900,13 @@ const acceptedAfter = (
   context: TransactionContext,
   access: EmergencyPersistenceAccess,
   actionId: string,
-): number => {
+): number | null => {
   const number = access.queryRows(
     context,
     `SELECT accepted_after FROM ${actionNumbersTable} WHERE action_id = ?`,
     [actionId],
   )[0]?.accepted_after;
-  return typeof number === 'number' ? number : 0;
+  return typeof number === 'number' && Number.isSafeInteger(number) && number >= 0 ? number : null;
 };
 
 type HoldingSubject = {
@@ -925,15 +925,14 @@ export const stopHoldingAmong = (
   if (covering.length === 0) return null;
   const accepted =
     actionId === null ? Number.POSITIVE_INFINITY : acceptedAfter(context, access, actionId);
+  let isKnown = true;
   for (const { scope, standing } of covering) {
-    if (scope === 'unreadable' || standing.kind === 'unreadable') continue;
-    if (standing.kind === 'stopped' || standing.stopNumber > accepted) {
+    if (scope === 'unreadable' || standing.kind === 'unreadable') isKnown = false;
+    else if (standing.kind === 'stopped' || (accepted !== null && standing.stopNumber > accepted)) {
       return { restrictionId: standing.stopId, scopeKey: emergencyScopeKey(scope) };
     }
   }
-  if (
-    covering.some(({ scope, standing }) => scope === 'unreadable' || standing.kind === 'unreadable')
-  ) {
+  if (!isKnown || accepted === null) {
     throw new EmergencyStoredFactError({ fact: 'standing', id: actionId ?? '' });
   }
   return null;
