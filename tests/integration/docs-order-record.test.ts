@@ -92,6 +92,20 @@ describe('docs: emergency controls for live orders', () => {
     expect(recovery).toContain('resume authority');
   });
 
+  it('explains control routing and pending assignments before relying on an emergency grant', () => {
+    const preparation =
+      guide.split('## Emergency stop and resume\n')[1]?.split('### Stop trading')[0] ?? '';
+    const beforeRequest = preparation.split('stendar emergency authority')[0];
+    expect(beforeRequest).toContain('`stendar routes list`');
+    expect(beforeRequest).toMatch(/`execution_controls`.*precedence.*global/iu);
+    expect(beforeRequest).toMatch(/owner.*assigned.*accept/iu);
+    const pending = preparation.split('stendar emergency authority --capability resume')[1];
+    expect(pending).toContain('`emergency-authority-pending`');
+    expect(pending).toMatch(/unassigned.*route.*`stendar requests decide/iu);
+    expect(pending).toMatch(/assigned to someone else.*cannot.*transfer/iu);
+    expect(pending).toMatch(/`stendar emergency list`.*active/iu);
+  });
+
   it.each(EMERGENCY_CAPABILITIES)(
     'shows how to obtain global %s authority before a separately copyable command',
     (capability) => {
@@ -116,6 +130,22 @@ describe('docs: decisions and cancellation requests', () => {
       '](/guides/financial-controls/#require-approval-for-each-trade)',
     );
     expect(readDocsPage('guides/mcp.md')).toMatch(/proposals assigned to you/iu);
+  });
+
+  it('keeps assigned proposal IDs separate from the unassigned action needed to retry routing', () => {
+    const decisions = guide.split('## Decide proposals\n')[1]?.split('\n### ')[0] ?? '';
+    const table = decisions
+      .split('\n\n')
+      .find((part) => part.includes('stendar proposals decide <action-id>'));
+    expect(table).toBeDefined();
+    expect(table).not.toContain('retry-routing');
+    const retry = decisions
+      .split('\n\n')
+      .find((part) => part.includes('stendar proposals retry-routing'));
+    expect(retry).toMatch(/never.*assigned/iu);
+    expect(retry).toContain('`stendar actions list`');
+    expect(retry).toContain('`stendar proposals list`');
+    expect(retry).toContain('`assignment-exists`');
   });
 
   it('distinguishes a cancellation request from an attempt and a final result', () => {

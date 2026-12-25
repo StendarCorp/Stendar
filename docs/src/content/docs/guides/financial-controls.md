@@ -49,16 +49,15 @@ An agent that can run commands on [your OS account](/guides/security/#agents-on-
 
 ## Decide proposals
 
-Run `stendar proposals list` to see proposals assigned to you. If an action is `awaiting_approval` but missing from your list, [check the global route](/guides/troubleshooting/#approval-route). A proposal can wait without a reviewer. Replace `<action-id>` below with the ID of a proposal on your list.
+Run `stendar proposals list` to see proposals assigned to you. For the three decisions below, replace `<action-id>` with the ID of a proposal on your list.
 
 | Decision        | Command                                                  |
 | --------------- | -------------------------------------------------------- |
 | Approve         | `stendar proposals decide <action-id> --approve`         |
 | Request changes | `stendar proposals decide <action-id> --request-changes` |
 | Reject          | `stendar proposals decide <action-id> --reject`          |
-| Retry routing   | `stendar proposals retry-routing <action-id>`            |
 
-`proposals list` shows the pending proposals assigned to you. `proposals decide` takes exactly one of `--approve`, `--request-changes`, and `--reject`. It reads up to ten pages of your assignment list to find the proposal. When the tenth page still names another, it prints `not_in_first_pages` with the cursor of the page it stopped at and exits `2`, and decides nothing. Pass that cursor as `--cursor` to read the next ten pages from there.
+`proposals decide` takes exactly one of `--approve`, `--request-changes`, and `--reject`. It reads up to ten pages of your assignment list to find the proposal. When the tenth page still names another, it prints `not_in_first_pages` with the cursor of the page it stopped at and exits `2`, and decides nothing. Pass that cursor as `--cursor` to read the next ten pages from there.
 
 `--approve` runs only at a terminal. It shows the action ID, the proposal's title, each of its lines, its consequences, its fees, and when it expires. Every identifier is shown in full. Then it asks you to type `yes`. Long terms take more than one screen, and you press Enter to see the next one. Anything other than `yes` declines and decides nothing. Unless standard input and standard error are both a terminal, `--approve` declines with exit `2`. It also refuses `--automation` and `--secret-fd`, so you type the login passphrase at the same terminal. `--request-changes` and `--reject` need no terminal.
 
@@ -66,7 +65,11 @@ Run `stendar proposals list` to see proposals assigned to you. If an action is `
 
 `--approval-validity` takes `no-expiry` or a whole number followed by `m`, `h`, or `d`. Approval validity for exchange defaults to fifteen minutes. It never extends a plan, policy, or provider bound.
 
-An approval never reserves capacity and never returns reusable authority. `proposals retry-routing` retries routing for a proposal that has no assignment yet.
+An approval never reserves capacity and never returns reusable authority.
+
+If an action is `awaiting_approval` but missing from your list, it may belong to another reviewer or have no reviewer. [Check the global route](/guides/troubleshooting/#approval-route) and the action's status.
+
+For a proposal that has never been assigned, get the action ID from the proposal result or `stendar actions list`. Once the global route is available, run `stendar proposals retry-routing <action-id>` with that ID. An `assignment-exists` result means the retry changed nothing. Ask the intended reviewer to confirm that the action appears in their `stendar proposals list`.
 
 ### Decide several proposals at once
 
@@ -233,7 +236,9 @@ A stop blocks new proposals in its scope and cancels work with no submission att
 
 Run `stendar emergency list` to see your grants and active stops. The first user starts with no emergency grants. Stopping and resuming require separate permissions. A person with a stop grant can stop work in its scope. Only the [installation owner](/guides/troubleshooting/#installation-owner) can resume, and the owner also needs a resume grant covering that scope.
 
-If you are the owner and manage both permissions for the whole installation, request each missing permission at your terminal.
+Run `stendar routes list` before requesting a grant. The `execution_controls` route takes precedence over the global route for emergency grants. The installation owner must be assigned the request to accept it. A global `route_set` in `stendar doctor` alone cannot confirm that assignment.
+
+If you are the owner and manage both permissions for the whole installation, request each missing permission at your terminal. When the request is assigned to you, the command can accept it in the same session.
 
 ```bash
 stendar emergency authority --capability stop --scope global
@@ -243,7 +248,12 @@ stendar emergency authority --capability stop --scope global
 stendar emergency authority --capability resume --scope global
 ```
 
-Check `stendar emergency list` again. A pending request grants no authority. If your request needs a decision, ask the owner to [review it](/guides/cli/#accept-a-request-at-the-terminal). If a command returns `forbidden`, follow the command it prints for the missing permission.
+The command can exit successfully with `emergency-authority-pending`. A pending request grants no authority. Use `stendar requests show <request-id>` to check the returned request ID.
+
+- **If the request is unassigned**, make sure the applicable route points to the owner. The owner can then run `stendar requests decide <request-id> --accept` at the terminal to retry routing and [review the terms](/guides/cli/#accept-a-request-at-the-terminal). Retrying routing requires permission to manage routes.
+- **If the request is assigned to someone else**, changing the route or retrying cannot transfer it. Have the assigned reviewer reject it or wait for it to expire. Confirm the route points to the owner before requesting a replacement.
+
+Before trading, run `stendar emergency list` and verify that each grant is active for the scope you need. If a command returns `forbidden`, follow the command it prints for the missing permission.
 
 ### Stop trading
 

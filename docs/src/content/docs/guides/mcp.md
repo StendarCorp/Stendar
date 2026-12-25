@@ -198,7 +198,7 @@ Before accepting an offer, the agent reads it with `stendar_query` of `identity.
 
 For each new proposal, cancellation, connection request, control request or emergency stop, use a new `idempotencyKey` of at most 128 characters. Start with an ASCII letter or digit. The remaining characters can be ASCII letters, digits, `.`, `_`, `:`, `@` or `-`.
 
-If you lose an answer, [check the result before retrying](#lost-answers). For an emergency stop, check whether the owner has since resumed trading. Reusing the key can stop work again. If an upgrade changed the operation’s contract, Stendar refuses a repeat with the same key and records nothing new.
+If you lose an answer, [check the result before retrying](#lost-answers). For an emergency stop, check `authority.emergency.list` with `stendar_query` first. If the key still identifies the original record and the operation’s contract has changed, Stendar refuses the retry and records nothing new. After the owner resumes that scope, the same key can stop work again and cancel new pending actions, even after an upgrade.
 
 A stored plan also makes at most one action. Proposing a plan that already has an action under a new key returns that action with `replayed: true`, even after the plan expired, and records nothing new apart from the key. Policy is not evaluated again, so a denied action stays denied. To trade again, store a new plan.
 

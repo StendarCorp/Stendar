@@ -46,6 +46,16 @@ it('documents a common idempotency key limit that control requests, recovery and
   }
 });
 
+it('limits the upgrade refusal to a matching record and warns about a new stop after resume', () => {
+  const guide = readDocsPage(toolListOwner);
+  const advice = guide
+    .split('\n\n')
+    .find((paragraph) => paragraph.includes('](#lost-answers)') && /upgrade/iu.test(paragraph));
+  expect(advice).toMatch(/original record.*contract.*refus/iu);
+  expect(advice).toMatch(/after.*resum.*same key.*stop.*again.*upgrade/iu);
+  expect(advice).toContain('`authority.emergency.list`');
+});
+
 interface RegisteredTool {
   readonly name: string;
   readonly appOnly: boolean;
