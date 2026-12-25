@@ -72,7 +72,7 @@ import {
   lookAtDaemonLock,
   lostLock,
   replacedDetail,
-  unlessAbsent,
+  lookFor,
   type DaemonLockLook,
   type FileIdentity,
   type LockPlace,
@@ -96,7 +96,7 @@ export {
   type InstallationInTheWay,
   type SocketInTheWay,
 } from './daemon-answers.js';
-export { daemonLockPath, type LockInTheWay, type LostLock } from './daemon-lock.js';
+export { daemonLockPath, lookFor, type LockInTheWay, type LostLock } from './daemon-lock.js';
 
 export { callRecordPath, clearCallRecord, previousCallRecordPath } from './call-record-file.js';
 
@@ -311,7 +311,9 @@ export const observeDaemonListener = async (
       ? { serviceDirectory: SYSTEM_INSTALLATION.stateDirectory }
       : undefined);
   if (system !== undefined) {
-    if (unlessAbsent(() => lstatSync(endpoint.socketPath)) === undefined) return { kind: 'absent' };
+    const socket = lookFor(() => lstatSync(endpoint.socketPath));
+    if (socket.kind === 'absent') return { kind: 'absent' };
+    if (socket.kind === 'unreadable') return { kind: 'unknown', detail: socket.cause.message };
     try {
       requireSystemEndpointOwner({ ...endpoint, ...system });
     } catch (cause) {

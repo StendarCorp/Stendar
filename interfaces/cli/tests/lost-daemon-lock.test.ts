@@ -26,7 +26,7 @@ import {
   stopRecordedDaemon,
   unlockRecordedDaemon,
 } from '../src/integration/daemon-launch.js';
-import { occupiedCommandMessage, unlockAgain } from '../src/integration/daemon-occupied.js';
+import { nextAfterUnlock, occupiedCommandMessage } from '../src/integration/daemon-occupied.js';
 import { reportedUnlockFailure } from '../src/integration/unlock-failure.js';
 import { defaultHostFacts } from '../src/integration/host-platform.js';
 import { runIntegrationArgv, type SecretInputStream } from '../src/integration/index.js';
@@ -37,13 +37,14 @@ import {
   lockedSystem,
   run as runOnSystem,
   setUpSystem,
+  systemctlFaults,
   unpackedRelease,
   type FakeSystem,
 } from './fake-system.js';
 import { codesOf, diagnosticCodes } from './diagnostic-codes.js';
 import { compileDiagnostics } from './type-probe.js';
 import { standInDaemon, type StandIn } from './stand-in-daemon.js';
-import { expectRecordIsTrue, expectSentenceIsTrue, treeOf, type Computer } from './told-changes.js';
+import { expectRecordIsTrue, expectReportIsTrue, treeOf, type Computer } from './told-changes.js';
 import { releaseSourceAt } from './unpacked-release.js';
 
 const steadyLock =
@@ -106,6 +107,7 @@ interface Attempt extends Computer {
   readonly steps: readonly StepSource[];
   readonly loses?: () => boolean;
   readonly unlocksAfterTakingAgain?: () => number;
+  readonly system?: FakeSystem;
   readonly work: () => Promise<Told>;
 }
 
@@ -173,7 +175,7 @@ const admission = JSON.stringify({
   attemptId: 'attempt-1',
 });
 
-const noCalls = (): readonly string[] => [];
+const noCommands = (): readonly [] => [];
 
 const userCommand = async (
   installed: ReturnType<typeof userInstallation>,
@@ -214,11 +216,12 @@ const stopOfSetupDaemon =
       root,
       stateDirectory,
       configDirectory,
-      ...(alreadyEnded ? {} : { target: child }),
+      target: child,
+      targetHadEnded: alreadyEnded,
       steps: ownSteps,
       loses: () => hasEnded(child),
       launched: () => [],
-      calls: noCalls,
+      commands: noCommands,
       work: async () => {
         const stopped = await Effect.runPromise(
           stopLaunchedDaemon({
@@ -254,7 +257,7 @@ const userCommands: Readonly<Record<string, Prepare>> = {
       configDirectory,
       steps: ownSteps,
       launched: () => daemon.children,
-      calls: noCalls,
+      commands: noCommands,
       work: async () => {
         const started = await Effect.runPromise(
           startRecordedDaemon({
@@ -290,7 +293,7 @@ const userCommands: Readonly<Record<string, Prepare>> = {
       steps: ownSteps,
       loses: () => hasEnded(target),
       launched: () => [],
-      calls: noCalls,
+      commands: noCommands,
       work: async () => {
         const stopped = await Effect.runPromise(
           stopRecordedDaemon({ installation: place, host: defaultHostFacts, waitMilliseconds }),
@@ -322,7 +325,7 @@ const userCommands: Readonly<Record<string, Prepare>> = {
       loses: () => hasEnded(target),
       unlocksAfterTakingAgain: () => daemon.passphrases.length,
       launched: () => daemon.children,
-      calls: noCalls,
+      commands: noCommands,
       work: async () => {
         const unlocked = await Effect.runPromise(
           unlockRecordedDaemon({
@@ -346,7 +349,7 @@ const userCommands: Readonly<Record<string, Prepare>> = {
           sentence: occupiedCommandMessage({
             answer: unlocked,
             command: 'unlock',
-            again: unlockAgain(unlocked.made),
+            again: `run stendar ${nextAfterUnlock(unlocked, 'linux')}`,
             platform: 'linux',
           }),
         };
@@ -362,7 +365,7 @@ const userCommands: Readonly<Record<string, Prepare>> = {
       configDirectory,
       steps: ownSteps,
       launched: () => daemon.children,
-      calls: noCalls,
+      commands: noCommands,
       work: async () => {
         const prepared = await Effect.runPromise(
           prepareDaemonAdmission({
@@ -414,7 +417,7 @@ const userCommands: Readonly<Record<string, Prepare>> = {
           configDirectory: installed.configDirectory,
           steps: ownSteps,
           launched: () => [],
-          calls: noCalls,
+          commands: noCommands,
           work: async () => toldBy(await userCommand(installed, argv, release)),
         };
       },
@@ -430,8 +433,9 @@ const onService = (system: FakeSystem, work: () => Promise<Told>): Attempt => {
     runtimeDirectory,
     programDirectory,
   } = system.paths;
-  const earlier = system.calls.length;
+  const earlier = system.commands.length;
   return {
+    system,
     root: path.resolve(system.paths.programDirectory, '../..'),
     stateDirectory,
     configDirectory,
@@ -441,7 +445,11 @@ const onService = (system: FakeSystem, work: () => Promise<Told>): Attempt => {
     steps: [changes],
     work,
     launched: () => [],
-    calls: () => system.calls.slice(earlier),
+    commands: () => system.commands.slice(earlier),
+    service: () => ({
+      state: system.service,
+      locked: system.service === 'active' && existsSync(system.paths.lockMarkerPath),
+    }),
   };
 };
 
@@ -538,7 +546,7 @@ const attempted = async (prepare: Prepare, step: number | 'each', patience: numb
   };
   expectRecordIsTrue(facts);
   if (!outcome.works) {
-    expectSentenceIsTrue({ ...facts, sentence: outcome.sentence });
+    expectReportIsTrue({ ...facts, lost: replaced > 0, report: outcome.sentence });
     if (attempt.unlocksAfterTakingAgain === undefined) {
       expect(facts.entries.map(({ change }) => change)).toEqual(
         recordedAtLoss.map(({ change }) => change),
@@ -585,8 +593,142 @@ describe.each(Object.entries({ ...userCommands, ...serviceCommands }))('%s', (na
     expect(replaced).toBeGreaterThan(0);
     expect(outcome).toSatisfy(isLoss);
     expect(attempt.launched()).toEqual([]);
-    expect(attempt.calls().filter((call) => call.startsWith('systemctl start '))).toEqual([]);
+    expect(attempt.commands().filter(({ line }) => line.startsWith('systemctl start '))).toEqual(
+      [],
+    );
   }, 30_000);
+});
+
+describe('daemon unlock, when a daemon does not start', () => {
+  const broken = () => Effect.fail(new Error('the launch broke for this test'));
+
+  it.each([
+    { unlocked: 'refuses', locked: 'starts' },
+    { unlocked: 'refuses', locked: 'refuses' },
+    { unlocked: 'refuses', locked: 'breaks' },
+    { unlocked: 'breaks', locked: 'starts' },
+    { unlocked: 'breaks', locked: 'refuses' },
+    { unlocked: 'breaks', locked: 'breaks' },
+  ] as const)(
+    'tells what the record and the processes show when the unlocked one $unlocked and the locked one $locked',
+    async ({ unlocked, locked }) => {
+      const { root, stateDirectory, configDirectory, env, marker } = userInstallation();
+      const target = await running(stateDirectory, { says: 'locked', marker });
+      const refusing = standInDaemon({
+        says: 'unlock_passphrase_rejected',
+        exits: 'after-saying',
+      });
+      const starting = standInDaemon({ says: 'locked', marker });
+      let brokenLaunches = 0;
+      const launchThat = {
+        refuses: refusing.spawnDaemon,
+        starts: starting.spawnDaemon,
+        breaks: () =>
+          Effect.suspend(() => {
+            brokenLaunches += 1;
+            return broken();
+          }),
+      };
+      const computer: Computer = {
+        root,
+        stateDirectory,
+        configDirectory,
+        target,
+        launched: () => [...refusing.children, ...starting.children],
+        brokenLaunches: () => brokenLaunches,
+        commands: noCommands,
+      };
+      holds.length = 0;
+      watchHolds();
+      const before = treeOf(root);
+
+      const result = await Effect.runPromise(
+        unlockRecordedDaemon({
+          platform: 'linux',
+          env,
+          host: defaultHostFacts,
+          readUnlockPassphrase: passphrase,
+          dependencies: {
+            spawnDaemon: launchThat[unlocked],
+            spawnLockedDaemon: launchThat[locked],
+          },
+        }),
+      );
+      vi.restoreAllMocks();
+
+      if (result.kind !== 'unlock-failed') throw new Error(`the unlock ended as ${result.kind}`);
+      const told = { computer, entries: recorded(), before, after: treeOf(root) };
+      expectRecordIsTrue(told);
+      const { message } = reportedUnlockFailure(result, 'linux');
+      expectReportIsTrue({ ...told, lost: false, report: message });
+      expect(message.includes('It runs locked.')).toBe(locked === 'starts');
+    },
+  );
+});
+
+const serviceShould: Readonly<Record<string, 'active' | 'inactive'>> = {
+  'sudo daemon start': 'active',
+  'sudo daemon stop': 'inactive',
+  'sudo daemon unlock': 'active',
+  'sudo setup --system': 'active',
+  'sudo uninstall --system': 'inactive',
+};
+
+const serviceAttempt = async (
+  name: string,
+  prepare: Prepare,
+  fault?: { readonly verb: string; readonly kind: (typeof systemctlFaults)[number] },
+) => {
+  const attempt = await prepare(500);
+  const { system } = attempt;
+  if (system === undefined) throw new Error('the command does not use the service');
+  if (serviceShould[name] === 'inactive') await system.begin();
+  if (fault !== undefined) {
+    system.systemctl = (line) =>
+      line.startsWith(`systemctl ${fault.verb}`) ? fault.kind : undefined;
+  }
+  holds.length = 0;
+  watchHolds();
+  const before = treeOf(attempt.root);
+  const outcome = await attempt.work();
+  vi.restoreAllMocks();
+  const told = { computer: attempt, entries: recorded(), before, after: treeOf(attempt.root) };
+  expectRecordIsTrue(told);
+  if (!outcome.works) expectReportIsTrue({ ...told, lost: false, report: outcome.sentence });
+  const { state, locked } = attempt.service?.() ?? { state: system.service, locked: false };
+  return { attempt, outcome, state: locked ? 'locked' : state };
+};
+
+const verbsOf = ({ commands }: Attempt): readonly string[] => [
+  ...new Set(
+    commands().flatMap(({ line }) => {
+      const verb = /^systemctl ([a-z][a-z-]+)/u.exec(line)?.[1];
+      return verb === undefined || verb === 'is-active' ? [] : [verb];
+    }),
+  ),
+];
+
+describe.each(Object.entries(serviceCommands))('%s, when systemctl fails', (name, prepare) => {
+  it.each(systemctlFaults)(
+    'works or tells what the record and the service show, when any one call of it %s',
+    { timeout: 300_000 },
+    async (kind) => {
+      const { attempt, outcome: untouched } = await serviceAttempt(name, prepare);
+      const verbs = verbsOf(attempt);
+
+      expect(untouched.works).toBe(true);
+      expect(verbs.length).toBeGreaterThan(0);
+      for (const verb of verbs) {
+        const { outcome, state } = await serviceAttempt(name, prepare, { verb, kind });
+        const reached = state === (serviceShould[name] ?? state);
+        expect({ verb, works: outcome.works, said: outcome.sentence }).toEqual({
+          verb,
+          works: reached,
+          said: outcome.sentence,
+        });
+      }
+    },
+  );
 });
 
 const lockUses = compileDiagnostics(
@@ -622,6 +764,17 @@ declare const ownRecord: { readonly begin: () => void };`,
     rawLayout: `export const installation: UserInstallation = place;`,
     rawLock: `import { takeDaemonLock } from '@stendar/client-protocol/no-daemon';
 export const lock = takeDaemonLock('/state');`,
+    rawCommand: `import type { SystemHost } from './system-install.js';
+declare const host: SystemHost;
+void host.computer.run('systemctl', ['stop', 'stendar.service']);`,
+    askedToChange: `import type { SystemHost } from './system-install.js';
+declare const host: SystemHost;
+void host.computer.ask(['systemctl', 'stop', 'stendar.service']);`,
+    asked: `import type { SystemHost } from './system-install.js';
+declare const host: SystemHost;
+void host.computer.ask(['systemctl', 'is-active', 'stendar.service']);`,
+    unspentTurn: `import { spawnDaemonProcess } from './installation-changes.js';
+export const child = spawnDaemonProcess({ spend: () => undefined }, { command: 'a', args: [] }, {});`,
     lossException: `import { DaemonLockLost } from '@stendar/client-protocol/installation';
 export const lost = DaemonLockLost;`,
   },
@@ -635,6 +788,13 @@ describe('a command that uses the daemon lock', () => {
   it('does not compile when it leaves out the lost lock, or reads the value without the answer', () => {
     expect(codesOf(lockUses.withoutTheLoss)).toStrictEqual([diagnosticCodes.missingReturn]);
     expect(codesOf(lockUses.withoutAnyAnswer)).toStrictEqual([diagnosticCodes.missingProperty]);
+  });
+
+  it('can ask the system, and does not compile when it runs a command or starts a daemon by itself', () => {
+    expect(lockUses.asked).toStrictEqual([]);
+    expect(codesOf(lockUses.rawCommand)).toStrictEqual([diagnosticCodes.missingProperty]);
+    expect(codesOf(lockUses.askedToChange)).toStrictEqual([diagnosticCodes.typeNotAssignable]);
+    expect(codesOf(lockUses.unspentTurn)).toStrictEqual([diagnosticCodes.argumentNotAssignable]);
   });
 
   it('does not compile when it takes the lock, makes a hold or names an installation by itself', () => {

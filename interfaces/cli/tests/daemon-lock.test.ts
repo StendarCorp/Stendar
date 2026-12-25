@@ -1,4 +1,5 @@
 import { execFileSync, spawn } from 'node:child_process';
+import { once } from 'node:events';
 import {
   copyFileSync,
   existsSync,
@@ -18,7 +19,11 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { Readable, Writable } from 'node:stream';
-import { writeEnrollmentClient } from '@stendar/client-protocol/installation';
+import {
+  resolveRunningInstallationLayout,
+  writeEnrollmentClient,
+} from '@stendar/client-protocol/installation';
+import { DaemonHold, UserInstallation } from '@stendar/client-protocol/no-daemon';
 import {
   processRunning,
   signalProcess,
@@ -82,6 +87,13 @@ const installation = () => {
 };
 
 type Installation = ReturnType<typeof installation>;
+
+const userInstallationOf = (env: NodeJS.ProcessEnv): UserInstallation => {
+  const layout = resolveRunningInstallationLayout({ platform: 'linux', env });
+  const found = layout.kind === 'located' ? UserInstallation.of(layout) : undefined;
+  if (found === undefined) throw new Error('the test installation belongs to this user');
+  return found;
+};
 
 const lockIsHeld = (installed: InstallationFiles): boolean => {
   const database = new DatabaseSync(installed.lockPath, { readOnly: true, timeout: 0 });
@@ -196,13 +208,13 @@ const unlock = (installed: Installation, typed: string) =>
   run(['daemon', 'unlock'], installed, { stdin: new TypedTerminal([typed]) });
 
 const daemonCommands = [
-  { command: ['stop'], outcome: 'Stendar sent no signal.', again: 'stendar daemon stop' },
+  { command: ['stop'], outcome: 'Stendar sent no signal.', again: '`stendar daemon stop` again' },
   {
     command: ['start', '--locked'],
     outcome: 'Stendar started nothing.',
-    again: 'stendar daemon start',
+    again: '`stendar daemon start` again',
   },
-  { command: ['unlock'], outcome: 'Nothing was unlocked.', again: 'stendar daemon unlock' },
+  { command: ['unlock'], outcome: 'Nothing was unlocked.', again: '`stendar daemon unlock` again' },
 ] as const;
 
 const runRecord = (pid: number, version: 'daemon-process.v1' | 'daemon-process.v2') => ({
@@ -258,10 +270,11 @@ describe('a daemon lock that another process holds', { timeout: 60_000 }, () => 
       const written = recordIn(installed);
 
       for (const { command, outcome, again } of daemonCommands) {
+        const next = command[0] === 'unlock' ? '`stendar daemon start`' : again;
         expect(await run(['daemon', ...command], installed)).toMatchObject({
           code: 3,
           result: { kind: 'command-failed', code: 'daemon_unconfirmed' },
-          err: `A process holds the daemon lock ${installed.lockPath}, and the daemon run record does not name it. ${outcome} Find that process with \`fuser ${installed.lockPath}\`. If no other stendar command runs, end it. If that shows no process, restart this computer, then run \`${again}\` again.\n`,
+          err: `A process holds the daemon lock ${installed.lockPath}, and the daemon run record does not name it. ${outcome} Find that process with \`fuser ${installed.lockPath}\`. If no other stendar command runs, end it. If that shows no process, restart this computer, then run ${next}.\n`,
         });
       }
       const status = await run(['daemon', 'status'], installed);
@@ -398,7 +411,7 @@ describe('a daemon lock that nobody holds', { timeout: 60_000 }, () => {
         const refused = await run(['daemon', ...command], installed);
         expect(refused).toMatchObject({ code: 3, result: { code: 'daemon_unconfirmed' } });
         expect(
-          refused.err.endsWith(`). ${outcome} ${step(lockPath)}, then run \`${again}\` again.\n`),
+          refused.err.endsWith(`). ${outcome} ${step(lockPath)}, then run ${again}.\n`),
           refused.err,
         ).toBe(true);
       }
@@ -627,6 +640,43 @@ describe('the lock of a running daemon', { timeout: 120_000 }, () => {
     expect(lockOwner(installed)).toBe(pid);
   });
 
+  it('is needed for each daemon process, because a turn starts one', async () => {
+    const installed = installation();
+    const started = path.join(installed.root, 'started');
+    const spawnDaemon = spawnEnrollmentDaemonAs(undefined, () => ({
+      command: '/bin/sh',
+      args: ['-c', `echo one >> ${started}`],
+    }));
+    const hold = DaemonHold.onInstallation({
+      installation: userInstallationOf(installed.env),
+      host: defaultHostFacts,
+    });
+
+    const both = hold.settledWhileNoDaemonRuns((held) =>
+      Effect.runPromise(
+        held.launch({ kind: 'daemon-start' }, (turn) =>
+          Effect.gen(function* () {
+            const input = {
+              turn,
+              locked: true as const,
+              env: installed.env,
+              stateDirectory: installed.state,
+              logDescriptor: openSync(path.join(installed.root, 'log'), 'a', 0o600),
+            };
+            const { child } = yield* spawnDaemon(input);
+            yield* Effect.promise(async () => {
+              if (child.exitCode === null) await once(child, 'exit');
+            });
+            yield* spawnDaemon(input);
+          }),
+        ),
+      ),
+    );
+
+    await expect(both).rejects.toThrow('this launch turn is over');
+    expect(readFileSync(started, 'utf8')).toBe('one\n');
+  });
+
   it('goes to one daemon when a second one takes it between the check and the launch', async () => {
     const installed = installation();
     const spawnDaemon = (input: LockedDaemonInput) =>
@@ -648,11 +698,19 @@ describe('the lock of a running daemon', { timeout: 120_000 }, () => {
         dependencies: {
           spawnLockedDaemon: (input) =>
             Effect.gen(function* () {
-              const { child } = yield* spawnDaemon(input);
-              yield* Effect.promise(() =>
-                vi.waitFor(() => expect(lockOwner(installed)).toBe(child.pid), 20_000),
+              yield* DaemonHold.onInstallation({
+                installation: userInstallationOf(installed.env),
+                host: defaultHostFacts,
+              }).whileNoDaemonRuns((held) =>
+                held.launch({ kind: 'daemon-start' }, (turn) =>
+                  Effect.map(spawnDaemon({ ...input, turn }), ({ child }) => {
+                    first = child.pid;
+                  }),
+                ),
               );
-              first = child.pid;
+              yield* Effect.promise(() =>
+                vi.waitFor(() => expect(lockOwner(installed)).toBe(first), 20_000),
+              );
               return yield* spawnDaemon(input);
             }),
         },

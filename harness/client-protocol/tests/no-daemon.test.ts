@@ -30,6 +30,7 @@ import {
   DaemonHold,
   UserInstallation,
   type InstallationQuestion,
+  type LaunchTurn,
   type NoDaemon,
 } from '../src/no-daemon.js';
 import { requireLane } from '../../../tests/applicability.js';
@@ -305,6 +306,33 @@ describe('work that needs an installation without a daemon', () => {
     if (used.kind !== 'done') throw new Error('the installation is occupied');
     expect(used.value.free).toBe(true);
     expect(used.value.again).toThrow('was handed over');
+  });
+});
+
+describe('the turn to launch', () => {
+  it('can be spent once, and not at all when the launch is over', async () => {
+    const installation = installationIn(temporaryDirectory(), 'turn');
+    const turns: LaunchTurn[] = [];
+    const launch = (spend: (turn: LaunchTurn) => void) =>
+      whileHeld(installation, (held) =>
+        Effect.runPromise(
+          held.launch({ kind: 'daemon-start' }, (turn) =>
+            Effect.sync(() => {
+              turns.push(turn);
+              spend(turn);
+            }),
+          ),
+        ),
+      );
+
+    await launch((turn) => {
+      turn.spend();
+      expect(() => turn.spend()).toThrow('this launch turn is over');
+    });
+    await launch(() => undefined);
+
+    expect(turns).toHaveLength(2);
+    for (const turn of turns) expect(() => turn.spend()).toThrow('this launch turn is over');
   });
 });
 

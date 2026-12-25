@@ -7,14 +7,17 @@ import {
   belongsWithItsDirectory,
   daemonLockPath,
   lostLock,
+  lookFor,
   replacedDetail,
-  unlessUnreachable,
+  unreachableDetail,
+  unreachableLock,
   type DaemonLockAttempt,
   type DaemonLockHold,
   type DaemonLockLook,
   type FileIdentity,
   type LockFault,
   type LockInTheWay,
+  type Looked,
   type LostLock,
 } from './daemon-lock.js';
 import {
@@ -44,10 +47,10 @@ interface Asked {
   readonly late: boolean;
 }
 
-type ServiceLockFault = Exclude<LockFault, 'wrong-account'>;
+type ServiceLockFault = Exclude<LockFault, 'wrong-account' | 'unreachable'>;
 
-const entryAt = (path: string): BigIntStats | undefined =>
-  unlessUnreachable(() => lstatSync(path, { bigint: true }));
+const entryAt = (path: string): Looked<BigIntStats> =>
+  lookFor(() => lstatSync(path, { bigint: true }));
 
 const faultDetails: Readonly<Record<ServiceLockFault, string>> = {
   'not-a-directory': 'its directory is a link or no directory at all',
@@ -58,20 +61,22 @@ const faultDetails: Readonly<Record<ServiceLockFault, string>> = {
   unusable: 'the service account could not lock it',
 };
 
-const faultOf = (path: string, asked: Asked): ServiceLockFault => {
-  const file = entryAt(path);
-  if (file !== undefined && !file.isFile()) return 'not-a-file';
-  if (asked.helper?.pid === undefined) return 'not-asked';
-  if (file !== undefined && !belongsWithItsDirectory(path)) return 'other-account';
-  return file === undefined || asked.late ? 'unanswered' : 'unusable';
-};
-
 const unreadable = (path: string, fault: ServiceLockFault): LockInTheWay => ({
   kind: 'lock-unreadable',
   path,
   detail: faultDetails[fault],
   fault,
 });
+
+const unlocked = (path: string, asked: Asked): LockInTheWay => {
+  const entry = entryAt(path);
+  if (entry.kind === 'unreadable') return unreachableLock(path, entry.cause);
+  if (entry.kind === 'present' && !entry.found.isFile()) return unreadable(path, 'not-a-file');
+  if (asked.helper?.pid === undefined) return unreadable(path, 'not-asked');
+  if (entry.kind === 'absent') return unreadable(path, 'unanswered');
+  if (!belongsWithItsDirectory(path)) return unreadable(path, 'other-account');
+  return unreadable(path, asked.late ? 'unanswered' : 'unusable');
+};
 
 const endedDetail = 'the process that locks it was ended';
 
@@ -81,7 +86,7 @@ const wasEnded = ({ helper, cutOff, late }: Asked): boolean =>
 const refusedByHelper = (path: string, asked: Asked): LockInTheWay => {
   if (asked.answer === busyAnswer) return { kind: 'lock-held', path };
   if (asked.answer === lostAnswer) return lostLock(path, replacedDetail);
-  return wasEnded(asked) ? lostLock(path, endedDetail) : unreadable(path, faultOf(path, asked));
+  return wasEnded(asked) ? lostLock(path, endedDetail) : unlocked(path, asked);
 };
 
 const hasEnded = (helper: ChildProcess): boolean =>
@@ -194,7 +199,10 @@ class ServiceLock implements DaemonLockHold {
       return lostLock(this.#path, 'the process that held it ended');
     }
     const present = entryAt(this.#path);
-    return present?.isFile() === true && isSameStateFile(this.#file, present)
+    if (present.kind === 'unreadable') return lostLock(this.#path, unreachableDetail);
+    return present.kind === 'present' &&
+      present.found.isFile() &&
+      isSameStateFile(this.#file, present.found)
       ? undefined
       : lostLock(this.#path, replacedDetail);
   }
@@ -217,17 +225,24 @@ export const takeServiceLock = async (input: {
   const { launch, stateDirectory } = input;
   const path = daemonLockPath(stateDirectory);
   const directory = entryAt(stateDirectory);
-  if (directory === undefined) {
+  if (directory.kind === 'absent') {
     return { kind: 'taken', lock: new AbsentStateDirectory(stateDirectory) };
   }
-  if (!directory.isDirectory()) return unreadable(path, 'not-a-directory');
+  if (directory.kind === 'unreadable') return unreachableLock(path, directory.cause);
+  if (!directory.found.isDirectory()) return unreadable(path, 'not-a-directory');
   const asked = await askHelper(launch, 'hold', stateDirectory);
   const { helper, answer } = asked;
   const file = entryAt(path);
-  if (helper !== undefined && file?.isFile() === true && answer === heldAnswer(file)) {
-    return { kind: 'taken', lock: new ServiceLock(helper, path, file) };
+  if (
+    helper !== undefined &&
+    file.kind === 'present' &&
+    file.found.isFile() &&
+    answer === heldAnswer(file.found)
+  ) {
+    return { kind: 'taken', lock: new ServiceLock(helper, path, file.found) };
   }
   await endHelper(helper);
+  if (file.kind === 'unreadable') return unreachableLock(path, file.cause);
   return isHeldAnswer(answer) ? lostLock(path, replacedDetail) : refusedByHelper(path, asked);
 };
 
@@ -238,8 +253,9 @@ export const lookAtServiceLock = async (input: {
   const { launch, stateDirectory } = input;
   const path = daemonLockPath(stateDirectory);
   const directory = entryAt(stateDirectory);
-  if (directory === undefined) return { kind: 'free' };
-  if (!directory.isDirectory()) return unreadable(path, 'not-a-directory');
+  if (directory.kind === 'absent') return { kind: 'free' };
+  if (directory.kind === 'unreadable') return unreachableLock(path, directory.cause);
+  if (!directory.found.isDirectory()) return unreadable(path, 'not-a-directory');
   const asked = await askHelper(launch, 'look', stateDirectory);
   const { helper, answer } = asked;
   await endHelper(helper);

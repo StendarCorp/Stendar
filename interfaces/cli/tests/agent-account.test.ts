@@ -16,6 +16,7 @@ import {
   formatAgentRemoteTokenRecord,
   newAgentRemoteToken,
 } from '@stendar/control/lifecycle';
+import { SystemComputer } from '../src/integration/installation-changes.js';
 import {
   accountCredentialStore,
   accountRemoteStore,
@@ -301,10 +302,13 @@ describe('the remote credential writer that runs as the agent account', () => {
 describe('agent account lookup', () => {
   const host = (answers: Readonly<Record<string, string>>): SystemHost =>
     ({
-      run: async (command: string, args: readonly string[]) => {
-        const stdout = answers[[command, ...args].join(' ')];
-        return stdout === undefined ? { code: 2, stdout: '' } : { code: 0, stdout };
-      },
+      computer: new SystemComputer({
+        run: async (command: string, args: readonly string[]) => {
+          const stdout = answers[[command, ...args].join(' ')];
+          return stdout === undefined ? { code: 2, stdout: '' } : { code: 0, stdout };
+        },
+        chown: () => undefined,
+      }),
     }) as unknown as SystemHost;
 
   it('reads the uid, home and groups of the account and the service uid', async () => {

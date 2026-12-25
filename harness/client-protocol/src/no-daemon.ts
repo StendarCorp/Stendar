@@ -204,14 +204,15 @@ class HeldLocks {
 }
 
 class LaunchTurn {
-  readonly #launch: DaemonLaunch;
+  #open = true;
 
-  constructor(launch: DaemonLaunch) {
-    this.#launch = launch;
+  spend(): void {
+    if (!this.#open) throw new TypeError('this launch turn is over');
+    this.#open = false;
   }
 
-  get launches(): DaemonLaunch['kind'] {
-    return this.#launch.kind;
+  close(): void {
+    this.#open = false;
   }
 }
 
@@ -283,7 +284,11 @@ export class NoDaemon {
     return Effect.gen({ self: this }, function* () {
       yield* defectOnRejection(() => this.#locks.handOver());
       const begun = this.#record.begin(launch);
-      const launched = yield* start(new LaunchTurn(launch));
+      const turn = new LaunchTurn();
+      const launched = yield* Effect.ensuring(
+        Effect.suspend(() => start(turn)),
+        Effect.sync(() => turn.close()),
+      );
       if (hasStarted(launched)) begun.settle('done');
       return { launched, hasEnded: () => begun.settle('ended') };
     });

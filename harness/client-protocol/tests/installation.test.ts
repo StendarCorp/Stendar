@@ -928,6 +928,19 @@ describe('the look for a program that listens on a socket', () => {
     expect(await look(account + 1)).toEqual({ kind: 'answers' });
     await expect.poll(() => observed.connections).toBe(1);
   });
+
+  it('cannot tell whether the service listens when the path to its socket cannot be read', async () => {
+    const directory = await temporaryDirectory();
+    const loop = path.join(directory, 'loop');
+    await symlink('loop', loop);
+
+    expect(
+      await observeDaemonListener(
+        { socketPath: path.join(loop, 'runtime.sock'), system: { serviceDirectory: directory } },
+        AbortSignal.timeout(5_000),
+      ),
+    ).toEqual({ kind: 'unknown', detail: matching.stringContaining('ELOOP') });
+  });
 });
 
 describe('the runtime lock marker of a user installation', () => {

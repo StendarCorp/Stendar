@@ -68,6 +68,7 @@ import {
   placeRelease,
   removeInstalled,
   replaceWithLink,
+  SystemComputer,
 } from '../src/integration/installation-changes.js';
 import { spawnEnrollmentDaemonAs } from '../src/integration/daemon-launch.js';
 import { systemPaths, type SystemHost } from '../src/integration/system-install.js';
@@ -1859,13 +1860,15 @@ describe('stendar install and uninstall on a computer that runs the system servi
       arch: 'x64',
       glibc: true,
       paths: systemPaths,
-      run: async (command) => {
-        touched.push(command);
-        return { code: 0, stdout: '' };
-      },
-      chown: (entry) => {
-        touched.push(entry);
-      },
+      computer: new SystemComputer({
+        run: async (command) => {
+          touched.push(command);
+          return { code: 0, stdout: '' };
+        },
+        chown: (entry) => {
+          touched.push(entry);
+        },
+      }),
       lockHelper: () => {
         touched.push('lock helper');
         return lockHelper();

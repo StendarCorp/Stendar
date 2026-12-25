@@ -20,6 +20,7 @@ import { errnoCodeOf } from './errno.js';
 import type { NotPromise } from './execute.js';
 import type { LockRelease } from './process-lock.js';
 import type { RemoteTokenHolder } from './remote-token-report.js';
+import { addToClientGroup } from './installation-changes.js';
 import type { SystemHost } from './system-install.js';
 
 export interface CredentialAccount {
@@ -132,7 +133,7 @@ const passwdEntry = (
 };
 
 const clientGroupMembers = async (host: SystemHost): Promise<readonly string[] | undefined> => {
-  const group = await host.run('getent', ['group', SYSTEM_INSTALLATION.clientGroup]);
+  const group = await host.computer.ask(['getent', 'group', SYSTEM_INSTALLATION.clientGroup]);
   if (group.code !== 0) return undefined;
   return (group.stdout.trim().split(':')[3] ?? '').split(',').filter((member) => member.length > 0);
 };
@@ -145,7 +146,7 @@ export const clientAccountTokenHolders = async (
   if (members === undefined) return undefined;
   const holders: RemoteTokenHolder[] = [];
   for (const name of members) {
-    const user = await host.run('getent', ['passwd', name]);
+    const user = await host.computer.ask(['getent', 'passwd', name]);
     const entry = user.code === 0 ? passwdEntry(user.stdout) : undefined;
     if (entry === undefined) return undefined;
     holders.push({
@@ -159,12 +160,16 @@ export const clientAccountTokenHolders = async (
 
 export const systemAgentAccounts = (host: SystemHost): AgentAccounts => ({
   lookup: async (name): Promise<AgentAccount | undefined> => {
-    const user = await host.run('getent', ['passwd', name]);
+    const user = await host.computer.ask(['getent', 'passwd', name]);
     const entry = user.code === 0 ? passwdEntry(user.stdout) : undefined;
     if (entry === undefined) return undefined;
-    const groups = await host.run('id', ['-Gn', name]);
+    const groups = await host.computer.ask(['id', '-Gn', name]);
     if (groups.code !== 0) return undefined;
-    const service = await host.run('getent', ['passwd', SYSTEM_INSTALLATION.serviceAccount]);
+    const service = await host.computer.ask([
+      'getent',
+      'passwd',
+      SYSTEM_INSTALLATION.serviceAccount,
+    ]);
     return {
       ...entry,
       groups: groups.stdout
@@ -174,8 +179,7 @@ export const systemAgentAccounts = (host: SystemHost): AgentAccounts => ({
       serviceUid: service.code === 0 ? passwdEntry(service.stdout)?.uid : undefined,
     };
   },
-  addToClientGroup: async (name) =>
-    (await host.run('usermod', ['-a', '-G', SYSTEM_INSTALLATION.clientGroup, name])).code === 0,
+  addToClientGroup: (name) => addToClientGroup(host, name),
 });
 
 interface EntryOwnership {
@@ -287,10 +291,10 @@ export const reportClientAccounts = async (input: {
   if (members === undefined) return { kind: 'unknown' };
   const accounts: ClientAccountReport[] = [];
   for (const name of members) {
-    const user = await input.host.run('getent', ['passwd', name]);
+    const user = await input.host.computer.ask(['getent', 'passwd', name]);
     const uid = user.code === 0 ? Number(user.stdout.trim().split(':')[2]) : Number.NaN;
-    const ids = await input.host.run('id', ['-G', name]);
-    const names = await input.host.run('id', ['-Gn', name]);
+    const ids = await input.host.computer.ask(['id', '-G', name]);
+    const names = await input.host.computer.ask(['id', '-Gn', name]);
     if (!Number.isSafeInteger(uid) || ids.code !== 0 || names.code !== 0) {
       return { kind: 'unknown' };
     }

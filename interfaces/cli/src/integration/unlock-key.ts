@@ -11,19 +11,14 @@ import {
 import path from 'node:path';
 import { SYSTEM_INSTALLATION } from '@stendar/control/lifecycle';
 import { errnoCodeOf } from './errno.js';
+import { decryptUnlockKey, encryptUnlockKey, type SystemComputer } from './installation-changes.js';
 
 export interface SealingHost {
   readonly encryptedCredentialDirectory: string;
-  readonly run: (
-    command: string,
-    args: readonly string[],
-    input?: Buffer,
-  ) => Promise<{ readonly code: number; readonly stdout: string }>;
+  readonly computer: SystemComputer;
 }
 
 export type SealedKeyPresence = 'present' | 'absent' | 'unreadable';
-
-const unlockKeyName = `--name=${SYSTEM_INSTALLATION.unlockKeyCredential}`;
 
 const sealedDigest = (sealed: string): Buffer =>
   createHash('sha256').update(readFileSync(sealed)).digest();
@@ -102,7 +97,10 @@ export class UnlockKeyPath {
   }
 
   async open(host: SealingHost): Promise<Buffer | undefined> {
-    const outcome = await host.run('systemd-creds', ['decrypt', unlockKeyName, this.#path, '-']);
+    const outcome = await decryptUnlockKey(host, {
+      name: SYSTEM_INSTALLATION.unlockKeyCredential,
+      file: this.#path,
+    });
     return outcome.code === 0 && outcome.stdout.length > 0
       ? Buffer.from(outcome.stdout, 'utf8')
       : undefined;
@@ -113,9 +111,9 @@ export class UnlockKeyPath {
     chmodSync(host.encryptedCredentialDirectory, 0o700);
     const staged = `${this.#path}.staged`;
     rmSync(staged, { force: true });
-    const outcome = await host.run(
-      'systemd-creds',
-      ['encrypt', unlockKeyName, '--with-key=auto', '-', staged],
+    const outcome = await encryptUnlockKey(
+      host,
+      { name: SYSTEM_INSTALLATION.unlockKeyCredential, file: staged },
       key,
     );
     if (outcome.code !== 0 || !existsSync(staged)) {

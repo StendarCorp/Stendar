@@ -1,4 +1,4 @@
-import { spawn, type ChildProcess } from 'node:child_process';
+import type { ChildProcess } from 'node:child_process';
 import { closeSync, existsSync } from 'node:fs';
 import { Socket } from 'node:net';
 import { Readable } from 'node:stream';
@@ -39,6 +39,7 @@ import {
 import {
   DaemonHold,
   UserInstallation,
+  type ChangesMade,
   type LaunchTurn,
   type NoDaemon,
   type NothingRuns,
@@ -80,6 +81,7 @@ import {
   createStateDirectory,
   endFailedLaunch,
   openLaunchLog,
+  spawnDaemonProcess,
 } from './installation-changes.js';
 import { errnoCodeOf } from './errno.js';
 import { isValidHumanId } from './enrolled-human.js';
@@ -414,7 +416,7 @@ export const spawnEnrollmentDaemonAs =
       const handedSlot = locked ? 'ignore' : 'pipe';
       const spawned = yield* launchIo('start the daemon process', () =>
         listeningToStartup(
-          spawn(launch.command, [...launch.args], {
+          spawnDaemonProcess(input.turn, launch, {
             cwd: input.stateDirectory,
             env: account === undefined ? env : { ...env, HOME: account.home },
             stdio: ['ignore', 'ignore', input.logDescriptor, handedSlot, handedSlot, 'pipe'],
@@ -1323,6 +1325,7 @@ export type FailedLaunch =
 
 export interface UnlockFailed {
   readonly kind: 'unlock-failed';
+  readonly made: ChangesMade;
   readonly failed: FailedLaunch;
   readonly relock:
     | { readonly kind: 'started' }
@@ -1476,6 +1479,7 @@ const unlockHoldingStartLock = (
             const relocked = yield* launch({ kind: 'locked' });
             return {
               kind: 'unlock-failed' as const,
+              made: hold.made,
               failed: unlocked,
               relock:
                 relocked.kind === 'started'

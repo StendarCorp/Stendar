@@ -21,6 +21,7 @@ import { prepareDaemonAdmission, type SpawnDaemon } from '../src/integration/dae
 import { occupiedCommandMessage } from '../src/integration/daemon-occupied.js';
 import { integrationExitCodes, type IntegrationRuntime } from '../src/integration/execute.js';
 import type { HostFacts } from '../src/integration/host-platform.js';
+import { SystemComputer, type SystemTools } from '../src/integration/installation-changes.js';
 import {
   resolveIntegrationRuntime,
   runIntegrationArgv,
@@ -70,6 +71,16 @@ const facts = (
 
 type StartResult = 'ready' | 'locked' | 'failed';
 
+export const systemctlFaults = ['refuses', 'is cut off', 'works but is cut off'] as const;
+
+type SystemctlFault = (typeof systemctlFaults)[number];
+
+const faultCodes: Readonly<Record<SystemctlFault, number>> = {
+  refuses: 1,
+  'is cut off': 127,
+  'works but is cut off': 127,
+};
+
 export interface ServiceStep {
   readonly line: string;
   readonly lock: 'free' | 'held';
@@ -78,8 +89,10 @@ export interface ServiceStep {
 
 export interface FakeSystem {
   readonly host: SystemHost;
+  readonly tools: SystemTools;
   readonly paths: SystemPaths;
   readonly calls: string[];
+  readonly commands: { readonly line: string; readonly code: number }[];
   readonly owners: Map<string, readonly [number, number]>;
   readonly inputs: { readonly line: string; readonly input: string }[];
   readonly credentialsAtStart: (string | undefined)[];
@@ -93,8 +106,11 @@ export interface FakeSystem {
   systemdRuns: boolean;
   stopsTo: string;
   installed: boolean;
+  systemctl: (line: string) => SystemctlFault | undefined;
   starts: (credential: string | undefined) => StartResult;
 }
+
+const isActiveCall = 'systemctl is-active stendar.service';
 
 export const testRunner = process.getuid?.() ?? 0;
 const fakeRoot = testRunner + 1;
@@ -192,9 +208,78 @@ export const fakeSystem = (
     });
     chmodSync(paths.socketPath, 0o660);
   };
+  const answerTo: SystemTools['run'] = async (command, args, input) => {
+    const line = [command, ...args].join(' ');
+    await system.before(line);
+    calls.push(line);
+    const fault = line === isActiveCall ? undefined : system.systemctl(line);
+    if (fault === 'refuses' || fault === 'is cut off') {
+      return { code: faultCodes[fault], stdout: '' };
+    }
+    if (/^systemctl (?:stop|reset-failed|start|enable) /u.test(line)) {
+      system.steps.push({
+        line,
+        lock: lockStateOf(paths.stateDirectory),
+        credential: credentialNow(),
+      });
+    }
+    if (input !== undefined) system.inputs.push({ line, input: input.toString('utf8') });
+    if (command === 'systemd-creds' && args[0] === 'encrypt') {
+      writeFileSync(args.at(-1) ?? '', 'sealed');
+      return { code: 0, stdout: '' };
+    }
+    if (line === 'systemctl start stendar.service') {
+      system.credentialsAtStart.push(credentialNow());
+      await startService();
+      return { code: system.service === 'failed' ? 1 : 0, stdout: '' };
+    }
+    if (line === 'systemctl --version') {
+      return { code: 0, stdout: `systemd ${String(options.systemd ?? 255)} (255.4)\n` };
+    }
+    if (command === 'useradd' || command === 'groupadd') {
+      created.add(command);
+      return { code: 0, stdout: '' };
+    }
+    if (line === 'getent passwd stendar') {
+      return created.has('useradd')
+        ? {
+            code: 0,
+            stdout: `stendar:x:${String(system.accountUid)}:${String(serviceGid)}::/var/lib/stendar:/usr/sbin/nologin\n`,
+          }
+        : { code: 2, stdout: '' };
+    }
+    if (line === 'getent group stendar-clients') {
+      return created.has('groupadd')
+        ? { code: 0, stdout: `stendar-clients:x:${String(clientGid)}:\n` }
+        : { code: 2, stdout: '' };
+    }
+    if (line === 'systemctl stop stendar.service') {
+      await halt();
+      return { code: 0, stdout: '' };
+    }
+    if (line === 'systemctl is-active stendar.service') {
+      return { code: system.service === 'active' ? 0 : 3, stdout: `${system.service}\n` };
+    }
+    return { code: 0, stdout: '' };
+  };
+  const tools: SystemTools = {
+    chown: (entry, uid, gid) => {
+      owners.set(entry, [uid, gid]);
+    },
+    run: async (command, args, input) => {
+      const line = [command, ...args].join(' ');
+      const outcome = await answerTo(command, args, input);
+      const fault = line === isActiveCall ? undefined : system.systemctl(line);
+      const code = fault === undefined ? outcome.code : faultCodes[fault];
+      system.commands.push({ line, code });
+      return { ...outcome, code };
+    },
+  };
   const system: FakeSystem = {
+    tools,
     paths,
     calls,
+    commands: [],
     owners,
     inputs: [],
     credentialsAtStart: [],
@@ -208,6 +293,7 @@ export const fakeSystem = (
     systemdRuns: true,
     stopsTo: 'inactive',
     installed: false,
+    systemctl: () => undefined,
     starts: () => 'ready',
     host: {
       systemdRuns: () => system.systemdRuns,
@@ -217,61 +303,10 @@ export const fakeSystem = (
       arch: options.arch ?? 'x64',
       glibc: true,
       paths,
-      chown: (entry, uid, gid) => {
-        owners.set(entry, [uid, gid]);
-      },
+
       lockHelper,
       settleMilliseconds,
-      run: async (command, args, input) => {
-        const line = [command, ...args].join(' ');
-        await system.before(line);
-        calls.push(line);
-        if (/^systemctl (?:stop|reset-failed|start|enable) /u.test(line)) {
-          system.steps.push({
-            line,
-            lock: lockStateOf(paths.stateDirectory),
-            credential: credentialNow(),
-          });
-        }
-        if (input !== undefined) system.inputs.push({ line, input: input.toString('utf8') });
-        if (command === 'systemd-creds' && args[0] === 'encrypt') {
-          writeFileSync(args.at(-1) ?? '', 'sealed');
-          return { code: 0, stdout: '' };
-        }
-        if (line === 'systemctl start stendar.service') {
-          system.credentialsAtStart.push(credentialNow());
-          await startService();
-          return { code: system.service === 'failed' ? 1 : 0, stdout: '' };
-        }
-        if (line === 'systemctl --version') {
-          return { code: 0, stdout: `systemd ${String(options.systemd ?? 255)} (255.4)\n` };
-        }
-        if (command === 'useradd' || command === 'groupadd') {
-          created.add(command);
-          return { code: 0, stdout: '' };
-        }
-        if (line === 'getent passwd stendar') {
-          return created.has('useradd')
-            ? {
-                code: 0,
-                stdout: `stendar:x:${String(system.accountUid)}:${String(serviceGid)}::/var/lib/stendar:/usr/sbin/nologin\n`,
-              }
-            : { code: 2, stdout: '' };
-        }
-        if (line === 'getent group stendar-clients') {
-          return created.has('groupadd')
-            ? { code: 0, stdout: `stendar-clients:x:${String(clientGid)}:\n` }
-            : { code: 2, stdout: '' };
-        }
-        if (line === 'systemctl stop stendar.service') {
-          await halt();
-          return { code: 0, stdout: '' };
-        }
-        if (line === 'systemctl is-active stendar.service') {
-          return { code: system.service === 'active' ? 0 : 3, stdout: `${system.service}\n` };
-        }
-        return { code: 0, stdout: '' };
-      },
+      computer: new SystemComputer(tools),
     },
   };
   return system;

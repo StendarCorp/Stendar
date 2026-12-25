@@ -1,6 +1,5 @@
 import {
   chmodSync,
-  existsSync,
   lchownSync,
   lstatSync,
   mkdirSync,
@@ -12,15 +11,21 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
-import type { ChildProcess } from 'node:child_process';
+import { execFile, spawn, type ChildProcess, type SpawnOptions } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import path from 'node:path';
 import {
   daemonLogOpenFlags,
   daemonLogPath,
+  lookFor,
   openDaemonLog,
 } from '@stendar/client-protocol/installation';
-import type { DaemonHold, DataMove, NoDaemon } from '@stendar/client-protocol/no-daemon';
+import type {
+  DaemonHold,
+  DataMove,
+  LaunchTurn,
+  NoDaemon,
+} from '@stendar/client-protocol/no-daemon';
 import { daemonLockFile, SYSTEM_INSTALLATION } from '@stendar/control/lifecycle';
 import {
   readShippedSource,
@@ -44,9 +49,62 @@ interface CommandOutcome {
   readonly stdout: string;
 }
 
-interface ServiceComputer {
-  readonly run: (command: string, args: readonly string[]) => Promise<CommandOutcome>;
+export type SystemQuestion =
+  | readonly ['getent', 'group' | 'passwd', string]
+  | readonly ['id', '-G' | '-Gn', string]
+  | readonly ['systemctl', '--version']
+  | readonly ['systemctl', 'is-active', typeof SYSTEM_INSTALLATION.unitName]
+  | readonly ['systemd-creds', 'has-tpm2'];
+
+export interface SystemTools {
+  readonly run: (
+    command: string,
+    args: readonly string[],
+    input?: Buffer,
+  ) => Promise<CommandOutcome>;
   readonly chown: (entry: string, uid: number, gid: number) => void;
+}
+
+let toolsOf: (computer: SystemComputer) => SystemTools;
+
+export class SystemComputer {
+  readonly #tools: SystemTools;
+
+  constructor(tools: SystemTools) {
+    this.#tools = tools;
+  }
+
+  static {
+    toolsOf = (computer) => computer.#tools;
+  }
+
+  ask([command, ...words]: SystemQuestion): Promise<CommandOutcome> {
+    return this.#tools.run(command, words);
+  }
+}
+
+const commandTimeoutMs = 60_000;
+const commandOutputLimit = 65_536;
+
+const runCommand: SystemTools['run'] = (command, args, input) =>
+  new Promise((resolve) => {
+    const child = execFile(
+      command,
+      [...args],
+      { timeout: commandTimeoutMs, maxBuffer: commandOutputLimit, encoding: 'utf8' },
+      (error, stdout) => {
+        const code = error === null ? 0 : typeof error.code === 'number' ? error.code : Number.NaN;
+        resolve({ code: Number.isNaN(code) ? 127 : code, stdout });
+      },
+    );
+    child.stdin?.on('error', () => undefined);
+    child.stdin?.end(input);
+  });
+
+export const thisComputer = new SystemComputer({ run: runCommand, chown: lchownSync });
+
+interface ServiceComputer {
+  readonly computer: SystemComputer;
   readonly paths: Readonly<
     Record<
       | 'configDirectory'
@@ -59,7 +117,15 @@ interface ServiceComputer {
   >;
 }
 
-export const fileOwnership: Pick<ServiceComputer, 'chown'> = { chown: lchownSync };
+const runOn = (
+  { computer }: Pick<ServiceComputer, 'computer'>,
+  command: string,
+  args: readonly string[],
+): Promise<CommandOutcome> => toolsOf(computer).run(command, args);
+
+const giveTo = ({ computer }: ServiceComputer, entry: string, uid: number, gid: number): void => {
+  toolsOf(computer).chown(entry, uid, gid);
+};
 
 export interface ServiceAccounts {
   readonly serviceUid: number;
@@ -176,7 +242,9 @@ const stagedRelease = (source: string, staged: string): void => {
 };
 
 const swapIn = (staged: string, target: string): void => {
-  if (!existsSync(target)) {
+  const entry = lookFor(() => lstatSync(target));
+  if (entry.kind === 'unreadable') throw entry.cause;
+  if (entry.kind === 'absent') {
     renameSync(staged, target);
     return;
   }
@@ -222,7 +290,7 @@ export const removeEmptyProgramDirectory = ({ held }: HeldChange, directory: str
 
 const chownTree = (host: ServiceComputer, root: string, uid: number, gid: number): void => {
   const facts = lstatSync(root);
-  host.chown(root, uid, gid);
+  giveTo(host, root, uid, gid);
   if (!facts.isDirectory()) return;
   for (const child of readdirSync(root)) chownTree(host, path.join(root, child), uid, gid);
 };
@@ -249,11 +317,13 @@ const giveServiceTheLock = (
   host: ServiceComputer,
   accounts: ServiceAccounts,
 ): void => {
-  const directory = lstatSync(held.stateDirectory, { throwIfNoEntry: false });
   const lock = path.join(held.stateDirectory, daemonLockFile);
-  if (directory === undefined || directory.uid === accounts.serviceUid || !existsSync(lock)) return;
+  const entry = lookFor(() => lstatSync(lock));
+  if (entry.kind === 'unreadable') throw entry.cause;
+  if (entry.kind === 'absent') return;
+  if (lstatSync(held.stateDirectory).uid === accounts.serviceUid) return;
   held.change({ kind: 'own-file', path: lock }, () => {
-    host.chown(lock, accounts.serviceUid, accounts.serviceGid);
+    giveTo(host, lock, accounts.serviceUid, accounts.serviceGid);
   });
 };
 
@@ -267,7 +337,7 @@ export const giveServiceItsDirectory = (
   return held.change({ kind: 'own-file', path: directory }, () => {
     mkdirSync(directory, { recursive: true, mode: 0o700 });
     if (!lstatSync(directory).isDirectory()) return false;
-    host.chown(directory, accounts.serviceUid, accounts.serviceGid);
+    giveTo(host, directory, accounts.serviceUid, accounts.serviceGid);
     chmodSync(directory, 0o700);
     return true;
   });
@@ -281,7 +351,7 @@ export const giveServiceItsLog = (
   const log = daemonLogPath(held.stateDirectory);
   held.change({ kind: 'daemon-log' }, () => {
     openDaemonLog(held.stateDirectory);
-    host.chown(log, accounts.serviceUid, accounts.serviceGid);
+    giveTo(host, log, accounts.serviceUid, accounts.serviceGid);
     chmodSync(log, 0o600);
   });
 };
@@ -294,7 +364,7 @@ export const giveServiceItsRuntimeDirectory = (
   const { runtimeDirectory } = host.paths;
   held.change({ kind: 'own-file', path: runtimeDirectory }, () => {
     mkdirSync(runtimeDirectory, { recursive: true, mode: 0o750 });
-    host.chown(runtimeDirectory, accounts.serviceUid, accounts.clientGid);
+    giveTo(host, runtimeDirectory, accounts.serviceUid, accounts.clientGid);
     chmodSync(runtimeDirectory, 0o750);
   });
 };
@@ -333,7 +403,7 @@ const changeUnits = (
     'service-reset': ['reset-failed', unitName],
     'unit-reload': ['daemon-reload'],
   }[kind];
-  return held.changeByCommand({ kind }, () => host.run('systemctl', args));
+  return held.changeByCommand({ kind }, () => runOn(host, 'systemctl', args));
 };
 
 export const enableService = async (held: NoDaemon, host: ServiceComputer): Promise<void> => {
@@ -355,12 +425,21 @@ export const startService = async (held: NoDaemon, host: ServiceComputer): Promi
       { kind: 'service-start' },
       () =>
         Effect.tryPromise({
-          try: () => host.run('systemctl', ['start', SYSTEM_INSTALLATION.unitName]),
+          try: () => runOn(host, 'systemctl', ['start', SYSTEM_INSTALLATION.unitName]),
           catch: (cause) => cause,
         }),
       succeeded,
     ),
   );
+};
+
+export const spawnDaemonProcess = (
+  turn: LaunchTurn,
+  program: { readonly command: string; readonly args: readonly string[] },
+  options: SpawnOptions,
+): ChildProcess => {
+  turn.spend();
+  return spawn(program.command, [...program.args], options);
 };
 
 export const askLaunchedDaemonToStop = async <InTheWay>(
@@ -385,7 +464,7 @@ export const askServiceToStop = async <InTheWay>(
 ): Promise<void> => {
   await hold.requestStop(
     { kind: 'service-stop' },
-    () => host.run('systemctl', ['stop', SYSTEM_INSTALLATION.unitName]),
+    () => runOn(host, 'systemctl', ['stop', SYSTEM_INSTALLATION.unitName]),
     succeeded,
   );
 };
@@ -411,7 +490,7 @@ export const removeServiceUnit = async (held: NoDaemon, host: ServiceComputer): 
 export const createClientGroup = async (held: NoDaemon, host: ServiceComputer): Promise<void> => {
   const name = SYSTEM_INSTALLATION.clientGroup;
   await held.changeByCommand({ kind: 'account', name }, () =>
-    host.run('groupadd', ['--system', name]),
+    runOn(host, 'groupadd', ['--system', name]),
   );
 };
 
@@ -421,7 +500,7 @@ export const createServiceAccount = async (
 ): Promise<void> => {
   const name = SYSTEM_INSTALLATION.serviceAccount;
   await held.changeByCommand({ kind: 'account', name }, () =>
-    host.run('useradd', [
+    runOn(host, 'useradd', [
       '--system',
       '--user-group',
       '--no-create-home',
@@ -433,3 +512,31 @@ export const createServiceAccount = async (
     ]),
   );
 };
+
+export const addToClientGroup = async (
+  host: Pick<ServiceComputer, 'computer'>,
+  name: string,
+): Promise<boolean> =>
+  succeeded(await runOn(host, 'usermod', ['-a', '-G', SYSTEM_INSTALLATION.clientGroup, name]));
+
+interface NamedSecret {
+  readonly name: string;
+  readonly file: string;
+}
+
+export const decryptUnlockKey = (
+  host: Pick<ServiceComputer, 'computer'>,
+  { name, file }: NamedSecret,
+): Promise<CommandOutcome> =>
+  runOn(host, 'systemd-creds', ['decrypt', `--name=${name}`, file, '-']);
+
+export const encryptUnlockKey = (
+  { computer }: Pick<ServiceComputer, 'computer'>,
+  { name, file }: NamedSecret,
+  key: Buffer,
+): Promise<CommandOutcome> =>
+  toolsOf(computer).run(
+    'systemd-creds',
+    ['encrypt', `--name=${name}`, '--with-key=auto', '-', file],
+    key,
+  );

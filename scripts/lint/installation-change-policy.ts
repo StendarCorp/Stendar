@@ -1,6 +1,6 @@
 import { listedOwner, reasonedOwnerSchema } from './owner-modules.ts';
-import { firstOption, type Node, type NodeOf, type Plugin, type SourceCode } from './plugin-api.ts';
-import { memberName, moduleName, specifierName, staticString, unwrapped } from './scope-binding.ts';
+import { firstOption, type Node, type NodeOf, type Plugin } from './plugin-api.ts';
+import { memberName, moduleName, specifierName } from './scope-binding.ts';
 
 const fileSystemModules: ReadonlySet<unknown> = new Set([
   'fs',
@@ -38,12 +38,7 @@ const writersOf: ReadonlyMap<unknown, ReadonlySet<string>> = new Map([
   ],
   ['@stendar/client-protocol/installation', new Set(['openDaemonLog'])],
 ]);
-const systemReaders: ReadonlySet<unknown> = new Set(['getent', 'id']);
-const readingVerbs: ReadonlyMap<unknown, ReadonlySet<unknown>> = new Map([
-  ['systemctl', new Set(['--version', 'is-active'])],
-  ['systemd-creds', new Set(['has-tpm2'])],
-]);
-const changingMembers: ReadonlySet<unknown> = new Set(['chown', 'kill']);
+const processModules: ReadonlySet<unknown> = new Set(['child_process', 'node:child_process']);
 
 const messages = {
   change:
@@ -56,22 +51,14 @@ const importedName = (specifier: Specifier): string | undefined =>
   specifier.type === 'ImportSpecifier' ? specifierName(specifier.imported) : undefined;
 
 const changesFrom = (source: unknown, name: string | undefined): boolean => {
+  if (processModules.has(source)) return true;
   if (fileSystemModules.has(source)) return name === undefined || !fileReaders.has(name);
   const writers = writersOf.get(source);
   return writers !== undefined && (name === undefined || writers.has(name));
 };
 
 const guardedModule = (source: unknown): boolean =>
-  fileSystemModules.has(source) || writersOf.has(source);
-
-function commandRead(node: NodeOf<'CallExpression'>, sourceCode: SourceCode): boolean {
-  const program = staticString(node.arguments[0], sourceCode);
-  if (systemReaders.has(program)) return true;
-  const verbs = readingVerbs.get(program);
-  const words = unwrapped(node.arguments[1]);
-  if (verbs === undefined || words?.type !== 'ArrayExpression') return false;
-  return verbs.has(staticString(words.elements[0], sourceCode));
-}
+  processModules.has(source) || fileSystemModules.has(source) || writersOf.has(source);
 
 const plugin: Plugin = {
   meta: { name: 'installation-change-policy' },
@@ -112,17 +99,8 @@ const plugin: Plugin = {
               report(node, `a re-export of ${node.source.value}`);
             }
           },
-          CallExpression(node) {
-            const callee = unwrapped(node.callee);
-            if (callee?.type !== 'MemberExpression') return;
-            const member = memberName(callee, sourceCode);
-            if (member === 'run' && !commandRead(node, sourceCode)) {
-              report(node, 'a system command that this rule does not know as a read');
-            }
-          },
           MemberExpression(node) {
-            const member = memberName(node, sourceCode);
-            if (changingMembers.has(member)) report(node, `a use of .${String(member)}`);
+            if (memberName(node, sourceCode) === 'kill') report(node, 'a use of .kill');
           },
         };
       },

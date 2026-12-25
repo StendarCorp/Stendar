@@ -1,4 +1,4 @@
-import { execFile, type ChildProcess } from 'node:child_process';
+import type { ChildProcess } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { existsSync, lstatSync } from 'node:fs';
@@ -54,7 +54,10 @@ import {
   isUnitInTheWay,
   mayStillRun,
   OccupiedDetail,
+  failedUnlockMessage,
+  nextAfterUnlock,
   occupiedCommandMessage,
+  stillInTheWay,
   serviceTurnedOn,
   type OccupiedDaemon,
   type OccupiedService,
@@ -65,7 +68,6 @@ import {
   askServiceToStop,
   createClientGroup,
   createProgramDirectory,
-  fileOwnership,
   createServiceAccount,
   enableService,
   forgetServiceFailure,
@@ -83,8 +85,10 @@ import {
   replaceWithLink,
   serviceDirectories,
   startService,
+  thisComputer,
   writeUnlockCredential,
   type ServiceAccounts,
+  type SystemComputer,
 } from './installation-changes.js';
 import {
   HeldProcessLock,
@@ -126,10 +130,8 @@ import { readUnlockPassphrase } from './unlock-passphrase.js';
 const SYSTEMD_MINIMUM_VERSION = 251;
 const credentialsExitStatus = 243;
 
-const commandTimeoutMs = 60_000;
 const serviceSettleMilliseconds = 30_000;
 const serviceSettlePollMilliseconds = 250;
-const commandOutputLimit = 65_536;
 const groupOrOtherWrite = 0o022;
 
 type SystemPathKey =
@@ -149,11 +151,6 @@ export type SystemPaths = Readonly<Record<SystemPathKey, string>>;
 
 export const systemPaths: SystemPaths = SYSTEM_INSTALLATION;
 
-interface CommandOutcome {
-  readonly code: number;
-  readonly stdout: string;
-}
-
 export interface SystemHost {
   readonly installed: () => boolean;
   readonly systemdRuns: () => boolean;
@@ -162,34 +159,10 @@ export interface SystemHost {
   readonly arch: string;
   readonly glibc: boolean;
   readonly paths: SystemPaths;
-  readonly run: (
-    command: string,
-    args: readonly string[],
-    input?: Buffer,
-  ) => Promise<CommandOutcome>;
-  readonly chown: (entry: string, uid: number, gid: number) => void;
+  readonly computer: SystemComputer;
   readonly lockHelper: HelperLaunch;
   readonly settleMilliseconds: number;
 }
-
-const runCommand = (
-  command: string,
-  args: readonly string[],
-  input?: Buffer,
-): Promise<CommandOutcome> =>
-  new Promise((resolve) => {
-    const child = execFile(
-      command,
-      [...args],
-      { timeout: commandTimeoutMs, maxBuffer: commandOutputLimit, encoding: 'utf8' },
-      (error, stdout) => {
-        const code = error === null ? 0 : typeof error.code === 'number' ? error.code : Number.NaN;
-        resolve({ code: Number.isNaN(code) ? 127 : code, stdout });
-      },
-    );
-    child.stdin?.on('error', () => undefined);
-    child.stdin?.end(input);
-  });
 
 const runtimeHasGlibc = (): boolean => {
   const report = process.report.getReport();
@@ -222,8 +195,7 @@ const defaultSystemHost = (): SystemHost => ({
   arch: process.arch,
   glibc: runtimeHasGlibc(),
   paths: systemPaths,
-  run: runCommand,
-  ...fileOwnership,
+  computer: thisComputer,
   lockHelper: () => internalProgramLaunch('lock-holder'),
   settleMilliseconds: serviceSettleMilliseconds,
 });
@@ -319,7 +291,7 @@ const hostRefusal = async (
         'The system service profile supports linux-x64 hosts with glibc, such as Ubuntu 24.04 or Debian 13.',
     };
   }
-  const version = systemdVersionOf((await host.run('systemctl', ['--version'])).stdout);
+  const version = systemdVersionOf((await host.computer.ask(['systemctl', '--version'])).stdout);
   if (version === undefined || version < SYSTEMD_MINIMUM_VERSION) {
     return {
       reason: 'systemd-too-old',
@@ -343,8 +315,8 @@ const accountField = (line: string, index: number): number | undefined => {
 };
 
 const lookupAccounts = async (host: SystemHost): Promise<ServiceAccounts | undefined> => {
-  const user = await host.run('getent', ['passwd', SYSTEM_INSTALLATION.serviceAccount]);
-  const group = await host.run('getent', ['group', SYSTEM_INSTALLATION.clientGroup]);
+  const user = await host.computer.ask(['getent', 'passwd', SYSTEM_INSTALLATION.serviceAccount]);
+  const group = await host.computer.ask(['getent', 'group', SYSTEM_INSTALLATION.clientGroup]);
   if (user.code !== 0 || group.code !== 0) return undefined;
   const serviceUid = accountField(user.stdout, 2);
   const serviceGid = accountField(user.stdout, 3);
@@ -359,10 +331,12 @@ const ensureAccounts = async (
   held: NoDaemon,
   host: SystemHost,
 ): Promise<ServiceAccounts | SystemRefusal> => {
-  if ((await host.run('getent', ['group', SYSTEM_INSTALLATION.clientGroup])).code !== 0) {
+  if ((await host.computer.ask(['getent', 'group', SYSTEM_INSTALLATION.clientGroup])).code !== 0) {
     await createClientGroup(held, host);
   }
-  if ((await host.run('getent', ['passwd', SYSTEM_INSTALLATION.serviceAccount])).code !== 0) {
+  if (
+    (await host.computer.ask(['getent', 'passwd', SYSTEM_INSTALLATION.serviceAccount])).code !== 0
+  ) {
     await createServiceAccount(held, host);
   }
   const accounts = await lookupAccounts(host);
@@ -732,7 +706,7 @@ const reportedServiceState = (state: string): ServiceState =>
   reportedServiceStates.find((reported) => reported === state) ?? 'unknown';
 
 const systemServiceState = async (host: SystemHost): Promise<ServiceState> => {
-  const outcome = await host.run('systemctl', ['is-active', SYSTEM_INSTALLATION.unitName]);
+  const outcome = await host.computer.ask(['systemctl', 'is-active', SYSTEM_INSTALLATION.unitName]);
   const state = reportedServiceState(outcome.stdout.trim());
   return state === 'unknown' && !host.systemdRuns() ? 'inactive' : state;
 };
@@ -864,7 +838,7 @@ export const uninstallSystem = async (runtime: IntegrationRuntime): Promise<void
 
 const sealingHostOf = (host: SystemHost): SealingHost => ({
   encryptedCredentialDirectory: host.paths.encryptedCredentialDirectory,
-  run: host.run,
+  computer: host.computer,
 });
 
 const retainedUnlockKey = (paths: SystemPaths): { readonly unlockKey?: string } => {
@@ -902,7 +876,7 @@ const newUnlockKey = (): Buffer => {
 };
 
 export const unlockKeySealing = async (host: SystemHost): Promise<'tpm2' | 'host-key'> =>
-  (await host.run('systemd-creds', ['has-tpm2'])).code === 0 ? 'tpm2' : 'host-key';
+  (await host.computer.ask(['systemd-creds', 'has-tpm2'])).code === 0 ? 'tpm2' : 'host-key';
 
 export const systemRuntimeLockedOn = ({
   paths,
@@ -949,8 +923,10 @@ const startSystemService = async (input: {
       }),
     );
     if (waited === 'ready') return { kind: 'started' };
-    if (waited === 'locked') return { kind: 'locked' };
-    return { kind: 'start-failed', state: await systemServiceState(host) };
+    const unit = await systemUnitRun(host);
+    return waited === 'locked' && unit.kind !== 'does-not-run'
+      ? { kind: 'locked' }
+      : { kind: 'start-failed', state: unit.kind === 'unknown' ? unit.reported : unit.service };
   } finally {
     if (passphrase !== undefined) removeUnlockCredential(host);
   }
@@ -1096,12 +1072,13 @@ const refuseOccupiedService = (
   command: 'daemon start' | 'daemon unlock',
   answer: Occupied<OccupiedService>,
 ): void => {
+  const next = command === 'daemon unlock' ? nextAfterUnlock(answer, 'linux') : command;
   refuseSystem(runtime, command, {
     ...reportedOccupant(answer.occupied),
     message: occupiedCommandMessage({
       answer,
       command: 'start',
-      again: `run sudo ${systemInvocation(command)} again`,
+      again: `run sudo ${systemInvocation(next)}${next === command ? ' again' : ''}`,
       platform: 'linux',
     }),
   });
@@ -1216,9 +1193,40 @@ const tellUnlockStep = async (
     case 'occupied':
       return {
         detail: new OccupiedDetail(step.occupied, 'linux'),
-        sentence: inTheWaySentence(step.occupied, 'linux'),
+        sentence: stillInTheWay(step.occupied, 'linux'),
       };
   }
+};
+
+const tellServiceAfterUnlock = (
+  now: SettledService,
+): Pick<Parameters<typeof failedUnlockMessage>[0], 'now' | 'next'> & {
+  readonly detail: string;
+} => {
+  const unlockAgain = 'Run sudo stendar daemon unlock to try again.';
+  if (now.kind === 'ended') {
+    const detail = 'the service does not run';
+    return {
+      detail,
+      now: { said: `${capitalized(detail)}.` },
+      next: 'Run sudo stendar daemon start.',
+    };
+  }
+  if (now.kind === 'runs') {
+    return now.locked
+      ? { detail: 'the service runs locked', now: 'locked', next: unlockAgain }
+      : {
+          detail: 'the service runs unlocked',
+          now: { said: 'The service runs unlocked.' },
+          next: 'Check it with sudo stendar daemon status.',
+        };
+  }
+  const detail = `systemd reports the Stendar service as ${now.state}`;
+  return {
+    detail,
+    now: { said: `${detail}.` },
+    next: 'Run sudo stendar daemon stop, then run sudo stendar daemon start.',
+  };
 };
 
 export const unlockSystemDaemon = async (runtime: IntegrationRuntime): Promise<void> => {
@@ -1269,49 +1277,56 @@ export const unlockSystemDaemon = async (runtime: IntegrationRuntime): Promise<v
     runtime.stderr.write(`${read.message}\n`);
     return;
   }
-  let outcome: { readonly unlocked: UnlockStep; readonly relocked?: UnlockStep } | undefined;
+  let outcome:
+    | { readonly unlocked: Extract<UnlockStep, { readonly kind: 'started' }> }
+    | {
+        readonly unlocked: Exclude<UnlockStep, { readonly kind: 'started' }>;
+        readonly relocked: UnlockStep;
+        readonly now: SettledService;
+      }
+    | undefined;
   try {
     outcome = await reportingLocalWork(runtime, () =>
       underSystemLock(runtime, 'daemon unlock', host, async () => {
         const unlocked = await relaunchService({ hold, host, accounts, passphrase: read.bytes });
-        return unlocked.kind === 'started' || unlocked.kind === 'locked'
-          ? { unlocked }
-          : { unlocked, relocked: await relaunchService({ hold, host, accounts }) };
+        if (unlocked.kind === 'started') return { unlocked };
+        const relocked =
+          unlocked.kind === 'locked' ? unlocked : await relaunchService({ hold, host, accounts });
+        return { unlocked, relocked, now: await lookAtService(host) };
       }),
     );
   } finally {
     read.bytes.fill(0);
   }
   if (outcome === undefined) return;
-  const { unlocked, relocked = unlocked } = outcome;
-  if (unlocked.kind === 'started') {
+  if (!('now' in outcome)) {
     reportResult(runtime, integrationExitCodes.success, { kind: 'system-unlocked' });
     return;
   }
+  const { unlocked, relocked } = outcome;
   const told = await tellUnlockStep(unlocked, host);
   const relock =
     relocked.kind === 'locked' || relocked.kind === 'started'
       ? undefined
       : await tellUnlockStep(relocked, host);
+  const { detail, now, next } = tellServiceAfterUnlock(outcome.now);
   reportResult(runtime, integrationExitCodes.rejection, {
     kind: 'system-unlock-failed',
     ...(unlocked.kind === 'start-failed' ? { state: unlocked.state } : {}),
     detail: told.detail,
-    relocked: relock === undefined,
-    ...(relock === undefined ? {} : { relockDetail: relock.detail }),
+    relocked: now === 'locked',
+    ...(now === 'locked' ? {} : { relockDetail: relock?.detail ?? detail }),
   });
   const suspicion = unlocked.kind === 'start-failed' ? ' The unlock passphrase may be wrong.' : '';
-  const failure = `Stendar did not unlock. ${told.sentence}${suspicion}`;
-  if (relock === undefined) {
-    runtime.stderr.write(
-      `${failure} The service runs locked again. Then run sudo stendar daemon unlock again.\n`,
-    );
-    return;
-  }
-  const again =
-    relock.sentence === told.sentence ? 'for the same reason.' : `either. ${relock.sentence}`;
   runtime.stderr.write(
-    `${failure} The service did not come back locked ${again} Then run sudo stendar daemon start.\n`,
+    `${failedUnlockMessage({
+      unit: 'service',
+      unlock: `${told.sentence}${suspicion}`,
+      relock: relock?.sentence === told.sentence ? 'the reason is the same.' : relock?.sentence,
+      made: hold.made,
+      now,
+      next,
+    })}\n`,
   );
 };
 

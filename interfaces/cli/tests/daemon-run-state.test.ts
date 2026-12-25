@@ -419,10 +419,15 @@ const expectUnknownEverywhere = (
   });
   expect(unlock.code).toBe(3);
   expect(unlock.result).toMatchObject({ kind: 'command-failed', code: 'daemon_unconfirmed' });
-  expect(unlock.err).toContain('then run `stendar daemon unlock` again');
+  expect(unlock.err).toContain(`${step}, then run \`stendar daemon start\`.\n`);
   expect(unlock.err).not.toContain('Unlock passphrase: ');
-  for (const { result, err } of [status, doctor, unlock]) {
-    const said = `${JSON.stringify(result)}${err}`;
+  const startAfterTheStep = `${step}, then run \`stendar daemon start\``;
+  const unlockSaid = `${JSON.stringify(unlock.result)}${unlock.err}`;
+  for (const said of [
+    `${JSON.stringify(status.result)}${status.err}`,
+    `${JSON.stringify(doctor.result)}${doctor.err}`,
+    unlockSaid.replaceAll(startAfterTheStep, ''),
+  ]) {
     expect(said).not.toContain('never_started');
     expect(said).not.toContain('not running');
     expect(said).not.toMatch(/stendar daemon (?:start|stop)|stendar setup/u);
@@ -467,7 +472,7 @@ describe('the run state when the liveness check cannot tell', () => {
   ] as const;
 
   it.each(answers)(
-    'is unknown to stendar daemon status, stendar doctor and stendar daemon unlock, with no advice to start, when no run record exists and the daemon socket holds $socket',
+    'is unknown to stendar daemon status, stendar doctor and stendar daemon unlock, with a start advised only after the step that ends what is in the way, when no run record exists and the daemon socket holds $socket',
     async ({ answer, trusted, contacts }) => {
       const installed = installation();
       if (trusted) await writeTrust(installed.configDirectory, await tlsIdentity());

@@ -1,5 +1,5 @@
 import { startFailedMessage, type FailedLaunch, type UnlockFailed } from './daemon-launch.js';
-import { inTheWaySentence, OccupiedDetail } from './daemon-occupied.js';
+import { failedUnlockMessage, inTheWaySentence, OccupiedDetail } from './daemon-occupied.js';
 
 interface ToldLaunch {
   readonly reason: string;
@@ -27,7 +27,7 @@ const tellLaunch = (failed: FailedLaunch, platform: NodeJS.Platform): ToldLaunch
 const asSentence = (said: string): string => (/[.!?]$/u.test(said) ? said : `${said}.`);
 
 export const reportedUnlockFailure = (
-  { failed, relock }: UnlockFailed,
+  { failed, relock, made }: UnlockFailed,
   platform: NodeJS.Platform,
 ): { readonly result: object; readonly message: string } => {
   const unlock = tellLaunch(failed, platform);
@@ -36,7 +36,14 @@ export const reportedUnlockFailure = (
   if (relock.kind === 'started') {
     return {
       result: { ...result, relocked: true },
-      message: `${unlock.said}\nThe daemon did not unlock, and it is locked again. Run \`stendar daemon unlock\` to try again.`,
+      message: failedUnlockMessage({
+        unit: 'daemon',
+        unlock: unlock.said,
+        relock: undefined,
+        made,
+        now: 'locked',
+        next: 'Run `stendar daemon unlock` to try again.',
+      }),
     };
   }
   const relocking = tellLaunch(relock.failed, platform);
@@ -48,7 +55,7 @@ export const reportedUnlockFailure = (
     told.add(said);
     return said;
   };
-  const failure = `${unlock.said}\nThe daemon did not unlock, and it did not start locked again: ${once(relocking.said)}`;
+  const relockSaid = once(relocking.said);
   return {
     result: {
       ...result,
@@ -59,8 +66,19 @@ export const reportedUnlockFailure = (
       ...(unknown === undefined ? {} : { runStateDetail: unknown.detail }),
       nothingRuns: after.nothingRuns,
     },
-    message: after.nothingRuns
-      ? `${failure}\nNothing runs now. Run \`stendar daemon start --locked\` and then \`stendar daemon unlock\`, or run \`stendar daemon start\` at a terminal.`
-      : `${failure}\nStendar could not confirm that no daemon process runs: ${unknown === undefined ? `the run state is ${after.runState}.` : asSentence(once(unknown.said))} Run \`stendar doctor\` for the next step.`,
+    message: failedUnlockMessage({
+      unit: 'daemon',
+      unlock: unlock.said,
+      relock: relockSaid,
+      made,
+      now: {
+        said: after.nothingRuns
+          ? 'Nothing runs now.'
+          : `Stendar could not confirm that no daemon process runs: ${unknown === undefined ? `the run state is ${after.runState}.` : asSentence(once(unknown.said))}`,
+      },
+      next: after.nothingRuns
+        ? 'Run `stendar daemon start --locked` and then `stendar daemon unlock`, or run `stendar daemon start` at a terminal.'
+        : 'Run `stendar doctor` for the next step.',
+    }),
   };
 };

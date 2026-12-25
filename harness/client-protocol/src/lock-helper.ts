@@ -4,7 +4,7 @@ import {
   fileIdentityText,
   HeldDaemonLock,
   lookAtDaemonLock,
-  unlessUnreachable,
+  lookFor,
   type FileIdentity,
   type LockInTheWay,
 } from './daemon-lock.js';
@@ -48,8 +48,10 @@ const becomeOwnerOf = (stateDirectory: string): boolean => {
   ) {
     throw new Error('this platform has no accounts');
   }
-  const facts = unlessUnreachable(() => lstatSync(stateDirectory));
-  if (facts?.isDirectory() !== true) return false;
+  const directory = lookFor(() => lstatSync(stateDirectory));
+  if (directory.kind === 'unreadable') throw directory.cause;
+  if (directory.kind === 'absent' || !directory.found.isDirectory()) return false;
+  const facts = directory.found;
   if (getuid() !== superuser || facts.uid === superuser) return true;
   setgroups?.([]);
   setgid?.(facts.gid);

@@ -31,6 +31,7 @@ import {
   newAgentRemoteToken,
 } from '@stendar/control/lifecycle';
 import { signalProcess } from '@stendar/control/resources/process-signal';
+import { SystemComputer } from '../src/integration/installation-changes.js';
 import type { DoctorLogin } from '../src/integration/doctor.js';
 import { defaultHostFacts, type HostFacts } from '../src/integration/host-platform.js';
 import {
@@ -225,17 +226,19 @@ const systemService = (state: string): SystemHost => {
       configDirectory,
       stateDirectory,
     },
-    run: async (command, args) => {
-      switch ([command, ...args].join(' ')) {
-        case 'systemctl is-active stendar.service':
-          return { code: state === 'active' ? 0 : 3, stdout: `${state}\n` };
-        case 'getent passwd stendar':
-          return { code: 0, stdout: 'stendar:x:990:990::/var/lib/stendar:/usr/sbin/nologin\n' };
-        default:
-          return { code: 127, stdout: '' };
-      }
-    },
-    chown: () => undefined,
+    computer: new SystemComputer({
+      run: async (command, args) => {
+        switch ([command, ...args].join(' ')) {
+          case 'systemctl is-active stendar.service':
+            return { code: state === 'active' ? 0 : 3, stdout: `${state}\n` };
+          case 'getent passwd stendar':
+            return { code: 0, stdout: 'stendar:x:990:990::/var/lib/stendar:/usr/sbin/nologin\n' };
+          default:
+            return { code: 127, stdout: '' };
+        }
+      },
+      chown: () => undefined,
+    }),
     lockHelper,
     settleMilliseconds: 10,
   };

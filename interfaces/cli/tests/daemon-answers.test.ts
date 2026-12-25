@@ -186,6 +186,7 @@ describe(
         await sockets[socket](installed);
         await locks[lock](installed);
         const clear = lock === 'free' && socket === 'absent';
+        const endsTheDaemon = !clear && lock !== 'cannot be read';
 
         const status = await run(['daemon', 'status'], installed);
         const stop = await run(['daemon', 'stop'], installed);
@@ -200,16 +201,22 @@ describe(
         expect(status.out.includes('"runState":"unknown"')).toBe(!clear);
         expect([stop.code, unlock.code]).toEqual(clear ? [0, 2] : [3, 3]);
         expect(stop.out.includes('"not-running"')).toBe(clear);
-        expect(startAdvice.test(unlock.err)).toBe(clear);
+        expect(startAdvice.test(unlock.err)).toBe(clear || endsTheDaemon);
         expect(start.code).toBe(clear ? 2 : 3);
         expect(setup).toBe(clear ? 'unlock-refused' : 'occupied');
         expect([install.code, uninstall.code]).toEqual(clear ? [0, 0] : [2, 2]);
         expect(existsSync(installed.current)).toBe(false);
         if (clear) return;
         expect(readlinkSync(installed.current)).toBe('releases/other');
-        const told = [status, stop, unlock, install, uninstall].map(({ err }) => err).join('');
+        const told = [status, stop, install, uninstall].map(({ err }) => err).join('');
         expect(told).not.toMatch(startAdvice);
-        expect(told + start.err).not.toMatch(/nothing runs|not running/iu);
+        expect(unlock.err.split('stendar daemon start')).toHaveLength(endsTheDaemon ? 2 : 1);
+        expect(unlock.err).toMatch(
+          endsTheDaemon
+            ? /\. .+, then run `stendar daemon start`\.\n$/u
+            : /\. .+, then run `stendar daemon unlock` again\.\n$/u,
+        );
+        expect(told + unlock.err + start.err).not.toMatch(/nothing runs|not running/iu);
       },
     );
 

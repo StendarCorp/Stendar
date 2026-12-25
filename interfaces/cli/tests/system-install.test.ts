@@ -35,6 +35,7 @@ import {
   type UnlockSourceChoice,
   systemdRunsAt,
 } from '../src/integration/system-install.js';
+import { SystemComputer } from '../src/integration/installation-changes.js';
 import type { SealingHost } from '../src/integration/unlock-key.js';
 import { adviceWords } from './advised-commands.js';
 import { damagedLockRows } from './damaged-lock.js';
@@ -194,10 +195,13 @@ describe('stendar install --system', () => {
     const given: string[] = [];
     const host: SystemHost = {
       ...system.host,
-      chown: (entry, uid, gid) => {
-        given.push(entry);
-        system.host.chown(entry, uid, gid);
-      },
+      computer: new SystemComputer({
+        ...system.tools,
+        chown: (entry, uid, gid) => {
+          given.push(entry);
+          system.tools.chown(entry, uid, gid);
+        },
+      }),
     };
 
     expect(
@@ -442,13 +446,16 @@ describe('stendar install --system and uninstall --system while the service or a
       ...system,
       host: {
         ...system.host,
-        run: async (command, args, input) => {
-          if ([command, ...args].join(' ') === 'systemctl daemon-reload' && existsSync(lock)) {
-            rmSync(lock);
-            mkdirSync(lock);
-          }
-          return system.host.run(command, args, input);
-        },
+        computer: new SystemComputer({
+          ...system.tools,
+          run: async (command, args, input) => {
+            if ([command, ...args].join(' ') === 'systemctl daemon-reload' && existsSync(lock)) {
+              rmSync(lock);
+              mkdirSync(lock);
+            }
+            return system.tools.run(command, args, input);
+          },
+        }),
       },
     };
 
@@ -478,13 +485,16 @@ describe('stendar install --system and uninstall --system while the service or a
       ...system,
       host: {
         ...system.host,
-        run: async (command, args, input) => {
-          if ([command, ...args].join(' ') === 'systemctl daemon-reload' && existsSync(lock)) {
-            rmSync(lock);
-            mkdirSync(lock);
-          }
-          return system.host.run(command, args, input);
-        },
+        computer: new SystemComputer({
+          ...system.tools,
+          run: async (command, args, input) => {
+            if ([command, ...args].join(' ') === 'systemctl daemon-reload' && existsSync(lock)) {
+              rmSync(lock);
+              mkdirSync(lock);
+            }
+            return system.tools.run(command, args, input);
+          },
+        }),
       },
     };
 
@@ -769,9 +779,12 @@ describe('sudo stendar daemon start on the system service', () => {
     const owned: ServiceStep['lock'][] = [];
     const host: SystemHost = {
       ...system.host,
-      chown: () => {
-        owned.push(lockStateOf(system.paths.stateDirectory));
-      },
+      computer: new SystemComputer({
+        ...system.tools,
+        chown: () => {
+          owned.push(lockStateOf(system.paths.stateDirectory));
+        },
+      }),
     };
 
     const outcome = await run(['daemon', 'start'], { system: { ...system, host } });
@@ -800,14 +813,17 @@ describe('sudo stendar daemon start on the system service', () => {
     let started = false;
     const host: SystemHost = {
       ...system.host,
-      run: async (command, args, input) => {
-        const line = [command, ...args].join(' ');
-        if (line === 'systemctl start stendar.service') started = true;
-        if (started && line === 'systemctl is-active stendar.service') {
-          throw new Error('spawn systemctl EAGAIN');
-        }
-        return system.host.run(command, args, input);
-      },
+      computer: new SystemComputer({
+        ...system.tools,
+        run: async (command, args, input) => {
+          const line = [command, ...args].join(' ');
+          if (line === 'systemctl start stendar.service') started = true;
+          if (started && line === 'systemctl is-active stendar.service') {
+            throw new Error('spawn systemctl EAGAIN');
+          }
+          return system.tools.run(command, args, input);
+        },
+      }),
     };
 
     const outcome = await run(['daemon', 'start'], { system: { ...system, host } });
@@ -825,13 +841,16 @@ describe('sudo stendar daemon start on the system service', () => {
     const lock = path.join(system.paths.programDirectory, '.install.lock');
     const host: SystemHost = {
       ...system.host,
-      run: async (command, args, input) => {
-        if ([command, ...args].join(' ') === 'systemctl reset-failed stendar.service') {
-          rmSync(lock);
-          mkdirSync(lock);
-        }
-        return system.host.run(command, args, input);
-      },
+      computer: new SystemComputer({
+        ...system.tools,
+        run: async (command, args, input) => {
+          if ([command, ...args].join(' ') === 'systemctl reset-failed stendar.service') {
+            rmSync(lock);
+            mkdirSync(lock);
+          }
+          return system.tools.run(command, args, input);
+        },
+      }),
     };
 
     const outcome = await run(['daemon', 'start'], { system: { ...system, host } });
@@ -1377,7 +1396,9 @@ describe('sudo stendar daemon unlock', () => {
     ]);
     expect(existsSync(credentialPath(system))).toBe(false);
     expect(existsSync(system.paths.lockMarkerPath)).toBe(true);
-    expect(outcome.stderr).toContain('locked again');
+    expect(outcome.stderr).toContain(
+      'Stendar did not unlock the service. It runs locked. Run sudo stendar daemon unlock to try again.',
+    );
   });
 
   it('reports why the unlock failed and why the service did not come back locked, each with its own reason', async () => {
@@ -1402,10 +1423,10 @@ describe('sudo stendar daemon unlock', () => {
       relockDetail: outsideHolder(system),
     });
     expect(outcome.stderr).toContain(
-      `Stendar did not unlock. ${capital(failed)}. ${capital(outsideHolder(system))}. ${findHolder(system)}. Read the reason with sudo tail`,
+      `${capital(failed)}. ${capital(outsideHolder(system))}. ${findHolder(system)}. Read the reason with sudo tail`,
     );
     expect(outcome.stderr).toContain(
-      `The service did not come back locked either. ${capital(outsideHolder(system))}. ${findHolder(system)}. Then run sudo stendar daemon start.`,
+      `Stendar did not unlock the service, and did not see it run locked again: ${capital(outsideHolder(system))}. ${findHolder(system)}.\nStendar asked systemd to stop the service. Stendar asked systemd to start the service. The service does not run. Run sudo stendar daemon start.`,
     );
     expect(startCalls(system)).toHaveLength(1);
   });
@@ -1496,10 +1517,13 @@ describe('the unlock source that setup prepares', () => {
     const handed: Buffer[] = [];
     const host: SystemHost = {
       ...system.host,
-      run: async (_command, _args, input) => {
-        if (Buffer.isBuffer(input)) handed.push(input);
-        throw new Error('spawn systemd-creds ENOENT');
-      },
+      computer: new SystemComputer({
+        ...system.tools,
+        run: async (_command, _args, input) => {
+          if (Buffer.isBuffer(input)) handed.push(input);
+          throw new Error('spawn systemd-creds ENOENT');
+        },
+      }),
     };
 
     const failure = await Effect.runPromise(
@@ -1521,8 +1545,11 @@ describe('the unlock source that setup prepares', () => {
     const reused = chosen('passphrase');
     const host: SystemHost = {
       ...system.host,
-      run: async (_command, args) =>
-        args[0] === 'decrypt' ? { code: 0, stdout: 'a'.repeat(64) } : { code: 0, stdout: '' },
+      computer: new SystemComputer({
+        ...system.tools,
+        run: async (_command, args) =>
+          args[0] === 'decrypt' ? { code: 0, stdout: 'a'.repeat(64) } : { code: 0, stdout: '' },
+      }),
     };
 
     const plan = await Effect.runPromise(
@@ -1544,10 +1571,13 @@ describe('the unlock source that setup prepares', () => {
     const calls: string[] = [];
     const host: SystemHost = {
       ...system.host,
-      run: async (command, args) => {
-        calls.push([command, ...args].join(' '));
-        return args[0] === 'decrypt' ? { code: 1, stdout: '' } : { code: 0, stdout: '' };
-      },
+      computer: new SystemComputer({
+        ...system.tools,
+        run: async (command, args) => {
+          calls.push([command, ...args].join(' '));
+          return args[0] === 'decrypt' ? { code: 1, stdout: '' } : { code: 0, stdout: '' };
+        },
+      }),
     };
 
     const plan = await Effect.runPromise(
@@ -1571,8 +1601,11 @@ describe('the unlock source that setup prepares', () => {
     writeFileSync(path.join(system.paths.configDirectory, 'custody.json'), '{}\n');
     const host: SystemHost = {
       ...system.host,
-      run: async (_command, args) =>
-        args[0] === 'decrypt' ? { code: 1, stdout: '' } : { code: 0, stdout: '' },
+      computer: new SystemComputer({
+        ...system.tools,
+        run: async (_command, args) =>
+          args[0] === 'decrypt' ? { code: 1, stdout: '' } : { code: 0, stdout: '' },
+      }),
     };
 
     const plan = await Effect.runPromise(
@@ -1666,7 +1699,7 @@ it('stores nothing when systemd-creds cannot seal the unlock key', async () => {
   const system = installedSystem();
   const host: SealingHost = {
     encryptedCredentialDirectory: system.paths.encryptedCredentialDirectory,
-    run: async () => ({ code: 1, stdout: '' }),
+    computer: new SystemComputer({ ...system.tools, run: async () => ({ code: 1, stdout: '' }) }),
   };
 
   expect(await unlockKeyOf(system.paths).seal(host, Buffer.from('fixture-key'))).toBe('unsealed');
@@ -1747,12 +1780,15 @@ describe('sudo stendar setup --system once the setup ceremony finishes', () => {
       ...installed,
       host: {
         ...installed.host,
-        run: async (command, args, input) => {
-          if (command === 'systemctl' && args[0] === 'enable') {
-            throw new Error('systemctl is not responding');
-          }
-          return installed.host.run(command, args, input);
-        },
+        computer: new SystemComputer({
+          ...installed.tools,
+          run: async (command, args, input) => {
+            if (command === 'systemctl' && args[0] === 'enable') {
+              throw new Error('systemctl is not responding');
+            }
+            return installed.tools.run(command, args, input);
+          },
+        }),
       },
     };
 
@@ -2014,13 +2050,16 @@ describe('the unlock key that a system setup seals', () => {
     const system = installedSystem();
     const host: SystemHost = {
       ...system.host,
-      run: async (command, args, input) => {
-        const outcome = await system.host.run(command, args, input);
-        if (command === 'systemd-creds' && args[0] === 'encrypt') {
-          writeFileSync(sealedKey(system), 'sealed by another setup');
-        }
-        return outcome;
-      },
+      computer: new SystemComputer({
+        ...system.tools,
+        run: async (command, args, input) => {
+          const outcome = await system.tools.run(command, args, input);
+          if (command === 'systemd-creds' && args[0] === 'encrypt') {
+            writeFileSync(sealedKey(system), 'sealed by another setup');
+          }
+          return outcome;
+        },
+      }),
     };
 
     const plan = await Effect.runPromise(prepareSetupUnlock(host, unattended));
@@ -2293,13 +2332,16 @@ describe('a system service command that loses the daemon lock while it works', (
     const given: string[] = [];
     const host: SystemHost = {
       ...system.host,
-      chown: (entry) => {
-        if (given.length === 0) {
-          rmSync(lockFileOf(system));
-          writeFileSync(lockFileOf(system), '', { mode: 0o600 });
-        }
-        given.push(entry);
-      },
+      computer: new SystemComputer({
+        ...system.tools,
+        chown: (entry) => {
+          if (given.length === 0) {
+            rmSync(lockFileOf(system));
+            writeFileSync(lockFileOf(system), '', { mode: 0o600 });
+          }
+          given.push(entry);
+        },
+      }),
     };
 
     const failed = await run(['daemon', 'start'], { system: { ...system, host } });
@@ -2396,7 +2438,7 @@ describe('a system service command that loses the daemon lock while it works', (
 
       expect(failed).toMatchObject({ code: 3, result: { code: 'run_state_unknown' } });
       expect(failed.stderr).toContain(
-        `Stendar could not rely on the daemon lock ${lockFileOf(system)}, because ${how.reason}. Stendar asked systemd to stop the service, but a daemon may still run. ${steadyLock}, then run sudo stendar daemon stop again.`,
+        `Stendar could not rely on the daemon lock ${lockFileOf(system)}, because ${how.reason}. Stendar asked systemd to stop the service, but it may still run. ${steadyLock}, then run sudo stendar daemon stop again.`,
       );
       expect(stoppedOnce).toMatchObject({ code: 0, result: { kind: 'system-stopped' } });
     },
@@ -2446,7 +2488,7 @@ describe('a system service command that loses the daemon lock while it works', (
         relocked: true,
       });
       expect(failed.stderr).toContain(
-        `because ${how.reason}. ${steadyLock}. The service runs locked again. Then run sudo stendar daemon unlock again.`,
+        `because ${how.reason}. ${steadyLock}.\nStendar did not unlock the service. It runs locked. Run sudo stendar daemon unlock to try again.`,
       );
       expect(failed.stderr).not.toContain('passphrase may be wrong');
       expect(system.credentialsAtStart).toEqual([undefined]);

@@ -117,7 +117,7 @@ import {
   type StartLockUnavailable,
 } from './daemon-launch.js';
 import { reportedUnlockFailure } from './unlock-failure.js';
-import { occupiedCommandMessage, unlockAgain, type OccupiedDaemon } from './daemon-occupied.js';
+import { nextAfterUnlock, occupiedCommandMessage, type OccupiedDaemon } from './daemon-occupied.js';
 import { UserInstallation, type Occupied } from '@stendar/client-protocol/no-daemon';
 import { invalidUnlockDescriptorMessage, readUnlockPassphrase } from './unlock-passphrase.js';
 import { registerDiagnosticsCommands } from './diagnostics.js';
@@ -982,7 +982,7 @@ const reportOccupied = (input: {
     occupiedCommandMessage({
       answer,
       command,
-      again: `run \`${again}\` again`,
+      again: `run \`${again}\`${again.startsWith(`stendar daemon ${command}`) ? ' again' : ''}`,
       platform: runtime.platform,
     }),
     { failureCode },
@@ -1886,7 +1886,7 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
             runtime,
             answer: result,
             command: 'unlock',
-            again: unlockAgain(result.made),
+            again: `stendar ${nextAfterUnlock(result, runtime.platform)}`,
           });
           return;
         case 'unlock-failed': {

@@ -32,6 +32,7 @@ export type OccupiedDaemon = OccupiedInstallation | OccupiedService;
 interface OccupiedExplanation {
   readonly found: string;
   readonly step: string;
+  readonly endsDaemon: boolean;
 }
 
 const removeForeignLock = (path: string): string =>
@@ -48,6 +49,9 @@ const completeProgramFiles =
 
 const holderOf = (path: string, platform: NodeJS.Platform, as: '' | 'sudo ' = ''): string =>
   `\`${as}${platform === 'darwin' ? 'lsof' : 'fuser'} ${posixWord(path)}\``;
+
+const readablePath = (path: string): string =>
+  `Repair ${posixWord(dirname(path))}, so that Stendar can read what it holds`;
 
 const realDirectoryAt = (path: string): string =>
   `Put the real directory at ${posixWord(dirname(path))}, with no link in its place`;
@@ -68,6 +72,8 @@ const unreadableLockStep = (
       return 'Run the command as the account that owns that file';
     case 'other-account':
       return `Check with ${holderOf(path, platform, 'sudo ')}. ${endOrRemove}`;
+    case 'unreachable':
+      return readablePath(path);
     case 'unanswered':
       return retryAtDirectory(path);
     case 'not-asked':
@@ -112,12 +118,27 @@ const serviceLockStep = (lock: ServiceLockInTheWay['lock']): string => {
       return removeForeignLock(lock.path);
     case 'not-asked':
       return completeProgramFiles;
+    case 'unreachable':
+      return readablePath(lock.path);
     case 'unanswered':
       return retryAtDirectory(lock.path);
     case 'wrong-account':
     case 'other-account':
     case 'unusable':
       return `Check with ${holder}. ${endOrRemove}`;
+  }
+};
+
+const mayHaveDaemon = (found: InstallationInTheWay): boolean => {
+  switch (found.kind) {
+    case 'lock-held':
+    case 'socket-answers':
+    case 'socket-unsettled':
+      return true;
+    case 'lock-unreadable':
+      return found.fault === 'other-account';
+    case 'lock-lost':
+      return false;
   }
 };
 
@@ -130,27 +151,35 @@ const explainOccupied = (
       return {
         found: `daemon process ${String(occupied.run.pid)} runs`,
         step: 'Run `stendar daemon stop`',
+        endsDaemon: true,
       };
     case 'lock-held':
     case 'lock-unreadable':
     case 'lock-lost':
     case 'socket-answers':
     case 'socket-unsettled':
-      return { found: foundInTheWay(occupied), step: inTheWayStep(occupied, platform) };
+      return {
+        found: foundInTheWay(occupied),
+        step: inTheWayStep(occupied, platform),
+        endsDaemon: mayHaveDaemon(occupied),
+      };
     case 'service-runs':
       return {
         found: `systemd reports the Stendar service as ${occupied.state}`,
         step: 'Run `sudo stendar daemon stop`',
+        endsDaemon: true,
       };
     case 'service-unsettled':
       return occupied.state === 'unknown'
         ? {
             found: 'systemd gave no state that Stendar knows for its service',
             step: `Run \`sudo stendar daemon stop\`. If the state stays unclear, repair what \`systemctl status ${SYSTEM_INSTALLATION.unitName}\` shows or restart this computer`,
+            endsDaemon: true,
           }
         : {
             found: `systemd reports the Stendar service as ${occupied.state}`,
             step: 'Run `sudo stendar daemon stop`',
+            endsDaemon: true,
           };
     case 'service-lock': {
       const { lock } = occupied;
@@ -160,11 +189,16 @@ const explainOccupied = (
             ? `a process outside the service holds the daemon lock ${lock.path}`
             : foundInTheWay(lock),
         step: serviceLockStep(lock),
+        endsDaemon: mayHaveDaemon(lock),
       };
     }
     case 'service-socket': {
       const { socket } = occupied;
-      return { found: foundInTheWay(socket), step: socketStep(socket, platform, 'sudo ') };
+      return {
+        found: foundInTheWay(socket),
+        step: socketStep(socket, platform, 'sudo '),
+        endsDaemon: true,
+      };
     }
   }
 };
@@ -208,20 +242,19 @@ const startsMade = (made: ChangesMade): string => {
   if (made.outcomeOf('service-start') !== undefined) {
     return 'Stendar asked systemd to start the service.';
   }
-  const daemon = made.outcomeOf('daemon-start');
-  if (daemon === undefined) return 'Stendar started nothing.';
-  if (daemon === 'unfinished') return 'Stendar tried to start a daemon.';
-  return daemon === 'ended'
-    ? 'Stendar started a daemon and ended it again.'
-    : 'Stendar started a daemon.';
+  const daemons = made.entries.flatMap(({ change, outcome }) =>
+    change.kind === 'daemon-start' ? [outcome] : [],
+  );
+  if (daemons.length === 0) return 'Stendar started nothing.';
+  if (daemons.includes('done')) return 'Stendar started a daemon.';
+  return daemons.includes('ended')
+    ? 'The daemon that Stendar started has ended.'
+    : 'Stendar tried to start a daemon.';
 };
 
 const stopsMade = (made: ChangesMade): string => {
-  const service = made.outcomeOf('service-stop');
-  if (service !== undefined) {
-    return service === 'done'
-      ? 'Stendar asked systemd to stop the service, but a daemon may still run.'
-      : 'Stendar asked systemd to stop the service, and systemd reported a failure.';
+  if (made.outcomeOf('service-stop') !== undefined) {
+    return 'Stendar asked systemd to stop the service.';
   }
   const daemon = daemonStopOf(made);
   if (daemon === undefined) return 'Stendar sent no signal.';
@@ -230,10 +263,13 @@ const stopsMade = (made: ChangesMade): string => {
     : `Daemon process ${String(daemon.pid)} had ended before Stendar sent it the stop signal.`;
 };
 
+const stopAttempts = (made: ChangesMade): string =>
+  made.outcomeOf('service-stop') === undefined
+    ? stopsMade(made)
+    : 'Stendar asked systemd to stop the service, but it may still run.';
+
 const unlocksMade = (made: ChangesMade): string =>
-  daemonStopOf(made) === undefined && made.outcomeOf('daemon-start') === undefined
-    ? 'Nothing was unlocked.'
-    : `${stopsMade(made)} ${startsMade(made)}`;
+  made.entries.length === 0 ? 'Nothing was unlocked.' : `${stopsMade(made)} ${startsMade(made)}`;
 
 export const serviceTurnedOn = (made: ChangesMade): string => {
   if (made.outcomeOf('service-start') !== undefined) {
@@ -252,11 +288,19 @@ export const serviceTurnedOn = (made: ChangesMade): string => {
 
 const commandReports = {
   start: startsMade,
-  stop: stopsMade,
+  stop: stopAttempts,
   unlock: unlocksMade,
   setup: startsMade,
   'setup --system': serviceTurnedOn,
 } as const;
+
+const isUnitState = ({ kind }: OccupiedDaemon): boolean =>
+  kind === 'service-runs' || kind === 'service-unsettled';
+
+const afterStop = (occupied: OccupiedDaemon, step: string): string =>
+  isUnitState(occupied)
+    ? `Read the reason with \`systemctl status ${SYSTEM_INSTALLATION.unitName}\`, or restart this computer`
+    : step;
 
 export const occupiedCommandMessage = (input: {
   readonly answer: Occupied<OccupiedDaemon>;
@@ -267,16 +311,37 @@ export const occupiedCommandMessage = (input: {
   const { answer, command, again, platform } = input;
   const { occupied, made } = answer;
   const { found, step } = explainOccupied(occupied, platform);
-  const next =
-    command === 'stop' &&
-    (occupied.kind === 'service-runs' || occupied.kind === 'service-unsettled')
-      ? `Read the reason with \`systemctl status ${SYSTEM_INSTALLATION.unitName}\`, or restart this computer`
-      : step;
+  const next = command === 'stop' ? afterStop(occupied, step) : step;
   return `${capitalized(found)}. ${commandReports[command](made)} ${next}, then ${again}.`;
 };
 
-export const unlockAgain = (made: ChangesMade): string =>
-  daemonStopOf(made) === undefined ? 'stendar daemon unlock' : 'stendar daemon start';
+export const nextAfterUnlock = (
+  { occupied, made }: Occupied<OccupiedDaemon>,
+  platform: NodeJS.Platform,
+): 'daemon unlock' | 'daemon start' =>
+  daemonStopOf(made) !== undefined || explainOccupied(occupied, platform).endsDaemon
+    ? 'daemon start'
+    : 'daemon unlock';
+
+export const stillInTheWay = (occupied: OccupiedDaemon, platform: NodeJS.Platform): string => {
+  const { found, step } = explainOccupied(occupied, platform);
+  return `${capitalized(found)}. ${afterStop(occupied, step)}.`;
+};
+
+export const failedUnlockMessage = (input: {
+  readonly unit: 'daemon' | 'service';
+  readonly unlock: string;
+  readonly relock: string | undefined;
+  readonly made: ChangesMade;
+  readonly now: 'locked' | { readonly said: string };
+  readonly next: string;
+}): string => {
+  const { unit, unlock, relock, made, now, next } = input;
+  const failed = `${unlock}\nStendar did not unlock the ${unit}`;
+  if (now === 'locked') return `${failed}. It runs locked. ${next}`;
+  const relocking = relock === undefined ? '.' : `, and did not see it run locked again: ${relock}`;
+  return `${failed}${relocking}\n${unlocksMade(made)} ${now.said} ${next}`;
+};
 
 export const dataSetAside = (made: ChangesMade): readonly DataMove[] => {
   const movesOf = (kind: 'moved-aside' | 'moved-back') =>
@@ -317,11 +382,12 @@ export const filesMade = (made: ChangesMade, command: FileCommand): string => {
       ({ directory, from, to }) =>
         `moved the old ${directory} from ${posixWord(from)} to ${posixWord(to)}`,
     ),
-    ...phrase(
-      'created the accounts',
-      made.entries.flatMap((entry) =>
-        entry.change.kind === 'account' && isDone(entry) ? [entry.change.name] : [],
-      ),
+    ...made.entries.flatMap(({ change, outcome }) =>
+      change.kind === 'account' && outcome === 'done'
+        ? [
+            `created the ${change.name === SYSTEM_INSTALLATION.clientGroup ? 'group' : 'account'} ${change.name}`,
+          ]
+        : [],
     ),
     ...(made.outcomeOf('service-disable') === undefined
       ? []

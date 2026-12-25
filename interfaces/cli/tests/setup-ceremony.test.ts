@@ -68,6 +68,7 @@ import {
 import { setupReleaseRecordPath, setupReleaseRecordText } from '@stendar/control/lifecycle';
 import { encodeInstallationCertificate } from '../../../apps/local-runtime/src/adapters/installation-certificate.ts';
 import { createCli } from '../src/cli.ts';
+import { SystemComputer } from '../src/integration/installation-changes.js';
 import { setupAgainFor } from '../src/integration/ceremony.ts';
 import { openInstallationClient } from '../src/integration/execute.ts';
 import { defaultHostFacts } from '../src/integration/host-platform.ts';
@@ -618,26 +619,28 @@ const systemHostIn = (
       credentialDirectory: join(root, 'run', 'credstore'),
       encryptedCredentialDirectory: join(root, 'credstore.encrypted'),
     },
-    run: async (command, args, input) => {
-      const line = [command, ...args].join(' ');
-      options.onCommand?.(line);
-      if (line === 'systemctl --version') return { code: 0, stdout: 'systemd 255 (255.4)\n' };
-      if (line === 'systemctl is-active stendar.service') {
-        return { code: 0, stdout: `${options.service ?? 'inactive'}\n` };
-      }
-      if (line === 'getent passwd stendar') {
-        return { code: 0, stdout: 'stendar:x:991:991::/var/lib/stendar:/usr/sbin/nologin\n' };
-      }
-      if (line === 'getent group stendar-clients') {
-        return { code: 0, stdout: 'stendar-clients:x:992:\n' };
-      }
-      if (command === 'systemd-creds' && args[0] === 'encrypt') {
-        options.onSealed?.(args, input?.toString('utf8') ?? '');
-        writeFileSync(args.at(-1) ?? '', 'sealed');
-      }
-      return { code: 0, stdout: '' };
-    },
-    chown: () => undefined,
+    computer: new SystemComputer({
+      run: async (command, args, input) => {
+        const line = [command, ...args].join(' ');
+        options.onCommand?.(line);
+        if (line === 'systemctl --version') return { code: 0, stdout: 'systemd 255 (255.4)\n' };
+        if (line === 'systemctl is-active stendar.service') {
+          return { code: 0, stdout: `${options.service ?? 'inactive'}\n` };
+        }
+        if (line === 'getent passwd stendar') {
+          return { code: 0, stdout: 'stendar:x:991:991::/var/lib/stendar:/usr/sbin/nologin\n' };
+        }
+        if (line === 'getent group stendar-clients') {
+          return { code: 0, stdout: 'stendar-clients:x:992:\n' };
+        }
+        if (command === 'systemd-creds' && args[0] === 'encrypt') {
+          options.onSealed?.(args, input?.toString('utf8') ?? '');
+          writeFileSync(args.at(-1) ?? '', 'sealed');
+        }
+        return { code: 0, stdout: '' };
+      },
+      chown: () => undefined,
+    }),
     lockHelper,
     settleMilliseconds: 50,
   };
@@ -4379,8 +4382,10 @@ describe("the agent's own computer profile", () => {
           arch: 'x64',
           glibc: true,
           paths: systemPaths,
-          run: async () => ({ code: 0, stdout: '' }),
-          chown: () => undefined,
+          computer: new SystemComputer({
+            run: async () => ({ code: 0, stdout: '' }),
+            chown: () => undefined,
+          }),
           lockHelper,
           settleMilliseconds: 50,
         },

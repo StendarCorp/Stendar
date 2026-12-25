@@ -303,6 +303,55 @@ describe('a state directory that is not there', () => {
   });
 });
 
+describe('a state directory that cannot be read', () => {
+  const unreadableState = () => {
+    const parent = path.join(stateDirectory(), 'parent');
+    return {
+      state: path.join(parent, 'state'),
+      breakPath: () => {
+        rmSync(parent, { recursive: true, force: true });
+        symlinkSync('parent', parent);
+      },
+    };
+  };
+
+  it('is never called absent or free, and gives no lock', () => {
+    const { state, breakPath } = unreadableState();
+    breakPath();
+    const unreadable = {
+      kind: 'lock-unreadable',
+      path: daemonLockPath(state),
+      detail: matching.stringContaining('ELOOP'),
+      fault: 'unreachable',
+    };
+
+    expect(takeDaemonLock(state)).toEqual(unreadable);
+    expect(HeldDaemonLock.take(state)).toEqual(unreadable);
+    expect(lookAtDaemonLock(state)).toEqual(unreadable);
+  });
+
+  it.each([
+    ['its lock file', (state: string) => mkdirSync(state, { recursive: true }), 'its file'],
+    ['its absence', () => undefined, 'state'],
+  ] as const)('ends the hold on %s and says that it could not be read', (_label, make, what) => {
+    const { state, breakPath } = unreadableState();
+    make(state);
+    const attempt = takeDaemonLock(state);
+    if (attempt.kind !== 'taken') throw new Error(`the lock is ${attempt.kind}`);
+
+    expect(attempt.lock.lost()).toBeUndefined();
+    breakPath();
+
+    expect(attempt.lock.lost()).toEqual({
+      kind: 'lock-lost',
+      path: daemonLockPath(state),
+      detail: matching.stringMatching(
+        new RegExp(`^Stendar could not read .*${what} any more$`, 'u'),
+      ),
+    });
+  });
+});
+
 describe('the daemon lock while another process acts between two steps', () => {
   const steps: readonly StepSource[] = [
     { owner: fs, methods: ['lstatSync', 'rmSync'] },

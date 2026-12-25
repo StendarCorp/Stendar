@@ -231,6 +231,37 @@ describe('the lock of the system service', () => {
     });
   });
 
+  it('is neither taken nor called free while the path to its directory cannot be read, and the holder keeps it', async () => {
+    const { place, lock } = placeOfService();
+    const holder = await holdDaemonLock(place.stateDirectory);
+    const elsewhere = `${place.stateDirectory}-elsewhere`;
+    renameSync(place.stateDirectory, elsewhere);
+    symlinkSync(place.stateDirectory, place.stateDirectory);
+    const inside = { ...place, stateDirectory: path.join(place.stateDirectory, 'inner') };
+    const unreadable = {
+      kind: 'service-lock',
+      lock: {
+        kind: 'lock-unreadable',
+        path: path.join(inside.stateDirectory, path.basename(lock)),
+        fault: 'unreachable',
+      },
+    };
+    let worked = false;
+
+    const outcome = await whileHeld(inside, () => {
+      worked = true;
+    });
+
+    expect(outcome).toMatchObject({ kind: 'occupied', occupied: unreadable });
+    expect(worked).toBe(false);
+    expect(await lookForDaemonBesideService({ place: inside, helper: lockHelper })).toMatchObject(
+      unreadable,
+    );
+    expect(holder.runs()).toBe(true);
+    rmSync(place.stateDirectory);
+    renameSync(elsewhere, place.stateDirectory);
+  });
+
   it.each([
     ['a link', (lock: string) => symlinkSync('/dev/null', lock), 'not-a-file'],
     ['a directory', (lock: string) => mkdirSync(lock), 'not-a-file'],

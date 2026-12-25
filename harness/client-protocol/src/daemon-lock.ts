@@ -19,6 +19,7 @@ const openAttempts = 5;
 const absentCodes: ReadonlySet<unknown> = new Set(['ENOENT', 'ENOTDIR']);
 
 export const replacedDetail = 'its file was removed or replaced';
+export const unreachableDetail = 'Stendar could not read its file any more';
 const removedDetail = 'its file was removed while Stendar opened it';
 
 export const daemonLockPath = (stateDirectory: string): string =>
@@ -28,6 +29,7 @@ export type LockFault =
   | StateFileFault
   | 'not-a-directory'
   | 'wrong-account'
+  | 'unreachable'
   | 'unusable'
   | 'not-asked'
   | 'unanswered';
@@ -75,24 +77,62 @@ const sqliteCode = (cause: unknown): number | undefined =>
 const detailOf = (cause: unknown): string =>
   cause instanceof Error ? cause.message : 'unknown error';
 
-export const belongsWithItsDirectory = (path: string): boolean =>
-  lstatSync(path, { throwIfNoEntry: false })?.uid ===
-  statSync(dirname(path), { throwIfNoEntry: false })?.uid;
+const isSystemError = (cause: unknown): cause is Error & { readonly code: string } =>
+  cause instanceof Error && 'code' in cause && typeof cause.code === 'string';
+
+const isAbsence = (cause: unknown): boolean => isSystemError(cause) && absentCodes.has(cause.code);
+
+export type Looked<Found> =
+  | { readonly kind: 'absent' }
+  | { readonly kind: 'present'; readonly found: Found }
+  | { readonly kind: 'unreadable'; readonly cause: Error };
+
+export const lookFor = <Found>(look: () => Found | undefined): Looked<Found> => {
+  try {
+    const found = look();
+    return found === undefined ? { kind: 'absent' } : { kind: 'present', found };
+  } catch (cause) {
+    if (isAbsence(cause)) return { kind: 'absent' };
+    if (isSystemError(cause) || cause instanceof ForeignStateFile) {
+      return { kind: 'unreadable', cause };
+    }
+    throw cause;
+  }
+};
+
+export const belongsWithItsDirectory = (path: string): boolean => {
+  const file = lookFor(() => lstatSync(path));
+  const directory = lookFor(() => statSync(dirname(path)));
+  return (
+    file.kind === 'present' &&
+    directory.kind === 'present' &&
+    file.found.uid === directory.found.uid
+  );
+};
 
 const foreignFault = (path: string, { fault }: ForeignStateFile): LockFault =>
   fault === 'other-account' && belongsWithItsDirectory(path) ? 'wrong-account' : fault;
+
+const faultOf = (path: string, cause: unknown): LockFault => {
+  if (cause instanceof ForeignStateFile) return foreignFault(path, cause);
+  return isSystemError(cause) && 'syscall' in cause && cause.syscall === 'lstat'
+    ? 'unreachable'
+    : 'unusable';
+};
 
 const unreadableBy = (path: string, cause: unknown): UnreadableLock => ({
   kind: 'lock-unreadable',
   path,
   detail: detailOf(cause),
-  fault: cause instanceof ForeignStateFile ? foreignFault(path, cause) : 'unusable',
+  fault: faultOf(path, cause),
 });
 
-const isSystemError = (cause: unknown): cause is Error & { readonly code: string } =>
-  cause instanceof Error && 'code' in cause && typeof cause.code === 'string';
-
-const isAbsence = (cause: unknown): boolean => isSystemError(cause) && absentCodes.has(cause.code);
+export const unreachableLock = (path: string, cause: Error): UnreadableLock => ({
+  kind: 'lock-unreadable',
+  path,
+  detail: cause.message,
+  fault: 'unreachable',
+});
 
 export const lostLock = (path: string, detail: string): LostLock => ({
   kind: 'lock-lost',
@@ -108,28 +148,19 @@ const refusedBy = (path: string, cause: unknown): LockInTheWay => {
     : unreadableBy(path, cause);
 };
 
-export const unlessAbsent = <Found>(look: () => Found): Found | undefined => {
-  try {
-    return look();
-  } catch (cause) {
-    if (isAbsence(cause)) return undefined;
-    throw cause;
+const fileAt = (path: string): Looked<BigIntStats> => lookFor(() => ownStateFileAt(path));
+
+const fileOrRefusal = (path: string): BigIntStats | undefined => {
+  const looked = fileAt(path);
+  switch (looked.kind) {
+    case 'absent':
+      return undefined;
+    case 'present':
+      return looked.found;
+    case 'unreadable':
+      throw looked.cause;
   }
 };
-
-export const unlessUnreachable = <Found>(look: () => Found): Found | undefined => {
-  try {
-    return look();
-  } catch (cause) {
-    if (isSystemError(cause)) return undefined;
-    throw cause;
-  }
-};
-
-const directoryPresent = (directory: string): boolean =>
-  unlessAbsent(() => statSync(directory)) !== undefined;
-
-const fileAt = (path: string): BigIntStats | undefined => unlessAbsent(() => ownStateFileAt(path));
 
 export interface LockPlace {
   readonly directory: string;
@@ -137,17 +168,14 @@ export interface LockPlace {
 }
 
 export const lockPlaceOf = (stateDirectory: string): LockPlace | undefined => {
-  try {
-    const file = fileAt(daemonLockPath(stateDirectory));
-    return file === undefined
-      ? undefined
-      : {
-          directory: fileIdentityText(statSync(stateDirectory, { bigint: true })),
-          lockFile: fileIdentityText(file),
-        };
-  } catch {
-    return undefined;
-  }
+  const file = fileAt(daemonLockPath(stateDirectory));
+  const directory = lookFor(() => statSync(stateDirectory, { bigint: true }));
+  return file.kind === 'present' && directory.kind === 'present'
+    ? {
+        directory: fileIdentityText(directory.found),
+        lockFile: fileIdentityText(file.found),
+      }
+    : undefined;
 };
 
 interface OpenedAtPath<Found> {
@@ -164,7 +192,7 @@ const onUnreplacedFile = <Found>(input: {
   for (let attempt = 0; attempt < openAttempts; attempt += 1) {
     const { file, found } = open();
     try {
-      if (isSameStateFile(file, fileAt(path))) return found;
+      if (isSameStateFile(file, fileOrRefusal(path))) return found;
     } catch (cause) {
       discard?.(found);
       return unreadableBy(path, cause);
@@ -178,7 +206,7 @@ const readLock = (path: string): OpenedAtPath<DaemonLockLook> => {
   let file: FileIdentity | undefined;
   let database: DatabaseSync | undefined;
   try {
-    file = fileAt(path);
+    file = fileOrRefusal(path);
     if (file === undefined) return { file, found: { kind: 'free' } };
     database = new DatabaseSync(path, { readOnly: true, timeout: 0 });
     database.exec('SELECT count(*) FROM sqlite_schema');
@@ -203,6 +231,14 @@ const existingFile = (path: string): URL => {
   const location = pathToFileURL(path);
   location.searchParams.set('mode', 'rw');
   return location;
+};
+
+const removeOwnLockFile = (path: string): void => {
+  try {
+    rmSync(path);
+  } catch (cause) {
+    if (!isSystemError(cause)) throw cause;
+  }
 };
 
 const lockUncommitted = `PRAGMA journal_mode = MEMORY;
@@ -232,13 +268,13 @@ export class HeldDaemonLock implements DaemonLockHold {
     let file: FileIdentity | undefined;
     let database: DatabaseSync | undefined;
     try {
-      file = fileAt(path);
+      file = fileOrRefusal(path);
       let created = false;
       if (file === undefined) {
         const creation = createStateFileSync({ path, contents: '', mode: 0o600 });
         if (creation.kind === 'not-created') throw creation.cause;
         created = creation.kind !== 'exists';
-        file = fileAt(path);
+        file = fileOrRefusal(path);
       }
       if (file === undefined) return { file, found: lostLock(path, removedDetail) };
       database = new DatabaseSync(existingFile(path), { timeout: takeWaitMilliseconds });
@@ -266,14 +302,19 @@ export class HeldDaemonLock implements DaemonLockHold {
 
   lost(): LostLock | undefined {
     if (this.#released) throw new TypeError(`the daemon lock ${this.#path} was released`);
-    return this.#isAtPath() ? undefined : lostLock(this.#path, replacedDetail);
-  }
-
-  #isAtPath(): boolean {
-    try {
-      return isSameStateFile(this.file, fileAt(this.#path));
-    } catch {
-      return false;
+    const present = fileAt(this.#path);
+    switch (present.kind) {
+      case 'present':
+        return isSameStateFile(this.file, present.found)
+          ? undefined
+          : lostLock(this.#path, replacedDetail);
+      case 'absent':
+        return lostLock(this.#path, replacedDetail);
+      case 'unreadable':
+        return lostLock(
+          this.#path,
+          present.cause instanceof ForeignStateFile ? replacedDetail : unreachableDetail,
+        );
     }
   }
 
@@ -287,10 +328,10 @@ export class HeldDaemonLock implements DaemonLockHold {
 
   letGo(): void {
     if (this.#released) return;
-    this.#released = true;
     try {
-      if (this.#created && this.#isAtPath()) unlessUnreachable(() => rmSync(this.#path));
+      if (this.#created && this.lost() === undefined) removeOwnLockFile(this.#path);
     } finally {
+      this.#released = true;
       this.#database.close();
     }
   }
@@ -319,9 +360,16 @@ export class AbsentStateDirectory implements DaemonLockHold {
 
   lost(): LostLock | undefined {
     if (this.#released) throw new TypeError(`the hold on ${this.#directory} was released`);
-    return unlessUnreachable(() => statSync(this.#directory)) !== undefined
-      ? lostLock(daemonLockPath(this.#directory), `${this.#directory} appeared meanwhile`)
-      : undefined;
+    const path = daemonLockPath(this.#directory);
+    const directory = lookFor(() => statSync(this.#directory));
+    switch (directory.kind) {
+      case 'absent':
+        return undefined;
+      case 'present':
+        return lostLock(path, `${this.#directory} appeared meanwhile`);
+      case 'unreadable':
+        return lostLock(path, `Stendar could not read ${this.#directory} any more`);
+    }
   }
 
   moveDirectory(move: { readonly from: string; readonly to: string }): void {
@@ -336,11 +384,13 @@ export class AbsentStateDirectory implements DaemonLockHold {
 }
 
 export const takeDaemonLock = (stateDirectory: string): DaemonLockAttempt => {
-  try {
-    return directoryPresent(stateDirectory)
-      ? HeldDaemonLock.take(stateDirectory)
-      : { kind: 'taken', lock: new AbsentStateDirectory(stateDirectory) };
-  } catch (cause) {
-    return refusedBy(daemonLockPath(stateDirectory), cause);
+  const directory = lookFor(() => statSync(stateDirectory));
+  switch (directory.kind) {
+    case 'absent':
+      return { kind: 'taken', lock: new AbsentStateDirectory(stateDirectory) };
+    case 'present':
+      return HeldDaemonLock.take(stateDirectory);
+    case 'unreadable':
+      return unreachableLock(daemonLockPath(stateDirectory), directory.cause);
   }
 };

@@ -26,6 +26,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import cliPackage from '../package.json' with { type: 'json' };
 import { createCli } from '../src/cli.js';
 import { encodeInstallationCertificate } from '../../../apps/local-runtime/src/adapters/installation-certificate.ts';
+import { SystemComputer } from '../src/integration/installation-changes.js';
 import { defaultHostFacts, type HostFacts } from '../src/integration/host-platform.js';
 import type { ProcessSessionKey } from '../src/integration/session-key.js';
 import {
@@ -504,35 +505,37 @@ const systemHost = (
     arch: 'x64',
     glibc: true,
     paths,
-    run: async (command, args) => {
-      const line = [command, ...args].join(' ');
-      if (line === 'systemctl is-active stendar.service') {
-        return { code: serviceState === 'active' ? 0 : 3, stdout: `${serviceState}\n` };
-      }
-      if (line === 'getent passwd stendar') {
-        return { code: 0, stdout: 'stendar:x:990:990::/var/lib/stendar:/usr/sbin/nologin\n' };
-      }
-      if (line === 'getent group stendar-clients') {
-        return { code: 0, stdout: `stendar-clients:x:990:${Object.keys(accounts).join(',')}\n` };
-      }
-      const account = accounts[args.at(-1) ?? ''];
-      if (account !== undefined && line.startsWith('getent passwd ')) {
-        return { code: 0, stdout: `${args[1]}:x:${String(account.uid)}:990::/home/a:/bin/sh\n` };
-      }
-      if (account !== undefined && line.startsWith('id -G ')) {
-        return { code: 0, stdout: `${account.gids}\n` };
-      }
-      if (account !== undefined && line.startsWith('id -Gn ')) {
-        return { code: 0, stdout: `${account.groups}\n` };
-      }
-      if (line === 'systemd-creds has-tpm2') {
-        return unlock.tpm2 === true
-          ? { code: 0, stdout: 'yes\n' }
-          : { code: 27, stdout: 'partial\n' };
-      }
-      return { code: 127, stdout: '' };
-    },
-    chown: () => undefined,
+    computer: new SystemComputer({
+      run: async (command, args) => {
+        const line = [command, ...args].join(' ');
+        if (line === 'systemctl is-active stendar.service') {
+          return { code: serviceState === 'active' ? 0 : 3, stdout: `${serviceState}\n` };
+        }
+        if (line === 'getent passwd stendar') {
+          return { code: 0, stdout: 'stendar:x:990:990::/var/lib/stendar:/usr/sbin/nologin\n' };
+        }
+        if (line === 'getent group stendar-clients') {
+          return { code: 0, stdout: `stendar-clients:x:990:${Object.keys(accounts).join(',')}\n` };
+        }
+        const account = accounts[args.at(-1) ?? ''];
+        if (account !== undefined && line.startsWith('getent passwd ')) {
+          return { code: 0, stdout: `${args[1]}:x:${String(account.uid)}:990::/home/a:/bin/sh\n` };
+        }
+        if (account !== undefined && line.startsWith('id -G ')) {
+          return { code: 0, stdout: `${account.gids}\n` };
+        }
+        if (account !== undefined && line.startsWith('id -Gn ')) {
+          return { code: 0, stdout: `${account.groups}\n` };
+        }
+        if (line === 'systemd-creds has-tpm2') {
+          return unlock.tpm2 === true
+            ? { code: 0, stdout: 'yes\n' }
+            : { code: 27, stdout: 'partial\n' };
+        }
+        return { code: 127, stdout: '' };
+      },
+      chown: () => undefined,
+    }),
     lockHelper,
     settleMilliseconds: 10,
   };

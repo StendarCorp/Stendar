@@ -18,9 +18,6 @@ function lintSource(source: string, name = 'module.ts') {
   return { ...result, hits: result.output.split(rule).length - 1 };
 }
 
-const host =
-  'declare const host: { run: (program: string, words: readonly string[]) => Promise<void>; chown: (file: string) => void };';
-
 const changes = [
   ['a file rename', "import { renameSync } from 'node:fs';\nrenameSync('a', 'b');"],
   ['a renamed removal', "import { rmSync as clear } from 'fs';\nclear('a');"],
@@ -40,18 +37,12 @@ const changes = [
     'an opened daemon log',
     "import { openDaemonLog } from '@stendar/client-protocol/installation';\nopenDaemonLog('a');",
   ],
-  ['an enabled service', `${host}\nawait host.run('systemctl', ['enable', 'stendar']);`],
-  ['a started service', `${host}\nawait host.run('systemctl', ['start', 'stendar']);`],
-  ['a new account', `${host}\nawait host.run('useradd', ['stendar']);`],
   [
-    'a system command whose words the rule cannot read',
-    `${host}\nexport const ask = (words: readonly string[]) => host.run('systemctl', words);`,
+    'a started program',
+    "import { spawn } from 'node:child_process';\nspawn('systemctl', ['start']);",
   ],
-  [
-    'a program that the rule cannot read',
-    `${host}\nexport const ask = (program: string) => host.run(program, ['--version']);`,
-  ],
-  ['a changed owner', `${host}\nhost.chown('a');`],
+  ['a renamed command', "import { execFileSync as ask } from 'child_process';\nask('rm', ['a']);"],
+  ['a dynamic import of the process module', "export const run = import('node:child_process');"],
   [
     'a signal to a child',
     "import type { ChildProcess } from 'node:child_process';\nexport const end = (child: ChildProcess) => child.kill('SIGTERM');",
@@ -70,21 +61,18 @@ describe('integration: commands change the installation only through the module 
     expect(result.output).toContain(recorder);
   });
 
-  it('accepts reads, type imports and questions to the system', () => {
+  it('accepts reads and type imports', () => {
     const result = lintSource(
       [
         "import { existsSync, lstatSync, readFileSync } from 'node:fs';",
         "import { readdir } from 'node:fs/promises';",
         "import type { StateFileSystem } from '@stendar/control/resources/state-file';",
         "import type { rmSync as Remove } from 'node:fs';",
-        host,
+        "import type { ChildProcess } from 'node:child_process';",
         "export const facts = [existsSync('a'), lstatSync('a'), readFileSync('a')];",
         "export const names = () => readdir('a');",
         'export type Files = StateFileSystem | typeof Remove;',
-        "export const state = () => host.run('systemctl', ['is-active', 'stendar']);",
-        "export const version = () => host.run('systemctl', ['--version']);",
-        "export const account = () => host.run('getent', ['passwd', 'stendar']);",
-        "export const sealing = () => host.run('systemd-creds', ['has-tpm2']);",
+        'export type Child = ChildProcess;',
         '',
       ].join('\n'),
     );
@@ -115,7 +103,7 @@ describe('integration: the installation-change-policy owners list', () => {
   });
 
   it.each(owners.map(({ path }) => [path] as const))(
-    '%s exists and still changes files',
+    '%s exists and still needs its place',
     (path) => {
       const absolute = join(repositoryRoot, path);
       expect(existsSync(absolute), `${path} is listed but does not exist`).toBe(true);

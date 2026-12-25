@@ -662,7 +662,7 @@
               },
               {
                 "path": "interfaces/cli/src/integration/agent-account.ts",
-                "reason": "adds an agent's own account to the client group, which no daemon lock covers"
+                "reason": "runs the credential writer as an agent's own account, which no daemon lock covers"
               },
               {
                 "path": "interfaces/cli/src/integration/child-env.ts",
@@ -674,11 +674,15 @@
               },
               {
                 "path": "interfaces/cli/src/integration/host-platform.ts",
-                "reason": "ends a system command that it ran itself and that took too long"
+                "reason": "runs the programs that describe this computer, and ends one that takes too long"
               },
               {
                 "path": "interfaces/cli/src/integration/mcp-client-config.ts",
-                "reason": "writes the configuration of AI clients and runs their own programs, which no daemon lock covers"
+                "reason": "writes the configuration of AI clients, which no daemon lock covers"
+              },
+              {
+                "path": "interfaces/cli/src/integration/mcp-client-host.ts",
+                "reason": "runs the programs of AI clients, which no daemon lock covers"
               },
               {
                 "path": "interfaces/cli/src/integration/process-lock.ts",
@@ -690,7 +694,7 @@
               },
               {
                 "path": "interfaces/cli/src/integration/secret-input.ts",
-                "reason": "opens the controlling terminal for the passphrase prompt and writes to it"
+                "reason": "opens the controlling terminal for the passphrase prompt and writes to it, and on macOS lists this process's own open pipes"
               },
               {
                 "path": "interfaces/cli/src/integration/support-bundle.ts",
@@ -698,7 +702,7 @@
               },
               {
                 "path": "interfaces/cli/src/integration/unlock-key.ts",
-                "reason": "seals the unlock key in the encrypted credential directory before setup asks for the daemon lock"
+                "reason": "keeps the sealed unlock key in the encrypted credential directory, writes it before setup asks for the daemon lock, and removes a key that no custody uses when setup ends"
               }
             ]
           }

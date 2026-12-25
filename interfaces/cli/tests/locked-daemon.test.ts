@@ -28,6 +28,7 @@ import {
   stopProcess,
 } from '@stendar/control/resources/process-signal';
 import cliPackage from '../package.json' with { type: 'json' };
+import { SystemComputer } from '../src/integration/installation-changes.js';
 import {
   attemptComposedDaemonStartLock,
   composedDaemonStartLockPath,
@@ -54,14 +55,15 @@ import { standInDaemon } from './stand-in-daemon.js';
 import { compileDiagnostics } from './type-probe.js';
 
 const unlockFailures = compileDiagnostics(
-  `import type { NothingRuns } from '@stendar/client-protocol/no-daemon';
+  `import type { ChangesMade, NothingRuns } from '@stendar/client-protocol/no-daemon';
 import type { UnlockFailed } from './daemon-launch.js';
 import { reportedUnlockFailure } from './unlock-failure.js';
 type AfterFailedRelock = Extract<UnlockFailed['relock'], { readonly kind: 'failed' }>['after'];
 declare const nothingRuns: NothingRuns;
+declare const made: ChangesMade;
 const because = { kind: 'unavailable', detail: 'no answer' } as const;
 const rendered = (after: AfterFailedRelock) =>
-  reportedUnlockFailure({ kind: 'unlock-failed', failed: because, relock: { kind: 'failed', failed: because, after } }, 'linux');`,
+  reportedUnlockFailure({ kind: 'unlock-failed', made, failed: because, relock: { kind: 'failed', failed: because, after } }, 'linux');`,
   {
     returnedAbsent: `export const result: AfterFailedRelock = { ...nothingRuns, runState: 'failed_to_start', nothingRuns: true };`,
     returnedAbsentUnproven: `export const result: AfterFailedRelock = { runState: 'failed_to_start', nothingRuns: true };`,
@@ -556,8 +558,10 @@ describe('stendar daemon start --locked', () => {
       arch: 'x64',
       glibc: true,
       paths: { ...systemPaths, lockMarkerPath: path.join(installed.root, 'runtime-locked') },
-      run: async () => ({ code: 127, stdout: '' }),
-      chown: () => undefined,
+      computer: new SystemComputer({
+        run: async () => ({ code: 127, stdout: '' }),
+        chown: () => undefined,
+      }),
       lockHelper,
       settleMilliseconds: 10,
     };
@@ -636,7 +640,7 @@ describe('stendar daemon unlock on a user profile', () => {
       expect(failed.code).toBe(2);
       expect(failed.result).toMatchObject({ kind: 'unlock-failed', reason, relocked: true });
       expect(failed.err).toContain(said);
-      expect(failed.err).toContain('locked again');
+      expect(failed.err).toContain('It runs locked.');
       expect(failed.err).toContain('stendar daemon unlock');
       expect(failed.err).not.toContain('stendar doctor');
       expect(failed.err).not.toContain(typed);
@@ -683,7 +687,7 @@ describe('stendar daemon unlock on a user profile', () => {
       });
       expect(failed.err).toContain(said);
       expect(failed.err).toContain(
-        'did not start locked again: Another user owns the daemon socket',
+        'did not see it run locked again: Another user owns the daemon socket',
       );
       expect(failed.err).toContain('Nothing runs now.');
       expect(failed.err).toContain('stendar daemon start --locked');
@@ -865,7 +869,7 @@ describe('stendar daemon unlock on a user profile', () => {
           nothingRuns: false,
         });
         expect(failed.err).toContain('unlock passphrase rejected');
-        expect(failed.err).toContain(`did not start locked again: ${launchFailedDetail}`);
+        expect(failed.err).toContain(`did not see it run locked again: ${launchFailedDetail}`);
         expect(failed.err).toContain('could not confirm that no daemon process runs');
         expect(failed.err).toContain('stendar doctor');
         expect(failed.err).not.toContain('Nothing runs now.');
@@ -969,7 +973,7 @@ describe('stendar daemon unlock on a user profile', () => {
 
     expect(unlocked.code).toBe(3);
     expect(unlocked.err).toContain('Stendar started nothing.');
-    expect(unlocked.err).toContain('then run `stendar daemon start` again');
+    expect(unlocked.err).toContain('then run `stendar daemon start`.');
     expect(unlocked.err).toMatch(/Stendar sent the stop signal to daemon process \d+\./u);
     rmSync(installed.socketPath);
     expect(await runStateOf(installed)).toMatchObject({ runState: 'exited_unexpectedly' });
