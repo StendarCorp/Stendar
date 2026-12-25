@@ -855,39 +855,42 @@ describe('every place that offers a decision', () => {
     {
       what: 'its plan',
       damage: (financial: FinancialHarness) => financial.execute(damaged.plan),
+      loops: 'the Telegram loop and the phone loop',
       message: unreadablePlan,
       whenAnswered: ['whether an action has expired cannot be read, so it stays as it is'],
     },
     {
       what: 'its terms',
       damage: (financial: FinancialHarness) => financial.execute(damaged.terms),
+      loops: 'the phone loop alone',
       message: damagedTerms,
       whenAnswered: [],
     },
-    {
-      what: 'whether a stop holds it',
-      damage: async (financial: FinancialHarness) => {
-        await holdWork(financial);
-        await damageStops(financial);
-      },
-      message: damagedStop,
-      whenAnswered: [],
-    },
-  ])(
-    'writes one line in the daemon log when $what cannot be read, over sixty passes of both loops that reach nobody, and no other for the same fact when every place is asked twice',
-    async ({ damage, message, whenAnswered }) => {
+  ] as const)(
+    'writes one line in the daemon log when $what cannot be read, over sixty passes of $loops that each work and deliver the proposal beside it, and no other for the same fact when every place is asked twice',
+    async ({ damage, loops, message, whenAnswered }) => {
       await withFinancialDatabase(async (financial) => {
         const logs = daemonLogs();
         const prepared = await prepare(financial, logs.layer);
         const action = await propose(financial, prepared.proposer, 'proposal-1');
         await damage(financial);
-        const { pass } = phonePushOf(prepared, async () => {
-          throw new Error('nobody is reached');
-        });
+        const beside = await propose(financial, prepared.proposer, 'proposal-2');
+        const { sent, pass } = phonePushOf(prepared);
 
         for (let turn = 0; turn < 60; turn += 1) {
-          await prepared.run(Effect.exit(deliveriesOf(prepared).deliveryWork()));
-          await prepared.run(Effect.exit(pass));
+          if (loops === 'the Telegram loop and the phone loop') {
+            const work = await prepared.run(deliveriesOf(prepared).deliveryWork());
+            expect(
+              Object.fromEntries(
+                work.map((item) => [
+                  item.subject.actionId,
+                  item.kind === 'send' ? item.offer.kind : item.kind,
+                ]),
+              ),
+            ).toEqual({ [action.record.id]: 'none', [beside.record.id]: 'approve_and_reject' });
+          }
+          await prepared.run(pass);
+          expect(sent).toHaveLength(1);
         }
         expect(logs.entries).toMatchObject([unreadableLine(action, message)]);
         for (const { answer } of [...offers, ...offers]) {
@@ -900,6 +903,30 @@ describe('every place that offers a decision', () => {
       });
     },
   );
+
+  it('writes one line in the daemon log when whether a stop holds an action cannot be read, over sixty passes of the Telegram loop and the phone loop that each work and offer nothing, and no other for the same fact when every place is asked twice', async () => {
+    await withFinancialDatabase(async (financial) => {
+      const logs = daemonLogs();
+      const prepared = await prepare(financial, logs.layer);
+      const action = await propose(financial, prepared.proposer, 'proposal-1');
+      await holdWork(financial);
+      await damageStops(financial);
+      const { sent, pass } = phonePushOf(prepared);
+
+      for (let turn = 0; turn < 60; turn += 1) {
+        expect(await prepared.run(deliveriesOf(prepared).deliveryWork())).toMatchObject([
+          { kind: 'send', subject: { actionId: action.record.id }, offer: { kind: 'none' } },
+        ]);
+        await prepared.run(pass);
+        expect(sent).toEqual([]);
+      }
+      for (const { answer } of [...offers, ...offers]) {
+        await answer(prepared, action).catch(() => undefined);
+      }
+
+      expect(logs.entries).toMatchObject([unreadableLine(action, damagedStop)]);
+    });
+  });
 
   it('says nothing about a pass that ends because the daemon stops', async () => {
     await withFinancialDatabase(async (financial) => {

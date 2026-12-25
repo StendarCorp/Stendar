@@ -1292,6 +1292,7 @@ const approvals = MessagingDecisionSettingsSchema.parse({
   cap: { kind: 'bounded', amount: '1000' },
 });
 const notifyOnly = MessagingDecisionSettingsSchema.parse({ kind: 'notify' });
+const rejectOnly = MessagingDecisionSettingsSchema.parse({ kind: 'reject' });
 const decisionCallback = /^v1:[A-Za-z0-9_-]{22}$/u;
 
 const ReplyMarkupBodySchema = z.object({
@@ -1406,8 +1407,9 @@ describe('messaging decision buttons in the delivery loop', () => {
         const telegram = recordingTelegram();
         const deliver = () =>
           run(deliverOnce(harness, telegram.transport, makeMessagingChatPacing()));
-        await deliver();
         await harness.setSettings(approvals);
+        await deliver();
+        await harness.setSettings(rejectOnly);
         await deliver();
         await end(harness, action);
         for (let pass = 0; pass < 4; pass += 1) await deliver();
@@ -1418,6 +1420,13 @@ describe('messaging decision buttons in the delivery loop', () => {
           'editMessageText',
           'editMessageText',
         ]);
+        expect(
+          telegram.of('sendMessage').map((request) =>
+            keyboardOf(request)
+              ?.flat()
+              .map(({ text }) => text),
+          ),
+        ).toEqual([['Approve', 'Reject'], ['Reject']]);
         expect(telegram.of('editMessageText').map(({ body }) => body)).toEqual([
           {
             chat_id: 4_200_001,
@@ -1811,7 +1820,7 @@ describe('messaging deliveries after a token replace', () => {
       const sender = recordingTelegram();
       await run(deliverOnce(harness, sender.transport));
       const oldApprove = keyboardOf(sender.of('sendMessage')[0])?.[0]?.[0]?.callback_data ?? '';
-      await harness.setSettings(MessagingDecisionSettingsSchema.parse({ kind: 'reject' }));
+      await harness.setSettings(rejectOnly);
       await harness.propose('proposal-2');
       const revoked = revokedTelegram();
       for (let pass = 0; pass < 2; pass += 1) {

@@ -5,9 +5,24 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { readActionRow, transitionAction, type ActionRow } from '@stendar/control/actions/assembly';
 import type { PlanDraft } from '@stendar/control/actions';
-import { APPROVAL_SETTINGS_PERSISTENCE_DEFINITIONS } from '@stendar/control/authority/approval-settings/assembly';
+import {
+  APPROVAL_SETTINGS_PERSISTENCE_DEFINITIONS,
+  setApprovalSetting,
+} from '@stendar/control/authority/approval-settings/assembly';
 import { commitEnrollmentGlobalRoute } from '@stendar/control/authority/assembly';
-import { recordStopEvent } from '@stendar/control/authority/emergency/assembly';
+import {
+  ControlChangeProposalV2Schema,
+  controlChangeDisclosureDigest,
+  controlChangeRequestId,
+  controlChangeRevisionDigest,
+} from '@stendar/control/authority/control-changes';
+import { configureSelfStop, recordStopEvent } from '@stendar/control/authority/emergency/assembly';
+import { BUILT_IN_POLICY_REVISION } from '@stendar/control/authority/policy';
+import { applyAcceptedPolicyChange } from '@stendar/control/authority/policy/assembly';
+import {
+  commitActualUsage,
+  reserveCapacity,
+} from '@stendar/control/authority/reservations/assembly';
 import {
   MESSAGING_DECISION_SETTINGS_CHANGE_OPERATION,
   MESSAGING_DECISION_SETTINGS_REDUCE_OPERATION,
@@ -58,6 +73,7 @@ import {
 import {
   canonicalJsonBytes,
   canonicalJsonStringify,
+  DecimalSchema,
   EffectFactsSchema,
 } from '@stendar/control/contracts';
 import {
@@ -123,6 +139,9 @@ import {
 } from './support/coordination-financial-harness.js';
 import {
   agent as stoppingAgent,
+  globalScope,
+  grantHumanStop,
+  human,
   resume,
   selfScope,
   stop,
@@ -2911,4 +2930,239 @@ describe('messaging decision settings challenge accounting', () => {
       });
     },
   );
+});
+
+const budget = {
+  kind: 'rolling_budget',
+  name: 'venue-budget',
+  match: {
+    effectTypes: { kind: 'any' },
+    accounts: { kind: 'list', values: ['venue-account-1'] },
+    instruments: { kind: 'any' },
+    sides: { kind: 'any' },
+    executionPostures: { kind: 'any' },
+  },
+  windowMilliseconds: day,
+  maximumNotional: '1000',
+  onExceed: 'approval_required',
+};
+
+const acceptBudget = ({ financial }: Harness) =>
+  financial.write((context) => {
+    const proposal = ControlChangeProposalV2Schema.parse({
+      kind: 'change_policy',
+      expectedRevision: 1,
+      document: {
+        ...BUILT_IN_POLICY_REVISION.document,
+        rules: [...BUILT_IN_POLICY_REVISION.document.rules, budget],
+      },
+    });
+    if (proposal.kind !== 'change_policy') throw new Error('expected a policy change proposal');
+    applyAcceptedPolicyChange(context, {
+      appendAudit: () => undefined,
+      access: financial.access,
+      humanId: enrolledHuman,
+      recordedAt: iso(financialStart),
+      request: {
+        id: controlChangeRequestId(`ccr_${'c'.repeat(32)}`),
+        requester: { kind: 'agent', id: 'agent-1' },
+        requesterDisplayName: null,
+        workspaceId: 'default',
+        category: 'policy',
+        proposal,
+        revisionDigest: controlChangeRevisionDigest(proposal),
+        disclosureDigest: controlChangeDisclosureDigest(proposal),
+        expiresAt: iso(financialStart + day),
+        state: 'accepted',
+        pendingReason: null,
+        decisionEpoch: 1,
+        recordVersion: 2,
+        callerRequestId: 'caller-policy',
+        assignment: null,
+      },
+    });
+  });
+
+const storeSettingsAndReservations = async (harness: Harness): Promise<void> => {
+  const { financial, propose } = harness;
+  const { access } = financial;
+  const recordedAt = iso(financialStart);
+  const used = await propose('used');
+  const reserved = await propose('reserved');
+  await financial.write((context) => {
+    setApprovalSetting(context, {
+      access,
+      humanId: enrolledHuman,
+      settingKey: 'global',
+      value: { kind: 'milliseconds', milliseconds: 600_000 },
+      expectedVersion: 0,
+      recordedAt,
+      appendAudit: () => undefined,
+    });
+    configureSelfStop(context, {
+      access,
+      humanId: enrolledHuman,
+      principalKind: 'agent',
+      principalId: 'agent-1',
+      enabled: true,
+      expectedVersion: 0,
+      recordedAt,
+      appendAudit: () => undefined,
+    });
+    for (const { record } of [used, reserved]) {
+      const held = reserveCapacity(context, {
+        access,
+        actionId: record.id,
+        requests: [
+          {
+            capacity: { kind: 'policy_rule', ref: budget.name },
+            notional: DecimalSchema.parse('5'),
+            count: 1,
+          },
+        ],
+        now: financialStart,
+        recordedAt,
+      });
+      if (held.kind !== 'reserved') throw new Error(`expected a reservation ${held.kind}`);
+      if (record.id !== used.record.id) continue;
+      commitActualUsage(context, {
+        access,
+        actionId: record.id,
+        actual: { notional: DecimalSchema.parse('5'), count: 1 },
+        recordedAt,
+      });
+    }
+  });
+};
+
+const liftedStop = async ({ financial }: Harness): Promise<void> => {
+  await grantHumanStop(financial, globalScope);
+  await stop(financial, stopInput(human, globalScope, 'lifted-stop'));
+  await resume(financial, globalScope, 'lift');
+};
+
+describe('one damaged stored value', () => {
+  const sharedByEveryTap = [
+    'stendar_audit_chain_state',
+    'stendar_authority_messaging_channels',
+    'stendar_authority_messaging_poll_positions',
+    'stendar_lifecycle_trusted_time_checkpoints',
+  ];
+  const sharedByEveryChange = [
+    'stendar_audit_chain_state',
+    'stendar_authority_messaging_channels',
+    'stendar_authority_messaging_poll_positions',
+    'stendar_identity_humans',
+    'stendar_identity_passphrase_authenticators',
+    'stendar_lifecycle_trusted_time_checkpoints',
+  ];
+
+  const prepared = async (harness: Harness) => {
+    await enableApprovals(harness);
+    await liftedStop(harness);
+    await acceptBudget(harness);
+    await storeSettingsAndReservations(harness);
+    const damaged = await harness.propose('damaged');
+    const healthy = await harness.propose('healthy');
+    const waiting = await harness.propose('waiting');
+    const messages = await deliverOnce(harness);
+    const tapOn = (action: ActionRow): MessagingTap => ({
+      kind: 'decision',
+      callbackQueryId: TelegramCallbackQueryIdSchema.parse(`query-${action.record.id}`),
+      platformUserId: enrolledUser,
+      chatId: enrolledChat,
+      messageId: sentFor(messages, action).messageId,
+      reference: MessagingDecisionReferenceSchema.parse(
+        referenceOf(sentFor(messages, action), 'approve'),
+      ),
+    });
+    return { damaged, healthy, waiting, tapOn };
+  };
+
+  const placesIn = async ({ financial }: Harness, { record }: ActionRow) => {
+    const tables = await financial.query(
+      "SELECT name FROM sqlite_schema WHERE type = 'table' AND name LIKE 'stendar_%' ORDER BY name",
+    );
+    const places = await Promise.all(
+      tables.map(async ({ name }) => {
+        const table = String(name);
+        const columns = (
+          await financial.query('SELECT name FROM pragma_table_info(?)', [table])
+        ).map((column) => String(column['name']));
+        const key = columns.includes('action_id') ? 'action_id' : 'id';
+        const ofAction = columns.includes(key)
+          ? (
+              await financial.query(`SELECT 1 FROM ${table} WHERE ${key} IN (?, ?)`, [
+                record.id,
+                record.planId,
+              ])
+            ).length > 0
+          : false;
+        const isEmpty = (await financial.query(`SELECT 1 FROM ${table} LIMIT 1`)).length === 0;
+        return isEmpty ? [] : columns.map((column) => ({ table, column, key, ofAction }));
+      }),
+    );
+    return places.flat();
+  };
+
+  it('stops no other tap, no lower limit and no emergency stop, apart from the records that every one of them needs', async () => {
+    const places = await withHarness(async (harness) =>
+      placesIn(harness, (await prepared(harness)).damaged),
+    );
+    const failed = { taps: new Set<string>(), limit: new Set<string>(), stop: new Set<string>() };
+    const wrong: string[] = [];
+
+    for (const { table, column, key, ofAction } of places) {
+      await withHarness(async (harness) => {
+        const { damaged, healthy, waiting, tapOn } = await prepared(harness);
+        const { financial } = harness;
+        await financial.execute('PRAGMA ignore_check_constraints = ON');
+        await financial.execute('PRAGMA foreign_keys = OFF');
+        for (const { name } of await financial.query(
+          "SELECT name FROM sqlite_schema WHERE type = 'trigger'",
+        )) {
+          await financial.execute(`DROP TRIGGER ${String(name)}`);
+        }
+        const isStored = await financial
+          .execute(
+            `UPDATE ${table} SET ${column} = 'gar\u0001bage' WHERE ${ofAction ? `${key} IN (?, ?)` : '1'}`,
+            ofAction ? [damaged.record.id, damaged.record.planId] : [],
+          )
+          .then(
+            () => true,
+            () => false,
+          );
+        if (!isStored) return;
+        const attempt = async <A>(what: keyof typeof failed, step: () => Promise<A>) =>
+          step().catch(() => {
+            failed[what].add(table);
+            return null;
+          });
+
+        const taps = await attempt('taps', () => tapsOf(harness, [tapOn(damaged), tapOn(healthy)]));
+        if (ofAction && taps !== null && taps[1]?.kind !== 'decided') {
+          wrong.push(`${table}.${column}: the tap beside it was not decided`);
+        }
+        const changed = await attempt('limit', () =>
+          changeSettings(harness, approveUpTo('500'), {
+            operation: MESSAGING_DECISION_SETTINGS_REDUCE_OPERATION,
+          }),
+        );
+        if (changed?.kind !== 'changed') failed.limit.add(table);
+        const stopped = await attempt('stop', () =>
+          stop(financial, stopInput(human, globalScope, 'next-stop')),
+        );
+        if (stopped?.kind !== 'stopped') return;
+        const [after] = await tapsOf(harness, [tapOn(waiting)]).catch(() => []);
+        if (after?.kind === 'decided')
+          wrong.push(`${table}.${column}: a stopped action was decided`);
+      });
+    }
+
+    expect(places.length).toBeGreaterThan(250);
+    expect(wrong).toEqual([]);
+    expect([...failed.taps].toSorted()).toEqual(sharedByEveryTap);
+    expect([...failed.limit].toSorted()).toEqual(sharedByEveryChange);
+    expect([...failed.stop]).toEqual(['stendar_audit_chain_state']);
+  }, 300_000);
 });
