@@ -950,8 +950,10 @@ export const makePairedPhonePrograms = (
         if (opened.kind === 'unreadable') return { kind: 'unavailable' };
         if (opened.kind !== 'awaiting') return { kind: 'not-found' };
         const read = materialOf(context, actionId, opened.proposal.assignment.material);
-        if (read.kind === 'unreadable') return { kind: 'unavailable' };
         const approval = proposalApprovalOf(dependencies)(context, phone.humanId)(actionId);
+        if (read.kind === 'unreadable') {
+          return { kind: approval === 'emergency_stop' ? approval : 'unavailable' };
+        }
         const outcomes = offeredOutcomes(phone, opened.proposal).filter(
           (outcome) => approval === 'offered' || outcome === 'reject',
         );

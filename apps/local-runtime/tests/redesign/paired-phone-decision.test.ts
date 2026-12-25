@@ -2061,6 +2061,21 @@ describe('what a paired phone may decide on a waiting proposal', () => {
     expect(answered).toEqual({ kind: 'unavailable' });
   });
 
+  it('names the stop when it holds a proposal whose material it cannot read', async () => {
+    const answered = await withHarness(async (harness) => {
+      const action = await harness.propose('held');
+      await stopWithoutEndingWork(harness);
+      await harness.financial.execute('PRAGMA ignore_check_constraints = ON');
+      await harness.financial.execute(
+        "UPDATE stendar_authority_proposal_assignments SET material_json = '{}' WHERE action_id = ?",
+        [action.record.id],
+      );
+      return opened(harness, action);
+    });
+
+    expect(answered).toEqual({ kind: 'emergency_stop' });
+  });
+
   it('offers and begins no approval while it cannot be read whether a stop holds the action, and still begins a rejection', async () => {
     const result = await withHarness(async (harness) => {
       await harness.settings(approveUpTo('1000'));
