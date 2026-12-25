@@ -62,7 +62,11 @@ import {
   type StandingAuthorizationSubject,
 } from '../authority/standing-authorizations/index.js';
 import { addDecimal, compareDecimal, type EffectFacts } from '../contracts/index.js';
-import { StorageTransactionError, type TransactionContext } from '../resources/index.js';
+import {
+  StorageTransactionError,
+  attemptRead,
+  type TransactionContext,
+} from '../resources/index.js';
 import {
   FINANCIAL_AUDIT_EVENTS,
   evaluateCurrentPolicy,
@@ -706,8 +710,11 @@ const startOnContext = (
     nowMilliseconds: input.nowMilliseconds,
     recordedAt,
   };
-  const early = deadlineOrStopEnding(context, start);
-  if (early !== null) return endAction(context, start, early);
+  const early = attemptRead(context, 'stop', stored.record.id, () =>
+    deadlineOrStopEnding(context, start),
+  );
+  if (early.kind === 'unreadable') return { kind: 'held' };
+  if (early.fact !== null) return endAction(context, start, early.fact);
   const eligibility = readClaimEligibility(context, {
     access,
     actionId: stored.record.id,

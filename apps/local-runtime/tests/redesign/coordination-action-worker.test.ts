@@ -64,6 +64,14 @@ import {
   withFinancialDatabase,
   type FinancialHarness,
 } from '../../../../control/tests/support/coordination-financial-harness.js';
+import {
+  globalScope,
+  grantHumanStop,
+  human,
+  resume,
+  stop,
+  stopInput,
+} from '../../../../control/tests/support/emergency-stop-fixtures.js';
 
 const iso = (milliseconds: number): string => new Date(milliseconds).toISOString();
 const day = 86_400_000;
@@ -955,6 +963,55 @@ describe('kernel action worker', () => {
       });
       expect(next).toEqual({ advanced: 1, cancellationsRun: 0 });
       expect(await actionState(harness, faultedId)).toBe('succeeded');
+    });
+  });
+
+  it('an action whose number cannot be read after a lifted stop stays scheduled over sixty passes with one line in the log, and the pass still runs the next action to succeeded', async () => {
+    await withFinancialDatabase(async (harness) => {
+      const fence = await prepareWorld(harness);
+      await grantHumanStop(harness, globalScope);
+      await stop(harness, stopInput(human, globalScope, 'lifted-stop'));
+      await resume(harness, globalScope, 'lift');
+      const grant = await createGrant(harness);
+      const held = await scheduleExchange(harness, {
+        grant,
+        caller: 'caller-held',
+        createdAt: financialStart - 2_000,
+      });
+      const healthy = await scheduleExchange(harness, {
+        grant,
+        caller: 'caller-healthy',
+        createdAt: financialStart - 1_000,
+      });
+      await harness.execute('PRAGMA ignore_check_constraints = ON');
+      await harness.execute('DROP TRIGGER stendar_authority_emergency_action_numbers_kept_update');
+      await harness.execute(
+        "UPDATE stendar_authority_emergency_action_numbers SET accepted_after = 'damaged' WHERE action_id = ?",
+        [held.action.record.id],
+      );
+      const venue = recordingPort();
+      const worker = actionWorker(harness, venue.port);
+
+      const passes = await capturingWarnings(
+        Effect.forEach(Array.from({ length: 60 }), () =>
+          worker.runActionWorkerPass(workerInput(fence)),
+        ),
+      );
+
+      expect(passes.value.map(({ advanced }) => advanced)).toEqual([
+        1,
+        ...Array.from({ length: 59 }, () => 0),
+      ]);
+      expect(passes.warnings).toMatchObject([
+        {
+          actionId: held.action.record.id,
+          message:
+            'whether an emergency stop holds an action cannot be read, so nothing offers to approve it and it does not start',
+        },
+      ]);
+      expect(await actionState(harness, held.action.record.id)).toBe('scheduled');
+      expect(await actionState(harness, healthy.action.record.id)).toBe('succeeded');
+      expect(venue.submits.map((call) => call.actionId)).toEqual([healthy.action.record.id]);
     });
   });
 
