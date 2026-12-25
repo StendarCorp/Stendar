@@ -1681,9 +1681,6 @@
   "sax@1.6.1": {
     "license": "BlueOak-1.0.0"
   },
-  "semver@7.8.5": {
-    "license": "ISC"
-  },
   "semver@7.8.6": {
     "license": "ISC"
   },
