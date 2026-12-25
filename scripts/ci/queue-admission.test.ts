@@ -461,7 +461,9 @@ describe('merge queue facts from the GitHub REST API', () => {
   const claRunsPath = `/repos/owner/repo/commits/${reviewed}/check-runs?check_name=license%2Fcla&filter=latest`;
   const rulesPath = '/repos/owner/repo/rules/branches/main';
   const passingRun = {
+    id: 1,
     name: 'Pull request checks',
+    status: 'completed',
     conclusion: 'success',
     app: { id: actionsApp },
   };
@@ -480,7 +482,7 @@ describe('merge queue facts from the GitHub REST API', () => {
     [page(statusPath)]: ok({
       state: 'success',
       total_count: 1,
-      statuses: [{ context: 'license/cla', state: 'success' }],
+      statuses: [{ id: 1, context: 'license/cla', state: 'success' }],
     }),
     [page(runsPath)]: ok({ total_count: 1, check_runs: [passingRun] }),
     [page(claRunsPath)]: ok({ total_count: 0, check_runs: [] }),
@@ -506,7 +508,7 @@ describe('merge queue facts from the GitHub REST API', () => {
         ...responses,
         [page(runsPath)]: ok({
           total_count: 2,
-          check_runs: [{ ...passingRun, conclusion: 'skipped' }, passingRun],
+          check_runs: [{ ...passingRun, id: 2, conclusion: 'skipped' }, passingRun],
         }),
       }),
       repository,
@@ -514,6 +516,16 @@ describe('merge queue facts from the GitHub REST API', () => {
     );
 
     expect(admit(request, facts)).toEqual({ kind: 'admitted', pullRequestId: 'PR_kwDOexample42' });
+  });
+
+  it('waits for a required check that is still running, whatever conclusion GitHub lists beside it', async () => {
+    const running = { ...passingRun, status: 'in_progress' };
+    const facts = await readQueueFacts(
+      reader({ ...responses, [page(runsPath)]: ok({ total_count: 1, check_runs: [running] }) }),
+      repository,
+      request,
+    );
+    expect(admit(request, facts)).toMatchObject({ reasons: [{ kind: 'waiting' }] });
   });
 
   it('treats an account GitHub does not know as a collaborator as having no access', async () => {
@@ -643,11 +655,13 @@ describe('merge queue facts from the GitHub REST API', () => {
 
   it('reads every page of check runs, branch rules and statuses before deciding', async () => {
     const failedRun = {
+      id: 101,
       name: 'Pull request checks',
+      status: 'completed',
       conclusion: 'failure',
       app: { id: actionsApp },
     };
-    const fullPage = Array.from({ length: 100 }, () => passingRun);
+    const fullPage = Array.from({ length: 100 }, (_, index) => ({ ...passingRun, id: index + 1 }));
     const otherRules = Array.from({ length: 100 }, () => ({ type: 'deletion', parameters: null }));
     const facts = await readQueueFacts(
       reader({
@@ -695,6 +709,11 @@ describe('merge queue facts from the GitHub REST API', () => {
         [page(runsPath, 2)]: ok({ total_count: 102, check_runs: [passingRun, passingRun] }),
       },
       'GitHub counted 101 and then 102 Pull request checks check runs while admission read them; admission needs one complete list',
+    ],
+    [
+      'a check run listed twice in place of another',
+      { [page(runsPath)]: ok({ total_count: 2, check_runs: [passingRun, passingRun] }) },
+      'GitHub listed one of the 2 Pull request checks check runs twice; admission needs each once',
     ],
     [
       'check runs without a count',

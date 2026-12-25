@@ -13,8 +13,13 @@ type Origin =
   | { reviewedRun?: never; refreshOf: string };
 
 export type ReviewDecision =
-  | (Recorded & Origin & { verdict: 'primary-ready' | 'both-ready' })
-  | (Recorded & { verdict: 'hold' | 'emergency'; reviewedRun?: never; refreshOf?: never });
+  | (Recorded & Origin & { verdict: 'primary-ready' | 'both-ready'; groupTree?: string })
+  | (Recorded & {
+      verdict: 'hold' | 'emergency';
+      reviewedRun?: never;
+      refreshOf?: never;
+      groupTree?: never;
+    });
 
 export class DecisionRefusal extends Error {
   readonly kind: 'hold' | 'second-review';
@@ -43,7 +48,7 @@ export function fullSha(value: unknown): value is string {
 }
 
 const requiredFields = ['pullRequest', 'base', 'head', 'prRun', 'round', 'verdict'];
-const optionalFields = ['reviewedRun', 'goAhead', 'refreshOf'];
+const optionalFields = ['reviewedRun', 'goAhead', 'refreshOf', 'groupTree'];
 
 function decisionFields(value: unknown): value is Record<string, unknown> {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
@@ -83,31 +88,35 @@ export function parseDecision(value: unknown): ReviewDecision {
     round > 3 !== Object.hasOwn(value, 'goAhead')
   )
     throw new Error('Invalid review decision');
-  const { reviewedRun, goAhead, refreshOf } = value;
+  const { reviewedRun, goAhead, refreshOf, groupTree } = value;
   const carried = Object.hasOwn(value, 'reviewedRun');
   const refreshed = Object.hasOwn(value, 'refreshOf');
+  const grouped = Object.hasOwn(value, 'groupTree');
   if (
     (carried && !positiveId(reviewedRun)) ||
     (refreshed && (!fullSha(refreshOf) || refreshOf === head)) ||
     (carried && refreshed) ||
-    ((carried || refreshed) && (verdict === 'hold' || verdict === 'emergency')) ||
+    (grouped && !fullSha(groupTree)) ||
+    ((carried || refreshed || grouped) && (verdict === 'hold' || verdict === 'emergency')) ||
     (Object.hasOwn(value, 'goAhead') && !publicGoAhead(goAhead))
   )
     throw new Error('Invalid review decision');
   const note = typeof goAhead === 'string' ? { goAhead } : {};
   if (verdict === 'hold' || verdict === 'emergency')
     return { pullRequest, base, head, prRun, round, verdict, ...note };
+  const group = fullSha(groupTree) ? { groupTree } : {};
   if (positiveId(reviewedRun))
-    return { pullRequest, base, head, prRun, round, verdict, reviewedRun, ...note };
+    return { pullRequest, base, head, prRun, round, verdict, reviewedRun, ...note, ...group };
   if (fullSha(refreshOf))
-    return { pullRequest, base, head, prRun, round, verdict, ...note, refreshOf };
-  return { pullRequest, base, head, prRun, round, verdict, ...note };
+    return { pullRequest, base, head, prRun, round, verdict, ...note, refreshOf, ...group };
+  return { pullRequest, base, head, prRun, round, verdict, ...note, ...group };
 }
 
-export function describeRound({ round, goAhead, refreshOf }: ReviewDecision): string {
+export function describeRound({ round, goAhead, refreshOf, groupTree }: ReviewDecision): string {
   const notes = [
     ...(goAhead ? [goAhead] : []),
     ...(refreshOf ? [`refresh-only review of ${refreshOf} merged with main, not counted`] : []),
+    ...(groupTree ? [`also reviewed on top of group tree ${groupTree}`] : []),
   ];
   return `round ${round}` + (notes.length ? ` (${notes.join('; ')})` : '');
 }
