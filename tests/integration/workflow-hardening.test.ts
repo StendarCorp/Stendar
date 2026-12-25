@@ -585,8 +585,10 @@ describe('workflow security and required CI contracts', () => {
     expect(secretScan).toContain('node scripts/security/check-gitleaks-coverage.ts');
     expect(secretScan).toContain('node scripts/security/check-scanner-fixtures.ts');
     expect(secretScan).not.toMatch(/^    (?:needs|if):/m);
-    expect(job(ci, 'scope')).toContain('fetch-depth: 0');
-    expect(job(ci, 'scope')).toContain('node scripts/ci/select-scope.ts');
+    const scope = parsedWorkflow('ci.yml').jobs.scope;
+    expect(scope?.permissions).toEqual({});
+    expect(scope?.steps?.some((step) => step.uses || step.run?.includes('install'))).toBe(false);
+    expect(scope?.outputs).toEqual({ affected: 'false', packages: '', runtime: 'true' });
     expect(job(ci, 'static-analysis')).toContain(
       'CI_AFFECTED: ${{ needs.scope.outputs.affected }}',
     );
