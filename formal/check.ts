@@ -4,8 +4,9 @@ import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
+import { createInterface } from 'node:readline';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { MODELS } from './drift.ts';
+import { MODELS, touchedModels } from './drift.ts';
 
 const TLA2TOOLS = {
   version: '1.7.4',
@@ -15,7 +16,6 @@ const TLA2TOOLS = {
 
 const formalDirectory = dirname(fileURLToPath(import.meta.url));
 const configDirectory = join(formalDirectory, 'configs');
-export const MONEY_SPECIFICATION = 'MoneyActions.tla';
 
 export const specificationFor = (configuration: string): string => {
   const owner = MODELS.find(({ configurations }) =>
@@ -78,26 +78,45 @@ const expectation = (name: string): Expectation => {
   return property === undefined ? { kind: 'pass' } : { kind: 'violation', property };
 };
 
-export const runTlc = (
-  jar: string,
-  specification: string,
-  options: readonly string[],
-): Promise<TlcRun> =>
+const spawnTlc = (args: readonly string[], take: (line: string) => boolean): Promise<TlcRun> =>
   new Promise((resolve, reject) => {
-    const child = spawn('java', ['-cp', jar, 'tlc2.TLC', ...options, specification], {
+    const child = spawn('java', args, {
       cwd: formalDirectory,
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     let output = '';
-    child.stdout.on('data', (chunk: Buffer) => {
-      output += chunk.toString();
+    const lines = createInterface({ input: child.stdout, crlfDelay: Infinity });
+    const read = new Promise<void>((done) => {
+      lines.on('close', () => done());
+    });
+    lines.on('line', (line) => {
+      if (!take(line)) output += line + '\n';
     });
     child.stderr.on('data', (chunk: Buffer) => {
       output += chunk.toString();
     });
     child.on('error', reject);
-    child.on('close', (status) => resolve({ status, output }));
+    child.on('close', (status) => {
+      void read.then(() => resolve({ status, output }));
+    });
   });
+
+export const runTlc = async (
+  jar: string,
+  specification: string,
+  options: readonly string[],
+  take: (line: string) => boolean = () => false,
+): Promise<TlcRun> => {
+  const modules = await mkdtemp(join(tmpdir(), 'stendar-tlc-modules-'));
+  try {
+    return await spawnTlc(
+      [`-Djava.io.tmpdir=${modules}`, '-cp', jar, 'tlc2.TLC', ...options, specification],
+      take,
+    );
+  } finally {
+    await rm(modules, { recursive: true, force: true });
+  }
+};
 
 const checkConfiguration = (jar: string, name: string, metadir: string): Promise<TlcRun> =>
   runTlc(jar, specificationFor(name), [
@@ -123,23 +142,17 @@ const verdict = (expected: Expectation, { status, output }: TlcRun): string | nu
     : `expected ${expected.property} to be violated, got: ${violation?.[0] ?? 'no verdict'}`;
 };
 
-export const relevantSpecifications = (changed: readonly string[]): ReadonlySet<string> => {
-  const everyModel = changed.some((path) => path.startsWith('formal/'));
-  return new Set(
-    MODELS.filter(
-      ({ paths }) =>
-        everyModel || changed.some((path) => paths.some((modelled) => modelled === path)),
-    ).map(({ model }) => basename(model)),
-  );
-};
+export const relevantSpecifications = (changed: readonly string[]): ReadonlySet<string> =>
+  new Set(touchedModels(changed).map(({ model }) => basename(model)));
 
-const changedBetween = (base: string, head: string): readonly string[] =>
+export const replayedSpecifications: ReadonlySet<string> = new Set(
+  MODELS.filter(({ replays }) => replays.length > 0).map(({ model }) => basename(model)),
+);
+
+export const changedBetween = (base: string, head: string): readonly string[] =>
   execFileSync('git', ['diff', '--name-only', `${base}...${head}`], { encoding: 'utf8' })
     .split('\n')
     .filter((path) => path.length > 0);
-
-export const modelRelevant = (base: string, head: string): boolean =>
-  relevantSpecifications(changedBetween(base, head)).has(MONEY_SPECIFICATION);
 
 const main = async (): Promise<void> => {
   let requested = process.argv.slice(2);

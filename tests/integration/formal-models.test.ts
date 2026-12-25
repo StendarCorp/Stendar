@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { cachedJar, relevantSpecifications, specificationFor } from '../../formal/check.ts';
-import { driftProblem, MODELS } from '../../formal/drift.ts';
+import { decodeModelRegistry, driftProblem, MODELS } from '../../formal/drift.ts';
 import { isolatedChildEnvironment } from '../isolated-home.ts';
 
 const root = resolve(import.meta.dirname, '..', '..');
@@ -37,6 +37,7 @@ describe('the formal models and the code each one describes', () => {
         paths: [],
         configurations: [name],
         violations: { [name]: property },
+        replays: [],
       };
       writeFileSync(resolve(dir, 'models.json'), JSON.stringify([model]));
       return spawnSync(process.execPath, ['check.ts', name], {
@@ -115,5 +116,110 @@ describe('the formal models and the code each one describes', () => {
         commitMessages: ['fix: a change\n\nModel-Unchanged: renames a local variable'],
       }),
     ]).toEqual([null, null]);
+  });
+});
+
+describe('the registry of formal models', () => {
+  const table = {
+    configuration: 'gate',
+    cases: 'formal/conformance/gate.jsonl',
+    keep: 'every',
+    test: 'signals/gate.test.ts',
+    counterexamples: ['repro-gate-open'],
+  };
+  const walk = {
+    configuration: 'steps',
+    cases: 'formal/conformance/steps.json',
+    keep: 'covering-walks',
+    test: 'signals/gate.test.ts',
+  };
+  const gate = {
+    model: 'formal/Gate.tla',
+    paths: [],
+    configurations: ['gate', 'repro-gate-open'],
+    violations: { 'repro-gate-open': 'NeverOpen' },
+    replays: [table],
+  };
+  const decode = (...entries: readonly object[]) => decodeModelRegistry(JSON.stringify(entries));
+
+  it('accepts a model with a table, a model with a walk and a model that says it has no replay', () => {
+    const decoded = decode(
+      gate,
+      { ...gate, model: 'formal/Steps.tla', configurations: [], violations: {}, replays: [walk] },
+      { ...gate, model: 'formal/Link.tla', configurations: [], violations: {}, replays: [] },
+    );
+    expect(decoded.map(({ replays }) => replays)).toEqual([[table], [walk], []]);
+  });
+
+  it.each([
+    [{ replays: undefined }, 'List the replays of formal/Gate.tla, or []'],
+    [{ replays: [{ ...table, keep: 'some' }] }, 'Invalid cases to keep for the replay gate'],
+    [{ replays: [{ ...table, cases: walk.cases }] }, 'Invalid cases to keep for the replay gate'],
+    [{ replays: [{ ...table, cases: '../gate.jsonl' }] }, 'Invalid cases to keep'],
+    [
+      { replays: [table, { ...walk, counterexamples: ['repro-gate-open'] }] },
+      'Invalid cases to keep for the replay steps',
+    ],
+    [{ replays: [{ ...table, test: '../gate.test.ts' }] }, 'Invalid replay registration'],
+    [{ replays: [{ ...table, test: 'signals/gate.ts' }] }, 'Invalid replay registration'],
+    [{ replays: [{ ...table, configuration: 'other' }] }, 'names no passing configuration'],
+    [
+      { replays: [{ ...table, configuration: 'repro-gate-open' }] },
+      'names no passing configuration',
+    ],
+    [{ replays: [{ ...table, counterexamples: ['gate'] }] }, 'names no counterexample gate'],
+    [
+      { replays: [table, { ...table, cases: 'formal/conformance/other.jsonl' }] },
+      'formal/Gate.tla lists two replays of one configuration',
+    ],
+    [
+      {
+        replays: [
+          table,
+          { ...walk, cases: 'formal/conformance/steps.json' },
+          { ...walk, configuration: 'stairs' },
+        ],
+      },
+      'Two replays keep their cases in formal/conformance/steps.json',
+    ],
+    [
+      { retired: [{ configuration: 'old', reason: 'slow', replacedBy: 'older' }] },
+      'older replaces old but formal/Gate.tla does not register it',
+    ],
+    [
+      {
+        retired: [
+          { configuration: 'old', reason: 'slow', replacedBy: 'older' },
+          { configuration: 'older', reason: 'slow', replacedBy: 'old' },
+        ],
+      },
+      'old replaces old but formal/Gate.tla does not register it',
+    ],
+  ])('refuses a model registered with %o', (change, refusal) => {
+    expect(() => decode({ ...gate, ...change })).toThrow(refusal);
+  });
+
+  it('refuses a model that is registered twice', () => {
+    expect(() =>
+      decode(gate, { ...gate, configurations: [], violations: {}, replays: [] }),
+    ).toThrow('Duplicate formal model registration: formal/Gate.tla');
+  });
+
+  it.each([
+    [[{ configuration: 'old', reason: 'slow', replacedBy: 'gate' }]],
+    [
+      [
+        { configuration: 'older', reason: 'slow', replacedBy: 'old' },
+        { configuration: 'old', reason: 'slower', replacedBy: 'gate' },
+      ],
+    ],
+    [
+      [
+        { configuration: 'older', reason: 'slow', replacedBy: 'old' },
+        { configuration: 'old', reason: 'the rule is gone' },
+      ],
+    ],
+  ])('accepts a retirement whose replacement is registered or was retired later: %o', (retired) => {
+    expect(decode({ ...gate, retired })[0]?.retired).toEqual(retired);
   });
 });

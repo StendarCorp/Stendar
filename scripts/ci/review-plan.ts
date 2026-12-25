@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join, posix, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import ts from 'typescript';
-import { MONEY_SPECIFICATION, relevantSpecifications } from '../../formal/check.ts';
+import { relevantSpecifications, replayedSpecifications } from '../../formal/check.ts';
 import { selectChangeIntegration } from './exchange-integration.ts';
 import { isPolicyRootPath } from '../security/policy-root.ts';
 import { runFeatureVerificationCheck } from './feature-verification.ts';
@@ -16,7 +16,13 @@ import {
   type CreateImportResolver,
 } from './money-path.ts';
 import { fixProofScope } from './prove-fix.ts';
-import { reviewDiff, reviewGitText, reviewReader, type ReviewReader } from './review-git.ts';
+import {
+  mergedTree,
+  reviewDiff,
+  reviewGitText,
+  reviewReader,
+  type ReviewReader,
+} from './review-git.ts';
 import { isPlainDocumentPath, isPrivilegedOperatorGuide } from './verify-change.ts';
 
 type Side = 'base' | 'target' | 'head' | 'candidate' | 'reviewed' | 'prospective' | 'change';
@@ -86,22 +92,12 @@ function treeEntries(reader: ReviewReader, revision: string) {
   return files;
 }
 
-function candidateTree(repo: string, base: string, head: string) {
-  try {
-    return git(repo, 'merge-tree', '--write-tree', '--no-messages', base, head).trim();
-  } catch (error) {
-    if (error !== null && typeof error === 'object' && 'status' in error && error.status === 1)
-      return undefined;
-    throw error;
-  }
-}
-
 function targetContextTrees(repo: string, interval: Pair, context: TargetContext) {
   const { reviewed, prospective } = context;
   if (reviewed.base !== interval.base || prospective.base !== interval.head)
     throw new Error('The reviewed and prospective trees must use the interval endpoints');
-  const before = candidateTree(repo, reviewed.base, reviewed.head);
-  const after = candidateTree(repo, prospective.base, prospective.head);
+  const before = mergedTree(repo, reviewed.base, reviewed.head);
+  const after = mergedTree(repo, prospective.base, prospective.head);
   if (!before || !after) throw new Error('Both comparisons need clean merged trees');
   if (
     !reviewDiff(repo, { base: before, head: after }, '--raw').equals(
@@ -450,7 +446,7 @@ function classify(
     for (const model of relevantSpecifications([path])) {
       models.add(model);
       add('formal-invariant', path, 'change', 4, `model:${model}`);
-      if (model === MONEY_SPECIFICATION) checks.add('model-conformance');
+      if (replayedSpecifications.has(model)) checks.add('model-conformance');
     }
     if (path.startsWith('scripts/')) checks.add('script-tests');
   }
@@ -461,7 +457,7 @@ function classify(
   ];
   if (base !== mergeBase) {
     views.push(['target', base, treeEntries(reader, base)]);
-    const candidate = candidateTree(repo, base, head);
+    const candidate = mergedTree(repo, base, head);
     if (candidate !== undefined)
       views.push(['candidate', candidate, treeEntries(reader, candidate)]);
   }

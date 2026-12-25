@@ -43,7 +43,21 @@
       "repro-plan-twice": "PlanOrderedOnce",
       "repro-resend-after-restart": "AtMostOneSubmit",
       "repro-weak-close": "LedgerCoversVenue"
-    }
+    },
+    "replays": [
+      {
+        "configuration": "replay",
+        "cases": "formal/conformance/traces.json",
+        "keep": "covering-walks",
+        "test": "apps/local-runtime/tests/redesign/coordination-reconciliation.test.ts"
+      },
+      {
+        "configuration": "interrupted",
+        "cases": "formal/conformance/interrupted.json",
+        "keep": "interrupted-walk",
+        "test": "apps/local-runtime/tests/redesign/coordination-reconciliation.test.ts"
+      }
+    ]
   },
   {
     "model": "formal/Pairing.tla",
@@ -66,6 +80,7 @@
       "repro-pairing-relay": "AttackerPairedOnlyByGuess",
       "repro-pairing-tag-code-only": "CodeOnlyGuessed",
       "repro-pairing-tag-role": "PhoneStoresOnlyTheDaemon"
-    }
+    },
+    "replays": []
   }
 ]

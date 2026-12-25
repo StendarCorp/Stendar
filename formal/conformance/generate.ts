@@ -1,14 +1,21 @@
 #!/usr/bin/env node
 import { spawnSync } from 'node:child_process';
-import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { copyFile, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { basename, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { cachedJar, MONEY_SPECIFICATION, modelRelevant, runTlc } from '../check.ts';
+import { cachedJar, changedBetween, relevantSpecifications, runTlc } from '../check.ts';
+import {
+  isTable,
+  MODELS,
+  replayConfiguration,
+  type Replay,
+  type TableReplay,
+  type WalkKeep,
+} from '../drift.ts';
+import { chooseCases, dutiesOf, textOf, unmetDuties, type Case } from './boundaries.ts';
 
-const directory = dirname(fileURLToPath(import.meta.url));
-const output = join(directory, 'traces.json');
-const interruptedOutput = join(directory, 'interrupted.json');
+const repository = fileURLToPath(new URL('../../', import.meta.url));
 const SEED = '20261123';
 const WALKS = '6000';
 const INTERRUPTED_WALKS = '100000';
@@ -282,12 +289,13 @@ export const interruptedPrefix = (states: readonly TraceState[]): TraceState[] |
 
 const simulate = async (
   jar: string,
+  specification: string,
   metadir: string,
   traces: string,
   config: string,
   walks: string,
 ): Promise<void> => {
-  const { status, output } = await runTlc(jar, MONEY_SPECIFICATION, [
+  const { status, output } = await runTlc(jar, specification, [
     '-workers',
     '1',
     '-deadlock',
@@ -307,13 +315,14 @@ const simulate = async (
 
 const eachSimulatedTrace = async (
   jar: string,
+  specification: string,
   config: string,
   walks: string,
   visit: (states: TraceState[]) => void,
 ): Promise<void> => {
   const scratch = await mkdtemp(join(tmpdir(), 'stendar-traces-'));
   try {
-    await simulate(jar, join(scratch, 'meta'), join(scratch, 'tr'), config, walks);
+    await simulate(jar, specification, join(scratch, 'meta'), join(scratch, 'tr'), config, walks);
     const files = (await readdir(scratch)).filter((name) => name.startsWith('tr_')).sort();
     for (const name of files) visit(parseTrace(await readFile(join(scratch, name), 'utf8')));
   } finally {
@@ -321,10 +330,14 @@ const eachSimulatedTrace = async (
   }
 };
 
-export const generate = async (jar: string): Promise<Walk[]> => {
+const coveringWalks = async (
+  jar: string,
+  specification: string,
+  config: string,
+): Promise<Walk[]> => {
   const seen = new Set<string>();
   const walks: Walk[] = [];
-  await eachSimulatedTrace(jar, join(directory, 'replay.cfg'), WALKS, (states) => {
+  await eachSimulatedTrace(jar, specification, config, WALKS, (states) => {
     if (!replayable(states)) return;
     const walk = simplify(states);
     const key = JSON.stringify(walk);
@@ -335,9 +348,13 @@ export const generate = async (jar: string): Promise<Walk[]> => {
   return chooseCovering(walks);
 };
 
-export const generateInterrupted = async (jar: string): Promise<InterruptedEntry[]> => {
+const interruptedWalk = async (
+  jar: string,
+  specification: string,
+  config: string,
+): Promise<InterruptedEntry[]> => {
   const best: { shortest?: { readonly walk: InterruptedEntry[]; readonly key: string } } = {};
-  await eachSimulatedTrace(jar, join(directory, 'interrupted.cfg'), INTERRUPTED_WALKS, (states) => {
+  await eachSimulatedTrace(jar, specification, config, INTERRUPTED_WALKS, (states) => {
     const prefix = interruptedPrefix(states);
     if (prefix === null) return;
     const walk = prefix.slice(1).map((state) => ({
@@ -364,50 +381,290 @@ export const generateInterrupted = async (jar: string): Promise<InterruptedEntry
   return shortest.walk;
 };
 
-const main = async (): Promise<void> => {
-  const changed = process.argv.indexOf('--if-changed');
-  if (changed !== -1) {
-    const [base, head] = process.argv.slice(changed + 1);
-    if (base === undefined || head === undefined) {
-      throw new Error(
-        'usage: node formal/conformance/generate.ts --check --if-changed <base> <head>',
-      );
-    }
-    if (!modelRelevant(base, head)) {
-      console.log('the change touches neither the model nor modelled code; nothing to check');
-      return;
-    }
+const walkValue: Record<
+  WalkKeep,
+  (jar: string, specification: string, config: string) => Promise<object>
+> = {
+  'covering-walks': async (...source) => ({ seed: SEED, walks: await coveringWalks(...source) }),
+  'interrupted-walk': async (...source) => ({ seed: SEED, walk: await interruptedWalk(...source) }),
+};
+
+const CASE = '"CASE ';
+
+interface Source {
+  readonly specification: string;
+  readonly violations: Readonly<Record<string, string>>;
+}
+
+const configPath = (name: string) => join(repository, `formal/configs/${name}.cfg`);
+
+const flat = (value: TlaValue | undefined, side: string): Case['given'] => {
+  if (typeof value !== 'object' || isList(value)) throw new Error(`a case has no ${side} record`);
+  const entries = Object.entries(value).map(([name, part]) => {
+    const text = typeof part === 'object' ? '' : String(part);
+    if (!/^[\w./-]+$/u.test(text)) throw new Error(`the fact ${name} of a case is not one word`);
+    return [name, text] as const;
+  });
+  return Object.fromEntries(entries.toSorted(([left], [right]) => (left < right ? -1 : 1)));
+};
+
+const parseCase = (line: string): Case => {
+  const printed: unknown = JSON.parse(line);
+  const value = parseTlcValue(String(printed).slice(CASE.length - 1));
+  return {
+    given: flat(field(value, 'given'), 'given'),
+    expect: flat(field(value, 'expect'), 'expect'),
+  };
+};
+
+const completed = 'Model checking completed. No error has been found.';
+
+const tableCases = async (
+  jar: string,
+  specification: string,
+  configuration: string,
+): Promise<readonly Case[]> => {
+  const scratch = await mkdtemp(join(tmpdir(), 'stendar-cases-'));
+  try {
+    const setting = await readFile(configPath(configuration), 'utf8');
+    const config = join(scratch, `${configuration}.cfg`);
+    await writeFile(config, `INVARIANT EmitCase\n${setting}`);
+    const printed = new Set<string>();
+    const { output } = await runTlc(
+      jar,
+      specification,
+      ['-workers', 'auto', '-deadlock', '-metadir', join(scratch, 'meta'), '-config', config],
+      (line) => {
+        if (!line.startsWith(CASE)) return false;
+        printed.add(line);
+        return true;
+      },
+    );
+    if (!output.includes(completed))
+      throw new Error(`TLC did not end ${configuration} as registered:\n${output}`);
+    if (printed.size === 0) throw new Error(`${configuration} reaches no state with a case`);
+    return [...printed].map(parseCase);
+  } finally {
+    await rm(scratch, { recursive: true, force: true });
   }
-  const jar = await cachedJar();
-  const generated = [
-    { path: output, value: { seed: SEED, walks: await generate(jar) } },
-    { path: interruptedOutput, value: { seed: SEED, walk: await generateInterrupted(jar) } },
+};
+
+const END = '"END"';
+
+const counterexampleCase = async (
+  jar: string,
+  specification: string,
+  name: string,
+  violated: string,
+): Promise<Case> => {
+  const scratch = await mkdtemp(join(tmpdir(), 'stendar-cases-'));
+  try {
+    const module = basename(specification, '.tla');
+    await copyFile(join(repository, 'formal', specification), join(scratch, specification));
+    await writeFile(
+      join(scratch, 'CounterexampleEnd.tla'),
+      [
+        '---- MODULE CounterexampleEnd ----',
+        `EXTENDS ${module}, TLC`,
+        `PrintEnd == ${violated} \\/ (PrintT("END") /\\ EmitCase)`,
+        '====\n',
+      ].join('\n'),
+    );
+    const config = join(scratch, `${name}.cfg`);
+    await writeFile(config, `INVARIANT PrintEnd\n${await readFile(configPath(name), 'utf8')}`);
+    let ended = false;
+    let last: string | undefined;
+    const { output } = await runTlc(
+      jar,
+      join(scratch, 'CounterexampleEnd.tla'),
+      ['-workers', '1', '-deadlock', '-metadir', join(scratch, 'meta'), '-config', config],
+      (line) => {
+        if (line === END) ended = true;
+        else if (ended && line.startsWith(CASE)) last ??= line;
+        else return false;
+        return true;
+      },
+    );
+    if (!output.includes(`Invariant ${violated} is violated`))
+      throw new Error(`TLC did not end ${name} as registered:\n${output}`);
+    if (last === undefined) throw new Error(`the counterexample of ${name} ends without a case`);
+    return parseCase(last);
+  } finally {
+    await rm(scratch, { recursive: true, force: true });
+  }
+};
+
+const shown = ({ given, expect }: Case): string => JSON.stringify({ given, expect });
+
+const answersOf = (cases: readonly Case[], source: string): ReadonlyMap<string, Case> => {
+  const answers = new Map<string, Case>();
+  const facts = Object.keys(cases[0]?.given ?? {}).join();
+  for (const row of cases) {
+    if (Object.keys(row.given).join() !== facts)
+      throw new Error(`${source} holds cases with different facts: ${shown(row)}`);
+    const known = answers.get(textOf(row.given));
+    if (known !== undefined && textOf(known.expect) !== textOf(row.expect))
+      throw new Error(`${source} gives two answers to ${JSON.stringify(row.given)}`);
+    answers.set(textOf(row.given), row);
+  }
+  return answers;
+};
+
+const tableOf = async (jar: string, { specification, violations }: Source, replay: TableReplay) => {
+  const { configuration, counterexamples } = replay;
+  const setting = await readFile(join(repository, replayConfiguration(replay)), 'utf8');
+  const hidden = /\b(?:VIEW|SYMMETRY)\b/u.exec(setting);
+  if (hidden !== null)
+    throw new Error(
+      `${configuration} folds states together with ${hidden[0]}, so its cases would depend on the order TLC finds them in`,
+    );
+  const table = answersOf(await tableCases(jar, specification, configuration), configuration);
+  const required: Case[] = [];
+  for (const name of counterexamples) {
+    const broken = await counterexampleCase(jar, specification, name, violations[name] ?? '');
+    const sound = table.get(textOf(broken.given));
+    if (sound === undefined)
+      throw new Error(`the counterexample of ${name} is no case of ${configuration}`);
+    if (textOf(sound.expect) === textOf(broken.expect))
+      throw new Error(`the counterexample of ${name} ends with the right answer: ${shown(sound)}`);
+    required.push(sound);
+  }
+  const rows = [...table.entries()].toSorted(([left], [right]) => (left < right ? -1 : 1));
+  return { table, required, rows: rows.map(([, row]) => row) };
+};
+
+const readCases = (text: string): readonly Case[] =>
+  text.split('\n').flatMap((line) => {
+    if (line === '') return [];
+    const row = JSON.parse(line) as TlaValue;
+    return [
+      { given: flat(field(row, 'given'), 'given'), expect: flat(field(row, 'expect'), 'expect') },
+    ];
+  });
+
+const SHOWN_PROBLEMS = 5;
+
+const fileOf = (rows: Iterable<Case>): string =>
+  `${[...new Set([...rows].map(shown))].toSorted().join('\n')}\n`;
+
+const committedTable = async (
+  jar: string,
+  source: Source,
+  replay: TableReplay,
+  check: boolean,
+): Promise<readonly string[]> => {
+  const path = join(repository, replay.cases);
+  const { table, required, rows } = await tableOf(jar, source, replay);
+  const text = await readFile(path, 'utf8').catch(() => '');
+  const lines = readCases(text);
+  const right = lines.flatMap(({ given }) => table.get(textOf(given)) ?? []);
+  const duties = replay.keep === 'every' ? null : dutiesOf(rows);
+  if (duties !== null && duties.undecided.length > 0)
+    console.log(`${replay.configuration}: ${duties.undecided.join(', ')} never decides an answer`);
+  if (!check) {
+    const chosen = duties === null ? rows : chooseCases(duties, rows, [...required, ...right]);
+    await writeFile(path, fileOf(chosen));
+    console.log(`wrote ${replay.cases}: ${chosen.length} of ${rows.length} cases`);
+    return [];
+  }
+  const committed = answersOf(lines, replay.cases);
+  const wrong = [...committed].filter(([given, row]) => {
+    const answer = table.get(given);
+    return answer === undefined || shown(answer) !== shown(row);
+  });
+  const missing = (duties === null ? rows : required).filter(
+    ({ given }) => !committed.has(textOf(given)),
+  );
+  const unmet = duties === null ? [] : unmetDuties(duties, right);
+  const problems = [
+    ...wrong.map(([, row]) => `the model does not give ${shown(row)}`),
+    ...missing.map((row) => `missing ${shown(row)}`),
+    ...unmet.map((duty) => `no case for ${duty}`),
+    ...(text === fileOf(committed.values())
+      ? []
+      : ['the file is not laid out the way this script writes it']),
   ];
-  if (process.argv.includes('--check')) {
-    for (const { path, value } of generated) {
-      const committed = await readFile(path, 'utf8')
-        .then((text) => {
-          const parsed: unknown = JSON.parse(text);
-          return JSON.stringify(parsed);
-        })
-        .catch(() => '');
-      if (committed !== JSON.stringify(value)) {
-        console.error(`${path} is out of date: run node formal/conformance/generate.ts`);
-        process.exitCode = 1;
-      }
-    }
-    if (process.exitCode !== 1) console.log('conformance traces are current');
+  if (problems.length === 0)
+    console.log(`${replay.cases}: ${committed.size} of ${rows.length} cases, all current`);
+  return problems;
+};
+
+const committedWalks = async (
+  replay: Exclude<Replay, TableReplay>,
+  value: object,
+  check: boolean,
+): Promise<readonly string[]> => {
+  const path = join(repository, replay.cases);
+  if (check) {
+    const committed = await readFile(path, 'utf8')
+      .then((text) => {
+        const parsed: unknown = JSON.parse(text);
+        return JSON.stringify(parsed);
+      })
+      .catch(() => '');
+    return committed === JSON.stringify(value) ? [] : ['the walks differ from the model'];
+  }
+  await writeFile(path, `${JSON.stringify(value, null, 2)}\n`);
+  const formatted = spawnSync('corepack', ['pnpm', 'exec', 'oxfmt', path], { stdio: 'inherit' });
+  if (formatted.status !== 0) return ['the repository formatter failed'];
+  console.log(`wrote ${replay.cases}`);
+  return [];
+};
+
+const requestedSpecifications = (args: readonly string[]): ReadonlySet<string> | null => {
+  const changed = args.indexOf('--if-changed');
+  if (changed === -1) {
+    const named = args.filter((arg) => arg !== '--check');
+    return named.length === 0 ? null : new Set(named);
+  }
+  const [base, head] = args.slice(changed + 1);
+  if (base === undefined || head === undefined) {
+    throw new Error(
+      'usage: node formal/conformance/generate.ts --check --if-changed <base> <head>',
+    );
+  }
+  return relevantSpecifications(changedBetween(base, head));
+};
+
+const main = async (): Promise<void> => {
+  const args = process.argv.slice(2);
+  const check = args.includes('--check');
+  const requested = requestedSpecifications(args);
+  const known = new Set(MODELS.map(({ model }) => basename(model)));
+  const unknown = [...(requested ?? [])].filter((name) => !known.has(name));
+  if (unknown.length > 0) throw new Error(`unknown model: ${unknown.join(', ')}`);
+  const selected = MODELS.flatMap(({ model, violations, replays }) =>
+    requested === null || requested.has(basename(model))
+      ? replays.map((replay) => ({ specification: basename(model), violations, replay }))
+      : [],
+  );
+  if (selected.length === 0) {
+    console.log('the change touches no model with a replay and none of its code; nothing to check');
     return;
   }
-  for (const { path, value } of generated) {
-    await writeFile(path, `${JSON.stringify(value, null, 2)}\n`);
-    const formatted = spawnSync('corepack', ['pnpm', 'exec', 'oxfmt', path], { stdio: 'inherit' });
-    if (formatted.status !== 0) {
-      console.error(`the repository formatter failed on ${path}`);
-      process.exitCode = 1;
-    }
-    console.log(`wrote ${path}`);
+  const jar = await cachedJar();
+  for (const { specification, violations, replay } of selected) {
+    const problems = isTable(replay)
+      ? await committedTable(jar, { specification, violations }, replay, check)
+      : await committedWalks(
+          replay,
+          await walkValue[replay.keep](
+            jar,
+            specification,
+            join(repository, replayConfiguration(replay)),
+          ),
+          check,
+        );
+    if (problems.length === 0) continue;
+    process.exitCode = 1;
+    console.error(
+      `${replay.cases} is out of date: run node formal/conformance/generate.ts ${specification}`,
+    );
+    for (const problem of problems.slice(0, SHOWN_PROBLEMS)) console.error(`  ${problem}`);
+    if (problems.length > SHOWN_PROBLEMS)
+      console.error(`  and ${problems.length - SHOWN_PROBLEMS} more`);
   }
+  if (check && process.exitCode !== 1) console.log('conformance cases are current');
 };
 
 if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) {

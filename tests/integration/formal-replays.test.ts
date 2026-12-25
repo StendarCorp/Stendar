@@ -1,0 +1,238 @@
+import { spawnSync } from 'node:child_process';
+import {
+  copyFileSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { describe, expect, it, onTestFinished } from 'vitest';
+import { cachedJar } from '../../formal/check.ts';
+import { isolatedChildEnvironment } from '../isolated-home.ts';
+
+const root = resolve(import.meta.dirname, '..', '..');
+const cases = 'formal/conformance/crossing.jsonl';
+
+const specification = `---- MODULE Crossing ----
+EXTENDS Sequences, TLC
+CONSTANT Careless
+VARIABLES barrier, train, light, colour, says
+vars == <<barrier, train, light, colour, says>>
+Init == /\\ barrier \\in {"up", "down"} /\\ train \\in {"none", "near"}
+        /\\ light \\in (IF train = "near" THEN {"red", "green"} ELSE {"-"})
+        /\\ colour \\in {"blue", "white", "grey"} /\\ says = "-"
+Answer == IF barrier = "down" THEN "stop"
+          ELSE IF train = "near" /\\ light = "red" /\\ ~Careless THEN "stop" ELSE "go"
+Next == says = "-" /\\ says' = Answer /\\ UNCHANGED <<barrier, train, light, colour>>
+Spec == Init /\\ [][Next]_vars
+NeverIntoATrain == (says = "go" /\\ train = "near") => light = "green"
+AlwaysSaysGo == says # "stop"
+EmitCase == says # "-" => PrintT("CASE " \\o ToString([
+  given |-> [barrier |-> barrier, train |-> train, light |-> light, colour |-> colour],
+  expect |-> [says |-> says]]))
+====
+`;
+const setting = (careless: 'TRUE' | 'FALSE') =>
+  `SPECIFICATION Spec\nCONSTANT Careless = ${careless}\nINVARIANT NeverIntoATrain\n`;
+const replay = {
+  configuration: 'crossing',
+  cases,
+  keep: 'every',
+  test: 'signals/crossing.test.ts',
+  counterexamples: ['repro-crossing-careless'],
+};
+
+const registry = (keep: string, violated: string) =>
+  JSON.stringify([
+    {
+      model: 'formal/Crossing.tla',
+      paths: ['signals/crossing.ts'],
+      configurations: ['crossing', 'repro-crossing-careless'],
+      violations: { 'repro-crossing-careless': violated },
+      replays: [{ ...replay, keep }],
+    },
+  ]);
+
+async function crossing({
+  keep = replay.keep,
+  files = {} as Readonly<Record<string, string>>,
+} = {}) {
+  const jar = await cachedJar();
+  const dir = mkdtempSync(join(tmpdir(), 'stendar-replays-'));
+  onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+  mkdirSync(join(dir, 'formal/configs'), { recursive: true });
+  mkdirSync(join(dir, 'formal/conformance'));
+  for (const driver of ['check', 'drift', 'conformance/generate', 'conformance/boundaries'])
+    copyFileSync(join(root, `formal/${driver}.ts`), join(dir, `formal/${driver}.ts`));
+  symlinkSync(join(root, 'node_modules'), join(dir, 'node_modules'));
+  const write = (path: string, text: string) => writeFileSync(join(dir, path), text);
+  const initial = {
+    'package.json': '{"type":"module"}',
+    'formal/models.json': registry(keep, 'NeverIntoATrain'),
+    'formal/Crossing.tla': specification,
+    'formal/configs/crossing.cfg': setting('FALSE'),
+    'formal/configs/repro-crossing-careless.cfg': setting('TRUE'),
+    ...files,
+  };
+  for (const [path, text] of Object.entries(initial)) write(path, text);
+  const generate = (...args: string[]) =>
+    spawnSync(process.execPath, ['formal/conformance/generate.ts', ...args], {
+      cwd: dir,
+      encoding: 'utf8',
+      env: { ...isolatedChildEnvironment(), PATH: process.env.PATH, STENDAR_TLA2TOOLS_JAR: jar },
+    });
+  const lines = () => readFileSync(join(dir, cases), 'utf8').trimEnd().split('\n');
+  return { write, generate, lines };
+}
+
+const caseOf = (given: Readonly<Record<string, string>>, says: string) =>
+  JSON.stringify({ given, expect: { says } });
+const carelessCase = /"light":"red","train":"near"/u;
+
+describe('the cases a model gives to a replay', { timeout: 120_000 }, () => {
+  it('are the whole table, one line for each input, and pass their own check', async () => {
+    const { generate, lines } = await crossing();
+    const written = generate('Crossing.tla');
+    expect(written.status, written.stderr).toBe(0);
+    const expected = ['blue', 'white', 'grey'].flatMap((colour) =>
+      ['up', 'down'].flatMap((barrier) => {
+        const open = barrier === 'up' ? 'go' : 'stop';
+        return [
+          caseOf({ barrier, colour, light: '-', train: 'none' }, open),
+          caseOf({ barrier, colour, light: 'green', train: 'near' }, open),
+          caseOf({ barrier, colour, light: 'red', train: 'near' }, 'stop'),
+        ];
+      }),
+    );
+    expect(lines().toSorted()).toEqual(expected.toSorted());
+    const checked = generate('--check');
+    expect(checked.status, checked.stderr).toBe(0);
+    expect(checked.stdout).toContain(`${cases}: 18 of 18 cases, all current`);
+    generate();
+    expect(lines()).toEqual(lines().toSorted());
+  });
+
+  it('are refused with a wrong answer, a missing case, an unknown case or two answers', async () => {
+    const { write, generate, lines } = await crossing();
+    generate('Crossing.tla');
+    const [first = '', ...rest] = lines();
+    const flipped = first.includes('"stop"')
+      ? first.replace('"stop"', '"go"')
+      : first.replace('"go"', '"stop"');
+    const refusals = [
+      [flipped, ...rest],
+      rest,
+      [first, ...rest, first.replace(/"colour":"[a-z]+"/u, '"colour":"green"')],
+      [first, ...rest, flipped],
+      [first, ...rest, first],
+      [first.replace('{', '{"skip":true,'), ...rest],
+    ].map((kept) => {
+      write(cases, `${kept.join('\n')}\n`);
+      const { status, stderr } = generate('--check');
+      return [status, stderr];
+    });
+    expect(refusals.map(([status]) => status)).toEqual([1, 1, 1, 1, 1, 1]);
+    expect(refusals[0]?.[1]).toContain(`the model does not give ${flipped}`);
+    expect(refusals[1]?.[1]).toContain(`missing ${first}`);
+    expect(refusals[2]?.[1]).toContain('the model does not give');
+    expect(refusals[3]?.[1]).toContain('gives two answers to');
+    expect(refusals[4]?.[1]).toContain('the file is not laid out the way this script writes it');
+    expect(refusals[5]?.[1]).toContain('the file is not laid out the way this script writes it');
+  });
+
+  it('keep fewer cases at the boundaries, and always the counterexample', async () => {
+    const { write, generate, lines } = await crossing({ keep: 'boundaries' });
+    const written = generate('Crossing.tla');
+    expect(written.status, written.stderr).toBe(0);
+    expect(written.stdout).toContain('crossing: colour never decides an answer');
+    const kept = lines();
+    expect(kept.length).toBeLessThan(18);
+    expect(generate('--check').status).toBe(0);
+    expect(kept.some((line) => carelessCase.test(line) && line.includes('"up"'))).toBe(true);
+    write(cases, `${kept.filter((line) => !carelessCase.test(line)).join('\n')}\n`);
+    const refused = generate('--check');
+    expect(refused.status).toBe(1);
+    expect(refused.stderr).toContain('missing {"given":{"barrier":"up"');
+    expect(refused.stderr).toContain('no case for');
+  });
+
+  it('go out of date when the rule changes, and show the changed answers when they are written again', async () => {
+    const { write, generate, lines } = await crossing();
+    generate('Crossing.tla');
+    const before = lines();
+    write(
+      'formal/Crossing.tla',
+      specification.replace('IF barrier = "down"', 'IF barrier = "down" \\/ colour = "grey"'),
+    );
+    const outdated = generate('--check');
+    expect(outdated.status).toBe(1);
+    expect(outdated.stderr).toContain('run node formal/conformance/generate.ts Crossing.tla');
+    generate('Crossing.tla');
+    const changed = before.filter((line) => !lines().includes(line));
+    expect(changed.toSorted()).toEqual([
+      caseOf({ barrier: 'up', colour: 'grey', light: '-', train: 'none' }, 'go'),
+      caseOf({ barrier: 'up', colour: 'grey', light: 'green', train: 'near' }, 'go'),
+    ]);
+    expect(generate('--check').status).toBe(0);
+  });
+});
+
+describe('a model whose cases could mislead a replay', { timeout: 120_000 }, () => {
+  it.each([
+    [
+      'gives two answers to one input',
+      { 'formal/Crossing.tla': specification.replace('light |-> light, ', '') },
+      'gives two answers to',
+    ],
+    [
+      'gives a fact that is not one word',
+      { 'formal/Crossing.tla': specification.replace('train |-> train', 'train |-> <<train>>') },
+      'the fact train of a case is not one word',
+    ],
+    [
+      'hides part of its state behind a view',
+      { 'formal/configs/crossing.cfg': `${setting('FALSE')}VIEW vars\n` },
+      'crossing folds states together with VIEW',
+    ],
+    [
+      'reaches no case',
+      {
+        'formal/Crossing.tla': specification.replace('EmitCase == says # "-"', 'EmitCase == FALSE'),
+      },
+      'crossing reaches no state with a case',
+    ],
+    [
+      'breaks its own rule in the passing setting',
+      { 'formal/configs/crossing.cfg': setting('TRUE') },
+      'TLC did not end crossing as registered',
+    ],
+    [
+      'has a counterexample that ends with the right answer',
+      {
+        'formal/models.json': registry('every', 'AlwaysSaysGo'),
+        'formal/configs/repro-crossing-careless.cfg':
+          'SPECIFICATION Spec\nCONSTANT Careless = FALSE\nINVARIANT AlwaysSaysGo\n',
+      },
+      'the counterexample of repro-crossing-careless ends with the right answer',
+    ],
+    [
+      'has a counterexample that ends in a state without a case',
+      {
+        'formal/Crossing.tla': specification.replace(
+          'EmitCase == says # "-"',
+          'EmitCase == says # "-" /\\ (Careless => light # "red")',
+        ),
+      },
+      'the counterexample of repro-crossing-careless ends without a case',
+    ],
+  ])('is refused when it %s', async (_name, files, refusal) => {
+    const { generate } = await crossing({ files });
+    const { status, stderr } = generate('Crossing.tla');
+    expect(stderr).toContain(refusal);
+    expect(status).toBe(1);
+  });
+});

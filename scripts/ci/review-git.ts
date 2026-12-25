@@ -24,6 +24,16 @@ export const reviewGitText = (cwd: string, ...args: string[]): string =>
 export const reviewGitTrailers = (cwd: string, message: string): string[] =>
   runGit(cwd, ['interpret-trailers', '--parse'], message).toString('utf8').split('\n');
 
+export function mergedTree(cwd: string, base: string, head: string): string | undefined {
+  try {
+    return reviewGitText(cwd, 'merge-tree', '--write-tree', '--no-messages', base, head).trim();
+  } catch (error) {
+    if (error !== null && typeof error === 'object' && 'status' in error && error.status === 1)
+      return undefined;
+    throw error;
+  }
+}
+
 export function reviewDiff(
   repo: string,
   { base, head }: { readonly base: string; readonly head: string },
