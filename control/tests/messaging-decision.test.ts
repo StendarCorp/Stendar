@@ -148,6 +148,7 @@ import {
   stopInput,
 } from './support/emergency-stop-fixtures.js';
 import { commitEnrolledPassphrase } from './support/enrolled-passphrase.js';
+import type { AlterableTestDatabase } from './support/sqlite-test-database.js';
 import { matching } from '../../tests/matchers.js';
 
 const sha256 = (text: string): string => createHash('sha256').update(text, 'utf8').digest('hex');
@@ -228,7 +229,7 @@ interface SentMessage {
 }
 
 interface Harness {
-  readonly financial: FinancialHarness;
+  readonly financial: FinancialHarness<AlterableTestDatabase>;
   readonly channels: MessagingChannelPrograms;
   readonly deliveries: MessagingDeliveryPrograms;
   readonly cli: ProposalDecisionPrograms;
@@ -2430,6 +2431,57 @@ describe('messaging decision references that cannot be read', () => {
       expect(await tap(harness, tapOn(second, 'approve'))).toEqual({ kind: 'reference_retired' });
       expect(await stateOf(first)).toEqual({ approve: 'retired', reject: 'retired' });
       expect(await stateOf(second)).toEqual({ approve: 'retired', reject: 'retired' });
+    });
+  });
+
+  it('retires every button of the chat, and no other, when a batch without taps is the first after a polling gap and one button cannot be read', async () => {
+    await withHarness(async (harness) => {
+      const { first, second, stateOf } = await delivered(harness);
+      const elsewhere = await harness.propose('elsewhere');
+      const messages = await deliverOnce(harness);
+      harness.financial.resource.alter((database) => {
+        database.pragma('foreign_keys = OFF');
+        database
+          .prepare(
+            'UPDATE stendar_authority_messaging_references SET channel_id = ? WHERE action_id = ?',
+          )
+          .run(`mch_${'e'.repeat(32)}`, elsewhere.record.id);
+      });
+      await damage(harness, `${damaged} WHERE action_id = ?`, first);
+      await advanceClock(harness, 120_001);
+
+      await tapsOf(harness, []);
+
+      expect(sentFor(messages, elsewhere).messageId).toBeGreaterThan(0);
+      expect(await stateOf(first)).toEqual({ approve: 'retired', reject: 'retired' });
+      expect(await stateOf(second)).toEqual({ approve: 'retired', reject: 'retired' });
+      expect(
+        await harness.financial.query(
+          'SELECT state FROM stendar_authority_messaging_references WHERE action_id = ?',
+          [elsewhere.record.id],
+        ),
+      ).toEqual([{ state: 'pending' }, { state: 'pending' }]);
+    });
+  });
+
+  it('records a newer message when a button of the older one cannot be read, and retires the buttons of the older one alone', async () => {
+    await withHarness(async (harness) => {
+      const { first, second, stateOf, tapOn } = await delivered(harness);
+      await damage(harness, `${damaged} WHERE action_id = ? AND outcome = 'reject'`, first);
+
+      await run(
+        harness.deliveries.recordSent({
+          channelId: harness.channelId,
+          subject: { actionId: first.record.id, assignmentVersion: 1 },
+          messageId: harness.nextMessageId(),
+          referenceIds: [],
+          replaces: tapOn(first, 'approve').messageId,
+          paused: false,
+        }),
+      );
+
+      expect(await stateOf(first)).toEqual({ approve: 'retired', reject: 'retired' });
+      expect(await stateOf(second)).toEqual({ approve: 'pending', reject: 'pending' });
     });
   });
 

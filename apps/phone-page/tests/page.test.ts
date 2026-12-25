@@ -1025,6 +1025,7 @@ describe('the phone page in headless Chrome', () => {
   it.for([
     ['not-found', 'Stendar refused the stop.'],
     ['unavailable', UNCONFIRMED],
+    ['stale', newStopNeededText({ scopeKey: 'global', reason: 'lifted' })],
   ] as const)(
     'reads the open proposal again after a stop that Stendar answers with %s, and offers what that says',
     { timeout: 60_000 },
@@ -1050,6 +1051,54 @@ describe('the phone page in headless Chrome', () => {
     },
   );
 
+  it('offers nothing from an answer to an earlier reading that arrives after its own stop', async (context) => {
+    requireLane(context, {
+      lane: 'ubuntu-latest',
+      condition: browserPath !== undefined,
+      reason: noBrowser,
+    });
+    const harness = await setUp();
+    await pairPage(harness);
+    harness.stendar.holdAnswer('read-decision-material');
+    await harness.page.click(`[data-action-id="${actionId}"]`);
+    await harness.page.waitForText('Reading the terms.');
+    await vi.waitFor(
+      () => {
+        expect(requestTypes(harness.stendar)).toContain('read-decision-material');
+      },
+      { timeout: 10_000 },
+    );
+
+    await harness.page.click('#ask-stop');
+    await harness.page.click('#stop');
+    await harness.page.waitForText(HELD_ACTION);
+    await harness.stendar.sendHeldAnswer();
+    harness.stendar.goOffline();
+    await harness.page.waitForText('Stendar is offline');
+
+    expect(await harness.page.text()).toContain(HELD_ACTION);
+    expect(await decisionButtonIds(harness.page)).toEqual([]);
+  }, 60_000);
+
+  it('offers nothing for the open proposal when the answer to its own stop is lost', async (context) => {
+    requireLane(context, {
+      lane: 'ubuntu-latest',
+      condition: browserPath !== undefined,
+      reason: noBrowser,
+    });
+    const harness = await setUp();
+    await pairPage(harness);
+    await openProposal(harness.page, `[data-action-id="${actionId}"]`);
+    harness.stendar.loseAnswerAndGoOffline('emergency-stop');
+
+    await harness.page.click('#ask-stop');
+    await harness.page.click('#stop');
+    await harness.page.waitForText(UNCONFIRMED);
+    await harness.page.waitForText('Stendar did not answer.');
+
+    expect(await decisionButtonIds(harness.page)).toEqual([]);
+  }, 60_000);
+
   it('keeps the offer when the person breaks off the confirmation, because Stendar refused nothing', async (context) => {
     requireLane(context, {
       lane: 'ubuntu-latest',
@@ -1066,9 +1115,11 @@ describe('the phone page in headless Chrome', () => {
     );
 
     await harness.page.click('#approve');
-    await harness.page.waitForText('This proposal was not approved.');
-
+    await harness.page.waitForText('The phone did not confirm, or you cancelled it.');
     expect(await decisionButtonIds(harness.page)).toEqual(['approve', 'reject']);
+    await harness.page.click('#reject');
+    await harness.page.waitForText('Rejected: Buy 0.01 BTC with USD');
+
     expect(
       harness.stendar.requests().filter(({ type }) => type === 'read-decision-material'),
     ).toHaveLength(1);
