@@ -63,7 +63,7 @@ sudo stendar mcp remote add grok-bot --for-user grok --allowed-host "${host:?}" 
 
 The agent account writes the credential and the token into its own home, and the credential is bound to that account. `--service` writes `/etc/systemd/system/stendar-mcp-http-grok-bot_grok.service`, which runs the server as `grok`, never as `stendar`. `add` refuses root and the `stendar` account, and an account in `sudo`, `wheel`, `adm`, `docker` or `lxd` unless you add `--accept-privileged-account`. Pass `--for-user grok` to `rotate`, `revoke` and `list` too.
 
-[Connect an AI client](/guides/mcp/#reach-stendar-from-an-agent-that-runs-elsewhere) lists every option of `stendar mcp remote`, and the `@stendar/mcp` README in the repository lists every check the server makes.
+[Connect an SI client](/guides/mcp/#reach-stendar-from-an-agent-that-runs-elsewhere) lists every option of `stendar mcp remote`, and the `@stendar/mcp` README in the repository lists every check the server makes.
 
 ## Cloudflare Tunnel with a Cloudflare Access policy
 

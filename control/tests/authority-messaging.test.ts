@@ -376,14 +376,14 @@ describe('messaging decision settings', () => {
 });
 
 const statementBody =
-  'Telegram decisions are weaker than the CLI. A tap proves only that someone with access to your Telegram account tapped. Telegram can read these messages. Anyone who holds your bot token can read them, block them, send messages as your bot, and may be able to change what a sent message says. If Telegram is signed in on the computer where Stendar runs, an AI agent on that computer can tap Approve for you, so Telegram adds no protection.';
+  'Telegram decisions are weaker than the CLI. A tap proves only that someone with access to your Telegram account tapped. Telegram can read these messages. Anyone who holds your bot token can read them, block them, send messages as your bot, and may be able to change what a sent message says. If Telegram is signed in on the computer where Stendar runs, an SI agent on that computer can tap Approve for you, so Telegram adds no protection.';
 
 const phoneStatementBody =
   'Phone decisions are weaker than the CLI. You decide in a browser on the phone, on a page the relay host serves. The relay forwards only encrypted frames and cannot read them, but a relay host that serves a hostile page can read what Stendar sends the phone and show you terms that are not the ones Stendar sent. An approval needs a signature from the one passkey this phone registered, and the page says a person unlocked it. Stendar cannot check that claim, and it cannot tell a passkey the phone holds from one a page made up: the first passkey to register is the one it trusts, so a relay host that serves a hostile page can register its own and approve up to the cap with nobody there. Register the passkey yourself as soon as you pair, and check when it was registered with stendar relay devices list. A rejection and a stop need no passkey, so anyone holding the unlocked phone, and a hostile page, can reject a proposal or stop everything.';
 
 describe('messaging weakness statement', () => {
-  it('is revision 2 for Telegram and states the cap in USD worst-case notional per action when approvals are on', () => {
-    expect(messagingWeaknessStatementRevision('telegram')).toBe(2);
+  it('is revision 3 for Telegram and states the cap in USD worst-case notional per action when approvals are on', () => {
+    expect(messagingWeaknessStatementRevision('telegram')).toBe(3);
     expect(messagingWeaknessStatement({ kind: 'telegram', settings: approveUpTo('1000') })).toBe(
       `${statementBody} Approvals from Telegram are limited to 1000 USD worst-case notional per action.`,
     );

@@ -112,7 +112,7 @@ Stendar shows a card only when all of these hold:
 
 - The agent's credential holds the `actions:approve-on-card` scope.
 - [Card approvals](#turn-card-approvals-on-or-off-for-one-agent) are on for that credential, and any end time is still in the future.
-- The app reports that it supports MCP elicitation forms or MCP Apps. [Connect an AI client](/guides/mcp/#approve-on-a-card) describes the available cards.
+- The app reports that it supports MCP elicitation forms or MCP Apps. [Connect an SI client](/guides/mcp/#approve-on-a-card) describes the available cards.
 
 Otherwise the agent's result names `stendar proposals decide <action-id>` or your messaging channel, as before. Declining or dismissing the card decides nothing, and the action keeps waiting for you. You can decide a waiting proposal in the CLI. Telegram decisions follow the mode and cap you configured.
 

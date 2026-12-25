@@ -19,21 +19,23 @@ On a user install, `stendar setup` starts the daemon. Run `stendar daemon start`
 
 Setup enrolls you as the human who decides. You prove that you are that human with your login passphrase, which is a different secret from the unlock passphrase. You use the `stendar` command at a terminal to connect accounts, set limits, decide proposals, and read the record. [CLI commands](/guides/cli/) lists the commands.
 
-### The AI client and its agent credential
+<span id="the-ai-client-and-its-agent-credential"></span>
 
-An AI client is the program you work in. The agent is the model working inside it on your behalf.
+### The SI client and its agent credential
 
-`stendar mcp setup <client>` gives the client an agent credential. The credential is a secret in an owner-only file on your computer. The daemon ties it to the agent and to the scopes the agent holds, such as planning and proposing orders. The client's configuration names the credential and never holds the secret. The agent never needs your exchange key or either passphrase. [Connect an AI client](/guides/mcp/) covers each client.
+An SI client is the program you work in. The agent is the model working inside it on your behalf.
+
+`stendar mcp setup <client>` gives the client an agent credential. The credential is a secret in an owner-only file on your computer. The daemon ties it to the agent and to the scopes the agent holds, such as planning and proposing orders. The client's configuration names the credential and never holds the secret. The agent never needs your exchange key or either passphrase. [Connect an SI client](/guides/mcp/) covers each client.
 
 ### The MCP server and its tools
 
-A local AI client starts `stendar-mcp-stdio`, Stendar's server for the Model Context Protocol (MCP). The server reads the agent credential and passes tool calls to the daemon. The [agent tools](/guides/mcp/#agent-tools) let the agent read records, plan and propose trades, and ask you for changes. The agent cannot use them to approve a proposal or withdraw funds.
+A local SI client starts `stendar-mcp-stdio`, Stendar's server for the Model Context Protocol (MCP). The server reads the agent credential and passes tool calls to the daemon. The [agent tools](/guides/mcp/#agent-tools) let the agent read records, plan and propose trades, and ask you for changes. The agent cannot use them to approve a proposal or withdraw funds.
 
 A client with [card approvals](/guides/mcp/#approve-on-a-card) enabled can answer its own card without showing it to you. Stendar counts the answer as yours.
 
 ### The Coinbase connection
 
-A connection links one Coinbase Advanced Trade portfolio to the daemon. Restrict the API key to a dedicated portfolio. Give it view permission for balances and add trade permission only if you want to trade. Leave transfer permission off. You type the key into Stendar's own prompt, never into an AI chat. The daemon stores the key in the same encrypted file as your other secrets and uses it to sign each request to Coinbase. No connection record, audit record, command output, or diagnostic contains the key.
+A connection links one Coinbase Advanced Trade portfolio to the daemon. Restrict the API key to a dedicated portfolio. Give it view permission for balances and add trade permission only if you want to trade. Leave transfer permission off. You type the key into Stendar's own prompt, never into an SI chat. The daemon stores the key in the same encrypted file as your other secrets and uses it to sign each request to Coinbase. No connection record, audit record, command output, or diagnostic contains the key.
 
 The key's permissions and the money in that portfolio are the limit that Coinbase enforces, whatever happens on your computer. [Connect Coinbase](/guides/coinbase/) walks through the key.
 

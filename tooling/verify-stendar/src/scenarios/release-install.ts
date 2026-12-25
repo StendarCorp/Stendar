@@ -405,9 +405,9 @@ const releaseLifecycle = async (
         ...[layout.state, layout.config]
           .filter((entry) => !uninstall.stderr.includes(entry))
           .map((entry) => `uninstall did not print the retained ${entry}`),
-        ...(uninstall.stderr.includes('Remove the stendar entry from each AI client')
+        ...(uninstall.stderr.includes('Remove the stendar entry from each SI client')
           ? []
-          : ['uninstall did not tell the user to remove the AI client entry']),
+          : ['uninstall did not tell the user to remove the SI client entry']),
       ]),
     );
     const repair = await runRecorded(context, outputs, {

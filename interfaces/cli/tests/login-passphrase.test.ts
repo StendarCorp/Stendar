@@ -79,7 +79,7 @@ describe('login passphrase entry', () => {
     }
   });
 
-  it('removes every AI client marker from an environment and keeps the rest', () => {
+  it('removes every SI client marker from an environment and keeps the rest', () => {
     const marked = Object.fromEntries(aiClientMarkers.map((name) => [name, '1']));
     expect(withoutAiClientMarkers({ ...marked, PATH: '/bin', HOME: '/home/test' })).toEqual({
       PATH: '/bin',

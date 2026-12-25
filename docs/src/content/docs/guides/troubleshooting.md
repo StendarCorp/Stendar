@@ -13,11 +13,13 @@ This page starts with the problems people hit most often and how to fix each one
 
 If `stendar doctor` reports `phone_page_changed`, use [the terminal](/guides/financial-controls/#decide-proposals) for approvals. Run `stendar relay check-page` and follow [the page check instructions](/guides/paired-phones/#check-the-page-the-relay-serves) before you pair or approve from a phone.
 
-### The AI client does not list the Stendar tools
+<span id="the-ai-client-does-not-list-the-stendar-tools"></span>
+
+### The SI client does not list the Stendar tools
 
 `stendar-mcp-stdio` starts without a running daemon, a trust record, or a credential, so a missing tool list points at the client's configuration.
 
-1. Run `stendar mcp setup <client>`. It adds the `stendar` entry to Claude Code, Codex, or Cursor. For Claude Desktop, or when you ran it with `--print-only`, add the entry it prints in the place that [Choose an AI client](/guides/mcp/#choose-an-ai-client) names for your client.
+1. Run `stendar mcp setup <client>`. It adds the `stendar` entry to Claude Code, Codex, or Cursor. For Claude Desktop, or when you ran it with `--print-only`, add the entry it prints in the place that [Choose an SI client](/guides/mcp/#choose-an-si-client) names for your client.
 2. Check that the client lists `stendar`: run `claude mcp list` or `codex mcp list`, or restart Cursor or reload its MCP servers.
 3. On Windows, the client starts the server inside your WSL distribution through `wsl.exe`, and the server must run as the same Linux user as the daemon. Cursor 3.x's Agents Window does not run MCP servers from WSL, so use Cursor's Editor Window.
 
@@ -43,9 +45,9 @@ When the message says instead that the system clock reads earlier than the last 
 
 ### The daemon is not running after a reboot
 
-Outside the system service profile, Stendar does not start at boot. After a reboot, `stendar daemon status` reports `not_started_since_restart`. Run `stendar daemon start` and type the unlock passphrase. Until then, AI clients get `runtime_unreachable`.
+Outside the system service profile, Stendar does not start at boot. After a reboot, `stendar daemon status` reports `not_started_since_restart`. Run `stendar daemon start` and type the unlock passphrase. Until then, SI clients get `runtime_unreachable`.
 
-To bring the daemon back without a terminal, such as from a command that runs after a reboot, run `stendar daemon start --locked`. It reads no unlock passphrase. The daemon then runs locked. It opens no secret, starts no socket and sends nothing. `stendar daemon status` and `stendar doctor` report `locked`, and AI clients get `runtime_locked` with the step `stendar daemon unlock`. Later, at a terminal, run `stendar daemon unlock` and type the unlock passphrase. It refuses a passphrase piped to it. Stendar does not set up a command that runs at boot for you.
+To bring the daemon back without a terminal, such as from a command that runs after a reboot, run `stendar daemon start --locked`. It reads no unlock passphrase. The daemon then runs locked. It opens no secret, starts no socket and sends nothing. `stendar daemon status` and `stendar doctor` report `locked`, and SI clients get `runtime_locked` with the step `stendar daemon unlock`. Later, at a terminal, run `stendar daemon unlock` and type the unlock passphrase. It refuses a passphrase piped to it. Stendar does not set up a command that runs at boot for you.
 
 Under WSL, `wsl --shutdown`, a WSL update, and a Windows restart also stop the daemon, and WSL can stop an idle distribution. [Keep WSL running](/getting-started/installation/#keep-wsl-running) shows the setting that prevents the idle stop.
 
@@ -162,7 +164,7 @@ A trust record that does not exist yet needs no action, because the run state gi
 | ------------------------ | ------------ | -------------------------------------------------------------------------------------------------- | -------------- |
 | `profile_same_user`      | No           | None                                                                                               | No             |
 | `profile_system`         | No           | None                                                                                               | No             |
-| `profile_agent_computer` | No           | If no AI agent controls this computer, run `stendar setup --profile same-user` to switch profiles. | No             |
+| `profile_agent_computer` | No           | If no SI agent controls this computer, run `stendar setup --profile same-user` to switch profiles. | No             |
 
 The `profile` part says whether Stendar runs as your own user, as the `stendar` system service that `sudo stendar install --system` installs on a headless Linux server, or on [the agent's own computer profile](/getting-started/installation/#the-agents-own-computer). On the system service profile, doctor ignores the state and config directory variables, reports no `layout` part, and reports a `service` part in place of the run state. On the agent's own computer profile, `subjectLabel` names the state directory relative to your home directory, and doctor prints the profile's four statements in short form before anything else. When the install profile record sets the state directory, the `layout` part reports `layout_recorded`.
 

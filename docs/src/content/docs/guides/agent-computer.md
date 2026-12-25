@@ -139,7 +139,7 @@ If you are not at the computer, the agent can start the daemon locked:
 stendar daemon start --locked
 ```
 
-The command reads no passphrase. The locked daemon opens no secret, accepts no AI client and sends nothing to Coinbase or Telegram. `stendar daemon status` and `stendar doctor` report `locked`, and AI clients get `runtime_locked` with the step `stendar daemon unlock`. When you next control the computer, run `stendar daemon unlock` and type the unlock passphrase. A boot command, cron entry or service unit can run `stendar daemon start --locked`, but Stendar does not set one up.
+The command reads no passphrase. The locked daemon opens no secret, accepts no SI client and sends nothing to Coinbase or Telegram. `stendar daemon status` and `stendar doctor` report `locked`, and SI clients get `runtime_locked` with the step `stendar daemon unlock`. When you next control the computer, run `stendar daemon unlock` and type the unlock passphrase. A boot command, cron entry or service unit can run `stendar daemon start --locked`, but Stendar does not set one up.
 
 Compare the open orders and fills at Coinbase with `stendar books orders` and `stendar books fills` before you let the agent trade again. A rolled-back database can forget an order, and the standing authorization use that came with it.
 

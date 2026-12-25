@@ -15,17 +15,19 @@ Stendar has no withdrawal or transfer tool. Use a dedicated Coinbase portfolio a
 
 ### Does Stendar Corp. see my keys, orders, or balances?
 
-The installed software does not automatically send your exchange key, orders, balances, or audit log to Stendar Corp. Coinbase receives order requests. Your AI client can send context to its provider. If you connect Telegram, it can read proposal messages. A hosted computer's operator can access its files.
+The installed software does not automatically send your exchange key, orders, balances, or audit log to Stendar Corp. Coinbase receives order requests. Your SI client can send context to its provider. If you connect Telegram, it can read proposal messages. A hosted computer's operator can access its files.
 
 The optional [phone relay](/guides/paired-phones/#what-the-relay-sees) sees connection metadata and forwards encrypted traffic. Its host also serves the page that displays your proposals. See the [Privacy Policy](https://stendar.com/legal/privacy-policy/) for details about the software and website.
 
 ### What does it cost?
 
-The beta and the Stendar-operated phone relay are free. You can [install Stendar](/getting-started/) without a Coinbase account. Coinbase charges trading fees. Your AI client and hosting provider may also charge you.
+The beta and the Stendar-operated phone relay are free. You can [install Stendar](/getting-started/) without a Coinbase account. Coinbase charges trading fees. Your SI client and hosting provider may also charge you.
 
-### Which exchanges and AI clients work?
+<span id="which-exchanges-and-ai-clients-work"></span>
 
-The beta supports market orders on Coinbase Advanced Trade. [Choose an AI client](/guides/mcp/#choose-an-ai-client) lists setup options for Linux and Windows. Check the [Windows setup notes](/guides/mcp/#print-the-entry-instead) for Cursor on WSL. A connected client may run tools without showing [approval cards](/guides/mcp/#approve-on-a-card).
+### Which exchanges and SI clients work?
+
+The beta supports market orders on Coinbase Advanced Trade. [Choose an SI client](/guides/mcp/#choose-an-si-client) lists setup options for Linux and Windows. Check the [Windows setup notes](/guides/mcp/#print-the-entry-instead) for Cursor on WSL. A connected client may run tools without showing [approval cards](/guides/mcp/#approve-on-a-card).
 
 ### Is macOS supported?
 
@@ -33,7 +35,7 @@ The beta supports Linux and Windows 11 with WSL 2. It has no native macOS build.
 
 ### Can I practise without real money?
 
-Stendar has no paper trading. You can connect an AI client without Coinbase or read balances with a view-only key. Planning a Coinbase order requires trade permission and acceptance of [weak recovery](/guides/live-controls/#weak-recovery). Once you accept that risk, you can [plan with live trading off](/guides/live-controls/#no-paper-mode-on-coinbase) if the other checks pass. A plan alone places no order.
+Stendar has no paper trading. You can connect an SI client without Coinbase or read balances with a view-only key. Planning a Coinbase order requires trade permission and acceptance of [weak recovery](/guides/live-controls/#weak-recovery). Once you accept that risk, you can [plan with live trading off](/guides/live-controls/#no-paper-mode-on-coinbase) if the other checks pass. A plan alone places no order.
 
 ## After you install
 

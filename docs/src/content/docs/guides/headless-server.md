@@ -86,7 +86,7 @@ The unlock setting controls whether the daemon can start on its own. Choose sepa
 - **Watched.** An app you watch, such as Claude Code or Claude Desktop on your own computer. It gets the approval card scope, and setup turns card approvals on for its credential, so your answer on the card counts as your approval. When the account had a credential for this client before, setup can keep a stricter setting or leave card approvals off, so check the setting it prints. `--watched` answers without the question.
 - **Unattended.** An agent nobody watches, such as a bot or a scheduled job on the server. It never gets the card scope, so a card answer from it decides nothing. Enter, `--unattended`, and a run with no terminal all choose this.
 
-Setup prints the client entry and changes no AI client file, because the client belongs to the agent's account. Add the entry to the agent's client as that account. Start the MCP server as the agent's account. Never start it with `sudo -u stendar`, which would give the agent every file the service holds. [Connect an AI client](/guides/mcp/#on-a-system-service) describes setup on a system service in full.
+Setup prints the client entry and changes no SI client file, because the client belongs to the agent's account. Add the entry to the agent's client as that account. Start the MCP server as the agent's account. Never start it with `sudo -u stendar`, which would give the agent every file the service holds. [Connect an SI client](/guides/mcp/#on-a-system-service) describes setup on a system service in full.
 
 For a hosted agent that connects to MCP by URL, follow [Remote agents](/guides/remote-agents/). It connects through your tunnel to an MCP server that runs as the agent's Linux account.
 

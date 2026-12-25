@@ -2125,7 +2125,7 @@ describe('stendar install and uninstall while a daemon holds the kept state', ()
 });
 
 describe('stendar uninstall', () => {
-  it('removes the release directories, current, and both links, keeps state and config, prints the retained paths, and tells the user to remove the stendar entry from each AI client', async () => {
+  it('removes the release directories, current, and both links, keeps state and config, prints the retained paths, and tells the user to remove the stendar entry from each SI client', async () => {
     const { home, state, config, paths } = await installedHome();
     runRecord(state, { kind: 'stopped' });
     const stateBefore = treeEntries(state);
@@ -2147,7 +2147,7 @@ describe('stendar uninstall', () => {
     expect(treeEntries(config)).toEqual(configBefore);
     expect(removed.stderr).toContain(state);
     expect(removed.stderr).toContain(config);
-    expect(removed.stderr).toContain('Remove the stendar entry from each AI client');
+    expect(removed.stderr).toContain('Remove the stendar entry from each SI client');
   });
 
   it.each([

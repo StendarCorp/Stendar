@@ -1060,7 +1060,7 @@ describe('stendar connections key input', () => {
   const keyTypedAhead = syntheticPem();
   const keyAfterThePrompt = syntheticPem();
 
-  it('with an AI client marker set, writes the marker notice above the key prompt, discards a key typed before the prompt appeared, and enrolls the key typed after it', async () => {
+  it('with an SI client marker set, writes the marker notice above the key prompt, discards a key typed before the prompt appeared, and enrolls the key typed after it', async () => {
     const result = await enrollWithKeyAhead({ CLAUDECODE: '1' });
 
     expect(result.exitCode).toBe(0);
@@ -1073,7 +1073,7 @@ describe('stendar connections key input', () => {
     expectNoKeyIn(result, keyAfterThePrompt);
   });
 
-  it('without an AI client marker, writes no notice and enrolls a key typed before its prompt appeared', async () => {
+  it('without an SI client marker, writes no notice and enrolls a key typed before its prompt appeared', async () => {
     const result = await enrollWithKeyAhead({});
 
     expect(result.exitCode).toBe(0);
@@ -1081,7 +1081,7 @@ describe('stendar connections key input', () => {
     expect(result.stderr).not.toContain(markerNotice);
   });
 
-  it('with an AI client marker set and stderr redirected, refuses the key before its prompt and sends no enrollment', async () => {
+  it('with an SI client marker set and stderr redirected, refuses the key before its prompt and sends no enrollment', async () => {
     const result = await enrollWithKeyAhead(
       { CLAUDECODE: '1' },
       { isTTY: false, rows: 24, columns: 80 },

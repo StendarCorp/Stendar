@@ -1294,10 +1294,10 @@ const approvalsWithoutLimit = MessagingDecisionSettingsSchema.parse({
 });
 
 const statementWithCap =
-  'Telegram decisions are weaker than the CLI. A tap proves only that someone with access to your Telegram account tapped. Telegram can read these messages. Anyone who holds your bot token can read them, block them, send messages as your bot, and may be able to change what a sent message says. If Telegram is signed in on the computer where Stendar runs, an AI agent on that computer can tap Approve for you, so Telegram adds no protection. Approvals from Telegram are limited to 1000 USD worst-case notional per action.';
+  'Telegram decisions are weaker than the CLI. A tap proves only that someone with access to your Telegram account tapped. Telegram can read these messages. Anyone who holds your bot token can read them, block them, send messages as your bot, and may be able to change what a sent message says. If Telegram is signed in on the computer where Stendar runs, an SI agent on that computer can tap Approve for you, so Telegram adds no protection. Approvals from Telegram are limited to 1000 USD worst-case notional per action.';
 
 describe('stendar messaging telegram decisions', () => {
-  it('prints revision 2 of the weakness statement before it begins a challenge, then grants approvals through the change operation with a fresh challenge bound to the exact settings and revision', async () => {
+  it('prints revision 3 of the weakness statement before it begins a challenge, then grants approvals through the change operation with a fresh challenge bound to the exact settings and revision', async () => {
     const harness = messagingWorld({ readResult: activeChannel({ kind: 'notify' }) });
     expect(await harness.run(decisionsCommand(approvals, true))).toBe(0);
     const statementAt = harness.world.events.indexOf(`stderr:${statementWithCap}`);
@@ -1313,7 +1313,7 @@ describe('stendar messaging telegram decisions', () => {
           channelId: MessagingChannelIdSchema.parse(channelId),
           channelVersion: 4,
           settings: approvals,
-          weaknessRevision: 2,
+          weaknessRevision: 3,
         }),
       },
     ]);
@@ -1323,7 +1323,7 @@ describe('stendar messaging telegram decisions', () => {
         channelId,
         expectedVersion: 4,
         settings: { kind: 'approve_and_reject', cap: { kind: 'bounded', amount: '1000' } },
-        weaknessRevision: 2,
+        weaknessRevision: 3,
         challengeId: 'challenge-1',
         signature: 'signed-challenge-1-messaging.channel.decision-settings.change',
       },
@@ -1843,7 +1843,7 @@ describe('stendar messaging bot token input', () => {
         }),
     ],
   ] as const)(
-    'with an AI client marker set, writes the marker notice above the prompt for %s, discards what was typed before the prompt, and takes the value typed after it',
+    'with an SI client marker set, writes the marker notice above the prompt for %s, discards what was typed before the prompt, and takes the value typed after it',
     async (_name, prompt, read) => {
       const terminal = promptedTerminal([botToken]);
       terminal.input.push(Buffer.from('typed-before-the-prompt\r'));
@@ -1928,7 +1928,7 @@ describe('stendar messaging bot token refusals name the bot token option', () =>
     },
   );
 
-  it('with an AI client marker set, refuses a terminal that has no raw mode with advice to pass --bot-token-fd, and writes no notice and no prompt', async () => {
+  it('with an SI client marker set, refuses a terminal that has no raw mode with advice to pass --bot-token-fd, and writes no notice and no prompt', async () => {
     const stderr = terminalWritten();
     const runtime: IntegrationRuntime = {
       ...integrationRuntime({

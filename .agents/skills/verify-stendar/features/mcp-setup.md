@@ -1,6 +1,6 @@
-# AI client setup
+# SI client setup
 
-A user connects an AI client with `stendar mcp setup <client>`. The command issues an agent credential for that client, writes it to the owner-only file that `stendar-mcp-stdio --credential <name>` reads, and adds the `stendar` entry to the client's configuration. The written entry starts a server whose first tool call reaches the daemon as the new agent.
+A user connects an SI client with `stendar mcp setup <client>`. The command issues an agent credential for that client, writes it to the owner-only file that `stendar-mcp-stdio --credential <name>` reads, and adds the `stendar` entry to the client's configuration. The written entry starts a server whose first tool call reaches the daemon as the new agent.
 
 The scenario sets up the JSON-file client. That is the one client whose MCP file setup edits itself, with a backup, instead of running the client's own command. In this map, `<client>` is that client's name in `stendar mcp setup <client>`, which the scenario also uses as the credential name. `<mcp file>` is the client's MCP file under the home folder. The `client` and `credentialName` constants and the `artifacts` table in [mcp-setup.ts](../../../../tooling/verify-stendar/src/scenarios/mcp-setup.ts) hold the exact names. The [MCP guide](../../../../docs/src/content/docs/guides/mcp.md#what-the-setup-command-changes) gives the file's path.
 
@@ -55,8 +55,8 @@ Evidence, as the scenario's `artifacts` table names it:
 
 The verifier passes the run's config and state directories to the server it starts, because the runner's daemon uses them. A user's client starts the written entry with no environment variable, and the server finds the default directories.
 
-The scenario sets up the JSON-file client because Stendar writes that client's file itself. Claude Code and Codex take the entry through their own `claude mcp add` and `codex mcp add` commands. CI has neither program, so no CI check runs a real `claude`, a real `codex mcp add`, or a real `codex mcp list`. The `quick-start` scenario puts a stand-in `claude` on PATH and checks the command that Stendar runs. The tests under `the stendar entry in Codex` in [mcp-client-config.test.ts](../../../../interfaces/cli/tests/mcp-client-config.test.ts) drive the Codex change through a fake `codex` that answers `codex mcp get --json` and `codex mcp add` the way codex 0.174.0 does. CI cannot check that each AI client accepts the entry, or the `wsl.exe` form under WSL. The beta live smoke covers those.
+The scenario sets up the JSON-file client because Stendar writes that client's file itself. Claude Code and Codex take the entry through their own `claude mcp add` and `codex mcp add` commands. CI has neither program, so no CI check runs a real `claude`, a real `codex mcp add`, or a real `codex mcp list`. The `quick-start` scenario puts a stand-in `claude` on PATH and checks the command that Stendar runs. The tests under `the stendar entry in Codex` in [mcp-client-config.test.ts](../../../../interfaces/cli/tests/mcp-client-config.test.ts) drive the Codex change through a fake `codex` that answers `codex mcp get --json` and `codex mcp add` the way codex 0.174.0 does. CI cannot check that each SI client accepts the entry, or the `wsl.exe` form under WSL. The beta live smoke covers those.
 
-The sandbox home keeps the scenario away from the AI client files of the person who runs it.
+The sandbox home keeps the scenario away from the SI client files of the person who runs it.
 
 The question whether a person watches the client, `--ssh` and the missing-route notice run only on a system service install, which needs root and systemd as PID 1. The verifier runs as a same-user install, so it checks only the default there.

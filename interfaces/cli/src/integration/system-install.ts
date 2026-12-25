@@ -770,7 +770,7 @@ export const uninstallSystem = async (runtime: IntegrationRuntime): Promise<void
           : [
               `Kept the sealed unlock key in ${retained.unlockKey}, because the kept custody opens with it.`,
             ]),
-        'Remove the stendar entry from each AI client that you configured.',
+        'Remove the stendar entry from each SI client that you configured.',
         '',
       ].join('\n'),
     );

@@ -4007,7 +4007,7 @@ describe("the agent's own computer profile", () => {
     }
   });
 
-  it('asks whether an AI agent controls this computer when a marker is set, and keeps the same-user profile on Enter', async () => {
+  it('asks whether an SI agent controls this computer when a marker is set, and keeps the same-user profile on Enter', async () => {
     const paths = await agentHome();
     try {
       const setup = await run(['setup'], {
@@ -4017,7 +4017,7 @@ describe("the agent's own computer profile", () => {
         stderrSize: bigTerminal,
       });
 
-      expect(setup.err).toContain('Does an AI agent control this computer');
+      expect(setup.err).toContain('Does an SI agent control this computer');
       expect(setup.err).not.toContain('A hostile agent');
       expect(setup.err).toContain('Choose one of global or decline.');
       expect(existsSync(paths.record)).toBe(false);
@@ -4036,7 +4036,7 @@ describe("the agent's own computer profile", () => {
         stderrSize: bigTerminal,
       });
 
-      expect(setup.err).toContain('Does an AI agent control this computer');
+      expect(setup.err).toContain('Does an SI agent control this computer');
       expect(setup.err).toContain('A hostile agent');
       expect(await recorded(paths.record)).toMatchObject({ profile: 'agent-computer' });
     } finally {
@@ -4059,7 +4059,7 @@ describe("the agent's own computer profile", () => {
           stderrSize: bigTerminal,
         });
 
-        expect(setup.err).not.toContain('Does an AI agent control this computer');
+        expect(setup.err).not.toContain('Does an SI agent control this computer');
         expect(setup.err).not.toContain('A hostile agent');
         expect(existsSync(paths.record)).toBe(false);
       } finally {
@@ -4408,7 +4408,7 @@ describe("the agent's own computer profile", () => {
         stderrSize: bigTerminal,
       });
 
-      expect(setup.err).not.toContain('Does an AI agent control this computer');
+      expect(setup.err).not.toContain('Does an SI agent control this computer');
       expect(await recorded(paths.record)).toMatchObject({ profile: 'same-user' });
     } finally {
       await rm(paths.root, { recursive: true, force: true });
@@ -4432,7 +4432,7 @@ describe("the agent's own computer profile", () => {
         stderrSize: bigTerminal,
       });
 
-      expect(setup.err).not.toContain('Does an AI agent control this computer');
+      expect(setup.err).not.toContain('Does an SI agent control this computer');
       expect(existsSync(paths.record)).toBe(false);
     } finally {
       await rm(paths.root, { recursive: true, force: true });

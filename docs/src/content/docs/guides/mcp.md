@@ -1,15 +1,17 @@
 ---
-title: Connect an AI client
-description: Connect a local AI client, see which tools the agent can call, and check whether its app can return an approval card answer.
+title: Connect an SI client
+description: Connect a local SI client, see which tools the agent can call, and check whether its app can return an approval card answer.
 sidebar:
   order: 2
 ---
 
-Your AI client uses the Model Context Protocol (MCP) to plan and propose trades. The client's Stendar credential gives it permission to call specific tools. The daemon keeps your Coinbase key, checks your trading and approval rules, submits eligible orders, and records what happened.
+Your [SI client](/guides/glossary/#si-client) uses the Model Context Protocol (MCP) to plan and propose trades. The client's Stendar credential gives it permission to call specific tools. The daemon keeps your Coinbase key, checks your trading and approval rules, submits eligible orders, and records what happened.
 
 Before you start, [install Stendar and run setup](/getting-started/) so that the daemon runs. Have your login passphrase ready. You do not need a Coinbase account to connect a client.
 
-## Choose an AI client
+<span id="choose-an-ai-client"></span>
+
+## Choose an SI client
 
 Each client in the table starts `stendar-mcp-stdio --credential <name>` with absolute paths. [Check whether your app can show approval cards](#approve-on-a-card) separately. At the terminal, you can review proposals assigned to you. If a proposal is missing, [check the approval route](/guides/troubleshooting/#approval-route).
 
@@ -117,14 +119,14 @@ On Windows, the client starts the server inside your WSL distribution through `w
 VS Code and Gemini CLI are untested.
 
 :::caution[Security]
-Client configuration files are plaintext. They name the credential, never its secret. Keep wallet private keys, your login passphrase, your unlock passphrase, and recovery codes out of every AI client configuration. See [Security model](/guides/security/).
+Client configuration files are plaintext. They name the credential, never its secret. Keep wallet private keys, your login passphrase, your unlock passphrase, and recovery codes out of every SI client configuration. See [Security model](/guides/security/).
 :::
 
 ## Agent quick start
 
 Your agent can follow these steps once your client is connected. They check the connection and preview an order without placing one.
 
-1. Once your AI client is connected, have the agent call the read-only `stendar_capabilities` tool with empty arguments. You can do this before connecting Coinbase. See the [installation quick start](/getting-started/) and [client setup instructions](#choose-an-ai-client).
+1. Once your SI client is connected, have the agent call the read-only `stendar_capabilities` tool with empty arguments. You can do this before connecting Coinbase. See the [installation quick start](/getting-started/) and [client setup instructions](#choose-an-si-client).
 
    ```json
    {
@@ -289,7 +291,7 @@ A connection that fails before the server sent the call, such as a missing socke
 
 `stendar install` installs `stendar-mcp-stdio` with the CLI and daemon from the release tarball, and links it into `~/.local/bin`. `@stendar/mcp` is not published to npm. The stdio server communicates over stdin and stdout. It holds no durable state and listens on no port. For an agent on another computer, see [how to connect through your own tunnel](#reach-stendar-from-an-agent-that-runs-elsewhere).
 
-Your AI client runs this command:
+Your SI client runs this command:
 
 ```sh
 stendar-mcp-stdio --credential <name>
@@ -312,7 +314,7 @@ On every tool call the server reads `<config directory>/agent-credentials/<name>
 
 A replaced file takes effect on the next call, so you rotate the credential by replacing the file. The server reads no secret from an environment variable, an argument, or stdin. No tool result or diagnostic contains the secret, the file contents, or the credential name.
 
-`stendar mcp setup <client>` writes this file for you. The command needs your login passphrase. It issues a credential named after the [client](#choose-an-ai-client), or after `--name`, with a 90-day lifetime. `--scope` narrows the scopes and `--expires-in` shortens the lifetime. `--scope` also accepts `messaging:read`, which lets the agent run the read-only relay and messaging status commands with `--credential <name>`, as [Let the agent read status](/guides/agent-computer/#let-the-agent-read-status) describes. Setup grants `messaging:read` without `--scope` only on [the agent's own computer profile](/getting-started/installation/#the-agents-own-computer).
+`stendar mcp setup <client>` writes this file for you. The command needs your login passphrase. It issues a credential named after the [client](#choose-an-si-client), or after `--name`, with a 90-day lifetime. `--scope` narrows the scopes and `--expires-in` shortens the lifetime. `--scope` also accepts `messaging:read`, which lets the agent run the read-only relay and messaging status commands with `--credential <name>`, as [Let the agent read status](/guides/agent-computer/#let-the-agent-read-status) describes. Setup grants `messaging:read` without `--scope` only on [the agent's own computer profile](/getting-started/installation/#the-agents-own-computer).
 
 It writes the file through a temporary file and a rename, then revokes every unrevoked credential that the daemon lists with the same name for the same OS account, expired ones included, so running it again rotates the credential. The daemon's list decides which credentials setup replaces. The file is only a hint, so a deleted or rewritten file leaves no old credential behind. Setup asks the daemon for the credentials under that name and account, so the credentials of your other agents never crowd that answer out. The daemon answers with the unrevoked ones alone and says whether a revoked one is left under that name, so the credentials that earlier runs revoked never crowd it out, however many times you run setup for one name. Setup revokes the credential the old file names only when the daemon lists it under that name and account. When the daemon lists it for another name or account, does not list it, or does not answer about it, setup neither revokes it nor carries its card setting over, exits `3`, and names it to check with `stendar credential list`.
 
@@ -333,7 +335,7 @@ When setup cannot tell whether it revoked the credential the file held before, i
 
 On a [system service](/getting-started/installation/) install, run `sudo stendar mcp setup <client> --for-user <account>`, naming the OS account the agent runs as. Setup needs `--for-user` there, and refuses it on any other install. It adds the account to `stendar-clients`, binds the credential to the account, and writes the file as that account to `~/.config/stendar/agent-credentials/<name>.credential` in the account's home.
 
-It refuses root and the `stendar` account, and refuses an account in `sudo`, `wheel`, `adm`, `docker` or `lxd` unless you add `--accept-privileged-account`, which prints the risk. Setup changes no AI client file in another account, so it prints the entry for you to add to the agent's client. The entry starts `/usr/local/bin/stendar-mcp-stdio`. The server reads the credential from its own account's home and connects to `/run/stendar/runtime.sock`. The daemon refuses the credential when another account presents it, and a refused credential returns `AUTHENTICATION_REJECTED`.
+It refuses root and the `stendar` account, and refuses an account in `sudo`, `wheel`, `adm`, `docker` or `lxd` unless you add `--accept-privileged-account`, which prints the risk. Setup changes no SI client file in another account, so it prints the entry for you to add to the agent's client. The entry starts `/usr/local/bin/stendar-mcp-stdio`. The server reads the credential from its own account's home and connects to `/run/stendar/runtime.sock`. The daemon refuses the credential when another account presents it, and a refused credential returns `AUTHENTICATION_REJECTED`.
 
 The account can change the file, so setup revokes the credential the file names only when the daemon lists it with the same name for that account. Otherwise it leaves that credential, exits `3`, and names it to check with `stendar credential list`. The credentials that the daemon lists with the same name for that account are revoked either way. Never start the server with `sudo -u stendar`. [Run Stendar on a headless Linux server](/guides/headless-server/) walks through the whole setup.
 
@@ -356,7 +358,7 @@ Card approvals also stay off when every credential that the daemon lists under t
 
 Setup sets card approvals after it writes the credential file. When that step fails, setup keeps the new credential and exits `3`. Stderr says why card approvals did not turn on, prints the stored setting, and names the `stendar credential card-approvals <credentialId> --on` command for the setting it tried. That command repeats `--cap` and, for a setting it carried over, gives `--for` the time left until the carried end time, which stderr also names. When the answer to that step is lost, setup cannot tell whether card approvals turned on. It exits `6`, names `stendar credential list`, which shows the setting, and prints the command that turns them on if they are off.
 
-When the client runs on another computer, `--ssh <agent-user>@<host>` prints entries for that computer instead. `<agent-user>` must be the `--for-user` account. Each entry starts `ssh -T <agent-user>@<host> /usr/local/bin/stendar-mcp-stdio --credential <name>`, so the server runs on this host as the agent's account. Setup also prints a line for `~/.ssh/authorized_keys` in the agent account's home, `restrict,command="/usr/local/bin/stendar-mcp-stdio --credential <name>" <public key>`. Put the public key of the client computer's SSH key in place of `<public key>`. `restrict` turns off forwarding and the terminal, and `command` runs the server whatever command the client sends, as sshd(8) describes under AUTHORIZED_KEYS FILE FORMAT. Stendar edits no AI client file and no SSH file. In the result these entries have the form `ssh`, and `authorizedKeys` holds the `file` and the `line`.
+When the client runs on another computer, `--ssh <agent-user>@<host>` prints entries for that computer instead. `<agent-user>` must be the `--for-user` account. Each entry starts `ssh -T <agent-user>@<host> /usr/local/bin/stendar-mcp-stdio --credential <name>`, so the server runs on this host as the agent's account. Setup also prints a line for `~/.ssh/authorized_keys` in the agent account's home, `restrict,command="/usr/local/bin/stendar-mcp-stdio --credential <name>" <public key>`. Put the public key of the client computer's SSH key in place of `<public key>`. `restrict` turns off forwarding and the terminal, and `command` runs the server whatever command the client sends, as sshd(8) describes under AUTHORIZED_KEYS FILE FORMAT. Stendar edits no SI client file and no SSH file. In the result these entries have the form `ssh`, and `authorizedKeys` holds the `file` and the `line`.
 
 To approve proposals away from a system installation's terminal, set up another place to decide: a watched client, Telegram, or a paired phone. Without one, setup warns once and `stendar doctor` shows `no_off_host_approval_route`. At the terminal you can decide a proposal assigned to you before it expires. These count as a place to decide away from the terminal:
 
@@ -398,7 +400,7 @@ Each of these steps tells you to run it yourself in a terminal and never to give
 
 An expired or revoked credential returns `AUTHENTICATION_REJECTED` with `stendar mcp setup <client>` as its next step.
 
-If the stdio server cannot load the code that runs its tools, every call returns `isError: true` and plain text, with no code. The text says that the call sent nothing to Stendar and to restart your AI app. For `stendar_emergency_stop` it also names `stendar emergency stop --scope global`, who can run it, and what that stop does not reach. The server writes the cause to stderr.
+If the stdio server cannot load the code that runs its tools, every call returns `isError: true` and plain text, with no code. The text says that the call sent nothing to Stendar and to restart your SI app. For `stendar_emergency_stop` it also names `stendar emergency stop --scope global`, who can run it, and what that stop does not reach. The server writes the cause to stderr.
 
 ## Reach Stendar from an agent that runs elsewhere
 

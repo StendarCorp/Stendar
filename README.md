@@ -2,7 +2,7 @@
 
 # Stendar
 
-Stendar is open-source financial infrastructure for agents in AI clients such as ChatGPT and Claude. When you delegate a financial task, you decide which agents can act, how much they can spend, and when they need your approval.
+Stendar is open-source financial infrastructure for agents in super intelligence (SI) clients such as ChatGPT and Claude. When you delegate a financial task, you decide which agents can act, how much they can spend, and when they need your approval.
 
 **We're starting with trading.** In the beta, you connect an account on a supported trading platform. Your funds stay in that account. Stendar keeps the platform's API key on a device you control.
 
@@ -16,7 +16,7 @@ An agent uses a Stendar credential to propose orders. Stendar checks each propos
 
 ## What Stendar does
 
-- The background service, or daemon, keeps your exchange key in an encrypted file. Local AI clients use separate agent credential files that other programs on the same OS account can read.
+- The background service, or daemon, keeps your exchange key in an encrypted file. Local SI clients use separate agent credential files that other programs on the same OS account can read.
 - Setup enrolls you as the owner. Use your login passphrase to sign in, grant permissions, and decide which proposals to approve. Optional single-use recovery codes let you reset this passphrase.
 - Connect a supported trading account with an API key you create at your venue. A view-only key can read balances. Add trade permission to place orders. If the key can also transfer funds, Stendar warns you and requires your explicit authorization to use it.
 - Your agent uses the Model Context Protocol (MCP) to plan a market order and propose it to Stendar. Planning an order moves no funds. The agent can also cancel a pending action, stop itself, or ask you to approve a policy change or a new connection.
@@ -57,7 +57,7 @@ Stendar Corp. offers an optional relay for [paired phones](https://docs.stendar.
 
 ## Install the beta
 
-Each beta build needs a fresh installation with fresh data. If you already use Stendar, follow [Move to a new beta build](https://docs.stendar.com/getting-started/installation/#move-to-a-new-beta-build) before replacing your installation. You can set up Stendar and connect an AI client before connecting a trading account.
+Each beta build needs a fresh installation with fresh data. If you already use Stendar, follow [Move to a new beta build](https://docs.stendar.com/getting-started/installation/#move-to-a-new-beta-build) before replacing your installation. You can set up Stendar and connect an SI client before connecting a trading account.
 
 ### Install with one command
 
@@ -103,7 +103,7 @@ stendar setup
 During setup, you choose whether to receive approval requests that have no other route. Setup then asks you to choose two different passphrases and type each one twice.
 
 - **Unlock passphrase.** When you run `stendar daemon start`, enter this passphrase to decrypt the file that holds your exchange key and other stored secrets.
-- **Login passphrase.** Enter this at the CLI's `Login passphrase:` prompt to sign in as the authorized user. This is the passphrase you use at the terminal to view account details, connect an AI client, or approve a proposal.
+- **Login passphrase.** Enter this at the CLI's `Login passphrase:` prompt to sign in as the authorized user. This is the passphrase you use at the terminal to view account details, connect an SI client, or approve a proposal.
 
 Setup can also generate single-use recovery codes. Save them offline when they appear. If you forget your login passphrase, run `stendar recover` and use one code to set a new one. Recovery codes work only for that passphrase. Keep both passphrases, your codes, and your exchange key private. Never give them to an agent.
 
@@ -123,7 +123,9 @@ If the daemon stops, run `stendar daemon start` and enter your unlock passphrase
 
 <a name="6-connect-an-ai-client"></a>
 
-### Connect an AI client
+<a name="connect-an-ai-client"></a>
+
+### Connect an SI client
 
 On this local setup, a new client can answer [approval cards](https://docs.stendar.com/guides/financial-controls/#approve-on-a-card-in-your-agents-app) by default. A credential holder can answer without showing you a card. Stendar records the answer as yours. Add `--unattended` to omit that permission.
 
@@ -131,7 +133,7 @@ On this local setup, a new client can answer [approval cards](https://docs.stend
 stendar mcp setup claude-code
 ```
 
-Replace `claude-code` with the [setup name for your client](https://docs.stendar.com/guides/mcp/#choose-an-ai-client). Enter your login passphrase at the terminal. The command issues a credential and either adds the `stendar` entry to the client or prints it for you to add. Check `stendar credential list` before trading.
+Replace `claude-code` with the [setup name for your client](https://docs.stendar.com/guides/mcp/#choose-an-si-client). Enter your login passphrase at the terminal. The command issues a credential and either adds the `stendar` entry to the client or prints it for you to add. Check `stendar credential list` before trading.
 
 ### Keep WSL running
 
@@ -154,7 +156,7 @@ Check open orders at Coinbase and [work that can still settle](https://docs.sten
 stendar daemon stop && stendar uninstall
 ```
 
-`stendar uninstall` removes the installed release and the three commands it linked into `~/.local/bin`. It keeps your state in `~/.local/state/stendar` and your configuration in `~/.config/stendar` by default, and prints both paths. Remove the `stendar` entry from each AI client that you set up.
+`stendar uninstall` removes the installed release and the three commands it linked into `~/.local/bin`. It keeps your state in `~/.local/state/stendar` and your configuration in `~/.config/stendar` by default, and prints both paths. Remove the `stendar` entry from each SI client that you set up.
 
 ## Get help
 

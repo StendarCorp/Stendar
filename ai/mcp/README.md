@@ -1,6 +1,6 @@
 # @stendar/mcp
 
-`@stendar/mcp` is Stendar's MCP server. An AI client on the same machine starts the `stendar-mcp-stdio` binary. An agent that runs elsewhere reaches the `stendar-mcp-http` binary through a tunnel the user runs. Both servers call the local daemon with the agent's own credential. The daemon evaluates policy, records approval decisions, and executes orders that policy, a standing authorization, or a human decision authorizes. The daemon owns the audit log. The MCP server holds no durable state.
+`@stendar/mcp` is Stendar's MCP server. An SI client on the same machine starts the `stendar-mcp-stdio` binary. An agent that runs elsewhere reaches the `stendar-mcp-http` binary through a tunnel the user runs. Both servers call the local daemon with the agent's own credential. The daemon evaluates policy, records approval decisions, and executes orders that policy, a standing authorization, or a human decision authorizes. The daemon owns the audit log. The MCP server holds no durable state.
 
 The source lives at `ai/mcp`. The package is `private: true` at version `0.0.0`.
 
@@ -10,7 +10,7 @@ The source lives at `ai/mcp`. The package is `private: true` at version `0.0.0`.
 stendar-mcp-stdio --credential <name>
 ```
 
-`--credential=<name>` works the same way. `<name>` is 1 to 64 lowercase letters, digits, and hyphens. The AI client configuration names the credential; it never holds the secret. The binary starts without a daemon, a trust record, or a credential, and the first tool call reports what is missing.
+`--credential=<name>` works the same way. `<name>` is 1 to 64 lowercase letters, digits, and hyphens. The SI client configuration names the credential; it never holds the secret. The binary starts without a daemon, a trust record, or a credential, and the first tool call reports what is missing.
 
 The server serves MCP revision 2026-07-28, with a private one-hour cache hint on `tools/list` and `server/discover`, and the 2025-11-25, 2025-06-18, and 2025-03-26 revisions. It exits when stdin closes and on `SIGINT`, `SIGTERM` or `SIGHUP`, and at most five seconds after the signal.
 
@@ -27,7 +27,7 @@ stendar-mcp-http --credential <name> [--listen <host:port>] [--allowed-host <nam
 - After 10 refused tokens within a minute, every request gets `429` for a minute. The throttle is global, because behind a tunnel every caller has the same address. Token checks that are still running, including a second lock that waits for the Cloudflare keys, count toward the 10, so a request that would pass that count gets `503` until one finishes.
 - A `Host` header must name `localhost`, `127.0.0.1`, `[::1]`, or a name given with `--allowed-host`, such as the tunnel's hostname. A loopback name must also carry the port the server listens on. A request with an `Origin` header must name a hostname given with `--allow-origin`. Clients that are not browsers send no `Origin`. Either refusal is `403`.
 - A body over 1 MiB gets `413`. A body that ends before it is complete is logged as an `incomplete` refusal, and a request still unfinished after five minutes is closed with `408`. More than 16 requests in flight get `503`.
-- By default, Streamable HTTP limits tool arguments to 16,384 object members and array items combined, including nested values. The server checks the limit before validating the tool's input schema. A higher limit lets one request use more memory and can make the server stop responding. Set `--max-tool-input-elements <count>` to a positive decimal integer up to `9007199254740991` to change the limit. Above the default, the server warns on stderr at startup. See [Connect an AI client](https://docs.stendar.com/guides/mcp/#reach-stendar-from-an-agent-that-runs-elsewhere).
+- By default, Streamable HTTP limits tool arguments to 16,384 object members and array items combined, including nested values. The server checks the limit before validating the tool's input schema. A higher limit lets one request use more memory and can make the server stop responding. Set `--max-tool-input-elements <count>` to a positive decimal integer up to `9007199254740991` to change the limit. Above the default, the server warns on stderr at startup. See [Connect an SI client](https://docs.stendar.com/guides/mcp/#reach-stendar-from-an-agent-that-runs-elsewhere).
 - The server never logs the token, the credential, or a request body.
 
 ### Second lock

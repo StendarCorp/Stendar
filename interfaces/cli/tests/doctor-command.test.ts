@@ -571,7 +571,7 @@ describe('stendar doctor install profile', () => {
       state: 'agent_computer',
       cause: 'profile_agent_computer',
       needsAction: false,
-      step: 'If no AI agent controls this computer, run `stendar setup --profile same-user` to switch profiles.',
+      step: 'If no SI agent controls this computer, run `stendar setup --profile same-user` to switch profiles.',
     });
     expect(parts.find((part) => part.kind === 'layout')).toEqual({
       kind: 'layout',

@@ -237,7 +237,7 @@ The beta supports market orders on a live Coinbase connection. The [Coinbase Adv
 Blocked: PAPER_UNAVAILABLE: paper mode is unavailable: sandbox_static_responses; the provider sandbox returns static responses and executes nothing
 ```
 
-Stendar's verification fixtures are separate test installations. To explore Stendar without trading, connect an AI client without adding a Coinbase account, or read balances with a view-only key.
+Stendar's verification fixtures are separate test installations. To explore Stendar without trading, connect an SI client without adding a Coinbase account, or read balances with a view-only key.
 
 If you have already accepted weak recovery for a connection, you can turn live trading off and still plan an order if the other planning checks pass. The plan reports that live execution is disabled. A new connection with default controls blocks planning with `WEAK_RECOVERY_NOT_ACCEPTED`. A plan alone places no order.
 

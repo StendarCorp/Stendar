@@ -11,15 +11,11 @@ The record Stendar keeps for one proposed order, from the proposal to its outcom
 
 ## Agent
 
-The model that works in your AI client and calls Stendar's tools on your behalf. Stendar identifies it by the credential the client uses. See [How Stendar works](/getting-started/how-it-works/).
+The model that works in your SI client and calls Stendar's tools on your behalf. Stendar identifies it by the credential the client uses. See [How Stendar works](/getting-started/how-it-works/).
 
 ## Agent credential
 
 A secret that identifies an agent to the daemon. `stendar mcp setup` writes it to an owner-only file. Clients that use the same file share permissions and an identity in the audit log. See [Agent credential storage](/guides/mcp/#keep-the-credential-in-an-owner-only-file).
-
-## AI client
-
-The program that runs an agent and connects it to Stendar. See [Choose an AI client](/guides/mcp/#choose-an-ai-client).
 
 ## Approval route
 
@@ -43,7 +39,7 @@ The settings of one connection that every live order must pass: whether live tra
 
 ## Card approval
 
-An approval or rejection that your AI client returns to Stendar. A client with card approvals enabled can answer without showing the card. Stendar counts the decision as yours. Review the [credential setting and optional caps](/guides/financial-controls/#turn-card-approvals-on-or-off-for-one-agent).
+An approval or rejection that your SI client returns to Stendar. A client with card approvals enabled can answer without showing the card. Stendar counts the decision as yours. Review the [credential setting and optional caps](/guides/financial-controls/#turn-card-approvals-on-or-off-for-one-agent).
 
 ## Connection
 
@@ -91,7 +87,7 @@ The secret that proves you are the human who decides. Commands that read your ac
 
 ## MCP
 
-The Model Context Protocol. AI clients use it to call [agent tools](/guides/mcp/#agent-tools) and, where supported, to display [approval cards](/guides/mcp/#approve-on-a-card).
+The Model Context Protocol. SI clients use it to call [agent tools](/guides/mcp/#agent-tools) and, where supported, to display [approval cards](/guides/mcp/#approve-on-a-card).
 
 ## Notional
 
@@ -115,7 +111,7 @@ An order that Stendar has checked and stored but not sent. `stendar_exchange_pla
 
 ## Place to decide
 
-Where you approve or reject a waiting proposal: the CLI at a terminal, an approval card in your AI client, a Telegram bot you own, or a paired phone. On a system service, doctor's `approval_route` part reports `no_off_host_approval_route` when you have no place to decide away from the server's terminal. See [How approvals work](/guides/financial-controls/#how-approvals-work).
+Where you approve or reject a waiting proposal: the CLI at a terminal, an approval card in your SI client, a Telegram bot you own, or a paired phone. On a system service, doctor's `approval_route` part reports `no_off_host_approval_route` when you have no place to decide away from the server's terminal. See [How approvals work](/guides/financial-controls/#how-approvals-work).
 
 ## Policy
 
@@ -152,6 +148,12 @@ A permission that an agent credential holds, such as `exchange:plan`, `actions:p
 ## Settlement asset
 
 The currency, USD or USDC, that Coinbase uses to settle a trade on a USD-quoted market. Stendar records it on the connection and books the fees of those trades in it. See [Connect Coinbase](/guides/coinbase/).
+
+<span id="ai-client"></span>
+
+## SI client
+
+Stendar uses SI to mean super intelligence. An SI client runs an agent and connects it to Stendar. Check [which features your client supports](/guides/mcp/#choose-an-si-client) before relying on approval cards.
 
 ## Standing authorization
 

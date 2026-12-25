@@ -126,6 +126,25 @@ describe('built documentation for agents', () => {
     expect(readOutput('llms.txt')).not.toContain('## Other documentation');
   });
 
+  it('uses SI in the published client guide and preserves earlier client bookmarks', () => {
+    expect(readOutput('llms.txt')).toContain('Connect an SI client');
+    expect(readOutput('guides/glossary.md')).toContain('super intelligence');
+    for (const [page, fragment] of [
+      ['getting-started', '6-set-up-an-ai-client'],
+      ['getting-started/how-it-works', 'the-ai-client-and-its-agent-credential'],
+      ['guides/cli', 'connect-an-ai-client'],
+      ['guides/cli', 'when-an-ai-client-started-the-command'],
+      ['guides/faq', 'which-exchanges-and-ai-clients-work'],
+      ['guides/glossary', 'ai-client'],
+      ['guides/mcp', 'choose-an-ai-client'],
+      ['guides/troubleshooting', 'the-ai-client-does-not-list-the-stendar-tools'],
+    ] as const) {
+      const html = readOutput(`${page}/index.html`);
+      expect(html).toContain(`id="${fragment}"`);
+      expect(html).toContain(`id="${fragment.replace(/\bai\b/u, 'si')}"`);
+    }
+  });
+
   it('names four topics in the agent index, opens the first with the overview, and lists no page twice', () => {
     const sections = readOutput('llms.txt')
       .split(/^## /mu)
@@ -253,12 +272,12 @@ describe('documentation HTTP responses', () => {
       env: publicSite,
       request: request('/guides/mcp.md'),
       next: async () =>
-        new Response('# Connect an AI client', {
+        new Response('# Connect an SI client', {
           headers: { 'content-type': 'application/octet-stream' },
         }),
     });
     expect(response.headers.get('content-type')).toBe('text/markdown; charset=utf-8');
-    expect(await response.text()).toBe('# Connect an AI client');
+    expect(await response.text()).toBe('# Connect an SI client');
   });
 
   it('preserves revalidation and identifies cached Markdown without a response body', async () => {

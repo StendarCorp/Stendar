@@ -463,7 +463,7 @@ describe('stendar mcp setup client entries', () => {
   });
 });
 
-describe('stendar mcp setup adds the stendar entry to the AI client', () => {
+describe('stendar mcp setup adds the stendar entry to the SI client', () => {
   const credentialPath = (name: string) =>
     join(configDirectory, 'agent-credentials', `${name}.credential`);
   const clientConfigOf = (result: unknown): unknown => record(result)?.clientConfig;
@@ -570,7 +570,7 @@ describe('stendar mcp setup adds the stendar entry to the AI client', () => {
     expect(exitCode).toBe(0);
     expect(clientConfigOf(result)).toEqual({ kind: 'printed', reason: 'print-only' });
     expect(existsSync(clients.host.cursorConfig)).toBe(false);
-    expect(stderr).toContain('--print-only was given, so Stendar changed no AI client file.');
+    expect(stderr).toContain('--print-only was given, so Stendar changed no SI client file.');
     expect(stderr).toContain(entry(result, 'linux', 'json').text);
     expect(stderr).toContain('Run stendar mcp setup cursor --print-only again before then.');
   });
@@ -2621,7 +2621,7 @@ describe('stendar mcp setup for a watched or unattended client on a system insta
     expect(setup.stderr).toContain('It lets that key run only the Stendar MCP server:');
   });
 
-  it('changes no AI client file for another account or for a client on another computer, and says why', async () => {
+  it('changes no SI client file for another account or for a client on another computer, and says why', async () => {
     const home = join(configDirectory, 'grok');
     const local = await setUp(
       systemCommand('cursor', { attendance: { kind: 'given', attendance: 'watched' } }),
@@ -2641,11 +2641,11 @@ describe('stendar mcp setup for a watched or unattended client on a system insta
       reason: 'other-account',
     });
     expect(local.stderr).toContain(
-      'The credential is for another account, and Stendar changes no AI client file in another account.',
+      'The credential is for another account, and Stendar changes no SI client file in another account.',
     );
     expect(record(remote.result)?.clientConfig).toEqual({ kind: 'printed', reason: 'ssh' });
     expect(remote.stderr).toContain(
-      'The client runs on another computer, so Stendar changed no AI client file and no SSH file.',
+      'The client runs on another computer, so Stendar changed no SI client file and no SSH file.',
     );
     expect([...local.clients.calls, ...remote.clients.calls]).toEqual([]);
     expect(existsSync(local.clients.host.cursorConfig)).toBe(false);
@@ -3040,7 +3040,7 @@ describe("stendar mcp setup on the agent's own computer profile", () => {
       const { command, error } = await parseOnAgentComputer(['codex', ...flags]);
       expect(command).toBeUndefined();
       expect(error).toContain(
-        "On the agent's own computer profile, every AI client is set up as unattended and never holds actions:approve-on-card",
+        "On the agent's own computer profile, every SI client is set up as unattended and never holds actions:approve-on-card",
       );
     },
   );

@@ -29,7 +29,7 @@ Telegram's [bot features page](https://core.telegram.org/bots/features#botfather
 
 Use this bot only for Stendar. Do not set a webhook on it or give its token to another integration. Stendar refuses a bot that has a webhook set, and it pauses decisions when it finds that someone else polls the bot.
 
-Enter the token only at Stendar's prompt or on an inherited file descriptor. Never paste it into an AI chat or give it to an agent.
+Enter the token only at Stendar's prompt or on an inherited file descriptor. Never paste it into an SI chat or give it to an agent.
 
 ## Connect the bot
 
@@ -91,7 +91,7 @@ Your agent cannot see or change these settings. An agent that proposes a plan ge
 
 `stendar messaging telegram decisions` prints this statement before it turns a decision on. The last sentence, with your cap, appears only for `approve-and-reject` mode:
 
-> Telegram decisions are weaker than the CLI. A tap proves only that someone with access to your Telegram account tapped. Telegram can read these messages. Anyone who holds your bot token can read them, block them, send messages as your bot, and may be able to change what a sent message says. If Telegram is signed in on the computer where Stendar runs, an AI agent on that computer can tap Approve for you, so Telegram adds no protection. Approvals from Telegram are limited to {cap} USD worst-case notional per action.
+> Telegram decisions are weaker than the CLI. A tap proves only that someone with access to your Telegram account tapped. Telegram can read these messages. Anyone who holds your bot token can read them, block them, send messages as your bot, and may be able to change what a sent message says. If Telegram is signed in on the computer where Stendar runs, an SI agent on that computer can tap Approve for you, so Telegram adds no protection. Approvals from Telegram are limited to {cap} USD worst-case notional per action.
 
 A CLI decision needs your login passphrase. A tap needs only your Telegram account. Stendar records each tap decision in audit with the method class `messaging-activation`, the channel kind, and the messaging channel ID, so a Telegram decision never looks like a CLI decision.
 

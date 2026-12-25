@@ -5,7 +5,7 @@ description: Connect an agent to your trading account, set limits on its orders,
 
 Stendar connects an agent to your trading account. The agent can propose market orders. You choose what it may trade, how much it may spend, and when it needs your approval. Stendar checks each proposal against those rules and keeps your exchange key and a record of each decision on your computer.
 
-The beta supports market orders on Coinbase Advanced Trade. [Paper trading is unavailable](/guides/live-controls/#no-paper-mode-on-coinbase). You can install Stendar and connect an AI client before adding an exchange account.
+The beta supports market orders on Coinbase Advanced Trade. [Paper trading is unavailable](/guides/live-controls/#no-paper-mode-on-coinbase). You can install Stendar and connect a [super intelligence (SI) client](/guides/glossary/#si-client) before adding an exchange account.
 
 New to Stendar? [How Stendar works](/getting-started/how-it-works/) explains the parts and how they fit together. The [glossary](/guides/glossary/) defines the terms these pages use.
 
@@ -20,7 +20,7 @@ If you enable live trading, Stendar can place real orders using your funds. A fi
 3. Live trading starts off. Before you enable it, [check who can stop trading](/guides/financial-controls/#emergency-stop-and-resume), review [how orders are approved](/guides/financial-controls/#how-approvals-work), and [set trading limits](/guides/live-controls/).
 4. [Place your first order](/getting-started/first-order/).
 
-To find where each AI client keeps its configuration, see [Connect an AI client](/guides/mcp/).
+To find where each SI client keeps its configuration, see [Connect an SI client](/guides/mcp/).
 
 ## Choose how to approve
 

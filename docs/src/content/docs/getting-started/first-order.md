@@ -14,7 +14,7 @@ This order uses real money. Live trading is off until you turn it on, and this t
 Gather what you need for the walkthrough.
 
 - Stendar installed and the daemon running, as the [quick start](/getting-started/) leaves it.
-- An AI client connected with `stendar mcp setup`, as [Connect an AI client](/guides/mcp/) describes.
+- An SI client connected with `stendar mcp setup`, as [Connect an SI client](/guides/mcp/) describes.
 - A Coinbase portfolio connected through a key with view and trade permission and no transfer permission, as [Connect Coinbase](/guides/coinbase/) describes. Fund the portfolio with a little more than 10 USD, or the same in USDC.
 - Your login passphrase, and a terminal that you opened yourself. Never let the agent type the passphrase or a confirmation for you.
 - [Emergency stop and resume permissions](/guides/financial-controls/#emergency-stop-and-resume). Check them before enabling trading. A stop blocks new proposals in its scope and cancels work without a submission attempt. Orders with a recorded attempt can still settle.
@@ -52,7 +52,7 @@ Read the disclosures at your terminal. Type `enable` only if the settings match 
 
 ## 3) Ask your agent for a plan
 
-In your AI client, ask the agent in your own words, for example:
+In your SI client, ask the agent in your own words, for example:
 
 ```text
 Use Stendar to plan a market buy of 10 USD of BTC. Show me the plan. Do not propose it yet.

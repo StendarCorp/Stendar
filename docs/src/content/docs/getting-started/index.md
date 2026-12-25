@@ -1,11 +1,11 @@
 ---
 title: Quick start
-description: Install the Stendar beta on Linux or WSL, set it up, start the daemon, and connect an AI client.
+description: Install the Stendar beta on Linux or WSL, set it up, start the daemon, and connect an SI client.
 sidebar:
   order: 1
 ---
 
-By the end of this guide, the Stendar daemon runs on your computer and your AI client has its own credential. The daemon is the background program that stores your secrets, checks each proposal against your rules, and keeps the audit log. The credential is a secret that lets your AI client call the daemon under its own name. These steps need no exchange account.
+By the end of this guide, the Stendar daemon runs on your computer and your SI client has its own credential. The daemon is the background program that stores your secrets, checks each proposal against your rules, and keeps the audit log. The credential is a secret that lets your SI client call the daemon under its own name. These steps need no exchange account.
 
 Check the [supported platforms](/getting-started/installation/#supported-platforms) before you download. Each new beta build starts with fresh data, so read [Move to a new beta build](/getting-started/installation/#move-to-a-new-beta-build) before you replace this install with a later one.
 
@@ -125,13 +125,15 @@ A daemon that starts again on the same boot keeps its confirmed clock and answer
 
 **Under WSL.** `wsl --shutdown`, a WSL update, and a Windows restart stop the daemon too.
 
-## 6) Set up an AI client
+<span id="6-set-up-an-ai-client"></span>
+
+## 6) Set up an SI client
 
 On this user install, `stendar mcp setup` turns on card approvals by default when it issues the first credential for a client name. While card approvals are on, anyone who holds that credential can answer a card without showing it to you. Stendar counts the answer as your decision.
 
 The setting starts with no cap for this agent and no end time of its own. Any shared card cap and your other trading controls still apply. Add `--unattended` to the setup command to leave out permission to answer cards.
 
-For Claude Code in Linux, run the command below. For another client or a Windows app, follow [Connect an AI client](/guides/mcp/#choose-an-ai-client) for the setup name and configuration steps.
+For Claude Code in Linux, run the command below. For another client or a Windows app, follow [Connect an SI client](/guides/mcp/#choose-an-si-client) for the setup name and configuration steps.
 
 ```sh
 stendar mcp setup claude-code

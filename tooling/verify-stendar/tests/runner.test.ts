@@ -2327,7 +2327,7 @@ describe('verify-stendar detached product processes', () => {
   );
 
   it(
-    'starts the MCP stdio child with exactly the allowlisted environment it was given and no AI client marker',
+    'starts the MCP stdio child with exactly the allowlisted environment it was given and no SI client marker',
     { timeout: 30_000 },
     (context) => {
       requireLane(context, {

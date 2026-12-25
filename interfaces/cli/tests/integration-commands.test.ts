@@ -1238,7 +1238,7 @@ describe('client protocol integration commands', () => {
     await rm(paths.root, { recursive: true, force: true });
   });
 
-  it('with an AI client marker set and stderr not a terminal, refuses the credential prompt before it reads the terminal', async () => {
+  it('with an SI client marker set and stderr not a terminal, refuses the credential prompt before it reads the terminal', async () => {
     const paths = await layout();
     const terminal = new FakeTerminal();
     const local = await run(['capabilities'], {
