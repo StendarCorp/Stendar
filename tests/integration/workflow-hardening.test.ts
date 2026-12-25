@@ -746,9 +746,16 @@ describe('workflow security and required CI contracts', () => {
       'fail-fast': false,
       matrix: { suite: ['packages', 'root'], shard: ['1/6', '2/6', '3/6', '4/6', '5/6', '6/6'] },
     });
-    const steps = jobSteps('pull-request-unit-tests');
-    const rootTests = steps.find((step) => step.run?.includes('--root-tests'));
-    const tests = steps.find((step) => step.name === 'Run unit tests');
+    expect(unitTests?.['continue-on-error'] ?? false).toBe(false);
+    const commands = jobSteps('pull-request-unit-tests').filter((step) =>
+      step.run?.includes('scripts/ci/select-scope.ts'),
+    );
+    expect(commands).toHaveLength(3);
+    for (const step of commands) expect(step['continue-on-error'] ?? false).toBe(false);
+    const [scope, rootTests, tests] = commands;
+    expect(scope?.id).toBe('scope');
+    expect(scope?.run).toBe('node scripts/ci/select-scope.ts');
+    expect(scope?.if).toBe("matrix.suite == 'packages'");
     expect(rootTests?.if).toBe("matrix.suite == 'root'");
     expect(rootTests?.run).toBe('node scripts/ci/select-scope.ts --root-tests ${{ matrix.shard }}');
     expect(tests?.if).toBe("matrix.suite == 'packages'");
