@@ -14,6 +14,7 @@ import { dirname, join, matchesGlob, relative, resolve } from 'node:path';
 import { load } from 'js-yaml';
 import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
+import { createVitest, type TestSpecification } from 'vitest/node';
 
 import { posixWords } from '../../control/src/contracts/shell-words.ts';
 import { isolatedChildEnvironment } from '../isolated-home.ts';
@@ -386,6 +387,33 @@ describe('turbo workspace task graph', () => {
     expect(legs.flatMap((filter) => testTaskIds([`--filter=${filter}`])).toSorted()).toEqual(
       testTaskIds([]).toSorted(),
     );
+  });
+
+  it('assigns every package test file to exactly one of two nonempty shards', async () => {
+    const tasks = plannedTasks(['test']).filter((task) => task.task === 'test');
+    expect(tasks.length).toBeGreaterThan(0);
+    const identity = (file: TestSpecification) => [file.project.name, file.moduleId].join(':');
+    for (const task of tasks) {
+      expect(task.command, task.taskId).toBe('vitest run');
+      const runner = await createVitest('test', {
+        root: resolve(REPO_ROOT, task.directory),
+        watch: false,
+      });
+      try {
+        const files = await runner.globTestSpecifications();
+        const assigned: string[] = [];
+        for (const index of [1, 2]) {
+          runner.config.shard = { index, count: 2 };
+          const sequencer = new runner.config.sequence.sequencer(runner);
+          const shard = await sequencer.shard([...files]);
+          expect(shard.length, `${task.taskId} shard ${index}`).toBeGreaterThan(0);
+          assigned.push(...shard.map(identity));
+        }
+        expect(assigned.toSorted(), task.taskId).toEqual(files.map(identity).sort());
+      } finally {
+        await runner.close();
+      }
+    }
   });
 
   it('reports nightly coverage from the saved maps of every build-test leg by name, so a leg that saved none fails the report', () => {

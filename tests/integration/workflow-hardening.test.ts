@@ -1539,7 +1539,11 @@ describe('workflow security and required CI contracts', () => {
     expect(coverage?.run).toContain('--collect --concurrency=2 --filter=${{ matrix.packages }}');
     expect(coverage?.run).not.toContain('--shard');
     expect(reports.map((step) => step.with?.name)).toEqual(['coverage-maps-0', 'coverage-maps-1']);
-    expect(steps.find((step) => step.name === 'Save the Turbo build cache from main')?.if).toBe(
+    const writers = steps.filter(
+      (step) => step.uses?.startsWith('actions/cache/save@') && step.with?.path === '.turbo/cache',
+    );
+    expect(writers).toHaveLength(1);
+    expect(writers[0]?.if).toBe(
       "github.ref == 'refs/heads/main' && matrix.packages == '@stendar/cli' && matrix.shard == 1",
     );
   });
