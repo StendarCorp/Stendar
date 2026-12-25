@@ -3,7 +3,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 
 import { githubJson, githubReadTimeoutMs } from './review-artifacts.ts';
 import { positiveId } from './review-decision.ts';
-import { runIdentity } from './review-run.ts';
+import { completeRows, runIdentity } from './review-run.ts';
 import { fieldOf } from './unknown-fields.ts';
 
 export const repository = 'StendarCorp/Stendar';
@@ -78,14 +78,13 @@ function successful(value: unknown) {
 
 function requireHandoffJob(path: string, id: number) {
   const listing = githubJson(path + '/attempts/1/jobs?per_page=100');
-  const jobs = fieldOf(listing, 'jobs');
-  const job: unknown = Array.isArray(jobs) && jobs.length === 1 ? jobs[0] : undefined;
+  const jobs = completeRows(listing, 'jobs', `The job list of run ${id}`);
+  const job = jobs.length === 1 ? jobs[0]?.row : undefined;
   const steps = fieldOf(job, 'steps');
   const checks = Array.isArray(steps)
     ? steps.filter((step: unknown) => fieldOf(step, 'name') === 'Observe the review decision')
     : [];
   if (
-    fieldOf(listing, 'total_count') !== 1 ||
     fieldOf(job, 'run_id') !== id ||
     fieldOf(job, 'name') !== 'check / observe' ||
     !successful(job) ||

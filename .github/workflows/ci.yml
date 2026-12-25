@@ -1215,16 +1215,3 @@ jobs:
 
       - name: Check the job stayed inside its time budget
         run: node scripts/ci/job-time-budget.ts 20
-
-  observe-review:
-    if: github.event_name == 'merge_group'
-    needs: review-plan
-    permissions:
-      contents: read
-      actions: read
-      pull-requests: read
-      checks: read
-      statuses: read
-    uses: ./.github/workflows/review-coverage.yml
-    with:
-      phase: candidate

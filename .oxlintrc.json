@@ -847,6 +847,24 @@
       }
     },
     {
+      "files": ["scripts/ci/**/*.ts"],
+      "excludeFiles": ["scripts/ci/money-path.ts", "scripts/ci/review-plan.ts"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "patterns": [
+              {
+                "group": ["**/money-path.ts"],
+                "importNames": ["reviewedModuleTouches"],
+                "message": "Ask markedOwner in main-refresh.ts whether a marked module holds a file. It answers for every file type. reviewedModuleTouches skips documents."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
       "files": ["control/src/contracts/canonical-json.ts"],
       "rules": {
         "stored-json/one-owner": "off"
