@@ -87,6 +87,7 @@ const workflowStep = Schema.Struct({
   if: Schema.optionalKey(Schema.Unknown),
   'continue-on-error': Schema.optionalKey(Schema.Unknown),
   run: Schema.optionalKey(Schema.String),
+  shell: Schema.optionalKey(Schema.String),
   uses: Schema.optionalKey(Schema.String),
   env: Schema.optionalKey(mapping),
   with: Schema.optionalKey(mapping),
@@ -511,6 +512,63 @@ describe('workflow security and required CI contracts', () => {
     },
   );
 
+  it.each(compilerCacheJobs)('%s requires a compiler version before cache restore', (name) => {
+    const steps = jobSteps(name);
+    const producer = steps.find((step) => step.id === 'pnpm-store');
+    const restore = steps.find((step) => step.with?.path === '${{ runner.temp }}/ccache');
+    const key = restore?.with?.key;
+    assert(producer?.run && restore && typeof key === 'string');
+    expect(steps.indexOf(producer)).toBeLessThan(steps.indexOf(restore));
+    expect(producer.shell).toBe('bash');
+    expect(producer.if).toBeUndefined();
+    expect(producer['continue-on-error'] ?? false).toBe(false);
+    const directory = mkdtempSync(join(tmpdir(), 'compiler-version-'));
+    const output = join(directory, 'outputs');
+    const run = (version: string, status: number) => {
+      writeFileSync(output, '');
+      const result = spawnSync(
+        'bash',
+        [
+          '-eo',
+          'pipefail',
+          '-c',
+          [
+            'corepack() { echo /store; }',
+            'gcc() { test "$*" = -dumpfullversion || return 2; echo "$VERSION"; return "$STATUS"; }',
+            producer.run,
+          ].join('\n'),
+        ],
+        {
+          cwd: directory,
+          env: {
+            ...isolatedChildEnvironment(),
+            GITHUB_OUTPUT: output,
+            VERSION: version,
+            STATUS: String(status),
+          },
+        },
+      );
+      return { status: result.status, outputs: readFileSync(output, 'utf8').split('\n') };
+    };
+    try {
+      const keys = ['14.2.0', '15.1.0'].map((version) => {
+        const result = run(version, 0);
+        expect(result.status).toBe(0);
+        expect(result.outputs).toContain('path=/store');
+        const published = result.outputs.filter((line) => line.startsWith('gcc='));
+        expect(published).toEqual([`gcc=${version}`]);
+        return key.replace('${{ steps.pnpm-store.outputs.gcc }}', version);
+      });
+      expect(keys[0]).not.toBe(keys[1]);
+      for (const result of [run('', 0), run('', 1), run('14.2.0', 1)]) {
+        expect(result.status).toBeGreaterThan(0);
+        expect(result.outputs.some((line) => line.startsWith('gcc='))).toBe(false);
+      }
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
   it('uses the restored native cache only for frozen installs and saves it once on main', () => {
     const cache = {
       path: '${{ runner.temp }}/ccache',
@@ -543,9 +601,6 @@ describe('workflow security and required CI contracts', () => {
       const [restore] = restores;
       const [install] = installs;
       assert(restore && install);
-      expect(steps.find((step) => step.id === 'pnpm-store')?.run).toContain(
-        'gcc=$(gcc -dumpfullversion)',
-      );
       expect(restore.if).toBeUndefined();
       expect(restore.with).toEqual(cache);
       expect(steps.indexOf(restore)).toBeLessThan(steps.indexOf(install));

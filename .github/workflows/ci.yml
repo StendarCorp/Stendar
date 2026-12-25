@@ -424,10 +424,12 @@ jobs:
       - name: Locate the pnpm store
         id: pnpm-store
         shell: bash
-        run: |
+        run: &compiler-inputs |
           store_path="$(corepack pnpm store path --silent)"
+          gcc_version="$(gcc -dumpfullversion)"
+          test -n "$gcc_version"
           echo "path=${store_path}" >> "$GITHUB_OUTPUT"
-          echo "gcc=$(gcc -dumpfullversion)" >> "$GITHUB_OUTPUT"
+          echo "gcc=${gcc_version}" >> "$GITHUB_OUTPUT"
 
       - name: Restore the pnpm store
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
@@ -676,10 +678,7 @@ jobs:
       - name: Locate the pnpm store
         id: pnpm-store
         shell: bash
-        run: |
-          store_path="$(corepack pnpm store path --silent)"
-          echo "path=${store_path}" >> "$GITHUB_OUTPUT"
-          echo "gcc=$(gcc -dumpfullversion)" >> "$GITHUB_OUTPUT"
+        run: *compiler-inputs
 
       - name: Restore the pnpm store
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
@@ -784,10 +783,7 @@ jobs:
       - name: Locate the pnpm store
         id: pnpm-store
         shell: bash
-        run: |
-          store_path="$(corepack pnpm store path --silent)"
-          echo "path=${store_path}" >> "$GITHUB_OUTPUT"
-          echo "gcc=$(gcc -dumpfullversion)" >> "$GITHUB_OUTPUT"
+        run: *compiler-inputs
 
       - name: Restore the pnpm store
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
@@ -895,10 +891,7 @@ jobs:
       - name: Locate the pnpm store
         id: pnpm-store
         shell: bash
-        run: |
-          store_path="$(corepack pnpm store path --silent)"
-          echo "path=${store_path}" >> "$GITHUB_OUTPUT"
-          echo "gcc=$(gcc -dumpfullversion)" >> "$GITHUB_OUTPUT"
+        run: *compiler-inputs
 
       - name: Restore the pnpm store
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
@@ -1063,10 +1056,7 @@ jobs:
       - name: Locate the pnpm store
         id: pnpm-store
         shell: bash
-        run: |
-          store_path="$(corepack pnpm store path --silent)"
-          echo "path=${store_path}" >> "$GITHUB_OUTPUT"
-          echo "gcc=$(gcc -dumpfullversion)" >> "$GITHUB_OUTPUT"
+        run: *compiler-inputs
 
       - name: Restore the pnpm store
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
