@@ -519,7 +519,7 @@ const tableOf = async (jar: string, { specification, violations }: Source, repla
       `${configuration} folds states together with ${hidden[0]}, so its cases would depend on the order TLC finds them in`,
     );
   const table = answersOf(await tableCases(jar, specification, configuration), configuration);
-  const required: Case[] = [];
+  const required = new Map<string, { readonly row: Case; readonly names: string[] }>();
   for (const name of counterexamples) {
     const broken = await counterexampleCase(jar, specification, name, violations[name] ?? '');
     const sound = table.get(textOf(broken.given));
@@ -527,7 +527,9 @@ const tableOf = async (jar: string, { specification, violations }: Source, repla
       throw new Error(`the counterexample of ${name} is no case of ${configuration}`);
     if (textOf(sound.expect) === textOf(broken.expect))
       throw new Error(`the counterexample of ${name} ends with the right answer: ${shown(sound)}`);
-    required.push(sound);
+    const names = required.get(textOf(sound.given))?.names ?? [];
+    names.push(name);
+    required.set(textOf(sound.given), { row: sound, names });
   }
   const rows = [...table.entries()].toSorted(([left], [right]) => (left < right ? -1 : 1));
   return { table, required, rows: rows.map(([, row]) => row) };
@@ -544,8 +546,15 @@ const readCases = (text: string): readonly Case[] =>
 
 const SHOWN_PROBLEMS = 5;
 
-const fileOf = (rows: Iterable<Case>): string =>
-  `${[...new Set([...rows].map(shown))].toSorted().join('\n')}\n`;
+type Required = Awaited<ReturnType<typeof tableOf>>['required'];
+
+const fileOf = (rows: Iterable<Case>, required: Required): string => {
+  const lines = [...rows].map(({ given, expect }) => {
+    const counterexamples = required.get(textOf(given))?.names.toSorted();
+    return JSON.stringify({ given, expect, counterexamples });
+  });
+  return `${[...new Set(lines)].toSorted().join('\n')}\n`;
+};
 
 const committedTable = async (
   jar: string,
@@ -556,14 +565,15 @@ const committedTable = async (
   const path = join(repository, replay.cases);
   const { table, required, rows } = await tableOf(jar, source, replay);
   const text = await readFile(path, 'utf8').catch(() => '');
+  const ends = [...required.values()].map(({ row }) => row);
   const lines = readCases(text);
   const right = lines.flatMap(({ given }) => table.get(textOf(given)) ?? []);
   const duties = replay.keep === 'every' ? null : dutiesOf(rows);
   if (duties !== null && duties.undecided.length > 0)
     console.log(`${replay.configuration}: ${duties.undecided.join(', ')} never decides an answer`);
   if (!check) {
-    const chosen = duties === null ? rows : chooseCases(duties, rows, [...required, ...right]);
-    await writeFile(path, fileOf(chosen));
+    const chosen = duties === null ? rows : chooseCases(duties, rows, [...ends, ...right]);
+    await writeFile(path, fileOf(chosen, required));
     console.log(`wrote ${replay.cases}: ${chosen.length} of ${rows.length} cases`);
     return [];
   }
@@ -572,7 +582,7 @@ const committedTable = async (
     const answer = table.get(given);
     return answer === undefined || shown(answer) !== shown(row);
   });
-  const missing = (duties === null ? rows : required).filter(
+  const missing = (duties === null ? rows : ends).filter(
     ({ given }) => !committed.has(textOf(given)),
   );
   const unmet = duties === null ? [] : unmetDuties(duties, right);
@@ -580,7 +590,7 @@ const committedTable = async (
     ...wrong.map(([, row]) => `the model does not give ${shown(row)}`),
     ...missing.map((row) => `missing ${shown(row)}`),
     ...unmet.map((duty) => `no case for ${duty}`),
-    ...(text === fileOf(committed.values())
+    ...(text === fileOf(committed.values(), required)
       ? []
       : ['the file is not laid out the way this script writes it']),
   ];

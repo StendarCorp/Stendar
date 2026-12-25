@@ -91,6 +91,7 @@ async function crossing({
 
 const caseOf = (given: Readonly<Record<string, string>>, says: string) =>
   JSON.stringify({ given, expect: { says } });
+const unmarked = (line: string) => line.replace(/,"counterexamples":\["[a-z-]+"\]/u, '');
 const carelessCase = /"light":"red","train":"near"/u;
 
 describe('the cases a model gives to a replay', { timeout: 120_000 }, () => {
@@ -108,7 +109,12 @@ describe('the cases a model gives to a replay', { timeout: 120_000 }, () => {
         ];
       }),
     );
-    expect(lines().toSorted()).toEqual(expected.toSorted());
+    expect(lines().map(unmarked).toSorted()).toEqual(expected.toSorted());
+    const marked = lines().filter((line) => line !== unmarked(line));
+    expect(marked).toHaveLength(1);
+    expect(marked[0]).toMatch(carelessCase);
+    expect(marked[0]).toContain('"up"');
+    expect(marked[0]).toContain('"counterexamples":["repro-crossing-careless"]');
     const checked = generate('--check');
     expect(checked.status, checked.stderr).toBe(0);
     expect(checked.stdout).toContain(`${cases}: 18 of 18 cases, all current`);
@@ -130,18 +136,20 @@ describe('the cases a model gives to a replay', { timeout: 120_000 }, () => {
       [first, ...rest, flipped],
       [first, ...rest, first],
       [first.replace('{', '{"skip":true,'), ...rest],
+      [first, ...rest].map(unmarked),
     ].map((kept) => {
       write(cases, `${kept.join('\n')}\n`);
       const { status, stderr } = generate('--check');
       return [status, stderr];
     });
-    expect(refusals.map(([status]) => status)).toEqual([1, 1, 1, 1, 1, 1]);
+    expect(refusals.map(([status]) => status)).toEqual([1, 1, 1, 1, 1, 1, 1]);
     expect(refusals[0]?.[1]).toContain(`the model does not give ${flipped}`);
     expect(refusals[1]?.[1]).toContain(`missing ${first}`);
     expect(refusals[2]?.[1]).toContain('the model does not give');
     expect(refusals[3]?.[1]).toContain('gives two answers to');
     expect(refusals[4]?.[1]).toContain('the file is not laid out the way this script writes it');
     expect(refusals[5]?.[1]).toContain('the file is not laid out the way this script writes it');
+    expect(refusals[6]?.[1]).toContain('the file is not laid out the way this script writes it');
   });
 
   it('keep fewer cases at the boundaries, and always the counterexample', async () => {

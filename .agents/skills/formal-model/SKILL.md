@@ -223,7 +223,7 @@ A model that answers one question for each combination of facts gives its replay
 - `cases`: the committed file, `conformance/<name>.jsonl`, one case on each line.
 - `keep`: `every` for the whole table. `boundaries` when replaying all of it would take too long.
 - `test`: the test that replays the cases. `pnpm verify:change` runs it with its package's own setup when the change touches the model or its code.
-- `counterexamples`: the `repro-` configurations whose last state must be a case too, with the answer of the unbroken model. Every `repro-` configuration of the model belongs to a replay.
+- `counterexamples`: the `repro-` configurations whose last state must be a case too, with the answer of the unbroken model. Every `repro-` configuration of the model belongs to a replay. The line of such a case names them in `counterexamples`.
 
 The specification defines `EmitCase`, which prints a case in every state that has an answer:
 
