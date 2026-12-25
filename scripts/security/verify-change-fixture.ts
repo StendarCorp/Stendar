@@ -76,6 +76,7 @@ export function repository() {
     base,
     installRunner: installRunner(),
     scriptTestsRunner: scriptTestsRunner(),
+    modelReplaysRunner: modelReplaysRunner(),
     staticChecksRunner: staticChecksRunner(),
     formatRunner: formatRunner(),
     lintRunner: lintRunner(),
@@ -109,6 +110,10 @@ export function typecheckRunner(options: StepOptions = {}) {
 
 export function scriptTestsRunner(options: StepOptions = {}) {
   return stepRunner({ ...options, log: 'script-tests.log' });
+}
+
+export function modelReplaysRunner(options: StepOptions = {}) {
+  return stepRunner({ ...options, log: 'model-replays.log' });
 }
 
 export function staticChecksRunner(options: StepOptions = {}) {
@@ -195,6 +200,7 @@ export function logErrorNamesRunner(options: StepOptions = {}) {
 }
 
 type StepInvocation = {
+  tests?: readonly string[];
   cwd: string;
   evidenceDirectory: string;
   base?: string;

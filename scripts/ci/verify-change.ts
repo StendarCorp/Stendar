@@ -1,6 +1,7 @@
 import { execFileSync, spawnSync } from 'node:child_process';
 import type { SpawnSyncReturns, StdioOptions } from 'node:child_process';
 import {
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -10,7 +11,7 @@ import {
   writeSync,
 } from 'node:fs';
 import { homedir } from 'node:os';
-import { basename, dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { Schema } from 'effect';
@@ -25,6 +26,7 @@ import {
   type FixProof,
   type ProveFixInput,
 } from './prove-fix.ts';
+import { decodeModelRegistry, touchedModels } from '../../formal/drift.ts';
 import { failureGuidance } from './verify-change-guidance.ts';
 import { selectChangeIntegration } from './exchange-integration.ts';
 export { integrationSelection, selectIntegrationFiles } from './exchange-integration.ts';
@@ -72,6 +74,10 @@ interface IntegrationInput extends StepInput {
   readonly files: string[];
 }
 
+interface ModelReplaysInput extends StepInput {
+  readonly tests: readonly string[];
+}
+
 interface FeatureVerificationInput {
   readonly cwd: string;
   readonly base: string;
@@ -95,6 +101,7 @@ export interface ChangeEvidence {
   advisedCommands: string | null;
   logErrorNames: string | null;
   integration: string | null;
+  modelReplays: string | null;
   staticChecks: string | null;
   fixProof: string | null;
 }
@@ -126,6 +133,7 @@ export interface VerifyChangeOptions {
     | Step<FeatureVerificationInput, { readonly failures: readonly unknown[] }>
     | undefined;
   readonly installRunner?: Step<StepInput, StepResult> | undefined;
+  readonly modelReplaysRunner?: Step<ModelReplaysInput, LoggedStepResult> | undefined;
   readonly staticChecksRunner?: Step<StaticChecksInput, LoggedStepResult> | undefined;
   readonly formatRunner?: Step<StepInput, LoggedStepResult> | undefined;
   readonly lintRunner?: Step<StepInput, LoggedStepResult> | undefined;
@@ -278,6 +286,46 @@ export function runScriptTests({
         ],
         { cwd, env: withoutImplicitInstall(), stdio: ['ignore', descriptor, descriptor] },
       ),
+  });
+}
+
+function touchedReplayTests(tree: string, paths: readonly string[]): readonly string[] {
+  const registry = join(tree, 'formal/models.json');
+  if (!existsSync(registry)) return [];
+  const models = touchedModels(paths, decodeModelRegistry(readFileSync(registry, 'utf8')));
+  const tests = new Set(models.flatMap(({ replays }) => replays.map(({ test }) => test)));
+  const scriptTestsRan = touchesRoots(paths, scriptTestTargets);
+  return [...tests].filter((test) => !scriptTestsRan || !touchesRoots([test], scriptTestTargets));
+}
+
+function packageOf(tree: string, file: string): string {
+  let directory = dirname(file);
+  while (directory !== '.' && !existsSync(join(tree, directory, 'package.json')))
+    directory = dirname(directory);
+  return directory;
+}
+
+export function runModelReplays({
+  cwd,
+  evidenceDirectory,
+  tests,
+}: ModelReplaysInput): StepResult & { readonly log: string } {
+  return runLogged({
+    log: join(evidenceDirectory, 'model-replays.log'),
+    run: (descriptor): StepResult => {
+      let execution: StepResult = { status: 0 };
+      for (const test of tests) {
+        const directory = packageOf(cwd, test);
+        const script = directory === '.' ? 'test:integration' : 'test';
+        execution = spawnSync('corepack', ['pnpm', 'run', script, relative(directory, test)], {
+          cwd: join(cwd, directory),
+          env: withoutImplicitInstall(),
+          stdio: ['ignore', descriptor, descriptor],
+        });
+        if (execution.status !== 0 || execution.error) break;
+      }
+      return execution;
+    },
   });
 }
 
@@ -467,6 +515,7 @@ export function verifyChange(options: VerifyChangeOptions): ChangeResult {
     authoredFilesRunner = runAuthoredFilesCheck,
     featureVerificationRunner = runFeatureVerificationCheck,
     installRunner = runMergedInstall,
+    modelReplaysRunner = runModelReplays,
     staticChecksRunner = runStaticChecks,
     formatRunner = runFormat,
     lintRunner = runLint,
@@ -503,6 +552,7 @@ export function verifyChange(options: VerifyChangeOptions): ChangeResult {
       advisedCommands: null,
       logErrorNames: null,
       integration: null,
+      modelReplays: null,
       staticChecks: null,
       fixProof: null,
     },
@@ -706,6 +756,13 @@ export function verifyChange(options: VerifyChangeOptions): ChangeResult {
       result.evidence.logErrorNames = logErrorNames.log ?? null;
       if (logErrorNames.status !== 0 || logErrorNames.error)
         throw new Error('Generated daemon log error names check failed');
+      result.reason = 'model-replays-failed';
+      const replayTests = touchedReplayTests(tree, paths);
+      if (replayTests.length > 0) {
+        const replays = modelReplaysRunner({ cwd: tree, evidenceDirectory, tests: replayTests });
+        result.evidence.modelReplays = replays.log ?? null;
+        if (replays.status !== 0 || replays.error) throw new Error('Model replays failed');
+      }
       result.reason = 'static-checks-failed';
       const staticChecks = staticChecksRunner({
         cwd: tree,

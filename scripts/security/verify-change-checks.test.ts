@@ -35,6 +35,7 @@ import {
   installRunner,
   lintRunner,
   logErrorNamesRunner,
+  modelReplaysRunner,
   passingRunner,
   passingScan,
   readSummary,
@@ -451,6 +452,129 @@ describe('change verification checks formatting and lint on the merged tree', ()
     expect(log.indexOf('oxlint --type-aware --quiet')).toBeGreaterThan(build);
   }, 120_000);
 }, 30_000);
+
+describe('change verification replays the cases of a touched model against its code', () => {
+  const replay = (configuration: string, test: string) => ({
+    configuration,
+    cases: `formal/conformance/${configuration}.jsonl`,
+    keep: 'every',
+    test,
+  });
+  const model = (name: string, path: string, test: string) => ({
+    model: `formal/${name}.tla`,
+    paths: [path],
+    configurations: [name.toLowerCase()],
+    replays: [replay(name.toLowerCase(), test)],
+  });
+
+  function crossingRepository() {
+    const repo = typescriptRepository();
+    repo.write('.gitignore', 'node_modules\n.turbo\n');
+    repo.write(
+      'formal/models.json',
+      JSON.stringify([model('Crossing', 'lib/src/crossing.ts', 'lib/tests/crossing.test.ts')]),
+    );
+    repo.write(
+      'formal/conformance/crossing.jsonl',
+      '{"given":{"train":"near"},"expect":{"says":"stop"}}\n{"given":{"train":"none"},"expect":{"says":"go"}}\n',
+    );
+    repo.write(
+      'lib/package.json',
+      JSON.stringify({
+        name: 'lib',
+        private: true,
+        type: 'module',
+        scripts: { test: 'node ../node_modules/vitest/vitest.mjs run' },
+      }),
+    );
+    repo.write(
+      'lib/vitest.config.ts',
+      "export default { test: { env: { SETUP: 'the setup of lib' } } };\n",
+    );
+    repo.write(
+      'lib/src/crossing.ts',
+      "export const says = (train: string) => (train === 'near' ? 'stop' : 'go');\n",
+    );
+    repo.write(
+      'lib/tests/crossing.test.ts',
+      `
+        import { readFileSync } from 'node:fs';
+        import { expect, it } from 'vitest';
+        import { says } from '../src/crossing.ts';
+        const lines = readFileSync(new URL('../../formal/conformance/crossing.jsonl', import.meta.url), 'utf8').trim().split('\\n');
+        it.each(lines)('replays %s', (line) => {
+          expect(process.env.SETUP).toBe('the setup of lib');
+          const { given, expect: { says: answer } } = JSON.parse(line);
+          expect(says(given.train)).toBe(answer);
+        });
+      `,
+    );
+    return { ...repo, base: repo.commit() };
+  }
+
+  const change = (repo: ReturnType<typeof crossingRepository>) =>
+    verifyChange({
+      ...repo,
+      typecheckRunner: typecheckRunner(),
+      modelReplaysRunner: undefined,
+      head: repo.commit(),
+      authoredFilesRunner: authoredFilesRunner(passingScan),
+      runner: passingRunner(repo),
+    });
+
+  it('runs the replay of a made-up model with the setup of the package it lives in, and names the case that differs', () => {
+    const repo = crossingRepository();
+    repo.write('lib/src/crossing.ts', "export const says = () => 'go' as const;\n");
+    const broken = change(repo);
+    expect(broken).toMatchObject({ status: 'failed', reason: 'model-replays-failed' });
+    const log = readFileSync(evidencePath(broken.evidence.modelReplays), 'utf8');
+    expect(log).toContain('replays {"given":{"train":"near"},"expect":{"says":"stop"}}');
+    expect(log).toMatch(/1 failed \| 1 passed/u);
+
+    repo.write(
+      'lib/src/crossing.ts',
+      "export const says = (train: string) => (train === 'none' ? 'go' : 'stop');\n",
+    );
+    const fixed = change(repo);
+    expect(fixed).toMatchObject({ status: 'passed', reason: 'full-verifier-passed' });
+    expect(readFileSync(evidencePath(fixed.evidence.modelReplays), 'utf8')).toMatch(/2 passed/u);
+  });
+
+  it('runs every replay for a change under formal/, one for a change to its code, and none otherwise', () => {
+    const registry = JSON.stringify([
+      model('Crossing', 'lib/crossing.ts', 'lib/crossing.test.ts'),
+      model('Signal', 'scripts/signal.ts', 'scripts/signal.test.ts'),
+    ]);
+    const replayed = (path: string) => {
+      const repo = repository();
+      repo.write('formal/models.json', registry);
+      const base = repo.commit();
+      repo.write(path, 'changed\n');
+      const replays = modelReplaysRunner();
+      const result = verifyChange({
+        ...repo,
+        base,
+        head: repo.commit(),
+        modelReplaysRunner: replays,
+        authoredFilesRunner: authoredFilesRunner(passingScan),
+        runner: passingRunner(repo),
+      });
+      expect(result, path).toMatchObject({ status: 'passed' });
+      return replays.calls.map(({ tests }) => tests);
+    };
+    expect([
+      replayed('formal/Signal.tla'),
+      replayed('lib/crossing.ts'),
+      replayed('scripts/signal.ts'),
+      replayed('lib/other.ts'),
+    ]).toEqual([
+      [['lib/crossing.test.ts', 'scripts/signal.test.ts']],
+      [['lib/crossing.test.ts']],
+      [],
+      [],
+    ]);
+  });
+}, 60_000);
 
 describe('change verification runs the authored-files check before the full verifier', () => {
   it('runs the root script tests before the authored-files check when the change touches a script or the module data', () => {
