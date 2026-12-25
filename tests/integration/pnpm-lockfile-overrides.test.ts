@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { globSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
@@ -10,6 +10,7 @@ import {
   manifestDependencySections,
   parseDependencyConfiguration,
 } from '../../scripts/security/ioc-rules.ts';
+import { matching } from '../matchers.ts';
 
 const require = createRequire(import.meta.url);
 const semver: unknown = require('semver');
@@ -222,15 +223,55 @@ function selectorParts(selector: string): { name: string; version: string } {
     : { name: selector, version: '' };
 }
 
-function overrideSelectorParts(selector: string) {
-  return selector.split(/>(?=[@a-z])/i).map(selectorParts);
+const floorOverride =
+  /^(?<name>(?:@[\w.-]+\/)?[\w.-]+)@<(?<floor>(?!0\.0\.)(?:0|[1-9]\d*)(?:\.(?:0|[1-9]\d*)){2})$/u;
+
+interface Dependent {
+  readonly dependencies?: unknown;
+  readonly optionalDependencies?: unknown;
 }
 
-function rangedOverridesWithoutCaretFloor(overrides: Readonly<Record<string, string>>): string[] {
-  return Object.entries(overrides).flatMap(([selector, replacement]) => {
-    const selectsRange = overrideSelectorParts(selector).some(({ version }) => version !== '');
-    const caretFloor = replacement.startsWith('^') && valid(replacement.slice(1)) !== null;
-    return selectsRange && !caretFloor ? [`${selector}: ${replacement}`] : [];
+function lockedDependents(root: string, lockfile: Record<string, unknown>): Dependent[] {
+  const locked = new Set(entries(lockfile.packages).map(([key]) => key));
+  return globSync('node_modules/.pnpm/*/node_modules/{*,@*/*}/package.json', { cwd: root })
+    .map((file): unknown => JSON.parse(readFileSync(resolve(root, file), 'utf8')))
+    .filter((dependent) =>
+      locked.has(`${String(fieldOf(dependent, 'name'))}@${String(fieldOf(dependent, 'version'))}`),
+    )
+    .map((dependent) => ({
+      dependencies: fieldOf(dependent, 'dependencies'),
+      optionalDependencies: fieldOf(dependent, 'optionalDependencies'),
+    }));
+}
+
+function overrideFaults(
+  overrides: Readonly<Record<string, string>>,
+  dependents: readonly Dependent[],
+): string[] {
+  const named = new Set<string>();
+  return Object.entries(overrides).flatMap(([selector, target]) => {
+    const line = `'${selector}': ${target}`;
+    const { name, floor } = floorOverride.exec(selector)?.groups ?? {};
+    if (name === undefined || floor === undefined || target !== `^${floor}` || named.has(name)) {
+      return [
+        `${line} must read 'name@<X': ^X, with one stable version X and one line per package`,
+      ];
+    }
+    named.add(name);
+    const replaced = dependents
+      .flatMap(({ dependencies, optionalDependencies }) => [
+        fieldOf(dependencies, name),
+        fieldOf(optionalDependencies, name),
+      ])
+      .filter((range) => typeof range === 'string')
+      .filter((range) => callSemver('intersects', [range, `<${floor}`]) === true);
+    if (!replaced.some((range) => callSemver('gtr', [floor, range]) === true)) {
+      return [`${line} lifts nothing. Delete it from pnpm-workspace.yaml and run pnpm install.`];
+    }
+    const later = String(validRange(target)).replace(/^.*</u, '>=');
+    return replaced.some((range) => callSemver('intersects', [range, later]) === true)
+      ? [`${line} keeps ${name} back for a package that accepts ${later}`]
+      : [];
   });
 }
 
@@ -269,15 +310,19 @@ const securityFloors = new Map([
   ['devalue', '>=5.9.3'],
   ['dompurify', '>=3.4.11'],
   ['domutils', '>=4.1.0'],
+  ['esbuild', '>=0.28.1'],
   ['form-data', '>=4.0.6'],
   ['hono', '>=4.12.25'],
   ['i18next', '>=26.3.4'],
   ['lodash', '>=4.18.1'],
   ['minimatch', '>=11.0.10'],
+  ['nanoid', '^3.3.18 || >=5.1.16'],
   ['parse5', '>=8.1.1'],
+  ['postcss', '>=8.5.23'],
   ['qs', '>=6.16.1'],
   ['sharp', '>=0.35.5'],
-  ['smol-toml', '>=1.9.0'],
+  ['smol-toml', '>=1.9.1'],
+  ['svgo', '>=4.1.0'],
   ['terser', '>=5.51.3'],
   ['tinypool', '>=2.1.2'],
   ['@ungap/structured-clone', '>=1.3.2'],
@@ -438,14 +483,6 @@ describe('integration: pnpm lockfile overrides', () => {
     expect(lockedWasmPackages).toEqual([]);
   });
 
-  it('names only lockfile-resolved packages in every workspace override selector', () => {
-    const selectorPackages = Object.keys(overrides).flatMap((selector) =>
-      overrideSelectorParts(selector).map(({ name }) => name),
-    );
-
-    expect(unresolvedPackages(lockfile, new Set(selectorPackages))).toEqual([]);
-  });
-
   it('keeps build decisions lock-resolved except the retained wasm-util denial under the WASI exclusion', () => {
     const hasWasiExclusion =
       Array.isArray(workspace.ignoredOptionalDependencies) &&
@@ -483,87 +520,54 @@ describe('integration: pnpm lockfile overrides', () => {
     expect(unresolved).toEqual([]);
   });
 
-  it('resolves unconditional dependency pins to the current workspace override version', () => {
-    for (const [selector, version] of Object.entries(overrides)) {
-      if (selector.includes('>') || selector.lastIndexOf('@') > 0 || !valid(version)) {
-        continue;
-      }
-      for (const resolved of resolvedVersions(lockfile, selector)) {
-        expect(resolved, `${selector} must resolve to its workspace override`).toBe(version);
-      }
-    }
+  it('overrides a dependency only with a floor that a locked package cannot reach by itself', () => {
+    expect(overrideFaults(overrides, lockedDependents(root, lockfile))).toEqual([]);
   });
 
-  it('replaces versions matched by workspace security override ranges', () => {
-    for (const [selector, replacement] of Object.entries(overrides)) {
-      const rangeStart = selector.lastIndexOf('@');
-      const exact = valid(replacement);
-      const floor = exact === null ? validRange(replacement) : null;
-      if (rangeStart <= 0 || (exact === null && floor === null)) {
-        continue;
-      }
-      const packageName = selector.slice(0, rangeStart);
-      if (packageName.includes('>')) {
-        continue;
-      }
-      const range = selector.slice(rangeStart + 1);
-      for (const resolved of resolvedVersions(lockfile, packageName)) {
-        if (!satisfies(resolved, range)) continue;
-        if (exact !== null) {
-          expect(resolved, `${selector} must resolve to its workspace replacement`).toBe(exact);
-        } else {
-          expect(
-            satisfies(resolved, replacement),
-            `${packageName}@${resolved} matches ${selector} and must satisfy its replacement ${replacement}`,
-          ).toBe(true);
-        }
-      }
-    }
+  it('locks no version that an override replaces', () => {
+    const replaced = Object.keys(overrides).flatMap((selector) => {
+      const { name, version } = selectorParts(selector);
+      return resolvedVersions(lockfile, name)
+        .filter((resolved) => satisfies(resolved, version))
+        .map((resolved) => `${name}@${resolved}`);
+    });
+    expect(replaced).toEqual([]);
   });
 
-  it('gives every override that selects a version range a caret floor so later fixes reach the lockfile', () => {
-    expect(rangedOverridesWithoutCaretFloor(overrides)).toEqual([]);
-  });
+  describe('override rule', () => {
+    const old = { dependencies: { library: '^6.0.0', pinned: '8.21.0', patch: '0.0.2' } };
+    const open = { dependencies: { library: '^6.0.0 || ^7.0.0 || ^8.0.0' } };
 
-  it('reports exact and open-ended targets of ranged overrides and accepts pins for the whole graph', () => {
-    expect(
-      rangedOverridesWithoutCaretFloor({
-        'direct@<1.2.3': '1.2.3',
-        'direct@>=2.0.0 <2.3.4': '>=2.3.4',
-        'parent@^7 || ^8>child@<1.2.3': '1.2.3',
-        'parent@^9>child': '1.2.3',
-        '@scope/parent>child@<1.2.3': '^1.2.3',
-        '@scope/everywhere': '1.2.3',
-        everywhere: '1.2.3',
-      }),
-    ).toEqual([
-      'direct@<1.2.3: 1.2.3',
-      'direct@>=2.0.0 <2.3.4: >=2.3.4',
-      'parent@^7 || ^8>child@<1.2.3: 1.2.3',
-      'parent@^9>child: 1.2.3',
-    ]);
-  });
+    it.each([
+      [{ 'library@<7.0.0': '^7.0.0', 'pinned@<8.23.0': '^8.23.0' }, [old]],
+      [{ 'pinned@<8.23.0': '^8.23.0' }, [old, open]],
+      [{ 'library@<7.0.0': '^7.0.0' }, [{ optionalDependencies: { library: '^6.0.0' } }]],
+    ])('accepts %j', (candidate, dependents) => {
+      expect(overrideFaults(candidate, dependents)).toEqual([]);
+    });
 
-  it('replaces vulnerable Vite 7 releases with a floor that keeps later compatible releases', () => {
-    const viteOverrides = Object.entries(overrides).filter(
-      ([selector]) => selectorParts(selector).name === 'vite',
-    );
-    expect(
-      viteOverrides.map(([selector]) => selector),
-      'Expected exactly one workspace override that replaces vite itself',
-    ).toHaveLength(1);
-    const [entry] = viteOverrides;
-    if (entry === undefined) throw new Error('Expected a workspace override for vite');
-    const [selector, replacement] = entry;
-    const { version: range } = selectorParts(selector);
+    it.each([
+      [{ 'library@<7.0.0': '7.0.0' }, [old], 'must read'],
+      [{ 'library@<7.0.0': '>=7.0.0' }, [old], 'must read'],
+      [{ 'library@<7.0.0': '^7.0.1' }, [old], 'must read'],
+      [{ 'library@<7.0.0-rc.1': '^7.0.0-rc.1' }, [old], 'must read'],
+      [{ 'library@>=6.0.0 <7.0.0': '^7.0.0' }, [old], 'must read'],
+      [{ 'patch@<0.0.3': '^0.0.3' }, [old], 'must read'],
+      [{ library: '7.0.0' }, [old], 'must read'],
+      [{ 'old@^1.0.0>pinned@<8.23.0': '^8.23.0' }, [old], 'must read'],
+      [{ 'library@<7.0.0': '^7.0.0' }, [open], 'lifts nothing. Delete it'],
+      [{ 'absent@<1.0.0': '^1.0.0' }, [old], 'lifts nothing. Delete it'],
+      [{ 'library@<7.0.0': '^7.0.0' }, [old, open], 'keeps library back'],
+    ])('rejects %j', (candidate, dependents, fault) => {
+      expect(overrideFaults(candidate, dependents)).toEqual([matching.stringContaining(fault)]);
+    });
 
-    expect(satisfies('7.3.7', range), `${selector} must catch vite 7.3.7`).toBe(true);
-    expect(satisfies('7.3.7', replacement)).toBe(false);
-    for (const version of ['7.3.8', '7.4.0']) {
-      expect(satisfies(version, replacement), `${replacement} must admit vite ${version}`).toBe(
-        true,
-      );
-    }
+    it('rejects a second line for one package', () => {
+      const candidate = { 'pinned@<8.23.0': '^8.23.0', 'pinned@<8.22.0': '^8.22.0' };
+      expect(overrideFaults(candidate, [old])).toEqual([
+        matching.stringContaining("'pinned@<8.22.0': ^8.22.0 must read"),
+      ]);
+    });
   });
 
   it.each([...securityFloors])(
@@ -606,14 +610,19 @@ describe('integration: pnpm lockfile overrides', () => {
     ['cross-spawn', '7.0.6', '7.1.0'],
     ['css-what', '8.0.0', '8.1.0'],
     ['domutils', '4.0.2', '4.1.0'],
+    ['esbuild', '0.28.0', '0.28.1'],
     ['happy-dom', '21.0.3', '21.0.4'],
     ['i18next', '26.3.3', '26.3.4'],
     ['js-yaml', '3.15.1', '3.15.2'],
     ['js-yaml', '4.3.1', '4.3.2'],
     ['minimatch', '11.0.9', '11.0.10'],
+    ['nanoid', '3.3.17', '3.3.18'],
+    ['nanoid', '5.1.15', '5.1.16'],
     ['parse5', '8.1.0', '8.1.1'],
+    ['postcss', '8.5.22', '8.5.23'],
     ['qs', '6.16.0', '6.16.1'],
     ['source-map-js', '1.2.1', '1.2.2'],
+    ['svgo', '4.0.2', '4.1.0'],
     ['terser', '5.51.2', '5.51.3'],
     ['undici', '6.29.0', '6.29.1'],
     ['undici', '7.30.0', '7.30.1'],
