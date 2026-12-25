@@ -507,6 +507,7 @@ describe('change verification replays the cases of a touched model against its c
         it.each(lines)('replays %s', (line) => {
           expect(process.env.SETUP).toBe('the setup of lib');
           expect(process.env.ONLY_FOR_THE_CALLER).toBeUndefined();
+          expect(process.env.TURBO_TELEMETRY_DISABLED).toBe('1');
           const { given, expect: { says: answer } } = JSON.parse(line);
           expect(says(given.train)).toBe(answer);
         });
