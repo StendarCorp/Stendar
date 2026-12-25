@@ -34,6 +34,7 @@ const estimatedSeconds = new Map<string, number>([
   ['exchange-lifecycle-built-process', 15],
   ['file-write-policy', 15],
   ['installation-change-policy', 15],
+  ['path-look-policy', 15],
   ['connection-lifecycle-entrypoints', 15],
   ['exchange-lifecycle-storage-fault', 15],
   ['verification-diagnostics', 15],

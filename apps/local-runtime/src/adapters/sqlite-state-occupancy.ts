@@ -1,7 +1,7 @@
-import fs from 'node:fs';
 import path from 'node:path';
 import { Deferred, Effect, Queue, Schedule } from 'effect';
 import type { Scope } from 'effect/Scope';
+import { lookAt, requireFound, type FileIdentity } from '@stendar/client-protocol/installation';
 import {
   daemonLockFile,
   OccupancyHeld,
@@ -24,8 +24,8 @@ export interface StateDirectoryOccupancy {
   readonly databasePath: string;
   readonly lost: Effect.Effect<never, OccupancyLost>;
   readonly isHeld: () => boolean;
-  readonly directory: fs.BigIntStats;
-  readonly file: () => fs.BigIntStats;
+  readonly directory: FileIdentity;
+  readonly file: () => FileIdentity;
   readonly retaken: Effect.Effect<void>;
   readonly [heldLock]: true;
 }
@@ -37,7 +37,7 @@ interface OccupancyInput {
 
 interface HeldOccupancy {
   readonly databasePath: string;
-  readonly directory: fs.BigIntStats;
+  readonly directory: FileIdentity;
   occupancy: ExclusiveSqliteOccupancy;
 }
 
@@ -54,10 +54,12 @@ const openOccupancy = (databasePath: string, busyTimeoutMs: number): ExclusiveSq
     busyTimeoutMs,
   });
 
-const directoryOf = (databasePath: string): fs.BigIntStats =>
-  fs.lstatSync(path.dirname(databasePath), { bigint: true });
+const directoryOf = (databasePath: string): FileIdentity => {
+  const directory = path.dirname(databasePath);
+  return requireFound(lookAt(directory));
+};
 
-const requireSameDirectory = (databasePath: string, directory: fs.BigIntStats): void => {
+const requireSameDirectory = (databasePath: string, directory: FileIdentity): void => {
   if (!isSameStateFile(directory, directoryOf(databasePath))) {
     throw new Error(`${path.dirname(databasePath)} is not the directory that this daemon uses`);
   }

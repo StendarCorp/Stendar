@@ -22,6 +22,7 @@ export interface Computer {
   readonly configDirectory: string;
   readonly credentialDirectory?: string;
   readonly runtimeDirectory?: string;
+  readonly leftoverMarkerStays?: boolean;
   readonly programDirectory?: string;
   readonly target?: ChildProcess;
   readonly targetHadEnded?: boolean;
@@ -98,6 +99,7 @@ const pathsOf = (computer: Computer, { change }: RecordedChange): readonly strin
       return [change.from, change.to];
     case 'daemon-start':
       return [daemonRunRecordPath(stateDirectory), daemonLogPath(stateDirectory)];
+    case 'lock-marker':
     case 'service-start':
     case 'service-stop':
       return runtimeDirectory === undefined ? [] : [runtimeDirectory];
@@ -154,6 +156,11 @@ const isTrue = (
       );
     case 'moved-back':
       return after.has(change.from) && !after.has(change.to);
+    case 'lock-marker':
+      return (
+        isCalled(computer, callOf['service-start']) ||
+        pathsOf(computer, entry).every((directory) => !holdsFiles(after, directory))
+      );
     case 'own-file':
     case 'unlock-credential':
       return true;
@@ -193,6 +200,8 @@ const isUnfinished = (computer: Computer, { change }: RecordedChange): boolean =
       return codesFor(computer, callOf[change.kind]).some((code) => code !== 0);
     case 'daemon-stop':
       return computer.targetHadEnded === true;
+    case 'lock-marker':
+      return computer.leftoverMarkerStays === true;
     case 'daemon-start':
       return (computer.brokenLaunches?.() ?? 0) > 0;
     case 'account':
@@ -316,7 +325,10 @@ const steps: readonly RegExp[] = [
     'u',
   ),
   new RegExp(`^Read the reason with sudo tail \\S+(?: and ${unitStatus})?${again}?\\.$`, 'u'),
-  new RegExp(`^(?:Run|Check it with) \`?${program}\`?(?: to try again)?${again}?\\.$`, 'u'),
+  new RegExp(
+    `^(?:Run|Check it with) \`?${program}\`?(?: to (?:try|look) again)?${again}?\\.$`,
+    'u',
+  ),
   /^Run `stendar daemon start --locked` and then `stendar daemon unlock`, or run `stendar daemon start` at a terminal\.$/u,
   /^Run `stendar doctor` for the next step\.$/u,
   /^The old directories hold the agent credential files and any encrypted secret file\.$/u,
@@ -482,6 +494,22 @@ const claims: readonly Claim[] = [
       'u',
     ),
     holds: asksFor('service-start'),
+  },
+  {
+    words: /^The Stendar service runs\.$/u,
+    holds: (facts) => stateNow(facts) === 'active',
+  },
+  {
+    words:
+      /^Stendar cannot tell whether the service runs locked: it could not remove the lock marker that was there before the start \(.+\)\.$/u,
+    holds: ({ computer }) => computer.leftoverMarkerStays === true,
+  },
+  {
+    words: new RegExp(
+      `^Stendar cannot tell whether the service runs locked: systemd reports the service as ${serviceStates}\\.$`,
+      'u',
+    ),
+    holds: (facts) => stateNow(facts) === facts.found[1] && facts.found[1] !== 'active',
   },
   { words: /^The unlock passphrase may be wrong\.$/u, holds: asksFor('service-start') },
   {

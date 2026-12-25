@@ -1,5 +1,4 @@
 import { spawn, type ChildProcess } from 'node:child_process';
-import { lstatSync, type BigIntStats } from 'node:fs';
 import { processStat } from '@stendar/control/resources/process-signal';
 import { isSameStateFile } from '@stendar/control/resources/state-file';
 import {
@@ -7,17 +6,14 @@ import {
   belongsWithItsDirectory,
   daemonLockPath,
   lostLock,
-  lookFor,
   replacedDetail,
   unreachableDetail,
   unreachableLock,
   type DaemonLockAttempt,
   type DaemonLockHold,
   type DaemonLockLook,
-  type FileIdentity,
   type LockFault,
   type LockInTheWay,
-  type Looked,
   type LostLock,
 } from './daemon-lock.js';
 import {
@@ -28,6 +24,7 @@ import {
   lostAnswer,
   type HelperRequest,
 } from './lock-helper.js';
+import { lookAt, type FileIdentity } from './path-look.js';
 
 const answerMilliseconds = 5_000;
 const endMilliseconds = 2_000;
@@ -49,9 +46,6 @@ interface Asked {
 
 type ServiceLockFault = Exclude<LockFault, 'wrong-account' | 'unreachable'>;
 
-const entryAt = (path: string): Looked<BigIntStats> =>
-  lookFor(() => lstatSync(path, { bigint: true }));
-
 const faultDetails: Readonly<Record<ServiceLockFault, string>> = {
   'not-a-directory': 'its directory is a link or no directory at all',
   'not-a-file': 'it is not a regular file',
@@ -69,9 +63,10 @@ const unreadable = (path: string, fault: ServiceLockFault): LockInTheWay => ({
 });
 
 const unlocked = (path: string, asked: Asked): LockInTheWay => {
-  const entry = entryAt(path);
+  const entry = lookAt(path);
   if (entry.kind === 'unreadable') return unreachableLock(path, entry.cause);
-  if (entry.kind === 'present' && !entry.found.isFile()) return unreadable(path, 'not-a-file');
+  if (entry.kind === 'present' && entry.found.entry !== 'file')
+    return unreadable(path, 'not-a-file');
   if (asked.helper?.pid === undefined) return unreadable(path, 'not-asked');
   if (entry.kind === 'absent') return unreadable(path, 'unanswered');
   if (!belongsWithItsDirectory(path)) return unreadable(path, 'other-account');
@@ -198,10 +193,10 @@ class ServiceLock implements DaemonLockHold {
     if (!this.#silent || !isRunning(this.#helper)) {
       return lostLock(this.#path, 'the process that held it ended');
     }
-    const present = entryAt(this.#path);
+    const present = lookAt(this.#path);
     if (present.kind === 'unreadable') return lostLock(this.#path, unreachableDetail);
     return present.kind === 'present' &&
-      present.found.isFile() &&
+      present.found.entry === 'file' &&
       isSameStateFile(this.#file, present.found)
       ? undefined
       : lostLock(this.#path, replacedDetail);
@@ -224,19 +219,19 @@ export const takeServiceLock = async (input: {
 }): Promise<DaemonLockAttempt> => {
   const { launch, stateDirectory } = input;
   const path = daemonLockPath(stateDirectory);
-  const directory = entryAt(stateDirectory);
+  const directory = lookAt(stateDirectory);
   if (directory.kind === 'absent') {
     return { kind: 'taken', lock: new AbsentStateDirectory(stateDirectory) };
   }
   if (directory.kind === 'unreadable') return unreachableLock(path, directory.cause);
-  if (!directory.found.isDirectory()) return unreadable(path, 'not-a-directory');
+  if (directory.found.entry !== 'directory') return unreadable(path, 'not-a-directory');
   const asked = await askHelper(launch, 'hold', stateDirectory);
   const { helper, answer } = asked;
-  const file = entryAt(path);
+  const file = lookAt(path);
   if (
     helper !== undefined &&
     file.kind === 'present' &&
-    file.found.isFile() &&
+    file.found.entry === 'file' &&
     answer === heldAnswer(file.found)
   ) {
     return { kind: 'taken', lock: new ServiceLock(helper, path, file.found) };
@@ -252,10 +247,10 @@ export const lookAtServiceLock = async (input: {
 }): Promise<DaemonLockLook> => {
   const { launch, stateDirectory } = input;
   const path = daemonLockPath(stateDirectory);
-  const directory = entryAt(stateDirectory);
+  const directory = lookAt(stateDirectory);
   if (directory.kind === 'absent') return { kind: 'free' };
   if (directory.kind === 'unreadable') return unreachableLock(path, directory.cause);
-  if (!directory.found.isDirectory()) return unreadable(path, 'not-a-directory');
+  if (directory.found.entry !== 'directory') return unreadable(path, 'not-a-directory');
   const asked = await askHelper(launch, 'look', stateDirectory);
   const { helper, answer } = asked;
   await endHelper(helper);

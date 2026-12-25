@@ -1,5 +1,5 @@
 import type { ChildProcess } from 'node:child_process';
-import { closeSync, existsSync } from 'node:fs';
+import { closeSync } from 'node:fs';
 import { Socket } from 'node:net';
 import { Readable } from 'node:stream';
 import { ClientProtocolError, nothingListensAt } from '@stendar/client-protocol';
@@ -9,8 +9,8 @@ import {
   enrollmentClientPath,
   hasEnrolledReceipt,
   lookAtDaemon,
+  lookAtOwnRuntimeLock,
   observeDaemonListener,
-  ownRuntimeLockMarker,
   parseDaemonStartupFailure,
   readDaemonRunRecord,
   readEnrollmentClient,
@@ -35,6 +35,7 @@ import {
   type SystemEndpointOwner,
   endedRunState,
   resolveRunningInstallationLayout,
+  lookThrough,
 } from '@stendar/client-protocol/installation';
 import {
   DaemonHold,
@@ -333,11 +334,12 @@ export const waitForServiceStart = <E>(input: {
   readonly system: SystemEndpointOwner;
   readonly locked: () => boolean;
   readonly stopped: Effect.Effect<boolean, E>;
+  readonly waitMilliseconds?: number | undefined;
 }): Effect.Effect<ServiceStartWait, E> =>
   Effect.gen(function* () {
-    const deadline = Date.now() + readyTimeoutMs;
+    const deadline = Date.now() + (input.waitMilliseconds ?? readyTimeoutMs);
     for (let round = 1; Date.now() < deadline; round += 1) {
-      if (existsSync(input.trustRecordPath) && (yield* daemonAnswers(input))) {
+      if (lookThrough(input.trustRecordPath).kind === 'present' && (yield* daemonAnswers(input))) {
         return 'ready';
       }
       if (input.locked()) return 'locked';
@@ -1073,7 +1075,8 @@ type LaunchResult =
 
 const lockMarkerOf = (layout: LocatedLayout): string => runtimeLockMarkerPath(layout.socketPath);
 
-const runsLocked = (layout: LocatedLayout): boolean => ownRuntimeLockMarker(lockMarkerOf(layout));
+const runsLocked = (layout: LocatedLayout): boolean =>
+  lookAtOwnRuntimeLock(lockMarkerOf(layout)).kind === 'locked';
 
 export type SpawnLockedDaemon = (input: LockedSpawnInput) => Effect.Effect<SpawnedDaemon, unknown>;
 

@@ -14,6 +14,7 @@
       "name": "installation-change-policy",
       "specifier": "./scripts/lint/installation-change-policy.ts"
     },
+    { "name": "path-look-policy", "specifier": "./scripts/lint/path-look-policy.ts" },
     { "name": "stored-json", "specifier": "./scripts/lint/stored-json.ts" },
     { "name": "signal-policy", "specifier": "./scripts/lint/signal-policy.ts" },
     { "name": "abort-policy", "specifier": "./scripts/lint/abort-policy.ts" },
@@ -630,11 +631,11 @@
               },
               {
                 "path": "harness/client-protocol/src/daemon-log.ts",
-                "reason": "empties the append-only daemon log in place, because the running daemon keeps writing to the same file"
+                "reason": "opens the append-only daemon log in append mode as the daemon's standard error, and empties it in place, because the running daemon keeps writing to the same file"
               },
               {
                 "path": "interfaces/cli/src/integration/installation-changes.ts",
-                "reason": "opens the append-only daemon log in append mode as the daemon's standard error, and copies a release tree into a staged directory that it then renames into place"
+                "reason": "copies a release tree into a staged directory that it then renames into place"
               },
               {
                 "path": "interfaces/cli/src/integration/secret-input.ts",
@@ -650,6 +651,96 @@
       }
     },
     {
+      "files": [
+        "ai/mcp/src/**/*.{js,mjs,cjs,ts,mts,cts,jsx,tsx}",
+        "apps/local-runtime/src/adapters/client-protocol-listener.ts",
+        "apps/local-runtime/src/adapters/sqlite-state-occupancy.ts",
+        "harness/client-protocol/src/**/*.{js,mjs,cjs,ts,mts,cts,jsx,tsx}",
+        "interfaces/cli/src/**/*.{js,mjs,cjs,ts,mts,cts,jsx,tsx}"
+      ],
+      "rules": {
+        "path-look-policy/three-answers": [
+          "error",
+          {
+            "owners": [
+              {
+                "path": "ai/mcp/src/programs/logger.ts",
+                "reason": "resolves the home directory that log lines leave out"
+              },
+              {
+                "path": "harness/client-protocol/src/agent-credential-files.ts",
+                "reason": "reads the credential files of agents"
+              },
+              {
+                "path": "harness/client-protocol/src/daemon-log.ts",
+                "reason": "opens, reads and bounds the daemon log"
+              },
+              {
+                "path": "harness/client-protocol/src/path-look.ts",
+                "reason": "is the module that looks at a path and gives the three answers"
+              },
+              {
+                "path": "interfaces/cli/src/cli.ts",
+                "reason": "reads the document files that a command names"
+              },
+              {
+                "path": "interfaces/cli/src/integration/agent-account.ts",
+                "reason": "lists the files of an agent's own account"
+              },
+              {
+                "path": "interfaces/cli/src/integration/credential-store.ts",
+                "reason": "reads the credential files of agents"
+              },
+              {
+                "path": "interfaces/cli/src/integration/curated-support.ts",
+                "reason": "reads the document files that a command names"
+              },
+              {
+                "path": "interfaces/cli/src/integration/host-platform.ts",
+                "reason": "reads the mount table and the Windows configuration of this computer, and resolves a directory to find its mount"
+              },
+              {
+                "path": "interfaces/cli/src/integration/mcp-client-config.ts",
+                "reason": "reads the configuration of AI clients"
+              },
+              {
+                "path": "interfaces/cli/src/integration/mcp-client-host.ts",
+                "reason": "finds the programs of AI clients"
+              },
+              {
+                "path": "interfaces/cli/src/integration/mcp-remote.ts",
+                "reason": "finds the service file of the remote MCP server, which is another service than the daemon"
+              },
+              {
+                "path": "interfaces/cli/src/integration/owner-select.ts",
+                "reason": "reads the owner selection proof that a command names"
+              },
+              {
+                "path": "interfaces/cli/src/integration/process-lock.ts",
+                "reason": "reads the lock files between commands, and gives its own typed answer for one that it cannot read"
+              },
+              {
+                "path": "interfaces/cli/src/integration/remote-service.ts",
+                "reason": "reads the service file of the remote MCP server, which is another service than the daemon"
+              },
+              {
+                "path": "interfaces/cli/src/integration/remote-token-report.ts",
+                "reason": "lists the token files of the remote MCP server"
+              },
+              {
+                "path": "interfaces/cli/src/integration/secret-input.ts",
+                "reason": "opens the controlling terminal, and on macOS lists this process's own open pipes"
+              },
+              {
+                "path": "interfaces/cli/src/integration/unlock-key.ts",
+                "reason": "reads the sealed unlock key, and answers present, absent or unreadable for it"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
       "files": ["interfaces/cli/src/**/*.{js,mjs,cjs,ts,mts,cts,jsx,tsx}"],
       "rules": {
         "installation-change-policy/recorded-change": [
@@ -658,7 +749,7 @@
             "owners": [
               {
                 "path": "interfaces/cli/src/integration/installation-changes.ts",
-                "reason": "is the one module that changes the installation, through the held daemon lock that records each change"
+                "reason": "is the one module that changes the installation and starts its daemon"
               },
               {
                 "path": "interfaces/cli/src/integration/agent-account.ts",

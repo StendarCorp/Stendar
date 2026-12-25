@@ -30,10 +30,13 @@ import { nextAfterUnlock, occupiedCommandMessage } from '../src/integration/daem
 import { reportedUnlockFailure } from '../src/integration/unlock-failure.js';
 import { defaultHostFacts } from '../src/integration/host-platform.js';
 import { runIntegrationArgv, type SecretInputStream } from '../src/integration/index.js';
+import { failing } from './failing-call.js';
 import {
   fakeSystem,
   fixturePassphrase,
   installedSystem,
+  leaveLockMarker,
+  leavesItsMarker,
   lockedSystem,
   run as runOnSystem,
   setUpSystem,
@@ -101,6 +104,7 @@ const replaceLock = (stateDirectory: string): boolean => {
 interface Told {
   readonly works: boolean;
   readonly sentence: string;
+  readonly relocked?: unknown;
 }
 
 interface Attempt extends Computer {
@@ -115,10 +119,20 @@ type Prepare = (patience: number) => Promise<Attempt>;
 
 const works: Told = { works: true, sentence: '' };
 
-const toldBy = (outcome: { readonly code: number; readonly stderr: string }): Told => ({
+const toldBy = (outcome: {
+  readonly code: number;
+  readonly stderr: string;
+  readonly result?: Readonly<Record<string, unknown>> | undefined;
+}): Told => ({
   works: outcome.code === 0,
   sentence: outcome.stderr,
+  relocked: outcome.result?.relocked,
 });
+
+const expectRelockedIsTrue = ({ relocked }: Told, { service, launched }: Computer): void => {
+  if (relocked === undefined) return;
+  expect(relocked).toBe(service === undefined ? !launched().every(hasEnded) : service().locked);
+};
 
 const userInstallation = () => {
   const root = mkdtempSync(path.join(tmpdir(), 'stendar-lost-lock-'));
@@ -341,7 +355,8 @@ const userCommands: Readonly<Record<string, Prepare>> = {
         );
         if (unlocked.kind === 'unlocked') return works;
         if (unlocked.kind === 'unlock-failed') {
-          return { works: false, sentence: reportedUnlockFailure(unlocked, 'linux').message };
+          const { message, result } = reportedUnlockFailure(unlocked, 'linux');
+          return { works: false, sentence: message, relocked: result.relocked };
         }
         if (unlocked.kind !== 'occupied') throw new Error(`the unlock ended as ${unlocked.kind}`);
         return {
@@ -453,23 +468,20 @@ const onService = (system: FakeSystem, work: () => Promise<Told>): Attempt => {
   };
 };
 
-const serviceCommands: Readonly<Record<string, Prepare>> = {
-  'sudo daemon start': async () => {
-    const system = installedSystem();
+const startOfService =
+  (systemOf: () => FakeSystem): Prepare =>
+  async () => {
+    const system = systemOf();
     return onService(system, async () =>
       toldBy(await runOnSystem(['daemon', 'start'], { system })),
     );
-  },
-  'sudo daemon stop': async (settleMilliseconds) => {
-    const system = installedSystem();
-    const patient = { ...system, host: { ...system.host, settleMilliseconds } };
-    return onService(system, async () =>
-      toldBy(await runOnSystem(['daemon', 'stop'], { system: patient })),
-    );
-  },
-  'sudo daemon unlock': async () => {
-    const system = await lockedSystem();
-    system.starts = (credential) => (credential === undefined ? 'locked' : 'ready');
+  };
+
+const unlockOfService =
+  (systemOf: () => Promise<FakeSystem>): Prepare =>
+  async () => {
+    const system = await systemOf();
+    system.starts = (credential) => (credential === undefined ? 'locked' : 'ready later');
     return {
       ...onService(system, async () =>
         toldBy(await runOnSystem(['daemon', 'unlock'], { system, typed: [fixturePassphrase] })),
@@ -478,7 +490,26 @@ const serviceCommands: Readonly<Record<string, Prepare>> = {
       unlocksAfterTakingAgain: () =>
         system.credentialsAtStart.filter((credential) => credential !== undefined).length,
     };
+  };
+
+const serviceCommands: Readonly<Record<string, Prepare>> = {
+  'sudo daemon start': startOfService(installedSystem),
+  'sudo daemon start, beside a leftover lock marker': startOfService(() => {
+    const system = installedSystem();
+    leaveLockMarker(system);
+    return system;
+  }),
+  'sudo daemon stop': async (settleMilliseconds) => {
+    const system = installedSystem();
+    const patient = { ...system, host: { ...system.host, settleMilliseconds } };
+    return onService(system, async () =>
+      toldBy(await runOnSystem(['daemon', 'stop'], { system: patient })),
+    );
   },
+  'sudo daemon unlock': unlockOfService(lockedSystem),
+  'sudo daemon unlock, beside a leftover lock marker': unlockOfService(async () =>
+    leavesItsMarker(await lockedSystem()),
+  ),
   'sudo setup --system': async (exitWaitMs) => {
     const system = installedSystem();
     const daemons: ChildProcess[] = [];
@@ -545,6 +576,7 @@ const attempted = async (prepare: Prepare, step: number | 'each', patience: numb
     after: treeOf(attempt.root),
   };
   expectRecordIsTrue(facts);
+  expectRelockedIsTrue(outcome, attempt);
   if (!outcome.works) {
     expectReportIsTrue({ ...facts, lost: replaced > 0, report: outcome.sentence });
     if (attempt.unlocksAfterTakingAgain === undefined) {
@@ -659,7 +691,11 @@ describe('daemon unlock, when a daemon does not start', () => {
       if (result.kind !== 'unlock-failed') throw new Error(`the unlock ended as ${result.kind}`);
       const told = { computer, entries: recorded(), before, after: treeOf(root) };
       expectRecordIsTrue(told);
-      const { message } = reportedUnlockFailure(result, 'linux');
+      const { message, result: reported } = reportedUnlockFailure(result, 'linux');
+      expectRelockedIsTrue(
+        { works: false, sentence: message, relocked: reported.relocked },
+        computer,
+      );
       expectReportIsTrue({ ...told, lost: false, report: message });
       expect(message.includes('It runs locked.')).toBe(locked === 'starts');
     },
@@ -668,8 +704,10 @@ describe('daemon unlock, when a daemon does not start', () => {
 
 const serviceShould: Readonly<Record<string, 'active' | 'inactive'>> = {
   'sudo daemon start': 'active',
+  'sudo daemon start, beside a leftover lock marker': 'active',
   'sudo daemon stop': 'inactive',
   'sudo daemon unlock': 'active',
+  'sudo daemon unlock, beside a leftover lock marker': 'active',
   'sudo setup --system': 'active',
   'sudo uninstall --system': 'inactive',
 };
@@ -694,6 +732,7 @@ const serviceAttempt = async (
   vi.restoreAllMocks();
   const told = { computer: attempt, entries: recorded(), before, after: treeOf(attempt.root) };
   expectRecordIsTrue(told);
+  expectRelockedIsTrue(outcome, attempt);
   if (!outcome.works) expectReportIsTrue({ ...told, lost: false, report: outcome.sentence });
   const { state, locked } = attempt.service?.() ?? { state: system.service, locked: false };
   return { attempt, outcome, state: locked ? 'locked' : state };
@@ -729,6 +768,67 @@ describe.each(Object.entries(serviceCommands))('%s, when systemctl fails', (name
       }
     },
   );
+});
+
+describe.each([
+  { name: 'sudo daemon start', prepare: startOfService(installedSystem) },
+  { name: 'sudo daemon unlock', prepare: unlockOfService(lockedSystem) },
+])('$name, beside a lock marker that an earlier daemon left', ({ name, prepare }) => {
+  const besideMarker =
+    (then: (system: FakeSystem) => void): Prepare =>
+    async (patience) => {
+      const attempt = await prepare(patience);
+      const { system } = attempt;
+      if (system === undefined) throw new Error('the command does not use the service');
+      leavesItsMarker(system);
+      then(system);
+      return attempt;
+    };
+
+  it('tells what the record and the marker show when the marker cannot be removed', async () => {
+    const { outcome, attempt } = await serviceAttempt(name, async (patience) => ({
+      ...(await besideMarker((system) => {
+        system.starts = () => 'locked';
+        failing('rmSync', 'EPERM', (entry) => entry === system.paths.lockMarkerPath);
+      })(patience)),
+      leftoverMarkerStays: true,
+    }));
+
+    expect(outcome.works).toBe(false);
+    expect(outcome.sentence).toContain('Stendar cannot tell whether the service runs locked: ');
+    expect(recorded().filter(({ change }) => change.kind === 'lock-marker')).toEqual([
+      { change: { kind: 'lock-marker' }, outcome: 'unfinished' },
+    ]);
+    expect(attempt.commands().some(({ line }) => line.startsWith('systemctl start '))).toBe(true);
+  });
+
+  it('has a true record when it stops between the removal and the start', async () => {
+    const attempt = await besideMarker((system) => {
+      const { before } = system;
+      system.before = async (line) => {
+        await before(line);
+        if (line.startsWith('systemctl start ')) throw new TypeError('the command stopped here');
+      };
+    })(500);
+    holds.length = 0;
+    watchHolds();
+    const before = treeOf(attempt.root);
+
+    await expect(attempt.work()).rejects.toThrow('the command stopped here');
+
+    vi.restoreAllMocks();
+    const entries = recorded();
+    expect(entries.filter(({ change }) => change.kind === 'lock-marker')).toEqual([
+      { change: { kind: 'lock-marker' }, outcome: 'done' },
+    ]);
+    expect(entries.at(-1)).toEqual({ change: { kind: 'service-start' }, outcome: 'unfinished' });
+    expectRecordIsTrue({
+      computer: attempt,
+      entries: entries.slice(0, -1),
+      before,
+      after: treeOf(attempt.root),
+    });
+  });
 });
 
 const lockUses = compileDiagnostics(

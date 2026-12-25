@@ -1,18 +1,6 @@
 import { isUtf8 } from 'node:buffer';
 import { createHash, X509Certificate } from 'node:crypto';
-import {
-  closeSync,
-  constants,
-  fstatSync,
-  lstatSync,
-  mkdirSync,
-  openSync,
-  readFileSync,
-  readSync,
-  rmSync,
-  type Stats,
-} from 'node:fs';
-import { readFile } from 'node:fs/promises';
+import { mkdirSync, rmSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { connect, type Socket } from 'node:net';
 import { dirname, join } from 'node:path';
@@ -72,12 +60,20 @@ import {
   lookAtDaemonLock,
   lostLock,
   replacedDetail,
-  lookFor,
   type DaemonLockLook,
-  type FileIdentity,
   type LockPlace,
 } from './daemon-lock.js';
 import type { NoDaemon } from './no-daemon.js';
+import {
+  foundIn,
+  lookAt,
+  readBounded,
+  readTextOf,
+  readWhole,
+  requireFound,
+  type FileIdentity,
+  type PathFacts,
+} from './path-look.js';
 
 export {
   CredentialFileReasonSchema,
@@ -96,7 +92,19 @@ export {
   type InstallationInTheWay,
   type SocketInTheWay,
 } from './daemon-answers.js';
-export { daemonLockPath, lookFor, type LockInTheWay, type LostLock } from './daemon-lock.js';
+export { daemonLockPath, type LockInTheWay, type LostLock } from './daemon-lock.js';
+export {
+  foundIn,
+  lookAt,
+  lookAtLink,
+  lookForRealPath,
+  lookInto,
+  lookThrough,
+  requireFound,
+  type FileIdentity,
+  type Looked,
+  type PathFacts,
+} from './path-look.js';
 
 export { callRecordPath, clearCallRecord, previousCallRecordPath } from './call-record-file.js';
 
@@ -105,10 +113,10 @@ export {
   createDaemonLogBound,
   daemonLogByteLimit,
   daemonLogLockRetryMilliseconds,
-  daemonLogOpenFlags,
   daemonLogPath,
   fileErrorCode,
   openDaemonLog,
+  openDaemonLogToWrite,
   previousDaemonLogPath,
   readDaemonLogText,
   type DaemonLogText,
@@ -176,7 +184,7 @@ export const createInstallationTrustRecordReader = (
   read: () =>
     Effect.flatMap(
       Effect.tryPromise({
-        try: () => readFile(trustRecordPath, 'utf8'),
+        try: () => readTextOf(trustRecordPath),
         catch: (cause) =>
           new ResourceUnavailable({
             resource: 'trust-record',
@@ -202,24 +210,17 @@ export class SystemEndpointUntrusted extends Error {
   }
 }
 
-const endpointEntryTypes = {
-  directory: (facts: Stats) => facts.isDirectory(),
-  socket: (facts: Stats) => facts.isSocket(),
-  file: (facts: Stats) => facts.isFile(),
-} as const;
-
 export const requireSystemEndpointOwner = (input: {
   readonly socketPath: string;
   readonly trustRecordPath?: string | undefined;
   readonly serviceDirectory?: string;
   readonly superuser?: number | undefined;
 }): void => {
-  const serviceUid = lstatSync(input.serviceDirectory ?? SYSTEM_INSTALLATION.stateDirectory).uid;
-  const owned = (entry: string, kind: keyof typeof endpointEntryTypes): boolean => {
-    const facts = lstatSync(entry);
-    return (
-      endpointEntryTypes[kind](facts) && facts.uid === serviceUid && (facts.mode & 0o002) === 0
-    );
+  const factsAt = (path: string): PathFacts => requireFound(lookAt(path));
+  const serviceUid = factsAt(input.serviceDirectory ?? SYSTEM_INSTALLATION.stateDirectory).uid;
+  const owned = (path: string, entry: PathFacts['entry']): boolean => {
+    const facts = factsAt(path);
+    return facts.entry === entry && facts.uid === serviceUid && (facts.mode & 0o002) === 0;
   };
   if (serviceUid === (input.superuser ?? 0)) throw new SystemEndpointUntrusted(input.socketPath);
   for (const [entry, kind] of [
@@ -311,7 +312,7 @@ export const observeDaemonListener = async (
       ? { serviceDirectory: SYSTEM_INSTALLATION.stateDirectory }
       : undefined);
   if (system !== undefined) {
-    const socket = lookFor(() => lstatSync(endpoint.socketPath));
+    const socket = lookAt(endpoint.socketPath);
     if (socket.kind === 'absent') return { kind: 'absent' };
     if (socket.kind === 'unreadable') return { kind: 'unknown', detail: socket.cause.message };
     try {
@@ -602,51 +603,11 @@ const parseDaemonRunRecord = (text: string): ReadDaemonRunRecord => {
   return record === undefined ? { kind: 'unreadable' } : { kind: 'present', record };
 };
 
-const fileErrorCode = (cause: unknown): string | undefined =>
-  cause instanceof Error && 'code' in cause && typeof cause.code === 'string'
-    ? cause.code
-    : undefined;
-
-type BoundedRead =
-  | { readonly kind: 'absent' }
-  | { readonly kind: 'unreadable' }
-  | { readonly kind: 'read'; readonly bytes: Buffer };
-
 const writableByOthers = 0o022;
 
-const ownedByThisAccount = (facts: Stats): boolean =>
+const ownedByThisAccount = (facts: PathFacts): boolean =>
   (typeof process.getuid !== 'function' || facts.uid === process.getuid()) &&
   (facts.mode & writableByOthers) === 0;
-
-const readBounded = (
-  path: string,
-  byteLimit: number,
-  trusted: (facts: Stats) => boolean = () => true,
-): BoundedRead => {
-  let descriptor: number;
-  try {
-    descriptor = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK);
-  } catch (cause) {
-    return fileErrorCode(cause) === 'ENOENT' ? { kind: 'absent' } : { kind: 'unreadable' };
-  }
-  try {
-    const facts = fstatSync(descriptor);
-    if (!facts.isFile() || !trusted(facts)) return { kind: 'unreadable' };
-    const buffer = Buffer.alloc(byteLimit + 1);
-    let length = 0;
-    for (;;) {
-      const read = readSync(descriptor, buffer, length, buffer.length - length, null);
-      if (read === 0) break;
-      length += read;
-      if (length > byteLimit) return { kind: 'unreadable' };
-    }
-    return { kind: 'read', bytes: buffer.subarray(0, length) };
-  } catch {
-    return { kind: 'unreadable' };
-  } finally {
-    closeSync(descriptor);
-  }
-};
 
 export const readDaemonRunRecord = (stateDirectory: string): ReadDaemonRunRecord => {
   const contents = readBounded(
@@ -889,7 +850,7 @@ const daemonRunFinding = (input: {
   readonly socketPath: string;
   readonly endpoint: DaemonEndpointObservation;
   readonly host: DaemonRunHost;
-  readonly runtimeLocked: () => boolean;
+  readonly runtimeLock: () => RuntimeLockLook;
 }): DaemonRunFinding => {
   const { place, record, endpoint, host } = input;
   if (endpoint.kind === 'responding') return { kind: 'runs', runState: 'running' };
@@ -897,7 +858,15 @@ const daemonRunFinding = (input: {
     input.lock.kind === 'lock-held' &&
     confirmedDaemonProcess({ place, stored: record, host }) !== undefined
   ) {
-    if (input.runtimeLocked()) return { kind: 'runs', runState: 'locked' };
+    const runtimeLock = input.runtimeLock();
+    if (runtimeLock.kind === 'locked') return { kind: 'runs', runState: 'locked' };
+    if (runtimeLock.kind === 'unreadable') {
+      return {
+        kind: 'runs',
+        runState: 'not_responding',
+        livenessDetail: unknownRuntimeLock(runtimeLock),
+      };
+    }
     return endpoint.kind === 'unknown'
       ? { kind: 'runs', runState: 'not_responding', livenessDetail: endpoint.detail }
       : { kind: 'runs', runState: 'not_responding' };
@@ -933,7 +902,7 @@ export const lookAtDaemon = async (input: {
   readonly host: DaemonRunHost;
 }): Promise<{ readonly record: ReadDaemonRunRecord; readonly report: DaemonRunReport }> => {
   const { stateDirectory, ...seen } = input;
-  const runtimeLocked = () => ownRuntimeLockMarker(runtimeLockMarkerPath(seen.socketPath));
+  const runtimeLock = () => lookAtOwnRuntimeLock(runtimeLockMarkerPath(seen.socketPath));
   for (let look = 1; ; look += 1) {
     const lock = lookAtDaemonLock(stateDirectory);
     const record = readDaemonRunRecord(stateDirectory);
@@ -942,7 +911,7 @@ export const lookAtDaemon = async (input: {
       record,
       lock,
       place: lockPlaceOf(stateDirectory),
-      runtimeLocked,
+      runtimeLock,
     });
     const unnamed = report.kind === 'unknown' && lock.kind === 'lock-held';
     if (!unnamed || look === looksAtUnnamedHolder) return { record, report };
@@ -966,12 +935,10 @@ export const publicRunState = (
 };
 
 export const readHostBootIdentity = (): HostBootIdentity => {
-  try {
-    const id = readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim();
-    return bootIdPattern.test(id) ? { kind: 'known', id } : { kind: 'unknown' };
-  } catch {
-    return { kind: 'unknown' };
-  }
+  const contents = readWhole('/proc/sys/kernel/random/boot_id');
+  if (contents.kind !== 'read') return { kind: 'unknown' };
+  const id = contents.bytes.toString('utf8').trim();
+  return bootIdPattern.test(id) ? { kind: 'known', id } : { kind: 'unknown' };
 };
 
 export interface OwnDaemonLock {
@@ -1034,17 +1001,8 @@ export const isWsl = (input: {
   readonly kernelRelease: string;
 }): boolean => input.platform === 'linux' && /microsoft/iu.test(input.kernelRelease);
 
-const absentEntryCodes: ReadonlySet<unknown> = new Set(['ENOENT', 'ENOTDIR']);
-
-export const installationHoldsState = (stateDirectory: string): boolean => {
-  try {
-    lstatSync(join(stateDirectory, productDatabaseFile));
-    return true;
-  } catch (cause) {
-    if (cause instanceof Error && 'code' in cause && absentEntryCodes.has(cause.code)) return false;
-    throw cause;
-  }
-};
+export const installationHoldsState = (stateDirectory: string): boolean =>
+  foundIn(lookAt(join(stateDirectory, productDatabaseFile))) !== undefined;
 
 export const runningBuild: InstallationBuild = programLayout.kind;
 
@@ -1063,63 +1021,56 @@ export const resolveRunningInstallationLayout = (input: {
     profileRecord: input.profileRecord ?? readInstallationProfileRecord,
   });
 
-export const systemInstallationPresent = (): boolean => {
-  try {
-    lstatSync(SYSTEM_INSTALLATION.unitPath);
-    return true;
-  } catch (cause) {
-    return !(cause instanceof Error && 'code' in cause && absentEntryCodes.has(cause.code));
-  }
-};
+export const systemInstallationPresent = (): boolean =>
+  lookAt(SYSTEM_INSTALLATION.unitPath).kind !== 'absent';
 
 const groupOrOtherWritable = 0o022;
+const otherWritable = 0o002;
 
-export const ownRuntimeLockMarker = (markerPath: string): boolean => {
-  try {
-    const marker = lstatSync(markerPath);
-    return (
-      marker.isFile() &&
-      marker.uid === process.getuid?.() &&
-      (marker.mode & groupOrOtherWritable) === 0
-    );
-  } catch (cause) {
-    if (
-      cause instanceof Error &&
-      'code' in cause &&
-      (absentEntryCodes.has(cause.code) || cause.code === 'EACCES')
-    ) {
-      return false;
-    }
-    throw cause;
-  }
+export type RuntimeLockLook =
+  | { readonly kind: 'locked' }
+  | { readonly kind: 'not-locked' }
+  | { readonly kind: 'unreadable'; readonly path: string; readonly cause: Error };
+
+export const unknownRuntimeLock = ({
+  cause,
+}: Extract<RuntimeLockLook, { readonly kind: 'unreadable' }>): string =>
+  `Stendar cannot tell whether it runs locked (${cause.message})`;
+
+const lookAtMarker = (path: string, counts: (marker: PathFacts) => boolean): RuntimeLockLook => {
+  const marker = lookAt(path);
+  if (marker.kind === 'unreadable') return { ...marker, path };
+  return marker.kind === 'present' && marker.found.entry === 'file' && counts(marker.found)
+    ? { kind: 'locked' }
+    : { kind: 'not-locked' };
 };
 
-export const systemRuntimeLocked = (
+export const lookAtOwnRuntimeLock = (markerPath: string): RuntimeLockLook =>
+  lookAtMarker(
+    markerPath,
+    ({ uid, mode }) => uid === process.getuid?.() && (mode & groupOrOtherWritable) === 0,
+  );
+
+export const lookAtSystemRuntimeLock = (
   input: {
     readonly markerPath?: string;
     readonly serviceDirectory?: string;
     readonly superuser?: number;
   } = {},
-): boolean => {
-  try {
-    const serviceUid = lstatSync(input.serviceDirectory ?? SYSTEM_INSTALLATION.stateDirectory).uid;
-    const marker = lstatSync(input.markerPath ?? SYSTEM_INSTALLATION.lockMarkerPath);
-    return (
-      serviceUid !== (input.superuser ?? 0) &&
-      marker.isFile() &&
-      marker.uid === serviceUid &&
-      (marker.mode & 0o002) === 0
-    );
-  } catch (cause) {
-    if (
-      cause instanceof Error &&
-      'code' in cause &&
-      (absentEntryCodes.has(cause.code) || cause.code === 'EACCES')
-    ) {
-      return false;
-    }
-    throw cause;
+): RuntimeLockLook => {
+  const path = input.serviceDirectory ?? SYSTEM_INSTALLATION.stateDirectory;
+  const directory = lookAt(path);
+  if (directory.kind === 'unreadable') return { ...directory, path };
+  if (directory.kind === 'absent') return { kind: 'not-locked' };
+  if (directory.found.entry !== 'directory') {
+    return { kind: 'unreadable', path, cause: new Error(`${path} is not a directory`) };
   }
+  const serviceUid = directory.found.uid;
+  return lookAtMarker(
+    input.markerPath ?? SYSTEM_INSTALLATION.lockMarkerPath,
+    ({ uid, mode }) =>
+      serviceUid !== (input.superuser ?? 0) && uid === serviceUid && (mode & otherWritable) === 0,
+  );
 };
 
 export const connectInstallation = ({
@@ -1291,14 +1242,10 @@ const parsedFields = (parsed: Readonly<Record<string, unknown>>): EnrollmentClie
 });
 
 export const readEnrollmentClient = (configDirectory: string): ReadEnrollmentClient => {
-  let text: string;
-  try {
-    text = readFileSync(enrollmentClientPath(configDirectory), 'utf8');
-  } catch (cause) {
-    return fileErrorCode(cause) === 'ENOENT'
-      ? { kind: 'absent' }
-      : { kind: 'unreadable', fields: {} };
-  }
+  const contents = readWhole(enrollmentClientPath(configDirectory));
+  if (contents.kind === 'absent') return contents;
+  if (contents.kind === 'unreadable') return { kind: 'unreadable', fields: {} };
+  const text = contents.bytes.toString('utf8');
   let parsed: unknown;
   try {
     parsed = JSON.parse(text);

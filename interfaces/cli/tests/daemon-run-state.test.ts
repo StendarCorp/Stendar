@@ -1,4 +1,13 @@
-import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { Readable, Writable } from 'node:stream';
@@ -818,4 +827,67 @@ describe('stendar daemon start and stop when the start lock cannot be taken', ()
       expect(outcome.err).toBe(`${String(message)}\n`);
     },
   );
+});
+
+describe('a running daemon whose paths cannot be read', () => {
+  const loops = [
+    {
+      at: 'the socket directory',
+      part: (stateDirectory: string) => path.join(stateDirectory, 'ipc'),
+    },
+    { at: 'the state directory', part: (stateDirectory: string) => stateDirectory },
+    { at: 'the parent of the state directory', part: path.dirname },
+    {
+      at: 'the lock file',
+      part: (stateDirectory: string) => path.join(stateDirectory, 'occupancy.sqlite'),
+    },
+    {
+      at: 'the lock marker',
+      part: (stateDirectory: string) => path.join(stateDirectory, 'ipc', 'runtime-locked'),
+    },
+  ] as const;
+
+  it.each(loops)(
+    'still gets an answer from status and doctor, and is never called stopped or locked, when $at loops',
+    async ({ part }) => {
+      const installed = installation();
+      const holder = await lockHeldByRecordedProcess(installed.stateDirectory);
+      const socketDirectory = path.dirname(installed.socketPath);
+      mkdirSync(socketDirectory, { recursive: true, mode: 0o700 });
+      const broken = part(installed.stateDirectory);
+      if (existsSync(broken)) renameSync(broken, `${broken}-away`);
+      symlinkSync(broken, broken);
+
+      const told = { env: installed.env, host: defaultHostFacts };
+      const status = await runWithStderr(['daemon', 'status'], told);
+      const doctor = await runWithStderr(['doctor'], told);
+
+      expect(status.result).toMatchObject({
+        kind: 'daemon-status',
+        runState: matching.stringMatching(/^(?:not_responding|unknown)$/u),
+      });
+      expect(doctor.result).toMatchObject({ kind: 'doctor' });
+      expect(`${status.err}${doctor.err}`).not.toMatch(/^\s+at /mu);
+      expect(holder.runs()).toBe(true);
+    },
+  );
+
+  it('is not called locked when the path to its lock marker cannot be read, and status says so', async () => {
+    const installed = installation();
+    await lockHeldByRecordedProcess(installed.stateDirectory);
+    const socketDirectory = path.dirname(installed.socketPath);
+    rmSync(socketDirectory, { recursive: true, force: true });
+    symlinkSync(socketDirectory, socketDirectory);
+
+    const status = await daemonStatus({ env: installed.env, host: defaultHostFacts });
+
+    expect(status.result).toEqual({
+      kind: 'daemon-status',
+      runState: 'not_responding',
+      runStateDetail: matching.stringMatching(
+        /^Stendar cannot tell whether it runs locked \(ELOOP: /u,
+      ),
+      bootIdentity: 'known',
+    });
+  });
 });

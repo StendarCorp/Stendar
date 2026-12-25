@@ -1,7 +1,6 @@
 import type { ChildProcess } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
-import { existsSync, lstatSync } from 'node:fs';
 import path from 'node:path';
 import {
   SYSTEM_INSTALLATION,
@@ -11,8 +10,14 @@ import {
 import {
   custodyRecordPath,
   daemonLogPath,
+  foundIn,
+  lookAt,
+  lookAtSystemRuntimeLock,
+  lookThrough,
+  requireFound,
   systemInstallationPresent,
-  systemRuntimeLocked,
+  type Looked,
+  type RuntimeLockLook,
   resolveRunningInstallationLayout,
 } from '@stendar/client-protocol/installation';
 import {
@@ -63,7 +68,8 @@ import {
   type OccupiedService,
   type UnitInTheWay,
 } from './daemon-occupied.js';
-import { hostFactsOf, isMissingFile, isWsl } from './host-platform.js';
+import { errnoCodeOf } from './errno.js';
+import { hostFactsOf, isWsl } from './host-platform.js';
 import {
   askServiceToStop,
   createClientGroup,
@@ -81,6 +87,7 @@ import {
   reloadServiceUnits,
   removeInstalled,
   removeServiceUnit,
+  removeLeftoverLockMarker,
   removeUnlockCredential,
   replaceWithLink,
   serviceDirectories,
@@ -178,14 +185,8 @@ const runtimeHasGlibc = (): boolean => {
 
 const systemdRuntimeDirectory = '/run/systemd/system';
 
-export const systemdRunsAt = (directory = systemdRuntimeDirectory): boolean => {
-  try {
-    lstatSync(directory);
-    return true;
-  } catch (cause) {
-    return !isMissingFile(cause);
-  }
-};
+export const systemdRunsAt = (directory = systemdRuntimeDirectory): boolean =>
+  lookAt(directory).kind !== 'absent';
 
 const defaultSystemHost = (): SystemHost => ({
   installed: systemInstallationPresent,
@@ -355,12 +356,33 @@ const unexpectedEntry = (directory: string): SystemRefusal => ({
   message: `${directory} is not a directory. Move it away and run stendar install --system again.`,
 });
 
+const repairFirst = {
+  setup: 'Repair that path, then run sudo stendar setup --system again.',
+  uninstall: 'Repair that path, then run sudo stendar uninstall --system again.',
+} as const;
+
+const unreadableEntry = (
+  entries: readonly (readonly [path: string, looked: Looked<unknown>])[],
+  command: keyof typeof repairFirst,
+): SystemRefusal | undefined => {
+  for (const [entry, looked] of entries) {
+    if (looked.kind === 'unreadable') {
+      return {
+        reason: 'unexpected-entry',
+        path: entry,
+        message: `Stendar could not read ${entry} (${looked.cause.message}). ${repairFirst[command]}`,
+      };
+    }
+  }
+  return undefined;
+};
+
 const rootProgramDirectory = (host: SystemHost): SystemRefusal | undefined => {
   const directory = host.paths.programDirectory;
   createProgramDirectory(directory);
-  const facts = lstatSync(directory);
+  const facts = requireFound(lookAt(directory));
   if (
-    !facts.isDirectory() ||
+    facts.entry !== 'directory' ||
     facts.uid !== host.superuser ||
     (facts.mode & groupOrOtherWrite) !== 0
   ) {
@@ -752,14 +774,27 @@ export const uninstallSystem = async (runtime: IntegrationRuntime): Promise<void
     refuseSystem(runtime, 'uninstall', refusal);
     return;
   }
-  if (!existsSync(host.paths.programDirectory)) {
+  const layout = systemReleaseLayout(host.paths);
+  const program = lookThrough(host.paths.programDirectory);
+  const unreadable = unreadableEntry(
+    [
+      [host.paths.programDirectory, program],
+      [host.paths.unitPath, lookThrough(host.paths.unitPath)],
+      [layout.releases, lookThrough(layout.releases)],
+    ],
+    'uninstall',
+  );
+  if (unreadable !== undefined) {
+    refuseSystem(runtime, 'uninstall', unreadable);
+    return;
+  }
+  if (program.kind === 'absent') {
     refuseSystem(runtime, 'uninstall', {
       reason: 'not-installed',
       message: 'No system install of Stendar was found.',
     });
     return;
   }
-  const layout = systemReleaseLayout(host.paths);
   const lock = await holdSystemLock(runtime, 'uninstall', layout);
   if (lock === undefined) return;
   try {
@@ -782,7 +817,7 @@ export const uninstallSystem = async (runtime: IntegrationRuntime): Promise<void
       },
       async (change) => {
         const removed: string[] = [];
-        if (existsSync(host.paths.unitPath)) {
+        if (foundIn(lookThrough(host.paths.unitPath)) !== undefined) {
           await removeServiceUnit(change.held, host);
           removed.push(host.paths.unitPath);
         }
@@ -797,7 +832,7 @@ export const uninstallSystem = async (runtime: IntegrationRuntime): Promise<void
           removeInstalled(change, layout.current);
           removed.push(layout.current);
         }
-        if (existsSync(layout.releases)) {
+        if (foundIn(lookThrough(layout.releases)) !== undefined) {
           removeInstalled(change, layout.releases);
           removed.push(layout.releases);
         }
@@ -878,11 +913,11 @@ const newUnlockKey = (): Buffer => {
 export const unlockKeySealing = async (host: SystemHost): Promise<'tpm2' | 'host-key'> =>
   (await host.computer.ask(['systemd-creds', 'has-tpm2'])).code === 0 ? 'tpm2' : 'host-key';
 
-export const systemRuntimeLockedOn = ({
+export const runtimeLockOf = ({
   paths,
   superuser,
-}: Pick<SystemHost, 'paths' | 'superuser'>): boolean =>
-  systemRuntimeLocked({
+}: Pick<SystemHost, 'paths' | 'superuser'>): RuntimeLockLook =>
+  lookAtSystemRuntimeLock({
     markerPath: paths.lockMarkerPath,
     serviceDirectory: paths.stateDirectory,
     superuser,
@@ -891,7 +926,30 @@ export const systemRuntimeLockedOn = ({
 type SystemStartOutcome =
   | { readonly kind: 'started' }
   | { readonly kind: 'locked' }
+  | LockUnknown
   | { readonly kind: 'start-failed'; readonly state: ServiceState };
+
+interface LockUnknown {
+  readonly kind: 'lock-unknown';
+  readonly because: string;
+  readonly step: string;
+}
+
+const statusStep = 'Run sudo stendar daemon status to look again.';
+
+const lockUnknownBy = ({
+  path: unread,
+  cause,
+}: Extract<RuntimeLockLook, { readonly kind: 'unreadable' }>): LockUnknown => ({
+  kind: 'lock-unknown',
+  because: cause.message,
+  step: ['EACCES', 'EPERM'].includes(errnoCodeOf(cause) ?? '')
+    ? statusStep
+    : `Repair the path ${unread}, so that Stendar can read it.`,
+});
+
+const lockUnknownSentence = ({ because, step }: LockUnknown): string =>
+  `Stendar cannot tell whether the service runs locked: ${because}. ${step}`;
 
 const serviceEndpoint = (host: SystemHost) => ({
   trustRecordPath: host.paths.trustRecordPath,
@@ -911,11 +969,13 @@ const startSystemService = async (input: {
     giveServiceItsLog(held, host, accounts);
     await forgetServiceFailure(held, host);
     if (passphrase !== undefined) writeUnlockCredential(held, host, passphrase);
+    const leftover = removeLeftoverLockMarker(held, host);
     await startService(held, host);
     const waited = await Effect.runPromise(
       waitForServiceStart({
         ...serviceEndpoint(host),
-        locked: () => systemRuntimeLockedOn(host),
+        waitMilliseconds: leftover === undefined ? undefined : host.settleMilliseconds,
+        locked: () => leftover === undefined && runtimeLockOf(host).kind === 'locked',
         stopped: localWork(
           'Reading the Stendar service state',
           async () => (await systemUnitRun(host)).kind === 'does-not-run',
@@ -924,9 +984,26 @@ const startSystemService = async (input: {
     );
     if (waited === 'ready') return { kind: 'started' };
     const unit = await systemUnitRun(host);
-    return waited === 'locked' && unit.kind !== 'does-not-run'
-      ? { kind: 'locked' }
-      : { kind: 'start-failed', state: unit.kind === 'unknown' ? unit.reported : unit.service };
+    if (unit.kind === 'does-not-run') return { kind: 'start-failed', state: unit.service };
+    if (leftover !== undefined) {
+      return {
+        kind: 'lock-unknown',
+        because: `it could not remove the lock marker that was there before the start (${leftover.message})`,
+        step: statusStep,
+      };
+    }
+    if (waited === 'locked') {
+      return unit.kind === 'runs'
+        ? { kind: 'locked' }
+        : {
+            kind: 'lock-unknown',
+            because: `systemd reports the service as ${unit.reported}`,
+            step: statusStep,
+          };
+    }
+    const runtimeLock = runtimeLockOf(host);
+    if (runtimeLock.kind === 'unreadable') return lockUnknownBy(runtimeLock);
+    return { kind: 'start-failed', state: unit.kind === 'unknown' ? unit.reported : unit.service };
   } finally {
     if (passphrase !== undefined) removeUnlockCredential(host);
   }
@@ -1004,17 +1081,21 @@ const launchService = async (
 
 type SettledService =
   | { readonly kind: 'runs'; readonly locked: boolean }
+  | LockUnknown
   | { readonly kind: 'ended' }
   | { readonly kind: 'unsettled'; readonly state: ServiceState };
 
 const lookAtRunningService = async (
   host: SystemHost,
-): Promise<Extract<SettledService, { readonly kind: 'runs' }> | undefined> => {
-  if (systemRuntimeLockedOn(host)) return { kind: 'runs', locked: true };
+): Promise<Extract<SettledService, { readonly kind: 'runs' | 'lock-unknown' }> | undefined> => {
+  const runtimeLock = runtimeLockOf(host);
+  if (runtimeLock.kind === 'locked') return { kind: 'runs', locked: true };
   const endpoint = serviceEndpoint(host);
   const answers =
-    existsSync(endpoint.trustRecordPath) && (await Effect.runPromise(daemonAnswers(endpoint)));
-  return answers ? { kind: 'runs', locked: false } : undefined;
+    lookThrough(endpoint.trustRecordPath).kind === 'present' &&
+    (await Effect.runPromise(daemonAnswers(endpoint)));
+  if (answers) return { kind: 'runs', locked: false };
+  return runtimeLock.kind === 'unreadable' ? lockUnknownBy(runtimeLock) : undefined;
 };
 
 const lookAtService = async (host: SystemHost): Promise<SettledService> => {
@@ -1084,6 +1165,17 @@ const refuseOccupiedService = (
   });
 };
 
+const reportLockUnknown = (runtime: IntegrationRuntime, lead: string, found: LockUnknown): void => {
+  reportResult(runtime, integrationExitCodes.protocolError, {
+    kind: 'system-lock-unknown',
+    detail: found.because,
+  });
+  runtime.stderr.write(`${lead} ${lockUnknownSentence(found)}\n`);
+};
+
+const serviceRunsLead = 'The Stendar service runs.';
+const startAskedLead = 'Stendar asked systemd to start the service.';
+
 const reportStartOutcome = async (
   runtime: IntegrationRuntime,
   host: SystemHost,
@@ -1091,6 +1183,10 @@ const reportStartOutcome = async (
 ): Promise<void> => {
   if (outcome.kind === 'occupied') {
     refuseOccupiedService(runtime, 'daemon start', outcome);
+    return;
+  }
+  if (outcome.kind === 'lock-unknown') {
+    reportLockUnknown(runtime, startAskedLead, outcome);
     return;
   }
   if (outcome.kind === 'start-failed') {
@@ -1133,6 +1229,10 @@ export const startSystemDaemon = async (
       locked,
     });
     if (locked) runtime.stderr.write(`Stendar is running locked. ${unlockStep}\n`);
+    return;
+  }
+  if (settled.kind === 'lock-unknown') {
+    reportLockUnknown(runtime, serviceRunsLead, settled);
     return;
   }
   const hold = holdService(host);
@@ -1181,6 +1281,8 @@ const tellUnlockStep = async (
         detail: 'the service started locked',
         sentence: `The service started locked. ${log}.`,
       };
+    case 'lock-unknown':
+      return { detail: step.because, sentence: lockUnknownSentence(step) };
     case 'start-failed': {
       const detail = `the service did not become ready, and systemd reports it as ${step.state}`;
       return {
@@ -1221,6 +1323,13 @@ const tellServiceAfterUnlock = (
           next: 'Check it with sudo stendar daemon status.',
         };
   }
+  if (now.kind === 'lock-unknown') {
+    return {
+      detail: now.because,
+      now: { said: `Stendar cannot tell whether the service runs locked: ${now.because}.` },
+      next: now.step,
+    };
+  }
   const detail = `systemd reports the Stendar service as ${now.state}`;
   return {
     detail,
@@ -1257,6 +1366,10 @@ export const unlockSystemDaemon = async (runtime: IntegrationRuntime): Promise<v
     });
     return;
   }
+  if (before.service.kind === 'lock-unknown') {
+    reportLockUnknown(runtime, serviceRunsLead, before.service);
+    return;
+  }
   if (before.run.kind === 'unknown' && !isUnitInTheWay(before.run.inTheWay)) {
     refuseOccupiedService(runtime, 'daemon unlock', hold.occupiedBy(before.run.inTheWay));
     return;
@@ -1278,9 +1391,9 @@ export const unlockSystemDaemon = async (runtime: IntegrationRuntime): Promise<v
     return;
   }
   let outcome:
-    | { readonly unlocked: Extract<UnlockStep, { readonly kind: 'started' }> }
+    | { readonly unlocked: Extract<UnlockStep, { readonly kind: 'started' | 'lock-unknown' }> }
     | {
-        readonly unlocked: Exclude<UnlockStep, { readonly kind: 'started' }>;
+        readonly unlocked: Exclude<UnlockStep, { readonly kind: 'started' | 'lock-unknown' }>;
         readonly relocked: UnlockStep;
         readonly now: SettledService;
       }
@@ -1289,10 +1402,16 @@ export const unlockSystemDaemon = async (runtime: IntegrationRuntime): Promise<v
     outcome = await reportingLocalWork(runtime, () =>
       underSystemLock(runtime, 'daemon unlock', host, async () => {
         const unlocked = await relaunchService({ hold, host, accounts, passphrase: read.bytes });
-        if (unlocked.kind === 'started') return { unlocked };
+        if (unlocked.kind === 'started' || unlocked.kind === 'lock-unknown') return { unlocked };
         const relocked =
           unlocked.kind === 'locked' ? unlocked : await relaunchService({ hold, host, accounts });
-        return { unlocked, relocked, now: await lookAtService(host) };
+        const now = await lookAtService(host);
+        return {
+          unlocked,
+          relocked,
+          now:
+            relocked.kind === 'lock-unknown' && now.kind === 'runs' && now.locked ? relocked : now,
+        };
       }),
     );
   } finally {
@@ -1300,6 +1419,10 @@ export const unlockSystemDaemon = async (runtime: IntegrationRuntime): Promise<v
   }
   if (outcome === undefined) return;
   if (!('now' in outcome)) {
+    if (outcome.unlocked.kind === 'lock-unknown') {
+      reportLockUnknown(runtime, startAskedLead, outcome.unlocked);
+      return;
+    }
     reportResult(runtime, integrationExitCodes.success, { kind: 'system-unlocked' });
     return;
   }
@@ -1446,7 +1569,11 @@ export const prepareSetupUnlock = (
   choice: UnlockSourceChoice,
 ): Effect.Effect<UnlockPlan | SystemRefusal | { readonly message: string }, LocalWorkError> =>
   Effect.gen(function* () {
-    if (existsSync(custodyRecordPath(host.paths.configDirectory))) {
+    const custodyPath = custodyRecordPath(host.paths.configDirectory);
+    const custody = lookThrough(custodyPath);
+    const unreadable = unreadableEntry([[custodyPath, custody]], 'setup');
+    if (unreadable !== undefined) return unreadable;
+    if (custody.kind === 'present') {
       const recorded = recordedUnlockSource(host.paths);
       if (choice.requested !== undefined && choice.requested !== recorded) {
         return {
@@ -1570,7 +1697,13 @@ export const executeSystemSetup = (
       return integrationExitCodes.rejection;
     }
     const installFirst = 'Run sudo stendar install --system before sudo stendar setup --system.';
-    if (!existsSync(host.paths.programDirectory)) {
+    const program = lookThrough(host.paths.programDirectory);
+    const unreadable = unreadableEntry([[host.paths.programDirectory, program]], 'setup');
+    if (unreadable !== undefined) {
+      refuseSystem(runtime, 'setup', unreadable);
+      return integrationExitCodes.rejection;
+    }
+    if (program.kind === 'absent') {
       refuseSystem(runtime, 'setup', { reason: 'not-installed', message: installFirst });
       return integrationExitCodes.rejection;
     }
@@ -1719,7 +1852,7 @@ const setupUnderSystemLock = (input: {
           if (
             plan.source === 'unattended' &&
             plan.sealed !== 'earlier' &&
-            !existsSync(custodyRecordPath(host.paths.configDirectory))
+            lookThrough(custodyRecordPath(host.paths.configDirectory)).kind === 'absent'
           ) {
             plan.sealed.discard();
           }
@@ -1741,16 +1874,20 @@ const onlyRootSeesTheLock =
 export const reportSystemDaemonStatus = async (runtime: IntegrationRuntime): Promise<void> => {
   const host = systemHostOf(runtime);
   const service = await systemServiceRun(host);
-  const lockHeld = systemRuntimeLockedOn(host);
   const status = { kind: 'daemon-status', profile: 'system' } as const;
   switch (service.kind) {
-    case 'runs':
+    case 'runs': {
+      const runtimeLock = runtimeLockOf(host);
       reportResult(runtime, integrationExitCodes.success, {
         ...status,
         service: service.service,
-        locked: lockHeld,
+        ...(runtimeLock.kind === 'unreadable' ? {} : { locked: runtimeLock.kind === 'locked' }),
       });
+      if (runtimeLock.kind === 'unreadable') {
+        runtime.stderr.write(`${lockUnknownSentence(lockUnknownBy(runtimeLock))}\n`);
+      }
       return;
+    }
     case 'only-unit-seen':
       reportResult(runtime, integrationExitCodes.protocolError, {
         ...status,
@@ -1776,7 +1913,6 @@ export const reportSystemDaemonStatus = async (runtime: IntegrationRuntime): Pro
           ...status,
           service: reported,
           ...(settling ? {} : { runState: 'unknown' }),
-          ...(lockHeld ? { locked: true } : {}),
         },
       );
       if (settling) return;

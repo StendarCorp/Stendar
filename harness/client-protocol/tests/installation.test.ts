@@ -15,7 +15,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { InvalidTrustRecord, ResourceUnavailable } from '@stendar/control/resources';
 import { Effect } from 'effect';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished } from 'vitest';
 import { requireLane } from '../../../tests/applicability.js';
 import { ClientProtocolError } from '../src/index.js';
 import {
@@ -35,7 +35,7 @@ import {
   installationHoldsState,
   observeDaemonListener,
   recordOwnDaemonRun,
-  ownRuntimeLockMarker,
+  lookAtOwnRuntimeLock,
   requestAdmission,
   publicRunState,
   reportDaemonRun,
@@ -43,7 +43,7 @@ import {
   runtimeLockMarkerPath,
   SystemEndpointUntrusted,
   startFailureReasons,
-  systemRuntimeLocked,
+  lookAtSystemRuntimeLock,
   writeInstallationProfileRecord,
   type DaemonEndpointObservation,
   type DaemonRunEnd,
@@ -699,7 +699,7 @@ describe('daemon run state', () => {
             socketPath: '/state/runtime.sock',
             endpoint: { kind: 'responding' },
             host: restartedHost,
-            runtimeLocked: () => true,
+            runtimeLock: () => ({ kind: 'locked' }),
           }),
         ).runState,
     );
@@ -738,7 +738,7 @@ describe('daemon run state', () => {
           socketPath: '/state/runtime.sock',
           endpoint: { kind: 'absent' },
           host: sameBoot,
-          runtimeLocked: () => true,
+          runtimeLock: () => ({ kind: 'locked' }),
         }),
       ).runState,
     ).toBe('failed_to_start');
@@ -751,7 +751,7 @@ describe('daemon run state', () => {
           socketPath: '/state/runtime.sock',
           endpoint: { kind: 'absent' },
           host: laterBoot,
-          runtimeLocked: () => true,
+          runtimeLock: () => ({ kind: 'locked' }),
         }),
       ).runState,
     ).toBe('not_started_since_restart');
@@ -778,7 +778,7 @@ describe('daemon run state', () => {
           socketPath: '/state/runtime.sock',
           endpoint: { kind: 'absent' },
           host: input.host,
-          runtimeLocked: () => input.marker,
+          runtimeLock: () => ({ kind: input.marker ? 'locked' : 'not-locked' }),
         }),
       ).runState;
 
@@ -807,7 +807,7 @@ describe('daemon run state', () => {
           socketPath: '/state/runtime.sock',
           endpoint: { kind: 'absent' },
           host: { bootIdentity: () => ({ kind: 'unknown' }), processStartTime: () => undefined },
-          runtimeLocked: () => locked,
+          runtimeLock: () => ({ kind: locked ? 'locked' : 'not-locked' }),
         }),
       );
 
@@ -874,7 +874,7 @@ describe('daemon run state', () => {
                 bootIdentity: () => ({ kind: 'known', id: '3aefaee4-d987-42b5-9c93-5f2f9627b829' }),
                 processStartTime: startTime,
               },
-              runtimeLocked: () => marker,
+              runtimeLock: () => ({ kind: marker ? 'locked' : 'not-locked' }),
             }).kind,
           })),
         ),
@@ -955,16 +955,16 @@ describe('the runtime lock marker of a user installation', () => {
 
   it('counts only a regular file that this account owns and nobody else can write', async () => {
     await inDirectory(async (markerPath) => {
-      expect(ownRuntimeLockMarker(markerPath)).toBe(false);
+      expect(lookAtOwnRuntimeLock(markerPath)).toEqual({ kind: 'not-locked' });
       await writeFile(markerPath, '{"version":"runtime-lock.v1"}\n', { mode: 0o600 });
-      expect(ownRuntimeLockMarker(markerPath)).toBe(true);
+      expect(lookAtOwnRuntimeLock(markerPath)).toEqual({ kind: 'locked' });
       await chmod(markerPath, 0o620);
-      expect(ownRuntimeLockMarker(markerPath)).toBe(false);
+      expect(lookAtOwnRuntimeLock(markerPath)).toEqual({ kind: 'not-locked' });
       await rm(markerPath);
       const elsewhere = `${markerPath}-target`;
       await writeFile(elsewhere, '{"version":"runtime-lock.v1"}\n', { mode: 0o600 });
       await symlink(elsewhere, markerPath);
-      expect(ownRuntimeLockMarker(markerPath)).toBe(false);
+      expect(lookAtOwnRuntimeLock(markerPath)).toEqual({ kind: 'not-locked' });
     });
   });
 
@@ -1160,20 +1160,81 @@ describe('the locked system runtime marker', () => {
   it('reports locked only for a marker file that the service account owns and nobody else can write', async () => {
     await withMarker(async ({ serviceDirectory, markerPath }) => {
       const notSuperuser = -1;
-      expect(systemRuntimeLocked({ serviceDirectory, markerPath, superuser: notSuperuser })).toBe(
-        false,
-      );
+      expect(
+        lookAtSystemRuntimeLock({ serviceDirectory, markerPath, superuser: notSuperuser }),
+      ).toEqual({ kind: 'not-locked' });
       await writeFile(markerPath, '{"version":"runtime-lock.v1"}\n', { mode: 0o640 });
-      expect(systemRuntimeLocked({ serviceDirectory, markerPath, superuser: notSuperuser })).toBe(
-        true,
-      );
-      expect(systemRuntimeLocked({ serviceDirectory: '/', markerPath })).toBe(false);
+      expect(
+        lookAtSystemRuntimeLock({ serviceDirectory, markerPath, superuser: notSuperuser }),
+      ).toEqual({ kind: 'locked' });
+      expect(lookAtSystemRuntimeLock({ serviceDirectory: '/', markerPath })).toEqual({
+        kind: 'not-locked',
+      });
       await chmod(markerPath, 0o646);
-      expect(systemRuntimeLocked({ serviceDirectory, markerPath, superuser: notSuperuser })).toBe(
-        false,
-      );
+      expect(
+        lookAtSystemRuntimeLock({ serviceDirectory, markerPath, superuser: notSuperuser }),
+      ).toEqual({ kind: 'not-locked' });
     });
   });
+});
+
+describe('a runtime lock marker that cannot be looked at', () => {
+  it('leaves a held lock named, and says that Stendar cannot tell whether the daemon runs locked', () => {
+    const cause = Object.assign(new Error('ELOOP: too many symbolic links'), { code: 'ELOOP' });
+    const place = { directory: '1:1', lockFile: '1:2' };
+    expect(
+      reportDaemonRun({
+        place,
+        socketPath: '/state/ipc/runtime.sock',
+        record: {
+          kind: 'present',
+          record: {
+            version: 'daemon-process.v2',
+            boot: { kind: 'known', id: 'a' },
+            pid: 41,
+            startTimeTicks: '7',
+            startedAt: '2026-01-01T00:00:00.000Z',
+            end: { kind: 'started' },
+            place,
+          },
+        },
+        lock: { kind: 'lock-held', path: '/state/occupancy.sqlite' },
+        endpoint: { kind: 'absent' },
+        host: { bootIdentity: () => ({ kind: 'known', id: 'a' }), processStartTime: () => '7' },
+        runtimeLock: () => ({ kind: 'unreadable', path: '/state/ipc/runtime-locked', cause }),
+      }),
+    ).toEqual({
+      kind: 'runs',
+      runState: 'not_responding',
+      livenessDetail: 'Stendar cannot tell whether it runs locked (ELOOP: too many symbolic links)',
+      bootIdentity: 'known',
+    });
+  });
+
+  it.each(['the marker', 'the state directory'] as const)(
+    'is neither locked nor not locked when the path to %s loops',
+    async (broken) => {
+      const root = await mkdtemp(path.join(tmpdir(), 'stendar-marker-loop-'));
+      onTestFinished(() => rm(root, { recursive: true, force: true }));
+      const loop = path.join(root, 'loop');
+      await symlink(loop, loop);
+      const unread = path.join(loop, 'entry');
+      const answer = {
+        kind: 'unreadable',
+        path: unread,
+        cause: matching.objectContaining({ code: 'ELOOP' }),
+      };
+
+      expect(
+        lookAtSystemRuntimeLock(
+          broken === 'the marker'
+            ? { serviceDirectory: root, markerPath: unread, superuser: -1 }
+            : { serviceDirectory: unread, markerPath: path.join(root, 'marker'), superuser: -1 },
+        ),
+      ).toEqual(answer);
+      expect(lookAtOwnRuntimeLock(unread)).toEqual(answer);
+    },
+  );
 });
 
 describe('install profile record', () => {

@@ -1,4 +1,3 @@
-import { statSync } from 'node:fs';
 import { isDeepStrictEqual } from 'node:util';
 import type { Command } from 'commander';
 import { Cause, Effect, type Scope } from 'effect';
@@ -7,6 +6,8 @@ import {
   daemonLogPath,
   readInstallationProfileRecord,
   type DaemonEndpointObservation,
+  lookThrough,
+  type RuntimeLockLook,
 } from '@stendar/client-protocol/installation';
 import {
   DOCTOR_READ_OPERATION,
@@ -52,7 +53,7 @@ import {
   installationLayoutOf,
   recordedUnlockSource,
   systemHostOf,
-  systemRuntimeLockedOn,
+  runtimeLockOf,
   systemServiceRun,
   unlockKeySealing,
   type SystemServiceRun,
@@ -539,7 +540,7 @@ export type InstalledDaemon =
       readonly layout: LocatedLayout;
       readonly endpoint: DaemonEndpointObservation;
       readonly run: SystemServiceRun;
-      readonly locked: boolean;
+      readonly runtimeLock: RuntimeLockLook;
     }
   | ({ readonly kind: 'recorded'; readonly layout: LocatedLayout } & RecordedDaemonRun);
 
@@ -550,7 +551,6 @@ interface HostCheckContext {
   readonly layout: InstallationLayout;
   readonly run: InstalledDaemon;
   readonly nodeEngineRange: string | undefined;
-  readonly runtimeLocked: () => boolean;
   readonly unlockSource: () => UnlockSource | 'unknown';
   readonly unlockKeySealing: () => Promise<'tpm2' | 'host-key'>;
   readonly clientAccounts: () => Promise<ClientAccountsReport>;
@@ -599,16 +599,11 @@ const nodeCheck: HostCheck = (context) => {
   ];
 };
 
-const trustRecordMissing = (trustRecordPath: string): boolean => {
-  try {
-    return statSync(trustRecordPath, { throwIfNoEntry: false }) === undefined;
-  } catch {
-    return false;
-  }
-};
-
 const trustRecordCheck: HostCheck = async (context) => {
-  if (context.layout.kind !== 'located' || trustRecordMissing(context.layout.trustRecordPath)) {
+  if (
+    context.layout.kind !== 'located' ||
+    lookThrough(context.layout.trustRecordPath).kind === 'absent'
+  ) {
     return [{ cause: 'trust_record_absent', state: 'absent' }];
   }
   const valid = await Effect.runPromise(
@@ -662,12 +657,27 @@ const profileObservation = (
 const profileCheck: HostCheck = (context) =>
   context.layout.kind === 'located' ? [profileObservation(context.layout)] : [];
 
-const serviceObservation = (run: SystemServiceRun, locked: boolean): DoctorPartObservation => {
+const runningServiceObservation = (
+  service: string,
+  runtimeLock: RuntimeLockLook,
+): DoctorPartObservation => {
+  switch (runtimeLock.kind) {
+    case 'locked':
+      return { cause: 'service_locked', state: 'locked' };
+    case 'not-locked':
+      return { cause: 'service_active', state: service };
+    case 'unreadable':
+      return { cause: 'service_unknown', state: service };
+  }
+};
+
+const serviceObservation = (
+  run: SystemServiceRun,
+  runtimeLock: RuntimeLockLook,
+): DoctorPartObservation => {
   switch (run.kind) {
     case 'runs':
-      return locked
-        ? { cause: 'service_locked', state: 'locked' }
-        : { cause: 'service_active', state: run.service };
+      return runningServiceObservation(run.service, runtimeLock);
     case 'only-unit-seen':
       return { cause: 'service_unknown', state: run.reported };
     case 'does-not-run':
@@ -773,7 +783,7 @@ const recordedRunObservations = ({
 const runStateCheck: HostCheck = ({ run }) => {
   switch (run.kind) {
     case 'service':
-      return [serviceObservation(run.run, run.locked)];
+      return [serviceObservation(run.run, run.runtimeLock)];
     case 'recorded':
       return recordedRunObservations(run);
     case 'changed':
@@ -1035,7 +1045,7 @@ const checkDaemonAt = async (
     layout,
     endpoint: await observe(layout),
     run: await systemServiceRun(host),
-    locked: systemRuntimeLockedOn(host),
+    runtimeLock: runtimeLockOf(host),
   };
 };
 
@@ -1056,7 +1066,6 @@ export const doctorHostParts = async (
     layout: run.layout,
     run,
     nodeEngineRange: runtime.nodeEngineRange,
-    runtimeLocked: () => systemRuntimeLockedOn(systemHostOf(runtime)),
     unlockSource: () => recordedUnlockSource(systemHostOf(runtime).paths),
     unlockKeySealing: () => unlockKeySealing(systemHostOf(runtime)),
     clientAccounts: () =>

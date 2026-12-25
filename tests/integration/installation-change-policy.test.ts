@@ -76,7 +76,7 @@ describe('integration: commands change the installation only through the module 
         '',
       ].join('\n'),
     );
-    expect(result.status, result.output).toBe(0);
+    expect(result.hits, result.output).toBe(0);
   });
 
   it('covers every source file of the command line program', () => {

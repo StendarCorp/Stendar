@@ -1,4 +1,3 @@
-import { existsSync } from 'node:fs';
 import { arch } from 'node:os';
 import path from 'node:path';
 import type { Command } from 'commander';
@@ -9,6 +8,7 @@ import {
   daemonLogPath,
   previousDaemonLogPath,
   readDaemonLogText,
+  lookThrough,
 } from '@stendar/client-protocol/installation';
 import type { DoctorPart } from '@stendar/control/doctor';
 import type { InstallationLayout } from '@stendar/control/lifecycle';
@@ -399,7 +399,7 @@ export const registerSupportBundleCommand = (
     .addOption(automationOption())
     .action(async (target: string, options: unknown) => {
       const file = path.resolve(target);
-      if (existsSync(file)) {
+      if (lookThrough(file).kind === 'present') {
         reportCommandFailure(runtime, integrationExitCodes.rejection, existsMessage(file));
         return;
       }

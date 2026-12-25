@@ -21,17 +21,18 @@ import {
   createInstallationClient,
   daemonRunStates,
   isWsl,
-  ownRuntimeLockMarker,
   readHostBootIdentity,
   readProcessStartTime,
   lookAtDaemon,
+  lookAtOwnRuntimeLock,
+  lookAtSystemRuntimeLock,
   publicRunState,
   runtimeLockMarkerPath,
   type DaemonEndpointObservation,
   type DaemonRunHost,
   type DaemonRunReport,
   type DaemonRunState,
-  systemRuntimeLocked,
+  type RuntimeLockLook,
   resolveRunningInstallationLayout,
 } from '@stendar/client-protocol/installation';
 import { enrollmentRequestCreateContract } from '@stendar/connections';
@@ -133,7 +134,7 @@ export interface MCPServerConfig {
   readonly env: NodeJS.ProcessEnv;
   readonly connect?: InstallationConnector;
   readonly systemInstallation?: () => boolean;
-  readonly runtimeLocked?: () => boolean;
+  readonly runtimeLock?: () => RuntimeLockLook;
   readonly accountHome?: () => string;
   readonly host?: MCPServerHost;
   readonly now?: () => Date;
@@ -1630,7 +1631,10 @@ const withRuntime = async <T>(
     systemInstallation: config.systemInstallation,
   });
   if (layout.kind !== 'located') return runtimeTrustInvalid;
-  if (layout.profile === 'system' && (config.runtimeLocked ?? systemRuntimeLocked)()) {
+  if (
+    layout.profile === 'system' &&
+    (config.runtimeLock ?? lookAtSystemRuntimeLock)().kind === 'locked'
+  ) {
     return blocked({ code: 'runtime_locked', retryable: false }, SYSTEM_DAEMON_UNLOCK_STEP);
   }
   const runtime: UnreachableRuntime = {
@@ -1642,7 +1646,7 @@ const withRuntime = async <T>(
   const beforeContact = { kind: 'unknown', detail: 'the daemon socket was not checked' } as const;
   if (
     layout.profile !== 'system' &&
-    ownRuntimeLockMarker(runtimeLockMarkerPath(layout.socketPath))
+    lookAtOwnRuntimeLock(runtimeLockMarkerPath(layout.socketPath)).kind === 'locked'
   ) {
     const daemon = await daemonRunGiven(runtime, beforeContact);
     if (daemon.kind === 'runs' && daemon.runState === 'locked') {

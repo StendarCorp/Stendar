@@ -2,7 +2,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { once } from 'node:events';
 import { STATUS_CODES, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { createServer as createHttpsServer, type Server as HttpsServer } from 'node:https';
-import { chmod, lstat, mkdir, rm } from 'node:fs/promises';
+import { chmod, mkdir, rm } from 'node:fs/promises';
 import {
   connect as connectNet,
   createServer as createNetServer,
@@ -42,6 +42,7 @@ import {
   type WaitRequest,
   type WaitResult,
 } from '@stendar/client-protocol';
+import { foundIn, lookAt, requireFound } from '@stendar/client-protocol/installation';
 import {
   InvocationRejectedSchema,
   OperationIdSchema,
@@ -465,17 +466,16 @@ const forbiddenPermissions: Readonly<
   'owner-and-group': { directory: 0o027, socket: 0o117 },
 };
 
-const requireOwnerOnly = async (
+const requireOwnerOnly = (
   path: string,
   kind: 'directory' | 'socket',
   access: LocalIpcSocketAccess = 'owner',
-): Promise<void> => {
-  const facts = await lstat(path);
+): void => {
+  const facts = requireFound(lookAt(path));
   const processUid = process.getuid?.();
-  const secureType = kind === 'directory' ? facts.isDirectory() : facts.isSocket();
   const permissions = facts.mode & 0o777;
   if (
-    !secureType ||
+    facts.entry !== kind ||
     processUid === undefined ||
     facts.uid !== processUid ||
     (permissions & forbiddenPermissions[access][kind]) !== 0
@@ -493,18 +493,12 @@ export const prepareLocalIpcDirectory = async (
   access: LocalIpcSocketAccess,
 ): Promise<void> => {
   await mkdir(socketDirectory, { recursive: true, mode: access === 'owner' ? 0o700 : 0o750 });
-  await requireOwnerOnly(socketDirectory, 'directory', access);
+  requireOwnerOnly(socketDirectory, 'directory', access);
 };
 
 const prepareSocketPath = async (path: string, access: LocalIpcSocketAccess): Promise<void> => {
-  try {
-    await requireOwnerOnly(path, 'socket', access);
-  } catch (cause) {
-    if (cause instanceof Error && 'code' in cause && cause.code === 'ENOENT') {
-      return;
-    }
-    throw cause;
-  }
+  if (foundIn(lookAt(path)) === undefined) return;
+  requireOwnerOnly(path, 'socket', access);
   await new Promise<void>((resolve, reject) => {
     const socket = connectNet(path);
     socket.once('connect', () => {
@@ -1595,7 +1589,7 @@ export const createTlsLocalIpcClientProtocolListener = async (
     await listenPath(server, options.socketPath);
     ownsSocketPath = true;
     await chmod(options.socketPath, access === 'owner' ? 0o600 : 0o660);
-    await requireOwnerOnly(options.socketPath, 'socket', access);
+    requireOwnerOnly(options.socketPath, 'socket', access);
     if (peers !== undefined) {
       await selfTestPeerAccounts(server, options.socketPath, peers, options.requestTimeoutMs);
     }

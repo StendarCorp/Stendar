@@ -1,10 +1,7 @@
 import {
   chmodSync,
   lchownSync,
-  lstatSync,
   mkdirSync,
-  openSync,
-  readdirSync,
   renameSync,
   rmdirSync,
   rmSync,
@@ -15,10 +12,13 @@ import { execFile, spawn, type ChildProcess, type SpawnOptions } from 'node:chil
 import { randomBytes } from 'node:crypto';
 import path from 'node:path';
 import {
-  daemonLogOpenFlags,
   daemonLogPath,
-  lookFor,
+  foundIn,
+  lookAt,
+  lookInto,
   openDaemonLog,
+  openDaemonLogToWrite,
+  requireFound,
 } from '@stendar/client-protocol/installation';
 import type {
   DaemonHold,
@@ -109,6 +109,7 @@ interface ServiceComputer {
     Record<
       | 'configDirectory'
       | 'credentialDirectory'
+      | 'lockMarkerPath'
       | 'runtimeDirectory'
       | 'stateDirectory'
       | 'unitPath',
@@ -148,9 +149,7 @@ export const createProgramDirectory = (directory: string): void => {
 };
 
 export const openLaunchLog = (held: NoDaemon): number =>
-  held.change({ kind: 'daemon-log' }, () =>
-    openSync(daemonLogPath(held.stateDirectory), daemonLogOpenFlags, 0o600),
-  );
+  held.change({ kind: 'daemon-log' }, () => openDaemonLogToWrite(held.stateDirectory));
 
 export const makeDirectory = ({ held }: HeldChange, directory: string): void => {
   held.change({ kind: 'own-file', path: directory }, () => {
@@ -229,7 +228,7 @@ const placedShippedEntry = (input: {
 const stagedRelease = (source: string, staged: string): void => {
   mkdirSync(staged, { recursive: true, mode: shippedDirectoryMode });
   chmodSync(staged, shippedDirectoryMode);
-  const ownerUid = lstatSync(source).uid;
+  const ownerUid = requireFound(lookAt(source)).uid;
   for (const entry of shippedReleaseEntries) {
     const fault = shippedEntryFault(source, entry);
     if (fault !== undefined) throw unplaceableSource(fault);
@@ -242,9 +241,7 @@ const stagedRelease = (source: string, staged: string): void => {
 };
 
 const swapIn = (staged: string, target: string): void => {
-  const entry = lookFor(() => lstatSync(target));
-  if (entry.kind === 'unreadable') throw entry.cause;
-  if (entry.kind === 'absent') {
+  if (foundIn(lookAt(target)) === undefined) {
     renameSync(staged, target);
     return;
   }
@@ -289,10 +286,11 @@ export const removeEmptyProgramDirectory = ({ held }: HeldChange, directory: str
 };
 
 const chownTree = (host: ServiceComputer, root: string, uid: number, gid: number): void => {
-  const facts = lstatSync(root);
+  const { entry } = requireFound(lookAt(root));
   giveTo(host, root, uid, gid);
-  if (!facts.isDirectory()) return;
-  for (const child of readdirSync(root)) chownTree(host, path.join(root, child), uid, gid);
+  if (entry !== 'directory') return;
+  for (const child of requireFound(lookInto(root)))
+    chownTree(host, path.join(root, child), uid, gid);
 };
 
 export const serviceDirectories = ({ paths }: ServiceComputer): readonly string[] => [
@@ -318,10 +316,9 @@ const giveServiceTheLock = (
   accounts: ServiceAccounts,
 ): void => {
   const lock = path.join(held.stateDirectory, daemonLockFile);
-  const entry = lookFor(() => lstatSync(lock));
-  if (entry.kind === 'unreadable') throw entry.cause;
-  if (entry.kind === 'absent') return;
-  if (lstatSync(held.stateDirectory).uid === accounts.serviceUid) return;
+  if (foundIn(lookAt(lock)) === undefined) return;
+  const directory = requireFound(lookAt(held.stateDirectory));
+  if (directory.uid === accounts.serviceUid) return;
   held.change({ kind: 'own-file', path: lock }, () => {
     giveTo(host, lock, accounts.serviceUid, accounts.serviceGid);
   });
@@ -336,7 +333,7 @@ export const giveServiceItsDirectory = (
   if (directory === held.stateDirectory) giveServiceTheLock(held, host, accounts);
   return held.change({ kind: 'own-file', path: directory }, () => {
     mkdirSync(directory, { recursive: true, mode: 0o700 });
-    if (!lstatSync(directory).isDirectory()) return false;
+    if (requireFound(lookAt(directory)).entry !== 'directory') return false;
     giveTo(host, directory, accounts.serviceUid, accounts.serviceGid);
     chmodSync(directory, 0o700);
     return true;
@@ -367,6 +364,28 @@ export const giveServiceItsRuntimeDirectory = (
     giveTo(host, runtimeDirectory, accounts.serviceUid, accounts.clientGid);
     chmodSync(runtimeDirectory, 0o750);
   });
+};
+
+export const removeLeftoverLockMarker = (
+  held: NoDaemon,
+  { paths }: ServiceComputer,
+): Error | undefined => {
+  const { runtimeDirectory, lockMarkerPath } = paths;
+  const directory = lookAt(runtimeDirectory);
+  if (directory.kind === 'unreadable') return directory.cause;
+  if (directory.kind === 'absent') return undefined;
+  if (directory.found.entry !== 'directory')
+    return new Error(`${runtimeDirectory} is no directory`);
+  const marker = lookAt(lockMarkerPath);
+  if (marker.kind === 'unreadable') return marker.cause;
+  if (marker.kind === 'absent' || marker.found.entry !== 'file') return undefined;
+  try {
+    held.change({ kind: 'lock-marker' }, () => rmSync(lockMarkerPath, { force: true }));
+    return undefined;
+  } catch (cause) {
+    if (cause instanceof Error && errnoCodeOf(cause) !== undefined) return cause;
+    throw cause;
+  }
 };
 
 const credentialPath = (host: ServiceComputer): string =>

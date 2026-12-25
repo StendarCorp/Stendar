@@ -23,11 +23,14 @@ export const fileErrorCode = (cause: unknown): string | undefined =>
 export const daemonLogPath = (stateDirectory: string): string =>
   join(stateDirectory, 'daemon-stderr.log');
 
-export const daemonLogOpenFlags =
+const daemonLogOpenFlags =
   constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT | constants.O_NOFOLLOW;
 
+export const openDaemonLogToWrite = (stateDirectory: string): number =>
+  openSync(daemonLogPath(stateDirectory), daemonLogOpenFlags, 0o600);
+
 export const openDaemonLog = (stateDirectory: string): void => {
-  closeSync(openSync(daemonLogPath(stateDirectory), daemonLogOpenFlags, 0o600));
+  closeSync(openDaemonLogToWrite(stateDirectory));
 };
 
 export const previousDaemonLogPath = (stateDirectory: string): string =>

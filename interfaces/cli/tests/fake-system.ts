@@ -69,7 +69,7 @@ const facts = (
   processStartTime,
 });
 
-type StartResult = 'ready' | 'locked' | 'failed';
+type StartResult = 'ready' | 'ready later' | 'locked' | 'failed';
 
 export const systemctlFaults = ['refuses', 'is cut off', 'works but is cut off'] as const;
 
@@ -151,6 +151,7 @@ export const fakeSystem = (
     );
   };
   onTestFinished(async () => {
+    clearImmediate(opening);
     await stopListening();
     rmSync(root, { recursive: true, force: true });
   });
@@ -175,28 +176,19 @@ export const fakeSystem = (
   const credentialNow = (): string | undefined =>
     existsSync(credentialFile) ? readFileSync(credentialFile, 'utf8') : undefined;
   let serviceDaemon: LockHolder | undefined;
+  let opening: NodeJS.Immediate | undefined;
   const halt = async (): Promise<void> => {
     await serviceDaemon?.end();
     serviceDaemon = undefined;
     await stopListening();
+    clearImmediate(opening);
+    if (!['inactive', 'failed'].includes(system.service)) {
+      rmSync(paths.runtimeDirectory, { recursive: true, force: true });
+    }
     system.service = system.stopsTo;
   };
-  const startService = async (): Promise<void> => {
-    const credential = credentialNow();
-    rmSync(paths.runtimeDirectory, { recursive: true, force: true });
-    const result =
-      lockStateOf(paths.stateDirectory) === 'held' ? 'failed' : system.starts(credential);
-    if (result === 'failed') {
-      system.service = 'failed';
-      return;
-    }
-    serviceDaemon = await holdDaemonLock(paths.stateDirectory);
-    mkdirSync(paths.runtimeDirectory, { recursive: true, mode: 0o750 });
-    system.service = 'active';
-    if (result === 'locked') {
-      writeFileSync(paths.lockMarkerPath, '{"version":"runtime-lock.v1"}\n', { mode: 0o600 });
-      return;
-    }
+  const listen = async (): Promise<void> => {
+    rmSync(paths.lockMarkerPath, { force: true });
     writeFileSync(paths.trustRecordPath, '{}\n', { mode: 0o640 });
     const server = createServer((socket) => {
       system.contacts += 1;
@@ -207,6 +199,28 @@ export const fakeSystem = (
       server.listen(paths.socketPath, resolve);
     });
     chmodSync(paths.socketPath, 0o660);
+  };
+  const startService = async (): Promise<void> => {
+    const credential = credentialNow();
+    const result =
+      lockStateOf(paths.stateDirectory) === 'held' ? 'failed' : system.starts(credential);
+    if (result === 'failed') {
+      rmSync(paths.runtimeDirectory, { recursive: true, force: true });
+      system.service = 'failed';
+      return;
+    }
+    serviceDaemon = await holdDaemonLock(paths.stateDirectory);
+    mkdirSync(paths.runtimeDirectory, { recursive: true, mode: 0o750 });
+    system.service = 'active';
+    if (result === 'locked') {
+      writeFileSync(paths.lockMarkerPath, '{"version":"runtime-lock.v1"}\n', { mode: 0o600 });
+      return;
+    }
+    if (result === 'ready later') {
+      opening = setImmediate(() => void listen());
+      return;
+    }
+    await listen();
   };
   const answerTo: SystemTools['run'] = async (command, args, input) => {
     const line = [command, ...args].join(' ');
@@ -391,6 +405,18 @@ export const lockedSystem = async (): Promise<FakeSystem> => {
   system.starts = () => 'locked';
   await system.begin();
   system.starts = () => 'ready';
+  return system;
+};
+
+export const leaveLockMarker = ({ paths }: FakeSystem): void => {
+  mkdirSync(paths.runtimeDirectory, { recursive: true, mode: 0o750 });
+  writeFileSync(paths.lockMarkerPath, '{"version":"runtime-lock.v1"}\n', { mode: 0o600 });
+};
+
+export const leavesItsMarker = (system: FakeSystem): FakeSystem => {
+  system.before = (line) => {
+    if (line === 'systemctl reset-failed stendar.service') leaveLockMarker(system);
+  };
   return system;
 };
 

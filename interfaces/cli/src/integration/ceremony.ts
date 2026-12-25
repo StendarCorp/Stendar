@@ -1,6 +1,5 @@
 import type { ChildProcess } from 'node:child_process';
 import { createHash, timingSafeEqual } from 'node:crypto';
-import { existsSync } from 'node:fs';
 import {
   encodePassphrase,
   ENROLLMENT_BEGIN_METHOD,
@@ -61,6 +60,7 @@ import {
   resolveRunningInstallationLayout,
   readInstallationProfileRecord,
   runningBuild,
+  lookThrough,
 } from '@stendar/client-protocol/installation';
 import {
   beginHumanAuthentication,
@@ -1239,7 +1239,7 @@ const executeSetup = (
       readUnlockPassphrase: readSecretsBeforeDaemonStart({
         runtime,
         unlockSecretFd: prepared.command.unlockSecretFd,
-        firstStart: () => !existsSync(layout.trustRecordPath),
+        firstStart: () => lookThrough(layout.trustRecordPath).kind === 'absent',
         reads,
         keepUnlockDigest: (digest) => {
           unlockDigest = digest;
@@ -1751,7 +1751,7 @@ const chooseInstallProfile = (
     const layout = layoutOf(runtime, () => record);
     if (layout.kind !== 'located') return { kind: 'enroll', profile: 'same-user', fresh: false };
     const current = record.kind === 'recorded' ? record.profile : 'same-user';
-    const installed = existsSync(layout.trustRecordPath);
+    const installed = lookThrough(layout.trustRecordPath).kind !== 'absent';
     const asked = yield* profileToEnroll({
       runtime,
       flagged,

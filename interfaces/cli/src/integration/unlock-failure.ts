@@ -29,7 +29,7 @@ const asSentence = (said: string): string => (/[.!?]$/u.test(said) ? said : `${s
 export const reportedUnlockFailure = (
   { failed, relock, made }: UnlockFailed,
   platform: NodeJS.Platform,
-): { readonly result: object; readonly message: string } => {
+): { readonly result: Readonly<Record<string, unknown>>; readonly message: string } => {
   const unlock = tellLaunch(failed, platform);
   const { reason, detail } = unlock;
   const result = { kind: 'unlock-failed', reason, detail };

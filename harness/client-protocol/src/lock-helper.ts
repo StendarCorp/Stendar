@@ -1,13 +1,11 @@
-import { lstatSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
 import {
   fileIdentityText,
   HeldDaemonLock,
   lookAtDaemonLock,
-  lookFor,
-  type FileIdentity,
   type LockInTheWay,
 } from './daemon-lock.js';
+import { lookAt, type FileIdentity } from './path-look.js';
 
 const takeAttempts = 5;
 const takeAgainMilliseconds = 50;
@@ -48,9 +46,9 @@ const becomeOwnerOf = (stateDirectory: string): boolean => {
   ) {
     throw new Error('this platform has no accounts');
   }
-  const directory = lookFor(() => lstatSync(stateDirectory));
+  const directory = lookAt(stateDirectory);
   if (directory.kind === 'unreadable') throw directory.cause;
-  if (directory.kind === 'absent' || !directory.found.isDirectory()) return false;
+  if (directory.kind === 'absent' || directory.found.entry !== 'directory') return false;
   const facts = directory.found;
   if (getuid() !== superuser || facts.uid === superuser) return true;
   setgroups?.([]);

@@ -17,6 +17,7 @@ export type DaemonChange =
         | 'daemon-log'
         | 'setup-release'
         | 'custody'
+        | 'lock-marker'
         | 'unlock-credential'
         | 'service-enable'
         | 'service-disable'

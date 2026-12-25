@@ -1,4 +1,3 @@
-import { existsSync, lstatSync, readlinkSync, realpathSync, type Stats } from 'node:fs';
 import path from 'node:path';
 import {
   DaemonHold,
@@ -9,10 +8,17 @@ import {
   type TakeAgain,
 } from '@stendar/client-protocol/no-daemon';
 import {
+  foundIn,
   installationHoldsState,
+  lookAt,
+  lookAtLink,
+  lookForRealPath,
+  lookThrough,
   readSetupReleaseRecord,
+  requireFound,
   resolveRunningInstallationLayout,
   systemInstallationPresent,
+  type PathFacts,
 } from '@stendar/client-protocol/installation';
 import { posixWord } from '@stendar/control/contracts/shell-words';
 import {
@@ -120,13 +126,12 @@ export const launcherTarget = (layout: ReleaseLayout, name: string): string =>
   path.join(layout.current, releaseBinDirectory, name);
 
 export const entryKind = (target: string): 'absent' | 'link' | 'other' => {
-  try {
-    return lstatSync(target).isSymbolicLink() ? 'link' : 'other';
-  } catch (cause) {
-    if (isMissingFile(cause)) return 'absent';
-    throw cause;
-  }
+  const found = foundIn(lookAt(target));
+  if (found === undefined) return 'absent';
+  return found.entry === 'link' ? 'link' : 'other';
 };
+
+const linkTarget = (link: string): string => requireFound(lookAtLink(link));
 
 export const launcherLink = (layout: ReleaseLayout, name: string): string =>
   path.join(layout.bin, name);
@@ -168,7 +173,7 @@ export const launcherLinkState = (
   const link = launcherLink(layout, name);
   const kind = entryKind(link);
   if (kind === 'absent') return 'absent';
-  return kind === 'link' && readlinkSync(link) === launcherTarget(layout, name)
+  return kind === 'link' && linkTarget(link) === launcherTarget(layout, name)
     ? 'managed'
     : 'foreign';
 };
@@ -182,7 +187,7 @@ export const installedVersion = (layout: ReleaseLayout): InstalledVersion => {
   const current = entryKind(layout.current);
   if (current === 'absent') return { kind: 'none' };
   if (current === 'other') return { kind: 'unexpected', path: layout.current };
-  const target = readlinkSync(layout.current);
+  const target = linkTarget(layout.current);
   const version = path.basename(target);
   const beta = releaseBetaNumber(version);
   if (
@@ -345,7 +350,7 @@ export class ReleaseChange {
     const startLock = await attemptComposedDaemonStartLock(daemon.stateDirectory);
     if (
       startLock.kind === 'busy' ||
-      (startLock.kind !== 'held' && existsSync(daemon.stateDirectory))
+      (startLock.kind !== 'held' && lookThrough(daemon.stateDirectory).kind !== 'absent')
     ) {
       removeMadeDirectories();
       return {
@@ -461,21 +466,12 @@ const resolvedOnDisk = (directory: string): string => resolvedLocation(directory
 
 const linkHopLimit = 40;
 
-const entryOnDisk = (entry: string): Stats | undefined => {
-  try {
-    return lstatSync(entry);
-  } catch (cause) {
-    if (missingOnDisk(cause)) return undefined;
-    throw cause;
-  }
-};
-
-const sameEntry = (left: Stats, right: Stats): boolean =>
+const sameEntry = (left: PathFacts, right: PathFacts): boolean =>
   left.dev === right.dev && left.ino === right.ino;
 
 interface WalkedEntry {
   readonly location: string;
-  readonly info: Stats | undefined;
+  readonly info: PathFacts | undefined;
 }
 
 interface Walk {
@@ -495,16 +491,16 @@ const walkOf = (retainedPath: string): Walk => {
       continue;
     }
     const entry = path.join(realParent, name);
-    const info = entryOnDisk(entry);
-    if (info?.isSymbolicLink() !== true) {
-      realParent = info === undefined ? entry : realpathSync.native(entry);
+    const info = foundIn(lookAt(entry));
+    if (info?.entry !== 'link') {
+      realParent = info === undefined ? entry : requireFound(lookForRealPath(entry));
       walked.push({ location: realParent, info });
       continue;
     }
     walked.push({ location: entry, info });
     hops += 1;
     if (hops > linkHopLimit) throw new Error(`Too many links in ${retainedPath}`);
-    const target = readlinkSync(entry);
+    const target = linkTarget(entry);
     if (path.isAbsolute(target)) realParent = path.sep;
     pending.unshift(...target.split(path.sep));
   }
@@ -520,16 +516,16 @@ const retainedPathInProgramFiles = (
   const data = resolvedOnDisk(layout.data);
   const releasesRoot = resolvedOnDisk(layout.releases);
   const programRoots = [path.join(data, 'current'), path.join(data, 'releases'), releasesRoot];
-  const dataDirectory = entryOnDisk(data);
-  const releasesDirectory = entryOnDisk(releasesRoot);
+  const dataDirectory = foundIn(lookAt(data));
+  const releasesDirectory = foundIn(lookAt(releasesRoot));
   const programEntries = programEntryNames.flatMap((name) => {
-    const info = entryOnDisk(path.join(layout.data, name));
+    const info = foundIn(lookAt(path.join(layout.data, name)));
     return info === undefined ? [] : [{ name, info }];
   });
   const isProgramEntryOfDataDirectory = ({ location, info }: WalkedEntry): boolean => {
     if (info === undefined || dataDirectory === undefined) return false;
     const name = path.basename(location).toLowerCase();
-    const parent = entryOnDisk(path.dirname(location));
+    const parent = foundIn(lookAt(path.dirname(location)));
     return (
       parent !== undefined &&
       sameEntry(parent, dataDirectory) &&
@@ -1391,7 +1387,7 @@ const uninstallUnderLock = async (
         removeInstalled(change, layout.current);
         removed.push(layout.current);
       }
-      if (existsSync(layout.releases)) {
+      if (foundIn(lookThrough(layout.releases)) !== undefined) {
         removeInstalled(change, layout.releases);
         removed.push(layout.releases);
       }

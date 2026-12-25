@@ -2223,7 +2223,10 @@ describe('stendar_query text', () => {
 
 describe('stendar_capabilities adapter blockers', () => {
   it('reports runtime_locked naming sudo stendar daemon unlock without reaching a locked system runtime', async () => {
-    const ready = readyServer({ systemInstallation: () => true, runtimeLocked: () => true });
+    const ready = readyServer({
+      systemInstallation: () => true,
+      runtimeLock: () => ({ kind: 'locked' }),
+    });
     const { client } = await connect(ready.config);
 
     const result = await callCapabilities(client);
@@ -2243,7 +2246,10 @@ describe('stendar_capabilities adapter blockers', () => {
   });
 
   it('reads the agent credential from its own account home on a system install, not from the service config directory', async () => {
-    const ready = readyServer({ systemInstallation: () => true, runtimeLocked: () => false });
+    const ready = readyServer({
+      systemInstallation: () => true,
+      runtimeLock: () => ({ kind: 'not-locked' }),
+    });
     const home = join(ready.world.root, 'agent-home');
     const ownDirectory = join(home, '.config', 'stendar', 'agent-credentials');
     mkdirSync(ownDirectory, { recursive: true, mode: 0o700 });
