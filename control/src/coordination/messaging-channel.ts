@@ -18,8 +18,8 @@ import {
   recordMessagingConflict,
   replaceMessagingCredential,
   incrementMessagingRefusedTaps,
-  listPendingMessagingReferences,
-  retireMessagingReferences,
+  retireMessagingReferencesUnless,
+  retirePendingMessagingReferences,
   takeClosedMessagingRefusedTaps,
   claimMessagingStartCode,
   confirmMessagingChannel,
@@ -83,6 +83,7 @@ import { DEFAULT_WORKSPACE_ID, type HumanId } from '../identity/index.js';
 import {
   ReadSnapshot,
   Unchanged,
+  attemptRead,
   leaveSecretEffectForRecovery,
   secretEffectRecoveryStep,
   type MessagingCredentialCustody,
@@ -834,14 +835,7 @@ export const makeMessagingChannelPrograms = (
     context: TransactionContext,
     input: { readonly channelId: MessagingChannelId; readonly recordedAt: string },
   ): void => {
-    retireMessagingReferences(context, {
-      access,
-      referenceIds: listPendingMessagingReferences(context, {
-        access,
-        channelId: input.channelId,
-      }).map((reference) => reference.referenceId),
-      recordedAt: input.recordedAt,
-    });
+    retirePendingMessagingReferences(context, { access, ...input });
   };
 
   const disconnect: MessagingChannelPrograms['disconnect'] = ({ humanId, channelId }) =>
@@ -1150,25 +1144,25 @@ export const makeMessagingChannelPrograms = (
       readonly recordedAt: string;
     },
   ): void => {
-    const disallowed = listPendingMessagingReferences(context, {
+    retireMessagingReferencesUnless(context, {
       access,
       channelId: input.channelId,
-    }).filter((reference) => {
-      const action = readActionRow(context, access, reference.actionId);
-      const plan = action === null ? null : readStoredPlan(context, access, action.record.planId);
-      return (
-        plan === null ||
-        !messagingSettingsAllowOutcome({
-          settings: input.settings,
-          worstCaseNotional: plan.effectFacts.worstCaseNotional,
-          outcome: reference.outcome,
-        })
-      );
-    });
-    retireMessagingReferences(context, {
-      access,
-      referenceIds: disallowed.map((reference) => reference.referenceId),
       recordedAt: input.recordedAt,
+      keeps: (reference) => {
+        const plan = attemptRead(context, 'plan', reference.actionId, () => {
+          const action = readActionRow(context, access, reference.actionId);
+          return action === null ? null : readStoredPlan(context, access, action.record.planId);
+        });
+        return (
+          plan.kind === 'read' &&
+          plan.fact !== null &&
+          messagingSettingsAllowOutcome({
+            settings: input.settings,
+            worstCaseNotional: plan.fact.effectFacts.worstCaseNotional,
+            outcome: reference.outcome,
+          })
+        );
+      },
     });
   };
 

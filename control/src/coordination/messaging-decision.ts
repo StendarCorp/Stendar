@@ -1,10 +1,8 @@
 import {
   consumeMessagingReference,
-  listMessagingReferencesOnMessage,
-  listPendingMessagingReferences,
   messagingChannelPolledRecently,
   readMessagingReferenceByHash,
-  retireMessagingReferences,
+  retirePendingMessagingReferences,
   type MessagingPersistenceAccess,
 } from '../authority/messaging/assembly.js';
 import {
@@ -133,12 +131,9 @@ export const decideMessagingTap = (
       nowMilliseconds,
     })
   ) {
-    retireMessagingReferences(context, {
+    retirePendingMessagingReferences(context, {
       access,
-      referenceIds: listPendingMessagingReferences(context, {
-        access,
-        channelId: channel.channelId,
-      }).map((pending) => pending.referenceId),
+      channelId: channel.channelId,
       recordedAt,
     });
   }
@@ -262,14 +257,12 @@ export const decideMessagingTap = (
     case 'unreadable':
       return decidedNothing(precondition.kind);
   }
-  const shown = attemptRead(context, 'terms', reference.actionId, () => ({
-    title: DecisionMaterialSchema.parse(assignment.material).title,
-    references: listMessagingReferencesOnMessage(context, {
-      access,
-      channelId: channel.channelId,
-      messageId: tap.messageId,
-    }).map((other) => other.referenceId),
-  }));
+  const shown = attemptRead(
+    context,
+    'terms',
+    reference.actionId,
+    () => DecisionMaterialSchema.parse(assignment.material).title,
+  );
   if (shown.kind === 'unreadable') return decidedNothing(shown.kind);
   commitProposalDecision(context, {
     dependencies,
@@ -285,9 +278,10 @@ export const decideMessagingTap = (
     recordedAt,
   });
   consumeMessagingReference(context, { access, referenceId: reference.referenceId, recordedAt });
-  retireMessagingReferences(context, {
+  retirePendingMessagingReferences(context, {
     access,
-    referenceIds: shown.fact.references,
+    channelId: channel.channelId,
+    messageId: tap.messageId,
     recordedAt,
   });
   return {
@@ -296,7 +290,7 @@ export const decideMessagingTap = (
       outcome: proposal.intent,
       actionId: reference.actionId,
       assignmentVersion: reference.assignmentVersion,
-      title: shown.fact.title,
+      title: shown.fact,
     },
     refusedReason: null,
   };

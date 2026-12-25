@@ -22,6 +22,8 @@ import {
   recordMessagingDeliveryReplaced,
   recordMessagingDeliverySent,
   retireMessagingReferences,
+  retireMessagingReferencesUnless,
+  retirePendingMessagingReferences,
   type MessagingPersistenceAccess,
   type MessagingReferenceRecord,
 } from '../authority/messaging/assembly.js';
@@ -568,13 +570,10 @@ export const makeMessagingDeliveryPrograms = (
             return;
           }
           recordMessagingDeliveryReplaced(context, record);
-          retireMessagingReferences(context, {
+          retirePendingMessagingReferences(context, {
             access,
-            referenceIds: listMessagingReferencesOnMessage(context, {
-              access,
-              channelId: input.channelId,
-              messageId: input.replaces,
-            }).map((reference) => reference.referenceId),
+            channelId: input.channelId,
+            messageId: input.replaces,
             recordedAt,
           });
         },
@@ -610,18 +609,14 @@ export const makeMessagingDeliveryPrograms = (
         requireTrustedTime: false,
         write: (context, { recordedAt }) => {
           const discontinuityCount = readTrustedClockDiscontinuityCount(context, { access });
-          retireMessagingReferences(context, {
-            access,
-            referenceIds: listOpenTelegramChannels(context, { access }).flatMap((channel) =>
-              listPendingMessagingReferences(context, {
-                access,
-                channelId: channel.channelId,
-              })
-                .filter((reference) => reference.discontinuityCount !== discontinuityCount)
-                .map((reference) => reference.referenceId),
-            ),
-            recordedAt,
-          });
+          for (const { channelId } of listOpenTelegramChannels(context, { access })) {
+            retireMessagingReferencesUnless(context, {
+              access,
+              channelId,
+              recordedAt,
+              keeps: (reference) => reference.discontinuityCount === discontinuityCount,
+            });
+          }
         },
       }),
     recordReplacedEdited: (input) =>

@@ -1854,14 +1854,6 @@ describe('messaging channel decisions', () => {
       answer: 'unreadable',
     },
     {
-      fact: 'the other button of the same message',
-      stopped: 'no',
-      damage: [
-        "UPDATE stendar_authority_messaging_references SET assignment_version = 'damaged' WHERE action_id = ? AND outcome = 'reject'",
-      ],
-      answer: 'unreadable',
-    },
-    {
       fact: 'the title of a waiting proposal',
       stopped: 'no',
       damage: [
@@ -2355,6 +2347,111 @@ describe('messaging decision references after a polling gap', () => {
     });
 
     expect(result).toMatchObject({ kind: 'decided', outcome: 'rejected' });
+  });
+});
+
+describe('messaging decision references that cannot be read', () => {
+  const damaged = "UPDATE stendar_authority_messaging_references SET human_id = 'gar\u0001bage'";
+  const damage = async (harness: Harness, statement: string, action: ActionRow) => {
+    await harness.financial.execute('PRAGMA ignore_check_constraints = ON');
+    await harness.financial.execute(statement, [action.record.id]);
+  };
+  const delivered = async (harness: Harness) => {
+    await enableApprovals(harness);
+    const first = await harness.propose('first');
+    const second = await harness.propose('second');
+    const messages = await deliverOnce(harness);
+    const stateOf = async (action: ActionRow) => {
+      const { messageId } = sentFor(messages, action);
+      return Object.fromEntries<unknown>(
+        (await referenceStates(harness))
+          .filter((row) => row['message_id'] === messageId)
+          .map((row) => [String(row['outcome']), row['state']]),
+      );
+    };
+    const tapOn = (action: ActionRow, outcome: 'approve' | 'reject') => ({
+      reference: referenceOf(sentFor(messages, action), outcome),
+      messageId: sentFor(messages, action).messageId,
+    });
+    return { first, second, stateOf, tapOn };
+  };
+
+  it.each([
+    ['its button', `${damaged} WHERE action_id = ? AND outcome = 'reject'`],
+    [
+      'the plan behind its button',
+      "UPDATE stendar_actions_plans SET effect_facts_json = '{}' WHERE id = (SELECT plan_id FROM stendar_actions_records WHERE id = ?)",
+    ],
+  ])(
+    'lets a user lower what a chat may approve when %s cannot be read, retires that button, and keeps the ones that are still allowed',
+    async (_what, statement) => {
+      await withHarness(async (harness) => {
+        const { first, second, stateOf } = await delivered(harness);
+        await damage(harness, statement, first);
+
+        const changed = await changeSettings(harness, settings({ kind: 'reject' }), {
+          operation: MESSAGING_DECISION_SETTINGS_REDUCE_OPERATION,
+        });
+
+        expect(changed.kind).toBe('changed');
+        const [view] = await run(harness.channels.read({ humanId: enrolledHuman }));
+        expect(view?.decisionSettings).toEqual({ kind: 'reject' });
+        expect(await stateOf(first)).toEqual({ approve: 'retired', reject: 'retired' });
+        expect(await stateOf(second)).toEqual({ approve: 'retired', reject: 'pending' });
+      });
+    },
+  );
+
+  it('retires every button after a polling gap when one cannot be read, and answers the tap on another', async () => {
+    await withHarness(async (harness) => {
+      const { first, second, stateOf, tapOn } = await delivered(harness);
+      await damage(harness, `${damaged} WHERE action_id = ?`, first);
+      await advanceClock(harness, 120_001);
+
+      expect(await tap(harness, tapOn(second, 'approve'))).toEqual({ kind: 'reference_retired' });
+      expect(await stateOf(first)).toEqual({ approve: 'retired', reject: 'retired' });
+      expect(await stateOf(second)).toEqual({ approve: 'retired', reject: 'retired' });
+    });
+  });
+
+  it('retires a button that cannot be read when the clock is checked for a jump, and keeps the others', async () => {
+    await withHarness(async (harness) => {
+      const { first, second, stateOf } = await delivered(harness);
+      await damage(harness, `${damaged} WHERE action_id = ? AND outcome = 'reject'`, first);
+
+      await run(harness.deliveries.retireAfterDiscontinuity());
+
+      expect(await stateOf(first)).toEqual({ approve: 'pending', reject: 'retired' });
+      expect(await stateOf(second)).toEqual({ approve: 'pending', reject: 'pending' });
+    });
+  });
+
+  it('decides a tap when the other button of its message cannot be read, and retires that button', async () => {
+    await withHarness(async (harness) => {
+      const { first, second, stateOf, tapOn } = await delivered(harness);
+      await damage(harness, `${damaged} WHERE action_id = ? AND outcome = 'reject'`, first);
+
+      expect(await tap(harness, tapOn(first, 'approve'))).toMatchObject({
+        kind: 'decided',
+        outcome: 'approved_once',
+      });
+      expect(await stateOf(first)).toEqual({ approve: 'consumed', reject: 'retired' });
+      expect(await stateOf(second)).toEqual({ approve: 'pending', reject: 'pending' });
+    });
+  });
+
+  it('records that another program polls the chat when a button cannot be read, and retires every button', async () => {
+    await withHarness(async (harness) => {
+      const { first, second, stateOf } = await delivered(harness);
+      await damage(harness, `${damaged} WHERE action_id = ?`, first);
+
+      await run(
+        harness.channels.recordConflict({ channelId: harness.channelId, reason: 'second_poller' }),
+      );
+
+      expect(await stateOf(first)).toEqual({ approve: 'retired', reject: 'retired' });
+      expect(await stateOf(second)).toEqual({ approve: 'retired', reject: 'retired' });
+    });
   });
 });
 

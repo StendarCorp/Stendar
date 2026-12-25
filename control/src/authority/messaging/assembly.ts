@@ -21,6 +21,7 @@ import { HumanIdSchema, humanId, type HumanId } from '../../identity/index.js';
 import {
   SECRET_EFFECT_KINDS,
   SECRET_EFFECT_STATES,
+  attemptRead,
   isAllowedSecretEffectMove,
   isTerminalSecretEffectState,
   type SecretEffectKind,
@@ -1907,13 +1908,7 @@ export const advanceMessagingPollPosition = (
       nowMilliseconds: Date.parse(input.polledAt),
     })
   ) {
-    retireMessagingReferences(context, {
-      access: input.access,
-      referenceIds: listPendingMessagingReferences(context, input).map(
-        (reference) => reference.referenceId,
-      ),
-      recordedAt: input.polledAt,
-    });
+    retirePendingMessagingReferences(context, { ...input, recordedAt: input.polledAt });
   }
   const previous = stored?.lastUpdateId ?? null;
   const lastUpdateId =
@@ -2314,6 +2309,54 @@ export const consumeMessagingReference = (
     `UPDATE ${referencesTable} SET state = 'consumed', resolved_at = ? WHERE reference_id = ? AND state = 'pending'`,
     [input.recordedAt, input.referenceId],
   );
+};
+
+export const retirePendingMessagingReferences = (
+  context: TransactionContext,
+  input: {
+    readonly access: MessagingPersistenceAccess;
+    readonly channelId: MessagingChannelId;
+    readonly messageId?: TelegramMessageId;
+    readonly recordedAt: string;
+  },
+): void => {
+  const { messageId = null } = input;
+  input.access.execute(
+    context,
+    `UPDATE ${referencesTable} SET state = 'retired', resolved_at = ? WHERE channel_id = ? AND state = 'pending' AND (? IS NULL OR message_id = ?)`,
+    [input.recordedAt, input.channelId, messageId, messageId],
+  );
+};
+
+export const retireMessagingReferencesUnless = (
+  context: TransactionContext,
+  input: {
+    readonly access: MessagingPersistenceAccess;
+    readonly channelId: MessagingChannelId;
+    readonly recordedAt: string;
+    readonly keeps: (reference: MessagingReferenceRecord) => boolean;
+  },
+): void => {
+  const rows = input.access.queryRows(
+    context,
+    `SELECT ${referenceColumns} FROM ${referencesTable} WHERE channel_id = ? AND state = 'pending'`,
+    [input.channelId],
+  );
+  for (const row of rows) {
+    const reference = attemptRead(
+      context,
+      'button',
+      input.channelId,
+      () => referenceFromRow(row),
+      String(row.reference_hash),
+    );
+    if (reference.kind === 'read' && input.keeps(reference.fact)) continue;
+    input.access.execute(
+      context,
+      `UPDATE ${referencesTable} SET state = 'retired', resolved_at = ? WHERE reference_id = ?`,
+      [input.recordedAt, row.reference_id],
+    );
+  }
 };
 
 export const retireMessagingReferences = (
