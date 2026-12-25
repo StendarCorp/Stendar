@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -77,14 +79,16 @@ describe('docs: what an order record proves matches the shipped action states', 
 
 describe('docs: emergency controls for live orders', () => {
   const guide = readDocsPage('guides/financial-controls.md');
+  const preparation =
+    guide.split('## Emergency stop and resume\n')[1]?.split('### Stop trading')[0] ?? '';
   const blocks = [...guide.matchAll(/^```(?:ba)?sh\r?\n(?<body>[\s\S]*?)^```$/gmu)].map((match) =>
     match.groups?.['body']?.trim(),
   );
 
   it('requires owner login before obtaining resume authority and lifting a stop', () => {
     const emergency = guide.split('## Emergency stop and resume\n')[1]?.split('\n## ')[0] ?? '';
-    const preparation = emergency.split('stendar emergency authority --capability resume')[0];
-    expect(preparation).toContain('](/guides/troubleshooting/#installation-owner)');
+    const beforeResume = emergency.split('stendar emergency authority --capability resume')[0];
+    expect(beforeResume).toContain('](/guides/troubleshooting/#installation-owner)');
     const recovery = emergency
       .split('### Resume trading\n')[1]
       ?.split('stendar emergency resume')[0];
@@ -93,8 +97,6 @@ describe('docs: emergency controls for live orders', () => {
   });
 
   it('explains control routing and pending assignments before relying on an emergency grant', () => {
-    const preparation =
-      guide.split('## Emergency stop and resume\n')[1]?.split('### Stop trading')[0] ?? '';
     const beforeRequest = preparation.split('stendar emergency authority')[0];
     expect(beforeRequest).toContain('`stendar routes list`');
     expect(beforeRequest).toMatch(/`execution_controls`.*precedence.*global/iu);
@@ -104,6 +106,12 @@ describe('docs: emergency controls for live orders', () => {
     expect(pending).toMatch(/unassigned.*route.*`stendar requests decide/iu);
     expect(pending).toMatch(/assigned to someone else.*cannot.*transfer/iu);
     expect(pending).toMatch(/`stendar emergency list`.*active/iu);
+  });
+
+  it('distinguishes a refused routing retry from missing stop or resume authority', () => {
+    expect(preparation).not.toMatch(/if a command returns `forbidden`/iu);
+    expect(preparation).toMatch(/retry.*`forbidden`.*pending.*permission to manage routes/iu);
+    expect(preparation).toMatch(/`stendar emergency stop`.*`stendar emergency resume`.*print/iu);
   });
 
   it.each(EMERGENCY_CAPABILITIES)(
@@ -119,6 +127,14 @@ describe('docs: emergency controls for live orders', () => {
 
 describe('docs: decisions and cancellation requests', () => {
   const guide = readDocsPage('guides/financial-controls.md');
+
+  it('explains the signed Telegram warning without pinning its revision in the security policy', () => {
+    const policy = readFileSync(new URL('../../SECURITY.md', import.meta.url), 'utf8');
+    const activation = policy.split('## Messaging activation limits')[1]?.split('\n## ')[0] ?? '';
+    expect(activation).not.toMatch(/\brevision\s+\d+/iu);
+    expect(activation).toMatch(/CLI.*Telegram.*warning/iu);
+    expect(activation).toMatch(/challenge.*revision/iu);
+  });
 
   it('checks the global route and reviewer before relying on personal approval', () => {
     const checklist = guide.split('### Require approval for each trade\n')[1]?.split('\n## ')[0];

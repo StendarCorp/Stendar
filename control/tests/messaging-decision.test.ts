@@ -772,7 +772,7 @@ afterEach(() => {
 });
 
 describe('messaging decision settings changes', () => {
-  it('replaces the mode and cap through a fresh signed challenge bound to the exact settings and weakness revision 2, and audits the new mode and cap', async () => {
+  it('binds the new mode and cap to the current warning revision in a fresh signed challenge and audits both settings', async () => {
     const result = await withHarness(async (harness) => {
       const before = await channelVersion(harness);
       const changed = await changeSettings(harness, approveUpTo('1000'));

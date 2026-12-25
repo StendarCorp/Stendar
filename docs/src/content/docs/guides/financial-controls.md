@@ -250,10 +250,10 @@ stendar emergency authority --capability resume --scope global
 
 The command can exit successfully with `emergency-authority-pending`. A pending request grants no authority. Use `stendar requests show <request-id>` to check the returned request ID.
 
-- **If the request is unassigned**, make sure the applicable route points to the owner. The owner can then run `stendar requests decide <request-id> --accept` at the terminal to retry routing and [review the terms](/guides/cli/#accept-a-request-at-the-terminal). Retrying routing requires permission to manage routes.
+- **If the request is unassigned**, make sure the applicable route points to the owner. The owner can then run `stendar requests decide <request-id> --accept` at the terminal to retry routing and [review the terms](/guides/cli/#accept-a-request-at-the-terminal). If the retry returns `forbidden`, the request stays pending. The owner needs permission to manage routes before trying again.
 - **If the request is assigned to someone else**, changing the route or retrying cannot transfer it. Have the assigned reviewer reject it or wait for it to expire. Confirm the route points to the owner before requesting a replacement.
 
-Before trading, run `stendar emergency list` and verify that each grant is active for the scope you need. If a command returns `forbidden`, follow the command it prints for the missing permission.
+Before trading, run `stendar emergency list` and verify that each grant is active for the scope you need. If `stendar emergency stop` or `stendar emergency resume` refuses the action because you lack authority, it prints the command to request that authority.
 
 ### Stop trading
 

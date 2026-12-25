@@ -141,7 +141,9 @@ A Telegram channel connects the daemon to a bot that you create and own. You ena
 
 A decision from a messaging channel is weaker than a CLI decision. A CLI decision needs a human session from the login passphrase and a challenge signed with the session key. A tap proves only that someone holding the enrolled Telegram account tapped. Audit records such a decision with the method class `messaging-activation`, the channel kind, and the messaging channel ID, so it never looks like a CLI decision. Audit never holds a decision reference, its hash, a Telegram user ID, a chat ID, or the bot token.
 
-Before it turns a decision on, the CLI prints revision 2 of the weakness statement, which control exports. The statement says that Telegram can read the messages, that anyone who holds the bot token can read and block them, send messages as the bot, and may be able to change what a sent message says, and that Telegram adds no protection when it is signed in on the host where local-runtime runs.
+Before you enable decisions, the CLI displays a Telegram warning. The signed challenge binds your settings to the revision of that warning.
+
+Telegram can read the messages. Anyone with the bot token can read and block messages and send messages as the bot. They may also be able to edit sent messages. Telegram adds no protection if you're signed in to Telegram on the same computer that runs the daemon.
 
 Stendar accepts these limits:
 
