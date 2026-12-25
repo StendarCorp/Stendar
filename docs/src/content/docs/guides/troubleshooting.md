@@ -399,12 +399,16 @@ The `control_changes_waiting` count covers pending requests assigned to you. Doc
 
 ### Approval route
 
+`stendar doctor` checks whether the global route sends financial proposals to the person logged in. `route_missing` can mean there is no global route or that it names someone else. A route for one category of control changes cannot deliver financial proposals.
+
+Only the [installation owner](#installation-owner) can change the route. Before following the step below, confirm that the owner should receive proposals. `--primary self` makes the person running the command the primary reviewer.
+
 | Cause           | Needs action | Next step                                       | Needs a secret |
 | --------------- | ------------ | ----------------------------------------------- | -------------- |
 | `route_set`     | No           | None                                            | No             |
 | `route_missing` | Yes          | Run `stendar routes set global --primary self`. | Yes            |
 
-Doctor checks whether the global route sends proposals to you. A route for one category of control changes cannot deliver financial proposals. You can have a global route and still need to decide proposals at the terminal.
+`stendar proposals list` shows proposals assigned to you. If an action reports `approval_destination_unavailable`, it can wait without an assigned reviewer. Once the global route is available, follow the `stendar proposals retry-routing <actionId>` instruction for that action.
 
 ### Off-host approvals
 
@@ -412,7 +416,7 @@ Doctor checks whether the global route sends proposals to you. A route for one c
 | ---------------------------- | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------- |
 | `no_off_host_approval_route` | Yes          | No off-host approval route. Decide waiting proposals at the terminal before they expire. To approve away from the terminal, set up a watched client with `sudo stendar mcp setup <client> --for-user <agent-user> --watched --ssh <agent-user>@<host>`, connect Telegram with `stendar messaging telegram connect` and allow approvals there with `stendar messaging telegram decisions --mode approve-and-reject --cap <usd>`, or pair a phone with `stendar relay pair`, register a passkey on it, and allow approvals with `stendar relay devices decisions <channelId> --mode approve-and-reject --cap <usd>`. | Yes            |
 
-On a system install, doctor checks for a [place to decide away from the server's terminal](/guides/headless-server/). An unrevoked, unexpired credential with `actions:approve-on-card` counts while its card approvals are on and have not ended. So does an active Telegram channel in `approve-and-reject` mode with no conflict. A paired phone also needs a registered passkey and an enabled relay. While the daemon's clock is untrusted and an agent's card approvals are on, doctor cannot tell whether they have ended, so it omits the off-host warning. You can still decide a waiting proposal with `stendar proposals decide <actionId>` over SSH. Your agent does not see this warning.
+On a system install, doctor checks for a [place to decide away from the server's terminal](/guides/headless-server/). An unrevoked, unexpired credential with `actions:approve-on-card` counts while its card approvals are on and have not ended. So does an active Telegram channel in `approve-and-reject` mode with no conflict. A paired phone also needs a registered passkey and an enabled relay. While the daemon's clock is untrusted and an agent's card approvals are on, doctor cannot tell whether they have ended, so it omits the off-host warning. You can decide a proposal assigned to you with `stendar proposals decide <actionId>` over SSH. Your agent does not see this warning.
 
 ### Agent card approvals
 
@@ -427,13 +431,15 @@ Each unrevoked, unexpired credential with `actions:approve-on-card` gets an `age
 
 ### Emergency stop
 
+Before following a resume step, log in as the [installation owner](#installation-owner). You also need [resume authority for the stopped scope](/guides/financial-controls/#resume-trading).
+
 | Cause                | Needs action | Next step                                                                      | Needs a secret |
 | -------------------- | ------------ | ------------------------------------------------------------------------------ | -------------- |
 | `stop_by_human`      | No           | Run `stendar emergency resume --scope <scope>` when you want work to continue. | No             |
 | `stop_by_agent`      | Yes          | Run `stendar emergency resume --scope <scope>` when you want work to continue. | No             |
 | `stop_by_automation` | Yes          | Run `stendar emergency resume --scope <scope>` when you want work to continue. | No             |
 
-Each active [emergency stop](/guides/financial-controls/#emergency-stop-and-resume) gets an `emergency_stop` part with the state `stopped`. `subjectId` holds the stop's scope, such as `global`, `workspace:<id>`, `connector:<bindingId>`, or `self:agent:<principalId>`, and doctor fills `<scope>` in the step with it. The cause says who placed the stop: a human, an agent, or an automation. Doctor never names who placed it. A stop is a deliberate state, so a stop you placed needs no action. A stop that an agent or an automation placed needs action, because only a human can resume it. The resume needs emergency resume authority for that scope.
+Each active [emergency stop](/guides/financial-controls/#emergency-stop-and-resume) gets an `emergency_stop` part with the state `stopped`. `subjectId` holds the stop's scope, such as `global`, `workspace:<id>`, `connector:<bindingId>`, or `self:agent:<principalId>`, and doctor fills `<scope>` in the step with it. The cause says who placed the stop: a human, an agent, or an automation. Doctor never names who placed it. A stop is a deliberate state, so a stop you placed needs no action. A stop that an agent or an automation placed needs the owner's attention.
 
 ### Restart hold
 

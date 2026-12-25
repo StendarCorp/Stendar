@@ -49,7 +49,7 @@ If you saved a recovery code, `stendar recover` lets you replace your login pass
 
 ### Can the agent approve its own orders?
 
-The ordinary trading tools cannot approve a proposal. A client with card approvals enabled can answer a card without showing it to you. Stendar records that answer as yours. A new watched client starts with cards on by default. Run `stendar credential list` to review each setting. To review every trade yourself, check [your approval rules](/guides/financial-controls/#require-approval-for-each-trade) and the [limits of sharing an OS account](/guides/security/#agents-on-your-os-account).
+The ordinary trading tools cannot approve a proposal. A client with card approvals enabled can answer a card without showing it to you. Stendar records that answer as yours. A new watched client starts with cards on by default. Run `stendar credential list` to review each setting. To review every trade yourself, check that the [global approval route](/guides/troubleshooting/#approval-route) sends proposals to you. Check [your approval rules](/guides/financial-controls/#require-approval-for-each-trade) and the [limits of sharing an OS account](/guides/security/#agents-on-your-os-account).
 
 ### How do I approve an order when I am away from my computer?
 

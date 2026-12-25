@@ -81,6 +81,17 @@ describe('docs: emergency controls for live orders', () => {
     match.groups?.['body']?.trim(),
   );
 
+  it('requires owner login before obtaining resume authority and lifting a stop', () => {
+    const emergency = guide.split('## Emergency stop and resume\n')[1]?.split('\n## ')[0] ?? '';
+    const preparation = emergency.split('stendar emergency authority --capability resume')[0];
+    expect(preparation).toContain('](/guides/troubleshooting/#installation-owner)');
+    const recovery = emergency
+      .split('### Resume trading\n')[1]
+      ?.split('stendar emergency resume')[0];
+    expect(recovery).toMatch(/log in as the installation owner/iu);
+    expect(recovery).toContain('resume authority');
+  });
+
   it.each(EMERGENCY_CAPABILITIES)(
     'shows how to obtain global %s authority before a separately copyable command',
     (capability) => {
@@ -90,4 +101,40 @@ describe('docs: emergency controls for live orders', () => {
       expect(blocks.indexOf(command), command).toBeGreaterThan(blocks.indexOf(grant));
     },
   );
+});
+
+describe('docs: decisions and cancellation requests', () => {
+  const guide = readDocsPage('guides/financial-controls.md');
+
+  it('checks the global route and reviewer before relying on personal approval', () => {
+    const checklist = guide.split('### Require approval for each trade\n')[1]?.split('\n## ')[0];
+    expect(checklist).toContain('stendar doctor');
+    expect(checklist).toContain('](/guides/troubleshooting/#approval-route)');
+    expect(checklist).toContain('`route_set`');
+    expect(checklist).toContain('`route_missing`');
+    expect(readDocsPage('guides/faq.md')).toContain(
+      '](/guides/financial-controls/#require-approval-for-each-trade)',
+    );
+    expect(readDocsPage('guides/mcp.md')).toMatch(/proposals assigned to you/iu);
+  });
+
+  it('distinguishes a cancellation request from an attempt and a final result', () => {
+    const section = guide.split('## Review and cancel actions\n')[1]?.split('\n## ')[0];
+    expect(section).toContain('recorded submission attempt');
+    for (const kind of ['stopped', 'requested', 'already_open', 'terminal', 'too_late']) {
+      expect(section).toContain(`\`${kind}\``);
+    }
+    expect(section).toMatch(/at most one cancellation attempt/iu);
+    expect(section).toMatch(/`too_late` without contacting/iu);
+  });
+
+  it('points phone users to the nested result even when the command exits successfully', () => {
+    const guide = readDocsPage('guides/paired-phones.md');
+    expect(guide).toContain('`page-check`');
+    expect(guide).toContain('`check.kind`');
+    for (const kind of ['match', 'no-expected-hash']) {
+      const row = guide.split('\n').find((line) => line.startsWith(`| \`${kind}\``));
+      expect(row).toMatch(/\|\s*`0`\s*\|$/u);
+    }
+  });
 });

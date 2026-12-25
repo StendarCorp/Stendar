@@ -1,10 +1,50 @@
+import { DatabaseSync } from 'node:sqlite';
 import { describe, expect, it } from 'vitest';
 
+import {
+  ControlChangeCreateInputSchema,
+  ControlChangeCreateInputV2Schema,
+  ControlChangeRecoveryInputSchema,
+} from '@stendar/control/authority/control-changes';
+import { safeTokenCheck } from '@stendar/control/contracts/persistence-checks';
 import { operationToolEntries, toolListing } from '../../ai/mcp/src/server.ts';
 import { fieldOf } from '../../scripts/ci/unknown-fields.ts';
 import { docsPages, readDocsPage } from './docs-pages.ts';
 
 const toolListOwner = 'guides/mcp.md';
+
+const documentedKeyLimit = (): number => {
+  const paragraph = readDocsPage(toolListOwner)
+    .split('\n\n')
+    .find((text) => text.includes('`idempotencyKey`') && text.includes('control request'));
+  const limits = paragraph?.match(/\b\d+\b/gu);
+  expect(limits).toHaveLength(1);
+  return Number(limits?.[0]);
+};
+
+it('documents a common idempotency key limit that control requests, recovery and stop storage admit', () => {
+  const limit = documentedKeyLimit();
+  const db = new DatabaseSync(':memory:');
+  try {
+    const accepted = db.prepare(
+      `SELECT ${safeTokenCheck('idempotency_key')} AS accepted FROM (SELECT ? AS idempotency_key)`,
+    );
+    for (const length of [limit, limit + 1]) {
+      const key = 'a'.repeat(length);
+      const fits = length === limit;
+      expect(ControlChangeCreateInputSchema.shape.idempotencyKey.safeParse(key).success).toBe(fits);
+      expect(ControlChangeCreateInputV2Schema.shape.idempotencyKey.safeParse(key).success).toBe(
+        fits,
+      );
+      expect(ControlChangeRecoveryInputSchema.shape.idempotencyKey.safeParse(key).success).toBe(
+        fits,
+      );
+      expect(accepted.get(key)).toEqual({ accepted: Number(fits) });
+    }
+  } finally {
+    db.close();
+  }
+});
 
 interface RegisteredTool {
   readonly name: string;

@@ -5,7 +5,7 @@ sidebar:
   order: 1
 ---
 
-This page covers who approves each proposal your agent makes: you, a standing authorization, or a policy rule. It also covers how to review and stop work. [Live trading controls](/guides/live-controls/) covers the limits of each Coinbase connection, and a live order must pass both.
+This page covers who approves each proposal your agent makes: an assigned reviewer, a standing authorization, or a policy rule. It also covers how to review and stop work. [Live trading controls](/guides/live-controls/) covers the limits of each Coinbase connection, and a live order must pass both.
 
 Before you turn on live trading, [check who can approve orders](#require-approval-for-each-trade) and [prepare to stop trading](#emergency-stop-and-resume).
 
@@ -13,9 +13,9 @@ An order plan shows the proposed terms and places no order. A proposal submits a
 
 ## How approvals work
 
-Stendar denies proposals that your [policy](#policy) or [live controls](/guides/live-controls/) deny. For eligible proposals, an `allow` policy can let the order run without asking you. The default policy requires approval. When approval is required, a matching [standing authorization](#standing-authorizations), which is a grant with limits that you accept once at a terminal, supplies it automatically. Otherwise the proposal waits for your decision.
+Stendar denies proposals that your [policy](#policy) or [live controls](/guides/live-controls/) deny. For eligible proposals, an `allow` policy can let the order run without asking you. The default policy requires approval. When approval is required, a matching [standing authorization](#standing-authorizations), which is a grant with limits that you accept once at a terminal, supplies it automatically. Otherwise the proposal waits for a decision. The global approval route determines who receives it.
 
-Decide a waiting proposal in the [Stendar CLI](#decide-proposals) or on an [approval card](#approve-on-a-card-in-your-agents-app) when your agent's app shows one. You can also decide through [Telegram](/guides/telegram-decisions/) or a [paired phone](/guides/paired-phones/) after you turn decisions on, subject to the cap you choose.
+Decide a proposal assigned to you in the [Stendar CLI](#decide-proposals) or on an [approval card](#approve-on-a-card-in-your-agents-app) when your agent's app shows one. You can also decide through [Telegram](/guides/telegram-decisions/) or a [paired phone](/guides/paired-phones/) after you turn decisions on, subject to the cap you choose.
 
 Each of these ways to approve protects against some agents and not others:
 
@@ -34,20 +34,22 @@ None of them stops an agent that runs code as you from rewriting Stendar's own r
 To review trades yourself at the terminal, check these settings before you enable trading and after changing an agent's access.
 
 ```bash
+stendar doctor
 stendar policy show
 stendar standing-authorizations list
 stendar credential list
 ```
 
-1. Check that the [policy](#policy) requires approval. An `allow` rule or a matching [standing authorization](#standing-authorizations) can let an order proceed without a fresh decision. Check every page of active grants.
-2. Check each credential's [card approvals](#turn-card-approvals-on-or-off-for-one-agent). Setup can turn them on automatically. Anyone holding that credential can then answer a card without showing it to you. Stendar records the answer as yours. Turn off card approvals for terminal review.
-3. If you use [Telegram](/guides/telegram-decisions/#choose-a-mode) or a [paired phone](/guides/paired-phones/#set-what-a-phone-may-decide), select `notify` to keep decisions at the terminal.
+1. Check the [approval route](/guides/troubleshooting/#approval-route) in the doctor report. `route_set` means the global route sends financial proposals to you. If you see `route_missing`, the route may be absent or name another reviewer. Confirm who should decide before the owner changes it.
+2. Check that the [policy](#policy) requires approval. An `allow` rule or a matching [standing authorization](#standing-authorizations) can let an order proceed without a fresh decision. Check every page of active grants.
+3. Check each credential's [card approvals](#turn-card-approvals-on-or-off-for-one-agent). Setup can turn them on automatically. Anyone holding that credential can then answer a card without showing it to you. Stendar records the answer as yours. Turn off card approvals for terminal review.
+4. If you use [Telegram](/guides/telegram-decisions/#choose-a-mode) or a [paired phone](/guides/paired-phones/#set-what-a-phone-may-decide), select `notify` to keep decisions at the terminal.
 
 An agent that can run commands on [your OS account](/guides/security/#agents-on-your-os-account) can still change local records. Keep the exchange key restricted to a dedicated portfolio.
 
 ## Decide proposals
 
-Run `stendar proposals list` and choose one action. Replace `<action-id>` with its ID.
+Run `stendar proposals list` to see proposals assigned to you. If an action is `awaiting_approval` but missing from your list, [check the global route](/guides/troubleshooting/#approval-route). A proposal can wait without a reviewer. Replace `<action-id>` below with the ID of a proposal on your list.
 
 | Decision        | Command                                                  |
 | --------------- | -------------------------------------------------------- |
@@ -160,7 +162,13 @@ Stendar cannot see your screen. It trusts a card answer because the answer comes
 
 Run `stendar actions list` to find an action, then `stendar actions show <action-id>` to see its state and attempts. You can filter the list by state, for example `stendar actions list --state scheduled executing`. [What an order's record proves](/guides/live-controls/#what-an-orders-record-proves) explains each state.
 
-To request cancellation, run `stendar actions cancel <action-id>`. Before submission, cancellation stops the action and releases its reservation. After submission, Stendar makes one cancellation attempt. Check the outcome. Fills and costs still count, and work that can no longer be cancelled returns `too_late`.
+Run `stendar actions cancel <action-id>` to request cancellation. The result depends on the action's state and whether it has a recorded submission attempt.
+
+- `terminal` means the action has already ended. Stendar records no new request.
+- `stopped` means Stendar stopped the action before a submission attempt and released its reservation.
+- `requested` means Stendar recorded a request after a submission attempt. `already_open` means a request is pending. Neither confirms that Coinbase received a cancellation.
+
+Stendar makes at most one cancellation attempt per request. If the order finishes first, Stendar can mark the request `too_late` without contacting Coinbase to cancel it. Check `stendar actions show <action-id>` and the order at Coinbase. Fills and costs still count.
 
 ## Hold work across restarts
 
@@ -223,7 +231,9 @@ A stop blocks new proposals in its scope and cancels work with no submission att
 
 ### Prepare before trading
 
-Run `stendar emergency list` to see your grants and active stops. The first user starts with no emergency grants. Stopping and resuming require separate permissions. If you manage both for the whole installation, request each missing permission at your terminal.
+Run `stendar emergency list` to see your grants and active stops. The first user starts with no emergency grants. Stopping and resuming require separate permissions. A person with a stop grant can stop work in its scope. Only the [installation owner](/guides/troubleshooting/#installation-owner) can resume, and the owner also needs a resume grant covering that scope.
+
+If you are the owner and manage both permissions for the whole installation, request each missing permission at your terminal.
 
 ```bash
 stendar emergency authority --capability stop --scope global
@@ -233,7 +243,7 @@ stendar emergency authority --capability stop --scope global
 stendar emergency authority --capability resume --scope global
 ```
 
-Check `stendar emergency list` again. A pending request grants no authority. If another person must decide, ask them to [review the request](/guides/cli/#accept-a-request-at-the-terminal). If a command returns `forbidden`, follow the command it prints for the missing permission.
+Check `stendar emergency list` again. A pending request grants no authority. If your request needs a decision, ask the owner to [review it](/guides/cli/#accept-a-request-at-the-terminal). If a command returns `forbidden`, follow the command it prints for the missing permission.
 
 ### Stop trading
 
@@ -247,7 +257,7 @@ Check the stop with `stendar emergency list`. Review [orders that can still sett
 
 ### Resume trading
 
-After resolving the cause of the stop, check the active stops. Run this command only when you want to lift the global stop.
+After resolving the cause, log in as the installation owner. Run `stendar emergency list` and check that you have resume authority for the stopped scope. Resume the exact scope shown. To lift a global stop, run the following command.
 
 ```bash
 stendar emergency resume --scope global
@@ -257,7 +267,7 @@ Resuming leaves cancelled work cancelled. Other stops stay in effect.
 
 ### Limit emergency authority
 
-For a narrower scope, replace `global` with `workspace:<id>`, `connector:<bindingId>`, or `self:<agent|automation>:<principalId>`. Resume the scope you stopped. An agent can stop itself by default. Only a human can resume.
+For a narrower scope, replace `global` with `workspace:<id>`, `connector:<bindingId>`, or `self:<agent|automation>:<principalId>`. An agent can stop itself by default. Only the owner can lift that stop.
 
 To revoke a grant, use `stendar emergency revoke-authority --capability <stop|resume> --scope <scope>`. This takes effect immediately for the exact permission and scope. Add `--human <human-id>` to name another holder. Check for broader grants that still cover that scope.
 

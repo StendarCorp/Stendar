@@ -74,9 +74,9 @@ An agent credential that holds `messaging:read` can run `stendar relay status`, 
 stendar relay check-page
 ```
 
-The phone page displays proposals and sends your decisions. Your installed build records the page it expects. This command downloads the files from the relay and compares their combined SHA-256 with the value in `stendar --version`. Check the result even if the command exits successfully.
+The phone page displays proposals and sends your decisions. Your installed build records the page it expects. This command downloads the files from the relay and compares their combined SHA-256 with the value in `stendar --version`. When the outer `kind` is `page-check`, read `check.kind` for the result. Both `match` and `no-expected-hash` exit successfully.
 
-| `kind`             | Meaning                                                                                                                           | Exit |
+| `check.kind`       | Meaning                                                                                                                           | Exit |
 | ------------------ | --------------------------------------------------------------------------------------------------------------------------------- | ---- |
 | `match`            | The relay served the files your installation expects.                                                                             | `0`  |
 | `changed`          | The `expected` and `served` hashes differ. Use the terminal.                                                                      | `2`  |
@@ -204,7 +204,7 @@ Choose **Emergency stop** and confirm to stop trading globally. Even in notify m
 
 If the answer is lost, **Try again** repeats the same stop. Check the audit log for cancellations. If someone resumed trading in the meantime, another stop takes effect again. A revoked phone cannot stop trading, and no phone can while the relay is off.
 
-Only a person with global resume authority can [resume from the terminal](/guides/financial-controls/#emergency-stop-and-resume).
+To [resume from the terminal](/guides/financial-controls/#resume-trading), log in as the installation owner. You also need global resume authority.
 
 ## Rename and revoke a paired phone
 

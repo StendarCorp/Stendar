@@ -139,7 +139,7 @@ stendar mcp setup claude-code
 
 Enter your login passphrase. Setup writes the credential to an owner-only file. If setup prints a configuration entry for you to add, follow the [client instructions](/guides/mcp/#print-the-entry-instead). For Claude Code, check that `claude mcp list` shows `stendar`.
 
-Run `stendar credential list` to check the card setting for this client. You can [turn off card approvals, set a cap, or choose an end time](/guides/financial-controls/#turn-card-approvals-on-or-off-for-one-agent). You can still decide at the terminal with cards off.
+Run `stendar credential list` to check the card setting for this client. You can [turn off card approvals, set a cap, or choose an end time](/guides/financial-controls/#turn-card-approvals-on-or-off-for-one-agent). With cards off, you can decide proposals [assigned to you](/guides/troubleshooting/#approval-route) at the terminal.
 
 ## 7) Check the installation
 

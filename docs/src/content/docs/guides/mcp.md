@@ -11,7 +11,7 @@ Before you start, [install Stendar and run setup](/getting-started/) so that the
 
 ## Choose an AI client
 
-Each client in the table starts `stendar-mcp-stdio --credential <name>` with absolute paths. [Check whether your app can show approval cards](#approve-on-a-card) separately. You can always review waiting proposals at your terminal.
+Each client in the table starts `stendar-mcp-stdio --credential <name>` with absolute paths. [Check whether your app can show approval cards](#approve-on-a-card) separately. At the terminal, you can review proposals assigned to you. If a proposal is missing, [check the approval route](/guides/troubleshooting/#approval-route).
 
 :::caution
 For a new watched client, setup turns on card approvals by default. A credential holder can answer a card without showing it to you. Stendar records that answer as yours. Use `--unattended` to leave card permission out. [Review card settings](/guides/financial-controls/#turn-card-approvals-on-or-off-for-one-agent) before trading.
@@ -196,7 +196,9 @@ The server lists the same tools for every agent. Call `stendar_capabilities` to 
 
 Before accepting an offer, the agent reads it with `stendar_query` of `identity.owner.association.offer.inspect`, which returns the offer's terms and `termsDigest`, or `none`. `stendar_owner_association_accept` takes no `idempotencyKey`: repeating an acceptance that took effect returns the same association while that association is active, so a lost answer comes back as `response_lost` with `retryable: true` and the agent repeats the call unchanged. A refusal carries `retryable` too. Only `clock-uncertain` is retryable, and the offer still waits for the same call. After `terms-digest-mismatch` the offer still waits, and the agent reads it again before it accepts. Every other refusal ends the agent's chance to accept that offer, and the owner offers again. See [Offer an agent credential an unrestricted association](/guides/cli/#offer-an-agent-credential-an-unrestricted-association).
 
-For a proposal, cancellation, connection request, control request, or stop, give each new change a new `idempotencyKey`. A key starts with a letter or digit and holds only letters, digits, `.`, `_`, `:`, `@`, or `-`, because the check after a lost answer names the call by it. It has at most 128 characters for a proposal, a cancellation, or a connection request, and at most 256 for a control request or a stop. After a lost answer, check the call with `stendar_query`, or repeat it with the same arguments and the same key, as [lost answers](#lost-answers) describes. A repeat after a Stendar upgrade changed that operation's contract is refused as a reused `idempotencyKey` and records nothing new.
+For each new proposal, cancellation, connection request, control request or emergency stop, use a new `idempotencyKey` of at most 128 characters. Start with an ASCII letter or digit. The remaining characters can be ASCII letters, digits, `.`, `_`, `:`, `@` or `-`.
+
+If you lose an answer, [check the result before retrying](#lost-answers). For an emergency stop, check whether the owner has since resumed trading. Reusing the key can stop work again. If an upgrade changed the operation’s contract, Stendar refuses a repeat with the same key and records nothing new.
 
 A stored plan also makes at most one action. Proposing a plan that already has an action under a new key returns that action with `replayed: true`, even after the plan expired, and records nothing new apart from the key. Policy is not evaluated again, so a denied action stays denied. To trade again, store a new plan.
 
@@ -210,11 +212,11 @@ Each result carries the full record in `structuredContent` and compact JSON in i
 
 | Result                                                                                      | Next step                                                                                                                                                                                                                  |
 | ------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Action `awaiting_approval`, no pending reason                                               | A human decides with `stendar proposals decide <actionId>`, or in a messaging channel if one offers this decision.                                                                                                         |
-| Action `awaiting_approval`, `approval_destination_unavailable` or `approval_route_conflict` | A human sets a route, then runs `stendar proposals retry-routing <actionId>`.                                                                                                                                              |
+| Action `awaiting_approval`, no pending reason                                               | The assigned reviewer decides with `stendar proposals decide <actionId>`, or in a messaging channel if one offers this decision.                                                                                           |
+| Action `awaiting_approval`, `approval_destination_unavailable` or `approval_route_conflict` | The owner checks the [global route](/guides/troubleshooting/#approval-route), corrects it if needed, then runs `stendar proposals retry-routing <actionId>`.                                                               |
 | Control-change request `pending`                                                            | A human decides with `stendar requests decide <requestId>`.                                                                                                                                                                |
 | Enrollment request `pending`                                                                | A human claims and fulfills it with `stendar connections fulfill <requestId>` and enters the key only at that command's protected prompt, never in chat. The setup guide at `<setupGuideUrl>` shows how to create the key. |
-| Emergency stop `stopped`                                                                    | A human obtains resume authority with `stendar emergency authority --capability resume --scope <scopeKey>` if needed, then runs `stendar emergency resume --scope <scopeKey>`.                                             |
+| Emergency stop `stopped`                                                                    | The installation owner logs in at the terminal and checks [resume authority and the stopped scope](/guides/financial-controls/#resume-trading).                                                                            |
 
 A messaging channel never decides a control change, and an enrollment needs the key in the CLI, so only proposals mention channels. No tool calls a routing, resume, claim, or fulfill operation.
 
@@ -268,7 +270,7 @@ When local-runtime answers but records nothing for the call, the result is `isEr
 
 If the connection fails after the server sent a durable call, or local-runtime answers `REQUEST_TIMEOUT` because it did not finish the call in time, or answers `MALFORMED_RESPONSE`, `DISCLOSURE_FAILED`, `OUTPUT_INVALID`, or `OUTPUT_TOO_LARGE` after its handler ran, the call may have taken effect. The result is `isError: true` with outcome `lost`, code `response_lost`, `retryable: true`, the `requestId` the server sent, and the call's `idempotencyKey`. Its next step has kind `check` and names the `stendar_query` arguments that check the call. The server never retries a durable call by itself.
 
-A repeated `stendar_emergency_stop` can stop the scope again after a human resumes it, even with the original key. Check `authority.emergency.list` with `stendar_query` before retrying.
+A repeated `stendar_emergency_stop` can stop the scope again after the owner resumes it, even with the original key. Check `authority.emergency.list` with `stendar_query` before retrying.
 
 For a proposal, cancellation, or request, retry with the original arguments and `idempotencyKey`. The daemon checks the key in the same write that records the call. A retry returns the first record if the change took effect, even while the first call still runs. A new key can create a second control or connection request.
 
@@ -356,7 +358,7 @@ Setup sets card approvals after it writes the credential file. When that step fa
 
 When the client runs on another computer, `--ssh <agent-user>@<host>` prints entries for that computer instead. `<agent-user>` must be the `--for-user` account. Each entry starts `ssh -T <agent-user>@<host> /usr/local/bin/stendar-mcp-stdio --credential <name>`, so the server runs on this host as the agent's account. Setup also prints a line for `~/.ssh/authorized_keys` in the agent account's home, `restrict,command="/usr/local/bin/stendar-mcp-stdio --credential <name>" <public key>`. Put the public key of the client computer's SSH key in place of `<public key>`. `restrict` turns off forwarding and the terminal, and `command` runs the server whatever command the client sends, as sshd(8) describes under AUTHORIZED_KEYS FILE FORMAT. Stendar edits no AI client file and no SSH file. In the result these entries have the form `ssh`, and `authorizedKeys` holds the `file` and the `line`.
 
-To approve proposals away from a system installation's terminal, set up another place to decide: a watched client, Telegram, or a paired phone. Without one, setup warns once and `stendar doctor` shows `no_off_host_approval_route`. You can still decide a waiting proposal at the terminal before it expires. These count as a place to decide away from the terminal:
+To approve proposals away from a system installation's terminal, set up another place to decide: a watched client, Telegram, or a paired phone. Without one, setup warns once and `stendar doctor` shows `no_off_host_approval_route`. At the terminal you can decide a proposal assigned to you before it expires. These count as a place to decide away from the terminal:
 
 - A watched client, which here means an unrevoked, unexpired credential that holds `actions:approve-on-card` while its card approvals are on and have not ended.
 - A messaging channel that is active in `approve-and-reject` mode, while no conflict pauses it.

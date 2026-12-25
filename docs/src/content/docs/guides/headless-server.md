@@ -120,7 +120,7 @@ If you run the app on the server itself, in an SSH session as the agent's accoun
 
 For an unattended client, use `stendar proposals decide` in an interactive SSH session or [connect a Telegram bot](/guides/telegram-decisions/). Keep Telegram signed out on the server. Before enabling buttons, review [what a tap authorizes](/guides/telegram-decisions/#the-weakness) and [choose a per-action cap](/guides/telegram-decisions/#choose-a-mode).
 
-Setup and `stendar doctor` warn when you have no place to decide away from the terminal. You can still decide from the server's terminal over SSH. A proposal that still needs your decision waits until it expires. [Off-host approvals](/guides/troubleshooting/#off-host-approvals) lists what counts as a place to decide away from the terminal.
+Setup and `stendar doctor` warn when you have no place to decide away from the terminal. Over SSH, you can decide proposals [assigned to you](/guides/troubleshooting/#approval-route) at the server's terminal. A proposal that still needs your decision waits until it expires. [Off-host approvals](/guides/troubleshooting/#off-host-approvals) lists what counts as a place to decide away from the terminal.
 
 ## Reboots, outages and a locked service
 
