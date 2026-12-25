@@ -972,6 +972,108 @@ describe('the phone page in headless Chrome', () => {
     },
   );
 
+  it.for(['begin-decision', 'decide'] as const)(
+    'offers nothing from the moment %s refuses an approval until Stendar has read the proposal again',
+    { timeout: 60_000 },
+    async (refused, context) => {
+      requireLane(context, {
+        lane: 'ubuntu-latest',
+        condition: browserPath !== undefined,
+        reason: noBrowser,
+      });
+      const harness = await setUp();
+      await harness.page.addPlatformAuthenticator({ verifiesUser: true });
+      await pairPage(harness);
+      await registerPasskey(harness);
+      await openProposal(harness.page, `[data-action-id="${actionId}"]`);
+      harness.stendar.withholdBefore(refused, actionId, 'emergency_stop');
+      harness.stendar.holdAnswer('read-decision-material');
+
+      await harness.page.click('#approve');
+      await harness.page.waitForText('An emergency stop holds it.');
+      expect(await decisionButtonIds(harness.page)).toEqual([]);
+      expect(await harness.page.text()).toContain('Reading the terms.');
+      await vi.waitFor(() => harness.stendar.sendHeldAnswer(), 10_000);
+      await harness.page.waitForText(HELD_ACTION);
+
+      expect(await decisionButtonIds(harness.page)).toEqual(['reject']);
+    },
+  );
+
+  it('offers nothing from the press on its own stop until Stendar has read the proposal again', async (context) => {
+    requireLane(context, {
+      lane: 'ubuntu-latest',
+      condition: browserPath !== undefined,
+      reason: noBrowser,
+    });
+    const harness = await setUp();
+    await pairPage(harness);
+    await openProposal(harness.page, `[data-action-id="${actionId}"]`);
+    harness.stendar.holdAnswer('emergency-stop');
+
+    await harness.page.click('#ask-stop');
+    await harness.page.click('#stop');
+    await harness.page.waitForText('Stopping.');
+    expect(await decisionButtonIds(harness.page)).toEqual([]);
+    expect(await harness.page.text()).toContain('Reading the terms.');
+    await vi.waitFor(() => harness.stendar.sendHeldAnswer(), 10_000);
+    await harness.page.waitForText(HELD_ACTION);
+
+    expect(await decisionButtonIds(harness.page)).toEqual([]);
+  }, 60_000);
+
+  it.for([
+    ['not-found', 'Stendar refused the stop.'],
+    ['unavailable', UNCONFIRMED],
+  ] as const)(
+    'reads the open proposal again after a stop that Stendar answers with %s, and offers what that says',
+    { timeout: 60_000 },
+    async ([code, text], context) => {
+      requireLane(context, {
+        lane: 'ubuntu-latest',
+        condition: browserPath !== undefined,
+        reason: noBrowser,
+      });
+      const harness = await setUp();
+      await pairPage(harness);
+      await openProposal(harness.page, `[data-action-id="${actionId}"]`);
+      expect(await decisionButtonIds(harness.page)).toEqual(['approve', 'reject']);
+      harness.stendar.refuse('emergency-stop', code);
+      harness.stendar.withhold(actionId, 'emergency_stop');
+
+      await harness.page.click('#ask-stop');
+      await harness.page.click('#stop');
+      await harness.page.waitForText(text);
+      await harness.page.waitForText(HELD_ACTION);
+
+      expect(await decisionButtonIds(harness.page)).toEqual(['reject']);
+    },
+  );
+
+  it('keeps the offer when the person breaks off the confirmation, because Stendar refused nothing', async (context) => {
+    requireLane(context, {
+      lane: 'ubuntu-latest',
+      condition: browserPath !== undefined,
+      reason: noBrowser,
+    });
+    const harness = await setUp();
+    await harness.page.addPlatformAuthenticator({ verifiesUser: true });
+    await pairPage(harness);
+    await registerPasskey(harness);
+    await openProposal(harness.page, `[data-action-id="${actionId}"]`);
+    await harness.page.evaluate(
+      "navigator.credentials.get = () => Promise.reject(new DOMException('', 'NotAllowedError'))",
+    );
+
+    await harness.page.click('#approve');
+    await harness.page.waitForText('This proposal was not approved.');
+
+    expect(await decisionButtonIds(harness.page)).toEqual(['approve', 'reject']);
+    expect(
+      harness.stendar.requests().filter(({ type }) => type === 'read-decision-material'),
+    ).toHaveLength(1);
+  }, 60_000);
+
   it('names the stop, and offers no button, once its own stop ended the proposal that is open', async (context) => {
     requireLane(context, {
       lane: 'ubuntu-latest',
