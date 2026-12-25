@@ -88,7 +88,6 @@ allowBuilds:
   i18next: false
   inline-style-parser: false
   istanbul-reports: false
-  jsdom: false
   lightningcss: false
   lru-cache: false
   minimatch: false
@@ -104,7 +103,6 @@ allowBuilds:
   tinyexec: false
   undici: false
   walk-up-path: false
-  whatwg-url: false
   zod: false
 
 patchedDependencies:
