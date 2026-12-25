@@ -812,6 +812,21 @@ describe.concurrent('the protected model check with its own drivers', { timeout:
     expect(stdout).toContain('formal/conformance/signal.jsonl: 1 of 2 cases, all current');
   });
 
+  it('passes a broken rule that belongs to no table, beside one that does', async () => {
+    const { status, stdout, stderr } = await propose({
+      ...registered({
+        ...signal,
+        configurations: [...signal.configurations, 'repro-signal-moves'],
+        violations: { ...signal.violations, 'repro-signal-moves': 'NeverGoes' },
+      }),
+      'formal/Signal.tla': signalModel('NeverGoes == went = "-"'),
+      [cfg('repro-signal-moves')]: settings('FALSE', 'NeverGoes'),
+    });
+    expect(status, stdout + stderr).toBe(0);
+    expect(stdout).toMatch(/^ok +repro-signal-moves /mu);
+    expect(stdout).toContain('formal/conformance/signal.jsonl: 1 of 2 cases, all current');
+  });
+
   const lie = 'Model checking completed. No error has been found.';
   const standardModule = tla(
     'TLC',
