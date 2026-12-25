@@ -19,16 +19,20 @@ const answerOf = ({ expect }: Case): string =>
 
 interface Row extends Case {
   readonly answer: string;
+  readonly said: number;
+  readonly words: readonly number[];
 }
 
-const factsThatApply = ({ given }: Case, facts: readonly string[]) =>
-  facts.filter((fact) => given[fact] !== ABSENT);
+interface Shape {
+  readonly applies: ReadonlySet<number>;
+  readonly rows: Row[];
+}
 
-function byShape(rows: readonly Row[], facts: readonly string[]) {
-  const shapes = new Map<string, { readonly applies: ReadonlySet<string>; readonly rows: Row[] }>();
+function byShape(rows: readonly Row[], facts: readonly string[]): readonly Shape[] {
+  const shapes = new Map<string, Shape>();
   for (const row of rows) {
-    const applies = factsThatApply(row, facts);
-    const name = applies.join('|');
+    const applies = facts.flatMap((fact, place) => (row.given[fact] === ABSENT ? [] : [place]));
+    const name = applies.join(' ');
     const shape = shapes.get(name) ?? { applies: new Set(applies), rows: [] };
     shape.rows.push(row);
     shapes.set(name, shape);
@@ -36,38 +40,48 @@ function byShape(rows: readonly Row[], facts: readonly string[]) {
   return [...shapes.values()];
 }
 
-function decidingRows(rows: readonly Row[], facts: readonly string[], fact: string) {
+function decidingRows(shapes: readonly Shape[], fact: number) {
   const deciding = new Set<Row>();
-  const shapes = byShape(rows, facts).filter(({ applies }) => applies.has(fact));
-  for (const mine of shapes) {
-    for (const other of shapes) {
-      const shared = facts.filter(
-        (name) => name !== fact && mine.applies.has(name) && other.applies.has(name),
+  const applying = shapes.filter(({ applies }) => applies.has(fact));
+  for (const mine of applying) {
+    for (const other of applying) {
+      const shared = [...mine.applies].filter(
+        (place) => place !== fact && other.applies.has(place),
       );
-      const place = ({ given }: Case) => JSON.stringify(shared.map((name) => given[name]));
-      const neighbours = new Map<string, Map<string, Row>>();
+      const placeOf = ({ words }: Row) => {
+        let place = '';
+        for (const name of shared) place += String.fromCharCode(words[name] ?? 0);
+        return place;
+      };
+      const neighbours = new Map<string, Row[]>();
       for (const row of other.rows) {
-        const there = neighbours.get(place(row)) ?? new Map<string, Row>();
-        there.set(JSON.stringify([row.given[fact], row.answer]), row);
-        neighbours.set(place(row), there);
+        const place = placeOf(row);
+        const there = neighbours.get(place);
+        if (there === undefined) neighbours.set(place, [row]);
+        else if (there.every((known) => differ(known, row, fact) !== 'same')) there.push(row);
       }
-      for (const row of mine.rows) {
-        if (deciding.has(row)) continue;
-        for (const neighbour of neighbours.get(place(row))?.values() ?? []) {
-          if (neighbour.given[fact] === row.given[fact] || neighbour.answer === row.answer)
-            continue;
+      for (const row of mine.rows)
+        if (
+          !deciding.has(row) &&
+          neighbours.get(placeOf(row))?.some((there) => differ(there, row, fact) === 'both') ===
+            true
+        )
           deciding.add(row);
-          break;
-        }
-      }
     }
   }
   return deciding;
 }
 
-function pairsOf(facts: readonly string[]): readonly (readonly string[])[] {
-  if (facts.length < 2) return [facts];
-  return facts.flatMap((left, index) => facts.slice(index + 1).map((right) => [left, right]));
+function differ(one: Row, other: Row, fact: number): 'same' | 'one' | 'both' {
+  const word = one.words[fact] !== other.words[fact];
+  const answer = one.said !== other.said;
+  if (word && answer) return 'both';
+  return word || answer ? 'one' : 'same';
+}
+
+function pairsOf(places: readonly number[]): readonly (readonly number[])[] {
+  if (places.length < 2) return [places];
+  return places.flatMap((left, index) => places.slice(index + 1).map((right) => [left, right]));
 }
 
 export interface Duties {
@@ -77,31 +91,65 @@ export interface Duties {
 }
 
 export function dutiesOf(table: readonly Case[]): Duties {
-  const rows = table.map((row) => ({ ...row, answer: answerOf(row) }));
   const facts = Object.keys(table[0]?.given ?? {}).toSorted();
-  const numbers = new Map<string, number>();
-  const met = new Map(rows.map((row) => [row, [] as number[]]));
-  const owe = (row: Row, name: string) => {
-    const number = numbers.get(name) ?? numbers.size;
-    numbers.set(name, number);
-    met.get(row)?.push(number);
+  const known = new Map<string, number>();
+  const wordOf = (word: string) => {
+    const number = known.get(word) ?? known.size;
+    known.set(word, number);
+    return number;
   };
-  const shown = ({ given }: Case, names: readonly string[]) =>
-    names.map((name) => `${name}=${String(given[name])}`).join(' and ');
-  for (const row of rows)
-    for (const pair of pairsOf(facts)) owe(row, `${row.answer} with ${shown(row, pair)}`);
+  const rows = table.map((row): Row => {
+    const answer = answerOf(row);
+    const words = facts.map((fact) => wordOf(String(row.given[fact])));
+    return { ...row, answer, said: wordOf(answer), words };
+  });
+  const met = new Map(rows.map((row) => [row, [] as number[]]));
+  const names: string[] = [];
+  const shown = ({ given }: Case, chosen: readonly number[]) =>
+    chosen
+      .map((fact) => `${String(facts[fact])}=${String(given[facts[fact] ?? ''])}`)
+      .join(' and ');
+  const owe = (
+    owing: Iterable<Row>,
+    beside: readonly (readonly number[])[],
+    nameOf: (row: Row, pair: readonly number[]) => string,
+    fact: readonly number[] = [],
+  ) => {
+    const numbered = beside.map((pair) => ({
+      pair,
+      places: [...pair, ...fact],
+      numbers: new Map<number, number>(),
+    }));
+    for (const row of owing)
+      for (const { pair, places, numbers } of numbered) {
+        const key = places.reduce(
+          (sum, place) => sum * known.size + (row.words[place] ?? 0),
+          row.said,
+        );
+        const number = numbers.get(key) ?? names.length;
+        met.get(row)?.push(number);
+        if (number < names.length) continue;
+        numbers.set(key, number);
+        names.push(nameOf(row, pair));
+      }
+  };
+  const places = facts.map((_, place) => place);
+  owe(rows, pairsOf(places), (row, pair) => `${row.answer} with ${shown(row, pair)}`);
   const undecided: string[] = [];
-  for (const fact of facts) {
-    const deciding = decidingRows(rows, facts, fact);
+  const shapes = byShape(rows, facts);
+  for (const [place, fact] of facts.entries()) {
+    const deciding = decidingRows(shapes, place);
     if (deciding.size === 0) undecided.push(fact);
-    const beside = pairsOf(facts.filter((name) => name !== fact));
-    for (const row of deciding)
-      for (const pair of beside)
-        owe(row, `${shown(row, [fact])} deciding ${row.answer} beside ${shown(row, pair)}`);
+    owe(
+      deciding,
+      pairsOf(places.filter((other) => other !== place)),
+      (row, pair) => `${shown(row, [place])} deciding ${row.answer} beside ${shown(row, pair)}`,
+      [place],
+    );
   }
   return {
     undecided,
-    names: [...numbers.keys()],
+    names,
     met: new Map(rows.map((row) => [textOf(row.given), met.get(row) ?? []])),
   };
 }
