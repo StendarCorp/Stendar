@@ -317,6 +317,18 @@ const weakened: readonly (readonly [string, Files, string])[] = [
     { [cfg('gate')]: `${gateSettings}CONSTANT Cars = 2\n` },
     'formal/configs/gate.cfg no longer sets CONSTANT Cars = 3',
   ],
+  ...[
+    'CONSTRAINT FewCars',
+    'ACTION_CONSTRAINT OnlyStops',
+    'VIEW CarsAlone',
+    'SYMMETRY SameCars',
+    'INIT Parked',
+    'TYPE_CONSTRAINT Parked',
+  ].map((line): readonly [string, Files, string] => [
+    `adds ${line}`,
+    { [cfg('gate')]: `${gateSettings}${line}\n` },
+    `formal/configs/gate.cfg adds ${line}, which can hide a broken rule`,
+  ]),
   [
     'removes a setting',
     {
@@ -466,31 +478,81 @@ it('retires the replacement of a retired setting in its turn, and says that a re
   expect(stdout).not.toContain('Retires gate-old');
 });
 
+const walk = {
+  configuration: 'steps',
+  cases: 'formal/conformance/steps.json',
+  keep: 'covering-walks',
+  test: 'code/gate.test.ts',
+};
+const steps = {
+  model: 'formal/Steps.tla',
+  paths: [],
+  configurations: [],
+  violations: {},
+  replays: [walk],
+};
+const walkSettings = 'SPECIFICATION Spec\nCONSTANT Steps = 3\nCONSTRAINT Short\n';
+const walked: Files = {
+  ...registered(link, gate, steps),
+  'formal/Steps.tla': 'CONSTANTS Steps, Rests',
+  'formal/conformance/steps.cfg': walkSettings,
+  'formal/conformance/steps.json': 'steps cases',
+};
+
 it('checks a new model whose only cases are a walk', () => {
-  const walk = {
-    configuration: 'steps',
-    cases: 'formal/conformance/steps.json',
-    keep: 'covering-walks',
-    test: 'code/gate.test.ts',
-  };
-  const steps = {
-    model: 'formal/Steps.tla',
-    paths: [],
-    configurations: [],
-    violations: {},
-    replays: [walk],
-  };
-  const files = {
-    ...registered(link, gate, steps),
-    'formal/Steps.tla': 'steps model',
-    'formal/conformance/steps.cfg': 'SPECIFICATION Spec\n',
-    'formal/conformance/steps.json': 'steps cases',
-  };
-  const { stdout, stderr } = run({ base: start, head: commit(start, files) });
+  const { stdout, stderr } = run({ base: start, head: commit(start, walked) });
   expect(stdout, stderr).toContain('replayed steps from steps cases');
-  const { 'formal/conformance/steps.json': _, ...withoutCases } = files;
+  const { 'formal/conformance/steps.json': _, ...withoutCases } = walked;
   const missing = run({ base: start, head: commit(start, withoutCases) });
   expect(missing.stderr).toContain('Missing regular model input: formal/conformance/steps.json');
+});
+
+describe('the setting of a registered walk', () => {
+  const base = commit(start, walked);
+  const plan = {
+    checks: [...everyModel.checks.slice(0, 2), 'model:Steps.tla', 'model-conformance'],
+    models: [...everyModel.models, 'Steps.tla'],
+  };
+  const propose = (files: Files) => run({ base, head: commit(base, files), plan });
+  const setting = (text: string) =>
+    propose({
+      'formal/conformance/steps.cfg': text,
+      'formal/conformance/steps.json': 'fewer cases',
+    });
+
+  it('may gain a rule and a value for a new constant', () => {
+    const { status, stdout, stderr } = setting(
+      `${walkSettings}CONSTANT Rests = 1\nINVARIANT TypeOK\n`,
+    );
+    expect(status, stderr).toBe(0);
+    expect(stdout).toContain('replayed steps from fewer cases');
+  });
+
+  it.each([
+    [walkSettings.replace('Steps = 3', 'Steps = 2'), 'no longer sets CONSTANT Steps = 3'],
+    [`${walkSettings}  Shorter\n`, 'adds CONSTRAINT Shorter, which can hide a broken rule'],
+    [`${walkSettings}VIEW Steps\n`, 'adds VIEW Steps, which can hide a broken rule'],
+    [`${walkSettings}\\* note\n`, 'holds "\\\\", which no setting needs'],
+  ])('is refused as %j', (text, refusal) => {
+    const { status, stderr } = setting(text);
+    expect(stderr).toContain(`formal/conformance/steps.cfg ${refusal}`);
+    expect(status).not.toBe(0);
+  });
+
+  it('may cover less under a new name, once the old one is retired', () => {
+    const { status, stdout, stderr } = propose({
+      ...registered(link, gate, {
+        ...steps,
+        replays: [{ ...walk, configuration: 'few-steps' }],
+        retired: [{ configuration: 'steps', replacedBy: 'few-steps', reason: 'shorter walks' }],
+      } as Registration),
+      'formal/conformance/steps.cfg': null,
+      'formal/conformance/few-steps.cfg': walkSettings.replace('Steps = 3', 'Steps = 2'),
+    });
+    expect(status, stderr).toBe(0);
+    expect(stdout).toContain('Retires steps of Steps.tla, replaced by few-steps: "shorter walks"');
+    expect(stdout).toContain('replayed few-steps from steps cases');
+  });
 });
 
 describe.each([

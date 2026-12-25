@@ -43,6 +43,10 @@ const registryOf = (tree: string) =>
 
 const configPath = (name: string) => `formal/configs/${name}.cfg`;
 
+const settingPaths = ({ configurations, replays }: ModelRegistration): readonly string[] => [
+  ...new Set([...configurations.map(configPath), ...replays.map(replayConfiguration)]),
+];
+
 function requireRegisteredFiles(tree: string, registry: readonly ModelRegistration[]) {
   const tracked = reviewGitText(
     process.cwd(),
@@ -68,17 +72,17 @@ function requireReadableModels(
     readonly after: readonly ModelRegistration[];
   },
 ) {
-  const protectedNames = new Set(registries.before.flatMap(({ configurations }) => configurations));
+  const protectedSettings = new Set(registries.before.flatMap(settingPaths));
   const text = (tree: string, path: string) => requireBlob(tree, path).toString('utf8');
-  for (const { model, configurations, replays } of registries.after) {
-    for (const { test } of replays) requireBlob(trees.landing, test);
-    if (configurations.length === 0) continue;
-    const specification = text(trees.landing, model);
-    for (const name of configurations) {
-      const path = configPath(name);
+  for (const registration of registries.after) {
+    for (const { test } of registration.replays) requireBlob(trees.landing, test);
+    const paths = settingPaths(registration);
+    if (paths.length === 0) continue;
+    const specification = text(trees.landing, registration.model);
+    for (const path of paths) {
       requireKeptSettings({
         path,
-        before: protectedNames.has(name) ? text(trees.base, path) : undefined,
+        before: protectedSettings.has(path) ? text(trees.base, path) : undefined,
         after: text(trees.landing, path),
         specification,
       });

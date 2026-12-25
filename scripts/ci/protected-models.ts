@@ -30,7 +30,8 @@ const headers: ReadonlyMap<string, string> = new Map([
   ['VIEW', 'VIEW'],
 ]);
 
-const lists = new Set(['INVARIANT', 'PROPERTY', 'CONSTRAINT', 'ACTION_CONSTRAINT']);
+const rules = new Set(['INVARIANT', 'PROPERTY']);
+const lists = new Set([...rules, 'CONSTRAINT', 'ACTION_CONSTRAINT']);
 
 const isName = (token: string) => /^[A-Za-z_]\w*$/u.test(token);
 
@@ -128,9 +129,18 @@ export function requireKeptSettings({ path, before, after, specification }: Sett
   const lost = lostSetting(was, now);
   if (lost !== undefined) throw new Error(`${path} no longer sets ${lost}; ${instead}`);
   const declared = declaredConstants(specification);
-  for (const name of now.keys())
-    if (name.startsWith('CONSTANT ') && !was.has(name) && !declared.has(name.slice(9)))
-      throw new Error(`${path} replaces ${name.slice(9)}, which the model defines; ${instead}`);
+  for (const [name, values] of now) {
+    if (rules.has(name)) continue;
+    const known = was.get(name);
+    const constant = /^CONSTANT (.*)$/u.exec(name)?.[1];
+    if (known === undefined && constant !== undefined) {
+      if (declared.has(constant)) continue;
+      throw new Error(`${path} replaces ${constant}, which the model defines; ${instead}`);
+    }
+    const added = values.find((value) => known?.includes(value) !== true);
+    if (added !== undefined)
+      throw new Error(`${path} adds ${name} ${added}, which can hide a broken rule; ${instead}`);
+  }
 }
 
 const sameRetirement = (left: Retirement, right: Retirement | undefined) =>
