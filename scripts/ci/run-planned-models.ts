@@ -3,13 +3,21 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { Schema } from 'effect';
+import { cachedJar } from '../../formal/check.ts';
+import { declarationsOf } from '../../formal/declarations.ts';
 import {
   decodeModelRegistry,
   replayConfiguration,
   touchedModels,
   type ModelRegistration,
 } from '../../formal/drift.ts';
-import { requireKeptSettings, requireProtectedModels } from './protected-models.ts';
+import { javaEnvironment } from '../../formal/environment.ts';
+import { readSetting } from '../../formal/settings.ts';
+import {
+  requireDeclaredConstants,
+  requireKeptSetting,
+  requireProtectedModels,
+} from './protected-models.ts';
 import { mergedTree, reviewGit, reviewGitText } from './review-git.ts';
 
 const plan = Schema.decodeUnknownSync(
@@ -65,28 +73,43 @@ function requireRegisteredFiles(tree: string, registry: readonly ModelRegistrati
       throw new Error(`Unregistered model configuration: ${JSON.stringify(path)}`);
 }
 
-function requireReadableModels(
+const textIn = (tree: string, path: string) => requireBlob(tree, path).toString('utf8');
+
+const declaredIn = async (tree: string, { model }: ModelRegistration) => {
+  const module = basename(model, '.tla');
+  try {
+    return await declarationsOf(await cachedJar(), module, { [module]: textIn(tree, model) });
+  } catch (error) {
+    throw new Error(`Cannot read what ${model} declares`, { cause: error });
+  }
+};
+
+async function requireSoundSettings(
   trees: { readonly base: string; readonly landing: string },
-  registries: {
-    readonly before: readonly ModelRegistration[];
-    readonly after: readonly ModelRegistration[];
-  },
+  before: ModelRegistration | undefined,
+  after: ModelRegistration,
 ) {
-  const protectedSettings = new Set(registries.before.flatMap(settingPaths));
-  const text = (tree: string, path: string) => requireBlob(tree, path).toString('utf8');
-  for (const registration of registries.after) {
-    for (const { test } of registration.replays) requireBlob(trees.landing, test);
-    const paths = settingPaths(registration);
-    if (paths.length === 0) continue;
-    const specification = text(trees.landing, registration.model);
-    for (const path of paths) {
-      requireKeptSettings({
-        path,
-        before: protectedSettings.has(path) ? text(trees.base, path) : undefined,
-        after: text(trees.landing, path),
-        specification,
-      });
-    }
+  for (const { test } of after.replays) requireBlob(trees.landing, test);
+  const paths = settingPaths(after);
+  for (const path of paths) readSetting(path, textIn(trees.landing, path));
+  const protectedPaths = before === undefined ? [] : settingPaths(before);
+  const same = (path: string) => textIn(trees.base, path) === textIn(trees.landing, path);
+  if (
+    paths.length === 0 ||
+    (before !== undefined &&
+      same(after.model) &&
+      paths.every((path) => protectedPaths.includes(path) && same(path)))
+  )
+    return;
+  const [model, modelBefore] = await Promise.all([
+    declaredIn(trees.landing, after),
+    before === undefined ? undefined : declaredIn(trees.base, before),
+  ]);
+  for (const path of paths) {
+    const setting = { path, source: textIn(trees.landing, path), model };
+    if (modelBefore !== undefined && protectedPaths.includes(path))
+      requireKeptSetting({ path, source: textIn(trees.base, path), model: modelBefore }, setting);
+    requireDeclaredConstants(setting);
   }
 }
 
@@ -126,7 +149,12 @@ if (landing === undefined) throw new Error('The proposed head conflicts with the
 const registry = registryOf(landing);
 const retirements = requireProtectedModels(protectedModels, registry);
 requireRegisteredFiles(landing, registry);
-requireReadableModels({ base, landing }, { before: protectedModels, after: registry });
+for (const after of registry)
+  await requireSoundSettings(
+    { base, landing },
+    protectedModels.find(({ model }) => model === after.model),
+    after,
+  );
 const models = registry.filter(
   ({ model, configurations, replays }) =>
     configurations.length + replays.length > 0 &&
@@ -149,7 +177,8 @@ if (models.length === 0) {
       mkdirSync(dirname(target), { recursive: true });
       writeFileSync(target, requireBlob(tree, path));
     };
-    for (const driver of ['formal/check.ts', 'formal/drift.ts']) copyBlob(base, driver);
+    for (const driver of ['check', 'drift', 'environment', 'settings'])
+      copyBlob(base, `formal/${driver}.ts`);
     writeFileSync(join(scratch, registryPath), JSON.stringify(registry));
     const configs = models.flatMap(({ configurations }) => configurations);
     for (const { model } of models) copyBlob(landing, model);
@@ -157,8 +186,7 @@ if (models.length === 0) {
     const runDriver = (file: string, ...args: string[]) =>
       execFileSync(process.execPath, [join(scratch, file), ...args], {
         env: {
-          PATH: process.env.PATH,
-          HOME: process.env.HOME,
+          ...javaEnvironment(),
           TMPDIR: tmpdir(),
           XDG_CACHE_HOME: process.env.XDG_CACHE_HOME,
           STENDAR_TLA2TOOLS_JAR: process.env.STENDAR_TLA2TOOLS_JAR,
@@ -168,8 +196,7 @@ if (models.length === 0) {
     if (configs.length > 0) runDriver('formal/check.ts', ...configs);
     const replayed = models.filter(({ replays }) => replays.length > 0);
     if (replayed.length > 0) {
-      for (const driver of ['generate.ts', 'boundaries.ts'])
-        copyBlob(base, 'formal/conformance/' + driver);
+      copyBlob(base, 'formal/conformance/generate.ts');
       for (const replay of replayed.flatMap(({ replays }) => replays)) {
         copyBlob(landing, replay.cases);
         copyBlob(landing, replayConfiguration(replay));

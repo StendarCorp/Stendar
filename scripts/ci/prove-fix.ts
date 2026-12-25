@@ -1,16 +1,25 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 
 import { Schema } from 'effect';
 
-import { enumerateWorkspacePackages } from '../open-source/check-readiness-classifications.ts';
 import { testCandidate } from '../security/check-test-discovery.ts';
 import { firstParentMessages, trailerValuesInMessage } from './change-trailers.ts';
 import { frozenInstall, runLogged } from './logged-run.ts';
 import { reviewReader, type ReviewReader } from './review-git.ts';
 import { withoutImplicitInstall } from './run-static-checks.ts';
+import {
+  pnpmIn,
+  runTestFiles,
+  type TestEntry,
+  type TestOutcome,
+  type TestRunInput,
+  type TreeStep,
+} from './test-runs.ts';
+
+export { readTestReport, type TestEntry } from './test-runs.ts';
 
 export const fixProofExemptionTrailer = 'Fix-Proof-Exemption';
 
@@ -22,15 +31,6 @@ const configFile = /(?:^|\/)[^/]+\.config\.[cm]?[jt]s$/u;
 const testDirectory = /(?:^|\/)tests\//u;
 const workflowRoot = '.github/';
 const isolationSetup = 'tests/isolated-home.ts';
-
-type TestOutcome = 'passed' | 'skipped' | 'assertion-failed' | 'error' | 'not-run';
-
-export interface TestEntry {
-  readonly file: string;
-  readonly test: string | null;
-  readonly outcome: TestOutcome;
-  readonly message: string | null;
-}
 
 export interface TestRecord {
   readonly file: string;
@@ -215,102 +215,6 @@ export function requireReviewFixProof(input: Parameters<typeof fixProofScope>[0]
   throw new Error('The fix proof does not satisfy the current PR obligation');
 }
 
-const reportSchema = Schema.Struct({
-  testResults: Schema.Array(
-    Schema.Struct({
-      name: Schema.String,
-      message: Schema.String,
-      assertionResults: Schema.Array(
-        Schema.Struct({
-          fullName: Schema.String,
-          status: Schema.Literals(['passed', 'failed', 'skipped', 'pending', 'todo', 'disabled']),
-          failureMessages: Schema.Array(Schema.NullOr(Schema.String)),
-        }),
-      ),
-    }),
-  ),
-});
-
-const firstLine = (message: string): string => (message.split('\n')[0] ?? '').slice(0, 300);
-
-const assertionFailure = /^AssertionError\b/u;
-
-export function readTestReport({
-  tree,
-  files,
-  report,
-  status,
-}: {
-  readonly tree: string;
-  readonly files: readonly string[];
-  readonly report: string;
-  readonly status: number | null;
-}): TestEntry[] {
-  const absent = (file: string, message: string): TestEntry => ({
-    file,
-    test: null,
-    outcome: 'not-run',
-    message,
-  });
-  if (!existsSync(report))
-    return files.map((file) => absent(file, `Vitest wrote no report and exited ${status}`));
-  const root = `${realpathSync(tree)}/`;
-  const parsed = Schema.decodeUnknownSync(reportSchema, { onExcessProperty: 'ignore' })(
-    JSON.parse(readFileSync(report, 'utf8')),
-  );
-  const byFile = new Map(
-    parsed.testResults.map((result) => [
-      result.name.startsWith(root) ? result.name.slice(root.length) : result.name,
-      result,
-    ]),
-  );
-  const entries = files.flatMap((file): TestEntry[] => {
-    const result = byFile.get(file);
-    if (!result) return [absent(file, 'Vitest did not collect this file')];
-    const tests = result.assertionResults.map((assertion): TestEntry => {
-      const [failure] = assertion.failureMessages;
-      if (assertion.status === 'passed')
-        return { file, test: assertion.fullName, outcome: 'passed', message: null };
-      if (assertion.status !== 'failed')
-        return { file, test: assertion.fullName, outcome: 'skipped', message: null };
-      return {
-        file,
-        test: assertion.fullName,
-        outcome: assertion.failureMessages.every(
-          (text) => text !== null && assertionFailure.test(text),
-        )
-          ? 'assertion-failed'
-          : 'error',
-        message:
-          failure === null
-            ? 'the test threw a value that is not an Error'
-            : firstLine(failure ?? ''),
-      };
-    });
-    return result.message
-      ? [{ file, test: null, outcome: 'error', message: firstLine(result.message) }, ...tests]
-      : tests;
-  });
-  const failed = parsed.testResults.some(
-    (result) =>
-      result.message !== '' ||
-      result.assertionResults.some((assertion) => assertion.status === 'failed'),
-  );
-  if (status !== 0 && !failed)
-    return [
-      ...entries,
-      ...files.map(
-        (file): TestEntry => ({
-          file,
-          test: null,
-          outcome: 'error',
-          message: `Vitest exited ${status} without a failing test`,
-        }),
-      ),
-    ];
-  return entries;
-}
-
 const keyOf = (entry: Pick<TestEntry, 'file' | 'test'>): string =>
   `${entry.file}\0${entry.test ?? ''}`;
 
@@ -377,33 +281,6 @@ export function judgeFixProof({
   };
 }
 
-interface TreeStepInput {
-  readonly tree: string;
-  readonly log: string;
-}
-
-interface TestRunInput extends TreeStepInput {
-  readonly files: readonly string[];
-  readonly report: string;
-}
-
-export type TreeStep = (input: TreeStepInput) => { readonly status: number | null };
-type TestRun = (input: TestRunInput) => TestEntry[];
-
-const pnpmIn =
-  (args: readonly string[], env: NodeJS.ProcessEnv = withoutImplicitInstall()) =>
-  ({ tree, log }: TreeStepInput): { readonly status: number | null } =>
-    runLogged({
-      log,
-      append: true,
-      run: (descriptor) =>
-        spawnSync('corepack', ['pnpm', ...args], {
-          cwd: tree,
-          env,
-          stdio: ['ignore', descriptor, descriptor],
-        }),
-    });
-
 const installTree: TreeStep = ({ tree, log }) =>
   runLogged({ log, append: true, run: (descriptor) => frozenInstall({ cwd: tree, descriptor }) });
 
@@ -415,35 +292,9 @@ const buildTree =
       TURBO_CACHE_DIR: join(cacheTree, '.turbo', 'cache'),
     })(input);
 
-const owningWorkspace = (workspaces: readonly string[], file: string): string =>
-  workspaces
-    .filter((workspace) => file.startsWith(`${workspace}/`))
-    .reduce((longest, workspace) => (workspace.length > longest.length ? workspace : longest), '');
+type TestRun = (input: TestRunInput) => TestEntry[];
 
-const runChangedTests: TestRun = ({ tree, files, report, log }) => {
-  const workspaces = enumerateWorkspacePackages(
-    tree,
-    readFileSync(join(tree, 'pnpm-workspace.yaml'), 'utf8'),
-  );
-  const groups = new Map<string, string[]>();
-  for (const file of files) {
-    const workspace = owningWorkspace(workspaces, file);
-    groups.set(workspace, [...(groups.get(workspace) ?? []), file]);
-  }
-  return [...groups].flatMap(([workspace, group], index) => {
-    const groupReport = `${report}.${index}.json`;
-    const prefix = workspace ? `${workspace}/` : '';
-    const { status } = pnpmIn([
-      'run',
-      workspace ? 'test' : 'test:integration',
-      ...group.map((file) => file.slice(prefix.length)),
-      '--reporter=default',
-      '--reporter=json',
-      `--outputFile.json=${groupReport}`,
-    ])({ tree: join(tree, workspace), log });
-    return readTestReport({ tree, files: group, report: groupReport, status });
-  });
-};
+const runChangedTests: TestRun = (input) => runTestFiles(input, withoutImplicitInstall());
 
 export interface ProveFixInput {
   readonly cwd: string;

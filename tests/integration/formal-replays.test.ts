@@ -30,7 +30,6 @@ Answer == IF barrier = "down" THEN "stop"
 Next == says = "-" /\\ says' = Answer /\\ UNCHANGED <<barrier, train, light, colour>>
 Spec == Init /\\ [][Next]_vars
 NeverIntoATrain == (says = "go" /\\ train = "near") => light = "green"
-AlwaysSaysGo == says # "stop"
 EmitCase == says # "-" => PrintT("CASE " \\o ToString([
   given |-> [barrier |-> barrier, train |-> train, light |-> light, colour |-> colour],
   expect |-> [says |-> says]]))
@@ -66,7 +65,7 @@ async function crossing({
   onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
   mkdirSync(join(dir, 'formal/configs'), { recursive: true });
   mkdirSync(join(dir, 'formal/conformance'));
-  for (const driver of ['check', 'drift', 'conformance/generate', 'conformance/boundaries'])
+  for (const driver of ['check', 'drift', 'environment', 'settings', 'conformance/generate'])
     copyFileSync(join(root, `formal/${driver}.ts`), join(dir, `formal/${driver}.ts`));
   symlinkSync(join(root, 'node_modules'), join(dir, 'node_modules'));
   const write = (path: string, text: string) => writeFileSync(join(dir, path), text);
@@ -152,20 +151,36 @@ describe('the cases a model gives to a replay', { timeout: 120_000 }, () => {
     expect(refusals[6]?.[1]).toContain('the file is not laid out the way this script writes it');
   });
 
-  it('keep fewer cases at the boundaries, and always the counterexample', async () => {
-    const { write, generate, lines } = await crossing({ keep: 'boundaries' });
-    const written = generate('Crossing.tla');
-    expect(written.status, written.stderr).toBe(0);
-    expect(written.stdout).toContain('crossing: colour never decides an answer');
-    const kept = lines();
-    expect(kept.length).toBeLessThan(18);
-    expect(generate('--check').status).toBe(0);
-    expect(kept.some((line) => carelessCase.test(line) && line.includes('"up"'))).toBe(true);
-    write(cases, `${kept.filter((line) => !carelessCase.test(line)).join('\n')}\n`);
-    const refused = generate('--check');
-    expect(refused.status).toBe(1);
-    expect(refused.stderr).toContain('missing {"given":{"barrier":"up"');
-    expect(refused.stderr).toContain('no case for');
+  it('stay as they were chosen, with every counterexample and only right answers', async () => {
+    const { write, generate, lines } = await crossing();
+    generate('Crossing.tla');
+    const whole = lines();
+    const careless = whole.filter((line) => line !== unmarked(line));
+    const others = whole.filter((line) => line === unmarked(line));
+    const keep = (kept: readonly string[]) => write(cases, `${kept.toSorted().join('\n')}\n`);
+    write('formal/models.json', registry('chosen', 'NeverIntoATrain'));
+
+    keep([...careless, ...others.slice(0, 2)]);
+    const checked = generate('--check');
+    expect(checked.status, checked.stderr).toBe(0);
+    expect(checked.stdout).toContain(`${cases}: 3 of 18 cases, all current`);
+    const before = lines();
+    expect(generate('Crossing.tla').status).toBe(0);
+    expect(lines()).toEqual(before);
+
+    keep(others.slice(0, 2));
+    const withoutCounterexample = generate('--check');
+    expect(withoutCounterexample.status).toBe(1);
+    expect(withoutCounterexample.stderr).toContain(`missing ${unmarked(careless[0] ?? '')}`);
+
+    const [first = ''] = others;
+    const wrong = first.includes('"stop"')
+      ? first.replace('"stop"', '"go"')
+      : first.replace('"go"', '"stop"');
+    keep([...careless, wrong]);
+    const wrongAnswer = generate('--check');
+    expect(wrongAnswer.status).toBe(1);
+    expect(wrongAnswer.stderr).toContain(`the model does not give ${wrong}`);
   });
 
   it('go out of date when the rule changes, and show the changed answers when they are written again', async () => {
@@ -217,15 +232,6 @@ describe('a model whose cases could mislead a replay', { timeout: 120_000 }, () 
       'breaks its own rule in the passing setting',
       { 'formal/configs/crossing.cfg': setting('TRUE') },
       'TLC did not end crossing as registered',
-    ],
-    [
-      'has a counterexample that ends with the right answer',
-      {
-        'formal/models.json': registry('every', 'AlwaysSaysGo'),
-        'formal/configs/repro-crossing-careless.cfg':
-          'SPECIFICATION Spec\nCONSTANT Careless = FALSE\nINVARIANT AlwaysSaysGo\n',
-      },
-      'the counterexample of repro-crossing-careless ends with the right answer',
     ],
     [
       'has a counterexample that ends in a state without a case',

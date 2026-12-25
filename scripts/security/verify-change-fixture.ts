@@ -112,8 +112,13 @@ export function scriptTestsRunner(options: StepOptions = {}) {
   return stepRunner({ ...options, log: 'script-tests.log' });
 }
 
-export function modelReplaysRunner(options: StepOptions = {}) {
-  return stepRunner({ ...options, log: 'model-replays.log' });
+export function modelReplaysRunner() {
+  const calls: string[] = [];
+  const run = ({ test, report }: { readonly test: string; readonly report: string }) => {
+    calls.push(test);
+    return { test, passed: 1, problem: null, report };
+  };
+  return Object.assign(run, { calls });
 }
 
 export function staticChecksRunner(options: StepOptions = {}) {

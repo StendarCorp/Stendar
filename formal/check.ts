@@ -7,6 +7,8 @@ import { basename, dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { MODELS, touchedModels } from './drift.ts';
+import { javaEnvironment } from './environment.ts';
+import { readSetting } from './settings.ts';
 
 const TLA2TOOLS = {
   version: '1.7.4',
@@ -60,12 +62,15 @@ export const cachedJar = async (): Promise<string> => {
 
 type Expectation =
   | { readonly kind: 'pass' }
-  | { readonly kind: 'violation'; readonly property: string };
+  | { readonly kind: 'violation'; readonly property: string }
+  | { readonly kind: 'simulation' };
 
 interface TlcRun {
   readonly status: number | null;
   readonly output: string;
 }
+
+type Sources = Readonly<Record<string, string>>;
 
 export const reproducedViolations: Readonly<Record<string, string>> = Object.fromEntries(
   MODELS.flatMap(({ violations }) => Object.entries(violations)),
@@ -78,13 +83,19 @@ const expectation = (name: string): Expectation => {
   return property === undefined ? { kind: 'pass' } : { kind: 'violation', property };
 };
 
-const spawnTlc = (args: readonly string[], take: (line: string) => boolean): Promise<TlcRun> =>
+const spawnTlc = (
+  directory: string,
+  args: readonly string[],
+  take: (line: string) => boolean,
+): Promise<TlcRun> =>
   new Promise((resolve, reject) => {
     const child = spawn('java', args, {
-      cwd: formalDirectory,
+      cwd: directory,
+      env: javaEnvironment(),
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     let output = '';
+    let complaints = '';
     const lines = createInterface({ input: child.stdout, crlfDelay: Infinity });
     const read = new Promise<void>((done) => {
       lines.on('close', () => done());
@@ -93,33 +104,44 @@ const spawnTlc = (args: readonly string[], take: (line: string) => boolean): Pro
       if (!take(line)) output += line + '\n';
     });
     child.stderr.on('data', (chunk: Buffer) => {
-      output += chunk.toString();
+      complaints += chunk.toString();
     });
     child.on('error', reject);
     child.on('close', (status) => {
-      void read.then(() => resolve({ status, output }));
+      void read.then(() => resolve({ status, output: output + complaints }));
     });
   });
+
+export const sourceOf = (specification: string): Promise<string> =>
+  readFile(join(formalDirectory, specification), 'utf8');
 
 export const runTlc = async (
   jar: string,
   specification: string,
   options: readonly string[],
-  take: (line: string) => boolean = () => false,
+  { sources, take = () => false }: { sources?: Sources; take?: (line: string) => boolean } = {},
 ): Promise<TlcRun> => {
-  const modules = await mkdtemp(join(tmpdir(), 'stendar-tlc-modules-'));
+  const scratch = await mkdtemp(join(tmpdir(), 'stendar-tlc-run-'));
+  const model = join(scratch, 'model');
+  const modules = join(scratch, 'modules');
   try {
+    await Promise.all([mkdir(model), mkdir(modules)]);
+    const files = sources ?? { [specification]: await sourceOf(specification) };
+    for (const [name, source] of Object.entries(files)) await writeFile(join(model, name), source);
     return await spawnTlc(
+      model,
       [`-Djava.io.tmpdir=${modules}`, '-cp', jar, 'tlc2.TLC', ...options, specification],
       take,
     );
   } finally {
-    await rm(modules, { recursive: true, force: true });
+    await rm(scratch, { recursive: true, force: true });
   }
 };
 
-const checkConfiguration = (jar: string, name: string, metadir: string): Promise<TlcRun> =>
-  runTlc(jar, specificationFor(name), [
+const checkConfiguration = async (jar: string, name: string, metadir: string): Promise<TlcRun> => {
+  const config = join(configDirectory, `${name}.cfg`);
+  readSetting(`formal/configs/${name}.cfg`, await readFile(config, 'utf8'));
+  return runTlc(jar, specificationFor(name), [
     '-workers',
     'auto',
     '-deadlock',
@@ -127,19 +149,33 @@ const checkConfiguration = (jar: string, name: string, metadir: string): Promise
     '-metadir',
     metadir,
     '-config',
-    join(configDirectory, `${name}.cfg`),
+    config,
   ]);
+};
 
-const verdict = (expected: Expectation, { status, output }: TlcRun): string | null => {
-  const passed =
-    status === 0 && output.includes('Model checking completed. No error has been found.');
-  const violation =
-    /Error: (?:Invariant|Temporal properties were violated|Action property) ?(\w*)/u.exec(output);
-  if (expected.kind === 'pass') return passed ? null : 'TLC found an error';
-  if (passed) return `expected ${expected.property} to be violated, but TLC found no error`;
-  return output.includes(`Invariant ${expected.property} is violated`)
+const completed = 'Model checking completed. No error has been found.';
+const wholeSearch =
+  /^[\d,]+ states generated, [1-9][\d,]* distinct states found, 0 states left on queue\.$/u;
+const invariantViolated = /^Error: Invariant (\w+) is violated(?:\.| by the initial state:)$/u;
+const violationStatus = 12;
+
+export const problemWith = (expected: Expectation, { status, output }: TlcRun): string | null => {
+  const lines = output.split('\n');
+  const errors = lines.filter((line) => line.startsWith('Error:'));
+  if (expected.kind === 'simulation')
+    return status === 0 && errors.length === 0 ? null : 'the simulation failed';
+  const ended = lines.includes(completed);
+  if (expected.kind === 'pass') {
+    if (status !== 0 || errors.length > 0 || !ended) return 'TLC found an error';
+    return lines.some((line) => wholeSearch.test(line))
+      ? null
+      : 'TLC saw no state, or stopped before the last one';
+  }
+  if (ended) return `expected ${expected.property} to be violated, but TLC found no error`;
+  const violated = errors.flatMap((line) => invariantViolated.exec(line)?.[1] ?? []);
+  return status === violationStatus && violated.join() === expected.property
     ? null
-    : `expected ${expected.property} to be violated, got: ${violation?.[0] ?? 'no verdict'}`;
+    : `expected ${expected.property} to be violated, got: ${errors[0] ?? 'no verdict'}`;
 };
 
 export const relevantSpecifications = (changed: readonly string[]): ReadonlySet<string> =>
@@ -186,7 +222,7 @@ const main = async (): Promise<void> => {
       const started = Date.now();
       const run = await checkConfiguration(jar, name, join(scratch, name));
       const { output } = run;
-      const problem = verdict(expected, run);
+      const problem = problemWith(expected, run);
       const seconds = ((Date.now() - started) / 1000).toFixed(0);
       if (problem === null) {
         console.log(`ok   ${name} (${seconds}s)`);

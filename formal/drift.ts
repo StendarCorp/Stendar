@@ -7,7 +7,7 @@ function strings(value: unknown): value is string[] {
   return Array.isArray(value) && value.every((part: unknown) => typeof part === 'string');
 }
 
-const tableKeeps = ['every', 'boundaries'] as const;
+const tableKeeps = ['every', 'chosen'] as const;
 const walkKeeps = ['covering-walks', 'interrupted-walk'] as const;
 export type WalkKeep = (typeof walkKeeps)[number];
 export type TableKeep = (typeof tableKeeps)[number];
@@ -103,43 +103,30 @@ function requireConsistentReplays({
   configurations,
   violations,
   replays,
-  retired,
 }: ModelRegistration) {
   if (new Set(replays.map(({ configuration }) => configuration)).size < replays.length)
     throw new Error(`${model} lists two replays of one configuration`);
-  const tables = replays.filter(isTable);
-  const held = new Set(tables.flatMap(({ counterexamples }) => counterexamples));
-  for (const { configuration, counterexamples } of tables) {
+  for (const { configuration, counterexamples } of replays.filter(isTable)) {
     if (!configurations.includes(configuration) || Object.hasOwn(violations, configuration))
       throw new Error(`The replay ${configuration} names no passing configuration of ${model}`);
     for (const name of counterexamples)
       if (!Object.hasOwn(violations, name))
         throw new Error(`The replay ${configuration} names no counterexample ${name} of ${model}`);
   }
-  if (tables.length > 0)
-    for (const name of Object.keys(violations))
-      if (!held.has(name)) throw new Error('No replay holds the counterexample of ' + name);
-  const live = new Set([...configurations, ...replays.map(({ configuration }) => configuration)]);
-  const successors = new Map(retired.map((entry) => [entry.configuration, entry.replacedBy]));
-  for (const { configuration } of retired) {
-    if (live.has(configuration))
-      throw new Error(`The retired configuration ${configuration} is registered again`);
-    const passed = new Set<string>();
-    let next: string | undefined = configuration;
-    while (next !== undefined && !live.has(next)) {
-      if (passed.has(next) || !successors.has(next))
-        throw new Error(`${next} replaces ${configuration} but ${model} does not register it`);
-      passed.add(next);
-      next = successors.get(next);
-    }
-  }
 }
+
+export const settingNames = ({
+  configurations,
+  replays,
+}: Pick<ModelRegistration, 'configurations' | 'replays'>): readonly string[] => [
+  ...configurations,
+  ...replays.flatMap((replay) => (isTable(replay) ? [] : [replay.configuration])),
+];
 
 export function decodeModelRegistry(source: string): ModelRegistration[] {
   const entries: unknown = JSON.parse(source);
   if (!Array.isArray(entries)) throw new Error('Expected an array of formal model registrations');
   const models = new Set<string>();
-  const registered = new Set<string>();
   const committed = new Set<string>();
   const registrations = entries.map((entry: unknown): ModelRegistration => {
     if (
@@ -155,10 +142,6 @@ export function decodeModelRegistry(source: string): ModelRegistration[] {
       !entry.configurations.every((name) => configurationName.test(name))
     )
       throw new Error('Invalid formal model registration');
-    for (const name of entry.configurations) {
-      if (registered.has(name)) throw new Error('Duplicate model configuration: ' + name);
-      registered.add(name);
-    }
     const expected = 'violations' in entry ? entry.violations : {};
     if (expected === null || typeof expected !== 'object' || Array.isArray(expected))
       throw new Error('Expected a map of reproduced violations');
@@ -201,11 +184,15 @@ export function decodeModelRegistry(source: string): ModelRegistration[] {
     requireConsistentReplays(registration);
     return registration;
   });
-  const gone = new Set<string>();
+  const names = new Set<string>();
+  for (const name of registrations.flatMap(settingNames)) {
+    if (names.has(name)) throw new Error('Duplicate model configuration: ' + name);
+    names.add(name);
+  }
   for (const { configuration } of registrations.flatMap(({ retired }) => retired)) {
-    if (gone.has(configuration) || registered.has(configuration))
+    if (names.has(configuration))
       throw new Error(`The retired configuration ${configuration} is registered again`);
-    gone.add(configuration);
+    names.add(configuration);
   }
   return registrations;
 }

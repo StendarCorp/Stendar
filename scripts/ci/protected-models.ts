@@ -1,146 +1,47 @@
+import type { Declarations } from '../../formal/declarations.ts';
 import {
   isTable,
+  settingNames,
   type ModelRegistration,
   type Replay,
   type Retirement,
 } from '../../formal/drift.ts';
+import { readSetting } from '../../formal/settings.ts';
 
-type Settings = ReadonlyMap<string, readonly string[]>;
-
-const headers: ReadonlyMap<string, string> = new Map([
-  ['ACTION_CONSTRAINT', 'ACTION_CONSTRAINT'],
-  ['ACTION_CONSTRAINTS', 'ACTION_CONSTRAINT'],
-  ['ALIAS', 'ALIAS'],
-  ['CHECK_DEADLOCK', 'CHECK_DEADLOCK'],
-  ['CONSTANT', 'CONSTANT'],
-  ['CONSTANTS', 'CONSTANT'],
-  ['CONSTRAINT', 'CONSTRAINT'],
-  ['CONSTRAINTS', 'CONSTRAINT'],
-  ['INIT', 'INIT'],
-  ['INVARIANT', 'INVARIANT'],
-  ['INVARIANTS', 'INVARIANT'],
-  ['NEXT', 'NEXT'],
-  ['POSTCONDITION', 'POSTCONDITION'],
-  ['PROPERTIES', 'PROPERTY'],
-  ['PROPERTY', 'PROPERTY'],
-  ['SPECIFICATION', 'SPECIFICATION'],
-  ['SYMMETRY', 'SYMMETRY'],
-  ['TYPE', 'TYPE'],
-  ['TYPE_CONSTRAINT', 'TYPE_CONSTRAINT'],
-  ['VIEW', 'VIEW'],
-]);
-
+const instead = 'register a new configuration and retire this one instead';
 const rules = new Set(['INVARIANT', 'PROPERTY']);
-const lists = new Set([...rules, 'CONSTRAINT', 'ACTION_CONSTRAINT']);
-
-const isName = (token: string) => /^[A-Za-z_]\w*$/u.test(token);
-
-function tokensOf(source: string): readonly string[] {
-  const parts = source.matchAll(
-    /([ \t\r\n]+)|([A-Za-z_]\w*|-?\d+(?!\w)|"[\w ./-]*"|<-|[={},])|([^])/gu,
-  );
-  return [...parts].flatMap(([, space, token, other]) => {
-    if (other !== undefined)
-      throw new Error(`holds ${JSON.stringify(other)}, which no setting needs`);
-    return space === undefined && token !== undefined ? [token] : [];
-  });
-}
-
-function requireValue(name: string, value: readonly string[]) {
-  let depth = 0;
-  const closes = value.findIndex((token) => {
-    if (token === '{') depth += 1;
-    if (token === '}') depth -= 1;
-    return depth <= 0;
-  });
-  if (depth !== 0 || closes !== value.length - 1 || value[0] === ',')
-    throw new Error(`gives ${name} no single value`);
-}
-
-function constantsOf(body: readonly string[]): readonly (readonly [string, string])[] {
-  const starts = body.flatMap((token, index) =>
-    isName(token) && ['=', '<-'].includes(body[index + 1] ?? '') ? [index] : [],
-  );
-  if (body.length > 0 && starts[0] !== 0) throw new Error('starts a constant without a name');
-  return starts.map((start, position) => {
-    const [name = '', sign = '', ...value] = body.slice(start, starts[position + 1]);
-    requireValue(name, value);
-    return [`CONSTANT ${name}`, `${sign} ${value.join(' ')}`];
-  });
-}
-
-function settingsOf(source: string): Settings {
-  const tokens = tokensOf(source);
-  const starts = tokens.flatMap((token, index) => (headers.has(token) ? [index] : []));
-  if (tokens.length > 0 && starts[0] !== 0) throw new Error('starts without a heading');
-  const settings = new Map<string, readonly string[]>();
-  const add = (name: string, value: string) =>
-    settings.set(name, [...(settings.get(name) ?? []), value]);
-  for (const [position, start] of starts.entries()) {
-    const kind = headers.get(tokens[start] ?? '') ?? '';
-    const body = tokens.slice(start + 1, starts[position + 1]);
-    if (kind === 'CONSTANT') for (const [name, value] of constantsOf(body)) add(name, value);
-    else if (!body.every(isName)) throw new Error(`gives ${kind} something other than names`);
-    else if (lists.has(kind)) for (const name of body) add(kind, name);
-    else add(kind, body.join(' '));
-  }
-  return settings;
-}
-
-const readSettings = (path: string, source: string): Settings => {
-  try {
-    return settingsOf(source);
-  } catch (error) {
-    throw new Error(`${path} ${error instanceof Error ? error.message : 'cannot be read'}`, {
-      cause: error,
-    });
-  }
-};
-
-function lostSetting(before: Settings, after: Settings): string | undefined {
-  for (const [name, values] of before) {
-    const now = after.get(name) ?? [];
-    if (lists.has(name)) {
-      const gone = values.find((value) => !now.includes(value));
-      if (gone !== undefined) return `${name} ${gone}`;
-    } else if (now.join('\n') !== values.join('\n')) return `${name} ${values.join(' ')}`;
-  }
-  return undefined;
-}
-
-function declaredConstants(specification: string): ReadonlySet<string> {
-  const code = specification.replaceAll(/\\\*.*|\(\*[^]*?\*\)/gu, ' ');
-  const lines = code.matchAll(/\bCONSTANTS?\s+(\w+(?:\s*,\s*\w+)*)/gu);
-  return new Set([...lines].flatMap(([, names = '']) => names.split(/\s*,\s*/u)));
-}
 
 export interface SettingFile {
   readonly path: string;
-  readonly before: string | undefined;
-  readonly after: string;
-  readonly specification: string;
+  readonly source: string;
+  readonly model: Declarations;
 }
 
-export function requireKeptSettings({ path, before, after, specification }: SettingFile) {
-  const now = readSettings(path, after);
-  if (before === undefined) return;
-  const was = readSettings(path, before);
-  const instead = 'register a new configuration and retire this one instead';
-  const lost = lostSetting(was, now);
-  if (lost !== undefined) throw new Error(`${path} no longer sets ${lost}; ${instead}`);
-  const declared = declaredConstants(specification);
-  for (const [name, values] of now) {
-    if (rules.has(name)) continue;
-    const known = was.get(name);
-    const constant = /^CONSTANT (.*)$/u.exec(name)?.[1];
-    if (known === undefined && constant !== undefined) {
-      if (declared.has(constant)) continue;
-      throw new Error(`${path} replaces ${constant}, which the model defines; ${instead}`);
-    }
-    const added = values.find((value) => known?.includes(value) !== true);
-    if (added !== undefined)
-      throw new Error(`${path} adds ${name} ${added}, which can hide a broken rule; ${instead}`);
-  }
+export function requireDeclaredConstants({ path, source, model }: SettingFile) {
+  for (const name of readSetting(path, source).constants.keys())
+    if (!model.constants.has(name))
+      throw new Error(`${path} gives ${name} a value, but its model declares no such constant`);
+}
+
+export function requireKeptSetting(before: SettingFile, { path, source }: SettingFile) {
+  const was = readSetting(before.path, before.source);
+  const now = readSetting(path, source);
+  for (const [name, value] of was.constants)
+    if (now.constants.get(name) !== value)
+      throw new Error(`${path} no longer sets CONSTANT ${name} = ${value}; ${instead}`);
+  for (const [kind, entries] of was.named)
+    for (const entry of entries)
+      if (now.named.get(kind)?.includes(entry) !== true)
+        throw new Error(`${path} no longer sets ${kind} ${entry}; ${instead}`);
+  for (const [kind, entries] of now.named)
+    for (const entry of entries)
+      if (!rules.has(kind) && was.named.get(kind)?.includes(entry) !== true)
+        throw new Error(`${path} adds ${kind} ${entry}, which can hide a broken rule; ${instead}`);
+  for (const name of now.constants.keys())
+    if (!was.constants.has(name) && before.model.names.has(name))
+      throw new Error(
+        `${path} gives ${name} a value, but the model on main has that name already; ${instead}`,
+      );
 }
 
 const sameRetirement = (left: Retirement, right: Retirement | undefined) =>
@@ -151,6 +52,7 @@ function requireKeptReplay(replay: Replay, landing: ModelRegistration) {
   const name = `the replay ${replay.configuration} of ${landing.model}`;
   if (kept === undefined) throw new Error('Removed ' + name);
   if (kept.cases !== replay.cases) throw new Error(`Moved the cases of ${name}`);
+  if (kept.test !== replay.test) throw new Error(`Moved the test of ${name}`);
   if (kept.keep !== replay.keep && kept.keep !== 'every')
     throw new Error(`Keeps fewer cases for ${name}`);
   const held = isTable(kept) ? kept.counterexamples : [];
@@ -167,20 +69,42 @@ export interface NewRetirement extends Retirement {
   readonly losesReplay: boolean;
 }
 
+function newRetirements(
+  before: ModelRegistration | undefined,
+  landing: ModelRegistration,
+): readonly NewRetirement[] {
+  const { model } = landing;
+  const known = new Set(before?.retired.map(({ configuration }) => configuration));
+  const existed = new Set(before === undefined ? [] : settingNames(before));
+  const registered = new Set(settingNames(landing));
+  return landing.retired.flatMap((entry) => {
+    const { configuration, replacedBy } = entry;
+    if (known.has(configuration)) return [];
+    if (!existed.has(configuration))
+      throw new Error(`Retires ${configuration}, which ${model} doesn't register on main`);
+    if (replacedBy !== undefined && !registered.has(replacedBy))
+      throw new Error(`${replacedBy} replaces ${configuration} but ${model} does not register it`);
+    const replayed = (registration: ModelRegistration | undefined, name: string | undefined) =>
+      registration?.replays.some((replay) => replay.configuration === name) === true;
+    const losesReplay = replayed(before, configuration) && !replayed(landing, replacedBy);
+    return [{ model, ...entry, losesReplay }];
+  });
+}
+
 export function requireProtectedModels(
   protectedModels: readonly ModelRegistration[],
   landingModels: readonly ModelRegistration[],
 ): readonly NewRetirement[] {
   const owners = new Map(
-    protectedModels.flatMap(({ model, configurations }) =>
-      configurations.map((name) => [name, model] as const),
+    protectedModels.flatMap((entry) =>
+      settingNames(entry).map((name) => [name, entry.model] as const),
     ),
   );
-  for (const { model, configurations } of landingModels)
-    for (const name of configurations)
-      if ((owners.get(name) ?? model) !== model)
+  for (const entry of landingModels)
+    for (const name of settingNames(entry))
+      if ((owners.get(name) ?? entry.model) !== entry.model)
         throw new Error(`Conflicting specification for model configuration ${name}`);
-  return protectedModels.flatMap((before) => {
+  for (const before of protectedModels) {
     const { model } = before;
     const landing = landingModels.find((candidate) => candidate.model === model);
     if (landing === undefined) throw new Error('Removed the registered model ' + model);
@@ -197,15 +121,11 @@ export function requireProtectedModels(
     }
     for (const replay of before.replays)
       if (!retired.has(replay.configuration)) requireKeptReplay(replay, landing);
-    const known = new Set(before.retired.map(({ configuration }) => configuration));
-    return landing.retired
-      .filter(({ configuration }) => !known.has(configuration))
-      .map((entry) => ({
-        model,
-        ...entry,
-        losesReplay:
-          before.replays.some(({ configuration }) => configuration === entry.configuration) &&
-          !landing.replays.some(({ configuration }) => configuration === entry.replacedBy),
-      }));
-  });
+  }
+  return landingModels.flatMap((landing) =>
+    newRetirements(
+      protectedModels.find(({ model }) => model === landing.model),
+      landing,
+    ),
+  );
 }

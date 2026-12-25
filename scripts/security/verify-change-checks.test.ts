@@ -5,12 +5,12 @@ import {
   mkdirSync,
   readFileSync,
   readdirSync,
+  realpathSync,
   statSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { stripVTControlCharacters } from 'node:util';
 import { Schema } from 'effect';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -23,6 +23,7 @@ import {
   runTypecheck,
   selectIntegrationFiles,
   verifyChange,
+  type VerifyChangeOptions,
 } from '../ci/verify-change.ts';
 import { matching } from '../../tests/matchers.js';
 import { isolatedChildEnvironment } from '../../tests/isolated-home.js';
@@ -505,6 +506,7 @@ describe('change verification replays the cases of a touched model against its c
         const lines = readFileSync(new URL('../../formal/conformance/crossing.jsonl', import.meta.url), 'utf8').trim().split('\\n');
         it.each(lines)('replays %s', (line) => {
           expect(process.env.SETUP).toBe('the setup of lib');
+          expect(process.env.ONLY_FOR_THE_CALLER).toBeUndefined();
           const { given, expect: { says: answer } } = JSON.parse(line);
           expect(says(given.train)).toBe(answer);
         });
@@ -523,17 +525,23 @@ describe('change verification replays the cases of a touched model against its c
       runner: passingRunner(repo),
     });
 
-  const replayLog = ({ evidence }: ReturnType<typeof change>) =>
-    stripVTControlCharacters(readFileSync(evidencePath(evidence.modelReplays), 'utf8'));
+  const crossingTest = 'lib/tests/crossing.test.ts';
 
-  it('runs the replay of a made-up model with the setup of the package it lives in, and names the case that differs', () => {
+  it('runs the replay of a made-up model with the setup of its package and nothing else from its caller, and names the case that differs', () => {
+    vi.stubEnv('ONLY_FOR_THE_CALLER', 'set');
     const repo = crossingRepository();
     repo.write('lib/src/crossing.ts', "export const says = () => 'go' as const;\n");
     const broken = change(repo);
     expect(broken).toMatchObject({ status: 'failed', reason: 'model-replays-failed' });
-    const log = replayLog(broken);
-    expect(log).toContain('replays {"given":{"train":"near"},"expect":{"says":"stop"}}');
-    expect(log).toMatch(/1 failed \| 1 passed/u);
+    expect(broken.evidence.modelReplays).toEqual([
+      {
+        test: crossingTest,
+        passed: 1,
+        problem:
+          'replays {"given":{"train":"near"},"expect":{"says":"stop"}}: AssertionError: expected \'go\' to be \'stop\' // Object.is equality',
+        report: matching.stringMatching(/model-replay-0\.0\.json$/u),
+      },
+    ]);
 
     repo.write(
       'lib/src/crossing.ts',
@@ -541,42 +549,111 @@ describe('change verification replays the cases of a touched model against its c
     );
     const fixed = change(repo);
     expect(fixed).toMatchObject({ status: 'passed', reason: 'full-verifier-passed' });
-    expect(replayLog(fixed)).toMatch(/2 passed/u);
+    expect(fixed.evidence.modelReplays).toMatchObject([
+      { test: crossingTest, passed: 2, problem: null },
+    ]);
   });
 
+  it.each([
+    [
+      'skips one of its tests',
+      crossingTest,
+      "import { it } from 'vitest';\nit('replays one', () => {});\nit.skip('replays the other', () => {});\n",
+      'replays the other: skipped',
+    ],
+    [
+      'is not collected by its package',
+      'lib/vitest.config.ts',
+      "export default { test: { include: ['src/**/*.test.ts'] } };\n",
+      'the file: Vitest did not collect this file',
+    ],
+  ])('fails when a replay %s', (_name, path, text, problem) => {
+    const repo = crossingRepository();
+    repo.write('lib/src/crossing.ts', "export const says = () => 'stop' as const;\n");
+    repo.write(path, text);
+    const result = change(repo);
+    expect(result).toMatchObject({ status: 'failed', reason: 'model-replays-failed' });
+    expect(result.evidence.modelReplays).toMatchObject([{ test: crossingTest, problem }]);
+  });
+
+  const registry = JSON.stringify([
+    model('Crossing', 'lib/crossing.ts', 'lib/crossing.test.ts'),
+    model('Signal', 'scripts/signal.ts', 'scripts/signal.test.ts'),
+  ]);
+  const replayed = (
+    path: string,
+    scriptTests: VerifyChangeOptions['scriptTestsRunner'] = scriptTestsRunner(),
+  ) => {
+    const repo = repository();
+    repo.write('formal/models.json', registry);
+    const base = repo.commit();
+    repo.write(path, 'changed\n');
+    const replays = modelReplaysRunner();
+    const result = verifyChange({
+      ...repo,
+      base,
+      head: repo.commit(),
+      scriptTestsRunner: scriptTests,
+      modelReplaysRunner: replays,
+      authoredFilesRunner: authoredFilesRunner(passingScan),
+      runner: passingRunner(repo),
+    });
+    expect(result, path).toMatchObject({ status: 'passed' });
+    return { alone: replays.calls, evidence: result.evidence.modelReplays };
+  };
+
   it('runs every replay for a change under formal/, one for a change to its code, and none otherwise', () => {
-    const registry = JSON.stringify([
-      model('Crossing', 'lib/crossing.ts', 'lib/crossing.test.ts'),
-      model('Signal', 'scripts/signal.ts', 'scripts/signal.test.ts'),
-    ]);
-    const replayed = (path: string) => {
-      const repo = repository();
-      repo.write('formal/models.json', registry);
-      const base = repo.commit();
-      repo.write(path, 'changed\n');
-      const replays = modelReplaysRunner();
-      const result = verifyChange({
-        ...repo,
-        base,
-        head: repo.commit(),
-        modelReplaysRunner: replays,
-        authoredFilesRunner: authoredFilesRunner(passingScan),
-        runner: passingRunner(repo),
-      });
-      expect(result, path).toMatchObject({ status: 'passed' });
-      return replays.calls.map(({ tests }) => tests);
-    };
     expect([
-      replayed('formal/Signal.tla'),
-      replayed('lib/crossing.ts'),
-      replayed('scripts/signal.ts'),
-      replayed('lib/other.ts'),
+      replayed('formal/Signal.tla').alone,
+      replayed('lib/crossing.ts').alone,
+      replayed('scripts/signal.ts').alone,
+      replayed('lib/other.ts').alone,
     ]).toEqual([
-      [['lib/crossing.test.ts', 'scripts/signal.test.ts']],
-      [['lib/crossing.test.ts']],
-      [],
+      ['lib/crossing.test.ts', 'scripts/signal.test.ts'],
+      ['lib/crossing.test.ts'],
+      ['scripts/signal.test.ts'],
       [],
     ]);
+    expect(replayed('lib/other.ts').evidence).toBe(null);
+  });
+
+  it('takes a replay from the script tests only when their report shows that all of it passed', () => {
+    const reported =
+      (...files: readonly (readonly [name: string, ...statuses: string[]])[]) =>
+      ({ cwd, evidenceDirectory }: { cwd: string; evidenceDirectory: string }) => {
+        const report = join(evidenceDirectory, 'script-tests.json');
+        const testResults = files.map(([name, ...statuses]) => ({
+          name: join(realpathSync(cwd), name),
+          message: '',
+          assertionResults: statuses.map((status, index) => ({
+            fullName: `case ${index}`,
+            status,
+            failureMessages: [],
+          })),
+        }));
+        writeFileSync(report, JSON.stringify({ testResults }));
+        return { status: 0, report };
+      };
+    const replay = 'scripts/signal.test.ts';
+    const shown = replayed('scripts/signal.ts', reported([replay, 'passed', 'passed']));
+    expect(shown.alone).toEqual([]);
+    expect(shown.evidence).toEqual([
+      {
+        test: replay,
+        passed: 2,
+        problem: null,
+        report: matching.stringMatching(/script-tests\.json$/u),
+      },
+    ]);
+    expect(
+      [
+        reported(['scripts/other.test.ts', 'passed']),
+        reported([replay]),
+        reported([replay, 'passed', 'skipped']),
+        reported([replay, 'passed', 'todo']),
+        reported([replay, 'skipped'], [replay, 'passed']),
+      ].map((scriptTests) => replayed('scripts/signal.ts', scriptTests).alone),
+    ).toEqual([[replay], [replay], [replay], [replay], [replay]]);
   });
 }, 60_000);
 
