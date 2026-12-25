@@ -3041,6 +3041,9 @@ const storeSettingsAndReservations = async (harness: Harness): Promise<void> => 
   const recordedAt = iso(financialStart);
   const used = await propose('used');
   const reserved = await propose('reserved');
+  const principalId = String(
+    (await financial.query('SELECT id FROM stendar_identity_non_human_principals'))[0]?.['id'],
+  );
   await financial.write((context) => {
     setApprovalSetting(context, {
       access,
@@ -3051,16 +3054,17 @@ const storeSettingsAndReservations = async (harness: Harness): Promise<void> => 
       recordedAt,
       appendAudit: () => undefined,
     });
-    configureSelfStop(context, {
+    const selfStop = configureSelfStop(context, {
       access,
       humanId: enrolledHuman,
       principalKind: 'agent',
-      principalId: 'agent-1',
+      principalId,
       enabled: true,
       expectedVersion: 0,
       recordedAt,
       appendAudit: () => undefined,
     });
+    if (selfStop.kind !== 'set') throw new Error(`expected a setting ${selfStop.kind}`);
     for (const { record } of [used, reserved]) {
       const held = reserveCapacity(context, {
         access,
@@ -3099,6 +3103,16 @@ describe('one damaged stored value', () => {
     'stendar_authority_messaging_channels',
     'stendar_authority_messaging_poll_positions',
     'stendar_lifecycle_trusted_time_checkpoints',
+  ];
+  const neededToApprove = [
+    'stendar_authority_approval_settings',
+    'stendar_authority_emergency_standings',
+    'stendar_authority_messaging_poll_positions',
+    'stendar_authority_policy_revisions',
+    'stendar_authority_reservations',
+    'stendar_authority_usage',
+    'stendar_identity_credentials',
+    'stendar_identity_humans',
   ];
   const sharedByEveryChange = [
     'stendar_audit_chain_state',
@@ -3139,7 +3153,10 @@ describe('one damaged stored value', () => {
       tables.map(async ({ name }) => {
         const table = String(name);
         const columns = (
-          await financial.query('SELECT name FROM pragma_table_info(?)', [table])
+          await financial.query(
+            "SELECT name FROM pragma_table_info(?) WHERE pk = 0 OR type <> 'INTEGER' OR (SELECT SUM(pk > 0) FROM pragma_table_info(?)) > 1",
+            [table, table],
+          )
         ).map((column) => String(column['name']));
         const key = columns.includes('action_id') ? 'action_id' : 'id';
         const ofAction = columns.includes(key)
@@ -3162,29 +3179,29 @@ describe('one damaged stored value', () => {
       placesIn(harness, (await prepared(harness)).damaged),
     );
     const failed = { taps: new Set<string>(), limit: new Set<string>(), stop: new Set<string>() };
+    const refused = new Set<string>();
+    const undecided = new Set<string>();
     const wrong: string[] = [];
 
     for (const { table, column, key, ofAction } of places) {
       await withHarness(async (harness) => {
         const { damaged, healthy, waiting, tapOn } = await prepared(harness);
         const { financial } = harness;
-        await financial.execute('PRAGMA ignore_check_constraints = ON');
-        await financial.execute('PRAGMA foreign_keys = OFF');
-        for (const { name } of await financial.query(
+        const triggers = await financial.query(
           "SELECT name FROM sqlite_schema WHERE type = 'trigger'",
-        )) {
-          await financial.execute(`DROP TRIGGER ${String(name)}`);
-        }
-        const isStored = await financial
-          .execute(
-            `UPDATE ${table} SET ${column} = 'gar\u0001bage' WHERE ${ofAction ? `${key} IN (?, ?)` : '1'}`,
-            ofAction ? [damaged.record.id, damaged.record.planId] : [],
-          )
-          .then(
-            () => true,
-            () => false,
+        );
+        financial.resource.alter((database) => {
+          database.pragma('ignore_check_constraints = ON');
+          database.pragma('foreign_keys = OFF');
+          for (const { name } of triggers) database.exec(`DROP TRIGGER ${String(name)}`);
+          const damage = database.prepare(
+            `UPDATE OR IGNORE ${table} SET ${column} = 'gar\u0001bage' WHERE ${ofAction ? `${key} IN (?, ?)` : '1'}`,
           );
-        if (!isStored) return;
+          const { changes } = damage.run(
+            ...(ofAction ? [damaged.record.id, damaged.record.planId] : []),
+          );
+          if (changes === 0) wrong.push(`${table}.${column}: nothing was damaged`);
+        });
         const attempt = async <A>(what: keyof typeof failed, step: () => Promise<A>) =>
           step().catch(() => {
             failed[what].add(table);
@@ -3195,6 +3212,7 @@ describe('one damaged stored value', () => {
         if (ofAction && taps !== null && taps[1]?.kind !== 'decided') {
           wrong.push(`${table}.${column}: the tap beside it was not decided`);
         }
+        if (!ofAction && taps !== null && taps[1]?.kind !== 'decided') undecided.add(table);
         const changed = await attempt('limit', () =>
           changeSettings(harness, approveUpTo('500'), {
             operation: MESSAGING_DECISION_SETTINGS_REDUCE_OPERATION,
@@ -3204,6 +3222,7 @@ describe('one damaged stored value', () => {
         const stopped = await attempt('stop', () =>
           stop(financial, stopInput(human, globalScope, 'next-stop')),
         );
+        if (stopped !== null && stopped.kind !== 'stopped') refused.add(table);
         if (stopped?.kind !== 'stopped') return;
         const [after] = await tapsOf(harness, [tapOn(waiting)]).catch(() => []);
         if (after?.kind === 'decided')
@@ -3213,8 +3232,10 @@ describe('one damaged stored value', () => {
 
     expect(places.length).toBeGreaterThan(250);
     expect(wrong).toEqual([]);
+    expect([...undecided].toSorted()).toEqual(neededToApprove);
     expect([...failed.taps].toSorted()).toEqual(sharedByEveryTap);
     expect([...failed.limit].toSorted()).toEqual(sharedByEveryChange);
     expect([...failed.stop]).toEqual(['stendar_audit_chain_state']);
+    expect([...refused]).toEqual(['stendar_authority_emergency_grants']);
   }, 300_000);
 });
