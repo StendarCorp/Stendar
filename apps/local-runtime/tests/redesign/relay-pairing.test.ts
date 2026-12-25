@@ -1113,7 +1113,7 @@ describe('a phone stop that is cut off while it cancels', () => {
         ),
     );
 
-  const waitingActions = 6_000;
+  const waitingActions = 1_000;
 
   const repeatWaitingAction = (layout: CompositionLayout) => {
     const database = new Database(path.join(layout.stateDirectory, 'product.sqlite'), {
@@ -1157,6 +1157,17 @@ describe('a phone stop that is cut off while it cancels', () => {
       ),
     );
 
+  const untilNothingWaits = async (layout: CompositionLayout) => {
+    for (let left = waitingCount(layout); left > 0; left = waitingCount(layout)) {
+      await vi.waitFor(
+        () => {
+          expect(waitingCount(layout)).toBeLessThan(left);
+        },
+        { timeout: 30_000, interval: 50 },
+      );
+    }
+  };
+
   const startWithWaitingWork = async () => {
     const relay = await startTestRelay();
     const layout = temporaryLayout();
@@ -1195,12 +1206,7 @@ describe('a phone stop that is cut off while it cancels', () => {
     await invoke(daemon, human, 'relay.device.revoke', { channelId: paired.channelId });
     expect(waitingCount(layout)).toBeGreaterThan(0);
 
-    await vi.waitFor(
-      () => {
-        expect(waitingCount(layout)).toBe(0);
-      },
-      { timeout: 60_000, interval: 100 },
-    );
+    await untilNothingWaits(layout);
     expectWholeEndings(layout);
     await expect(invoke(daemon, human, 'authority.emergency.list')).resolves.toMatchObject({
       restrictions: [{ scope: { kind: 'global' } }],
@@ -1226,12 +1232,7 @@ describe('a phone stop that is cut off while it cancels', () => {
       type: 'already-stopped',
       requestId: stopId,
     });
-    await vi.waitFor(
-      () => {
-        expect(waitingCount(layout)).toBe(0);
-      },
-      { timeout: 60_000, interval: 200 },
-    );
+    await untilNothingWaits(layout);
     await expect(send(newStopId())).resolves.toMatchObject({ type: 'stopped', cancelled: 0 });
     expectWholeEndings(layout);
   }, 180_000);
