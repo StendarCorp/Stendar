@@ -109,6 +109,7 @@ import {
   notSetUpMessage,
   startLockReleaseFailedCode,
   startLockUnavailableCode,
+  startLockUnavailableMessage,
   historyWarning,
   startRecordedDaemon,
   stopRecordedDaemon,
@@ -999,8 +1000,13 @@ const startLockFailureCodes = {
 const reportStartLockFailure = (
   runtime: IntegrationRuntime,
   result: StartLockUnavailable | StartLockReleaseFailed,
+  again: string,
 ): void => {
-  reportCommandFailure(runtime, integrationExitCodes.protocolError, result.detail, {
+  const message =
+    result.kind === 'start-lock-unavailable'
+      ? startLockUnavailableMessage(result, again)
+      : result.detail;
+  reportCommandFailure(runtime, integrationExitCodes.protocolError, message, {
     failureCode: startLockFailureCodes[result.kind],
   });
 };
@@ -1862,7 +1868,11 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
         return;
       }
       if (result.kind === 'start-lock-unavailable' || result.kind === 'start-lock-release-failed') {
-        reportStartLockFailure(runtime, result);
+        reportStartLockFailure(
+          runtime,
+          result,
+          locked ? 'stendar daemon start --locked' : 'stendar daemon start',
+        );
         return;
       }
       if (result.kind === 'refused') {
@@ -1970,7 +1980,7 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
         }
         case 'start-lock-unavailable':
         case 'start-lock-release-failed':
-          reportStartLockFailure(runtime, result);
+          reportStartLockFailure(runtime, result, 'stendar daemon unlock');
           return;
         case 'unavailable':
           reportResult(runtime, integrationExitCodes.protocolError, result);
@@ -1995,7 +2005,7 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
       stopRecordedDaemon({ installation, host: hostFactsOf(runtime) }),
     );
     if (result.kind === 'start-lock-unavailable' || result.kind === 'start-lock-release-failed') {
-      reportStartLockFailure(runtime, result);
+      reportStartLockFailure(runtime, result, 'stendar daemon stop');
       return;
     }
     if (result.kind === 'occupied') {

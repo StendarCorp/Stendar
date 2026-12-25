@@ -8,6 +8,7 @@ import {
   type TakeAgain,
 } from '@stendar/client-protocol/no-daemon';
 import {
+  closedDirectoryOver,
   foundIn,
   installationHoldsState,
   lookAt,
@@ -18,6 +19,7 @@ import {
   requireFound,
   resolveRunningInstallationLayout,
   systemInstallationPresent,
+  type ClosedDirectory,
   type PathFacts,
 } from '@stendar/client-protocol/installation';
 import { posixWord } from '@stendar/control/contracts/shell-words';
@@ -38,6 +40,7 @@ import {
 } from './child-env.js';
 import { reportResult } from './curated-support.js';
 import {
+  closedDirectoryStep,
   dataSetAside,
   filesMade,
   occupiedFilesMessage,
@@ -56,7 +59,7 @@ import {
   replaceWithLink,
 } from './installation-changes.js';
 import { integrationExitCodes, type IntegrationRuntime } from './execute.js';
-import { errnoCodeOf } from './errno.js';
+import { errnoCodeOf, errnoPathOf } from './errno.js';
 import { hostFactsOf, isMissingFile, resolvedLocation } from './host-platform.js';
 import {
   damagedLockRepair,
@@ -226,6 +229,7 @@ export type DaemonOccupant =
   | (Omit<UnavailableStartLock, 'reason'> & {
       readonly kind: 'start-lock-unavailable';
       readonly entry: LockEntryPresence;
+      readonly closed: ClosedDirectory | undefined;
     });
 
 export const reportedOccupant = (occupant: DaemonOccupant): ReportedOccupant => {
@@ -291,6 +295,7 @@ const untakenStartLock = (
         path: startLockPath,
         detail: attempt.detail,
         entry: attempt.entry,
+        closed: attempt.closed,
       };
 
 export class ReleaseChange {
@@ -556,6 +561,28 @@ const secretFileOf = (installation: LocatedInstallation, env: NodeJS.ProcessEnv)
     realStateDirectory: walkOf(installation.stateDirectory).realLocation,
   });
 
+const namingClosedDirectory = async (
+  installation: LocatedInstallation,
+  again: string,
+  work: () => Promise<void>,
+): Promise<void> => {
+  try {
+    await work();
+  } catch (cause) {
+    const refused = errnoPathOf(cause);
+    const closed =
+      refused !== undefined &&
+      retainedDirectoriesOf(installation).some((directory) => isWithin(refused, directory))
+        ? closedDirectoryOver(refused, cause)
+        : undefined;
+    if (closed === undefined) throw cause;
+    throw new Error(
+      `${cause instanceof Error ? cause.message : String(cause)}. ${closedDirectoryStep(closed)}, then run ${again} again.`,
+      { cause },
+    );
+  }
+};
+
 const retainedDataRefusal = (
   layout: ReleaseLayout,
   installation: LocatedInstallation,
@@ -759,15 +786,20 @@ const install = async (
     return;
   }
   await underInstallLock(runtime, 'install', layout, (lock) =>
-    installUnderLock(runtime, lock, {
-      daemon,
-      releaseRoot,
-      version,
-      beta,
-      layout,
+    namingClosedDirectory(
       installation,
-      setAsideOldData: options.setAsideOldData,
-    }),
+      options.setAsideOldData ? 'stendar install --set-aside-old-data' : 'stendar install',
+      () =>
+        installUnderLock(runtime, lock, {
+          daemon,
+          releaseRoot,
+          version,
+          beta,
+          layout,
+          installation,
+          setAsideOldData: options.setAsideOldData,
+        }),
+    ),
   );
 };
 
@@ -1058,6 +1090,18 @@ export interface OccupantAdvice {
   readonly startLockRefuses: string;
 }
 
+const startLockRepair = (
+  {
+    path: lock,
+    entry,
+    closed,
+  }: Extract<DaemonOccupant, { readonly kind: 'start-lock-unavailable' }>,
+  advice: OccupantAdvice,
+): string =>
+  closed === undefined
+    ? `${advice.stopAny}, ${damagedLockRepair({ lock, entry, holder: daemonStartLockHolder })}`
+    : closedDirectoryStep(closed);
+
 export const occupiedMessage = (
   { occupant, made }: OccupiedRelease,
   input: {
@@ -1087,9 +1131,7 @@ export const occupiedMessage = (
     case 'service-socket':
       return occupiedFilesMessage({ occupied: occupant, made, command, state, again, platform });
     case 'start-lock-unavailable':
-      return `Stendar could not take the daemon start lock ${occupant.path} (${occupant.detail}), so it cannot tell whether a daemon starts on the state in ${state}, and it ${changed}. ${advice.stopAny}, ${damagedLockRepair(
-        { lock: occupant.path, entry: occupant.entry, holder: daemonStartLockHolder },
-      )}, then ${again}.`;
+      return `Stendar could not take the daemon start lock ${occupant.path} (${occupant.detail}), so it cannot tell whether a daemon starts on the state in ${state}, and it ${changed}. ${startLockRepair(occupant, advice)}, then ${again}.`;
   }
 };
 
@@ -1338,7 +1380,9 @@ const uninstall = async (runtime: IntegrationRuntime): Promise<void> => {
     return;
   }
   await underInstallLock(runtime, 'uninstall', layout, (lock) =>
-    uninstallUnderLock(runtime, lock, { layout, installation, daemon, besideSystem }),
+    namingClosedDirectory(installation, 'stendar uninstall', () =>
+      uninstallUnderLock(runtime, lock, { layout, installation, daemon, besideSystem }),
+    ),
   );
 };
 

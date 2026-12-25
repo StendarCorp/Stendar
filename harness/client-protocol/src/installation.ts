@@ -94,6 +94,8 @@ export {
 } from './daemon-answers.js';
 export { daemonLockPath, type LockInTheWay, type LostLock } from './daemon-lock.js';
 export {
+  closedDirectoryOver,
+  type ClosedDirectory,
   foundIn,
   lookAt,
   lookAtLink,

@@ -13,6 +13,7 @@ import {
   type BigIntStats,
 } from 'node:fs';
 import { readFile } from 'node:fs/promises';
+import { isAbsolute, join, sep } from 'node:path';
 import { ForeignStateFile, ownStateFileAt } from '@stendar/control/resources/state-file';
 
 const absentCodes: ReadonlySet<unknown> = new Set(['ENOENT', 'ENOTDIR']);
@@ -78,6 +79,69 @@ export const lookAtOwnFile = (path: string): Looked<BigIntStats> =>
   lookFor(() => ownStateFileAt(path));
 
 export const lookAtLink = (path: string): Looked<string> => lookFor(() => readlinkSync(path));
+
+export interface ClosedDirectory {
+  readonly directory: string;
+  readonly owner: 'this-account' | 'another-account';
+}
+
+interface LastLook {
+  readonly directory: string;
+  readonly closed: boolean;
+  readonly entry?: Looked<PathFacts>;
+}
+
+const isPermissionRefusal = (cause: unknown): boolean =>
+  isSystemError(cause) && cause.code === 'EACCES';
+
+const linksToFollow = 40;
+
+const namesIn = (path: string): readonly string[] => path.split(sep).filter((name) => name !== '');
+
+const lastLookOnTheWayTo = (path: string): LastLook | undefined => {
+  if (!isAbsolute(path)) return undefined;
+  let directory: string = sep;
+  let links = 0;
+  const names = [...namesIn(path)];
+  for (let name = names.shift(); name !== undefined; name = names.shift()) {
+    const inside = lookAt(`${directory}${sep}.`);
+    if (inside.kind !== 'present') {
+      return inside.kind === 'unreadable' && isPermissionRefusal(inside.cause)
+        ? { directory, closed: true }
+        : undefined;
+    }
+    const next = join(directory, name);
+    const entry = lookAt(next);
+    if (entry.kind === 'present' && entry.found.entry === 'link') {
+      const target = lookAtLink(next);
+      links += 1;
+      if (target.kind !== 'present' || links > linksToFollow) return undefined;
+      if (isAbsolute(target.found)) directory = sep;
+      names.unshift(...namesIn(target.found));
+    } else if (names.length === 0) {
+      return { directory, closed: false, entry };
+    } else {
+      directory = next;
+    }
+  }
+  return undefined;
+};
+
+export const closedDirectoryOver = (path: string, cause: unknown): ClosedDirectory | undefined => {
+  if (!isPermissionRefusal(cause)) return undefined;
+  const last = lastLookOnTheWayTo(path);
+  if (last === undefined) return undefined;
+  const { directory, closed, entry } = last;
+  const looked = lookAt(directory);
+  if (looked.kind !== 'present') return undefined;
+  const account = process.geteuid?.();
+  if (looked.found.uid === account) {
+    return closed ? { directory, owner: 'this-account' } : undefined;
+  }
+  return entry?.kind === 'unreadable' || (entry?.kind === 'present' && entry.found.uid === account)
+    ? undefined
+    : { directory, owner: 'another-account' };
+};
 
 export const lookForRealPath = (path: string): Looked<string> =>
   lookFor(() => realpathSync.native(path));

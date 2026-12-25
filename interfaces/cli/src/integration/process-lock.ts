@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { constants, type Stats } from 'node:fs';
 import { lstat, mkdir, open, rename, rm, rmdir, type FileHandle } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
+import { closedDirectoryOver, type ClosedDirectory } from '@stendar/client-protocol/installation';
 import { processRunning, recordProcess } from '@stendar/control/resources/process-signal';
 import { createStateFile } from '@stendar/control/resources/state-file';
 import { errnoCodeOf, errnoDestinationOf, errnoPathOf } from './errno.js';
@@ -301,6 +302,7 @@ export type LockRelease =
 interface UntakenProcessLock {
   readonly detail: string;
   readonly entry: LockEntryPresence;
+  readonly closed: ClosedDirectory | undefined;
 }
 
 export type ProcessLockAttempt =
@@ -334,10 +336,11 @@ export class HeldProcessLock {
     } catch (cause) {
       if (cause instanceof LockHeldByAnother) return { kind: 'busy' };
       const entry = await lockEntryPresence(path);
+      const closed = closedDirectoryOver(path, cause);
       const detail = attemptDetail(path, cause);
       return cause instanceof ProcessLockUnreadable
-        ? { kind: 'unreadable', detail, entry }
-        : { kind: 'unavailable', detail, entry };
+        ? { kind: 'unreadable', detail, entry, closed }
+        : { kind: 'unavailable', detail, entry, closed };
     }
   }
 

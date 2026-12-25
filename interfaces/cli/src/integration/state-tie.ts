@@ -1,6 +1,7 @@
 import path from 'node:path';
 import type { NoDaemon } from '@stendar/client-protocol/no-daemon';
 import {
+  closedDirectoryOver,
   enrollmentClientPath,
   installationHoldsState,
   readEnrollmentClient,
@@ -15,6 +16,8 @@ import {
   type RecordedInstallationProfile,
 } from '@stendar/control/lifecycle';
 import { errnoSuffix } from './daemon-launch.js';
+import { closedDirectoryStep } from './daemon-occupied.js';
+import { errnoPathOf } from './errno.js';
 import { integrationExitCodes } from './execute.js';
 import type { ReleaseSource } from './release-stamp.js';
 
@@ -124,9 +127,14 @@ export const probeState = (input: StateDirectories): StateProbe => {
   try {
     holds = installationHoldsState(input.stateDirectory);
   } catch (cause) {
+    const closed = closedDirectoryOver(errnoPathOf(cause) ?? input.stateDirectory, cause);
     return {
       kind: 'unreadable',
-      message: `Setup could not check whether ${input.stateDirectory} holds Stendar's database${errnoSuffix(cause)}. Make that directory readable, or move it away.`,
+      message: `Setup could not check whether ${input.stateDirectory} holds Stendar's database${errnoSuffix(cause)}. ${
+        closed === undefined
+          ? 'Make that directory readable, or move it away'
+          : closedDirectoryStep(closed)
+      }.`,
     };
   }
   return holds

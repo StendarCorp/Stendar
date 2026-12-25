@@ -10,6 +10,8 @@ import {
   type StateFileFault,
 } from '@stendar/control/resources/state-file';
 import {
+  closedDirectoryOver,
+  type ClosedDirectory,
   foundIn,
   isAbsence,
   isSystemError,
@@ -46,6 +48,7 @@ interface UnreadableLock {
   readonly path: string;
   readonly detail: string;
   readonly fault: LockFault;
+  readonly closed?: ClosedDirectory;
 }
 
 export interface LostLock {
@@ -102,19 +105,22 @@ const faultOf = (path: string, cause: unknown): LockFault => {
     : 'unusable';
 };
 
-const unreadableBy = (path: string, cause: unknown): UnreadableLock => ({
-  kind: 'lock-unreadable',
-  path,
-  detail: detailOf(cause),
-  fault: faultOf(path, cause),
-});
+const unreadable = (path: string, cause: unknown, fault: LockFault): UnreadableLock => {
+  const closed = fault === 'unreachable' ? closedDirectoryOver(path, cause) : undefined;
+  return {
+    kind: 'lock-unreadable',
+    path,
+    detail: detailOf(cause),
+    fault,
+    ...(closed === undefined ? {} : { closed }),
+  };
+};
 
-export const unreachableLock = (path: string, cause: Error): UnreadableLock => ({
-  kind: 'lock-unreadable',
-  path,
-  detail: cause.message,
-  fault: 'unreachable',
-});
+const unreadableBy = (path: string, cause: unknown): UnreadableLock =>
+  unreadable(path, cause, faultOf(path, cause));
+
+export const unreachableLock = (path: string, cause: Error): UnreadableLock =>
+  unreadable(path, cause, 'unreachable');
 
 export const lostLock = (path: string, detail: string): LostLock => ({
   kind: 'lock-lost',

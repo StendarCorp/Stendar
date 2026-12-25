@@ -68,7 +68,34 @@ export const elevation = elevationInThisLane();
 
 const anotherAccount = 65_534;
 
-export const giveToAnotherAccount = (file: string): void => {
-  const [command, ...args] = [...(elevation ?? []), 'chown', String(anotherAccount), file];
+const elevated = (...words: readonly string[]): void => {
+  const [command = '', ...args] = [...(elevation ?? []), ...words];
   execFileSync(command, args);
+};
+
+const givenAway: string[] = [];
+
+export const giveToAnotherAccount = (file: string): void => {
+  elevated('chown', String(anotherAccount), file);
+  givenAway.push(file);
+};
+
+export const takeBackFromOtherAccounts = (): void => {
+  for (const file of givenAway.splice(0)) elevated('chown', String(process.getuid?.()), file);
+};
+
+const ordinaryAccount = 65_533;
+
+export const giveToOrdinaryAccount = (tree: string): void => {
+  if (process.getuid?.() === 0) elevated('chown', '-R', String(ordinaryAccount), tree);
+};
+
+export const asOrdinaryAccount = async <T>(work: () => Promise<T>): Promise<T> => {
+  if (process.getuid?.() !== 0 || process.seteuid === undefined) return work();
+  process.seteuid(ordinaryAccount);
+  try {
+    return await work();
+  } finally {
+    process.seteuid(0);
+  }
 };

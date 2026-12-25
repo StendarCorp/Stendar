@@ -1,10 +1,13 @@
 import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
   readlinkSync,
+  realpathSync,
+  renameSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -17,34 +20,46 @@ import { resolveRunningInstallationLayout } from '@stendar/client-protocol/insta
 import { recordProcess, signalProcess } from '@stendar/control/resources/process-signal';
 import { Effect } from 'effect';
 import { afterEach, describe, expect, it, onTestFinished } from 'vitest';
+import { requireLane } from '../../../tests/applicability.js';
 import cliPackage from '../package.json' with { type: 'json' };
 import { prepareDaemonAdmission } from '../src/integration/daemon-launch.js';
 import { defaultHostFacts } from '../src/integration/host-platform.js';
 import { runIntegrationArgv, type SecretInputStream } from '../src/integration/index.js';
-import { giveToAnotherAccount, requireFuser, writeRunRecord } from './daemon-fixtures.js';
+import {
+  asOrdinaryAccount,
+  elevation,
+  giveToAnotherAccount,
+  giveToOrdinaryAccount,
+  requireFuser,
+  takeBackFromOtherAccounts,
+  writeRunRecord,
+} from './daemon-fixtures.js';
 import { holdDaemonLock } from './daemon-lock-holder.js';
 import { refusedWithoutAPrompt } from './settled-refusals.js';
 import { releaseSourceAt, unpackedReleaseTree } from './unpacked-release.js';
 
 const roots: string[] = [];
 const servers: Server[] = [];
+const closedDirectories: string[] = [];
 
 afterEach(async () => {
   for (const server of servers.splice(0)) {
     server.close();
     await once(server, 'close');
   }
+  takeBackFromOtherAccounts();
+  for (const directory of closedDirectories.splice(0)) chmodSync(directory, 0o700);
   for (const root of roots.splice(0)) rmSync(root, { recursive: true });
 });
 
-const userInstallation = () => {
+const userInstallation = (state = 'state') => {
   const root = mkdtempSync(path.join(tmpdir(), 'stendar-answers-'));
   roots.push(root);
   const env = {
     HOME: path.join(root, 'home'),
     TMPDIR: path.join(root, 'tmp'),
     STENDAR_LOCAL_RUNTIME_CONFIG_DIR: path.join(root, 'config'),
-    STENDAR_LOCAL_RUNTIME_STATE_DIR: path.join(root, 'state'),
+    STENDAR_LOCAL_RUNTIME_STATE_DIR: path.join(root, state),
     PATH: process.env.PATH,
   };
   mkdirSync(env.HOME, { mode: 0o700 });
@@ -272,36 +287,25 @@ describe(
       expect((await run(['daemon', 'stop'], installed)).out).toContain('"not-running"');
     });
 
-    it.each([
-      {
-        given: 'the lock file and its directory',
-        directoryToo: true,
-        step: () => 'Run the command as the account that owns that file',
-      },
-      {
-        given: 'the lock file alone',
-        directoryToo: false,
-        step: (lock: string) =>
-          `Check with \`sudo fuser ${lock}\`. If it shows a stendar daemon, end it. If it shows no process, remove that file`,
-      },
-    ])(
-      'gives the step that fits when $given belong to another account',
-      async ({ directoryToo, step }) => {
-        const installed = userInstallation();
-        await holdDaemonLock(installed.state);
-        giveToAnotherAccount(installed.lock);
-        if (directoryToo) giveToAnotherAccount(installed.state);
+    it('gives the step that fits when the lock file alone belongs to another account', async (context) => {
+      requireLane(context, {
+        lane: 'ubuntu-latest',
+        condition: elevation !== undefined,
+        reason: 'only root can give a file to another account',
+      });
+      const installed = userInstallation();
+      await holdDaemonLock(installed.state);
+      giveToAnotherAccount(installed.lock);
+      const step = `Check with \`sudo fuser ${installed.lock}\`. If it shows a stendar daemon, end it. If it shows no process, remove that file`;
 
-        const status = await run(['daemon', 'status'], installed);
-        const stop = await run(['daemon', 'stop'], installed);
+      const status = await run(['daemon', 'status'], installed);
+      const stop = await run(['daemon', 'stop'], installed);
 
-        expect(status.code).toBe(3);
-        expect(status.err).toContain(`${step(installed.lock)}.`);
-        expect(stop.code).toBe(3);
-        expect(stop.err).toContain(`${step(installed.lock)}, then run`);
-        if (directoryToo) expect(status.err + stop.err).not.toContain('emove');
-      },
-    );
+      expect(status.code).toBe(3);
+      expect(status.err).toContain(`${step}.`);
+      expect(stop.code).toBe(3);
+      expect(stop.err).toContain(`${step}, then run`);
+    });
 
     it('goes on after the step it names for a socket that cannot be told', async () => {
       const installed = userInstallation();
@@ -316,3 +320,182 @@ describe(
     });
   },
 );
+
+describe('a state directory that this account may not look into', () => {
+  const setupWords = [
+    ...['setup', '--automation', '--route', 'global'],
+    ...['--recovery-codes', 'decline', '--unlock-secret-fd', '9'],
+  ];
+  const commands = [
+    { argv: ['daemon', 'status'], end: '.' },
+    { argv: ['daemon', 'start'], end: ', then run stendar daemon start again.' },
+    {
+      argv: ['daemon', 'start', '--locked'],
+      end: ', then run stendar daemon start --locked again.',
+    },
+    { argv: ['daemon', 'stop'], end: ', then run stendar daemon stop again.' },
+    { argv: ['daemon', 'unlock'], end: ', then run stendar daemon unlock again.' },
+    { argv: ['install'], end: ', then run stendar install again.' },
+    {
+      argv: ['install', '--set-aside-old-data'],
+      end: ', then run stendar install --set-aside-old-data again.',
+    },
+    { argv: ['uninstall'], end: ', then run stendar uninstall again.' },
+    { argv: setupWords, end: '. Setup stopped before it started the daemon.' },
+  ].map((row) => ({ ...row, command: row.argv.slice(0, 3).join(' ') }));
+  type Closing = (installed: UserInstallation) => string;
+
+  const answersTo = async (close: Closing, argv: readonly string[]) => {
+    const installed = userInstallation(path.join('above', 'state'));
+    unpackedReleaseTree({ root: path.join(installed.root, 'unpacked'), version });
+    giveToOrdinaryAccount(installed.root);
+    const directory = realpathSync(close(installed));
+    closedDirectories.push(directory);
+    const told = await asOrdinaryAccount(() => run([...argv], installed));
+    return { ...told, directory };
+  };
+
+  const closings: readonly (readonly [
+    string,
+    { readonly step: 'Switch to' | 'Repair'; readonly uninstalls: 'refuses' | 'fails' },
+    Closing,
+  ])[] = [
+    [
+      'belongs to another account',
+      { step: 'Switch to', uninstalls: 'refuses' },
+      ({ state }) => {
+        giveToAnotherAccount(state);
+        return state;
+      },
+    ],
+    [
+      'is closed though this account owns it',
+      { step: 'Repair', uninstalls: 'refuses' },
+      ({ state }) => {
+        chmodSync(state, 0o000);
+        return state;
+      },
+    ],
+    [
+      'lies in a directory of another account',
+      { step: 'Switch to', uninstalls: 'fails' },
+      ({ state }) => {
+        const above = path.dirname(state);
+        giveToAnotherAccount(above);
+        return above;
+      },
+    ],
+    [
+      'is a relative link, reached through a link, into a directory of another account',
+      { step: 'Switch to', uninstalls: 'fails' },
+      ({ root, state }) => {
+        const above = path.dirname(state);
+        const real = path.join(root, 'deep', 'real');
+        const closed = path.join(root, 'deep', 'closed');
+        mkdirSync(path.dirname(real));
+        renameSync(above, real);
+        symlinkSync(real, above);
+        mkdirSync(closed, { mode: 0o700 });
+        renameSync(path.join(real, 'state'), path.join(closed, 'state'));
+        symlinkSync(path.join('..', 'closed', 'state'), path.join(real, 'state'));
+        mkdirSync(path.join(root, 'closed', 'state'), { recursive: true });
+        giveToAnotherAccount(closed);
+        return closed;
+      },
+    ],
+    [
+      'is a link that only passes through a directory of another account',
+      { step: 'Switch to', uninstalls: 'refuses' },
+      ({ root, state }) => {
+        const closed = path.join(root, 'closed');
+        mkdirSync(closed, { mode: 0o700 });
+        renameSync(state, path.join(root, 'open'));
+        symlinkSync(`${closed}/../open`, state);
+        giveToAnotherAccount(closed);
+        return closed;
+      },
+    ],
+    [
+      'is a link into a directory of another account',
+      { step: 'Switch to', uninstalls: 'fails' },
+      ({ root, state }) => {
+        const closed = path.join(root, 'closed');
+        mkdirSync(closed, { mode: 0o700 });
+        renameSync(state, path.join(closed, 'state'));
+        symlinkSync(path.join(closed, 'state'), state);
+        giveToAnotherAccount(closed);
+        return closed;
+      },
+    ],
+  ];
+
+  describe.each(closings)('because it %s', (_, { step, uninstalls }, close) => {
+    it.for(commands)('makes stendar $command say so', async ({ argv, end }, context) => {
+      requireLane(context, {
+        lane: 'ubuntu-latest',
+        condition: step === 'Repair' || elevation !== undefined,
+        reason: 'only root can give a file to another account',
+      });
+      const told = await answersTo(close, argv);
+
+      const steps = {
+        'Switch to': `Switch to the account that owns ${told.directory}`,
+        Repair: `Repair ${told.directory}, so that Stendar can read what it holds`,
+      };
+      expect(told.err).toContain(`${steps[step]}${end}`);
+      expect(told.err).toContain('EACCES');
+      expect(told.err.match(/\b(?:switch to|repair|readable|writable|move)\b/giu)).toHaveLength(1);
+      expect(told.code).toBe(argv[0] === 'uninstall' && uninstalls === 'refuses' ? 2 : 3);
+    });
+  });
+
+  const answersInVisibleDirectory = (
+    argv: readonly string[],
+    mode: number,
+    fill: (installed: UserInstallation) => void = () => undefined,
+  ) =>
+    answersTo((installed) => {
+      fill(installed);
+      chmodSync(installed.state, mode);
+      giveToAnotherAccount(installed.state);
+      return installed.state;
+    }, argv);
+
+  it('is named by its owner also when this account may read but not write there', async (context) => {
+    requireLane(context, {
+      lane: 'ubuntu-latest',
+      condition: elevation !== undefined,
+      reason: 'only root can give a file to another account',
+    });
+    const start = await answersInVisibleDirectory(['daemon', 'start'], 0o755);
+    const setup = await answersInVisibleDirectory(setupWords, 0o755);
+    const status = await answersInVisibleDirectory(['daemon', 'status'], 0o755, ({ lock }) => {
+      writeFileSync(lock, '');
+      giveToAnotherAccount(lock);
+    });
+
+    expect(start.err).toContain(
+      `could not be taken (EACCES). Switch to the account that owns ${start.directory}, then run stendar daemon start again.`,
+    );
+    expect(setup.err).toContain(
+      `could not be taken (EACCES). Switch to the account that owns ${setup.directory}, then run setup again.`,
+    );
+    expect(status.err).toContain(`Switch to the account that owns ${status.directory}.`);
+  });
+
+  it('is not blamed for a start lock that this account closed itself', async (context) => {
+    requireLane(context, {
+      lane: 'ubuntu-latest',
+      condition: elevation !== undefined,
+      reason: 'only root can give a file to another account',
+    });
+    const told = await answersInVisibleDirectory(['daemon', 'start'], 0o777, ({ state }) => {
+      const lock = path.join(state, 'composed-daemon-start.lock');
+      writeFileSync(lock, '1\n', { mode: 0o000 });
+      giveToOrdinaryAccount(lock);
+    });
+
+    expect(told.err).toContain('could not be taken (EACCES)');
+    expect(told.err).not.toMatch(/switch to|repair/iu);
+  });
+});

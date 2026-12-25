@@ -3,6 +3,7 @@ import { posixWord } from '@stendar/control/contracts/shell-words';
 import { SYSTEM_INSTALLATION } from '@stendar/control/lifecycle';
 import {
   foundInTheWay,
+  type ClosedDirectory,
   type InstallationInTheWay,
   type SocketInTheWay,
   type LockInTheWay,
@@ -50,30 +51,35 @@ const completeProgramFiles =
 const holderOf = (path: string, platform: NodeJS.Platform, as: '' | 'sudo ' = ''): string =>
   `\`${as}${platform === 'darwin' ? 'lsof' : 'fuser'} ${posixWord(path)}\``;
 
-const readablePath = (path: string): string =>
-  `Repair ${posixWord(dirname(path))}, so that Stendar can read what it holds`;
+export const closedDirectoryStep = ({ directory, owner }: ClosedDirectory): string =>
+  owner === 'another-account'
+    ? `Switch to the account that owns ${posixWord(directory)}`
+    : `Repair ${posixWord(directory)}, so that Stendar can read what it holds`;
+
+const readablePath = ({ path, closed }: UnreadableLock): string =>
+  closedDirectoryStep(closed ?? { directory: dirname(path), owner: 'this-account' });
 
 const realDirectoryAt = (path: string): string =>
   `Put the real directory at ${posixWord(dirname(path))}, with no link in its place`;
 
+type UnreadableLock = Extract<LockInTheWay, { readonly kind: 'lock-unreadable' }>;
+
 const steadyLock =
   'Find the program that removes or replaces that file, or that ends stendar commands, and stop it';
 
-const unreadableLockStep = (
-  { path, fault }: Extract<LockInTheWay, { readonly kind: 'lock-unreadable' }>,
-  platform: NodeJS.Platform,
-): string => {
-  switch (fault) {
+const unreadableLockStep = (lock: UnreadableLock, platform: NodeJS.Platform): string => {
+  const { path } = lock;
+  switch (lock.fault) {
     case 'not-a-directory':
       return realDirectoryAt(path);
     case 'not-a-file':
       return removeForeignLock(path);
     case 'wrong-account':
-      return 'Run the command as the account that owns that file';
+      return closedDirectoryStep({ directory: dirname(path), owner: 'another-account' });
     case 'other-account':
       return `Check with ${holderOf(path, platform, 'sudo ')}. ${endOrRemove}`;
     case 'unreachable':
-      return readablePath(path);
+      return readablePath(lock);
     case 'unanswered':
       return retryAtDirectory(path);
     case 'not-asked':
@@ -119,7 +125,7 @@ const serviceLockStep = (lock: ServiceLockInTheWay['lock']): string => {
     case 'not-asked':
       return completeProgramFiles;
     case 'unreachable':
-      return readablePath(lock.path);
+      return readablePath(lock);
     case 'unanswered':
       return retryAtDirectory(lock.path);
     case 'wrong-account':

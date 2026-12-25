@@ -1,9 +1,18 @@
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import {
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { describe, expect, it, onTestFinished } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { matching } from '../../../tests/matchers.js';
 import {
+  closedDirectoryOver,
   foundIn,
   lookAt,
   lookAtLink,
@@ -25,6 +34,7 @@ const scratch = () => {
   symlinkSync('file', at('link'));
   symlinkSync('missing', at('dangling'));
   symlinkSync(at('loop'), at('loop'));
+  symlinkSync('round/entry', at('round'));
   return at;
 };
 
@@ -53,6 +63,39 @@ describe.each(Object.entries(looks))('%s', (_name, look) => {
       kind: 'unreadable',
       cause: matching.objectContaining({ code }),
     });
+  });
+});
+
+describe('the closed directory over a path', () => {
+  const refusal = (code: string) => Object.assign(new Error(code), { code });
+
+  it.each(['file', 'missing', 'missing/entry', 'link', 'dangling', 'loop', 'round/entry'])(
+    'is none for %s when this account may look into each directory',
+    (name) => {
+      const at = scratch();
+      const closed = closedDirectoryOver(at(name), refusal('EACCES'));
+
+      expect(closed).toBeUndefined();
+    },
+  );
+
+  it('is the one of another account only when a permission caused the refusal', () => {
+    const at = scratch();
+    vi.spyOn(process, 'geteuid').mockReturnValue(lstatSync(at('directory')).uid + 1);
+    onTestFinished(() => {
+      vi.restoreAllMocks();
+    });
+
+    expect(closedDirectoryOver(at('directory/missing'), refusal('EACCES'))).toEqual({
+      directory: at('directory'),
+      owner: 'another-account',
+    });
+    expect(closedDirectoryOver(at('directory/missing'), refusal('EIO'))).toBeUndefined();
+    expect(closedDirectoryOver(at('directory/missing/entry'), refusal('EACCES'))).toBeUndefined();
+    expect(closedDirectoryOver(at('n'.repeat(300)), refusal('EACCES'))).toBeUndefined();
+    expect(
+      closedDirectoryOver(at('directory/missing').slice(1), refusal('EACCES')),
+    ).toBeUndefined();
   });
 });
 

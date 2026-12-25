@@ -31,6 +31,7 @@ import {
   type ReadEnrollmentClient,
   type RecordedStartFailureReason,
   type StartFailureReason,
+  type ClosedDirectory,
   type LostLock,
   type SystemEndpointOwner,
   endedRunState,
@@ -75,6 +76,7 @@ import {
   capitalized,
   inTheWaySentence,
   mayStillRun,
+  closedDirectoryStep,
   type OccupiedDaemon,
 } from './daemon-occupied.js';
 import {
@@ -499,6 +501,7 @@ export const startLockUnavailableCode = 'start_lock_unavailable';
 export interface StartLockUnavailable {
   readonly kind: 'start-lock-unavailable';
   readonly detail: string;
+  readonly step?: string;
 }
 
 export const startLockReleaseFailedCode = 'start_lock_release_failed';
@@ -508,10 +511,20 @@ export interface StartLockReleaseFailed {
   readonly detail: string;
 }
 
-const untakenStartLock = (stateDirectory: string, detail: string): StartLockUnavailable => ({
+const untakenStartLock = (
+  stateDirectory: string,
+  detail: string,
+  closed?: ClosedDirectory,
+): StartLockUnavailable => ({
   kind: 'start-lock-unavailable',
   detail: `daemon start lock ${composedDaemonStartLockPath(stateDirectory)} could not be taken (${detail})`,
+  ...(closed === undefined ? {} : { step: closedDirectoryStep(closed) }),
 });
+
+export const startLockUnavailableMessage = (
+  { detail, step }: StartLockUnavailable,
+  again: string,
+): string => (step === undefined ? detail : `${detail}. ${step}, then run ${again} again.`);
 
 type StartLockAttempt =
   | { readonly kind: 'held'; readonly lock: HeldProcessLock }
@@ -527,7 +540,7 @@ const attemptStartLock = async (stateDirectory: string): Promise<StartLockAttemp
       return { kind: 'busy' };
     case 'unreadable':
     case 'unavailable':
-      return untakenStartLock(stateDirectory, attempt.detail);
+      return untakenStartLock(stateDirectory, attempt.detail, attempt.closed);
   }
 };
 
@@ -1728,7 +1741,9 @@ const prepareHoldingStartLock = (
       });
       const lock = yield* holdStartLock(layout.stateDirectory);
       if (lock.kind === 'busy') return unavailable(startInProgressDetail);
-      if (lock.kind === 'start-lock-unavailable') return unavailable(lock.detail);
+      if (lock.kind === 'start-lock-unavailable') {
+        return unavailable(startLockUnavailableMessage(lock, 'setup'));
+      }
       const host = hostFactsOf(input);
       const hold = input.hold ?? setupHoldOf(layout, host);
       if (hold === undefined) return unavailable(systemProfileOnly.detail);
