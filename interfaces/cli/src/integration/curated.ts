@@ -163,8 +163,13 @@ import {
   connectAgentReader,
 } from './agent-read.js';
 import {
+  cancelledAnswerMessage,
+  nothingReadOffTheTerminal,
+  refusalAfterProtectedRead,
+  refusedWithNothingUnread,
   unreadableSecretDescriptorMessage,
   type InputRefusals,
+  type SettledRefusal,
   type TerminalRefusals,
 } from './secret-input.js';
 import {
@@ -202,6 +207,7 @@ import {
   decide,
   declinedForActiveSameTerms,
   descriptor,
+  givenDescriptor,
   durableIdentity,
   durationMilliseconds,
   integer,
@@ -437,7 +443,6 @@ const clientKeyMaterial = (clientKey: Secret): Uint8Array => {
 
 export const withRecoverySecretCleanup = <A, E>(
   input: {
-    readonly codeBuffer: Uint8Array;
     readonly wipeReplacement: () => void;
     readonly encodedBytes: Uint8Array;
     readonly keyMaterial: Uint8Array;
@@ -448,12 +453,64 @@ export const withRecoverySecretCleanup = <A, E>(
     Effect.ensuring(
       Effect.sync(() => {
         input.encodedBytes.fill(0);
-        input.codeBuffer.fill(0);
         input.wipeReplacement();
         input.keyMaterial.fill(0);
       }),
     ),
   );
+
+const recoveryCodeReadLimit = 256;
+
+const malformedRecoveryCodeMessage =
+  'The recovery code is not in the form `stendar recovery-codes` shows.';
+
+const readRecoveryCode = (
+  runtime: IntegrationRuntime,
+  input: { readonly codeFd: number | undefined; readonly gate: MarkerGate },
+): Effect.Effect<{ readonly kind: 'code'; readonly code: string } | SettledRefusal> =>
+  Effect.gen(function* () {
+    const offTheTerminal = nothingReadOffTheTerminal({
+      stdinIsTTY: runtime.stdinIsTTY,
+      descriptor: input.codeFd,
+    });
+    const refusedAsMalformed =
+      offTheTerminal === 'at-the-terminal'
+        ? refusalAfterProtectedRead({
+            stream: runtime.stdin,
+            text: { refused: malformedRecoveryCodeMessage, cancelled: cancelledAnswerMessage },
+          })
+        : Effect.succeed(
+            refusedWithNothingUnread({
+              nothingUnread: offTheTerminal,
+              message: malformedRecoveryCodeMessage,
+            }),
+          );
+    const read = yield* readRuledCommandSecret({
+      stdin: runtime.stdin,
+      env: runtime.env,
+      markerGate: input.gate,
+      stderr: runtime.stderr,
+      stdinIsTTY: runtime.stdinIsTTY,
+      secretFd: input.codeFd,
+      login: false,
+      prompt: 'Recovery code: ',
+      readFileDescriptor: runtime.readFileDescriptor,
+      readLimit: recoveryCodeReadLimit,
+      terminalRefusals: {
+        unavailable:
+          'A protected terminal is required to type the recovery code. Pass it with --code-fd.',
+        unreadable: 'The terminal could not be read. Pass the recovery code with --code-fd.',
+      },
+      inputRefusals: {
+        descriptorUnreadable: 'The recovery code descriptor could not be read.',
+        stdinUnreadable: 'The recovery code could not be read.',
+      },
+    });
+    if (read.kind === 'rejected') return read;
+    const code = read.reveal((typed) => canonicalRecoveryCode(typed.trim()));
+    read.wipe();
+    return code === undefined ? yield* refusedAsMalformed : { kind: 'code', code };
+  });
 
 class CuratedLoginRejected extends Error {
   override readonly name = 'CuratedLoginRejected';
@@ -1294,7 +1351,10 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
   program
     .command('recover')
     .description('Recover an authenticator with a recovery code')
-    .option('--code-fd <fd>')
+    .option(
+      '--code-fd <fd>',
+      'read the recovery code from this descriptor instead of asking for it',
+    )
     .option('--replacement-fd <fd>')
     .option('--human <id>')
     .option('--authenticator <id>')
@@ -1307,17 +1367,32 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
     .action(async (options) => {
       const source = record(options) ?? {};
       const receiptOnly = source.receipt === true;
-      const codeFd = descriptor(text(source.codeFd));
-      const replacementText = text(source.replacementFd);
-      const replacementFd = descriptor(replacementText);
-      if (
-        !receiptOnly &&
-        (codeFd === undefined || (replacementText !== undefined && replacementFd === undefined))
-      ) {
-        reportCommandFailure(
-          runtime,
-          integrationExitCodes.rejection,
-          'Recovery requires a valid code descriptor, and a valid replacement descriptor when one is given.',
+      const refuse = (message: string): void => {
+        reportCommandFailure(runtime, integrationExitCodes.rejection, message);
+      };
+      const codeFd = givenDescriptor(source.codeFd);
+      const replacementFd = givenDescriptor(source.replacementFd);
+      const clientKeyFd = givenDescriptor(source.clientKeyFd);
+      const writeClientKeyFd = givenDescriptor(source.writeClientKeyFd);
+      if (codeFd === 'malformed') {
+        refuse('--code-fd must be a file descriptor number.');
+        return;
+      }
+      if (replacementFd === 'malformed') {
+        refuse('--replacement-fd must be a file descriptor number.');
+        return;
+      }
+      if (clientKeyFd === 'malformed') {
+        refuse('--client-key-fd must be a file descriptor number.');
+        return;
+      }
+      if (writeClientKeyFd === 'malformed') {
+        refuse('--write-client-key-fd must be a file descriptor number.');
+        return;
+      }
+      if (!receiptOnly && codeFd === undefined && !runtime.stdinIsTTY) {
+        refuse(
+          'stendar recover asks for a recovery code at a terminal. Run it at a terminal, or pass the code with --code-fd <fd>.',
         );
         return;
       }
@@ -1338,10 +1413,15 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
         );
         return;
       }
-      const codeBuffer =
-        codeFd === undefined
-          ? Buffer.alloc(0)
-          : runtime.readFileDescriptor({ fd: codeFd, limit: 256 });
+      const gate = markerGate();
+      const recoveryCode = receiptOnly
+        ? undefined
+        : await Effect.runPromise(readRecoveryCode(runtime, { codeFd, gate }));
+      if (recoveryCode?.kind === 'rejected') {
+        reportCommandFailure(runtime, integrationExitCodes.rejection, recoveryCode.message);
+        return;
+      }
+      const compactCode = recoveryCode?.code ?? '';
       const replacement = receiptOnly
         ? undefined
         : await Effect.runPromise(
@@ -1351,10 +1431,10 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
               readLimit: loginPassphraseReadLimit,
               automation: automationRequested(source),
               confirm: runtime.stdinIsTTY,
+              markerGate: gate,
             }),
           );
       if (replacement?.kind === 'rejected') {
-        codeBuffer.fill(0);
         reportCommandFailure(
           runtime,
           integrationExitCodes.rejection,
@@ -1365,14 +1445,11 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
         return;
       }
       const wipeReplacement = (): void => replacement?.wipe();
-      const code = codeBuffer.toString('utf8').trim();
       const replacementPassphrase = replacement?.reveal((passphrase) => passphrase) ?? '';
-      const compactCode = receiptOnly ? '' : canonicalRecoveryCode(code);
       const encoded = receiptOnly
         ? { kind: 'encoded' as const, bytes: new Uint8Array(), normalizedSecret: '' }
         : encodePassphrase(replacementPassphrase);
-      if (!receiptOnly && (compactCode === undefined || encoded.kind !== 'encoded')) {
-        codeBuffer.fill(0);
+      if (encoded.kind !== 'encoded') {
         wipeReplacement();
         reportCommandFailure(runtime, integrationExitCodes.rejection, 'Recovery input is invalid.');
         return;
@@ -1382,15 +1459,13 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
         ? source.revoke.filter((entry): entry is string => typeof entry === 'string')
         : [namedAuthenticatorId];
       const attemptId = text(source.attempt) ?? `recovery-${randomBytes(16).toString('hex')}`;
-      const clientKeyFd = descriptor(text(source.clientKeyFd));
-      const writeClientKeyFd = descriptor(text(source.writeClientKeyFd));
       const keyMaterial =
         clientKeyFd === undefined
           ? generateProcessSessionKeyPkcs8()
           : clientKeyMaterial(
               Secret.adopt(runtime.readFileDescriptor({ fd: clientKeyFd, limit: 512 })),
             );
-      const encodedBytes = encoded.kind === 'encoded' ? encoded.bytes : new Uint8Array();
+      const encodedBytes = encoded.bytes;
       const reportRecovered = (recovered: Exit.Exit<unknown, unknown>): void => {
         if (recovered._tag === 'Failure') {
           const failure = Cause.squash(recovered.cause);
@@ -1423,133 +1498,131 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
         exitingOnTermination(
           Effect.exit(
             withProcessSessionKeyPkcs8(keyMaterial, (key) =>
-              withRecoverySecretCleanup(
-                { codeBuffer, wipeReplacement, encodedBytes, keyMaterial },
-                () =>
-                  Effect.gen(function* () {
-                    if (!receiptOnly && writeClientKeyFd !== undefined) {
-                      yield* Effect.sync(() => {
-                        const value = `${Buffer.from(keyMaterial).toString('base64url')}\n`;
-                        writeAllSync(writeClientKeyFd, value);
-                      });
-                    }
-                    if (source.receipt === true) {
-                      const signature = key.sign(
-                        recoveryReceiptSigningBytes({ attemptId, humanId: human }),
-                      );
-                      return yield* Effect.tryPromise({
-                        try: async () =>
-                          (
-                            await openInstallationClient(endpoint).ceremony({
-                              method: AUTHENTICATOR_RECOVERY_RECEIPT_METHOD,
-                              payload: {
-                                humanId: human,
-                                attemptId,
-                                clientPublicKey: Buffer.from(key.publicKey).toString('base64url'),
-                                signature: Buffer.from(signature).toString('base64url'),
-                              },
-                            })
-                          ).payload,
-                        catch: (cause) => cause,
-                      });
-                    }
-                    const begin = yield* Effect.tryPromise({
-                      try: () =>
-                        openInstallationClient(endpoint).ceremony({
-                          method: AUTHENTICATOR_RECOVERY_BEGIN_METHOD,
-                          payload: {
-                            humanId: human,
-                            replacementPassphrase,
-                            namedAuthenticatorId,
-                            revokedAuthenticatorIds,
-                            attemptId,
-                            clientPublicKey: Buffer.from(key.publicKey).toString('base64url'),
-                          },
-                        }),
-                      catch: (cause) => cause,
+              withRecoverySecretCleanup({ wipeReplacement, encodedBytes, keyMaterial }, () =>
+                Effect.gen(function* () {
+                  if (!receiptOnly && writeClientKeyFd !== undefined) {
+                    yield* Effect.sync(() => {
+                      const value = `${Buffer.from(keyMaterial).toString('base64url')}\n`;
+                      writeAllSync(writeClientKeyFd, value);
                     });
-                    const begun = record(begin.payload);
-                    if (
-                      begun?.kind !== 'challenge' ||
-                      typeof begun.challengeId !== 'string' ||
-                      typeof begun.challenge !== 'string' ||
-                      typeof begun.credentialVersion !== 'number' ||
-                      typeof begun.revocationVersion !== 'number'
-                    ) {
-                      return begun ?? { kind: 'malformed' };
-                    }
+                  }
+                  if (source.receipt === true) {
                     const signature = key.sign(
-                      authenticatorRecoverySigningBytes({
-                        challengeId: begun.challengeId,
-                        challenge: Uint8Array.from(Buffer.from(begun.challenge, 'base64url')),
-                        attemptId,
-                        humanId: human,
-                        namedAuthenticatorId,
-                        expectedCredentialVersion: begun.credentialVersion,
-                        expectedRevocationVersion: begun.revocationVersion,
-                        revokedAuthenticatorIds,
-                        recoveryCodeDigest: authenticatorRecoveryCommitment(compactCode ?? ''),
-                        replacementPassphraseDigest: authenticatorRecoveryCommitment(encodedBytes),
-                      }),
-                    );
-                    const codeSignature = key.sign(
-                      authenticatorRecoveryCompletionSigningBytes({
-                        challengeId: begun.challengeId,
-                        challenge: Uint8Array.from(Buffer.from(begun.challenge, 'base64url')),
-                        attemptId,
-                        humanId: human,
-                        namedAuthenticatorId,
-                        expectedCredentialVersion: begun.credentialVersion,
-                        expectedRevocationVersion: begun.revocationVersion,
-                        revokedAuthenticatorIds,
-                        recoveryCodeDigest: authenticatorRecoveryCommitment(compactCode ?? ''),
-                        replacementPassphraseDigest: authenticatorRecoveryCommitment(encodedBytes),
-                      }),
+                      recoveryReceiptSigningBytes({ attemptId, humanId: human }),
                     );
                     return yield* Effect.tryPromise({
-                      try: async () => {
-                        const recovering = { operationId: AUTHENTICATOR_RECOVERY_OPERATION };
-                        const sent = beginChange(recovering, ({ unknown }) => {
-                          reportOutcomeUnknownFailure(runtime, {
-                            requestId: generatedRequestId(),
-                            unknown,
-                            advice: lostRecoveryCheck({
-                              human,
+                      try: async () =>
+                        (
+                          await openInstallationClient(endpoint).ceremony({
+                            method: AUTHENTICATOR_RECOVERY_RECEIPT_METHOD,
+                            payload: {
+                              humanId: human,
                               attemptId,
-                              keptKey: clientKeyFd !== undefined || writeClientKeyFd !== undefined,
-                            }),
-                            attemptId,
-                          });
-                        });
-                        return (
-                          await openInstallationClient(endpoint)
-                            .ceremony({
-                              method: AUTHENTICATOR_RECOVERY_OPERATION,
-                              payload: {
-                                humanId: human,
-                                code,
-                                replacementPassphrase,
-                                namedAuthenticatorId,
-                                revokedAuthenticatorIds,
-                                expectedCredentialVersion: begun.credentialVersion,
-                                expectedRevocationVersion: begun.revocationVersion,
-                                challengeId: begun.challengeId,
-                                challenge: begun.challenge,
-                                attemptId,
-                                clientPublicKey: Buffer.from(key.publicKey).toString('base64url'),
-                                signature: Buffer.from(signature).toString('base64url'),
-                                codeSignature: Buffer.from(codeSignature).toString('base64url'),
-                              },
-                            })
-                            .catch((cause: unknown) => {
-                              throw sent.lostAfter(cause) ?? cause;
-                            })
-                            .finally(() => sent.answered())
-                        ).payload;
-                      },
+                              clientPublicKey: Buffer.from(key.publicKey).toString('base64url'),
+                              signature: Buffer.from(signature).toString('base64url'),
+                            },
+                          })
+                        ).payload,
                       catch: (cause) => cause,
                     });
-                  }),
+                  }
+                  const begin = yield* Effect.tryPromise({
+                    try: () =>
+                      openInstallationClient(endpoint).ceremony({
+                        method: AUTHENTICATOR_RECOVERY_BEGIN_METHOD,
+                        payload: {
+                          humanId: human,
+                          replacementPassphrase,
+                          namedAuthenticatorId,
+                          revokedAuthenticatorIds,
+                          attemptId,
+                          clientPublicKey: Buffer.from(key.publicKey).toString('base64url'),
+                        },
+                      }),
+                    catch: (cause) => cause,
+                  });
+                  const begun = record(begin.payload);
+                  if (
+                    begun?.kind !== 'challenge' ||
+                    typeof begun.challengeId !== 'string' ||
+                    typeof begun.challenge !== 'string' ||
+                    typeof begun.credentialVersion !== 'number' ||
+                    typeof begun.revocationVersion !== 'number'
+                  ) {
+                    return begun ?? { kind: 'malformed' };
+                  }
+                  const signature = key.sign(
+                    authenticatorRecoverySigningBytes({
+                      challengeId: begun.challengeId,
+                      challenge: Uint8Array.from(Buffer.from(begun.challenge, 'base64url')),
+                      attemptId,
+                      humanId: human,
+                      namedAuthenticatorId,
+                      expectedCredentialVersion: begun.credentialVersion,
+                      expectedRevocationVersion: begun.revocationVersion,
+                      revokedAuthenticatorIds,
+                      recoveryCodeDigest: authenticatorRecoveryCommitment(compactCode),
+                      replacementPassphraseDigest: authenticatorRecoveryCommitment(encodedBytes),
+                    }),
+                  );
+                  const codeSignature = key.sign(
+                    authenticatorRecoveryCompletionSigningBytes({
+                      challengeId: begun.challengeId,
+                      challenge: Uint8Array.from(Buffer.from(begun.challenge, 'base64url')),
+                      attemptId,
+                      humanId: human,
+                      namedAuthenticatorId,
+                      expectedCredentialVersion: begun.credentialVersion,
+                      expectedRevocationVersion: begun.revocationVersion,
+                      revokedAuthenticatorIds,
+                      recoveryCodeDigest: authenticatorRecoveryCommitment(compactCode),
+                      replacementPassphraseDigest: authenticatorRecoveryCommitment(encodedBytes),
+                    }),
+                  );
+                  return yield* Effect.tryPromise({
+                    try: async () => {
+                      const recovering = { operationId: AUTHENTICATOR_RECOVERY_OPERATION };
+                      const sent = beginChange(recovering, ({ unknown }) => {
+                        reportOutcomeUnknownFailure(runtime, {
+                          requestId: generatedRequestId(),
+                          unknown,
+                          advice: lostRecoveryCheck({
+                            human,
+                            attemptId,
+                            keptKey: clientKeyFd !== undefined || writeClientKeyFd !== undefined,
+                          }),
+                          attemptId,
+                        });
+                      });
+                      return (
+                        await openInstallationClient(endpoint)
+                          .ceremony({
+                            method: AUTHENTICATOR_RECOVERY_OPERATION,
+                            payload: {
+                              humanId: human,
+                              code: compactCode,
+                              replacementPassphrase,
+                              namedAuthenticatorId,
+                              revokedAuthenticatorIds,
+                              expectedCredentialVersion: begun.credentialVersion,
+                              expectedRevocationVersion: begun.revocationVersion,
+                              challengeId: begun.challengeId,
+                              challenge: begun.challenge,
+                              attemptId,
+                              clientPublicKey: Buffer.from(key.publicKey).toString('base64url'),
+                              signature: Buffer.from(signature).toString('base64url'),
+                              codeSignature: Buffer.from(codeSignature).toString('base64url'),
+                            },
+                          })
+                          .catch((cause: unknown) => {
+                            throw sent.lostAfter(cause) ?? cause;
+                          })
+                          .finally(() => sent.answered())
+                      ).payload;
+                    },
+                    catch: (cause) => cause,
+                  });
+                }),
               ),
             ),
           ).pipe(Effect.map(reportRecovered)),
@@ -1613,7 +1686,7 @@ export const registerCuratedCommands = (program: Command, runtime: IntegrationRu
           reportCommandFailure(
             runtime,
             integrationExitCodes.rejection,
-            'The recovery code is not in the form `stendar recovery-codes` shows.',
+            malformedRecoveryCodeMessage,
           );
           return;
         }

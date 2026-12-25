@@ -50,15 +50,21 @@
     "scripts/open-source/**",
     "tests/applicability.ts",
     "tests/browser-test-group.ts",
+    "tests/browser-warm-up.ts",
+    "tests/chrome.ts",
     "tests/isolated-home.ts",
     "tests/matchers.ts",
+    "tests/nested-vitest.ts",
     "tests/rule-owners.ts",
     "tests/run-on-test-clock.ts",
+    "tests/running-files.ts",
     "tests/test-clock-option.ts",
     "tests/test-clock-preload.ts",
     "tests/test-clock.ts",
+    "tests/test-timeouts.ts",
     "tests/workspace-fixture.ts",
-    "tests/integration/**"
+    "tests/integration/**",
+    "vitest.config.ts"
   ],
   "protectedInstructionFiles": {
     "basenames": ["AGENTS.md", "CLAUDE.md"],

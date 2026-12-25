@@ -77,7 +77,10 @@ import {
   type IntegrationRuntime,
   type SecretInputStream,
 } from '../src/integration/index.ts';
-import { terminalPromptWaitMilliseconds } from '../src/integration/login-passphrase.ts';
+import {
+  markerNotice,
+  terminalPromptWaitMilliseconds,
+} from '../src/integration/login-passphrase.ts';
 import type { ProcessSessionKey } from '../src/integration/session-key.ts';
 import { systemPaths } from '../src/integration/system-install.ts';
 import { drainLimitMilliseconds } from './streaming-terminal.js';
@@ -2151,6 +2154,57 @@ describe('setup and login ceremonies', () => {
         stdin: secretStdin(`${replacement}\n`),
       });
       expect(loggedIn.code, loggedIn.err).toBe(0);
+    } finally {
+      await release(paths);
+    }
+  }, 180_000);
+
+  it('asks for a recovery code and then for the replacement passphrase twice when stendar recover runs at a terminal with no options', async () => {
+    const paths = await layout();
+    const replacement = 'stendar-prompted-recovered-passphrase';
+    try {
+      const setup = await run(
+        [
+          'setup',
+          '--route',
+          'global',
+          '--recovery-codes',
+          'create',
+          '--unlock-secret-fd',
+          unlockFd(),
+          '--automation',
+        ],
+        { env: paths.env, stdin: secretStdin(`${strongPassphrase}\n`) },
+      );
+      expect(setup.code, setup.err).toBe(0);
+      const [code] = recoveryCodesIn(setup.err);
+      if (code === undefined) throw new Error('setup showed no recovery code');
+      const recovered = await run(['recover'], {
+        env: paths.env,
+        stdin: new AnsweringTerminal([code, replacement, replacement]),
+        stdinIsTTY: true,
+      });
+      expect(recovered.code, `${recovered.err}\n${recovered.out}`).toBe(0);
+      expect(recovered.err).toContain(
+        'Recovery code: \nLogin passphrase: \nConfirm login passphrase: \n',
+      );
+      for (const typed of [code, replacement]) {
+        expect(`${recovered.err}${recovered.out}`).not.toContain(typed);
+      }
+      const loggedIn = await run(['capabilities', '--login', '--automation'], {
+        env: paths.env,
+        stdin: secretStdin(`${replacement}\n`),
+      });
+      expect(loggedIn.code, loggedIn.err).toBe(0);
+      const reused = await run(['recover'], {
+        env: { ...paths.env, CLAUDECODE: '1' },
+        stdin: new AnsweringTerminal([code, strongPassphrase, strongPassphrase]),
+        stdinIsTTY: true,
+      });
+      expect(reused.code, reused.err).toBe(2);
+      expect(reused.err).toContain(
+        `${markerNotice}\nRecovery code: \nLogin passphrase: \nConfirm login passphrase: \n`,
+      );
     } finally {
       await release(paths);
     }

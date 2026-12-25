@@ -611,15 +611,17 @@ const createRequestLimiters = (
   return [create(), create(), create(), create(), admitAuthentication];
 };
 
-const closeServer = (server: Server, shutdownBoundMs: number | undefined): Promise<void> => {
+const closeServer = (
+  server: Server,
+  closeConnections: () => void,
+  shutdownBoundMs: number | undefined,
+): Promise<void> => {
   if (shutdownBoundMs === undefined) {
-    server.closeAllConnections();
+    closeConnections();
     return close(server);
   }
   return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => {
-      server.closeAllConnections();
-    }, shutdownBoundMs);
+    const timer = setTimeout(closeConnections, shutdownBoundMs);
     server.close((error) => {
       clearTimeout(timer);
       if (error === undefined) resolve();
@@ -720,6 +722,38 @@ const answerClientError =
     }
     socket.destroy(error);
   };
+
+const handshakeTimeoutMs = 10_000;
+const maximumUnfinishedHandshakes = 32;
+
+const capUnfinishedHandshakes = (
+  server: HttpsServer,
+): { readonly closeConnections: () => void } => {
+  const connected = new Set<Socket>();
+  const handshaken = new Set<Socket>();
+  const admit = (): void => {
+    const unfinished = connected.size - handshaken.size;
+    server.maxConnections = unfinished < maximumUnfinishedHandshakes ? Infinity : 0;
+  };
+  const trackIn =
+    (sockets: Set<Socket>) =>
+    (socket: Socket): void => {
+      sockets.add(socket);
+      admit();
+      socket.once('close', () => {
+        sockets.delete(socket);
+        admit();
+      });
+    };
+  server.on('connection', trackIn(connected));
+  server.on('secureConnection', trackIn(handshaken));
+  return {
+    closeConnections: () => {
+      server.closeAllConnections();
+      for (const socket of connected) socket.destroy();
+    },
+  };
+};
 
 const configureServer = (server: Server, options: ClientProtocolListenerOptions): void => {
   server.requestTimeout = options.requestTimeoutMs;
@@ -1572,6 +1606,7 @@ export const createTlsLocalIpcClientProtocolListener = async (
       maxVersion: 'TLSv1.3',
       ALPNProtocols: [CLIENT_PROTOCOL_TLS_APPLICATION_PROTOCOL],
       requestCert: false,
+      handshakeTimeout: handshakeTimeoutMs,
       ...connectionCheckOptions(options),
     },
     requestHandler(
@@ -1582,6 +1617,7 @@ export const createTlsLocalIpcClientProtocolListener = async (
     ),
   );
   if (peers !== undefined) server.prependListener('connection', peers.accept);
+  const { closeConnections } = capUnfinishedHandshakes(server);
   configureServer(server, options);
   let ownsSocketPath = false;
   try {
@@ -1596,10 +1632,10 @@ export const createTlsLocalIpcClientProtocolListener = async (
     await startupLease.release();
     return {
       socketPath: options.socketPath,
-      close: () => closeServer(server, options.shutdownBoundMs),
+      close: () => closeServer(server, closeConnections, options.shutdownBoundMs),
     };
   } catch (cause) {
-    server.closeAllConnections();
+    closeConnections();
     if (server.listening) {
       await close(server);
     }

@@ -331,6 +331,12 @@ export const definedEnvironment = (environment: NodeJS.ProcessEnv): Record<strin
 
 const loginPrompt = 'Login passphrase: ';
 
+export const shownRecoveryCodes = (output: string): readonly string[] =>
+  output
+    .split('\n')
+    .map((line) => line.trim())
+    .filter((line) => /^[0-9A-Z]{4}(?:-[0-9A-Z]{4}){4}$/u.test(line));
+
 export const terminalEvidence = (run: TerminalResult) => ({
   status: run.status,
   stdout: run.stdout,

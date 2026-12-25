@@ -1,6 +1,7 @@
 import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'vitest/config';
 import { projectsWithBrowserTestsApart } from '../browser-test-group.js';
+import { nameRunningFiles } from '../running-files.js';
 import { IntegrationSequencer } from './shard-sequencer.js';
 
 export default defineConfig({
@@ -27,6 +28,6 @@ export default defineConfig({
         },
       },
       ['tests/integration/browser-warm-up.test.ts', 'tests/integration/chrome-page.test.ts'],
-    ),
+    ).map((project) => ({ ...project, plugins: [nameRunningFiles] })),
   },
 });
