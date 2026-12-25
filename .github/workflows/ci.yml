@@ -419,7 +419,7 @@ jobs:
 
       - name: Install Linux native dependency headers
         if: runner.os == 'Linux'
-        run: bash scripts/ci/install-verifier-native-dependencies.sh /etc/apt/sources.list.d/ubuntu.sources
+        run: bash scripts/ci/install-verifier-native-dependencies.sh /etc/apt/sources.list.d/ubuntu.sources --ccache
 
       - name: Locate the pnpm store
         id: pnpm-store
@@ -671,7 +671,7 @@ jobs:
 
       - name: Install Linux native dependency headers
         if: runner.os == 'Linux'
-        run: bash scripts/ci/install-verifier-native-dependencies.sh /etc/apt/sources.list.d/ubuntu.sources
+        run: bash scripts/ci/install-verifier-native-dependencies.sh /etc/apt/sources.list.d/ubuntu.sources --ccache
 
       - name: Locate the pnpm store
         id: pnpm-store
@@ -779,7 +779,7 @@ jobs:
 
       - name: Install Linux native dependency headers
         if: runner.os == 'Linux'
-        run: bash scripts/ci/install-verifier-native-dependencies.sh /etc/apt/sources.list.d/ubuntu.sources
+        run: bash scripts/ci/install-verifier-native-dependencies.sh /etc/apt/sources.list.d/ubuntu.sources --ccache
 
       - name: Locate the pnpm store
         id: pnpm-store
@@ -890,7 +890,7 @@ jobs:
 
       - name: Install Linux native dependency headers
         if: runner.os == 'Linux'
-        run: bash scripts/ci/install-verifier-native-dependencies.sh /etc/apt/sources.list.d/ubuntu.sources
+        run: bash scripts/ci/install-verifier-native-dependencies.sh /etc/apt/sources.list.d/ubuntu.sources --ccache
 
       - name: Locate the pnpm store
         id: pnpm-store
@@ -1058,7 +1058,7 @@ jobs:
 
       - name: Install Linux native dependency headers
         if: runner.os == 'Linux'
-        run: bash scripts/ci/install-verifier-native-dependencies.sh /etc/apt/sources.list.d/ubuntu.sources
+        run: bash scripts/ci/install-verifier-native-dependencies.sh /etc/apt/sources.list.d/ubuntu.sources --ccache
 
       - name: Locate the pnpm store
         id: pnpm-store

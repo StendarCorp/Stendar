@@ -231,9 +231,9 @@ function servePaced(response: ServerResponse, body: Buffer, outcome: 'paced' | '
   send();
 }
 
-function nativeSetup(): string {
+function nativeSetup(job: string): string {
   const jobs = fieldOf(load(readFileSync(workflow, 'utf8')), 'jobs');
-  const steps = fieldOf(fieldOf(jobs, 'verify-stendar'), 'steps');
+  const steps = fieldOf(fieldOf(jobs, job), 'steps');
   if (!Array.isArray(steps)) throw new Error('Expected source verifier steps');
   const step: unknown = steps.find(
     (value: unknown) => fieldOf(value, 'name') === 'Install Linux native dependency headers',
@@ -251,7 +251,10 @@ Architectures: amd64
 Signed-By: ${fixture.keyring}
 `;
 
-async function runNativeSetup(behaviours: readonly [Behaviour, Behaviour], uri?: string) {
+async function runNativeSetup(
+  behaviours: readonly [Behaviour, Behaviour],
+  { job = 'verify-stendar', uri }: { job?: string; uri?: string | undefined } = {},
+) {
   const [preferred, other] = mirrors as [Mirror, Mirror];
   preferred.behaviour = behaviours[0];
   other.behaviour = behaviours[1];
@@ -276,7 +279,7 @@ async function runNativeSetup(behaviours: readonly [Behaviour, Behaviour], uri?:
   writeFileSync(calls, '');
   const child = spawn(
     'bash',
-    ['--noprofile', '--norc', '-e', '-o', 'pipefail', '-c', nativeSetup()],
+    ['--noprofile', '--norc', '-e', '-o', 'pipefail', '-c', nativeSetup(job)],
     {
       cwd: root,
       env: {
@@ -477,6 +480,31 @@ describe('source verifier native dependencies', () => {
     expect(run.scratch).toEqual([]);
   }, 60000);
 
+  it('only requires ccache on jobs that use the compiler cache', async (context) => {
+    requireLane(context, {
+      lane: 'ubuntu-latest',
+      condition: toolsPresent,
+      reason: 'the prerequisite step runs APT on the Linux runner',
+    });
+    const ccache = '/pool/main/ccache_';
+    const unavailable = always('unavailable', ccache);
+    const release = await runNativeSetup([unavailable, unavailable], { job: 'release-installed' });
+    expect(release.status, release.stderr).toBe(0);
+    expect(served(release, ccache)).toEqual([]);
+    expect(release.archivesAtInstall).toEqual(
+      fixture.archives.filter(([name]) => !name.startsWith('ccache_')),
+    );
+
+    const cached = await runNativeSetup([unavailable, unavailable]);
+    expect(cached.status).toBe(1);
+    expect(cached.stderr).toContain(failure);
+    expect(cached.calls).toEqual([update, download, download]);
+    expect(new Set(served(cached, ccache).map(({ mirror }) => mirror))).toEqual(
+      new Set([cached.preferred, cached.other]),
+    );
+    expect(cached.archivesAtInstall).toBeNull();
+  });
+
   it('fails without installing when one package stays unavailable on every mirror', async (context) => {
     requireLane(context, {
       lane: 'ubuntu-latest',
@@ -519,7 +547,9 @@ describe('source verifier native dependencies', () => {
       condition: toolsPresent,
       reason: 'the prerequisite step runs APT on the Linux runner',
     });
-    const run = await runNativeSetup([always('unavailable'), always('ok')], mirrors[0]?.uri);
+    const run = await runNativeSetup([always('unavailable'), always('ok')], {
+      uri: mirrors[0]?.uri,
+    });
     expect(run.status).toBe(1);
     expect(run.stderr).toContain('Could not use a fallback mirror order');
     expect(run.calls).toEqual([update]);

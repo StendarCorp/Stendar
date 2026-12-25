@@ -478,26 +478,86 @@ describe('workflow security and required CI contracts', () => {
     expect(securitySuiteWorkspaceImports).toEqual([]);
   });
 
-  it.each([
-    'pull-request-static',
+  const compilerCacheJobs = [
     'pull-request-unit-tests',
     'static-analysis',
     'build-test',
     'verify-stendar',
     'integration-test',
-    'release-installed',
-  ])('%s uses bounded native dependency setup before installing workspace dependencies', (name) => {
-    const helper = 'scripts/ci/install-verifier-native-dependencies.sh';
-    const steps = jobSteps(name);
-    const headers = steps.filter((step) => step.name === 'Install Linux native dependency headers');
-    expect(headers).toHaveLength(1);
-    expect(headers[0]?.run).toBe(`bash ${helper} /etc/apt/sources.list.d/ubuntu.sources`);
-    expect(headers[0]?.if).toBe(name === 'release-installed' ? undefined : "runner.os == 'Linux'");
-    expect(steps.filter((step) => step.run?.includes(helper))).toEqual(headers);
-    expect(steps.map((step) => step.run).join('\n')).not.toContain('apt-get');
-    expect(steps.findIndex((step) => /\bpnpm install\b/.test(step.run ?? ''))).toBeGreaterThan(
-      steps.findIndex((step) => step === headers[0]),
-    );
+  ];
+
+  it.each(['pull-request-static', ...compilerCacheJobs, 'release-installed'])(
+    '%s uses bounded native dependency setup before installing workspace dependencies',
+    (name) => {
+      const helper = 'scripts/ci/install-verifier-native-dependencies.sh';
+      const steps = jobSteps(name);
+      const headers = steps.filter(
+        (step) => step.name === 'Install Linux native dependency headers',
+      );
+      expect(headers).toHaveLength(1);
+      const cached = compilerCacheJobs.includes(name);
+      expect(headers[0]?.run).toBe(
+        `bash ${helper} /etc/apt/sources.list.d/ubuntu.sources${cached ? ' --ccache' : ''}`,
+      );
+      expect(headers[0]?.if).toBe(
+        name === 'release-installed' ? undefined : "runner.os == 'Linux'",
+      );
+      expect(steps.filter((step) => step.run?.includes(helper))).toEqual(headers);
+      expect(steps.map((step) => step.run).join('\n')).not.toContain('apt-get');
+      expect(steps.findIndex((step) => /\bpnpm install\b/.test(step.run ?? ''))).toBeGreaterThan(
+        steps.findIndex((step) => step === headers[0]),
+      );
+    },
+  );
+
+  it('uses the restored native cache only for frozen installs and saves it once on main', () => {
+    const cache = {
+      path: '${{ runner.temp }}/ccache',
+      key: "ccache-${{ runner.os }}-${{ runner.arch }}-${{ steps.pnpm-store.outputs.gcc }}-${{ hashFiles('.nvmrc', 'pnpm-lock.yaml', 'patches/**') }}",
+    };
+    const writers: string[] = [];
+    for (const [name, job] of Object.entries(parsedWorkflow('ci.yml').jobs)) {
+      const steps = job.steps ?? [];
+      const restores = steps.filter(
+        (step) => step.uses?.startsWith('actions/cache/restore@') && step.with?.path === cache.path,
+      );
+      const installs = steps.filter((step) =>
+        ['CC', 'CXX', 'CCACHE_DIR', 'CCACHE_COMPILERCHECK'].some((key) => key in (step.env ?? {})),
+      );
+      const saves = steps.filter(
+        (step) => step.uses?.startsWith('actions/cache/save@') && step.with?.path === cache.path,
+      );
+      for (const save of saves) {
+        expect(save.if).toBe("github.ref == 'refs/heads/main'");
+        expect(save.with).toEqual(cache);
+        writers.push(name);
+      }
+      if (!compilerCacheJobs.includes(name)) {
+        expect(restores, name).toEqual([]);
+        expect(installs, name).toEqual([]);
+        continue;
+      }
+      expect(restores, name).toHaveLength(1);
+      expect(installs, name).toHaveLength(1);
+      const [restore] = restores;
+      const [install] = installs;
+      assert(restore && install);
+      expect(steps.find((step) => step.id === 'pnpm-store')?.run).toContain(
+        'gcc=$(gcc -dumpfullversion)',
+      );
+      expect(restore.if).toBeUndefined();
+      expect(restore.with).toEqual(cache);
+      expect(steps.indexOf(restore)).toBeLessThan(steps.indexOf(install));
+      expect(install.run).toBe('corepack pnpm install --frozen-lockfile');
+      expect(install.env).toEqual({
+        CC: 'ccache gcc',
+        CXX: 'ccache g++',
+        CCACHE_DIR: cache.path,
+        CCACHE_COMPILERCHECK: 'content',
+      });
+      for (const save of saves) expect(steps.indexOf(save)).toBeGreaterThan(steps.indexOf(install));
+    }
+    expect(writers).toEqual(['static-analysis']);
   });
 
   it('runs the secret scan and fast lane on pull requests and merge groups, and the other slow jobs on push to main, nightly, and dispatch', () => {
