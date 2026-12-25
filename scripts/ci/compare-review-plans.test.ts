@@ -64,6 +64,7 @@ function fixture() {
         { id: 'docs', roots: ['docs'] },
         { id: 'notes', roots: ['notes'] },
         { id: 'control-actions', roots: ['src/orders'], moneyPath: true },
+        { id: 'cli', roots: ['interfaces/cli'] },
         {
           id: 'root',
           roots: [
@@ -507,6 +508,188 @@ describe('queue rebuild', { timeout: 30_000 }, () => {
     expect(() => compareReviewPlans(args)).toThrow('Merge queue CI plan differs');
     artifact('queue.json', planChange({ repo, base: advanced, head: rebuilt }));
     expect(compareReviewPlans(args)).toEqual({ status: 'plans-match' });
+  });
+});
+
+describe('queue behind other changes', { timeout: 30_000 }, () => {
+  it('needs the live main commit before it accepts a recorded group tree', () => {
+    const { repo, git, base, head, write, commit, guide, subject, artifact } = fixture();
+    git('switch', '--detach', base);
+    write('docs/src/content/docs/reference/other.md', 'other\n');
+    const ahead = commit('docs: add page');
+    git('checkout', head, '--', guide);
+    const candidate = commit('queue reviewed change');
+    const queue = artifact('queue.json', planChange({ repo, base, head: candidate }));
+    const queued = ['queue', ...subject, candidate, queue, '--queue-base', ahead];
+    const tree = ['--group-tree', git('rev-parse', `${ahead}^{tree}`)];
+    expect(compareReviewPlans([...queued, '--main', base, ...tree])).toEqual({
+      status: 'plans-match',
+    });
+    expect(() => compareReviewPlans([...queued, ...tree])).toThrow('Usage');
+    expect(() => compareReviewPlans([...queued, '--main', base])).toThrow(
+      'was not reviewed on top of',
+    );
+    expect(() => compareReviewPlans([...queued, '--main', candidate, ...tree])).toThrow(
+      'which is not a main commit',
+    );
+    artifact('queue.json', planChange({ repo, base: ahead, head: candidate }));
+    expect(() => compareReviewPlans([...queued, '--main', base, ...tree])).toThrow(
+      'which is not a main commit',
+    );
+  });
+
+  function group(
+    aheadPath: string,
+    own: { path: string; reviewed: string; queued: string },
+    { altered = false } = {},
+  ) {
+    const { repo, git, base, write, commit, artifact } = fixture();
+    git('switch', '--detach', base);
+    write(own.path, 'export const label = 42;\n');
+    const head = commit(own.reviewed);
+    git('switch', '--detach', base);
+    write(aheadPath, 'export const other = 1;\n');
+    const ahead = commit('feat: add the change ahead');
+    git('checkout', head, '--', own.path);
+    if (altered) write(own.path, 'export const label = 43;\n');
+    const candidate = commit(own.queued);
+    const pr = artifact('own.json', planChange({ repo, base, head }));
+    const queue = artifact('queue.json', planChange({ repo, base, head: candidate }));
+    const args = ['queue', repo, base, head, pr, pr, candidate, queue, '--queue-base', ahead];
+    const tree = git('rev-parse', `${ahead}^{tree}`);
+    return {
+      reviewers: planChange({ repo, base, head: candidate }).reviewerCount,
+      judge: () => compareReviewPlans([...args, '--main', base, '--group-tree', tree]),
+      judgeLanded: ({ recorded }: { readonly recorded: boolean }) => {
+        artifact('queue.json', planChange({ repo, base: ahead, head: candidate }));
+        const record = recorded ? ['--group-tree', tree] : [];
+        return compareReviewPlans([...args, '--main', ahead, ...record]);
+      },
+    };
+  }
+  const own = { path: 'docs/src/label.ts', reviewed: 'feat: add label', queued: 'feat: add label' };
+
+  it('refuses a group whose change gains an obligation in the queue', () => {
+    const unchanged = group('notes/src/other.ts', own);
+    expect(unchanged.judge()).toEqual({ status: 'plans-match' });
+    const grown = group('notes/src/other.ts', { ...own, queued: 'fix: add label' });
+    expect(grown.reviewers).toBe(1);
+    expect(grown.judge).toThrow('The change requires additional verification or review');
+  });
+
+  it('refuses a group that needs two reviewers for a change outside money modules', () => {
+    const plain = group('interfaces/cli/src/integration/output.ts', own);
+    expect(plain.judge()).toEqual({ status: 'plans-match' });
+    const store = 'interfaces/cli/src/integration/credential-store.ts';
+    for (const dual of [group(store, own), group('notes/src/other.ts', { ...own, path: store })]) {
+      expect(dual.reviewers).toBe(2);
+      expect(dual.judge).toThrow('A change in this group needs two reviewers, so it lands alone');
+    }
+  });
+
+  it('accepts what the review alone covers once the ones ahead have landed, recorded group or not', () => {
+    const store = 'interfaces/cli/src/integration/credential-store.ts';
+    const dual = group('notes/src/other.ts', { ...own, path: store });
+    expect(dual.judge).toThrow('needs two reviewers');
+    expect(dual.judgeLanded({ recorded: false })).toEqual({ status: 'plans-match' });
+    expect(dual.judgeLanded({ recorded: true })).toEqual({ status: 'plans-match' });
+  });
+
+  it('accepts a recorded group once the ones ahead have landed, where the review alone does not carry', () => {
+    const coupled = group('docs/src/other.ts', own);
+    expect(() => coupled.judgeLanded({ recorded: false })).toThrow(
+      'is coupled to the reviewed change',
+    );
+    expect(coupled.judgeLanded({ recorded: true })).toEqual({ status: 'plans-match' });
+  });
+
+  it('names a changed queue commit once, whichever ways could have covered it', () => {
+    const changed = group('docs/src/other.ts', own, { altered: true });
+    for (const judge of [changed.judge, () => changed.judgeLanded({ recorded: true })])
+      expect(judge).toThrow(/^The reviewed paths, modes or contents changed$/);
+  });
+
+  it('keeps money out of a group even when the changes ahead undo each other', () => {
+    const { repo, git, base, write, commit, artifact } = fixture();
+    git('switch', '--detach', base);
+    write('src/orders/guide.md', 'guide\n');
+    const head = commit('docs: add guide');
+    git('switch', '--detach', base);
+    write('notes/src/other.ts', 'export const other = 1;\n');
+    const ahead = commit('feat: add the change ahead');
+    git('revert', '--no-edit', ahead);
+    const undone = git('rev-parse', 'HEAD');
+    git('checkout', head, '--', 'src/orders/guide.md');
+    const candidate = commit('docs: add guide');
+    const pr = artifact('own.json', planChange({ repo, base, head }));
+    const queue = artifact('queue.json', planChange({ repo, base, head: candidate }));
+    const args = ['queue', repo, base, head, pr, pr, candidate, queue, '--queue-base', undone];
+    const tree = git('rev-parse', `${base}^{tree}`);
+    expect(() => compareReviewPlans([...args, '--main', base, '--group-tree', tree])).toThrow(
+      'src/orders/guide.md touches money',
+    );
+  });
+
+  it('keeps a file out of a group when only one side of it marks the module as money', () => {
+    const { repo, git, base, head, guide, subject, write, commit, artifact } = fixture();
+    const { modules } = JSON.parse(git('show', `${base}:scripts/ci/modules.json`)) as {
+      modules: { id: string; roots: string[]; moneyPath?: boolean }[];
+    };
+    const remarked = (from: string, to: string) =>
+      JSON.stringify({
+        modules: modules.map(({ id, roots }) => ({
+          id,
+          roots,
+          ...(id === to || (id === 'control-actions' && from !== id) ? { moneyPath: true } : {}),
+        })),
+      });
+    for (const [map, file] of [
+      [remarked('control-actions', 'notes'), 'src/orders/guide.md'],
+      [remarked('', 'notes'), 'notes/guide.md'],
+    ] as const) {
+      git('switch', '--detach', base);
+      write('scripts/ci/modules.json', map);
+      write(file, 'guide\n');
+      const ahead = commit('docs: move the money mark');
+      git('checkout', head, '--', guide);
+      const candidate = commit('queue reviewed change');
+      const queue = artifact('queue.json', planChange({ repo, base, head: candidate }));
+      const tree = git('rev-parse', `${ahead}^{tree}`);
+      const args = ['queue', ...subject, candidate, queue, '--queue-base', ahead];
+      expect(() => compareReviewPlans([...args, '--main', base, '--group-tree', tree])).toThrow(
+        `${file} touches money`,
+      );
+    }
+  });
+
+  it('accepts a carried pass in a group, whatever landed before the group', () => {
+    const { repo, git, base, head, guide, write, commit, artifact, refresh, record } = fixture();
+    git('switch', '--detach', base);
+    write('interfaces/cli/src/integration/credential-store.ts', 'export const store = 1;\n');
+    const landed = commit('feat: add store');
+    const refreshed = refresh(landed);
+    git('switch', '--detach', landed);
+    write('scripts/security/policy-root.json', '{"version":1,"protectedPaths":[]}');
+    write('notes/other.md', 'other\n');
+    const ahead = commit('docs: add the change ahead');
+    git('checkout', head, '--', guide);
+    const candidate = commit('queue reviewed change');
+    const pr = artifact('current.json', planChange({ repo, base: landed, head: refreshed }));
+    const queue = artifact('queue.json', planChange({ repo, base: landed, head: candidate }));
+    const args = ['queue', repo, landed, refreshed, record, pr, candidate, queue];
+    const pins = ['--reviewed', base, head, '--queue-base', ahead, '--main', landed];
+    const tree = ['--group-tree', git('rev-parse', `${ahead}^{tree}`)];
+    expect(compareReviewPlans([...args, ...pins, ...tree])).toEqual({ status: 'plans-match' });
+    expect(() => compareReviewPlans([...args, ...pins])).toThrow('was not reviewed on top of');
+  });
+
+  it('gives both reasons when neither the review alone nor the group covers the queue', () => {
+    const money = group('src/orders/other.ts', own);
+    const judge = () => money.judgeLanded({ recorded: true });
+    expect(judge).toThrow('changes the money-path or custody module control-actions');
+    expect(judge).toThrow(
+      'src/orders/other.ts touches money, so the change that holds it lands alone',
+    );
   });
 });
 

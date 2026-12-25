@@ -14,7 +14,6 @@ import {
   type ReviewDecision,
 } from './review-decision.ts';
 import { readEnforcement } from './review-enforcement.ts';
-import { reviewGitText } from './review-git.ts';
 import {
   judgeCoverage,
   JudgmentStop,
@@ -26,10 +25,8 @@ import { checkRefresh } from './review-refresh.ts';
 import { fieldOf } from './unknown-fields.ts';
 import { currentRecord, loadRecord, observedRecord, readDecision } from './review-record.ts';
 import {
-  checkCandidate,
   compareRecords,
   NoReviewDecision,
-  queueCandidate,
   UnconfirmedHistory,
   type ReviewRecord,
 } from './review-run.ts';
@@ -249,6 +246,7 @@ function dispatch() {
     throw new Error('Expected the original PR CI run ID');
   const goAhead = process.env.REVIEW_GO_AHEAD;
   const refreshOf = process.env.REVIEW_REFRESH_OF;
+  const groupTree = process.env.REVIEW_GROUP_TREE;
   return {
     actor: required('GITHUB_ACTOR'),
     recordId: undefined,
@@ -262,6 +260,7 @@ function dispatch() {
       round: Number(required('REVIEW_ROUND')),
       ...(goAhead ? { goAhead } : {}),
       ...(refreshOf ? { refreshOf } : {}),
+      ...(groupTree ? { groupTree } : {}),
       verdict: required('REVIEW_VERDICT'),
     }),
   };
@@ -340,16 +339,7 @@ async function observe(facts: HandoffFacts) {
   facts.repository = repo;
   if (required('GITHUB_RUN_ATTEMPT') !== '1')
     throw new Error('A rerun cannot supply review evidence');
-  const candidate =
-    phase === 'candidate'
-      ? queueCandidate(
-          required('GROUP_REF'),
-          required('GROUP_BASE'),
-          required('GROUP_HEAD'),
-          Number(required('GITHUB_RUN_ID')),
-        )
-      : undefined;
-  const pullRequest = candidate?.pullRequest ?? Number(required('REVIEW_PR'));
+  const pullRequest = Number(required('REVIEW_PR'));
   facts.pullRequest = pullRequest;
   const handoff = phase === 'handoff';
   if (handoff && readEnforcement(process.cwd()) === 'enforced')
@@ -370,29 +360,7 @@ async function observe(facts: HandoffFacts) {
   if (handoff) expectedRun(pullRequest, recordId);
   const live = handoff ? comparisonOf(repo, pullRequest, pull) : undefined;
   const { base, head, verdict } = decision;
-  if (candidate) {
-    if (
-      candidate.head !== required('GITHUB_SHA') ||
-      required('GITHUB_EVENT_NAME') !== 'merge_group'
-    )
-      throw new Error('Unexpected merge group');
-    const queued = fieldOf(
-      fieldOf(githubJson(`repos/${repo}/pulls/${pullRequest}`), 'head'),
-      'sha',
-    );
-    if (queued !== head)
-      throw new Error(
-        `The latest review decision for PR ${pullRequest} covers head ${head}, but the queued PR is at ${String(queued)}. Record a fresh decision for the queued head.`,
-      );
-    const tree = reviewGitText(
-      process.cwd(),
-      'merge-tree',
-      '--write-tree',
-      candidate.base,
-      head,
-    ).trim();
-    checkCandidate(githubJson(`repos/${repo}/commits/${candidate.head}`), candidate, tree);
-  } else if (
+  if (
     (phase !== 'record' && phase !== 'admission' && !handoff) ||
     required('GITHUB_REF') !== 'refs/heads/main'
   )
@@ -403,8 +371,6 @@ async function observe(facts: HandoffFacts) {
       : new Error('The decision must match the requested PR head and protected main');
   const expected: Comparison = { base, head };
   if (live) confirmComparison(facts, pullRequest, expected, live, 'when the check started');
-  if (verdict === 'emergency' && candidate && candidate.base !== base)
-    throw new Error('Emergency approval cannot carry to a different base');
   if (phase === 'record' && decision.refreshOf)
     checkRefresh(
       process.cwd(),
@@ -413,7 +379,7 @@ async function observe(facts: HandoffFacts) {
       decision.refreshOf,
       Number(required('GITHUB_RUN_ID')),
     );
-  const { count, reviewed, needsFixProof } = checkPlans(repo, decision, candidate);
+  const { count, reviewed, needsFixProof } = checkPlans(repo, decision);
   const request = { pullRequest, head, actor };
   let queueFacts: Awaited<ReturnType<typeof readQueueFacts>>;
   try {
@@ -443,7 +409,7 @@ async function observe(facts: HandoffFacts) {
     confirmComparison(facts, pullRequest, expected, now, 'during the check');
   } else {
     if (record !== undefined) confirmRecordUnchanged(repo, pullRequest, record);
-    if (fieldOf(githubJson(`repos/${repo}/commits/main`), 'sha') !== (candidate?.base ?? base))
+    if (fieldOf(githubJson(`repos/${repo}/commits/main`), 'sha') !== base)
       throw new Error('Main moved during review coverage checks');
   }
   const message =
@@ -460,9 +426,8 @@ async function observe(facts: HandoffFacts) {
       ? `current ${base}..${head}`
       : `reviewed ${reviewed.base}..${reviewed.head}` +
         (reviewed.base === base && reviewed.head === head ? '' : `, current ${base}..${head}`);
-  const queue = candidate ? `, queue ${candidate.base}..${candidate.head}` : '';
   const proof = needsFixProof ? '\n\nPR fix proof requires a separate private check.' : '';
-  return `${message}. PR ${pullRequest}, ${comparison}${queue}, ${describeRound(decision)}, required reviewers ${count}.${proof}`;
+  return `${message}. PR ${pullRequest}, ${comparison}, ${describeRound(decision)}, required reviewers ${count}.${proof}`;
 }
 
 const pair = (value: Comparison | undefined) =>

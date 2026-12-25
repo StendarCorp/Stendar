@@ -460,15 +460,15 @@ describe('emergency review exception', { timeout: 60_000 }, () => {
     for (const outcome of bothPaths(fixture)) expect(refused(outcome)).toContain('on hold');
     fixture.decide('primary-ready', fixture.reviewed);
     fixture.ci(2, fixture.base, fixture.head, 'failure');
-    expect(refused(fixture.admission())).toContain('Missing successful PR planning job');
+    expect(refused(fixture.admission())).toContain(
+      'Expected a successful first attempt of the selected GitHub workflow',
+    );
     fixture.ci(2, fixture.base, fixture.head);
     const group = fixture.queue();
-    fixture.api('actions/runs/5/jobs?per_page=100', {
-      jobs: [
-        { name: 'Plan change verification and review', status: 'completed', conclusion: 'failure' },
-      ],
-    });
-    expect(refused(fixture.candidate(group))).toContain('did not plan the candidate');
+    fixture.plan(5, fixture.base, group.candidate, { reviewerCount: 2 });
+    expect(refused(fixture.candidate(group))).toContain(
+      'Merge queue CI plan differs from the protected replay',
+    );
     const signed = fixture.queue();
     fixture.api('commits/' + signed.candidate, {
       sha: signed.candidate,

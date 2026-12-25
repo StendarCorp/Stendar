@@ -232,7 +232,7 @@ function servePaced(response: ServerResponse, body: Buffer, outcome: 'paced' | '
 }
 
 function nativeSetup(job: string): string {
-  const jobs = fieldOf(load(readFileSync(workflow, 'utf8')), 'jobs');
+  const { jobs } = load(readFileSync(workflow, 'utf8')) as { readonly jobs: unknown };
   const steps = fieldOf(fieldOf(jobs, job), 'steps');
   if (!Array.isArray(steps)) throw new Error('Expected source verifier steps');
   const step: unknown = steps.find(
