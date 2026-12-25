@@ -10,6 +10,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { stripVTControlCharacters } from 'node:util';
 import { Schema } from 'effect';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -522,12 +523,15 @@ describe('change verification replays the cases of a touched model against its c
       runner: passingRunner(repo),
     });
 
+  const replayLog = ({ evidence }: ReturnType<typeof change>) =>
+    stripVTControlCharacters(readFileSync(evidencePath(evidence.modelReplays), 'utf8'));
+
   it('runs the replay of a made-up model with the setup of the package it lives in, and names the case that differs', () => {
     const repo = crossingRepository();
     repo.write('lib/src/crossing.ts', "export const says = () => 'go' as const;\n");
     const broken = change(repo);
     expect(broken).toMatchObject({ status: 'failed', reason: 'model-replays-failed' });
-    const log = readFileSync(evidencePath(broken.evidence.modelReplays), 'utf8');
+    const log = replayLog(broken);
     expect(log).toContain('replays {"given":{"train":"near"},"expect":{"says":"stop"}}');
     expect(log).toMatch(/1 failed \| 1 passed/u);
 
@@ -537,7 +541,7 @@ describe('change verification replays the cases of a touched model against its c
     );
     const fixed = change(repo);
     expect(fixed).toMatchObject({ status: 'passed', reason: 'full-verifier-passed' });
-    expect(readFileSync(evidencePath(fixed.evidence.modelReplays), 'utf8')).toMatch(/2 passed/u);
+    expect(replayLog(fixed)).toMatch(/2 passed/u);
   });
 
   it('runs every replay for a change under formal/, one for a change to its code, and none otherwise', () => {
