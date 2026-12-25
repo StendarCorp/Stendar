@@ -13,7 +13,7 @@ import {
 import type { Socket } from 'node:net';
 import path from 'node:path';
 import { setFlagsFromString } from 'node:v8';
-import { Cause, Data, Deferred, Effect, Fiber, Logger, References, Schedule } from 'effect';
+import { Cause, Data, Deferred, Effect, Fiber, Logger, References } from 'effect';
 import type { Scope } from 'effect/Scope';
 import { z } from 'zod';
 import {
@@ -2241,27 +2241,33 @@ const heldDaemon = (
     );
   });
 
-const recordRun = (occupancy: StateDirectoryOccupancy, startedAt: Date) =>
-  Effect.try({ try: () => recordOwnDaemonRun(occupancy, startedAt), catch: (cause) => cause });
-
 const recordAgainInterval = '1 second';
 
-const keepRunRecorded = (
-  occupancy: StateDirectoryOccupancy,
-  startedAt: Date,
-): Effect.Effect<void, never, Scope> => {
-  const record = recordRun(occupancy, startedAt);
-  const recordLater = record.pipe(
-    Effect.retry(Schedule.spaced(recordAgainInterval)),
-    Effect.ignore,
+export const keepRunRecorded = ({
+  record,
+  retaken,
+}: {
+  readonly record: Effect.Effect<void, unknown>;
+  readonly retaken: Effect.Effect<void>;
+}): Effect.Effect<void, never, Scope> => {
+  const recordAgain: Effect.Effect<void> = Effect.raceFirst(
+    Effect.sleep(recordAgainInterval),
+    retaken,
+  ).pipe(
+    Effect.andThen(record),
+    Effect.catch(() => Effect.suspend(() => recordAgain)),
   );
-  const recordAfterRetakes = occupancy.retaken.pipe(Effect.andThen(recordLater), Effect.forever);
+  const recordAfterRetakes = retaken.pipe(
+    Effect.andThen(record),
+    Effect.catch(() => recordAgain),
+    Effect.forever,
+  );
   return record.pipe(
     Effect.as(Effect.void),
     Effect.catch((cause) =>
       Effect.logWarning('the daemon run record was not written').pipe(
         annotateLog({ error: logErrorTag(cause) }),
-        Effect.as(recordLater),
+        Effect.as(recordAgain),
       ),
     ),
     Effect.flatMap((missing) => Effect.forkScoped(Effect.andThen(missing, recordAfterRetakes))),
@@ -2276,7 +2282,13 @@ export const productionDaemon = (
     const lost = yield* Deferred.make<never, OccupancyLost>();
     const startedAt = new Date();
     const whenOccupied = (occupancy: StateDirectoryOccupancy) =>
-      keepRunRecorded(occupancy, startedAt).pipe(
+      keepRunRecorded({
+        record: Effect.try({
+          try: () => recordOwnDaemonRun(occupancy, startedAt),
+          catch: (cause) => cause,
+        }),
+        retaken: occupancy.retaken,
+      }).pipe(
         Effect.andThen(
           occupancy.lost.pipe(
             Effect.tapError((cause) => Effect.sync(() => input.whenOccupancyLost?.(cause))),
