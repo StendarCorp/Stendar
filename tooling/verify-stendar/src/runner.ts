@@ -446,7 +446,7 @@ async function releaseDaemon(
   );
   const proved = ownershipMatches(daemon, liveness?.startupNonce, readStartTime);
   if (!proved) {
-    state.refusedSignals.push(daemon.pid);
+    if (processRunning(daemon)) state.refusedSignals.push(daemon.pid);
     return;
   }
   if (signalProcess(daemon, 'SIGTERM') === 'gone') return;

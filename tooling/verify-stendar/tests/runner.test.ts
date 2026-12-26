@@ -933,6 +933,33 @@ describe('verify-stendar scenario runner', () => {
     expect(processRunning(daemonPid)).toBe(true);
   });
 
+  it('takes a daemon that ends while its ownership is checked as released', async () => {
+    const evidence = temporaryDirectory();
+    const scratch = temporaryDirectory();
+    const pidFile = join(evidence, 'daemon.pid');
+    const seen = new Set<number>();
+    const result = await runVerifier({
+      ...baseInput(packageRoot, evidence, scratch),
+      scenarios: [scenario('alpha', ['alpha-ready'], async () => [passed('alpha-ready')])],
+      daemonEnvironment: { STENDAR_VERIFY_DAEMON_PID_FILE: pidFile },
+      readProcessStartTime: (pid) => {
+        const owned = recordProcess(pid);
+        if (owned === undefined || pid === process.pid || !seen.has(pid)) {
+          seen.add(pid);
+          return owned?.startTime;
+        }
+        signalProcess(owned, 'SIGKILL');
+        while (processRunning(owned));
+        return undefined;
+      },
+    });
+    const daemonPid = readPid(pidFile);
+    remember(daemonPid);
+    expect(processRunning(daemonPid)).toBe(false);
+    expect(result.summary).toMatchObject({ cleanup: 'released', refusedSignals: [] });
+    expect(result.exitCode).toBe(0);
+  });
+
   it('refuses to signal when the daemon command line no longer contains the spawned entry', async () => {
     const evidence = temporaryDirectory();
     const scratch = temporaryDirectory();
