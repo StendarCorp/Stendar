@@ -15,6 +15,7 @@ import {
   type CoinbaseFixtureConfigurationInput,
   type CoinbaseFixtureOrdersRecord,
 } from '../../tooling/verification-venue/src/coinbase/index.ts';
+import { lookUntil } from '../../tooling/verify-stendar/src/wait.ts';
 import {
   coinbaseFixtureConfiguration,
   enrollFixtureConnection,
@@ -605,17 +606,17 @@ const waitForFixtureRequests = async (
   daemon: FixtureDaemon,
   expected: { readonly endpoint: FixtureRequest['endpoint']; readonly atLeast: number },
 ): Promise<number> => {
-  const deadline = Date.now() + providerReadsWaitMilliseconds;
-  for (;;) {
-    const seen = (await fixtureRequestsTo(daemon, expected.endpoint)).length;
-    if (seen >= expected.atLeast) return seen;
-    if (Date.now() >= deadline) {
-      throw new Error(
-        `the fixture saw ${String(seen)} of ${String(expected.atLeast)} ${String(expected.endpoint)}`,
-      );
-    }
-    await holdFor(pollMilliseconds);
+  const seen = await lookUntil(
+    async () => (await fixtureRequestsTo(daemon, expected.endpoint)).length,
+    (count) => count >= expected.atLeast,
+    { within: providerReadsWaitMilliseconds, pause: pollMilliseconds },
+  );
+  if (seen < expected.atLeast) {
+    throw new Error(
+      `the fixture saw ${String(seen)} of ${String(expected.atLeast)} ${String(expected.endpoint)}`,
+    );
   }
+  return seen;
 };
 
 const readAgentAction = async (
@@ -634,19 +635,22 @@ const watchAction = async (
   actionId: string,
   reached: (action: OutputRecord) => boolean,
 ): Promise<ObservedAction> => {
-  const deadline = Date.now() + providerReadsWaitMilliseconds;
   const observed: OutputRecord[] = [];
-  for (;;) {
-    const action = await readAgentAction(daemon, actionId);
-    observed.push(action);
-    if (reached(action)) return { action, observed };
-    if (Date.now() >= deadline) {
-      throw new Error(
-        `action ${actionId} did not reach the expected state ${JSON.stringify(action)}`,
-      );
-    }
-    await holdFor(pollMilliseconds);
+  const action = await lookUntil(
+    async () => {
+      const read = await readAgentAction(daemon, actionId);
+      observed.push(read);
+      return read;
+    },
+    reached,
+    { within: providerReadsWaitMilliseconds, pause: pollMilliseconds },
+  );
+  if (!reached(action)) {
+    throw new Error(
+      `action ${actionId} did not reach the expected state ${JSON.stringify(action)}`,
+    );
   }
+  return { action, observed };
 };
 
 const inState =
@@ -739,15 +743,15 @@ const waitForCancellation = async (
     readonly state: string;
   },
 ): Promise<OutputRecord> => {
-  const deadline = Date.now() + providerReadsWaitMilliseconds;
-  for (;;) {
-    const replayed = await requestCancellation(daemon, input);
-    if (recordOf(replayed.request)?.state === input.state) return replayed;
-    if (Date.now() >= deadline) {
-      throw new Error(`the cancellation did not reach ${input.state} ${JSON.stringify(replayed)}`);
-    }
-    await holdFor(pollMilliseconds);
+  const reached = (replayed: OutputRecord) => recordOf(replayed.request)?.state === input.state;
+  const replayed = await lookUntil(() => requestCancellation(daemon, input), reached, {
+    within: providerReadsWaitMilliseconds,
+    pause: pollMilliseconds,
+  });
+  if (!reached(replayed)) {
+    throw new Error(`the cancellation did not reach ${input.state} ${JSON.stringify(replayed)}`);
   }
+  return replayed;
 };
 
 export type OnDaemonStarted = (daemon: CoinbaseExchangeDaemon) => void;

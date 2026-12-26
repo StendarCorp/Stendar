@@ -4,7 +4,6 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   auditEventTypes,
   delayedResponseVenueConfiguration,
-  holdFor,
   invokeOperation,
   invokeSecret,
   listAgentGrants,
@@ -23,6 +22,7 @@ import {
   type VerificationDaemon,
 } from './exchange-lifecycle-harness.ts';
 import { childRunning } from '@stendar/control/resources/process-signal';
+import { lookUntil } from '../../tooling/verify-stendar/src/wait.ts';
 
 const testTimeoutMilliseconds = 180_000;
 const venuePollMilliseconds = 100;
@@ -103,21 +103,16 @@ const spawnLockChild = (input: {
 };
 
 const waitForSubmitRequest = async (daemon: VerificationDaemon, actionId: string) => {
-  const deadline = Date.now() + venueWaitMilliseconds;
-  for (;;) {
-    const record = await readVenueRecord(daemon);
-    if (
-      record.requests.some(
+  const submitted = await lookUntil(
+    async () =>
+      (await readVenueRecord(daemon)).requests.some(
         (request) => request.kind === 'submit' && request.correlationId === actionId,
-      )
-    ) {
-      return Date.now();
-    }
-    if (Date.now() >= deadline) {
-      throw new Error(`the venue never recorded a submit request for ${actionId}`);
-    }
-    await holdFor(venuePollMilliseconds);
-  }
+      ),
+    (seen) => seen,
+    { within: venueWaitMilliseconds, pause: venuePollMilliseconds },
+  );
+  if (!submitted) throw new Error(`the venue never recorded a submit request for ${actionId}`);
+  return Date.now();
 };
 
 const attemptKinds = (action: Readonly<Record<string, unknown>>) =>

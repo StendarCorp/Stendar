@@ -35,6 +35,7 @@ import {
   type HumanSession,
 } from './exchange-lifecycle-harness.ts';
 import { matching } from '../matchers.js';
+import { lookUntil } from '../../tooling/verify-stendar/src/wait.ts';
 
 const stepTimeoutMilliseconds = 180_000;
 const cleanupKillMilliseconds = 30_000;
@@ -167,22 +168,24 @@ const observationStatus = async () => {
 };
 
 const waitForObservationAfter = async (previousSuccessAt: unknown): Promise<string> => {
-  const deadline = Date.now() + observationWaitMilliseconds;
-  for (;;) {
-    const status = await observationStatus();
-    const succeededAt = status?.lastSuccessAt;
-    if (
-      typeof succeededAt === 'string' &&
-      succeededAt !== previousSuccessAt &&
-      status?.refreshRequestedAtMilliseconds === null
-    ) {
-      return succeededAt;
-    }
-    if (status?.health === 'failing' || Date.now() >= deadline) {
-      throw new Error(`the observation did not succeed ${JSON.stringify(status)}`);
-    }
-    await holdFor(observationPollMilliseconds);
+  const { status, succeededAt } = await lookUntil(
+    async () => {
+      const read = await observationStatus();
+      const last = read?.lastSuccessAt;
+      const settled = read?.refreshRequestedAtMilliseconds === null;
+      return {
+        status: read,
+        succeededAt:
+          settled && typeof last === 'string' && last !== previousSuccessAt ? last : undefined,
+      };
+    },
+    (seen) => seen.succeededAt !== undefined || seen.status?.health === 'failing',
+    { within: observationWaitMilliseconds, pause: observationPollMilliseconds },
+  );
+  if (succeededAt === undefined) {
+    throw new Error(`the observation did not succeed ${JSON.stringify(status)}`);
   }
+  return succeededAt;
 };
 
 const asHuman = (

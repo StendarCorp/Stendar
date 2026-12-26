@@ -55,6 +55,7 @@ import {
   readVenueExternalRecord,
   type VenueExternalRecord,
 } from '../../tooling/verification-venue/src/store.ts';
+import { lookUntil } from '../../tooling/verify-stendar/src/wait.ts';
 
 type SigningKeyPair = { readonly publicKey: KeyObject; readonly privateKey: KeyObject };
 
@@ -1335,30 +1336,30 @@ export const waitForAction = async (input: {
   readonly timeoutMilliseconds?: number;
   readonly until?: (action: Readonly<Record<string, unknown>>) => boolean;
 }): Promise<Readonly<Record<string, unknown>>> => {
-  const deadline = Date.now() + (input.timeoutMilliseconds ?? defaultActionWaitMilliseconds);
-  let last: unknown;
-  for (;;) {
-    last = await invokeSecret(input.daemon, input.secret, 'action.read', {
-      actionId: input.actionId,
-    });
-    const action = recordOf(outputOf(last)?.action);
-    if (
-      action !== undefined &&
-      typeof action.state === 'string' &&
-      input.states.includes(action.state) &&
-      (input.until === undefined || input.until(action))
-    ) {
-      return action;
-    }
-    if (Date.now() >= deadline) {
-      throw new Error(
-        `action ${input.actionId} did not reach ${input.states.join(' or ')}: ${JSON.stringify(last)}`,
-      );
-    }
-    await new Promise((resolve) => {
-      setTimeout(resolve, actionPollMilliseconds);
-    });
+  const { answer, reached } = await lookUntil(
+    async () => {
+      const read = await invokeSecret(input.daemon, input.secret, 'action.read', {
+        actionId: input.actionId,
+      });
+      const action = recordOf(outputOf(read)?.action);
+      const accepted =
+        typeof action?.state === 'string' &&
+        input.states.includes(action.state) &&
+        (input.until === undefined || input.until(action));
+      return { answer: read, reached: accepted ? action : undefined };
+    },
+    (read) => read.reached !== undefined,
+    {
+      within: input.timeoutMilliseconds ?? defaultActionWaitMilliseconds,
+      pause: actionPollMilliseconds,
+    },
+  );
+  if (reached === undefined) {
+    throw new Error(
+      `action ${input.actionId} did not reach ${input.states.join(' or ')}: ${JSON.stringify(answer)}`,
+    );
   }
+  return reached;
 };
 
 export const readVenueRecord = (
@@ -1451,20 +1452,20 @@ export const waitForCancellationState = async (input: {
   readonly idempotencyKey: string;
   readonly states: readonly string[];
 }): Promise<OutputRecord> => {
-  const deadline = Date.now() + cancellationWaitMilliseconds;
-  for (;;) {
-    const replayed = outputOf(await cancelAsAgent(input));
+  const reached = (replayed: OutputRecord | undefined): replayed is OutputRecord => {
     const state = recordOf(replayed?.request)?.state;
-    if (replayed !== undefined && typeof state === 'string' && input.states.includes(state)) {
-      return replayed;
-    }
-    if (Date.now() >= deadline) {
-      throw new Error(
-        `cancellation of ${input.actionId} did not reach ${input.states.join(' or ')}: ${JSON.stringify(replayed)}`,
-      );
-    }
-    await holdFor(cancellationPollMilliseconds);
+    return typeof state === 'string' && input.states.includes(state);
+  };
+  const replayed = await lookUntil(async () => outputOf(await cancelAsAgent(input)), reached, {
+    within: cancellationWaitMilliseconds,
+    pause: cancellationPollMilliseconds,
+  });
+  if (!reached(replayed)) {
+    throw new Error(
+      `cancellation of ${input.actionId} did not reach ${input.states.join(' or ')}: ${JSON.stringify(replayed)}`,
+    );
   }
+  return replayed;
 };
 
 export const holdFor = (milliseconds: number): Promise<void> =>

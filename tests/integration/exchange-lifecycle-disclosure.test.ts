@@ -20,6 +20,7 @@ import {
   type VerificationDaemon,
 } from './exchange-lifecycle-harness.ts';
 import { matching } from '../matchers.js';
+import { lookUntil } from '../../tooling/verify-stendar/src/wait.ts';
 
 const testTimeoutMilliseconds = 180_000;
 const actionPollMilliseconds = 100;
@@ -55,20 +56,24 @@ const waitForAgentAction = async (
   actionId: string,
   accepts: (action: Readonly<Record<string, unknown>>) => boolean,
 ): Promise<Readonly<Record<string, unknown>>> => {
-  const deadline = Date.now() + actionWaitMilliseconds;
-  for (;;) {
-    const read = await agent.invoke('action.read', { actionId });
-    const action = recordOf(outputOf(read)?.action);
-    if (action !== undefined && accepts(action)) return action;
-    if (Date.now() >= deadline) {
-      throw new Error(
-        `action ${actionId} did not reach the expected state ${JSON.stringify(read)}`,
-      );
-    }
-    await new Promise((resolve) => {
-      setTimeout(resolve, actionPollMilliseconds);
-    });
+  const { answer, reached } = await lookUntil(
+    async () => {
+      const read = await agent.invoke('action.read', { actionId });
+      const action = recordOf(outputOf(read)?.action);
+      return {
+        answer: read,
+        reached: action !== undefined && accepts(action) ? action : undefined,
+      };
+    },
+    (read) => read.reached !== undefined,
+    { within: actionWaitMilliseconds, pause: actionPollMilliseconds },
+  );
+  if (reached === undefined) {
+    throw new Error(
+      `action ${actionId} did not reach the expected state ${JSON.stringify(answer)}`,
+    );
   }
+  return reached;
 };
 
 const planAndPropose = async (agent: RecordingAgent, label: string) => {

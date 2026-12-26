@@ -27,6 +27,7 @@ import {
   type DaemonEndpoints,
   type VerificationDaemon,
 } from './exchange-lifecycle-harness.ts';
+import { lookUntil } from '../../tooling/verify-stendar/src/wait.ts';
 
 const testTimeoutMilliseconds = 180_000;
 const grantValidityMilliseconds = 3_600_000;
@@ -251,14 +252,11 @@ describe('the verification daemon orders revocation, stop, and cancellation arou
       expect(attemptKinds(actionB)).toEqual([]);
       expect((await settle(race, actionAId)).state).toBe('succeeded');
 
-      const deadline = Date.now() + replayWaitMilliseconds;
-      let replay = outputOf(await cancelAction(cancelA));
-      while (recordOf(replay?.request)?.state === 'awaiting_attempt' && Date.now() < deadline) {
-        await new Promise((resolve) => {
-          setTimeout(resolve, replayPollMilliseconds);
-        });
-        replay = outputOf(await cancelAction(cancelA));
-      }
+      const replay = await lookUntil(
+        async () => outputOf(await cancelAction(cancelA)),
+        (seen) => recordOf(seen?.request)?.state !== 'awaiting_attempt',
+        { within: replayWaitMilliseconds, pause: replayPollMilliseconds },
+      );
       expect(replay).toMatchObject({
         replayed: true,
         request: { id: requestId, state: 'too_late' },

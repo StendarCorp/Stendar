@@ -4,6 +4,7 @@ import {
   readCoinbaseFixtureRecord,
   type CoinbaseFixtureConfigurationInput,
 } from '../../tooling/verification-venue/src/coinbase/index.ts';
+import { lookUntil } from '../../tooling/verify-stendar/src/wait.ts';
 import {
   agentInvoke,
   coinbaseProductId,
@@ -32,7 +33,6 @@ import {
   authenticateHuman,
   createStandingAuthorization,
   exchangeAgentScopes,
-  holdFor,
   issueAgentCredential,
   loginHuman,
   recordOf,
@@ -157,13 +157,13 @@ const heldCreateReceivedAt = async (
 };
 
 const waitForHeldCreate = async (daemon: FixtureDaemon): Promise<number> => {
-  const deadline = Date.now() + heldCreateWaitMilliseconds;
-  for (;;) {
-    const receivedAt = await heldCreateReceivedAt(daemon);
-    if (receivedAt !== undefined) return receivedAt;
-    if (Date.now() >= deadline) throw new Error('the fixture never recorded the held create');
-    await holdFor(fixturePollMilliseconds);
-  }
+  const receivedAt = await lookUntil(
+    () => heldCreateReceivedAt(daemon),
+    (at) => at !== undefined,
+    { within: heldCreateWaitMilliseconds, pause: fixturePollMilliseconds },
+  );
+  if (receivedAt === undefined) throw new Error('the fixture never recorded the held create');
+  return receivedAt;
 };
 
 const terminateCapturedPid = (daemon: FixtureDaemon): Promise<ChildExit> => {
