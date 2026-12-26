@@ -64,7 +64,7 @@ Each beta build starts with fresh data, because `stendar install` does not upgra
 
 ### You forgot a passphrase
 
-- **Login passphrase.** Run `stendar recover` with one of the recovery codes that setup showed you. It uses up that code, asks for a new login passphrase twice, and ends every open session.
+- **Login passphrase.** Run `stendar recover` in a terminal. It asks for one of the recovery codes that setup showed you, then for a new login passphrase twice. It uses up that code and ends every open session.
 - **Unlock passphrase.** The beta has no way to recover it, and recovery codes do not recover it. Without it the daemon cannot decrypt its secrets, so you start again with fresh data and lose the install's audit log and books. Cancel open orders and check balances on Coinbase itself, and delete the old API key at Coinbase. Then follow [Uninstall](/getting-started/installation/#uninstall), set the state and config directories it prints aside or delete them, and install again.
 
 ## Run doctor

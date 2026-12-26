@@ -46,6 +46,12 @@ const dataEntryReads: readonly DataEntryRead[] = [
     calledFrom: ['enable'],
   },
   {
+    file: 'integration/curated.ts',
+    scope: 'readRecoveryCode',
+    reads: 'the recovery code',
+    calledFrom: ['registerCuratedCommands'],
+  },
+  {
     file: 'integration/execute.ts',
     scope: 'runPrepared',
     reads: 'a command secret',
@@ -61,7 +67,7 @@ const dataEntryReads: readonly DataEntryRead[] = [
     file: 'integration/login-passphrase.ts',
     scope: 'readRuledCommandSecret',
     reads: 'a secret other than a passphrase, under the marker rule',
-    calledFrom: ['readBotToken', 'readAdmission', 'runPrepared'],
+    calledFrom: ['readBotToken', 'readAdmission', 'readRecoveryCode', 'runPrepared'],
   },
   {
     file: 'integration/unlock-passphrase.ts',

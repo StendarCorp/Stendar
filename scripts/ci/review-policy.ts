@@ -1,18 +1,17 @@
 import { appendFileSync } from 'node:fs';
-import { setTimeout as sleep } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import { fileBlob, readLiveComparison, type LiveComparison } from './emergency-evidence.ts';
+import { mergeGroupCi, waitFor } from './queue-runs.ts';
 import { githubJson } from './review-artifacts.ts';
+import { planArtifact } from './review-coverage-plans.ts';
 import { fullSha } from './review-decision.ts';
 import { reason, reviewGitText } from './review-git.ts';
-import { judgeCoverage, notAdmitted } from './review-judgment.ts';
+import { judgeCoverage, notAdmitted, type QueuedCandidate } from './review-judgment.ts';
 import { checkCandidate, queueCandidate } from './review-run.ts';
-import { fieldOf } from './unknown-fields.ts';
 
-const planJob = 'Plan change verification and review';
 const policyWorkflow = '.github/workflows/review-policy.yml';
 const policyCallers = [policyWorkflow, '.github/workflows/merge-queue.yml'];
-const planWait = { attempts: 45, interval: 10_000 };
+export const planWaitMinutes = 4;
 
 function required(key: string) {
   const value = process.env[key];
@@ -20,44 +19,20 @@ function required(key: string) {
   return value;
 }
 
-async function queueRun(repo: string, ref: string, base: string, head: string) {
+function savedPlan(repo: string, head: string) {
   const path = `repos/${repo}/actions/workflows/ci.yml/runs?event=merge_group&head_sha=${head}&per_page=100`;
-  for (let attempt = 1; ; attempt += 1) {
-    const runs = fieldOf(githubJson(path), 'workflow_runs');
-    if (!Array.isArray(runs)) throw new Error('Could not read merge group CI runs');
-    const matching: unknown[] = runs.filter(
-      (run: unknown) =>
-        fieldOf(run, 'head_sha') === head &&
-        fieldOf(run, 'event') === 'merge_group' &&
-        fieldOf(run, 'path') === '.github/workflows/ci.yml' &&
-        fieldOf(fieldOf(run, 'repository'), 'full_name') === repo &&
-        fieldOf(fieldOf(run, 'head_repository'), 'full_name') === repo,
-    );
-    if (matching.length > 1) throw new Error(`More than one CI run claims merge group ${head}`);
-    const [run] = matching;
-    const id = fieldOf(run, 'id');
-    if (typeof id === 'number' && Number.isSafeInteger(id) && id > 0) {
-      if (fieldOf(run, 'run_attempt') !== 1)
-        throw new Error('A rerun of merge group CI cannot supply the candidate plan');
-      const jobs = fieldOf(
-        githubJson(`repos/${repo}/actions/runs/${id}/jobs?per_page=100`),
-        'jobs',
-      );
-      const plan: unknown = Array.isArray(jobs)
-        ? jobs.find((job: unknown) => fieldOf(job, 'name') === planJob)
-        : undefined;
-      if (fieldOf(plan, 'status') === 'completed') {
-        if (fieldOf(plan, 'conclusion') !== 'success')
-          throw new Error(`Merge group CI run ${id} did not plan the candidate successfully`);
-        return queueCandidate(ref, base, head, id);
-      }
-    }
-    if (attempt >= planWait.attempts)
-      throw new Error(
-        `Merge group CI has not planned candidate ${head}; the candidate stays unconfirmed`,
-      );
-    await sleep(planWait.interval);
-  }
+  const run = mergeGroupCi(githubJson(path), repo, head);
+  return run === undefined ? undefined : planArtifact(repo, run);
+}
+
+async function plannedCandidate(repo: string): Promise<QueuedCandidate> {
+  const [ref, base, head] = [required('GROUP_REF'), required('GROUP_BASE'), required('GROUP_HEAD')];
+  const candidate = queueCandidate(ref, base, head);
+  const plan = await waitFor(() => savedPlan(repo, head), {
+    within: planWaitMinutes * 60_000,
+    missing: `Merge group CI has not saved one readable plan for candidate ${head}; the candidate stays unconfirmed`,
+  });
+  return { ...candidate, plan };
 }
 
 export function requireDefinition(input: {
@@ -82,7 +57,7 @@ export function requireDefinition(input: {
   const expected = fileBlob(cwd, policy, policyWorkflow);
   if (running === undefined || expected === undefined || running !== expected)
     throw new Error(
-      `The workflow definition at ${workflowSha} differs from the protected review policy workflow at ${policy}. A proposed definition cannot judge its own change`,
+      `The workflow definition at ${workflowSha} differs from the protected review policy workflow at ${policy}. A definition proposed by this change, or by one queued ahead of it, cannot judge either`,
     );
   return `Workflow ${path} at ${workflowSha} defines the judge as at ${policy}, and the judge scripts come from ${policy}`;
 }
@@ -119,10 +94,7 @@ async function judge(): Promise<Judged> {
     throw new Error(`The review policy does not judge ${event} events`);
   if (required('GITHUB_RUN_ATTEMPT') !== '1')
     throw new Error('A rerun cannot supply review evidence');
-  const candidate =
-    event === 'merge_group'
-      ? await queueRun(repo, required('GROUP_REF'), required('GROUP_BASE'), required('GROUP_HEAD'))
-      : undefined;
+  const candidate = event === 'merge_group' ? await plannedCandidate(repo) : undefined;
   if (candidate && candidate.head !== required('GITHUB_SHA'))
     throw new Error('Unexpected merge group');
   if (
