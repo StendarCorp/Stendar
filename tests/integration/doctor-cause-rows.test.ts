@@ -36,6 +36,7 @@ const daemonRows: readonly DoctorCauseRow[] = makeDoctorPartSources({
   readRelayStatus: unread('relay'),
   readEmergencyStops: unread('emergency stops'),
   countAwaitingReconciliation: unread('actions'),
+  readClosedLimits: unread('limits'),
   countWaitingForHuman: unread('control changes'),
   readRoutes: unread('approval routes'),
   readRestartHold: unread('restart hold'),

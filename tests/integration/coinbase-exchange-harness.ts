@@ -5,10 +5,11 @@ import { capabilityControlCapacityRef } from '@stendar/control/authority/reserva
 import { ACTION_WORKER_IDLE_POLL_MILLISECONDS } from '@stendar/control/coordination/action-worker';
 import {
   listActiveReservations,
-  sumUsageForAction,
   type ReservationPersistenceAccess,
 } from '@stendar/control/authority/reservations/assembly';
 import type { TransactionContext } from '@stendar/control/resources';
+import { whileOpen } from '../../control/tests/support/open-limits.ts';
+import { columnsOf } from '../../control/tests/support/stored-columns.ts';
 import { openSqliteProductDatabase } from '../../apps/local-runtime/src/adapters/sqlite-product-database.ts';
 import {
   readCoinbaseFixtureOrders,
@@ -522,25 +523,26 @@ const withReservationsRead = <A>(
   );
 
 export const capabilityControlUsage = (daemon: CoinbaseExchangeDaemon, actionId: string) =>
-  withReservationsRead(daemon, (context, access) => ({
-    rollingNotional: sumUsageForAction(context, {
-      access,
-      actionId,
-      capacity: {
-        kind: 'capability_control',
-        ref: capabilityControlCapacityRef(daemon.connectionId, 'rollingNotional'),
-      },
-    }),
-    rollingOrderCount: sumUsageForAction(context, {
-      access,
-      actionId,
-      capacity: {
-        kind: 'capability_control',
-        ref: capabilityControlCapacityRef(daemon.connectionId, 'rollingOrderCount'),
-      },
-    }),
-    activeReservations: listActiveReservations(context, { access, actionId }).length,
-  }));
+  withReservationsRead(daemon, (context, access) => {
+    const usedUnder = (control: 'rollingNotional' | 'rollingOrderCount') => {
+      const used = columnsOf(
+        access.queryRows(
+          context,
+          "SELECT notional, count FROM stendar_authority_usage WHERE action_id = ? AND capacity_kind = 'capability_control' AND capacity_ref = ?",
+          [actionId, capabilityControlCapacityRef(daemon.connectionId, control)],
+        ),
+      );
+      return {
+        notional: decimalSum(used.map(({ notional }) => String(notional))),
+        count: used.reduce((total, { count }) => total + Number(count), 0),
+      };
+    };
+    return {
+      rollingNotional: usedUnder('rollingNotional'),
+      rollingOrderCount: usedUnder('rollingOrderCount'),
+      activeReservations: whileOpen(listActiveReservations(context, { access, actionId })).length,
+    };
+  });
 
 const requiredRecord = (value: unknown, name: string): OutputRecord => {
   const record = recordOf(value);
