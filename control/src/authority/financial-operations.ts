@@ -625,6 +625,7 @@ export const emergencyResumeContract = {
     emergencyRequestSchema,
     EmergencyResumeOutputSchema,
     ['operation-reference.v1'],
+    2,
   ),
   execution: durableExecution,
   resultOutcomes: outcomesByKind({
@@ -1442,7 +1443,8 @@ export interface FinancialAuthorityOperationDependencies {
   }) => ProgramResult<
     | {
         readonly kind: 'resumed';
-        readonly restriction: { readonly id: string; readonly scopeKey: string };
+        readonly resume: { readonly id: string; readonly scopeKey: string };
+        readonly lifted: { readonly newestIds: readonly string[]; readonly count: number };
       }
     | { readonly kind: 'not_stopped' }
     | { readonly kind: 'idempotency_conflict' }
@@ -1777,8 +1779,10 @@ export const createFinancialAuthorityOperations = (
         case 'resumed':
           return {
             kind: result.kind,
-            restrictionId: result.restriction.id,
-            scopeKey: result.restriction.scopeKey,
+            resumeId: result.resume.id,
+            liftedRestrictionIds: [...result.lifted.newestIds],
+            liftedRestrictionCount: result.lifted.count,
+            scopeKey: result.resume.scopeKey,
           };
         case 'idempotency_conflict':
           return { kind: 'rejected' as const, reason: 'idempotency-mismatch' as const };
