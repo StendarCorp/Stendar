@@ -17,6 +17,8 @@ const expected = {
 };
 const { operations, ...details } = expected;
 const terms = { ...details, ownerView: operations };
+const warning =
+  'You confirm this offer on this computer. The audit records it as a same-computer confirmation, which is weaker than one from a separate device.';
 const fields = [
   'Unrestricted owner association',
   'Agent: p1',
@@ -29,7 +31,7 @@ const fields = [
   'The agent could use your owner view in 1 operation:',
   '  audit.read',
   'It cannot change who owns this installation or make owner decisions for you.',
-  'You confirm this offer on this computer. The audit records it as a same-computer confirmation.',
+  warning,
 ];
 const shown = [...fields, prompt].join('\r\n');
 
@@ -59,6 +61,15 @@ describe('principal owner unrestricted checks', () => {
     expect(termsShownBeforeOffer(`${prompt}\n${shown}`, expected, terms)).not.toEqual([]);
     expect(termsShownBeforeOffer('nothing', expected, terms)).toEqual([
       'the offer prompt was never shown',
+    ]);
+  });
+
+  it('requires the full same-computer warning even when the terminal wraps it', () => {
+    const wrapped = shown.replace(warning, `${warning.slice(0, 80)}\r\n${warning.slice(80)}`);
+    expect(termsShownBeforeOffer(wrapped, expected, terms)).toEqual([]);
+    const truncated = shown.replace(warning, 'You confirm this offer on this computer.');
+    expect(termsShownBeforeOffer(truncated, expected, terms)).toEqual([
+      'the same-computer confirmation was not disclosed',
     ]);
   });
 
