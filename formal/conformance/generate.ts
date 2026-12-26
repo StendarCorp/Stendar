@@ -652,7 +652,6 @@ const committedWalks = async (
   }
   await writeFile(path, `${JSON.stringify(value, null, 2)}\n`);
   const formatted = spawnSync('corepack', ['pnpm', 'exec', 'oxfmt', path], {
-    cwd: repository,
     env: pnpmEnvironment(),
     stdio: 'inherit',
   });

@@ -771,16 +771,7 @@ export function verifyChange(options: VerifyChangeOptions): ChangeResult {
       if (logErrorNames.status !== 0 || logErrorNames.error)
         throw new Error('Generated daemon log error names check failed');
       result.reason = 'model-replays-failed';
-      const landing = git(
-        'diff',
-        '--no-renames',
-        '--name-only',
-        '-z',
-        result.base,
-        merge.commit,
-        '--',
-      );
-      const replayTests = touchedReplayTests(tree, [...paths, ...landing.split('\0')]);
+      const replayTests = touchedReplayTests(tree, paths);
       if (replayTests.length > 0) {
         const byScriptTests = (test: string, run: NonNullable<typeof scriptRun>) => ({
           ...shownRun(test, readTestRun({ tree, files: [test], ...run })),

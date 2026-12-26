@@ -119,20 +119,17 @@ const checkConfiguration = async (jar: string, name: string, metadir: string): P
 };
 
 const completed = 'Model checking completed. No error has been found.';
-const summary =
-  /^[\d,]+ states generated, (?<found>[\d,]+) distinct states found, (?<left>[\d,]+) states left on queue\.$/u;
-const positiveCount = /^[1-9](?:\d*|\d{0,2}(?:,\d{3})+)$/u;
+const summary = /^(?!Progress\().*(?:distinct states found|states left on queue)/u;
+const count = String.raw`([1-9]\d{0,2}(?:,\d{3})*|[1-9]\d*)`;
+const everyState = new RegExp(
+  `^${count} states generated, ${count} distinct states found, 0 states left on queue\\.$`,
+  'u',
+);
 const searchedEveryState = (lines: readonly string[]): boolean => {
-  const [last, ...others] = lines.flatMap((line, at) => {
-    const { found, left } = summary.exec(line)?.groups ?? {};
-    return found === undefined ? [] : [{ at, found, left }];
-  });
+  const found = lines.flatMap((line, at) => (summary.test(line) ? [{ line, at }] : []));
   return (
-    last !== undefined &&
-    others.length === 0 &&
-    last.at > lines.lastIndexOf(completed) &&
-    positiveCount.test(last.found) &&
-    last.left === '0'
+    found.length === 1 &&
+    found.every(({ line, at }) => everyState.test(line) && at > lines.lastIndexOf(completed))
   );
 };
 const invariantViolated = /^Error: Invariant (\w+) is violated(?:\.| by the initial state:)$/u;

@@ -17,7 +17,7 @@ import {
 } from './money-path.ts';
 import { fixProofScope } from './prove-fix.ts';
 import {
-  mergedTree,
+  mergesOf,
   reviewDiff,
   reviewGitText,
   reviewReader,
@@ -25,6 +25,7 @@ import {
 } from './review-git.ts';
 import { isPlainDocumentPath, isPrivilegedOperatorGuide } from './verify-change.ts';
 
+type Merges = ReturnType<typeof mergesOf>;
 type Side = 'base' | 'target' | 'head' | 'candidate' | 'reviewed' | 'prospective' | 'change';
 type Depth = 1 | 2 | 3 | 4;
 type Reason = { readonly rule: string; readonly path: string; readonly side: Side };
@@ -92,12 +93,16 @@ function treeEntries(reader: ReviewReader, revision: string) {
   return files;
 }
 
-function targetContextTrees(repo: string, interval: Pair, context: TargetContext) {
+function targetContextTrees(
+  repo: string,
+  { merged, ...interval }: Pair & { readonly merged: Merges },
+  context: TargetContext,
+) {
   const { reviewed, prospective } = context;
   if (reviewed.base !== interval.base || prospective.base !== interval.head)
     throw new Error('The reviewed and prospective trees must use the interval endpoints');
-  const before = mergedTree(repo, reviewed.base, reviewed.head);
-  const after = mergedTree(repo, prospective.base, prospective.head);
+  const before = merged(reviewed.base, reviewed.head);
+  const after = merged(prospective.base, prospective.head);
   if (!before || !after) throw new Error('Both comparisons need clean merged trees');
   if (
     !reviewDiff(repo, { base: before, head: after }, '--raw').equals(
@@ -347,7 +352,7 @@ function protectedRuntimeCaller(
 
 function classify(
   repo: string,
-  { base, head, targetContext }: Omit<PlanRequest, 'repo'>,
+  { base, head, targetContext, merged }: Omit<PlanRequest, 'repo'> & { readonly merged: Merges },
   createResolver: CreateImportResolver | undefined,
 ): ReviewPlan {
   const mergeBase = git(repo, 'merge-base', '--all', base, head).trim();
@@ -457,12 +462,12 @@ function classify(
   ];
   if (base !== mergeBase) {
     views.push(['target', base, treeEntries(reader, base)]);
-    const candidate = mergedTree(repo, base, head);
+    const candidate = merged(base, head);
     if (candidate !== undefined)
       views.push(['candidate', candidate, treeEntries(reader, candidate)]);
   }
   if (targetContext) {
-    const trees = targetContextTrees(repo, { base, head }, targetContext);
+    const trees = targetContextTrees(repo, { base, head, merged }, targetContext);
     views.push(
       ['reviewed', trees.before, treeEntries(reader, trees.before)],
       ['prospective', trees.after, treeEntries(reader, trees.after)],
@@ -627,7 +632,7 @@ export function planChange(
       git(repo, 'rev-parse', '--verify', `${sha}^{commit}`).trim() !== sha
     )
       throw new Error('review:plan requires full commit SHAs present in the source repository');
-  const scratch = mkdtempSync(join(tmpdir(), 'stendar-review-plan-'));
+  const scratch = mkdtempSync(resolve(tmpdir(), 'stendar-review-plan-'));
   try {
     const checkout = join(scratch, 'source');
     git(
@@ -642,7 +647,8 @@ export function planChange(
       resolve(repo),
       checkout,
     );
-    return classify(checkout, { base, head, targetContext }, createResolver);
+    const merged = mergesOf(checkout, join(scratch, 'landing'));
+    return classify(checkout, { base, head, targetContext, merged }, createResolver);
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }

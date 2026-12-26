@@ -38,6 +38,7 @@ describe('the folder that a caller names for the tool', () => {
     ['a relative copy', { STENDAR_TLA2TOOLS_JAR: `held/${cached}` }, 'held'],
     ['a relative cache', { XDG_CACHE_HOME: 'held' }, 'held'],
     ['an empty cache setting', { XDG_CACHE_HOME: '' }, '.cache'],
+    ['an empty copy setting', { STENDAR_TLA2TOOLS_JAR: '' }, '.cache'],
   ])('is the one it means there, for %s', async (_name, env, folder) => {
     const directory = realpathSync(mkdtempSync(join(tmpdir(), 'stendar-tool-')));
     onTestFinished(() => rmSync(directory, { recursive: true, force: true }));

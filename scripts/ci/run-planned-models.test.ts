@@ -332,12 +332,12 @@ describe.concurrent('the protected model check', { timeout: 120_000 }, () => {
   });
 
   it.each([
-    ['the tool', { STENDAR_TLA2TOOLS_JAR: 'held/stendar/tla2tools-1.7.4.jar' }],
-    ['the cache', { STENDAR_TLA2TOOLS_JAR: undefined, XDG_CACHE_HOME: 'held' }],
-    ['temporary files', { TMPDIR: 'held' }],
-  ])('reads and checks a changed model when %s has a relative path', async (_name, env) => {
-    mkdirSync(join(dir, 'held/stendar'), { recursive: true });
-    copyFileSync(jar, join(dir, 'held/stendar/tla2tools-1.7.4.jar'));
+    ['the tool', 'tool', { STENDAR_TLA2TOOLS_JAR: 'tool/stendar/tla2tools-1.7.4.jar' }],
+    ['the cache', 'cache', { STENDAR_TLA2TOOLS_JAR: undefined, XDG_CACHE_HOME: 'cache' }],
+    ['temporary files', 'temporary', { TMPDIR: 'temporary' }],
+  ])('reads and checks a changed model when %s has a relative path', async (_name, folder, env) => {
+    mkdirSync(join(dir, folder, 'stendar'), { recursive: true });
+    copyFileSync(jar, join(dir, folder, 'stendar/tla2tools-1.7.4.jar'));
     const { status, stdout, stderr } = await run({
       base: start,
       head: commit(start, { 'formal/Gate.tla': gateModel({ more: ['More == waiting'] }) }),

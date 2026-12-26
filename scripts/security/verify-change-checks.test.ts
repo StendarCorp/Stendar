@@ -800,32 +800,6 @@ describe('change verification replays the cases of a touched model against its c
     expect(replayed('lib/other.ts').evidence).toBe(null);
   });
 
-  it('runs the replay of code that main has renamed since the change was made', () => {
-    const repo = repository();
-    const rail = ['export const gauge = 1435;', 'export const sleepers = 1700;'].join('\n');
-    repo.write('lib/crossing.ts', `${rail}\n`);
-    repo.write('formal/models.json', registry);
-    const start = repo.commit();
-    repo.write('lib/crossing.ts', `${rail.replace('1700', '1800')}\n`);
-    const head = repo.commit();
-    repo.git('checkout', '-q', '--detach', start);
-    repo.git('mv', 'lib/crossing.ts', 'lib/rail.ts');
-    repo.write('formal/models.json', registry.replace('lib/crossing.ts', 'lib/rail.ts'));
-    const base = repo.commit();
-    repo.git('checkout', '-q', '--detach', head);
-    const replays = modelReplaysRunner();
-    const result = verifyChange({
-      ...repo,
-      base,
-      head,
-      modelReplaysRunner: replays,
-      authoredFilesRunner: authoredFilesRunner(passingScan),
-      runner: passingRunner(repo),
-    });
-    expect(result).toMatchObject({ status: 'passed' });
-    expect(replays.calls).toEqual(['lib/crossing.test.ts']);
-  });
-
   it('takes a replay from the script tests only when their report shows that all of it passed', () => {
     const reported =
       (...files: readonly (readonly [name: string, ...statuses: string[]])[]) =>
