@@ -3,11 +3,13 @@ import { basename, join, resolve } from 'node:path';
 
 import { Schema } from 'effect';
 import { describe, expect, it } from 'vitest';
-import { reasonedOwners, ruleSettings } from '../rule-owners.js';
+import { reasonedOwners, ruleOwners, ruleSettings } from '../rule-owners.js';
 import { lintWorkspaceFixture } from '../workspace-fixture.js';
 
 const repositoryRoot = resolve(import.meta.dirname, '../..');
 const rule = 'time-policy(owned-timers)';
+
+const waitRule = 'time-policy(shared-wait)';
 
 const contexts = Schema.Literals(['source', 'test']);
 type Context = typeof contexts.Type;
@@ -133,6 +135,106 @@ describe('integration: timers only where time is owned', () => {
       'module.test.ts',
     );
     expect(faked.status, faked.output).toBe(1);
+  });
+});
+
+const loops = [
+  ['stops before a last look', 'while (Date.now() < end) { if (look()) break; await delay(5); }'],
+  [
+    'asks after a look',
+    'for (;;) { if (look() || performance.now() >= end) break; await delay(5); }',
+  ],
+  [
+    'keeps the time that is left',
+    'for (;;) { const left = end - Date.now(); if (left <= 0 || look()) break; await delay(left); }',
+  ],
+  ['asks a helper for the time', 'while (!over(end)) { if (look()) break; await delay(5); }'],
+  ['counts its tries', 'for (let tries = 0; tries < 9 && !look(); tries += 1) await delay(5);'],
+  ['asks at its end', 'do { await delay(5); } while (!look());'],
+  ['pauses under another name', 'while (!look()) await rest(5);'],
+  ['pauses through a helper of its own', 'while (!look()) await pause(5);'],
+  [
+    'pauses on a bare timer',
+    'while (!look()) await new Promise((resolve) => { setTimeout(resolve, 5); });',
+  ],
+] as const;
+
+const looping = (loop: string) =>
+  [
+    "import { delay, delay as rest } from '@stendar/verify-stendar/src/wait';",
+    'const over = (end: number) => Date.now() >= end;',
+    'const pause = (milliseconds: number) =>',
+    '  new Promise((resolve) => { setTimeout(resolve, milliseconds); });',
+    'export const wait = async (look: () => boolean, end: number) => {',
+    `  ${loop}`,
+    '  await Promise.all([delay(1), rest(1), pause(1)]);',
+    '  return over(end);',
+    '};',
+    '',
+  ].join('\n');
+
+function lintAt(parent: string, name: string, source: string) {
+  const result = lintWorkspaceFixture({ parent, files: { [name]: source } });
+  return (listed: string) => result.output.split('\n').filter((line) => line.includes(listed));
+}
+
+describe('integration: one wait decides when to stop looking', () => {
+  it.each(loops)('rejects a loop that %s and names the shared wait', (_name, loop) => {
+    const hits = lintAt('tooling/verify-stendar/src', 'module.ts', looping(loop))(waitRule);
+    expect(hits).toHaveLength(1);
+    expect(hits[0]).toContain('lookUntil in tooling/verify-stendar/src/wait.ts');
+  });
+
+  it.each([
+    ['scripts/ci', 'module.ts'],
+    ['scripts/ci', 'module.test.ts'],
+    ['tests/integration', 'harness.ts'],
+    ['tests/integration', 'module.test.ts'],
+    ['tooling/verify-stendar/tests', 'module.test.ts'],
+  ])('covers %s/%s', (parent, name) => {
+    expect(lintAt(parent, name, looping(loops[0][1]))(waitRule)).toHaveLength(1);
+  });
+
+  it('accepts a loop that does not pause, a pause outside a loop and a limit inside a called function', () => {
+    const source = [
+      "import { delay } from '../wait.js';",
+      'const limited = async (run: () => Promise<void>, stop: () => void) => {',
+      '  const timer = setTimeout(() => { stop(); }, 1_000);',
+      '  await run();',
+      '  clearTimeout(timer);',
+      '};',
+      'export const measure = async (runs: readonly (() => Promise<void>)[], end: number) => {',
+      '  let slowest = 0;',
+      '  for (const run of runs) {',
+      '    const started = performance.now();',
+      '    if (started > end) break;',
+      '    await limited(run, () => undefined);',
+      '    if (performance.now() - started > slowest) slowest = performance.now() - started;',
+      '  }',
+      '  const later = runs.map(() => async () => { await delay(5); });',
+      '  await delay(5);',
+      '  return { slowest, later };',
+      '};',
+      '',
+    ].join('\n');
+    expect(lintAt('tooling/verify-stendar/src', 'module.ts', source)(waitRule)).toEqual([]);
+  });
+
+  it.each([
+    ['scripts/ci', "import { setTimeout as rest } from 'node:timers/promises';"],
+    ['scripts/ci', "import { delay as rest } from '../../tooling/verify-stendar/src/wait.ts';"],
+    ['scripts/ci', "import * as rest from '../../tooling/verify-stendar/src/wait.ts';"],
+    ['scripts/ci', "export const rest = import('../../tooling/verify-stendar/src/wait.ts');"],
+    ['tests/integration', "import { delay } from '../../tooling/verify-stendar/src/wait.ts';"],
+  ])('leaves %s no pause to build a wait from: %s', (parent, source) => {
+    expect(lintAt(parent, 'module.test.ts', `${source}\n`)(rule)).toHaveLength(1);
+  });
+
+  it('exempts only the module that holds the shared wait', () => {
+    const owners = ruleOwners('time-policy/shared-wait').map(({ path }) => path);
+    expect(owners).toEqual(['tooling/verify-stendar/src/wait.ts']);
+    const wait = readFileSync(join(repositoryRoot, owners[0] ?? ''), 'utf8');
+    expect(lintAt('tooling/verify-stendar/src', 'module.ts', wait)(waitRule)).toHaveLength(1);
   });
 });
 
