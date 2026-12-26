@@ -25,10 +25,12 @@ import {
   OperationIdSchema,
   OperationReferenceSchema,
   type DisclosureDiagnostic,
+  type DisclosureFailure,
   type DurableRecordReference,
   type InvocationDispatcher,
   type InvocationDispatchRequest,
   type InvocationDispatchResult,
+  type NormalizedInvocationResult,
   type OperationReference,
   type RecordVersion,
   type NonHumanCredentialPrincipalContext,
@@ -58,6 +60,7 @@ import {
   type OperationContract,
   type OperationDefinition,
   type OperationGrantEvidence,
+  type PostHandlerInvocationRejectionCode,
 } from './operation-contract.js';
 export { requireGrantEvidence } from './operation-contract.js';
 import { annotateLog, DISCLOSURE_DIAGNOSTIC_LOG_ANNOTATION } from '../resources/log-annotations.js';
@@ -1055,6 +1058,18 @@ const withoutRepresentation = (principal: VerifiedPrincipalContext): VerifiedPri
 const refuseEveryGrant: GrantAuthorization = () =>
   Promise.resolve({ kind: 'refused', reason: 'no-owner-decision' });
 
+interface DispatchContext {
+  readonly request: InvocationDispatchRequest;
+  readonly published: PublishedOperationContract;
+  readonly definition: Readonly<OperationDefinition>;
+  readonly record: (diagnostic: DisclosureDiagnostic) => void;
+}
+
+type HandlerResult =
+  | NormalizedInvocationResult
+  | DisclosureFailure
+  | { readonly code: PostHandlerInvocationRejectionCode; readonly message: string };
+
 export const makeOperationDispatcher = (input: {
   readonly registry: OperationRegistry;
   readonly waitPollIntervalMs?: number;
@@ -1096,18 +1111,16 @@ export const makeOperationDispatcher = (input: {
   };
 
   const now = input.now ?? Date.now;
-  const disclosureFailure = (failure: {
-    readonly request: InvocationDispatchRequest;
-    readonly published: PublishedOperationContract;
-    readonly definition: Readonly<OperationDefinition>;
-    readonly entry:
-      | { readonly phase: 'handler'; readonly thrown: unknown }
-      | {
-          readonly phase: Exclude<DisclosureDiagnostic['phase'], 'handler'>;
-          readonly fieldPaths: readonly SecretMaterialPath[];
-        };
-    readonly record: (diagnostic: DisclosureDiagnostic) => void;
-  }): InvocationDispatchResult => {
+  const disclosureFailure = (
+    failure: DispatchContext & {
+      readonly entry:
+        | { readonly phase: 'handler'; readonly thrown: unknown }
+        | {
+            readonly phase: Exclude<DisclosureDiagnostic['phase'], 'handler'>;
+            readonly fieldPaths: readonly SecretMaterialPath[];
+          };
+    },
+  ): DisclosureFailure => {
     const diagnosticReference =
       input.diagnosticReference?.() ?? `diagnostic_${randomUUID().replaceAll('-', '')}`;
     failure.record(
@@ -1277,26 +1290,33 @@ export const makeOperationDispatcher = (input: {
       }
       if (representing !== null) principal = { ...principal, representing };
     }
+    const result = await runHandler(
+      { request, published, definition, record },
+      parsedInput.data,
+      principal,
+      grant,
+    );
+    if ('kind' in result) return result;
+    return reject({ trace: request.trace, path: ['output'], ...result });
+  };
+
+  const runHandler = async (
+    context: DispatchContext,
+    data: unknown,
+    principal: VerifiedPrincipalContext,
+    grant: GrantEvidence | undefined,
+  ): Promise<HandlerResult> => {
+    const { request, published, definition } = context;
     const handled = principal === request.principal ? request : { ...request, principal };
     let output: unknown;
     try {
       output = await definition.handler(
-        parsedInput.data,
+        data,
         input.handlerContext?.(handled) ?? handled.principal,
         grant,
       );
     } catch (thrown) {
-      if (grant !== undefined) {
-        const withdrawn = await ownerRefusal(grant);
-        if (withdrawn !== undefined) return withdrawn;
-      }
-      return disclosureFailure({
-        request,
-        published,
-        definition,
-        entry: { phase: 'handler', thrown },
-        record,
-      });
+      return disclosureFailure({ ...context, entry: { phase: 'handler', thrown } });
     }
     let shapedOutput: unknown;
     try {
@@ -1306,21 +1326,16 @@ export const makeOperationDispatcher = (input: {
       );
     } catch {
       return disclosureFailure({
-        request,
-        published,
-        definition,
+        ...context,
         entry: { phase: 'disclosure-profile', fieldPaths: [] },
-        record,
       });
     }
     const parsedOutput = definition.contract.output.safeParse(shapedOutput);
     if (!parsedOutput.success) {
-      return reject({
-        trace: request.trace,
+      return {
         code: 'OUTPUT_INVALID',
-        path: ['output'],
         message: 'operation output does not match the accepted contract',
-      });
+      };
     }
     const secretPaths = secretMaterialPaths(
       parsedOutput.data,
@@ -1328,35 +1343,29 @@ export const makeOperationDispatcher = (input: {
     );
     if (secretPaths.length > 0) {
       return disclosureFailure({
-        request,
-        published,
-        definition,
+        ...context,
         entry: {
           phase: 'secret-scan',
           fieldPaths: secretPaths
             .slice(0, MAX_FIELD_ISSUES)
             .map(diagnosticFieldPath(published.outputJsonSchema)),
         },
-        record,
       });
     }
     const submittedSecrets = submittedSecretValues(
       definition.contract.access.secretInputFields,
-      parsedInput.data,
+      data,
     );
     const echoedSecretPaths = submittedSecretPaths(parsedOutput.data, submittedSecrets);
     if (echoedSecretPaths.length > 0) {
       return disclosureFailure({
-        request,
-        published,
-        definition,
+        ...context,
         entry: {
           phase: 'secret-scan',
           fieldPaths: echoedSecretPaths
             .slice(0, MAX_FIELD_ISSUES)
             .map(diagnosticFieldPath(published.outputJsonSchema, submittedSecrets)),
         },
-        record,
       });
     }
     if (
@@ -1371,12 +1380,10 @@ export const makeOperationDispatcher = (input: {
         }
       })()
     ) {
-      return reject({
-        trace: request.trace,
+      return {
         code: 'OUTPUT_TOO_LARGE',
-        path: ['output'],
         message: 'operation output exceeds its size bound',
-      });
+      };
     }
     return NormalizedInvocationResultSchema.parse({
       revision: 'normalized-invocation-result.v1',
