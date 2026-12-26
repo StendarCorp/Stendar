@@ -10,7 +10,7 @@ import { CREDENTIAL_ASSOCIATION_PERSISTENCE_DEFINITIONS } from '@stendar/control
 import { z } from 'zod';
 
 import { delay } from '../bounded-io.js';
-import { failed, isUnparsed, unparsed, verdict } from '../scenario-support.js';
+import { failed, isUnparsed, shownRecoveryCodes, unparsed, verdict } from '../scenario-support.js';
 import type { InvariantResult, ScenarioContext, ScenarioModule } from '../types.js';
 import { parseDescribedOperation } from './credential-revocation.js';
 
@@ -357,10 +357,7 @@ interface Prepared {
 async function prepare(context: ScenarioContext): Promise<Prepared | string> {
   const replaced = await human(context, ['recovery-codes', 'replace']);
   context.writeEvidence('50-owner-upgrade-recovery-codes.json', JSON.stringify(replaced.status));
-  const codes = replaced.stderr
-    .split('\n')
-    .map((line) => line.trim())
-    .filter((line) => /^[0-9A-Z]{4}(?:-[0-9A-Z]{4}){4}$/u.test(line));
+  const codes = shownRecoveryCodes(replaced.stderr);
   for (const code of codes) context.rememberSecret(code);
   if (replaced.status !== 0 || codes.length < 3) return 'recovery-codes replace showed no codes';
   const issued = await context.runCliWithOutputDescriptor(

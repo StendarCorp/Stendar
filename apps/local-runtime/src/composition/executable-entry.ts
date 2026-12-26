@@ -2,7 +2,7 @@
 import * as dns from 'node:dns';
 import { addAbortListener } from 'node:events';
 import { existsSync, realpathSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { basename, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { getSystemErrorMap } from 'node:util';
 import { Effect } from 'effect';
@@ -16,6 +16,7 @@ import {
 import { runUntilTermination } from '@stendar/control/resources/termination';
 import { programLayout } from '@stendar/control/resources/packaged';
 import type { Logger as RuntimeLogger } from '@stendar/core/logger';
+import { SqliteFileRefused } from '../adapters/owner-restricted-sqlite.js';
 import type { ClockReadings } from '../adapters/trusted-clock.js';
 import {
   createDaemonLogger,
@@ -46,13 +47,24 @@ export const isDirectExecutableEntry = ({
   );
 };
 
+const maximumReportedCauses = 8;
+
+const refusedDatabaseFile = (cause: unknown): string | undefined => {
+  let current = cause;
+  for (let depth = 0; depth < maximumReportedCauses && current instanceof Error; depth += 1) {
+    if (current instanceof SqliteFileRefused) return `${basename(current.path)} ${current.fault}`;
+    current = current.cause;
+  }
+  return undefined;
+};
+
 const failureDetail = (cause: unknown): string | undefined => {
   if (cause instanceof UndeclaredRegistration) return cause.namespace;
   if (cause instanceof FixtureCompositionRejected) return cause.entry;
   if (cause instanceof DaemonPathsInvalid || cause instanceof DaemonStartupFailed) {
     return cause.reason;
   }
-  return undefined;
+  return refusedDatabaseFile(cause);
 };
 
 const failureTag = (cause: unknown): LogErrorTag => {
@@ -67,7 +79,6 @@ const failureText = (cause: unknown): string => {
   return [failureTag(cause), ...(detail === undefined ? [] : [detail])].join(' ');
 };
 
-const maximumReportedCauses = 8;
 const systemErrorCodes = (): readonly string[] =>
   [...getSystemErrorMap().values()].map(([name]) => name);
 const resolverErrorCodes = (): readonly string[] =>

@@ -47,17 +47,26 @@ const HEX_TWO = /^[0-9A-Fa-f]{2}$/u;
 const CONTROL_LETTER = /^[A-Za-z]$/u;
 const LONE_BRACE_QUANTIFIER = /^\{\d+(?:,\d*)?\}/u;
 
+interface PatternAtom {
+  readonly text: string;
+  readonly inEitherCase: boolean;
+}
+
 interface ParsedPattern {
   readonly tree: PatternNode;
-  readonly atoms: readonly string[];
+  readonly atoms: readonly PatternAtom[];
   readonly groups: number;
 }
 
 const parsePattern = (source: string, unicode: boolean): ParsedPattern => {
   let at = 0;
   let groups = 0;
-  const atoms: string[] = [];
-  const atom = (text: string): PatternNode => ({ kind: 'character', atom: atoms.push(text) - 1 });
+  let inEitherCase = false;
+  const atoms: PatternAtom[] = [];
+  const atom = (text: string): PatternNode => ({
+    kind: 'character',
+    atom: atoms.push({ text, inEitherCase }) - 1,
+  });
   const ahead = (text: string): boolean => source.startsWith(text, at);
   const escapeEnd = (start: number): number => {
     const next = source[start + 1];
@@ -104,6 +113,7 @@ const parsePattern = (source: string, unicode: boolean): ParsedPattern => {
     const next = source[at + 1] ?? '';
     if (next === 'k') throw new UnmodelledPattern(`named backreference in ${source}`);
     if (next >= '1' && next <= '9') {
+      if (inEitherCase) throw new UnmodelledPattern(`backreference in either case in ${source}`);
       const digits = DIGITS.exec(source.slice(at + 1))?.[0] ?? next;
       at += 1 + digits.length;
       return { kind: 'reference', group: Number(digits) };
@@ -115,8 +125,12 @@ const parsePattern = (source: string, unicode: boolean): ParsedPattern => {
   };
   const group = (): PatternNode => {
     let index: number | undefined;
+    const outerCase = inEitherCase;
     if (ahead('(?:')) at += 3;
-    else if (ahead('(?<')) {
+    else if (ahead('(?i:')) {
+      at += 4;
+      inEitherCase = true;
+    } else if (ahead('(?<')) {
       const close = source.indexOf('>', at);
       if (close === -1) throw new UnmodelledPattern(`unclosed group name in ${source}`);
       at = close + 1;
@@ -130,6 +144,7 @@ const parsePattern = (source: string, unicode: boolean): ParsedPattern => {
     }
     const body = choice();
     closeGroup();
+    inEitherCase = outerCase;
     return { kind: 'group', index, body };
   };
   const literal = (): PatternNode => {
@@ -422,7 +437,13 @@ export const modelPattern = (source: string, flags: string): MatcherModel => {
     firsts: column(1),
     seconds: column(2),
     thirds: column(3),
-    characters: atoms.map((text) => new CharacterSet(text, characterFlags)),
+    characters: atoms.map(
+      ({ text, inEitherCase }) =>
+        new CharacterSet(
+          text,
+          inEitherCase && !characterFlags.includes('i') ? `${characterFlags}i` : characterFlags,
+        ),
+    ),
     groups,
     registers,
     unicode,

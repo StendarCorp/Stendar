@@ -2,6 +2,7 @@ import { type ChildProcess, fork } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { fileURLToPath } from 'node:url';
 import { isolatedChildEnvironment } from '../../../../tests/isolated-home.ts';
+import type { PathPlaceholder } from '../../src/logger.ts';
 import type { MeterKind, WorkMeasures } from './work-measures.ts';
 import type { WorkRequest, WorkResponse } from './work-meter-process.ts';
 
@@ -158,3 +159,9 @@ export const openSanitizerWorkMeter = (kind: MeterKind): WorkMeter =>
     [kind],
     kind === 'source' ? UNOPTIMIZED : [],
   );
+
+export const openLogRedactorWorkMeter = (directories: readonly PathPlaceholder[]): WorkMeter =>
+  openWorkMeter(new URL('work-meter-process.ts', import.meta.url), [
+    'matcher',
+    JSON.stringify(directories),
+  ]);

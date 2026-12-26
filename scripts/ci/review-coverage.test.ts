@@ -7,10 +7,16 @@ import { describe, expect, it, onTestFinished } from 'vitest';
 import { isolatedChildEnvironment } from '../../tests/isolated-home.ts';
 import { parseDecision } from './review-decision.ts';
 import { enforcementFile } from './review-enforcement.ts';
+import { stopCoverage } from './review-coverage.ts';
 import { reviewGitText } from './review-git.ts';
 import { planChange } from './review-plan.ts';
 
-function fixture({ overlap = false, fix = false, risk = false } = {}) {
+function fixture({
+  overlap = false,
+  fix = false,
+  risk = false,
+  mode = 'advisory' as 'advisory' | 'enforced',
+} = {}) {
   const root = mkdtempSync(join(tmpdir(), 'coverage-flow-'));
   onTestFinished(() => rmSync(root, { recursive: true, force: true }));
   const repo = join(root, 'repo');
@@ -47,7 +53,7 @@ function fixture({ overlap = false, fix = false, risk = false } = {}) {
       ],
     }),
   );
-  write(join(repo, enforcementFile), '{"version":1,"mode":"advisory"}\n');
+  write(join(repo, enforcementFile), JSON.stringify({ version: 1, mode }) + '\n');
   git('init', '-q');
   const original = commit('scripts/ci/review-plan.ts', 'planner');
   const guide = risk
@@ -109,15 +115,15 @@ if [ -f "$path.next.response" ]; then mv "$path.next.response" "$path.response";
       path: '.github/workflows/ci.yml',
     });
   }
-  function plan(id: number, base: string, head: string) {
-    write(join(root, 'stendar-review-plan.json'), JSON.stringify(planChange({ repo, base, head })));
+  function plan(id: number, base: string, head: string, change: Record<string, unknown> = {}) {
+    write(
+      join(root, 'stendar-review-plan.json'),
+      JSON.stringify({ ...planChange({ repo, base, head }), ...change }),
+    );
     upload(id, 'stendar-review-plan');
   }
   function ci(id: number, base: string, head: string) {
     ciRun(id, head);
-    api(`actions/runs/${id}/jobs?per_page=100`, {
-      jobs: [{ name: 'Plan change verification and review', conclusion: 'success' }],
-    });
     plan(id, base, head);
   }
   ci(1, original, reviewed);
@@ -147,7 +153,7 @@ if [ -f "$path.next.response" ]; then mv "$path.next.response" "$path.response";
   function checksPass(sha: string) {
     api(`commits/${sha}/status?per_page=100&page=1`, {
       total_count: 1,
-      statuses: [{ context: 'ci', state: 'success' }],
+      statuses: [{ id: 1, context: 'ci', state: 'success' }],
     });
     api(`commits/${sha}/check-runs?check_name=ci&filter=latest&per_page=100&page=1`, {
       total_count: 0,
@@ -224,30 +230,6 @@ if [ -f "$path.next.response" ]; then mv "$path.next.response" "$path.response";
       workflow_runs: listed.toSorted((a, b) => b.run_number - a.run_number),
     });
     upload(3, 'review-decision');
-  }
-  function queue(targetPath = 'notes/other.md') {
-    git('switch', '--detach', base);
-    const next = commit(targetPath, 'other');
-    const candidate = commit(guide, guideText);
-    api('commits/main', { sha: next });
-    api('commits/' + candidate, {
-      sha: candidate,
-      parents: [{ sha: next }],
-      committer: { login: 'web-flow' },
-      commit: {
-        verification: { verified: true },
-        tree: { sha: git('rev-parse', 'HEAD^{tree}') },
-      },
-    });
-    plan(5, next, candidate);
-    return {
-      GROUP_REF: 'gh-readonly-queue/main/pr-7-' + next,
-      GROUP_BASE: next,
-      GROUP_HEAD: candidate,
-      GITHUB_RUN_ID: '5',
-      GITHUB_SHA: candidate,
-      GITHUB_EVENT_NAME: 'merge_group',
-    };
   }
   const summary = join(root, 'summary');
   function observe(phase: string, overrides: Record<string, string> = {}) {
@@ -339,7 +321,6 @@ if [ -f "$path.next.response" ]; then mv "$path.next.response" "$path.response";
     history,
     publish,
     publishCarry,
-    queue,
     ciRun,
     plan,
     pullRequestAt,
@@ -348,14 +329,11 @@ if [ -f "$path.next.response" ]; then mv "$path.next.response" "$path.response";
 
 describe('review coverage observer', { timeout: 30_000 }, () => {
   it.each([false, true])(
-    'reports both comparisons and private proof requirements through queue replay (fix %s)',
+    'reports both comparisons and private proof requirements at record and admission (fix %s)',
     (fix) => {
-      const { observe, original, reviewed, base, head, publish, queue } = fixture({ fix });
-      for (const phase of ['record', 'admission', 'candidate']) {
-        const group = phase === 'candidate' ? queue() : undefined;
-        const result = observe(phase, group);
-        if (group)
-          expect(result.summary).toContain(`queue ${group.GROUP_BASE}..${group.GROUP_HEAD}`);
+      const { observe, original, reviewed, base, head, publish } = fixture({ fix });
+      for (const phase of ['record', 'admission']) {
+        const result = observe(phase);
         expect(result.status, result.stderr).toBe(0);
         expect(result.summary).toContain('reported ready');
         expect(result.summary.includes('PR fix proof requires a separate private check.')).toBe(
@@ -393,14 +371,6 @@ describe('review coverage observer', { timeout: 30_000 }, () => {
     const { publishCarry, refuse } = fixture({ overlap: true });
     publishCarry();
     expect(refuse('admission')).toContain('overlaps');
-  });
-
-  it('refuses an identical patch when a disjoint financial change lands before the queue', () => {
-    const { publishCarry, refuse, queue } = fixture();
-    publishCarry();
-    expect(refuse('candidate', queue('src/orders/pay.ts'))).toContain(
-      'src/orders/pay.ts changes the money-path or custody module control-actions',
-    );
   });
 
   it('distinguishes a first-attempt success from a rerun for the same PR head', () => {
@@ -531,55 +501,13 @@ describe('review coverage observer', { timeout: 30_000 }, () => {
     publish();
     api(`commits/${head}/status?per_page=100&page=1`, {
       total_count: 1,
-      statuses: [{ context: 'ci', state: 'pending' }],
+      statuses: [{ id: 1, context: 'ci', state: 'pending' }],
     });
     expect(refuse('admission')).toContain(
       `PR admission requirements are not met: required check ci has not passed at ${head}`,
     );
   });
 
-  it('names the stale decision when the queued PR moved past the recorded head', () => {
-    const { observe, refuse, publish, api, queue, head, pullRequestAt } = fixture();
-    const recorded = observe('record', { REVIEW_REVIEWED_RUN: '' });
-    expect(recorded.status, recorded.stderr).toBe(0);
-    publish();
-    const group = queue();
-    const moved = 'e'.repeat(40);
-    pullRequestAt(moved);
-    api('commits/' + group.GROUP_HEAD, {
-      sha: group.GROUP_HEAD,
-      parents: [{ sha: group.GROUP_BASE }],
-      committer: { login: 'web-flow' },
-      commit: {
-        verification: { verified: true },
-        tree: { sha: 'f'.repeat(40) },
-      },
-    });
-    expect(refuse('candidate', group)).toContain(
-      `The latest review decision for PR 7 covers head ${head}, but the queued PR is at ${moved}`,
-    );
-  });
-
-  it('refuses to carry an emergency exception to a different queue base', () => {
-    const { observe, refuse, publish, base, head, queue } = fixture();
-    const now = Date.now();
-    const REVIEW_EXCEPTION = JSON.stringify({
-      pullRequest: 7,
-      base,
-      head,
-      reason: 'incident',
-      issuedAt: new Date(now - 60_000).toISOString(),
-      expiresAt: new Date(now + 60_000).toISOString(),
-    });
-    const recorded = observe('record', {
-      REVIEW_REVIEWED_RUN: '',
-      REVIEW_VERDICT: 'emergency',
-      REVIEW_EXCEPTION,
-    });
-    expect(recorded.status, recorded.stderr).toBe(0);
-    publish();
-    expect(refuse('candidate', { ...queue(), REVIEW_EXCEPTION })).toContain('different base');
-  });
   describe('refresh-only rounds', () => {
     const last = {
       pullRequest: 7,
@@ -609,6 +537,16 @@ describe('review coverage observer', { timeout: 30_000 }, () => {
       const admission = observe('admission');
       expect(admission.status, admission.stderr).toBe(0);
       expect(admission.summary).toContain(round);
+    });
+
+    it('records a refresh-only round again, as when its group is reviewed later', () => {
+      const { observe, publishEarlier, original, reviewed, base, head } = fixture();
+      const recorded = { ...last, prRun: 2, base, head, refreshOf: reviewed };
+      publishEarlier(recorded, [], base);
+      const again = observe('record', refresh(reviewed));
+      expect(again.status, again.stderr).toBe(0);
+      publishEarlier({ ...recorded, base: original }, [], original);
+      expect(observe('record', refresh(reviewed)).status).toBe(1);
     });
 
     it('keeps an approved extra round and its note without asking for another', () => {
@@ -643,7 +581,7 @@ describe('review coverage observer', { timeout: 30_000 }, () => {
       pullRequestAt(again);
       api(`commits/${again}/status?per_page=100&page=1`, {
         total_count: 1,
-        statuses: [{ context: 'ci', state: 'success' }],
+        statuses: [{ id: 1, context: 'ci', state: 'success' }],
       });
       api(`commits/${again}/check-runs?check_name=ci&filter=latest&per_page=100&page=1`, {
         total_count: 0,
@@ -805,16 +743,38 @@ describe('review handoff check', { timeout: 60_000 }, () => {
     'Resolve the reason, verify the review of the current comparison of PR 7, record its actual decision with Observe review coverage, then run this check again.';
   const unreadableNext = (run: string) =>
     `do not hand off or queue PR 7 yet. This does not show that PR 7 has no decision. Run this check again, and if the evidence still cannot be confirmed, check ${run} and the review history by hand before recording anything.`;
+  const modes = ['advisory', 'enforced'] as const;
+  const waitNext = (head: string) =>
+    `wait for the required checks still running at ${head} to finish, then run this check again for that head. Its review coverage was confirmed, so do not record a new decision or review PR 7 again for this.`;
+  const blockedNext =
+    'do not hand off or queue PR 7. Resolve the admission reasons above, then run this check again. They do not show that PR 7 needs a new review decision.';
+  const holdNext =
+    'do not hand off or queue PR 7. Its latest review decision is a hold, which stays in force until the hold is resolved and a new decision replaces it. Resolve the hold, then run this check again.';
+  function expectNoRecordAdvice(result: ReturnType<ReturnType<typeof fixture>['observe']>) {
+    for (const text of [result.summary, result.stdout])
+      for (const advice of ['record its actual decision', 'Record a fresh', 'Record one with'])
+        expect(text).not.toContain(advice);
+  }
+  function setCheck(api: ReturnType<typeof fixture>['api'], head: string, state: string) {
+    api(`commits/${head}/status?per_page=100&page=1`, {
+      total_count: 1,
+      statuses: [{ id: 1, context: 'ci', state }],
+    });
+  }
+  const unconfirmed = 'Review coverage could not be confirmed.';
+  const confirmed = 'Review coverage was confirmed.';
   function expectNotReady(
     result: ReturnType<ReturnType<typeof fixture>['observe']>,
     next = `do not hand off or queue PR 7. ${recordNext}`,
+    coverage = unconfirmed,
   ) {
     expect(result.status).toBe(1);
-    expect(result.summary).toContain(
-      'Review coverage could not be confirmed. Not ready to hand off: ',
-    );
-    expect(result.summary).not.toContain('Ready to hand off');
-    expect(result.stdout).toMatch(/^::error title=Not ready to hand off::Not ready to hand off: /);
+    expect(result.summary).toContain(`Observation only. Not ready to hand off: ${coverage} `);
+    expect(result.summary).not.toContain('Observation only. Ready to hand off');
+    const annotated = `::error title=Not ready to hand off::Not ready to hand off: ${coverage} `;
+    expect(result.stdout.slice(0, annotated.length)).toBe(annotated);
+    for (const text of [result.summary, result.stdout])
+      expect(text).not.toContain(coverage === confirmed ? unconfirmed : confirmed);
     expect(result.summary).toContain(`Next step: ${next}`);
     expect(result.stdout).toContain(`Next step: ${next}`);
     return result.summary;
@@ -1022,14 +982,324 @@ describe('review handoff check', { timeout: 60_000 }, () => {
     );
   });
 
-  it.each([
-    [{ verdict: 'hold' }, 'Review is on hold.'],
-    [{ prRun: 1 }, 'The current PR plan does not cover the requested base and head.'],
-  ])('refuses a recorded %o decision', (change, why) => {
-    const { observe, publish, writeDecision } = fixture();
-    writeDecision(change);
-    publish();
-    expect(expectNotReady(observe('handoff'))).toContain(why);
+  it.each(modes)(
+    'asks for a new decision when the recorded decision names a CI run that plans another comparison in %s mode',
+    (mode) => {
+      const { observe, publish, writeDecision } = fixture({ mode });
+      writeDecision({ prRun: 1 });
+      publish();
+      expect(expectNotReady(observe('handoff'))).toContain(
+        'The current PR plan does not cover the requested base and head.',
+      );
+    },
+  );
+
+  it.each(modes.flatMap((mode) => [[mode, 'success'] as const, [mode, 'pending'] as const]))(
+    'puts an active hold ahead of everything else in %s mode while the required check is %s',
+    (mode, state) => {
+      const { observe, publish, writeDecision, api, head } = fixture({ mode });
+      writeDecision({ verdict: 'hold' });
+      publish();
+      setCheck(api, head, state);
+      const result = observe('handoff');
+      expect(expectNotReady(result, holdNext)).toContain(
+        mode === 'advisory'
+          ? `Not ready to hand off: ${unconfirmed} Review is on hold.`
+          : `Not ready to hand off: ${unconfirmed} Review of PR 7 is on hold. A hold stays in force until a new decision replaces it, and an emergency exception does not lift it.`,
+      );
+      expect(result.summary).not.toContain('admission requirements');
+    },
+  );
+
+  it.each(modes)(
+    'keeps an active hold ahead of a refused CI run in %s mode, in both outputs',
+    (mode) => {
+      const { observe, publish, writeDecision } = fixture({ mode });
+      writeDecision({ verdict: 'hold', prRun: 1 });
+      publish();
+      const result = observe('handoff');
+      expect(expectNotReady(result, holdNext)).toContain(
+        mode === 'advisory'
+          ? `Not ready to hand off: ${unconfirmed} Review is on hold.`
+          : `Not ready to hand off: ${unconfirmed} Review of PR 7 is on hold.`,
+      );
+      expect(result.summary + result.stdout).not.toContain('does not cover');
+    },
+  );
+
+  it.each(modes)(
+    'asks the operator to wait while required CI is pending in %s mode, then hands off the same decision once it passes',
+    (mode) => {
+      const { observe, publish, api, base, head, decisionFile } = fixture({ mode });
+      expect(observe('record', fresh).status).toBe(0);
+      publish();
+      rmSync(decisionFile);
+      const recorded = `recorded ${base}..${head}, decision run 3, PR CI run 2, round 1.`;
+
+      setCheck(api, head, 'pending');
+      const waiting = observe('handoff');
+      expect(expectNotReady(waiting, waitNext(head), confirmed)).toContain(
+        `Not ready to hand off: ${confirmed} PR admission requirements are not met: required check ci has not passed at ${head}; wait for it to succeed, or fix the change and review the new head. Repository org/app, PR 7, expected ${base}..${head}, ${recorded} Next step`,
+      );
+      expectNoRecordAdvice(waiting);
+
+      setCheck(api, head, 'success');
+      expect(expectReady(observe('handoff'))).toContain(
+        `${recorded} Next step: hand off PR 7 at ${head}, and whoever queues it runs this check again just before queueing.`,
+      );
+      expect(existsSync(decisionFile)).toBe(false);
+    },
+  );
+
+  it.each(modes)(
+    'confirms the review before advising a wait for pending CI in %s mode, so a missing second review comes first',
+    (mode) => {
+      const { observe, publish, writeDecision, api, head } = fixture({ risk: true, mode });
+      writeDecision();
+      publish();
+      setCheck(api, head, 'pending');
+      const result = observe('handoff');
+      expect(expectNotReady(result)).toContain('The second reviewer is still required.');
+      expect(result.summary).not.toContain('admission requirements');
+    },
+  );
+
+  it.each(modes)(
+    'reads the history again before advising a wait for pending CI in %s mode, so a newer decision comes first',
+    (mode) => {
+      const { observe, publish, api, head } = fixture({ mode });
+      expect(observe('record', fresh).status).toBe(0);
+      publish();
+      publish('afterRead');
+      setCheck(api, head, 'pending');
+      const result = observe('handoff');
+      expectNotReady(
+        result,
+        'run this check again so it reads the latest decision. Do not record another decision meanwhile.',
+      );
+      expect(result.summary).not.toContain('Its review coverage was confirmed');
+    },
+  );
+
+  it.each(modes)(
+    'names admission as the reason when a required check failed in %s mode',
+    (mode) => {
+      const { observe, publish, api, base, head } = fixture({ mode });
+      expect(observe('record', fresh).status).toBe(0);
+      publish();
+      setCheck(api, head, 'failure');
+      const result = observe('handoff');
+      expect(expectNotReady(result, blockedNext, confirmed)).toContain(
+        `recorded ${base}..${head}, decision run 3, PR CI run 2, round 1. Next step`,
+      );
+      expectNoRecordAdvice(result);
+    },
+  );
+
+  describe('says the same about review coverage in the summary and the annotation for every stop', () => {
+    type Stopped = ReturnType<ReturnType<typeof fixture>['observe']>;
+    type Mode = (typeof modes)[number];
+    const recorded = (mode: Mode) => {
+      const setup = fixture({ mode });
+      expect(setup.observe('record', fresh).status).toBe(0);
+      setup.publish();
+      return setup;
+    };
+    const pendingCheck = (mode: Mode) => {
+      const { observe, api, head, decisionFile } = recorded(mode);
+      rmSync(decisionFile);
+      setCheck(api, head, 'pending');
+      return observe('handoff');
+    };
+    const enforcedUnconfirmed = [
+      'unconfirmed',
+      'This does not show that PR 7 has no decision',
+    ] as const;
+    const stops: readonly (readonly [
+      string,
+      string,
+      string,
+      (mode: Mode) => Stopped,
+      (readonly [string, string])?,
+    ])[] = [
+      [
+        'admission',
+        'a required check still pending',
+        'wait for the required checks still running',
+        pendingCheck,
+      ],
+      [
+        'admission',
+        'a required check that failed',
+        'Resolve the admission reasons above',
+        (mode) => {
+          const { observe, api, head } = recorded(mode);
+          setCheck(api, head, 'failure');
+          return observe('handoff');
+        },
+      ],
+      [
+        'hold',
+        'an active hold',
+        'Resolve the hold, then run this check again',
+        (mode) => {
+          const { observe, publish, writeDecision } = fixture({ mode });
+          writeDecision({ verdict: 'hold' });
+          publish();
+          return observe('handoff');
+        },
+      ],
+      [
+        'second-review',
+        'a missing second review',
+        'The second reviewer is still required',
+        (mode) => {
+          const { observe, publish, writeDecision } = fixture({ risk: true, mode });
+          writeDecision();
+          publish();
+          return observe('handoff');
+        },
+      ],
+      [
+        'changed',
+        'a decision recorded during the check',
+        'so it reads the latest decision',
+        (mode) => {
+          const { observe, publish } = recorded(mode);
+          publish('afterRead');
+          return observe('handoff');
+        },
+      ],
+      [
+        'missing',
+        'no recorded decision',
+        'No recent review decision from main for PR 7',
+        (mode) => {
+          const { observe, publishRuns } = fixture({ mode });
+          publishRuns();
+          return observe('handoff');
+        },
+        enforcedUnconfirmed,
+      ],
+      [
+        'unconfirmed',
+        'an expired decision artifact',
+        'This does not show that PR 7 has no decision',
+        (mode) => {
+          const { observe, api } = recorded(mode);
+          api('actions/runs/3/artifacts?name=review-decision', {
+            total_count: 1,
+            artifacts: [
+              {
+                id: 3,
+                name: 'review-decision',
+                expired: true,
+                workflow_run: { id: 3 },
+                digest: 'x',
+              },
+            ],
+          });
+          return observe('handoff');
+        },
+      ],
+      [
+        'stale',
+        'a decision left at the old comparison',
+        'so the decision is stale',
+        (mode) => {
+          const { observe, publishRuns, recordRun, advance, base } = fixture({ mode });
+          expect(observe('record', fresh).status).toBe(0);
+          publishRuns(recordRun(3, base));
+          return observe('handoff', at(advance()));
+        },
+        enforcedUnconfirmed,
+      ],
+      [
+        'old-request',
+        'a request for an old head',
+        'Do not record a new decision for the old head',
+        (mode) => {
+          const { observe, publishRuns, recordRun, advance, base, head } = fixture({ mode });
+          expect(observe('record', fresh).status).toBe(0);
+          const refreshed = advance();
+          expect(
+            observe('record', {
+              ...fresh,
+              ...at(refreshed),
+              REVIEW_BASE: refreshed.base,
+              REVIEW_PR_RUN: '8',
+            }).status,
+          ).toBe(0);
+          publishRuns(recordRun(4, refreshed.base), recordRun(3, base));
+          return observe('handoff', { GITHUB_SHA: refreshed.base, REVIEW_HEAD: head });
+        },
+        enforcedUnconfirmed,
+      ],
+      [
+        'mismatch',
+        'neither the request nor the decision current',
+        'Confirm its current comparison',
+        (mode) => {
+          const { observe, publishRuns, recordRun, advance, base, head } = fixture({ mode });
+          expect(observe('record', fresh).status).toBe(0);
+          publishRuns(recordRun(3, base));
+          return observe('handoff', { GITHUB_SHA: advance().base, REVIEW_HEAD: head });
+        },
+        enforcedUnconfirmed,
+      ],
+      [
+        'other',
+        'a CI run that plans another comparison',
+        'The current PR plan does not cover the requested base and head',
+        (mode) => {
+          const { observe, publish, writeDecision } = fixture({ mode });
+          writeDecision({ prRun: 1 });
+          publish();
+          return observe('handoff');
+        },
+      ],
+    ];
+
+    it('covers every kind of stop', () => {
+      expect([...new Set(stops.map(([kind]) => kind))].sort()).toEqual(
+        Object.keys(stopCoverage).sort(),
+      );
+    });
+
+    it.each(
+      modes.flatMap((mode) =>
+        stops.map(([kind, name, said, run, enforced]) => {
+          const [reached, text] = mode === 'enforced' && enforced ? enforced : [kind, said];
+          return [mode, name, reached, text, run] as const;
+        }),
+      ),
+    )('in %s mode for %s', (mode, _name, kind, said, run) => {
+      const result = run(mode);
+      expect(result.status, result.stderr).toBe(1);
+      const [annotation, ...rest] = result.stdout.trimEnd().split('\n');
+      expect(rest).toEqual([]);
+      const prefix = '::error title=Not ready to hand off::';
+      expect(annotation?.slice(0, prefix.length)).toBe(prefix);
+      const text = (annotation ?? '')
+        .slice(prefix.length)
+        .replaceAll('%0A', '\n')
+        .replaceAll('%0D', '\r')
+        .replaceAll('%25', '%');
+      expect(result.summary.trimEnd()).toBe(`Observation only. ${text}`);
+      const coverage = kind === 'admission' ? confirmed : unconfirmed;
+      expect(text.startsWith(`Not ready to hand off: ${coverage} `), text).toBe(true);
+      expect(text).not.toContain(kind === 'admission' ? unconfirmed : confirmed);
+      expect(text).toContain(said);
+      if (kind === 'admission') expect(text).toContain('PR admission requirements are not met');
+    });
+
+    it.each(modes)('still refuses admission once the review is confirmed in %s mode', (mode) => {
+      const { observe, api, head } = recorded(mode);
+      setCheck(api, head, 'pending');
+      expect(observe('admission').status).toBe(1);
+      setCheck(api, head, 'success');
+      expect(observe('admission').status).toBe(0);
+    });
   });
 
   it('reports a decision that does not match its recording run as unverified, not as one to replace', () => {
@@ -1424,12 +1694,17 @@ describe('review handoff check', { timeout: 60_000 }, () => {
     expect(result.summary).not.toContain('review-decision.json');
   });
 
-  it('refuses a primary pass when the plan requires a second reviewer', () => {
-    const { observe, publish, writeDecision } = fixture({ risk: true });
-    writeDecision();
-    publish();
-    expect(expectNotReady(observe('handoff'))).toContain('The second reviewer is still required.');
-  });
+  it.each(modes)(
+    'refuses a primary pass when the plan requires a second reviewer in %s mode',
+    (mode) => {
+      const { observe, publish, writeDecision } = fixture({ risk: true, mode });
+      writeDecision();
+      publish();
+      expect(expectNotReady(observe('handoff'))).toContain(
+        'The second reviewer is still required.',
+      );
+    },
+  );
 
   it('refuses when the head, main or the decision changes during the check', () => {
     const { observe, publish, api, pullRequestAt, original, base, head } = fixture();

@@ -24,6 +24,7 @@ import {
   refusedWithNothingUnread,
   typedAheadRuling,
 } from '../src/integration/secret-input.js';
+import { WatchedScreen } from '../src/integration/watched-screen.js';
 import {
   cancelledAnswerText,
   cancelledSecretText,
@@ -1483,14 +1484,16 @@ describe('an echoed answer read after its prompt', () => {
         }
       });
       answer = await Effect.runPromise(
-        echoedAnswerAfterPrompt({
-          stream: terminal,
-          output: prompted.stream,
-          prompt: 'Type yes: ',
-          typedAheadShown: false,
-          echo: { limit: 3, laidOutWidth: 80, currentWidth: () => 80 },
-          byteLimit: 64,
-        }),
+        WatchedScreen.whileAsking(prompted.stream, (screen) =>
+          echoedAnswerAfterPrompt({
+            stream: terminal,
+            output: prompted.stream,
+            prompt: 'Type yes: ',
+            typedAheadShown: false,
+            echo: { limit: 3, screen },
+            byteLimit: 64,
+          }),
+        ),
       );
     } finally {
       tracking.stop();
@@ -1953,15 +1956,17 @@ describe('an echoed protected terminal line that did not show every character', 
         });
       });
       read = await Effect.runPromise(
-        readRawTerminalLine({
-          stream: terminal,
-          output: prompted.stream,
-          prompt: 'Answer: ',
-          shownAs: { kind: 'echoed', limit: 64, laidOutWidth: 200, currentWidth: () => 200 },
-          limit: 64,
-          wait: undefined,
-          refusals: { unavailable: 'unavailable', unreadable: 'unreadable' },
-        }),
+        WatchedScreen.whileAsking(prompted.stream, (screen) =>
+          readRawTerminalLine({
+            stream: terminal,
+            output: prompted.stream,
+            prompt: 'Answer: ',
+            shownAs: { kind: 'echoed', limit: 64, tooSmall: 'too small', screen },
+            limit: 64,
+            wait: undefined,
+            refusals: { unavailable: 'unavailable', unreadable: 'unreadable' },
+          }),
+        ),
       );
       holding = tracking.holding();
     } finally {
@@ -1993,15 +1998,17 @@ describe('an echoed protected terminal line whose echo fails partway through a c
         });
       });
       read = await Effect.runPromise(
-        readRawTerminalLine({
-          stream: terminal,
-          output: prompted.stream,
-          prompt: 'Answer: ',
-          shownAs: { kind: 'echoed', limit: 64, laidOutWidth: 200, currentWidth: () => 200 },
-          limit: 64,
-          wait: undefined,
-          refusals: { unavailable: 'unavailable', unreadable: 'unreadable' },
-        }),
+        WatchedScreen.whileAsking(prompted.stream, (screen) =>
+          readRawTerminalLine({
+            stream: terminal,
+            output: prompted.stream,
+            prompt: 'Answer: ',
+            shownAs: { kind: 'echoed', limit: 64, tooSmall: 'too small', screen },
+            limit: 64,
+            wait: undefined,
+            refusals: { unavailable: 'unavailable', unreadable: 'unreadable' },
+          }),
+        ),
       );
       holding = tracking.holding();
     } finally {

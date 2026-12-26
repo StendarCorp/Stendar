@@ -322,13 +322,26 @@ export const encryptedCustodyFileVariable = 'STENDAR_LOCAL_RUNTIME_SECRET_STORE_
 
 const defaultEncryptedCustodyFileName = 'secrets.enc.json';
 
-export const encryptedCustodyFilePath = (input: {
+interface EncryptedCustodyFileInput {
   readonly env: NodeJS.ProcessEnv;
   readonly configDirectory: string;
   readonly realStateDirectory: string;
-}): string => {
+}
+
+interface EncryptedCustodyFile {
+  readonly path: string;
+  readonly source: 'setting' | 'default';
+}
+
+export const encryptedCustodyFile = (input: EncryptedCustodyFileInput): EncryptedCustodyFile => {
   const configured = input.env[encryptedCustodyFileVariable]?.trim();
   return configured !== undefined && configured !== ''
-    ? path.resolve(input.realStateDirectory, configured)
-    : path.join(input.configDirectory, defaultEncryptedCustodyFileName);
+    ? { path: path.resolve(input.realStateDirectory, configured), source: 'setting' }
+    : {
+        path: path.join(input.configDirectory, defaultEncryptedCustodyFileName),
+        source: 'default',
+      };
 };
+
+export const encryptedCustodyFilePath = (input: EncryptedCustodyFileInput): string =>
+  encryptedCustodyFile(input).path;

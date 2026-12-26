@@ -24,14 +24,11 @@ type SecretPathPolicy = {
   readonly historyScannerFixtures: readonly ScannerFixture[];
 };
 
-const globFields = [
+const fields = [
   'sensitiveBasenames',
   'environmentBasenames',
   'environmentTemplates',
   'credentialSecretPrefixes',
-];
-const fields = [
-  ...globFields,
   'credentialSecretFixtures',
   'scannerFixtures',
   'historyScannerFixtures',
@@ -43,10 +40,13 @@ const exactParts = (parts: unknown): parts is readonly string[] =>
   parts.length >= 2 &&
   parts.every((part) => typeof part === 'string' && matchPart.test(part));
 
-const isGlobList = (value: unknown): value is readonly string[] =>
+const basenameGlob = /^[a-z0-9._*-]+$/;
+const literalBasename = /^[a-z0-9._-]+$/;
+const credentialPrefix = /^[a-z][a-z0-9_]*$/;
+const isListOf = (value: unknown, grammar: RegExp): value is readonly string[] =>
   Array.isArray(value) &&
   value.length > 0 &&
-  value.every((glob) => typeof glob === 'string' && /^[a-z0-9._*/-]+$/.test(glob));
+  value.every((entry) => typeof entry === 'string' && grammar.test(entry));
 
 const keysAre = (value: object, keys: string): boolean => Object.keys(value).sort().join() === keys;
 
@@ -79,13 +79,13 @@ const isSecretPathPolicy = (value: unknown): value is SecretPathPolicy =>
   value !== null &&
   Object.keys(value).length === fields.length &&
   'sensitiveBasenames' in value &&
-  isGlobList(value.sensitiveBasenames) &&
+  isListOf(value.sensitiveBasenames, basenameGlob) &&
   'environmentBasenames' in value &&
-  isGlobList(value.environmentBasenames) &&
+  isListOf(value.environmentBasenames, basenameGlob) &&
   'environmentTemplates' in value &&
-  isGlobList(value.environmentTemplates) &&
+  isListOf(value.environmentTemplates, literalBasename) &&
   'credentialSecretPrefixes' in value &&
-  isGlobList(value.credentialSecretPrefixes) &&
+  isListOf(value.credentialSecretPrefixes, credentialPrefix) &&
   'credentialSecretFixtures' in value &&
   Array.isArray(value.credentialSecretFixtures) &&
   value.credentialSecretFixtures.length > 0 &&
@@ -95,8 +95,7 @@ const isSecretPathPolicy = (value: unknown): value is SecretPathPolicy =>
   value.scannerFixtures.every(isScannerFixture) &&
   'historyScannerFixtures' in value &&
   Array.isArray(value.historyScannerFixtures) &&
-  value.historyScannerFixtures.every(isScannerFixture) &&
-  !value.environmentTemplates.some((name) => name.includes('*'));
+  value.historyScannerFixtures.every(isScannerFixture);
 
 const parsedPolicy: unknown = JSON.parse(
   readFileSync(new URL('./secret-path-policy.json', import.meta.url), 'utf8'),
@@ -104,7 +103,7 @@ const parsedPolicy: unknown = JSON.parse(
 
 if (!isSecretPathPolicy(parsedPolicy)) {
   throw new Error(
-    'Secret path policy requires basename globs, literal environment templates and exact scanner fixtures. In scripts/security/secret-path-policy.json, keep each glob field a non-empty array of lowercase globs, list environment templates without *, give each credential fixture only a repository file path and matchParts, give each scanner fixture and history scanner fixture only a plain description, a non-empty list of repository file paths and matchParts, and write each matchParts as at least two parts of printable ASCII without spaces or quotes that join into the secret.',
+    'Secret path policy requires basename globs, literal environment templates, literal credential prefixes and exact scanner fixtures. In scripts/security/secret-path-policy.json, list sensitiveBasenames and environmentBasenames as lowercase filename globs without /, list environmentTemplates as lowercase filenames without / or *, start each credential prefix with a lowercase letter and use only lowercase letters, digits and _ in it, keep each of those lists non-empty, give each credential fixture only a repository file path and matchParts, give each scanner fixture and history scanner fixture only a plain description, a non-empty list of repository file paths and matchParts, and write each matchParts as at least two parts of printable ASCII without spaces or quotes that join into the secret.',
   );
 }
 

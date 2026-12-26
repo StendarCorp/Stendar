@@ -15,6 +15,8 @@ export const childTestId = 'child-after-harness-load';
 const coverageSetting = 'coverage';
 const mutantSetting = 'mutant';
 
+const moduleRegisterDeprecation = 'DEP0205';
+
 const childPreloadUrl = (input: {
   readonly coverageDirectory: string;
   readonly activeMutant: string | undefined;
@@ -55,7 +57,7 @@ export interface WatchedChildren {
 export const watchChildren = (activeMutant: string | undefined): WatchedChildren => {
   const coverageDirectory = mkdtempSync(join(tmpdir(), 'stendar-mutation-children-'));
   return {
-    nodeOption: `--import=${childPreloadUrl({ coverageDirectory, activeMutant })}`,
+    nodeOption: `--disable-warning=${moduleRegisterDeprecation} --import=${childPreloadUrl({ coverageDirectory, activeMutant })}`,
     credit: (testId) => {
       try {
         if (testId === undefined) return;

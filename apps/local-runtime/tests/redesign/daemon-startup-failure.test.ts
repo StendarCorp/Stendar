@@ -1,6 +1,6 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmodSync, mkdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, linkSync, mkdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:net';
 import path from 'node:path';
 import { Readable } from 'node:stream';
@@ -232,6 +232,19 @@ const failingStartsByReason: Record<DaemonStartupFailureReason, readonly Failing
           layout,
           "UPDATE stendar_lifecycle_lineage_posture SET posture = 'verification_fixture'",
         );
+        return layout;
+      },
+    },
+  ],
+  database_files_refused: [
+    {
+      when: 'the log index of the database has a second name',
+      prepare: async (layout) => {
+        await startedOnce(layout);
+        const index = path.join(layout.stateDirectory, 'product.sqlite-shm');
+        rmSync(index, { force: true });
+        writeFileSync(path.join(layout.stateDirectory, 'kept'), 'kept', { mode: 0o600 });
+        linkSync(path.join(layout.stateDirectory, 'kept'), index);
         return layout;
       },
     },

@@ -212,12 +212,15 @@ async function discoverVitest({
             ),
         ),
       ].sort(),
-      projectSetups: vitest.projects.map((project) => ({
-        config: project.vite.config.configFile
-          ? repositoryPath(project.vite.config.configFile)
-          : `${repositoryPath(project.config.root)}/ (no Vitest config file)`,
-        globalSetup: [project.config.globalSetup].flat().map(repositoryPath),
-      })),
+      projectSetups: vitest.projects.map((project) => {
+        const configFile = project.vite.config.configFile || vitest.vite.config.configFile;
+        return {
+          config: configFile
+            ? repositoryPath(configFile)
+            : `${repositoryPath(project.config.root)}/ (no Vitest config file)`,
+          globalSetup: [project.config.globalSetup].flat().map(repositoryPath),
+        };
+      }),
     };
   } finally {
     await vitest.close();

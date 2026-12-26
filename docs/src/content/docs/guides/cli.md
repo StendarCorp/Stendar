@@ -266,7 +266,7 @@ stendar recover
 
 `stendar recovery-codes show` prints the active set's ID, version and remaining code count, and changes nothing. With no active set, it prints `active: null`. `stendar recovery-codes invalidate` invalidates whichever set is active when it runs. With `--set <set-id>`, it invalidates that set only if it is still the active set. When it is not, or no set is active, the command changes nothing, prints `not-active` with the active set's ID or `null`, says that the named set is already invalid, and exits `2`.
 
-Replacing the set invalidates every prior recovery code. `replace` and `invalidate` each sign a fresh decision challenge, and only the login session that began it can present it. When the daemon refuses the change after it verifies that challenge, for example because the set changed in the meantime, the challenge is spent, and running the command again begins a new one. Authenticator recovery consumes one valid code, replaces the named login passphrase authenticator, and invalidates outstanding sessions. `stendar recover` asks for the replacement login passphrase twice at the terminal, or, with `--automation`, reads it once from `--replacement-fd <fd>`.
+Replacing the set invalidates every prior recovery code. `replace` and `invalidate` each sign a fresh decision challenge, and only the login session that began it can present it. When the daemon refuses the change after it verifies that challenge, for example because the set changed in the meantime, the challenge is spent, and running the command again begins a new one. Authenticator recovery consumes one valid code, replaces the named login passphrase authenticator, and invalidates outstanding sessions. At the terminal, `stendar recover` asks for a recovery code and then for the replacement login passphrase twice. `--code-fd <fd>` reads the code from a descriptor instead. With `--automation`, it reads the replacement passphrase once from `--replacement-fd <fd>`.
 
 ## Read and export audit evidence
 
@@ -412,7 +412,7 @@ These rules hold for every prompt that asks you to accept terms, confirm an acco
 - At a prompt that asks you to type a phrase, such as `yes`, `enable` or `confirm`, anything other than that phrase declines. So does input that ends before you answer.
 - A setup choice prompt with a preselected answer takes that answer when the answer is empty.
 - The command declines an answer that holds a character it did not show, such as a tab or a character past that length.
-- It also declines once Backspace cannot be redrawn. That happens after the terminal width changed while you typed, or when the prompt row and the longest answer would reach the last column.
+- It also declines once Backspace cannot be redrawn. That happens when the prompt row and the longest answer would reach the last column.
 - Either way it says `Stendar did not show every character you typed, so it did not take the answer. Type only the answer shown in the prompt.` It discards the typing that follows, as [After a decline](#after-a-decline) describes.
 - After your answer or a decline, the next output starts on its own line.
 - At every one of these prompts, Ctrl-C or Ctrl-D declines, the command discards the typing that follows in the same way as a refused answer, and it exits `2`. Ctrl-C declines even when it reaches the terminal as the prompt appears, and the command then exits by itself.
@@ -432,9 +432,12 @@ These rules hold for every prompt that asks you to accept terms, confirm an acco
 
 - The terms, the prompt, and the row your answer is typed onto must fit on the terminal. The AI client confirmation and setup's choice prompts need the prompt and the longest answer to fit.
 - The command watches for resizes until you answer, and reads the terminal size again when you answer.
+- When the terminal window changes, the command discards what you typed at the prompt, waits until typing stops for 50 milliseconds, says `The terminal window changed, so this is shown again. Type the answer again.`, and shows the terms and the prompt again. Answers you already gave to earlier questions on that screen stay, and a prompt's time limit keeps running.
+- It does the same when the terminal sent a resize signal but the size looks the same, because a shrink and a restore can arrive as one signal.
+- When typing keeps arriving for one second after the change, such as when a key is held down, it declines and says that typed input kept arriving. Let go of the key, run the command again, and type the answer.
 - It declines when a resize leaves the terms or the prompt unable to fit, even when the terminal is later resized back.
-- It also declines when the terminal sent a resize signal while the prompt waited, even when the size looks the same, because a shrink and a restore can arrive as one signal.
 - When the terms and the prompt do not fit, or a resize leaves them unable to fit, the command says that the terminal is too small and exits `2`.
+- A hidden passphrase prompt and the private key prompt show no terms and nothing you type, so they keep what you typed through a resize.
 
 ### Without a terminal
 

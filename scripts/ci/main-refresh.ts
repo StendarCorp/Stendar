@@ -4,7 +4,7 @@ import { join, posix, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
 import { isPolicyRootPath } from '../security/policy-root.ts';
-import { contains, readModules } from './modules.ts';
+import { contains, readModules, type Module } from './modules.ts';
 import { repositoryImports } from './money-path.ts';
 import { deriveWorkspacePackages } from './repository-facts.ts';
 import { reviewGit, reviewGitText } from './review-git.ts';
@@ -122,6 +122,17 @@ function owners(
   return { owned };
 }
 
+export function markedOwner(
+  modules: readonly Module[],
+  marks: readonly ('moneyPath' | 'custody')[],
+  path: string,
+) {
+  return modules.find(
+    (module) =>
+      marks.some((mark) => module[mark]) && module.roots.some((root) => contains(root, path)),
+  );
+}
+
 const regularEntry = /^100(?:644|755)$/;
 
 function attachedDocumentation(node: ts.Node): ts.JSDoc[] {
@@ -191,10 +202,7 @@ function couplingInTree(
   if (!target.owned) return `${target.unmapped} has no module owner`;
   if (!reviewed.owned) return `${reviewed.unmapped} has no module owner`;
   for (const path of landed) {
-    const financial = modules.find(
-      (module) =>
-        (module.moneyPath || module.custody) && module.roots.some((root) => contains(root, path)),
-    );
+    const financial = markedOwner(modules, ['moneyPath', 'custody'], path);
     if (financial) return `${path} changes the money-path or custody module ${financial.id}`;
   }
   for (const [owner, path] of target.owned) {

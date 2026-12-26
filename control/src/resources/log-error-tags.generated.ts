@@ -124,6 +124,7 @@ export const PRODUCED_ERROR_NAMES = [
   'SecretWiped',
   'SourceError',
   'SqliteError',
+  'SqliteFileRefused',
   'StandingAuthorizationStoredFactError',
   'StateDirectoryUncreatable',
   'StateFileShortWrite',

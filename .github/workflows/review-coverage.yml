@@ -36,6 +36,10 @@ on:
         description: For a refresh-only round only, the full SHA of the last head every reviewer reported ready, which this head merges with main and nothing else. For a carried pass, the head of the original review
         required: false
         type: string
+      group-tree:
+        description: For a pull request reviewed together with others queued ahead of it only, the full SHA of the Git tree of main with those others merged
+        required: false
+        type: string
       verdict:
         description: Confirm all reports for the selected slots were verified and ready, or record a hold or incident
         required: true
@@ -69,8 +73,8 @@ jobs:
       pull-requests: read
       checks: read
       statuses: read
-    continue-on-error: ${{ inputs.phase == 'admission' || inputs.phase == 'candidate' }}
-    if: github.ref == 'refs/heads/main' || github.event_name == 'merge_group'
+    continue-on-error: ${{ inputs.phase == 'admission' }}
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -83,7 +87,7 @@ jobs:
           persist-credentials: false
       - name: Load only the protected policy
         env:
-          POLICY_SHA: ${{ github.event.merge_group.base_sha || github.sha }}
+          POLICY_SHA: ${{ github.sha }}
         run: |
           git merge-base --is-ancestor "$POLICY_SHA" refs/remotes/origin/main
           git switch --detach "$POLICY_SHA"
@@ -117,11 +121,9 @@ jobs:
           REVIEW_ROUND: ${{ inputs.round }}
           REVIEW_GO_AHEAD: ${{ inputs.go-ahead }}
           REVIEW_REFRESH_OF: ${{ inputs.refresh-of }}
+          REVIEW_GROUP_TREE: ${{ inputs.group-tree }}
           REVIEW_VERDICT: ${{ inputs.verdict }}
           REVIEW_EXCEPTION: ${{ vars.STENDAR_EMERGENCY_REVIEW }}
-          GROUP_REF: ${{ github.event.merge_group.head_ref }}
-          GROUP_BASE: ${{ github.event.merge_group.base_sha }}
-          GROUP_HEAD: ${{ github.event.merge_group.head_sha }}
         run: node scripts/ci/review-coverage.ts
       - name: Save the operator decision
         if: github.event_name == 'workflow_dispatch' && !inputs.phase

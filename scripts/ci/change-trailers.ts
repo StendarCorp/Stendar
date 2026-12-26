@@ -1,4 +1,4 @@
-import { reviewGitText as git, reviewGitTrailers } from './review-git.ts';
+import { reviewGitText as git, reviewGitTrailers, reviewReader } from './review-git.ts';
 
 export function changeRanges(cwd: string, base: string, head: string, queuedSquash: boolean) {
   if (!queuedSquash) return [{ base, head }];
@@ -40,8 +40,14 @@ export function trailerValuesInMessage(
     .filter(Boolean);
 }
 
-export function firstParentMessages(cwd: string, base: string, head: string): string[] {
-  return git(cwd, 'log', '--first-parent', '-z', '--format=%B', `${base}..${head}`)
+export function firstParentMessages(
+  cwd: string,
+  base: string,
+  head: string,
+  reader = reviewReader(cwd),
+): string[] {
+  return reader
+    .git('log', '--first-parent', '-z', '--format=%B', `${base}..${head}`)
     .split('\0')
     .filter(Boolean);
 }
@@ -56,11 +62,13 @@ export function changeMessages(
   base: string,
   head: string,
   queuedSquash: boolean,
+  reader = reviewReader(cwd),
 ): ChangeMessages {
   if (queuedSquash) return { commitMessages: [git(cwd, 'show', '-s', '--format=%B', head)] };
   return {
-    commitMessages: firstParentMessages(cwd, base, head),
-    squashConstituents: git(cwd, 'log', '-z', '--format=%B', `${base}..${head}`)
+    commitMessages: firstParentMessages(cwd, base, head, reader),
+    squashConstituents: reader
+      .git('log', '-z', '--format=%B', `${base}..${head}`)
       .split('\0')
       .filter(Boolean),
   };

@@ -132,7 +132,8 @@
         "pnpm-lock.yaml",
         "pnpm-workspace.yaml",
         "tsconfig.json",
-        "turbo.json"
+        "turbo.json",
+        "vitest.config.ts"
       ],
       "tooling": true
     },

@@ -8,6 +8,7 @@ import {
   stripOneNewline,
   type EchoedAnswer,
 } from '../src/integration/secret-input.js';
+import { shownAgainNotice, WatchedScreen } from '../src/integration/watched-screen.js';
 import {
   onceTheCommandReads,
   trackTypedByteArrays,
@@ -194,25 +195,36 @@ const prompt = 'Type yes: ';
 const echoedAnswer = async (input: {
   readonly typed: readonly Buffer[];
   readonly byteLimit?: number;
-  readonly currentWidth?: number;
+  readonly resizedWith?: { readonly columns: number; readonly thenTyped: string };
   readonly after?: (terminal: TypedTerminal) => void;
 }) => {
   const terminal = new TypedTerminal([]);
   const shown = written((chunk) => {
+    if (input.resizedWith !== undefined && chunk === `\n${shownAgainNotice}${prompt}`) {
+      const { thenTyped } = input.resizedWith;
+      onceTheCommandReads(terminal, () => {
+        terminal.push(Buffer.from(thenTyped));
+      });
+    }
     if (chunk !== prompt) return;
     onceTheCommandReads(terminal, () => {
+      if (input.resizedWith !== undefined) terminalSize.columns = input.resizedWith.columns;
       for (const chunk of input.typed) terminal.push(chunk);
       if (input.after !== undefined) setImmediate(() => input.after?.(terminal));
     });
   });
+  const terminalSize = Object.assign(shown.stream, { rows: 24, columns: 80 });
   const read: EchoedAnswer = await Effect.runPromise(
-    echoedAnswerAfterPrompt({
-      stream: terminal,
-      output: shown.stream,
-      prompt,
-      typedAheadShown: false,
-      echo: { limit: 8, laidOutWidth: 80, currentWidth: () => input.currentWidth ?? 80 },
-      byteLimit: input.byteLimit ?? 64,
+    WatchedScreen.whileAsking(shown.stream, (screen) => {
+      screen.showNew({ counted: prompt, whole: prompt });
+      return echoedAnswerAfterPrompt({
+        stream: terminal,
+        output: shown.stream,
+        prompt,
+        typedAheadShown: false,
+        echo: { limit: 8, screen },
+        byteLimit: input.byteLimit ?? 64,
+      });
     }),
   );
   const answer = read.kind === 'answered' ? read : { kind: read.kind };
@@ -282,12 +294,15 @@ describe('an echoed answer read after its prompt edits and bounds the typed answ
     });
   });
 
-  it('refuses the answer, and shows nothing more, once a backspace cannot be redrawn on a resized terminal', async () => {
+  it('asks again, and takes only the answer typed then, once a backspace cannot be redrawn on a resized terminal', async () => {
     expect(
-      await echoedAnswer({ typed: [Buffer.from(`ab${backspace}cd\r`)], currentWidth: 40 }),
+      await echoedAnswer({
+        typed: [Buffer.from(`ab${backspace}cd\r`)],
+        resizedWith: { columns: 40, thenTyped: 'yes\r' },
+      }),
     ).toEqual({
-      answer: { kind: 'answer-not-shown' },
-      shown: `${prompt}ab\n`,
+      answer: { kind: 'answered', answer: 'yes' },
+      shown: `${prompt}ab\n${shownAgainNotice}${prompt}yes\n`,
     });
   });
 
@@ -347,14 +362,16 @@ describe('an echoed answer read after its prompt when it is interrupted', () => 
       onceTheCommandReads(terminal, resolve);
     });
     const fiber = Effect.runFork(
-      echoedAnswerAfterPrompt({
-        stream: terminal,
-        output: written().stream,
-        prompt,
-        typedAheadShown: false,
-        echo: { limit: 8, laidOutWidth: 80, currentWidth: () => 80 },
-        byteLimit: 64,
-      }),
+      WatchedScreen.whileAsking(written().stream, (screen) =>
+        echoedAnswerAfterPrompt({
+          stream: terminal,
+          output: written().stream,
+          prompt,
+          typedAheadShown: false,
+          echo: { limit: 8, screen },
+          byteLimit: 64,
+        }),
+      ),
     );
     await reading;
 

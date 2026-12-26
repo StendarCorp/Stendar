@@ -1850,6 +1850,17 @@ const failingStarts: readonly {
     },
   },
   {
+    reason: 'database_files_refused',
+    when: 'the log of the product database is a link',
+    prepare: async () => {
+      const installed = await startedAndStopped();
+      const log = path.join(installed.state, 'product.sqlite-wal');
+      rmSync(log, { force: true });
+      symlinkSync(path.join(installed.state, 'missing'), log);
+      return { installed };
+    },
+  },
+  {
     reason: 'socket_in_use',
     when: 'another process listens on the daemon socket',
     prepare: async () => {

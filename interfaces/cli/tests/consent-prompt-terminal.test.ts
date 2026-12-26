@@ -27,9 +27,10 @@ import {
   resumedMarker,
   runHarnessAtTerminal,
   scriptAvailable,
+  shownAgainNotice,
   streamedInputArgument,
   streamingStartsMarker,
-  typeAfterHeldShrinkAndRestore,
+  typeAfterHeldResizes,
   typedInTwoBursts,
   type TypeAtTerminal,
   afterEachWrite,
@@ -323,25 +324,34 @@ const answerPagesThenInOrder = (
   };
 };
 
-const lastAnswerAfterResize = (
+const answersThenLast = (
   site: ConsentSiteCase,
-  sizes: { readonly size: Size; readonly restoreTo?: Size },
+  lastAnswer: (last: {
+    readonly waitsAt: (transcript: string) => boolean;
+    readonly typed: string;
+  }) => (transcript: string, type: TypeAtTerminal) => void,
 ): ((transcript: string, type: TypeAtTerminal) => void) => {
   const typeEarlier = answerInOrder(site.answers.slice(0, -1));
-  const resize = {
-    waitsAt: (transcript: string) => transcript.includes(lastAnswerPrompt(site)),
-    size: sizes.size,
+  const answerLast = lastAnswer({
+    waitsAt: (transcript) => transcript.includes(lastAnswerPrompt(site)),
     typed: site.answers.at(-1)?.type ?? 'yes\r',
-  };
-  const resizeAtLast =
-    sizes.restoreTo === undefined
-      ? typeAfterResize(resize)
-      : typeAfterHeldShrinkAndRestore({ ...resize, restoreTo: sizes.restoreTo });
+  });
   return (transcript, type) => {
     typeEarlier(transcript, type);
-    resizeAtLast(transcript, type);
+    answerLast(transcript, type);
   };
 };
+
+const lastAnswerAfterResize = (site: ConsentSiteCase, size: Size) =>
+  answersThenLast(site, (last) => typeAfterResize({ ...last, size }));
+
+const lastAnswerAfterHeldResizes = (
+  site: ConsentSiteCase,
+  resizes: { readonly sizes: readonly Size[]; readonly typedWhenShownAgain?: string },
+) =>
+  answersThenLast(site, (last) =>
+    typeAfterHeldResizes({ ...last, typedWhenShownAgain: last.typed, ...resizes }),
+  );
 
 interface ConsentRule {
   readonly rule: string;
@@ -704,7 +714,7 @@ const consentRules: readonly ConsentRule[] = [
     timed: true,
     holds: async (site) => {
       const run = await consentAtTerminal(site, {
-        onTranscript: lastAnswerAfterResize(site, { size: site.shortTerminal }),
+        onTranscript: lastAnswerAfterResize(site, site.shortTerminal),
       });
 
       declinedWithoutConsent(site, run);
@@ -713,19 +723,37 @@ const consentRules: readonly ConsentRule[] = [
     },
   },
   {
-    rule: 'declines an answer typed after the terminal was shrunk and restored while the prompt waited, even when both window-change signals arrive as one',
+    rule: 'counts no answer typed before the terms were shown again, when the terminal was shrunk and restored while the prompt waited and both window-change signals arrive as one',
     timed: true,
     holds: async (site) => {
       const run = await consentAtTerminal(site, {
-        onTranscript: lastAnswerAfterResize(site, {
-          size: site.shortTerminal,
-          restoreTo: { rows: 24, columns: 80 },
+        onTranscript: lastAnswerAfterHeldResizes(site, {
+          sizes: [site.shortTerminal, { rows: 24, columns: 80 }],
+          typedWhenShownAgain: wrongAnswer,
         }),
       });
 
       declinedWithoutConsent(site, run);
       expect(run.transcript).toContain(lastAnswerPrompt(site));
-      expect(run.transcript).toContain(tooSmall);
+      expect(run.transcript).toContain(shownAgainNotice);
+    },
+  },
+  {
+    rule: 'consents to an answer typed after the terminal was resized while the prompt waited, when it still fits and the resize arrives as several window-change signals at once',
+    timed: true,
+    holds: async (site) => {
+      const run = await consentAtTerminal(site, {
+        onTranscript: lastAnswerAfterHeldResizes(site, {
+          sizes: [
+            { rows: 30, columns: 90 },
+            { rows: 40, columns: 100 },
+          ],
+        }),
+      });
+
+      const report = reportOf(run);
+      expect(report.exitCode, run.transcript).toBe(0);
+      for (const call of site.consented) expect(report.changeCalls, run.transcript).toContain(call);
     },
   },
   {

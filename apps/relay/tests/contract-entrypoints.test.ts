@@ -1,16 +1,22 @@
 import { spawn, type ChildProcessByStdio } from 'node:child_process';
+import { once } from 'node:events';
+import { connect, createServer } from 'node:net';
 import { dirname, resolve } from 'node:path';
 import type { Readable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 
 import { RELAY_PATH } from '@stendar/relay-protocol';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 
 import { isolatedChildEnvironment } from '../../../tests/isolated-home.js';
 import { openPeer, pairing, testEdgeSecret } from './relay-harness.js';
 
 const bin = resolve(dirname(fileURLToPath(import.meta.url)), '..', 'dist', 'main.js');
+const fillingStderr = fileURLToPath(
+  new URL('../../../tests/fixtures/stderr-that-fills.ts', import.meta.url),
+);
+const failingPages = fileURLToPath(new URL('./fixtures/pages-that-fail.ts', import.meta.url));
 
 const LogLineSchema = z.object({
   msg: z.string(),
@@ -31,8 +37,11 @@ afterEach(() => {
   children.length = 0;
 });
 
-const launch = (environment: Record<string, string>): RelayProcess => {
-  const child = spawn(process.execPath, [bin], {
+const launch = (
+  environment: Record<string, string>,
+  nodeArguments: readonly string[] = [],
+): RelayProcess => {
+  const child = spawn(process.execPath, [...nodeArguments, bin], {
     env: { ...isolatedChildEnvironment(), RELAY_EDGE_SECRET: testEdgeSecret, ...environment },
     stdio: ['ignore', 'ignore', 'pipe'],
   });
@@ -57,14 +66,83 @@ const launch = (environment: Record<string, string>): RelayProcess => {
   });
   started.catch(() => undefined);
   const exited = new Promise<number | null>((resolveExited) => {
-    child.once('exit', (code) => {
+    child.once('close', (code) => {
       resolveExited(code);
     });
   });
   return { child, lines, started, exited };
 };
 
+const unusedPort = async (): Promise<number> => {
+  const server = createServer().listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const { port } = z.object({ port: z.number() }).parse(server.address());
+  server.close();
+  await once(server, 'close');
+  return port;
+};
+
 describe('stendar-relay executable', () => {
+  it('answers while stderr takes no line', async () => {
+    const port = await unusedPort();
+    const relay = launch({ STENDAR_RELAY_PORT: String(port), STDERR_TAKES_LINES: '0' }, [
+      '--import',
+      fillingStderr,
+    ]);
+
+    const outcome = await Promise.race([
+      relay.exited.then(() => 'ended before it answered'),
+      vi.waitFor(
+        async () => {
+          const response = await fetch(`http://127.0.0.1:${String(port)}/`, {
+            headers: { 'x-relay-edge-secret': testEdgeSecret },
+          });
+          return response.status;
+        },
+        { timeout: 20_000 },
+      ),
+    ]);
+
+    expect(outcome).toBe(404);
+  }, 30_000);
+
+  it('says once how many log lines it dropped when stderr takes lines again, and still writes its stop line', async () => {
+    const requests = 16_000;
+    const relay = launch({ STENDAR_RELAY_PORT: '0', STENDAR_RELAY_PAGE_DIRECTORY: '/' }, [
+      '--import',
+      failingPages,
+    ]);
+    const port = await relay.started;
+    relay.child.stderr.pause();
+    const client = connect(port, '127.0.0.1').setEncoding('latin1');
+    client.end(
+      `GET / HTTP/1.1\r\nHost: relay\r\nx-relay-edge-secret: ${testEdgeSecret}\r\n\r\n`.repeat(
+        requests,
+      ),
+    );
+    let answers = '';
+    for await (const chunk of client) answers += String(chunk);
+    expect(answers.match(/^HTTP\/1\.1 500 /gmu)).toHaveLength(requests);
+
+    relay.child.stderr.resume();
+    const messages = () => relay.lines().map(({ msg }) => msg);
+    const notice = 'relay dropped log lines that did not fit in its log queue';
+    await vi.waitFor(
+      () => {
+        expect(messages()).toContain(notice);
+      },
+      { timeout: 10_000 },
+    );
+    relay.child.kill('SIGTERM');
+    expect(await relay.exited).toBe(0);
+
+    const written = messages().filter((message) => message === 'relay page read failed').length;
+    expect(relay.lines().filter(({ msg }) => msg === notice)).toEqual([
+      { msg: notice, context: { service: 'stendar-relay', lines: requests - written } },
+    ]);
+    expect(messages().at(-1)).toBe('relay stopped');
+  }, 30_000);
+
   it('starts from the built bin, opens a mailbox, and on SIGTERM closes its connections and exits 0 after a stop line', async () => {
     const relay = launch({ STENDAR_RELAY_PORT: '0' });
     const port = await relay.started;

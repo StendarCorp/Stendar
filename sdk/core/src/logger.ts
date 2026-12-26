@@ -42,14 +42,16 @@ const WINDOWS_SEPARATOR = String.raw`(?:\\+|\/)`;
 const URL_UNRESERVED_CHARACTER = /^[A-Za-z0-9._~-]$/u;
 const utf8 = new TextEncoder();
 
+const inEitherCase = (text: string): string =>
+  text.replace(/[a-z]/gu, (letter) => `[${letter}${letter.toUpperCase()}]`);
+
+const LOCAL_FILE_URL = `(?<![A-Za-z0-9+.-])${inEitherCase('file://localhost')}`;
+const PATH_START = `(?:(?<!${PATH_NAME_CHARACTER})|(?<=${LOCAL_FILE_URL})(?=\\/))`;
+const PATH_END = `(?!${PATH_NAME_CHARACTER})`;
+
 const percentEncodedSource = (character: string): string =>
   [...utf8.encode(character)]
-    .map((byte) =>
-      `%${byte.toString(16).padStart(2, '0')}`.replace(
-        /[a-f]/gu,
-        (digit) => `[${digit}${digit.toUpperCase()}]`,
-      ),
-    )
+    .map((byte) => inEitherCase(`%${byte.toString(16).padStart(2, '0')}`))
     .join('');
 
 const segmentSource = (segment: string): string =>
@@ -61,66 +63,69 @@ const segmentSource = (segment: string): string =>
     )
     .join('');
 
-interface Spelling {
-  readonly prefix: string;
+const spellingSource = (directory: string): string => {
+  if (!WINDOWS_DIRECTORY_PATTERN.test(directory)) {
+    return directory
+      .split('/')
+      .map(segmentSource)
+      .join(String.raw`\/`);
+  }
+  const separated = directory
+    .split(WINDOWS_SEPARATOR_PATTERN)
+    .map(segmentSource)
+    .join(WINDOWS_SEPARATOR);
+  const source = WINDOWS_DRIVE_PATTERN.test(directory) ? String.raw`\/?${separated}` : separated;
+  return `(?i:${source})`;
+};
+
+interface Directory {
+  readonly name: string;
   readonly source: string;
   readonly placeholder: string;
 }
 
-interface Spellings {
-  readonly exact: readonly Spelling[];
-  readonly anyCase: readonly Spelling[];
-}
-
-const spellingsOf = ({ prefix, placeholder }: PathPlaceholder): Spellings => {
-  if (!WINDOWS_DIRECTORY_PATTERN.test(prefix)) {
-    const source = prefix
-      .split('/')
-      .map(segmentSource)
-      .join(String.raw`\/`);
-    return { exact: [{ prefix, source, placeholder }], anyCase: [] };
-  }
-  const separated = prefix
-    .split(WINDOWS_SEPARATOR_PATTERN)
-    .map(segmentSource)
-    .join(WINDOWS_SEPARATOR);
-  const source = WINDOWS_DRIVE_PATTERN.test(prefix) ? String.raw`\/?${separated}` : separated;
-  return { exact: [], anyCase: [{ prefix, source, placeholder }] };
+const directoryOf = ({ prefix, placeholder }: PathPlaceholder): Directory => {
+  const name = prefix.normalize('NFD');
+  const spellings = new Set([prefix.normalize('NFC'), name, prefix]);
+  return { name, source: [...spellings].map(spellingSource).join('|'), placeholder };
 };
 
-const spellingReplacer = (
-  spellings: readonly Spelling[],
-  flags: string,
-): ((text: string) => string) => {
-  const ordered = [
-    ...new Map(spellings.map((spelling) => [spelling.source, spelling] as const)).values(),
-  ].toSorted((left, right) => right.prefix.length - left.prefix.length);
-  if (ordered.length === 0) return (text) => text;
-  const alternatives = ordered.map(({ source }) => `(${source})`).join('|');
-  const pattern = new RegExp(
-    `(?<!${PATH_NAME_CHARACTER})(?:${alternatives})(?!${PATH_NAME_CHARACTER})`,
-    flags,
-  );
-  return (text) =>
-    text.replace(pattern, (found: string, ...groups: unknown[]) => {
-      const matched = groups.slice(0, ordered.length).findIndex((group) => group !== undefined);
-      return ordered[matched]?.placeholder ?? found;
-    });
-};
+const byLongerName = ({ name: left }: Directory, { name: right }: Directory): number =>
+  right.length - left.length || Number(left > right) - Number(left < right);
 
 const pathPlaceholderReplacer = (
   placeholders: readonly PathPlaceholder[],
 ): ((text: string) => string) => {
-  const spellings = placeholders.filter(({ prefix }) => prefix.length > 0).map(spellingsOf);
-  const anyCase = spellingReplacer(
-    spellings.flatMap((spelling) => spelling.anyCase),
-    'giu',
-  );
-  const exact = spellingReplacer(
-    spellings.flatMap((spelling) => spelling.exact),
+  const directories = placeholders
+    .filter(({ prefix }) => prefix.length > 0)
+    .map(directoryOf)
+    .toReversed()
+    .toSorted(byLongerName);
+  if (directories.length === 0) return (text) => text;
+  const anyDirectory = directories.map(({ source }) => source).join('|');
+  const eachDirectory = directories.map(({ source }) => `(?=(?:(${source})${PATH_END})?)`).join('');
+  const directoryStart = new RegExp(
+    `${PATH_START}(?=(?:${anyDirectory})${PATH_END})${eachDirectory}`,
     'gu',
   );
-  return (text) => exact(anyCase(text));
+  const startFrom = (text: string, position: number): RegExpExecArray | null => {
+    directoryStart.lastIndex = position;
+    return directoryStart.exec(text);
+  };
+  const longestAt = (start: RegExpExecArray): { placeholder: string; length: number } =>
+    directories
+      .map(({ placeholder }, order) => ({ placeholder, length: start[order + 1]?.length ?? 0 }))
+      .reduce((longest, other) => (other.length > longest.length ? other : longest));
+  return (text) => {
+    let replaced = '';
+    let end = 0;
+    for (let start = startFrom(text, end); start !== null; start = startFrom(text, end)) {
+      const { placeholder, length } = longestAt(start);
+      replaced += text.slice(end, start.index) + placeholder;
+      end = start.index + length;
+    }
+    return replaced + text.slice(end);
+  };
 };
 
 const writeToConsole = (level: LogLevel, payload: string): void => {

@@ -1,9 +1,9 @@
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { onTestFinished } from 'vitest';
+import { afterAll, onTestFinished } from 'vitest';
 import { isolatedChildEnvironment } from '../../tests/isolated-home.ts';
 import { systemNow } from '../../tests/test-clock.ts';
 import { emergencyPolicyFiles } from './emergency-review.ts';
@@ -28,6 +28,18 @@ export const judgeWorkflow = '.github/workflows/review-policy.yml';
 const emergencyHistory =
   'actions/workflows/emergency-review.yml/runs?event=workflow_dispatch&per_page=100';
 
+type PlannedHistory = {
+  readonly directory: string;
+  readonly original: string;
+  readonly reviewed: string;
+  readonly base: string;
+  readonly head: string;
+};
+
+const shared = mkdtempSync(join(tmpdir(), 'review-policy-shared-'));
+afterAll(() => rmSync(shared, { recursive: true, force: true }));
+const plannedHistories = new Map<string, PlannedHistory>();
+
 export function reviewPolicyFixture({ fix = false, dual = false } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'review-policy-'));
   onTestFinished(() => rmSync(root, { recursive: true, force: true }));
@@ -45,45 +57,52 @@ export function reviewPolicyFixture({ fix = false, dual = false } = {}) {
     return git('rev-parse', 'HEAD');
   }
 
-  write(join(repo, 'package.json'), '{"name":"fixture","private":true}');
-  write(join(repo, 'pnpm-workspace.yaml'), "packages:\n  - 'control'\n  - 'docs'\n  - 'notes'\n");
-  for (const name of ['control', 'docs', 'notes'])
-    write(join(repo, name, 'package.json'), `{"name":"@fixture/${name}","private":true}`);
-  write(
-    join(repo, 'scripts/security/policy-root.json'),
-    '{"version":1,"protectedPaths":["scripts/security/**"]}',
-  );
-  write(
-    join(repo, 'scripts/ci/modules.json'),
-    JSON.stringify({
-      modules: [
-        { id: 'docs', roots: ['docs'] },
-        { id: 'notes', roots: ['notes'] },
-        { id: 'control', roots: ['control'], moneyPath: true },
-        { id: 'root', roots: ['package.json', 'pnpm-workspace.yaml', 'scripts', '.github'] },
-      ],
-    }),
-  );
-  for (const path of [...emergencyPolicyFiles, judgeWorkflow])
-    write(join(repo, path), `protected ${path}\n`);
   function enforce(mode: 'advisory' | 'enforced' | (string & {})) {
     write(join(repo, enforcementFile), JSON.stringify({ version: 1, mode }) + '\n');
   }
-  enforce('advisory');
-  git('init', '-q');
-  const original = commit('scripts/ci/review-plan.ts', 'planner');
-  const change = dual
-    ? 'control/src/actions/pay.ts'
-    : fix
-      ? 'docs/src/demo.ts'
-      : 'docs/src/content/docs/reference/demo.md';
-  const reviewed = commit(change, 'change', fix ? 'fix(docs): correct the example' : 'change');
-  git('switch', '--detach', original);
-  const base = commit('notes/formatting.md', 'target');
-  git('switch', '--detach', reviewed);
-  git('merge', '--no-ff', '-m', 'refresh', base);
-  const head = git('rev-parse', 'HEAD');
-  git('switch', '--detach', base);
+  function createHistory() {
+    write(join(repo, 'package.json'), '{"name":"fixture","private":true}');
+    write(join(repo, 'pnpm-workspace.yaml'), "packages:\n  - 'control'\n  - 'docs'\n  - 'notes'\n");
+    for (const name of ['control', 'docs', 'notes'])
+      write(join(repo, name, 'package.json'), `{"name":"@fixture/${name}","private":true}`);
+    write(
+      join(repo, 'scripts/security/policy-root.json'),
+      '{"version":1,"protectedPaths":["scripts/security/**"]}',
+    );
+    write(
+      join(repo, 'scripts/ci/modules.json'),
+      JSON.stringify({
+        modules: [
+          { id: 'docs', roots: ['docs'] },
+          { id: 'notes', roots: ['notes'] },
+          { id: 'control', roots: ['control'], moneyPath: true },
+          { id: 'root', roots: ['package.json', 'pnpm-workspace.yaml', 'scripts', '.github'] },
+        ],
+      }),
+    );
+    for (const path of [...emergencyPolicyFiles, judgeWorkflow])
+      write(join(repo, path), `protected ${path}\n`);
+    enforce('advisory');
+    git('init', '-q');
+    const original = commit('scripts/ci/review-plan.ts', 'planner');
+    const change = dual
+      ? 'control/src/actions/pay.ts'
+      : fix
+        ? 'docs/src/demo.ts'
+        : 'docs/src/content/docs/reference/demo.md';
+    const reviewed = commit(change, 'change', fix ? 'fix(docs): correct the example' : 'change');
+    git('switch', '--detach', original);
+    const base = commit('notes/formatting.md', 'target');
+    git('switch', '--detach', reviewed);
+    git('merge', '--no-ff', '-m', 'refresh', base);
+    const head = git('rev-parse', 'HEAD');
+    git('switch', '--detach', base);
+    return { original, reviewed, base, head };
+  }
+  const variant = JSON.stringify({ fix, dual });
+  const planned = plannedHistories.get(variant);
+  if (planned) cpSync(planned.directory, root, { recursive: true });
+  const { original, reviewed, base, head } = planned ?? createHistory();
 
   const api = (path: string, data: unknown) =>
     write(join(root, path + '.response'), JSON.stringify(data));
@@ -93,6 +112,7 @@ export function reviewPolicyFixture({ fix = false, dual = false } = {}) {
 [ "$1 $2 $3" = 'api --method GET' ] || exit 1
 cd .. || exit 1
 path="\${4#repos/org/app/}"
+printf '%s\\n' "$path" >> reads
 if [ -f "$path.waits" ]; then
   read -r until rest < "$path.waits"
   printf '%s\\n' "$rest" > "$path.waits"
@@ -152,36 +172,38 @@ fi
     status: 'completed',
     conclusion: 'success',
   };
-  function ciRun(id: number, sha: string, run_attempt = 1) {
+  function ciRun(id: number, sha: string, changes: Record<string, unknown> = {}) {
     api(`actions/runs/${id}`, {
       ...run,
       id,
       head_sha: sha,
-      run_attempt,
       event: 'pull_request',
       path: '.github/workflows/ci.yml',
+      ...changes,
     });
   }
-  function plan(id: number, planBase: string, planHead: string) {
+  function plan(id: number, planBase: string, planHead: string, altered = {}) {
     write(
       join(root, 'stendar-review-plan.json'),
-      JSON.stringify(planChange({ repo, base: planBase, head: planHead })),
+      JSON.stringify({ ...planChange({ repo, base: planBase, head: planHead }), ...altered }),
     );
     upload(id, 'stendar-review-plan');
   }
   function ci(id: number, ciBase: string, ciHead: string, conclusion = 'success') {
-    ciRun(id, ciHead);
-    api(`actions/runs/${id}/jobs?per_page=100`, {
-      jobs: [{ name: 'Plan change verification and review', status: 'completed', conclusion }],
-    });
+    ciRun(id, ciHead, { conclusion });
     plan(id, ciBase, ciHead);
   }
-  ci(1, original, reviewed);
-  ci(2, base, head);
+  if (!planned) {
+    ci(1, original, reviewed);
+    ci(2, base, head);
+    const directory = join(shared, String(plannedHistories.size));
+    cpSync(root, directory, { recursive: true });
+    plannedHistories.set(variant, { directory, original, reviewed, base, head });
+  }
   api('commits/main', { sha: base });
   api('collaborators/operator/permission', { permission: 'write' });
-  function pullRequestAt(sha: string, extra: Record<string, unknown> = {}) {
-    api('pulls/7', {
+  function pullRequestAt(sha: string, extra: Record<string, unknown> = {}, number = 7) {
+    api(`pulls/${number}`, {
       node_id: 'PR_7',
       state: 'open',
       merged: false,
@@ -191,7 +213,7 @@ fi
       head: { sha, repo: { id: 1, full_name: 'org/app' } },
       base: { ref: 'main', repo: { id: 1 } },
       created_at: '2026-01-01T00:00:00Z',
-      number: 7,
+      number,
       merged_at: null,
       ...extra,
     });
@@ -203,7 +225,7 @@ fi
   function requiredCheck(state: string, sha = head) {
     api(`commits/${sha}/status?per_page=100&page=1`, {
       total_count: 1,
-      statuses: [{ context: 'ci', state }],
+      statuses: [{ id: 1, context: 'ci', state }],
     });
     api(`commits/${sha}/check-runs?check_name=ci&filter=latest&per_page=100&page=1`, {
       total_count: 0,
@@ -214,38 +236,62 @@ fi
   api(pilotHistory, { total_count: 0, workflow_runs: [] });
   api(emergencyHistory, { total_count: 0, workflow_runs: [] });
 
-  function decide(
-    verdict: 'primary-ready' | 'both-ready' | 'hold' | 'emergency',
-    decided = head,
-    id = 3,
+  type Verdict = 'primary-ready' | 'both-ready' | 'hold' | 'emergency';
+  const decisions = new Map<number, Record<string, unknown>>();
+  function decidePullRequest(
+    pullRequest: number,
+    id: number,
+    decision: { head: string; prRun: number; verdict: Verdict; groupTree?: string | undefined },
   ) {
     write(
       join(root, 'review-decision.json'),
       JSON.stringify({
-        pullRequest: 7,
+        pullRequest,
         base,
-        head: decided,
-        prRun: 2,
-        round: verdict === 'emergency' ? 0 : 1,
-        verdict,
+        round: decision.verdict === 'emergency' ? 0 : 1,
+        ...decision,
       }),
     );
+    decisions.set(pullRequest, {
+      ...run,
+      id,
+      run_number: id,
+      display_title: `Review coverage for PR ${pullRequest}`,
+      event: 'workflow_dispatch',
+      path: '.github/workflows/review-coverage.yml',
+      head_branch: 'main',
+      head_sha: base,
+    });
     api(pilotHistory, {
-      total_count: 1,
-      workflow_runs: [
-        {
-          ...run,
-          id,
-          run_number: id,
-          display_title: 'Review coverage for PR 7',
-          event: 'workflow_dispatch',
-          path: '.github/workflows/review-coverage.yml',
-          head_branch: 'main',
-          head_sha: base,
-        },
-      ],
+      total_count: decisions.size,
+      workflow_runs: [...decisions.values()].toSorted(
+        (one, other) => Number(other.run_number) - Number(one.run_number),
+      ),
     });
     upload(id, 'review-decision');
+  }
+  function decide(verdict: Verdict, decided = head, id = 3, groupTree?: string) {
+    decidePullRequest(7, id, { head: decided, prRun: 2, verdict, groupTree });
+  }
+  function pullRequest(number: number, files: Readonly<Record<string, string>>) {
+    git('switch', '--detach', base);
+    for (const [path, text] of Object.entries(files)) commit(path, text, `change ${path}`);
+    const proposed = git('rev-parse', 'HEAD');
+    git('switch', '--detach', base);
+    pullRequestAt(proposed, {}, number);
+    requiredCheck('success', proposed);
+    ci(number * 10, base, proposed);
+    return {
+      number,
+      head: proposed,
+      decide: (verdict: Verdict, groupTree?: string) =>
+        decidePullRequest(number, number * 10 + 1, {
+          head: proposed,
+          prRun: number * 10,
+          verdict,
+          groupTree,
+        }),
+    };
   }
 
   const summary = join(root, 'summary');
@@ -257,13 +303,15 @@ fi
   ): Outcome {
     write(summary, '');
     write(output, '');
+    write(join(root, 'reads'), '');
     const result = spawnSync(process.execPath, [resolve(script), ...args], {
       cwd: repo,
       encoding: 'utf8',
+      timeout: 60_000,
       env: {
         ...isolatedChildEnvironment(),
         PATH: `${root}:${process.env.PATH}`,
-        NODE_COMPILE_CACHE: join(root, 'cache'),
+        NODE_COMPILE_CACHE: join(shared, 'cache'),
         GITHUB_STEP_SUMMARY: summary,
         GITHUB_OUTPUT: output,
         GITHUB_REPOSITORY: 'org/app',
@@ -351,33 +399,22 @@ fi
     publishEmergency();
   }
 
-  function queue({ advance = false, path = 'notes/other.md' } = {}) {
-    git('switch', '--detach', base);
-    const next = advance ? commit(path, 'other') : base;
-    git('merge', '--no-ff', '-q', '-m', 'queue', head);
-    const candidate = git(
-      'commit-tree',
-      git('rev-parse', 'HEAD^{tree}'),
-      '-p',
-      next,
-      '-m',
-      'queue',
-    );
-    git('switch', '--detach', base);
+  function enqueue(number: number, proposed: string, next: string, main: string, ciRunId: number) {
+    const merged = git('merge-tree', '--write-tree', next, proposed);
+    const candidate = git('commit-tree', merged, '-p', next, '-m', 'queue');
+    api('commits/main', { sha: main });
     api('commits/' + candidate, {
       sha: candidate,
       parents: [{ sha: next }],
       committer: { login: 'web-flow' },
-      commit: {
-        verification: { verified: true },
-        tree: { sha: git('rev-parse', `${candidate}^{tree}`) },
-      },
+      commit: { verification: { verified: true }, tree: { sha: merged } },
     });
     api(`actions/workflows/ci.yml/runs?event=merge_group&head_sha=${candidate}&per_page=100`, {
+      total_count: 1,
       workflow_runs: [
         {
           ...run,
-          id: 5,
+          id: ciRunId,
           head_sha: candidate,
           event: 'merge_group',
           path: '.github/workflows/ci.yml',
@@ -386,30 +423,28 @@ fi
         },
       ],
     });
-    api('actions/runs/5/jobs?per_page=100', {
-      jobs: [
-        {
-          name: 'Plan change verification and review',
-          status: 'completed',
-          conclusion: 'success',
-        },
-      ],
-    });
-    plan(5, next, candidate);
+    plan(ciRunId, main, candidate);
     return {
       next,
       candidate,
+      tree: git('rev-parse', `${next}^{tree}`),
       env: {
         GITHUB_EVENT_NAME: 'merge_group',
-        GROUP_REF: 'gh-readonly-queue/main/pr-7-' + next,
+        GROUP_REF: `gh-readonly-queue/main/pr-${number}-${next}`,
         GROUP_BASE: next,
         GROUP_HEAD: candidate,
         GITHUB_SHA: candidate,
-        GITHUB_WORKFLOW_REF: `org/app/${judgeWorkflow}@refs/heads/gh-readonly-queue/main/pr-7-${next}`,
+        GITHUB_WORKFLOW_REF: `org/app/${judgeWorkflow}@refs/heads/gh-readonly-queue/main/pr-${number}-${next}`,
         GITHUB_WORKFLOW_SHA: candidate,
-        REVIEW_POLICY_SHA: next,
+        REVIEW_POLICY_SHA: main,
       },
     };
+  }
+  function queue({ advance = false, path = 'notes/other.md', text = 'other', ahead = false } = {}) {
+    git('switch', '--detach', base);
+    const next = advance || ahead ? commit(path, text) : base;
+    git('switch', '--detach', base);
+    return enqueue(7, head, next, ahead ? base : next, 5);
   }
 
   function admission(env: Record<string, string> = {}) {
@@ -454,6 +489,7 @@ fi
     api,
     later,
     waitBefore,
+    reads: () => readFileSync(join(root, 'reads'), 'utf8').split('\n').filter(Boolean),
     pilotHistory,
     emergencyHistory,
     original,
@@ -472,6 +508,8 @@ fi
     forge,
     publishEmergency,
     emergency,
+    pullRequest,
+    enqueue,
     queue,
     admission,
     handoff,
