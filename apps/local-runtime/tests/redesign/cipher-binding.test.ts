@@ -50,7 +50,7 @@ describe('cipher-capable SQLite binding', () => {
                         valueOf(
                           resource
                             .readTransaction(context)
-                            .queryRows(
+                            .queryValue(
                               "SELECT COUNT(*) FROM pragma_function_list WHERE name = 'sqlite3mc_version'",
                             ),
                         ),

@@ -1054,10 +1054,10 @@ describe('lifecycle activation', () => {
                       try: () =>
                         commitAdmissionEpoch(context, {
                           access: {
-                            queryRows: (transactionContext, sql, parameters) =>
+                            queryValue: (transactionContext, sql, parameters) =>
                               resource
                                 .writeTransaction(transactionContext)
-                                .queryRows(sql, parameters),
+                                .queryValue(sql, parameters),
                             execute: (transactionContext, sql, parameters) =>
                               resource
                                 .writeTransaction(transactionContext)
@@ -1886,11 +1886,12 @@ describe('lifecycle activation', () => {
                         readTransaction: (context) => {
                           const access = resource.readTransaction(context);
                           return {
-                            queryRows: (sql, parameters) =>
+                            queryRows: access.queryRows,
+                            queryValue: (sql, parameters) =>
                               parameters?.[0] ===
                               LINEAGE_POSTURE_PERSISTENCE_DEFINITIONS[0].tableName
-                                ? new StoredRows(rows)
-                                : access.queryRows(sql, parameters),
+                                ? new StoredRows(rows).only
+                                : access.queryValue(sql, parameters),
                           };
                         },
                       }
@@ -2095,6 +2096,10 @@ describe('lifecycle activation', () => {
               try: () =>
                 recordLineagePosture(context, {
                   access: {
+                    queryValue: (transactionContext, sql, parameters) =>
+                      activated.resource
+                        .writeTransaction(transactionContext)
+                        .queryValue(sql, parameters),
                     queryRows: (transactionContext, sql, parameters) =>
                       activated.resource
                         .writeTransaction(transactionContext)

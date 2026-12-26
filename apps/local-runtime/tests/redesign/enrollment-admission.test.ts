@@ -57,6 +57,7 @@ import {
   type PassphraseDerivationResource,
   type TransactionContext,
   type TrustedClockResource,
+  type StoredRow,
   type StoredRows,
 } from '@stendar/control/resources';
 import {
@@ -153,6 +154,11 @@ const withEnrollment = async <A>(
         sql: string,
         parameters?: readonly unknown[],
       ) => void;
+      readonly queryValue: (
+        context: Parameters<SqliteProductDatabaseResource['writeTransaction']>[0],
+        sql: string,
+        parameters?: readonly unknown[],
+      ) => StoredRow;
     };
     readonly derivation: PassphraseDerivationResource;
     readonly admission: AuthenticationAdmissionController;
@@ -218,6 +224,8 @@ const withEnrollment = async <A>(
             resource.readTransaction(context).queryRows(sql, parameters),
           execute: (context: TransactionContext, sql: string, parameters?: readonly unknown[]) =>
             resource.writeTransaction(context).execute(sql, parameters),
+          queryValue: (context: TransactionContext, sql: string, parameters?: readonly unknown[]) =>
+            resource.writeTransaction(context).queryValue(sql, parameters),
         };
         const sequence = defineMigrationSequence(
           persistenceDefinitions.map(
@@ -243,6 +251,8 @@ const withEnrollment = async <A>(
           persistence: makeLifecyclePersistence({
             read: resource.read,
             access: {
+              queryValue: (context, sql, parameters) =>
+                resource.readTransaction(context).queryValue(sql, parameters),
               queryRows: (context, sql, parameters) =>
                 resource.readTransaction(context).queryRows(sql, parameters),
               execute: (context, sql, parameters) =>
@@ -565,7 +575,7 @@ describe('first enrollment admission and coordinated completion', () => {
               valueOf(
                 harness.resource
                   .readTransaction(context)
-                  .queryRows(
+                  .queryValue(
                     'SELECT installation_generation FROM stendar_identity_enrollment_attempts WHERE id = ?',
                     [replacement.attemptId],
                   ),
@@ -909,7 +919,7 @@ describe('first enrollment admission and coordinated completion', () => {
               valueOf(
                 harness.resource
                   .readTransaction(context)
-                  .queryRows(
+                  .queryValue(
                     'SELECT status FROM stendar_identity_enrollment_attempts WHERE id = ?',
                     [admitted.attemptId],
                   ),
@@ -925,7 +935,7 @@ describe('first enrollment admission and coordinated completion', () => {
               valueOf(
                 harness.resource
                   .readTransaction(context)
-                  .queryRows(
+                  .queryValue(
                     'SELECT admission_epoch FROM stendar_identity_enrollment_attempts WHERE id = ?',
                     [replacement.attemptId],
                   ),

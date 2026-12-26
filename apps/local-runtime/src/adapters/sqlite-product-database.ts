@@ -19,6 +19,7 @@ import {
   StorageSettingError,
   StorageTransactionError,
   storageTransactionError as transactionError,
+  StoredRow,
   StoredRows,
   type CheckpointFacts,
   type ProductDatabaseOpenOptions,
@@ -119,6 +120,7 @@ const missingDatabaseError = (databasePath: string): StorageOpenError =>
 interface SqliteProductDatabaseOpenOptions extends ProductDatabaseOpenOptions {}
 
 export interface SqliteReadAccess {
+  readonly queryValue: (sql: string, parameters?: readonly unknown[]) => StoredRow;
   readonly queryRows: (sql: string, parameters?: readonly unknown[]) => StoredRows;
 }
 
@@ -277,6 +279,11 @@ const makeTransactionAccess = (database: SqliteConnection): SqliteWriteAccess =>
       database.prepare(sql).run(...storableParameters(parameters));
     });
   },
+  queryValue: (sql, parameters = []) =>
+    runSqlite(() => {
+      const row: unknown = database.prepare(sql).get(...storableParameters(parameters));
+      return new StoredRow(row === undefined ? {} : { ...sqliteRow(row) });
+    }),
   queryRows: (sql, parameters = []) =>
     runSqlite(
       () =>
@@ -346,6 +353,7 @@ const makeResource = (
       const context = makeContext();
       const access = makeTransactionAccess(database);
       readAccess.set(context, {
+        queryValue: access.queryValue,
         queryRows: access.queryRows,
       });
       if (mode === 'write') {

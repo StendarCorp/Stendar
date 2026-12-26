@@ -228,8 +228,8 @@ interface World {
 }
 
 const lifecycleAccess = (financial: FinancialHarness) => ({
-  queryRows: (context: TransactionContext, sql: string, parameters?: readonly unknown[]) =>
-    financial.resource.writeTransaction(context).queryRows(sql, parameters),
+  queryValue: (context: TransactionContext, sql: string, parameters?: readonly unknown[]) =>
+    financial.resource.writeTransaction(context).queryValue(sql, parameters),
   execute: financial.access.execute,
 });
 

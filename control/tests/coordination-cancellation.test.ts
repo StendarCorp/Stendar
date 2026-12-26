@@ -206,8 +206,8 @@ const setClock = (harness: FinancialHarness, wallClock: number, monotonic = wall
 };
 
 const lifecycleAccess = (harness: FinancialHarness) => ({
-  queryRows: (context: TransactionContext, sql: string, parameters?: readonly unknown[]) =>
-    harness.resource.writeTransaction(context).queryRows(sql, parameters),
+  queryValue: (context: TransactionContext, sql: string, parameters?: readonly unknown[]) =>
+    harness.resource.writeTransaction(context).queryValue(sql, parameters),
   execute: harness.access.execute,
 });
 

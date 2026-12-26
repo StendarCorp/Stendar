@@ -3,6 +3,7 @@ import { Effect, Semaphore, type Scope } from 'effect';
 import {
   StorageTransactionError,
   storageTransactionError,
+  StoredRow,
   StoredRows,
   type ProductDatabaseResource,
   type StorageInspection,
@@ -10,6 +11,7 @@ import {
 } from '@stendar/control/resources';
 
 interface SqliteTestReadAccess {
+  readonly queryValue: (sql: string, parameters?: readonly unknown[]) => StoredRow;
   readonly queryRows: (sql: string, parameters?: readonly unknown[]) => StoredRows;
 }
 
@@ -53,6 +55,11 @@ const accessTo = (database: Database.Database): SqliteTestWriteAccess => ({
   execute: (sql, parameters = []) => {
     storage(() => database.prepare(sql).run(...parameters));
   },
+  queryValue: (sql, parameters = []) =>
+    storage(() => {
+      const row: unknown = database.prepare(sql).get(...parameters);
+      return new StoredRow(isRow(row) ? { ...row } : {});
+    }),
   queryRows: (sql, parameters = []) =>
     storage(
       () =>

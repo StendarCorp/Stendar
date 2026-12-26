@@ -152,7 +152,7 @@ export const readLineagePosture = (
 export const recordLineagePosture = (
   context: TransactionContext,
   input: {
-    readonly access: Pick<LifecyclePersistenceAccess, 'queryRows' | 'execute'>;
+    readonly access: Pick<LifecyclePersistenceAccess, 'queryValue' | 'queryRows' | 'execute'>;
     readonly posture: LineagePosture;
     readonly recordedAt: string;
   },
@@ -161,12 +161,12 @@ export const recordLineagePosture = (
   if (input.recordedAt.length === 0) {
     throw new TypeError('lineage posture requires a recorded time');
   }
-  const tables = input.access.queryRows(
+  const tables = input.access.queryValue(
     context,
     "SELECT COUNT(*) AS count FROM sqlite_schema WHERE type = 'table' AND name = ?",
     [lineagePostureTableName],
   );
-  if (!countIs(tables.only, 1)) {
+  if (!countIs(tables, 1)) {
     throw new LineagePostureUnprepared({ factId: LINEAGE_POSTURE_FACT_ID });
   }
   const recorded = readLineagePosture(context, input);
@@ -184,6 +184,11 @@ export const recordLineagePosture = (
 };
 
 export interface LifecyclePersistenceAccess {
+  readonly queryValue: (
+    context: TransactionContext,
+    sql: string,
+    parameters?: readonly unknown[],
+  ) => StoredRow;
   readonly queryRows: (
     context: TransactionContext,
     sql: string,
@@ -405,7 +410,7 @@ export const stageInstallationIdentityGeneration = (
 export const markInstallationIdentityGenerationPublished = (
   context: TransactionContext,
   input: {
-    readonly access: Pick<LifecyclePersistenceAccess, 'execute' | 'queryRows'>;
+    readonly access: Pick<LifecyclePersistenceAccess, 'execute' | 'queryValue'>;
     readonly generation: number;
   },
 ): void => {
@@ -414,7 +419,7 @@ export const markInstallationIdentityGenerationPublished = (
     "UPDATE stendar_lifecycle_installation_identity_generations SET state = 'published' WHERE generation = ? AND state = 'staged'",
     [input.generation],
   );
-  if (!countIs(input.access.queryRows(context, 'SELECT changes() AS count').only, 1)) {
+  if (!countIs(input.access.queryValue(context, 'SELECT changes() AS count'), 1)) {
     throw new TypeError('installation identity generation publish transition did not apply');
   }
 };
@@ -430,7 +435,7 @@ const newestEpochOfRow = (row: StoredRow) =>
 export const commitAdmissionEpoch = (
   context: TransactionContext,
   input: {
-    readonly access: Pick<LifecyclePersistenceAccess, 'queryRows' | 'execute'>;
+    readonly access: Pick<LifecyclePersistenceAccess, 'queryValue' | 'execute'>;
     readonly instanceId: string;
     readonly recordedAt: string;
     readonly activations?: readonly LifecycleCapabilityActivation[];
@@ -452,10 +457,10 @@ export const commitAdmissionEpoch = (
     families.add(activation.family);
   }
   const currentEpoch = newestEpochOfRow(
-    input.access.queryRows(
+    input.access.queryValue(
       context,
       'SELECT COALESCE(MAX(epoch), 0) AS epoch FROM stendar_lifecycle_admission_epochs',
-    ).only,
+    ),
   );
   const epoch = currentEpoch + 1;
   if (!Number.isSafeInteger(epoch) || epoch < 1) {
@@ -494,19 +499,19 @@ const newestGenerationOfRow = (row: StoredRow) =>
 
 export const readCurrentExecutionGeneration = (
   context: TransactionContext,
-  input: { readonly access: Pick<LifecyclePersistenceAccess, 'queryRows'> },
+  input: { readonly access: Pick<LifecyclePersistenceAccess, 'queryValue'> },
 ): number | null =>
   newestGenerationOfRow(
-    input.access.queryRows(
+    input.access.queryValue(
       context,
       'SELECT MAX(generation) AS generation FROM stendar_lifecycle_execution_generations',
-    ).only,
+    ),
   );
 
 export const advanceExecutionGeneration = (
   context: TransactionContext,
   input: {
-    readonly access: Pick<LifecyclePersistenceAccess, 'queryRows' | 'execute'>;
+    readonly access: Pick<LifecyclePersistenceAccess, 'queryValue' | 'execute'>;
     readonly ownerId: RuntimeInstanceId;
     readonly recordedAt: string;
   },
@@ -683,17 +688,17 @@ export const makeLifecyclePersistence = ({
     read((context) =>
       Effect.try({
         try: () => {
-          const historyTables = access.queryRows(
+          const historyTables = access.queryValue(
             context,
             "SELECT COUNT(*) AS count FROM sqlite_schema WHERE type = 'table' AND name = ?",
             [migrationHistoryDefinition.tableName],
           );
-          if (!countIs(historyTables.only, 1)) {
-            const establishedTables = access.queryRows(
+          if (!countIs(historyTables, 1)) {
+            const establishedTables = access.queryValue(
               context,
               "SELECT COUNT(*) AS count FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
             );
-            if (!countIs(establishedTables.only, 0)) {
+            if (!countIs(establishedTables, 0)) {
               throw new MigrationHistoryBlocker({ kind: 'MissingMigrationHistory' });
             }
             return [];

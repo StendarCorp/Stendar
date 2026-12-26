@@ -71,11 +71,8 @@ export const watchedAccess = (
   resource: Pick<SqliteTestDatabase, 'readTransaction' | 'writeTransaction'>,
   answers: Answers = [],
   steps: ReadStep[] = [],
-) => ({
-  execute: (context: TransactionContext, sql: string, parameters?: readonly unknown[]): void => {
-    resource.writeTransaction(context).execute(sql, parameters);
-  },
-  queryRows: (
+) => {
+  const queryRows = (
     context: TransactionContext,
     sql: string,
     parameters?: readonly unknown[],
@@ -86,5 +83,13 @@ export const watchedAccess = (
     return watched(answer === undefined ? rows : answer(rows), (row, column) => {
       steps.push({ read, row, column });
     });
-  },
-});
+  };
+  return {
+    execute: (context: TransactionContext, sql: string, parameters?: readonly unknown[]): void => {
+      resource.writeTransaction(context).execute(sql, parameters);
+    },
+    queryRows,
+    queryValue: (context: TransactionContext, sql: string, parameters?: readonly unknown[]) =>
+      queryRows(context, sql, parameters).only,
+  };
+};
