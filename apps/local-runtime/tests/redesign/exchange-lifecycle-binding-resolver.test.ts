@@ -11,6 +11,7 @@ import {
   type StoredPlan,
 } from '@stendar/control/actions';
 import { createActionRecord, recordCancellationRequest } from '@stendar/control/actions/assembly';
+import { CAPABILITY_CONTROLS_PERSISTENCE_DEFINITIONS } from '@stendar/control/authority/capability-controls/assembly';
 import { controlChangeRequestId } from '@stendar/control/authority/control-changes';
 import { StandingAuthorizationDocumentSchema } from '@stendar/control/authority/standing-authorizations';
 import { applyAcceptedStandingAuthorization } from '@stendar/control/authority/standing-authorizations/assembly';
@@ -266,7 +267,10 @@ interface Fence {
 
 const prepareWorld = async (harness: FinancialHarness): Promise<Fence> => {
   await harness.write((context) => {
-    for (const definition of BOOKS_PERSISTENCE_DEFINITIONS) {
+    for (const definition of [
+      ...BOOKS_PERSISTENCE_DEFINITIONS,
+      ...CAPABILITY_CONTROLS_PERSISTENCE_DEFINITIONS,
+    ]) {
       harness.access.execute(context, definition.createStatement);
     }
   });
