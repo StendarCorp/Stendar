@@ -673,7 +673,7 @@ describe('cancellation request lifecycle', () => {
     });
   });
 
-  it('a confirmed or too_late request cannot be resolved again', async () => {
+  it('a confirmed or too_late request cannot be resolved again, except that conflicting answers make an attempted one ambiguous', async () => {
     await withDatabase(async (database) => {
       const fence = await startInstance(database);
       const confirmedAction = (await executing(database, fence, at(0))).action;
@@ -686,11 +686,21 @@ describe('cancellation request lifecycle', () => {
       const results = [
         await resolve(database, confirmed, 'rejected', at(30)),
         await resolve(database, tooLate, 'confirmed', at(31)),
+        await resolve(database, tooLate, 'ambiguous', at(32)),
+        await resolve(database, confirmed, 'ambiguous', at(33)),
       ];
 
-      expect(results).toEqual([{ kind: 'not_eligible' }, { kind: 'not_eligible' }]);
+      expect(results).toEqual([
+        { kind: 'not_eligible' },
+        { kind: 'not_eligible' },
+        { kind: 'not_eligible' },
+        {
+          kind: 'resolved',
+          request: { ...confirmed, state: 'ambiguous', updatedAt: at(33) },
+        },
+      ]);
       expect((await cancellationRows(database)).map((row) => row.state)).toEqual([
-        'confirmed',
+        'ambiguous',
         'too_late',
       ]);
     });

@@ -4,6 +4,7 @@ import {
   readActionRow,
   readActiveClaim,
   readEvidenceForAction,
+  readLatestAttemptedCancellationRequest,
   readStoredPlan,
   readUnresolvedCancellationRequest,
   recordActionOutcome,
@@ -18,6 +19,7 @@ import {
   isTerminalActionState,
   type ActionState,
   type AttemptId,
+  type CancellationRequest,
   type CancellationRequestOutcome,
   type EffectExecutionPort,
   type ExecutionPortCatalog,
@@ -444,6 +446,7 @@ const cancellationOutcome = (
     case 'rejected':
     case 'pending':
     case 'confirmed':
+    case 'ambiguous':
       return interpretation.cancellation;
     case 'irreversible':
       return 'too_late';
@@ -456,31 +459,57 @@ const cancellationOutcome = (
   }
 };
 
-const resolveCancellation = (
+const resolveRequest = (
   step: RecordingStep,
-  interpretation: OutcomeInterpretation,
-  state: ActionState,
+  request: CancellationRequest,
+  outcome: CancellationRequestOutcome,
 ): boolean => {
+  if (request.state === outcome) return false;
   const { context, recordedAt } = step;
-  const { access } = step.dependencies;
-  const actionId = step.action.record.id;
-  const outcome = cancellationOutcome(interpretation, state);
-  if (outcome === null) return false;
-  const request = readUnresolvedCancellationRequest(context, { access, actionId });
-  if (request === null || request.state === outcome) return false;
   const resolved = resolveCancellationRequest(context, {
-    access,
+    access: step.dependencies.access,
     requestId: request.id,
     outcome,
     recordedAt,
   });
   if (resolved.kind !== 'resolved') return false;
   executionAudit(step, context, FINANCIAL_AUDIT_EVENTS.cancellationResolved, {
-    actionId,
+    actionId: request.actionId,
     requestId: request.id,
     outcome: resolved.request.state,
   });
   return true;
+};
+
+const contestCancellation = (
+  step: RecordingStep,
+  cancellation: OutcomeInterpretation['cancellation'],
+): boolean => {
+  if (cancellation !== 'ambiguous') return false;
+  const attempted = readLatestAttemptedCancellationRequest(step.context, {
+    access: step.dependencies.access,
+    actionId: step.action.record.id,
+  });
+  return attempted !== null && resolveRequest(step, attempted, 'ambiguous');
+};
+
+const resolveCancellation = (
+  step: RecordingStep,
+  interpretation: OutcomeInterpretation,
+  state: ActionState,
+): boolean => {
+  const contested = contestCancellation(step, interpretation.cancellation);
+  const request = readUnresolvedCancellationRequest(step.context, {
+    access: step.dependencies.access,
+    actionId: step.action.record.id,
+  });
+  if (request === null) return contested;
+  const answered = request.attemptId !== null;
+  const outcome = cancellationOutcome(
+    answered ? interpretation : { ...interpretation, cancellation: 'none' },
+    state,
+  );
+  return (outcome !== null && resolveRequest(step, request, outcome)) || contested;
 };
 
 const releaseTerminalClaim = (step: RecordingStep, state: ActionState): void => {
@@ -528,6 +557,7 @@ const recordAfterTerminal = (step: RecordingStep): OutcomeRecordingResult => {
       ? zero
       : insertedFillNotional(interpretation.books, applied.recordedFills),
   );
+  contestCancellation(step, interpretation.cancellation);
   if (step.appended.appended > 0) {
     outcomeAudit(step, {
       action: step.action,
