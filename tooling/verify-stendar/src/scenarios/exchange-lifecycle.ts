@@ -429,6 +429,7 @@ const runExchangeLifecycle = async (context: ScenarioContext): Promise<Invariant
     ? parsedDecision.data
     : { kind: `exit ${p1Decided.result.status ?? 'null'}` };
 
+  await waitForAction(session, p1Id, ['executing'], actionWaitDefaultMilliseconds);
   const executing = await lookUntil(
     () => readAction(session, p1Id),
     ({ financialResult }) => financialResult?.filledQuantity === '6',

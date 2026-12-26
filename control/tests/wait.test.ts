@@ -1,3 +1,4 @@
+import { getEventListeners } from 'node:events';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { lookAfter, lookUntil, within } from '../src/resources/wait.js';
@@ -183,10 +184,33 @@ describe('the shared wait', () => {
     );
   });
 
-  it('keeps the failure of work that fails in the moment the limit passes', async () => {
-    const limited = within(failingAfter(5_000), 5_000).catch((cause: unknown) => cause);
+  it('takes whichever comes first when the work fails and the limit passes in one moment', async () => {
+    const failsFirst = within(failingAfter(5_000), 5_000).catch((cause: unknown) => cause);
+    const { promise, reject } = Promise.withResolvers<never>();
+    const limitFirst = within(promise, 5_000);
+    void lookAfter(5_000, () => {
+      reject(new Error('the work failed'));
+    });
     await vi.runAllTimersAsync();
-    expect(await limited).toEqual(new Error('the work failed'));
+    expect(await failsFirst).toEqual(new Error('the work failed'));
+    expect(await limitFirst).toEqual({ kind: 'timeout' });
+  });
+
+  it('leaves nothing listening on a signal that outlives the wait', async () => {
+    const { signal } = new AbortController();
+    const waits = Promise.all([
+      lookAfter(10, () => 'seen', signal),
+      lookUntil(
+        () => 'starting',
+        () => false,
+        { tries: 3, pause: 10, signal },
+      ),
+      within(never(), 10, signal),
+      within(Promise.resolve('answered'), 10, signal),
+    ]);
+    await vi.runAllTimersAsync();
+    await waits;
+    expect(getEventListeners(signal, 'abort')).toEqual([]);
   });
 
   it('leaves no unhandled rejection when the work fails after the limit', async () => {
