@@ -33,7 +33,7 @@ import { readStoredHumanId, writeEnrollmentClient } from '@stendar/client-protoc
 import { withProcessSessionKeyPkcs8 } from '../../interfaces/cli/src/integration/session-key.ts';
 import { decryptScryptAesGcmPayload } from '../../apps/local-runtime/src/adapters/configured-protected-secret-custody.ts';
 import { openSqliteProductDatabase } from '../../apps/local-runtime/src/adapters/sqlite-product-database.ts';
-import { delay, lookUntil } from '@stendar/control/resources/wait';
+import { lookAfter, lookUntil } from '@stendar/control/resources/wait';
 import {
   authedClient,
   authenticateHuman,
@@ -891,7 +891,9 @@ export const runFulfillmentFault = async (
     operationInput: {},
   });
   const handlesAfter = await custodyFileProviderHandles(daemon.layout);
-  await delay(threeFiberPollsMilliseconds);
+  const fixtureRequests = await lookAfter(threeFiberPollsMilliseconds, () =>
+    fixtureRequestsOf(daemon),
+  );
   return {
     fixture,
     submittedKey,
@@ -903,7 +905,7 @@ export const runFulfillmentFault = async (
     requestRead,
     connections,
     handlesAfter,
-    fixtureRequests: await fixtureRequestsOf(daemon),
+    fixtureRequests,
   };
 };
 
@@ -938,8 +940,9 @@ export const runObservationFault = async (
   const settled = await waitForObservationSettled(daemon, human, connectionId);
   const balances = await listHumanBalances(daemon, human);
   const requestsAtSettle = await fixtureRequestsOf(daemon);
-  await delay(threeFiberPollsMilliseconds);
-  const requestsAfterPolls = await fixtureRequestsOf(daemon);
+  const requestsAfterPolls = await lookAfter(threeFiberPollsMilliseconds, () =>
+    fixtureRequestsOf(daemon),
+  );
   const refresh = await invokeAsHuman({
     daemon,
     human,

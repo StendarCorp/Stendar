@@ -40,7 +40,7 @@ import {
   type AgentSession,
 } from '../../tooling/verify-stendar/src/financial-support.ts';
 import { matching } from '../matchers.js';
-import { delay, lookUntil } from '@stendar/control/resources/wait';
+import { lookAfter, lookUntil } from '@stendar/control/resources/wait';
 
 const testTimeoutMilliseconds = 180_000;
 const shutdownBoundMilliseconds = 5_000;
@@ -223,8 +223,10 @@ describe('built exchange lifecycle entrypoints', () => {
       });
       expect(reconciled).toMatchObject({ financialResult: { filledQuantity: '10' } });
       expect(attemptKinds(reconciled)).toEqual(['submission']);
-      await delay(heldObservationMilliseconds);
-      expect(await readAction({ daemon: second, secret, actionId: actionB })).toMatchObject({
+      const heldAction = await lookAfter(heldObservationMilliseconds, () =>
+        readAction({ daemon: second, secret, actionId: actionB }),
+      );
+      expect(heldAction).toMatchObject({
         state: 'scheduled',
         attempts: [],
       });

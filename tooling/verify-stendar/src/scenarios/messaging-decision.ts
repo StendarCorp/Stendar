@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import type { TelegramFixtureRecord } from '@stendar/verification-venue/telegram';
 import { z } from 'zod';
 
-import { delay, lookUntil } from '@stendar/control/resources/wait';
+import { lookAfter, lookUntil } from '@stendar/control/resources/wait';
 import {
   acceptedAction,
   agentPrincipalId,
@@ -1315,8 +1315,11 @@ const pauseOnWebhookAndReplaceToken = async (
   const duringConflict = await messagingStatus(context);
   context.writeEvidence('messaging-22-status-during-conflict.json', duringConflict.evidence);
   await telegram.deleteWebhook();
-  await delay(pausedObservationMilliseconds, context.signal);
-  const afterDelete = await messagingStatus(context);
+  const afterDelete = await lookAfter(
+    pausedObservationMilliseconds,
+    () => messagingStatus(context),
+    context.signal,
+  );
   context.writeEvidence('messaging-23-status-after-webhook-deleted.json', afterDelete.evidence);
   const pausedId = paused?.messageId ?? withButtons.messageId;
   const afterWebhookDeleted = {

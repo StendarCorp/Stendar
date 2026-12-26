@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
-import { delay, lookUntil } from '../src/resources/wait.js';
+import { lookAfter, lookUntil, within } from '../src/resources/wait.js';
 
 describe('the shared wait', () => {
   beforeEach(() => {
@@ -97,10 +97,111 @@ describe('the shared wait', () => {
       vi.restoreAllMocks();
     });
     const rested = vi.fn();
-    void delay(100).then(rested);
+    void lookAfter(100, rested);
     await vi.advanceTimersByTimeAsync(100);
     expect(rested).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(1);
     expect(rested).toHaveBeenCalledOnce();
+  });
+
+  it('looks once the pause is over and returns what it saw', async () => {
+    const start = performance.now();
+    const looking = lookAfter(3_000, () => performance.now() - start);
+    await vi.advanceTimersByTimeAsync(2_999);
+    expect(vi.getTimerCount()).toBe(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await looking).toBe(3_000);
+  });
+
+  it('looks at once when the pause is already over', async () => {
+    expect(await lookAfter(-5, () => 'seen')).toBe('seen');
+  });
+
+  it('looks as soon as an abort cuts the pause short', async () => {
+    const stopping = new AbortController();
+    const start = performance.now();
+    const looking = lookAfter(60_000, () => performance.now() - start, stopping.signal);
+    await vi.advanceTimersByTimeAsync(20);
+    stopping.abort();
+    expect(await looking).toBe(20);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  const never = () => new Promise<never>(() => undefined);
+  const failingAfter = (milliseconds: number) =>
+    lookAfter(milliseconds, () => {
+      throw new Error('the work failed');
+    });
+
+  it('hands over the value of work that ends in time and drops its timer', async () => {
+    const work = lookAfter(10, () => 'answered');
+    const limited = within(work, 600_000);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(await limited).toEqual({ kind: 'value', value: 'answered' });
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('fails as the work fails and drops its timer', async () => {
+    const limited = within(failingAfter(10), 600_000).catch((cause: unknown) => cause);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(await limited).toEqual(new Error('the work failed'));
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('reports a timeout once the limit passes', async () => {
+    const start = performance.now();
+    const limited = within(never(), 5_000).then((ended) => [ended, performance.now() - start]);
+    await vi.runAllTimersAsync();
+    expect(await limited).toEqual([{ kind: 'timeout' }, 5_000]);
+  });
+
+  it('reports that it was stopped when the signal ends it before the limit', async () => {
+    const stopping = new AbortController();
+    const limited = within(never(), 600_000, stopping.signal);
+    await vi.advanceTimersByTimeAsync(10);
+    stopping.abort();
+    expect(await limited).toEqual({ kind: 'stopped' });
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('reports that it was stopped when the signal has already ended', async () => {
+    expect(await within(never(), 600_000, AbortSignal.abort())).toEqual({ kind: 'stopped' });
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('keeps the outcome of work that has settled when the limit or the signal ends it', async () => {
+    expect(await within(Promise.resolve('answered'), 0)).toEqual({
+      kind: 'value',
+      value: 'answered',
+    });
+    expect(await within(Promise.resolve('answered'), 5, AbortSignal.abort())).toEqual({
+      kind: 'value',
+      value: 'answered',
+    });
+    await expect(within(Promise.reject(new Error('the work failed')), 0)).rejects.toThrow(
+      'the work failed',
+    );
+  });
+
+  it('keeps the failure of work that fails in the moment the limit passes', async () => {
+    const limited = within(failingAfter(5_000), 5_000).catch((cause: unknown) => cause);
+    await vi.runAllTimersAsync();
+    expect(await limited).toEqual(new Error('the work failed'));
+  });
+
+  it('leaves no unhandled rejection when the work fails after the limit', async () => {
+    const unhandled = vi.fn<() => void>();
+    process.on('unhandledRejection', unhandled);
+    onTestFinished(() => {
+      process.off('unhandledRejection', unhandled);
+    });
+    const limited = within(failingAfter(6_000), 5_000);
+    await vi.runAllTimersAsync();
+    expect(await limited).toEqual({ kind: 'timeout' });
+    vi.useRealTimers();
+    await new Promise((resolve) => {
+      setImmediate(resolve);
+    });
+    expect(unhandled).not.toHaveBeenCalled();
   });
 });

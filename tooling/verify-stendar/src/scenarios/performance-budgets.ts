@@ -3,7 +3,7 @@ import { availableParallelism, cpus, loadavg } from 'node:os';
 
 import { z } from 'zod';
 
-import { delay, lookUntil } from '@stendar/control/resources/wait';
+import { lookAfter, lookUntil } from '@stendar/control/resources/wait';
 import { baseVenueConfiguration, buyPlanInput, enroll, issueAgent } from '../financial-support.js';
 import {
   openMcpStdioSession,
@@ -157,15 +157,16 @@ const residentMebibytes = (pid: number): number => {
 };
 
 const sampleResidentMemory = async (pid: number): Promise<number[]> => {
-  await delay(performanceWorkload.settleMilliseconds);
   const samples: number[] = [];
-  await lookUntil(
-    () => samples.push(residentMebibytes(pid)),
-    () => false,
-    {
-      tries: performanceWorkload.memorySamples,
-      pause: performanceWorkload.memorySampleMilliseconds,
-    },
+  await lookAfter(performanceWorkload.settleMilliseconds, () =>
+    lookUntil(
+      () => samples.push(residentMebibytes(pid)),
+      () => false,
+      {
+        tries: performanceWorkload.memorySamples,
+        pause: performanceWorkload.memorySampleMilliseconds,
+      },
+    ),
   );
   return samples;
 };
@@ -217,15 +218,16 @@ export const pacedSession = (session: Pick<McpStdioSession, 'callTool'>): PacedS
       ),
     fail,
     call: async (call, schema) => {
-      await delay(nextStart - performance.now());
-      const started = performance.now();
-      nextStart = started + performanceWorkload.callSpacingMilliseconds;
-      const answered = await session.callTool(call);
-      const milliseconds = performance.now() - started;
-      const parsed = answered.isError ? undefined : schema.safeParse(answered.structuredContent);
-      if (parsed?.success === true) return { kind: 'answered', milliseconds, value: parsed.data };
-      fail(failureOf(call, answered.structuredContent));
-      return { kind: 'failed' };
+      return lookAfter(nextStart - performance.now(), async () => {
+        const started = performance.now();
+        nextStart = started + performanceWorkload.callSpacingMilliseconds;
+        const answered = await session.callTool(call);
+        const milliseconds = performance.now() - started;
+        const parsed = answered.isError ? undefined : schema.safeParse(answered.structuredContent);
+        if (parsed?.success === true) return { kind: 'answered', milliseconds, value: parsed.data };
+        fail(failureOf(call, answered.structuredContent));
+        return { kind: 'failed' };
+      });
     },
   };
 };

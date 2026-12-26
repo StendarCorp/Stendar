@@ -36,7 +36,7 @@ import { runVerifier, scenarioDeclarationFailures, selectScenarios } from '../sr
 import { productionScenarios } from '../src/scenarios/registry.js';
 import { defaultScriptCommand, utilLinuxScriptAvailable } from '../src/terminal-driver.js';
 import { scenarioApplies, type InvariantResult, type ScenarioModule } from '../src/types.js';
-import { lookUntil } from '@stendar/control/resources/wait';
+import { lookAfter, lookUntil } from '@stendar/control/resources/wait';
 import { matching } from '../../../tests/matchers.js';
 import {
   processRunning,
@@ -2498,10 +2498,7 @@ describe('verify-stendar runner process release', () => {
       await new Promise((resolve) => {
         killed.child.once('exit', resolve);
       });
-      await new Promise((resolve) => {
-        setTimeout(resolve, 100);
-      });
-      expect(existsSync(killedLog)).toBe(false);
+      expect(await lookAfter(100, () => existsSync(killedLog))).toBe(false);
       expect(processRunning(orphanPid)).toBe(true);
       const followUp = temporaryDirectory();
       const followScratch = temporaryDirectory();

@@ -15,7 +15,7 @@ import {
   type CoinbaseFixtureConfigurationInput,
   type CoinbaseFixtureOrdersRecord,
 } from '../../tooling/verification-venue/src/coinbase/index.ts';
-import { delay, lookUntil } from '@stendar/control/resources/wait';
+import { lookAfter, lookUntil } from '@stendar/control/resources/wait';
 import {
   coinbaseFixtureConfiguration,
   enrollFixtureConnection,
@@ -915,8 +915,10 @@ export const runParityWithdrawnBeforeStart = async (onStarted: OnDaemonStarted) 
       inState('scheduled', (action) => blockerCodeOf(action) === 'VALUATION_WITHDRAWN'),
     )
   ).action;
-  await delay(withdrawnHoldWorkerPolls * ACTION_WORKER_IDLE_POLL_MILLISECONDS);
-  const stillWithdrawn = await readAgentAction(daemon, actionId);
+  const stillWithdrawn = await lookAfter(
+    withdrawnHoldWorkerPolls * ACTION_WORKER_IDLE_POLL_MILLISECONDS,
+    () => readAgentAction(daemon, actionId),
+  );
   const createsWhileWithdrawn = (await readFixtureOrders(daemon)).createRequests;
   await turnParityOn(daemon);
   const proceeded = (await watchAction(daemon, actionId, inState('succeeded'))).action;

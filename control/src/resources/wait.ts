@@ -1,6 +1,6 @@
 import { addAbortListener } from 'node:events';
 
-export function delay(milliseconds: number, signal?: AbortSignal): Promise<void> {
+function delay(milliseconds: number, signal?: AbortSignal): Promise<void> {
   const end = performance.now() + milliseconds;
   return new Promise((resolve) => {
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -38,5 +38,38 @@ export async function lookUntil<Seen>(
     if (last || found(seen)) return seen;
     await delay(Math.min(pause, end - performance.now()), signal);
     if (signal?.aborted === true) return seen;
+  }
+}
+
+export async function lookAfter<Seen>(
+  milliseconds: number,
+  look: () => Seen | Promise<Seen>,
+  signal?: AbortSignal,
+): Promise<Seen> {
+  await delay(milliseconds, signal);
+  return look();
+}
+
+export type Ended<Value> =
+  | { readonly kind: 'value'; readonly value: Value }
+  | { readonly kind: 'timeout' }
+  | { readonly kind: 'stopped' };
+
+export async function within<Value>(
+  work: Promise<Value>,
+  milliseconds: number,
+  signal?: AbortSignal,
+): Promise<Ended<Value>> {
+  const settled = new AbortController();
+  const ending = signal === undefined ? settled.signal : AbortSignal.any([settled.signal, signal]);
+  try {
+    return await Promise.race([
+      work.then((value) => ({ kind: 'value' as const, value })),
+      delay(milliseconds, ending).then(() => ({
+        kind: signal?.aborted === true ? ('stopped' as const) : ('timeout' as const),
+      })),
+    ]);
+  } finally {
+    settled.abort();
   }
 }

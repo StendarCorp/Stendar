@@ -34,7 +34,7 @@ import {
   verifierUnlockPassphrase,
 } from '../scenario-support.js';
 import type { InvariantResult, ScenarioContext, ScenarioModule } from '../types.js';
-import { delay, lookUntil } from '@stendar/control/resources/wait';
+import { lookAfter, lookUntil } from '@stendar/control/resources/wait';
 
 type FixtureSnapshot = CoinbaseFixtureConfigurationInput['balances'][number];
 
@@ -649,8 +649,9 @@ const runConnectionEnrollmentObservation = async (
   const disconnected = await runHuman(context, ['connections', 'disconnect', connectionId]);
   const requestsAtDisconnect = await fixtureRequestCount(context);
   const { state } = await showConnection(context, connectionId);
-  await delay(fiberSettleMilliseconds);
-  const requestsAfterSettle = await fixtureRequestCount(context);
+  const requestsAfterSettle = await lookAfter(fiberSettleMilliseconds, () =>
+    fixtureRequestCount(context),
+  );
   const disconnect = {
     kind: outputKind(disconnected.output, `exit ${String(disconnected.result.status)}`),
     state,

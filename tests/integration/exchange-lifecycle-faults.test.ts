@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { afterEach, describe, expect, it } from 'vitest';
 import { CANCELLATION_REQUEST_STATES } from '@stendar/control/actions';
-import { delay } from '@stendar/control/resources/wait';
+import { lookAfter } from '@stendar/control/resources/wait';
 import {
   baseVenueConfiguration,
   cancelAsAgent,
@@ -60,8 +60,7 @@ const staysReconciliationRequired = async (
   faultCase: FaultCase & { readonly actionId: string },
 ) => {
   await waitForAction({ ...faultCase, states: ['reconciliation_required'] });
-  await delay(reconciliationHoldMilliseconds);
-  return readAction(faultCase);
+  return lookAfter(reconciliationHoldMilliseconds, () => readAction(faultCase));
 };
 
 const reservedNotionalsFor = async (faultCase: FaultCase & { readonly actionId: string }) =>

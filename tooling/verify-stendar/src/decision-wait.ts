@@ -1,3 +1,4 @@
+import { lookAfter } from '@stendar/control/resources/wait';
 import { z } from 'zod';
 
 import { observedStdout } from './financial-support.js';
@@ -26,9 +27,10 @@ const unchangedContinuationMs = (result: CommandOutput): number | undefined => {
 export async function waitThroughDecision<Decided>(input: {
   readonly wait: () => Promise<CommandOutput>;
   readonly decide: () => Promise<Decided>;
-  readonly pause: (milliseconds: number) => Promise<void>;
+  readonly signal: AbortSignal;
 }): Promise<{ readonly waited: CommandOutput; readonly decided: Decided }> {
-  let attempt = { startedAfterDecision: false, waiting: input.wait() };
+  let startedAfterDecision = false;
+  let waiting = input.wait();
   const decision = input.decide();
   let decisionSettled = false;
   const settle = () => {
@@ -37,13 +39,17 @@ export async function waitThroughDecision<Decided>(input: {
   const whenDecisionSettles = decision.then(settle, settle);
   try {
     for (;;) {
-      const waited = await attempt.waiting;
-      const continuationMs = attempt.startedAfterDecision
-        ? undefined
-        : unchangedContinuationMs(waited);
-      if (continuationMs === undefined) return { waited, decided: await decision };
-      await input.pause(continuationMs);
-      attempt = { startedAfterDecision: decisionSettled, waiting: input.wait() };
+      const waited = await waiting;
+      const pauseMs = startedAfterDecision ? undefined : unchangedContinuationMs(waited);
+      if (pauseMs === undefined) return { waited, decided: await decision };
+      waiting = lookAfter(
+        pauseMs,
+        () => {
+          startedAfterDecision = decisionSettled;
+          return input.wait();
+        },
+        input.signal,
+      );
     }
   } finally {
     await whenDecisionSettles;

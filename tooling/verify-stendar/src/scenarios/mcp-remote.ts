@@ -9,7 +9,7 @@ import { CREDENTIAL_ID_PATTERN, CREDENTIAL_SECRET_PREFIX } from '@stendar/contro
 import { AGENT_REMOTE_TOKEN_PATTERN, AGENT_REMOTE_TOKEN_PREFIX } from '@stendar/control/lifecycle';
 import { z } from 'zod';
 
-import { delay } from '@stendar/control/resources/wait';
+import { within } from '@stendar/control/resources/wait';
 import { inheritedProcessEnvironment } from '../process-environment.js';
 import type { ProductCommandResult } from '../product-command.js';
 import { failed, localRuntimeBindings, verdict } from '../scenario-support.js';
@@ -340,13 +340,7 @@ const startServer = async (input: {
   const stop = async () => {
     if (child.exitCode !== null || child.signalCode !== null) return;
     child.kill('SIGTERM');
-    const grace = new AbortController();
-    const outcome = await Promise.race([
-      exited,
-      delay(stopGraceMs, grace.signal).then(() => 'waiting' as const),
-    ]);
-    grace.abort();
-    if (outcome === 'exited') return;
+    if ((await within(exited, stopGraceMs)).kind === 'value') return;
     child.kill('SIGKILL');
     await exited;
   };
@@ -362,16 +356,12 @@ const startServer = async (input: {
     });
   });
   child.stdout.resume();
-  const budget = new AbortController();
-  const outcome = await Promise.race([
-    listened,
-    errored,
-    exited,
-    delay(startupBudgetMs, AbortSignal.any([budget.signal, input.signal])).then(
-      () => 'timeout' as const,
-    ),
-  ]);
-  budget.abort();
+  const started = await within(
+    Promise.race([listened, errored, exited]),
+    startupBudgetMs,
+    input.signal,
+  );
+  const outcome = started.kind === 'value' ? started.value : started.kind;
   if (outcome instanceof URL) return { url: outcome, log: () => log, stop };
   await stop();
   if (outcome instanceof Error) throw outcome;

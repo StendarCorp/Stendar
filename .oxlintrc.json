@@ -513,7 +513,7 @@
               },
               {
                 "path": "control/src/resources/wait.ts",
-                "reason": "gives scenarios one abortable delay, and gives scenarios, CI scripts and tests one wait that always looks once at its end"
+                "reason": "holds the pause behind every wait, look and limit that scenarios, CI scripts and tests take from it"
               },
               {
                 "path": "tooling/verify-stendar/src/daemon-http.ts",
@@ -533,39 +533,7 @@
               },
               {
                 "path": "tooling/verify-stendar/src/terminal-driver.ts",
-                "reason": "bounds a terminal session and releases its streams"
-              },
-              {
-                "path": "tooling/verify-stendar/src/paired-phone-harness.ts",
-                "reason": "bounds each wait of a stand-in phone for its next event"
-              },
-              {
-                "path": "tooling/verify-stendar/src/scenarios/connection-enrollment-observation.ts",
-                "reason": "holds still while the connections fiber passes, to show that it changes nothing"
-              },
-              {
-                "path": "tooling/verify-stendar/src/scenarios/mcp-remote.ts",
-                "reason": "bounds the start and the stop of the remote MCP server"
-              },
-              {
-                "path": "tooling/verify-stendar/src/scenarios/messaging-decision.ts",
-                "reason": "holds still after a webhook conflict ends, to show that delivery stays paused"
-              },
-              {
-                "path": "tooling/verify-stendar/src/scenarios/paired-phone.ts",
-                "reason": "keeps a pairing mailbox open for a set time and bounds the wait for the shown code"
-              },
-              {
-                "path": "tooling/verify-stendar/src/scenarios/performance-budgets.ts",
-                "reason": "lets memory settle before measuring and spaces the measured calls"
-              },
-              {
-                "path": "tooling/verify-stendar/src/scenarios/proposal-decision.ts",
-                "reason": "keeps the pause that Stendar asks for before a wait is sent again"
-              },
-              {
-                "path": "tooling/verify-stendar/src/scenarios/request-decision.ts",
-                "reason": "keeps the pause that Stendar asks for before a wait is sent again"
+                "reason": "bounds a terminal session, releases its streams and looks again for a program that has begun to wait for input"
               }
             ]
           }
@@ -899,22 +867,6 @@
       }
     },
     {
-      "files": ["{scripts,tests,tooling/verify-stendar}/**/*.{ts,mts,cts}"],
-      "rules": {
-        "time-policy/shared-wait": [
-          "error",
-          {
-            "owners": [
-              {
-                "path": "control/src/resources/wait.ts",
-                "reason": "holds the one wait that decides when to stop looking"
-              }
-            ]
-          }
-        ]
-      }
-    },
-    {
       "files": ["control/src/contracts/canonical-json.ts"],
       "rules": {
         "stored-json/one-owner": "off"
@@ -1198,35 +1150,35 @@
               },
               {
                 "path": "tests/integration/coinbase-exchange-harness.ts",
-                "reason": "polls a built daemon process or bounds it with a kill timer"
+                "reason": "bounds a built program with a kill timer"
               },
               {
                 "path": "tests/integration/connection-lifecycle-built-process.test.ts",
-                "reason": "polls a built daemon process or bounds it with a kill timer"
+                "reason": "ends an admission probe after a set time and bounds a built program with a kill timer"
               },
               {
                 "path": "tests/integration/connection-lifecycle-entrypoints.test.ts",
-                "reason": "polls a built daemon process or bounds it with a kill timer"
+                "reason": "bounds a built program with a kill timer"
               },
               {
                 "path": "tests/integration/connection-lifecycle-flow.test.ts",
-                "reason": "polls a built daemon process or bounds it with a kill timer"
+                "reason": "bounds a built program with a kill timer"
               },
               {
                 "path": "tests/integration/connection-lifecycle-harness.ts",
-                "reason": "polls a built daemon process or bounds it with a kill timer"
+                "reason": "bounds the wait for a built program to report and stops it with a kill timer"
               },
               {
                 "path": "tests/integration/connection-lifecycle-restart-claim.test.ts",
-                "reason": "polls a built daemon process or bounds it with a kill timer"
+                "reason": "bounds a built program with a kill timer"
               },
               {
                 "path": "tests/integration/exchange-lifecycle-built-process.test.ts",
-                "reason": "polls a built daemon process or bounds it with a kill timer"
+                "reason": "bounds a built program with a kill timer"
               },
               {
                 "path": "tests/integration/exchange-lifecycle-harness.ts",
-                "reason": "polls a built daemon process or bounds it with a kill timer"
+                "reason": "bounds the wait for a built program to report and stops it with a kill timer"
               },
               {
                 "path": "tooling/verification-venue/tests/entrypoint.test.ts",
@@ -1234,23 +1186,11 @@
               },
               {
                 "path": "tooling/verify-stendar/tests/fake-daemon.ts",
-                "reason": "stands in for a daemon that starts listening late"
-              },
-              {
-                "path": "tests/integration/connection-lifecycle-faults.test.ts",
-                "reason": "holds still over real connections fiber passes, to show that a fault changes nothing more"
-              },
-              {
-                "path": "tests/integration/exchange-lifecycle-faults.test.ts",
-                "reason": "holds still over a real reconciliation interval, to show that a fault changes nothing more"
-              },
-              {
-                "path": "control/tests/wait.test.ts",
-                "reason": "checks the pause of the shared wait on a fake clock"
+                "reason": "stands in for a daemon that starts listening once a file appears and exits a set time after SIGTERM"
               },
               {
                 "path": "tooling/verify-stendar/tests/runner.test.ts",
-                "reason": "polls pid files and /proc, which emit no event"
+                "reason": "bounds a verifier process with a kill timer"
               }
             ]
           }

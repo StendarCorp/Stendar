@@ -7,7 +7,7 @@ import {
 import { RELAY_REFUSAL_CLOSE_CODES } from '@stendar/relay-protocol';
 import { z } from 'zod';
 
-import { delay, lookUntil } from '@stendar/control/resources/wait';
+import { lookAfter, lookUntil, within } from '@stendar/control/resources/wait';
 import { commandEvidence } from '../financial-support.js';
 import {
   awaitPeerOffline,
@@ -304,8 +304,7 @@ const phoneThroughPairing = async (
     deviceToken: assigned.message.deviceToken,
     runtimeTokenHash: assigned.message.runtimeTokenHash,
   };
-  await delay(mailboxHoldMilliseconds, input.signal);
-  const heldOpen = input.waiting();
+  const heldOpen = await lookAfter(mailboxHoldMilliseconds, input.waiting, input.signal);
   const connected = await connectPairedPhoneUntilServed(mailbox, input.signal);
   if (connected.kind !== 'connected') {
     return {
@@ -339,15 +338,9 @@ const pairAtTerminal = async (input: {
 }): Promise<PairingRun> => {
   let started: { readonly link: string; readonly run: Promise<PhoneRun> } | undefined;
   let running = true;
-  let showCode: (code: string | undefined) => void = () => {};
-  const code = new Promise<string | undefined>((settle) => {
-    showCode = settle;
-  });
-  const codeWait = new AbortController();
-  void delay(codeShownMilliseconds, AbortSignal.any([codeWait.signal, input.context.signal])).then(
-    () => {
-      showCode(undefined);
-    },
+  const { promise: codeOrEnd, resolve: showCode } = Promise.withResolvers<string | undefined>();
+  const code = within(codeOrEnd, codeShownMilliseconds, input.context.signal).then((ended) =>
+    ended.kind === 'value' ? ended.value : undefined,
   );
   const watch = (terminal: string): void => {
     const shown = shownCode(terminal);
@@ -390,7 +383,6 @@ const pairAtTerminal = async (input: {
     started === undefined
       ? { kind: 'failed', detail: 'the terminal showed no pairing link' }
       : await started.run;
-  codeWait.abort();
   const run = ran.kind === 'ran' ? ran.run : undefined;
   return {
     run,

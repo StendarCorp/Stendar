@@ -41,7 +41,7 @@ import {
 } from './exchange-lifecycle-harness.ts';
 import type { CoinbaseFixtureConfigurationInput } from '../../tooling/verification-venue/src/coinbase/index.ts';
 import { matching } from '../matchers.js';
-import { delay, lookUntil } from '@stendar/control/resources/wait';
+import { lookAfter, lookUntil } from '@stendar/control/resources/wait';
 
 const testTimeoutMilliseconds = 480_000;
 const cleanupKillMilliseconds = 30_000;
@@ -571,8 +571,9 @@ describe('connection enrollment and observation across SIGTERM and restarts of t
         connectionId,
         previousSuccessAt: null,
       });
-      await delay(fiberSettleMilliseconds);
-      const handlesAfterSecondFulfillment = await custodyFileProviderHandles(layout);
+      const handlesAfterSecondFulfillment = await lookAfter(fiberSettleMilliseconds, () =>
+        custodyFileProviderHandles(layout),
+      );
       const btcAfterEnrollment = await btcBalance(second, humanAtSecond);
       const publicationsBeforeSecondRestart = eventsOf(
         await auditEntries(second, humanAtSecond),
@@ -614,10 +615,9 @@ describe('connection enrollment and observation across SIGTERM and restarts of t
         connectionId,
         previousSuccessAt: observedBeforeSecondRestart,
       });
-      await delay(fiberSettleMilliseconds);
-      const requestsAfterThirdStart = (await fixtureRequests(third)).slice(
-        requestsBeforeSecondRestart.length,
-      );
+      const requestsAfterThirdStart = (
+        await lookAfter(fiberSettleMilliseconds, () => fixtureRequests(third))
+      ).slice(requestsBeforeSecondRestart.length);
       const btcAfterRestart = await btcBalance(third, humanAtThird);
       const publicationsAfterRestart = eventsOf(
         await auditEntries(third, humanAtThird),
@@ -679,8 +679,9 @@ describe('connection enrollment and observation across SIGTERM and restarts of t
         connectionId,
         previousSuccessAt: null,
       });
-      await delay(fiberSettleMilliseconds);
-      const balancesAfterRun = await balanceRows(second, humanAtSecond);
+      const balancesAfterRun = await lookAfter(fiberSettleMilliseconds, () =>
+        balanceRows(second, humanAtSecond),
+      );
       const publications = eventsOf(
         await auditEntries(second, humanAtSecond),
         publicationEventType,

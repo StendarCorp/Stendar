@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { ZodError } from 'zod';
 
 import {
@@ -660,7 +660,7 @@ const commandOutput = (status: number, body: unknown): CommandOutput => ({
   stderr: '',
 });
 
-const waitOutput = (version: number, continuationAfterMs = 1_000): CommandOutput =>
+const waitOutput = (version: number, continuationAfterMs = 0): CommandOutput =>
   commandOutput(0, {
     requestId: 'wait-request',
     result:
@@ -672,11 +672,9 @@ const waitOutput = (version: number, continuationAfterMs = 1_000): CommandOutput
 const decidedOutput = commandOutput(0, { kind: 'decided', outcome: 'rejected' });
 const refusedDecideOutput = commandOutput(1, { kind: 'refused' });
 
-const decisionRuntime = (options: { readonly holdPauses?: boolean } = {}) => {
+const decisionRuntime = () => {
   let version = creationVersion;
   let waitAttempts = 0;
-  const pauses: number[] = [];
-  const heldPauses: Array<() => void> = [];
   const pendingWaits: Array<{
     readonly answer: (output: CommandOutput) => void;
     readonly fail: (error: Error) => void;
@@ -690,18 +688,7 @@ const decisionRuntime = (options: { readonly holdPauses?: boolean } = {}) => {
         pendingWaits.push({ answer, fail });
       });
     },
-    pause: (milliseconds: number) => {
-      pauses.push(milliseconds);
-      return options.holdPauses === true
-        ? new Promise<void>((resolve) => {
-            heldPauses.push(resolve);
-          })
-        : Promise.resolve();
-    },
-    elapsePauses: () => {
-      for (const elapse of heldPauses.splice(0)) elapse();
-    },
-    pauses: () => [...pauses],
+    signal: new AbortController().signal,
     decide: () =>
       new Promise<CommandOutput>((resolve, reject) => {
         finishDecide = resolve;
@@ -958,15 +945,20 @@ describe('verify-stendar request-decision wait through a passphrase-gated decide
   });
 
   it('waits the continuation delay from an unchanged reply before re-issuing the wait', async () => {
-    const runtime = decisionRuntime({ holdPauses: true });
+    vi.useFakeTimers({ toFake: ['performance', 'setTimeout', 'clearTimeout'] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const runtime = decisionRuntime();
     const outcome = track(waitThroughDecision(runtime));
     await flush();
-    runtime.answerWaits();
+    runtime.answerWaits(waitOutput(creationVersion, 1_000));
     await flush();
-    expect(runtime.pauses()).toEqual([1_000]);
-    expect(runtime.waitAttempts()).toBe(1);
     runtime.commitDecision();
-    runtime.elapsePauses();
+    await vi.advanceTimersByTimeAsync(999);
+    await flush();
+    expect(runtime.waitAttempts()).toBe(1);
+    await vi.advanceTimersByTimeAsync(1);
     await flush();
     expect(runtime.waitAttempts()).toBe(2);
     runtime.answerWaits();

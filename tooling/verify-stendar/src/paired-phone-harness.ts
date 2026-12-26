@@ -1,4 +1,3 @@
-import { addAbortListener } from 'node:events';
 import { ConsoleLogger } from '@stendar/core';
 import {
   encodePairingProof,
@@ -32,7 +31,7 @@ import {
   type RelayTokenHash,
 } from '@stendar/relay-protocol';
 
-import { delay, lookUntil } from '@stendar/control/resources/wait';
+import { lookUntil, within, type Ended } from '@stendar/control/resources/wait';
 import { startRelayEdgeFixture } from './relay-edge-fixture.js';
 
 const relayRegistrationMilliseconds = 10_000;
@@ -83,28 +82,6 @@ const queue = <Item>(): Queue<Item> => {
       });
     },
   };
-};
-
-type Timed<Value> =
-  | { readonly kind: 'value'; readonly value: Value }
-  | { readonly kind: 'timeout' };
-
-export const timed = async <Value>(
-  work: Promise<Value>,
-  milliseconds: number,
-  signal: AbortSignal,
-): Promise<Timed<Value>> => {
-  const settled = new AbortController();
-  const stopping = addAbortListener(signal, () => settled.abort());
-  try {
-    return await Promise.race([
-      work.then((value) => ({ kind: 'value' as const, value })),
-      delay(milliseconds, settled.signal).then(() => ({ kind: 'timeout' as const })),
-    ]);
-  } finally {
-    settled.abort();
-    stopping[Symbol.dispose]();
-  }
 };
 
 export interface PhoneSocket {
@@ -176,8 +153,8 @@ const nextSocketEvent = (
   socket: PhoneSocket,
   milliseconds: number,
   signal: AbortSignal,
-): Promise<Timed<SocketEvent>> =>
-  timed(
+): Promise<Ended<SocketEvent>> =>
+  within(
     Promise.race<SocketEvent>([
       socket.notices().then((notice) => ({ kind: 'notice' as const, notice })),
       socket.closed.then((closeCode) => ({ kind: 'closed' as const, closeCode })),
@@ -208,8 +185,8 @@ const completeHandshake = async (input: {
   readonly signal: AbortSignal;
 }): Promise<Handshaken> => {
   input.socket.send(input.awaiting.frame);
-  const response = await timed(input.socket.frames(), relayHandshakeMilliseconds, input.signal);
-  if (response.kind === 'timeout') {
+  const response = await within(input.socket.frames(), relayHandshakeMilliseconds, input.signal);
+  if (response.kind !== 'value') {
     input.socket.close();
     return { kind: 'failed', detail: `the ${input.named} handshake answered no response frame` };
   }
@@ -244,7 +221,7 @@ const registerDevice = async (
   const { socket } = opening;
   socket.send(JSON.stringify(await createRelayRegistration({ role: 'device', ...tokens })));
   const first = await nextSocketEvent(socket, relayRegistrationMilliseconds, signal);
-  if (first.kind === 'timeout') {
+  if (first.kind !== 'value') {
     socket.close();
     return { kind: 'no-answer', detail: 'the relay answered no registration' };
   }
@@ -278,8 +255,8 @@ const receiveMessage = async (
   milliseconds: number,
   signal: AbortSignal,
 ): Promise<PhoneMessage> => {
-  const frame = await timed(socket.frames(), milliseconds, signal);
-  if (frame.kind === 'timeout') return { kind: 'no-message' };
+  const frame = await within(socket.frames(), milliseconds, signal);
+  if (frame.kind !== 'value') return { kind: 'no-message' };
   const opened = await session.open(frame.value);
   if (opened.kind !== 'opened') return { kind: 'unreadable' };
   const parsed = parseRuntimeMessage(new TextDecoder().decode(opened.plaintext));
@@ -489,7 +466,7 @@ export const awaitPeerOffline = async (
   let last = 'none';
   for (let tries = 0; tries < peerNoticeAttempts; tries += 1) {
     const event = await nextSocketEvent(socket, relayNoticeMilliseconds, signal);
-    if (event.kind === 'timeout') return last;
+    if (event.kind !== 'value') return last;
     if (event.value.kind === 'closed') return 'closed';
     const { notice } = event.value;
     last = notice.type === 'peer' ? notice.peer : notice.type;
