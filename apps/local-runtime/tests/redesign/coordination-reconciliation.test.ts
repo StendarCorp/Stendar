@@ -1036,6 +1036,38 @@ describe('reconciliation after a submission attempt', () => {
         } else if (label === 'Decide') {
           if (pending === undefined) throw new Error('a decision before the proposal');
           await recordTerminalApproval(harness, pending);
+          expect(await auditsOf(harness, 'authority.proposal-decision.decided')).toMatchObject([
+            {
+              actor_id: enrolledHuman,
+              evidence: {
+                actionId,
+                outcome: 'approved_once',
+                planDigest: pending.record.planDigest,
+              },
+            },
+          ]);
+          expect(
+            await harness.query(
+              'SELECT outcome, proof_kind, human_id, plan_digest FROM stendar_authority_proposal_decisions WHERE action_id = ?',
+              [actionId],
+            ),
+          ).toEqual([
+            {
+              outcome: 'approved_once',
+              proof_kind: 'session',
+              human_id: enrolledHuman,
+              plan_digest: pending.record.planDigest,
+            },
+          ]);
+          expect(
+            await harness.query(
+              'SELECT status FROM stendar_authority_proposal_assignments WHERE action_id = ?',
+              [actionId],
+            ),
+          ).toEqual([{ status: 'consumed' }]);
+          expect(
+            await harness.query('SELECT id FROM stendar_authority_standing_authorizations'),
+          ).toEqual([]);
         } else if (label === 'Start') {
           venue.queueSubmit(Effect.andThen(Deferred.succeed(submitted, undefined), Effect.never));
           pass = Effect.runFork(programs(world).worker.runActionWorkerPass(workerPassInput(world)));
