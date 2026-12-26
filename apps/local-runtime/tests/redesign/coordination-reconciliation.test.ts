@@ -83,7 +83,6 @@ import {
   proposeForDecision,
   signChallenge,
   withDecisions,
-  type SignedChallenge,
   enrolledHuman,
   financialEpoch,
   financialStart,
@@ -402,7 +401,9 @@ const lostResponse: Submission = Effect.fail(
   new ExecutionUncertain({ reason: 'venue_response_lost' }),
 );
 
-const scriptedPort = (): ScriptedPort => {
+const scriptedPort = (
+  prepare: EffectExecutionPort['prepare'] = () => Effect.succeed({ kind: 'ready' }),
+): ScriptedPort => {
   const submits: ScopedCall[] = [];
   const lookups: LookupCall[] = [];
   const lookupQueue: Effect.Effect<LookupResult>[] = [];
@@ -425,7 +426,7 @@ const scriptedPort = (): ScriptedPort => {
     port: {
       effectType: 'exchange',
       bindingId,
-      prepare: () => Effect.succeed({ kind: 'ready' }),
+      prepare,
       submit: (_plan, access) =>
         Effect.suspend(() => {
           submits.push({
@@ -608,7 +609,7 @@ const usageRows = (harness: FinancialHarness, actionId: string) =>
 
 const submissionAttempts = (harness: FinancialHarness, actionId: string) =>
   harness.query(
-    "SELECT id, status FROM stendar_actions_attempts WHERE action_id = ? AND kind = 'submission'",
+    "SELECT id, status, correlation_id, execution_generation, admission_epoch FROM stendar_actions_attempts WHERE action_id = ? AND kind = 'submission'",
     [actionId],
   );
 
@@ -950,25 +951,25 @@ const acceptVenueBudget = (harness: FinancialHarness) =>
     });
   });
 
-const restartedRuntime = async (world: WorkerWorld) => {
-  const fence = await world.harness.write((context) => ({
+const restartedRuntime = async (harness: FinancialHarness, venue: ScriptedPort) => {
+  const fence = await harness.write((context) => ({
     admissionEpoch: commitAdmissionEpoch(context, {
-      access: lifecycleAccess(world.harness),
+      access: lifecycleAccess(harness),
       instanceId: 'worker-instance-2',
       recordedAt: iso(financialStart),
     }).epoch,
     executionGeneration: advanceExecutionGeneration(context, {
-      access: lifecycleAccess(world.harness),
+      access: lifecycleAccess(harness),
       ownerId: runtimeInstanceId('worker-instance-2'),
       recordedAt: iso(financialStart),
     }),
   }));
   const classified = await Effect.runPromise(
-    makeRestartClassification(dependencies(world.harness)).classifyAtStartup({
+    makeRestartClassification(dependencies(harness)).classifyAtStartup({
       executionGeneration: fence.executionGeneration,
     }),
   );
-  return { world: { ...world, fence, inFlight: makeInFlightPortCalls() }, classified };
+  return { world: { harness, venue, fence, inFlight: makeInFlightPortCalls() }, classified };
 };
 
 interface InterruptedEntry {
@@ -980,6 +981,40 @@ interface InterruptedEntry {
 const interruptedWalk = JSON.parse(
   readFileSync(new URL('../../../../formal/conformance/interrupted.json', import.meta.url), 'utf8'),
 ) as { readonly seed: string; readonly walk: readonly InterruptedEntry[] };
+
+const checkInterruptedStep = async (
+  harness: FinancialHarness,
+  actionId: string,
+  entry: InterruptedEntry,
+  reservationId?: string,
+) => {
+  const where = JSON.stringify(entry.step);
+  const reservations = await harness.query(
+    'SELECT id, status, capacity_kind, notional, count, allowance_applied FROM stendar_authority_reservations WHERE action_id = ?',
+    [actionId],
+  );
+  expect(await actionState(harness, actionId), where).toBe(entry.state);
+  expect(reservations, where).toEqual(
+    entry.budget === 'none'
+      ? []
+      : [
+          {
+            id: reservationId ?? matching.any(String),
+            status: entry.budget,
+            capacity_kind: 'policy_rule',
+            notional: '10.04',
+            count: 1,
+            allowance_applied: 0,
+          },
+        ],
+  );
+  expect(await usageRows(harness, actionId), where).toEqual(
+    entry.budget === 'consumed'
+      ? [{ capacity_kind: 'policy_rule', notional: '5.94', count: 1, source: 'outcome' }]
+      : [],
+  );
+  return reservations;
+};
 
 afterEach(() => {
   removeFinancialDatabases();
@@ -1013,148 +1048,215 @@ describe('reconciliation after a submission attempt', () => {
   });
 
   it(`replays the model's human-approved walk (seed ${interruptedWalk.seed}) that restarts with its submit outstanding: the restarted worker sends nothing, the original attempt is looked up after the restart, an unconfirmed lookup keeps the budget reserved, the six-of-ten terminal fill is charged once, and stale evidence and a second pass change nothing`, async () => {
-    await withDecisions(async (decisions) => {
+    const walk = interruptedWalk.walk.values();
+    const step = (...expected: InterruptedEntry['step']) => {
+      const entry = walk.next().value;
+      if (!entry) throw new Error(`missing step ${expected[0]}`);
+      expect(entry.step).toEqual(expected);
+      return entry;
+    };
+    const preparing = Effect.runSync(Deferred.make<void>());
+    const ready = Effect.runSync(Deferred.make<void>());
+    const submitted = Effect.runSync(Deferred.make<void>());
+    const venue = scriptedPort(() =>
+      Effect.gen(function* () {
+        yield* Deferred.succeed(preparing, undefined);
+        yield* Deferred.await(ready);
+        return { kind: 'ready' } as const;
+      }),
+    );
+    const initial = await withDecisions(async (decisions) => {
       const harness = decisions.financial;
-      const venue = scriptedPort();
-      const initial = {
-        harness,
-        venue,
-        fence: await prepareWorld(harness),
-        inFlight: makeInFlightPortCalls(),
-      };
+      const fence = await prepareWorld(harness);
       await acceptVenueBudget(harness);
-      let signed: SignedChallenge | undefined;
-      let world = initial;
-      let actionId = '';
-      let pending: ActionRow | undefined;
-      let pass: Fiber.Fiber<unknown, unknown> | undefined;
-      let classified: Awaited<ReturnType<typeof restartedRuntime>>['classified'] | undefined;
-      let inPass = false;
-      const submitted = Effect.runSync(Deferred.make<void>());
-      const observed: string[] = [];
-      const expected: string[] = [];
-      for (const [index, entry] of interruptedWalk.walk.entries()) {
-        const [label, outcome] = entry.step;
-        if (label === 'Propose') {
-          pending = (
-            await proposeForDecision(
-              decisions,
-              exchangeDraft(tenAtOne),
-              exchangeDecisionMaterial,
-              'interrupted',
-            )
-          ).action;
-          actionId = pending.record.id;
-          expect(pending.record.coverage.kind).toBe('human_approval');
-        } else if (label === 'ShowTerms') {
-          if (pending === undefined) throw new Error('missing proposal');
-          const begun = await beginFor(decisions, pending, decisions.human);
-          if (begun.kind !== 'begun')
-            throw new Error(`expected a decision challenge, got ${begun.kind}`);
-          expect(begun.prompt).toMatchObject({
-            requestId: actionId,
-            revisionDigest: pending.record.planDigest,
-            material: {
-              title: 'Buy 10 VTK-USD',
-              lines: matching.arrayContaining([
-                matching.objectContaining({ label: 'Quantity', value: '10' }),
-                matching.objectContaining({ label: 'Limit price', value: '1 USD' }),
-              ]),
-            },
-          });
-          signed = signChallenge(decisions, begun, await materialFor(decisions, pending));
-        } else if (label === 'Decide') {
-          if (pending === undefined || signed === undefined)
-            throw new Error('missing confirmed terms');
-          expect(entry.step).toEqual(['Decide', 'approve', 'terminal']);
-          expect(await decide(decisions, pending, signed)).toMatchObject({
-            kind: 'decided',
-            outcome: 'approved_once',
-          });
-          expect(await auditsOf(harness, 'authority.proposal-decision.decided')).toMatchObject([
-            {
-              actor_id: enrolledHuman,
-              evidence: {
-                actionId,
-                outcome: 'approved_once',
-                planDigest: pending.record.planDigest,
-              },
-            },
-          ]);
-          expect(
-            await harness.query(
-              'SELECT outcome, proof_kind, human_id, plan_digest FROM stendar_authority_proposal_decisions WHERE action_id = ?',
-              [actionId],
-            ),
-          ).toEqual([
-            {
-              outcome: 'approved_once',
-              proof_kind: 'session',
-              human_id: enrolledHuman,
-              plan_digest: pending.record.planDigest,
-            },
-          ]);
-          expect(
-            await harness.query(
-              'SELECT status FROM stendar_authority_proposal_assignments WHERE action_id = ?',
-              [actionId],
-            ),
-          ).toEqual([{ status: 'consumed' }]);
-          expect(
-            await harness.query('SELECT id FROM stendar_authority_standing_authorizations'),
-          ).toEqual([]);
-        } else if (label === 'Start') {
-          venue.queueSubmit(Effect.andThen(Deferred.succeed(submitted, undefined), Effect.never));
-          pass = Effect.runFork(programs(world).worker.runActionWorkerPass(workerPassInput(world)));
-          inPass = true;
-        } else if (label === 'Submit') {
-          await Effect.runPromise(Deferred.await(submitted));
-        } else if (label === 'Restart') {
-          if (pass === undefined) throw new Error('a restart without a worker pass');
-          await Effect.runPromise(Fiber.interrupt(pass));
-          ({ world, classified } = await restartedRuntime(world));
-          await expect(initial.harness.query('SELECT 1')).rejects.toBeInstanceOf(
-            StorageTransactionError,
-          );
-          await Effect.runPromise(
-            programs(world).worker.runActionWorkerPass({
-              ...workerPassInput(world),
-              instanceId: 'worker-instance-2',
-            }),
-          );
-          inPass = false;
-        } else if (label === 'Lookup') {
-          const [kind, detail] = outcome as readonly string[];
-          venue.queueLookup(
-            kind === 'not_found'
-              ? { kind: 'not_found', acceptanceClosed: detail === 'closed' }
-              : detail === 'uncertain'
-                ? { kind: 'unavailable' }
-                : {
-                    kind: 'found',
-                    evidence:
-                      detail === 'partially_succeeded'
-                        ? sixOfTenTerminal(actionId)
-                        : reportEvidence(actionId, String(detail), () => 10, 'submit'),
-                  },
-          );
-          await reconcileOnce(world);
-        }
-        if (inPass) continue;
-        const where = `step ${index} ${JSON.stringify(entry.step)}`;
-        const charged = (await usageRows(harness, actionId)).map((row) => String(row.notional));
-        observed.push(
-          `${where}: ${String(await actionState(harness, actionId))} budget=${(await reservationStatuses(harness, actionId)).at(-1) ?? 'none'} charged=${charged.join(',') || 'none'}`,
-        );
-        expected.push(
-          `${where}: ${entry.state} budget=${entry.budget} charged=${entry.budget === 'consumed' ? '5.94' : 'none'}`,
-        );
+      const { action: pending } = await proposeForDecision(
+        decisions,
+        exchangeDraft(tenAtOne),
+        exchangeDecisionMaterial,
+        'interrupted',
+      );
+      const actionId = pending.record.id;
+      expect(pending.record.coverage.kind).toBe('human_approval');
+      await checkInterruptedStep(harness, actionId, step('Propose'));
+      const begun = await beginFor(decisions, pending, decisions.human);
+      if (begun.kind !== 'begun') {
+        throw new Error(`expected a decision challenge, got ${begun.kind}`);
       }
-      const original = await submissionAttempts(harness, actionId);
-      const usage = await usageRows(harness, actionId);
+      expect(begun.prompt).toMatchObject({
+        requestId: actionId,
+        revisionDigest: pending.record.planDigest,
+        material: {
+          title: 'Buy 10 VTK-USD',
+          lines: matching.arrayContaining([
+            matching.objectContaining({ label: 'Quantity', value: '10' }),
+            matching.objectContaining({ label: 'Limit price', value: '1 USD' }),
+          ]),
+        },
+      });
+
+      await checkInterruptedStep(harness, actionId, step('ShowTerms'));
+      const signed = signChallenge(decisions, begun, await materialFor(decisions, pending));
+      expect(await decide(decisions, pending, signed)).toMatchObject({
+        kind: 'decided',
+        outcome: 'approved_once',
+      });
+      expect(await auditsOf(harness, 'authority.proposal-decision.decided')).toMatchObject([
+        {
+          actor_id: enrolledHuman,
+          evidence: {
+            actionId,
+            outcome: 'approved_once',
+            planDigest: pending.record.planDigest,
+          },
+        },
+      ]);
+      expect(
+        await harness.query(
+          'SELECT outcome, proof_kind, human_id, plan_digest FROM stendar_authority_proposal_decisions WHERE action_id = ?',
+          [actionId],
+        ),
+      ).toEqual([
+        {
+          outcome: 'approved_once',
+          proof_kind: 'session',
+          human_id: enrolledHuman,
+          plan_digest: pending.record.planDigest,
+        },
+      ]);
+      expect(
+        await harness.query(
+          'SELECT status FROM stendar_authority_proposal_assignments WHERE action_id = ?',
+          [actionId],
+        ),
+      ).toEqual([{ status: 'consumed' }]);
+      expect(
+        await harness.query('SELECT id FROM stendar_authority_standing_authorizations'),
+      ).toEqual([]);
+
+      await checkInterruptedStep(harness, actionId, step('Decide', 'approve', 'terminal'));
+
+      const world = { harness, fence, venue, inFlight: makeInFlightPortCalls() };
+      venue.queueSubmit(Effect.andThen(Deferred.succeed(submitted, undefined), Effect.never));
+      const pass = Effect.runFork(
+        programs(world).worker.runActionWorkerPass(workerPassInput(world)),
+      );
+      try {
+        await Effect.runPromise(Deferred.await(preparing));
+        const [reservation] = await checkInterruptedStep(
+          harness,
+          actionId,
+          step('Start', 'reserved'),
+        );
+        if (typeof reservation?.id !== 'string') throw new Error('missing reservation at prepare');
+        expect(await submissionAttempts(harness, actionId)).toEqual([]);
+        expect(venue.submits).toEqual([]);
+        await Effect.runPromise(Deferred.succeed(ready, undefined));
+        await Effect.runPromise(Deferred.await(submitted));
+        const attempts = await submissionAttempts(harness, actionId);
+        expect(attempts).toEqual([
+          {
+            id: matching.any(String),
+            correlation_id: actionId,
+            execution_generation: fence.executionGeneration,
+            admission_epoch: fence.admissionEpoch,
+            status: 'open',
+          },
+        ]);
+        const [attempt] = attempts;
+        if (typeof attempt?.id !== 'string') throw new Error('missing attempt at submit');
+        expect(await auditsOf(harness, 'action.attempt.recorded')).toMatchObject([
+          { evidence: { actionId, attemptId: attempt.id, kind: 'submission' } },
+        ]);
+        await checkInterruptedStep(harness, actionId, step('Commit', 'committed'), reservation.id);
+        expect(venue.submits).toEqual([{ actionId, bindingId, correlationId: actionId }]);
+        await checkInterruptedStep(harness, actionId, step('Submit'), reservation.id);
+        expect(await auditsOf(harness, 'action.outcome.recorded')).toEqual([]);
+        return { harness, fence, actionId, attempt, reservationId: reservation.id };
+      } finally {
+        await Effect.runPromise(Fiber.interrupt(pass));
+      }
+    });
+
+    await expect(initial.harness.query('SELECT 1')).rejects.toBeInstanceOf(StorageTransactionError);
+    await initial.harness.reopen(async (harness) => {
+      const { actionId, attempt, reservationId } = initial;
+      expect(await submissionAttempts(harness, actionId)).toEqual([attempt]);
+      const { world, classified } = await restartedRuntime(harness, venue);
+      expect(world.fence.executionGeneration).toBeGreaterThan(initial.fence.executionGeneration);
+      expect(classified).toMatchObject({ reconciliationRequired: 1, releasedClaims: 1 });
+      expect(
+        await harness.query("SELECT action_id FROM stendar_actions_claims WHERE status = 'active'"),
+      ).toEqual([]);
+      expect(await auditsOf(harness, 'action.restart.reconciliation-required')).toEqual([
+        {
+          scope: 'default',
+          actor_id: 'kernel',
+          evidence: matching.objectContaining({
+            actionId,
+            executionGeneration: world.fence.executionGeneration,
+          }),
+        },
+      ]);
+
+      await Effect.runPromise(
+        programs(world).worker.runActionWorkerPass({
+          ...workerPassInput(world),
+          instanceId: 'worker-instance-2',
+        }),
+      );
+      const refuseStale = async () => {
+        const stale = await Effect.runPromise(
+          makeOutcomeRecording({ ...dependencies(harness), ports: [venue.port] }).commitOutcome({
+            actionId,
+            attemptId: attemptId(String(attempt.id)),
+            evidence: fullTen(actionId),
+            uncertain: false,
+            executionGeneration: initial.fence.executionGeneration,
+          }),
+        );
+        expect(stale).toEqual({ kind: 'stale_generation' });
+      };
+      await checkInterruptedStep(harness, actionId, step('Restart'), reservationId);
+      expect(await submissionAttempts(harness, actionId)).toEqual([attempt]);
+      let unconfirmed = 0;
+      for (const entry of walk) {
+        const [label, outcome] = entry.step;
+        const settled = label === 'Lookup' && outcome?.[1] === 'partially_succeeded';
+        if (label === 'Lookup') {
+          if (settled) {
+            expect(outcome).toEqual(['found', 'partially_succeeded']);
+            expect(unconfirmed).toBeGreaterThan(0);
+            venue.queueLookup({ kind: 'found', evidence: sixOfTenTerminal(actionId) });
+          } else {
+            if (outcome?.[0] === 'not_found') {
+              expect(outcome).toEqual(['not_found', 'open']);
+              venue.queueLookup({ kind: 'not_found', acceptanceClosed: false });
+            } else {
+              expect(outcome).toEqual(['found', 'uncertain']);
+              venue.queueLookup({ kind: 'unavailable' });
+            }
+            unconfirmed++;
+          }
+          expect(await reconcileOnce(world)).toMatchObject({
+            lookups: 1,
+            recorded: settled ? 1 : 0,
+          });
+          if (!settled) {
+            expect(await actionState(harness, actionId)).toBe('reconciliation_required');
+            expect(await submissionAttempts(harness, actionId)).toEqual([attempt]);
+            await refuseStale();
+          }
+        }
+        await checkInterruptedStep(harness, actionId, entry, reservationId);
+        expect(await submissionAttempts(harness, actionId)).toEqual([
+          settled ? { ...attempt, status: 'resolved' } : attempt,
+        ]);
+        if (!settled) {
+          expect(await evidenceCount(harness, actionId)).toBe(0);
+          expect(await auditsOf(harness, 'action.outcome.recorded')).toEqual([]);
+        }
+      }
       const recorded = await auditsOf(harness, 'action.outcome.recorded');
-      const [attempt] = original;
-      if (attempt === undefined) throw new Error('the walk recorded no submission attempt');
       expect(recorded).toMatchObject([
         {
           scope: 'default',
@@ -1170,53 +1272,31 @@ describe('reconciliation after a submission attempt', () => {
         },
       ]);
 
-      const stale = await Effect.runPromise(
-        makeOutcomeRecording({
-          ...dependencies(harness),
-          ports: [venue.port],
-        }).commitOutcome({
-          actionId,
-          attemptId: attemptId(String(attempt.id)),
-          evidence: fullTen(actionId),
-          uncertain: false,
-          executionGeneration: initial.fence.executionGeneration,
-        }),
-      );
-      const repeat = await reconcileOnce(world);
-
-      expect(observed).toEqual(expected);
-      expect(interruptedWalk.walk.map((entry) => entry.step[0])).toEqual(
-        matching.arrayContaining(['Decide', 'Commit', 'Submit', 'Restart', 'Lookup']),
-      );
-      expect(world.fence.executionGeneration).toBeGreaterThan(initial.fence.executionGeneration);
-      expect(classified).toMatchObject({ reconciliationRequired: 1, releasedClaims: 1 });
-      expect(await auditsOf(harness, 'action.restart.reconciliation-required')).toEqual([
-        {
-          scope: 'default',
-          actor_id: 'kernel',
-          evidence: matching.objectContaining({
-            actionId,
-            executionGeneration: world.fence.executionGeneration,
-          }),
-        },
-      ]);
-      expect(original).toHaveLength(1);
+      await refuseStale();
+      expect(await reconcileOnce(world)).toEqual({
+        lookups: 0,
+        recorded: 0,
+        refused: 0,
+        skipped: 0,
+      });
       expect(venue.submits).toEqual([{ actionId, bindingId, correlationId: actionId }]);
       expect(venue.lookups).toEqual(
         interruptedWalk.walk
           .filter((entry) => entry.step[0] === 'Lookup')
           .map(() => ({ bindingId, correlationId: actionId })),
       );
-      expect(await actionState(harness, actionId)).toBe('partially_succeeded');
-      expect(usage).toEqual([
-        { capacity_kind: 'policy_rule', notional: '5.94', count: 1, source: 'outcome' },
+
+      await checkInterruptedStep(
+        harness,
+        actionId,
+        { step: ['Replay'], state: 'partially_succeeded', budget: 'consumed' },
+        reservationId,
+      );
+      expect(await submissionAttempts(harness, actionId)).toEqual([
+        { ...attempt, status: 'resolved' },
       ]);
-      expect(stale).toEqual({ kind: 'stale_generation' });
-      expect(repeat).toEqual({ lookups: 0, recorded: 0, refused: 0, skipped: 0 });
-      expect(await submissionAttempts(harness, actionId)).toEqual(original);
-      expect(await usageRows(harness, actionId)).toEqual(usage);
+      expect(await evidenceCount(harness, actionId)).toBe(4);
       expect(await auditsOf(harness, 'action.outcome.recorded')).toEqual(recorded);
-      expect(await reservationStatuses(harness, actionId)).toEqual(['consumed']);
     });
   });
 

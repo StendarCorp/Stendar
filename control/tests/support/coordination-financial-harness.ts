@@ -88,6 +88,7 @@ interface ClockReadings {
 }
 
 export interface FinancialHarness {
+  readonly reopen: <A>(run: (harness: FinancialHarness) => Promise<A>) => Promise<A>;
   readonly resource: SqliteTestDatabase;
   readonly access: FinancialCoordinationAccess;
   readonly clock: TrustedClockResource;
@@ -140,6 +141,44 @@ export const withFinancialDatabase = async <A>(
   const directory = mkdtempSync(join(tmpdir(), 'stendar-financial-coordination-'));
   directories.push(directory);
   const databasePath = join(directory, 'product.sqlite');
+  return withDatabaseAt(databasePath, async (harness) => {
+    const { access } = harness;
+    await harness.write((context) => {
+      for (const definition of [
+        ...LIFECYCLE_PERSISTENCE_DEFINITIONS,
+        ...IDENTITY_PERSISTENCE_DEFINITIONS,
+        ...CREDENTIAL_PERSISTENCE_DEFINITIONS,
+        ...CREDENTIAL_OS_ACCOUNT_PERSISTENCE_DEFINITIONS,
+        ...ACTIONS_PERSISTENCE_DEFINITIONS,
+        ...POLICY_PERSISTENCE_DEFINITIONS,
+        ...RESERVATION_PERSISTENCE_DEFINITIONS,
+        ...AUTHORITY_PERSISTENCE_DEFINITIONS,
+        ...PROPOSAL_ASSIGNMENT_PERSISTENCE_DEFINITIONS,
+        ...STANDING_AUTHORIZATION_PERSISTENCE_DEFINITIONS,
+        ...EMERGENCY_PERSISTENCE_DEFINITIONS,
+        ...EMERGENCY_RESUME_INDEX_PERSISTENCE_DEFINITIONS,
+        ...AUDIT_PERSISTENCE_DEFINITIONS,
+      ]) {
+        access.execute(context, definition.createStatement);
+      }
+      commitEnrollmentHuman(context, {
+        access,
+        human: {
+          id: enrolledHuman,
+          displayName: 'Avery',
+          createdAt: new Date(financialStart).toISOString(),
+        },
+      });
+      recordFixtureOwner(context, { access, ownerId: enrolledHuman });
+    });
+    return run(harness);
+  });
+};
+
+const withDatabaseAt = <A>(
+  databasePath: string,
+  run: (harness: FinancialHarness) => Promise<A>,
+): Promise<A> => {
   const readings: ClockReadings = {
     wallClockMilliseconds: financialStart,
     monotonicMilliseconds: financialStart,
@@ -163,38 +202,9 @@ export const withFinancialDatabase = async <A>(
           execute: (context, sql, parameters) =>
             resource.writeTransaction(context).execute(sql, parameters),
         };
-        yield* resource.write((context) =>
-          Effect.sync(() => {
-            for (const definition of [
-              ...LIFECYCLE_PERSISTENCE_DEFINITIONS,
-              ...IDENTITY_PERSISTENCE_DEFINITIONS,
-              ...CREDENTIAL_PERSISTENCE_DEFINITIONS,
-              ...CREDENTIAL_OS_ACCOUNT_PERSISTENCE_DEFINITIONS,
-              ...ACTIONS_PERSISTENCE_DEFINITIONS,
-              ...POLICY_PERSISTENCE_DEFINITIONS,
-              ...RESERVATION_PERSISTENCE_DEFINITIONS,
-              ...AUTHORITY_PERSISTENCE_DEFINITIONS,
-              ...PROPOSAL_ASSIGNMENT_PERSISTENCE_DEFINITIONS,
-              ...STANDING_AUTHORIZATION_PERSISTENCE_DEFINITIONS,
-              ...EMERGENCY_PERSISTENCE_DEFINITIONS,
-              ...EMERGENCY_RESUME_INDEX_PERSISTENCE_DEFINITIONS,
-              ...AUDIT_PERSISTENCE_DEFINITIONS,
-            ]) {
-              access.execute(context, definition.createStatement);
-            }
-            commitEnrollmentHuman(context, {
-              access,
-              human: {
-                id: enrolledHuman,
-                displayName: 'Avery',
-                createdAt: new Date(financialStart).toISOString(),
-              },
-            });
-            recordFixtureOwner(context, { access, ownerId: enrolledHuman });
-          }),
-        );
         return yield* Effect.promise(() =>
           run({
+            reopen: (next) => withDatabaseAt(databasePath, next),
             resource,
             access,
             clock,
