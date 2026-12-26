@@ -20,6 +20,7 @@ import {
   defaultScriptCommand,
   driveTerminal,
   utilLinuxScriptAvailable,
+  type InputWait,
   type TerminalStep,
 } from '../src/terminal-driver.js';
 import { lookUntil } from '@stendar/control/resources/wait';
@@ -82,6 +83,7 @@ function drive(
     readonly pagePrompt?: string;
     readonly secrets?: () => readonly string[];
     readonly onOutput?: (terminal: string) => void;
+    readonly inputWait?: InputWait;
   } = {},
 ) {
   return driveTerminal({
@@ -97,6 +99,7 @@ function drive(
     ...(options.promptTimeoutMs === undefined ? {} : { promptTimeoutMs: options.promptTimeoutMs }),
     ...(options.exitTimeoutMs === undefined ? {} : { exitTimeoutMs: options.exitTimeoutMs }),
     ...(options.pagePrompt === undefined ? {} : { pagePrompt: options.pagePrompt }),
+    ...(options.inputWait === undefined ? {} : { inputWait: options.inputWait }),
   });
 }
 
@@ -152,6 +155,29 @@ if (process.argv[1] === 'exit') process.exit(0);
 process.stdin.on('data', (chunk) => writeFileSync(process.argv[2], chunk));
 setTimeout(() => process.exit(0), 5_000);
 `;
+
+const collectsAllInput = `
+let value = '';
+process.stdin.setEncoding('utf8');
+process.stdin.on('data', (chunk) => {
+  value += chunk;
+  if (value.includes('\\n')) setTimeout(() => {
+    process.stdout.write(JSON.stringify(value.replaceAll('\\r', '')));
+    process.exit(0);
+  }, 200);
+});
+process.stderr.write('Name: ');
+`;
+
+const asksAndEnds = `
+process.stderr.write('Name: ');
+setTimeout(() => process.exit(7), 200);
+`;
+
+const onlyInTheLastLook = (limitMs: number): InputWait => {
+  const limitOver = performance.now() + limitMs;
+  return { reached: () => performance.now() >= limitOver, pauseMs: 60_000 };
+};
 
 const midRunSecret = 'pairing-link-one-time-secret-value-9f2c7d';
 
@@ -335,6 +361,117 @@ describe('verify-stendar terminal driver', () => {
       }),
     ).rejects.toThrow('terminal prompt "Name: " did not appear');
     expect(existsSync(received)).toBe(false);
+  });
+
+  it('types once when the program starts to wait for input during the last pause before the limit', async (context) => {
+    requireLane(context, {
+      lane: 'ubuntu-latest',
+      condition: scriptAvailable,
+      reason: scriptReason,
+    });
+    const result = await drive(
+      collectsAllInput,
+      [{ prompt: 'Name: ', input: 'alice', secret: false }],
+      { promptTimeoutMs: 2_000, inputWait: onlyInTheLastLook(2_000) },
+    );
+    expect(JSON.parse(result.stdout)).toBe('alice\n');
+  });
+
+  it('answers a page prompt in the last look too, and then the named prompt', async (context) => {
+    requireLane(context, {
+      lane: 'ubuntu-latest',
+      condition: scriptAvailable,
+      reason: scriptReason,
+    });
+    const result = await drive(pagedPrompt, [{ prompt: 'Name: ', input: 'alice', secret: false }], {
+      pagePrompt: 'More: ',
+      promptTimeoutMs: 2_000,
+      inputWait: onlyInTheLastLook(2_000),
+    });
+    expect(JSON.parse(result.stdout)).toEqual(['', '', 'alice']);
+  });
+
+  it('gives the next step its own full limit after an answer in the last look', async (context) => {
+    requireLane(context, {
+      lane: 'ubuntu-latest',
+      condition: scriptAvailable,
+      reason: scriptReason,
+    });
+    const started = performance.now();
+    await expect(
+      drive(
+        twoPrompts,
+        [
+          { prompt: 'Name: ', input: 'alice', secret: false },
+          { prompt: 'Never: ', input: 'bob', secret: false, timeoutMs: 700 },
+        ],
+        { promptTimeoutMs: 2_000, inputWait: onlyInTheLastLook(2_000) },
+      ),
+    ).rejects.toThrow('terminal prompt "Never: " did not appear within 700 ms');
+    expect(performance.now() - started).toBeGreaterThanOrEqual(2_700);
+  });
+
+  it('fails at the limit and types nothing when the program never waits for input', async (context) => {
+    requireLane(context, {
+      lane: 'ubuntu-latest',
+      condition: scriptAvailable,
+      reason: scriptReason,
+    });
+    const received = join(temporaryDirectory(), 'received.txt');
+    await expect(
+      drive(recordAnyInput, [{ prompt: 'Other: ', input: 'alice', secret: false }], {
+        args: ['wait', received],
+        promptTimeoutMs: 500,
+        inputWait: { reached: () => false, pauseMs: 5 },
+      }),
+    ).rejects.toThrow('terminal prompt "Other: " did not appear within 500 ms');
+    expect(existsSync(received)).toBe(false);
+  });
+
+  it('ends at once when the program ends before it waits for input', async (context) => {
+    requireLane(context, {
+      lane: 'ubuntu-latest',
+      condition: scriptAvailable,
+      reason: scriptReason,
+    });
+    await expect(
+      drive(asksAndEnds, [{ prompt: 'Name: ', input: 'alice', secret: false }], {
+        promptTimeoutMs: 600_000,
+        inputWait: { reached: () => false, pauseMs: 60_000 },
+      }),
+    ).rejects.toThrow('terminal prompt "Name: " did not appear before the command exited');
+  });
+
+  it('ends at once when the run stops, or the process cannot be read, before the program waits for input', async (context) => {
+    requireLane(context, {
+      lane: 'ubuntu-latest',
+      condition: scriptAvailable,
+      reason: scriptReason,
+    });
+    const steps = [{ prompt: 'Name: ', input: 'alice', secret: false }];
+    const stop = new AbortController();
+    const stopped = drive(collectsAllInput, steps, {
+      promptTimeoutMs: 600_000,
+      signal: stop.signal,
+      inputWait: {
+        reached: () => {
+          stop.abort();
+          return false;
+        },
+        pauseMs: 60_000,
+      },
+    });
+    await expect(stopped).rejects.toThrow('terminal command was aborted');
+    const unreadable = drive(collectsAllInput, steps, {
+      promptTimeoutMs: 600_000,
+      inputWait: {
+        reached: () => {
+          throw new Error('the process entry could not be read');
+        },
+        pauseMs: 60_000,
+      },
+    });
+    await expect(unreadable).rejects.toThrow('the process entry could not be read');
   });
 
   it('waits on each step for the deadline that step declares, not the run default', async (context) => {
