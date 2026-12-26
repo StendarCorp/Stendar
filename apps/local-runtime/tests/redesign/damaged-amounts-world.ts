@@ -149,7 +149,7 @@ const envelopeOf = (kind: OrderKind, now: number): ExchangeEnvelopeV2 => {
   });
 };
 
-export const HELD_BY_AN_ORDER = 11;
+const HELD_BY_AN_ORDER = 11;
 
 const acceptedRequest = (digit: string, category: string) => ({
   id: controlChangeRequestId(`ccr_${digit.repeat(32)}`),
@@ -298,7 +298,7 @@ export const prepareAmounts = async (db: Database): Promise<Fence> => {
   return startWorker(db);
 };
 
-export const programsOf = (db: Database, neverArrived: ReadonlySet<string>) => {
+const programsOf = (db: Database, neverArrived: ReadonlySet<string>) => {
   const base = dependencies(db);
   const never = () => Effect.die(new Error('no step of this test does this'));
   const portOf = (bindingId: string): EffectExecutionPort => ({
