@@ -2,7 +2,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, rename, rm, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { readIfPresent } from './files.ts';
 
 const TLA2TOOLS = {
@@ -14,9 +14,11 @@ const TLA2TOOLS = {
 const sha256 = (bytes: Buffer): string => createHash('sha256').update(bytes).digest('hex');
 
 export const cachedJar = async (): Promise<string> => {
-  const override = process.env.STENDAR_TLA2TOOLS_JAR;
-  const cacheRoot = process.env.XDG_CACHE_HOME ?? join(homedir(), '.cache');
-  const path = override ?? join(cacheRoot, 'stendar', `tla2tools-${TLA2TOOLS.version}.jar`);
+  const { STENDAR_TLA2TOOLS_JAR: override, XDG_CACHE_HOME: cache } = process.env;
+  const cacheRoot = cache === undefined || cache === '' ? join(homedir(), '.cache') : cache;
+  const path = resolve(
+    override ?? join(cacheRoot, 'stendar', `tla2tools-${TLA2TOOLS.version}.jar`),
+  );
   const existing = await readIfPresent(path);
   if (existing !== undefined) {
     if (sha256(existing) !== TLA2TOOLS.sha256) {

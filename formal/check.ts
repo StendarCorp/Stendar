@@ -1,12 +1,12 @@
 #!/usr/bin/env node
 import { execFileSync, spawn } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { MODELS, touchedModels } from './drift.ts';
 import { javaEnvironment } from './environment.ts';
+import { scratchFolder } from './files.ts';
 import { readSetting } from './settings.ts';
 import { cachedJar } from './tools.ts';
 
@@ -86,7 +86,7 @@ export const runTlc = async (
   options: readonly string[],
   { sources, take = () => false }: { sources?: Sources; take?: (line: string) => boolean } = {},
 ): Promise<TlcRun> => {
-  const scratch = await mkdtemp(join(tmpdir(), 'stendar-tlc-run-'));
+  const scratch = await scratchFolder('stendar-tlc-run-');
   const model = join(scratch, 'model');
   const modules = join(scratch, 'modules');
   try {
@@ -121,6 +121,7 @@ const checkConfiguration = async (jar: string, name: string, metadir: string): P
 const completed = 'Model checking completed. No error has been found.';
 const summary =
   /^[\d,]+ states generated, (?<found>[\d,]+) distinct states found, (?<left>[\d,]+) states left on queue\.$/u;
+const positiveCount = /^[1-9](?:\d*|\d{0,2}(?:,\d{3})+)$/u;
 const searchedEveryState = (lines: readonly string[]): boolean => {
   const [last, ...others] = lines.flatMap((line, at) => {
     const { found, left } = summary.exec(line)?.groups ?? {};
@@ -130,7 +131,7 @@ const searchedEveryState = (lines: readonly string[]): boolean => {
     last !== undefined &&
     others.length === 0 &&
     last.at > lines.lastIndexOf(completed) &&
-    last.found !== '0' &&
+    positiveCount.test(last.found) &&
     last.left === '0'
   );
 };
@@ -190,7 +191,7 @@ const main = async (): Promise<void> => {
   if (unknown.length > 0) throw new Error(`unknown configuration: ${unknown.join(', ')}`);
   const selected = requested.length > 0 ? requested : available;
   const jar = await cachedJar();
-  const scratch = await mkdtemp(join(tmpdir(), 'stendar-tlc-'));
+  const scratch = await scratchFolder('stendar-tlc-');
   const failures: string[] = [];
   try {
     for (const name of selected) {

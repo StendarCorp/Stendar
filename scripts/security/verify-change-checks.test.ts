@@ -647,7 +647,7 @@ describe('change verification replays the cases of a touched model against its c
       `
         if (process.env.ONLY_FOR_THE_CALLER !== undefined) throw new Error('inherited');
         if (process.env.HTTPS_PROXY === undefined) throw new Error('no network');
-        process.stdout.write('/resolved/once.jar');
+        process.stdout.write(process.cwd() + '/once.jar');
       `,
     );
     repo.write(
@@ -679,7 +679,7 @@ describe('change verification replays the cases of a touched model against its c
           const { HTTPS_PROXY, ONLY_FOR_THE_CALLER, STENDAR_TLA2TOOLS_JAR: jar } = process.env;
           it('gets only what it needs', () => {
             expect(ONLY_FOR_THE_CALLER).toBeUndefined();
-            expect([undefined, '/resolved/once.jar']).toContain(jar);
+            expect([undefined, ${JSON.stringify(join(process.cwd(), 'once.jar'))}]).toContain(jar);
             expect(HTTPS_PROXY === undefined).toBe(jar === undefined);
           });
           it${modifier}('replays one', () => {});
@@ -800,6 +800,32 @@ describe('change verification replays the cases of a touched model against its c
     expect(replayed('lib/other.ts').evidence).toBe(null);
   });
 
+  it('runs the replay of code that main has renamed since the change was made', () => {
+    const repo = repository();
+    const rail = ['export const gauge = 1435;', 'export const sleepers = 1700;'].join('\n');
+    repo.write('lib/crossing.ts', `${rail}\n`);
+    repo.write('formal/models.json', registry);
+    const start = repo.commit();
+    repo.write('lib/crossing.ts', `${rail.replace('1700', '1800')}\n`);
+    const head = repo.commit();
+    repo.git('checkout', '-q', '--detach', start);
+    repo.git('mv', 'lib/crossing.ts', 'lib/rail.ts');
+    repo.write('formal/models.json', registry.replace('lib/crossing.ts', 'lib/rail.ts'));
+    const base = repo.commit();
+    repo.git('checkout', '-q', '--detach', head);
+    const replays = modelReplaysRunner();
+    const result = verifyChange({
+      ...repo,
+      base,
+      head,
+      modelReplaysRunner: replays,
+      authoredFilesRunner: authoredFilesRunner(passingScan),
+      runner: passingRunner(repo),
+    });
+    expect(result).toMatchObject({ status: 'passed' });
+    expect(replays.calls).toEqual(['lib/crossing.test.ts']);
+  });
+
   it('takes a replay from the script tests only when their report shows that all of it passed', () => {
     const reported =
       (...files: readonly (readonly [name: string, ...statuses: string[]])[]) =>
@@ -807,6 +833,7 @@ describe('change verification replays the cases of a touched model against its c
         const report = join(evidenceDirectory, 'script-tests.json');
         const testResults = files.map(([name, ...statuses]) => ({
           name: join(realpathSync(cwd), name),
+          status: 'passed',
           message: '',
           assertionResults: statuses.map((status, index) => ({
             fullName: `case ${index}`,

@@ -6,6 +6,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -80,9 +81,9 @@ async function crossing({
     ...files,
   };
   for (const [path, text] of Object.entries(initial)) write(path, text);
-  const generateWith = (env: NodeJS.ProcessEnv, ...args: string[]) =>
-    spawnSync(process.execPath, ['formal/conformance/generate.ts', ...args], {
-      cwd: dir,
+  const generateFrom = (cwd: string, env: NodeJS.ProcessEnv, ...args: string[]) =>
+    spawnSync(process.execPath, [join(dir, 'formal/conformance/generate.ts'), ...args], {
+      cwd,
       encoding: 'utf8',
       env: {
         ...isolatedChildEnvironment(),
@@ -91,11 +92,13 @@ async function crossing({
         ...env,
       },
     });
+  const generateWith = (env: NodeJS.ProcessEnv, ...args: string[]) =>
+    generateFrom(dir, env, ...args);
   const generate = (...args: string[]) => generateWith({}, ...args);
   const written = () => existsSync(join(dir, cases));
   const read = (path: string) => readFileSync(join(dir, path), 'utf8');
   const lines = () => read(cases).trimEnd().split('\n');
-  return { write, read, generate, generateWith, lines, written };
+  return { dir, write, read, generate, generateWith, generateFrom, lines, written };
 }
 
 const caseOf = (given: Readonly<Record<string, string>>, says: string) =>
@@ -323,13 +326,14 @@ Spec == Init /\\ [][Next]_vars
 `,
   };
 
-  it('are written with a formatter that gets no network settings, and pass their own check', async () => {
-    const { generate, generateWith, read } = await crossing({ files });
+  it('are written from any folder, with a formatter that gets the repository and no network settings, and pass their own check', async () => {
+    const { dir, generate, generateFrom, read } = await crossing({ files });
     const directory = mkdtempSync(join(tmpdir(), 'stendar-formatter-'));
     onTestFinished(() => rmSync(directory, { recursive: true, force: true }));
-    const formatter = `#!/bin/sh\nenv | cut -d= -f1 > ${directory}/names\necho "$@" > ${directory}/call\n`;
+    const formatter = `#!/bin/sh\nenv | cut -d= -f1 > ${directory}/names\npwd > ${directory}/folder\necho "$@" > ${directory}/call\n`;
     writeFileSync(join(directory, 'corepack'), formatter, { mode: 0o755 });
-    const { status, stderr } = generateWith(
+    const { status, stderr } = generateFrom(
+      directory,
       {
         PATH: `${directory}:${process.env.PATH}`,
         HTTPS_PROXY: 'http://caller:marker@proxy.invalid',
@@ -338,6 +342,7 @@ Spec == Init /\\ [][Next]_vars
       'Barrier.tla',
     );
     expect(status, stderr).toBe(0);
+    expect(readFileSync(join(directory, 'folder'), 'utf8')).toBe(`${realpathSync(dir)}\n`);
     expect(readFileSync(join(directory, 'call'), 'utf8')).toMatch(
       /^pnpm exec oxfmt .*barrier-walk/u,
     );

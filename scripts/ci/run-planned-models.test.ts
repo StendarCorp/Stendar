@@ -1,5 +1,6 @@
 import { execFile, execFileSync } from 'node:child_process';
 import {
+  copyFileSync,
   globSync,
   mkdirSync,
   mkdtempSync,
@@ -237,7 +238,7 @@ function fixture(files: Files) {
       );
     });
   };
-  return { commit, run, start: commit(undefined, files) };
+  return { dir, commit, run, start: commit(undefined, files) };
 }
 
 const linkSettings = 'SPECIFICATION Spec\n';
@@ -247,7 +248,7 @@ const added: Files = {
   [cfg('link-wide')]: 'SPECIFICATION Spec\n',
 };
 const withGate = (change: Partial<Registration>) => registered(link, { ...gate, ...change });
-const { commit, run, start } = fixture(approved);
+const { dir, commit, run, start } = fixture(approved);
 
 describe.concurrent('the protected model check', { timeout: 120_000 }, () => {
   it('runs every configuration and replay of the proposed change with the protected drivers', async () => {
@@ -328,6 +329,23 @@ describe.concurrent('the protected model check', { timeout: 120_000 }, () => {
       'https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar',
     ]);
     expect(readdirSync(join(cache, 'stendar'))).toEqual(['tla2tools-1.7.4.jar']);
+  });
+
+  it.each([
+    ['the tool', { STENDAR_TLA2TOOLS_JAR: 'held/stendar/tla2tools-1.7.4.jar' }],
+    ['the cache', { STENDAR_TLA2TOOLS_JAR: undefined, XDG_CACHE_HOME: 'held' }],
+    ['temporary files', { TMPDIR: 'held' }],
+  ])('reads and checks a changed model when %s has a relative path', async (_name, env) => {
+    mkdirSync(join(dir, 'held/stendar'), { recursive: true });
+    copyFileSync(jar, join(dir, 'held/stendar/tla2tools-1.7.4.jar'));
+    const { status, stdout, stderr } = await run({
+      base: start,
+      head: commit(start, { 'formal/Gate.tla': gateModel({ more: ['More == waiting'] }) }),
+      env,
+    });
+    expect(status, stdout + stderr).toBe(0);
+    expect(stdout).toMatch(/^ok +gate /mu);
+    expect(stdout).toContain(currentGate);
   });
 
   it('runs a model that the change registers for the first time, with its replay', async () => {

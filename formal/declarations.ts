@@ -1,8 +1,8 @@
 import { execFile } from 'node:child_process';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { javaEnvironment } from './environment.ts';
+import { scratchFolder } from './files.ts';
 
 interface Element {
   readonly name: string;
@@ -138,7 +138,7 @@ export async function declarationsOf(
   module: string,
   sources: Readonly<Record<string, string>>,
 ): Promise<Declarations> {
-  const scratch = await mkdtemp(join(tmpdir(), 'stendar-declarations-'));
+  const scratch = await scratchFolder('stendar-declarations-');
   const directory = join(scratch, 'model');
   const modules = join(scratch, 'modules');
   try {

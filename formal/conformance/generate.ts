@@ -1,7 +1,6 @@
 #!/usr/bin/env node
 import { spawnSync } from 'node:child_process';
-import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { changedBetween, problemWith, relevantSpecifications, runTlc, sourceOf } from '../check.ts';
@@ -14,7 +13,7 @@ import {
   type WalkKeep,
 } from '../drift.ts';
 import { pnpmEnvironment } from '../environment.ts';
-import { readIfPresent } from '../files.ts';
+import { readIfPresent, scratchFolder } from '../files.ts';
 import { readSetting } from '../settings.ts';
 import { cachedJar } from '../tools.ts';
 
@@ -324,7 +323,7 @@ const eachSimulatedTrace = async (
   walks: string,
   visit: (states: TraceState[]) => void,
 ): Promise<void> => {
-  const scratch = await mkdtemp(join(tmpdir(), 'stendar-traces-'));
+  const scratch = await scratchFolder('stendar-traces-');
   try {
     await simulate(jar, specification, join(scratch, 'meta'), join(scratch, 'tr'), config, walks);
     const files = (await readdir(scratch)).filter((name) => name.startsWith('tr_')).sort();
@@ -437,7 +436,7 @@ const tableCases = async (
   specification: string,
   configuration: string,
 ): Promise<readonly Case[]> => {
-  const scratch = await mkdtemp(join(tmpdir(), 'stendar-cases-'));
+  const scratch = await scratchFolder('stendar-cases-');
   try {
     const setting = await readFile(configPath(configuration), 'utf8');
     const { named } = readSetting(`formal/configs/${configuration}.cfg`, setting);
@@ -479,7 +478,7 @@ const counterexampleCase = async (
   name: string,
   violated: string,
 ): Promise<Case> => {
-  const scratch = await mkdtemp(join(tmpdir(), 'stendar-cases-'));
+  const scratch = await scratchFolder('stendar-cases-');
   try {
     const printing = [
       '---- MODULE CounterexampleEnd ----',
@@ -653,6 +652,7 @@ const committedWalks = async (
   }
   await writeFile(path, `${JSON.stringify(value, null, 2)}\n`);
   const formatted = spawnSync('corepack', ['pnpm', 'exec', 'oxfmt', path], {
+    cwd: repository,
     env: pnpmEnvironment(),
     stdio: 'inherit',
   });

@@ -1,21 +1,24 @@
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { describe, expect, it, onTestFinished } from 'vitest';
 import { declarationsIn, declarationsOf } from '../../formal/declarations.ts';
 import { parseSetting } from '../../formal/settings.ts';
 import { cachedJar } from '../../formal/tools.ts';
 import { isolatedChildEnvironment } from '../isolated-home.ts';
 
-describe('the tool that reads and checks the models', () => {
-  const root = resolve(import.meta.dirname, '..', '..');
-  const locate = (jar: string) =>
-    spawnSync(process.execPath, [join(root, 'formal/tools.ts')], {
-      encoding: 'utf8',
-      env: { ...isolatedChildEnvironment(), PATH: process.env.PATH, STENDAR_TLA2TOOLS_JAR: jar },
-    });
+const root = resolve(import.meta.dirname, '..', '..');
+const locateWith = (env: NodeJS.ProcessEnv, cwd?: string) =>
+  spawnSync(process.execPath, [join(root, 'formal/tools.ts')], {
+    cwd,
+    encoding: 'utf8',
+    env: { ...isolatedChildEnvironment(), PATH: process.env.PATH, ...env },
+  });
+const locate = (jar: string) => locateWith({ STENDAR_TLA2TOOLS_JAR: jar });
+const cached = 'stendar/tla2tools-1.7.4.jar';
 
+describe('the tool that reads and checks the models', () => {
   it('is the local copy a caller names, and says whether that copy is missing or unreadable', async () => {
     const directory = mkdtempSync(join(tmpdir(), 'stendar-tool-'));
     onTestFinished(() => rmSync(directory, { recursive: true, force: true }));
@@ -27,6 +30,22 @@ describe('the tool that reads and checks the models', () => {
     const unreadable = locate(directory);
     expect(unreadable.stderr).toContain('EISDIR');
     expect(unreadable.status).not.toBe(0);
+  });
+});
+
+describe('the folder that a caller names for the tool', () => {
+  it.each([
+    ['a relative copy', { STENDAR_TLA2TOOLS_JAR: `held/${cached}` }, 'held'],
+    ['a relative cache', { XDG_CACHE_HOME: 'held' }, 'held'],
+    ['an empty cache setting', { XDG_CACHE_HOME: '' }, '.cache'],
+  ])('is the one it means there, for %s', async (_name, env, folder) => {
+    const directory = realpathSync(mkdtempSync(join(tmpdir(), 'stendar-tool-')));
+    onTestFinished(() => rmSync(directory, { recursive: true, force: true }));
+    const copy = join(directory, folder, cached);
+    mkdirSync(dirname(copy), { recursive: true });
+    copyFileSync(await cachedJar(), copy);
+    const { stdout, stderr } = locateWith({ HOME: directory, ...env }, directory);
+    expect(stdout, stderr).toBe(copy);
   });
 });
 

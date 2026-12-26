@@ -20,6 +20,7 @@ const reportSchema = Schema.Struct({
   testResults: Schema.Array(
     Schema.Struct({
       name: Schema.String,
+      status: Schema.Literals(['passed', 'failed']),
       message: Schema.String,
       assertionResults: Schema.Array(
         Schema.Struct({
@@ -53,19 +54,24 @@ export interface ReportInput {
 
 type FileResult = (typeof reportSchema.Type)['testResults'][number];
 
+const failureText = ([failure]: readonly (string | null)[]): string => {
+  if (failure === undefined) return 'the test failed, but Vitest recorded no error';
+  if (failure === null) return 'the test threw a value that is not an Error';
+  return firstLine(failure) || 'the test failed with an error that says nothing';
+};
+
 function entryOf(file: string, assertion: FileResult['assertionResults'][number]): TestEntry {
   const { fullName, status, failureMessages } = assertion;
   if (status === 'passed') return { file, test: fullName, outcome: 'passed', message: null };
   if (status !== 'failed') return { file, test: fullName, outcome: 'skipped', message: null };
-  const [failure] = failureMessages;
+  const asserted =
+    failureMessages.length > 0 &&
+    failureMessages.every((text) => text !== null && assertionFailure.test(text));
   return {
     file,
     test: fullName,
-    outcome: failureMessages.every((text) => text !== null && assertionFailure.test(text))
-      ? 'assertion-failed'
-      : 'error',
-    message:
-      failure === null ? 'the test threw a value that is not an Error' : firstLine(failure ?? ''),
+    outcome: asserted ? 'assertion-failed' : 'error',
+    message: failureText(failureMessages),
   };
 }
 
@@ -78,9 +84,13 @@ function entriesOf(file: string, results: readonly FileResult[]): readonly TestE
       { file, test: null, outcome: 'error', message: `Vitest reported it ${results.length} times` },
     ];
   const tests = result.assertionResults.map((assertion) => entryOf(file, assertion));
-  return result.message
-    ? [{ file, test: null, outcome: 'error', message: firstLine(result.message) }, ...tests]
-    : tests;
+  const unexplained =
+    result.status === 'failed' &&
+    !result.assertionResults.some((assertion) => assertion.status === 'failed');
+  const message =
+    firstLine(result.message) ||
+    (unexplained ? 'Vitest counts the file as failed, but no test in it' : '');
+  return message ? [{ file, test: null, outcome: 'error', message }, ...tests] : tests;
 }
 
 export function readTestRun({ tree, files, report, status }: ReportInput): TestRun {
@@ -108,10 +118,7 @@ export function readTestRun({ tree, files, report, status }: ReportInput): TestR
     files,
     status,
     reported: true,
-    anyFailed: testResults.some(
-      ({ message, assertionResults }) =>
-        message !== '' || assertionResults.some((assertion) => assertion.status === 'failed'),
-    ),
+    anyFailed: testResults.some((result) => result.status === 'failed'),
     entries: files.flatMap((file) => entriesOf(file, byFile.get(file) ?? [])),
   };
 }
