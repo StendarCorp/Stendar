@@ -3,14 +3,18 @@ declare module 'istanbul-lib-coverage' {
     toJSON(): unknown;
   }
 
-  export interface FileCoverageData {
-    path: string;
+  export interface CoveredCopy {
     statementMap: Record<string, unknown>;
     s: Record<string, number>;
     fnMap: Record<string, unknown>;
     f: Record<string, number>;
     branchMap: Record<string, unknown>;
     b: Record<string, readonly number[]>;
+  }
+
+  export interface FileCoverageData extends CoveredCopy {
+    path: string;
+    otherCopies?: readonly CoveredCopy[];
   }
 
   export interface FileCoverage {

@@ -85,10 +85,25 @@ const packages = [
   { name: 'local-runtime', path: 'internal/apps/local-runtime' },
 ];
 
-const linesMatching = (path: string, pattern: RegExp): readonly number[] =>
-  readFileSync(path, 'utf8')
-    .split('\n')
-    .flatMap((text, index) => (pattern.test(text) ? [index + 1] : []));
+type Entry = ReturnType<typeof mapEntry>;
+
+const savedSource = 'harness/paired-phone-protocol/src/base64url.ts';
+
+function savedBranches(workspace: string, hits: readonly (readonly [number, number])[]) {
+  const lines = readFileSync(join(workspace, savedSource), 'utf8').split('\n');
+  const from = (snippet: string): Range => {
+    const index = lines.findIndex((text) => text.includes(snippet));
+    return range(index + 1, lines[index]?.indexOf(snippet) ?? 0);
+  };
+  const places = [
+    ['if', from('if (!')],
+    ['binary-expr', from('!/^')],
+    ['cond-expr', from('toBase64url(bytes) ===')],
+  ] as const;
+  return mapEntry({
+    branches: places.map(([type, where], index) => [type, where, hits[index] ?? [0, 0]]),
+  });
+}
 
 describe('coverage baseline', () => {
   afterEach(() => {
@@ -238,9 +253,10 @@ describe('coverage baseline', () => {
 
   describe('rests every column on the source file', () => {
     const file = 'control/src/books/ledger.ts';
+    const path = `${repoRoot}/${file}`;
     const summarize = (
       source: readonly string[],
-      ...runs: readonly [string, ReturnType<typeof mapEntry>][]
+      ...runs: readonly [string, Entry & { readonly otherCopies?: readonly Entry[] }][]
     ) => {
       const summary = summarizeCoverage({
         repoRoot,
@@ -248,42 +264,49 @@ describe('coverage baseline', () => {
         sourceFiles: [file],
         readSource: () => source.join('\n'),
         moneyPathRoots: ['control/src/books'],
-        coverageMaps: runs.map(([path, entry]) => ({
-          path,
-          coverage: { [`${repoRoot}/${file}`]: entry },
-        })),
+        coverageMaps: runs.map(([run, entry]) => ({ path: run, coverage: { [path]: entry } })),
       });
       const [row] = summary.packages;
-      return { row, summary, markdown: renderMarkdown(summary) };
+      const leftOutOf = (column: 'lines' | 'functions' | 'branches') =>
+        summary.leftOut.filter((copy) => copy.column === column);
+      return { row, summary, leftOutOf, markdown: renderMarkdown(summary) };
     };
 
-    it('counts each line, branch and function once when one map lists the file twice, as a bundle beside the source does', () => {
+    it('counts each line, branch and function once when one map holds two copies of the file, as a bundle beside the source does', () => {
       const { row, summary } = summarize(
         ['const pick = (a, b) => {', '  if (a) go(b);', '  return a ?? b;', '};'],
         [
           'control',
-          mapEntry({
-            statements: [
-              [range(1, 13, 4, 1), 1],
-              [range(2, 2, 2, 15), 2],
-              [range(2, 9, 2, 15), 0],
-              [range(3, 2, 3, 16), 2],
-              [range(1, 13, 1), 1],
-              [range(2, 2), 3],
-              [range(2, 8), 0],
-              [range(3, 2), 3],
+          {
+            ...mapEntry({
+              statements: [
+                [range(1, 13, 4, 1), 1],
+                [range(2, 2, 2, 15), 2],
+                [range(2, 9, 2, 15), 0],
+                [range(3, 2, 3, 16), 2],
+              ],
+              functions: [[range(1, 23, 4, 1), 0]],
+              branches: [
+                ['if', range(2, 2, 2, 15), [0, 2]],
+                ['binary-expr', range(3, 9, 3, 15), [2, 0]],
+              ],
+            }),
+            otherCopies: [
+              mapEntry({
+                statements: [
+                  [range(1, 13, 1), 1],
+                  [range(2, 2), 3],
+                  [range(2, 8), 0],
+                  [range(3, 2), 3],
+                ],
+                functions: [[range(1, 22, 3), 3]],
+                branches: [
+                  ['if', range(2, 1), [0, 3]],
+                  ['binary-expr', range(3, 8), [3, 0]],
+                ],
+              }),
             ],
-            functions: [
-              [range(1, 23, 4, 1), 0],
-              [range(1, 22, 3), 3],
-            ],
-            branches: [
-              ['if', range(2, 2, 2, 15), [0, 2]],
-              ['binary-expr', range(3, 9, 3, 15), [2, 0]],
-              ['if', range(2, 1), [0, 3]],
-              ['binary-expr', range(3, 8), [3, 0]],
-            ],
-          }),
+          },
         ],
       );
 
@@ -292,9 +315,105 @@ describe('coverage baseline', () => {
         branches: { total: 4, covered: 2 },
         functions: { total: 1, covered: 1 },
       });
-      expect(summary.unplaced).toEqual([]);
-      expect(summary.unreported).toEqual([]);
+      expect(summary.leftOut).toEqual([]);
+      expect(summary.unmeasured).toEqual([]);
     });
+
+    it.each([
+      {
+        holds: 'nested functions and two on one line',
+        source: ['const outer = () => { return () => { go(); }; };', 'pair(() => 1, () => 2);'],
+        column: 'functions',
+        places: [range(1, 20), range(1, 35), range(2, 11, 2, 12), range(2, 20, 2, 21)],
+      },
+      {
+        holds: 'a function whose parameter holds one, with its start moved back past it',
+        source: ['const wait = (drop = () => 1) =>', '  (done) => {', '    drop(done);', '  };'],
+        column: 'functions',
+        places: [range(1, 27, 4), range(1, 27, 1), range(2, 12, 4)],
+      },
+      {
+        holds: 'nested branches, also in a destructuring default',
+        source: [
+          'const id = text((read(o) ?? {}).id) ?? "";',
+          'if (a) if (b) go();',
+          '({ c = d ?? (([e = 1]) => e) } = f);',
+        ],
+        column: 'branches',
+        places: [
+          ['binary-expr', range(1, 11), 2],
+          ['binary-expr', range(1, 17, 1, 30), 2],
+          ['if', range(2, 0), 2],
+          ['if', range(2, 7), 2],
+          ['default-arg', range(3, 3), 1],
+          ['binary-expr', range(3, 7), 2],
+          ['default-arg', range(3, 15), 1],
+        ],
+      },
+      {
+        holds: 'a statement that a map starts at the body of its parenthesised function',
+        source: ['(() => {', '  go();', '  if (a)', '    go();', '})();'],
+        column: 'lines',
+        places: [range(1, 7, 5), range(2, 2), range(3, 2, 4), range(4, 4)],
+      },
+    ] as const)(
+      'never counts what no test calls and names every incomplete copy, whichever entries it lacks and whichever copy comes first: $holds',
+      async ({ source, column, places }) => {
+        const { default: coverageProvider } = await import('../ci/coverage-provider.ts');
+        const copyOf = (kept: (index: number) => boolean, uncalled: number): Entry => {
+          const hits = (index: number) => (index === uncalled ? 0 : 1);
+          const keep = places
+            .map((place, index) => ({ place, index }))
+            .filter(({ index }) => kept(index));
+          const ranges = keep.flatMap(({ place, index }): Hits<number>[] =>
+            'start' in place ? [[place, hits(index)]] : [],
+          );
+          return mapEntry({
+            statements: column === 'lines' ? ranges : [],
+            functions: column === 'functions' ? ranges : [],
+            branches: keep.flatMap(({ place, index }): [string, Range, number[]][] =>
+              'start' in place
+                ? []
+                : [[place[0], place[1], Array.from({ length: place[2] }, () => hits(index))]],
+            ),
+          });
+        };
+        const inOneMap = (first: Entry, second: Entry) => {
+          const map = coverageProvider.getProvider().createCoverageMap();
+          for (const copy of [first, second]) map.addFileCoverage({ ...copy, path });
+          return JSON.parse(JSON.stringify(map.fileCoverageFor(path).data)) as Entry;
+        };
+        const ways = (index: number): number => {
+          const place = places[index];
+          return place === undefined ? 0 : 'start' in place ? 1 : place[2];
+        };
+        const total = places.reduce((sum, _, index) => sum + ways(index), 0);
+
+        for (const uncalled of places.keys()) {
+          const whole = copyOf(() => true, uncalled);
+          for (let subset = 0; subset < 2 ** places.length; subset += 1) {
+            const partial = copyOf((index) => (subset & (1 << index)) !== 0, uncalled);
+            const called = { total, covered: total - ways(uncalled) };
+            const named = subset === 2 ** places.length - 1 ? [] : ['sdk/core'];
+            for (const [first, second] of [
+              [partial, whole],
+              [whole, partial],
+            ] as const) {
+              const separate = summarize(
+                source,
+                [first === partial ? 'sdk/core' : 'control', first],
+                [second === partial ? 'sdk/core' : 'control', second],
+              );
+              const together = summarize(source, ['sdk/core', inOneMap(first, second)]);
+              for (const { row, leftOutOf } of [separate, together]) {
+                expect(row?.[column]).toMatchObject(called);
+                expect(leftOutOf(column).map(({ run: tests }) => tests)).toEqual(named);
+              }
+            }
+          }
+        }
+      },
+    );
 
     it.each([
       {
@@ -310,14 +429,14 @@ describe('coverage baseline', () => {
         shifted: range(1, 18, 2),
       },
     ])('matches a function whose start a map moved $moved', ({ source, exact, shifted }) => {
-      const { row, summary } = summarize(
+      const { row, leftOutOf } = summarize(
         source,
         ['control', mapEntry({ functions: [[exact, 0]] })],
         ['internal/apps/local-runtime', mapEntry({ functions: [[shifted, 4]] })],
       );
 
       expect(row).toMatchObject({ functions: { total: 1, covered: 1 } });
-      expect(summary.unplaced).toEqual([]);
+      expect(leftOutOf('functions')).toEqual([]);
     });
 
     it.each([
@@ -354,105 +473,171 @@ describe('coverage baseline', () => {
     ] as const)(
       'gives a function its own hits when a map moved its start back past a sibling, with $between between them',
       ({ source, moved, exact, covered }) => {
-        const { row, summary } = summarize(
+        const { row, leftOutOf } = summarize(
           source,
           ['control', mapEntry({ functions: exact })],
           ['internal/apps/local-runtime', mapEntry({ functions: moved })],
         );
 
         expect(row).toMatchObject({ functions: { total: 3, covered } });
-        expect(summary.unplaced).toEqual([]);
+        expect(leftOutOf('functions')).toEqual([]);
       },
     );
 
-    it('gives a nested branch its own hits when a map moved its start back to the branch around it', () => {
-      const { row, summary } = summarize(
-        ['const id = text((read(o) ?? {}).id) ?? "";'],
+    it('names a copy whose list is out of order and leaves its hits out, also when every entry still fits a place', () => {
+      const [first, second, third] = [range(1, 11, 1, 12), range(1, 20, 1, 21), range(2, 9)];
+      const { row, leftOutOf, markdown } = summarize(
+        ['pair(() => 1, () => 2);', 'go(() => 3);'],
         [
           'control',
           mapEntry({
-            branches: [
-              ['binary-expr', range(1, 6), [3, 0]],
-              ['binary-expr', range(1, 11, 1, 30), [3, 2]],
+            functions: [
+              [third, 0],
+              [first, 4],
+              [second, 4],
             ],
           }),
         ],
         [
           'internal/apps/local-runtime',
           mapEntry({
-            branches: [
-              ['binary-expr', range(1, 11), [3, 1]],
-              ['binary-expr', range(1, 17, 1, 30), [3, 0]],
+            functions: [
+              [first, 0],
+              [second, 0],
+              [third, 1],
             ],
           }),
         ],
-      );
-
-      expect(row).toMatchObject({ branches: { total: 4, covered: 4 } });
-      expect(summary.unplaced).toEqual([]);
-    });
-
-    it('names a branch that only a compiled map has and leaves it out of the count', () => {
-      const { row, summary, markdown } = summarize(
-        ['go();', 'if (go);'],
         [
-          'internal/apps/local-runtime',
+          'sdk/core',
           mapEntry({
-            branches: [
-              ['if', range(1, 0), [0, 3]],
-              ['cond-expr', range(1, 0, 2, 8), [4, 0]],
-              ['if', range(2, 0), [1, 0]],
+            functions: [
+              [range(1, 11), 4],
+              [range(1, 5), 0],
+              [third, 0],
             ],
           }),
         ],
       );
 
-      expect(row).toMatchObject({ branches: { total: 2, covered: 1 } });
-      expect(summary.unplaced).toEqual([
+      expect(row).toMatchObject({ functions: { total: 3, covered: 1 } });
+      expect(leftOutOf('functions')).toEqual([
         {
           file,
-          line: 1,
-          kind: 'if branch with 2 ways',
-          run: 'internal/apps/local-runtime',
-          cause: 'the source has none that starts between line 1 column 0 and the end of line 1',
+          column: 'functions',
+          run: 'control',
+          cause: 'number 1 of its list is not the function on line 1',
         },
         {
           file,
-          line: 1,
-          kind: 'cond-expr branch with 2 ways',
-          run: 'internal/apps/local-runtime',
-          cause: 'the source has none that starts between line 1 column 0 and line 2 column 8',
+          column: 'functions',
+          run: 'sdk/core',
+          cause:
+            'its entries for the function on line 1 and the function on line 1 could be swapped',
         },
       ]);
       expect(markdown).toContain(
-        `- \`${file}:1\`: if branch with 2 ways from the tests of \`internal/apps/local-runtime\`, because the source has none that starts between line 1 column 0 and the end of line 1`,
+        `- \`${file}\`: functions from the tests of \`control\`, because number 1 of its list is not the function on line 1`,
       );
     });
 
-    it('names an entry that lands on a construct another entry of the same map took, and leaves its hits out', () => {
+    it('names a copy that lists something the source does not hold around a line, a branch and a function, and leaves its hits out', () => {
       const { row, summary } = summarize(
-        ['go();', 'if (go);', 'go(', ');'],
+        ['go(a ? 1 : () => 2);'],
         [
-          'control',
+          'internal/apps/local-runtime',
           mapEntry({
+            statements: [
+              [range(1, 0), 4],
+              [range(1, 0), 4],
+              [range(1, 17, 1, 18), 0],
+            ],
+            functions: [
+              [range(1, 0), 4],
+              [range(1, 17, 1, 18), 0],
+            ],
             branches: [
-              ['if', range(2, 0), [1, 0]],
-              ['if', range(1, 0, 4), [0, 4]],
+              ['cond-expr', range(1, 0), [4, 4]],
+              ['cond-expr', range(1, 3, 1, 18), [4, 0]],
             ],
           }),
         ],
       );
 
-      expect(row).toMatchObject({ branches: { total: 2, covered: 1 } });
-      expect(summary.unplaced).toEqual([
-        {
-          file,
-          line: 1,
-          kind: 'if branch with 2 ways',
-          run: 'control',
-          cause: 'another entry of the same map took the one on line 2',
-        },
+      expect(row).toMatchObject({
+        lines: { total: 1, covered: 0 },
+        branches: { total: 2, covered: 0 },
+        functions: { total: 1, covered: 0 },
+      });
+      expect(summary.leftOut.map(({ column, cause }) => [column, cause])).toEqual([
+        ['lines', 'it lists 3 and the source has 2'],
+        ['functions', 'it lists 2 and the source has 1'],
+        ['branches', 'it lists 2 and the source has 1'],
       ]);
+    });
+
+    it.each([
+      {
+        holds: 'a namespace',
+        source: ['namespace Books {', '  function uncalled(): void {}', '}'],
+        generated: range(1, 0, 3, 1),
+      },
+      {
+        holds: 'an enum',
+        source: ['enum Side {', '  Buy = read(() => 1),', '}'],
+        generated: range(1, 0, 3, 1),
+      },
+      {
+        holds: 'a parameter property',
+        source: ['class Order {', '  constructor(readonly read = () => 1) {}', '}'],
+        generated: range(1, 0, 3, 1),
+      },
+    ])(
+      'leaves out the copies of a source with $holds, because its map can list the code that becomes in place of a function that no test calls',
+      ({ holds, source, generated }) => {
+        const { row, leftOutOf } = summarize(source, [
+          'control',
+          mapEntry({ functions: [[generated, 1]] }),
+        ]);
+
+        expect(row).toMatchObject({ functions: { covered: 0 } });
+        expect(leftOutOf('functions')).toEqual([
+          {
+            file,
+            column: 'functions',
+            run: 'control',
+            cause: `the source has ${holds}, which compiles to code that only the map lists`,
+          },
+        ]);
+      },
+    );
+
+    it('names a copy that lists no line, no function and no branch of a source that has them', () => {
+      const whole = mapEntry({
+        statements: [
+          [range(1, 13), 1],
+          [range(1, 20), 2],
+        ],
+        functions: [[range(1, 20), 2]],
+        branches: [['cond-expr', range(1, 20), [2, 0]]],
+      });
+      const { row, summary } = summarize(
+        ['const pick = (a) => a ? 1 : 2;'],
+        ['control', whole],
+        ['sdk/core', mapEntry({})],
+      );
+
+      expect(row).toMatchObject({
+        lines: { total: 1, covered: 1 },
+        branches: { total: 2, covered: 1 },
+        functions: { total: 1, covered: 1 },
+      });
+      expect(summary.leftOut).toEqual([
+        { file, column: 'lines', run: 'sdk/core', cause: 'it lists 0 and the source has 2' },
+        { file, column: 'functions', run: 'sdk/core', cause: 'it lists 0 and the source has 1' },
+        { file, column: 'branches', run: 'sdk/core', cause: 'it lists 0 and the source has 1' },
+      ]);
+      expect(summary.unmeasured).toEqual([]);
     });
 
     it('counts what runs in a class heritage clause, and nothing that only declares a type', () => {
@@ -470,10 +655,11 @@ describe('coverage baseline', () => {
         branches: { total: 0 },
         functions: { total: 1, covered: 1 },
       });
-      expect(summary.unplaced).toEqual([]);
+      expect(summary.leftOut).toEqual([]);
+      expect(summary.unmeasured).toEqual([]);
     });
 
-    it('counts a line, branch or function that no map reports as not covered and names it', () => {
+    it('counts lines, branches and functions that no copy lists in full as not covered and names them', () => {
       const { row, summary, markdown } = summarize(
         ['go();', 'const pick = (a) => {', '  return a ? 1 : 2;', '};'],
         [
@@ -482,22 +668,26 @@ describe('coverage baseline', () => {
             statements: [
               [range(1, 0), 1],
               [range(2, 13, 4), 1],
+              [range(3, 2), 1],
             ],
           }),
         ],
       );
 
       expect(row).toMatchObject({
-        lines: { total: 3, covered: 2 },
+        lines: { total: 3, covered: 3 },
         branches: { total: 2, covered: 0 },
         functions: { total: 1, covered: 0 },
       });
-      expect(summary.unreported).toEqual([
-        { file, line: 3, kind: 'line' },
-        { file, line: 2, kind: 'function' },
-        { file, line: 3, kind: 'cond-expr branch with 2 ways' },
+      expect(summary.leftOut).toEqual([
+        { file, column: 'functions', run: 'control', cause: 'it lists 0 and the source has 1' },
+        { file, column: 'branches', run: 'control', cause: 'it lists 0 and the source has 1' },
       ]);
-      expect(markdown).toContain(`- \`${file}:2\`: function`);
+      expect(summary.unmeasured).toEqual([
+        { file, column: 'functions' },
+        { file, column: 'branches' },
+      ]);
+      expect(markdown).toContain(`- \`${file}\`: functions`);
     });
   });
 
@@ -570,6 +760,37 @@ describe('coverage baseline', () => {
       "    (await Promise.resolve(text)) || 'none';",
       '  return found;',
       '};',
+      'let seen = 0;',
+      '(() => {',
+      '  seen += 1;',
+      '})();',
+      'const made = (() => {',
+      '  return seen;',
+      '})();',
+      'export const swap = (pair: { left?: number }, list: number[]): number => {',
+      '  let left: number;',
+      '  let first: number;',
+      '  let second: number;',
+      '  ({ left = made } = pair);',
+      '  [first = 1, second = 2] = list;',
+      '  return left + first + second;',
+      '};',
+      'export class Holder {',
+      '  make = () => 1;',
+      '  size = 2;',
+      '  read(): number {',
+      '    return this.size;',
+      '  }',
+      '  last = 3;',
+      '}',
+      'export const empty = (kind: number): void => {',
+      "  'use strict';",
+      '  switch (kind) {',
+      '  }',
+      '};',
+      '(() => 1)();',
+      '((seen as number) || 2).toFixed();',
+      '(<number>seen).toFixed();',
     ].join('\n');
     try {
       for (const directory of ['src', 'dist', 'tests'])
@@ -594,9 +815,12 @@ describe('coverage baseline', () => {
         [
           "import { expect, it } from 'vitest';",
           "import { Counter, later } from '../dist/shapes.js';",
-          "import { drain, first, flag, label, pick, settled } from '../src/shapes.ts';",
+          "import { Holder, drain, empty, first, flag, label, pick, settled, swap } from '../src/shapes.ts';",
           "it('runs some of it', async () => {",
           "  expect(process.env).not.toHaveProperty('UNRELATED_TO_COVERAGE');",
+          '  expect(swap({}, [])).toBe(4);',
+          '  expect(new Holder().read()).toBe(2);',
+          '  expect(empty(1)).toBe(undefined);',
           '  expect(new Counter().double).toBe(6);',
           '  expect(first([5])).toBe(5);',
           "  expect(label('a')).toBe('first');",
@@ -647,12 +871,12 @@ describe('coverage baseline', () => {
         ],
       });
 
-      expect(summary.unplaced).toEqual([]);
-      expect(summary.unreported).toEqual([]);
+      expect(summary.leftOut).toEqual([]);
+      expect(summary.unmeasured).toEqual([]);
       expect(summary.packages[0]).toMatchObject({
-        lines: { total: 39, covered: 35 },
-        branches: { total: 28, covered: 20 },
-        functions: { total: 10, covered: 8 },
+        lines: { total: 57, covered: 52 },
+        branches: { total: 33, covered: 24 },
+        functions: { total: 17, covered: 14 },
       });
     } finally {
       rmSync(scratch, { recursive: true, force: true });
@@ -697,20 +921,12 @@ describe('coverage baseline', () => {
   it('reports one baseline from maps that separate runs saved by repository path, as if one run had collected them all', () => {
     const scratch = mkdtempSync(join(tmpdir(), 'stendar-coverage-maps-'));
     const workspace = resolve(import.meta.dirname, '../..');
-    const sourceFile = 'control/src/actions/assembly.ts';
-    const [first = 0, second = 0] = linesMatching(join(workspace, sourceFile), /^ {2,}return /);
-    const mapWithHits = ([one, two]: readonly [number, number]) => ({
-      [join(workspace, sourceFile)]: mapEntry({
-        statements: [
-          [range(first, 0), one],
-          [range(second, 0), two],
-        ],
-      }),
-    });
+    const absolute = join(workspace, savedSource);
+    const none = [0, 0] as const;
     const writeMap = (
       root: string,
       packagePath: string,
-      map: ReturnType<typeof mapWithHits>,
+      map: Readonly<Record<string, Entry & { readonly otherCopies?: readonly Entry[] }>>,
     ): void => {
       mkdirSync(join(root, packagePath, 'coverage'), { recursive: true });
       writeFileSync(
@@ -722,8 +938,15 @@ describe('coverage baseline', () => {
       const firstLeg = join(scratch, 'first-leg');
       const secondLeg = join(scratch, 'second-leg');
       const merged = join(scratch, 'merged');
-      writeMap(firstLeg, 'control', mapWithHits([1, 0]));
-      writeMap(secondLeg, 'interfaces/cli', mapWithHits([0, 1]));
+      writeMap(firstLeg, 'control', {
+        [absolute]: {
+          ...savedBranches(workspace, [[1, 0], none, none]),
+          otherCopies: [savedBranches(workspace, [none, [0, 1], none])],
+        },
+      });
+      writeMap(secondLeg, 'interfaces/cli', {
+        [absolute]: savedBranches(workspace, [none, none, [0, 1]]),
+      });
       for (const leg of [firstLeg, secondLeg]) {
         const saved = run({
           argv: ['--maps', leg, '--save-maps', merged],
@@ -743,15 +966,15 @@ describe('coverage baseline', () => {
       const savedControlMap: unknown = JSON.parse(
         readFileSync(join(merged, 'control', 'coverage', 'coverage-final.json'), 'utf8'),
       );
-      expect(savedControlMap).toEqual({ [sourceFile]: matching.anything() });
+      expect(savedControlMap).toEqual({ [savedSource]: matching.anything() });
       const baseline: unknown = JSON.parse(
         readFileSync(join(out, 'coverage-baseline.json'), 'utf8'),
       );
       expect(baseline).toMatchObject({
         packages: matching.arrayContaining([
           matching.objectContaining({
-            path: 'control',
-            lines: matching.objectContaining({ covered: 2 }),
+            path: 'harness/paired-phone-protocol',
+            branches: matching.objectContaining({ total: 6, covered: 3 }),
           }),
         ]),
       });
@@ -763,30 +986,28 @@ describe('coverage baseline', () => {
   it('counts a branch whose implicit else Vitest v8 maps with an empty location, so the map still decodes and the report counts both paths', () => {
     const scratch = mkdtempSync(join(tmpdir(), 'stendar-coverage-maps-'));
     const workspace = resolve(import.meta.dirname, '../..');
-    const sourceFile = 'apps/local-runtime/src/adapters/client-protocol-listener.ts';
-    const [line = 0] = linesMatching(join(workspace, sourceFile), /^ {2}if \(/);
-    const v8Entry = {
-      path: sourceFile,
-      statementMap: { 3: range(line, 2) },
-      s: { 3: 635 },
-      fnMap: {},
-      f: {},
-      branchMap: {
-        0: {
-          loc: range(line, 2),
-          type: 'if',
-          locations: [range(line, 2), { start: {}, end: {} }],
-          line,
-        },
-      },
-      b: { 0: [8, 627] },
+    const saved = savedBranches(workspace, [
+      [8, 627],
+      [0, 0],
+      [0, 0],
+    ]);
+    const withEmptyElse = {
+      ...saved,
+      branchMap: Object.fromEntries(
+        Object.entries(saved.branchMap).map(([id, branch]) => [
+          id,
+          branch.type === 'if'
+            ? { ...branch, locations: [branch.loc, { start: {}, end: {} }] }
+            : branch,
+        ]),
+      ),
     };
     try {
       const maps = join(scratch, 'maps');
       mkdirSync(join(maps, 'apps/local-runtime', 'coverage'), { recursive: true });
       writeFileSync(
         join(maps, 'apps/local-runtime', 'coverage', 'coverage-final.json'),
-        JSON.stringify({ [sourceFile]: v8Entry }),
+        JSON.stringify({ [savedSource]: withEmptyElse }),
       );
       const out = join(scratch, 'report');
 
@@ -799,8 +1020,8 @@ describe('coverage baseline', () => {
       expect(baseline).toMatchObject({
         packages: matching.arrayContaining([
           matching.objectContaining({
-            path: 'apps/local-runtime',
-            branches: matching.objectContaining({ covered: 2 }),
+            path: 'harness/paired-phone-protocol',
+            branches: matching.objectContaining({ total: 6, covered: 2 }),
           }),
         ]),
       });

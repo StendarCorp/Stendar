@@ -19,9 +19,10 @@ export interface SourceConstruct {
 }
 
 export interface SourceConstructs {
-  readonly statements: readonly SourceConstruct[];
+  readonly lines: readonly SourceConstruct[];
   readonly functions: readonly SourceConstruct[];
   readonly branches: readonly SourceConstruct[];
+  readonly compilesToMore: string | undefined;
 }
 
 export interface MapEntry {
@@ -30,19 +31,12 @@ export interface MapEntry {
   readonly hits: readonly number[];
 }
 
-interface Placement {
-  readonly entry: MapEntry;
-  readonly index: number | null;
-  readonly takenBefore: boolean;
-}
-
 export const LINE = 'line';
 export const FUNCTION = 'function';
 export const branchKind = (type: string, ways: number): string =>
   `${type} branch with ${ways} ${ways === 1 ? 'way' : 'ways'}`;
 
 const statementKinds: ReadonlySet<ts.SyntaxKind> = new Set([
-  ts.SyntaxKind.ExpressionStatement,
   ts.SyntaxKind.BreakStatement,
   ts.SyntaxKind.ContinueStatement,
   ts.SyntaxKind.DebuggerStatement,
@@ -67,6 +61,24 @@ const logicalOperators: ReadonlySet<ts.SyntaxKind> = new Set([
 
 const isLogical = (node: ts.Node): node is ts.BinaryExpression =>
   ts.isBinaryExpression(node) && logicalOperators.has(node.operatorToken.kind);
+
+const isAssignment = (node: ts.Node): node is ts.BinaryExpression =>
+  ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken;
+
+function isAssignmentTarget(node: ts.Node, parent: ts.Node, parentIsTarget: boolean): boolean {
+  if (isAssignment(parent)) return node === parent.left;
+  if (ts.isForInStatement(parent) || ts.isForOfStatement(parent))
+    return node === parent.initializer;
+  if (ts.isPropertyAssignment(parent)) return parentIsTarget && node === parent.initializer;
+  return (
+    parentIsTarget &&
+    (isWrapper(parent) ||
+      ts.isArrayLiteralExpression(parent) ||
+      ts.isObjectLiteralExpression(parent) ||
+      ts.isSpreadElement(parent) ||
+      ts.isSpreadAssignment(parent))
+  );
+}
 
 const isDeclaredOnly = (node: ts.Node): boolean =>
   ts.canHaveModifiers(node) &&
@@ -102,6 +114,24 @@ function leftmostOperand(wrapped: ts.Expression): ts.Expression {
   return node;
 }
 
+function firstMapped(expression: ts.Expression): ts.Node {
+  const node = leftmostOperand(expression);
+  return ts.isArrowFunction(node) || ts.isFunctionExpression(node)
+    ? (node.parameters[0] ?? node.body)
+    : node;
+}
+
+const isUseStrict = ({ expression }: ts.ExpressionStatement): boolean =>
+  ts.isStringLiteral(expression) && expression.text === 'use strict';
+
+function typeScriptOnlyCode(node: ts.Node): string | undefined {
+  if (ts.isEnumDeclaration(node)) return 'an enum';
+  if (ts.isModuleDeclaration(node)) return 'a namespace';
+  if (ts.isParameter(node) && ts.isParameterPropertyDeclaration(node, node.parent))
+    return 'a parameter property';
+  return undefined;
+}
+
 function logicalOperands(wrapped: ts.Expression): number {
   const node = unwrapped(wrapped);
   return isLogical(node) ? logicalOperands(node.left) + logicalOperands(node.right) : 1;
@@ -120,6 +150,7 @@ export function sourceConstructs(path: string, text: string): SourceConstructs {
     const { line, character } = source.getLineAndCharacterOfPosition(node.getStart(source));
     return { line: line + 1, column: character };
   };
+  let compilesToMore: string | undefined;
   const addStatement = (node: ts.Node): void => {
     statements.push({ start: startOf(node), kind: LINE, ways: 1 });
   };
@@ -129,10 +160,18 @@ export function sourceConstructs(path: string, text: string): SourceConstructs {
   const addBranch = (type: string, node: ts.Node, ways: number): void => {
     branches.push({ start: startOf(node), kind: branchKind(type, ways), ways });
   };
-  const visit = (node: ts.Node, insideLogical: boolean): void => {
+  const addFieldValues = ({ members }: ts.ClassLikeDeclaration): void => {
+    for (const member of members)
+      if (ts.isPropertyDeclaration(member) && member.initializer && !isDeclaredOnly(member))
+        addStatement(leftmostOperand(member.initializer));
+  };
+  const visit = (node: ts.Node, insideLogical: boolean, isTarget: boolean): void => {
     if (isDeclaredOnly(node)) return;
-    if (statementKinds.has(node.kind)) addStatement(node);
-    if ((ts.isVariableDeclaration(node) || ts.isPropertyDeclaration(node)) && node.initializer)
+    compilesToMore ??= typeScriptOnlyCode(node);
+    if (ts.isExpressionStatement(node)) {
+      if (!isUseStrict(node)) addStatement(firstMapped(node.expression));
+    } else if (statementKinds.has(node.kind)) addStatement(node);
+    if (ts.isVariableDeclaration(node) && node.initializer)
       addStatement(leftmostOperand(node.initializer));
     if (ts.isArrowFunction(node) && !ts.isBlock(node.body)) {
       const body = leftmostOperand(node.body);
@@ -142,51 +181,58 @@ export function sourceConstructs(path: string, text: string): SourceConstructs {
       addFunction(node.body);
     }
     if (ts.isIfStatement(node)) addBranch('if', node, 2);
-    if (ts.isSwitchStatement(node)) addBranch('switch', node, node.caseBlock.clauses.length);
+    if (ts.isSwitchStatement(node) && node.caseBlock.clauses.length > 0)
+      addBranch('switch', node, node.caseBlock.clauses.length);
     if (ts.isConditionalExpression(node)) addBranch('cond-expr', leftmostOperand(node), 2);
     if (isLogical(node) && !insideLogical)
       addBranch('binary-expr', leftmostOperand(node), logicalOperands(node));
     if ((ts.isParameter(node) || ts.isBindingElement(node)) && node.initializer)
       addBranch('default-arg', node.name, 1);
+    if (ts.isShorthandPropertyAssignment(node) && node.objectAssignmentInitializer)
+      addBranch('default-arg', node.name, 1);
+    if (isTarget && isAssignment(node)) addBranch('default-arg', node.left, 1);
     const childInsideLogical = isLogical(node) || (isWrapper(node) && insideLogical);
     ts.forEachChild(node, (child) => {
-      visit(child, childInsideLogical);
+      if (ts.isClassLike(node) && child === node.members[0]) addFieldValues(node);
+      visit(child, childInsideLogical, isAssignmentTarget(child, node, isTarget));
     });
   };
-  visit(source, false);
-  return { statements, functions, branches };
+  visit(source, false, false);
+  return { lines: statements, functions, branches, compilesToMore };
 }
 
 const isAtOrBefore = (left: Position, right: Position): boolean =>
   left.line < right.line || (left.line === right.line && left.column <= right.column);
 
-const startsInside = ({ start }: SourceConstruct, range: EntryRange): boolean =>
-  isAtOrBefore(range.start, start) &&
-  isAtOrBefore(start, { line: range.end.line, column: range.end.column ?? Infinity });
+const isSamePosition = (left: Position, right: Position): boolean =>
+  left.line === right.line && left.column === right.column;
 
-const coversSameConstruct = (left: EntryRange, right: EntryRange): boolean =>
-  (left.start.line === right.start.line && left.start.column === right.start.column) ||
-  Math.abs(left.end.line - right.end.line) <= 1;
+const fits = (construct: SourceConstruct, { range, kind }: MapEntry): boolean =>
+  construct.kind === kind &&
+  isAtOrBefore(range.start, construct.start) &&
+  isAtOrBefore(construct.start, { line: range.end.line, column: range.end.column ?? Infinity });
 
-export function placeInSourceOrder(
+export function whyNotWhole(
   constructs: readonly SourceConstruct[],
   entries: readonly MapEntry[],
-): readonly Placement[] {
-  const taken = new Map<number, EntryRange>();
-  let previous = -1;
-  return entries.map((entry) => {
-    const { range, kind } = entry;
-    const fits = (construct: SourceConstruct): boolean =>
-      construct.kind === kind && startsInside(construct, range);
-    const next = constructs.findIndex((construct, index) => index > previous && fits(construct));
-    const index = next === -1 ? constructs.findIndex(fits) : next;
-    if (index === -1) return { entry, index: null, takenBefore: false };
-    const earlier = taken.get(index);
-    const takenBefore = earlier !== undefined && !coversSameConstruct(earlier, range);
-    if (!takenBefore) {
-      taken.set(index, range);
-      previous = index;
-    }
-    return { entry, index, takenBefore };
-  });
+): string | undefined {
+  if (entries.length !== constructs.length)
+    return `it lists ${entries.length} and the source has ${constructs.length}`;
+  const places = constructs.map((construct, index) => ({ construct, entry: entries[index] }));
+  for (const [index, { construct, entry }] of places.entries()) {
+    if (entry === undefined || !fits(construct, entry))
+      return `number ${index + 1} of its list is not the ${construct.kind} on line ${construct.start.line}`;
+    const other = places
+      .slice(index + 1)
+      .find(
+        (later) =>
+          fits(later.construct, entry) &&
+          later.entry !== undefined &&
+          fits(construct, later.entry) &&
+          !isSamePosition(construct.start, later.construct.start),
+      );
+    if (other !== undefined)
+      return `its entries for the ${construct.kind} on line ${construct.start.line} and the ${other.construct.kind} on line ${other.construct.start.line} could be swapped`;
+  }
+  return undefined;
 }

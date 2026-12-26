@@ -17,13 +17,7 @@ import { moneyPathSourceRoots, readModules } from './modules.ts';
 import { Schema } from 'effect';
 import libCoverage from 'istanbul-lib-coverage';
 
-import {
-  FUNCTION,
-  LINE,
-  branchKind,
-  placeInSourceOrder,
-  sourceConstructs,
-} from './coverage-source.ts';
+import { FUNCTION, LINE, branchKind, sourceConstructs, whyNotWhole } from './coverage-source.ts';
 import type { MapEntry, SourceConstruct, SourceConstructs } from './coverage-source.ts';
 import { packageGraph } from './select-scope.ts';
 import type { WorkspacePackage } from './select-scope.ts';
@@ -49,13 +43,18 @@ const rangeSchema = Schema.Struct({
 });
 const hitsSchema = Schema.Record(Schema.String, Schema.Number);
 
-const fileCoverageSchema = Schema.Struct({
+const copySchema = Schema.Struct({
   statementMap: Schema.Record(Schema.String, rangeSchema),
   s: hitsSchema,
   fnMap: Schema.Record(Schema.String, Schema.Struct({ loc: rangeSchema })),
   f: hitsSchema,
   branchMap: Schema.Record(Schema.String, Schema.Struct({ type: Schema.String, loc: rangeSchema })),
   b: Schema.Record(Schema.String, Schema.Array(Schema.Number)),
+});
+
+const fileCoverageSchema = Schema.Struct({
+  ...copySchema.fields,
+  otherCopies: Schema.optional(Schema.Array(copySchema)),
 });
 
 const coverageFileSchema = Schema.Record(Schema.String, fileCoverageSchema);
@@ -68,10 +67,11 @@ const fileSummarySchema = Schema.Struct({
 });
 
 type FileCoverageData = typeof fileCoverageSchema.Type;
+type CopyData = typeof copySchema.Type;
 
-interface CoverageRun {
-  readonly path: string;
-  readonly data: FileCoverageData;
+interface CoveredCopy {
+  readonly run: string;
+  readonly data: CopyData;
 }
 
 export interface CoverageMap {
@@ -110,21 +110,22 @@ export type BelowThreshold =
       readonly lines: Metric;
     };
 
-export interface SourcePlace {
+type Column = 'lines' | 'functions' | 'branches';
+
+export interface FileColumn {
   readonly file: string;
-  readonly line: number;
-  readonly kind: string;
+  readonly column: Column;
 }
 
-export interface UnplacedEntry extends SourcePlace {
+export interface LeftOutCopy extends FileColumn {
   readonly run: string;
   readonly cause: string;
 }
 
 export interface CoverageBaseline {
   readonly threshold: number;
-  readonly unplaced: readonly UnplacedEntry[];
-  readonly unreported: readonly SourcePlace[];
+  readonly leftOut: readonly LeftOutCopy[];
+  readonly unmeasured: readonly FileColumn[];
   readonly packages: readonly (CoverageGroup & { readonly name: string; readonly path: string })[];
   readonly moneyPath: CoverageGroup & {
     readonly roots: readonly (CoverageGroup & { readonly root: string })[];
@@ -194,75 +195,62 @@ function group(
 }
 
 interface MeasuredConstruct extends SourceConstruct {
-  readonly reported: boolean;
   readonly hits: readonly number[];
 }
 
 interface MeasuredFile {
   readonly summary: FileSummary;
-  readonly unplaced: readonly UnplacedEntry[];
-  readonly unreported: readonly SourcePlace[];
+  readonly leftOut: readonly LeftOutCopy[];
+  readonly unmeasured: readonly FileColumn[];
 }
 
-const statementEntries = ({ statementMap, s }: FileCoverageData): readonly MapEntry[] =>
+const statementEntries = ({ statementMap, s }: CopyData): readonly MapEntry[] =>
   Object.entries(statementMap).map(([id, range]) => ({ range, kind: LINE, hits: [s[id] ?? 0] }));
 
-const functionEntries = ({ fnMap, f }: FileCoverageData): readonly MapEntry[] =>
+const functionEntries = ({ fnMap, f }: CopyData): readonly MapEntry[] =>
   Object.entries(fnMap).map(([id, { loc }]) => ({
     range: loc,
     kind: FUNCTION,
     hits: [f[id] ?? 0],
   }));
 
-const branchEntries = ({ branchMap, b }: FileCoverageData): readonly MapEntry[] =>
+const branchEntries = ({ branchMap, b }: CopyData): readonly MapEntry[] =>
   Object.entries(branchMap).map(([id, { type, loc }]) => {
     const hits = b[id] ?? [];
     return { range: loc, kind: branchKind(type, hits.length), hits };
   });
 
 function measure(
-  file: string,
-  constructs: readonly SourceConstruct[],
-  runs: readonly CoverageRun[],
-  entriesOf: (data: FileCoverageData) => readonly MapEntry[],
+  { file, column }: FileColumn,
+  { [column]: constructs, compilesToMore }: SourceConstructs,
+  copies: readonly CoveredCopy[],
+  entriesOf: (data: CopyData) => readonly MapEntry[],
 ): {
   readonly measured: readonly MeasuredConstruct[];
-  readonly unplaced: readonly UnplacedEntry[];
+  readonly leftOut: readonly LeftOutCopy[];
+  readonly unmeasured: readonly FileColumn[];
 } {
-  const hits = constructs.map(({ ways }) => Array.from({ length: ways }, () => 0));
-  const reported = new Set<number>();
-  const unplaced: UnplacedEntry[] = [];
-  for (const { path, data } of runs) {
-    for (const { entry, index, takenBefore } of placeInSourceOrder(constructs, entriesOf(data))) {
-      if (index === null || takenBefore) {
-        const { start, end } = entry.range;
-        const to =
-          end.column === null
-            ? `the end of line ${end.line}`
-            : `line ${end.line} column ${end.column}`;
-        unplaced.push({
-          file,
-          line: start.line,
-          kind: entry.kind,
-          run: path,
-          cause:
-            index === null
-              ? `the source has none that starts between line ${start.line} column ${start.column} and ${to}`
-              : `another entry of the same map took the one on line ${constructs[index]?.start.line}`,
-        });
-        continue;
-      }
-      reported.add(index);
-      hits[index] = entry.hits.map((count, way) => count + (hits[index]?.[way] ?? 0));
-    }
+  const leftOut: LeftOutCopy[] = [];
+  const whole: (readonly MapEntry[])[] = [];
+  for (const { run: tests, data } of copies) {
+    const entries = entriesOf(data);
+    if (entries.length === 0 && constructs.length === 0) continue;
+    const cause =
+      compilesToMore === undefined
+        ? whyNotWhole(constructs, entries)
+        : `the source has ${compilesToMore}, which compiles to code that only the map lists`;
+    if (cause === undefined) whole.push(entries);
+    else leftOut.push({ file, column, run: tests, cause });
   }
   return {
     measured: constructs.map((construct, index) => ({
       ...construct,
-      reported: reported.has(index),
-      hits: hits[index] ?? [],
+      hits: Array.from({ length: construct.ways }, (_, way) =>
+        whole.reduce((sum, entries) => sum + (entries[index]?.hits[way] ?? 0), 0),
+      ),
     })),
-    unplaced,
+    leftOut,
+    unmeasured: constructs.length > 0 && whole.length === 0 ? [{ file, column }] : [],
   };
 }
 
@@ -272,11 +260,12 @@ const byIndex = <T, U>(items: readonly T[], value: (item: T) => U): Record<strin
 function measureFile(
   file: string,
   source: SourceConstructs,
-  runs: readonly CoverageRun[],
+  copies: readonly CoveredCopy[],
 ): MeasuredFile {
-  const statements = measure(file, source.statements, runs, statementEntries);
-  const functions = measure(file, source.functions, runs, functionEntries);
-  const branches = measure(file, source.branches, runs, branchEntries);
+  const statements = measure({ file, column: 'lines' }, source, copies, statementEntries);
+  const functions = measure({ file, column: 'functions' }, source, copies, functionEntries);
+  const branches = measure({ file, column: 'branches' }, source, copies, branchEntries);
+  const columns = [statements, functions, branches];
   const firstHits = ({ hits }: MeasuredConstruct): number => hits[0] ?? 0;
   const summary = Schema.decodeUnknownSync(fileSummarySchema)(
     libCoverage
@@ -292,25 +281,14 @@ function measureFile(
       .toSummary()
       .toJSON(),
   );
-  const reportedLines = new Set(
-    statements.measured.filter(({ reported }) => reported).map(({ start }) => start.line),
-  );
-  const unreportedLines = new Set(
-    statements.measured.map(({ start }) => start.line).filter((line) => !reportedLines.has(line)),
-  );
   return {
     summary: {
       lines: summary.lines,
       branches: summary.branches,
       functions: summary.functions,
     },
-    unplaced: [...statements.unplaced, ...functions.unplaced, ...branches.unplaced],
-    unreported: [
-      ...[...unreportedLines].map((line) => ({ file, line, kind: LINE })),
-      ...[...functions.measured, ...branches.measured]
-        .filter(({ reported }) => !reported)
-        .map(({ start, kind }) => ({ file, line: start.line, kind })),
-    ],
+    leftOut: columns.flatMap(({ leftOut }) => leftOut),
+    unmeasured: columns.flatMap(({ unmeasured }) => unmeasured),
   };
 }
 
@@ -333,27 +311,23 @@ export function summarizeCoverage(options: {
     threshold = BRANCH_THRESHOLD,
   } = options;
   const sources = new Set(sourceFiles);
-  const runsByFile = new Map<string, CoverageRun[]>();
+  const copiesByFile = new Map<string, CoveredCopy[]>();
   for (const { path, coverage } of coverageMaps) {
     for (const [absolute, data] of Object.entries(coverage)) {
       const file = relative(repoRoot, absolute).split(sep).join('/');
       if (!sources.has(file)) continue;
-      let runs = runsByFile.get(file);
-      if (runs === undefined) {
-        runs = [];
-        runsByFile.set(file, runs);
-      }
-      runs.push({ path, data });
+      const copies = [data, ...(data.otherCopies ?? [])].map((copy) => ({ run: path, data: copy }));
+      copiesByFile.set(file, [...(copiesByFile.get(file) ?? []), ...copies]);
     }
   }
   const coverageByFile = new Map<string, FileSummary>();
-  const unplaced: UnplacedEntry[] = [];
-  const unreported: SourcePlace[] = [];
-  for (const [file, runs] of runsByFile) {
-    const measuredFile = measureFile(file, sourceConstructs(file, readSource(file)), runs);
+  const leftOut: LeftOutCopy[] = [];
+  const unmeasured: FileColumn[] = [];
+  for (const [file, copies] of copiesByFile) {
+    const measuredFile = measureFile(file, sourceConstructs(file, readSource(file)), copies);
     coverageByFile.set(file, measuredFile.summary);
-    unplaced.push(...measuredFile.unplaced);
-    unreported.push(...measuredFile.unreported);
+    leftOut.push(...measuredFile.leftOut);
+    unmeasured.push(...measuredFile.unmeasured);
   }
 
   const filesByPackage = new Map(packages.map((pkg): [string, string[]] => [pkg.name, []]));
@@ -398,8 +372,8 @@ export function summarizeCoverage(options: {
 
   return {
     threshold,
-    unplaced,
-    unreported,
+    leftOut,
+    unmeasured,
     packages: packageRows,
     moneyPath: {
       ...group(moneyFiles, coverageByFile),
@@ -435,25 +409,25 @@ export function renderMarkdown(summary: CoverageBaseline): string {
       ...unloaded.map((file) => `- \`${file}\``),
     );
   }
-  if (summary.unplaced.length > 0) {
+  if (summary.leftOut.length > 0) {
     lines.push(
       '',
-      '### Map entries left out of the count',
+      '### Copies left out of the count',
       '',
-      ...summary.unplaced.map(
-        ({ file, line, kind, run: tests, cause }) =>
-          `- \`${file}:${line}\`: ${kind} from the tests of \`${tests}\`, because ${cause}`,
+      'A copy of a file counts when its map lists every place in the source once and each in a place of its own.',
+      '',
+      ...summary.leftOut.map(
+        ({ file, column, run: tests, cause }) =>
+          `- \`${file}\`: ${column} from the tests of \`${tests}\`, because ${cause}`,
       ),
     );
   }
-  if (summary.unreported.length > 0) {
+  if (summary.unmeasured.length > 0) {
     lines.push(
       '',
-      '### Source that no map reports',
+      '### Counted as not covered, because no copy lists them in full',
       '',
-      'It counts as not covered. A map can leave a place out, for example when it gives two places the same range.',
-      '',
-      ...summary.unreported.map(({ file, line, kind }) => `- \`${file}:${line}\`: ${kind}`),
+      ...summary.unmeasured.map(({ file, column }) => `- \`${file}\`: ${column}`),
     );
   }
   const money = summary.moneyPath;
