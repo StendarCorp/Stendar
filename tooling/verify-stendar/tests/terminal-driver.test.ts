@@ -1,6 +1,6 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -14,7 +14,7 @@ import {
   timerSleepSample,
 } from '../../../tests/fixtures/terminal-wait.js';
 import { inheritedProcessEnvironment } from '../src/process-environment.js';
-import { processCommandLine, waitingOrGone } from '../src/process-ownership.js';
+import { processCommandLine, waitsForInput } from '../src/process-ownership.js';
 import { terminationGraceMs } from '../src/product-command.js';
 import {
   defaultScriptCommand,
@@ -76,6 +76,7 @@ function drive(
   source: string,
   steps: readonly TerminalStep[],
   options: {
+    readonly scriptCommand?: string;
     readonly args?: readonly string[];
     readonly promptTimeoutMs?: number;
     readonly exitTimeoutMs?: number;
@@ -87,7 +88,7 @@ function drive(
   } = {},
 ) {
   return driveTerminal({
-    scriptCommand: defaultScriptCommand,
+    scriptCommand: options.scriptCommand ?? defaultScriptCommand,
     command: process.execPath,
     args: ['-e', source, ...(options.args ?? [])],
     cwd: tmpdir(),
@@ -184,6 +185,19 @@ const asksAndEnds = `
 process.stderr.write('Name: ');
 setTimeout(() => process.exit(7), 200);
 `;
+
+const asksAndEndsWithoutWaiting = `
+process.stderr.write('Name: ');
+const end = Date.now() + 200;
+while (Date.now() < end);
+process.exit(7);
+`;
+
+const wrapperThatOutlivesItsCommand = (ending: string): string => {
+  const path = join(temporaryDirectory(), 'script');
+  writeFileSync(path, `#!/bin/sh\n/bin/sh -c "$4"\n${ending}\n`, { mode: 0o755 });
+  return path;
+};
 
 const onlyInTheLastLook = (limitMs: number): InputWait => {
   const limitOver = performance.now() + limitMs;
@@ -496,6 +510,42 @@ describe('verify-stendar terminal driver', () => {
         inputWait: { reached: () => false, pauseMs: 60_000 },
       }),
     ).rejects.toThrow('terminal prompt "Name: " did not appear before the command exited');
+  });
+
+  it.for([
+    ['the program', undefined],
+    ['a wrapper that outlived the program', 'exec sleep 0.3'],
+  ] as const)(
+    'fails as soon as %s ends when the program never waited for input',
+    async ([, ending], context) => {
+      requireLane(context, {
+        lane: 'ubuntu-latest',
+        condition: scriptAvailable,
+        reason: scriptReason,
+      });
+      await expect(
+        drive(asksAndEndsWithoutWaiting, [{ prompt: 'Name: ', input: 'alice', secret: false }], {
+          promptTimeoutMs: 600_000,
+          ...(ending === undefined ? {} : { scriptCommand: wrapperThatOutlivesItsCommand(ending) }),
+        }),
+      ).rejects.toThrow('terminal prompt "Name: " did not appear before the command exited');
+    },
+  );
+
+  it('fails at the limit of the step and types nothing when the program has ended and its wrapper hangs', async (context) => {
+    requireLane(context, {
+      lane: 'ubuntu-latest',
+      condition: scriptAvailable,
+      reason: scriptReason,
+    });
+    const typed = join(temporaryDirectory(), 'typed.txt');
+    await expect(
+      drive(asksAndEndsWithoutWaiting, [{ prompt: 'Name: ', input: 'alice', secret: false }], {
+        promptTimeoutMs: 1_000,
+        scriptCommand: wrapperThatOutlivesItsCommand(`read line && echo "$line" > '${typed}'`),
+      }),
+    ).rejects.toThrow('terminal prompt "Name: " did not appear within 1000 ms');
+    expect(existsSync(typed)).toBe(false);
   });
 
   it('ends at once when the run stops, or the process cannot be read, before the program waits for input', async (context) => {
@@ -870,7 +920,7 @@ describe('verify-stendar process waiting check', () => {
       const takenAsWaiting: (readonly string[])[] = [];
       for (let sample = 0; sample < waitingSamples; sample += 1) {
         readings.length = 0;
-        if (waitingOrGone(owned, recordingRead)) takenAsWaiting.push([...readings]);
+        if (waitsForInput(owned, recordingRead)) takenAsWaiting.push([...readings]);
       }
 
       expect(takenAsWaiting).toEqual([]);
@@ -881,19 +931,37 @@ describe('verify-stendar process waiting check', () => {
   it('takes a select wait as input-ready only while the context-switch counts stay stable', () => {
     const waitChannel = 'do_select';
     expect({
-      switchedAfterState: waitingOrGone(
+      switchedAfterState: waitsForInput(
         sampledProcess,
         sleepingProcessReads({ waitChannel, switchAfter: 'stat' }),
       ),
-      switchedAfterWaitChannel: waitingOrGone(
+      switchedAfterWaitChannel: waitsForInput(
         sampledProcess,
         sleepingProcessReads({ waitChannel, switchAfter: 'wchan' }),
       ),
-      stayedAsleep: waitingOrGone(sampledProcess, sleepingProcessReads({ waitChannel })),
+      stayedAsleep: waitsForInput(sampledProcess, sleepingProcessReads({ waitChannel })),
     }).toEqual({ switchedAfterState: false, switchedAfterWaitChannel: false, stayedAsleep: true });
   });
+  it.each([
+    ['its status', 'status', 1],
+    ['its stat', 'stat', 1],
+    ['its wait channel', 'wchan', 1],
+    ['its status again', 'status', 2],
+  ])('takes a process that is gone when it reads %s as not waiting', (_c, file, gone) => {
+    const sleeping = sleepingProcessReads({ waitChannel: 'do_select' });
+    let reads = 0;
+    const seen = waitsForInput(sampledProcess, (path) => {
+      if (path.endsWith(`/${file}`)) reads += 1;
+      return path.endsWith(`/${file}`) && reads === gone ? undefined : sleeping(path);
+    });
+    expect({ seen, reads }).toEqual({ seen: false, reads: gone });
+  });
+  it('takes a process with another start time as not waiting', () => {
+    const another = { ...sampledProcess, startTime: '778' };
+    expect(waitsForInput(another, sleepingProcessReads({ waitChannel: 'do_select' }))).toBe(false);
+  });
   it('rejects timer sleep as an input wait', () => {
-    expect(waitingOrGone(sampledProcess, sleepingProcessReads(timerSleepSample))).toBe(false);
+    expect(waitsForInput(sampledProcess, sleepingProcessReads(timerSleepSample))).toBe(false);
   });
   it('takes an idle process that waits in its event loop as waiting for input', async (context) => {
     requireLane(context, {
@@ -910,7 +978,7 @@ describe('verify-stendar process waiting check', () => {
       await startedLooping(idle);
       const owned = { pid, startTime: processStat(pid)?.startTime ?? '' };
 
-      await expect.poll(() => waitingOrGone(owned), { interval: 5 }).toBe(true);
+      await expect.poll(() => waitsForInput(owned), { interval: 5 }).toBe(true);
     } finally {
       idle.kill('SIGKILL');
     }

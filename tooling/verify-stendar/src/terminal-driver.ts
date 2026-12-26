@@ -7,7 +7,7 @@ import { posixCommand } from '@stendar/control/contracts/shell-words';
 import { processStat } from '@stendar/control/resources/process-signal';
 import { lookUntil } from '@stendar/control/resources/wait';
 
-import { waitingOrGone, type ProcessIdentity } from './process-ownership.js';
+import { waitsForInput, type ProcessIdentity } from './process-ownership.js';
 import { terminateChild, terminateOwnedProcess, terminationGraceMs } from './product-command.js';
 
 const maximumStreamBytes = 1_048_576;
@@ -34,7 +34,7 @@ export interface InputWait {
   readonly pauseMs: number;
 }
 
-const inputWaitOfTheProcess: InputWait = { reached: waitingOrGone, pauseMs: 5 };
+const inputWaitOfTheProcess: InputWait = { reached: waitsForInput, pauseMs: 5 };
 
 export const defaultScriptCommand = 'script';
 
