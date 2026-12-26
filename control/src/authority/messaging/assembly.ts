@@ -1620,7 +1620,7 @@ const storedChallengeSchema = z
     ]),
   );
 
-const challengeOfRow = (row: StoredRow, id: string) =>
+const storedChallenge = (row: StoredRow, id: string) =>
   row.decode('chat setup', (row): PairedPhoneChallengeRecord => {
     const stored = parseStored('paired_phone_challenge', id, storedChallengeSchema, row);
     const common = {
@@ -1705,7 +1705,7 @@ export const readPairedPhoneChallenge = (
     `SELECT ${challengeColumns} FROM ${pairedPhoneChallengesTable} WHERE challenge_id = ?`,
     [input.challengeId],
   ).first;
-  return row === undefined ? null : challengeOfRow(row, input.challengeId);
+  return row === undefined ? null : storedChallenge(row, input.challengeId);
 };
 
 export const consumePairedPhoneChallenge = (

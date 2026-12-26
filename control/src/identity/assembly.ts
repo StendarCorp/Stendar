@@ -294,7 +294,7 @@ interface PassphraseRecord {
   readonly revocationVersion: number;
 }
 
-const passphraseRecordOfRow = (row: StoredRow, profiles: typeof passphraseDerivationProfiles) =>
+const parseRecord = (row: StoredRow, profiles: typeof passphraseDerivationProfiles) =>
   row.decode('user', (row): PassphraseRecord | VerificationResult => {
     if (row.method !== 'passphrase' || row.encoding_version !== PASSPHRASE_ENCODING_VERSION)
       return { kind: 'invalid-record', reason: 'invalid-encoding' };
@@ -365,7 +365,7 @@ export const createIdentityOwner = (input: {
           'SELECT method, profile_id, encoding_version, salt, verifier, credential_version, revocation_version FROM stendar_identity_passphrase_authenticators WHERE human_id = ?',
           [id],
         ).first;
-        return row === undefined ? null : passphraseRecordOfRow(row, profiles);
+        return row === undefined ? null : parseRecord(row, profiles);
       }),
     );
   return {

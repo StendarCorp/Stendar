@@ -42,6 +42,10 @@ export class StoredRows extends Sealed {
     return this.#rows[0];
   }
 
+  [Symbol.iterator](): IterableIterator<StoredRow> {
+    return this.#rows.values();
+  }
+
   upTo(limit: number): StoredRows {
     return new StoredRows(this.#rows.slice(0, limit));
   }

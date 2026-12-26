@@ -1642,7 +1642,8 @@ export const readActionAttempts = (
     `SELECT ${attemptColumns} FROM ${attemptsTable} WHERE action_id IN (${input.actionIds.map(() => '?').join(', ')}) ORDER BY ordinal ASC, created_at ASC, id ASC`,
     input.actionIds,
   );
-  for (const attempt of rows.map((row) => listedAttemptOfRow(row))) {
+  for (const row of rows) {
+    const attempt = listedAttemptOfRow(row);
     attempts.get(attempt.actionId)?.push(attempt);
   }
   return attempts;

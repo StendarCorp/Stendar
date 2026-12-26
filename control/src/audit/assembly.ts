@@ -723,6 +723,8 @@ const recordOfRow = (row: StoredRow) =>
     }
   });
 
+const parseRows = (rows: StoredRows): readonly AuditRecord[] => rows.map((row) => recordOfRow(row));
+
 const recordOrReferenceOfRow = (row: StoredRow) =>
   row.decode(
     'audit record',
@@ -770,7 +772,7 @@ export const makeAuditPersistence = ({
           cause instanceof AuditStateError
             ? cause
             : new StorageTransactionError({ kind: 'operation-failed', cause }),
-        try: () => access.queryRows(context, sql, parameters).map((row) => recordOfRow(row)),
+        try: () => parseRows(access.queryRows(context, sql, parameters)),
       }),
     );
   return {

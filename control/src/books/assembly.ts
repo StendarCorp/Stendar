@@ -991,14 +991,12 @@ const acceptedBalancesByAsset = (
   marker: SnapshotMarker,
 ): readonly BalanceObservation[] => {
   const byAsset = new Map<string, BalanceObservation[]>();
-  const observations = work.access
-    .queryRows(
-      work.context,
-      `SELECT ${balanceColumns} FROM ${balanceObservationsTable} WHERE provenance_binding_id = ? AND account_id = ?`,
-      [marker.provenance.bindingId, marker.accountId],
-    )
-    .map((row) => storedBalance(row));
-  for (const stored of observations) {
+  for (const row of work.access.queryRows(
+    work.context,
+    `SELECT ${balanceColumns} FROM ${balanceObservationsTable} WHERE provenance_binding_id = ? AND account_id = ?`,
+    [marker.provenance.bindingId, marker.accountId],
+  )) {
+    const stored = storedBalance(row);
     byAsset.set(stored.asset, [...(byAsset.get(stored.asset) ?? []), stored]);
   }
   return [...byAsset.keys()].sort().flatMap((asset) => {
