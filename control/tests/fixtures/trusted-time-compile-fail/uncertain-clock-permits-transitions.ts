@@ -2,6 +2,7 @@ import type { TrustedTimeObservation } from '../../../src/lifecycle/index.js';
 import { monotonicEpoch } from '../../../src/resources/index.js';
 
 export const uncertainClockPermitsTransitions: TrustedTimeObservation = {
+  wallClockMilliseconds: 61_000,
   status: 'clock_uncertain',
   checkpoint: {
     wallClockMilliseconds: 1_000,

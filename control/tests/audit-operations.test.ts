@@ -55,6 +55,7 @@ import {
   type TransactionContext,
 } from '@stendar/control/resources';
 import { matching } from '../../tests/matchers.js';
+import { settledClock } from '../../tests/fixtures/settled-clock.js';
 
 const context = {} as TransactionContext;
 const directories: string[] = [];
@@ -337,7 +338,11 @@ const preparedExport = async (input: {
     }),
   );
   const registry = makeOperationRegistry([
-    makeAuditExportOperation({ now: input.now, service, stateLineage: 'lineage-1' }),
+    makeAuditExportOperation({
+      clock: settledClock(input.now),
+      service,
+      stateLineage: 'lineage-1',
+    }),
   ] as readonly OperationDefinition[]);
   const dispatcher = makeOperationDispatcher({
     ...(input.activations === true
@@ -765,10 +770,10 @@ describe('audit operation contracts', () => {
     );
     const registry = makeOperationRegistry([
       makeAuditExportOperation({
-        now: () => {
+        clock: settledClock(() => {
           now += 1000;
           return now;
-        },
+        }),
         service,
         stateLineage: 'lineage-1',
       }),

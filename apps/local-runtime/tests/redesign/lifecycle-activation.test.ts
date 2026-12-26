@@ -557,7 +557,7 @@ describe('lifecycle activation', () => {
     );
     await withClockDatabase(state.productDatabasePath, (resource, access) =>
       Effect.gen(function* () {
-        const { observation } = yield* resource.write((context) =>
+        const observation = yield* resource.write((context) =>
           refreshTrustedTimeOnContext(context, {
             access,
             clock: clock(1_000, 20, null, 'later-epoch'),

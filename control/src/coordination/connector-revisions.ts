@@ -17,6 +17,7 @@ import {
   readTrustedTimeOnContext,
   type LifecyclePersistenceAccess,
 } from '../lifecycle/assembly.js';
+import { recordedInstant } from '../lifecycle/index.js';
 import {
   StorageTransactionError,
   type ProductDatabaseResource,
@@ -49,9 +50,7 @@ export const makeConnectorRevisionRecording = (dependencies: {
         (observation) =>
           Effect.try({
             try: () => {
-              const recordedAt = new Date(
-                observation.checkpoint.wallClockMilliseconds,
-              ).toISOString();
+              const recordedAt = recordedInstant(observation);
               const result = recordConnectorRevisions(context, {
                 access: dependencies.access,
                 descriptors,

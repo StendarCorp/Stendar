@@ -8,11 +8,14 @@ import {
   isObservedTrustedClockCheckpoint,
   observeTrustedTime,
   readTrustedTime,
+  recordedInstant,
   trustedWallClockMilliseconds,
 } from '../src/lifecycle/index.js';
+import { readTrustedTimeOnContext } from '../src/lifecycle/assembly.js';
 import {
   ResourceUnavailable,
   monotonicEpoch,
+  type TransactionContext,
   type TrustedClockResource,
 } from '../src/resources/index.js';
 
@@ -51,6 +54,7 @@ describe('lifecycle trusted time', () => {
         monotonicEpoch: monotonicEpoch('epoch-one'),
       }),
     ).toEqual({
+      wallClockMilliseconds: 6_400_000,
       status: 'clock_uncertain',
       checkpoint: {
         wallClockMilliseconds: previous.wallClockMilliseconds - 3_600_000,
@@ -82,6 +86,7 @@ describe('lifecycle trusted time', () => {
         monotonicEpoch: monotonicEpoch('epoch-one'),
       }),
     ).toEqual({
+      wallClockMilliseconds: 71_000,
       status: 'trusted',
       checkpoint: {
         wallClockMilliseconds: 71_000,
@@ -191,6 +196,7 @@ describe('lifecycle trusted time', () => {
       });
 
     expect(after(60_000)).toEqual({
+      wallClockMilliseconds: 70_000,
       status: 'trusted',
       checkpoint: {
         wallClockMilliseconds: 70_000,
@@ -206,6 +212,7 @@ describe('lifecycle trusted time', () => {
       retryAfterMilliseconds: 0,
     });
     expect(after(60_001)).toEqual({
+      wallClockMilliseconds: 70_001,
       status: 'trusted',
       checkpoint: {
         wallClockMilliseconds: 70_001,
@@ -238,6 +245,7 @@ describe('lifecycle trusted time', () => {
         monotonicEpoch: monotonicEpoch('new-process'),
       }),
     ).toEqual({
+      wallClockMilliseconds: 11_000,
       status: 'clock_uncertain',
       checkpoint: {
         wallClockMilliseconds: 11_000,
@@ -329,6 +337,31 @@ describe('lifecycle trusted time', () => {
         lastTrustedWallClockMilliseconds: 11_000,
       },
     });
+  });
+
+  it('records the current clock reading for the whole time the clock stays uncertain', () => {
+    const rolledBack = observeTrustedTime({
+      previous: {
+        wallClockMilliseconds: 10_000_000,
+        monotonicMilliseconds: 5_000,
+        monotonicEpoch: monotonicEpoch('epoch-one'),
+        status: 'trusted',
+        lastTrustedWallClockMilliseconds: 10_000_000,
+      },
+      wallClockMilliseconds: 6_400_000,
+      monotonicMilliseconds: 6_000,
+      monotonicEpoch: monotonicEpoch('epoch-one'),
+    });
+    const twentyMinutesLater = observeTrustedTime({
+      previous: rolledBack.checkpoint,
+      wallClockMilliseconds: 7_600_000,
+      monotonicMilliseconds: 1_206_000,
+      monotonicEpoch: monotonicEpoch('epoch-one'),
+    });
+
+    expect(twentyMinutesLater.status).toBe('clock_uncertain');
+    expect(recordedInstant(rolledBack)).toBe('1970-01-01T01:46:40.000Z');
+    expect(recordedInstant(twentyMinutesLater)).toBe('1970-01-01T02:06:40.000Z');
   });
 
   it('stays behind the high-water mark after the stability window until wall time catches up', () => {
@@ -478,6 +511,7 @@ describe('lifecycle trusted time', () => {
       ),
     );
     expect(unreadable).toEqual({
+      wallClockMilliseconds: 10_000_000,
       status: 'clock_uncertain',
       checkpoint: {
         wallClockMilliseconds: 0,
@@ -500,6 +534,27 @@ describe('lifecycle trusted time', () => {
       readTrustedTime(clockReading(() => Effect.die(defect))),
     );
     expect(Exit.isFailure(exit) && Cause.squash(exit.cause)).toBe(defect);
+  });
+
+  it('observes the clock once for each transaction, however often the transaction reads it', async () => {
+    let wallClockMilliseconds = 1_000;
+    const clock = {
+      monotonicEpoch: () => Effect.succeed(monotonicEpoch('one-reading')),
+      monotonicNow: () => Effect.sync(() => wallClockMilliseconds),
+      wallClockNow: () => Effect.sync(() => (wallClockMilliseconds += 1)),
+    };
+    const read = async (context: TransactionContext) =>
+      recordedInstant(
+        await Effect.runPromise(
+          readTrustedTimeOnContext(context, { clock, access: { queryRows: () => [] } }),
+        ),
+      );
+    const first = {} as TransactionContext;
+    const second = {} as TransactionContext;
+
+    expect(await read(first)).toBe('1970-01-01T00:00:01.001Z');
+    expect(await read(first)).toBe('1970-01-01T00:00:01.001Z');
+    expect(await read(second)).toBe('1970-01-01T00:00:01.002Z');
   });
 
   it('asserts or guards an observed checkpoint only inside the lifecycle owner', () => {

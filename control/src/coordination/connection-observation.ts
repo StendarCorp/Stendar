@@ -18,6 +18,7 @@ import {
   readTrustedTimeOnContext,
   type LifecyclePersistenceAccess,
 } from '../lifecycle/assembly.js';
+import { recordedInstant } from '../lifecycle/index.js';
 import {
   StorageTransactionError,
   type ProductDatabaseResource,
@@ -132,9 +133,7 @@ export const makeConnectionObservationPublication = (dependencies: {
               }
               if (!input.isBindingCurrent(context)) return { kind: 'binding_inactive' };
               const batch = parseConnectionBatch(input.batch, input.connectionId);
-              const recordedAt = new Date(
-                observation.checkpoint.wallClockMilliseconds,
-              ).toISOString();
+              const recordedAt = recordedInstant(observation);
               const publication = publishObservations(context, {
                 access: dependencies.access,
                 batch,

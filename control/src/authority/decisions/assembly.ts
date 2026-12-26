@@ -26,7 +26,11 @@ import {
   type SessionRejection,
   type SessionTransitionReason,
 } from '../../identity/sessions/assembly.js';
-import type { ProductDatabaseResource, TransactionContext } from '../../resources/index.js';
+import type {
+  ProductDatabaseResource,
+  TransactionContext,
+  TrustedClockResource,
+} from '../../resources/index.js';
 import { turnAgentCardApprovalsOffOnCardScopeChange } from '../approval-settings/assembly.js';
 import type { CapabilityControlsDocument } from '../capability-controls/index.js';
 import {
@@ -42,6 +46,8 @@ import {
   commitControlChangeDecision,
   openControlChangeForDecision,
   readControlChangeForDecision,
+  sampleClock,
+  type ClockSample,
   type ControlChangeActiveGrantReaders,
 } from '../control-changes/assembly.js';
 import type {
@@ -154,12 +160,6 @@ export type DecisionResult =
   | { readonly kind: 'authentication_required' }
   | { readonly kind: 'clock_uncertain' };
 
-interface ClockSample {
-  readonly now: number;
-  readonly trusted: boolean;
-  readonly recordedAt: string;
-}
-
 interface DecisionAuditRecord {
   readonly id: string;
   readonly recordedAt: string;
@@ -169,23 +169,6 @@ interface DecisionAuditRecord {
   readonly actorId: string | null;
   readonly subjectCredentialIds?: readonly string[];
 }
-
-const sampleClock = (clock: {
-  readonly wallClockNow: () => Effect.Effect<number>;
-  readonly readCheckpoint: () => Effect.Effect<{
-    readonly status: 'trusted' | 'clock_uncertain';
-  } | null>;
-}): Effect.Effect<ClockSample> =>
-  Effect.gen(function* () {
-    const now = yield* clock.wallClockNow();
-    const checkpoint = yield* clock.readCheckpoint();
-    if (!Number.isSafeInteger(now)) throw new TypeError('invalid trusted clock');
-    return {
-      now,
-      trusted: checkpoint?.status === 'trusted',
-      recordedAt: new Date(now).toISOString(),
-    };
-  });
 
 const printableRuntimeInstanceId = (value: string): string => {
   if (value.length === 0 || value.length > 128 || /[\u0000-\u001f\u007f]/u.test(value)) {
@@ -584,12 +567,7 @@ export const createDecisionOwner = (input: {
   readonly sessions: HumanSessionService;
   readonly access: AuthorityPersistenceAccess;
   readonly credentials: CredentialOwner;
-  readonly clock: {
-    readonly wallClockNow: () => Effect.Effect<number>;
-    readonly readCheckpoint: () => Effect.Effect<{
-      readonly status: 'trusted' | 'clock_uncertain';
-    } | null>;
-  };
+  readonly clock: TrustedClockResource;
   readonly runtimeInstanceId: string;
   readonly appendAudit: (context: TransactionContext, record: DecisionAuditRecord) => void;
   readonly acceptanceAppliers?: ControlChangeAcceptanceAppliers;

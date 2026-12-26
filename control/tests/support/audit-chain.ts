@@ -219,6 +219,7 @@ export const expectOneWorkspaceCopyOfAuthorityRecord = (
   expect(authority, `${expected.eventType} authority record`).toMatchObject({
     scope: 'authority',
     eventType: expected.eventType,
+    recordedAt: copy.recordedAt,
     actorId: copy.actorId,
     subjectCredentialIds: copy.subjectCredentialIds,
   });

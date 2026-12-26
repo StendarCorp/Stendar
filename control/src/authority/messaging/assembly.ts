@@ -1627,8 +1627,8 @@ export const recordPairedPhoneChallenge = (
     readonly humanId: HumanId;
     readonly challenge: string;
     readonly binding: PairedPhoneChallengeBinding | null;
+    readonly issuedAt: string;
     readonly expiresAt: string;
-    readonly recordedAt: string;
   },
 ): PairedPhoneChallengeRecord => {
   const { binding } = input;
@@ -1649,7 +1649,7 @@ export const recordPairedPhoneChallenge = (
       binding?.decisionEpoch ?? null,
       binding?.humanAuthorityEpoch ?? null,
       binding?.outcome ?? null,
-      input.recordedAt,
+      input.issuedAt,
       input.expiresAt,
     ],
   );
@@ -1683,21 +1683,21 @@ export const consumePairedPhoneChallenge = (
   input: {
     readonly access: MessagingPersistenceAccess;
     readonly challengeId: string;
-    readonly recordedAt: string;
+    readonly usedAt: string;
   },
 ): boolean => {
   const stored = readPairedPhoneChallenge(context, input);
   if (
     stored === null ||
     stored.state !== 'open' ||
-    Date.parse(stored.expiresAt) <= Date.parse(input.recordedAt)
+    Date.parse(stored.expiresAt) <= Date.parse(input.usedAt)
   ) {
     return false;
   }
   input.access.execute(
     context,
     `UPDATE ${pairedPhoneChallengesTable} SET state = 'used', used_at = ? WHERE challenge_id = ? AND state = 'open'`,
-    [input.recordedAt, input.challengeId],
+    [input.usedAt, input.challengeId],
   );
   return true;
 };

@@ -60,6 +60,8 @@ import {
 } from './support/audit-chain.js';
 import { matching } from '../../tests/matchers.js';
 import { noActiveGrants } from './support/control-change-no-active-grants.js';
+import { settledClock } from '../../tests/fixtures/settled-clock.js';
+import { withClockCheckpoint } from '../../tests/fixtures/clock-checkpoint-access.js';
 
 const directories: string[] = [];
 const secret = 'abcdefghijklmno';
@@ -208,12 +210,12 @@ const withControlChanges = async <A>(
     Effect.scoped(
       Effect.gen(function* () {
         const resource = yield* openSqliteTestDatabase(databasePath, 2_000);
-        const access: AuthorityPersistenceAccess = {
+        const access: AuthorityPersistenceAccess = withClockCheckpoint(clock, {
           queryRows: (context, sql, parameters) =>
             resource.readTransaction(context).queryRows(sql, parameters),
           execute: (context, sql, parameters) =>
             resource.writeTransaction(context).execute(sql, parameters),
-        };
+        });
         const admission = yield* acquireAuthenticationAdmissionController();
         yield* resource.write((context) =>
           Effect.sync(() => {
@@ -384,7 +386,6 @@ const withControlChanges = async <A>(
               appendAudit: (context, record) => {
                 appendAuditRecord(context, { persistence, record });
               },
-              recordedAt: '2026-09-23T00:00:00.000Z',
             }),
           );
           if (replaced.kind !== 'replaced')
@@ -463,17 +464,7 @@ const reopen = async (databasePath: string) =>
             execute: (context, sql, parameters) =>
               resource.writeTransaction(context).execute(sql, parameters),
           },
-          clock: {
-            wallClockNow: () => Effect.succeed(start),
-            readCheckpoint: () =>
-              Effect.succeed({
-                wallClockMilliseconds: start,
-                monotonicMilliseconds: start,
-                monotonicEpoch: monotonicEpoch('reopen-epoch'),
-                status: 'trusted' as const,
-                lastTrustedWallClockMilliseconds: start,
-              }),
-          },
+          clock: settledClock(() => start),
           runtimeInstanceId: runtime,
           appendAudit: () => undefined,
         });

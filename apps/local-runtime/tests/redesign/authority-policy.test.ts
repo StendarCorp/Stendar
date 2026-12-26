@@ -76,6 +76,8 @@ import {
 import { m3AcceptanceAppliers } from '../../src/exchange-lifecycle/assembly.js';
 import { commitEnrolledPassphrase } from '../../../../control/tests/support/enrolled-passphrase.js';
 import { noActiveGrants } from '../../../../control/tests/support/control-change-no-active-grants.js';
+import { settledClock } from '../../../../tests/fixtures/settled-clock.js';
+import { withClockCheckpoint } from '../../../../tests/fixtures/clock-checkpoint-access.js';
 
 const directories: string[] = [];
 const secret = 'abcdefghijklmno';
@@ -191,12 +193,12 @@ const withDatabase = async <A>(run: (harness: Harness) => Promise<A>): Promise<A
       Effect.gen(function* () {
         const resource = yield* openSqliteProductDatabase({ databasePath, busyTimeoutMs: 2_000 });
         if (resource.kind !== 'healthy') throw new Error('expected healthy database');
-        const access: AuthorityPersistenceAccess = {
+        const access: AuthorityPersistenceAccess = withClockCheckpoint(clock, {
           queryRows: (context, sql, parameters) =>
             resource.readTransaction(context).queryRows(sql, parameters),
           execute: (context, sql, parameters) =>
             resource.writeTransaction(context).execute(sql, parameters),
-        };
+        });
         const admission = yield* acquireAuthenticationAdmissionController();
         yield* resource.write((context) =>
           Effect.sync(() => {
@@ -333,10 +335,7 @@ const withDatabase = async <A>(run: (harness: Harness) => Promise<A>): Promise<A
   );
 };
 
-const ownerClock = {
-  wallClockNow: () => Effect.succeed(start),
-  readCheckpoint: () => Effect.succeed({ status: 'trusted' as const }),
-};
+const ownerClock = settledClock(() => start);
 
 const requestPolicyChange = async (
   harness: Harness,

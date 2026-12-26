@@ -39,7 +39,7 @@ import {
   enrollmentCompletionPayloadDigest,
   enrollmentCompletionSigningBytes,
 } from '@stendar/control/identity/enrollment/assembly';
-import { encodePassphrase } from '@stendar/control/identity';
+import { DECISION_CHALLENGE_BEGIN_METHOD, encodePassphrase } from '@stendar/control/identity';
 import {
   CHALLENGE_BEGIN_METHOD,
   SESSION_USE_METHOD,
@@ -321,7 +321,10 @@ export const proofFor = (input: {
   return { ...fields, signature: signBytes(sessionProofSigningBytes(fields), input.privateKey) };
 };
 
-const credentialFor = (proof: SessionProof): ClientProtocolCredential => ({
+const credentialFor = (
+  proof: SessionProof,
+  method: string = SESSION_USE_METHOD,
+): ClientProtocolCredential => ({
   kind: 'human-session-proof',
   sessionId: proof.sessionId,
   signature: Buffer.from(proof.signature).toString('base64url'),
@@ -329,7 +332,7 @@ const credentialFor = (proof: SessionProof): ClientProtocolCredential => ({
     revision: 'human-session-transcript.v1',
     runtimeInstanceId: proof.runtimeInstanceId,
     sessionId: proof.sessionId,
-    method: SESSION_USE_METHOD,
+    method,
     payloadDigest: proof.payloadDigest,
     requestId: proof.requestId,
     timestamp: proof.clientTimestamp,
@@ -557,6 +560,68 @@ export const authedClient = (
   payload: Uint8Array,
   requestId: string,
 ) => pinnedClient(daemon, credentialFor(proofFor({ privateKey, session, payload, requestId })));
+
+export const beginDecisionChallenge = async (
+  daemon: DaemonEndpoints,
+  human: HumanSession,
+  change: {
+    readonly operation: string;
+    readonly materialVersions: Readonly<Record<string, number>>;
+  },
+  requestId: string,
+) => {
+  const payload = canonicalJsonBytes(change);
+  const { use, ...proof } = proofFor({
+    privateKey: human.privateKey,
+    session: human.session,
+    payload,
+    requestId: `${requestId}-proof`,
+    methodId: CHALLENGE_BEGIN_METHOD,
+  });
+  if (use.kind !== 'method') throw new Error('expected a method proof');
+  const ceremony = {
+    method: DECISION_CHALLENGE_BEGIN_METHOD,
+    payload: {
+      ...change,
+      payload: Buffer.from(payload).toString('base64url'),
+      proof: {
+        ...proof,
+        methodId: use.methodId,
+        signature: Buffer.from(proof.signature).toString('base64url'),
+      },
+    },
+  };
+  const begun = await pinnedClient(
+    daemon,
+    credentialFor(
+      proofFor({
+        privateKey: human.privateKey,
+        session: human.session,
+        payload: Buffer.from(JSON.stringify(ceremony)),
+        requestId,
+        methodId: ceremony.method,
+      }),
+      ceremony.method,
+    ),
+  ).ceremony(ceremony);
+  const challengeId = textField(begun.payload, 'challengeId');
+  return {
+    challengeId,
+    signature: Buffer.from(
+      signBytes(
+        decisionChallengeSigningBytes({
+          challengeId,
+          challenge: Buffer.from(textField(begun.payload, 'challenge'), 'base64url'),
+          ...change,
+          humanId: human.humanId,
+          admissionEpoch: human.admissionEpoch,
+          runtimeInstanceId: human.session.runtimeInstanceId,
+        }),
+        human.privateKey,
+      ),
+    ).toString('base64url'),
+  };
+};
 
 export const invokeOperation = async (
   daemon: DaemonEndpoints,

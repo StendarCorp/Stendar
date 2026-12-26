@@ -5,6 +5,7 @@ import {
   type ProtectedSecretValueStore,
 } from '@stendar/control/resources/protected-secret-custody';
 import { prepareEvidenceSigningLineage } from '../../src/composition/evidence-signing-lineage.js';
+import { settledClock } from '../../../../tests/fixtures/settled-clock.js';
 
 const slowStore = (): ProtectedSecretValueStore & {
   readonly writes: () => number;
@@ -34,15 +35,16 @@ const slowStore = (): ProtectedSecretValueStore & {
   };
 };
 
+const clock = settledClock(() => Date.parse('2026-09-28T12:00:00.000Z'));
+
 describe('evidence-signing lineage preparation', () => {
   it('generates one evidence-signing key when preparations race on the shared custody', async () => {
     const store = slowStore();
     const custody = createProtectedSecretCustodyResource(store);
-    const now = () => new Date('2026-09-28T12:00:00.000Z');
 
     const prepared = await Effect.runPromise(
       Effect.all(
-        [1, 2, 3].map(() => prepareEvidenceSigningLineage({ custody, now })),
+        [1, 2, 3].map(() => prepareEvidenceSigningLineage({ custody, clock })),
         { concurrency: 'unbounded' },
       ),
     );
@@ -60,10 +62,9 @@ describe('evidence-signing lineage preparation', () => {
   it('returns the existing evidence-signing key on a later preparation', async () => {
     const store = slowStore();
     const custody = createProtectedSecretCustodyResource(store);
-    const now = () => new Date('2026-09-28T12:00:00.000Z');
-    const first = await Effect.runPromise(prepareEvidenceSigningLineage({ custody, now }));
+    const first = await Effect.runPromise(prepareEvidenceSigningLineage({ custody, clock }));
 
-    const second = await Effect.runPromise(prepareEvidenceSigningLineage({ custody, now }));
+    const second = await Effect.runPromise(prepareEvidenceSigningLineage({ custody, clock }));
 
     expect(second.keyId).toBe(first.keyId);
     expect(store.writes()).toBe(1);
@@ -73,9 +74,7 @@ describe('evidence-signing lineage preparation', () => {
     const store = slowStore();
     const custody = createProtectedSecretCustodyResource(store);
 
-    const lineage = await Effect.runPromise(
-      prepareEvidenceSigningLineage({ custody, now: () => new Date('2026-09-28T12:00:00.000Z') }),
-    );
+    const lineage = await Effect.runPromise(prepareEvidenceSigningLineage({ custody, clock }));
 
     expect(lineage.publicKeyPem).toContain('PUBLIC KEY');
     expect(JSON.stringify(lineage)).not.toContain('PRIVATE KEY');

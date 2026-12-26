@@ -5,11 +5,10 @@ import type { PeerAccount } from '../adapters/peer-uid.js';
 import { appendAuditRecord, makeAuditPersistence } from '@stendar/control/audit/assembly';
 import { readApprovalsAdministrator } from '@stendar/control/authority/assembly';
 import {
-  makeAuditExportOperation,
-  makeAuditReadOperation,
-  makeAuditVerifyOperation,
+  auditExportContract,
+  auditReadContract,
+  auditVerifyContract,
 } from '@stendar/control/audit/assembly';
-import type { AuditService } from '@stendar/control/audit';
 import {
   makeOperationDispatcher,
   makeOperationRegistry,
@@ -34,6 +33,7 @@ import {
   readPrincipalSummary,
   type IdentityPersistenceAccess,
 } from '@stendar/control/identity/assembly';
+import { recordedInstant } from '@stendar/control/lifecycle';
 import { readTrustedTimeOnContext } from '@stendar/control/lifecycle/assembly';
 import {
   OWNER_SELECT_METHOD,
@@ -121,28 +121,11 @@ export const identityGovernancePersistenceStatements = [
   ...ASSOCIATION_OFFER_PERSISTENCE_DEFINITIONS.map(statement),
 ];
 
-const scopeAssemblyService = (): AuditService => {
-  const unused = () =>
-    Effect.die(new TypeError('credential scope assembly does not call the audit service'));
-  return {
-    appendInformational: unused,
-    read: unused,
-    readDisclosed: unused,
-    verify: unused,
-    deriveJsonl: unused,
-    exportSignedEvidence: unused,
-  };
-};
-
-export const auditOperationScopeSources = () => {
-  const service = scopeAssemblyService();
-  const cursorKey = new Uint8Array(32);
-  return [
-    makeAuditReadOperation({ service, cursorKey, now: () => 0 }).contract,
-    makeAuditVerifyOperation({ service }).contract,
-    makeAuditExportOperation({ service, now: () => 0, stateLineage: 'scope-assembly' }).contract,
-  ];
-};
+export const auditOperationScopeSources = () => [
+  auditReadContract,
+  auditVerifyContract,
+  auditExportContract,
+];
 
 export const assembleM2CredentialScopes = (
   authorityScopeSources: readonly {
@@ -311,7 +294,6 @@ export interface IdentityGovernanceSurfaceInput {
     readonly epoch: number;
     readonly instanceId: string;
   };
-  readonly now: () => string;
   readonly prepareEvidenceSigningLineage?: () => Promise<EvidenceSigningLineageRecord>;
   readonly grantAuthorization?: GrantAuthorization;
   readonly matchesUnlockPassphrase?: (candidate: Uint8Array) => Promise<boolean>;
@@ -385,10 +367,20 @@ export const createIdentityGovernanceSurface = (input: IdentityGovernanceSurface
       clock: input.clock,
       admission: input.admission,
     });
+    const atRecordedInstant =
+      <Result>(run: (context: TransactionContext, recordedAt: string) => Result) =>
+      (context: TransactionContext) =>
+        Effect.map(
+          readTrustedTimeOnContext(context, { clock: input.clock, access: input.access }),
+          (observation) => run(context, recordedInstant(observation)),
+        );
     const read = <Result>(run: (context: TransactionContext) => Result) =>
       Effect.runPromise(input.resource.read((context) => Effect.sync(() => run(context))));
     const write = <Result>(run: (context: TransactionContext) => Result) =>
       Effect.runPromise(input.resource.write((context) => Effect.sync(() => run(context))));
+    const writeRecorded = <Result>(
+      run: (context: TransactionContext, recordedAt: string) => Result,
+    ) => Effect.runPromise(input.resource.write(atRecordedInstant(run)));
     const operations = [
       ...createIdentityOperations({
         credentials,
@@ -461,7 +453,7 @@ export const createIdentityGovernanceSurface = (input: IdentityGovernanceSurface
         },
         write,
         read,
-        now: input.now,
+        writeRecorded,
         appendAudit: (context, record) => {
           appendAuditRecord(context, { persistence: audit, record });
         },
@@ -603,7 +595,7 @@ export const createIdentityGovernanceSurface = (input: IdentityGovernanceSurface
               if (observation.status !== 'trusted') {
                 return { kind: 'rejected', reason: 'clock-uncertain' } as const;
               }
-              const now = observation.checkpoint.wallClockMilliseconds;
+              const now = observation.wallClockMilliseconds;
               if (
                 !Number.isFinite(authenticatedAt) ||
                 now < authenticatedAt ||
@@ -650,7 +642,7 @@ export const createIdentityGovernanceSurface = (input: IdentityGovernanceSurface
               if (used.kind === 'refused') {
                 return { kind: 'rejected', reason: used.reason } as const;
               }
-              const selectedAt = new Date(now).toISOString();
+              const selectedAt = recordedInstant(observation);
               const selection = commitOwnerSelection(context, {
                 access: input.access,
                 memberId: member,
@@ -699,12 +691,15 @@ export const createIdentityGovernanceSurface = (input: IdentityGovernanceSurface
     const authenticate = authenticateClientProtocolCredential({
       sessions,
       verifyCredential: (secret) =>
-        read((transaction) =>
-          credentials.verifyCredential(transaction, { secret, now: input.now() }),
+        Effect.runPromise(
+          input.resource.read(
+            atRecordedInstant((transaction, now) =>
+              credentials.verifyCredential(transaction, { secret, now }),
+            ),
+          ),
         ),
       refuseAccount: (refusal) =>
-        write((transaction) => {
-          const recordedAt = input.now();
+        writeRecorded((transaction, recordedAt) => {
           appendAuditRecord(transaction, {
             persistence: audit,
             record: {

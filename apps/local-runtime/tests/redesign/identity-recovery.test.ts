@@ -65,6 +65,7 @@ import {
   type SqliteProductDatabaseResource,
 } from '../../src/adapters/sqlite-product-database.js';
 import { commitEnrolledPassphrase } from '../../../../control/tests/support/enrolled-passphrase.js';
+import { withClockCheckpoint } from '../../../../tests/fixtures/clock-checkpoint-access.js';
 
 const directories: string[] = [];
 const secret = 'abcdefghijklmno';
@@ -144,7 +145,11 @@ const withRecovery = async <A>(
       ) => void;
     };
     readonly sessions: HumanSessionService;
-    readonly setClock: (milliseconds: number, status?: 'trusted' | 'clock_uncertain') => void;
+    readonly setClock: (
+      milliseconds: number,
+      status?: 'trusted' | 'clock_uncertain' | 'absent',
+    ) => void;
+    readonly settleAfterNextCheckpointReading: () => void;
     readonly execute: (sql: string, parameters?: readonly unknown[]) => Promise<void>;
     readonly query: (
       sql: string,
@@ -164,7 +169,8 @@ const withRecovery = async <A>(
   directories.push(directory);
   const databasePath = join(directory, 'product.sqlite');
   let wallClockMilliseconds = start;
-  let clockStatus: 'trusted' | 'clock_uncertain' = 'trusted';
+  let clockStatus: 'trusted' | 'clock_uncertain' | 'absent' = 'trusted';
+  let settling = false;
   const clock: TrustedClockResource = {
     monotonicEpoch: () => Effect.succeed(monotonicEpoch('recovery-test-epoch')),
     monotonicNow: () => Effect.succeed(wallClockMilliseconds),
@@ -173,12 +179,20 @@ const withRecovery = async <A>(
       return observe(() => this.readCheckpoint());
     },
     readCheckpoint: () =>
-      Effect.succeed({
-        wallClockMilliseconds,
-        monotonicMilliseconds: wallClockMilliseconds,
-        monotonicEpoch: monotonicEpoch('recovery-test-epoch'),
-        status: clockStatus,
-        lastTrustedWallClockMilliseconds: wallClockMilliseconds,
+      Effect.sync(() => {
+        const checkpoint =
+          clockStatus === 'absent'
+            ? null
+            : {
+                wallClockMilliseconds,
+                monotonicMilliseconds: wallClockMilliseconds,
+                monotonicEpoch: monotonicEpoch('recovery-test-epoch'),
+                status: clockStatus,
+                lastTrustedWallClockMilliseconds: wallClockMilliseconds,
+              };
+        if (settling) clockStatus = 'trusted';
+        settling = false;
+        return checkpoint;
       }),
   };
   const derivation = derivationOverride ?? {
@@ -205,7 +219,7 @@ const withRecovery = async <A>(
         const resource = yield* openSqliteProductDatabase({ databasePath, busyTimeoutMs: 2_000 });
         if (resource.kind !== 'healthy') throw new Error('expected healthy database');
         const admission = yield* acquireAuthenticationAdmissionController();
-        const access = {
+        const access = withClockCheckpoint(clock, {
           queryRows: (
             context: Parameters<typeof commitEnrollmentHuman>[0],
             sql: string,
@@ -216,7 +230,7 @@ const withRecovery = async <A>(
             sql: string,
             parameters?: readonly unknown[],
           ) => resource.writeTransaction(context).execute(sql, parameters),
-        };
+        });
         yield* resource.write((context) =>
           Effect.sync(() => {
             for (const definition of [
@@ -300,6 +314,10 @@ const withRecovery = async <A>(
             identity,
             access,
             sessions,
+            settleAfterNextCheckpointReading: () => {
+              clockStatus = 'clock_uncertain';
+              settling = true;
+            },
             setClock: (milliseconds, status = 'trusted') => {
               wallClockMilliseconds = milliseconds;
               clockStatus = status;
@@ -1246,6 +1264,85 @@ describe('recovery-code sets', () => {
         kind: 'admission-limited',
       });
     });
+  });
+
+  it.each(['clock_uncertain', 'absent'] as const)(
+    'refuses a recovery code while the stored clock status is %s, and accepts it afterwards',
+    async (status) => {
+      await withRecovery(async ({ owner, sessions, setClock }) => {
+        const { replaced } = await replaceSet({ owner, sessions }, 0, 'clock-create');
+        const [code] = compactCodes(replaced.codes);
+        if (code === undefined) throw new Error('expected a code');
+        const versions = { credentialVersion: 1, revocationVersion: 0 };
+        const refused = await recoveryRequest(owner, code, 'clock-refused', versions);
+        setClock(start, status);
+        expect(await Effect.runPromise(owner.recoverAuthenticator(refused.request))).toEqual({
+          kind: 'rejected',
+          reason: 'clock-uncertain',
+        });
+        setClock(start);
+        const accepted = await recoveryRequest(owner, code, 'clock-accepted', versions);
+        expect(await Effect.runPromise(owner.recoverAuthenticator(accepted.request))).toMatchObject(
+          { kind: 'recovered', remainingCodeCount: 7 },
+        );
+      });
+    },
+  );
+
+  it('judges the clock by one checkpoint when the clock settles during a recovery', async () => {
+    await withRecovery(async ({ owner, sessions, settleAfterNextCheckpointReading }) => {
+      const { replaced } = await replaceSet({ owner, sessions }, 0, 'settling-create');
+      const [code] = compactCodes(replaced.codes);
+      if (code === undefined) throw new Error('expected a code');
+      const versions = { credentialVersion: 1, revocationVersion: 0 };
+      const refused = await recoveryRequest(owner, code, 'settling-refused', versions);
+      settleAfterNextCheckpointReading();
+      expect(await Effect.runPromise(owner.recoverAuthenticator(refused.request))).toEqual({
+        kind: 'rejected',
+        reason: 'clock-uncertain',
+      });
+      const accepted = await recoveryRequest(owner, code, 'settling-accepted', versions);
+      expect(await Effect.runPromise(owner.recoverAuthenticator(accepted.request))).toMatchObject({
+        kind: 'recovered',
+        remainingCodeCount: 7,
+      });
+    });
+  });
+
+  it('stamps the receipt and the audit record with the time at which a recovery settled, after the new passphrase was derived', async () => {
+    let whileDeriving = (): void => undefined;
+    await withRecovery(
+      async ({ owner, sessions, setClock, query }) => {
+        const { replaced } = await replaceSet({ owner, sessions }, 0, 'settled-create');
+        const [code] = compactCodes(replaced.codes);
+        if (code === undefined) throw new Error('expected a code');
+        const versions = { credentialVersion: 1, revocationVersion: 0 };
+        const { request } = await recoveryRequest(owner, code, 'settled-later', versions);
+        whileDeriving = () => {
+          setClock(start + 7_000);
+        };
+
+        const recovered = await Effect.runPromise(owner.recoverAuthenticator(request));
+
+        const settledAt = new Date(start + 7_000).toISOString();
+        expect(recovered).toMatchObject({ kind: 'recovered', recordedAt: settledAt });
+        expect(
+          await query('SELECT recorded_at FROM stendar_audit_records WHERE event_type = ?', [
+            'identity.authenticator.recovered',
+          ]),
+        ).toEqual([{ recorded_at: settledAt }]);
+        expect(await query('SELECT recorded_at FROM stendar_identity_recovery_receipts')).toEqual([
+          { recorded_at: settledAt },
+        ]);
+      },
+      {
+        derive: ({ normalizedSecret, salt }) =>
+          Effect.sync(() => {
+            whileDeriving();
+            return hashVerifier(normalizedSecret, salt);
+          }),
+      },
+    );
   });
 
   it('limits the eleventh redemption attempt in a rolling hour', async () => {

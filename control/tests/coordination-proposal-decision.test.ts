@@ -729,8 +729,7 @@ const decisionRefusals: DecisionRefusalCauses = {
       cause: 'the trusted time checkpoint fell behind the readings',
       refuse: (harness) => markTrustedTimeBehind(harness.financial),
       choice: () => ({}),
-      spends: false,
-      holdsIt: 'the daemon refuses on its own clock before it reads the challenge',
+      spends: true,
     },
   ],
   emergency_stop: [
@@ -1429,6 +1428,19 @@ describe('proposal decision challenge accounting', () => {
       });
     },
   );
+
+  it('ends every session with its challenges when the trusted time checkpoint falls behind the readings', async () => {
+    await withDecisions(async (harness) => {
+      const { action } = await routedProposal(harness);
+      const signed = await challengeFor(harness, action);
+      await markTrustedTimeBehind(harness.financial);
+
+      const result = await decide(harness, action, signed);
+
+      expect(result.kind).toBe('clock_uncertain');
+      expect(await ephemeralCounts(harness)).toStrictEqual({ sessions: 0, challenges: 0 });
+    });
+  });
 
   it('begins an eleventh decision challenge after ten decisions that policy refused, because a refusal holds no challenge open', async () => {
     await withDecisions(async (harness) => {

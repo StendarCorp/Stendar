@@ -72,6 +72,7 @@ import {
   type TransactionContext,
   type TrustedClockResource,
 } from '../resources/index.js';
+import { financialNow } from './financial-support.js';
 import type { MessagingCoordinationAccess } from './messaging-channel.js';
 import {
   makeSingleOwnerGrantWrite,
@@ -193,7 +194,6 @@ export interface PairedPhonePrograms extends PairedPhoneReadPort {
   }) => Effect.Effect<PairedPhoneChangeResult, StorageTransactionError>;
   readonly recordContact: (input: {
     readonly channelId: MessagingChannelId;
-    readonly contactedAt: string;
   }) => Effect.Effect<void, StorageTransactionError>;
   readonly listActiveLinks: () => Effect.Effect<
     readonly ActivePairedPhoneLink[],
@@ -867,9 +867,11 @@ export const makePairedPhonePrograms = (
         MESSAGING_AUDIT_EVENTS.phoneRenamed,
       ),
     revokePhone,
-    recordContact: ({ channelId, contactedAt }) =>
+    recordContact: ({ channelId }) =>
       resource.write((context) =>
-        Effect.sync(() => recordPairedPhoneContact(context, { access, channelId, contactedAt })),
+        Effect.map(financialNow(context, { clock, access }), ({ recordedAt }) =>
+          recordPairedPhoneContact(context, { access, channelId, contactedAt: recordedAt }),
+        ),
       ),
     listActiveLinks: () =>
       resource.read((context) =>

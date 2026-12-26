@@ -2,6 +2,7 @@ import type { TrustedTimeObservation } from '../../../src/lifecycle/index.js';
 import { monotonicEpoch } from '../../../src/resources/index.js';
 
 export const validSessionsAfterResume: TrustedTimeObservation = {
+  wallClockMilliseconds: 61_000,
   status: 'trusted',
   checkpoint: {
     wallClockMilliseconds: 61_001,

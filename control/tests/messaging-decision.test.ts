@@ -2351,6 +2351,7 @@ type RefusedSettingsChange = Exclude<MessagingDecisionSettingsChangeResult['kind
 interface SettingsChangeRefusal {
   readonly change: (harness: Harness) => Promise<MessagingDecisionSettingsChangeResult>;
   readonly openAfter: 0 | 1;
+  readonly endsSessions?: true;
   readonly because: string;
 }
 
@@ -2425,8 +2426,9 @@ const settingsChangeRefusals: Readonly<Record<RefusedSettingsChange, SettingsCha
       changeSettings(harness, approveUpTo('1000'), {
         afterSigning: (signing) => markTrustedTimeBehind(signing.financial),
       }),
-    openAfter: 1,
-    because: 'the daemon refuses on its own clock before it reads the challenge',
+    openAfter: 0,
+    endsSessions: true,
+    because: 'an uncertain clock ends every session with its challenges',
   },
 };
 
@@ -2441,7 +2443,7 @@ const ephemeralCounts = async (
 describe('messaging decision settings challenge accounting', () => {
   it.each(Object.entries(settingsChangeRefusals).map(([kind, refusal]) => ({ kind, ...refusal })))(
     'leaves $openAfter decision challenges open after a settings change refused with $kind, because $because',
-    async ({ kind, change, openAfter }) => {
+    async ({ kind, change, openAfter, endsSessions = false }) => {
       const result = await withHarness(async (harness) => {
         const sessionsBefore = (await ephemeralCounts(harness)).sessions;
         const refused = await change(harness);
@@ -2450,7 +2452,7 @@ describe('messaging decision settings challenge accounting', () => {
 
       expect(result.refused.kind).toBe(kind);
       expect(result.after).toStrictEqual({
-        sessions: result.sessionsBefore,
+        sessions: endsSessions ? 0 : result.sessionsBefore,
         challenges: openAfter,
       });
     },

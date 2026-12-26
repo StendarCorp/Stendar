@@ -6,6 +6,7 @@ import type {
   TransactionContext,
   TrustedClockResource,
 } from '../../resources/index.js';
+import { readTrustedTimeWithStoredStatus } from '../../lifecycle/index.js';
 import type { HumanId } from '../index.js';
 import type { IdentityPersistenceAccess } from '../assembly.js';
 
@@ -162,13 +163,8 @@ export const createAuthenticationThrottle = (input: {
   readonly runtimeEpoch?: string;
 }) => {
   const readTrustedNow = Effect.gen(function* () {
-    const now = yield* input.clock.wallClockNow();
-    const checkpoint = yield* Effect.option(input.clock.readCheckpoint());
-    const recorded = checkpoint._tag === 'None' ? null : checkpoint.value;
-    return {
-      now,
-      clockUncertain: recorded === null || recorded.status === 'clock_uncertain',
-    };
+    const { observation, storedStatus } = yield* readTrustedTimeWithStoredStatus(input.clock);
+    return { now: observation.wallClockMilliseconds, clockUncertain: storedStatus !== 'trusted' };
   });
   const recordFailedAttempt = (
     context: TransactionContext,
@@ -198,7 +194,7 @@ export const createAuthenticationThrottle = (input: {
     token: AdmissionToken,
     result: VerificationCompletion,
   ): Effect.Effect<void, StorageTransactionError> =>
-    Effect.flatMap(input.clock.wallClockNow(), (now) =>
+    Effect.flatMap(readTrustedNow, ({ now }) =>
       input.resource.write((context) =>
         Effect.sync(() => {
           if (result === 'wrong-secret') {

@@ -789,6 +789,67 @@
       }
     },
     {
+      "files": [
+        "{features,harness}/*/src/**/*.{js,mjs,cjs,ts,mts,cts,jsx,tsx}",
+        "apps/local-runtime/src/**/*.{js,mjs,cjs,ts,mts,cts,jsx,tsx}",
+        "sdk/provider-coinbase/src/**/*.{js,mjs,cjs,ts,mts,cts,jsx,tsx}"
+      ],
+      "rules": {
+        "time-policy/owned-clock-readings": [
+          "error",
+          {
+            "owners": [
+              {
+                "path": "apps/local-runtime/src/adapters/client-protocol-listener.ts",
+                "reason": "counts requests in an in-memory rate limit window"
+              },
+              {
+                "path": "apps/local-runtime/src/adapters/trusted-clock.ts",
+                "reason": "supplies the host readings that the trusted clock checks"
+              },
+              {
+                "path": "apps/local-runtime/src/adapters/enrollment-admission.ts",
+                "reason": "bounds how long one request waits for an enrollment slot"
+              },
+              {
+                "path": "apps/local-runtime/src/composition/messaging-delivery.ts",
+                "reason": "paces messages and polls in memory"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "files": ["control/src/**/*.{js,mjs,cjs,ts,mts,cts,jsx,tsx}"],
+      "rules": {
+        "time-policy/owned-clock-readings": [
+          "error",
+          {
+            "observedReadings": true,
+            "owners": [
+              {
+                "path": "control/src/contracts/assembly.ts",
+                "reason": "bounds a record version wait and stamps a diagnostic when its composition passes no clock"
+              },
+              {
+                "path": "control/src/lifecycle/assembly.ts",
+                "reason": "takes the reading that a trusted time observation checks inside a transaction"
+              },
+              {
+                "path": "control/src/lifecycle/index.ts",
+                "reason": "takes the reading that a trusted time observation checks"
+              },
+              {
+                "path": "control/src/lifecycle/trusted-clock-checkpoint.ts",
+                "reason": "writes the checkpoint of an observation"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
       "files": ["**/src/**/*.{js,mjs,cjs,ts,mts,cts,jsx,tsx}"],
       "rules": {
         "exit-policy/inspect-cause": "error"
