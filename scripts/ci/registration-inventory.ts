@@ -1,6 +1,6 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 
 import { contains, readModules, type Module } from './modules.ts';
 import { deriveWorkspacePackages } from './repository-facts.ts';
@@ -46,7 +46,7 @@ export function registrationInventory({
   };
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+if (import.meta.main) {
   const [output, ...extra] = process.argv.slice(2);
   if (output === undefined || extra.length)
     throw new TypeError('usage: registration-inventory.ts <output-path>');

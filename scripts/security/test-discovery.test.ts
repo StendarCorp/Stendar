@@ -6,6 +6,8 @@ import { fileURLToPath } from 'node:url';
 
 import { afterEach, describe, expect, it } from 'vitest';
 
+import { isolatedChildEnvironment } from '../../tests/isolated-home.js';
+
 import {
   checkIsolatedHome,
   checkTestDiscovery,
@@ -305,6 +307,29 @@ describe('tracked tests are typechecked', () => {
 });
 
 describe('loading the discovery check', () => {
+  it.each(['--discover', '--report'])(
+    'runs nothing when a program whose own arguments start with %s imports it',
+    (flag) => {
+      const output = execFileSync(
+        process.execPath,
+        [
+          '--input-type=module',
+          '--eval',
+          "await import('./check-test-discovery.ts');\nprocess.stdout.write('imported');",
+          'importer',
+          flag,
+        ],
+        {
+          cwd: dirname(fileURLToPath(import.meta.url)),
+          encoding: 'utf8',
+          env: { ...isolatedChildEnvironment(), PATH: process.env.PATH ?? '' },
+        },
+      );
+
+      expect(output).toBe('imported');
+    },
+  );
+
   it('leaves TypeScript unloaded for a caller that only imports the module, until something loads it', () => {
     const typescriptLoaded = `Object.keys(require.cache).some((path) => /[\\\\/]typescript[\\\\/]lib[\\\\/]typescript\\.js$/.test(path))`;
     const output = execFileSync(

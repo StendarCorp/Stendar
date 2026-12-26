@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { dirname, resolve } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 
 import { readTrackedText, unreadableTrackedFile } from './tracked-text.ts';
 
@@ -82,4 +82,4 @@ function main(): void {
   if (failures.length) process.exitCode = 1;
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) main();
+if (import.meta.main) main();

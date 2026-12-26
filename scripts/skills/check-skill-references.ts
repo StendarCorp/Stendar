@@ -114,7 +114,7 @@ export function checkSkillReferences(root: string): DanglingSkillReference[] {
   });
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (import.meta.main) {
   const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
   const dangling = checkSkillReferences(root);
   for (const { file, line, skill } of dangling) {
