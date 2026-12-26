@@ -17,7 +17,7 @@ function targetInputs({ pullRequest, head }: Target) {
 }
 
 function recordInputs(decision: ReviewDecision) {
-  const { base, prRun, round, verdict, reviewedRun, refreshOf, goAhead } = decision;
+  const { base, prRun, round, verdict, reviewedRun, refreshOf, goAhead, groupTree } = decision;
   return {
     ...targetInputs(decision),
     base,
@@ -27,6 +27,7 @@ function recordInputs(decision: ReviewDecision) {
     ...(reviewedRun === undefined ? {} : { 'reviewed-run': String(reviewedRun) }),
     ...(refreshOf === undefined ? {} : { 'refresh-of': refreshOf }),
     ...(goAhead === undefined ? {} : { 'go-ahead': goAhead }),
+    ...(groupTree === undefined ? {} : { 'group-tree': groupTree }),
   };
 }
 
@@ -137,7 +138,8 @@ async function prequeue(operation: 'queue' | 'check-only', value: unknown) {
   const { actor } = liveComparison(pullRequest, base, head);
   const request = { pullRequest, head, actor };
   const admission = admit(request, await readQueueFacts(ghReader(), repository, request));
-  if (admission.kind === 'refused') throw new Error(admission.reasons.join('\n'));
+  if (admission.kind === 'refused')
+    throw new Error(admission.reasons.map(({ reason }) => reason).join('\n'));
   confirmLatest(result);
   const checked = { ...first, prequeueRun };
   if (operation === 'check-only') return checked;

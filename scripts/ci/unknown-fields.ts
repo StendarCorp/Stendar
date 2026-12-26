@@ -1,4 +1,8 @@
-export const fieldOf = (value: unknown, key: string): unknown =>
+type ReadableKey<Key extends string> = Key extends 'workflow_runs' | 'jobs'
+  ? 'Read GitHub run and job lists with completeRows'
+  : Key;
+
+export const fieldOf = <Key extends string>(value: unknown, key: ReadableKey<Key>): unknown =>
   typeof value === 'object' && value !== null && key in value ? Reflect.get(value, key) : undefined;
 
 export const textOf = (value: unknown): string => {

@@ -215,6 +215,29 @@ describe('every executed test project runs in the shared temporary home', () => 
     ]);
   });
 
+  it('names the config file whose inline projects leave out the shared home setup, and accepts one that only re-exports a config with it', async () => {
+    const projects = (setup: string): string =>
+      `export default { test: { projects: [{ test: { include: ['scripts/**/*.test.ts']${setup} } }] } };`;
+    const discover = (setup: string) =>
+      checkTestDiscovery(
+        fixture({
+          'tests/isolated-home.ts': '',
+          'tests/shared.config.mjs': projects(setup),
+          'root.config.mjs': "export { default } from './tests/shared.config.mjs';",
+          'scripts/security/check.test.ts': '',
+        }),
+      );
+    const rootConfig = [{ path: 'root.config.mjs', text: '' }];
+
+    const complete = await discover(", globalSetup: ['tests/isolated-home.ts']");
+    const forgotten = await discover('');
+
+    expect(checkIsolatedHome(complete, rootConfig)).toEqual([]);
+    expect(checkIsolatedHome(forgotten, rootConfig)).toEqual([
+      matching.stringContaining('root.config.mjs: add tests/isolated-home.ts to test.globalSetup'),
+    ]);
+  });
+
   it('names a tracked Vitest config that no CI command loads when its text does not point test.globalSetup at the shared home setup', () => {
     expect(
       checkIsolatedHome({ discoveries: [] }, [

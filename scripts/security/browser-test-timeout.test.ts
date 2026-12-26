@@ -6,13 +6,12 @@ import { fileURLToPath } from 'node:url';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { minimumBrowserTestTimeout } from '../../tests/browser-test-group.ts';
 import { isolatedChildEnvironment } from '../../tests/isolated-home.js';
-
 import {
   browserTestTimeoutIssues,
   type DiscoveredRun,
   discoverRun,
-  minimumBrowserTestTimeout,
   sharedChromeLauncher,
 } from './check-browser-test-timeout.ts';
 
@@ -26,7 +25,13 @@ const warmedUp = `globalSetup: [new URL('${warmUp}', import.meta.url).pathname]`
 
 const config = (test: string) => `export default { test: { ${warmedUp}, ${test} } };\n`;
 
-const bothTimeouts = `testTimeout: ${minimumBrowserTestTimeout}, hookTimeout: ${minimumBrowserTestTimeout}`;
+const testTimeouts = 'TEST_TIMEOUTS_SETUP';
+
+const readsEachTest = `setupFiles: [new URL('${testTimeouts}', import.meta.url).pathname], provide: { shortestTestMilliseconds: ${minimumBrowserTestTimeout} }`;
+
+const lowTimeouts = `${readsEachTest}, testTimeout: 10_000, hookTimeout: 10_000`;
+
+const bothTimeouts = `${readsEachTest}, testTimeout: ${minimumBrowserTestTimeout}, hookTimeout: ${minimumBrowserTestTimeout}`;
 
 const headlessLauncher = "export const args = ['--headless=new'];\n";
 
@@ -48,7 +53,9 @@ function fixture(files: Record<string, string>) {
     mkdirSync(dirname(join(repoRoot, path)), { recursive: true });
     writeFileSync(
       join(repoRoot, path),
-      content.replaceAll(warmUp, posix.relative(posix.dirname(path), browserWarmUpSetup)),
+      content
+        .replaceAll(warmUp, posix.relative(posix.dirname(path), browserWarmUpSetup))
+        .replaceAll(testTimeouts, posix.relative(posix.dirname(path), 'tests/test-timeouts.ts')),
     );
   }
   return { repoRoot, trackedFiles: Object.keys(entries) };
@@ -65,7 +72,7 @@ describe('a test home whose tests launch a browser declares timeouts a cold star
       fixture({
         'apps/page/package.json': '{"name":"page"}',
         'apps/page/tests/open.test.ts': headlessLauncher,
-        'apps/page/vitest.config.ts': config("environment: 'node'"),
+        'apps/page/vitest.config.ts': config(readsEachTest),
       }),
     );
 
@@ -88,7 +95,7 @@ describe('a test home whose tests launch a browser declares timeouts a cold star
       fixture({
         'apps/page/package.json': '{"name":"page"}',
         'apps/page/tests/browser.test.ts': headlessLauncher,
-        'apps/page/vitest.config.ts': config('testTimeout: 10_000, hookTimeout: 10_000'),
+        'apps/page/vitest.config.ts': config(lowTimeouts),
       }),
     );
 
@@ -99,17 +106,16 @@ describe('a test home whose tests launch a browser declares timeouts a cold star
     ]);
   });
 
-  it('refuses a test, suite or hook that declares its own timeout under the floor, and reads past the waits inside a test', async () => {
+  it('refuses a hook that declares its own timeout under the floor, and reads past the waits inside a hook', async () => {
     const { issues } = await browserTestTimeoutIssues(
       fixture({
         'apps/page/package.json': '{"name":"page"}',
         'apps/page/tests/browser.test.ts': `${headlessLauncher}
 describe('browser', () => {
   beforeAll(async () => open(), 5_000);
-  it('opens', async () => {
+  afterEach(async () => {
     await vi.waitFor(() => open(), { timeout: 1_000 });
-  }, 20_000);
-  it('opens again', { timeout: 90_000 }, async () => open());
+  }, 90_000);
 });
 `,
         'apps/page/vitest.config.ts': config(bothTimeouts),
@@ -117,8 +123,28 @@ describe('browser', () => {
     );
 
     expect(issues).toEqual([
-      `apps/page/tests/browser.test.ts launches a browser and declares a 5000 ms timeout, under the ${minimumBrowserTestTimeout} ms a cold browser start on a loaded runner needs; raise it.`,
-      `apps/page/tests/browser.test.ts launches a browser and declares a 20000 ms timeout, under the ${minimumBrowserTestTimeout} ms a cold browser start on a loaded runner needs; raise it.`,
+      `apps/page/tests/browser.test.ts launches a browser and gives a hook a 5000 ms timeout, under the ${minimumBrowserTestTimeout} ms a cold browser start on a loaded runner needs; raise it.`,
+    ]);
+  });
+
+  it.each([
+    ['runs without the setup that reads each test', `${readsEachTest}, `, ''],
+    [
+      'lets that setup accept a shorter test',
+      `shortestTestMilliseconds: ${minimumBrowserTestTimeout}`,
+      'shortestTestMilliseconds: 10_000',
+    ],
+  ])('refuses a browser project that %s', async (_name, given, instead) => {
+    const { issues } = await browserTestTimeoutIssues(
+      fixture({
+        'apps/page/package.json': '{"name":"page"}',
+        'apps/page/tests/browser.test.ts': headlessLauncher,
+        'apps/page/vitest.config.ts': config(bothTimeouts).replace(given, instead),
+      }),
+    );
+
+    expect(issues).toEqual([
+      `apps/page/vitest.config.ts runs apps/page/tests/browser.test.ts, which launches a browser, and lets its tests declare a timeout under ${minimumBrowserTestTimeout} ms; build its projects with projectsWithBrowserTestsApart, which refuses one.`,
     ]);
   });
 
@@ -127,14 +153,14 @@ describe('browser', () => {
       fixture({
         'apps/page/package.json': '{"name":"page"}',
         'apps/page/tests/browser.test.ts': playwrightLauncher,
-        'apps/page/vitest.config.ts': config("environment: 'node'"),
+        'apps/page/vitest.config.ts': config(readsEachTest),
       }),
     );
     const shared = await browserTestTimeoutIssues(
       fixture({
         'apps/page/package.json': '{"name":"page"}',
         'apps/page/tests/browser.test.ts': sharedLauncherImport,
-        'apps/page/vitest.config.ts': config("environment: 'node'"),
+        'apps/page/vitest.config.ts': config(readsEachTest),
       }),
     );
 
@@ -234,7 +260,7 @@ describe('browser', () => {
     const { issues, checked } = await browserTestTimeoutIssues(
       fixture({
         'tests/browser.test.ts': headlessLauncher,
-        'tests/integration/vitest.config.ts': config('testTimeout: 10_000, hookTimeout: 10_000'),
+        'tests/integration/vitest.config.ts': config(lowTimeouts),
       }),
     );
 
@@ -336,7 +362,7 @@ describe('a test run warms each browser up and starts it in a test group no othe
         'tests/busy.test.ts': 'export const busy = true;\n',
         'tests/integration/vitest.config.ts': isolatedBrowserProjects('tests').replace(
           `name: 'browser', ${warmedUp}, ${bothTimeouts}`,
-          `name: 'browser', ${warmedUp}, testTimeout: 10_000`,
+          `name: 'browser', ${warmedUp}, ${readsEachTest}, testTimeout: 10_000`,
         ),
       }),
     );
@@ -497,7 +523,7 @@ describe('a test run warms each browser up and starts it in a test group no othe
         'tests/busy.test.ts': 'export const busy = true;\n',
         'tests/integration/vitest.config.ts': isolatedBrowserProjects('tests').replace(
           `name: 'browser', ${warmedUp}, ${bothTimeouts}`,
-          `name: 'browser', ${warmedUp}, testTimeout: process.env.STENDAR_PLANNER_SENTINEL === undefined ? ${minimumBrowserTestTimeout} : 1, hookTimeout: ${minimumBrowserTestTimeout}`,
+          `name: 'browser', ${warmedUp}, ${readsEachTest}, testTimeout: process.env.STENDAR_PLANNER_SENTINEL === undefined ? ${minimumBrowserTestTimeout} : 1, hookTimeout: ${minimumBrowserTestTimeout}`,
         ),
       }),
     );

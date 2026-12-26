@@ -21,6 +21,7 @@ import { enumerateWorkspacePackages } from '../../scripts/open-source/check-read
 import { deriveCiWorkflows, deriveWorkspacePackages } from '../../scripts/ci/repository-facts.ts';
 import { budgetShare } from '../../scripts/ci/job-time-budget.ts';
 import { mutatePattern, mutationSlices, sliceSetting } from '../../scripts/ci/mutation/slices.ts';
+import { planWaitMinutes } from '../../scripts/ci/review-policy.ts';
 import { createTypeScriptImportResolver } from '../../scripts/ci/typescript-import-resolver.ts';
 import {
   passed,
@@ -92,15 +93,42 @@ const workflowStep = Schema.Struct({
   'timeout-minutes': Schema.optionalKey(minutes),
 });
 const optionalWorkflowSteps = Schema.optionalKey(Schema.Array(workflowStep));
-const workflowJobs = Schema.Record(
-  Schema.String,
-  Schema.Struct({ 'timeout-minutes': Schema.optionalKey(minutes), steps: optionalWorkflowSteps }),
-);
+const jobMinutes = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 35 }));
+const jobsWithOneLimit = new Map<string, Schema.Literal<number> | Schema.Literal<string>>([
+  ['integration-test', Schema.Literal(25)],
+  ['review-plan', Schema.Literal(45)],
+  ['sea-addon-probe', Schema.Literal(45)],
+  ['mutation-baseline', Schema.Literal('${{ matrix.job-minutes }}')],
+]);
+const jobWithSteps = (name: string) =>
+  Schema.Struct({
+    'timeout-minutes': jobsWithOneLimit.get(name) ?? jobMinutes,
+    steps: Schema.Array(workflowStep),
+  });
+const calledWorkflow = Schema.Struct({
+  uses: Schema.String,
+  'timeout-minutes': Schema.optionalKey(Schema.Undefined),
+  steps: Schema.optionalKey(Schema.Undefined),
+});
 
 type WorkflowStep = typeof workflowStep.Type;
 
-const parseWorkflowJobs = (content: string) =>
-  readYaml(content, Schema.Struct({ jobs: workflowJobs })).jobs;
+const parseWorkflowJobs = (content: string) => {
+  const { jobs } = readYaml(
+    content,
+    Schema.Struct({ jobs: Schema.Record(Schema.String, mapping) }),
+  );
+  return Schema.decodeUnknownSync(
+    Schema.Struct(
+      Object.fromEntries(
+        Object.entries(jobs).map(([name, job]) => [
+          name,
+          'uses' in job ? calledWorkflow : jobWithSteps(name),
+        ]),
+      ),
+    ),
+  )(jobs);
+};
 
 const parseWorkflowTriggers = (content: string) =>
   readYaml(content, Schema.Struct({ on: mapping })).on;
@@ -252,11 +280,52 @@ describe('workflow security and required CI contracts', () => {
     },
     {
       shape: 'a scalar in the job steps',
-      content: 'jobs:\n  scan:\n    steps: [true]',
+      content: 'jobs:\n  scan:\n    timeout-minutes: 5\n    steps: [true]',
       parse: parseWorkflowJobs,
     },
   ])('rejects $shape in the workflow contract', ({ content, parse }) => {
     expect(() => parse(content)).toThrow();
+  });
+
+  it('reads a job with steps only when its own limit is a whole number of minutes up to 35, and 25 for the integration tests', () => {
+    const jobWith =
+      (limit: string, name = 'scan') =>
+      () =>
+        parseWorkflowJobs(`jobs:\n  ${name}:\n    ${limit}\n    steps: [{ run: pnpm test }]`);
+
+    const jobsWithTheirOwnLimit = [...workflows()].flatMap(([file, content]) =>
+      Object.keys(parseWorkflowJobs(content))
+        .filter((name) => jobsWithOneLimit.has(name))
+        .map((name) => `${file} ${name}`),
+    );
+    expect(jobsWithTheirOwnLimit.toSorted()).toEqual([
+      'ci.yml integration-test',
+      'ci.yml review-plan',
+      'mutation.yml mutation-baseline',
+      'nightly.yml sea-addon-probe',
+    ]);
+    for (const minutes of [1, 35]) {
+      expect(jobWith(`timeout-minutes: ${String(minutes)}`)).not.toThrow();
+    }
+    for (const limit of [
+      'runs-on: ubuntu-latest',
+      'timeout-minutes:',
+      'timeout-minutes: 0',
+      'timeout-minutes: 0.5',
+      'timeout-minutes: 5.9',
+      'timeout-minutes: 36',
+      'timeout-minutes: -5',
+      'timeout-minutes: .inf',
+      'timeout-minutes: .nan',
+      "timeout-minutes: '5'",
+      'timeout-minutes: ${{ inputs.minutes }}',
+    ]) {
+      expect(jobWith(limit), limit).toThrow();
+    }
+    expect(jobWith('timeout-minutes: 25', 'integration-test')).not.toThrow();
+    expect(jobWith('timeout-minutes: 40', 'integration-test')).toThrow(
+      /Expected 25\s+at \["integration-test"\]\["timeout-minutes"\]/u,
+    );
   });
 
   it('turns OIDC off at the top of every workflow', () => {
@@ -517,8 +586,10 @@ describe('workflow security and required CI contracts', () => {
     expect(secretScan).toContain('node scripts/security/check-gitleaks-coverage.ts');
     expect(secretScan).toContain('node scripts/security/check-scanner-fixtures.ts');
     expect(secretScan).not.toMatch(/^    (?:needs|if):/m);
-    expect(job(ci, 'scope')).toContain('fetch-depth: 0');
-    expect(job(ci, 'scope')).toContain('node scripts/ci/select-scope.ts');
+    const scope = parsedWorkflow('ci.yml').jobs.scope;
+    expect(scope?.permissions).toEqual({});
+    expect(scope?.steps?.some((step) => step.uses || step.run?.includes('install'))).toBe(false);
+    expect(scope?.outputs).toEqual({ affected: 'false', packages: '', runtime: 'true' });
     expect(job(ci, 'static-analysis')).toContain(
       'CI_AFFECTED: ${{ needs.scope.outputs.affected }}',
     );
@@ -1350,11 +1421,7 @@ describe('workflow security and required CI contracts', () => {
   });
 
   it('measures the performance budgets daily and by dispatch in its own workflow, never in CI, keeps only the measurements, the redacted summary and the history, and saves the history only from main', () => {
-    const performance = readYaml(
-      workflow('performance.yml'),
-      Schema.Struct({ on: mapping, jobs: workflowJobs }),
-    );
-    const steps = performance.jobs['performance-budgets']?.steps;
+    const steps = parseWorkflowJobs(workflow('performance.yml'))['performance-budgets']?.steps;
     assert(steps, 'performance.yml must define steps for performance-budgets');
     const measured = steps.findIndex(
       (step) =>
@@ -1362,7 +1429,10 @@ describe('workflow security and required CI contracts', () => {
     );
     const uploads = steps.filter((step) => step.uses?.startsWith('actions/upload-artifact@'));
 
-    expect(Object.keys(performance.on).sort()).toEqual(['schedule', 'workflow_dispatch']);
+    expect(Object.keys(parseWorkflowTriggers(workflow('performance.yml'))).sort()).toEqual([
+      'schedule',
+      'workflow_dispatch',
+    ]);
     expect(measured).toBeGreaterThan(-1);
     expect(steps[measured + 1]?.run).toBe(
       'cat "$RUNNER_TEMP"/stendar-performance-evidence/*/performance.md | tee -a "$GITHUB_STEP_SUMMARY"',
@@ -1486,7 +1556,7 @@ describe('workflow security and required CI contracts', () => {
     const integration = steps.findIndex(
       (step) =>
         step.run ===
-        'corepack pnpm turbo run test:integration --only -- --shard=${{ matrix.shard }}/${{ strategy.job-total }}',
+        'corepack pnpm turbo run test:integration --only --log-order=stream --log-prefix=none -- --shard=${{ matrix.shard }}/${{ strategy.job-total }}',
     );
 
     expect(build).toBeGreaterThanOrEqual(0);
@@ -1793,7 +1863,7 @@ describe('nightly and stable release contracts', () => {
     expect(publish?.run).toMatch(/--latest=false/);
   });
 
-  it('observes admission and the planned merge group without queue permissions or a new delivery gate', () => {
+  it('observes admission without queue permissions and leaves merge groups to the judge', () => {
     const readOnly = {
       contents: 'read',
       actions: 'read',
@@ -1804,20 +1874,18 @@ describe('nightly and stable release contracts', () => {
     const observer = parsedWorkflow(reviewCoverageWorkflow).jobs.observe;
     expect(observer?.permissions).toEqual(readOnly);
     expect(observer?.environment).toBeUndefined();
-    expect(observer?.['continue-on-error']).toBe(
-      "${{ inputs.phase == 'admission' || inputs.phase == 'candidate' }}",
-    );
-    for (const [file, phase, needs, condition] of [
-      [mergeQueueWorkflow, 'admission', 'admit', "github.ref == 'refs/heads/main'"],
-      ['ci.yml', 'candidate', 'review-plan', "github.event_name == 'merge_group'"],
-    ] as const) {
-      const call = parsedWorkflow(file).jobs['observe-review'];
-      expect(call?.permissions).toEqual(readOnly);
-      expect(call?.uses).toBe(`./.github/workflows/${reviewCoverageWorkflow}`);
-      expect(call?.if).toBe(condition);
-      expect(call?.needs).toBe(needs);
-      expect(call?.with?.phase).toBe(phase);
-    }
+    expect(observer?.['continue-on-error']).toBe("${{ inputs.phase == 'admission' }}");
+    const call = parsedWorkflow(mergeQueueWorkflow).jobs['observe-review'];
+    expect(call?.permissions).toEqual(readOnly);
+    expect(call?.uses).toBe(`./.github/workflows/${reviewCoverageWorkflow}`);
+    expect(call?.if).toBe("github.ref == 'refs/heads/main'");
+    expect(call?.needs).toBe('admit');
+    expect(call?.with?.phase).toBe('admission');
+    const planning = parsedWorkflow('ci.yml').jobs['review-plan']?.steps ?? [];
+    const saved = planning.findIndex((step) => step.with?.name === 'stendar-review-plan');
+    const models = planning.findIndex((step) => step.run?.includes('run-planned-models.ts'));
+    expect(saved).toBeGreaterThan(-1);
+    expect(models).toBeGreaterThan(saved);
   });
 
   it('passes every operator input of the review coverage observer to the recorder', () => {
@@ -2034,6 +2102,11 @@ describe('nightly and stable release contracts', () => {
     const policy = parsedWorkflow(reviewPolicyWorkflow);
     expect(Object.keys(policy.on)).toContain('merge_group');
     expect(Object.keys(policy.jobs)).toEqual(['judge']);
+    const setupMinutes = 1;
+    expect(planWaitMinutes + setupMinutes).toBeLessThanOrEqual(
+      Number(parseWorkflowJobs(workflow(reviewPolicyWorkflow)).judge?.['timeout-minutes']) *
+        budgetShare,
+    );
     expect(policy.jobs.judge?.permissions).toEqual(readOnly);
     expect(policy.jobs.judge?.['continue-on-error']).toBe(
       "${{ github.event_name == 'workflow_dispatch' }}",
@@ -2060,12 +2133,10 @@ describe('nightly and stable release contracts', () => {
       ),
     ).toContain('not confirmed');
     const unplanned = fixture.queue();
-    fixture.api('actions/runs/5/jobs?per_page=100', {
-      jobs: [
-        { name: 'Plan change verification and review', status: 'completed', conclusion: 'failure' },
-      ],
-    });
-    expect(refused(fixture.candidate(unplanned))).toContain('did not plan the candidate');
+    fixture.plan(5, fixture.base, unplanned.candidate, { reviewerCount: 2 });
+    expect(refused(fixture.candidate(unplanned))).toContain(
+      'Merge queue CI plan differs from the protected replay',
+    );
   });
 
   it(
@@ -2366,14 +2437,6 @@ describe('nightly and stable release contracts', () => {
           },
         ],
         [
-          'a review plan whose planning job is not listed',
-          () => {
-            const f = reviewed();
-            f.api('actions/runs/2/jobs?per_page=100', { jobs: [] });
-            return f;
-          },
-        ],
-        [
           'an exception whose review plan has no artifact',
           () => {
             const f = excepted40();
@@ -2427,10 +2490,6 @@ describe('nightly and stable release contracts', () => {
       expect(ready(observed.handoff())).toContain('exception run 40');
 
       const ciRun = 'actions/runs/2';
-      const planningJobs = 'actions/runs/2/jobs?per_page=100';
-      const planningJob = (job: Record<string, unknown>) => ({
-        jobs: [{ name: 'Plan change verification and review', ...job }],
-      });
       const exceptionListed = (change: Record<string, unknown>) => () => {
         const f = excepted40();
         f.api(f.emergencyHistory, relist(f, f.emergencyHistory, change));
@@ -2439,11 +2498,6 @@ describe('nightly and stable release contracts', () => {
       const ciListed = (change: Record<string, unknown>) => () => {
         const f = reviewed();
         f.api(ciRun, { ...(listed(f, ciRun) as Record<string, unknown>), ...change });
-        return f;
-      };
-      const planned = (job: Record<string, unknown>) => () => {
-        const f = reviewed();
-        f.api(planningJobs, planningJob(job));
         return f;
       };
       const incomplete: readonly (readonly [string, () => Fixture])[] = [
@@ -2466,10 +2520,6 @@ describe('nightly and stable release contracts', () => {
           'a review CI run that has not finished',
           ciListed({ status: 'in_progress', conclusion: null }),
         ],
-        [
-          'a planning job that has not finished',
-          planned({ status: 'in_progress', conclusion: null }),
-        ],
       ];
       for (const [label, make] of incomplete) unconfirmed(label, make());
       for (const [label, make] of [
@@ -2487,7 +2537,6 @@ describe('nightly and stable release contracts', () => {
         ],
         ['a review CI run that was rerun', ciListed({ run_attempt: 2 })],
         ['a review CI run that failed', ciListed({ conclusion: 'failure' })],
-        ['a planning job that failed', planned({ status: 'completed', conclusion: 'failure' })],
       ] as const) {
         const summary = notReady(make().handoff());
         expect(summary, label).toContain('record its actual decision');

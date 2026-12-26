@@ -162,7 +162,13 @@ export const mutationSlices: ReadonlyMap<string, MutationSlice> = new Map([
       dryRunMinutes: 5,
     },
   ],
-  ['cli-consent-prompt', cliSlice(['interfaces/cli/src/integration/consent-prompt.ts'])],
+  [
+    'cli-consent-prompt',
+    cliSlice([
+      'interfaces/cli/src/integration/consent-prompt.ts',
+      'interfaces/cli/src/integration/watched-screen.ts',
+    ]),
+  ],
   [
     'cli-terms-screens',
     cliSlice([

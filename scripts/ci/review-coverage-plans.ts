@@ -7,9 +7,7 @@ import { fullSha, type ReviewDecision } from './review-decision.ts';
 import { requireRun, UnavailableEvidence, type Candidate } from './review-run.ts';
 import { fieldOf } from './unknown-fields.ts';
 
-const text = (value: unknown) => typeof value === 'string' && value.trim() !== '';
-
-function planArtifact(repo: string, id: number) {
+export function planArtifact(repo: string, id: number) {
   return readArtifact(repo, id, 'stendar-review-plan', 'stendar-review-plan.json');
 }
 
@@ -18,22 +16,6 @@ function prPlan(repo: string, id: number, directory: string) {
   const run = githubJson(path);
   if (requireRun(run, repo, 'pull_request', 'ci.yml').id !== id)
     throw new UnavailableEvidence('The CI run does not match the requested run');
-  const entries = fieldOf(githubJson(path + '/jobs?per_page=100'), 'jobs');
-  const planning = Array.isArray(entries)
-    ? entries.filter(
-        (job: unknown) => fieldOf(job, 'name') === 'Plan change verification and review',
-      )
-    : [];
-  if (!planning.some((job: unknown) => fieldOf(job, 'conclusion') === 'success')) {
-    const finished = planning.filter(
-      (job: unknown) => fieldOf(job, 'status') === 'completed' && text(fieldOf(job, 'conclusion')),
-    );
-    if (!finished.length || finished.length !== planning.length)
-      throw new UnavailableEvidence(
-        'Missing successful PR planning job: it is not listed or has not finished',
-      );
-    throw new Error('Missing successful PR planning job');
-  }
   const artifact = planArtifact(repo, id);
   const plan: unknown = JSON.parse(artifact.toString('utf8'));
   const base = fieldOf(plan, 'base');
@@ -58,8 +40,12 @@ export function reviewedHead(repo: string, run: number) {
   }
 }
 
-export function checkPlans(repo: string, decision: ReviewDecision, candidate?: Candidate) {
-  const { prRun, reviewedRun = prRun, base, head } = decision;
+export function checkPlans(
+  repo: string,
+  decision: ReviewDecision,
+  candidate?: Candidate & { readonly plan: Buffer; readonly main: string },
+) {
+  const { prRun, reviewedRun = prRun, base, head, groupTree } = decision;
   const directory = mkdtempSync(join(tmpdir(), 'coverage-'));
   try {
     const current = prPlan(repo, prRun, directory);
@@ -76,11 +62,12 @@ export function checkPlans(repo: string, decision: ReviewDecision, candidate?: C
     ];
     if (candidate) {
       const queuePath = join(directory, 'queue.json');
-      writeFileSync(queuePath, planArtifact(repo, candidate.run));
+      writeFileSync(queuePath, candidate.plan);
       args.push(candidate.head, queuePath);
     }
     args.push('--reviewed', original.base, original.head);
-    if (candidate) args.push('--queue-base', candidate.base);
+    if (candidate) args.push('--queue-base', candidate.base, '--main', candidate.main);
+    if (candidate && groupTree) args.push('--group-tree', groupTree);
     const { requiredPrProof } = compareReviewPlans(args);
     return {
       count: original.count,

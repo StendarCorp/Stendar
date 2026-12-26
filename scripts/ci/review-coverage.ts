@@ -2,26 +2,30 @@ import { appendFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { readLiveComparison } from './emergency-evidence.ts';
 import { checkPlans } from './review-coverage-plans.ts';
-import { admit, ghReader, readQueueFacts } from './queue-admission.ts';
+import { admit, ghReader, readQueueFacts, type Refusal } from './queue-admission.ts';
 import { githubJson } from './review-artifacts.ts';
 import {
   assessDecision,
+  DecisionRefusal,
   describeRound,
   simulateEmergency,
   parseDecision,
   type ReviewDecision,
 } from './review-decision.ts';
 import { readEnforcement } from './review-enforcement.ts';
-import { reviewGitText } from './review-git.ts';
-import { judgeCoverage, JudgmentStop, unavailable } from './review-judgment.ts';
+import {
+  judgeCoverage,
+  JudgmentStop,
+  notAdmitted,
+  unavailable,
+  type Judgment,
+} from './review-judgment.ts';
 import { checkRefresh } from './review-refresh.ts';
 import { fieldOf } from './unknown-fields.ts';
 import { currentRecord, loadRecord, observedRecord, readDecision } from './review-record.ts';
 import {
-  checkCandidate,
   compareRecords,
   NoReviewDecision,
-  queueCandidate,
   UnconfirmedHistory,
   type ReviewRecord,
 } from './review-run.ts';
@@ -34,13 +38,33 @@ type CoverageStopKind =
   | 'mismatch'
   | 'changed';
 
+type Stop =
+  | { readonly kind: CoverageStopKind | DecisionRefusal['kind'] | 'other' }
+  | { readonly kind: 'admission'; readonly reasons: readonly [Refusal, ...Refusal[]] };
+
 class CoverageStop extends Error {
-  readonly kind: CoverageStopKind;
-  constructor(kind: CoverageStopKind, message: string) {
+  readonly stop: Stop;
+  constructor(stop: Stop | CoverageStopKind, message: string) {
     super(message);
-    this.kind = kind;
+    this.stop = typeof stop === 'string' ? { kind: stop } : stop;
   }
 }
+
+export const stopCoverage = {
+  admission: 'Review coverage was confirmed.',
+  changed: 'Review coverage could not be confirmed.',
+  'old-request': 'Review coverage could not be confirmed.',
+  unconfirmed: 'Review coverage could not be confirmed.',
+  mismatch: 'Review coverage could not be confirmed.',
+  missing: 'Review coverage could not be confirmed.',
+  stale: 'Review coverage could not be confirmed.',
+  hold: 'Review coverage could not be confirmed.',
+  'second-review': 'Review coverage could not be confirmed.',
+  other: 'Review coverage could not be confirmed.',
+} as const satisfies Record<Stop['kind'], string>;
+
+const admissionStop = (reasons: readonly [Refusal, ...Refusal[]]) =>
+  new CoverageStop({ kind: 'admission', reasons }, notAdmitted(reasons));
 
 type Comparison = { base: string; head: string };
 
@@ -221,6 +245,7 @@ function dispatch() {
     throw new Error('Expected the original PR CI run ID');
   const goAhead = process.env.REVIEW_GO_AHEAD;
   const refreshOf = process.env.REVIEW_REFRESH_OF;
+  const groupTree = process.env.REVIEW_GROUP_TREE;
   return {
     actor: required('GITHUB_ACTOR'),
     recordId: undefined,
@@ -234,6 +259,7 @@ function dispatch() {
       round: Number(required('REVIEW_ROUND')),
       ...(goAhead ? { goAhead } : {}),
       ...(refreshOf ? { refreshOf } : {}),
+      ...(groupTree ? { groupTree } : {}),
       verdict: required('REVIEW_VERDICT'),
     }),
   };
@@ -280,14 +306,14 @@ async function trustedHandoff(facts: HandoffFacts, repo: string, pullRequest: nu
     'when the check started',
   );
   const context = { cwd: process.cwd(), repo, policy: base, pullRequest, head, base };
-  let judged: Awaited<ReturnType<typeof judgeCoverage>>;
+  let judgment: Judgment;
   try {
-    judged = await judgeCoverage({ ...context, candidate: undefined }, live, openedAt);
+    judgment = await judgeCoverage({ ...context, candidate: undefined }, live, openedAt);
   } catch (error) {
     if (error instanceof JudgmentStop) throw new CoverageStop(error.kind, error.message);
     throw error;
   }
-  const { evaluation, count, needsFixProof } = judged;
+  const { evaluation } = judgment;
   const { authorization, record } = evaluation;
   if (authorization)
     facts.exception = {
@@ -300,6 +326,8 @@ async function trustedHandoff(facts: HandoffFacts, repo: string, pullRequest: nu
     if (record) facts.decisionRun = record.id;
   }
   expectedRun(pullRequest, authorization?.run ?? record?.id);
+  if (judgment.kind === 'blocked') throw admissionStop(judgment.reasons);
+  const { count, needsFixProof } = judgment;
   const proof = needsFixProof ? '\n\nPR fix proof requires a separate private check.' : '';
   return `${evaluation.coverage}. PR ${pullRequest}, current ${base}..${head}, required reviewers ${count}, policy ${base}.${proof}`;
 }
@@ -310,16 +338,7 @@ async function observe(facts: HandoffFacts) {
   facts.repository = repo;
   if (required('GITHUB_RUN_ATTEMPT') !== '1')
     throw new Error('A rerun cannot supply review evidence');
-  const candidate =
-    phase === 'candidate'
-      ? queueCandidate(
-          required('GROUP_REF'),
-          required('GROUP_BASE'),
-          required('GROUP_HEAD'),
-          Number(required('GITHUB_RUN_ID')),
-        )
-      : undefined;
-  const pullRequest = candidate?.pullRequest ?? Number(required('REVIEW_PR'));
+  const pullRequest = Number(required('REVIEW_PR'));
   facts.pullRequest = pullRequest;
   const handoff = phase === 'handoff';
   if (handoff && readEnforcement(process.cwd()) === 'enforced')
@@ -335,32 +354,12 @@ async function observe(facts: HandoffFacts) {
         : handoffRecord(facts, repo, pullRequest, openedAt);
   facts.decision = decision;
   if (recordId !== undefined) facts.decisionRun = recordId;
+  if (handoff && decision.verdict === 'hold')
+    throw new DecisionRefusal('hold', 'Review is on hold');
   if (handoff) expectedRun(pullRequest, recordId);
   const live = handoff ? comparisonOf(repo, pullRequest, pull) : undefined;
   const { base, head, verdict } = decision;
-  if (candidate) {
-    if (
-      candidate.head !== required('GITHUB_SHA') ||
-      required('GITHUB_EVENT_NAME') !== 'merge_group'
-    )
-      throw new Error('Unexpected merge group');
-    const queued = fieldOf(
-      fieldOf(githubJson(`repos/${repo}/pulls/${pullRequest}`), 'head'),
-      'sha',
-    );
-    if (queued !== head)
-      throw new Error(
-        `The latest review decision for PR ${pullRequest} covers head ${head}, but the queued PR is at ${String(queued)}. Record a fresh decision for the queued head.`,
-      );
-    const tree = reviewGitText(
-      process.cwd(),
-      'merge-tree',
-      '--write-tree',
-      candidate.base,
-      head,
-    ).trim();
-    checkCandidate(githubJson(`repos/${repo}/commits/${candidate.head}`), candidate, tree);
-  } else if (
+  if (
     (phase !== 'record' && phase !== 'admission' && !handoff) ||
     required('GITHUB_REF') !== 'refs/heads/main'
   )
@@ -371,8 +370,6 @@ async function observe(facts: HandoffFacts) {
       : new Error('The decision must match the requested PR head and protected main');
   const expected: Comparison = { base, head };
   if (live) confirmComparison(facts, pullRequest, expected, live, 'when the check started');
-  if (verdict === 'emergency' && candidate && candidate.base !== base)
-    throw new Error('Emergency approval cannot carry to a different base');
   if (phase === 'record' && decision.refreshOf)
     checkRefresh(
       process.cwd(),
@@ -381,7 +378,7 @@ async function observe(facts: HandoffFacts) {
       decision.refreshOf,
       Number(required('GITHUB_RUN_ID')),
     );
-  const { count, reviewed, needsFixProof } = checkPlans(repo, decision, candidate);
+  const { count, reviewed, needsFixProof } = checkPlans(repo, decision);
   const request = { pullRequest, head, actor };
   let queueFacts: Awaited<ReturnType<typeof readQueueFacts>>;
   try {
@@ -404,15 +401,14 @@ async function observe(facts: HandoffFacts) {
       'during the check',
     );
   const result = admit(request, queueFacts);
-  if (result.kind !== 'admitted')
-    throw new Error('PR admission requirements are not met: ' + result.reasons.join('; '));
+  if (result.kind !== 'admitted' && !handoff) throw admissionStop(result.reasons);
   if (openedAt !== undefined) {
     if (record !== undefined) confirmLatest(facts, repo, pullRequest, openedAt, record);
     const now = comparisonOf(repo, pullRequest, readPull(repo, pullRequest));
     confirmComparison(facts, pullRequest, expected, now, 'during the check');
   } else {
     if (record !== undefined) confirmRecordUnchanged(repo, pullRequest, record);
-    if (fieldOf(githubJson(`repos/${repo}/commits/main`), 'sha') !== (candidate?.base ?? base))
+    if (fieldOf(githubJson(`repos/${repo}/commits/main`), 'sha') !== base)
       throw new Error('Main moved during review coverage checks');
   }
   const message =
@@ -421,6 +417,7 @@ async function observe(facts: HandoffFacts) {
       : phase === 'record' && verdict === 'emergency'
         ? simulateEmergency(decision, process.env.REVIEW_EXCEPTION, Date.now())
         : assessDecision(decision, count, process.env.REVIEW_EXCEPTION, Date.now());
+  if (result.kind !== 'admitted') throw admissionStop(result.reasons);
   if (phase === 'record')
     writeFileSync(join(required('RUNNER_TEMP'), 'review-decision.json'), JSON.stringify(decision));
   const comparison =
@@ -428,9 +425,8 @@ async function observe(facts: HandoffFacts) {
       ? `current ${base}..${head}`
       : `reviewed ${reviewed.base}..${reviewed.head}` +
         (reviewed.base === base && reviewed.head === head ? '' : `, current ${base}..${head}`);
-  const queue = candidate ? `, queue ${candidate.base}..${candidate.head}` : '';
   const proof = needsFixProof ? '\n\nPR fix proof requires a separate private check.' : '';
-  return `${message}. PR ${pullRequest}, ${comparison}${queue}, ${describeRound(decision)}, required reviewers ${count}.${proof}`;
+  return `${message}. PR ${pullRequest}, ${comparison}, ${describeRound(decision)}, required reviewers ${count}.${proof}`;
 }
 
 const pair = (value: Comparison | undefined) =>
@@ -461,12 +457,12 @@ function handoffMismatch(
   );
 }
 
-function nextStep(facts: HandoffFacts, stop: CoverageStopKind | 'other') {
+function nextStep(facts: HandoffFacts, stop: Stop) {
   const pr = `PR ${facts.pullRequest ?? 'unknown'}`;
   const current = facts.current ? pair(facts.current) : `the current comparison of ${pr}`;
   const id = facts.latestRun ?? facts.decisionRun;
   const run = id === undefined ? 'the decision run' : `decision run ${id}`;
-  switch (stop) {
+  switch (stop.kind) {
     case 'changed':
       return `run this check again so it reads the latest decision. Do not record another decision meanwhile`;
     case 'old-request':
@@ -475,14 +471,27 @@ function nextStep(facts: HandoffFacts, stop: CoverageStopKind | 'other') {
       return `do not hand off or queue ${pr} yet. This does not show that ${pr} has no decision. Run this check again, and if the evidence still cannot be confirmed, check ${run} and the review history by hand before recording anything`;
     case 'mismatch':
       return `do not hand off or queue ${pr}. Confirm its current comparison ${current} and run this check with that head. Record a fresh decision only after verifying the review of that comparison`;
+    case 'admission':
+      return stop.reasons.every(({ kind }) => kind === 'waiting')
+        ? `wait for the required checks still running at ${facts.expected?.head ?? 'the expected head'} to finish, then run this check again for that head. Its review coverage was confirmed, so do not record a new decision or review ${pr} again for this`
+        : `do not hand off or queue ${pr}. Resolve the admission reasons above, then run this check again. They do not show that ${pr} needs a new review decision`;
+    case 'hold':
+      return `do not hand off or queue ${pr}. Its latest review decision is a hold, which stays in force until the hold is resolved and a new decision replaces it. Resolve the hold, then run this check again`;
     case 'missing':
     case 'stale':
     case 'other':
+    case 'second-review':
       return `do not hand off or queue ${pr}. Resolve the reason, verify the review of ${current}, record its actual decision with Observe review coverage, then run this check again`;
   }
 }
 
-function handoffReport(facts: HandoffFacts, outcome: string, stop?: CoverageStopKind | 'other') {
+function stopOf(error: Error, evidence: boolean): Stop {
+  if (error instanceof CoverageStop) return error.stop;
+  if (error instanceof DecisionRefusal) return { kind: error.kind };
+  return { kind: evidence || unavailable(error) ? 'unconfirmed' : 'other' };
+}
+
+function handoffReport(facts: HandoffFacts, outcome: string, stop?: Stop) {
   const { repository, pullRequest, expected, current, decision, decisionRun, latestRun } = facts;
   const { exception } = facts;
   const runs = exception
@@ -497,7 +506,7 @@ function handoffReport(facts: HandoffFacts, outcome: string, stop?: CoverageStop
     ? pair(exception)
     : decision
       ? pair(decision)
-      : stop === 'missing'
+      : stop?.kind === 'missing'
         ? 'none'
         : decisionRun === undefined
           ? 'unknown'
@@ -507,7 +516,9 @@ function handoffReport(facts: HandoffFacts, outcome: string, stop?: CoverageStop
     stop === undefined
       ? `hand off PR ${pullRequest} at ${expected?.head ?? 'its expected head'}, and whoever queues it runs this check again just before queueing`
       : nextStep(facts, stop);
-  return `${stop === undefined ? 'Ready to hand off' : 'Not ready to hand off'}: ${outcome} Repository ${repository ?? 'unknown'}, PR ${pullRequest ?? 'unknown'}, expected ${pair(expected)}${now ? `, current ${pair(current)}` : ''}, recorded ${recorded}${runs}. Next step: ${next}.`;
+  const verdict =
+    stop === undefined ? 'Ready to hand off:' : `Not ready to hand off: ${stopCoverage[stop.kind]}`;
+  return `${verdict} ${outcome} Repository ${repository ?? 'unknown'}, PR ${pullRequest ?? 'unknown'}, expected ${pair(expected)}${now ? `, current ${pair(current)}` : ''}, recorded ${recorded}${runs}. Next step: ${next}.`;
 }
 
 const annotation = (level: 'notice' | 'error', title: string, text: string) =>
@@ -533,16 +544,9 @@ if (import.meta.main) {
         facts,
         (evidence ? 'Unable to read Git or GitHub evidence' : error.message.replace(/\.$/, '')) +
           '.',
-        error instanceof CoverageStop
-          ? error.kind
-          : evidence || unavailable(error)
-            ? 'unconfirmed'
-            : 'other',
+        stopOf(error, evidence),
       );
-      appendFileSync(
-        summary,
-        'Observation only. Review coverage could not be confirmed. ' + line + '\n',
-      );
+      appendFileSync(summary, 'Observation only. ' + line + '\n');
       process.stdout.write(annotation('error', 'Not ready to hand off', line));
     }
     if (evidence) process.stderr.write('Unable to read Git or GitHub evidence.\n');
