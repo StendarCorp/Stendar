@@ -1148,18 +1148,17 @@ export const claimMessagingStartCode = (
     readonly recordedAt: string;
   },
 ): 'claimed' | 'ignored' | 'account_unparseable' => {
-  const startCodeHash = input.access
-    .queryRows(
-      context,
-      `SELECT start_code_hash FROM ${channelsTable} WHERE channel_id = ? AND state = 'awaiting_start'`,
-      [input.channelId],
-    )
-    .only(startCodeHashOfRow);
+  const stored = input.access.queryRows(
+    context,
+    `SELECT start_code_hash FROM ${channelsTable} WHERE channel_id = ? AND state = 'awaiting_start'`,
+    [input.channelId],
+  ).first;
   const channel = readTelegramChannel(context, input);
   if (
+    stored === undefined ||
     channel === null ||
     channel.status.state !== 'awaiting_start' ||
-    startCodeHash !== input.startCodeHash ||
+    startCodeHashOfRow(stored) !== input.startCodeHash ||
     messagingStartCodeExpired(channel, input.nowMilliseconds)
   ) {
     return 'ignored';
@@ -1394,19 +1393,16 @@ const openCountSchema = z.object({ open: z.number().int().nonnegative() });
 export const countOpenPairedPhones = (
   context: TransactionContext,
   input: { readonly access: MessagingPersistenceAccess; readonly humanId: HumanId },
-): number =>
-  input.access
-    .queryRows(
-      context,
-      `SELECT COUNT(*) AS open FROM ${channelsTable} WHERE human_id = ? AND kind = 'paired-phone' AND state <> 'disconnected'`,
-      [input.humanId],
-    )
-    .only(
-      storedRecord(
-        'count',
-        (row): number => parseStored('channel', input.humanId, openCountSchema, row).open,
-      ),
-    );
+): number => {
+  const openCountOf = (row: unknown): number =>
+    parseStored('channel', input.humanId, openCountSchema, row).open;
+  const row = input.access.queryRows(
+    context,
+    `SELECT COUNT(*) AS open FROM ${channelsTable} WHERE human_id = ? AND kind = 'paired-phone' AND state <> 'disconnected'`,
+    [input.humanId],
+  ).first;
+  return row === undefined ? openCountOf(row) : storedRecord('count', openCountOf)(row);
+};
 
 export const createPairedPhoneChannel = (
   context: TransactionContext,

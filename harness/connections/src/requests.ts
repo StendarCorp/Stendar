@@ -3,6 +3,7 @@ import {
   storedRecord,
   type StoredColumns,
   type TransactionContext,
+  type StoredRows,
 } from '@stendar/control/resources';
 import type { ConnectionsIdempotencyBinding } from './idempotency.js';
 import { randomHex } from './identifiers.js';
@@ -329,10 +330,12 @@ const pendingState = 'pending' satisfies EnrollmentRequestState;
 
 const pendingCountSchema = z.object({ pending: z.number().int().nonnegative() });
 
-const pendingCountOfRow = storedRecord(
-  'count',
-  (row): number => pendingCountSchema.parse(row).pending,
-);
+const pendingCountOf = (row: unknown): number => pendingCountSchema.parse(row).pending;
+
+const pendingCountOfRow = storedRecord('count', pendingCountOf);
+
+const pendingCountIn = ({ first }: StoredRows): number =>
+  first === undefined ? pendingCountOf(first) : pendingCountOfRow(first);
 
 export const countPendingEnrollmentRequests = (
   context: TransactionContext,
@@ -342,13 +345,13 @@ export const countPendingEnrollmentRequests = (
     readonly nowMilliseconds: number;
   },
 ): number =>
-  input.access
-    .queryRows(
+  pendingCountIn(
+    input.access.queryRows(
       context,
       `SELECT COUNT(*) AS pending FROM ${CONNECTIONS_TABLES.enrollmentRequests} WHERE requester_kind = ? AND requester_id = ? AND state = ? AND expires_at_milliseconds > ?`,
       [input.requester.kind, input.requester.id, pendingState, input.nowMilliseconds],
-    )
-    .only(pendingCountOfRow);
+    ),
+  );
 
 export const countWaitingEnrollmentRequests = (
   context: TransactionContext,
@@ -358,18 +361,19 @@ export const countWaitingEnrollmentRequests = (
     readonly nowMilliseconds: number | null;
   },
 ): number =>
-  (input.nowMilliseconds === null
-    ? input.access.queryRows(
-        context,
-        `SELECT COUNT(*) AS pending FROM ${CONNECTIONS_TABLES.enrollmentRequests} WHERE workspace_id = ? AND state = ?`,
-        [input.workspaceId, pendingState],
-      )
-    : input.access.queryRows(
-        context,
-        `SELECT COUNT(*) AS pending FROM ${CONNECTIONS_TABLES.enrollmentRequests} WHERE workspace_id = ? AND state = ? AND expires_at_milliseconds > ?`,
-        [input.workspaceId, pendingState, input.nowMilliseconds],
-      )
-  ).only(pendingCountOfRow);
+  pendingCountIn(
+    input.nowMilliseconds === null
+      ? input.access.queryRows(
+          context,
+          `SELECT COUNT(*) AS pending FROM ${CONNECTIONS_TABLES.enrollmentRequests} WHERE workspace_id = ? AND state = ?`,
+          [input.workspaceId, pendingState],
+        )
+      : input.access.queryRows(
+          context,
+          `SELECT COUNT(*) AS pending FROM ${CONNECTIONS_TABLES.enrollmentRequests} WHERE workspace_id = ? AND state = ? AND expires_at_milliseconds > ?`,
+          [input.workspaceId, pendingState, input.nowMilliseconds],
+        ),
+  );
 
 export const listOverduePendingEnrollmentRequests = (
   context: TransactionContext,

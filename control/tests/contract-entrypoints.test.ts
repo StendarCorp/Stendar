@@ -166,7 +166,7 @@ const providerTransportAndSecretEffectExports = [
 ];
 const readSnapshotExports = ['ReadSnapshot', 'Unchanged'];
 
-const storedRowExports = ['storedColumn', 'storedRecord', 'StoredRows'];
+const storedRowExports = ['countIs', 'storedColumn', 'storedRecord', 'StoredRows'];
 
 const secretHolderExports = ['SECRET_REDACTION_MARKER', 'Secret', 'SecretWiped'];
 

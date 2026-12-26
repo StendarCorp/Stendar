@@ -17,6 +17,7 @@ import {
   ResourceUnavailable,
   StorageTransactionError,
   type StoredColumns,
+  type StoredRow,
   type StoredRows,
   type ProductDatabaseResource,
   type ProtectedSecretCustodyResource,
@@ -51,6 +52,7 @@ import type {
   AuditRecordInput,
   AuditRecordReference,
   AuditService,
+  AuditVerificationResult,
   EvidenceSigningLineageRecord,
   SignedAuditExport,
 } from './index.js';
@@ -951,6 +953,43 @@ export const makeAuditPersistence = ({
           }
           let afterOrdinal = 0;
           let previousHash: string | null = null;
+          const breaks: Extract<AuditVerificationResult, { readonly ok: false }>['firstBreak'][] =
+            [];
+          const breaksAt = (row: StoredRow): boolean => {
+            const expectedOrdinal = afterOrdinal + 1;
+            const read = recordOrReferenceOfRow(row);
+            if (read.kind === 'modified') {
+              breaks.push({ kind: 'modified-record', expectedOrdinal, record: read.reference });
+              return true;
+            }
+            const { record } = read;
+            if (record.ordinal !== expectedOrdinal) {
+              breaks.push({
+                kind: 'removed-record',
+                expectedOrdinal,
+                record: { ordinal: expectedOrdinal },
+              });
+              return true;
+            }
+            if (
+              canonicalJsonSha256(recordHashInput(record)) !== record.hash ||
+              !attributionMatchesColumns(record)
+            ) {
+              breaks.push({
+                kind: 'modified-record',
+                expectedOrdinal,
+                record: safeReference(record),
+              });
+              return true;
+            }
+            if (record.previousHash !== previousHash) {
+              breaks.push({ kind: 'broken-link', expectedOrdinal, record: safeReference(record) });
+              return true;
+            }
+            afterOrdinal = record.ordinal;
+            previousHash = record.hash;
+            return false;
+          };
           while (true) {
             const rows = access.queryRows(
               context,
@@ -960,58 +999,10 @@ export const makeAuditPersistence = ({
             if (rows.length === 0) {
               break;
             }
-            for (const read of rows.allOrNone(recordOrReferenceOfRow)) {
-              const expectedOrdinal = afterOrdinal + 1;
-              if (read.kind === 'modified') {
-                return {
-                  ok: false,
-                  checkedRecords: expectedOrdinal,
-                  firstBreak: {
-                    kind: 'modified-record',
-                    expectedOrdinal,
-                    record: read.reference,
-                  },
-                };
-              }
-              const { record } = read;
-              if (record.ordinal !== expectedOrdinal) {
-                return {
-                  ok: false,
-                  checkedRecords: expectedOrdinal,
-                  firstBreak: {
-                    kind: 'removed-record',
-                    expectedOrdinal,
-                    record: { ordinal: expectedOrdinal },
-                  },
-                };
-              }
-              if (
-                canonicalJsonSha256(recordHashInput(record)) !== record.hash ||
-                !attributionMatchesColumns(record)
-              ) {
-                return {
-                  ok: false,
-                  checkedRecords: expectedOrdinal,
-                  firstBreak: {
-                    kind: 'modified-record',
-                    expectedOrdinal,
-                    record: safeReference(record),
-                  },
-                };
-              }
-              if (record.previousHash !== previousHash) {
-                return {
-                  ok: false,
-                  checkedRecords: expectedOrdinal,
-                  firstBreak: {
-                    kind: 'broken-link',
-                    expectedOrdinal,
-                    record: safeReference(record),
-                  },
-                };
-              }
-              afterOrdinal = record.ordinal;
-              previousHash = record.hash;
+            rows.some(breaksAt);
+            const [firstBreak] = breaks;
+            if (firstBreak !== undefined) {
+              return { ok: false, checkedRecords: firstBreak.expectedOrdinal, firstBreak };
             }
           }
           return afterOrdinal === nextOrdinal - 1 && previousHash === expectedHead

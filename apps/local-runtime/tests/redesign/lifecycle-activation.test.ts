@@ -23,6 +23,7 @@ import {
 } from '@stendar/control/lifecycle';
 import {
   LIFECYCLE_PERSISTENCE_DEFINITIONS,
+  LINEAGE_POSTURE_FACT_ID,
   LINEAGE_POSTURE_PERSISTENCE_DEFINITIONS,
   commitAdmissionEpoch,
   readTrustedClockCheckpoint,
@@ -35,6 +36,8 @@ import {
   ResourceUnavailable,
   StorageInitializationError,
   StorageTransactionError,
+  StoredRows,
+  type StoredColumns,
   type TrustedClockResource,
 } from '@stendar/control/resources';
 import {
@@ -1849,6 +1852,71 @@ describe('lifecycle activation', () => {
     } finally {
       database.close();
     }
+  });
+
+  describe('with a posture table that an earlier activation created', () => {
+    const activatedAgain = async (rows: readonly StoredColumns[]) => {
+      const state = temporaryState();
+      const activation = {
+        ...state,
+        busyTimeoutMs: 100,
+        authorizeMigrations: authorizationFor,
+        clock: clock(Date.parse('2026-09-21T00:00:00.000Z'), 1_000),
+        exchangeLifecycle: { lineagePosture: 'ordinary' as const },
+      };
+      await runScoped(
+        activateLifecycle({ ...activation, migrationDefinitions: postureMigrationDefinitions }),
+      );
+      return runScoped(
+        Effect.result(
+          activateLifecycle({
+            ...activation,
+            migrationDefinitions,
+            storage: {
+              acquireOccupancy: acquireSqliteStateDirectoryOccupancy,
+              inspectProductFiles: inspectHeldProductFiles,
+              inspectLegacyLayout: () => Effect.succeed(false),
+              inspectLineagePosture: () => Effect.succeed('ordinary' as const),
+              initializeProductDatabase: initializeFreshSqliteProductDatabase,
+              openProductDatabase: (options) =>
+                Effect.map(openSqliteProductDatabase(options), (resource) =>
+                  resource.kind === 'healthy'
+                    ? {
+                        ...resource,
+                        readTransaction: (context) => {
+                          const access = resource.readTransaction(context);
+                          return {
+                            queryRows: (sql, parameters) =>
+                              parameters?.[0] ===
+                              LINEAGE_POSTURE_PERSISTENCE_DEFINITIONS[0].tableName
+                                ? new StoredRows(rows)
+                                : access.queryRows(sql, parameters),
+                          };
+                        },
+                      }
+                    : resource,
+                ),
+            },
+          }),
+        ),
+      );
+    };
+
+    it('goes on to its migrations when storage counts the number 1', async () => {
+      const activated = await activatedAgain([{ count: 1 }]);
+      expect(activated).not.toMatchObject({ failure: { factId: LINEAGE_POSTURE_FACT_ID } });
+    });
+
+    it.each([
+      { reported: 'no row', rows: [] },
+      { reported: 'a row without a count', rows: [{}] },
+      { reported: 'the text 1', rows: [{ count: '1' }] },
+      { reported: 'the wide integer 1', rows: [{ count: 1n }] },
+      { reported: 'true', rows: [{ count: true }] },
+    ])('stops as unprepared when storage reports $reported', async ({ rows }) => {
+      const activated = await activatedAgain(rows);
+      expect(activated).toMatchObject({ failure: { factId: LINEAGE_POSTURE_FACT_ID } });
+    });
   });
 
   it('does not publish migration history when a verification activation is unprepared, so a later verification activation records verification_fixture', async () => {

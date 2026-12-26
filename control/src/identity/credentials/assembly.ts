@@ -7,7 +7,12 @@ import {
   OperationScopeSchema,
   parseJsonAnySpelling,
 } from '../../contracts/index.js';
-import { storedColumn, storedRecord, type TransactionContext } from '../../resources/index.js';
+import {
+  countIs,
+  storedColumn,
+  storedRecord,
+  type TransactionContext,
+} from '../../resources/index.js';
 import {
   DEFAULT_CREDENTIAL_LIFETIME_MILLISECONDS,
   DEFAULT_WORKSPACE_ID,
@@ -411,8 +416,6 @@ const credentialListNarrowing = (
   return { sql: `${named.sql} AND c.revoked_at IS NULL`, parameters: named.parameters };
 };
 
-const countOfRow = storedColumn('count', 'count', Number);
-
 const listedPrincipalOfRow = storedRecord('principal', (row) => ({
   id: row.id,
   kind: row.kind,
@@ -737,8 +740,7 @@ export const createCredentialOwner = (input: {
         'UPDATE stendar_identity_credentials SET scopes_json = ?, version = version + 1 WHERE id = ? AND revoked_at IS NULL AND version = ?',
         [scopesColumn(scopes), request.credentialId, expectedVersion],
       );
-      const changes = input.access.queryRows(context, 'SELECT changes() AS count').only(countOfRow);
-      if (changes !== 1) {
+      if (!input.access.queryRows(context, 'SELECT changes() AS count').only(countIs(1))) {
         return {
           kind: 'rejected',
           reason: request.expectedVersion === undefined ? 'revoked' : 'stale-version',
@@ -782,9 +784,9 @@ export const createCredentialOwner = (input: {
         'UPDATE stendar_identity_credentials SET revocation_version = revocation_version + 1, revoked_at = ? WHERE id = ? AND revoked_at IS NULL',
         [revokedAt, request.credentialId],
       );
-      const changes = input.access.queryRows(context, 'SELECT changes() AS count').only(countOfRow);
+      const changes = input.access.queryRows(context, 'SELECT changes() AS count');
       const updated = loadCredential(context, request.credentialId);
-      if (changes === 1 && updated?.revoked === true) {
+      if (changes.only(countIs(1)) && updated?.revoked === true) {
         return {
           kind: 'revoked',
           credentialId: request.credentialId,

@@ -38,6 +38,9 @@ export const storedColumn = <Value>(
   decode: (value: unknown) => Value,
 ): ((row: StoredRow) => Value) => storedRecord(record, (columns) => decode(columns[column]));
 
+export const countIs = (expected: number): ((row: StoredRow) => boolean) =>
+  storedColumn('count', 'count', (count) => count === expected);
+
 export class StoredRows extends Sealed {
   readonly #rows: readonly StoredRow[];
 
@@ -70,7 +73,7 @@ export class StoredRows extends Sealed {
     return decode(this.#rows[0] ?? new StoredRow({}));
   }
 
-  allOrNone<Fact>(decode: (row: StoredRow) => Fact): Fact[] {
-    return this.#rows.map((row) => decode(row));
+  allOrNone<Fact>(decode: (row: StoredRow, position: number) => Fact): Fact[] {
+    return this.#rows.map((row, position) => decode(row, position));
   }
 }

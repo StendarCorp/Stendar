@@ -11,9 +11,10 @@ import {
 import type { AuditRecord } from '@stendar/control/audit';
 import type { ConnectorDefinition } from '@stendar/control/connectors';
 import { secretMaterialPaths } from '@stendar/control/contracts';
-import type { TransactionContext } from '@stendar/control/resources';
+import { StoredRows, type TransactionContext } from '@stendar/control/resources';
 import {
   CONNECTIONS_PERSISTENCE_DEFINITIONS,
+  countPendingEnrollmentRequests,
   makeEnrollmentRequests,
   type ConnectionsPersistenceAccess,
   type CreateEnrollmentRequestInput,
@@ -44,6 +45,7 @@ interface Owner {
 }
 
 const directories: string[] = [];
+const scriptedContext = {} as TransactionContext;
 const workspaceId = 'workspace-a';
 const otherWorkspaceId = 'workspace-b';
 const startRecordedAt = '2026-10-24T12:00:00.000Z';
@@ -1176,6 +1178,63 @@ describe('connections enrollment request audit records', () => {
         expect(JSON.stringify(record)).not.toContain('session-');
         expect(JSON.stringify(record)).not.toContain('Desk with a label');
       }
+    });
+  });
+});
+
+const requestCounts: readonly {
+  readonly counted: string;
+  readonly run: (access: ConnectionsPersistenceAccess) => Promise<number>;
+}[] = [
+  {
+    counted: 'the open requests of one requester',
+    run: (access) =>
+      Effect.runPromise(
+        Effect.sync(() =>
+          countPendingEnrollmentRequests(scriptedContext, {
+            access,
+            requester: { kind: 'agent', id: 'agent-1' },
+            nowMilliseconds: startMilliseconds,
+          }),
+        ),
+      ),
+  },
+  ...[startMilliseconds, null].map((nowMilliseconds) => ({
+    counted: `the waiting requests of a workspace, ${nowMilliseconds === null ? 'without' : 'with'} a trusted time`,
+    run: (access: ConnectionsPersistenceAccess) =>
+      withOwner({}, ({ resource }) =>
+        Effect.runPromise(
+          makeEnrollmentRequests({
+            resource,
+            access,
+            trustedTime: () => Effect.succeed(trustedAt(startMilliseconds)),
+            appendAudit: () => undefined,
+            lineageRails: ordinaryLineage,
+            definitions: [exampleDefinition],
+          }).countWaiting({ workspaceId, nowMilliseconds }),
+        ),
+      ),
+  })),
+];
+
+describe('a count of enrollment requests that storage reports', () => {
+  const reporting = (rows: readonly Row[]): ConnectionsPersistenceAccess => ({
+    execute: () => undefined,
+    queryRows: () => new StoredRows(rows),
+  });
+
+  it.each(requestCounts)('is given back for $counted', async ({ run }) => {
+    expect(await run(reporting([{ pending: 3 }]))).toBe(3);
+  });
+
+  it.each(
+    requestCounts.flatMap((count) => [
+      { ...count, reported: 'no row', rows: [], path: [] },
+      { ...count, reported: 'a row without a count', rows: [{}], path: ['pending'] },
+    ]),
+  )('names what is missing for $counted after $reported', async ({ run, rows, path }) => {
+    await expect(run(reporting(rows))).rejects.toMatchObject({
+      issues: [matching.objectContaining({ path })],
     });
   });
 });

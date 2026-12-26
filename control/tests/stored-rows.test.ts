@@ -1,6 +1,6 @@
 import { inspect } from 'node:util';
 import { describe, expect, it } from 'vitest';
-import { storedColumn, storedRecord, StoredRows } from '@stendar/control/resources';
+import { countIs, storedColumn, storedRecord, StoredRows } from '@stendar/control/resources';
 
 const nameOfRow = storedColumn('person', 'name', (name): string => {
   if (typeof name !== 'string') throw new TypeError('invalid name');
@@ -48,6 +48,16 @@ describe('sealed stored rows', () => {
     expect(people('Ada', 7).some((row) => nameOfRow(row) === 'Ada')).toBe(true);
     const isText = storedColumn('person', 'name', (name) => typeof name === 'string');
     expect(people(7, 'Ada').where(isText).allOrNone(nameOfRow)).toEqual(['Ada']);
+  });
+
+  it('match a count only by the number that storage reports', () => {
+    const matches = (...counts: readonly unknown[]): boolean =>
+      new StoredRows(counts.map((count) => ({ count }))).only(countIs(1));
+    expect(matches(1)).toBe(true);
+    expect([matches(0), matches('1'), matches(1n), matches(true), matches(null)]).not.toContain(
+      true,
+    );
+    expect(matches()).toBe(false);
   });
 
   it('decode an absent row as one without columns', () => {

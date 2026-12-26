@@ -14,7 +14,7 @@ import {
 } from '../../lifecycle/index.js';
 import {
   runtimeInstanceId,
-  storedColumn,
+  countIs,
   storedRecord,
   type ProductDatabaseResource,
   type ResourceUnavailable,
@@ -576,11 +576,10 @@ export const writeSessionLifetime = (
       [input.lifetimeMinutes, input.expectedVersion],
     );
   }
-  const changes = input.access.queryRows(context, 'SELECT changes() AS count').only(countOfRow);
-  return changes === 1 ? 'written' : 'stale-version';
+  return input.access.queryRows(context, 'SELECT changes() AS count').only(countIs(1))
+    ? 'written'
+    : 'stale-version';
 };
-
-const countOfRow = storedColumn('count', 'count', Number);
 
 const validTimestamp = (value: string): boolean => {
   if (!timestampPattern.test(value)) return false;

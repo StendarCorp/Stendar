@@ -27,6 +27,7 @@ export {
   type LogErrorTag,
 } from './log-error-tags.js';
 export {
+  countIs,
   storedColumn,
   storedRecord,
   type StoredRow,
