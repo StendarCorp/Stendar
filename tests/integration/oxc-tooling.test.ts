@@ -15,7 +15,11 @@ import { Schema } from 'effect';
 import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
 import { manifestDependencySections } from '../../scripts/security/ioc-rules.ts';
-import { lintWorkspaceCases, lintWorkspaceFixture } from '../workspace-fixture.js';
+import {
+  lintAsWorkspaceFile,
+  lintWorkspaceCases,
+  lintWorkspaceFixture,
+} from '../workspace-fixture.js';
 import { matching } from '../matchers.js';
 
 const REPO_ROOT = resolve(process.cwd());
@@ -964,6 +968,84 @@ describe('integration: control imports through root lint', () => {
     });
     expect(result.status, result.output).toBe(0);
     expect(result.output).not.toContain('no-restricted-imports');
+  });
+});
+
+describe('integration: listener test openings through root lint', () => {
+  const redesign = 'apps/local-runtime/tests/redesign';
+  const listenerTest = `${redesign}/client-protocol-listener.test.ts`;
+
+  it.each([
+    [
+      'a listener',
+      listenerTest,
+      'startTlsLocalIpcTestListener',
+      '../fixtures/redesign/tls-local-ipc-listener.js',
+    ],
+    [
+      'a listener from a path without its extension',
+      listenerTest,
+      'connectToLocalIpc',
+      '../fixtures/redesign/tls-local-ipc-listener',
+    ],
+    ['a server', listenerTest, 'createServer', 'node:net'],
+    ['a client', listenerTest, 'connect', 'node:tls'],
+    ['a socket', listenerTest, 'Socket', 'node:net'],
+    ['a socket by its other name', listenerTest, 'Stream', 'node:net'],
+    ['a request', listenerTest, 'ClientRequest', 'node:http'],
+    ['a connection pool', listenerTest, 'Agent', 'node:http'],
+    ['a datagram socket', listenerTest, 'createSocket', 'node:dgram'],
+    [
+      'a transport',
+      listenerTest,
+      'createPinnedLocalIpcClientProtocolTransport',
+      '@stendar/client-protocol',
+    ],
+    ['a temporary directory', listenerTest, 'mkdtemp', 'node:fs/promises'],
+    ['the hook of whichever test runs', listenerTest, 'onTestFinished', 'vitest'],
+    ['that hook in the shared helpers', 'tests/owned-resources.ts', 'onTestFinished', 'vitest'],
+    ['the runner that knows which test runs', listenerTest, 'TestRunner', 'vitest'],
+    [
+      'the live licence records in the shared helpers',
+      'tests/owned-resources.ts',
+      'readRecord',
+      '../scripts/open-source/check-licenses.ts',
+    ],
+    ...['client-protocol-listener', 'owned-local-ipc', 'tls-local-ipc-listener'].map((helper) => [
+      `that hook in the helper ${helper}`,
+      `apps/local-runtime/tests/fixtures/redesign/${helper}.ts`,
+      'onTestFinished',
+      'vitest',
+    ]),
+    [
+      'that hook in the failure proof',
+      `${redesign}/failing-owned-local-ipc-child.ts`,
+      'onTestFinished',
+      'vitest',
+    ],
+  ])('rejects %s taken without its test', (_label, path, name, source) => {
+    const result = lintAsWorkspaceFile({
+      path,
+      source: `import { ${name} } from '${source}';\nexport const value = ${name};`,
+    });
+    expect(result.status, result.output).not.toBe(0);
+    expect(result.output).toContain('no-restricted-imports');
+  });
+
+  it('accepts the owned openers', () => {
+    const result = lintAsWorkspaceFile({
+      path: listenerTest,
+      source: `import { openListener } from '../fixtures/redesign/owned-local-ipc.js';\nexport const open = openListener;`,
+    });
+    expect(result.status, result.output).toBe(0);
+  });
+
+  it('accepts the type of a socket', () => {
+    const result = lintAsWorkspaceFile({
+      path: listenerTest,
+      source: "import type { Socket } from 'node:net';\nexport type Client = Socket;",
+    });
+    expect(result.status, result.output).toBe(0);
   });
 });
 

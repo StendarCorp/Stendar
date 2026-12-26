@@ -22,7 +22,6 @@
     { "name": "effect-generator-policy", "specifier": "./scripts/lint/effect-generator-policy.ts" },
     { "name": "shell-command-policy", "specifier": "./scripts/lint/shell-command-policy.ts" },
     { "name": "temp-directory-policy", "specifier": "./scripts/lint/temp-directory-policy.ts" },
-    { "name": "opener-policy", "specifier": "./scripts/lint/opener-policy.ts" },
     { "name": "launch-policy", "specifier": "./scripts/lint/launch-policy.ts" },
     { "name": "secret-form-policy", "specifier": "./scripts/lint/secret-form-policy.ts" },
     { "name": "log-annotation-policy", "specifier": "./scripts/lint/log-annotation-policy.ts" },
@@ -956,79 +955,6 @@
             ]
           }
         ],
-        "opener-policy/owned": [
-          "error",
-          {
-            "owners": [
-              {
-                "path": "apps/local-runtime/tests/fixtures/redesign/owned-local-ipc.ts",
-                "reason": "registers the close of each listener and client with the running test, then opens it"
-              },
-              {
-                "path": "apps/local-runtime/tests/fixtures/redesign/tls-local-ipc-listener.ts",
-                "reason": "defines the openers that owned-local-ipc.ts registers with the running test and that unmoved files still close by hand"
-              },
-              {
-                "path": "interfaces/cli/tests/network-guard.ts",
-                "reason": "replaces the connect of a child process to refuse the network, and opens nothing"
-              },
-              {
-                "path": "tests/owned-resources.ts",
-                "reason": "registers the close of each server, connection and directory with the running test, then opens it"
-              },
-              {
-                "path": "tooling/verify-stendar/tests/fake-daemon.ts",
-                "reason": "is a stand-in daemon program that ends with its own process"
-              }
-            ],
-            "unmoved": [
-              "ai/mcp/tests/credential.test.ts",
-              "ai/mcp/tests/streamable-http.test.ts",
-              "apps/local-runtime/tests/fixtures/redesign/isolated-composition.ts",
-              "apps/local-runtime/tests/redesign/client-protocol-listener-call-record.test.ts",
-              "apps/local-runtime/tests/redesign/client-protocol-listener-properties.test.ts",
-              "apps/local-runtime/tests/redesign/client-protocol-query-route.ts",
-              "apps/local-runtime/tests/redesign/client-protocol-transport-dispatch.test.ts",
-              "apps/local-runtime/tests/redesign/composition-harness.ts",
-              "apps/local-runtime/tests/redesign/daemon-startup-failure.test.ts",
-              "apps/local-runtime/tests/redesign/enrollment-admission.test.ts",
-              "apps/local-runtime/tests/redesign/identity-governance-operations.test.ts",
-              "apps/local-runtime/tests/redesign/installation-connector.test.ts",
-              "apps/local-runtime/tests/redesign/paired-phone-harness.ts",
-              "apps/local-runtime/tests/redesign/production-composition.test.ts",
-              "apps/local-runtime/tests/redesign/provider-http-transport.test.ts",
-              "apps/local-runtime/tests/redesign/relay-websocket.test.ts",
-              "apps/local-runtime/tests/redesign/scoped-discovery.test.ts",
-              "apps/relay/tests/contract-entrypoints.test.ts",
-              "apps/relay/tests/edge.test.ts",
-              "apps/relay/tests/limits.test.ts",
-              "apps/relay/tests/page.test.ts",
-              "apps/relay/tests/relay-harness.ts",
-              "harness/client-protocol/tests/installation.test.ts",
-              "harness/relay-channel/tests/browser.test.ts",
-              "interfaces/cli/tests/curated-daemon.test.ts",
-              "interfaces/cli/tests/descriptor-matrix-harness.ts",
-              "interfaces/cli/tests/doctor-command.test.ts",
-              "interfaces/cli/tests/integration-commands.test.ts",
-              "interfaces/cli/tests/locked-daemon.test.ts",
-              "interfaces/cli/tests/owned-human-harness.ts",
-              "interfaces/cli/tests/phone-page-check.test.ts",
-              "interfaces/cli/tests/release-install.test.ts",
-              "interfaces/cli/tests/setup-ceremony.test.ts",
-              "interfaces/cli/tests/start-lock-release.test.ts",
-              "interfaces/cli/tests/system-install.test.ts",
-              "scripts/ci/verifier-native-dependencies.test.ts",
-              "tests/chrome.ts",
-              "tests/integration/built-process-lifecycle.test.ts",
-              "tests/integration/chrome-page.test.ts",
-              "tests/integration/gitleaks-download.test.ts",
-              "tooling/verify-stendar/tests/composed-client.test.ts",
-              "tooling/verify-stendar/tests/daemon-http.test.ts",
-              "tooling/verify-stendar/tests/fake-coinbase-server.test.ts",
-              "tooling/verify-stendar/tests/runner.test.ts"
-            ]
-          }
-        ],
         "logging-policy/no-global-console": "off",
         "logging-policy/production-log-adapter": "error",
         "input-policy/bounded-regex-repeat": "off",
@@ -1101,8 +1027,8 @@
                 "reason": "runs slow and over-deadline handlers, trickles a stalled request on an interval, and bounds each close against the listener's real request and handler deadlines"
               },
               {
-                "path": "apps/local-runtime/tests/redesign/client-protocol-listener.test.ts",
-                "reason": "trickles and pipelines on intervals, resumes reading a set time into the closing window, and bounds each close against the listener's real request and closing deadlines"
+                "path": "apps/local-runtime/tests/fixtures/redesign/owned-local-ipc.ts",
+                "reason": "opens the timers with which client-protocol-listener.test.ts trickles, pipelines and bounds each close against the listener's real request and closing deadlines, and clears each when its wait or its test ends"
               },
               {
                 "path": "apps/local-runtime/tests/redesign/connection-lifecycle-coinbase.test.ts",
@@ -1337,6 +1263,111 @@
       }
     },
     {
+      "files": ["apps/local-runtime/tests/redesign/client-protocol-listener.test.ts"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "patterns": [
+              {
+                "group": [
+                  "node:net",
+                  "net",
+                  "node:tls",
+                  "tls",
+                  "node:http",
+                  "http",
+                  "node:https",
+                  "https",
+                  "node:http2",
+                  "http2",
+                  "node:dgram",
+                  "dgram"
+                ],
+                "importNames": [
+                  "default",
+                  "Agent",
+                  "ClientRequest",
+                  "connect",
+                  "createConnection",
+                  "createSecureServer",
+                  "createServer",
+                  "createSocket",
+                  "get",
+                  "globalAgent",
+                  "request",
+                  "Server",
+                  "Socket",
+                  "Stream",
+                  "TLSSocket"
+                ],
+                "allowTypeImports": true,
+                "message": "Open it with openServer, openTlsServer or openConnection from tests/owned-resources.ts, or with openClient from tests/fixtures/redesign/owned-local-ipc.ts, which close it when the test ends, also after a failed check or a timeout."
+              },
+              {
+                "group": ["node:fs", "fs", "node:fs/promises", "fs/promises"],
+                "importNames": [
+                  "default",
+                  "promises",
+                  "mkdtemp",
+                  "mkdtempSync",
+                  "mkdtempDisposable",
+                  "mkdtempDisposableSync"
+                ],
+                "message": "Make the directory with temporaryDirectory from tests/owned-resources.ts, which removes it when the test ends, also after a failed check or a timeout."
+              },
+              {
+                "group": [
+                  "**/client-protocol-listener{,.js,.ts}",
+                  "**/tls-local-ipc-listener{,.js,.ts}"
+                ],
+                "importNames": [
+                  "connectToLocalIpc",
+                  "createTlsLocalIpcClientProtocolListener",
+                  "fetchOver",
+                  "startTlsLocalIpcTestListener",
+                  "startTlsLocalIpcTestListenerIn"
+                ],
+                "message": "Open it with openListener, openListenerAt, replaceListener or openClient from tests/fixtures/redesign/owned-local-ipc.ts, which close it when the test ends, also after a failed check or a timeout."
+              },
+              {
+                "group": ["@stendar/client-protocol"],
+                "importNames": ["createPinnedLocalIpcClientProtocolTransport"],
+                "message": "Open it with openTransport from tests/fixtures/redesign/owned-local-ipc.ts, which refuses a request once the test is over."
+              },
+              {
+                "group": ["vitest"],
+                "importNames": ["onTestFinished", "TestRunner"],
+                "message": "Take the running test from its own context, as in it('...', async (test) => ...), and hand it to each opening. The global hook belongs to whichever test runs now, which after a timeout is the next one."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "files": [
+        "apps/local-runtime/tests/fixtures/redesign/client-protocol-listener.ts",
+        "apps/local-runtime/tests/fixtures/redesign/owned-local-ipc.ts",
+        "apps/local-runtime/tests/fixtures/redesign/tls-local-ipc-listener.ts",
+        "apps/local-runtime/tests/redesign/failing-owned-local-ipc-child.ts"
+      ],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "patterns": [
+              {
+                "group": ["vitest"],
+                "importNames": ["onTestFinished", "TestRunner"],
+                "message": "Take the running test from its own context, as in it('...', async (test) => ...), and hand it to each opening. The global hook belongs to whichever test runs now, which after a timeout is the next one."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
       "files": ["interfaces/cli/src/integration/**/secret-input.ts"],
       "rules": {
         "input-policy/whole-buffer-reads": "error"
@@ -1394,6 +1425,28 @@
                 "group": ["**/check-licenses.ts", "**/check-licenses.js", "**/check-licenses"],
                 "importNames": ["readRecord", "readCompiledNotices"],
                 "message": "A test passes its own licence and compiled-notice records, so the next dependency bump cannot break it. Build a RecordedLicenses or CompiledNotices value in the test, or call licenseCheck with a repository root to check the live records."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "files": ["tests/owned-resources.ts"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "patterns": [
+              {
+                "group": ["**/check-licenses.ts", "**/check-licenses.js", "**/check-licenses"],
+                "importNames": ["readRecord", "readCompiledNotices"],
+                "message": "A test passes its own licence and compiled-notice records, so the next dependency bump cannot break it. Build a RecordedLicenses or CompiledNotices value in the test, or call licenseCheck with a repository root to check the live records."
+              },
+              {
+                "group": ["vitest"],
+                "importNames": ["onTestFinished", "TestRunner"],
+                "message": "Take the running test from its own context, as in it('...', async (test) => ...), and hand it to each opening. The global hook belongs to whichever test runs now, which after a timeout is the next one."
               }
             ]
           }

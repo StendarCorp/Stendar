@@ -55,7 +55,6 @@
     "tests/isolated-home.ts",
     "tests/matchers.ts",
     "tests/nested-vitest.ts",
-    "tests/owned-resources.ts",
     "tests/rule-owners.ts",
     "tests/run-on-test-clock.ts",
     "tests/running-files.ts",
