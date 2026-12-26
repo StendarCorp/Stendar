@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import path, { dirname, join, relative, resolve } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import { Schema } from 'effect';
 import { createVitest, parseCLI } from 'vitest/node';
 import { posixWords } from '../../control/src/contracts/shell-words.ts';
@@ -346,8 +346,8 @@ export const trackedVitestConfigs = (
     .filter((file) => vitestConfig.test(file))
     .map((file) => ({ path: file, text: readFileSync(join(repoRoot, file), 'utf8') }));
 
-function requiredArgument(index: number): string {
-  const value = process.argv[index];
+function requiredArgument(position: number): string {
+  const value = process.argv.slice(3)[position];
   if (value === undefined) {
     throw new TypeError(
       'check-test-discovery: --discover takes a repository root and a JSON argument list, and --report takes a repository root.',
@@ -449,36 +449,38 @@ export async function checkTestTypecheck({
   return { issues, checked };
 }
 
-if (process.argv[2] === '--discover') {
-  process.stdout.write(
-    JSON.stringify(
-      await discoverVitest({
-        repoRoot: requiredArgument(3),
-        args: Schema.decodeUnknownSync(strings)(JSON.parse(requiredArgument(4))),
-      }),
-    ),
-  );
-} else if (process.argv[2] === '--report') {
-  const repoRoot = realpathSync(resolve(requiredArgument(3)));
-  process.stdout.write(
-    JSON.stringify(await checkTestDiscovery({ repoRoot, trackedFiles: trackedFiles(repoRoot) })),
-  );
-} else if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
-  const repoRoot = resolve(dirname(scriptPath), '../..');
-  const files = trackedFiles(repoRoot);
-  const result = await checkTestDiscovery({ repoRoot, trackedFiles: files });
-  const typecheck = await checkTestTypecheck({ repoRoot, trackedFiles: files });
-  const issues = [
-    ...result.issues,
-    ...checkIsolatedHome(result, trackedVitestConfigs(repoRoot, files)),
-    ...typecheck.issues,
-  ];
-  if (issues.length) {
-    process.stderr.write(`${issues.join('\n')}\n`);
-    process.exitCode = 1;
-  } else {
+if (import.meta.main) {
+  if (process.argv[2] === '--discover') {
     process.stdout.write(
-      `Test discovery passed: ${result.candidates} tracked tests across ${result.commands.length} CI-owned commands, every Vitest config in the temporary home of ${isolatedHomeSetupPath}, and ${typecheck.checked} package tests under their package typecheck.\n`,
+      JSON.stringify(
+        await discoverVitest({
+          repoRoot: requiredArgument(0),
+          args: Schema.decodeUnknownSync(strings)(JSON.parse(requiredArgument(1))),
+        }),
+      ),
     );
+  } else if (process.argv[2] === '--report') {
+    const repoRoot = realpathSync(resolve(requiredArgument(0)));
+    process.stdout.write(
+      JSON.stringify(await checkTestDiscovery({ repoRoot, trackedFiles: trackedFiles(repoRoot) })),
+    );
+  } else {
+    const repoRoot = resolve(dirname(scriptPath), '../..');
+    const files = trackedFiles(repoRoot);
+    const result = await checkTestDiscovery({ repoRoot, trackedFiles: files });
+    const typecheck = await checkTestTypecheck({ repoRoot, trackedFiles: files });
+    const issues = [
+      ...result.issues,
+      ...checkIsolatedHome(result, trackedVitestConfigs(repoRoot, files)),
+      ...typecheck.issues,
+    ];
+    if (issues.length) {
+      process.stderr.write(`${issues.join('\n')}\n`);
+      process.exitCode = 1;
+    } else {
+      process.stdout.write(
+        `Test discovery passed: ${result.candidates} tracked tests across ${result.commands.length} CI-owned commands, every Vitest config in the temporary home of ${isolatedHomeSetupPath}, and ${typecheck.checked} package tests under their package typecheck.\n`,
+      );
+    }
   }
 }

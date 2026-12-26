@@ -1,5 +1,3 @@
-import { pathToFileURL } from 'node:url';
-
 export const startVariable = 'STENDAR_JOB_STARTED_AT';
 export const budgetShare = 0.8;
 
@@ -35,7 +33,7 @@ const wholeNumber = (value: string | undefined, label: string): number => {
   return Number(value);
 };
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (import.meta.main) {
   const verdict = jobTimeVerdict({
     startedAtSeconds: wholeNumber(process.env[startVariable], startVariable),
     nowSeconds: Math.floor(Date.now() / 1000),

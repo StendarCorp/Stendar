@@ -8,14 +8,12 @@ import {
   mkdtempSync,
   readFileSync,
   readlinkSync,
-  realpathSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative } from 'node:path';
 import process from 'node:process';
-import { pathToFileURL } from 'node:url';
 
 import { pictureChunks, pngContents } from './png-chunks.ts';
 
@@ -290,6 +288,6 @@ function main(): number {
   return treeProblems.length || lockfileProblems.length || pictureProblems.length ? 1 : 0;
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
+if (import.meta.main) {
   process.exitCode = main();
 }

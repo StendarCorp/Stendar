@@ -420,14 +420,17 @@ jobs:
 
       - name: Install Linux native dependency headers
         if: runner.os == 'Linux'
-        run: bash scripts/ci/install-verifier-native-dependencies.sh /etc/apt/sources.list.d/ubuntu.sources
+        run: bash scripts/ci/install-verifier-native-dependencies.sh /etc/apt/sources.list.d/ubuntu.sources --ccache
 
       - name: Locate the pnpm store
         id: pnpm-store
         shell: bash
-        run: |
+        run: &compiler-inputs |
           store_path="$(corepack pnpm store path --silent)"
+          gcc_version="$(gcc -dumpfullversion)"
+          test -n "$gcc_version"
           echo "path=${store_path}" >> "$GITHUB_OUTPUT"
+          echo "gcc=${gcc_version}" >> "$GITHUB_OUTPUT"
 
       - name: Restore the pnpm store
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
@@ -435,7 +438,18 @@ jobs:
           path: ${{ steps.pnpm-store.outputs.path }}
           key: pnpm-store-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
 
+      - name: Restore native compiler cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with: &compiler-cache
+          path: ${{ runner.temp }}/ccache
+          key: ccache-${{ runner.os }}-${{ runner.arch }}-${{ steps.pnpm-store.outputs.gcc }}-${{ hashFiles('.nvmrc', 'pnpm-lock.yaml', 'patches/**') }}
+
       - name: Install dependencies
+        env: &native-compilers
+          CC: ccache gcc
+          CXX: ccache g++
+          CCACHE_DIR: ${{ runner.temp }}/ccache
+          CCACHE_COMPILERCHECK: content
         run: corepack pnpm install --frozen-lockfile
 
       - name: Select affected work
@@ -663,14 +677,12 @@ jobs:
 
       - name: Install Linux native dependency headers
         if: runner.os == 'Linux'
-        run: bash scripts/ci/install-verifier-native-dependencies.sh /etc/apt/sources.list.d/ubuntu.sources
+        run: bash scripts/ci/install-verifier-native-dependencies.sh /etc/apt/sources.list.d/ubuntu.sources --ccache
 
       - name: Locate the pnpm store
         id: pnpm-store
         shell: bash
-        run: |
-          store_path="$(corepack pnpm store path --silent)"
-          echo "path=${store_path}" >> "$GITHUB_OUTPUT"
+        run: *compiler-inputs
 
       - name: Restore the pnpm store
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
@@ -678,8 +690,18 @@ jobs:
           path: ${{ steps.pnpm-store.outputs.path }}
           key: pnpm-store-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
 
+      - name: Restore native compiler cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with: *compiler-cache
+
       - name: Install dependencies
+        env: *native-compilers
         run: corepack pnpm install --frozen-lockfile
+
+      - name: Save native compiler cache from main
+        if: github.ref == 'refs/heads/main'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with: *compiler-cache
 
       - name: Save the pnpm store from main
         if: github.ref == 'refs/heads/main'
@@ -760,14 +782,12 @@ jobs:
 
       - name: Install Linux native dependency headers
         if: runner.os == 'Linux'
-        run: bash scripts/ci/install-verifier-native-dependencies.sh /etc/apt/sources.list.d/ubuntu.sources
+        run: bash scripts/ci/install-verifier-native-dependencies.sh /etc/apt/sources.list.d/ubuntu.sources --ccache
 
       - name: Locate the pnpm store
         id: pnpm-store
         shell: bash
-        run: |
-          store_path="$(corepack pnpm store path --silent)"
-          echo "path=${store_path}" >> "$GITHUB_OUTPUT"
+        run: *compiler-inputs
 
       - name: Restore the pnpm store
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
@@ -775,7 +795,12 @@ jobs:
           path: ${{ steps.pnpm-store.outputs.path }}
           key: pnpm-store-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
 
+      - name: Restore native compiler cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with: *compiler-cache
+
       - name: Install dependencies
+        env: *native-compilers
         run: corepack pnpm install --frozen-lockfile
 
       - name: Restore the Turbo build cache
@@ -865,14 +890,12 @@ jobs:
 
       - name: Install Linux native dependency headers
         if: runner.os == 'Linux'
-        run: bash scripts/ci/install-verifier-native-dependencies.sh /etc/apt/sources.list.d/ubuntu.sources
+        run: bash scripts/ci/install-verifier-native-dependencies.sh /etc/apt/sources.list.d/ubuntu.sources --ccache
 
       - name: Locate the pnpm store
         id: pnpm-store
         shell: bash
-        run: |
-          store_path="$(corepack pnpm store path --silent)"
-          echo "path=${store_path}" >> "$GITHUB_OUTPUT"
+        run: *compiler-inputs
 
       - name: Restore the pnpm store
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
@@ -880,7 +903,12 @@ jobs:
           path: ${{ steps.pnpm-store.outputs.path }}
           key: pnpm-store-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
 
+      - name: Restore native compiler cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with: *compiler-cache
+
       - name: Install dependencies
+        env: *native-compilers
         run: corepack pnpm install --frozen-lockfile
 
       - name: Restore the Turbo build cache
@@ -1027,14 +1055,12 @@ jobs:
 
       - name: Install Linux native dependency headers
         if: runner.os == 'Linux'
-        run: bash scripts/ci/install-verifier-native-dependencies.sh /etc/apt/sources.list.d/ubuntu.sources
+        run: bash scripts/ci/install-verifier-native-dependencies.sh /etc/apt/sources.list.d/ubuntu.sources --ccache
 
       - name: Locate the pnpm store
         id: pnpm-store
         shell: bash
-        run: |
-          store_path="$(corepack pnpm store path --silent)"
-          echo "path=${store_path}" >> "$GITHUB_OUTPUT"
+        run: *compiler-inputs
 
       - name: Restore the pnpm store
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
@@ -1042,7 +1068,12 @@ jobs:
           path: ${{ steps.pnpm-store.outputs.path }}
           key: pnpm-store-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
 
+      - name: Restore native compiler cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with: *compiler-cache
+
       - name: Install dependencies
+        env: *native-compilers
         run: corepack pnpm install --frozen-lockfile
 
       - name: Restore the Turbo build cache

@@ -1,5 +1,4 @@
 import { appendFileSync } from 'node:fs';
-import { pathToFileURL } from 'node:url';
 import { readLiveComparison } from './emergency-evidence.ts';
 import { fullSha, positiveId } from './review-decision.ts';
 import { readEnforcement } from './review-enforcement.ts';
@@ -66,7 +65,7 @@ function gate() {
   return `Queue entry requested for PR ${pullRequest} after a passing review judgment of ${base}..${head}`;
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (import.meta.main) {
   const summary = required('GITHUB_STEP_SUMMARY');
   try {
     const line = gate();

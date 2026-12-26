@@ -1,7 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { lstatSync, readFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { join } from 'node:path';
 
 import { manifestDependencySections, parseDependencyConfiguration } from '../security/ioc-rules.ts';
 import { contains, modulesPath, readModules, registrationInventoryInputs } from './modules.ts';
@@ -301,7 +300,7 @@ export function formatTouches(touches: readonly ModuleTouch[]): string {
   return `money path: yes\n${lines.join('\n')}\n`;
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (import.meta.main) {
   const [base, head, ...extra] = process.argv.slice(2);
   try {
     if (extra.length > 0) throw new MoneyPathError('usage: pnpm money-path <base> [head]');

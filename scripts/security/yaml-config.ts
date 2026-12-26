@@ -1,7 +1,6 @@
-import { readdirSync, readFileSync, realpathSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import process from 'node:process';
-import { pathToFileURL } from 'node:url';
 
 import { load } from 'js-yaml';
 
@@ -34,16 +33,6 @@ export function readMatchingFiles(directory: string, pattern: RegExp): MatchingF
       const path = join(directory, name);
       return { file: relative(process.cwd(), path), content: readFileSync(path, 'utf8') };
     });
-}
-
-export function isDirectInvocation(moduleUrl: string): boolean {
-  const invokedPath = process.argv[1];
-  if (!invokedPath) return false;
-  try {
-    return moduleUrl === pathToFileURL(realpathSync(invokedPath)).href;
-  } catch {
-    return false;
-  }
 }
 
 export function reportViolations(violations: readonly string[]): void {

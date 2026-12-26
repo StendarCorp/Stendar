@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import {
   existsSync,
   mkdirSync,
@@ -6,10 +6,12 @@ import {
   renameSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, posix } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import { isolatedChildEnvironment } from '../../tests/isolated-home.ts';
 import { matching } from '../../tests/matchers.ts';
@@ -824,5 +826,29 @@ describe('review plan', { timeout: 30_000 }, () => {
     r.write('new/unowned.ts', 'export const n = 1;\n');
     const head = r.commit('feat: add source');
     expect(() => planChange({ repo: r.repo, base: r.base, head })).toThrow('new/unowned.ts');
+  });
+});
+
+describe('review plan command line', () => {
+  it('refuses a missing comparison with its usage when CI runs it through a symlink, as a direct run does', () => {
+    const scratch = mkdtempSync(join(tmpdir(), 'review-plan-entry-'));
+    directories.push(scratch);
+    const script = fileURLToPath(new URL('./review-plan.ts', import.meta.url));
+    const link = join(scratch, 'review-plan.ts');
+    symlinkSync(script, link);
+    const run = (entry: string) =>
+      spawnSync(process.execPath, [entry], {
+        cwd: scratch,
+        encoding: 'utf8',
+        env: { ...isolatedChildEnvironment(), PATH: process.env.PATH ?? '' },
+      });
+
+    for (const execution of [run(script), run(link)]) {
+      expect(execution.status, execution.stderr).toBe(1);
+      expect(execution.stdout).toBe('');
+      expect(execution.stderr).toContain(
+        'usage: node scripts/ci/review-plan.ts <baseSHA> <headSHA> [--repo <checkout>]',
+      );
+    }
   });
 });

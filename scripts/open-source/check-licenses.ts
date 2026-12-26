@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, lstatSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path, { join } from 'node:path';
 import process from 'node:process';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 
 import { Schema } from 'effect';
 import { load } from 'js-yaml';
@@ -666,10 +666,10 @@ export function licenseCheck({
   ];
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (import.meta.main) {
   const failures = licenseCheck({
     repositoryRoot: fileURLToPath(new URL('../../', import.meta.url)),
-    write: process.argv.includes('--write'),
+    write: process.argv.slice(2).includes('--write'),
   });
   for (const failure of failures) process.stderr.write(`${failure}\n`);
   if (failures.length > 0) process.exitCode = 1;
