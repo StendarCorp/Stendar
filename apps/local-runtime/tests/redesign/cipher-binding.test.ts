@@ -8,7 +8,7 @@ import {
   initializeFreshSqliteProductDatabase,
   openSqliteProductDatabase,
 } from '../../src/adapters/sqlite-product-database.js';
-import { firstValueOf } from '../../../../control/tests/support/stored-columns.js';
+import { valueOf } from '../../../../control/tests/support/stored-columns.js';
 
 const localRuntimeRoot = path.resolve(import.meta.dirname, '../..');
 const cipherPackage = 'better-sqlite3-multiple-ciphers';
@@ -47,7 +47,7 @@ describe('cipher-capable SQLite binding', () => {
                 resource.kind === 'healthy'
                   ? resource.read((context) =>
                       Effect.sync(() =>
-                        firstValueOf(
+                        valueOf(
                           resource
                             .readTransaction(context)
                             .queryRows(

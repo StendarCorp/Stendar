@@ -68,6 +68,23 @@ const thrownBy = (run: () => unknown): unknown => {
 };
 
 describe('stored rows', () => {
+  it('refuses to write out undecoded rows, so a search of the text never misses a value', async () => {
+    const everyRow = "SELECT name, size FROM items WHERE name = 'first'";
+    const refusal = new TypeError('a stored row is written out only through its decoder');
+    await withItems(({ rows }) => {
+      expect(() => JSON.stringify({ sealed: rows(everyRow) })).toThrow(refusal);
+      expect(() => JSON.stringify({ sealed: rows(everyRow).first })).toThrow(refusal);
+    });
+  });
+
+  it('never lets undecoded rows pass for equal', async () => {
+    const everyRow = "SELECT name, size FROM items WHERE name = 'first'";
+    await withItems(({ rows }) => {
+      expect(rows(everyRow)).not.toEqual(rows(everyRow));
+      expect(rows(everyRow).first).not.toEqual(rows(everyRow).first);
+    });
+  });
+
   it('reads the records beside a damaged one', async () => {
     const read = await withItems(({ rows }) =>
       rows('SELECT name, size FROM items ORDER BY rowid').each(itemFromRow),

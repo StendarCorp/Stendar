@@ -18,7 +18,7 @@ import {
 } from '@stendar/control/lifecycle/assembly';
 import { StorageTransactionError } from '@stendar/control/resources';
 import { openSqliteTestDatabase, type SqliteTestDatabase } from './support/sqlite-test-database.js';
-import { columnsOf, firstValueOf } from './support/stored-columns.js';
+import { columnsOf, valueOf } from './support/stored-columns.js';
 
 const tempDirectories: string[] = [];
 let migrationResource: SqliteTestDatabase;
@@ -503,14 +503,14 @@ describe('lifecycle migration history', () => {
         Effect.sync(() => {
           const access = resource.readTransaction(context);
           expect(
-            firstValueOf(
+            valueOf(
               access.queryRows(
                 "SELECT COUNT(*) FROM sqlite_schema WHERE type = 'table' AND name = 'lifecycle_fixture_accounts'",
               ),
             ),
           ).toBe(0);
           expect(
-            firstValueOf(
+            valueOf(
               access.queryRows(
                 "SELECT COUNT(*) FROM sqlite_schema WHERE type = 'table' AND name = 'stendar_lifecycle_migration_history'",
               ),
@@ -599,7 +599,7 @@ describe('lifecycle migration history', () => {
       resource.read((context) =>
         Effect.sync(() => {
           expect(
-            firstValueOf(
+            valueOf(
               resource
                 .readTransaction(context)
                 .queryRows('SELECT status FROM lifecycle_fixture_books WHERE id = ?', [1]),
@@ -733,7 +733,7 @@ describe('lifecycle migration history', () => {
           );
           expect(rows.map((row) => row.unit_id)).toEqual(['create_accounts']);
           expect(
-            firstValueOf(
+            valueOf(
               resource
                 .readTransaction(context)
                 .queryRows(

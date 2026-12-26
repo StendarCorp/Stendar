@@ -63,7 +63,7 @@ import {
   createClientProtocolAuthorizationHeader,
   createClientProtocolClient,
 } from '@stendar/client-protocol';
-import { columnsOf, firstValueOf } from '../../../../control/tests/support/stored-columns.js';
+import { columnsOf, valueOf } from '../../../../control/tests/support/stored-columns.js';
 import { startTlsLocalIpcTestListener } from '../fixtures/redesign/tls-local-ipc-listener.js';
 import { fixturePrincipal } from '../fixtures/redesign/client-protocol-fixture.js';
 import {
@@ -562,7 +562,7 @@ describe('first enrollment admission and coordinated completion', () => {
         await Effect.runPromise(
           harness.resource.read((context) =>
             Effect.sync(() =>
-              firstValueOf(
+              valueOf(
                 harness.resource
                   .readTransaction(context)
                   .queryRows(
@@ -906,7 +906,7 @@ describe('first enrollment admission and coordinated completion', () => {
         await Effect.runPromise(
           harness.resource.read((context) =>
             Effect.sync(() =>
-              firstValueOf(
+              valueOf(
                 harness.resource
                   .readTransaction(context)
                   .queryRows(
@@ -922,7 +922,7 @@ describe('first enrollment admission and coordinated completion', () => {
         await Effect.runPromise(
           harness.resource.read((context) =>
             Effect.sync(() =>
-              firstValueOf(
+              valueOf(
                 harness.resource
                   .readTransaction(context)
                   .queryRows(

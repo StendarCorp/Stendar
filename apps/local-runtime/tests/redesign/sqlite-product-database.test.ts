@@ -7,7 +7,7 @@ import { createHash } from 'node:crypto';
 import Database from 'better-sqlite3';
 import { Cause, Deferred, Effect, Exit, Fiber } from 'effect';
 import { afterEach, assert, describe, expect, it, onTestFinished } from 'vitest';
-import { columnsOf, firstValueOf } from '../../../../control/tests/support/stored-columns.js';
+import { columnsOf, valueOf } from '../../../../control/tests/support/stored-columns.js';
 import { requireLane } from '../../../../tests/applicability.js';
 import {
   StorageInitializationError,
@@ -303,7 +303,7 @@ describe('SQLite product database resource', () => {
               resource.read((context) =>
                 Effect.sync(
                   () =>
-                    firstValueOf(
+                    valueOf(
                       resource
                         .readTransaction(context)
                         .queryRows('SELECT COUNT(*) FROM fixture_values'),
@@ -353,7 +353,7 @@ describe('SQLite product database resource', () => {
         yield* insert('after');
         return yield* resource.read((context) =>
           Effect.sync(() =>
-            firstValueOf(
+            valueOf(
               resource
                 .readTransaction(context)
                 .queryRows('SELECT group_concat(label) FROM fixture_values'),
@@ -386,7 +386,7 @@ describe('SQLite product database resource', () => {
         );
         const tables = yield* resource.read((context) =>
           Effect.sync(() =>
-            firstValueOf(
+            valueOf(
               resource
                 .readTransaction(context)
                 .queryRows("SELECT group_concat(name) FROM sqlite_schema WHERE type = 'table'"),
@@ -414,7 +414,7 @@ describe('SQLite product database resource', () => {
           Effect.sync(() => {
             const transaction = resource.writeTransaction(context);
             transaction.execute('CREATE TABLE fixture_values (id INTEGER PRIMARY KEY)');
-            return firstValueOf(transaction.queryRows('SELECT COUNT(*) FROM fixture_values'));
+            return valueOf(transaction.queryRows('SELECT COUNT(*) FROM fixture_values'));
           }),
         );
       }),
@@ -440,7 +440,7 @@ describe('SQLite product database resource', () => {
         () =>
           resource.read((context) =>
             Effect.sync(() =>
-              firstValueOf(
+              valueOf(
                 resource
                   .readTransaction(context)
                   .queryRows('SELECT value FROM fixture_values WHERE id = ?', [1]),
@@ -483,7 +483,7 @@ describe('SQLite product database resource', () => {
               resource.read((context) =>
                 Effect.sync(
                   () =>
-                    firstValueOf(
+                    valueOf(
                       resource
                         .readTransaction(context)
                         .queryRows('SELECT COUNT(*) FROM fixture_values'),
@@ -830,7 +830,7 @@ describe('SQLite product database resource', () => {
     const value = await withResource(databasePath, (resource) =>
       resource.read((context) =>
         Effect.sync(() =>
-          firstValueOf(
+          valueOf(
             resource
               .readTransaction(context)
               .queryRows('SELECT value FROM crash_values WHERE id = ?', [1]),
@@ -1007,7 +1007,7 @@ describe('SQLite product database resource', () => {
                 resource.read((context) =>
                   Effect.sync(
                     () =>
-                      firstValueOf(
+                      valueOf(
                         resource
                           .readTransaction(context)
                           .queryRows('SELECT COUNT(*) FROM fixture_values'),
@@ -1072,7 +1072,7 @@ describe('SQLite product database resource', () => {
                       resource.read((context) =>
                         Effect.sync(
                           () =>
-                            firstValueOf(
+                            valueOf(
                               resource
                                 .readTransaction(context)
                                 .queryRows('SELECT COUNT(*) FROM fixture_values'),
@@ -1123,7 +1123,7 @@ describe('SQLite product database resource', () => {
                   }),
                   () =>
                     Effect.sync(() =>
-                      firstValueOf(
+                      valueOf(
                         resource
                           .writeTransaction(context)
                           .queryRows('SELECT value FROM missing_fixture_values WHERE id = ?', [1]),
@@ -1137,7 +1137,7 @@ describe('SQLite product database resource', () => {
                 resource.read((context) =>
                   Effect.sync(
                     () =>
-                      firstValueOf(
+                      valueOf(
                         resource
                           .readTransaction(context)
                           .queryRows('SELECT COUNT(*) FROM fixture_values'),
@@ -1174,7 +1174,7 @@ describe('SQLite product database resource', () => {
             Effect.result(
               resource.read((context) =>
                 Effect.sync(() =>
-                  firstValueOf(
+                  valueOf(
                     resource
                       .readTransaction(context)
                       .queryRows('INSERT INTO fixture_values (value) VALUES (?) RETURNING id', [
@@ -1189,7 +1189,7 @@ describe('SQLite product database resource', () => {
                 resource.read((context) =>
                   Effect.sync(
                     () =>
-                      firstValueOf(
+                      valueOf(
                         resource
                           .readTransaction(context)
                           .queryRows('SELECT COUNT(*) FROM fixture_values'),
@@ -1256,7 +1256,7 @@ describe('SQLite product database resource', () => {
                 resource.read((context) =>
                   Effect.sync(
                     () =>
-                      firstValueOf(
+                      valueOf(
                         resource
                           .readTransaction(context)
                           .queryRows('SELECT COUNT(*) FROM fixture_values'),

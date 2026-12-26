@@ -155,7 +155,15 @@ interface Opened {
 
 let opened: (row: StoredRow) => Opened;
 
-export class StoredRow {
+abstract class Sealed {
+  readonly equalOnlyToItself = Symbol('sealed');
+
+  toJSON(): never {
+    throw new TypeError('a stored row is written out only through its decoder');
+  }
+}
+
+export class StoredRow extends Sealed {
   readonly #opened: Opened;
 
   static {
@@ -163,6 +171,7 @@ export class StoredRow {
   }
 
   constructor(context: TransactionContext, columns: StoredColumns) {
+    super();
     this.#opened = { context, columns };
   }
 }
@@ -257,11 +266,12 @@ export const attemptWrite = <Fact>(
 export const readableAmong = <Fact>(reads: readonly AttemptedRead<Fact>[]): readonly Fact[] =>
   reads.flatMap((read) => (read.kind === 'read' ? [read.fact] : []));
 
-export class StoredRows {
+export class StoredRows extends Sealed {
   readonly #context: TransactionContext;
   readonly #rows: readonly StoredRow[];
 
   constructor(context: TransactionContext, rows: readonly StoredColumns[] | readonly StoredRow[]) {
+    super();
     this.#context = context;
     this.#rows = rows.map((row) => (row instanceof StoredRow ? row : new StoredRow(context, row)));
   }
