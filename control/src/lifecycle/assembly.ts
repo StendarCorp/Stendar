@@ -33,6 +33,7 @@ import {
 } from './index.js';
 import {
   attemptRead,
+  countIs,
   damaged,
   type MonotonicEpoch,
   monotonicEpoch,
@@ -173,10 +174,10 @@ export const recordLineagePosture = (
   }
   const tables = input.access.queryRows(
     context,
-    "SELECT name FROM sqlite_schema WHERE type = 'table' AND name = ?",
+    "SELECT COUNT(*) AS count FROM sqlite_schema WHERE type = 'table' AND name = ?",
     [lineagePostureTableName],
   );
-  if (tables.length !== 1) {
+  if (!tables.only(countIs(1))) {
     throw new LineagePostureUnprepared({ factId: LINEAGE_POSTURE_FACT_ID });
   }
   const recorded = readLineagePosture(context, input);
@@ -410,8 +411,7 @@ export const markInstallationIdentityGenerationPublished = (
     "UPDATE stendar_lifecycle_installation_identity_generations SET state = 'published' WHERE generation = ? AND state = 'staged'",
     [input.generation],
   );
-  const changes = input.access.queryRows(context, 'SELECT changes() AS count').only(countOfRow);
-  if (changes !== 1) {
+  if (!input.access.queryRows(context, 'SELECT changes() AS count').only(countIs(1))) {
     throw new TypeError('installation identity generation publish transition did not apply');
   }
 };
@@ -777,17 +777,17 @@ export const makeLifecyclePersistence = ({
     read((context) =>
       Effect.try({
         try: () => {
-          const history = access.queryRows(
+          const historyTables = access.queryRows(
             context,
-            "SELECT name FROM sqlite_schema WHERE type = 'table' AND name = ?",
+            "SELECT COUNT(*) AS count FROM sqlite_schema WHERE type = 'table' AND name = ?",
             [migrationHistoryDefinition.tableName],
           );
-          if (history.length !== 1) {
+          if (!historyTables.only(countIs(1))) {
             const establishedTables = access.queryRows(
               context,
-              "SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite_%' LIMIT 1",
+              "SELECT COUNT(*) AS count FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
             );
-            if (establishedTables.length !== 0) {
+            if (!establishedTables.only(countIs(0))) {
               throw new MigrationHistoryBlocker({ kind: 'MissingMigrationHistory' });
             }
             return [];

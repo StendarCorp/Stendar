@@ -4,6 +4,7 @@ import { Effect } from 'effect';
 import { z } from 'zod';
 import {
   attemptRead,
+  countIs,
   damaged,
   derivationProfileNamed,
   PASSPHRASE_SCRYPT_PROFILE_ID,
@@ -290,8 +291,7 @@ export const recoverAuthenticator = (
       input.expectedRevocationVersion,
     ],
   );
-  const changes = input.access.queryRows(context, 'SELECT changes() AS count').only(countOfRow);
-  if (changes !== 1) {
+  if (!input.access.queryRows(context, 'SELECT changes() AS count').only(countIs(1))) {
     throw new TypeError('authenticator recovery versions are stale');
   }
 };
@@ -526,10 +526,9 @@ export const createIdentityOwner = (input: {
                         record.revocationVersion,
                       ],
                     );
-                    const changes = input.access
+                    return input.access
                       .queryRows(context, 'SELECT changes() AS count')
-                      .only(countOfRow);
-                    return changes === 1
+                      .only(countIs(1))
                       ? ({ kind: 'verified', humanId: request.humanId } as const)
                       : ({ kind: 'credential-stale' } as const);
                   }),

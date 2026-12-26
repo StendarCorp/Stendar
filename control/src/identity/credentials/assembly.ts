@@ -10,7 +10,7 @@ import {
 } from '../../contracts/index.js';
 import {
   attemptRead,
-  storedColumn,
+  countIs,
   storedRecord,
   type StoredRow,
   type TransactionContext,
@@ -320,8 +320,6 @@ export const sealCredentialSecret = (secret: string): RevealedCredentialSecret |
   parsed.raw.fill(0);
   return sealed;
 };
-
-const countOfRow = storedColumn('count', 'count', z.number().int().nonnegative());
 
 const verifierOfRow = storedRecord('credential', ({ verifier }): Uint8Array => {
   if (verifier instanceof Uint8Array && verifier.byteLength === 32) return new Uint8Array(verifier);
@@ -759,8 +757,7 @@ export const createCredentialOwner = (input: {
         'UPDATE stendar_identity_credentials SET scopes_json = ?, version = version + 1 WHERE id = ? AND revoked_at IS NULL AND version = ?',
         [scopesColumn(scopes), request.credentialId, expectedVersion],
       );
-      const changes = input.access.queryRows(context, 'SELECT changes() AS count').only(countOfRow);
-      if (changes !== 1) {
+      if (!input.access.queryRows(context, 'SELECT changes() AS count').only(countIs(1))) {
         return {
           kind: 'rejected',
           reason: request.expectedVersion === undefined ? 'revoked' : 'stale-version',
@@ -804,9 +801,9 @@ export const createCredentialOwner = (input: {
         'UPDATE stendar_identity_credentials SET revocation_version = revocation_version + 1, revoked_at = ? WHERE id = ? AND revoked_at IS NULL',
         [revokedAt, request.credentialId],
       );
-      const changes = input.access.queryRows(context, 'SELECT changes() AS count').only(countOfRow);
+      const changes = input.access.queryRows(context, 'SELECT changes() AS count');
       const updated = loadCredential(context, request.credentialId);
-      if (changes === 1 && updated?.revoked === true) {
+      if (changes.only(countIs(1)) && updated?.revoked === true) {
         return {
           kind: 'revoked',
           credentialId: request.credentialId,

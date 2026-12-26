@@ -171,6 +171,7 @@ const storedRowExports = [
   'attemptPart',
   'attemptRead',
   'attemptWrite',
+  'countIs',
   'damaged',
   'damagedToo',
   'makeUnreadableLog',

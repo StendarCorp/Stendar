@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { Deferred, Effect, Queue, Semaphore, type Scope } from 'effect';
 import { z } from 'zod';
 import {
+  countIs,
   damaged,
   storedColumn,
   storedRecord,
@@ -159,8 +160,6 @@ export const acquireAuthenticationAdmissionController = (): Effect.Effect<
     (controller) => controller.close(),
   );
 
-const countOfRow = storedColumn('count', 'count', z.number().int().nonnegative());
-
 const failedAttemptCountOfRow = storedColumn('user', 'failed_attempt_count', z.number());
 
 const admissionTokenFromRow = storedRecord('user', (row): AdmissionToken => {
@@ -245,10 +244,7 @@ export const createAuthenticationThrottle = (input: {
               [id, token.version, token.epoch],
             );
           }
-          const changes = input.access
-            .queryRows(context, 'SELECT changes() AS count')
-            .only(countOfRow);
-          if (changes !== 1) {
+          if (!input.access.queryRows(context, 'SELECT changes() AS count').only(countIs(1))) {
             throw new TypeError('credential verification completion token is stale');
           }
         }),
@@ -288,10 +284,7 @@ export const createAuthenticationThrottle = (input: {
               'UPDATE stendar_identity_authentication_throttle SET admission_version = admission_version + 1, admitted_version = admission_version + 1, admitted_epoch = ? WHERE human_id = ? AND admission_version = ? AND admitted_version IS NULL',
               [epoch, id, version],
             );
-            const changes = input.access
-              .queryRows(context, 'SELECT changes() AS count')
-              .only(countOfRow);
-            return changes === 1
+            return input.access.queryRows(context, 'SELECT changes() AS count').only(countIs(1))
               ? ({
                   kind: 'admitted',
                   token: { epoch, version: version + 1 },

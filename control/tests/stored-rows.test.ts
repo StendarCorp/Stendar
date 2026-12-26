@@ -1,17 +1,19 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { inspect } from 'node:util';
 import { Effect } from 'effect';
 import { afterEach, describe, expect, it } from 'vitest';
 import { RefusedValueError } from '@stendar/control/contracts';
 import {
   attemptRead,
   attemptWrite,
+  countIs,
   readableAmong,
   StorageTransactionError,
   storedRecord,
   type StoredRow,
-  type StoredRows,
+  StoredRows,
   type TransactionContext,
 } from '@stendar/control/resources';
 import { openSqliteTestDatabase } from './support/sqlite-test-database.js';
@@ -68,6 +70,48 @@ const thrownBy = (run: () => unknown): unknown => {
 };
 
 describe('stored rows', () => {
+  it('shows no column to code that does not decode them', async () => {
+    await withItems(({ rows }) => {
+      const row = rows("SELECT name, size FROM items WHERE name = 'first'").first;
+      expect(Object.values(row ?? {})).not.toContain('first');
+      expect(inspect(row, { showHidden: true, depth: null })).not.toContain('first');
+    });
+  });
+
+  it('refuses a decoder that hands the columns back as they are stored', async () => {
+    const asStored = storedRecord('count', (columns) => columns);
+    await withItems(({ rows }) => {
+      expect(() => rows('SELECT name, size FROM items').allOrNone(asStored)).toThrow(
+        new TypeError('undecoded count'),
+      );
+    });
+  });
+
+  it('gives every row or the error of the first row that cannot be read', async () => {
+    const ordered = 'SELECT name, size FROM items ORDER BY rowid';
+    await withItems(({ rows }) => {
+      expect(rows(ordered).upTo(1).allOrNone(itemFromRow)).toEqual([{ name: 'first', size: 1 }]);
+      expect(() => rows(ordered).allOrNone(itemFromRow)).toThrow(
+        new RefusedValueError('invalid size'),
+      );
+    });
+  });
+
+  it('matches a count only by the number that storage reports', async () => {
+    await withItems(({ context }) => {
+      const matches = (...counts: readonly unknown[]): boolean =>
+        new StoredRows(
+          context,
+          counts.map((count) => ({ count })),
+        ).only(countIs(1));
+      expect(matches(1)).toBe(true);
+      expect([matches(0), matches('1'), matches(1n), matches(true), matches(null)]).not.toContain(
+        true,
+      );
+      expect([matches(), matches(1, 1)]).toEqual([false, false]);
+    });
+  });
+
   it('refuses to write out undecoded rows, so a search of the text never misses a value', async () => {
     const everyRow = "SELECT name, size FROM items WHERE name = 'first'";
     const refusal = new TypeError('a stored row is written out only through its decoder');

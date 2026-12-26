@@ -2,7 +2,6 @@ import type { OperationGrantEvidence } from '../../contracts/operation-contract.
 import { confirmGrantInTransaction } from '../owner/assembly.js';
 import { createHash, createPublicKey, randomBytes, timingSafeEqual, verify } from 'node:crypto';
 import { Cause, Effect, Exit, type Scope } from 'effect';
-import { z } from 'zod';
 import {
   canonicalJsonBytes,
   canonicalJsonStringify,
@@ -19,7 +18,7 @@ import {
 } from '../../lifecycle/index.js';
 import {
   runtimeInstanceId,
-  storedColumn,
+  countIs,
   storedRecord,
   type ProductDatabaseResource,
   type ResourceUnavailable,
@@ -560,8 +559,6 @@ export interface SessionLifetimeAuditRecord {
   };
 }
 
-const countOfRow = storedColumn('count', 'count', z.number().int().nonnegative());
-
 export const writeSessionLifetime = (
   context: TransactionContext,
   input: {
@@ -583,8 +580,9 @@ export const writeSessionLifetime = (
       [input.lifetimeMinutes, input.expectedVersion],
     );
   }
-  const changes = input.access.queryRows(context, 'SELECT changes() AS count').only(countOfRow);
-  return changes === 1 ? 'written' : 'stale-version';
+  return input.access.queryRows(context, 'SELECT changes() AS count').only(countIs(1))
+    ? 'written'
+    : 'stale-version';
 };
 
 const validTimestamp = (value: string): boolean => {

@@ -491,20 +491,21 @@ const activeSetFromRow = storedRecord('credential', (row): ActiveRecoverySet => 
   return { setId: recoveryCodeSetId(row.id), version, createdAt: row.created_at };
 });
 
-const storedCodeFromRow = storedRecord('credential', (row): StoredRecoveryCode => {
-  const ordinal = integerColumn(row.ordinal);
-  const salt = blob(row.salt, recoveryCodeSaltBytes);
-  const verifier = blob(row.verifier, 32);
-  if (
-    ordinal === undefined ||
-    salt === undefined ||
-    verifier === undefined ||
-    (row.consumed !== 0 && row.consumed !== 1)
-  ) {
-    throw new RefusedValueError('invalid stored recovery code');
-  }
-  return { ordinal, salt, verifier, consumed: row.consumed === 1 };
-});
+const recoveryCodeAt = (position: number) =>
+  storedRecord('credential', (row): StoredRecoveryCode => {
+    const ordinal = integerColumn(row.ordinal);
+    const salt = blob(row.salt, recoveryCodeSaltBytes);
+    const verifier = blob(row.verifier, 32);
+    if (
+      ordinal !== position ||
+      salt === undefined ||
+      verifier === undefined ||
+      (row.consumed !== 0 && row.consumed !== 1)
+    ) {
+      throw new RefusedValueError('invalid stored recovery code');
+    }
+    return { ordinal, salt, verifier, consumed: row.consumed === 1 };
+  });
 
 const readActiveSet = (
   context: TransactionContext,
@@ -535,11 +536,7 @@ const readStoredCodes = (
   if (rows.length !== recoveryCodeCount) {
     throw new TypeError('recovery-code set is incomplete');
   }
-  const codes = rows.allOrNone(storedCodeFromRow);
-  if (codes.some((code, index) => code.ordinal !== index)) {
-    throw new TypeError('invalid stored recovery code');
-  }
-  return codes;
+  return rows.allOrNone((row, position) => recoveryCodeAt(position)(row));
 };
 
 const countRemaining = (

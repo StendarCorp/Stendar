@@ -270,6 +270,9 @@ export const attemptWrite = <Fact>(
 export const readableAmong = <Fact>(reads: readonly AttemptedRead<Fact>[]): readonly Fact[] =>
   reads.flatMap((read) => (read.kind === 'read' ? [read.fact] : []));
 
+export const countIs = (expected: number): ((row: StoredRow) => boolean) =>
+  storedRecord('count', ({ count }) => count === expected);
+
 export class StoredRows extends Sealed {
   readonly #context: TransactionContext;
   readonly #rows: readonly StoredRow[];
@@ -308,8 +311,8 @@ export class StoredRows extends Sealed {
     return this.#rows.map((row) => attemptRead(() => decode(row)));
   }
 
-  allOrNone<Fact>(decode: (row: StoredRow) => Fact): readonly Fact[] {
-    return this.#rows.map((row) => decode(row));
+  allOrNone<Fact>(decode: (row: StoredRow, position: number) => Fact): readonly Fact[] {
+    return this.#rows.map((row, position) => decode(row, position));
   }
 }
 

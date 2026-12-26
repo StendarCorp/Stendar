@@ -31,6 +31,7 @@ export {
   attemptPart,
   attemptRead,
   attemptWrite,
+  countIs,
   damaged,
   damagedToo,
   makeUnreadableLog,
