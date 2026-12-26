@@ -12,7 +12,8 @@ function delay(milliseconds: number, signal?: AbortSignal): Promise<void> {
     };
     const rest = () => {
       const left = end - performance.now();
-      if (left > 0 && signal?.aborted !== true) timer = setTimeout(rest, left);
+      if (signal?.aborted !== true && (timer === undefined || left > 0))
+        timer = setTimeout(rest, Math.max(left, 0));
       else finish();
     };
     rest();

@@ -114,9 +114,36 @@ describe('the shared wait', () => {
     expect(await looking).toBe(3_000);
   });
 
-  it('looks at once when the pause is already over', async () => {
-    expect(await lookAfter(-5, () => 'seen')).toBe('seen');
+  it.each([0, -5])('gives way to a timer and then looks when the pause is %i ms', async (pause) => {
+    const looked = vi.fn(() => 'seen');
+    const looking = lookAfter(pause, looked);
+    await Promise.resolve();
+    expect(looked).not.toHaveBeenCalled();
+    await vi.runAllTimersAsync();
+    expect(await looking).toBe('seen');
   });
+
+  it('lets other events happen between looks without a pause', async () => {
+    vi.useRealTimers();
+    let arrived = false;
+    setImmediate(() => {
+      arrived = true;
+    });
+    const seen = await lookUntil(
+      () => arrived,
+      (has) => has,
+      { within: 500, pause: 0 },
+    );
+    expect(seen).toBe(true);
+  });
+
+  it.each([0, 60_000])(
+    'looks at once, without a timer, when the signal ended before a pause of %i ms',
+    async (pause) => {
+      expect(await lookAfter(pause, () => 'seen', AbortSignal.abort())).toBe('seen');
+      expect(vi.getTimerCount()).toBe(0);
+    },
+  );
 
   it('looks as soon as an abort cuts the pause short', async () => {
     const stopping = new AbortController();
