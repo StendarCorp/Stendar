@@ -136,12 +136,12 @@ export const parseTlcValue = (text: string): TlaValue => {
     const word = identifier();
     if (word === 'TRUE') return true;
     if (word === 'FALSE') return false;
-    if (/^\d+$/u.test(word)) return Number(word);
+    if (/^-?\d+$/u.test(word)) return Number(word);
     return word;
   };
   const identifier = (): string => {
     skip();
-    const match = /^[A-Za-z0-9_]+/u.exec(text.slice(at));
+    const match = /^(?:-\d+|[A-Za-z0-9_]+)/u.exec(text.slice(at));
     if (match === null) throw new Error(`expected a name at ${at}: ${text.slice(at, at + 40)}`);
     at += match[0].length;
     return match[0];
@@ -472,12 +472,12 @@ const tableCases = async (
 
 const END = '"END"';
 
-const counterexampleCase = async (
+const counterexampleCases = async (
   jar: string,
   specification: string,
   name: string,
   violated: string,
-): Promise<Case> => {
+): Promise<readonly Case[]> => {
   const scratch = await scratchFolder('stendar-cases-');
   try {
     const printing = [
@@ -491,7 +491,7 @@ const counterexampleCase = async (
     const config = join(scratch, `${name}.cfg`);
     await writeFile(config, `INVARIANT PrintEnd\n${setting}`);
     let ended = false;
-    let last: string | undefined;
+    const last: string[] = [];
     const run = await runTlc(
       jar,
       'CounterexampleEnd.tla',
@@ -503,7 +503,7 @@ const counterexampleCase = async (
         },
         take: (line) => {
           if (line === END) ended = true;
-          else if (ended && line.startsWith(CASE)) last ??= line;
+          else if (ended && line.startsWith(CASE)) last.push(line);
           else return false;
           return true;
         },
@@ -512,8 +512,8 @@ const counterexampleCase = async (
     const problem = problemWith({ kind: 'violation', property: violated }, run);
     if (problem !== null)
       throw new Error(`TLC did not end ${name} as registered, ${problem}:\n${run.output}`);
-    if (last === undefined) throw new Error(`the counterexample of ${name} ends without a case`);
-    return parseCase(last);
+    if (last.length === 0) throw new Error(`the counterexample of ${name} ends without a case`);
+    return last.map(parseCase);
   } finally {
     await rm(scratch, { recursive: true, force: true });
   }
@@ -543,10 +543,16 @@ const tableOf = async (
   const table = answersOf(await tableCases(jar, specification, configuration), configuration);
   const required = new Map<string, { readonly row: Case; readonly names: string[] }>();
   for (const name of counterexamples) {
-    const broken = await counterexampleCase(jar, specification, name, violations[name] ?? '');
-    const sound = table.get(textOf(broken.given));
+    const broken = await counterexampleCases(jar, specification, name, violations[name] ?? '');
+    const answers = broken.map(({ given, expect }) => {
+      const sound = table.get(textOf(given));
+      if (sound === undefined)
+        throw new Error(`the counterexample of ${name} is no case of ${configuration}`);
+      return { sound, wrong: textOf(sound.expect) !== textOf(expect) };
+    });
+    const sound = answers.find(({ wrong }) => wrong)?.sound;
     if (sound === undefined)
-      throw new Error(`the counterexample of ${name} is no case of ${configuration}`);
+      throw new Error(`the counterexample of ${name} answers as ${configuration} does`);
     const names = required.get(textOf(sound.given))?.names ?? [];
     names.push(name);
     required.set(textOf(sound.given), { row: sound, names });

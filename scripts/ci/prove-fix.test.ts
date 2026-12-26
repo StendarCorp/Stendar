@@ -241,6 +241,25 @@ describe('a fix proof asks the real Vitest report for its evidence', () => {
     });
   });
 
+  it('refuses a fix whose test passes only when Vitest repeats it', () => {
+    const repo = repository();
+    repo.write('src/total.ts', fixedTotal);
+    repo.write(
+      'tests/integration/total.test.ts',
+      `
+        import { expect, it } from 'vitest';
+        import { total } from '../../src/total.ts';
+        let runs = 0;
+        it('adds both amounts', { retry: 1 }, () => {
+          expect(total(1, 2)).toBe(3);
+          expect((runs += 1)).toBe(2);
+        });
+      `,
+    );
+    const proof = prove(repo, repo.commit('fix(total): add the amounts'));
+    expect(proof).toMatchObject({ verdict: 'head-fails', tests: [{ head: 'error' }] });
+  });
+
   it('proves a fix beside another file that fails in a test or only in a hook', () => {
     const others = [
       "it('fails', () => { throw new Error('no'); });",

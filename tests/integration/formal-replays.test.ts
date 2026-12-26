@@ -131,6 +131,29 @@ describe('the cases a model gives to a replay', { timeout: 120_000 }, () => {
     expect(lines()).toEqual(lines().toSorted());
   });
 
+  it('name the counterexample at the case that shows it, also when its last state prints others', async () => {
+    const eachReader = specification
+      .replace('EXTENDS Sequences', 'EXTENDS Integers, Sequences')
+      .replace(
+        'EmitCase == says # "-" => PrintT',
+        'EmitCase == says # "-" => \\A reader \\in 1..2 : PrintT',
+      )
+      .replace('colour |-> colour]', 'colour |-> colour, reader |-> reader - 2]')
+      .replace('[says |-> says]', '[says |-> IF reader = 1 THEN "nothing" ELSE says]');
+    const { generate, lines } = await crossing({ files: { 'formal/Crossing.tla': eachReader } });
+    const written = generate('Crossing.tla');
+    expect(written.status, written.stderr).toBe(0);
+    const marked = lines().filter((line) => line !== unmarked(line));
+    expect(marked).toHaveLength(1);
+    expect(JSON.parse(marked[0] ?? '')).toMatchObject({
+      given: { light: 'red', train: 'near', reader: '0' },
+      expect: { says: 'stop' },
+    });
+    expect(lines().some((line) => line.includes('"reader":"-1"'))).toBe(true);
+    const checked = generate('--check');
+    expect(checked.status, checked.stderr).toBe(0);
+  });
+
   it('come from a TLC that gets nothing it does not need from the caller', async () => {
     const { generateWith } = await crossing();
     const directory = mkdtempSync(join(tmpdir(), 'stendar-java-'));
@@ -397,6 +420,15 @@ describe('a model whose cases could mislead a replay', { timeout: 120_000 }, () 
         ),
       },
       'the counterexample of repro-crossing-careless ends without a case',
+    ],
+    [
+      'has a counterexample that answers as the right model does',
+      {
+        'formal/Crossing.tla': specification
+          .replace(' /\\ ~Careless', '')
+          .replace(/NeverIntoATrain == .*/u, 'NeverIntoATrain == says = "stop" => ~Careless'),
+      },
+      'the counterexample of repro-crossing-careless answers as crossing does',
     ],
   ])('is refused when it %s', async (_name, files, refusal) => {
     const { generate } = await crossing({ files });

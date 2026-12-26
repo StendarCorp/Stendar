@@ -62,16 +62,26 @@ const failureText = ([failure]: readonly (string | null)[]): string => {
 
 function entryOf(file: string, assertion: FileResult['assertionResults'][number]): TestEntry {
   const { fullName, status, failureMessages } = assertion;
-  if (status === 'passed') return { file, test: fullName, outcome: 'passed', message: null };
-  if (status !== 'failed') return { file, test: fullName, outcome: 'skipped', message: null };
+  const failed = status === 'failed' || (status === 'passed' && failureMessages.length > 0);
+  if (!failed)
+    return {
+      file,
+      test: fullName,
+      outcome: status === 'passed' ? 'passed' : 'skipped',
+      message: null,
+    };
   const asserted =
+    status === 'failed' &&
     failureMessages.length > 0 &&
     failureMessages.every((text) => text !== null && assertionFailure.test(text));
   return {
     file,
     test: fullName,
     outcome: asserted ? 'assertion-failed' : 'error',
-    message: failureText(failureMessages),
+    message:
+      status === 'failed'
+        ? failureText(failureMessages)
+        : `the test passed only when it was repeated: ${failureText(failureMessages)}`,
   };
 }
 
