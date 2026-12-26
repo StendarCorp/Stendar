@@ -1,6 +1,12 @@
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { describe, expect, it } from 'vitest';
+
+import { withoutRepositoryEnvironment } from '../security/git-environment.ts';
 
 import { checkSkillReferences, findDanglingSkillReferences } from './check-skill-references.ts';
 
@@ -97,6 +103,66 @@ describe('skill references in instruction files', () => {
     expect(dangling(files, ['.agents/skills/poteto-help'], ['setup-pstack'])).toEqual([
       { file: 'AGENTS.md', line: 1, skill: 'setup-pstack' },
     ]);
+  });
+
+  it('refuses a link among the vendored files instead of reading what it points at', () => {
+    const root = mkdtempSync(join(tmpdir(), 'skill-references-test-'));
+    try {
+      const outside = join(root, 'outside.md');
+      const checkout = join(root, 'checkout');
+      writeFileSync(outside, 'Use the **wayfinder** skill.\n');
+      mkdirSync(join(checkout, '.agents/skills/tdd'), { recursive: true });
+      writeFileSync(
+        join(checkout, '.agents/pstack.json'),
+        JSON.stringify({
+          repository: 'https://example.invalid/pstack.git',
+          ref: 'main',
+          subdirectory: 'pstack',
+          commit: '0'.repeat(40),
+          version: '0.0.0',
+          files: [],
+          exclude: [],
+          skills: ['tdd'],
+        }),
+      );
+      symlinkSync(outside, join(checkout, '.agents/skills/tdd/SKILL.md'));
+      for (const args of [
+        ['init', '--quiet'],
+        ['add', '--all'],
+      ]) {
+        execFileSync('git', args, {
+          cwd: checkout,
+          env: withoutRepositoryEnvironment(process.env),
+        });
+      }
+
+      expect(() => checkSkillReferences(checkout)).toThrow(
+        'these are links or something else: .agents/skills/tdd/SKILL.md.',
+      );
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('refuses a linked manifest and a linked .agents folder by name', () => {
+    const root = mkdtempSync(join(tmpdir(), 'skill-references-test-'));
+    try {
+      writeFileSync(join(root, 'pstack.json'), 'not JSON');
+      for (const [target, link] of [
+        [join(root, 'pstack.json'), '.agents/pstack.json'],
+        [root, '.agents'],
+      ] as const) {
+        const checkout = mkdtempSync(join(root, 'checkout-'));
+        mkdirSync(dirname(join(checkout, link)), { recursive: true });
+        symlinkSync(target, join(checkout, link));
+
+        expect(() => checkSkillReferences(checkout)).toThrow(
+          `.agents may hold only files and folders, and these are links or something else: ${link}.`,
+        );
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 
   it('finds no dangling skill name in the repository', () => {

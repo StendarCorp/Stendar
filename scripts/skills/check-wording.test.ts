@@ -73,13 +73,46 @@ describe('agent instruction wording check', () => {
     const repo = repository(['cursor']);
     repo.write('AGENTS.md', 'Read the linked notes.\n');
     repo.write('notes/outside.md', 'Run it in Cursor.\n');
+    mkdirSync(join(repo.root, '.claude/agents'), { recursive: true });
+    symlinkSync('../../notes/outside.md', join(repo.root, '.claude/agents/linked.md'));
+    repo.track();
+
+    for (const find of [findForbiddenInstructionNames, findForbiddenWording]) {
+      expect(find(repo.root)).toEqual([{ file: '.claude/agents/linked.md', name: 'cursor' }]);
+    }
+  });
+
+  it('refuses a link among the vendored files instead of reading what it points at', () => {
+    const repo = repository(['cursor']);
+    repo.write('AGENTS.md', 'Read the linked notes.\n');
+    repo.write('notes/outside.md', 'Run it in Cursor.\n');
     mkdirSync(join(repo.root, '.agents/docs'), { recursive: true });
     symlinkSync('../../notes/outside.md', join(repo.root, '.agents/docs/linked.md'));
     repo.track();
 
-    expect(findForbiddenInstructionNames(repo.root)).toEqual([
-      { file: '.agents/docs/linked.md', name: 'cursor' },
-    ]);
+    expect(() => findForbiddenInstructionNames(repo.root)).toThrow(
+      'these are links or something else: .agents/docs/linked.md.',
+    );
+  });
+
+  it('refuses a linked manifest and a linked .agents folder by name', () => {
+    for (const [link, target] of [
+      ['.agents/pstack.json', '../elsewhere/pstack.json'],
+      ['.agents', 'elsewhere'],
+    ] as const) {
+      const repo = repository(['cursor']);
+      repo.write('AGENTS.md', 'Read the notes.\n');
+      repo.write('elsewhere/pstack.json', 'not JSON');
+      rmSync(join(repo.root, link), { recursive: true });
+      symlinkSync(target, join(repo.root, link));
+      repo.track();
+
+      for (const find of [findForbiddenWording, findForbiddenInstructionNames]) {
+        expect(() => find(repo.root)).toThrow(
+          `.agents may hold only files and folders, and these are links or something else: ${link}.`,
+        );
+      }
+    }
   });
 
   it('refuses to pass when git lists no tracked AGENTS.md', () => {

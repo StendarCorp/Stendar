@@ -107,6 +107,8 @@ export const notChecks = {
     'Lint type-aware affected packages': 'verify:change runs the type-aware lint in its own step',
     'Check the generated daemon log error names':
       'verify:change runs the generated daemon log error names check in its own step',
+    'Refresh the vendored pstack again and check that nothing changes':
+      'the step reads upstream over the network and writes to its checkout, and merging needs it green in the pull request CI run',
     'Check the job stayed inside its time budget': setup,
   },
   'pull-request-model': {

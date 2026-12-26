@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 
 import { Schema } from 'effect';
 
-import { readManifest, vendoredPaths } from '../skills/refresh-pstack.ts';
+import { readVendored, vendoredPaths } from '../skills/refresh-pstack.ts';
 
 const strings = Schema.Array(Schema.String);
 const inventorySchema = Schema.Struct({
@@ -36,7 +36,7 @@ const inventory = Schema.decodeUnknownSync(inventorySchema)(
 );
 export const authoredFormats = inventory.formats;
 const pstackVendoredPaths: readonly string[] = vendoredPaths(
-  readManifest(fileURLToPath(new URL('../..', import.meta.url))),
+  readVendored(fileURLToPath(new URL('../..', import.meta.url))).manifest,
 );
 
 export function matchesRepositoryRoot(file: string, root: string): boolean {
