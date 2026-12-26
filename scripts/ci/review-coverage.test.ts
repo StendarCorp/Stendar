@@ -130,7 +130,15 @@ if [ -f "$path.next.response" ]; then mv "$path.next.response" "$path.response";
   ci(2, base, head);
   api('commits/main', { sha: base });
   api('collaborators/operator/permission', { permission: 'write' });
+  const reviews = 'pulls/7/reviews?per_page=100';
+  const approval = {
+    state: 'APPROVED',
+    author_association: 'MEMBER',
+    user: { login: 'maintainer', type: 'User' },
+  };
+  api('collaborators/maintainer/permission', { permission: 'maintain' });
   function pullRequestAt(sha: string) {
+    api(reviews, [{ ...approval, commit_id: sha }]);
     api('pulls/7', {
       node_id: 'PR_7',
       created_at: '2026-01-01T00:00:00Z',
@@ -302,6 +310,18 @@ if [ -f "$path.next.response" ]; then mv "$path.next.response" "$path.response";
     commit,
     ci,
     publishEarlier,
+    publishOriginal: (round = 1, goAhead?: string) =>
+      publishEarlier({
+        pullRequest: 7,
+        base: original,
+        head: reviewed,
+        prRun: 1,
+        verdict: 'primary-ready',
+        round,
+        goAhead,
+      }),
+    approval,
+    reviews,
     observe,
     refuse,
     recorded: () => parseDecision(JSON.parse(readFileSync(decisionFile, 'utf8'))),
@@ -324,6 +344,7 @@ if [ -f "$path.next.response" ]; then mv "$path.next.response" "$path.response";
     ciRun,
     plan,
     pullRequestAt,
+    checksPass,
   };
 }
 
@@ -331,7 +352,10 @@ describe('review coverage observer', { timeout: 30_000 }, () => {
   it.each([false, true])(
     'reports both comparisons and private proof requirements at record and admission (fix %s)',
     (fix) => {
-      const { observe, original, reviewed, base, head, publish } = fixture({ fix });
+      const { observe, original, reviewed, base, head, publish, publishOriginal } = fixture({
+        fix,
+      });
+      publishOriginal();
       for (const phase of ['record', 'admission']) {
         const result = observe(phase);
         expect(result.status, result.stderr).toBe(0);
@@ -347,8 +371,9 @@ describe('review coverage observer', { timeout: 30_000 }, () => {
   );
 
   it('records an extra round only with its go-ahead note and keeps the true round through admission', () => {
-    const { observe, refuse, publish, recorded } = fixture();
+    const { observe, refuse, publish, recorded, publishOriginal } = fixture();
     const goAhead = 'A maintainer gave the go-ahead for this extra round';
+    publishOriginal(7, goAhead);
     expect(refuse('record', { REVIEW_ROUND: '7' })).toContain('Invalid review decision');
     const result = observe('record', {
       REVIEW_ROUND: '7',
@@ -374,7 +399,8 @@ describe('review coverage observer', { timeout: 30_000 }, () => {
   });
 
   it('distinguishes a first-attempt success from a rerun for the same PR head', () => {
-    const { observe, refuse, ciRun, head } = fixture();
+    const { observe, refuse, ciRun, head, publishOriginal } = fixture();
+    publishOriginal();
     ciRun(6, head, 2);
     expect(refuse('record', { REVIEW_PR_RUN: '6' })).toContain('first attempt');
     const original = observe('record', { REVIEW_PR_RUN: '2' });
@@ -716,6 +742,74 @@ describe('review coverage observer', { timeout: 30_000 }, () => {
         expect(stderr).not.toContain('not counted');
       },
     );
+
+    it('refuses to relabel a rejected refresh as a counted review without independent approval', () => {
+      const {
+        observe,
+        api,
+        history,
+        running,
+        recordRun,
+        reviewed,
+        head,
+        base,
+        approval,
+        reviews,
+        decisionFile,
+      } = fixture();
+      api(history, { total_count: 1, workflow_runs: [running()] });
+      api(reviews, []);
+      const request = refresh(reviewed);
+      expect(observe('record', request).stderr).toContain('No earlier decision');
+      api(history, {
+        total_count: 2,
+        workflow_runs: [running(), recordRun(8, base, { conclusion: 'failure' })],
+      });
+      const counted = { ...request, REVIEW_REFRESH_OF: '' };
+      expect(observe('record', counted).status).toBe(1);
+      expect(observe('record', { ...counted, REVIEW_REVIEWED_RUN: '2' }).status).toBe(1);
+      expect(observe('record', { ...counted, REVIEW_REVIEWED_RUN: '1' }).status).toBe(1);
+      expect(existsSync(decisionFile)).toBe(false);
+      api(reviews, [{ ...approval, commit_id: head }]);
+      const result = observe('record', counted);
+      expect(result.status, result.stderr).toBe(0);
+    });
+
+    it('rejects stale, withdrawn and self approvals of a clean main merge', () => {
+      const { observe, api, reviews, approval, head, reviewed } = fixture();
+      const request = { REVIEW_REVIEWED_RUN: '' };
+      const approved = { ...approval, commit_id: head };
+      for (const change of [
+        { commit_id: reviewed },
+        { state: 'DISMISSED' },
+        { user: { login: 'OPERATOR', type: 'User' } },
+        { author_association: 'NONE' },
+        { user: { login: 'maintainer', type: 'Bot' } },
+      ]) {
+        api(reviews, [{ ...approved, ...change }]);
+        expect(observe('record', request).status).toBe(1);
+      }
+      api(reviews, [approved, { ...approved, state: 'CHANGES_REQUESTED' }]);
+      expect(observe('record', request).status).toBe(1);
+      api(reviews, [approved]);
+      api('collaborators/maintainer/permission', { permission: 'read' });
+      expect(observe('record', request).status).toBe(1);
+    });
+
+    it('allows an ordinary review on a topic commit without a main merge', () => {
+      const { observe, api, reviews, commit, ci, base, pullRequestAt, checksPass } = fixture();
+      const sha = commit('docs/later.md', 'corrected');
+      ci(8, base, sha);
+      pullRequestAt(sha);
+      checksPass(sha);
+      api(reviews, []);
+      const result = observe('record', {
+        REVIEW_HEAD: sha,
+        REVIEW_PR_RUN: '8',
+        REVIEW_REVIEWED_RUN: '',
+      });
+      expect(result.status, result.stderr).toBe(0);
+    });
 
     it('needs an earlier decision before a round can be refresh-only', () => {
       const { refuse, api, running, reviewed } = fixture();
