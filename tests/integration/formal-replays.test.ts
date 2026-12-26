@@ -312,7 +312,7 @@ describe('the walks a model gives to a replay', { timeout: 120_000 }, () => {
         ],
       },
     ]),
-    'formal/conformance/barrier-walk.cfg': 'SPECIFICATION Spec\nINVARIANT Counts\n',
+    'formal/conformance/barrier-walk.cfg': 'SPECIFICATION Spec\n',
     'formal/Barrier.tla': `---- MODULE Barrier ----
 EXTENDS Naturals, Sequences
 VARIABLES n, step, st, rsv, creq
@@ -322,7 +322,6 @@ Init == n = 0 /\\ step = <<"Init">> /\\ st = [a1 |-> "new"]
         /\\ rsv = [a1 |-> [grant |-> 1]] /\\ creq = [a1 |-> FALSE]
 Next == n < Len(Labels) /\\ n' = n + 1 /\\ step' = Labels[n + 1] /\\ UNCHANGED <<st, rsv, creq>>
 Spec == Init /\\ [][Next]_vars
-Counts == n \\in Nat
 ====
 `,
   };
@@ -331,24 +330,19 @@ Counts == n \\in Nat
     const { dir, generate, generateFrom, read } = await crossing({ files });
     const directory = mkdtempSync(join(tmpdir(), 'stendar-formatter-'));
     onTestFinished(() => rmSync(directory, { recursive: true, force: true }));
-    const formatter = `#!/bin/sh\nenv | cut -d= -f1 > ${directory}/names\npwd > ${directory}/folder\nprintenv TMPDIR XDG_CACHE_HOME > ${directory}/folders\necho "$@" > ${directory}/call\n`;
+    const formatter = `#!/bin/sh\nenv | cut -d= -f1 > ${directory}/names\npwd > ${directory}/folder\necho "$@" > ${directory}/call\n`;
     writeFileSync(join(directory, 'corepack'), formatter, { mode: 0o755 });
-    mkdirSync(join(directory, 'held'));
     const { status, stderr } = generateFrom(
       directory,
       {
         PATH: `${directory}:${process.env.PATH}`,
         HTTPS_PROXY: 'http://caller:marker@proxy.invalid',
         CURL_CA_BUNDLE: '/caller/certificates',
-        TMPDIR: 'held',
-        XDG_CACHE_HOME: 'held/cache',
       },
       'Barrier.tla',
     );
     expect(status, stderr).toBe(0);
     expect(readFileSync(join(directory, 'folder'), 'utf8')).toBe(`${realpathSync(dir)}\n`);
-    const held = join(realpathSync(directory), 'held');
-    expect(readFileSync(join(directory, 'folders'), 'utf8')).toBe(`${held}\n${held}/cache\n`);
     expect(readFileSync(join(directory, 'call'), 'utf8')).toMatch(
       /^pnpm exec oxfmt .*barrier-walk/u,
     );

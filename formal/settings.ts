@@ -83,8 +83,6 @@ export function parseSetting(source: string): Setting {
       if (constantHeadings.has(heading)) constant();
       else entry(lists[heading] ?? heading);
   }
-  if (!named.has('INVARIANT') && !named.has('PROPERTY'))
-    throw new Error('names neither an INVARIANT nor a PROPERTY');
   return { constants, named };
 }
 

@@ -1,4 +1,20 @@
-import { mergedTree, pathsBetween, runGit } from '../../formal/git.ts';
+import { execFileSync } from 'node:child_process';
+
+function runGit(cwd: string, args: readonly string[], input?: string): Buffer {
+  return execFileSync('git', args, {
+    cwd,
+    input,
+    env: {
+      PATH: process.env.PATH,
+      LC_ALL: 'C',
+      GIT_CONFIG_NOSYSTEM: '1',
+      GIT_CONFIG_GLOBAL: '/dev/null',
+      GIT_NO_REPLACE_OBJECTS: '1',
+    },
+    maxBuffer: 64 * 1024 * 1024,
+    stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'],
+  });
+}
 
 export const reviewGit = (cwd: string, ...args: string[]): Buffer => runGit(cwd, args);
 
@@ -7,6 +23,16 @@ export const reviewGitText = (cwd: string, ...args: string[]): string =>
 
 export const reviewGitTrailers = (cwd: string, message: string): string[] =>
   runGit(cwd, ['interpret-trailers', '--parse'], message).toString('utf8').split('\n');
+
+export function mergedTree(cwd: string, base: string, head: string): string | undefined {
+  try {
+    return reviewGitText(cwd, 'merge-tree', '--write-tree', '--no-messages', base, head).trim();
+  } catch (error) {
+    if (error !== null && typeof error === 'object' && 'status' in error && error.status === 1)
+      return undefined;
+    throw error;
+  }
+}
 
 export function reviewDiff(
   repo: string,
@@ -49,18 +75,9 @@ export function reviewReader(cwd: string) {
     trees.set(revision, tree);
     return tree;
   }
-  const merges = new Map<string, string | undefined>();
-  function merged(base: string, head: string): string | undefined {
-    const comparison = `${base}..${head}`;
-    if (!merges.has(comparison)) merges.set(comparison, mergedTree(cwd, base, head));
-    return merges.get(comparison);
-  }
   return {
     git,
     entries,
-    merged,
-    touched: (base: string, head: string) =>
-      pathsBetween(cwd, { base, head, merged: merged(base, head) }),
     file: (revision: string, path: string): string | undefined =>
       entries(revision).has(path) ? git('show', `${revision}:${path}`) : undefined,
     changed(comparison: string) {

@@ -44,8 +44,6 @@ function fixture(workflow: string) {
   copyFileSync(runnerPath, join(root, 'scripts/ci/run-static-checks.ts'));
   mkdirSync(join(root, dirname(processSignalPath)), { recursive: true });
   copyFileSync(join(repositoryRoot, processSignalPath), join(root, processSignalPath));
-  mkdirSync(join(root, 'formal'));
-  copyFileSync(join(repositoryRoot, 'formal/environment.ts'), join(root, 'formal/environment.ts'));
   symlinkSync(join(repositoryRoot, 'node_modules'), join(root, 'node_modules'));
   writeFileSync(join(root, '.gitignore'), 'node_modules\n');
   writeFileSync(join(root, WORKFLOW_PATH), workflow);

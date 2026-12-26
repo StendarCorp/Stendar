@@ -26,7 +26,6 @@ import {
   type ProveFixInput,
 } from './prove-fix.ts';
 import { decodeModelRegistry, touchedModels } from '../../formal/drift.ts';
-import { mergedTree, touchedPaths } from '../../formal/git.ts';
 import {
   downloadEnvironment,
   pnpmEnvironment,
@@ -482,8 +481,13 @@ function mergeOf({
 }): MergeOutcome {
   if (spawnSync('git', ['merge-base', '--is-ancestor', base, head], { cwd }).status === 0)
     return { kind: 'contained', commit: head };
-  const merged = mergedTree(cwd, base, head);
-  if (merged === undefined) return { kind: 'conflict' };
+  const merge = spawnSync('git', ['merge-tree', '--write-tree', '--no-messages', base, head], {
+    cwd,
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  if (merge.status === 1) return { kind: 'conflict' };
+  if (merge.status !== 0) throw new Error('Expected a merge of base and head');
   const commit = gitIn(
     cwd,
     '-c',
@@ -498,7 +502,7 @@ function mergeOf({
     head,
     '-m',
     `Merge ${head} into ${base}`,
-    merged,
+    merge.stdout.trim(),
   ).trim();
   return { kind: 'merged', commit };
 }
@@ -767,7 +771,16 @@ export function verifyChange(options: VerifyChangeOptions): ChangeResult {
       if (logErrorNames.status !== 0 || logErrorNames.error)
         throw new Error('Generated daemon log error names check failed');
       result.reason = 'model-replays-failed';
-      const replayTests = touchedReplayTests(tree, touchedPaths(cwd, result.base, result.head));
+      const landing = git(
+        'diff',
+        '--no-renames',
+        '--name-only',
+        '-z',
+        result.base,
+        merge.commit,
+        '--',
+      );
+      const replayTests = touchedReplayTests(tree, [...paths, ...landing.split('\0')]);
       if (replayTests.length > 0) {
         const byScriptTests = (test: string, run: NonNullable<typeof scriptRun>) => ({
           ...shownRun(test, readTestRun({ tree, files: [test], ...run })),

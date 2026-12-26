@@ -1,6 +1,6 @@
 #!/usr/bin/env node
+import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
-import { runGit, touchedPaths } from './git.ts';
 
 function strings(value: unknown): value is string[] {
   return Array.isArray(value) && value.every((part: unknown) => typeof part === 'string');
@@ -238,7 +238,9 @@ export const MODELLED_PATHS: readonly string[] = MODELS.flatMap((entry) => entry
 
 export const MODEL_PATHS: readonly string[] = MODELS.map((entry) => entry.model);
 
-const TRAILER = /^Model-Unchanged:[^\S\r\n]*\S/mu;
+const TRAILER = /^Model-Unchanged:\s*\S/mu;
+
+const git = (args: readonly string[]): string => execFileSync('git', args, { encoding: 'utf8' });
 
 export const driftProblem = ({
   changedPaths,
@@ -276,9 +278,10 @@ const main = () => {
     process.exitCode = 1;
     return;
   }
-  const changedPaths = touchedPaths(process.cwd(), base, head);
-  const commitMessages = runGit(process.cwd(), ['log', '--format=%B%x00', `${base}..${head}`])
-    .toString('utf8')
+  const changedPaths = git(['diff', '--name-only', `${base}...${head}`])
+    .split('\n')
+    .filter((path) => path.length > 0);
+  const commitMessages = git(['log', '--format=%B%x00', `${base}..${head}`])
     .split('\0')
     .map((message) => message.trim())
     .filter((message) => message.length > 0);

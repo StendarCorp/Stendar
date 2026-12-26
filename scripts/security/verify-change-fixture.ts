@@ -135,8 +135,10 @@ export function writeStaticChecks(
     'scripts/ci/run-static-checks.ts',
     readFileSync(new URL('../ci/run-static-checks.ts', import.meta.url), 'utf8'),
   );
-  for (const path of ['control/src/resources/process-signal.ts', 'formal/environment.ts'])
-    repo.write(path, readFileSync(join(workspaceRoot, path), 'utf8'));
+  repo.write(
+    'control/src/resources/process-signal.ts',
+    readFileSync(join(workspaceRoot, 'control/src/resources/process-signal.ts'), 'utf8'),
+  );
   const checks = readStaticChecks(workspaceRoot);
   const chosen = checks.filter((check) => names.includes(check.name));
   const rootScripts = (
