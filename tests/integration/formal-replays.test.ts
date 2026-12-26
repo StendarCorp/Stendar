@@ -1,6 +1,8 @@
 import { spawnSync } from 'node:child_process';
 import {
   copyFileSync,
+  existsSync,
+  globSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -11,7 +13,7 @@ import {
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { describe, expect, it, onTestFinished } from 'vitest';
-import { cachedJar } from '../../formal/check.ts';
+import { cachedJar } from '../../formal/tools.ts';
 import { isolatedChildEnvironment } from '../isolated-home.ts';
 
 const root = resolve(import.meta.dirname, '..', '..');
@@ -45,14 +47,14 @@ const replay = {
   counterexamples: ['repro-crossing-careless'],
 };
 
-const registry = (keep: string, violated: string) =>
+const registry = (keep: string, violated: string, counterexamples = replay.counterexamples) =>
   JSON.stringify([
     {
       model: 'formal/Crossing.tla',
       paths: ['signals/crossing.ts'],
       configurations: ['crossing', 'repro-crossing-careless'],
       violations: { 'repro-crossing-careless': violated },
-      replays: [{ ...replay, keep }],
+      replays: [{ ...replay, keep, counterexamples }],
     },
   ]);
 
@@ -65,8 +67,8 @@ async function crossing({
   onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
   mkdirSync(join(dir, 'formal/configs'), { recursive: true });
   mkdirSync(join(dir, 'formal/conformance'));
-  for (const driver of ['check', 'drift', 'environment', 'settings', 'conformance/generate'])
-    copyFileSync(join(root, `formal/${driver}.ts`), join(dir, `formal/${driver}.ts`));
+  for (const driver of globSync('formal/**/*.ts', { cwd: root }))
+    copyFileSync(join(root, driver), join(dir, driver));
   symlinkSync(join(root, 'node_modules'), join(dir, 'node_modules'));
   const write = (path: string, text: string) => writeFileSync(join(dir, path), text);
   const initial = {
@@ -78,14 +80,21 @@ async function crossing({
     ...files,
   };
   for (const [path, text] of Object.entries(initial)) write(path, text);
-  const generate = (...args: string[]) =>
+  const generateWith = (env: NodeJS.ProcessEnv, ...args: string[]) =>
     spawnSync(process.execPath, ['formal/conformance/generate.ts', ...args], {
       cwd: dir,
       encoding: 'utf8',
-      env: { ...isolatedChildEnvironment(), PATH: process.env.PATH, STENDAR_TLA2TOOLS_JAR: jar },
+      env: {
+        ...isolatedChildEnvironment(),
+        PATH: process.env.PATH,
+        STENDAR_TLA2TOOLS_JAR: jar,
+        ...env,
+      },
     });
+  const generate = (...args: string[]) => generateWith({}, ...args);
+  const written = () => existsSync(join(dir, cases));
   const lines = () => readFileSync(join(dir, cases), 'utf8').trimEnd().split('\n');
-  return { write, generate, lines };
+  return { write, generate, generateWith, lines, written };
 }
 
 const caseOf = (given: Readonly<Record<string, string>>, says: string) =>
@@ -181,6 +190,62 @@ describe('the cases a model gives to a replay', { timeout: 120_000 }, () => {
     const wrongAnswer = generate('--check');
     expect(wrongAnswer.status).toBe(1);
     expect(wrongAnswer.stderr).toContain(`the model does not give ${wrong}`);
+  });
+
+  it('are left alone when the file that holds the choice cannot be read', async () => {
+    const { write, generate, generateWith, lines } = await crossing({ keep: 'every' });
+    generate('Crossing.tla');
+    write('formal/models.json', registry('chosen', 'NeverIntoATrain'));
+    const before = lines();
+    const failingRead = `data:text/javascript,${encodeURIComponent(`
+      import fs from 'node:fs';
+      import { syncBuiltinESMExports } from 'node:module';
+      const { readFile } = fs.promises;
+      fs.promises.readFile = async (path, ...rest) => {
+        if (String(path).endsWith('crossing.jsonl'))
+          throw Object.assign(new Error('EIO: i/o error, read'), { code: 'EIO' });
+        return readFile(path, ...rest);
+      };
+      syncBuiltinESMExports();
+    `)}`;
+    const { status, stderr } = generateWith(
+      { NODE_OPTIONS: `--import=${failingRead}` },
+      'Crossing.tla',
+    );
+    expect(stderr).toContain('EIO: i/o error, read');
+    expect(status).toBe(1);
+    expect(lines()).toEqual(before);
+  });
+
+  it('are not written while nothing is chosen, and are once a case is', async () => {
+    const { write, generate, lines, written } = await crossing({
+      files: { 'formal/models.json': registry('chosen', 'NeverIntoATrain', []) },
+    });
+    const empty = generate('Crossing.tla');
+    expect(empty.stderr).toContain(`${cases} is not ready:`);
+    expect(empty.stderr).toContain('the file holds no case; choose some of the 18');
+    expect(empty.status).toBe(1);
+    expect(written()).toBe(false);
+    const chosen = caseOf({ barrier: 'up', colour: 'grey', light: '-', train: 'none' }, 'go');
+    write(cases, `${chosen}\n`);
+    expect(generate('Crossing.tla').status).toBe(0);
+    expect(lines()).toEqual([chosen]);
+    expect(generate('--check').status).toBe(0);
+  });
+
+  it('are named when the changed model no longer has them', async () => {
+    const { write, generate, lines } = await crossing({ keep: 'chosen' });
+    const grey = caseOf({ barrier: 'up', colour: 'grey', light: '-', train: 'none' }, 'go');
+    const blue = caseOf({ barrier: 'up', colour: 'blue', light: '-', train: 'none' }, 'go');
+    write(cases, `${blue}\n${grey}\n`);
+    expect(generate('Crossing.tla').status).toBe(0);
+    write('formal/Crossing.tla', specification.replace(', "grey"', ''));
+    const { status, stdout } = generate('Crossing.tla');
+    expect(status).toBe(0);
+    expect(stdout).toContain(`${cases} loses ${grey}: no such case now`);
+    expect(stdout).not.toContain(`loses ${blue}`);
+    expect(lines()).toContain(blue);
+    expect(generate('--check').status).toBe(0);
   });
 
   it('go out of date when the rule changes, and show the changed answers when they are written again', async () => {

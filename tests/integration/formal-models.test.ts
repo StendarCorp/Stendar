@@ -3,8 +3,9 @@ import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSyn
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { cachedJar, relevantSpecifications, specificationFor } from '../../formal/check.ts';
+import { problemWith, relevantSpecifications, specificationFor } from '../../formal/check.ts';
 import { decodeModelRegistry, driftProblem, MODELS, touchedModels } from '../../formal/drift.ts';
+import { cachedJar } from '../../formal/tools.ts';
 import { isolatedChildEnvironment } from '../isolated-home.ts';
 
 const root = resolve(import.meta.dirname, '..', '..');
@@ -23,8 +24,9 @@ describe('the formal models and the code each one describes', () => {
     const dir = mkdtempSync(resolve(tmpdir(), 'stendar-counterexample-'));
     onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
     const name = 'repro-new-pairing';
-    for (const file of ['check.ts', 'drift.ts', 'environment.ts', 'settings.ts', 'Pairing.tla'])
-      copyFileSync(resolve(root, 'formal', file), resolve(dir, file));
+    for (const file of readdirSync(resolve(root, 'formal')))
+      if (file.endsWith('.ts') || file === 'Pairing.tla')
+        copyFileSync(resolve(root, 'formal', file), resolve(dir, file));
     mkdirSync(resolve(dir, 'configs'));
     copyFileSync(
       resolve(root, 'formal/configs/repro-pairing-phone-count.cfg'),
@@ -107,6 +109,32 @@ describe('the formal models and the code each one describes', () => {
         commitMessages: ['fix: a change\n\nModel-Unchanged: renames a local variable'],
       }),
     ]).toEqual([null, null]);
+  });
+});
+
+describe('the judge of a TLC run', () => {
+  const ended = 'Model checking completed. No error has been found.';
+  const progress =
+    'Progress(9) at 2026-12-26 02:00:00: 90 states generated (90 s/min), 40 distinct states found (40 ds/min), 7 states left on queue.';
+  const counted = (found: string, left: string) =>
+    `90 states generated, ${found} distinct states found, ${left} states left on queue.`;
+  const judge = (...lines: readonly string[]) =>
+    problemWith({ kind: 'pass' }, { status: 0, output: lines.join('\n') });
+
+  it('accepts one summary that leaves nothing, whatever progress came before it', () => {
+    expect(judge(progress, progress, ended, counted('1,040', '0'), 'Finished in 9s')).toBeNull();
+  });
+
+  it.each([
+    ['no summary', [ended]],
+    ['only progress', [progress, ended]],
+    ['a summary with states left', [ended, counted('40', '7')]],
+    ['a summary without a state', [ended, counted('0', '0')]],
+    ['a second summary that contradicts it', [ended, counted('40', '0'), counted('40', '7')]],
+    ['an earlier summary that contradicts it', [ended, counted('40', '7'), counted('40', '0')]],
+    ['a summary from before the end', [counted('40', '0'), ended]],
+  ])('refuses a run with %s', (_name, lines) => {
+    expect(judge(...lines)).toBe('TLC saw no state, or stopped before the last one');
   });
 });
 
@@ -214,6 +242,17 @@ describe('the registry of formal models', () => {
       'formal/Gate.tla lists two replays of one configuration',
     ],
     [{ retired: [{ configuration: 'old', reason: ' ' }] }, 'Invalid retired configuration'],
+    [{ retired: null }, 'Expected a list of retired configurations'],
+    [{ replays: [{ ...table, counterexamples: null }] }, 'Invalid replay registration'],
+    [{ retierd: [] }, '"retierd" means nothing in the registration of formal/Gate.tla'],
+    [
+      { replays: [{ ...table, counterexample: [] }] },
+      '"counterexample" means nothing in the registration of a replay of formal/Gate.tla',
+    ],
+    [
+      { retired: [{ configuration: 'old', reason: 'slow', replacedby: 'gate' }] },
+      '"replacedby" means nothing in the registration of a retired configuration of formal/Gate.tla',
+    ],
   ])('refuses a model registered with %o', (change, refusal) => {
     expect(() => decode({ ...gate, ...change })).toThrow(refusal);
   });

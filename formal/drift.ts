@@ -49,6 +49,17 @@ const configurationName = /^[a-z0-9][a-z0-9-]*$/u;
 const read = (value: unknown, name: string): unknown =>
   typeof value === 'object' && value !== null ? Reflect.get(value, name) : undefined;
 
+function requireKnownKeys(value: unknown, known: readonly string[], owner: string) {
+  const unknown = Object.keys(value ?? {}).find((key) => !known.includes(key));
+  if (unknown !== undefined)
+    throw new Error(`${JSON.stringify(unknown)} means nothing in the registration of ${owner}`);
+}
+
+const listIn = (value: unknown, name: string): unknown => {
+  const list = read(value, name);
+  return list === undefined ? [] : list;
+};
+
 export const isTable = (replay: Replay): replay is TableReplay =>
   tableKeeps.some((keep) => keep === replay.keep);
 
@@ -59,7 +70,12 @@ function decodeReplay(value: unknown, model: string): Replay {
   const configuration = read(value, 'configuration');
   const cases = read(value, 'cases');
   const test = read(value, 'test');
-  const counterexamples = read(value, 'counterexamples') ?? [];
+  const counterexamples = listIn(value, 'counterexamples');
+  requireKnownKeys(
+    value,
+    ['configuration', 'cases', 'keep', 'test', 'counterexamples'],
+    `a replay of ${model}`,
+  );
   if (
     typeof configuration !== 'string' ||
     !configurationName.test(configuration) ||
@@ -86,6 +102,11 @@ function decodeReplay(value: unknown, model: string): Replay {
 function decodeRetirement(value: unknown, model: string): Retirement {
   const configuration = read(value, 'configuration');
   const reason = read(value, 'reason');
+  requireKnownKeys(
+    value,
+    ['configuration', 'reason', 'replacedBy'],
+    `a retired configuration of ${model}`,
+  );
   const replacedBy = read(value, 'replacedBy');
   if (
     typeof configuration !== 'string' ||
@@ -160,6 +181,11 @@ export function decodeModelRegistry(source: string): ModelRegistration[] {
       if (name.startsWith('repro-') && !Object.hasOwn(violations, name))
         throw new Error('Missing expected violation for ' + name);
     const { model, paths, configurations } = entry;
+    requireKnownKeys(
+      entry,
+      ['model', 'paths', 'configurations', 'violations', 'replays', 'retired'],
+      model,
+    );
     if (models.has(model)) throw new Error('Duplicate formal model registration: ' + model);
     models.add(model);
     const replays = read(entry, 'replays');
@@ -167,7 +193,7 @@ export function decodeModelRegistry(source: string): ModelRegistration[] {
       throw new Error(
         `List the replays of ${model}, or [] when nothing replays it against the code`,
       );
-    const retired = read(entry, 'retired') ?? [];
+    const retired = listIn(entry, 'retired');
     if (!Array.isArray(retired)) throw new Error('Expected a list of retired configurations');
     const registration = {
       model,

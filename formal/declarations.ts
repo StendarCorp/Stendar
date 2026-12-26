@@ -68,6 +68,7 @@ function textOf(parent: Element, name: string): string {
 
 export interface Declarations {
   readonly constants: ReadonlySet<string>;
+  readonly operators: ReadonlySet<string>;
   readonly names: ReadonlySet<string>;
 }
 
@@ -103,6 +104,11 @@ export function declarationsIn(source: string, module: string): Declarations {
     constants: new Set(
       listed
         .filter((node) => node.name === 'OpDeclNode' && textOf(node, 'kind') === constantKind)
+        .map(nameOf),
+    ),
+    operators: new Set(
+      listed
+        .filter((node) => node.name === 'UserDefinedOpKind' && textOf(node, 'arity') === '0')
         .map(nameOf),
     ),
     names: new Set(listed.map(nameOf)),

@@ -1,7 +1,34 @@
-import { describe, expect, it } from 'vitest';
-import { cachedJar } from '../../formal/check.ts';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { describe, expect, it, onTestFinished } from 'vitest';
 import { declarationsIn, declarationsOf } from '../../formal/declarations.ts';
 import { parseSetting } from '../../formal/settings.ts';
+import { cachedJar } from '../../formal/tools.ts';
+import { isolatedChildEnvironment } from '../isolated-home.ts';
+
+describe('the tool that reads and checks the models', () => {
+  const root = resolve(import.meta.dirname, '..', '..');
+  const locate = (jar: string) =>
+    spawnSync(process.execPath, [join(root, 'formal/tools.ts')], {
+      encoding: 'utf8',
+      env: { ...isolatedChildEnvironment(), PATH: process.env.PATH, STENDAR_TLA2TOOLS_JAR: jar },
+    });
+
+  it('is the local copy a caller names, and says whether that copy is missing or unreadable', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'stendar-tool-'));
+    onTestFinished(() => rmSync(directory, { recursive: true, force: true }));
+    const jar = await cachedJar();
+    expect(locate(jar).stdout).toBe(jar);
+    expect(locate(join(directory, 'none.jar')).stderr).toContain(
+      'STENDAR_TLA2TOOLS_JAR names a missing file',
+    );
+    const unreadable = locate(directory);
+    expect(unreadable.stderr).toContain('EISDIR');
+    expect(unreadable.status).not.toBe(0);
+  });
+});
 
 describe('the reader of model settings', () => {
   it('reads every constant and every named rule, whatever the layout', () => {
@@ -63,11 +90,15 @@ describe('the reader of what a model declares', { timeout: 60_000 }, () => {
   const module = (name: string, ...lines: readonly string[]) =>
     [`---- MODULE ${name} ----`, ...lines, '====', ''].join('\n');
   const declared = async (name: string, sources: Readonly<Record<string, string>>) => {
-    const { constants, names } = await declarationsOf(await cachedJar(), name, sources);
-    return { constants: [...constants].toSorted(), names: [...names].toSorted() };
+    const { constants, operators, names } = await declarationsOf(await cachedJar(), name, sources);
+    return {
+      constants: [...constants].toSorted(),
+      operators: [...operators].toSorted(),
+      names: [...names].toSorted(),
+    };
   };
 
-  it('lists the constants a setting has to give, and every other name of the model', async () => {
+  it('lists the constants a setting has to give, the operators it can name, and every other name', async () => {
     const found = await declared('Gate', {
       Gate: module(
         'Gate',
@@ -76,10 +107,12 @@ describe('the reader of what a model declares', { timeout: 60_000 }, () => {
         'VARIABLE x',
         'LOCAL Hidden == x',
         'NeverOpen == x < Cars',
+        'Below(n) == x < n',
       ),
     });
     expect(found.constants).toEqual(['Cars', 'Weight']);
-    const own = new Set(['Cars', 'Weight', 'x', 'Hidden', 'NeverOpen']);
+    const own = new Set(['Cars', 'Weight', 'x', 'Hidden', 'NeverOpen', 'Below']);
+    expect(found.operators.filter((name) => own.has(name))).toEqual(['Hidden', 'NeverOpen']);
     expect(found.names.filter((name) => own.has(name))).toHaveLength(own.size);
   });
 
@@ -110,7 +143,7 @@ describe('the reader of what a model declares', { timeout: 60_000 }, () => {
         `Text == "${markup} &amp; <!--"`,
       ),
     });
-    expect(found).toEqual({ constants: ['Cars'], names: ['Cars', 'Text'] });
+    expect(found).toEqual({ constants: ['Cars'], operators: ['Text'], names: ['Cars', 'Text'] });
   });
 
   it('refuses a model that does not parse', async () => {

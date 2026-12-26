@@ -1,7 +1,6 @@
 import { execFileSync, spawnSync } from 'node:child_process';
 import type { SpawnSyncReturns, StdioOptions } from 'node:child_process';
 import {
-  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -27,7 +26,11 @@ import {
   type ProveFixInput,
 } from './prove-fix.ts';
 import { decodeModelRegistry, touchedModels } from '../../formal/drift.ts';
-import { pnpmEnvironment } from '../../formal/environment.ts';
+import {
+  downloadEnvironment,
+  pnpmEnvironment,
+  scriptTestEnvironment,
+} from '../../formal/environment.ts';
 import { failureGuidance } from './verify-change-guidance.ts';
 import { selectChangeIntegration } from './exchange-integration.ts';
 export { integrationSelection, selectIntegrationFiles } from './exchange-integration.ts';
@@ -35,14 +38,8 @@ import { changedFiles, packageGraph, selectCiScope, turboArguments } from './sel
 import { ownerRecord, removeStaleCheckouts, withoutImplicitInstall } from './run-static-checks.ts';
 import { fieldOf } from './unknown-fields.ts';
 import { frozenInstall, runLogged } from './logged-run.ts';
-import {
-  readTestReport,
-  reportOf,
-  reportTo,
-  runTestFiles,
-  shownRun,
-  type ShownRun,
-} from './test-runs.ts';
+import { shownRun, type ShownRun } from './model-replays.ts';
+import { readTestRun, reportOf, reportTo, runTestFiles, type ReportInput } from './test-runs.ts';
 
 export interface StepResult {
   readonly status: number | null;
@@ -291,8 +288,14 @@ export function runScriptTests({
   const report = join(evidenceDirectory, 'script-tests.json');
   const execution = runLogged({
     log: join(evidenceDirectory, 'script-tests.log'),
-    run: (descriptor) =>
-      spawnSync(
+    run: (descriptor) => {
+      const jar = spawnSync(process.execPath, [join(cwd, 'formal/tools.ts')], {
+        cwd,
+        env: downloadEnvironment(),
+        stdio: ['ignore', 'pipe', descriptor],
+      });
+      if (jar.status !== 0 || jar.error) return jar;
+      return spawnSync(
         'corepack',
         [
           'pnpm',
@@ -304,16 +307,20 @@ export function runScriptTests({
           ...scriptTestTargets,
           ...reportTo(report),
         ],
-        { cwd, env: pnpmEnvironment(), stdio: ['ignore', descriptor, descriptor] },
-      ),
+        {
+          cwd,
+          env: scriptTestEnvironment(jar.stdout.toString('utf8')),
+          stdio: ['ignore', descriptor, descriptor],
+        },
+      );
+    },
   });
   return { ...execution, report };
 }
 
 function touchedReplayTests(tree: string, paths: readonly string[]): readonly string[] {
-  const registry = join(tree, 'formal/models.json');
-  if (!existsSync(registry)) return [];
-  const models = touchedModels(paths, decodeModelRegistry(readFileSync(registry, 'utf8')));
+  const registry = readFileSync(join(tree, 'formal/models.json'), 'utf8');
+  const models = touchedModels(paths, decodeModelRegistry(registry));
   return [...new Set(models.flatMap(({ replays }) => replays.map(({ test }) => test)))];
 }
 
@@ -324,8 +331,9 @@ export function runModelReplay({
   report,
 }: ModelReplaysInput): ReplayEvidence {
   const log = join(evidenceDirectory, 'model-replays.log');
-  const entries = runTestFiles({ tree: cwd, files: [test], report, log }, pnpmEnvironment());
-  return { ...shownRun(test, entries), report: reportOf(report, 0) };
+  const [run] = runTestFiles({ tree: cwd, files: [test], report, log }, pnpmEnvironment());
+  if (run === undefined) throw new Error(`Nothing ran ${test}`);
+  return { ...shownRun(test, run), report: reportOf(report, 0) };
 }
 
 export function runStaticChecks({
@@ -705,13 +713,14 @@ export function verifyChange(options: VerifyChangeOptions): ChangeResult {
         const install = installRunner({ cwd: tree, evidenceDirectory });
         if (install.status !== 0 || install.error) throw new Error('Merged install failed');
       }
-      let scriptReport: string | undefined;
+      let scriptRun: Omit<ReportInput, 'tree' | 'files'> | undefined;
       result.reason = 'script-tests-failed';
       if (touchesRoots(paths, scriptTestTargets)) {
         const scriptTests = scriptTestsRunner({ cwd: tree, evidenceDirectory });
         result.evidence.scriptTests = scriptTests.log ?? null;
         if (scriptTests.status !== 0 || scriptTests.error) throw new Error('Script tests failed');
-        scriptReport = scriptTests.report;
+        const { status, report } = scriptTests;
+        if (report !== undefined) scriptRun = { status, report };
       }
       result.reason = 'authored-files-evidence-invalid';
       const authoredFiles = authoredFilesRunner({ cwd: tree, evidenceDirectory });
@@ -760,12 +769,12 @@ export function verifyChange(options: VerifyChangeOptions): ChangeResult {
       result.reason = 'model-replays-failed';
       const replayTests = touchedReplayTests(tree, paths);
       if (replayTests.length > 0) {
-        const byScriptTests = (test: string, report: string) => ({
-          ...shownRun(test, readTestReport({ tree, files: [test], report, status: 0 })),
-          report,
+        const byScriptTests = (test: string, run: NonNullable<typeof scriptRun>) => ({
+          ...shownRun(test, readTestRun({ tree, files: [test], ...run })),
+          report: run.report,
         });
         const replays = replayTests.map((test, index) => {
-          const earlier = scriptReport === undefined ? null : byScriptTests(test, scriptReport);
+          const earlier = scriptRun === undefined ? null : byScriptTests(test, scriptRun);
           if (earlier?.problem === null) return earlier;
           const report = join(evidenceDirectory, `model-replay-${index}`);
           return modelReplaysRunner({ cwd: tree, evidenceDirectory, test, report });

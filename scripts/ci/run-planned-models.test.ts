@@ -1,9 +1,17 @@
 import { execFile, execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  globSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
-import { cachedJar } from '../../formal/check.ts';
+import { cachedJar } from '../../formal/tools.ts';
 import { isolatedChildEnvironment } from '../../tests/isolated-home.ts';
 
 const jar = await cachedJar();
@@ -16,14 +24,43 @@ const tla = (name: string, note: string, ...lines: readonly string[]) =>
   [`\\* ${note}`, `---- MODULE ${name} ----`, ...lines, '====', ''].join('\n');
 const steady = ['VARIABLE x', 'Init == x = 0', 'Spec == Init /\\ [][UNCHANGED x]_x'];
 const linkModel = (note = 'link model') =>
-  tla('Link', note, ...steady, 'NoStranger == TRUE', 'NoEcho == TRUE');
+  tla(
+    'Link',
+    note,
+    'EXTENDS Naturals',
+    'VARIABLE x',
+    'Init == x = 0',
+    "Next == x = 0 /\\ x' = 1",
+    'Spec == Init /\\ [][Next]_x',
+    'NoStranger == x = 0',
+    'NoEcho == x < 1',
+  );
 const gateModel = ({
+  name = 'Gate',
   constants = 'CONSTANT Cars',
-  open = 'NeverOpen == x < Cars',
-  note = 'gate model',
+  limit = 'Cars',
+  open = 'NeverOpen == sign # "open"',
+  more = [] as readonly string[],
 } = {}) =>
-  tla('Gate', note, 'EXTENDS Naturals', constants, ...steady, 'TypeOK == x \\in Nat', open);
-const lanes = { 'formal/Gate.tla': gateModel({ constants: 'CONSTANTS Cars, Lanes' }) };
+  tla(
+    name,
+    'gate model',
+    'EXTENDS Naturals, Sequences, TLC',
+    constants,
+    'VARIABLES waiting, sign',
+    'Init == waiting \\in 0..1 /\\ sign = "-"',
+    `Next == sign = "-" /\\ sign' = (IF waiting < ${limit} THEN "shut" ELSE "open") /\\ UNCHANGED waiting`,
+    'Spec == Init /\\ [][Next]_<<waiting, sign>>',
+    'TypeOK == waiting \\in Nat',
+    open,
+    'EmitCase == sign # "-" => PrintT("CASE " \\o ToString(',
+    '  [given |-> [waiting |-> waiting], expect |-> [sign |-> sign]]))',
+    ...more,
+  );
+const firstCase = '{"given":{"waiting":"0"},"expect":{"sign":"shut"}';
+const secondCase = '{"given":{"waiting":"1"},"expect":{"sign":"shut"}}\n';
+const gateCases = `${firstCase},"counterexamples":["repro-gate-open"]}\n${secondCase}`;
+const currentGate = 'formal/conformance/gate.jsonl: 2 of 2 cases, all current';
 
 const link = {
   model: 'formal/Link.tla',
@@ -60,16 +97,28 @@ const cfg = (name: string) => `formal/configs/${name}.cfg`;
 const gateSettings =
   'SPECIFICATION Spec\nCONSTANTS\n  Cars = 3\nINVARIANTS\n  TypeOK\n  NeverOpen\n';
 
+const openSettings = 'SPECIFICATION Spec\nCONSTANT Cars = 0\nINVARIANT NeverOpen\n';
+const drivers = Object.fromEntries(
+  globSync('formal/**/*.ts').map((path) => [path, readFileSync(path, 'utf8')]),
+);
+
 const approved: Files = {
+  ...drivers,
+  'package.json': '{"type":"module"}',
   ...registered(link, gate),
   'formal/Link.tla': linkModel(),
   'formal/Gate.tla': gateModel(),
   [cfg('link')]: 'SPECIFICATION Spec\n',
-  [cfg('repro-link-open')]: 'SPECIFICATION Spec\n',
+  [cfg('repro-link-open')]: 'SPECIFICATION Spec\nINVARIANT NoStranger\n',
   [cfg('gate')]: gateSettings,
-  [cfg('repro-gate-open')]: 'SPECIFICATION Spec\nCONSTANT Cars = 0\n',
-  'formal/conformance/gate.jsonl': 'approved cases',
+  [cfg('repro-gate-open')]: openSettings,
+  'formal/conformance/gate.jsonl': gateCases,
   'code/gate.test.ts': 'replay',
+};
+
+const standIns: Files = {
+  ...approved,
+  'formal/conformance/gate.jsonl': 'approved cases',
   'formal/drift.ts': `export { default as MODELS } from './models.json' with { type: 'json' };`,
   'formal/check.ts': `
     import { existsSync, readFileSync } from 'node:fs';
@@ -137,7 +186,7 @@ function fixture(files: Files) {
       if (text === null) rmSync(path);
       else writeFileSync(path, text);
     }
-    git('add', '--all', 'formal', 'code');
+    git('add', '--all', 'formal', 'code', 'package.json');
     git('commit', '-qm', 'change', '--allow-empty');
     return git('rev-parse', 'HEAD');
   };
@@ -145,10 +194,12 @@ function fixture(files: Files) {
     base,
     head,
     plan = everyModel,
+    env = {},
   }: {
     readonly base: string;
     readonly head: string;
     readonly plan?: typeof everyModel;
+    readonly env?: NodeJS.ProcessEnv;
   }) => {
     const file = join(mkdtempSync(join(dir, 'plan-')), 'plan.json');
     writeFileSync(file, JSON.stringify({ version: 2, base, head, ...plan }));
@@ -165,6 +216,7 @@ function fixture(files: Files) {
             GIT_DIR: callerRepo,
             REVIEW_FIXTURE_LABEL: 'model runner',
             STENDAR_TLA2TOOLS_JAR: jar,
+            ...env,
           },
         },
         (_failure, stdout, stderr) => {
@@ -176,6 +228,7 @@ function fixture(files: Files) {
   return { commit, run, start: commit(undefined, files) };
 }
 
+const linkSettings = 'SPECIFICATION Spec\n';
 const wideLink = { ...link, configurations: [...link.configurations, 'link-wide'] };
 const added: Files = {
   ...registered(wideLink, gate),
@@ -184,9 +237,10 @@ const added: Files = {
 const withGate = (change: Partial<Registration>) => registered(link, { ...gate, ...change });
 const { commit, run, start } = fixture(approved);
 
-describe.concurrent('the protected model check', () => {
+describe.concurrent('the protected model check', { timeout: 120_000 }, () => {
   it('runs every configuration and replay of the proposed change with the protected drivers', async () => {
-    const head = commit(start, {
+    const routed = fixture(standIns);
+    const head = routed.commit(routed.start, {
       ...added,
       'formal/Link.tla': linkModel('new link model'),
       'formal/conformance/gate.jsonl': 'new cases',
@@ -195,7 +249,7 @@ describe.concurrent('the protected model check', () => {
       'formal/environment.ts': 'throw new Error("proposed driver executed");',
       'formal/settings.ts': 'throw new Error("proposed driver executed");',
     });
-    const { status, stdout, stderr } = await run({ base: start, head });
+    const { status, stdout, stderr } = await routed.run({ base: routed.start, head });
     expect(status, stderr).toBe(0);
     expect(stdout.trim().split('\n')).toEqual([
       'checked link of new link model',
@@ -206,6 +260,36 @@ describe.concurrent('the protected model check', () => {
       'replayed gate from new cases',
       'Passed protected model checks for Link.tla, Gate.tla',
     ]);
+  });
+
+  it('downloads its tool once for a change to a model, however many programs it starts', async () => {
+    const cache = mkdtempSync(join(tmpdir(), 'planned-model-cache-'));
+    directories.push(cache);
+    const log = join(cache, 'downloads');
+    const slowDownload = `data:text/javascript,${encodeURIComponent(`
+      import { appendFileSync, readFileSync } from 'node:fs';
+      import { setTimeout } from 'node:timers/promises';
+      globalThis.fetch = async (url) => {
+        appendFileSync(${JSON.stringify(log)}, url + '\\n');
+        await setTimeout(200);
+        return new Response(readFileSync(${JSON.stringify(jar)}));
+      };
+    `)}`;
+    const { status, stdout, stderr } = await run({
+      base: start,
+      head: commit(start, { 'formal/Gate.tla': gateModel({ more: ['More == waiting'] }) }),
+      env: {
+        STENDAR_TLA2TOOLS_JAR: undefined,
+        XDG_CACHE_HOME: cache,
+        NODE_OPTIONS: `--import=${slowDownload}`,
+      },
+    });
+    expect(status, stdout + stderr).toBe(0);
+    expect(stdout).toContain(currentGate);
+    expect(readFileSync(log, 'utf8').trim().split('\n')).toEqual([
+      'https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar',
+    ]);
+    expect(readdirSync(join(cache, 'stendar'))).toEqual(['tla2tools-1.7.4.jar']);
   });
 
   it('runs a model that the change registers for the first time, with its replay', async () => {
@@ -224,22 +308,23 @@ describe.concurrent('the protected model check', () => {
           },
         ],
       }),
-      'formal/Bridge.tla': tla('Bridge', 'bridge model', ...steady),
-      [cfg('bridge')]: 'SPECIFICATION Spec\n',
-      'formal/conformance/bridge.jsonl': 'bridge cases',
+      'formal/Bridge.tla': gateModel({ name: 'Bridge' }),
+      [cfg('bridge')]: gateSettings,
+      'formal/conformance/bridge.jsonl': secondCase,
       'code/bridge.test.ts': 'replay',
     });
-    const { stdout, stderr } = await run({ base: start, head });
-    expect(stdout, stderr).toContain('checked bridge of bridge model');
-    expect(stdout).toContain('replayed bridge from bridge cases');
+    const { status, stdout, stderr } = await run({ base: start, head });
+    expect(status, stdout + stderr).toBe(0);
+    expect(stdout).toMatch(/^ok +bridge /mu);
+    expect(stdout).toContain('formal/conformance/bridge.jsonl: 1 of 2 cases, all current');
   });
 
   it('fails when the protected driver rejects a proposed configuration', async () => {
     const result = await run({
       base: start,
-      head: commit(start, { ...added, [cfg('link-wide')]: 'INVARIANT reject' }),
+      head: commit(start, { ...added, [cfg('link-wide')]: `${linkSettings}INVARIANT NoEcho\n` }),
     });
-    expect(result.stderr).toContain('rejected configuration link-wide');
+    expect(result.stdout).toMatch(/^FAIL link-wide .*TLC found an error/mu);
     expect(result.status).not.toBe(0);
   });
 
@@ -276,15 +361,16 @@ describe.concurrent('the protected model check', () => {
             },
             gate,
           ),
-          [cfg('repro-link-new')]: 'INVARIANT NoEcho',
+          [cfg('repro-link-new')]: `${linkSettings}INVARIANT NoEcho\n`,
         }),
       });
     expect((await propose({})).stderr).toContain('Missing expected violation for repro-link-new');
-    expect((await propose({ 'repro-link-new': 'NoStranger' })).stderr).toContain(
-      'wrong expected violation',
+    expect((await propose({ 'repro-link-new': 'NoStranger' })).stdout).toContain(
+      'expected NoStranger to be violated, got: Error: Invariant NoEcho is violated',
     );
     const expected = await propose({ 'repro-link-new': 'NoEcho' });
-    expect(expected.status, expected.stderr).toBe(0);
+    expect(expected.status, expected.stdout + expected.stderr).toBe(0);
+    expect(expected.stdout).toMatch(/^ok +repro-link-new /mu);
   });
 });
 
@@ -353,10 +439,57 @@ const weakened: readonly (readonly [string, Files, string])[] = [
   [
     'renames a constant and leaves its old bound behind',
     {
-      'formal/Gate.tla': gateModel({ constants: 'CONSTANT Limit', open: 'NeverOpen == x < Limit' }),
+      'formal/Gate.tla': gateModel({ constants: 'CONSTANT Limit', limit: 'Limit' }),
       [cfg('gate')]: `${gateSettings}CONSTANT Limit = 1\n`,
     },
     'formal/configs/gate.cfg gives Cars a value, but its model declares no such constant',
+  ],
+  ...['INVARIANT', 'PROPERTY'].flatMap((heading): readonly (readonly [string, Files, string])[] => [
+    [
+      `counts a constant that is TRUE as a rule under ${heading}`,
+      {
+        'formal/Gate.tla': gateModel({ constants: 'CONSTANTS Cars, Safe' }),
+        [cfg('gate')]: `${gateSettings}CONSTANT Safe = TRUE\n${heading} Safe\n`,
+        [cfg('repro-gate-open')]: `${openSettings}CONSTANT Safe = TRUE\n`,
+      },
+      `formal/configs/gate.cfg names ${heading} Safe, but its model defines no such operator`,
+    ],
+    [
+      `has only a constant under ${heading} in a new setting`,
+      {
+        ...withGate({ configurations: [...gate.configurations, 'gate-new'] }),
+        [cfg('gate-new')]: `SPECIFICATION Spec\nCONSTANT Cars = TRUE\n${heading} Cars\n`,
+      },
+      `formal/configs/gate-new.cfg names ${heading} Cars, but its model defines no such operator`,
+    ],
+  ]),
+  [
+    'names a rule that its model does not define',
+    { [cfg('gate')]: `${gateSettings}  NoGhosts\n` },
+    'formal/configs/gate.cfg names INVARIANT NoGhosts, but its model defines no such operator',
+  ],
+  [
+    'names a rule that needs a parameter',
+    {
+      'formal/Gate.tla': gateModel({ more: ['Below(n) == waiting < n'] }),
+      [cfg('gate')]: `${gateSettings}  Below\n`,
+    },
+    'formal/configs/gate.cfg names INVARIANT Below, but its model defines no such operator',
+  ],
+  [
+    'misspells a part of its registration',
+    registered(link, { ...gate, retierd: [] } as Registration),
+    '"retierd" means nothing in the registration of formal/Gate.tla',
+  ],
+  [
+    'misspells a part of a replay',
+    withGate({ replays: [{ ...gateReplay, counterexample: [] }] }),
+    '"counterexample" means nothing in the registration of a replay of formal/Gate.tla',
+  ],
+  [
+    'gives nothing where a list belongs',
+    registered(link, { ...gate, retired: null } as unknown as Registration),
+    'Expected a list of retired configurations',
   ],
   [
     'empties the heading of its rules',
@@ -498,19 +631,24 @@ const afterRetirement = commit(beforeRetirement, retirement);
 describe.concurrent.each([
   { when: 'main has not moved', from: start, base: start },
   { when: 'main has moved on', from: start, base: commit(start, added) },
-])('a proposed change when $when', ({ from, base }) => {
+])('a proposed change when $when', { timeout: 120_000 }, ({ from, base }) => {
   const propose = (change: Files) => run({ base, head: commit(from, change) });
 
   it('passes when it takes nothing away', async () => {
     const { status, stdout, stderr } = await propose({
-      ...lanes,
-      'formal/conformance/gate.jsonl': 'new cases',
+      'formal/Gate.tla': gateModel({
+        constants: 'CONSTANTS Cars, Lanes',
+        more: ['NoQueue == waiting \\in Lanes'],
+      }),
       [cfg('gate')]:
-        `${gateSettings.replace('  TypeOK\n', '  TypeOK\n  NoQueue\n')}CONSTANT Lanes = {1, 2}\n`,
+        `${gateSettings.replace('  TypeOK\n', '  TypeOK\n  NoQueue\n')}CONSTANT Lanes = {0, 1}\n`,
+      [cfg('repro-gate-open')]: `${openSettings}CONSTANT Lanes = {}\n`,
     });
-    expect(status, stderr).toBe(0);
-    expect(stdout).toContain('replayed gate from new cases');
-    expect(stdout.includes('checked link-wide')).toBe(base !== from);
+    expect(status, stdout + stderr).toBe(0);
+    expect(stdout).toMatch(/^ok +gate /mu);
+    expect(stdout).toMatch(/^ok +repro-gate-open /mu);
+    expect(stdout).toContain(currentGate);
+    expect(/^ok +link-wide /mu.test(stdout)).toBe(base !== from);
   });
 
   it.each(weakened)('is refused when it %s', async (_name, change, refusal) => {
@@ -529,9 +667,10 @@ describe.concurrent.each([
       [cfg('gate')]: null,
       [cfg('gate-wide')]: gateSettings.replace('Cars = 3', 'Cars = 4'),
     });
-    expect(status, stderr).toBe(0);
+    expect(status, stdout + stderr).toBe(0);
     expect(stdout).toContain('Retires gate of Gate.tla, replaced by gate-wide: "more cars"');
-    expect(stdout).toContain('checked gate-wide of gate model');
+    expect(stdout).toMatch(/^ok +gate-wide /mu);
+    expect(stdout).toContain(currentGate);
   });
 
   it('passes when it retires a setting whose rule no longer exists, with the reason', async () => {
@@ -543,8 +682,9 @@ describe.concurrent.each([
         retired: [{ configuration: 'repro-gate-open', reason: 'gates stay open' }],
       }),
       [cfg('repro-gate-open')]: null,
+      'formal/conformance/gate.jsonl': `${firstCase}}\n${secondCase}`,
     });
-    expect(status, stderr).toBe(0);
+    expect(status, stdout + stderr).toBe(0);
     expect(stdout).toContain(
       'Retires repro-gate-open of Gate.tla, without a replacement: "gates stay open"',
     );
@@ -567,31 +707,35 @@ describe.concurrent.each([
   });
 });
 
-it('retires the replacement of a retired setting in its turn, and says that a replay goes with it', async () => {
-  const retired = [{ configuration: 'gate-old', replacedBy: 'gate', reason: 'more cars' }];
-  const base = commit(beforeRetirement, { ...withGate({ retired }), [cfg('gate-old')]: null });
-  const head = commit(base, {
-    ...withGate({
-      configurations: ['gate-wide'],
-      violations: {},
-      replays: [],
-      retired: [
-        ...retired,
-        { configuration: 'gate', replacedBy: 'gate-wide', reason: 'more lanes' },
-        { configuration: 'repro-gate-open', reason: 'gates stay open' },
-      ],
-    }),
-    [cfg('gate')]: null,
-    [cfg('repro-gate-open')]: null,
-    [cfg('gate-wide')]: gateSettings,
-  });
-  const { status, stdout, stderr } = await run({ base, head });
-  expect(status, stderr).toBe(0);
-  expect(stdout).toContain(
-    'Retires gate of Gate.tla, replaced by gate-wide, and its replay with it: "more lanes"',
-  );
-  expect(stdout).not.toContain('Retires gate-old');
-});
+it(
+  'retires the replacement of a retired setting in its turn, and says that a replay goes with it',
+  { timeout: 120_000 },
+  async () => {
+    const retired = [{ configuration: 'gate-old', replacedBy: 'gate', reason: 'more cars' }];
+    const base = commit(beforeRetirement, { ...withGate({ retired }), [cfg('gate-old')]: null });
+    const head = commit(base, {
+      ...withGate({
+        configurations: ['gate-wide'],
+        violations: {},
+        replays: [],
+        retired: [
+          ...retired,
+          { configuration: 'gate', replacedBy: 'gate-wide', reason: 'more lanes' },
+          { configuration: 'repro-gate-open', reason: 'gates stay open' },
+        ],
+      }),
+      [cfg('gate')]: null,
+      [cfg('repro-gate-open')]: null,
+      [cfg('gate-wide')]: gateSettings,
+    });
+    const { status, stdout, stderr } = await run({ base, head });
+    expect(status, stderr).toBe(0);
+    expect(stdout).toContain(
+      'Retires gate of Gate.tla, replaced by gate-wide, and its replay with it: "more lanes"',
+    );
+    expect(stdout).not.toContain('Retires gate-old');
+  },
+);
 
 it('refuses a proposal that conflicts with the protected base, before any driver runs', async () => {
   const base = commit(start, { [cfg('gate')]: `${gateSettings}  NoQueue\n` });
@@ -615,47 +759,104 @@ const steps = {
   violations: {},
   replays: [walk],
 };
-const walkSettings = 'SPECIFICATION Spec\nCONSTANT Steps = 3\nCONSTRAINT Short\n';
+const walkSettings = 'SPECIFICATION Spec\nCONSTANT Steps = 6\nCONSTRAINT Short\n';
+const walkLabels = [
+  ['Start', 'reserved'],
+  ['Commit', 'committed'],
+  ['Submit'],
+  ['SubmitReturns'],
+  ['Expire'],
+  ['Expire'],
+];
+const walksOf = (steps: number) =>
+  JSON.stringify({
+    seed: '20261123',
+    walks: [
+      walkLabels
+        .slice(0, steps)
+        .map((step) => ({ step, state: 'new', grant: 1, cancellation: false })),
+    ],
+  });
+const stepsModel = ({ constants = 'CONSTANT Steps', labels = walkLabels } = {}) =>
+  tla(
+    'Steps',
+    'steps model',
+    'EXTENDS Naturals, Sequences',
+    constants,
+    'VARIABLES n, step, st, rsv, creq',
+    `Labels == <<${labels.map((parts) => `<<${parts.map((part) => `"${part}"`).join(', ')}>>`).join(', ')}>>`,
+    'Init == n = 0 /\\ step = <<"Init">> /\\ st = [a1 |-> "new"]',
+    '  /\\ rsv = [a1 |-> [grant |-> 1]] /\\ creq = [a1 |-> FALSE]',
+    "Next == n < Steps /\\ n' = n + 1 /\\ step' = Labels[n + 1] /\\ UNCHANGED <<st, rsv, creq>>",
+    'Spec == Init /\\ [][Next]_<<n, step, st, rsv, creq>>',
+    'Short == n < 9',
+    'TypeOK == n \\in Nat',
+  );
 const walked: Files = {
   ...registered(link, gate, steps),
-  'formal/Steps.tla': tla('Steps', 'steps model', 'CONSTANT Steps', ...steady),
+  'formal/Steps.tla': stepsModel(),
   'formal/conformance/steps.cfg': walkSettings,
-  'formal/conformance/steps.json': 'steps cases',
+  'formal/conformance/steps.json': walksOf(6),
 };
+const plannedWalk = {
+  checks: [...everyModel.checks.slice(0, 2), 'model:Steps.tla', 'model-conformance'],
+  models: [...everyModel.models, 'Steps.tla'],
+};
+const currentWalk = 'conformance cases are current';
 
-it('checks a new model whose only cases are a walk', async () => {
-  const { stdout, stderr } = await run({ base: start, head: commit(start, walked) });
-  expect(stdout, stderr).toContain('replayed steps from steps cases');
+it('checks a new model whose only cases are a walk', { timeout: 120_000 }, async () => {
+  const { status, stdout, stderr } = await run({ base: start, head: commit(start, walked) });
+  expect(status, stdout + stderr).toBe(0);
+  expect(stdout).toContain('Passed protected model checks for Link.tla, Gate.tla, Steps.tla');
+  const other = commit(start, { ...walked, 'formal/conformance/steps.json': walksOf(5) });
+  expect((await run({ base: start, head: other })).stderr).toContain(
+    'the walks differ from the model',
+  );
   const { 'formal/conformance/steps.json': _, ...withoutCases } = walked;
   const missing = await run({ base: start, head: commit(start, withoutCases) });
   expect(missing.stderr).toContain('Missing regular model input: formal/conformance/steps.json');
 });
 
-describe.concurrent('the setting of a registered walk', () => {
-  const base = commit(start, walked);
-  const plan = {
-    checks: [...everyModel.checks.slice(0, 2), 'model:Steps.tla', 'model-conformance'],
-    models: [...everyModel.models, 'Steps.tla'],
-  };
-  const propose = (files: Files) => run({ base, head: commit(base, files), plan });
+const beforeWalk = commit(start, walked);
+describe.concurrent.each([
+  { when: 'main has not moved', base: beforeWalk },
+  {
+    when: 'main has moved on',
+    base: commit(beforeWalk, { ...added, ...registered(wideLink, gate, steps) }),
+  },
+])('the setting of a registered walk when $when', { timeout: 120_000 }, ({ base }) => {
+  const propose = (files: Files) =>
+    run({ base, head: commit(beforeWalk, files), plan: plannedWalk });
   const setting = (text: string, files: Files = {}) =>
-    propose({
-      ...files,
-      'formal/conformance/steps.cfg': text,
-      'formal/conformance/steps.json': 'fewer cases',
-    });
+    propose({ ...files, 'formal/conformance/steps.cfg': text });
+  const resting = stepsModel({ constants: 'CONSTANTS Steps, Rests' });
 
   it('may gain a rule and a value for a new constant', async () => {
     const { status, stdout, stderr } = await setting(
       `${walkSettings}CONSTANT Rests = 1\nINVARIANT TypeOK\n`,
-      { 'formal/Steps.tla': tla('Steps', 'steps model', 'CONSTANTS Steps, Rests', ...steady) },
+      { 'formal/Steps.tla': resting },
     );
-    expect(status, stderr).toBe(0);
-    expect(stdout).toContain('replayed steps from fewer cases');
+    expect(status, stdout + stderr).toBe(0);
+    expect(stdout).toContain(currentWalk);
+    expect(/^ok +link-wide /mu.test(stdout)).toBe(base !== beforeWalk);
   });
 
+  it.each(['INVARIANT', 'PROPERTY'])(
+    'is refused when it counts a constant that is TRUE as a rule under %s',
+    async (heading) => {
+      const { status, stderr } = await setting(
+        `${walkSettings}CONSTANT Rests = TRUE\n${heading} Rests\n`,
+        { 'formal/Steps.tla': resting },
+      );
+      expect(stderr).toContain(
+        `formal/conformance/steps.cfg names ${heading} Rests, but its model defines no such operator`,
+      );
+      expect(status).not.toBe(0);
+    },
+  );
+
   it.each([
-    [walkSettings.replace('Steps = 3', 'Steps = 2'), 'no longer sets CONSTANT Steps = 3'],
+    [walkSettings.replace('Steps = 6', 'Steps = 5'), 'no longer sets CONSTANT Steps = 6'],
     [`${walkSettings}  Shorter\n`, 'adds CONSTRAINT Shorter, which can hide a broken rule'],
     [`${walkSettings}VIEW Steps\n`, 'adds VIEW Steps, which can hide a broken rule'],
     [`${walkSettings}\\* note\n`, 'holds "\\\\", which no setting needs'],
@@ -667,6 +868,15 @@ describe.concurrent('the setting of a registered walk', () => {
     expect(status).not.toBe(0);
   });
 
+  it('is refused when no walk replays a step any more, also when the file says so', async () => {
+    const { status, stderr } = await propose({
+      'formal/Steps.tla': stepsModel({ labels: [['Begin'], ...walkLabels.slice(1)] }),
+      'formal/conformance/steps.json': '{"seed":"20261123","walks":[]}',
+    });
+    expect(stderr).toContain('no simulated walk of Steps.tla can be replayed');
+    expect(status).not.toBe(0);
+  });
+
   it('may cover less under a new name, once the old one is retired', async () => {
     const { status, stdout, stderr } = await propose({
       ...registered(link, gate, {
@@ -675,11 +885,12 @@ describe.concurrent('the setting of a registered walk', () => {
         retired: [{ configuration: 'steps', replacedBy: 'few-steps', reason: 'shorter walks' }],
       } as Registration),
       'formal/conformance/steps.cfg': null,
-      'formal/conformance/few-steps.cfg': walkSettings.replace('Steps = 3', 'Steps = 2'),
+      'formal/conformance/few-steps.cfg': walkSettings.replace('Steps = 6', 'Steps = 5'),
+      'formal/conformance/steps.json': walksOf(5),
     });
-    expect(status, stderr).toBe(0);
+    expect(status, stdout + stderr).toBe(0);
     expect(stdout).toContain('Retires steps of Steps.tla, replaced by few-steps: "shorter walks"');
-    expect(stdout).toContain('replayed few-steps from steps cases');
+    expect(stdout).toContain(currentWalk);
   });
 });
 
@@ -709,37 +920,36 @@ describe.concurrent.each([
   });
 });
 
-it('refuses the name of a retired walk for a setting of any model', async () => {
-  const retired = [{ configuration: 'steps', reason: 'no longer walked' }];
-  const base = commit(start, { ...walked, ...registered(link, gate, { ...steps, retired: [] }) });
-  const settled = commit(base, {
-    ...registered(link, gate, { ...steps, replays: [], retired }),
-    'formal/conformance/steps.cfg': null,
-  });
-  const plan = {
-    checks: [...everyModel.checks.slice(0, 2), 'model:Steps.tla', 'model-conformance'],
-    models: [...everyModel.models, 'Steps.tla'],
-  };
-  const { status, stdout, stderr } = await run({ base, head: settled, plan });
-  expect(status, stderr).toBe(0);
-  expect(stdout).toContain(
-    'Retires steps of Steps.tla, without a replacement, and its replay with it',
-  );
-  const again = commit(settled, {
-    ...registered({ ...link, configurations: [...link.configurations, 'steps'] }, gate, {
-      ...steps,
-      replays: [],
-      retired,
-    }),
-    [cfg('steps')]: 'SPECIFICATION Spec\n',
-  });
-  expect((await run({ base: settled, head: again, plan })).stderr).toContain(
-    'The retired configuration steps is registered again',
-  );
-});
+it(
+  'refuses the name of a retired walk for a setting of any model',
+  { timeout: 120_000 },
+  async () => {
+    const retired = [{ configuration: 'steps', reason: 'no longer walked' }];
+    const base = commit(start, { ...walked, ...registered(link, gate, { ...steps, retired: [] }) });
+    const settled = commit(base, {
+      ...registered(link, gate, { ...steps, replays: [], retired }),
+      'formal/conformance/steps.cfg': null,
+    });
+    const { status, stdout, stderr } = await run({ base, head: settled, plan: plannedWalk });
+    expect(status, stderr).toBe(0);
+    expect(stdout).toContain(
+      'Retires steps of Steps.tla, without a replacement, and its replay with it',
+    );
+    const again = commit(settled, {
+      ...registered({ ...link, configurations: [...link.configurations, 'steps'] }, gate, {
+        ...steps,
+        replays: [],
+        retired,
+      }),
+      [cfg('steps')]: 'SPECIFICATION Spec\n',
+    });
+    expect((await run({ base: settled, head: again, plan: plannedWalk })).stderr).toContain(
+      'The retired configuration steps is registered again',
+    );
+  },
+);
 
 describe.concurrent('the protected model check with its own drivers', { timeout: 60_000 }, () => {
-  const drivers = ['check', 'drift', 'environment', 'settings', 'conformance/generate'];
   const signalModel = (...added: readonly string[]) =>
     tla(
       'Signal',
@@ -782,12 +992,7 @@ describe.concurrent('the protected model check with its own drivers', { timeout:
     '{"given":{"light":"red"},"expect":{"went":"no"},"counterexamples":["repro-signal-careless"]}\n';
   const real = fixture({
     ...registered(signal),
-    ...Object.fromEntries(
-      drivers.map((name) => [
-        `formal/${name}.ts`,
-        readFileSync(resolve(`formal/${name}.ts`), 'utf8'),
-      ]),
-    ),
+    ...drivers,
     'package.json': '{"type":"module"}',
     'formal/Signal.tla': signalModel(),
     [cfg('signal')]: settings('FALSE'),
@@ -900,58 +1105,6 @@ describe.concurrent('the protected model check with its own drivers', { timeout:
     });
     expect(stderr).toContain('signal-new.cfg holds "ALIAS", which no setting needs');
     expect(status).not.toBe(0);
-  });
-
-  it('refuses walks that no longer replay a step', async () => {
-    const files = (first: string): Files => ({
-      ...registered(signal, {
-        model: 'formal/Stairs.tla',
-        paths: [],
-        configurations: [],
-        violations: {},
-        replays: [
-          {
-            configuration: 'stairs',
-            cases: 'formal/conformance/stairs.json',
-            keep: 'covering-walks',
-            test: 'code/signal.test.ts',
-          },
-        ],
-      }),
-      'formal/conformance/stairs.cfg': 'SPECIFICATION Spec\n',
-      'formal/Stairs.tla': tla(
-        'Stairs',
-        'stairs model',
-        'EXTENDS Naturals, Sequences',
-        'VARIABLES n, step, st, rsv, creq',
-        `Labels == <<<<"${first}", "reserved">>, <<"Commit", "committed">>, <<"Submit">>,`,
-        '  <<"SubmitReturns">>, <<"Expire">>>>',
-        'Init == n = 0 /\\ step = <<"Init">> /\\ st = [a1 |-> "new"]',
-        '  /\\ rsv = [a1 |-> [grant |-> 1]] /\\ creq = [a1 |-> FALSE]',
-        "Next == n < Len(Labels) /\\ n' = n + 1 /\\ step' = Labels[n + 1] /\\ UNCHANGED <<st, rsv, creq>>",
-        'Spec == Init /\\ [][Next]_<<n, step, st, rsv, creq>>',
-      ),
-      'formal/conformance/stairs.json': JSON.stringify({
-        seed: '20261123',
-        walks:
-          first === 'Start'
-            ? [
-                [
-                  ['Start', 'reserved'],
-                  ['Commit', 'committed'],
-                  ['Submit'],
-                  ['SubmitReturns'],
-                  ['Expire'],
-                ].map((step) => ({ step, state: 'new', grant: 1, cancellation: false })),
-              ]
-            : [],
-      }),
-    });
-    const sound = await propose(files('Start'));
-    expect(sound.status, sound.stdout + sound.stderr).toBe(0);
-    const empty = await propose(files('Begin'));
-    expect(empty.stderr).toContain('no simulated walk of Stairs.tla can be replayed');
-    expect(empty.status).not.toBe(0);
   });
 
   it('refuses a new replay whose file holds no case', async () => {

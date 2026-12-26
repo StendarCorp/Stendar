@@ -4,14 +4,7 @@ import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import {
-  cachedJar,
-  changedBetween,
-  problemWith,
-  relevantSpecifications,
-  runTlc,
-  sourceOf,
-} from '../check.ts';
+import { changedBetween, problemWith, relevantSpecifications, runTlc, sourceOf } from '../check.ts';
 import {
   isTable,
   MODELS,
@@ -21,7 +14,9 @@ import {
   type WalkKeep,
 } from '../drift.ts';
 import { pnpmEnvironment } from '../environment.ts';
+import { readIfPresent } from '../files.ts';
 import { readSetting } from '../settings.ts';
+import { cachedJar } from '../tools.ts';
 
 const repository = fileURLToPath(new URL('../../', import.meta.url));
 const SEED = '20261123';
@@ -572,14 +567,36 @@ const readCases = (text: string): readonly Case[] =>
 
 const SHOWN_PROBLEMS = 5;
 
-type Required = Awaited<ReturnType<typeof tableOf>>['required'];
+type Table = Awaited<ReturnType<typeof tableOf>>;
 
-const fileOf = (rows: Iterable<Case>, required: Required): string => {
+const fileOf = (rows: Iterable<Case>, required: Table['required']): string => {
   const lines = [...rows].map(({ given, expect }) => {
     const counterexamples = required.get(textOf(given))?.names.toSorted();
     return JSON.stringify({ given, expect, counterexamples });
   });
   return `${[...new Set(lines)].toSorted().join('\n')}\n`;
+};
+
+const neededBy = ({ keep }: TableReplay, { required, rows }: Table): readonly Case[] =>
+  keep === 'every' ? rows : [...required.values()].map(({ row }) => row);
+
+const tableProblems = (text: string, replay: TableReplay, model: Table): readonly string[] => {
+  const committed = answersOf(readCases(text), replay.cases);
+  const wrong = [...committed].filter(([given, row]) => {
+    const answer = model.table.get(given);
+    return answer === undefined || shown(answer) !== shown(row);
+  });
+  const missing = neededBy(replay, model).filter(({ given }) => !committed.has(textOf(given)));
+  return [
+    ...wrong.map(([, row]) => `the model does not give ${shown(row)}`),
+    ...missing.map((row) => `missing ${shown(row)}`),
+    ...(committed.size === 0
+      ? [`the file holds no case; choose some of the ${model.rows.length}, one on each line`]
+      : []),
+    ...(text === fileOf(committed.values(), model.required)
+      ? []
+      : ['the file is not laid out the way this script writes it']),
+  ];
 };
 
 const committedTable = async (
@@ -589,35 +606,38 @@ const committedTable = async (
   check: boolean,
 ): Promise<readonly string[]> => {
   const path = join(repository, replay.cases);
-  const { table, required, rows } = await tableOf(jar, source, replay);
-  const text = await readFile(path, 'utf8').catch(() => '');
-  const ends = [...required.values()].map(({ row }) => row);
-  const lines = readCases(text);
-  const right = lines.flatMap(({ given }) => table.get(textOf(given)) ?? []);
-  const needed = replay.keep === 'every' ? rows : ends;
-  if (!check) {
-    const chosen = new Map([...needed, ...right].map((row) => [textOf(row.given), row]));
-    await writeFile(path, fileOf(chosen.values(), required));
-    console.log(`wrote ${replay.cases}: ${chosen.size} of ${rows.length} cases`);
-    return [];
+  const model = await tableOf(jar, source, replay);
+  const committed = (await readIfPresent(path))?.toString('utf8') ?? '';
+  const total = model.rows.length;
+  if (check) {
+    const problems = tableProblems(committed, replay, model);
+    if (problems.length === 0)
+      console.log(`${replay.cases}: ${readCases(committed).length} of ${total} cases, all current`);
+    return problems;
   }
-  const committed = answersOf(lines, replay.cases);
-  const wrong = [...committed].filter(([given, row]) => {
-    const answer = table.get(given);
-    return answer === undefined || shown(answer) !== shown(row);
-  });
-  const missing = needed.filter(({ given }) => !committed.has(textOf(given)));
-  const problems = [
-    ...wrong.map(([, row]) => `the model does not give ${shown(row)}`),
-    ...missing.map((row) => `missing ${shown(row)}`),
-    ...(committed.size === 0 ? ['the file holds no case'] : []),
-    ...(text === fileOf(committed.values(), required)
-      ? []
-      : ['the file is not laid out the way this script writes it']),
-  ];
-  if (problems.length === 0)
-    console.log(`${replay.cases}: ${committed.size} of ${rows.length} cases, all current`);
-  return problems;
+  const kept = new Map(neededBy(replay, model).map((row) => [textOf(row.given), row]));
+  for (const row of readCases(committed)) {
+    const given = textOf(row.given);
+    const answer = model.table.get(given);
+    if (answer === undefined) console.log(`${replay.cases} loses ${shown(row)}: no such case now`);
+    else kept.set(given, answer);
+  }
+  const text = fileOf(kept.values(), model.required);
+  const problems = tableProblems(text, replay, model);
+  if (problems.length > 0) return problems;
+  await writeFile(path, text);
+  console.log(`wrote ${replay.cases}: ${kept.size} of ${total} cases`);
+  return [];
+};
+
+const holdsValue = (text: string, value: object): boolean => {
+  try {
+    const parsed: unknown = JSON.parse(text);
+    return JSON.stringify(parsed) === JSON.stringify(value);
+  } catch (error) {
+    if (error instanceof SyntaxError) return false;
+    throw error;
+  }
 };
 
 const committedWalks = async (
@@ -627,13 +647,9 @@ const committedWalks = async (
 ): Promise<readonly string[]> => {
   const path = join(repository, replay.cases);
   if (check) {
-    const committed = await readFile(path, 'utf8')
-      .then((text) => {
-        const parsed: unknown = JSON.parse(text);
-        return JSON.stringify(parsed);
-      })
-      .catch(() => '');
-    return committed === JSON.stringify(value) ? [] : ['the walks differ from the model'];
+    const committed = await readIfPresent(path);
+    if (committed === undefined) return ['the file does not exist'];
+    return holdsValue(committed.toString('utf8'), value) ? [] : ['the walks differ from the model'];
   }
   await writeFile(path, `${JSON.stringify(value, null, 2)}\n`);
   const formatted = spawnSync('corepack', ['pnpm', 'exec', 'oxfmt', path], {
@@ -690,7 +706,9 @@ const main = async (): Promise<void> => {
     if (problems.length === 0) continue;
     process.exitCode = 1;
     console.error(
-      `${replay.cases} is out of date: run node formal/conformance/generate.ts ${specification}`,
+      check
+        ? `${replay.cases} is out of date: run node formal/conformance/generate.ts ${specification}`
+        : `${replay.cases} is not ready:`,
     );
     for (const problem of problems.slice(0, SHOWN_PROBLEMS)) console.error(`  ${problem}`);
     if (problems.length > SHOWN_PROBLEMS)

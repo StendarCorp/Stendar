@@ -3,7 +3,6 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { Schema } from 'effect';
-import { cachedJar } from '../../formal/check.ts';
 import { declarationsOf } from '../../formal/declarations.ts';
 import {
   decodeModelRegistry,
@@ -13,8 +12,9 @@ import {
 } from '../../formal/drift.ts';
 import { javaEnvironment } from '../../formal/environment.ts';
 import { readSetting } from '../../formal/settings.ts';
+import { cachedJar } from '../../formal/tools.ts';
 import {
-  requireDeclaredConstants,
+  requireDeclaredNames,
   requireKeptSetting,
   requireProtectedModels,
 } from './protected-models.ts';
@@ -55,30 +55,26 @@ const settingPaths = ({ configurations, replays }: ModelRegistration): readonly 
   ...new Set([...configurations.map(configPath), ...replays.map(replayConfiguration)]),
 ];
 
+const filesUnder = (tree: string, path: string): readonly string[] =>
+  reviewGitText(process.cwd(), 'ls-tree', '-rz', '--name-only', tree, '--', path)
+    .split('\0')
+    .filter(Boolean);
+
 function requireRegisteredFiles(tree: string, registry: readonly ModelRegistration[]) {
-  const tracked = reviewGitText(
-    process.cwd(),
-    'ls-tree',
-    '-rz',
-    '--name-only',
-    tree,
-    '--',
-    'formal/configs',
-  );
   const registered = new Set(
     registry.flatMap(({ configurations }) => configurations.map(configPath)),
   );
-  for (const path of tracked.split('\0'))
+  for (const path of filesUnder(tree, 'formal/configs'))
     if (path.endsWith('.cfg') && !registered.has(path))
       throw new Error(`Unregistered model configuration: ${JSON.stringify(path)}`);
 }
 
 const textIn = (tree: string, path: string) => requireBlob(tree, path).toString('utf8');
 
-const declaredIn = async (tree: string, { model }: ModelRegistration) => {
+const declaredIn = async (jar: string, tree: string, { model }: ModelRegistration) => {
   const module = basename(model, '.tla');
   try {
-    return await declarationsOf(await cachedJar(), module, { [module]: textIn(tree, model) });
+    return await declarationsOf(jar, module, { [module]: textIn(tree, model) });
   } catch (error) {
     throw new Error(`Cannot read what ${model} declares`, { cause: error });
   }
@@ -101,15 +97,16 @@ async function requireSoundSettings(
       paths.every((path) => protectedPaths.includes(path) && same(path)))
   )
     return;
+  const jar = await cachedJar();
   const [model, modelBefore] = await Promise.all([
-    declaredIn(trees.landing, after),
-    before === undefined ? undefined : declaredIn(trees.base, before),
+    declaredIn(jar, trees.landing, after),
+    before === undefined ? undefined : declaredIn(jar, trees.base, before),
   ]);
   for (const path of paths) {
     const setting = { path, source: textIn(trees.landing, path), model };
     if (modelBefore !== undefined && protectedPaths.includes(path))
       requireKeptSetting({ path, source: textIn(trees.base, path), model: modelBefore }, setting);
-    requireDeclaredConstants(setting);
+    requireDeclaredNames(setting);
   }
 }
 
@@ -177,26 +174,24 @@ if (models.length === 0) {
       mkdirSync(dirname(target), { recursive: true });
       writeFileSync(target, requireBlob(tree, path));
     };
-    for (const driver of ['check', 'drift', 'environment', 'settings'])
-      copyBlob(base, `formal/${driver}.ts`);
+    for (const path of filesUnder(base, 'formal')) if (path.endsWith('.ts')) copyBlob(base, path);
     writeFileSync(join(scratch, registryPath), JSON.stringify(registry));
     const configs = models.flatMap(({ configurations }) => configurations);
     for (const { model } of models) copyBlob(landing, model);
     for (const config of configs) copyBlob(landing, configPath(config));
+    const jar = await cachedJar();
     const runDriver = (file: string, ...args: string[]) =>
       execFileSync(process.execPath, [join(scratch, file), ...args], {
         env: {
           ...javaEnvironment(),
           TMPDIR: tmpdir(),
-          XDG_CACHE_HOME: process.env.XDG_CACHE_HOME,
-          STENDAR_TLA2TOOLS_JAR: process.env.STENDAR_TLA2TOOLS_JAR,
+          STENDAR_TLA2TOOLS_JAR: jar,
         },
         stdio: 'inherit',
       });
     if (configs.length > 0) runDriver('formal/check.ts', ...configs);
     const replayed = models.filter(({ replays }) => replays.length > 0);
     if (replayed.length > 0) {
-      copyBlob(base, 'formal/conformance/generate.ts');
       for (const replay of replayed.flatMap(({ replays }) => replays)) {
         copyBlob(landing, replay.cases);
         copyBlob(landing, replayConfiguration(replay));

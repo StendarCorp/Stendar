@@ -1,20 +1,14 @@
 #!/usr/bin/env node
 import { execFileSync, spawn } from 'node:child_process';
-import { createHash } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
-import { homedir, tmpdir } from 'node:os';
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { MODELS, touchedModels } from './drift.ts';
 import { javaEnvironment } from './environment.ts';
 import { readSetting } from './settings.ts';
-
-const TLA2TOOLS = {
-  version: '1.7.4',
-  url: 'https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar',
-  sha256: '936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88',
-};
+import { cachedJar } from './tools.ts';
 
 const formalDirectory = dirname(fileURLToPath(import.meta.url));
 const configDirectory = join(formalDirectory, 'configs');
@@ -29,35 +23,6 @@ export const specificationFor = (configuration: string): string => {
     );
   }
   return basename(owner.model);
-};
-
-const sha256 = (bytes: Buffer): string => createHash('sha256').update(bytes).digest('hex');
-
-export const cachedJar = async (): Promise<string> => {
-  const override = process.env.STENDAR_TLA2TOOLS_JAR;
-  const cacheRoot = process.env.XDG_CACHE_HOME ?? join(homedir(), '.cache');
-  const path = override ?? join(cacheRoot, 'stendar', `tla2tools-${TLA2TOOLS.version}.jar`);
-  const existing = await readFile(path).catch(() => null);
-  if (existing !== null) {
-    if (sha256(existing) !== TLA2TOOLS.sha256) {
-      throw new Error(`${path} does not match the pinned tla2tools ${TLA2TOOLS.version} digest`);
-    }
-    return path;
-  }
-  if (override !== undefined) throw new Error(`STENDAR_TLA2TOOLS_JAR names a missing file`);
-  const response = await fetch(TLA2TOOLS.url);
-  if (!response.ok) throw new Error(`downloading tla2tools failed with HTTP ${response.status}`);
-  const bytes = Buffer.from(await response.arrayBuffer());
-  if (sha256(bytes) !== TLA2TOOLS.sha256) {
-    throw new Error(
-      `the downloaded tla2tools ${TLA2TOOLS.version} does not match its pinned digest`,
-    );
-  }
-  await mkdir(dirname(path), { recursive: true });
-  const partial = `${path}.${process.pid}.partial`;
-  await writeFile(partial, bytes);
-  await rename(partial, path);
-  return path;
 };
 
 type Expectation =
@@ -154,8 +119,21 @@ const checkConfiguration = async (jar: string, name: string, metadir: string): P
 };
 
 const completed = 'Model checking completed. No error has been found.';
-const wholeSearch =
-  /^[\d,]+ states generated, [1-9][\d,]* distinct states found, 0 states left on queue\.$/u;
+const summary =
+  /^[\d,]+ states generated, (?<found>[\d,]+) distinct states found, (?<left>[\d,]+) states left on queue\.$/u;
+const searchedEveryState = (lines: readonly string[]): boolean => {
+  const [last, ...others] = lines.flatMap((line, at) => {
+    const { found, left } = summary.exec(line)?.groups ?? {};
+    return found === undefined ? [] : [{ at, found, left }];
+  });
+  return (
+    last !== undefined &&
+    others.length === 0 &&
+    last.at > lines.lastIndexOf(completed) &&
+    last.found !== '0' &&
+    last.left === '0'
+  );
+};
 const invariantViolated = /^Error: Invariant (\w+) is violated(?:\.| by the initial state:)$/u;
 const violationStatus = 12;
 
@@ -167,9 +145,7 @@ export const problemWith = (expected: Expectation, { status, output }: TlcRun): 
   const ended = lines.includes(completed);
   if (expected.kind === 'pass') {
     if (status !== 0 || errors.length > 0 || !ended) return 'TLC found an error';
-    return lines.some((line) => wholeSearch.test(line))
-      ? null
-      : 'TLC saw no state, or stopped before the last one';
+    return searchedEveryState(lines) ? null : 'TLC saw no state, or stopped before the last one';
   }
   if (ended) return `expected ${expected.property} to be violated, but TLC found no error`;
   const violated = errors.flatMap((line) => invariantViolated.exec(line)?.[1] ?? []);

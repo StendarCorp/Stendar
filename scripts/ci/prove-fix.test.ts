@@ -454,6 +454,38 @@ describe('a fix proof reads the Vitest report of only the changed files', () => 
     ]);
   });
 
+  it.each([
+    ['failed', 'passed'],
+    ['passed', 'failed'],
+    ['passed', 'passed'],
+  ] as const)(
+    'proves nothing from a base run that reports one file twice, as %s and %s',
+    (...outcomes) => {
+      const { root } = report([]);
+      const read = (statuses: readonly ('passed' | 'failed')[]) =>
+        readTestReport({
+          tree: root,
+          files: ['tests/a.test.ts'],
+          report: report(statuses.map((status) => file(root, 'tests/a.test.ts', status))).path,
+          status: statuses.includes('failed') ? 1 : 0,
+        });
+      const base = read(outcomes);
+      expect(base).toEqual([
+        {
+          file: 'tests/a.test.ts',
+          test: null,
+          outcome: 'error',
+          message: 'Vitest reported it 2 times',
+        },
+      ]);
+      const judge = (...runs: readonly TestEntry[][]) =>
+        judgeFixProof({ head: read(['passed']), base: runs }).verdict;
+      expect(judge(base, base)).toBe('base-cannot-run');
+      expect(judge(read(['failed']), read(['failed']))).toBe('proven');
+      expect(judgeFixProof({ head: base, base: [] }).verdict).toBe('head-fails');
+    },
+  );
+
   it('marks every file as an error when Vitest fails without any failing test', () => {
     const { root } = report([]);
     const written = report([file(root, 'tests/a.test.ts', 'passed')]);

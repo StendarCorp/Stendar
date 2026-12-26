@@ -17,10 +17,17 @@ export interface SettingFile {
   readonly model: Declarations;
 }
 
-export function requireDeclaredConstants({ path, source, model }: SettingFile) {
-  for (const name of readSetting(path, source).constants.keys())
+export function requireDeclaredNames({ path, source, model }: SettingFile) {
+  const { constants, named } = readSetting(path, source);
+  for (const name of constants.keys())
     if (!model.constants.has(name))
       throw new Error(`${path} gives ${name} a value, but its model declares no such constant`);
+  for (const [kind, entries] of named)
+    for (const entry of entries)
+      if (!model.operators.has(entry))
+        throw new Error(
+          `${path} names ${kind} ${entry}, but its model defines no such operator without parameters`,
+        );
 }
 
 export function requireKeptSetting(before: SettingFile, { path, source }: SettingFile) {

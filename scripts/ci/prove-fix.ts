@@ -12,14 +12,17 @@ import { reviewReader, type ReviewReader } from './review-git.ts';
 import { withoutImplicitInstall } from './run-static-checks.ts';
 import {
   pnpmIn,
+  readTestRun,
   runTestFiles,
+  type ReportInput,
   type TestEntry,
   type TestOutcome,
+  type TestRun,
   type TestRunInput,
   type TreeStep,
 } from './test-runs.ts';
 
-export { readTestReport, type TestEntry } from './test-runs.ts';
+export type { TestEntry } from './test-runs.ts';
 
 export const fixProofExemptionTrailer = 'Fix-Proof-Exemption';
 
@@ -292,9 +295,27 @@ const buildTree =
       TURBO_CACHE_DIR: join(cacheTree, '.turbo', 'cache'),
     })(input);
 
-type TestRun = (input: TestRunInput) => TestEntry[];
+type RunTests = (input: TestRunInput) => TestEntry[];
 
-const runChangedTests: TestRun = (input) => runTestFiles(input, withoutImplicitInstall());
+const evidenceIn = (run: TestRun): TestEntry[] => {
+  const unexplained = run.reported && run.status !== 0 && !run.anyFailed;
+  return [
+    ...run.entries,
+    ...(unexplained ? run.files : []).map(
+      (file): TestEntry => ({
+        file,
+        test: null,
+        outcome: 'error',
+        message: `Vitest exited ${run.status} without a failing test`,
+      }),
+    ),
+  ];
+};
+
+export const readTestReport = (input: ReportInput): TestEntry[] => evidenceIn(readTestRun(input));
+
+const runChangedTests: RunTests = (input) =>
+  runTestFiles(input, withoutImplicitInstall()).flatMap(evidenceIn);
 
 export interface ProveFixInput {
   readonly cwd: string;
@@ -306,7 +327,7 @@ export interface ProveFixInput {
   readonly evidenceDirectory: string;
   readonly install?: TreeStep | undefined;
   readonly build?: TreeStep | undefined;
-  readonly runTests?: TestRun | undefined;
+  readonly runTests?: RunTests | undefined;
 }
 
 export function proveFix({

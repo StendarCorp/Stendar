@@ -507,6 +507,7 @@ describe('change verification replays the cases of a touched model against its c
         it.each(lines)('replays %s', (line) => {
           expect(process.env.SETUP).toBe('the setup of lib');
           expect(process.env.ONLY_FOR_THE_CALLER).toBeUndefined();
+          expect(process.env.HTTPS_PROXY).toBeUndefined();
           expect(process.env.TURBO_TELEMETRY_DISABLED).toBe('1');
           const { given, expect: { says: answer } } = JSON.parse(line);
           expect(says(given.train)).toBe(answer);
@@ -530,6 +531,7 @@ describe('change verification replays the cases of a touched model against its c
 
   it('runs the replay of a made-up model with the setup of its package and nothing else from its caller, and names the case that differs', () => {
     vi.stubEnv('ONLY_FOR_THE_CALLER', 'set');
+    vi.stubEnv('HTTPS_PROXY', 'http://caller:marker@proxy.invalid');
     const repo = crossingRepository();
     repo.write('lib/src/crossing.ts', "export const says = () => 'go' as const;\n");
     const broken = change(repo);
@@ -582,6 +584,135 @@ describe('change verification replays the cases of a touched model against its c
     const result = change(repo);
     expect(result).toMatchObject({ status: 'failed', reason: 'model-replays-failed' });
     expect(result.evidence.modelReplays).toMatchObject([{ test: crossingTest, problem }]);
+  });
+
+  it.each([
+    [
+      'another file that the filter also matches fails',
+      {
+        'lib/src/tests/crossing.test.ts':
+          "import { it } from 'vitest';\nit('is another file', () => { throw new Error('no'); });\n",
+      },
+      'its tests passed, but Vitest exited 1',
+    ],
+    [
+      'the run is killed after its report',
+      {
+        'lib/package.json': JSON.stringify({
+          name: 'lib',
+          private: true,
+          type: 'module',
+          scripts: { test: 'node run-and-die.mjs' },
+        }),
+        'lib/run-and-die.mjs': `
+          import { spawnSync } from 'node:child_process';
+          spawnSync('node', ['../node_modules/vitest/vitest.mjs', 'run', ...process.argv.slice(2)]);
+          process.kill(process.pid, 'SIGKILL');
+        `,
+      },
+      matching.stringMatching(/^its tests passed, but Vitest exited [1-9]/u),
+    ],
+  ])('fails when every test of a replay passes, but %s', (_name, files, problem) => {
+    const repo = crossingRepository();
+    repo.write('lib/src/crossing.ts', "export const says = () => 'stop' as const;\n");
+    repo.write(crossingTest, "import { it } from 'vitest';\nit('replays one', () => {});\n");
+    for (const [path, text] of Object.entries(files)) repo.write(path, text);
+    const result = change(repo);
+    expect(result).toMatchObject({ status: 'failed', reason: 'model-replays-failed' });
+    expect(result.evidence.modelReplays).toMatchObject([
+      { test: crossingTest, passed: 1, problem },
+    ]);
+  });
+
+  it('takes a replay under scripts/ from the real script tests, which get the resolved tool and the network, and runs it alone when they skip it', () => {
+    vi.stubEnv('ONLY_FOR_THE_CALLER', 'set');
+    vi.stubEnv('HTTPS_PROXY', 'http://caller:marker@proxy.invalid');
+    const signalTest = 'scripts/signal.test.ts';
+    const repo = typescriptRepository();
+    repo.write('.gitignore', 'node_modules\n.turbo\n');
+    const vitest =
+      'node node_modules/vitest/vitest.mjs run --config tests/integration/vitest.config.ts';
+    repo.write(
+      'package.json',
+      fixtureRootPackage({ type: 'module', scripts: { 'test:integration': vitest } }),
+    );
+    repo.write(
+      'formal/models.json',
+      JSON.stringify([model('Signal', 'scripts/signal.ts', signalTest)]),
+    );
+    repo.write(
+      'formal/tools.ts',
+      `
+        if (process.env.ONLY_FOR_THE_CALLER !== undefined) throw new Error('inherited');
+        if (process.env.HTTPS_PROXY === undefined) throw new Error('no network');
+        process.stdout.write('/resolved/once.jar');
+      `,
+    );
+    repo.write(
+      'tests/integration/vitest.config.ts',
+      "export default { test: { include: ['scripts/**/*.test.ts'] } };\n",
+    );
+    const base = repo.commit();
+    const replayedBy = (modifier: string) => {
+      repo.write('scripts/signal.ts', `export const waits = ${JSON.stringify(modifier)};\n`);
+      repo.write(
+        signalTest,
+        `
+          import { expect, it } from 'vitest';
+          const { HTTPS_PROXY, ONLY_FOR_THE_CALLER, STENDAR_TLA2TOOLS_JAR: jar } = process.env;
+          it('gets only what it needs', () => {
+            expect(ONLY_FOR_THE_CALLER).toBeUndefined();
+            expect([undefined, '/resolved/once.jar']).toContain(jar);
+            expect(HTTPS_PROXY === undefined).toBe(jar === undefined);
+          });
+          it${modifier}('replays one', () => {});
+        `,
+      );
+      const result = verifyChange({
+        ...repo,
+        base,
+        head: repo.commit(),
+        typecheckRunner: typecheckRunner(),
+        scriptTestsRunner: undefined,
+        modelReplaysRunner: undefined,
+        authoredFilesRunner: authoredFilesRunner(passingScan),
+        runner: passingRunner(repo),
+      });
+      expect(result).toMatchObject({ status: 'passed' });
+      return result.evidence.modelReplays;
+    };
+    expect(replayedBy('')).toEqual([
+      {
+        test: signalTest,
+        passed: 2,
+        problem: null,
+        report: matching.stringMatching(/script-tests\.json$/u),
+      },
+    ]);
+    expect(replayedBy('.skipIf(jar !== undefined)')).toEqual([
+      {
+        test: signalTest,
+        passed: 2,
+        problem: null,
+        report: matching.stringMatching(/model-replay-0\.0\.json$/u),
+      },
+    ]);
+  });
+
+  it('fails when the registry of the models is gone, instead of finding nothing to replay', () => {
+    const repo = repository();
+    repo.git('rm', '-q', 'formal/models.json');
+    const result = verifyChange({
+      ...repo,
+      head: repo.commit(),
+      authoredFilesRunner: authoredFilesRunner(passingScan),
+      runner: passingRunner(repo),
+    });
+    expect(result).toMatchObject({
+      status: 'failed',
+      reason: 'model-replays-failed',
+      failure: matching.stringContaining('formal/models.json'),
+    });
   });
 
   const registry = JSON.stringify([

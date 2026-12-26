@@ -62,6 +62,7 @@ export function repository() {
   };
   git('init', '-q', '--initial-branch=main');
   write('runtime.ts', 'export const version = 1;\n');
+  write('formal/models.json', '[]\n');
   write(
     'scripts/security/check-authored-files.ts',
     'export const checkRepositoryAuthoredFiles = () => ({ failures: [], categories: {}, scanned: 0, unsupportedFormats: {} });\n',
