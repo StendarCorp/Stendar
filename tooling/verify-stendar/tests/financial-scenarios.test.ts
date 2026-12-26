@@ -650,6 +650,8 @@ const forbiddenWithNextStep = (capability: string, scope: string) => ({
   stderr: `You hold no emergency ${capability} authority that covers scope ${scope}, so Stendar refused the ${capability}. Nobody holds emergency authority by default, the first human included. Get it, then run the ${capability} again:\n  stendar emergency authority --capability ${capability} --scope ${scope}\n`,
 });
 
+const selfStopId = `emr_${'5'.repeat(32)}`;
+
 const passingEmergency: EmergencyStopObservation = {
   initialAuditVerified: true,
   principalId: emergencyPrincipal,
@@ -662,13 +664,35 @@ const passingEmergency: EmergencyStopObservation = {
     afterStop: cancelledByStop,
     afterResume: cancelledByStop,
   },
-  stop: { kind: 'stopped', scopeKey: selfScopeKey, cancelledActionIds: [emergencyP1] },
+  stop: {
+    kind: 'stopped',
+    restrictionId: selfStopId,
+    scopeKey: selfScopeKey,
+    cancelledActionIds: [emergencyP1],
+  },
   p2: { proposed: { kind: 'accepted', action: deniedByStop }, read: deniedByStop },
   agentResumeRejection: { kind: 'rejected', code: 'OPERATION_UNKNOWN' },
   human: {
     authority: { kind: 'emergency-authority-granted', capability: 'resume' },
-    resumeKind: 'resumed',
+    resume: {
+      kind: 'resumed',
+      liftedRestrictionIds: [selfStopId],
+      liftedRestrictionCount: 1,
+    },
     list: { kind: 'emergency', restrictionScopeKeys: [] },
+  },
+  exported: {
+    stops: [
+      { restrictionId: selfStopId, scopeKey: selfScopeKey },
+      { restrictionId: `emr_${'6'.repeat(32)}`, scopeKey: 'global' },
+    ],
+    resumes: [
+      {
+        scopeKey: selfScopeKey,
+        liftedRestrictionIds: [selfStopId],
+        liftedRestrictionCount: 1,
+      },
+    ],
   },
   p3: {
     proposed: { kind: 'accepted', action: detailedAction(emergencyP3, 'awaiting_approval') },
@@ -838,6 +862,42 @@ const failingEmergency: readonly {
       },
     },
     detail: 'emergency-authority-pending',
+  },
+  {
+    id: 'emergency-human-resumes',
+    observation: {
+      ...passingEmergency,
+      human: {
+        ...passingEmergency.human,
+        resume: { ...passingEmergency.human.resume, liftedRestrictionIds: ['emr_unrelated'] },
+      },
+    },
+    detail: `expected only the self-stop ${selfStopId}`,
+  },
+  {
+    id: 'emergency-human-resumes',
+    observation: {
+      ...passingEmergency,
+      exported: {
+        ...passingEmergency.exported,
+        resumes: [
+          {
+            scopeKey: selfScopeKey,
+            liftedRestrictionIds: ['emr_unrelated'],
+            liftedRestrictionCount: 1,
+          },
+        ],
+      },
+    },
+    detail: 'expected what the command printed',
+  },
+  {
+    id: 'emergency-human-resumes',
+    observation: {
+      ...passingEmergency,
+      exported: { ...passingEmergency.exported, stops: [] },
+    },
+    detail: `audit export held the stops [] at ${selfScopeKey}`,
   },
   {
     id: 'emergency-human-resumes',

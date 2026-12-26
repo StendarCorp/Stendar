@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { ACTION_STATES, ACTION_TERMINAL_CAUSES } from '@stendar/control/actions';
@@ -605,6 +605,32 @@ export const auditEventTypes = async (context: ScenarioContext): Promise<string[
   throw new Error(
     `audit read named a cursor on every one of ${auditReadMaximumPages} pages of ${auditReadPageLimit} records`,
   );
+};
+
+const exportedRecordSchema = z
+  .object({ eventType: z.string(), evidence: z.record(z.string(), z.unknown()) })
+  .loose();
+
+export const exportedAudit = async (context: ScenarioContext, evidenceName: string) => {
+  const exported = await context.runCliResult(
+    ['audit', 'export', '--automation'],
+    `${context.passphrase}\n`,
+  );
+  context.writeEvidence(evidenceName, commandEvidence(exported));
+  const reference = z
+    .object({ exportFileReference: z.string() })
+    .loose()
+    .safeParse(JSON.parse(exported.stdout || '{}'));
+  if (exported.status !== 0 || !reference.success) {
+    throw new Error('stendar audit export did not name an export file');
+  }
+  return readFileSync(
+    join(context.scratchRoot, 'state', 'audit-exports', reference.data.exportFileReference),
+    'utf8',
+  )
+    .split('\n')
+    .filter((line) => line.length > 0)
+    .map((line) => exportedRecordSchema.parse(JSON.parse(line)));
 };
 
 export const auditVerified = async (context: ScenarioContext): Promise<boolean> => {

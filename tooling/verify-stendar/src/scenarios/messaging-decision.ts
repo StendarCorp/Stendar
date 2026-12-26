@@ -1,6 +1,4 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
 import type { TelegramFixtureRecord } from '@stendar/verification-venue/telegram';
 import { z } from 'zod';
 
@@ -15,6 +13,7 @@ import {
   commandOutputKind,
   createAgentSession,
   enroll,
+  exportedAudit,
   freshIdentity,
   issueAgent,
   liveSmokeGrantDocument,
@@ -954,35 +953,6 @@ const answerOf = async (
     return query?.answered === true ? (query.answerText ?? '') : null;
   });
 
-const exportedRecordSchema = z
-  .object({ eventType: z.string(), evidence: z.record(z.string(), z.unknown()) })
-  .loose();
-
-const exportedAudit = async (
-  context: ScenarioContext,
-  evidenceName = 'messaging-17-audit-export.json',
-) => {
-  const exported = await context.runCliResult(
-    ['audit', 'export', '--automation'],
-    `${context.passphrase}\n`,
-  );
-  context.writeEvidence(evidenceName, commandEvidence(exported));
-  const reference = z
-    .object({ exportFileReference: z.string() })
-    .loose()
-    .safeParse(JSON.parse(exported.stdout || '{}'));
-  if (exported.status !== 0 || !reference.success) {
-    throw new Error('stendar audit export did not name an export file');
-  }
-  return readFileSync(
-    join(context.scratchRoot, 'state', 'audit-exports', reference.data.exportFileReference),
-    'utf8',
-  )
-    .split('\n')
-    .filter((line) => line.length > 0)
-    .map((line) => exportedRecordSchema.parse(JSON.parse(line)));
-};
-
 const submitsFor = async (context: ScenarioContext, actionId: string): Promise<number> =>
   submitCorrelations((await venueRecord(context)).requests).filter((id) => id === actionId).length;
 
@@ -1128,7 +1098,7 @@ const decideFromTelegram = async (
   };
   context.writeEvidence('messaging-16-above-cap.json', JSON.stringify(aboveCap));
   await waitForRefusedAudit(context);
-  const audit = await exportedAudit(context);
+  const audit = await exportedAudit(context, 'messaging-17-audit-export.json');
   const decisionEvidence =
     audit.find(
       (record) =>

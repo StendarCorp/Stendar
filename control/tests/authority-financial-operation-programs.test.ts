@@ -1243,15 +1243,19 @@ describe('financial authority operations over the coordination programs and SQLi
       });
     });
 
-    it('resumes a stopped scope for a human holding a resume grant', async () => {
+    it('resumes a scope that was stopped twice, naming the resume and both stops it lifted', async () => {
       await withOperations(async ({ financial, invoke }) => {
         await grantEmergency(financial, 'stop', globalScope);
         await grantEmergency(financial, 'resume', globalScope);
-        const stopped = await invoke(
-          human,
-          'authority.emergency.stop',
-          stopRequest(globalScope, 'stop-1'),
-        );
+        const stopIds: unknown[] = [];
+        for (const key of ['stop-1', 'stop-2']) {
+          const stopped = await invoke(
+            human,
+            'authority.emergency.stop',
+            stopRequest(globalScope, key),
+          );
+          stopIds.unshift((stopped as { restrictionId: string }).restrictionId);
+        }
 
         const resumed = await invoke(
           human,
@@ -1261,11 +1265,14 @@ describe('financial authority operations over the coordination programs and SQLi
 
         expect(resumed).toStrictEqual({
           kind: 'resumed',
-          restrictionId: matching.stringMatching(/^emr_[0-9a-f]{32}$/u),
+          resumeId: matching.stringMatching(/^emr_[0-9a-f]{32}$/u),
+          liftedRestrictionIds: stopIds,
+          liftedRestrictionCount: 2,
           scopeKey: 'global',
         });
-        expect(resumed).not.toMatchObject({
-          restrictionId: (stopped as { restrictionId: string }).restrictionId,
+        expect(stopIds).not.toContain((resumed as { resumeId: string }).resumeId);
+        expect((await invoke(human, 'authority.emergency.list', {})) as object).toMatchObject({
+          restrictions: [],
         });
       });
     });

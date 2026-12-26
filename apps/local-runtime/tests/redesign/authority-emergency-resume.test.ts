@@ -778,7 +778,8 @@ describe('authority emergency resume', () => {
         await resume(harness, { principal: human, scope: connectorA, idempotencyKey: 'idem-r2' }),
       ).toStrictEqual({
         kind: 'resumed',
-        restriction: {
+        lifted: { newestIds: [restriction.id], count: 1 },
+        resume: {
           id: matching.stringMatching(/^emr_[0-9a-f]{32}$/u),
           sequence: 2,
           event: 'resume',
@@ -821,7 +822,7 @@ describe('authority emergency resume', () => {
     await withDatabase(async (harness) => {
       const stopGrant = await acceptEmergencyAuthority(harness, 'idem-stop', 'stop', globalScope);
       await acceptEmergencyAuthority(harness, 'idem-resume', 'resume', globalScope);
-      await stop(harness, {
+      const stopped = await stop(harness, {
         actor: human,
         scope: globalScope,
         authority: { kind: 'emergency_grant', grantId: stopGrant.id },
@@ -855,17 +856,19 @@ describe('authority emergency resume', () => {
       expect(outsideResumeWrites(after)).toStrictEqual(outsideResumeWrites(before));
       expect(after[restrictionsTable]).toStrictEqual([
         ...(before[restrictionsTable] ?? []),
-        matching.objectContaining({ id: resumed.restriction.id, event: 'resume' }),
+        matching.objectContaining({ id: resumed.resume.id, event: 'resume' }),
       ]);
       expect(after[auditTable]?.length).toBe((before[auditTable]?.length ?? 0) + 1);
       expect(await auditRecords(harness, 'authority.emergency.resume')).toStrictEqual([
         {
-          id: `authority-emergency-resume-${resumed.restriction.id}`,
+          id: `authority-emergency-resume-${resumed.resume.id}`,
           scope: 'default',
           eventType: 'authority.emergency.resume',
           actorId: 'human-1',
           evidence: {
-            restrictionId: resumed.restriction.id,
+            resumeId: resumed.resume.id,
+            liftedRestrictionIds: [stopped.id],
+            liftedRestrictionCount: 1,
             scopeKey: 'global',
             stendarAttribution: { actorId: 'human-1', subjectCredentialIds: [] },
           },
@@ -873,6 +876,47 @@ describe('authority emergency resume', () => {
       ]);
     });
   });
+
+  it('lifts more stops of one scope than one audit record can name, naming the newest 100 and counting them all', async () => {
+    await withDatabase(async (harness) => {
+      await acceptEmergencyAuthority(harness, 'idem-resume', 'resume', globalScope);
+      await seedAgentInWorkspace(harness, 'agent-beta', 'default');
+      const agentBeta: EmergencyPrincipal = { principalKind: 'agent', principalId: 'agent-beta' };
+      const scope = selfScopeOf(agentBeta);
+      const stopIds = await write(harness, (context) =>
+        Array.from(
+          { length: 2_000 },
+          (_, index) =>
+            recordStopEvent(context, {
+              access: harness.access,
+              actor: agentBeta,
+              scope,
+              authority: { kind: 'derived_self_stop' },
+              idempotency: {
+                workspaceId: 'default',
+                operationContractDigest: digest,
+                idempotencyKey: `idem-stop-${String(index)}`,
+                callerRequestId: `caller-stop-${String(index)}`,
+              },
+              recordedAt,
+            }).id,
+        ),
+      );
+
+      const resumed = await resume(harness, {
+        principal: human,
+        scope,
+        idempotencyKey: 'idem-resume-self',
+      });
+
+      const newestIds = stopIds.slice(-100).reverse();
+      expect(resumed).toMatchObject({ kind: 'resumed', lifted: { newestIds, count: 2_000 } });
+      expect(await activeRestrictions(harness)).toStrictEqual([]);
+      expect(await auditRecords(harness, 'authority.emergency.resume')).toMatchObject([
+        { evidence: { liftedRestrictionIds: newestIds, liftedRestrictionCount: 2_000 } },
+      ]);
+    });
+  }, 60_000);
 
   it('audits each resume in the workspace its scope belongs to: the resumed workspace, the workspace of the resumed agent, and the default workspace for a connector', async () => {
     await withDatabase(async (harness) => {

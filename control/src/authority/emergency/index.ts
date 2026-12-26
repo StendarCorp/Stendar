@@ -17,6 +17,7 @@ const safeToken = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:@-]{0,127}$/u);
 
 export const EMERGENCY_SELF_PRINCIPAL_KINDS = ['agent', 'automation'] as const;
 export const EMERGENCY_CAPABILITIES = ['stop', 'resume'] as const;
+export const MAXIMUM_LISTED_LIFTED_RESTRICTIONS = 100;
 
 const selfScopeSchema = z
   .object({
@@ -104,7 +105,12 @@ export const EmergencyResumeOutputSchema = z.union([
   z
     .object({
       kind: z.literal('resumed'),
-      restrictionId: EmergencyRestrictionIdSchema,
+      resumeId: EmergencyRestrictionIdSchema,
+      liftedRestrictionIds: z
+        .array(EmergencyRestrictionIdSchema)
+        .min(1)
+        .max(MAXIMUM_LISTED_LIFTED_RESTRICTIONS),
+      liftedRestrictionCount: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
       scopeKey: EmergencyScopeKeySchema,
     })
     .strict(),
