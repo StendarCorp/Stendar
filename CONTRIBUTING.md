@@ -86,7 +86,7 @@ After a failed check resolve the cause. For the same current verified decision, 
 
 For diagnostics dispatch **Check review coverage before handoff** on `main` with the PR number and full head SHA. It records nothing and produces no receipt. Inspect its annotation for comparisons, runs, round and next step. Hand off only a ready result. Recheck after a later decision. Treat inconsistent or incomplete history as unconfirmed. The check cannot verify private reports, identity or fix proof.
 
-[Enforcement](scripts/ci/review-enforcement.json) stays `advisory` until a maintainer separately authorizes `enforced`. Unreadable or invalid mode fails the check. Once enforced, the [judge](#judge-review-with-the-protected-policy) also governs handoff and prequeue checks. For an eligible exception covering the exact comparison, dispatch the check directly with the exception run ID as expected decision, then dispatch the queue workflow with that head. The delivery command handles ordinary decisions only.
+[Enforcement](scripts/ci/review-enforcement.json) stays `advisory` until a maintainer separately authorizes `enforced`. Unreadable or invalid mode fails the check. Once enforced, the [judge](#judge-review-with-the-protected-policy) also governs handoff and prequeue checks. For an eligible exception covering the exact comparison, dispatch **Check review coverage before handoff** on `main` with purpose `handoff`. After it succeeds, dispatch it again with purpose `prequeue`. Supply the same PR, full head SHA and exception run ID as the expected decision both times. Confirm both checks passed before dispatching the queue workflow with that head. The delivery command handles ordinary decisions only.
 
 #### Simulate an emergency exception
 

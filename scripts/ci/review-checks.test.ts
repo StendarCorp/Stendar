@@ -17,6 +17,16 @@ describe('Checks for the judged decision', { timeout: 60_000 }, () => {
     }
   });
 
+  it('refuses a delivery check that stops confirming the decision during judgment', () => {
+    const fixture = reviewPolicyFixture();
+    fixture.decide('primary-ready');
+    fixture.later(history, { total_count: 0, workflow_runs: [] });
+    const result = fixture.admission();
+    expect(result.status).toBe(1);
+    expect(result.output).toBe('');
+    expect(result.stderr).toContain('handoff');
+  });
+
   it('rejects a diagnostic, a stale decision, an earlier prequeue run and a skipped observer', () => {
     const fixture = reviewPolicyFixture();
     fixture.decide('primary-ready');

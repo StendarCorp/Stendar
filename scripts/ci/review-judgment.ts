@@ -177,6 +177,23 @@ function evaluate(
   seen: ReviewRecord | undefined,
   observe: () => EmergencyObservation,
 ): Evaluation {
+  const evidence = resolveReview(context, live, seen, observe);
+  if (context.phase !== 'handoff')
+    requireDeliveryChecks(
+      context.repo,
+      evidence.decision,
+      evidence.authorization?.run ?? evidence.record?.id,
+      live.openedAt ?? '',
+    );
+  return evidence;
+}
+
+function resolveReview(
+  context: Context,
+  live: LiveComparison,
+  seen: ReviewRecord | undefined,
+  observe: () => EmergencyObservation,
+): Evaluation {
   const { cwd, repo, policy, pullRequest, base, candidate } = context;
   const review = reviewed(context, seen);
   if (review.kind === 'reviewed') {
@@ -283,8 +300,6 @@ export async function judgeCoverage(
   const result = admit(request, queueFacts);
   if (result.kind !== 'admitted' && queueFacts.pullRequest.head !== head)
     throw new JudgmentStop('unconfirmed', notAdmitted(result.reasons));
-  if (context.phase !== 'handoff' && result.kind === 'admitted')
-    requireDeliveryChecks(repo, decision, authorization?.run ?? judged.record?.id, openedAt);
   const last = readEvidence(() => {
     const now = stillOpen(confirmed(() => readLiveComparison(repo, pullRequest)));
     if (candidate) queuedOn(cwd, now, candidate);
