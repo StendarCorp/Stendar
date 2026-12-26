@@ -485,9 +485,12 @@ const weakened: readonly (readonly [string, Files, string])[] = [
       `has only a constant under ${heading} in a new setting`,
       {
         ...withGate({ configurations: [...gate.configurations, 'gate-new'] }),
-        [cfg('gate-new')]: `SPECIFICATION Spec\nCONSTANT Cars = TRUE\n${heading} Cars\n`,
+        'formal/Gate.tla': gateModel({ constants: 'CONSTANTS Cars, Safe' }),
+        [cfg('gate')]: `${gateSettings}CONSTANT Safe = TRUE\n`,
+        [cfg('repro-gate-open')]: `${openSettings}CONSTANT Safe = TRUE\n`,
+        [cfg('gate-new')]: `SPECIFICATION Spec\nCONSTANTS Cars = 0 Safe = TRUE\n${heading} Safe\n`,
       },
-      `formal/configs/gate-new.cfg names ${heading} Cars, but its model defines no such operator`,
+      `formal/configs/gate-new.cfg names ${heading} Safe, but its model defines no such operator`,
     ],
   ]),
   [

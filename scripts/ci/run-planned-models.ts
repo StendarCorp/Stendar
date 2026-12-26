@@ -69,6 +69,9 @@ function requireRegisteredFiles(tree: string, registry: readonly ModelRegistrati
       throw new Error(`Unregistered model configuration: ${JSON.stringify(path)}`);
 }
 
+let located: Promise<string> | undefined;
+const toolJar = () => (located ??= cachedJar());
+
 const textIn = (tree: string, path: string) => requireBlob(tree, path).toString('utf8');
 
 const declaredIn = async (jar: string, tree: string, { model }: ModelRegistration) => {
@@ -97,7 +100,7 @@ async function requireSoundSettings(
       paths.every((path) => protectedPaths.includes(path) && same(path)))
   )
     return;
-  const jar = await cachedJar();
+  const jar = await toolJar();
   const [model, modelBefore] = await Promise.all([
     declaredIn(jar, trees.landing, after),
     before === undefined ? undefined : declaredIn(jar, trees.base, before),
@@ -179,7 +182,7 @@ if (models.length === 0) {
     const configs = models.flatMap(({ configurations }) => configurations);
     for (const { model } of models) copyBlob(landing, model);
     for (const config of configs) copyBlob(landing, configPath(config));
-    const jar = await cachedJar();
+    const jar = await toolJar();
     const runDriver = (file: string, ...args: string[]) =>
       execFileSync(process.execPath, [join(scratch, file), ...args], {
         env: {

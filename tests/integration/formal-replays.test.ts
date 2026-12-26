@@ -93,8 +93,9 @@ async function crossing({
     });
   const generate = (...args: string[]) => generateWith({}, ...args);
   const written = () => existsSync(join(dir, cases));
-  const lines = () => readFileSync(join(dir, cases), 'utf8').trimEnd().split('\n');
-  return { write, generate, generateWith, lines, written };
+  const read = (path: string) => readFileSync(join(dir, path), 'utf8');
+  const lines = () => read(cases).trimEnd().split('\n');
+  return { write, read, generate, generateWith, lines, written };
 }
 
 const caseOf = (given: Readonly<Record<string, string>>, says: string) =>
@@ -279,6 +280,76 @@ describe('the cases a model gives to a replay', { timeout: 120_000 }, () => {
       caseOf({ barrier: 'up', colour: 'grey', light: '-', train: 'none' }, 'go'),
       caseOf({ barrier: 'up', colour: 'grey', light: 'green', train: 'near' }, 'go'),
     ]);
+    expect(generate('--check').status).toBe(0);
+  });
+});
+
+describe('the walks a model gives to a replay', { timeout: 120_000 }, () => {
+  const walks = 'formal/conformance/barrier-walk.json';
+  const labels = [
+    ['Start', 'reserved'],
+    ['Commit', 'committed'],
+    ['Submit'],
+    ['SubmitReturns'],
+    ['Expire'],
+  ];
+  const files = {
+    'formal/models.json': JSON.stringify([
+      {
+        model: 'formal/Barrier.tla',
+        paths: [],
+        configurations: [],
+        replays: [
+          {
+            configuration: 'barrier-walk',
+            cases: walks,
+            keep: 'covering-walks',
+            test: 'signals/barrier.test.ts',
+          },
+        ],
+      },
+    ]),
+    'formal/conformance/barrier-walk.cfg': 'SPECIFICATION Spec\n',
+    'formal/Barrier.tla': `---- MODULE Barrier ----
+EXTENDS Naturals, Sequences
+VARIABLES n, step, st, rsv, creq
+vars == <<n, step, st, rsv, creq>>
+Labels == <<${labels.map((label) => `<<${label.map((part) => `"${part}"`).join(', ')}>>`).join(', ')}>>
+Init == n = 0 /\\ step = <<"Init">> /\\ st = [a1 |-> "new"]
+        /\\ rsv = [a1 |-> [grant |-> 1]] /\\ creq = [a1 |-> FALSE]
+Next == n < Len(Labels) /\\ n' = n + 1 /\\ step' = Labels[n + 1] /\\ UNCHANGED <<st, rsv, creq>>
+Spec == Init /\\ [][Next]_vars
+====
+`,
+  };
+
+  it('are written with a formatter that gets no network settings, and pass their own check', async () => {
+    const { generate, generateWith, read } = await crossing({ files });
+    const directory = mkdtempSync(join(tmpdir(), 'stendar-formatter-'));
+    onTestFinished(() => rmSync(directory, { recursive: true, force: true }));
+    const formatter = `#!/bin/sh\nenv | cut -d= -f1 > ${directory}/names\necho "$@" > ${directory}/call\n`;
+    writeFileSync(join(directory, 'corepack'), formatter, { mode: 0o755 });
+    const { status, stderr } = generateWith(
+      {
+        PATH: `${directory}:${process.env.PATH}`,
+        HTTPS_PROXY: 'http://caller:marker@proxy.invalid',
+        CURL_CA_BUNDLE: '/caller/certificates',
+      },
+      'Barrier.tla',
+    );
+    expect(status, stderr).toBe(0);
+    expect(readFileSync(join(directory, 'call'), 'utf8')).toMatch(
+      /^pnpm exec oxfmt .*barrier-walk/u,
+    );
+    const names = readFileSync(join(directory, 'names'), 'utf8').split('\n');
+    expect(names).toContain('PATH');
+    expect(names).not.toContain('HTTPS_PROXY');
+    expect(names).not.toContain('CURL_CA_BUNDLE');
+    const value: unknown = JSON.parse(read(walks));
+    expect(value).toEqual({
+      seed: '20261123',
+      walks: [labels.map((step) => ({ step, state: 'new', grant: 1, cancellation: false }))],
+    });
     expect(generate('--check').status).toBe(0);
   });
 });
