@@ -99,6 +99,8 @@ import {
   ownerGrant,
   recordFixtureOwnerOn,
 } from '../../../../control/tests/support/owner-decision.js';
+import { settledClock } from '../../../../tests/fixtures/settled-clock.js';
+import { withClockCheckpoint } from '../../../../tests/fixtures/clock-checkpoint-access.js';
 
 const directories: string[] = [];
 const secret = 'abcdefghijklmno';
@@ -264,12 +266,12 @@ const withDatabase = async <A>(run: (harness: Harness) => Promise<A>): Promise<A
       Effect.gen(function* () {
         const resource = yield* openSqliteProductDatabase({ databasePath, busyTimeoutMs: 2_000 });
         if (resource.kind !== 'healthy') throw new Error('expected healthy database');
-        const access: AuthorityPersistenceAccess = {
+        const access: AuthorityPersistenceAccess = withClockCheckpoint(clock, {
           queryRows: (context, sql, parameters) =>
             resource.readTransaction(context).queryRows(sql, parameters),
           execute: (context, sql, parameters) =>
             resource.writeTransaction(context).execute(sql, parameters),
-        };
+        });
         const admission = yield* acquireAuthenticationAdmissionController();
         yield* resource.write((context) =>
           Effect.sync(() => {
@@ -400,10 +402,7 @@ const withDatabase = async <A>(run: (harness: Harness) => Promise<A>): Promise<A
   );
 };
 
-const ownerClock = {
-  wallClockNow: () => Effect.succeed(start),
-  readCheckpoint: () => Effect.succeed({ status: 'trusted' as const }),
-};
+const ownerClock = settledClock(() => start);
 
 const controlChangeOwner = (harness: Harness) =>
   createControlChangeOwner({
@@ -1086,9 +1085,7 @@ describe('change_capability_controls through the authority operations', () => {
       sessions: harness.sessions,
       access: harness.access,
       appendRouteAudit: harness.append,
-      now: () => start,
-      monotonicNow: () => start,
-      readClock: () => 'trusted',
+      clock: settledClock(() => start),
       appendIssuanceAudit: () => Promise.resolve(),
     });
 

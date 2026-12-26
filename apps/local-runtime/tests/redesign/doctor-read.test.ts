@@ -2,8 +2,7 @@ import { generateKeyPairSync } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { Effect, type Clock } from 'effect';
-import { TestClock } from 'effect/testing';
+import { Effect } from 'effect';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   makeOperationDispatcher,
@@ -59,6 +58,7 @@ import {
   startInProcessDaemon,
   temporaryLayout,
 } from './composition-harness.js';
+import { startControlledDaemon } from './controlled-daemon.js';
 import { agentClient, createIssuance, issueAgent } from './exchange-lifecycle-flow.js';
 
 const humanPrincipal = VerifiedPrincipalContextSchema.parse({
@@ -99,30 +99,6 @@ const partsOf = (result: unknown) => {
   const parts = outputOf(result).parts;
   if (!Array.isArray(parts)) throw new Error('doctor.read returned no parts');
   return parts.map((part) => recordOf(part) ?? {});
-};
-
-const startSkewableDaemon = async () => {
-  const startWall = Date.now();
-  const startMonotonic = Math.round(performance.now());
-  let skew = 0;
-  const elapsed = () => Math.round(performance.now()) - startMonotonic;
-  const clock: Clock.Clock = Effect.runSync(Effect.scoped(TestClock.make()));
-  const daemon = await startInProcessDaemon({
-    layout: temporaryLayout(),
-    controlledTime: {
-      readings: {
-        wallClockNow: () => startWall + elapsed() + skew,
-        monotonicNow: () => startMonotonic + elapsed(),
-      },
-      clock,
-    },
-  });
-  return {
-    daemon,
-    skewWallClock: (milliseconds: number) => {
-      skew += milliseconds;
-    },
-  };
 };
 
 describe('doctor.read on the composed daemon', () => {
@@ -297,11 +273,11 @@ describe('doctor.read on the composed daemon', () => {
   }, 120_000);
 
   it('reports clock_stabilizing with its wait step to an agent after the wall clock jumps ahead of the monotonic clock', async () => {
-    const { daemon, skewWallClock } = await startSkewableDaemon();
+    const { daemon, shiftWallClock } = await startControlledDaemon();
     const human = await authenticateHuman(daemon, 'global');
     const agent = await issueAgent(daemon, human, 'doctor-stabilizing', ['audit:read']);
 
-    skewWallClock(5_000);
+    shiftWallClock(5_000);
 
     const parts = partsOf(await invokeSecret(daemon, agent.credentialSecret, 'doctor.read', {}));
     expect(parts.find((part) => part.kind === 'clock')).toEqual({
@@ -314,11 +290,12 @@ describe('doctor.read on the composed daemon', () => {
   }, 120_000);
 
   it('reports clock_behind as needing action to an agent after the wall clock moves behind its last trusted time', async () => {
-    const { daemon, skewWallClock } = await startSkewableDaemon();
+    const { daemon, shiftWallClock, runTick } = await startControlledDaemon();
     const human = await authenticateHuman(daemon, 'global');
     const agent = await issueAgent(daemon, human, 'doctor-behind', ['audit:read']);
 
-    skewWallClock(-5_000);
+    await runTick();
+    shiftWallClock(-5_000);
 
     const parts = partsOf(await invokeSecret(daemon, agent.credentialSecret, 'doctor.read', {}));
     expect(parts.find((part) => part.kind === 'clock')).toEqual({

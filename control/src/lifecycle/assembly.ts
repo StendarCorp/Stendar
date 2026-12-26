@@ -546,7 +546,9 @@ export const readTrustedClockDiscontinuityCount = (
   return count;
 };
 
-export const readTrustedTimeOnContext = (
+const transactionObservations = new WeakMap<TransactionContext, TrustedTimeObservation>();
+
+const observeOnContext = (
   context: TransactionContext,
   input: {
     readonly clock: TrustedClockSource;
@@ -569,8 +571,30 @@ export const readTrustedTimeOnContext = (
           monotonicEpoch: epoch,
         }),
       ),
-      Effect.catch(() => Effect.succeed(trustedTimeAfterFailedCheckpointRead(epoch))),
+      Effect.catch(() =>
+        Effect.succeed(
+          trustedTimeAfterFailedCheckpointRead({ monotonicEpoch: epoch, wallClockMilliseconds }),
+        ),
+      ),
     );
+  });
+
+export const readTrustedTimeOnContext = (
+  context: TransactionContext,
+  input: {
+    readonly clock: TrustedClockSource;
+    readonly access: Pick<LifecyclePersistenceAccess, 'queryRows'>;
+  },
+): Effect.Effect<TrustedTimeObservation> =>
+  Effect.suspend(() => {
+    const observed = transactionObservations.get(context);
+    return observed === undefined
+      ? Effect.tap(observeOnContext(context, input), (observation) =>
+          Effect.sync(() => {
+            transactionObservations.set(context, observation);
+          }),
+        )
+      : Effect.succeed(observed);
   });
 
 export const refreshTrustedTimeOnContext = (
@@ -598,7 +622,8 @@ export const refreshTrustedTimeOnContext = (
           checkpoint: observation.checkpoint,
           previous,
         });
-        return { observation, wallClockMilliseconds };
+        transactionObservations.set(context, observation);
+        return observation;
       },
       catch: (cause) => cause,
     });

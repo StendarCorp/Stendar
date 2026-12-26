@@ -456,7 +456,9 @@ export interface IdentityOperationDependencies {
   ) => Promise<{ readonly displayName: string; readonly kind: 'agent' | 'automation' } | undefined>;
   readonly write: <Result>(run: (context: TransactionContext) => Result) => Promise<Result>;
   readonly read: <Result>(run: (context: TransactionContext) => Result) => Promise<Result>;
-  readonly now: () => string;
+  readonly writeRecorded: <Result>(
+    run: (context: TransactionContext, recordedAt: string) => Result,
+  ) => Promise<Result>;
   readonly appendAudit: (
     context: TransactionContext,
     record: {
@@ -565,8 +567,7 @@ export const createIdentityOperations = (dependencies: IdentityOperationDependen
         const principal = principalOf(context);
         if (principal.kind === 'unverified')
           return { kind: 'rejected' as const, reason: 'forbidden' as const };
-        const revokedAt = dependencies.now();
-        return dependencies.write((transaction) => {
+        return dependencies.writeRecorded((transaction, revokedAt) => {
           const result = dependencies.credentials.revokeCredential(transaction, {
             credentialId: credentialId(input.credentialId),
             revokedAt,

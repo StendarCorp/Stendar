@@ -69,6 +69,7 @@ import {
   ownerDecidesEveryGrant,
   recordFixtureOwner,
 } from '../../../../control/tests/support/owner-decision.js';
+import { withClockCheckpoint } from '../../../../tests/fixtures/clock-checkpoint-access.js';
 
 const directories: string[] = [];
 const secret = 'abcdefghijklmno';
@@ -157,6 +158,7 @@ type Surface = Effect.Success<ReturnType<typeof createIdentityGovernanceSurface>
 const withSurface = async <A>(
   run: (input: {
     readonly surface: Surface;
+    readonly setClock: (milliseconds: number) => void;
     readonly openReplacement: () => Promise<Surface>;
     readonly countAttempts: () => Promise<number>;
     readonly queryRows: (
@@ -169,7 +171,7 @@ const withSurface = async <A>(
   const directory = mkdtempSync(join(tmpdir(), 'stendar-identity-operations-'));
   directories.push(directory);
   const databasePath = join(directory, 'product.sqlite');
-  const wallClockMilliseconds = start;
+  let wallClockMilliseconds = start;
   const clock: TrustedClockResource = {
     monotonicEpoch: () => Effect.succeed(monotonicEpoch('identity-operations-epoch')),
     monotonicNow: () => Effect.succeed(wallClockMilliseconds),
@@ -203,7 +205,7 @@ const withSurface = async <A>(
       Effect.gen(function* () {
         const resource = yield* openSqliteProductDatabase({ databasePath, busyTimeoutMs: 250 });
         if (resource.kind !== 'healthy') throw new Error('expected healthy database');
-        const access = {
+        const access = withClockCheckpoint(clock, {
           queryRows: (
             context: Parameters<typeof commitEnrollmentHuman>[0],
             sql: string,
@@ -214,7 +216,7 @@ const withSurface = async <A>(
             sql: string,
             parameters?: readonly unknown[],
           ) => resource.writeTransaction(context).execute(sql, parameters),
-        };
+        });
         yield* resource.write((context) =>
           Effect.sync(() => {
             for (const statement of identityGovernancePersistenceStatements) {
@@ -243,7 +245,6 @@ const withSurface = async <A>(
           admission,
           runtimeInstanceId: runtime,
           admissionEpoch: { epoch: 1, instanceId: runtime },
-          now: () => new Date(wallClockMilliseconds).toISOString(),
           grantAuthorization: ownerDecidesEveryGrant,
           prepareEvidenceSigningLineage: async () => ({
             keyId: 'a'.repeat(64),
@@ -259,6 +260,9 @@ const withSurface = async <A>(
         return yield* Effect.promise(() =>
           run({
             surface,
+            setClock: (milliseconds) => {
+              wallClockMilliseconds = milliseconds;
+            },
             openReplacement: async () => replacement,
             exportSignedAudit: (scope) =>
               exportSignedAuditLines({ resource, access, stateDirectory: directory, scope }),
@@ -711,6 +715,90 @@ describe('identity and governance operations', () => {
             subjectCredentialIds: [issued.credential.id],
           },
         },
+      ]);
+    });
+  });
+
+  it('accepts an agent credential until it expires', async () => {
+    await withSurface(async ({ surface, setClock }) => {
+      const issued = await issue(surface, 'Expiring agent', [], { uid: 1001, name: 'agent-one' });
+      const present = () =>
+        surface.authenticate(
+          { kind: 'non-human-credential', secret: issued.secret },
+          {
+            method: 'invoke',
+            payloadDigest: '',
+            payload: new Uint8Array(),
+            requestId: undefined,
+            peer: { kind: 'account', uid: 1001 },
+          },
+        );
+      const expiresAt = Date.parse(issued.credential.expiresAt);
+      setClock(expiresAt - 1);
+      await expect(present()).resolves.toMatchObject({ credentialId: issued.credential.id });
+
+      const presented = await Effect.runPromise(
+        surface.sessions.resource.write(() =>
+          Effect.sync(() => {
+            const waiting = present();
+            setClock(expiresAt);
+            return { waiting };
+          }),
+        ),
+      );
+
+      await expect(presented.waiting).resolves.toBeUndefined();
+      await expect(present()).resolves.toBeUndefined();
+    });
+  });
+
+  it('records a revocation and an account refusal that waited for the database at the time of their own transaction', async () => {
+    await withSurface(async ({ surface, setClock, queryRows }) => {
+      const session = await authenticate(surface);
+      const issued = await issue(surface, 'Waiting agent', [], { uid: 1001, name: 'agent-one' });
+      const afterWaiting = async (operation: () => Promise<unknown>, milliseconds: number) => {
+        const { waiting } = await Effect.runPromise(
+          surface.sessions.resource.write(() =>
+            Effect.sync(() => {
+              const waiting = operation();
+              setClock(milliseconds);
+              return { waiting };
+            }),
+          ),
+        );
+        await waiting;
+      };
+      await afterWaiting(
+        () =>
+          surface.authenticate(
+            { kind: 'non-human-credential', secret: issued.secret },
+            {
+              method: 'invoke',
+              payloadDigest: '',
+              payload: new Uint8Array(),
+              requestId: undefined,
+              peer: { kind: 'account', uid: 1002 },
+            },
+          ),
+        start + 1_000,
+      );
+      await afterWaiting(
+        () =>
+          dispatch(surface, humanContext(session.session), 'identity.credential.revoke', {
+            credentialId: issued.credential.id,
+          }),
+        start + 2_000,
+      );
+
+      const recorded = await queryRows(
+        'SELECT event_type, recorded_at FROM stendar_audit_records WHERE event_type IN (?, ?) ORDER BY recorded_at',
+        ['identity.credential.account-refused', 'identity.credential.revoked'],
+      );
+      expect(
+        recorded.map((row) => [row.event_type, Date.parse(String(row.recorded_at)) - start]),
+      ).toEqual([
+        ['identity.credential.account-refused', 1_000],
+        ['identity.credential.revoked', 2_000],
       ]);
     });
   });

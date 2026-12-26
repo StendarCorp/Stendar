@@ -80,6 +80,8 @@ import {
   recordFixtureOwner,
   ownerGrant,
 } from './support/owner-decision.js';
+import { settledClock } from '../../tests/fixtures/settled-clock.js';
+import { withClockCheckpoint } from '../../tests/fixtures/clock-checkpoint-access.js';
 
 const directories: string[] = [];
 const secret = 'abcdefghijklmno';
@@ -170,12 +172,12 @@ const withDatabase = async <A>(run: (harness: Harness) => Promise<A>): Promise<A
     Effect.scoped(
       Effect.gen(function* () {
         const resource = yield* openSqliteTestDatabase(databasePath, 2_000);
-        const access: AuthorityPersistenceAccess = {
+        const access: AuthorityPersistenceAccess = withClockCheckpoint(clock, {
           queryRows: (context, sql, parameters) =>
             resource.readTransaction(context).queryRows(sql, parameters),
           execute: (context, sql, parameters) =>
             resource.writeTransaction(context).execute(sql, parameters),
-        };
+        });
         const execute: Harness['execute'] = (sql, parameters) =>
           Effect.runPromise(
             resource.write((context) =>
@@ -341,10 +343,7 @@ const withDatabase = async <A>(run: (harness: Harness) => Promise<A>): Promise<A
   );
 };
 
-const ownerClock = {
-  wallClockNow: () => Effect.succeed(start),
-  readCheckpoint: () => Effect.succeed({ status: 'trusted' as const }),
-};
+const ownerClock = settledClock(() => start);
 
 const m3Owner = (
   harness: Harness,
@@ -620,10 +619,10 @@ describe('control-change owner', () => {
       );
       const before = await databaseRows(harness);
       const atExpiry = Date.parse(request.expiresAt);
-      const reader = m3Owner(harness, {
-        ...ownerClock,
-        wallClockNow: () => Effect.succeed(atExpiry),
-      });
+      const reader = m3Owner(
+        harness,
+        settledClock(() => atExpiry),
+      );
       const countAt = (time: ReturnType<typeof observedTime>, principal = harness.principal) =>
         Effect.runPromise(reader.countWaitingForHuman(principal, time));
       const initial = observedTime(start, 0);
@@ -1011,9 +1010,7 @@ describe('authority.control-change.create contract', () => {
       sessions: harness.sessions,
       access: harness.access,
       appendRouteAudit: harness.append,
-      now: () => start,
-      monotonicNow: () => start,
-      readClock: () => 'trusted',
+      clock: ownerClock,
       appendIssuanceAudit: () => Promise.resolve(),
     });
 

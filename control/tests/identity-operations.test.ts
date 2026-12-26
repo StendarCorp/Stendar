@@ -120,7 +120,7 @@ const unusedDependencies = (): IdentityOperationDependencies => {
     readPrincipal: async () => unused(),
     write: async () => unused(),
     read: async () => unused(),
-    now: () => unused(),
+    writeRecorded: async () => unused(),
     appendAudit: () => unused(),
   };
 };
@@ -266,8 +266,7 @@ describe('identity operation contracts', () => {
           revocationVersion: 2,
         }),
       },
-      write: async (run) => run({} as TransactionContext),
-      now: () => '2026-09-27T00:00:00.000Z',
+      writeRecorded: async (run) => run({} as TransactionContext, '2026-09-27T00:00:00.000Z'),
       appendAudit: (_context, record) => {
         records.push(record);
       },
@@ -283,6 +282,7 @@ describe('identity operation contracts', () => {
     expect(records).toEqual([
       matching.objectContaining({
         eventType: 'identity.credential.revoked',
+        recordedAt: '2026-09-27T00:00:00.000Z',
         actorId: humanPrincipal.humanId,
         subjectCredentialIds: [id],
       }),
@@ -303,8 +303,7 @@ describe('identity operation contracts', () => {
           revocationVersion: 2,
         }),
       },
-      write: async (run) => run({} as TransactionContext),
-      now: () => '2026-09-27T00:00:00.000Z',
+      writeRecorded: async (run) => run({} as TransactionContext, '2026-09-27T00:00:00.000Z'),
       appendAudit: (_context, record) => {
         records.push(record);
       },

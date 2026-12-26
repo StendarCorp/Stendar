@@ -92,6 +92,7 @@ import {
   recordFixtureOwner,
   ownerGrant,
 } from './support/owner-decision.js';
+import { withClockCheckpoint } from '../../tests/fixtures/clock-checkpoint-access.js';
 
 const directories: string[] = [];
 const secret = 'abcdefghijklmno';
@@ -196,6 +197,7 @@ interface Harness {
     current: ((credentialId: string) => RevealedCredentialSecret) | undefined;
   };
   readonly issuanceAudits: {
+    readonly recordedAt: string;
     readonly eventType: string;
     readonly evidence: unknown;
   }[];
@@ -320,12 +322,12 @@ const withOperations = async <A>(
     Effect.scoped(
       Effect.gen(function* () {
         const resource = yield* openSqliteTestDatabase(databasePath, 2_000);
-        const access: AuthorityPersistenceAccess = {
+        const access: AuthorityPersistenceAccess = withClockCheckpoint(clock, {
           queryRows: (context, sql, parameters) =>
             resource.readTransaction(context).queryRows(sql, parameters),
           execute: (context, sql, parameters) =>
             resource.writeTransaction(context).execute(sql, parameters),
-        };
+        });
         const admission = yield* acquireAuthenticationAdmissionController();
         if (fresh) {
           yield* resource.write((context) =>
@@ -503,23 +505,29 @@ const withOperations = async <A>(
           appendRouteAudit: (context, record) => {
             appendAuditRecord(context, { persistence, record });
           },
-          now: () => wall,
-          monotonicNow: async () => {
-            if (failMonotonicNow.current) {
-              failMonotonicNow.current = false;
-              throw new Error('monotonic clock failed');
-            }
-            if (duringMonotonicNow.current !== undefined) {
-              const run = duringMonotonicNow.current;
-              duringMonotonicNow.current = undefined;
-              await run();
-            }
-            return monotonic;
+          clock: {
+            ...clock,
+            monotonicNow: () =>
+              Effect.promise(async () => {
+                if (failMonotonicNow.current) {
+                  failMonotonicNow.current = false;
+                  throw new Error('monotonic clock failed');
+                }
+                if (duringMonotonicNow.current !== undefined) {
+                  const run = duringMonotonicNow.current;
+                  duringMonotonicNow.current = undefined;
+                  await run();
+                }
+                return monotonic;
+              }),
           },
-          readClock: () => Promise.resolve(status),
           appendIssuanceAudit: async (record) => {
             if (failIssuanceAudit.current) throw new Error('issuance audit failed');
-            issuanceAudits.push({ eventType: record.eventType, evidence: record.evidence });
+            issuanceAudits.push({
+              recordedAt: record.recordedAt,
+              eventType: record.eventType,
+              evidence: record.evidence,
+            });
             await Effect.runPromise(
               resource.write((context) =>
                 Effect.sync(() => {
@@ -601,7 +609,6 @@ const withOperations = async <A>(
                 appendAudit: (context, record) => {
                   appendAuditRecord(context, { persistence, record });
                 },
-                recordedAt: '2026-09-23T00:00:00.000Z',
               }),
             );
             if (replaced.kind !== 'replaced') {
@@ -864,6 +871,57 @@ const secretPattern = (credentialId: string) =>
 const cursorText = (value: unknown): string => {
   if (typeof value !== 'string') throw new TypeError('the list must return a text cursor');
   return value;
+};
+
+const signedGlobalRoute = async (harness: Harness) => {
+  const mutation: RouteMutation = {
+    operation: ROUTE_REPLACE_OPERATION,
+    selector: { kind: 'global' },
+    expectedRevision: null,
+    primaryHumanId: 'human-1',
+    fallback: { kind: 'none' },
+  };
+  const material = routeMutationMaterial(mutation);
+  if (!('digest0' in material)) throw new Error('expected route material');
+  const payload = canonicalJsonBytes({
+    materialVersions: material,
+    operation: mutation.operation,
+  });
+  const proof = proofFor({
+    privateKey: harness.privateKey,
+    session: harness.session,
+    payload,
+    requestId: harness.nextRequestId(),
+  });
+  const challenge = await Effect.runPromise(
+    harness.sessions.beginChallenge({
+      proof,
+      payload,
+      operation: mutation.operation,
+      materialVersions: material,
+    }),
+  );
+  if (challenge.kind !== 'challenge') throw new Error(JSON.stringify(challenge));
+  const signature = signBytes(
+    decisionChallengeSigningBytes({
+      challengeId: challenge.challengeId,
+      challenge: challenge.challenge,
+      operation: mutation.operation,
+      materialVersions: material,
+      humanId: harness.session.humanId,
+      admissionEpoch: harness.session.admissionEpoch,
+      runtimeInstanceId: harness.session.runtimeInstanceId,
+    }),
+    harness.privateKey,
+  );
+  return {
+    selector: { kind: 'global' as const },
+    expectedRevision: null,
+    primaryHumanId: 'human-1',
+    fallback: { kind: 'none' as const },
+    challengeId: challenge.challengeId,
+    signature: encode(signature),
+  };
 };
 
 describe('authority operations', () => {
@@ -1576,6 +1634,7 @@ describe('authority operations', () => {
       });
       expect(harness.issuanceAudits).toEqual([
         {
+          recordedAt: '2026-09-23T00:00:00.000Z',
           eventType: ISSUANCE_SECRET_REVEALED_EVENT,
           evidence: {
             credentialId,
@@ -1937,6 +1996,7 @@ describe('authority operations', () => {
       });
       expect(harness.issuanceAudits).toEqual([
         {
+          recordedAt: '2026-09-23T00:00:00.000Z',
           eventType: ISSUANCE_SECRET_REVEALED_EVENT,
           evidence: {
             credentialId,
@@ -2133,6 +2193,23 @@ describe('authority operations', () => {
     });
   });
 
+  it('refuses a signed route change while the clock is uncertain and stores no route', async () => {
+    await withOperations(async (harness) => {
+      const signed = await signedGlobalRoute(harness);
+      harness.clock.setStatus('clock_uncertain');
+      expect(
+        normalized(await invoke(harness, harness.human, 'authority.routes.replace', signed)),
+      ).toEqual({ kind: 'clock_uncertain' });
+      harness.clock.setStatus('trusted');
+      const history = normalized(
+        await invoke(harness, harness.human, 'authority.routes.history', {
+          selector: { kind: 'global' },
+        }),
+      );
+      expect(history.revisions).toEqual([]);
+    });
+  });
+
   it('requires the routing grant and a fresh challenge before replacing a route', async () => {
     await withOperations(async (harness) => {
       const input = {
@@ -2151,52 +2228,13 @@ describe('authority operations', () => {
         await invoke(harness, harness.human, 'authority.routes.replace', input),
       );
       expect(unauthenticated).toEqual({ kind: 'authentication_required' });
-      const mutation: RouteMutation = {
-        operation: ROUTE_REPLACE_OPERATION,
-        selector: { kind: 'global' },
-        expectedRevision: null,
-        primaryHumanId: 'human-1',
-        fallback: { kind: 'none' },
-      };
-      const material = routeMutationMaterial(mutation);
-      if (!('digest0' in material)) throw new Error('expected route material');
-      const payload = canonicalJsonBytes({
-        materialVersions: material,
-        operation: mutation.operation,
-      });
-      const proof = proofFor({
-        privateKey: harness.privateKey,
-        session: harness.session,
-        payload,
-        requestId: harness.nextRequestId(),
-      });
-      const challenge = await Effect.runPromise(
-        harness.sessions.beginChallenge({
-          proof,
-          payload,
-          operation: mutation.operation,
-          materialVersions: material,
-        }),
-      );
-      if (challenge.kind !== 'challenge') throw new Error(JSON.stringify(challenge));
-      const signature = signBytes(
-        decisionChallengeSigningBytes({
-          challengeId: challenge.challengeId,
-          challenge: challenge.challenge,
-          operation: mutation.operation,
-          materialVersions: material,
-          humanId: harness.session.humanId,
-          admissionEpoch: harness.session.admissionEpoch,
-          runtimeInstanceId: harness.session.runtimeInstanceId,
-        }),
-        harness.privateKey,
-      );
       const replaced = normalized(
-        await invoke(harness, harness.human, 'authority.routes.replace', {
-          ...input,
-          challengeId: challenge.challengeId,
-          signature: encode(signature),
-        }),
+        await invoke(
+          harness,
+          harness.human,
+          'authority.routes.replace',
+          await signedGlobalRoute(harness),
+        ),
       );
       expect(replaced).toEqual({
         kind: 'replaced',

@@ -754,10 +754,15 @@ describe('trusted-time discontinuity count in the daemon checkpoint writes', () 
           ...ordinaryTrusted,
           hostResumed,
           sessionsAndChallengesValid: !hostResumed,
+          wallClockMilliseconds: wall,
           checkpoint,
         });
         expect(countAfterNewer).toBe(count);
-        expect(earlier).toEqual({ ...ordinaryTrusted, checkpoint });
+        expect(earlier).toEqual({
+          ...ordinaryTrusted,
+          wallClockMilliseconds: checkpoint.wallClockMilliseconds,
+          checkpoint,
+        });
         expect(earlierCheckpointWrites).toBe(0);
         expect(await Effect.runPromise(clock.stored.readCheckpoint())).toEqual(checkpoint);
         expect(await database.discontinuityCount()).toBe(count);
@@ -793,7 +798,11 @@ describe('serialized refreshes that record clock uncertainty', () => {
           status: 'clock_uncertain',
           lastTrustedWallClockMilliseconds: controlledStartWall,
         };
-        expect(newer).toEqual({ ...stabilizing, checkpoint: afterJump });
+        expect(newer).toEqual({
+          ...stabilizing,
+          wallClockMilliseconds: afterJump.wallClockMilliseconds,
+          checkpoint: afterJump,
+        });
         expect(await Effect.runPromise(clock.stored.readCheckpoint())).toEqual(afterJump);
         expect(await database.discontinuityCount()).toBe(1);
 
@@ -803,7 +812,11 @@ describe('serialized refreshes that record clock uncertainty', () => {
           ...afterJump,
           wallClockMilliseconds: controlledStartWall + expectedWallOffset,
         };
-        expect(earlier).toEqual({ ...stabilizing, checkpoint });
+        expect(earlier).toEqual({
+          ...stabilizing,
+          wallClockMilliseconds: checkpoint.wallClockMilliseconds,
+          checkpoint,
+        });
         expect(await Effect.runPromise(clock.stored.readCheckpoint())).toEqual(checkpoint);
         expect(await database.discontinuityCount()).toBe(2);
       });
@@ -850,7 +863,11 @@ describe('serialized refreshes that record clock uncertainty', () => {
           status: 'clock_uncertain',
           lastTrustedWallClockMilliseconds: controlledStartWall,
         };
-        expect(earlier).toEqual({ ...stabilizing, checkpoint: earlierCheckpoint });
+        expect(earlier).toEqual({
+          ...stabilizing,
+          wallClockMilliseconds: earlierCheckpoint.wallClockMilliseconds,
+          checkpoint: earlierCheckpoint,
+        });
         const storedEarlier = await Effect.runPromise(clock.stored.readCheckpoint());
         const countAfterEarlier = await database.discontinuityCount();
         const later = await finishLater();
@@ -864,7 +881,11 @@ describe('serialized refreshes that record clock uncertainty', () => {
           status: 'clock_uncertain',
           lastTrustedWallClockMilliseconds: controlledStartWall,
         };
-        expect(later).toEqual({ ...stabilizing, checkpoint });
+        expect(later).toEqual({
+          ...stabilizing,
+          wallClockMilliseconds: checkpoint.wallClockMilliseconds,
+          checkpoint,
+        });
         expect(await Effect.runPromise(clock.stored.readCheckpoint())).toEqual(checkpoint);
         expect(await database.discontinuityCount()).toBe(2);
       });

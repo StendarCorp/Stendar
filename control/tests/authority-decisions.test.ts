@@ -86,6 +86,7 @@ import {
 import { commitEnrolledPassphrase } from './support/enrolled-passphrase.js';
 import { matching } from '../../tests/matchers.js';
 import { noActiveGrants } from './support/control-change-no-active-grants.js';
+import { withClockCheckpoint } from '../../tests/fixtures/clock-checkpoint-access.js';
 
 const directories: string[] = [];
 const secret = 'abcdefghijklmno';
@@ -157,7 +158,8 @@ interface Harness {
   readonly principal: ReturnType<typeof HumanSessionPrincipalContextSchema.parse>;
   readonly clock: {
     readonly advance: (milliseconds: number) => void;
-    readonly setStatus: (status: 'trusted' | 'clock_uncertain') => void;
+    readonly setStatus: (status: 'trusted' | 'clock_uncertain' | 'absent') => void;
+    readonly settleAfterNextCheckpointReading: () => void;
     readonly stepOnEveryReading: (milliseconds: number) => void;
   };
   readonly installRoute: (selector: RouteSelector, primaryHumanId?: string) => Promise<void>;
@@ -179,7 +181,8 @@ const withDecisions = async <A>(run: (harness: Harness) => Promise<A>): Promise<
   let wall = start;
   let step = 0;
   let readings = 0;
-  let status: 'trusted' | 'clock_uncertain' = 'trusted';
+  let status: 'trusted' | 'clock_uncertain' | 'absent' = 'trusted';
+  let settling = false;
   const reading = (): number => {
     readings += 1;
     return wall + readings * step;
@@ -192,12 +195,20 @@ const withDecisions = async <A>(run: (harness: Harness) => Promise<A>): Promise<
       return observe(() => this.readCheckpoint());
     },
     readCheckpoint: () =>
-      Effect.succeed({
-        wallClockMilliseconds: wall,
-        monotonicMilliseconds: wall,
-        monotonicEpoch: monotonicEpoch('decision-epoch'),
-        status,
-        lastTrustedWallClockMilliseconds: wall,
+      Effect.sync(() => {
+        const checkpoint =
+          status === 'absent'
+            ? null
+            : {
+                wallClockMilliseconds: wall,
+                monotonicMilliseconds: wall,
+                monotonicEpoch: monotonicEpoch('decision-epoch'),
+                status,
+                lastTrustedWallClockMilliseconds: wall,
+              };
+        if (settling) status = 'trusted';
+        settling = false;
+        return checkpoint;
       }),
   } satisfies TrustedClockResource;
   const derivation: PassphraseDerivationResource = {
@@ -213,12 +224,12 @@ const withDecisions = async <A>(run: (harness: Harness) => Promise<A>): Promise<
     Effect.scoped(
       Effect.gen(function* () {
         const resource = yield* openSqliteTestDatabase(databasePath, 2_000);
-        const access: AuthorityPersistenceAccess = {
+        const access: AuthorityPersistenceAccess = withClockCheckpoint(clock, {
           queryRows: (context, sql, parameters) =>
             resource.readTransaction(context).queryRows(sql, parameters),
           execute: (context, sql, parameters) =>
             resource.writeTransaction(context).execute(sql, parameters),
-        };
+        });
         const admission = yield* acquireAuthenticationAdmissionController();
         yield* resource.write((context) =>
           Effect.sync(() => {
@@ -419,7 +430,6 @@ const withDecisions = async <A>(run: (harness: Harness) => Promise<A>): Promise<
               appendAudit: (context, record) => {
                 appendAuditRecord(context, { persistence, record });
               },
-              recordedAt: '2026-09-23T00:00:00.000Z',
             }),
           );
           if (replaced.kind !== 'replaced') {
@@ -453,6 +463,10 @@ const withDecisions = async <A>(run: (harness: Harness) => Promise<A>): Promise<
               },
               setStatus: (next) => {
                 status = next;
+              },
+              settleAfterNextCheckpointReading: () => {
+                status = 'clock_uncertain';
+                settling = true;
               },
               stepOnEveryReading: (milliseconds) => {
                 step = milliseconds;
@@ -1302,6 +1316,60 @@ describe('authority decisions', () => {
       ).toEqual({ kind: 'clock_uncertain' });
       expect(await requestState(harness, request.id)).toBe('pending');
       expect(await credentialCount(harness)).toBe(0);
+    });
+  });
+
+  it('begins no decision while no clock checkpoint is stored', async () => {
+    await withDecisions(async (harness) => {
+      const request = await prepared(harness, issueBody('idem-no-checkpoint'));
+      const payload = canonicalJsonBytes({
+        materialVersions: decisionChallengeMaterial(request),
+        operation: CONTROL_CHANGE_DECIDE_OPERATION,
+      });
+      harness.clock.setStatus('absent');
+      const begun = await Effect.runPromise(
+        harness.decisions.beginDecision({
+          principal: harness.principal,
+          requestId: request.id,
+          sessionId: harness.session.sessionId,
+          proof: proofFor({
+            privateKey: harness.privateKey,
+            session: harness.session,
+            payload,
+            requestId: harness.nextRequestId(),
+          }),
+        }),
+      );
+      expect(begun).toEqual({ kind: 'clock_uncertain' });
+      expect(await requestState(harness, request.id)).toBe('pending');
+    });
+  });
+
+  it('judges the clock by one checkpoint when the clock settles while a decision begins', async () => {
+    await withDecisions(async (harness) => {
+      const request = await prepared(harness, issueBody('idem-settling-clock'));
+      const payload = canonicalJsonBytes({
+        materialVersions: decisionChallengeMaterial(request),
+        operation: CONTROL_CHANGE_DECIDE_OPERATION,
+      });
+      const begin = () =>
+        Effect.runPromise(
+          harness.decisions.beginDecision({
+            principal: harness.principal,
+            requestId: request.id,
+            sessionId: harness.session.sessionId,
+            proof: proofFor({
+              privateKey: harness.privateKey,
+              session: harness.session,
+              payload,
+              requestId: harness.nextRequestId(),
+            }),
+          }),
+        );
+      harness.clock.settleAfterNextCheckpointReading();
+
+      expect(await begin()).toEqual({ kind: 'clock_uncertain' });
+      expect(await begin()).toMatchObject({ kind: 'begun' });
     });
   });
 

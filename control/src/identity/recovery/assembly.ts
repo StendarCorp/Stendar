@@ -8,6 +8,7 @@ import {
   canonicalJsonStringify,
   parseJsonAnySpelling,
 } from '../../contracts/index.js';
+import { readTrustedTimeWithStoredStatus } from '../../lifecycle/index.js';
 import {
   PASSPHRASE_SCRYPT_PROFILE_ID,
   passphraseDerivationProfiles,
@@ -1091,21 +1092,16 @@ export const createRecoveryCodeOwner = (input: {
   readonly appendAudit: (context: TransactionContext, record: RecoveryAuditRecord) => void;
 }) => {
   const readTrustedNow = Effect.gen(function* () {
-    const now = yield* input.clock.wallClockNow();
-    const checkpoint = yield* Effect.option(input.clock.readCheckpoint());
-    const recorded = checkpoint._tag === 'None' ? null : checkpoint.value;
+    const { observation, storedStatus } = yield* readTrustedTimeWithStoredStatus(input.clock);
+    const now = observation.wallClockMilliseconds;
     if (
+      storedStatus !== 'trusted' ||
       !Number.isSafeInteger(now) ||
-      now < 0 ||
-      now > maximumClockMilliseconds ||
-      recorded === null ||
-      recorded.status !== 'trusted'
+      now > maximumClockMilliseconds
     ) {
       return { kind: 'uncertain' as const };
     }
-    const recordedAt = new Date(now).toISOString();
-    if (!Number.isFinite(Date.parse(recordedAt))) return { kind: 'uncertain' as const };
-    return { kind: 'trusted' as const, now, recordedAt };
+    return { kind: 'trusted' as const, now };
   });
   const challengeConsumption = (request: {
     readonly humanId: HumanId;
@@ -1535,8 +1531,8 @@ export const createRecoveryCodeOwner = (input: {
           input.sessions.resource.write((context) =>
             Effect.sync(() => refuseSettled(context, result)),
           );
-        const clock = yield* readTrustedNow;
-        if (clock.kind !== 'trusted')
+        const admitted = yield* readTrustedNow;
+        if (admitted.kind !== 'trusted')
           return { kind: 'rejected' as const, reason: 'clock-uncertain' as const };
         const gate = yield* input.sessions.resource.read((context) =>
           Effect.sync(() => {
@@ -1568,7 +1564,7 @@ export const createRecoveryCodeOwner = (input: {
               return { kind: 'rejected' as const, reason: 'credential-stale' as const };
             }
             if (
-              recoveryAttemptCount(context, input.access, request.humanId, clock.now).count >=
+              recoveryAttemptCount(context, input.access, request.humanId, admitted.now).count >=
               recoveryAdmissionLimit
             ) {
               return { kind: 'admission-limited' as const };
@@ -1666,7 +1662,7 @@ export const createRecoveryCodeOwner = (input: {
               context,
               input.access,
               request.humanId,
-              clock.now,
+              admitted.now,
             );
             if (attempt.kind === 'limited') {
               return refuseSettled(context, { kind: 'admission-limited' as const });
@@ -1788,8 +1784,8 @@ export const createRecoveryCodeOwner = (input: {
                   clientPublicKey,
                   namedAuthenticatorId: request.namedAuthenticatorId,
                   revokedAuthenticatorIds,
-                  recordedAt: clock.recordedAt,
-                  now: clock.now,
+                  recordedAt: consumed.consumedAt,
+                  now: Date.parse(consumed.consumedAt),
                   admissionRecorded: true,
                   replacementProfileId: PASSPHRASE_SCRYPT_PROFILE_ID,
                   replacementSalt: salt,
@@ -1808,7 +1804,7 @@ export const createRecoveryCodeOwner = (input: {
                 auditRecord({
                   humanId: request.humanId,
                   eventType: 'identity.authenticator.recovered',
-                  recordedAt: clock.recordedAt,
+                  recordedAt: consumed.consumedAt,
                   evidence: {
                     humanId: request.humanId,
                     attemptId: request.attemptId,

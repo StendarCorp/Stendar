@@ -17,6 +17,7 @@ import {
   readTrustedTimeOnContext,
   type LifecyclePersistenceAccess,
 } from '../lifecycle/assembly.js';
+import { recordedInstant } from '../lifecycle/index.js';
 import {
   StorageTransactionError,
   type ProductDatabaseResource,
@@ -67,7 +68,7 @@ export const makeUpgradeOwnerRecording = (dependencies: {
               persistence,
               record: {
                 id: `aud_${randomBytes(16).toString('hex')}`,
-                recordedAt: new Date(observation.checkpoint.wallClockMilliseconds).toISOString(),
+                recordedAt: recordedInstant(observation),
                 scope: DEFAULT_WORKSPACE_ID,
                 eventType: OWNER_ESTABLISHED_EVENT_TYPE,
                 actorId: null,

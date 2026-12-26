@@ -65,6 +65,15 @@ import {
 } from './financial-support.js';
 import { commitProposalDecision, proposalDecisionPreconditions } from './proposal-decision.js';
 
+const decidedAt = (now: FinancialNow): string => new Date(now.decisionMilliseconds).toISOString();
+
+const challengeLifetime = (now: FinancialNow) => ({
+  issuedAt: decidedAt(now),
+  expiresAt: new Date(
+    now.decisionMilliseconds + PAIRED_PHONE_CHALLENGE_LIFETIME_MILLISECONDS,
+  ).toISOString(),
+});
+
 export interface PairedPhoneDecisionDependencies extends FinancialCoordinationDependencies {
   readonly stop: EmergencyStop;
   readonly randomBytes?: (size: number) => Uint8Array;
@@ -278,11 +287,8 @@ export const makePairedPhoneDecisionPrograms = (
           dropStalePairedPhoneChallenges(context, {
             access,
             channelId: input.channelId,
-            before: now.recordedAt,
+            before: decidedAt(now),
           });
-          const expiresAt = new Date(
-            Date.parse(now.recordedAt) + PAIRED_PHONE_CHALLENGE_LIFETIME_MILLISECONDS,
-          ).toISOString();
           const stored = recordPairedPhoneChallenge(context, {
             access,
             challengeId: newChallengeId(),
@@ -290,8 +296,7 @@ export const makePairedPhoneDecisionPrograms = (
             humanId: serving.phone.humanId,
             challenge: encodeBase64url(randomBytes(PAIRED_PHONE_CHALLENGE_BYTES)),
             binding: null,
-            expiresAt,
-            recordedAt: now.recordedAt,
+            ...challengeLifetime(now),
           });
           return {
             kind: 'begun',
@@ -344,7 +349,7 @@ export const makePairedPhoneDecisionPrograms = (
               channelId: input.channelId,
               challengeId: input.challengeId,
               purpose: 'registration',
-              nowMilliseconds: Date.parse(now.recordedAt),
+              nowMilliseconds: now.decisionMilliseconds,
             });
             return stored === null
               ? refusal('challenge_rejected')
@@ -388,7 +393,7 @@ export const makePairedPhoneDecisionPrograms = (
               !consumePairedPhoneChallenge(context, {
                 access,
                 challengeId: input.challengeId,
-                recordedAt: now.recordedAt,
+                usedAt: decidedAt(now),
               })
             ) {
               return refusal('challenge_rejected');
@@ -435,7 +440,6 @@ export const makePairedPhoneDecisionPrograms = (
           if (input.outcome === 'approve' && now.kind !== 'trusted') {
             return refusal('clock_uncertain');
           }
-          const nowMilliseconds = Date.parse(now.recordedAt);
           const proposal = proposalFor(context, {
             phone: serving.phone,
             actionId: input.actionId,
@@ -446,7 +450,7 @@ export const makePairedPhoneDecisionPrograms = (
           dropStalePairedPhoneChallenges(context, {
             access,
             channelId: input.channelId,
-            before: now.recordedAt,
+            before: decidedAt(now),
           });
           const stored = recordPairedPhoneChallenge(context, {
             access,
@@ -455,10 +459,7 @@ export const makePairedPhoneDecisionPrograms = (
             humanId: serving.phone.humanId,
             challenge: encodeBase64url(randomBytes(PAIRED_PHONE_CHALLENGE_BYTES)),
             binding: bindingOf(proposal, input.outcome),
-            expiresAt: new Date(
-              nowMilliseconds + PAIRED_PHONE_CHALLENGE_LIFETIME_MILLISECONDS,
-            ).toISOString(),
-            recordedAt: now.recordedAt,
+            ...challengeLifetime(now),
           });
           return {
             kind: 'begun',
@@ -488,7 +489,7 @@ export const makePairedPhoneDecisionPrograms = (
               channelId: input.channelId,
               challengeId: input.challengeId,
               purpose: 'decision',
-              nowMilliseconds: Date.parse(now.recordedAt),
+              nowMilliseconds: now.decisionMilliseconds,
             });
             if (stored === null || stored.purpose !== 'decision') {
               return refusal('challenge_rejected');
@@ -554,7 +555,7 @@ export const makePairedPhoneDecisionPrograms = (
             if (outcome === 'approve' && now.kind !== 'trusted') {
               return refusal('clock_uncertain');
             }
-            const nowMilliseconds = Date.parse(now.recordedAt);
+            const nowMilliseconds = now.decisionMilliseconds;
             const proposal = proposalFor(context, {
               phone: serving.phone,
               actionId: observed.binding.actionId,
@@ -593,7 +594,7 @@ export const makePairedPhoneDecisionPrograms = (
               !consumePairedPhoneChallenge(context, {
                 access,
                 challengeId: input.challengeId,
-                recordedAt: now.recordedAt,
+                usedAt: decidedAt(now),
               })
             ) {
               return refusal('challenge_rejected');

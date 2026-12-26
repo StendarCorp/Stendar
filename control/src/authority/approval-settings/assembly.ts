@@ -7,6 +7,7 @@ import {
   sqlList,
 } from '../../contracts/persistence-checks.js';
 import { DEFAULT_WORKSPACE_ID, type HumanId } from '../../identity/index.js';
+import type { ClockUncertaintyReport } from '../../lifecycle/index.js';
 import type { TransactionContext } from '../../resources/index.js';
 import { ACTIONS_APPROVE_ON_CARD_SCOPE, holdsCardScope } from '../proposals/index.js';
 import {
@@ -482,11 +483,9 @@ export const listAgentCardApprovals = (
   context: TransactionContext,
   input: {
     readonly access: ApprovalSettingsPersistenceAccess;
-    readonly recordedAt: string;
     readonly clock: CardApprovalClock;
   } & AgentCardApprovalsListInput,
 ): Omit<AgentCardApprovalsListed, 'kind'> => {
-  const now = Date.parse(input.recordedAt);
   const credentialIdParameters = input.credentialIds ?? [];
   const onlyCredentialIds =
     input.credentialIds === undefined
@@ -514,7 +513,7 @@ export const listAgentCardApprovals = (
         throw new ApprovalSettingsStoredFactError({ settingKey: 'agent_card_approvals' });
       }
       return {
-        expired: Date.parse(row.expires_at) <= now,
+        expired: Date.parse(row.expires_at) <= input.clock.decisionMilliseconds,
         entry: {
           credentialId: row.id,
           displayName: row.display_name,
@@ -560,7 +559,7 @@ const requestedApprovals = (
   clock: CardApprovalClock,
 ):
   | AgentCardApprovals
-  | Extract<CardApprovalClock, { readonly kind: 'clock_uncertain' }>
+  | { readonly kind: 'clock_uncertain'; readonly clock: ClockUncertaintyReport }
   | Extract<RequestedEnd, { readonly kind: 'end_time_out_of_range' }> => {
   if (request.kind === 'off') return request;
   if (clock.kind === 'clock_uncertain') return { kind: 'clock_uncertain', clock: clock.clock };
@@ -682,7 +681,7 @@ export const setAgentCardApprovals = (
     credential === undefined ||
     (credential.revoked_at !== null && credential.revoked_at !== undefined) ||
     typeof credential.expires_at !== 'string' ||
-    Date.parse(credential.expires_at) <= Date.parse(input.recordedAt)
+    Date.parse(credential.expires_at) <= input.clock.decisionMilliseconds
   ) {
     return { kind: 'unknown_credential' };
   }

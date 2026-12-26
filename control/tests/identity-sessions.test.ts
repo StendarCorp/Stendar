@@ -48,6 +48,7 @@ import {
 import { acquireAuthenticationAdmissionController } from '@stendar/control/identity/throttle/assembly';
 import { openSqliteTestDatabase, type SqliteTestDatabase } from './support/sqlite-test-database.js';
 import { commitEnrolledPassphrase } from './support/enrolled-passphrase.js';
+import { withClockCheckpoint } from '../../tests/fixtures/clock-checkpoint-access.js';
 
 const directories: string[] = [];
 const secret = 'abcdefghijklmno';
@@ -144,7 +145,7 @@ const withSessions = async <A>(
       Effect.gen(function* () {
         const resource = yield* openSqliteTestDatabase(databasePath);
         const admission = yield* acquireAuthenticationAdmissionController();
-        const access = {
+        const access = withClockCheckpoint(clock, {
           queryRows: (
             context: Parameters<typeof commitEnrollmentHuman>[0],
             sql: string,
@@ -155,7 +156,7 @@ const withSessions = async <A>(
             sql: string,
             parameters?: readonly unknown[],
           ) => resource.writeTransaction(context).execute(sql, parameters),
-        };
+        });
         yield* resource.write((context) =>
           Effect.sync(() => {
             for (const definition of [

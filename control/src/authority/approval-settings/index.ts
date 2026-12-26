@@ -255,8 +255,16 @@ export const AgentCardApprovalsListedSchema = z
 export type AgentCardApprovalsListed = z.infer<typeof AgentCardApprovalsListedSchema>;
 
 export type CardApprovalClock =
-  | { readonly kind: 'trusted'; readonly nowMilliseconds: number }
-  | { readonly kind: 'clock_uncertain'; readonly clock: ClockUncertaintyReport };
+  | {
+      readonly kind: 'trusted';
+      readonly nowMilliseconds: number;
+      readonly decisionMilliseconds: number;
+    }
+  | {
+      readonly kind: 'clock_uncertain';
+      readonly clock: ClockUncertaintyReport;
+      readonly decisionMilliseconds: number;
+    };
 
 export const AgentCardApprovalsSetResultSchema = z.union([
   z

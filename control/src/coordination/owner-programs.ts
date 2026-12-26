@@ -249,7 +249,6 @@ export const makeFinancialAuthorityPrograms = (dependencies: FinancialCoordinati
     ...listAgentCardApprovals(context, {
       ...input,
       access,
-      recordedAt: now.recordedAt,
       clock: now,
     }),
   });

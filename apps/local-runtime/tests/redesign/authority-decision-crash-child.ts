@@ -34,6 +34,7 @@ import {
 } from '@stendar/control/resources';
 import { openSqliteProductDatabase } from '../../src/adapters/sqlite-product-database.js';
 import { noActiveGrants } from '../../../../control/tests/support/control-change-no-active-grants.js';
+import { withClockCheckpoint } from '../../../../tests/fixtures/clock-checkpoint-access.js';
 
 const databasePath = process.argv[2];
 if (databasePath === undefined || databasePath.length === 0) {
@@ -82,18 +83,6 @@ await Effect.runPromise(
     Effect.gen(function* () {
       const resource = yield* openSqliteProductDatabase({ databasePath, busyTimeoutMs: 2_000 });
       if (resource.kind !== 'healthy') throw new Error('expected healthy database');
-      const access = {
-        queryRows: (
-          context: Parameters<typeof resource.readTransaction>[0],
-          sql: string,
-          parameters?: readonly unknown[],
-        ) => resource.readTransaction(context).queryRows(sql, parameters),
-        execute: (
-          context: Parameters<typeof resource.writeTransaction>[0],
-          sql: string,
-          parameters?: readonly unknown[],
-        ) => resource.writeTransaction(context).execute(sql, parameters),
-      };
       const clock = {
         monotonicEpoch: () => Effect.succeed(monotonicEpoch('decision-crash-epoch')),
         monotonicNow: () => Effect.succeed(wall),
@@ -110,6 +99,18 @@ await Effect.runPromise(
             lastTrustedWallClockMilliseconds: wall,
           }),
       } satisfies TrustedClockResource;
+      const access = withClockCheckpoint(clock, {
+        queryRows: (
+          context: Parameters<typeof resource.readTransaction>[0],
+          sql: string,
+          parameters?: readonly unknown[],
+        ) => resource.readTransaction(context).queryRows(sql, parameters),
+        execute: (
+          context: Parameters<typeof resource.writeTransaction>[0],
+          sql: string,
+          parameters?: readonly unknown[],
+        ) => resource.writeTransaction(context).execute(sql, parameters),
+      });
       const admission = yield* acquireAuthenticationAdmissionController();
       const identity = createIdentityOwner({ resource, access, derivation, clock, admission });
       const sessions = yield* acquireHumanSessions({

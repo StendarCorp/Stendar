@@ -27,6 +27,7 @@ import {
   type TrustedClockResource,
 } from '@stendar/control/resources';
 import { openSqliteProductDatabase } from '../../src/adapters/sqlite-product-database.js';
+import { withClockCheckpoint } from '../../../../tests/fixtures/clock-checkpoint-access.js';
 
 const databasePath = process.argv[2];
 if (databasePath === undefined || databasePath.length === 0) {
@@ -35,7 +36,6 @@ if (databasePath === undefined || databasePath.length === 0) {
 
 const secret = 'abcdefghijklmno';
 const runtime = 'runtime-authority';
-const recordedAt = '2026-09-24T00:00:00.000Z';
 const wallClockMilliseconds = Date.UTC(2026, 8, 23);
 const enrolledHuman = humanId('human-1');
 
@@ -101,12 +101,12 @@ await Effect.runPromise(
     Effect.gen(function* () {
       const resource = yield* openSqliteProductDatabase({ databasePath, busyTimeoutMs: 2_000 });
       if (resource.kind !== 'healthy') throw new Error('expected healthy database');
-      const access: AuthorityPersistenceAccess = {
+      const access: AuthorityPersistenceAccess = withClockCheckpoint(clock, {
         queryRows: (context, sql, parameters) =>
           resource.readTransaction(context).queryRows(sql, parameters),
         execute: (context, sql, parameters) =>
           resource.writeTransaction(context).execute(sql, parameters),
-      };
+      });
       const admission = yield* acquireAuthenticationAdmissionController();
       const identity = createIdentityOwner({ resource, access, derivation, clock, admission });
       const sessions = yield* acquireHumanSessions({
@@ -210,7 +210,6 @@ await Effect.runPromise(
           appendAuditRecord(context, { persistence, record });
           holdOpenTransaction();
         },
-        recordedAt,
       });
     }),
   ),

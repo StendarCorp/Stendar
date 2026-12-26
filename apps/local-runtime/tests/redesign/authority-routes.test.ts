@@ -55,12 +55,12 @@ import {
   openSqliteProductDatabase,
 } from '../../src/adapters/sqlite-product-database.js';
 import { commitEnrolledPassphrase } from '../../../../control/tests/support/enrolled-passphrase.js';
+import { withClockCheckpoint } from '../../../../tests/fixtures/clock-checkpoint-access.js';
 
 const directories: string[] = [];
 const secret = 'abcdefghijklmno';
 const start = Date.UTC(2026, 8, 23);
 const runtime = 'runtime-authority';
-const recordedAt = '2026-09-24T00:00:00.000Z';
 const initialGrant = grantId('grant-initial');
 const enrolledHuman = humanId('human-1');
 
@@ -143,12 +143,12 @@ const withAuthority = async <A>(run: (context: AuthorityContext) => Promise<A>):
       Effect.gen(function* () {
         const resource = yield* openSqliteProductDatabase({ databasePath, busyTimeoutMs: 2_000 });
         if (resource.kind !== 'healthy') throw new Error('expected healthy database');
-        const access: AuthorityPersistenceAccess = {
+        const access: AuthorityPersistenceAccess = withClockCheckpoint(clock, {
           queryRows: (context, sql, parameters) =>
             resource.readTransaction(context).queryRows(sql, parameters),
           execute: (context, sql, parameters) =>
             resource.writeTransaction(context).execute(sql, parameters),
-        };
+        });
         const admission = yield* acquireAuthenticationAdmissionController();
         yield* resource.write((context) =>
           Effect.sync(() => {
@@ -316,7 +316,6 @@ const withAuthority = async <A>(run: (context: AuthorityContext) => Promise<A>):
               appendAudit: (context, record) => {
                 appendAuditRecord(context, { persistence, record });
               },
-              recordedAt,
             }),
           );
         };

@@ -5,6 +5,9 @@ import { writeTrustedClockCheckpoint } from '../../../src/lifecycle/trusted-cloc
 export const writeFailedReadFallback = (context: TransactionContext) =>
   writeTrustedClockCheckpoint(context, {
     access: { execute: () => undefined },
-    checkpoint: trustedTimeAfterFailedCheckpointRead(monotonicEpoch('epoch-one')).checkpoint,
+    checkpoint: trustedTimeAfterFailedCheckpointRead({
+      monotonicEpoch: monotonicEpoch('epoch-one'),
+      wallClockMilliseconds: 61_000,
+    }).checkpoint,
     previous: null,
   });

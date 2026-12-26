@@ -14,8 +14,16 @@ import {
 import { sqlList } from '../../contracts/persistence-checks.js';
 import { readHumanAuthority, readPrincipalSummary } from '../../identity/assembly.js';
 import { DEFAULT_CREDENTIAL_LIFETIME_MILLISECONDS, humanId } from '../../identity/index.js';
-import type { TrustedTimeObservation } from '../../lifecycle/index.js';
-import type { ProductDatabaseResource, TransactionContext } from '../../resources/index.js';
+import {
+  readTrustedTimeWithStoredStatus,
+  recordedInstant,
+  type TrustedTimeObservation,
+} from '../../lifecycle/index.js';
+import type {
+  ProductDatabaseResource,
+  TransactionContext,
+  TrustedClockResource,
+} from '../../resources/index.js';
 import {
   holdsApprovalRoutingGrant,
   readActiveRouteForSelector,
@@ -220,7 +228,7 @@ export interface ControlChangeAuditRecord {
   };
 }
 
-interface ClockSample {
+export interface ClockSample {
   readonly now: number;
   readonly trusted: boolean;
   readonly recordedAt: string;
@@ -335,20 +343,15 @@ const sameRequester = (
   );
 };
 
-const sampleClock = (clock: {
-  readonly wallClockNow: () => Effect.Effect<number>;
-  readonly readCheckpoint: () => Effect.Effect<{
-    readonly status: 'trusted' | 'clock_uncertain';
-  } | null>;
-}): Effect.Effect<ClockSample> =>
+export const sampleClock = (clock: TrustedClockResource): Effect.Effect<ClockSample> =>
   Effect.gen(function* () {
-    const now = yield* clock.wallClockNow();
-    const checkpoint = yield* clock.readCheckpoint();
+    const { observation, storedStatus } = yield* readTrustedTimeWithStoredStatus(clock);
+    const now = observation.wallClockMilliseconds;
     if (!Number.isSafeInteger(now)) throw new TypeError('invalid trusted clock');
     return {
       now,
-      trusted: checkpoint?.status === 'trusted',
-      recordedAt: new Date(now).toISOString(),
+      trusted: storedStatus === 'trusted',
+      recordedAt: recordedInstant(observation),
     };
   });
 
@@ -1224,12 +1227,7 @@ export const activeGrantsRefusingAcceptance = (
 interface ControlChangeOwnerInput {
   readonly resource: ProductDatabaseResource;
   readonly access: AuthorityPersistenceAccess;
-  readonly clock: {
-    readonly wallClockNow: () => Effect.Effect<number>;
-    readonly readCheckpoint: () => Effect.Effect<{
-      readonly status: 'trusted' | 'clock_uncertain';
-    } | null>;
-  };
+  readonly clock: TrustedClockResource;
   readonly runtimeInstanceId: string;
   readonly appendAudit: (context: TransactionContext, record: ControlChangeAuditRecord) => void;
   readonly activeGrants: ControlChangeActiveGrantReaders;
@@ -1430,11 +1428,7 @@ const makeControlChangeOwner = <Proposal extends ControlChangeProposalV2>(
                  WHERE assignments.request_id = requests.id
                    AND assignments.assigned_human_id = ? AND assignments.status = 'active')
                ${trusted ? 'AND requests.expires_at > ?' : ''}`,
-            [
-              principal.workspaceId,
-              principal.humanId,
-              ...(trusted ? [new Date(time.checkpoint.wallClockMilliseconds).toISOString()] : []),
-            ],
+            [principal.workspaceId, principal.humanId, ...(trusted ? [recordedInstant(time)] : [])],
           );
         }),
       ),

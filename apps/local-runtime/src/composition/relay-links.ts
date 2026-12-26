@@ -883,15 +883,13 @@ export const makeRelayLinks = (dependencies: RelayLinksDependencies): RelayLinks
       return Effect.void;
     }
     phone.lastContactWriteAt = at;
-    return programs
-      .recordContact({ channelId: phone.phone.channelId, contactedAt: isoAt(at) })
-      .pipe(
-        Effect.catchTag('StorageTransactionError', (error) =>
-          Effect.sync(() => {
-            logWarning(`a paired phone contact was not recorded (${error._tag} ${error.kind})`);
-          }),
-        ),
-      );
+    return programs.recordContact({ channelId: phone.phone.channelId }).pipe(
+      Effect.catchTag('StorageTransactionError', (error) =>
+        Effect.sync(() => {
+          logWarning(`a paired phone contact was not recorded (${error._tag} ${error.kind})`);
+        }),
+      ),
+    );
   };
 
   const withinMinuteCap = (times: number[], cap: number): number[] | null => {

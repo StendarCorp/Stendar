@@ -305,6 +305,21 @@ describe('paired phone records', () => {
     });
   });
 
+  it('records the last contact of a phone at the time of its own clock', async () => {
+    await withOwner(async (owner) => {
+      const channelId = await pairedChannel(owner);
+
+      await run(owner.programs.recordContact({ channelId }));
+
+      const channel = await run(
+        owner.resource.read((context) =>
+          Effect.sync(() => readPairedPhoneChannel(context, { access: owner.access, channelId })),
+        ),
+      );
+      expect(channel?.lastContactAt).toBe(new Date(start).toISOString());
+    });
+  });
+
   it('stores a paired phone as a messaging channel that the channel-scoped messaging records can name', async () => {
     await withOwner(async (owner) => {
       const channelId = await pairedChannel(owner);
