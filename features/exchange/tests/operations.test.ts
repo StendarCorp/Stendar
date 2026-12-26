@@ -193,8 +193,7 @@ const storedFrom = (built: PlanBuildResult): PlanStorageResult => {
       createdAt: new Date(storageNowMilliseconds).toISOString(),
     }),
     policyExpectation,
-    areLimitsReadable: true,
-    countsUnderPolicy: false,
+    waitsForLimits: false,
   };
 };
 
@@ -769,13 +768,14 @@ describe('exchange.plan handler with version 2 input', () => {
   });
 
   it.each([
-    { what: 'a policy budget', countsUnderPolicy: true, rolling: 'unbounded', waits: true },
-    { what: 'a limit of the connection', countsUnderPolicy: false, rolling: 'value', waits: true },
-    { what: 'no limit', countsUnderPolicy: false, rolling: 'unbounded', waits: false },
+    { what: 'a limit of the connection', rolling: 'value', waitsForLimits: true },
+    { what: 'a limit of the connection', rolling: 'value', waitsForLimits: false },
+    { what: 'no limit of the connection', rolling: 'unbounded', waitsForLimits: true },
+    { what: 'no limit of the connection', rolling: 'unbounded', waitsForLimits: false },
   ] as const)(
-    'says whether an order that counts toward $what would wait while an amount cannot be read',
-    async ({ countsUnderPolicy, rolling, waits }) => {
-      const { invoke } = versionTwoHarness({
+    'names $what to the plan store, and says that the order would wait: $waitsForLimits',
+    async ({ rolling, waitsForLimits }) => {
+      const { invoke, calls } = versionTwoHarness({
         controls: {
           ...openControls,
           limits: {
@@ -789,8 +789,7 @@ describe('exchange.plan handler with version 2 input', () => {
         },
         respond: (build) => ({
           ...storedFrom(build(storageNowMilliseconds)),
-          areLimitsReadable: false,
-          countsUnderPolicy,
+          waitsForLimits,
         }),
       });
       const entries = [
@@ -798,8 +797,9 @@ describe('exchange.plan handler with version 2 input', () => {
       ];
       expect(output(await invoke(btcLimitBuy))).toHaveProperty(
         'readiness',
-        waits ? matching.arrayContaining(entries) : matching.not.arrayContaining(entries),
+        waitsForLimits ? matching.arrayContaining(entries) : matching.not.arrayContaining(entries),
       );
+      expect(calls[0]?.built).toMatchObject({ countsUnderConnection: rolling === 'value' });
     },
   );
 

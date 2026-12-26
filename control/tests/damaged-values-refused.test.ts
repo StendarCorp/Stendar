@@ -34,7 +34,7 @@ afterEach(() => {
 describe('a damaged stored value never permits what Stendar refuses', () => {
   it.each(
     REFUSED.filter(
-      ({ step }) => step !== 'start scheduled work' && step !== 'approve two in Telegram',
+      ({ step }) => step !== 'start scheduled work' && !step.startsWith('approve two in Telegram'),
     ),
   )(
     '$step, refused because of [$refusals], except $except',

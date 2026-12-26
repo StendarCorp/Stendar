@@ -84,8 +84,8 @@ const tablesOf = (database: SqliteDatabase): readonly string[] =>
     "SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name",
   ).map(({ name }) => String(name));
 
-const itemOf = (row: string, items: readonly Pick<Item, 'name' | 'ids'>[]): ItemName | null =>
-  items.find(({ ids }) => ids.some((id) => row.includes(id)))?.name ?? null;
+const itemsOf = (row: string, items: readonly Pick<Item, 'name' | 'ids'>[]): readonly ItemName[] =>
+  items.flatMap(({ name, ids }) => (ids.some((id) => row.includes(id)) ? [name] : []));
 
 const succeeds = (step: () => unknown): boolean => {
   try {
@@ -101,7 +101,7 @@ export const damagesTo = (
   items: readonly Pick<Item, 'name' | 'ids'>[],
 ): readonly Damage[] => {
   const rows = rowsOf(database, `SELECT rowid AS place, * FROM ${table} ORDER BY rowid`).map(
-    (row) => ({ row, item: itemOf(JSON.stringify(row), items) }),
+    (row) => ({ row, item: itemsOf(JSON.stringify(row), items)[0] ?? null }),
   );
   const check = database.prepare(`PRAGMA quick_check(${table})`).pluck();
   const chosen = [
@@ -336,6 +336,13 @@ const workerPass = async ({ programs, prepared, venue }: World): Promise<Told> =
   };
 };
 
+const thenStart =
+  (approve: Step['take']): Step['take'] =>
+  async (world) => {
+    await approve(world);
+    return workerPass(world);
+  };
+
 const laterBy =
   (milliseconds: number, step: Step['take']): Step['take'] =>
   async (world) => {
@@ -395,6 +402,7 @@ const restartThenStop = async (world: World): Promise<Told> => {
 
 const STEPS = {
   'approve two in Telegram': { about: 'waiting', take: approveBoth },
+  'approve two in Telegram, then start': { about: 'waiting', take: thenStart(approveBoth) },
   'approve one and reject the other in Telegram': {
     about: 'waiting',
     take: tapBoth({ damaged: 'approve', healthy: 'reject' }),
@@ -403,6 +411,11 @@ const STEPS = {
     about: 'waiting',
     signsIn: true,
     take: decideBoth('approved_once'),
+  },
+  'approve at the terminal, then start': {
+    about: 'waiting',
+    signsIn: true,
+    take: thenStart(decideBoth('approved_once')),
   },
   'reject at the terminal': { about: 'waiting', signsIn: true, take: decideBoth('rejected') },
   'list on the phone': {
@@ -518,8 +531,10 @@ const changedTables = (
       ...rows.filter((row) => !known.includes(row)),
     ];
     for (const row of differing) {
-      const owner = itemOf(row, items) ?? 'shared';
-      changed.set(owner, (changed.get(owner) ?? new Set()).add(table));
+      const owners = itemsOf(row, items);
+      for (const owner of owners.length === 0 ? ['shared'] : owners) {
+        changed.set(owner, (changed.get(owner) ?? new Set()).add(table));
+      }
     }
   }
   return Object.fromEntries(

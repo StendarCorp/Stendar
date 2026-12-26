@@ -7,7 +7,7 @@ afterEach(() => {
 });
 
 describe('a damaged stored value never permits what Stendar refuses', () => {
-  it.each(REFUSED.filter(({ step }) => step === 'approve two in Telegram'))(
+  it.each(REFUSED.filter(({ step }) => step.startsWith('approve two in Telegram')))(
     '$step, refused because of [$refusals], except $except',
     async (refused) => {
       const { undamaged, tried, permitted, named } = await tryWhatIsRefused(refused);

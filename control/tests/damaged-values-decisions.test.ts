@@ -14,6 +14,10 @@ const EVERY_ITEM_NEEDS = {
   'the credential of the agent that proposed': ['stendar_identity_credentials'],
   'the stops': ['stendar_authority_emergency_standings'],
   'the policy': ['stendar_authority_active_policy', 'stendar_authority_policy_revisions'],
+  'the amounts held and used under one limit': [
+    'stendar_authority_reservations',
+    'stendar_authority_usage',
+  ],
   'how long an approval lasts': ['stendar_authority_approval_settings'],
   'the chat or phone': ['stendar_authority_messaging_channels'],
   'the place in the chat': ['stendar_authority_messaging_poll_positions'],
@@ -31,6 +35,7 @@ const toApprove: readonly Needed[] = [
   ...toDecide,
   'the stops',
   'the policy',
+  'the amounts held and used under one limit',
   'how long an approval lasts',
 ];
 const telegram: readonly Needed[] = ['the chat or phone', 'the place in the chat'];

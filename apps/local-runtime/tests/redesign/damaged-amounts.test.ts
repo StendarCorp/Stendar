@@ -25,6 +25,7 @@ import {
   damageAnAmount,
   damagedCells,
   isToldToWait,
+  isUnderALimit,
   limitsOf,
   listGrants,
   prepareAmounts,
@@ -206,6 +207,11 @@ const liveUndamaged = ({ kinds, steps }: Script): Promise<readonly Moment[]> =>
     return moments;
   });
 
+const isUnder = (life: Life, index: number): Promise<boolean> => {
+  const order = life.orders[index];
+  return order === undefined ? Promise.resolve(false) : isUnderALimit(life, order);
+};
+
 const WAITS = ['scheduled', 'awaiting_approval'];
 const STARTS = ['reserved', 'committed'];
 const ANSWER_WHEN_IT_WAITS: Readonly<Partial<Record<Step['name'], string>>> = {
@@ -217,7 +223,10 @@ const ANSWER_WHEN_IT_WAITS: Readonly<Partial<Record<Step['name'], string>>> = {
 const liveDamaged = (
   { kinds, steps }: Script,
   undamaged: readonly Moment[],
-  pick: (count: number) => number,
+  {
+    pick,
+    repairedFrom,
+  }: { readonly pick: (count: number) => number; readonly repairedFrom: number },
 ) =>
   live(kinds, async (life) => {
     const { db } = life;
@@ -225,15 +234,18 @@ const liveDamaged = (
     const fills = steps.flatMap(({ name }, index) => (FILL_STEPS.includes(name) ? [index] : []));
     const itsOwnAt = fills[pick(fills.length)];
     const damaged: string[] = [];
+    const repairs: (() => void)[] = [];
     const limits = await limitsIn(life);
     const waited = new Set<number>();
     let closedMoments = 0;
     for (const [index, { step, answer, states }] of undamaged.entries()) {
       const theirs = isForOneOrder(step) ? (life.orders[step.order]?.actionId ?? null) : null;
       if (anywhereAt.has(index) || index === itsOwnAt) {
-        const cell = damageAnAmount(db, pick, index === itsOwnAt ? theirs : null);
-        if (cell !== null) damaged.push(cell);
-        else if (index !== itsOwnAt) anywhereAt.add(index + 1);
+        const damage = damageAnAmount(db, pick, index === itsOwnAt ? theirs : null);
+        if (damage !== null) {
+          damaged.push(damage.cell);
+          repairs.unshift(damage.repair);
+        } else if (index !== itsOwnAt) anywhereAt.add(index + 1);
       }
       const isClosed = damagedCells(db) > 0;
       if (isClosed) closedMoments += 1;
@@ -262,6 +274,10 @@ const liveDamaged = (
         }
         const isTheirs = isForOneOrder(step) && step.order === order;
         if (waited.has(order)) {
+          expect(state.state, about).not.toBe('denied');
+          if (before[order]?.coverage === 'human_approval') {
+            expect(state.coverage, about).toBe('human_approval');
+          }
           if (isTheirs && isClosed && life.orders[order]?.counts === true) {
             expect(STARTS, about).not.toContain(given);
           }
@@ -280,16 +296,18 @@ const liveDamaged = (
           waits: true,
           given: isTheirs ? ANSWER_WHEN_IT_WAITS[step.name] : given,
         });
-        expect(kinds[order], about).not.toBe('unlimited');
+        expect({ about, isUnderALimit: await isUnder(life, order) }).toEqual({
+          about,
+          isUnderALimit: true,
+        });
         if (given === 'blocked') expect(state.coverage, about).toBe(before[order]?.coverage);
         waited.add(order);
       }
       const proposed = isForOneOrder(step) ? life.orders[step.order] : undefined;
       if (step.name === 'accept' && given === 'accepted') {
-        expect(proposed?.preview, about).toEqual({
-          isReadable: !isClosed,
-          countsUnderPolicy: proposed?.kind === 'allowed' || proposed?.kind === 'approved',
-        });
+        expect(proposed?.isPlannedToWait, about).toBe(
+          isClosed && (await isUnder(life, step.order)),
+        );
       }
       if (step.name === 'readEverything') {
         for (const { remaining, reservations } of await listGrants(life)) {
@@ -316,8 +334,20 @@ const liveDamaged = (
         ),
         about,
       ).toEqual([]);
+      if (index >= repairedFrom && waited.size > 0) break;
     }
-    return { closedMoments, waited: waited.size };
+    for (const repair of repairs) repair();
+    expect(damagedCells(db)).toBe(0);
+    let startedAgain = 0;
+    for (const order of waited) {
+      const waiting = life.orders[order];
+      if (waiting === undefined || (await stateOf(life, waiting)).state !== 'scheduled') continue;
+      const given = await take(life, { name: 'start', order });
+      const { blocker } = await stateOf(life, waiting);
+      expect({ order, damaged, given, blocker }).toMatchObject({ blocker: null });
+      if (given === 'reserved') startedAgain += 1;
+    }
+    return { closedMoments, startedAgain, waited: waited.size };
   });
 
 const callSites = callSitesIn(path.join(repositoryRoot, 'control/src'), (specifier) =>
@@ -329,7 +359,6 @@ const callSites = callSitesIn(path.join(repositoryRoot, 'control/src'), (specifi
 const ONLY_WITH_OPEN_LIMITS = [
   'control/src/coordination/closed-limits.ts roomFor',
   'control/src/coordination/execution-start.ts releaseReservations',
-  'control/src/coordination/execution-start.ts releaseReservations',
 ];
 
 const SEEDS = Array.from({ length: 30 }, (_value, index) => index + 1);
@@ -340,18 +369,21 @@ describe('orders whose held and used amounts get damaged on the way', () => {
   it('never lets a limit count too little, and changes nothing but that an order waits or asks a person', async () => {
     let closedMoments = 0;
     let waited = 0;
+    let startedAgain = 0;
     for (const seed of [0, ...SEEDS]) {
       const script = seed === 0 ? LOSING_ITS_GRANTS : scriptFrom(seed);
       const undamaged = await liveUndamaged(script);
       const pick = seeded(seed + 1_000_000);
-      for (let life = 0; life < 2; life += 1) {
-        const seen = await liveDamaged(script, undamaged, pick);
+      for (const repairedFrom of [script.steps.length, pick(script.steps.length)]) {
+        const seen = await liveDamaged(script, undamaged, { pick, repairedFrom });
         closedMoments += seen.closedMoments;
         waited += seen.waited;
+        startedAgain += seen.startedAgain;
       }
     }
     expect(closedMoments).toBeGreaterThan(SEEDS.length * 20);
     expect(waited).toBeGreaterThan(SEEDS.length);
+    expect(startedAgain).toBeGreaterThan(SEEDS.length / 3);
   }, 240_000);
 
   it('has reached every place that uses the amounts, and every function of their module', () => {

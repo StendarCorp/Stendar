@@ -449,7 +449,7 @@ While the [restart hold](/guides/financial-controls/#hold-work-across-restarts) 
 | ------------------------- | ------------ | ------------------------------------------------------- | -------------- |
 | `limit_record_unreadable` | Yes          | Run `stendar actions list` to see the orders that wait. | No             |
 
-Stendar adds up what your orders hold and use under each limit from its stored records. While it cannot read one of them, no total can be trusted, so an order that counts toward any limit waits with the blocker `LIMITS_UNREADABLE` until the record can be read again or its plan expires. A proposal that asks for your approval says so in its terms, and an approval you give is kept while the order waits. Orders that count toward no limit, cancellations, and emergency stops go on as usual.
+Stendar adds up what your orders hold and use under each limit from its stored records. While it cannot read one of them, no total can be trusted, so an order that counts toward any limit waits with the blocker `LIMITS_UNREADABLE` until the record can be read again. It ends when its plan or your approval runs out first. A proposal that asks for your approval says that the order would wait, and an approval you give still counts while it is valid. Orders that count toward no limit, cancellations, and emergency stops go on as usual.
 
 Doctor shows one `limit_record` part with the state `unreadable` for each such record. `subjectId` names its table and row, and `subjectLabel` names the action when Stendar can still read it. Only a human sees this part.
 

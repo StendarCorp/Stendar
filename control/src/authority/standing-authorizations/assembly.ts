@@ -435,36 +435,49 @@ export const grantCapacityRequest = (input: {
   };
 };
 
+interface GrantSearch {
+  readonly access: StandingAuthorizationPersistenceAccess;
+  readonly facts: EffectFacts;
+  readonly proposer: StandingAuthorizationSubject;
+  readonly coverageCutoff: number;
+  readonly now: number;
+}
+
+const matchingGrants = (
+  context: TransactionContext,
+  { access, facts, proposer, coverageCutoff, now }: GrantSearch,
+): readonly StoredGrant[] => {
+  if (!Number.isSafeInteger(coverageCutoff) || coverageCutoff < 0) {
+    throw new TypeError('standing authorization coverage cutoff must be a non-negative integer');
+  }
+  return access
+    .queryRows(
+      context,
+      `SELECT ${grantColumns} FROM ${grantsTable} WHERE status = 'active' AND sequence <= ? AND subject_kind = ? AND subject_id = ? ORDER BY sequence`,
+      [coverageCutoff, proposer.principalKind, proposer.principalId],
+    )
+    .allOrNone(grantFromRow)
+    .filter(
+      ({ document }) =>
+        matchStandingAuthorization({ document, facts, proposer, now }).kind === 'match',
+    );
+};
+
+export const matchesStandingAuthorization = (
+  context: TransactionContext,
+  search: GrantSearch,
+): boolean => matchingGrants(context, search).length > 0;
+
 export const selectStandingAuthorization = (
   context: TransactionContext,
-  input: {
-    readonly access: StandingAuthorizationPersistenceAccess;
-    readonly facts: EffectFacts;
-    readonly proposer: StandingAuthorizationSubject;
-    readonly coverageCutoff: number;
-    readonly now: number;
+  input: GrantSearch & {
     readonly excludeIds: readonly StandingAuthorizationId[];
     readonly excludeActionId?: string;
   },
 ): SelectedStandingAuthorization | ClosedLimits | null => {
-  const { access, facts, proposer, now } = input;
-  if (!Number.isSafeInteger(input.coverageCutoff) || input.coverageCutoff < 0) {
-    throw new TypeError('standing authorization coverage cutoff must be a non-negative integer');
-  }
+  const { access, facts, now } = input;
   const excluded = new Set<string>(input.excludeIds);
-  const matching = access
-    .queryRows(
-      context,
-      `SELECT ${grantColumns} FROM ${grantsTable} WHERE status = 'active' AND sequence <= ? AND subject_kind = ? AND subject_id = ? ORDER BY sequence`,
-      [input.coverageCutoff, proposer.principalKind, proposer.principalId],
-    )
-    .allOrNone(grantFromRow)
-    .filter(
-      (grant) =>
-        !excluded.has(grant.id) &&
-        matchStandingAuthorization({ document: grant.document, facts, proposer, now }).kind ===
-          'match',
-    );
+  const matching = matchingGrants(context, input).filter(({ id }) => !excluded.has(id));
   if (matching.length === 0) return null;
   const closed = readClosedLimits(context, { access });
   if (closed !== null) return closed;

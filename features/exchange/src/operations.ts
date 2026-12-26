@@ -250,9 +250,13 @@ type PlannedExchange = Pick<
   'envelope' | 'digest' | 'effectFacts' | 'preview' | 'executionPosture' | 'validUntil'
 >;
 
-const planDraft = (planned: PlannedExchange): PlanBuildResult => ({
+const planDraft = (
+  planned: PlannedExchange,
+  controls: CapabilityControlsDocument | null,
+): PlanBuildResult => ({
   kind: 'plan',
   draft: { effectType: EXCHANGE_EFFECT_TYPE, ...planned },
+  countsUnderConnection: controls !== null && hasRollingLimit(controls),
 });
 
 const plannedFields = (result: {
@@ -303,7 +307,7 @@ export const createExchangeOperations = (dependencies: ExchangeOperationsDepende
         buildBlocker = result;
         return { kind: 'blocked', blocker: result.blocker };
       }
-      return planDraft(plannedFields(result));
+      return planDraft(plannedFields(result), controls);
     });
     const readiness = [...preparation.readiness];
     switch (stored.kind) {
@@ -318,10 +322,7 @@ export const createExchangeOperations = (dependencies: ExchangeOperationsDepende
           readiness: [
             ...readiness,
             ...policyReadiness(stored.policyExpectation),
-            ...(!stored.areLimitsReadable &&
-            (stored.countsUnderPolicy || (controls !== null && hasRollingLimit(controls)))
-              ? [LIMITS_UNREADABLE_ENTRY]
-              : []),
+            ...(stored.waitsForLimits ? [LIMITS_UNREADABLE_ENTRY] : []),
           ],
         };
       case 'rejected':

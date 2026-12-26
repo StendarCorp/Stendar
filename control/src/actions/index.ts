@@ -292,7 +292,11 @@ export interface PlanBlocker {
 }
 
 export type PlanBuildResult =
-  | { readonly kind: 'plan'; readonly draft: PlanDraft }
+  | {
+      readonly kind: 'plan';
+      readonly draft: PlanDraft;
+      readonly countsUnderConnection?: boolean;
+    }
   | { readonly kind: 'blocked'; readonly blocker: PlanBlocker };
 
 export type PlanBuild = (nowMilliseconds: number) => PlanBuildResult;
@@ -309,8 +313,7 @@ export type PlanStorageResult =
       readonly kind: 'stored';
       readonly plan: StoredPlan;
       readonly policyExpectation: PolicyExpectation;
-      readonly areLimitsReadable: boolean;
-      readonly countsUnderPolicy: boolean;
+      readonly waitsForLimits: boolean;
     }
   | { readonly kind: 'blocked'; readonly blocker: PlanBlocker }
   | { readonly kind: 'rejected'; readonly reason: string }

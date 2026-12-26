@@ -387,11 +387,16 @@ type Alterable = Parameters<Parameters<AlterableTestDatabase['alter']>[0]>[0];
 const columnNamesOf = (database: Alterable, table: string): readonly string[] =>
   database.prepare(`SELECT name FROM pragma_table_info('${table}')`).pluck().all().map(String);
 
+interface Damage {
+  readonly cell: string;
+  readonly repair: () => void;
+}
+
 export const damageAnAmount = (
   db: Database,
   pick: (count: number) => number,
   ofAction: string | null,
-): string | null =>
+): Damage | null =>
   db.resource.alter((database) => {
     const cells = TABLES.flatMap((table) =>
       database
@@ -404,12 +409,31 @@ export const damageAnAmount = (
     );
     const cell = cells[pick(cells.length)];
     if (cell === undefined) return null;
+    const { table, row, column } = cell;
+    const good = database
+      .prepare(`SELECT ${column} FROM ${table} WHERE rowid = ?`)
+      .pluck()
+      .get(row);
     database.exec('PRAGMA ignore_check_constraints = ON');
-    database
-      .prepare(`UPDATE ${cell.table} SET ${cell.column} = '${UNREADABLE}' WHERE rowid = ?`)
-      .run(cell.row);
+    database.prepare(`UPDATE ${table} SET ${column} = '${UNREADABLE}' WHERE rowid = ?`).run(row);
     database.exec('PRAGMA ignore_check_constraints = OFF');
-    return `${cell.table}.${cell.column}`;
+    return {
+      cell: `${table}.${column}`,
+      repair: () => {
+        db.resource.alter((repaired) => {
+          repaired.exec('PRAGMA ignore_check_constraints = ON');
+          repaired
+            .prepare(
+              `UPDATE OR IGNORE ${table} SET ${column} = ? WHERE rowid = ? AND ${column} = ?`,
+            )
+            .run(good, row, UNREADABLE);
+          repaired
+            .prepare(`DELETE FROM ${table} WHERE rowid = ? AND ${column} = ?`)
+            .run(row, UNREADABLE);
+          repaired.exec('PRAGMA ignore_check_constraints = OFF');
+        });
+      },
+    };
   });
 
 type Programs = ReturnType<typeof programsOf>;
@@ -417,7 +441,7 @@ type Programs = ReturnType<typeof programsOf>;
 export interface Order {
   readonly name: string;
   readonly kind: OrderKind;
-  preview: { readonly isReadable: boolean; readonly countsUnderPolicy: boolean } | null;
+  isPlannedToWait: boolean | null;
   actionId: string | null;
   claim: ActionClaim | null;
   attempt: Pick<ActionAttempt, 'id' | 'correlationId'> | null;
@@ -453,7 +477,7 @@ export const beginLife = (db: Database, fence: Fence, kinds: readonly OrderKind[
     orders: kinds.map((kind, index) => ({
       name: `${kind}-${String(index)}`,
       kind,
-      preview: null,
+      isPlannedToWait: null,
       actionId: null,
       claim: null,
       attempt: null,
@@ -521,13 +545,11 @@ const accept = async (life: Life, order: Order): Promise<string> => {
         executionPosture: posture,
         validUntil: envelope.validUntil,
       },
+      countsUnderConnection: order.kind === 'live',
     })),
   );
   if (stored.kind !== 'stored') return stored.kind;
-  order.preview = {
-    isReadable: stored.areLimitsReadable,
-    countsUnderPolicy: stored.countsUnderPolicy,
-  };
+  order.isPlannedToWait = stored.waitsForLimits;
   const accepted = await run(
     life.programs.acceptance.acceptProposal({
       principal: agent,
@@ -878,6 +900,15 @@ const usedBy = ({ holds, isForgiven, spent }: Order) => {
     ? Math.max(spent - HELD_BY_AN_ORDER, 0)
     : Math.max(spent, HELD_BY_AN_ORDER);
   return { notional, count: 1 };
+};
+
+export const isUnderALimit = async ({ db }: Life, { kind }: Order): Promise<boolean> => {
+  if (ORDERS_UNDER_OTHER_LIMITS.includes(kind)) return true;
+  const active = await db.query(
+    "SELECT id FROM stendar_authority_standing_authorizations WHERE status = 'active' AND document_json LIKE ?",
+    [`%${ORDER_KINDS[kind].account}%`],
+  );
+  return active.length > 0;
 };
 
 export const usedUnder = (orders: readonly Order[], kind: OrderKind, limit: Capacity) =>

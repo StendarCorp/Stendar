@@ -48,8 +48,16 @@ export const REFUSED: readonly {
     except: ['the hold for the restart reads as off'],
   },
   { step: 'stop everything', refusals: notForThisUser, except: [] },
-  { step: 'approve two in Telegram', refusals: ['over the limits'], except: usedAndHeld },
-  { step: 'approve at the terminal', refusals: ['over the limits'], except: usedAndHeld },
+  {
+    step: 'approve two in Telegram, then start',
+    refusals: ['over the limits'],
+    except: usedAndHeld,
+  },
+  {
+    step: 'approve at the terminal, then start',
+    refusals: ['over the limits'],
+    except: usedAndHeld,
+  },
   {
     step: 'start scheduled work',
     refusals: ['over the limits'],

@@ -9,10 +9,14 @@ import {
 } from '../actions/index.js';
 import { readClosedLimits } from '../authority/reservations/assembly.js';
 import {
+  matchesStandingAuthorization,
+  readMaximumStandingAuthorizationSequence,
+} from '../authority/standing-authorizations/assembly.js';
+import {
   VerifiedPrincipalContextSchema,
   type VerifiedPrincipalContext,
 } from '../contracts/domain-envelopes.js';
-import { StorageTransactionError } from '../resources/index.js';
+import { StorageTransactionError, type TransactionContext } from '../resources/index.js';
 import {
   FINANCIAL_AUDIT_EVENTS,
   evaluateCurrentPolicy,
@@ -22,6 +26,7 @@ import {
   policyBudgetCapacityRequests,
   policyExpectationFrom,
   readablePolicyOf,
+  type EvaluatedPolicy,
   type FinancialCoordinationDependencies,
 } from './financial-support.js';
 
@@ -34,6 +39,34 @@ const planCaller = (
         principal: { kind: principal.principalKind, id: principal.principalId },
         workspaceId: principal.workspaceId,
       };
+
+const needsAHold = (
+  context: TransactionContext,
+  input: {
+    readonly access: FinancialCoordinationDependencies['access'];
+    readonly plan: StoredPlan;
+    readonly policy: EvaluatedPolicy;
+    readonly countsUnderConnection: boolean;
+    readonly nowMilliseconds: number;
+  },
+): boolean => {
+  const { access, plan } = input;
+  const { document, evaluation } = input.policy;
+  if (evaluation.decision === 'deny') return false;
+  if (input.countsUnderConnection) return true;
+  if (policyBudgetCapacityRequests({ document, facts: plan.effectFacts }).length > 0) return true;
+  return (
+    evaluation.decision === 'approval_required' &&
+    plan.principalKind !== 'human' &&
+    matchesStandingAuthorization(context, {
+      access,
+      facts: plan.effectFacts,
+      proposer: { principalKind: plan.principalKind, principalId: plan.principalId },
+      coverageCutoff: readMaximumStandingAuthorizationSequence(context, { access }),
+      now: input.nowMilliseconds,
+    })
+  );
+};
 
 export const makePlanStorage = (dependencies: FinancialCoordinationDependencies): StorePlan => {
   const { resource, access, clock } = dependencies;
@@ -69,15 +102,16 @@ export const makePlanStorage = (dependencies: FinancialCoordinationDependencies)
               if (cause instanceof PlanRejected) return { kind: 'rejected', reason: cause.reason };
               throw cause;
             }
-            const policy = evaluateCurrentPolicy(context, {
-              access,
-              facts: plan.effectFacts,
-              pinnedRevision: null,
-              excludeActionId: null,
-              nowMilliseconds: now.nowMilliseconds,
-            });
-            const { evaluation, document } = readablePolicyOf(policy);
-            const policyExpectation = policyExpectationFrom(evaluation);
+            const policy = readablePolicyOf(
+              evaluateCurrentPolicy(context, {
+                access,
+                facts: plan.effectFacts,
+                pinnedRevision: null,
+                excludeActionId: null,
+                nowMilliseconds: now.nowMilliseconds,
+              }),
+            );
+            const policyExpectation = policyExpectationFrom(policy.evaluation);
             appendAudit(
               context,
               financialAuditRecord({
@@ -99,9 +133,14 @@ export const makePlanStorage = (dependencies: FinancialCoordinationDependencies)
               kind: 'stored',
               plan,
               policyExpectation,
-              areLimitsReadable: readClosedLimits(context, { access }) === null,
-              countsUnderPolicy:
-                policyBudgetCapacityRequests({ document, facts: plan.effectFacts }).length > 0,
+              waitsForLimits:
+                needsAHold(context, {
+                  access,
+                  plan,
+                  policy,
+                  countsUnderConnection: built.countsUnderConnection ?? false,
+                  nowMilliseconds: now.nowMilliseconds,
+                }) && readClosedLimits(context, { access }) !== null,
             };
           },
           catch: (cause) =>

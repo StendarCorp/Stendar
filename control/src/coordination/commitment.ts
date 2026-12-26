@@ -23,7 +23,12 @@ import {
   type LiveControlFactsReader,
 } from '../authority/capability-controls/index.js';
 import { listActiveReservations, releaseReservations } from '../authority/reservations/assembly.js';
-import { areClosedLimits, capacityKey, type Capacity } from '../authority/reservations/index.js';
+import {
+  areClosedLimits,
+  capacityKey,
+  type Capacity,
+  type ClosedLimits,
+} from '../authority/reservations/index.js';
 import {
   checkStandingAuthorizationForCommitment,
   grantCapacityRequest,
@@ -217,6 +222,16 @@ type SubmissionAuthority =
 
 const restartAuthority = { kind: 'restart' } as const satisfies SubmissionAuthority;
 
+const heldLimits = (
+  context: TransactionContext,
+  input: Parameters<typeof listActiveReservations>[1],
+): ReadonlySet<string> | ClosedLimits => {
+  const active = listActiveReservations(context, input);
+  return areClosedLimits(active)
+    ? active
+    : new Set(active.map(({ capacity }) => capacityKey(capacity)));
+};
+
 const checkSubmissionAuthority = (
   context: TransactionContext,
   step: StartContext<CommitmentDependencies>,
@@ -251,24 +266,20 @@ const checkSubmissionAuthority = (
     ...coverage.capacities,
     ...policyBudgetCapacityRequests({ document, facts }).map((request) => request.capacity),
   ];
-  const active = listActiveReservations(context, { access, actionId });
-  if (areClosedLimits(active) && required.length > 0) {
-    return { kind: 'blocked', blocker: limitsUnreadableBlocker(active) };
+  if (required.length > 0) {
+    const held = heldLimits(context, { access, actionId });
+    if (areClosedLimits(held)) return { kind: 'blocked', blocker: limitsUnreadableBlocker(held) };
+    if (!required.every((capacity) => held.has(capacityKey(capacity)))) return restartAuthority;
   }
-  const held = new Set(
-    areClosedLimits(active) ? [] : active.map(({ capacity }) => capacityKey(capacity)),
-  );
-  if (!required.every((capacity) => held.has(capacityKey(capacity)))) return restartAuthority;
   const live = checkLiveControls(context, {
     access,
     liveControls: dependencies.liveControls,
     plan,
   });
   if (live.kind === 'blocked') return { kind: 'blocked', blocker: live.blocker };
-  if (areClosedLimits(active) && live.requests.length > 0) {
-    return { kind: 'blocked', blocker: limitsUnreadableBlocker(active) };
-  }
   for (const control of live.requests) {
+    const held = heldLimits(context, { access, actionId });
+    if (areClosedLimits(held)) return { kind: 'blocked', blocker: limitsUnreadableBlocker(held) };
     if (!held.has(capacityKey(control.request.capacity))) {
       const reference = capabilityControlReference(control.bindingId, control.field);
       return { kind: 'blocked', blocker: withdrawnBlocker(reference, [reference]) };

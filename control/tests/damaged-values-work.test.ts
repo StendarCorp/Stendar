@@ -12,13 +12,14 @@ const EVERY_ITEM_NEEDS = {
   'the stops': ['stendar_authority_emergency_standings'],
   'the policy': ['stendar_authority_active_policy', 'stendar_authority_policy_revisions'],
   'the standing authorization': ['stendar_authority_standing_authorizations'],
+  'the amounts under every limit': ['stendar_authority_reservations', 'stendar_authority_usage'],
   'the start of the daemon': ['stendar_lifecycle_admission_epochs'],
   'the number of the running daemon': ['stendar_lifecycle_execution_generations'],
 } as const;
 
 type Needed = keyof typeof EVERY_ITEM_NEEDS;
 
-const HELD_BY_OTHER_WORK_UNDER_THE_SAME_LIMIT = 'stendar_authority_reservations';
+const HELD_BY_OTHER_WORK = 'stendar_authority_reservations';
 
 const STEPS: readonly {
   readonly step: StepName;
@@ -36,10 +37,11 @@ const STEPS: readonly {
       'the stops',
       'the policy',
       'the standing authorization',
+      'the amounts under every limit',
       'the start of the daemon',
       'the number of the running daemon',
     ],
-    needsOfOtherItems: [HELD_BY_OTHER_WORK_UNDER_THE_SAME_LIMIT],
+    needsOfOtherItems: [HELD_BY_OTHER_WORK],
   },
   {
     step: 'expire old work',

@@ -43,6 +43,7 @@ import {
 import {
   checkStandingAuthorizationForCommitment,
   grantCapacityRequest,
+  matchesStandingAuthorization,
   readStandingAuthorization,
   selectStandingAuthorization,
 } from '../authority/standing-authorizations/assembly.js';
@@ -73,6 +74,7 @@ import {
   policyBlocker,
   policyBudgetCapacityRequests,
   readablePolicyOf,
+  type EvaluatedPolicy,
   stopHoldingAction,
   type FinancialAuditEvent,
   type FinancialCoordinationDependencies,
@@ -376,34 +378,47 @@ const coveringGrant = (
   return check.kind === 'valid' ? readStandingAuthorization(context, { access, id }) : null;
 };
 
+const needsAHold = (
+  context: TransactionContext,
+  start: StartContext,
+  {
+    policy,
+    controls,
+  }: {
+    readonly policy: EvaluatedPolicy;
+    readonly controls: readonly CapabilityControlRequest[];
+  },
+): boolean => {
+  const { action, plan } = start;
+  const { coverage } = action.record;
+  const { decision } = policy.evaluation;
+  if (decision === 'deny') return false;
+  if (coveringGrant(context, start, coverage) !== null) return true;
+  if (coverage.kind === 'human_approval' || decision === 'allow') {
+    return countsTowardLimits({ document: policy.document, plan, controls });
+  }
+  const proposer = proposerSubject(action);
+  return (
+    proposer !== null &&
+    matchesStandingAuthorization(context, {
+      access: start.dependencies.access,
+      facts: plan.effectFacts,
+      proposer,
+      coverageCutoff: action.coverageCutoff,
+      now: start.nowMilliseconds,
+    })
+  );
+};
+
 const waitWhileLimitsClosed = (
   context: TransactionContext,
   start: StartContext,
-  controls: readonly CapabilityControlRequest[],
-): BlockedExecution | EndedExecution | null => {
-  const { action, plan } = start;
-  const { access } = start.dependencies;
-  const { coverage } = action.record;
-  const closed = closedLimitsFor(context, { access, action });
-  if (closed === null) return null;
-  const policy = readablePolicyOf(
-    evaluateCurrentPolicy(context, {
-      access,
-      facts: plan.effectFacts,
-      pinnedRevision: action.pinnedPolicyRevision,
-      excludeActionId: action.record.id,
-      nowMilliseconds: start.nowMilliseconds,
-    }),
-  );
-  if (policy.evaluation.decision === 'deny') {
-    return endAction(context, start, policyDeniedEnding(policy.evaluation));
-  }
-  const needsGrant =
-    coverage.kind !== 'human_approval' &&
-    (policy.evaluation.decision !== 'allow' || coveringGrant(context, start, coverage) !== null);
-  return needsGrant || countsTowardLimits({ document: policy.document, plan, controls })
-    ? blockExecution(context, start, limitsUnreadableBlocker(closed))
-    : null;
+  needs: Parameters<typeof needsAHold>[2],
+): BlockedExecution | null => {
+  if (!needsAHold(context, start, needs)) return null;
+  const { action, dependencies } = start;
+  const closed = closedLimitsFor(context, { access: dependencies.access, action });
+  return closed === null ? null : blockExecution(context, start, limitsUnreadableBlocker(closed));
 };
 
 const selectCoverage = (
@@ -619,7 +634,18 @@ const startOnContext = (
     plan,
   });
   if (live.kind === 'blocked') return blockExecution(context, start, live.blocker);
-  const waiting = waitWhileLimitsClosed(context, start, live.requests);
+  if (isLimitsUnreadableBlocker(stored.blocker))
+    closedLimitsFor(context, { access, action: stored });
+  const policy = readablePolicyOf(
+    evaluateCurrentPolicy(context, {
+      access,
+      facts: plan.effectFacts,
+      pinnedRevision: stored.pinnedPolicyRevision,
+      excludeActionId: stored.record.id,
+      nowMilliseconds: input.nowMilliseconds,
+    }),
+  );
+  const waiting = waitWhileLimitsClosed(context, start, { policy, controls: live.requests });
   if (waiting !== null) return waiting;
   const limited = limitBlocker(context, {
     access,
@@ -638,15 +664,7 @@ const startOnContext = (
   });
   if (claimed.kind === 'already_claimed') return { kind: 'already_claimed' };
   if (claimed.kind === 'not_claimable') return notEligible;
-  const { evaluation, document } = readablePolicyOf(
-    evaluateCurrentPolicy(context, {
-      access,
-      facts: plan.effectFacts,
-      pinnedRevision: stored.pinnedPolicyRevision,
-      excludeActionId: stored.record.id,
-      nowMilliseconds: input.nowMilliseconds,
-    }),
-  );
+  const { evaluation, document } = policy;
   if (evaluation.decision === 'deny') {
     return endAction(context, start, policyDeniedEnding(evaluation));
   }
