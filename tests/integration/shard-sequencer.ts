@@ -3,6 +3,7 @@ import { BaseSequencer, type TestSpecification } from 'vitest/node';
 
 const workersPerRunner = 2;
 const estimatedSeconds = new Map<string, number>([
+  ['run-planned-models', 200],
   ['squashed-tree', 180],
   ['built-process-lifecycle', 80],
   ['connection-lifecycle-faults', 80],
@@ -14,6 +15,7 @@ const estimatedSeconds = new Map<string, number>([
   ['exchange-lifecycle-faults', 55],
   ['time-policy', 55],
   ['verify-stendar-credential-enrollment', 50],
+  ['formal-replays', 50],
   ['coinbase-exchange-flow', 35],
   ['connection-lifecycle-built-process', 35],
   ['exchange-lifecycle-races', 30],

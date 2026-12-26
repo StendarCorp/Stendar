@@ -11,15 +11,26 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it, vi } from 'vitest';
 import { cachedJar } from '../../formal/tools.ts';
 import { isolatedChildEnvironment } from '../../tests/isolated-home.ts';
+
+vi.setConfig({ maxConcurrency: 2 });
 
 const jar = await cachedJar();
 const directories: string[] = [];
 afterAll(() => {
   for (const directory of directories) rmSync(directory, { recursive: true, force: true });
 });
+
+const lightJava = mkdtempSync(join(tmpdir(), 'planned-model-java-'));
+directories.push(lightJava);
+writeFileSync(
+  join(lightJava, 'java'),
+  '#!/bin/sh\nPATH="${PATH#*:}"\nexec java -XX:ActiveProcessorCount=1 -XX:TieredStopAtLevel=1 -XX:+UseSerialGC "$@"\n',
+  { mode: 0o755 },
+);
+const toolPath = `${lightJava}:${process.env.PATH}`;
 
 const tla = (name: string, note: string, ...lines: readonly string[]) =>
   [`\\* ${note}`, `---- MODULE ${name} ----`, ...lines, '====', ''].join('\n');
@@ -213,7 +224,7 @@ function fixture(files: Files) {
           encoding: 'utf8',
           env: {
             ...isolatedChildEnvironment(),
-            PATH: process.env.PATH,
+            PATH: toolPath,
             GIT_DIR: callerRepo,
             REVIEW_FIXTURE_LABEL: 'model runner',
             STENDAR_TLA2TOOLS_JAR: jar,
@@ -278,7 +289,7 @@ describe.concurrent('the protected model check', { timeout: 120_000 }, () => {
           'formal/Gate.tla': gateModel({ more: ['NoQueue == waiting = 0', ...more] }),
           ...(more.length > 0 ? { [cfg('gate')]: `${gateSettings}  NoQueue\n` } : {}),
         }),
-        env: { TMPDIR: link, PATH: `${directory}:${process.env.PATH}` },
+        env: { TMPDIR: link, PATH: `${directory}:${toolPath}` },
       });
     const sound = await check([]);
     expect(sound.status, sound.stdout + sound.stderr).toBe(0);
