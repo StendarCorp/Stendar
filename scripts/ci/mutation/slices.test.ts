@@ -69,12 +69,42 @@ describe('the test files Vitest finds for a mutation slice', () => {
     );
   };
 
-  it('keep the tests that exercise the mutated prompts and the ones that only read source, and leave out the ones that cannot pass in the copy Stryker makes', () => {
-    const found = foundFiles('cli-request-terms');
-    const leftOut = globSync('interfaces/cli/tests/*.test.ts', { cwd: root }).filter(
-      (file) => !found.includes(file),
-    );
+  const excludedCliTests = [
+    'interfaces/cli/tests/acceptance-proof.test.ts',
+    'interfaces/cli/tests/consent-prompt-guard.test.ts',
+    'interfaces/cli/tests/curated-signal.test.ts',
+    'interfaces/cli/tests/exchange-plan-type-contract.test.ts',
+    'interfaces/cli/tests/held-process-lock.test.ts',
+    'interfaces/cli/tests/mcp-client-host.test.ts',
+    'interfaces/cli/tests/outcome-unknown-type-contract.test.ts',
+    'interfaces/cli/tests/proposal-approval-proof.test.ts',
+    'interfaces/cli/tests/real-terminal-proofs.test.ts',
+    'interfaces/cli/tests/settled-refusal-type-contract.test.ts',
+    'interfaces/cli/tests/stopped-change-advice.test.ts',
+    'interfaces/cli/tests/terms-text-types.test.ts',
+  ];
 
+  const expectedExclusions = (name: string): readonly string[] => {
+    if (name.startsWith('cli-')) return excludedCliTests;
+    if (name === 'exchange-evidence')
+      return ['features/exchange/tests/contract-entrypoints.test.ts'];
+    return [];
+  };
+
+  it.each([...mutationSlices])(
+    'leaves out exactly the incompatible tests for %s',
+    (name, slice) => {
+      const found = new Set(foundFiles(name));
+      const candidates = new Set(
+        slice.tests.flatMap((pattern) => globSync(pattern, { cwd: root })),
+      );
+      expect([...candidates.difference(found)].sort()).toEqual(expectedExclusions(name));
+    },
+    60_000,
+  );
+
+  it('keeps the CLI tests that exercise the prompts, read source or print the version', () => {
+    const found = foundFiles('cli-request-terms');
     expect(found).toEqual(
       matching.arrayContaining([
         'interfaces/cli/tests/consent-prompt-terminal.test.ts',
@@ -82,16 +112,8 @@ describe('the test files Vitest finds for a mutation slice', () => {
         'interfaces/cli/tests/hidden-flag-text.test.ts',
         'interfaces/cli/tests/proposal-terms.test.ts',
         'interfaces/cli/tests/protected-terminal-prompt.test.ts',
-        'interfaces/cli/tests/type-ahead-terminal.test.ts',
-      ]),
-    );
-    expect(leftOut).toEqual(
-      matching.arrayContaining([
-        'interfaces/cli/tests/curated-signal.test.ts',
-        'interfaces/cli/tests/exchange-plan-type-contract.test.ts',
-        'interfaces/cli/tests/outcome-unknown-type-contract.test.ts',
         'interfaces/cli/tests/release-version.test.ts',
-        'interfaces/cli/tests/settled-refusal-type-contract.test.ts',
+        'interfaces/cli/tests/type-ahead-terminal.test.ts',
       ]),
     );
   }, 60_000);
