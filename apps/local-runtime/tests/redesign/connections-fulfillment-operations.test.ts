@@ -1002,7 +1002,7 @@ describe('connections enrollment request fulfillment operation', () => {
     });
   });
 
-  it("refuses a fulfillment with OPERATION_UNAVAILABLE and commits no connection when the owner's authority changes while the provider verifies the key, leaving the request pending with its claim released and no handle stored", async () => {
+  it("reports a disclosure failure, releases the claim and stores no connection or key when the owner's authority changes during verification", async () => {
     await withHarness(async (harness) => {
       const key = generatedP256Key();
       const { requestId, claimId } = await claimedRequest(harness);
@@ -1024,7 +1024,17 @@ describe('connections enrollment request fulfillment operation', () => {
         operationIds.fulfill,
         fulfillInput({ requestId, claimId, privateKeyPem: key.pem }),
       );
-      expect(result).toMatchObject({ code: 'OPERATION_UNAVAILABLE' });
+      expect(result).toMatchObject({ kind: 'disclosure-failure', code: 'DISCLOSURE_FAILED' });
+      expect(harness.diagnostics).toMatchObject([
+        { operationId: operationIds.fulfill, phase: 'handler' },
+      ]);
+      for (const text of [
+        JSON.stringify(result),
+        JSON.stringify(harness.diagnostics),
+        ...harness.logLines,
+      ]) {
+        expect(sharesPartOfKey(text, key.pem)).toBe(false);
+      }
       expect(harness.verifierCalls).toHaveLength(1);
       expect(await rows(harness, 'stendar_connections_records')).toEqual([]);
       expect(await readRequest(harness, requestId)).toMatchObject({

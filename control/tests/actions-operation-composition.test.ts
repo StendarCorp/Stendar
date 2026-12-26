@@ -1358,7 +1358,7 @@ describe('actions operation composition over SQLite', () => {
     });
   });
 
-  it("refuses the restart-hold clear and leaves the hold set when the owner's authority changes after the dispatcher admitted the grant and before the clear commits", async () => {
+  it("keeps the restart hold set when the owner's authority changes before the clear commits and refuses a second request", async () => {
     await withFinancialDatabase(async (harness) => {
       await installGlobalRoute(harness);
       const wired = compose(harness);
@@ -1378,13 +1378,15 @@ describe('actions operation composition over SQLite', () => {
         return decision;
       };
 
-      const refused = await dispatch(
-        compose(harness, undefined, ownerDecisionsFromTheDatabase),
-        human,
-        'action.restart-hold.clear',
-        { expectedVersion: 1 },
-      );
+      const composition = compose(harness, undefined, ownerDecisionsFromTheDatabase);
+      const clear = () =>
+        dispatch(composition, human, 'action.restart-hold.clear', { expectedVersion: 1 });
 
+      expect(await clear()).toMatchObject({
+        kind: 'disclosure-failure',
+        code: 'DISCLOSURE_FAILED',
+      });
+      const refused = await clear();
       expect(refused).toMatchObject({
         kind: 'invocation-rejected',
         code: 'OPERATION_UNAVAILABLE',
