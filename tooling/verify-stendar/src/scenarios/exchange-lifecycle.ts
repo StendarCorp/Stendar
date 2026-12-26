@@ -50,7 +50,7 @@ const bookSchemas = {
 };
 
 interface VenueView {
-  readonly requests: readonly VenueRequestView[];
+  readonly requests: readonly (VenueRequestView & { readonly outcome?: unknown })[];
   readonly orders: readonly Pick<
     VenueExternalRecord['orders'][number],
     'correlationId' | 'filledQuantity' | 'status'
@@ -85,6 +85,7 @@ export interface ExchangeLifecycleObservation {
   readonly restart: {
     readonly p2ActionId: string;
     readonly stateBeforeRestart: ActionState;
+    readonly attemptsBeforeRestart: Action['attempts'];
     readonly venueBeforeRestart: VenueView;
     readonly final: Action;
     readonly outcomeRecordedBaseline: number;
@@ -295,9 +296,38 @@ const restartFailures = (
   failures.push(
     ...actionFailures('P2', restart.final, { state: 'succeeded', filledQuantity: '10' }),
   );
-  const attempts = restart.final.attempts.map((attempt) => attempt.kind);
-  if (serialized(attempts) !== serialized(['submission'])) {
-    failures.push(`P2 attempts were ${serialized(attempts)}, expected one submission`);
+  const [original] = restart.attemptsBeforeRestart;
+  const [resolved] = restart.final.attempts;
+  if (
+    restart.attemptsBeforeRestart.length !== 1 ||
+    original?.kind !== 'submission' ||
+    original.ordinal !== 0 ||
+    original.status !== 'open' ||
+    typeof original.createdAt !== 'string' ||
+    restart.final.id !== restart.p2ActionId ||
+    restart.final.attempts.length !== 1 ||
+    resolved?.kind !== 'submission' ||
+    resolved.ordinal !== original.ordinal ||
+    resolved.createdAt !== original.createdAt ||
+    resolved.status !== 'resolved'
+  ) {
+    failures.push('P2 did not resolve its original submission attempt');
+  }
+  const lookups = (venue: VenueView) =>
+    venue.requests.filter(
+      (request) => request.kind === 'lookup' && request.correlationId === restart.p2ActionId,
+    );
+  const answers = lookups(restart.venueAfterRestart).map(
+    (request) => z.object({ kind: z.string() }).safeParse(request.outcome).data?.kind,
+  );
+  if (
+    lookups(restart.venueBeforeRestart).length !== 0 ||
+    answers[0] !== 'unavailable' ||
+    answers.at(-1) !== 'found'
+  ) {
+    failures.push(
+      `P2 lookup results were ${serialized(answers)}, expected unavailable then found after restart`,
+    );
   }
   const classified = occurrences(restart.eventTypes, 'action.restart.classified');
   if (classified !== 1) {
@@ -556,6 +586,7 @@ const runExchangeLifecycle = async (context: ScenarioContext): Promise<Invariant
     restart: {
       p2ActionId: p2Id,
       stateBeforeRestart: beforeRestart.state,
+      attemptsBeforeRestart: beforeRestart.attempts,
       venueBeforeRestart,
       final: p2Final,
       outcomeRecordedBaseline,
@@ -588,6 +619,10 @@ const venueConfiguration = {
         delayMilliseconds: 8_000,
         occurrences: 1,
       },
+    },
+    {
+      trigger: { kind: 'submission_ordinal', ordinal: 2 },
+      point: { kind: 'reconciliation_unavailable', occurrences: 1 },
     },
   ],
 } satisfies Extract<ScenarioDaemon, { kind: 'verification-entry' }>['venueConfiguration'];

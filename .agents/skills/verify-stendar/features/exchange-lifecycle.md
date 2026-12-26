@@ -12,7 +12,7 @@ An agent plans and proposes a ten-unit limit buy, the enrolled human approves it
 - Usage equal to actual cost, with the cancelled remainder released from the budget
 - Venue external record of the submission, the order, and the cancellation
 - Idempotent proposal replay and rejection of a reused key
-- Restart while the venue holds a submission response
+- Restart while the venue holds a submission response, followed by an unavailable lookup
 - Audit chain verification at start and end
 
 ## How to get to it (user POV)
@@ -50,7 +50,7 @@ The agent plans P1, a buy of 10 at limit 1, and proposes it with a fresh idempot
 
 The agent plans 10 at 1 and 10.5 at 1. P1 used 5.92 in fills plus 0.02 in fees, so 5.94. A plan of 10 has worst case 10.04 and stays within 16 at 15.98. A plan of 10.5 has worst case 10.54 and exceeds 16 at 16.48. The helper reads the venue record, repeats the P1 proposal with the same key and input, reuses that key with a new request ID for the plan of 10, and lists the agent's actions.
 
-The helper counts `action.outcome.recorded` in the audit log, then the agent proposes P2 with the plan of 10 and the human approves it. The helper reads the venue record every 100 milliseconds until it holds the P2 `submit` request. P2 must still read `executing` with exactly one P2 `submit` request; otherwise the scenario fails with `restart precondition did not hold` and does not retry. The runner then restarts its owned daemon on the same state. After a restart the daemon records no outcome until time is trusted again. The agent polls `lifecycle.status` until it reports `clock: "trusted"`, for at most the trusted-time stability window, `TRUSTED_TIME_STABILITY_WINDOW_MILLISECONDS` in control, plus 15 seconds. The helper then waits for P2 to reach `succeeded` with the usual action wait. Finally it reads the venue record and the audit event types and verifies the audit chain.
+The helper counts `action.outcome.recorded` in the audit log, then the agent proposes P2 with the plan of 10 and the human approves it. The helper reads the venue record every 100 milliseconds until it holds the P2 `submit` request. P2 must still read `executing` with exactly one P2 `submit` request; otherwise the scenario fails with `restart precondition did not hold` and does not retry. The runner restarts its daemon on the same state. The verification venue returns `unavailable` on the first lookup for P2, then `found`. After a restart the daemon records no outcome until time is trusted again. The agent polls `lifecycle.status` until it reports `clock: "trusted"`, for at most the trusted-time stability window, `TRUSTED_TIME_STABILITY_WINDOW_MILLISECONDS` in control, plus 15 seconds. The helper then waits for P2 to reach `succeeded` with the usual action wait. Finally it reads the venue record and the audit event types and verifies the audit chain.
 
 The feature passes when:
 
@@ -60,7 +60,9 @@ The feature passes when:
 - The plan of 10 expects `approval_required` and the plan of 10.5 expects `deny` naming `exchange-budget`.
 - After the flow, the venue record holds one `submit` request for P1, one order filled 6 and `cancelled`, and one cancellation `<P1>:1` `confirmed` for 4.
 - The repeated proposal returns P1 with `replayed: true`, the reused key returns `rejected` with `idempotency-mismatch`, and `action.list` returns only P1.
-- The restart precondition held, P2 ends `succeeded` with 10 filled and one `submission` attempt, the audit log holds `action.restart.classified` once and one more `action.outcome.recorded` than the baseline, and the final venue record holds exactly two `submit` requests, one for P1 and one for P2.
+- P2 has one open submission attempt before restart. After restart, the first lookup for P2 returns `unavailable` and the last returns `found`.
+- P2 ends `succeeded` with 10 filled. The resolved attempt has the same ordinal and creation time as the open attempt.
+- The audit log holds `action.restart.classified` once and one more `action.outcome.recorded` than the baseline. The venue records one `submit` each for P1 and P2.
 
 Evidence:
 
