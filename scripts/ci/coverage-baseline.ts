@@ -32,7 +32,8 @@ export const BRANCH_THRESHOLD = 80;
 
 export const COVERAGE_FLAGS = [
   '--coverage.enabled',
-  '--coverage.provider=v8',
+  '--coverage.provider=custom',
+  `--coverage.customProviderModule=${fileURLToPath(new URL('./coverage-provider.ts', import.meta.url))}`,
   '--coverage.reporter=json',
   '--coverage.reportsDirectory=coverage',
   '--coverage.allowExternal',

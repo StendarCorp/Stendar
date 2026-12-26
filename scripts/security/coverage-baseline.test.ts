@@ -587,8 +587,8 @@ describe('coverage baseline', () => {
         join(root, 'tests/shapes.test.js'),
         [
           "import { expect, it } from 'vitest';",
-          "import { Counter } from '../dist/shapes.js';",
-          "import { drain, first, flag, label, later, pick, settled } from '../src/shapes.ts';",
+          "import { Counter, later } from '../dist/shapes.js';",
+          "import { drain, first, flag, label, pick, settled } from '../src/shapes.ts';",
           "it('runs some of it', async () => {",
           '  expect(new Counter().double).toBe(6);',
           '  expect(first([5])).toBe(5);',
@@ -598,6 +598,16 @@ describe('coverage baseline', () => {
           '  expect(later(() => 1)).toBe(2);',
           "  expect(flag('ab', 'a')).toEqual(['leak']);",
           "  expect(await settled('a')).toBe('a');",
+          '});',
+        ].join('\n'),
+      );
+      writeFileSync(
+        join(root, 'tests/first.test.js'),
+        [
+          "import { expect, it } from 'vitest';",
+          "import { first } from '../src/shapes.ts';",
+          "it('runs the rest of first', () => {",
+          '  expect(first([1])).toBe(0);',
           '});',
         ].join('\n'),
       );
@@ -633,8 +643,8 @@ describe('coverage baseline', () => {
       expect(summary.unplaced).toEqual([]);
       expect(summary.unreported).toEqual([]);
       expect(summary.packages[0]).toMatchObject({
-        lines: { total: 39, covered: 34 },
-        branches: { total: 28, covered: 19 },
+        lines: { total: 39, covered: 35 },
+        branches: { total: 28, covered: 20 },
         functions: { total: 10, covered: 8 },
       });
     } finally {
