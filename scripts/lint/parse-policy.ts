@@ -128,11 +128,25 @@ function policy(sourceCode: SourceCode) {
     typeof name === 'string' &&
     (decoders.has(name) || fileReaders.has(name) || readerName.test(name));
 
+  const decodesRow = (callee: Node): boolean => {
+    const current = unwrapped(callee);
+    const named = current?.type === 'Identifier' ? constant(current) : undefined;
+    return (
+      functionNode(named) &&
+      some(
+        named.body,
+        (node) => node.type === 'CallExpression' && nameOf(node.callee) === 'decode',
+        { intoFunctions: true, intoTries: true },
+      )
+    );
+  };
+
   const reads = (work: unknown): boolean =>
     some(
       work,
       (node) =>
-        (node.type === 'CallExpression' && isReader(nameOf(node.callee))) ||
+        (node.type === 'CallExpression' &&
+          (isReader(nameOf(node.callee)) || decodesRow(node.callee))) ||
         (node.type === 'NewExpression' &&
           node.callee.type === 'Identifier' &&
           parsedConstructors.has(node.callee.name)),

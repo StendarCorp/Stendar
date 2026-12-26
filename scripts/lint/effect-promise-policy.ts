@@ -9,6 +9,7 @@ import {
 } from './plugin-api.ts';
 import {
   binding,
+  decodingCall,
   hasDescendant,
   memberName,
   nameOrValue,
@@ -284,6 +285,8 @@ const reachesDefect = (value: Node, sourceCode: SourceCode, seen: Set<Node>): bo
       : parent?.type === 'ReturnStatement'
         ? enclosingFunction(parent)
         : undefined;
+  const decoding = returnedFrom && decodingCall(returnedFrom);
+  if (decoding) return reachesDefect(decoding, sourceCode, seen);
   return (
     returnedFrom !== undefined &&
     callsOf(returnedFrom, sourceCode).some((call) => reachesDefect(call, sourceCode, seen))

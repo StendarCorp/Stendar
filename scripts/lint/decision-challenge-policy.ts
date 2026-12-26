@@ -78,9 +78,9 @@ const iterationNames: ReadonlySet<string> = new Set([
   'some',
   'every',
   'reduce',
-  'allOrNone',
-  'where',
 ]);
+
+const callingMethods: ReadonlySet<string> = new Set(['decode', ...iterationNames]);
 
 const loopTypes: ReadonlySet<string> = new Set([
   'ForStatement',
@@ -206,11 +206,21 @@ function neverReturningType(node: Node): boolean {
   return declared.returnType?.typeAnnotation.type === 'TSNeverKeyword';
 }
 
+function runsInPlace(fn: Node): boolean {
+  return fn.parent !== null && passedTo(fn) && callingMethods.has(calleeName(fn.parent) ?? '');
+}
+
+function runningFunction(node: Node): Node | undefined {
+  const fn = enclosingFunction(node);
+  return fn !== undefined && runsInPlace(fn) ? runningFunction(fn) : fn;
+}
+
 function functionName(node: Node): string | undefined {
   if (node.type === 'FunctionDeclaration' && node.id !== null) return node.id.name;
   const owner = node.parent;
   if (owner?.type === 'VariableDeclarator' && owner.id.type === 'Identifier') return owner.id.name;
-  return undefined;
+  const running = runsInPlace(node) ? runningFunction(node) : undefined;
+  return running && functionName(running);
 }
 
 const plugin: Plugin = {
@@ -241,7 +251,8 @@ const plugin: Plugin = {
           if (first === undefined || node.start < first) firstEffects.set(owner, node.start);
         };
         const noteExit = (node: Node, what: string) => {
-          const owner = enclosingFunction(node);
+          const owner =
+            node.type === 'ThrowStatement' ? runningFunction(node) : enclosingFunction(node);
           if (owner !== undefined) exits.push({ node, owner, what });
         };
         const refuses = (owner: Node): boolean =>
@@ -293,6 +304,12 @@ const plugin: Plugin = {
           CallExpression(node) {
             const name = calleeName(node);
             const owner = enclosingFunction(node);
+            if (owner !== undefined && name !== undefined && callingMethods.has(name)) {
+              for (const argument of node.arguments) {
+                if (argument.type !== 'Identifier') continue;
+                calls.push({ node: argument, owner, name: argument.name, bare: true });
+              }
+            }
             if (owner !== undefined && effectFailure(node)) {
               raised.push({ node, owner, what: 'failed effect' });
             }
