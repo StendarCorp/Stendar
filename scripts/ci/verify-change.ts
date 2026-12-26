@@ -25,6 +25,12 @@ import {
   type FixProof,
   type ProveFixInput,
 } from './prove-fix.ts';
+import { decodeModelRegistry, touchedModels } from '../../formal/drift.ts';
+import {
+  downloadEnvironment,
+  pnpmEnvironment,
+  scriptTestEnvironment,
+} from '../../formal/environment.ts';
 import { failureGuidance } from './verify-change-guidance.ts';
 import { selectChangeIntegration } from './exchange-integration.ts';
 export { integrationSelection, selectIntegrationFiles } from './exchange-integration.ts';
@@ -32,6 +38,8 @@ import { changedFiles, packageGraph, selectCiScope, turboArguments } from './sel
 import { ownerRecord, removeStaleCheckouts, withoutImplicitInstall } from './run-static-checks.ts';
 import { fieldOf } from './unknown-fields.ts';
 import { frozenInstall, runLogged } from './logged-run.ts';
+import { shownRun, type ShownRun } from './model-replays.ts';
+import { readTestRun, reportOf, reportTo, runTestFiles, type ReportInput } from './test-runs.ts';
 
 export interface StepResult {
   readonly status: number | null;
@@ -72,6 +80,19 @@ interface IntegrationInput extends StepInput {
   readonly files: string[];
 }
 
+interface ScriptTestsResult extends LoggedStepResult {
+  readonly report?: string | undefined;
+}
+
+export interface ReplayEvidence extends ShownRun {
+  readonly report: string;
+}
+
+interface ModelReplaysInput extends StepInput {
+  readonly test: string;
+  readonly report: string;
+}
+
 interface FeatureVerificationInput {
   readonly cwd: string;
   readonly base: string;
@@ -95,6 +116,7 @@ export interface ChangeEvidence {
   advisedCommands: string | null;
   logErrorNames: string | null;
   integration: string | null;
+  modelReplays: readonly ReplayEvidence[] | null;
   staticChecks: string | null;
   fixProof: string | null;
 }
@@ -120,12 +142,13 @@ export interface VerifyChangeOptions {
   readonly runner?:
     | Step<{ readonly cwd: string; readonly evidenceParent: string }, VerifierExecution>
     | undefined;
-  readonly scriptTestsRunner?: Step<StepInput, LoggedStepResult> | undefined;
+  readonly scriptTestsRunner?: Step<StepInput, ScriptTestsResult> | undefined;
   readonly authoredFilesRunner?: Step<StepInput, ReportStepResult> | undefined;
   readonly featureVerificationRunner?:
     | Step<FeatureVerificationInput, { readonly failures: readonly unknown[] }>
     | undefined;
   readonly installRunner?: Step<StepInput, StepResult> | undefined;
+  readonly modelReplaysRunner?: Step<ModelReplaysInput, ReplayEvidence> | undefined;
   readonly staticChecksRunner?: Step<StaticChecksInput, LoggedStepResult> | undefined;
   readonly formatRunner?: Step<StepInput, LoggedStepResult> | undefined;
   readonly lintRunner?: Step<StepInput, LoggedStepResult> | undefined;
@@ -261,11 +284,17 @@ const touchesRoots = (paths: readonly string[], roots: readonly string[]): boole
 export function runScriptTests({
   cwd,
   evidenceDirectory,
-}: StepInput): SpawnSyncReturns<Buffer> & { readonly log: string } {
-  return runLogged({
+}: StepInput): SpawnSyncReturns<Buffer> & { readonly log: string; readonly report: string } {
+  const report = join(evidenceDirectory, 'script-tests.json');
+  const execution = runLogged({
     log: join(evidenceDirectory, 'script-tests.log'),
-    run: (descriptor) =>
-      spawnSync(
+    run: (descriptor) => {
+      const jar = spawnSync(process.execPath, [resolve(cwd, 'formal/tools.ts')], {
+        env: downloadEnvironment(),
+        stdio: ['ignore', 'pipe', descriptor],
+      });
+      if (jar.status !== 0 || jar.error) return jar;
+      return spawnSync(
         'corepack',
         [
           'pnpm',
@@ -275,10 +304,40 @@ export function runScriptTests({
           '--config',
           'tests/integration/vitest.config.ts',
           ...scriptTestTargets,
+          ...reportTo(report),
         ],
-        { cwd, env: withoutImplicitInstall(), stdio: ['ignore', descriptor, descriptor] },
-      ),
+        {
+          cwd,
+          env: scriptTestEnvironment(jar.stdout.toString('utf8')),
+          stdio: ['ignore', descriptor, descriptor],
+        },
+      );
+    },
   });
+  return { ...execution, report };
+}
+
+function touchedReplayTests(tree: string, paths: readonly string[]): readonly string[] {
+  const registry = decodeModelRegistry(readFileSync(join(tree, 'formal/models.json'), 'utf8'));
+  const models = touchedModels(paths, registry);
+  const touched = registry.flatMap((model) =>
+    model.replays.flatMap(({ test }) =>
+      models.includes(model) || paths.includes(test) ? [test] : [],
+    ),
+  );
+  return [...new Set(touched)];
+}
+
+export function runModelReplay({
+  cwd,
+  evidenceDirectory,
+  test,
+  report,
+}: ModelReplaysInput): ReplayEvidence {
+  const log = join(evidenceDirectory, 'model-replays.log');
+  const [run] = runTestFiles({ tree: cwd, files: [test], report, log }, pnpmEnvironment());
+  if (run === undefined) throw new Error(`Nothing ran ${test}`);
+  return { ...shownRun(test, run), report: reportOf(report, 0) };
 }
 
 export function runStaticChecks({
@@ -467,6 +526,7 @@ export function verifyChange(options: VerifyChangeOptions): ChangeResult {
     authoredFilesRunner = runAuthoredFilesCheck,
     featureVerificationRunner = runFeatureVerificationCheck,
     installRunner = runMergedInstall,
+    modelReplaysRunner = runModelReplay,
     staticChecksRunner = runStaticChecks,
     formatRunner = runFormat,
     lintRunner = runLint,
@@ -503,6 +563,7 @@ export function verifyChange(options: VerifyChangeOptions): ChangeResult {
       advisedCommands: null,
       logErrorNames: null,
       integration: null,
+      modelReplays: null,
       staticChecks: null,
       fixProof: null,
     },
@@ -656,11 +717,14 @@ export function verifyChange(options: VerifyChangeOptions): ChangeResult {
         const install = installRunner({ cwd: tree, evidenceDirectory });
         if (install.status !== 0 || install.error) throw new Error('Merged install failed');
       }
+      let scriptRun: Omit<ReportInput, 'tree' | 'files'> | undefined;
       result.reason = 'script-tests-failed';
       if (touchesRoots(paths, scriptTestTargets)) {
         const scriptTests = scriptTestsRunner({ cwd: tree, evidenceDirectory });
         result.evidence.scriptTests = scriptTests.log ?? null;
         if (scriptTests.status !== 0 || scriptTests.error) throw new Error('Script tests failed');
+        const { status, report } = scriptTests;
+        if (report !== undefined) scriptRun = { status, report };
       }
       result.reason = 'authored-files-evidence-invalid';
       const authoredFiles = authoredFilesRunner({ cwd: tree, evidenceDirectory });
@@ -706,6 +770,23 @@ export function verifyChange(options: VerifyChangeOptions): ChangeResult {
       result.evidence.logErrorNames = logErrorNames.log ?? null;
       if (logErrorNames.status !== 0 || logErrorNames.error)
         throw new Error('Generated daemon log error names check failed');
+      result.reason = 'model-replays-failed';
+      const replayTests = touchedReplayTests(tree, paths);
+      if (replayTests.length > 0) {
+        const byScriptTests = (test: string, run: NonNullable<typeof scriptRun>) => ({
+          ...shownRun(test, readTestRun({ tree, files: [test], ...run })),
+          report: run.report,
+        });
+        const replays = replayTests.map((test, index) => {
+          const earlier = scriptRun === undefined ? null : byScriptTests(test, scriptRun);
+          if (earlier?.problem === null) return earlier;
+          const report = join(evidenceDirectory, `model-replay-${index}`);
+          return modelReplaysRunner({ cwd: tree, evidenceDirectory, test, report });
+        });
+        result.evidence.modelReplays = replays;
+        const failed = replays.find(({ problem }) => problem !== null);
+        if (failed) throw new Error(`The replay ${failed.test} is not shown: ${failed.problem}`);
+      }
       result.reason = 'static-checks-failed';
       const staticChecks = staticChecksRunner({
         cwd: tree,

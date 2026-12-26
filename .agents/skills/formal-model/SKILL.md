@@ -3,8 +3,8 @@ name: formal-model
 description: >-
   Change, check or explain the TLA+ models in formal/: money-moving actions
   and paired-phone pairing. Use when a change touches code a model describes
-  (formal/models.json lists it), when the model check or the conformance traces
-  fail, or when someone asks what a model proves and assumes.
+  (formal/models.json lists it), when the model check or the conformance check
+  fails, or when someone asks what a model proves and assumes.
 ---
 
 # Formal models of money-moving actions and pairing
@@ -190,22 +190,54 @@ The model assumes what CPace proves: only an endpoint that knows the code and ho
 | `repro-pairing-tag-code-only.cfg` | A tag keyed by the code and the session ID, without the shares                                                               | `CodeOnlyGuessed` fails                                                                                                                                          |
 | `repro-pairing-tag-role.cfg`      | Tags without the sender's role, so the phone accepts its own tag sent back                                                   | `PhoneStoresOnlyTheDaemon` fails                                                                                                                                 |
 
-For a new counterexample, register its `repro-` configuration and the expected invariant under `violations` in the same entry in `formal/models.json`. The protected driver accepts that configuration only when TLC reports the named violation. A proposal cannot change the expected result of a protected configuration. The reproductions keep the bugs this model found from coming back. The larger configurations open only the terminal route. No action after `Decide` reads the route, so a second route that confirms an approval would only double their state space. A change that makes a later action read `approvedVia` or the route must open the phone route in the larger configurations again. The three phone configurations explore the phone route over fewer events, which keeps the whole check inside the CI job's time budget. Every other configuration passes only when TLC finds no error.
+For a new counterexample, register its `repro-` configuration and the expected invariant under `violations` in the same entry in `formal/models.json`. The protected driver accepts that configuration only when TLC reports the named violation. A proposal cannot change the expected result of a protected configuration, or anything its `.cfg` already sets. It may add only a rule to check (`INVARIANT`, `PROPERTY`) and a value for a constant that the model newly declares under a name the base's model doesn't have, because any other line, such as a `CONSTRAINT` or a `VIEW`, can hide a broken rule. The two walk settings in `conformance/` follow the same rule. A `.cfg` holds headings, names and values: no comments, no `<-`, no empty heading and nothing named twice. It gives a value only to constants that its model declares, and names only operators without parameters that its model defines. A constant set to `TRUE` is no rule. TLC checks a rule about a single state only in the first states when it stands under `PROPERTY`, so list it under `INVARIANT`. TLC itself passes over most of these mistakes without a word. To replace or drop one, [retire it](#retire-a-configuration). The reproductions keep the bugs this model found from coming back. The larger configurations open only the terminal route. No action after `Decide` reads the route, so a second route that confirms an approval would only double their state space. A change that makes a later action read `approvedVia` or the route must open the phone route in the larger configurations again. The three phone configurations explore the phone route over fewer events, which keeps the whole check inside the CI job's time budget. Every other configuration passes only when TLC finds no error.
 
 No venue binding gives the strict absence proof today. Coinbase and the verification venue report `acceptanceClosed: false` on every `not_found`, so on them an attempt with a lost outcome never closes as never accepted. Only test ports close one. A binding that rejects late requests for a correlation, and says so in its lookup, would let the kernel close such an attempt.
+
+### Retire a configuration
+
+Add a line to `retired` in the model's entry in `formal/models.json`, with the reason and, when another configuration takes over, its name in `replacedBy`. Delete the old `.cfg` and its expected violation. Its replay may go too. The protected check names everything that the old configuration covered and the new one doesn't. It can't see a rule that keeps its name and is weakened in the `.tla` file.
+
+```json
+"retired": [{ "configuration": "limits", "replacedBy": "limits-wide", "reason": "three actions instead of two" }]
+```
+
+The protected check prints each new line. The line must name a configuration or walk that the model has on the base, and a replacement that is registered in the same change. A later change must keep the line, and the name can't be registered again.
 
 ## Conformance with the code
 
 The model describes the code only while the two agree. Two checks keep them together:
 
 - `node formal/drift.ts <base> <head>` fails when a change touches code a model describes but not that model. `formal/models.json` lists each model with its code paths and configurations. `check.ts` refuses a configuration that no model lists. A change that keeps every model accurate carries a `Model-Unchanged: <reason>` trailer on one of its commits instead.
-- `conformance/generate.ts` walks `conformance/replay.cfg` at random from a fixed seed and writes `conformance/traces.json`. That configuration is narrower than the checked ones: one action under a standing authorization on a conclusive-lookup binding, cancellation requests, and no restart, approval or policy change. The script keeps the walks the harness can drive. It drops a walk with a found lookup that the port could only call uncertain, because that has no single evidence shape. It then picks walks greedily by how many new kernel steps, outcomes and resulting states each adds, shorter walks first on a tie, until no walk adds anything. The repository formatter owns the layout of `traces.json`, so `--check` compares values, not bytes. The `conformance with the model's walks` tests in `apps/local-runtime/tests/redesign/coordination-reconciliation.test.ts` replay each walk against the real kernel. After every step the test compares the action's state, its standing authorization reservation and its cancellation request with the model. `--check` regenerates the walks and fails when the committed file differs.
+- `conformance/generate.ts` writes the cases that a test replays against the code. Each model lists its replays in `formal/models.json`, or `[]` when it has none. The two replays of `MoneyActions.tla` are walks. The script walks `conformance/replay.cfg` at random from a fixed seed and writes `conformance/traces.json`. That configuration is narrower than the checked ones: one action under a standing authorization on a conclusive-lookup binding, cancellation requests, and no restart, approval or policy change. The script keeps the walks the harness can drive. It drops a walk with a found lookup that the port could only call uncertain, because that has no single evidence shape. It then picks walks greedily by how many new kernel steps, outcomes and resulting states each adds, shorter walks first on a tie, until no walk adds anything. The repository formatter owns the layout of `traces.json`, so `--check` compares values, not bytes. The `conformance with the model's walks` tests in `apps/local-runtime/tests/redesign/coordination-reconciliation.test.ts` replay each walk against the real kernel. After every step the test compares the action's state, its standing authorization reservation and its cancellation request with the model. `--check` regenerates the walks and fails when the committed file differs.
 
 The replay drives a worker pass for each start-to-outcome run and for each cancellation attempt with its outcome, because the worker runs those in one pass. It skips the states inside a pass. Venue steps decide what the scripted port reports next.
 
 `generate.ts` also walks `conformance/interrupted.cfg` and writes the shortest walk it finds to `conformance/interrupted.json`. That configuration has one action under human approval, a decision at the terminal and one restart, and it lets the daemon restart only while a request is in flight. The kept walk approves, records the attempt, sends it, restarts before the request returns, makes only lookups that cannot confirm anything, then settles. A lookup that cannot confirm is a found `uncertain` or a `not_found` while the venue still accepts the request, and the replay scripts the first as an `unavailable` lookup. The script fails when no walk has that shape. The test that replays it in `coordination-reconciliation.test.ts` stops the worker pass while the port's submit is outstanding, advances the execution generation, runs restart classification and a worker pass in the new generation, and then reconciles. It checks the model's state and budget reservation after every step outside the pass. It also checks one submit, lookups of the original correlation, the restart audit, a refused outcome from the earlier generation, and a second pass that changes nothing. The approval is stored as the decision leaves it. The decision transaction and the terms confirmation have their own tests.
 
-Pull requests and merge candidates run the protected drift check in the `review-plan` job. It uses the base mapping and counts both sides of a rename. The static job checks the proposed mapping against its checkout. The hosted model check uses base drivers with the protected registrations and new registrations from the proposed `formal/models.json`. During the first rollout, the `pull-request-model` job runs that check. The local change verifier replays the proposed-tree drift, model and conformance checks on the merged tree. The model check runs the configurations of each model whose code the change touches, and every configuration when it touches `formal/`. The trace check runs only for `MoneyActions.tla`. The pairing model has no conformance traces. Its repro configurations and the pairing tests in `apps/local-runtime/tests/redesign` and `harness/relay-channel/tests` tie it to the code.
+### Replay a table of answers
+
+A model that answers one question for each combination of facts gives its replay a table instead of a walk. Its entry in `replays` names:
+
+- `configuration`: a passing configuration in `configs/`.
+- `cases`: the committed file, `conformance/<name>.jsonl`, one case on each line.
+- `keep`: `every` for the whole table. `chosen` when replaying all of it would take too long: the file then holds the cases you choose, with every registered counterexample among them.
+- `test`: the test that replays the cases. `pnpm verify:change` runs it with its package's own setup when the change touches the model, its code or that test.
+- `counterexamples`: the `repro-` configurations whose last state must be a case too, with the answer of the unbroken model. The line of such a case names them in `counterexamples`.
+
+The specification defines `EmitCase`, which prints a case in every state that has an answer:
+
+```tla
+EmitCase == answer # "-" => PrintT("CASE " \o ToString([given |-> [light |-> light], expect |-> [answer |-> answer]]))
+```
+
+Each fact and answer is one word. `-` means that the fact can't apply. Put facts that depend on the order of events in a variable of their own: the script refuses `VIEW` and `SYMMETRY`, because TLC would then drop states that differ only in a fact and print fewer cases.
+
+`--check` accepts a file that holds at least one case, only right answers and every case it must. Without `--check` the script keeps every committed case that the model still has and names each one that it no longer has, so the diff shows the answers that changed and the cases that were missing. It writes only a file that `--check` accepts. For a `chosen` file that would hold no case, choose the first cases by hand.
+
+### Where the checks run
+
+Pull requests and merge candidates run the protected drift check in the `review-plan` job. It uses the base mapping and counts both sides of a rename. The static job checks the proposed mapping against its checkout. The hosted model check runs the base's drivers on the tree that merging the proposal into the base gives. It refuses that tree when a registered model, configuration, expected violation, replay or counterexample is missing or weaker than on the base and isn't retired by name. A replay keeps its cases file and its test. To move either, register a new replay and retire the old one. The check compares the settings of a walk in `conformance/` like every other one. During the first rollout, the `pull-request-model` job runs that check. The local change verifier replays the proposed-tree drift, model and conformance checks on the merged tree. The model check runs the configurations of each model whose code the change touches, and every configuration when it touches `formal/`. The conformance check runs for each of those models that lists a replay. The pairing model lists none. Its repro configurations and the pairing tests in `apps/local-runtime/tests/redesign` and `harness/relay-channel/tests` tie it to the code.
 
 ## What the model leaves out
 
@@ -228,10 +260,11 @@ TLC needs Java 11 or later. The scripts download `tla2tools.jar` version 1.7.4 (
 ```sh
 node formal/check.ts                         # every configuration
 node formal/check.ts conclusive limits       # the named ones
-node formal/conformance/generate.ts          # rewrite traces.json after a model change
-node formal/conformance/generate.ts --check  # fail if traces.json is out of date
+node formal/conformance/generate.ts          # rewrite the cases of every replay after a model change
+node formal/conformance/generate.ts MoneyActions.tla  # the cases of the named models
+node formal/conformance/generate.ts --check  # fail if any cases are out of date
 node formal/check.ts --if-changed <base> <head>                      # the configurations of each model the change touches
-node formal/conformance/generate.ts --check --if-changed <base> <head>  # the trace check, under the same condition
+node formal/conformance/generate.ts --check --if-changed <base> <head>  # the conformance check, under the same condition
 ```
 
-When you change code a model describes, change that model in the same pull request. Then run its configurations, and regenerate the traces after a change to `MoneyActions.tla`.
+When you change code a model describes, change that model in the same pull request. Then run its configurations, and regenerate its cases when it lists a replay.
