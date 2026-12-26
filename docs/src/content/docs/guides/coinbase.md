@@ -11,7 +11,7 @@ Before you start, [install and set up Stendar](/getting-started/) and check that
 
 The local daemon uses the private key to sign short-lived ES256 tokens for `api.coinbase.com`. The [connections guide](/guides/connections/) explains what Stendar stores and how it checks the key's permissions and reads balances.
 
-Enter the private key only at Stendar's protected prompt, on an inherited file descriptor, or on stdin. Never paste the key into an AI chat or give it to an agent. If an agent guides you through these steps, the agent relays them and you type the key into Stendar yourself.
+Enter the private key only at Stendar's protected prompt, on an inherited file descriptor, or on stdin. Never paste the key into an SI chat or give it to an agent. If an agent guides you through these steps, the agent relays them and you type the key into Stendar yourself.
 
 ## Start with a portfolio for Stendar
 
@@ -23,7 +23,7 @@ Coinbase's documentation gives these facts:
 - The [Authorization](https://docs.cdp.coinbase.com/coinbase-app/authentication-authorization/authorization) page defines the permissions. View reads balances, transaction history and profile information. Trade places buy and sell orders. Transfer sends and receives funds, on and off Coinbase.
 - Moving funds between portfolios through the API needs the transfer permission, according to the [Move Portfolio Funds](https://docs.cdp.coinbase.com/api-reference/advanced-trade-api/rest-api/portfolios/move-portfolios-funds) reference.
 
-Create and fund the portfolio in Coinbase before you create the key. A key without the transfer permission still lets whoever holds it trade the portfolio at bad prices, as [Keys that can transfer funds](#keys-that-can-transfer-funds) explains, so what the portfolio holds is the bound.
+Create and fund the portfolio in Coinbase before you create the key. Anyone who holds a key with trade permission can trade at bad prices even with transfers disabled. See [Keys that can transfer funds](#keys-that-can-transfer-funds).
 
 Once the key is connected, [How approvals work](/guides/financial-controls/#how-approvals-work) says which trades run on their own and how you decide the rest.
 
@@ -65,7 +65,7 @@ Stendar signs Coinbase requests with ES256, which is ECDSA on the P-256 curve. C
 
 4. At `Coinbase API key name:`, type the key name. The terminal shows what you type. To skip this prompt, pass `--key-name organizations/<org-id>/apiKeys/<key-id>`.
 5. At the settlement prompt, [choose `USD`, `USDC`, or `detect`](#choose-the-settlement-asset) after the prompt appears. The command discards anything typed before the prompt, including a block pasted at the key name prompt, and shows what you type. To skip this prompt, pass `--settlement-asset USD`, `--settlement-asset USDC`, or `--settlement-asset detect`.
-6. At `Coinbase EC private key:`, paste the whole PEM block, from its BEGIN line to its END line. The terminal does not show the key. A one-line copy that holds literal `\n` sequences also works. When an [AI client started the command](/guides/cli/#when-an-ai-client-started-the-command), the notice line `An AI agent may have started this command. Type your passphrase only if you started it yourself.` appears above this prompt, and the command discards anything pasted before the prompt appeared.
+6. At `Coinbase EC private key:`, paste the whole PEM block, from its BEGIN line to its END line. The terminal does not show the key. A one-line copy that holds literal `\n` sequences also works. When an [SI client started the command](/guides/cli/#when-an-si-client-started-the-command), the notice line `An SI agent may have started this command. Type your passphrase only if you started it yourself.` appears above this prompt, and the command discards anything pasted before the prompt appeared.
 
 To answer an agent's request instead, run `stendar connections fulfill <requestId>`. It takes the same `--key-name`, `--settlement-asset`, `--accept-withdrawal-risk`, `--key-fd`, and `--secret-fd` flags.
 
@@ -79,27 +79,24 @@ Stendar reads the key from the first source that applies:
 
 Otherwise the command stops and names `--key-fd`. `--key-fd` and `--secret-fd` must name different descriptors. Without a terminal, pass `--key-name`. The settlement asset then defaults to `detect`.
 
+Set `key_name` to the full key name. Keep the two input files readable only by your OS account. Use this approach only in a script you wrote and control.
+
 ```bash
+key_name=
 stendar connections add coinbase \
-  --key-name organizations/<org-id>/apiKeys/<key-id> \
+  --key-name "${key_name:?}" \
   --settlement-asset USDC \
   --secret-fd 3 --key-fd 4 --automation \
   3<login-passphrase.txt 4<coinbase-key.pem
 ```
 
-Reading the login passphrase from a descriptor needs `--automation`, which is for a script you wrote and run yourself. Keep both files readable only by your OS account, and delete both when the command finishes.
+Reading the login passphrase from a descriptor requires `--automation`. Delete both input files when the command finishes.
 
 No flag, argument, or environment variable carries the key. The command refuses an extra argument with the message `Pass the secret on stdin or with --secret-fd. Flags and environment variables are not accepted.` `stendar invoke` refuses an operation that takes a secret with `This operation takes a secret. Use stendar connections fulfill.`
 
 ## Keys that can transfer funds
 
-Stendar refuses a key when Coinbase reports that it has the transfer permission. The command prints the following message, with your request ID, and exits `2`:
-
-```text
-This key can move funds out of Coinbase, so Stendar did not connect it. The request stays pending. Connect a view-and-trade key with: stendar connections fulfill <requestId>. To connect this key anyway, run: stendar connections fulfill <requestId> --accept-withdrawal-risk
-```
-
-Stendar removes its copy of the refused key. To connect a view-and-trade key instead, create one at Coinbase and run `stendar connections fulfill <requestId>` with it. Delete the refused key at Coinbase if you no longer need it.
+If Coinbase reports transfer permission, Stendar refuses to connect the key by default. The request stays pending. Stendar removes its copy of the refused key. Create a key without transfer permission and run `stendar connections fulfill <requestId>` with it. Delete the refused key at Coinbase if you no longer need it.
 
 To connect the key anyway, run `stendar connections fulfill <requestId> --accept-withdrawal-risk`. `stendar connections add coinbase` takes the same flag. Stendar records that you accepted the risk, and `stendar doctor` reports the connection with the cause `key_connected_with_transfer_override` until you replace the key. Only a logged-in human can pass the flag. An agent can request a connection but cannot fulfill one.
 
@@ -107,35 +104,15 @@ A trade-only key still lets a thief trade the portfolio at bad prices. Someone w
 
 ## Read the warnings
 
-After the connection, the command prints each warning on its own line.
+On the first live connection Stendar warns that orders use real money and a fill is final. Read the [risk disclosure](https://stendar.com/legal/risk/) before you enable trading.
 
-The first live connection of an installation also prints a risk notice before the warnings. It appears once, never asks you to type anything, and the audit log records it as `riskNotice: true` on the `connections.fulfillment.committed` record. The fulfillment result carries `riskNotice: true` too, so automation sees it in its output. A `verification_fixture` connection never prints it.
+Check the connection warnings even when the key connected successfully.
 
-```text
-Risk notice: this software places real orders with real money on accounts you connect, when you or your agent tell it to. An order that fills cannot be undone.
-Stendar Corp. holds no funds or keys, and does not see or place your orders. Read the Risks section of the README.md that came with this release.
-Stendar shows this notice once, for the first live connection of this installation.
-```
-
-`shared_key_risk` appears at every enrollment, which is each time you connect a key:
-
-```text
-Another tool or Stendar instance that uses this key can place orders that Stendar cannot see. Use a key created only for Stendar.
-```
-
-`key_can_transfer` appears when Coinbase reports that the connected key has the transfer permission, as it does for a key that you connected with `--accept-withdrawal-risk`:
-
-```text
-This key can move funds out of Coinbase. Stendar never uses that permission. A view-and-trade key limits exposure.
-```
-
-`key_transfer_unknown` appears when Coinbase does not report whether the key can transfer funds. Stendar connects such a key and does not refuse it:
-
-```text
-Coinbase did not report whether this key can move funds out of Coinbase. Check the key's permissions in your Coinbase Developer Platform settings. A view-and-trade key limits exposure.
-```
-
-To replace a key that can transfer funds, disconnect, delete the key at Coinbase, and connect a new key that lacks the permission.
+| Warning                | What to do                                                                                                                                          |
+| ---------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `shared_key_risk`      | Use this key only for Stendar. Another tool with the same key can place orders outside Stendar's controls.                                          |
+| `key_can_transfer`     | You accepted a key that can move funds. [Disconnect and revoke the key](#disconnect-and-revoke-the-key) and create one without transfer permission. |
+| `key_transfer_unknown` | Coinbase did not report the key's transfer permission. Check the key in the Coinbase Developer Platform.                                            |
 
 ## Choose the settlement asset
 
@@ -156,28 +133,21 @@ Coinbase showed no USD or USDC account in this portfolio. Run the command again 
 
 The request stays pending. Find it with `stendar connections requests`, then run `stendar connections fulfill <requestId> --settlement-asset USD` or `--settlement-asset USDC`.
 
-The connection output shows the recorded settlement asset. Check it. Stendar keeps the recorded value for the life of the connection. Stendar books the fees of fills on USD markets in the recorded asset, so a wrong value books those fees in the wrong asset until you disconnect the connection and connect the account again. Credential replacement is unavailable in the beta, so only a new enrollment changes the recorded value.
+The connection output shows the recorded settlement asset. Check it. Stendar keeps the recorded value for the life of the connection. Stendar books the fees of fills on USD markets in the recorded asset, so a wrong value books those fees in the wrong asset until you disconnect the connection and connect the account again. Follow the [disconnect and revoke steps](#disconnect-and-revoke-the-key) before replacing a key.
 
 ## Read balances in books
 
-The [connections guide](/guides/connections/#observation) explains when Stendar observes the portfolio.
-
-```bash
-stendar books balances --connection <connectionId>
-```
+Run `stendar books balances --connection <connectionId>` with the ID from `stendar connections list`. The [connections guide](/guides/connections/#observation) explains when Stendar observes the portfolio.
 
 Each row shows the account, the asset as Coinbase's currency code, such as `BTC` or `USDC`, the available and held amounts, the posture, and the observed time. A live connection's balances carry the `live_rail` posture and the books account `coinbase:live:<portfolio-uuid>`.
 
 ## Disconnect and revoke the key
 
-1. Disconnect the connection.
+If you suspect someone else has your key, revoke it at Coinbase immediately. Check for outstanding orders directly at Coinbase.
 
-   ```bash
-   stendar connections disconnect <connectionId>
-   ```
+For a routine disconnect, follow these steps.
 
-   Stendar stops provider calls for the connection and attempts to delete its copy of the key. If deletion fails, the key can remain in the secret store until cleanup succeeds. Stendar retries pending deletion at daemon startup and during periodic cleanup. The command prints a reminder that the key still works at Coinbase, even if local deletion is still pending.
+1. [Check open actions and disconnect](/guides/connections/#disconnect). Disconnecting stops provider calls. Acknowledging outstanding actions gives up automatic recovery for them.
+2. Delete the key in the Coinbase Developer Platform. Coinbase's [API security guidance](https://docs.cdp.coinbase.com/get-started/authentication/security-best-practices) recommends deleting keys you no longer use.
 
-2. Delete the key in the Coinbase Developer Platform. Coinbase's [Best Practices: API Security](https://docs.cdp.coinbase.com/get-started/authentication/security-best-practices) page recommends deleting keys you no longer use.
-
-Stendar never revokes a key at Coinbase. Until you delete it, anyone who holds the key can still use it.
+Removing Stendar's local copy does not revoke the key at Coinbase. Until you revoke it, anyone who holds it can still use it.

@@ -219,7 +219,7 @@ const requestedAttendance = (
   return profile === 'system' ? { kind: 'ask' } : { kind: 'given', attendance: 'watched' };
 };
 
-const agentComputerCardScopeMessage = `On the agent's own computer profile, every AI client is set up as unattended and never holds ${ACTIONS_APPROVE_ON_CARD_SCOPE}, because the agent that would answer its cards controls this computer. Drop --watched and that scope, and approve with stendar proposals decide or on Telegram.`;
+const agentComputerCardScopeMessage = `On the agent's own computer profile, every SI client is set up as unattended and never holds ${ACTIONS_APPROVE_ON_CARD_SCOPE}, because the agent that would answer its cards controls this computer. Drop --watched and that scope, and approve with stendar proposals decide or on Telegram.`;
 
 const unattendedCardScopeMessage = `An unattended client never holds ${ACTIONS_APPROVE_ON_CARD_SCOPE}, because no person sees its cards. Drop that scope from --scope, or set the client up with --watched.`;
 
@@ -276,11 +276,11 @@ export const registerMcpCommands = (
     readonly systemInstallation?: () => boolean;
   },
 ): Command => {
-  const mcp = program.command('mcp').description('Connect AI clients to the local daemon');
+  const mcp = program.command('mcp').description('Connect SI clients to the local daemon');
   bind(
     mcp
       .command('setup <client>')
-      .description('Issue a credential for one AI client and add its MCP entry to the client')
+      .description('Issue a credential for one SI client and add its MCP entry to the client')
       .option('--name <name>')
       .option('--scope <scope...>')
       .option('--expires-in <duration>')

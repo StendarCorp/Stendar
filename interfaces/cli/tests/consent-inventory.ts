@@ -191,7 +191,7 @@ export const consentSites: readonly ConsentSite[] = [
   {
     site: 'login-marker',
     row: 'A13',
-    asks: 'the AI client marker confirmation before a login or unlock passphrase read from a descriptor or a pipe',
+    asks: 'the SI client marker confirmation before a login or unlock passphrase read from a descriptor or a pipe',
     route: [
       { file: 'integration/login-passphrase.ts', scope: 'terminalRuleClearance' },
       { file: 'integration/login-passphrase.ts', scope: 'confirm' },
@@ -223,7 +223,7 @@ export const consentSites: readonly ConsentSite[] = [
   {
     site: 'setup-agent-computer-question',
     row: 'A18',
-    asks: 'whether an AI agent controls this computer, when setup sees an AI client marker',
+    asks: 'whether an SI agent controls this computer, when setup sees an SI client marker',
     route: [
       ...setupProfileRoute,
       { file: 'integration/ceremony.ts', scope: 'profileToEnroll' },
@@ -234,7 +234,7 @@ export const consentSites: readonly ConsentSite[] = [
         when: 'agentComputerMarkerQuestion',
       },
     ],
-    coveredInProcessBy: 'asks whether an AI agent controls this computer when a marker is set',
+    coveredInProcessBy: 'asks whether an SI agent controls this computer when a marker is set',
   },
   {
     site: 'setup-agent-computer-statements',

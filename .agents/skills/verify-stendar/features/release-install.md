@@ -35,7 +35,7 @@ The feature passes when:
 - No process runs from the home and no state or config directory exists after install.
 - A second install of the same version reports `reinstalled`, restores a removed launcher, and drops a stray file.
 - In another fresh home, the scenario installs a copy of the same build stamped with the next beta number. Installing the original release then returns `older-version` and leaves `current` pointing to that copy.
-- After `stendar setup` through the linked launcher, `stendar uninstall` refuses with `daemon-running`. After `stendar daemon stop`, it removes the release directories, `current`, and the three links, leaves the state and config directories unchanged, prints both, and tells the user to remove the `stendar` entry from each AI client.
+- After `stendar setup` through the linked launcher, `stendar uninstall` refuses with `daemon-running`. After `stendar daemon stop`, it removes the release directories, `current`, and the three links, leaves the state and config directories unchanged, prints both, and tells the user to remove the `stendar` entry from each SI client.
 - After that uninstall, `stendar install` from the same unpacked release reports `repaired`, links every launcher again, leaves the state and config directories unchanged, and says to run `stendar daemon start`.
 - No output or daemon log contains the login passphrase or the unlock passphrase.
 

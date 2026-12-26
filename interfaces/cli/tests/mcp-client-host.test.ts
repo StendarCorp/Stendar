@@ -65,7 +65,7 @@ const exportedNames = (file: string): readonly string[] =>
 const exportedValue = (file: string, name: string): string | undefined =>
   new RegExp(`^export ${name}=['"]?([^'"\\n]*)`, 'mu').exec(readFileSync(file, 'utf8'))?.[1];
 
-describe('the node host that runs AI client commands', () => {
+describe('the node host that runs SI client commands', () => {
   it('finds the first regular executable named on an absolute PATH entry', () => {
     const notExecutable = join(root, 'plain');
     mkdirSync(notExecutable);

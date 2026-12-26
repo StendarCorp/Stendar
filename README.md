@@ -2,11 +2,11 @@
 
 # Stendar
 
-Stendar is open-source financial infrastructure for agents in AI clients such as ChatGPT and Claude. When you delegate a financial task, you decide which agents can act, how much they can spend, and when they need your approval.
+Stendar is open-source financial infrastructure for agents in super intelligence (SI) clients such as ChatGPT and Claude. When you delegate a financial task, you decide which agents can act, how much they can spend, and when they need your approval.
 
 **We're starting with trading.** In the beta, you connect an account on a supported trading platform. Your funds stay in that account. Stendar keeps the platform's API key on a device you control.
 
-Your agent uses its own Stendar credential to propose trade orders. Stendar checks each proposal against your limits and approval rules, sends eligible orders to the platform, and records what happened in a local audit log.
+An agent uses a Stendar credential to propose orders. Stendar checks each proposal against your limits and approval rules, sends eligible orders to the platform, and records what happened in a local audit log. Clients that share a credential have the same permissions and appear as the same agent.
 
 > **Warning.** If you enable live trading, Stendar can place real orders using your funds. A filled order is final. Read [Risks](#risks) before you connect an account. Nothing in Stendar is financial, investment, legal, or tax advice.
 
@@ -16,20 +16,20 @@ Your agent uses its own Stendar credential to propose trade orders. Stendar chec
 
 ## What Stendar does
 
-- Stendar stores your exchange key and other secrets in an encrypted file on your device. Its background service, the daemon, unlocks that file with your unlock passphrase when it starts.
-- You enroll as the sole authorized user for your installation. Use your authorization passphrase to sign in, grant permissions, and decide which proposals to approve. Optional single-use recovery codes let you reset this passphrase if you forget it.
+- The background service, or daemon, keeps your exchange key in an encrypted file. Local SI clients use separate agent credential files that other programs on the same OS account can read.
+- Setup enrolls you as the owner. Use your login passphrase to sign in, grant permissions, and decide which proposals to approve. Optional single-use recovery codes let you reset this passphrase.
 - Connect a supported trading account with an API key you create at your venue. A view-only key can read balances. Add trade permission to place orders. If the key can also transfer funds, Stendar warns you and requires your explicit authorization to use it.
 - Your agent uses the Model Context Protocol (MCP) to plan a market order and propose it to Stendar. Planning an order moves no funds. The agent can also cancel a pending action, stop itself, or ask you to approve a policy change or a new connection.
-- By default, Stendar asks you to approve each proposal that passes your policy and limits. You can allow matching proposals to proceed automatically with a policy rule or a standing authorization. Your trading limits still apply.
+- The default policy requires approval. A matching standing authorization can supply that approval, or you can set a policy rule that allows specific orders automatically. Your trading limits still apply.
 - Before Stendar can place a market order, you must manually enable live trading and set limits for the connection, including the maximum amount per order.
 - Approve or reject proposals in the terminal, on a paired phone, through an enabled Telegram bot, or from an approval card in a supported app. Each option has its own setup requirements and risks.
-- An emergency stop blocks new proposals and cancels work awaiting submission within the scope of the stop. An agent can stop itself. Only the authorized user can lift a stop.
+- An [emergency stop](https://docs.stendar.com/guides/financial-controls/#emergency-stop-and-resume) blocks new proposals in its scope and cancels work without a recorded submission attempt. Orders with an attempt can still settle. Check your stop and resume permissions before trading.
 - Stendar keeps a local, hash-chained audit log. You can export it to a file with `stendar audit export`. The export includes a signed manifest you can use to verify the records.
 - Use `stendar doctor` to check your installation. For each problem it finds, the report tells you what to do next.
 
 The beta supports Ubuntu 24.04 LTS and Debian 13 on linux-x64, and Ubuntu 24.04 in WSL 2 on Windows 11. The beta has no paper trading mode.
 
-The [documentation](https://docs.stendar.com) covers setup and daily use. During prelaunch, use the installation steps below and `stendar --help` for the command list.
+The [documentation](https://docs.stendar.com/) covers setup and daily use. Run `stendar --help` for the commands in your installed build.
 
 ## Where we're going
 
@@ -47,17 +47,17 @@ One trader submits an order that could cost up to \$600, including fees. The pla
 
 Stendar Corp. builds and maintains Stendar. Stendar does not take custody of your funds. They remain in the accounts you connect. The daemon holds your API key on your device and uses it to submit orders directly to your venue. See [Licence](#licence) for the software licences.
 
-Stendar Corp. offers an optional relay for [paired phones](https://docs.stendar.com/guides/paired-phones/). It is the app's only connection to Stendar Corp. and is off by default. You can enable it with `stendar relay enable --hosted`. Messages are encrypted end to end, so the relay cannot read their contents. It does see connection metadata such as IP addresses. With the relay off, the app sends nothing to Stendar Corp. The company shows no ads and sells no data. The software and relay are currently free.
+Stendar Corp. offers an optional relay for [paired phones](https://docs.stendar.com/guides/paired-phones/). The relay is off by default. It forwards encrypted messages and sees connection metadata such as IP addresses. Its host also serves the phone page. [Check that page](https://docs.stendar.com/guides/paired-phones/#check-the-page-the-relay-serves) before pairing. The software and hosted relay are free.
 
 - [Privacy Notice](https://stendar.com/legal/privacy/)
-- [Terms](https://stendar.com/legal/terms)
-- [Risk](https://stendar.com/legal/risk)
+- [Terms](https://stendar.com/legal/terms/)
+- [Risk](https://stendar.com/legal/risk/)
 
 <a name="install-the-alpha"></a>
 
 ## Install the beta
 
-Each beta build needs a fresh installation with fresh data. If you already use Stendar, follow [Move to a new beta build](https://docs.stendar.com/getting-started/installation/#move-to-a-new-beta-build) before replacing your installation. You can set up Stendar and connect an AI client before connecting a trading account.
+Each beta build needs a fresh installation with fresh data. If you already use Stendar, follow [Move to a new beta build](https://docs.stendar.com/getting-started/installation/#move-to-a-new-beta-build) before replacing your installation. You can set up Stendar and connect an SI client before connecting a trading account.
 
 ### Install with one command
 
@@ -103,9 +103,9 @@ stendar setup
 During setup, you choose whether to receive approval requests that have no other route. Setup then asks you to choose two different passphrases and type each one twice.
 
 - **Unlock passphrase.** When you run `stendar daemon start`, enter this passphrase to decrypt the file that holds your exchange key and other stored secrets.
-- **Authorization passphrase.** Enter this at the CLI's `Login passphrase:` prompt to sign in as the authorized user. This is the passphrase you use at the terminal to view account details, connect an AI client, or approve a proposal.
+- **Login passphrase.** Enter this at the CLI's `Login passphrase:` prompt to sign in as the authorized user. This is the passphrase you use at the terminal to view account details, connect an SI client, or approve a proposal.
 
-Setup can also generate single-use recovery codes. Save them offline when they appear. If you forget your authorization passphrase, run `stendar recover` and use one code to set a new one. Recovery codes work only for that passphrase. Keep both passphrases, your codes, and your exchange key private. Never give them to an agent.
+Setup can also generate single-use recovery codes. Save them offline when they appear. If you forget your login passphrase, run `stendar recover` and use one code to set a new one. Recovery codes work only for that passphrase. Keep both passphrases, your codes, and your exchange key private. Never give them to an agent.
 
 Under WSL, setup prints the `.wslconfig` setting below before it asks anything. Setup then starts the daemon and enrolls you.
 
@@ -123,13 +123,17 @@ If the daemon stops, run `stendar daemon start` and enter your unlock passphrase
 
 <a name="6-connect-an-ai-client"></a>
 
-### Connect an AI client
+<a name="connect-an-ai-client"></a>
+
+### Connect an SI client
+
+On this local setup, a new client can answer [approval cards](https://docs.stendar.com/guides/financial-controls/#approve-on-a-card-in-your-agents-app) by default. A credential holder can answer without showing you a card. Stendar records the answer as yours. Add `--unattended` to omit that permission.
 
 ```sh
 stendar mcp setup claude-code
 ```
 
-Use `claude-code`, `codex`, `claude-desktop`, or `cursor`. The `codex` entry also serves the ChatGPT desktop app. The command asks for your authorization passphrase, writes the client's credential to an owner-only file, and adds the `stendar` entry to the client. It runs `claude mcp add` for Claude Code and `codex mcp add` for Codex, and writes `~/.cursor/mcp.json` for Cursor. Check the entry with `claude mcp list` or `codex mcp list`, or restart Cursor. For Claude Desktop, or with `--print-only`, the command prints the entry for you to add and changes no client file.
+Replace `claude-code` with the [setup name for your client](https://docs.stendar.com/guides/mcp/#choose-an-si-client). Enter your login passphrase at the terminal. The command issues a credential and either adds the `stendar` entry to the client or prints it for you to add. Check `stendar credential list` before trading.
 
 ### Keep WSL running
 
@@ -146,12 +150,13 @@ Save the file, then run `wsl --shutdown` in PowerShell to apply the change. This
 
 ### Uninstall
 
+Check open orders at Coinbase and [work that can still settle](https://docs.stendar.com/guides/troubleshooting/#work-that-can-still-settle) before stopping the daemon.
+
 ```sh
-stendar daemon stop
-stendar uninstall
+stendar daemon stop && stendar uninstall
 ```
 
-`stendar uninstall` removes the installed release and the three commands it linked into `~/.local/bin`. It keeps your state in `~/.local/state/stendar` and your configuration in `~/.config/stendar` by default, and prints both paths. Remove the `stendar` entry from each AI client that you set up.
+`stendar uninstall` removes the installed release and the three commands it linked into `~/.local/bin`. It keeps your state in `~/.local/state/stendar` and your configuration in `~/.config/stendar` by default, and prints both paths. Remove the `stendar` entry from each SI client that you set up.
 
 ## Get help
 
@@ -163,7 +168,7 @@ To contact Stendar Corp., use GitHub, email, or [@StendarCorp on X](https://x.co
 - **Report a bug.** Open a [GitHub bug report](https://github.com/StendarCorp/Stendar/issues/new?template=bug_report.yml) or email [support@stendar.com](mailto:support@stendar.com). Include the output of `stendar --version`, what you expected, what happened, and the steps to reproduce it. For a feature suggestion, use the [feature request form](https://github.com/StendarCorp/Stendar/issues/new?template=feature_request.yml).
 - **Report a security issue privately.** Open a [private vulnerability report](https://github.com/StendarCorp/Stendar/security/advisories/new) or email [security@stendar.com](mailto:security@stendar.com) if you cannot use the form. See the [security policy](https://github.com/StendarCorp/Stendar/blob/main/SECURITY.md).
 
-Keep passphrases, recovery codes, API keys, bot tokens, agent credentials, and account identifiers out of reports. If an exchange API key may be exposed, revoke it at the venue that issued it. Revoke an exposed Telegram bot token through BotFather before contacting support.
+Keep passphrases, recovery codes, API keys, bot tokens, agent credentials, remote tokens, and account identifiers out of reports. If an exchange API key may be exposed, revoke it at the venue that issued it. Revoke an exposed Telegram bot token through BotFather before contacting support.
 
 ## Risks
 
@@ -173,9 +178,9 @@ Stendar gives you controls and information. It does not make any order a good on
 - **Finality.** A filled order cannot be cancelled or reversed by you, by Stendar, or by anyone else.
 - **Agents.** An agent can be wrong, can misread your intent, and can follow instructions injected into what it reads. You are responsible for every action of an agent that you authorize, including a standing authorization that lets it act without asking you.
 - **Agents on your machine.** An agent with a shell on your OS account can do more than Stendar's commands allow. [SECURITY.md](https://github.com/StendarCorp/Stendar/blob/main/SECURITY.md) lists what it can still do in the beta.
-- **Your secrets.** You hold your passphrases, recovery codes, and exchange keys. Recovery codes let you reset your authorization passphrase. If you forget the unlock passphrase, you lose access to stored secrets and need a fresh setup.
+- **Your secrets.** You hold your passphrases, recovery codes, and exchange keys. Recovery codes let you reset your login passphrase. If you forget the unlock passphrase, you lose access to stored secrets and need a fresh setup.
 - **Software.** The beta is early software and has defects. Policies, limits, approvals, and emergency stops can fail or be set wrong. You choose the policies and limits for your installation.
-- **Trading venues.** Your venue may delay or reject an order, change its rules, go offline, or report incorrect data. Stendar has no control over how the venue processes orders.
+- **Trading venues.** An order may fill even when the reply never arrives. [Check the action and the venue](https://docs.stendar.com/guides/live-controls/#what-an-orders-record-proves) before placing another order. Do not repeat an unresolved order.
 - **Your machine.** You secure your device, your OS account, your backups, and your network. Malware on your machine can act as you.
 - **Law and tax.** Rules for digital assets, automated trading, and software agents differ between countries and change. You are responsible for your own compliance and taxes.
 
@@ -187,7 +192,7 @@ Stendar is open source. The runtime is licensed under the GNU Affero General Pub
 
 Copyright 2026 Stendar Corp. and contributors.
 
-Stendar is a trademark of Stendar Corp. The [trademark policy](https://stendar.com/legal/trademark-policy) says how you may use the name, including for a fork or a connector.
+Stendar is a trademark of Stendar Corp. The [trademark policy](https://stendar.com/legal/trademark-policy/) says how you may use the name, including for a fork or a connector.
 
 ## Contribute
 

@@ -279,7 +279,7 @@ export const integrationOptionDefinitions = {
   profile: {
     syntax: `${integrationOptions.profile} <${recordedInstallationProfiles.join('|')}>`,
     description:
-      'Record the install profile: same-user, or agent-computer when an AI agent controls this computer',
+      'Record the install profile: same-user, or agent-computer when an SI agent controls this computer',
     acceptsValue: true,
   },
 } as const;

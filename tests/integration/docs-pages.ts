@@ -13,7 +13,7 @@ interface DocsPage {
 }
 
 export const readDocsPage = (page: string): string =>
-  readFileSync(join(docsPagesDirectory, page), 'utf8');
+  readFileSync(join(docsPagesDirectory, page), 'utf8').replaceAll('\r\n', '\n');
 
 export const docsPages = (): DocsPage[] =>
   readdirSync(docsPagesDirectory, { recursive: true, encoding: 'utf8' })

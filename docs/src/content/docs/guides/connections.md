@@ -13,7 +13,7 @@ Every `stendar connections` command and `stendar books balances` needs a human l
 
 ## What Stendar stores
 
-Stendar stores the private key in the same protected secret store that holds your installation's other secrets. No connection record, audit record, command output, or diagnostic contains the private key.
+Stendar stores the private key in the daemon's encrypted secret file. No connection record, audit record, command output, or diagnostic contains the private key.
 
 The connection record holds:
 
@@ -35,23 +35,14 @@ A claim binds one pending request to your login session for ten minutes. A reque
 
 ### Agent requests
 
-An agent never handles your key. An agent whose credential has the `connections:request` scope creates a request with the `connections.enrollment-request.create` operation through `stendar invoke` or the [MCP](/guides/mcp/) tool `stendar_connection_request_create`. It can read, list, and withdraw its own requests. Only a human can claim, fulfill, or decline a request.
+An enrollment request contains no key. Enter the key yourself when you fulfill the request. An agent whose credential has the `connections:request` scope creates a request with the `connections.enrollment-request.create` operation through `stendar invoke` or the [MCP](/guides/mcp/) tool `stendar_connection_request_create`. It can read, list, and withdraw its own requests. Only a human can claim, fulfill, or decline a request.
 
-To answer an agent's request:
+To review a request, run `stendar connections requests`. Check the requester, connector, rail, and expiry. If the list has another page, use `stendar connections requests --limit 20 --cursor <cursor>` with the returned cursor.
 
-1. List the pending requests. Each one shows its requester, connector, rail, and expiry.
+Choose one response for the request ID you checked.
 
-   ```bash
-   stendar connections requests
-   stendar connections requests --limit 20 --cursor <cursor>
-   ```
-
-2. Fulfill the request, or decline it.
-
-   ```bash
-   stendar connections fulfill <requestId>
-   stendar connections decline <requestId>
-   ```
+- To connect the account, run `stendar connections fulfill <requestId>`.
+- To refuse the request, run `stendar connections decline <requestId>`.
 
 `fulfill` takes the same key flags as `add coinbase`. The [Coinbase guide](/guides/coinbase/) lists them.
 
@@ -94,22 +85,13 @@ A run publishes one complete balance snapshot, or nothing. If any page of the pr
 
 Books needs a confirmed clock to order observations. The clock is unconfirmed for about a minute when the daemon starts after a reboot, or when the system clock changed while the daemon was stopped. A run in that window makes no provider call, records `clock_uncertain`, and retries 60 seconds later. That retry is not a failure. After any other failure, Stendar does not observe the connection again until you refresh it or the daemon restarts.
 
-To read the published balances:
-
-```bash
-stendar books balances
-stendar books balances --connection <connectionId> --limit 50 --cursor <cursor>
-```
+Read the published balances with `stendar books balances`. For another page of a connection's balances, use `stendar books balances --connection <connectionId> --limit 50 --cursor <cursor>`.
 
 Each row shows the account, asset, available amount, held amount, posture, and observed time. The posture is the connection's rail, so a live connection's balances carry `live_rail`. Balance reads are human-only.
 
 ## Health and blocked connections
 
-```bash
-stendar connections list
-stendar connections list --limit 20 --cursor <cursor>
-stendar connections show <connectionId>
-```
+Run `stendar connections list` to find the connection ID. Use `stendar connections list --limit 20 --cursor <cursor>` for the next page. To inspect one connection, run `stendar connections show <connectionId>`.
 
 `show` prints the state, rail, account, settlement asset, permissions, warnings, and the last observation. Observation health is `unobserved`, `healthy`, or `failing`. The observation status also records the last attempt, the last success, the last failure with its reason, and the count of consecutive failures.
 
@@ -130,16 +112,14 @@ To change a connection's key, disconnect the connection and connect the account 
 
 ## Disconnect
 
-```bash
-stendar connections disconnect <connectionId>
-```
+Before disconnecting, check `stendar actions list` and review [orders that may still settle](/guides/live-controls/#what-an-orders-record-proves) at Coinbase. Wait for open actions to finish if you want Stendar to keep checking their outcomes.
+
+:::caution
+With open actions, the command refuses to disconnect and lists the affected actions. Following its `--acknowledge-outstanding` instructions gives up automatic recovery for those actions. An order may still fill at Coinbase. Do not repeat an [uncertain order](/guides/live-controls/#weak-recovery).
+:::
+
+Run `stendar connections disconnect <connectionId>` with the ID from `stendar connections list`.
 
 Disconnection sets the connection to `disconnected` and stops every provider call for the connection. Stendar attempts to delete its copy of the key. If deletion fails, the key can remain in the secret store until cleanup succeeds. Stendar retries pending deletion at daemon startup and during periodic cleanup. Books keeps the balances that the connection already published.
 
-Stendar never revokes a key at the provider. After disconnection, the command prints the following reminder. The reminder does not confirm that local deletion succeeded:
-
-```text
-Stendar attempts to remove its copy of the key. Cleanup may still be pending. The key still works at Coinbase until you delete it in your Coinbase Developer Platform settings.
-```
-
-Delete the key at the provider yourself. The [Coinbase guide](/guides/coinbase/#disconnect-and-revoke-the-key) shows where.
+The key still works at Coinbase even after local deletion. [Revoke the key at Coinbase](/guides/coinbase/#disconnect-and-revoke-the-key) yourself.

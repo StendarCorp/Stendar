@@ -196,7 +196,7 @@ export const doctorHostRows: readonly DoctorCauseRow[] = [
     cause: 'profile_agent_computer',
     needsAction: false,
     step: plainStep(
-      'If no AI agent controls this computer, run `stendar setup --profile same-user` to switch profiles.',
+      'If no SI agent controls this computer, run `stendar setup --profile same-user` to switch profiles.',
     ),
   }),
   hostRow({ partKind: 'service', cause: 'service_active', needsAction: false, step: null }),

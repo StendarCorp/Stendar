@@ -91,7 +91,7 @@ export const MESSAGING_REFUSED_TAP_REASONS = [
 export type MessagingRefusedTapReason = (typeof MESSAGING_REFUSED_TAP_REASONS)[number];
 
 export const MESSAGING_WEAKNESS_STATEMENT_REVISIONS = {
-  telegram: 2,
+  telegram: 3,
   'paired-phone': 1,
 } as const satisfies Readonly<Record<MessagingChannelKind, number>>;
 
@@ -758,7 +758,7 @@ const weaknessStatementBodies: Readonly<Record<MessagingChannelKind, readonly st
     'A tap proves only that someone with access to your Telegram account tapped.',
     'Telegram can read these messages.',
     'Anyone who holds your bot token can read them, block them, send messages as your bot, and may be able to change what a sent message says.',
-    'If Telegram is signed in on the computer where Stendar runs, an AI agent on that computer can tap Approve for you, so Telegram adds no protection.',
+    'If Telegram is signed in on the computer where Stendar runs, an SI agent on that computer can tap Approve for you, so Telegram adds no protection.',
   ],
   'paired-phone': [
     'Phone decisions are weaker than the CLI.',

@@ -1,15 +1,15 @@
 ---
 title: Quick start
-description: Install the Stendar beta on Linux or WSL, set it up, start the daemon, and connect an AI client.
+description: Install the Stendar beta on Linux or WSL, set it up, start the daemon, and connect an SI client.
 sidebar:
   order: 1
 ---
 
-By the end of this guide, the Stendar daemon runs on your computer and your AI client has its own credential. The daemon is the background program that stores your secrets, checks each proposal against your rules, and keeps the audit log. The credential is a secret that lets your AI client call the daemon under its own name. These steps need no exchange account.
+By the end of this guide, the Stendar daemon runs on your computer and your SI client has its own credential. The daemon is the background program that stores your secrets, checks each proposal against your rules, and keeps the audit log. The credential is a secret that lets your SI client call the daemon under its own name. These steps need no exchange account.
 
-You need a computer on one of the [supported platforms](/getting-started/installation/#supported-platforms): Linux, or Windows 11 with WSL 2. macOS support is coming soon. Each new beta build starts with fresh data, so read [Move to a new beta build](/getting-started/installation/#move-to-a-new-beta-build) before you replace this install with a later one.
+Check the [supported platforms](/getting-started/installation/#supported-platforms) before you download. Each new beta build starts with fresh data, so read [Move to a new beta build](/getting-started/installation/#move-to-a-new-beta-build) before you replace this install with a later one.
 
-Open [Stendar releases](https://github.com/StendarCorp/Stendar/releases). If GitHub lists only prereleases, choose the newest nightly, a prerelease that GitHub Actions builds from `main`. If GitHub shows a stable release marked **Latest**, choose that release. The release page gives one command that installs it. [Install with one command](#install-with-one-command) explains that command. To install by hand, download `stendar-<version>-linux-x64.tar.gz` under **Assets** and follow steps 1 and 2. The tarball includes Node.
+On [Stendar releases](https://github.com/StendarCorp/Stendar/releases), choose the stable release marked **Latest**. If GitHub lists only prereleases, choose the newest nightly. Keep its release page open for the commands and files below.
 
 ## Before you start on Windows
 
@@ -28,37 +28,18 @@ Stendar runs inside WSL 2. Native Windows is not supported.
 
 ## Install with one command
 
-The release page gives a command like this one, for nightly `0.1.0-beta.566`:
+Choose one installation method.
 
-```sh
-curl --proto '=https' --tlsv1.2 -fsSL https://github.com/StendarCorp/Stendar/releases/download/nightly-0.1.0-beta.566/install.sh | sh
-```
-
-Without `curl`, use `wget`:
-
-```sh
-wget -qO- https://github.com/StendarCorp/Stendar/releases/download/nightly-0.1.0-beta.566/install.sh | sh
-```
-
-`install.sh` downloads the tarball from the same release and checks it against the SHA-256 written into the script. It runs nothing from a tarball that does not match. It then runs `stendar install` from the tarball and deletes the download. It asks no questions, so your agent can run it.
-
-GitHub attests `install.sh` the same way as the tarball. The script pins the tarball's SHA-256, so checking the script also checks the tarball it installs. To check the script before it runs, download it and verify it with the GitHub CLI. Run `gh auth login` first if you have not used the GitHub CLI here.
-
-```sh
-curl --proto '=https' --tlsv1.2 -fsSLO https://github.com/StendarCorp/Stendar/releases/download/nightly-0.1.0-beta.566/install.sh
-gh attestation verify install.sh --repo StendarCorp/Stendar \
-  --signer-workflow StendarCorp/Stendar/.github/workflows/nightly.yml
-sh install.sh
-```
-
-For a stable release, use `StendarCorp/Stendar/.github/workflows/release.yml` as the signer workflow. Then go on to [step 3](#3-add-localbin-to-path).
+- To check the installer before you run it, download `install.sh` from **Assets**. Sign in to the [GitHub CLI](https://cli.github.com/) with `gh auth login`. In the download directory, run the `gh attestation verify install.sh` command from that release page. Only if verification succeeds, run `sh install.sh` and go to [step 3](#3-add-localbin-to-path).
+- To install directly, run the `curl` or `wget` command on that release page. It runs `install.sh` immediately. The script checks the tarball against the SHA-256 built into the script before installation. This does not verify the script itself. Go to [step 3](#3-add-localbin-to-path).
+- To install by hand, download `stendar-<version>-linux-x64.tar.gz` from **Assets**. The tarball includes Node. Follow steps 1 and 2.
 
 ## 1) Check the tarball
 
-Open a terminal in the directory that contains the tarball. Set `version` to the version in your filename. The command below uses nightly `0.1.0-beta.566` as an example.
+Open a terminal in the download directory. After `version=`, enter the part of the filename between `stendar-` and `-linux-x64.tar.gz`. Run the remaining steps in the same terminal.
 
 ```sh
-version=0.1.0-beta.566
+version=
 ```
 
 Then check the tarball in one of two ways. The two checks prove different things:
@@ -68,22 +49,16 @@ Then check the tarball in one of two ways. The two checks prove different things
 
 ### Check the attestation with the GitHub CLI
 
-Install the [GitHub CLI](https://cli.github.com/) in the Linux environment where you run these commands. If this is your first time using it there, run `gh auth login` and sign in to GitHub.
+In the Linux environment where you downloaded the file, install the [GitHub CLI](https://cli.github.com/) and sign in with `gh auth login`. On the same release page, copy the `gh attestation verify` command that names your tarball. The command selects the signing workflow for that release.
 
-```sh
-gh attestation verify "stendar-${version}-linux-x64.tar.gz" \
-  --repo StendarCorp/Stendar \
-  --signer-workflow StendarCorp/Stendar/.github/workflows/nightly.yml
-```
-
-Continue once verification succeeds. For a stable release marked **Latest**, use `StendarCorp/Stendar/.github/workflows/release.yml` as the signer workflow. See [what the attestation proves](/getting-started/installation/#what-the-attestation-proves) for what GitHub checks.
+Run the command in the download directory. Continue only if verification succeeds. See [what the attestation proves](/getting-started/installation/#what-the-attestation-proves).
 
 ### Check the checksum without the GitHub CLI
 
 From the same release, download `stendar-<version>-linux-x64.tar.gz.sha256` into the directory that holds the tarball. Then run:
 
 ```sh
-sha256sum --check "stendar-${version}-linux-x64.tar.gz.sha256"
+sha256sum --check "stendar-${version:?}-linux-x64.tar.gz.sha256"
 ```
 
 Continue once `sha256sum` prints the tarball's name followed by `OK`.
@@ -91,8 +66,8 @@ Continue once `sha256sum` prints the tarball's name followed by `OK`.
 ## 2) Unpack and install
 
 ```sh
-tar -xzf "stendar-${version}-linux-x64.tar.gz"
-"./stendar-${version}/bin/stendar" install
+tar -xzf "stendar-${version:?}-linux-x64.tar.gz" &&
+  "./stendar-${version:?}/bin/stendar" install
 ```
 
 `stendar install` copies the release into `~/.local/share/stendar/releases/<version>` and links `stendar`, `stendar-mcp-stdio` and `stendar-mcp-http` into `~/.local/bin`. It needs no root and no network, and it starts nothing. You can delete the unpacked directory afterwards.
@@ -112,7 +87,7 @@ command -v stendar
 stendar --version
 ```
 
-`command -v stendar` prints `/home/<you>/.local/bin/stendar`, and `stendar --version` prints the release version and its commit. The next line gives the SHA-256 of the phone page that this release expects a relay to serve to a paired phone. The lines after it give the copyright, the licence and where its files are, the no-warranty statement, and where to get the source. The licence is the GNU Affero General Public License, version 3 only, with an additional permission.
+`command -v stendar` should point to `~/.local/bin/stendar`. Check that `stendar --version` shows the build you chose.
 
 **Under WSL.** Windows interop can add Windows programs to your Linux PATH. If an older Windows install left a `stendar` on that PATH, make sure `~/.local/bin` comes before it.
 
@@ -150,36 +125,23 @@ A daemon that starts again on the same boot keeps its confirmed clock and answer
 
 **Under WSL.** `wsl --shutdown`, a WSL update, and a Windows restart stop the daemon too.
 
-## 6) Set up an AI client
+<span id="6-set-up-an-ai-client"></span>
+
+## 6) Set up an SI client
 
 On this user install, `stendar mcp setup` turns on card approvals by default when it issues the first credential for a client name. While card approvals are on, anyone who holds that credential can answer a card without showing it to you. Stendar counts the answer as your decision.
 
 The setting starts with no cap for this agent and no end time of its own. Any shared card cap and your other trading controls still apply. Add `--unattended` to the setup command to leave out permission to answer cards.
 
+For Claude Code in Linux, run the command below. For another client or a Windows app, follow [Connect an SI client](/guides/mcp/#choose-an-si-client) for the setup name and configuration steps.
+
 ```sh
 stendar mcp setup claude-code
 ```
 
-Name your client: `claude-code`, `codex`, `claude-desktop`, or `cursor`. Use `codex` for Codex CLI and for the ChatGPT desktop app, which reads Codex's configuration. The command asks for your login passphrase, writes the client's credential to an owner-only file, and adds the `stendar` entry to the client. For Claude Code it runs `claude mcp add`, for Codex it runs `codex mcp add`, and for Cursor it writes `~/.cursor/mcp.json`. Check the entry:
+Enter your login passphrase. Setup writes the credential to an owner-only file. If setup prints a configuration entry for you to add, follow the [client instructions](/guides/mcp/#print-the-entry-instead). For Claude Code, check that `claude mcp list` shows `stendar`.
 
-```sh
-claude mcp list
-```
-
-For Codex, run `codex mcp list`. For Cursor, restart Cursor or reload its MCP servers. For Claude Desktop, the command prints the entry, because Anthropic documents no Claude Desktop configuration file on Linux. Add `--print-only` to print the entry for any client and change no client file.
-
-If the command cannot read the client's configuration, or finds no `claude` or `codex` program on PATH, it issues nothing, exits `2`, and says what to fix.
-
-To change the setting, run `stendar credential list` and replace `<credential-id>` in the commands below with the client's credential ID.
-
-- Set a cap with `stendar credential card-approvals <credential-id> --on --cap 100`. A card can approve a trade only if its worst-case notional is at most 100 USD. Add `--for 8h` to end card approvals after eight hours.
-- Turn off card approvals with `stendar credential card-approvals <credential-id> --off`. You can still decide in the terminal.
-
-See [Turn card approvals on or off for one agent](/guides/financial-controls/#turn-card-approvals-on-or-off-for-one-agent) for how setup carries the setting over when it replaces a credential.
-
-**Under WSL.** For Claude Code and Codex, the command adds the Linux entry and prints the Windows form, which starts the server through `wsl.exe`, for the client on the Windows side. For Claude Desktop and Cursor, which run on Windows, it prints only the Windows form.
-
-[Connect an AI client](/guides/mcp/#choose-an-ai-client) lists where each client keeps its configuration on Linux and on Windows, and what the command changes.
+Run `stendar credential list` to check the card setting for this client. You can [turn off card approvals, set a cap, or choose an end time](/guides/financial-controls/#turn-card-approvals-on-or-off-for-one-agent). With cards off, you can decide proposals [assigned to you](/guides/troubleshooting/#approval-route) at the terminal.
 
 ## 7) Check the installation
 
@@ -191,10 +153,10 @@ Doctor reports the Node version, the platform, the daemon's run state, and under
 
 ## Next steps
 
-- Get emergency authority before you trade. Nobody holds it after setup, you included, so `stendar emergency stop` refuses with `forbidden` and names the command to run. Run `stendar emergency authority --capability stop --scope global` and `stendar emergency authority --capability resume --scope global`, then check your grants with `stendar emergency list`. [Emergency stop and resume](/guides/financial-controls/#emergency-stop-and-resume) explains the scopes.
 - To read balances, [connect Coinbase](/guides/coinbase/) with a view-only key for a dedicated portfolio.
-- To place market orders, give the key view and trade permission. Leave transfer permission off. Review [how approvals work](/guides/financial-controls/#how-approvals-work) before [turning on live trading](/guides/live-controls/#turn-on-live-trading). The beta has [no paper trading mode](/guides/live-controls/#no-paper-mode-on-coinbase).
+- To trade, use a key with view and trade permissions. Leave transfer permission off. The beta has [no paper trading mode](/guides/live-controls/#no-paper-mode-on-coinbase).
+- Before [turning on live trading](/guides/live-controls/#turn-on-live-trading), [check your authority to stop and resume](/guides/financial-controls/#emergency-stop-and-resume) and review [how approvals work](/guides/financial-controls/#how-approvals-work).
 - Use the [installation reference](/getting-started/installation/) to find what Stendar writes, when the daemon stops, and how to uninstall.
 - Look up a command in [CLI commands](/guides/cli/).
 
-Your next step is [Place your first order](/getting-started/first-order/).
+If you choose to trade, follow [Place your first order](/getting-started/first-order/).

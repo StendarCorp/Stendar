@@ -11,15 +11,11 @@ The record Stendar keeps for one proposed order, from the proposal to its outcom
 
 ## Agent
 
-The model that works in your AI client and calls Stendar's tools on your behalf. An agent reaches Stendar only with its own agent credential. See [How Stendar works](/getting-started/how-it-works/).
+The model that works in your SI client and calls Stendar's tools on your behalf. Stendar identifies it by the credential the client uses. See [How Stendar works](/getting-started/how-it-works/).
 
 ## Agent credential
 
-A secret that names one agent to the daemon and lists its scopes. `stendar mcp setup` issues one for an AI client and writes it to an owner-only file. It lasts 90 days unless you choose a shorter lifetime. The client's configuration names the credential and never holds the secret. See [Connect an AI client](/guides/mcp/).
-
-## AI client
-
-The program you work in that runs an agent, such as Claude Code, Codex CLI, Cursor, Claude Desktop, or the ChatGPT desktop app. The client starts Stendar's MCP server. See [Connect an AI client](/guides/mcp/).
+A secret that identifies an agent to the daemon. `stendar mcp setup` writes it to an owner-only file. Clients that use the same file share permissions and an identity in the audit log. See [Agent credential storage](/guides/mcp/#keep-the-credential-in-an-owner-only-file).
 
 ## Approval route
 
@@ -43,7 +39,7 @@ The settings of one connection that every live order must pass: whether live tra
 
 ## Card approval
 
-An approval or rejection you give on an approval card that Stendar shows in your AI client. The card shows the order's terms and offers Approve and Reject. Card approvals are on or off for each agent credential, and you change them with `stendar credential card-approvals`. The shared card cap and the agent's own cap limit what a card can approve, and the lower one applies. An end time can turn an agent's card approvals off. See [Financial controls](/guides/financial-controls/).
+An approval or rejection that your SI client returns to Stendar. A client with card approvals enabled can answer without showing the card. Stendar counts the decision as yours. Review the [credential setting and optional caps](/guides/financial-controls/#turn-card-approvals-on-or-off-for-one-agent).
 
 ## Connection
 
@@ -55,7 +51,7 @@ A request to change what agents may do, such as a standing authorization, a poli
 
 ## Custody
 
-How the daemon holds your secrets, such as the Coinbase key and the Telegram bot token. They sit in an encrypted secret file that the unlock passphrase opens when the daemon starts. A system service can open it with a sealed unlock key instead. See [Installation](/getting-started/installation/).
+How the daemon holds your secrets, such as the Coinbase key and the Telegram bot token. The unlock passphrase opens their encrypted secret file. A system service can open it with a sealed unlock key instead. See [Installation](/getting-started/installation/).
 
 ## Daemon
 
@@ -67,7 +63,7 @@ The `stendar doctor` command. It checks each part of the installation and prints
 
 ## Emergency stop
 
-A stop that cancels work that has not been sent and denies new proposals in its scope. An agent can stop itself. Only a human resumes. See [Financial controls](/guides/financial-controls/).
+A stop blocks new proposals within its scope and cancels work with no recorded submission attempt. Orders with an attempt can still settle. See [Emergency stop and resume](/guides/financial-controls/#emergency-stop-and-resume).
 
 ## Enrollment request
 
@@ -79,7 +75,7 @@ The commands and settings that govern agent proposals: policy, standing authoriz
 
 ## Idempotency key
 
-A key that an agent sends with each call that changes state, such as a proposal. The same key returns the same record, so a repeated call makes no second action. See [Connect an AI client](/guides/mcp/).
+A key that identifies one request, such as a proposal. If the reply is lost, check what happened before you retry. See [Lost answers](/guides/mcp/#lost-answers).
 
 ## Live trading
 
@@ -91,11 +87,11 @@ The secret that proves you are the human who decides. Commands that read your ac
 
 ## MCP
 
-The Model Context Protocol, which AI clients use to call tools. Stendar's MCP server, `stendar-mcp-stdio`, registers ten tools: nine that the agent calls and one that only the approval card calls. See [Connect an AI client](/guides/mcp/).
+The Model Context Protocol. SI clients use it to call [agent tools](/guides/mcp/#agent-tools) and, where supported, to display [approval cards](/guides/mcp/#approve-on-a-card).
 
 ## Notional
 
-The value of an order in money. `quoteNotional` sizes an order in the quote asset, such as 10 USD of BTC. The worst-case notional is the most an order can cost at its worst price, plus its fee bound, in US dollars. Limits and caps compare against the worst-case notional. See [Live trading controls](/guides/live-controls/).
+The value of an order in money. `quoteNotional` sizes an order in the quote asset, such as 10 USD of BTC. Limits compare the worst-case notional, including the fee bound, in USD. For a sell, the minimum acceptable price can be lower than the bid used to value the sale. See [Live trading controls](/guides/live-controls/).
 
 ## Owner
 
@@ -115,11 +111,11 @@ An order that Stendar has checked and stored but not sent. `stendar_exchange_pla
 
 ## Place to decide
 
-Where you approve or reject a waiting proposal: the CLI at a terminal, an approval card in your AI client, a Telegram bot you own, or a paired phone. On a system service, doctor's `approval_route` part reports `no_off_host_approval_route` when you have no place to decide away from the server's terminal. See [How approvals work](/guides/financial-controls/#how-approvals-work).
+Where you approve or reject a waiting proposal: the CLI at a terminal, an approval card in your SI client, a Telegram bot you own, or a paired phone. On a system service, doctor's `approval_route` part reports `no_off_host_approval_route` when you have no place to decide away from the server's terminal. See [How approvals work](/guides/financial-controls/#how-approvals-work).
 
 ## Policy
 
-Your rules for proposals that pass the capability controls. A rule can `allow`, require approval with `approval_required`, or `deny`. The default policy requires approval for every order. See [Financial controls](/guides/financial-controls/).
+Your rules for proposals that pass the capability controls. A rule can `allow`, require approval with `approval_required`, or `deny`. The default policy requires approval, which a matching standing authorization can supply. See [Financial controls](/guides/financial-controls/).
 
 ## Posture
 
@@ -139,7 +135,7 @@ The list of checks in a plan, one for each control, each reading `pass`, `fail`,
 
 ## Recovery code
 
-One of eight single-use codes that setup can create. `stendar recover` uses one to replace a forgotten login passphrase. A recovery code does not recover the unlock passphrase. See [CLI commands](/guides/cli/).
+A single-use code for replacing a forgotten login passphrase with `stendar recover`. It cannot recover the unlock passphrase. See [Manage recovery codes](/guides/cli/#manage-recovery-codes).
 
 ## Relay
 
@@ -153,6 +149,12 @@ A permission that an agent credential holds, such as `exchange:plan`, `actions:p
 
 The currency, USD or USDC, that Coinbase uses to settle a trade on a USD-quoted market. Stendar records it on the connection and books the fees of those trades in it. See [Connect Coinbase](/guides/coinbase/).
 
+<span id="ai-client"></span>
+
+## SI client
+
+Stendar uses SI to mean super intelligence. An SI client runs an agent and connects it to Stendar. Check [which features your client supports](/guides/mcp/#choose-an-si-client) before relying on approval cards.
+
 ## Standing authorization
 
 A grant that you accept once, at a terminal, to approve proposals inside its scope and limits. It ends after 30 days unless its file says otherwise. Any agent with a shell on your OS account can use it up to its limits. See [Financial controls](/guides/financial-controls/).
@@ -163,7 +165,7 @@ The install profile for a headless Linux server. The daemon runs under systemd a
 
 ## Unlock passphrase
 
-The secret that decrypts Stendar's stored secrets each time the daemon starts. It proves nothing about you and decides nothing. The beta cannot recover a forgotten unlock passphrase. See [Installation](/getting-started/installation/).
+The passphrase that opens the daemon's encrypted secret file when you unlock it. It proves nothing about you and decides nothing. The beta cannot recover a forgotten unlock passphrase. See [Installation](/getting-started/installation/).
 
 ## Weak recovery
 

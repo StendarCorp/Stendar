@@ -7,7 +7,7 @@ sidebar:
 
 This page lists what the `stendar` command does, from setup to the audit log, and how it behaves at a prompt or when an answer is lost. You need Stendar installed. Follow the [quick start](/getting-started/) to install it. A user install links the command into `~/.local/bin`. A system install links it into `/usr/local/bin`.
 
-Use `--help` with any command to see its options. A mistyped option or command prints `error: unknown option.` or `error: unknown command.`, the closest name the command accepts when one is close, and the `--help` command that lists the rest. The error never repeats what you typed, so a value written after `=` stays off the screen. Replace values in angle brackets with your own values before running example commands.
+Use `--help` with any command to see its options. A mistyped option or command prints `error: unknown option.` or `error: unknown command.`, the closest name the command accepts when one is close, and the `--help` command that lists the rest. The error never repeats what you typed, so a value written after `=` stays off the screen. The command lists below show alternatives. Choose one command and replace each value in angle brackets before running it.
 
 ```bash
 stendar --help
@@ -77,12 +77,10 @@ After a selection, this client logs in as the new owner by default. If the clien
 
 ## Issue and revoke a credential
 
-```bash
-stendar credential issue --kind agent --name audit-reader --scope audit:read
-stendar credential issue --kind agent --name audit-reader --scope audit:read --expires-in 30d
-stendar credential list
-stendar credential revoke <credential-id>
-```
+- `stendar credential issue --kind agent --name audit-reader --scope audit:read`
+- `stendar credential issue --kind agent --name audit-reader --scope audit:read --expires-in 30d`
+- `stendar credential list`
+- `stendar credential revoke <credential-id>`
 
 `--expires-in <duration>` is optional. The duration is a positive whole number followed by `m` for minutes, `h` for hours, or `d` for days. The CLI turns it into an expiry date when it sends the request. For any other value, the CLI exits `2` with `INVALID_DURATION` and creates no request.
 
@@ -97,13 +95,11 @@ Stendar never refuses a second credential with the same terms, so it names the t
 
 Credential issuance creates a control-change request and asks the assigned human to decide it. If no route exists, the command reports the pending request. Configure the route and decide the request:
 
-```bash
-stendar routes set global --primary self
-stendar requests list
-stendar requests show <request-id>
-stendar requests receipt <request-id>
-stendar requests decide <request-id> --accept
-```
+- `stendar routes set global --primary self`
+- `stendar requests list`
+- `stendar requests show <request-id>`
+- `stendar requests receipt <request-id>`
+- `stendar requests decide <request-id> --accept`
 
 `stendar requests receipt <request-id>` prints the exact credential that an accepted credential request issued, as `{"kind": "issued", "credentialId"}`. It prints `{"kind": "pending"}` while the request can still be decided. It prints `{"kind": "not-issued", "state"}` for a decided request that issued no credential, such as one that was rejected, withdrawn or expired, or an accepted request of another kind. Only the human who made the request or the human it is assigned to gets an answer. Anyone else gets `{"kind": "unknown"}`, and the command exits `2`.
 
@@ -119,11 +115,9 @@ Command results and audit records contain the credential ID, not the secret.
 
 ### Turn card approvals on or off
 
-```bash
-stendar credential card-approvals <credential-id> --on
-stendar credential card-approvals <credential-id> --on --cap 100 --for 8h
-stendar credential card-approvals <credential-id> --off
-```
+- `stendar credential card-approvals <credential-id> --on`
+- `stendar credential card-approvals <credential-id> --on --cap 100 --for 8h`
+- `stendar credential card-approvals <credential-id> --off`
 
 The command changes whether an approval card in the agent's app can decide for one agent credential. Give exactly one of `--on` and `--off`. `--cap <amount>` and `--for <duration>` go only with `--on`. `--for` takes the same durations as `--expires-in`, up to `365d`. Before the setting turns on, the command prints a warning that says what the credential's holder could approve and until when. It prints `{"kind": "set"}` with the new setting and exits `0`. `--off` works for any unrevoked, unexpired credential, with or without the card scope, and whatever the daemon's clock says. The command reads only that credential's setting from the daemon, so it works however many agent credentials the daemon lists. When card approvals are already off, `--off` prints the stored setting with no new version. `--on` for a credential without the card scope gets `not_eligible`. A revoked, expired, or unknown credential gets `unknown_credential`, and a change made by another command in between gets `version_conflict`. While the daemon's clock is not trusted, `--on` reads `clock_uncertain` and says when to run it again. Each of these exits `2` and changes nothing. [Turn card approvals on or off for one agent](/guides/financial-controls/#turn-card-approvals-on-or-off-for-one-agent) explains the setting.
 
@@ -131,14 +125,14 @@ The command changes whether an approval card in the agent's app can decide for o
 
 ### Let an agent credential read the owner's view
 
-```bash
-stendar owner associations add --credential <credential-id> --scopes audit:read,actions:read --expires 2027-01-31T17:00:00Z
-stendar owner associations list
-stendar owner associations restrict --association <association-id> --scopes audit:read
-stendar owner associations revoke --association <association-id>
-```
+- `stendar owner associations add --credential <credential-id> --scopes audit:read,actions:read --expires <future-utc-time>`
+- `stendar owner associations list`
+- `stendar owner associations restrict --association <association-id> --scopes audit:read`
+- `stendar owner associations revoke --association <association-id>`
 
-The owner can associate one agent credential with themselves. The credential then reads the owner's view on the `audit.read`, `action.list` and `action.read` operations: the whole workspace instead of only its own records. It does so only within the scopes given, which must be scopes the credential holds, and only until the expiry or the credential's own, whichever comes first. Everything else, such as proposing or cancelling an action, still runs as the agent itself. An association never lets the credential make an owner decision, so it can't grant authority.
+For `--expires`, choose a future UTC time in the form `YYYY-MM-DDTHH:mm:ssZ`.
+
+An owner can grant an agent credential access to workspace records through `audit.read`, `action.list`, and `action.read`. This can expose other agents' actions and the audit log to the client and its model provider. An association covers only the scopes you list, which the credential must already hold. Access ends when the association or the credential expires, whichever comes first. Everything else, such as proposing or cancelling an action, still runs as the agent itself. An association never lets the credential make an owner decision, so it can't grant authority.
 
 `add` needs a login from the last two minutes. `list`, `restrict` and `revoke` need only the owner's login. A credential has at most one live association, and `restrict` can only narrow the scopes or bring the expiry forward. `revoke` is final and takes effect on the credential's next request. `list` shows each association's effective scopes and expiry, its state, and `sharedAccess`, the operations it covers. It lists them oldest first, a page at a time: when a page has a `nextCursor`, `list --cursor <cursor>` reads the next page. A cursor works for ten minutes and only for the member who got it. `restrict` and `revoke` look up only the association they change. Each read made for the owner is recorded in the audit log as `identity.owner.association.used`, with the association as the actor and no person named. The owner sees those records. The associated credential's own audit reads leave them out, so paging through the log reaches its end.
 
@@ -146,14 +140,12 @@ The owner can associate one agent credential with themselves. The credential the
 
 ### Offer an agent credential an unrestricted association
 
-```bash
-stendar owner associations add --credential <credential-id> --unrestricted
-stendar owner associations add --credential <credential-id> --unrestricted --expires 2027-01-31T17:00:00Z
-stendar owner associations add --credential <credential-id> --unrestricted --no-expiry
-stendar owner associations offers list [--credential <credential-id>]
-stendar owner associations offers show --offer <offer-id>
-stendar owner associations offers withdraw --offer <offer-id>
-```
+- `stendar owner associations add --credential <credential-id> --unrestricted`
+- `stendar owner associations add --credential <credential-id> --unrestricted --expires <future-utc-time>`
+- `stendar owner associations add --credential <credential-id> --unrestricted --no-expiry`
+- `stendar owner associations offers list [--credential <credential-id>]`
+- `stendar owner associations offers show --offer <offer-id>`
+- `stendar owner associations offers withdraw --offer <offer-id>`
 
 An unrestricted association lets the credential read the owner's view in every operation that declares one and that its own scopes reach, rather than within scopes you list. It still never lets the credential make an owner decision, so it can't grant authority.
 
@@ -173,7 +165,7 @@ An agent can also create credential, scope, route management, and policy request
 - A credential scope change shows the credential ID and every scope the credential keeps.
 - A route management change shows whether it grants or revokes route management, and for which human.
 - A policy change shows each rule with its result or limit and its match.
-- A request from another human for emergency authority shows the capability, the scope, and the human the grant goes to. It shows the scope ID and the human's ID in full, never shortened. When the human the grant goes to is not the human who asked, the command reports a malformed runtime answer, exits `3`, and decides nothing. It breaks each row of these terms that is wider than the terminal into rows narrower than it. When the terminal is too small to show these terms with the prompt on one screen, the command says so, exits `2` with `requests-decide-declined`, and leaves the request undecided. When that human already holds an active grant with the same capability and scope, the command refuses before it shows the terms, as [Financial controls](/guides/financial-controls/#emergency-stop-and-resume) describes.
+- A request from another human for emergency authority shows the capability, the scope, and the human the grant goes to. It shows the scope ID and the human's ID in full, never shortened. When the human the grant goes to is not the human who asked, the command reports a malformed runtime answer, exits `3`, and decides nothing. It breaks each row of these terms that is wider than the terminal into rows narrower than it. When the terminal is too small to show these terms with the prompt on one screen, the command says so, exits `2` with `requests-decide-declined`, and leaves the request undecided. When that human already holds an active grant with the same capability and scope, the command refuses before it shows the terms.
 
 Names and IDs from the request appear in quotes, with every character outside printable ASCII escaped, and each of those rows fits in 80 columns. The `Requester ID:` row is the exception described above. A long account, instrument, or effect type list shows its first eight values and a count of the rest. When a list is shortened, it names the `stendar requests show` command that prints every value.
 
@@ -201,31 +193,29 @@ In each of these cases, the command exits `2` with `requests-decide-declined` an
 - You are not the human the request is assigned to. The command shows no terms.
 - The request is of a kind whose terms the command cannot show. The command never accepts it, and says so.
 
-## Connect an AI client
+<span id="connect-an-ai-client"></span>
 
-```bash
-stendar mcp setup <client>
-stendar mcp remote add <name>
-stendar mcp remote list
-stendar mcp remote rotate <name>
-stendar mcp remote revoke <name>
-```
+## Connect an SI client
 
-`stendar mcp setup` connects an AI client that starts `stendar-mcp-stdio` on this machine. It issues the client's credential and adds the `stendar` entry to Claude Code, Codex, or Cursor, and `--print-only` prints the entry instead, as [What the setup command changes](/guides/mcp/#what-the-setup-command-changes) describes. `stendar mcp remote` gives an agent that runs elsewhere a credential and a token for `stendar-mcp-http`, and `--service` writes a service file that runs the server. When `setup` or `remote add` runs again for a name, it revokes every unrevoked credential that the daemon lists with that name for the same OS account. Its result lists the ones other than the credential file's in `replacedCredentials`. It revokes the credential file's credential only when the daemon lists it under that name and account, and it exits `3` when it cannot list them. On a system install, run it with `sudo` and `--for-user <account>`. [Connect an AI client](/guides/mcp/#reach-stendar-from-an-agent-that-runs-elsewhere) describes both, and the [remote agents guide](/guides/remote-agents/) walks through the tunnel.
+- `stendar mcp setup <client>`
+- `stendar mcp remote add <name>`
+- `stendar mcp remote list`
+- `stendar mcp remote rotate <name>`
+- `stendar mcp remote revoke <name>`
+
+`stendar mcp setup` connects an SI client that starts `stendar-mcp-stdio` on this machine. It issues the client's credential and adds the `stendar` entry to Claude Code, Codex, or Cursor, and `--print-only` prints the entry instead, as [What the setup command changes](/guides/mcp/#what-the-setup-command-changes) describes. `stendar mcp remote` gives an agent that runs elsewhere a credential and a token for `stendar-mcp-http`, and `--service` writes a service file that runs the server. When `setup` or `remote add` runs again for a name, it revokes every unrevoked credential that the daemon lists with that name for the same OS account. Its result lists the ones other than the credential file's in `replacedCredentials`. It revokes the credential file's credential only when the daemon lists it under that name and account, and it exits `3` when it cannot list them. On a system install, run it with `sudo` and `--for-user <account>`. [Connect an SI client](/guides/mcp/#reach-stendar-from-an-agent-that-runs-elsewhere) describes both, and the [remote agents guide](/guides/remote-agents/) walks through the tunnel.
 
 ## Connect a provider account
 
-```bash
-stendar connections add coinbase --label "Coinbase main"
-stendar connections requests
-stendar connections fulfill <requestId>
-stendar connections decline <requestId>
-stendar connections list
-stendar connections show <connectionId>
-stendar connections refresh <connectionId>
-stendar connections disconnect <connectionId>
-stendar books balances --connection <connectionId>
-```
+- `stendar connections add coinbase --label "Coinbase main"`
+- `stendar connections requests`
+- `stendar connections fulfill <requestId>`
+- `stendar connections decline <requestId>`
+- `stendar connections list`
+- `stendar connections show <connectionId>`
+- `stendar connections refresh <connectionId>`
+- `stendar connections disconnect <connectionId>`
+- `stendar books balances --connection <connectionId>`
 
 These commands do the following:
 
@@ -240,7 +230,7 @@ Each command needs a human login and accepts `--secret-fd <fd>` for the login pa
 
 ## Financial controls
 
-Eight command groups decide agent proposals and manage the controls around them. Each group lists its commands with `--help`.
+Use `--help` to see the commands for proposals, actions, and trading controls.
 
 ```bash
 stendar proposals --help
@@ -257,12 +247,10 @@ See [Financial controls](/guides/financial-controls/) for each command and what 
 
 ## Manage recovery codes
 
-```bash
-stendar recovery-codes show
-stendar recovery-codes replace
-stendar recovery-codes invalidate --set <set-id>
-stendar recover
-```
+- `stendar recovery-codes show`
+- `stendar recovery-codes replace`
+- `stendar recovery-codes invalidate --set <set-id>`
+- `stendar recover`
 
 `stendar recovery-codes show` prints the active set's ID, version and remaining code count, and changes nothing. With no active set, it prints `active: null`. `stendar recovery-codes invalidate` invalidates whichever set is active when it runs. With `--set <set-id>`, it invalidates that set only if it is still the active set. When it is not, or no set is active, the command changes nothing, prints `not-active` with the active set's ID or `null`, says that the named set is already invalid, and exits `2`.
 
@@ -270,11 +258,9 @@ Replacing the set invalidates every prior recovery code. `replace` and `invalida
 
 ## Read and export audit evidence
 
-```bash
-stendar audit read --limit 10 --cursor <cursor>
-stendar audit verify
-stendar audit export
-```
+- `stendar audit read --limit 10 --cursor <cursor>`
+- `stendar audit verify`
+- `stendar audit export`
 
 `stendar audit read` reads one page of audit records. A control-change record's `actorId` names the human, agent or automation that created, routed, withdrew or decided the request, and is `null` when the request expired. `--limit` accepts 1 to 50 and defaults to 50. Any other limit exits `2` before the command connects. Pass the page's `nextCursor` as `--cursor` to read the next page. A cursor works only for the caller that received it and expires after ten minutes.
 
@@ -306,10 +292,8 @@ The offline check covers the records in your workspace's export. To check the fu
 
 When the runtime refuses to return an operation's output, `stendar invoke` and `stendar query` print `Disclosure failed. Run: stendar diagnostics show <reference>` on stderr and exit `2`. The stdout envelope holds the `DISCLOSURE_FAILED` result and its `diagnosticReference`, without the refused record.
 
-```bash
-stendar diagnostics show <reference>
-stendar diagnostics clear
-```
+- `stendar diagnostics show <reference>`
+- `stendar diagnostics clear`
 
 `stendar diagnostics show` reads the local diagnostics file and prints the entry for that reference. The entry holds the operation, its contract version, the disclosure profile, the output schema digest, the failure phase, and the output field paths that held secret material.
 
@@ -322,12 +306,10 @@ The daemon writes these entries to `diagnostics.v1.jsonl` in the state directory
 
 ## Operate the daemon
 
-```bash
-stendar daemon start
-stendar daemon status
-stendar doctor
-stendar daemon stop
-```
+- `stendar daemon start` starts the daemon.
+- `stendar daemon status` shows whether it is running.
+- `stendar doctor` checks the installation.
+- `stendar daemon stop` stops the daemon.
 
 `stendar daemon start` refuses an installation that setup has not enrolled. It exits `2` with `not_set_up`, tells you to run `stendar setup`, and reads no passphrase. It refuses the same way when the enrollment record `enrollment-receipt.json` in the config directory cannot be read or holds no completed enrollment receipt. For a record that cannot be read, it names the file's path and tells you to repair or remove it first.
 
@@ -343,7 +325,7 @@ When no terminal is available, such as in a command that runs after a reboot, st
 stendar daemon start --locked
 ```
 
-The command reads no passphrase and refuses `--unlock-secret-fd` and `--automation`. The locked daemon opens no secret, starts no socket, and sends nothing. The command reports `locked`, or `already-locked` when a locked daemon already runs. When the daemon already runs unlocked, it exits `2` with `running_unlocked`, reads no input and leaves the daemon as it is; run `stendar daemon stop` first to run it locked. `stendar daemon status` and `stendar doctor` report the run state `locked`, and AI clients get `runtime_locked`. While the daemon is locked, `stendar daemon start` without `--locked` exits `2` with `runtime_locked`.
+The command reads no passphrase and refuses `--unlock-secret-fd` and `--automation`. The locked daemon opens no secret, starts no socket, and sends nothing. The command reports `locked`, or `already-locked` when a locked daemon already runs. When the daemon already runs unlocked, it exits `2` with `running_unlocked`, reads no input and leaves the daemon as it is; run `stendar daemon stop` first to run it locked. `stendar daemon status` and `stendar doctor` report the run state `locked`, and SI clients get `runtime_locked`. While the daemon is locked, `stendar daemon start` without `--locked` exits `2` with `runtime_locked`.
 
 To unlock it, run this command at a terminal and type the unlock passphrase:
 
@@ -393,7 +375,7 @@ On the [system service](/getting-started/installation/#a-headless-linux-server),
 
 ## Answer a prompt at the terminal
 
-These rules hold for every prompt that asks you to accept terms, confirm an account or the AI client marker, make a setup choice, or choose the Coinbase settlement asset. Where a rule also covers a passphrase prompt, it says so. A command that declines says why and exits `2`. Each command's own section names the result it prints.
+These rules hold for every prompt that asks you to accept terms, confirm an account or the SI client marker, make a setup choice, or choose the Coinbase settlement asset. Where a rule also covers a passphrase prompt, it says so. A command that declines says why and exits `2`. Each command's own section names the result it prints.
 
 [Terminal prompt limits](/guides/security/#terminal-prompt-limits) lists the limits of these rules that Stendar accepts for the beta, and the repository's `SECURITY.md` explains them.
 
@@ -401,7 +383,7 @@ These rules hold for every prompt that asks you to accept terms, confirm an acco
 
 - Before it shows the terms and the prompt, the command discards anything typed ahead and waits until typing stops for 50 milliseconds. When the terminal showed that input on the row where the prompt starts, the command clears the row first.
 - When typed input keeps arriving for a full second without that pause, the command shows neither the terms nor the prompt. It says `Typed input kept arriving at the prompt, so none of it was taken as the answer.` and exits `2`.
-- The same rule holds before the AI client confirmation and before a passphrase prompt at a terminal that an AI client marked, as [Automation](#automation) describes.
+- The same rule holds before the SI client confirmation and before a passphrase prompt at a terminal that an SI client marked, as [Automation](#automation) describes.
 - The command also discards anything that reaches the terminal as the prompt appears. Only what you type after the prompt appears counts. A key pressed at the very instant the prompt appears may be discarded, or may still count.
 - When the command pauses right after it writes the prompt, it also discards what you type during the pause. The prompt shows none of it and keeps waiting, so type the answer again.
 
@@ -424,13 +406,13 @@ These rules hold for every prompt that asks you to accept terms, confirm an acco
 - A prompt that read your answer and then refused it discards typing until it stops for 50 milliseconds, for at most one second, before it says why, so none of it reaches your shell.
 - When typing keeps arriving for that whole second, the command says `Typed input kept arriving at the prompt, so none of it was taken as the answer.`, and what arrives after that second goes to your shell.
 - When that input holds Ctrl-C, a prompt that asks you to accept terms or confirm an account declines with its own message. A hidden passphrase prompt, the private key prompt, and a new passphrase that is not valid UTF-8 say `The secret input was cancelled.`. Every other prompt says `The answer was cancelled, so nothing was taken.`, including the step that finds two passphrase entries do not match.
-- The refusals that discard this way include a setup choice, settlement asset, or AI client marker confirmation prompt that the terminal is too small to show or whose stderr is not a terminal, an answer a terms prompt does not accept, an answer the prompt did not show in full, a terms screen that no longer fits once you answer, a setup choice it does not offer, an install profile change you decline or that setup cannot record, a login confirmation phrase that does not match, two passphrase entries that do not match, a new passphrase that is not valid UTF-8, an unlock passphrase that matches the login passphrase, a private key longer than 8,192 bytes or whose first line is not its BEGIN line, a key name left blank, a settlement asset that is not `USD`, `USDC`, or `detect`, and the three blank answers that end the settlement prompt.
+- The refusals that discard this way include a setup choice, settlement asset, or SI client marker confirmation prompt that the terminal is too small to show or whose stderr is not a terminal, an answer a terms prompt does not accept, an answer the prompt did not show in full, a terms screen that no longer fits once you answer, a setup choice it does not offer, an install profile change you decline or that setup cannot record, a login confirmation phrase that does not match, two passphrase entries that do not match, a new passphrase that is not valid UTF-8, an unlock passphrase that matches the login passphrase, a private key longer than 8,192 bytes or whose first line is not its BEGIN line, a key name left blank, a settlement asset that is not `USD`, `USDC`, or `detect`, and the three blank answers that end the settlement prompt.
 - After any other decline, input that keeps arriving goes to your shell once the command exits.
 - The Coinbase key name prompt is not one of these prompts. It reads a line with the terminal's own line editing, so the terminal echoes what you type however long it is, input typed before the prompt appeared counts as the answer, and Ctrl-C ends the command on `SIGINT` with status `130` and no message. The command still discards the typing that follows when it refuses three blank answers, and it still takes only a line you ended with Enter.
 
 ### Terminal size and resizing
 
-- The terms, the prompt, and the row your answer is typed onto must fit on the terminal. The AI client confirmation and setup's choice prompts need the prompt and the longest answer to fit.
+- The terms, the prompt, and the row your answer is typed onto must fit on the terminal. The SI client confirmation and setup's choice prompts need the prompt and the longest answer to fit.
 - The command watches for resizes until you answer, and reads the terminal size again when you answer.
 - When the terminal window changes, the command discards what you typed at the prompt, waits until typing stops for 50 milliseconds, says `The terminal window changed, so this is shown again. Type the answer again.`, and shows the terms and the prompt again. Answers you already gave to earlier questions on that screen stay, and a prompt's time limit keeps running.
 - It does the same when the terminal sent a resize signal but the size looks the same, because a shrink and a restore can arrive as one signal.
@@ -441,9 +423,9 @@ These rules hold for every prompt that asks you to accept terms, confirm an acco
 
 ### Without a terminal
 
-- The terms, setup's choice prompts, the AI client confirmation, and the AI client notice line need stderr on the terminal. When stderr is piped or redirected, setup's choice prompts and the confirmation say that the prompt is shown only on a terminal. The terms say that they are shown only on a terminal, and a command that would write the notice line says the same before it asks for the passphrase or another secret. Each exits `2`.
+- The terms, setup's choice prompts, the SI client confirmation, and the SI client notice line need stderr on the terminal. When stderr is piped or redirected, setup's choice prompts and the confirmation say that the prompt is shown only on a terminal. The terms say that they are shown only on a terminal, and a command that would write the notice line says the same before it asks for the passphrase or another secret. Each exits `2`.
 - On a terminal that cannot switch to raw mode, which lets Stendar read each key as you press it, the login and unlock passphrase prompts and setup's choice prompts refuse with `terminal-required`. When the terminal itself cannot be read, they refuse with `terminal-unreadable`. Both exit `2`.
-- The login and unlock passphrase prompts, the AI client confirmation, and setup's choice prompts give up with `terminal-timeout` when no answer ends with Enter within 120 seconds. When you typed at the prompt before the wait ran out, they keep reading until you press Enter or typing pauses for one second, for at most 30 more seconds, and take none of it. Before they say so, they discard typing until it stops for 50 milliseconds, for at most one second, so an answer typed as the prompt gives up does not reach your shell.
+- The login and unlock passphrase prompts, the SI client confirmation, and setup's choice prompts give up with `terminal-timeout` when no answer ends with Enter within 120 seconds. When you typed at the prompt before the wait ran out, they keep reading until you press Enter or typing pauses for one second, for at most 30 more seconds, and take none of it. Before they say so, they discard typing until it stops for 50 milliseconds, for at most one second, so an answer typed as the prompt gives up does not reach your shell.
 
 ### Signals
 
@@ -517,7 +499,7 @@ When the lost answer belongs to accepting a request the command created itself, 
 
 When the lost answer belonged to the accept of a credential request, in `stendar credential issue` or `stendar requests decide --accept`, the credential's secret was not printed. Stderr names `stendar requests receipt <request-id>`, which prints the exact credential ID to revoke with `stendar credential revoke <credential-id>`. While the receipt says `pending`, revoke nothing. A lost answer from an earlier step, such as the routing retry in `stendar requests decide --accept`, or from the accept of a request that issues no credential, names only the request check.
 
-`stendar mcp setup`, `stendar messaging telegram connect`, `stendar messaging telegram decisions`, `stendar messaging telegram token replace` and `stendar messaging telegram disconnect` report a lost answer the same way. The last two keep their `replace-unconfirmed` and `disconnect-unconfirmed` results. [Connect an AI client](/guides/mcp/) and [Telegram decisions](/guides/telegram-decisions/) give their checks.
+`stendar mcp setup`, `stendar messaging telegram connect`, `stendar messaging telegram decisions`, `stendar messaging telegram token replace` and `stendar messaging telegram disconnect` report a lost answer the same way. The last two keep their `replace-unconfirmed` and `disconnect-unconfirmed` results. [Connect an SI client](/guides/mcp/) and [Telegram decisions](/guides/telegram-decisions/) give their checks.
 
 `stendar relay enable`, `stendar relay disable`, `stendar relay pair`, `stendar relay devices rename`, `stendar relay devices revoke` and `stendar relay devices decisions` report a lost answer the same way and name `stendar relay status` as the check, as [Approve from your phone](/guides/paired-phones/) describes.
 
@@ -533,11 +515,13 @@ Every command that logs you in reads the login passphrase at the terminal you op
 
 Every flag that reads a secret from a descriptor, such as `--secret-fd`, `--unlock-secret-fd`, or `--key-fd`, reads only a file, pipe, or socket. On Linux, that descriptor must also have been open when the command started. The flag refuses a terminal, a pipe the command can also write, and a descriptor other than standard input that names the command's own standard output or standard error. A mistaken descriptor fails at once instead of waiting for input that never comes.
 
-### When an AI client started the command
+<span id="when-an-ai-client-started-the-command"></span>
 
-Stendar knows the environment variables that Claude Code, Codex, Copilot, Gemini CLI, Cline, and several other AI clients set. It also knows `CURSOR_AGENT` and `GROK_BOT_CLAIM_PRINCIPAL`, which Grok Bot reported in the shell of its own computer. When one of them shows that an AI client started the command, Stendar writes a notice line or asks for a typed confirmation before it reads the login passphrase or the unlock passphrase. At the terminal, it also writes the notice line before the other secrets you type there: the Coinbase private key, the Telegram bot token, the relay shared secret or admission token, and the secret at the `Credential: ` prompt.
+### When an SI client started the command
 
-Before you type a passphrase or one of those secrets at the terminal, Stendar writes the notice line `An AI agent may have started this command. Type your passphrase only if you started it yourself.` above its prompt. A command writes the notice line once, before the first secret that you type at the terminal. Stendar then discards anything typed before that prompt appeared. It does the same before every later secret prompt at a marked terminal, including `Confirm login passphrase: ` and `Confirm unlock passphrase: `. The other secrets read from a descriptor or from standard input get no notice line and no confirmation.
+Stendar knows the environment variables that Claude Code, Codex, Copilot, Gemini CLI, Cline, and several other SI clients set. It also knows `CURSOR_AGENT` and `GROK_BOT_CLAIM_PRINCIPAL`, which Grok Bot reported in the shell of its own computer. When one of them shows that an SI client started the command, Stendar writes a notice line or asks for a typed confirmation before it reads the login passphrase or the unlock passphrase. At the terminal, it also writes the notice line before the other secrets you type there: the Coinbase private key, the Telegram bot token, the relay shared secret or admission token, and the secret at the `Credential: ` prompt.
+
+Before you type a passphrase or one of those secrets at the terminal, Stendar writes the notice line `An SI agent may have started this command. Type your passphrase only if you started it yourself.` above its prompt. A command writes the notice line once, before the first secret that you type at the terminal. Stendar then discards anything typed before that prompt appeared. It does the same before every later secret prompt at a marked terminal, including `Confirm login passphrase: ` and `Confirm unlock passphrase: `. The other secrets read from a descriptor or from standard input get no notice line and no confirmation.
 
 When `--automation` reads a passphrase from standard input or a descriptor, Stendar instead asks you to type `confirm` at the controlling terminal first. `--automation` does not skip that confirmation.
 
@@ -556,10 +540,8 @@ Never give the login passphrase, the unlock passphrase, or a key to an agent. Wh
 
 ## Check the installation with doctor
 
-```bash
-stendar doctor
-stendar doctor --secret-fd <fd>
-```
+- `stendar doctor`
+- `stendar doctor --secret-fd <fd>`
 
 `stendar doctor` reports each part of the installation that can stop work. It runs host checks that need no daemon, including the daemon's run state. When the daemon answers, it logs in as the enrolled human and adds the daemon's parts. The login passphrase comes from the terminal prompt. A login passphrase on `--secret-fd <fd>` or standard input needs `--automation`, as [Automation](#automation) describes.
 
@@ -575,10 +557,8 @@ Doctor exits `0` only when it read the daemon's parts and no part needs action. 
 
 ## Write a support bundle
 
-```bash
-stendar support-bundle <file>
-stendar support-bundle <file> --secret-fd <fd>
-```
+- `stendar support-bundle <file>`
+- `stendar support-bundle <file> --secret-fd <fd>`
 
 `stendar support-bundle` writes one new owner-only file. It holds the Stendar version, the platform, the doctor report without its remote token rows, the newest 200 daemon log lines after redaction, and the event types and times of the newest 50 audit records. It reads at most the oldest 5,000 audit records, so in a larger audit log those 50 are the last of the first 5,000, and stderr says so. It logs in the way doctor does, and it sends nothing.
 

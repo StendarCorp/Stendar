@@ -11,9 +11,9 @@ import {
 } from '../src/scenarios/terminal-rule.js';
 
 const confirmationPrompt =
-  'An AI agent may have started this command. If you are running it yourself, type "confirm" to continue: ';
+  'An SI agent may have started this command. If you are running it yourself, type "confirm" to continue: ';
 const notice =
-  'An AI agent may have started this command. Type your passphrase only if you started it yourself.';
+  'An SI agent may have started this command. Type your passphrase only if you started it yourself.';
 
 const recoveryPrompts = 'Recovery code: \r\nLogin passphrase: \r\nConfirm login passphrase: \r\n';
 

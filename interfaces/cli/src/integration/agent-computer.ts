@@ -39,13 +39,13 @@ export const agentComputerConfirmPrompt = literal(
 );
 
 export const leaveAgentComputerStatement = literal(
-  "Leaving the agent's own computer profile lets the next stendar mcp setup give a client actions:approve-on-card, so an agent that controls that client could answer your approval cards. Leave it only if no AI agent controls this computer.",
+  "Leaving the agent's own computer profile lets the next stendar mcp setup give a client actions:approve-on-card, so an agent that controls that client could answer your approval cards. Leave it only if no SI agent controls this computer.",
 );
 
 export const leaveAgentComputerPrompt = literal('Type yes to use the same-user profile: ');
 
 export const agentComputerMarkerQuestion =
-  'An AI client set an environment variable in this shell. Does an AI agent control this computer, such as Grok Bot on its own cloud computer? [yes/no] (Enter for no) ';
+  'An SI client set an environment variable in this shell. Does an SI agent control this computer, such as Grok Bot on its own cloud computer? [yes/no] (Enter for no) ';
 
 export const agentComputerApprovalNotice = [
   'With the default policy, an eligible proposal waits for your approval unless a standing authorization covers it. Decide with stendar proposals decide at a terminal you control, such as during Grok Bot\u2019s Take control, or on Telegram. If you do not decide in time, it expires.',

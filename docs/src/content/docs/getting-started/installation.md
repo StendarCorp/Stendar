@@ -14,7 +14,7 @@ The beta supports linux-x64 with glibc:
 - Ubuntu 24.04 LTS and Debian 13, natively.
 - Ubuntu 24.04 in WSL 2 on Windows 11.
 
-Other glibc distributions may work, with no support promise. WSL 1, linux-arm64, and native Windows are not supported. macOS support is coming soon.
+Other glibc distributions may work, with no support promise. The beta does not support WSL 1, linux-arm64, native Windows, or macOS.
 
 ## What the attestation proves
 
@@ -53,18 +53,13 @@ The release holds one executable, `bin/stendar`, which carries the Node runtime 
 
 A `stendar` command or daemon that you run from a source checkout, rather than from an installed release, uses `~/.local/state/stendar-dev` and `~/.config/stendar-dev` instead, so it keeps apart from the data of the installed release. A build is an installed release when it is the single executable that a release tarball ships, which carries its release stamp inside it. The two variables above still set the directories of either build, and a system install, which every `stendar` command on the computer uses, comes before both. From a source checkout, `stendar mcp setup` and `stendar mcp remote` refuse unless both builds resolve the same config directory, state directory and socket, such as when you set both `STENDAR_LOCAL_RUNTIME_CONFIG_DIR` and `STENDAR_LOCAL_RUNTIME_STATE_DIR`, because the entries and services they write start the installed release. `stendar uninstall` removes the installed release from either build, so it checks that release's daemon first.
 
-`stendar mcp setup <client>` also adds the `stendar` entry to the AI client's own configuration. It runs `claude mcp add` for Claude Code and `codex mcp add` for Codex, which write `~/.claude.json` and `~/.codex/config.toml`. For Cursor it writes `~/.cursor/mcp.json`. When they are missing, it creates `~/.cursor` with mode 0700 and the file with mode 0600. It keeps the old file as `mcp.json.stendar-backup` beside it, or beside the file the link names when `mcp.json` is a symbolic link. [What the setup command changes](/guides/mcp/#what-the-setup-command-changes) gives the details.
+`stendar mcp setup <client>` also adds the `stendar` entry to the SI client's own configuration. It runs `claude mcp add` for Claude Code and `codex mcp add` for Codex, which write `~/.claude.json` and `~/.codex/config.toml`. For Cursor it writes `~/.cursor/mcp.json`. When they are missing, it creates `~/.cursor` with mode 0700 and the file with mode 0600. It keeps the old file as `mcp.json.stendar-backup` beside it, or beside the file the link names when `mcp.json` is a symbolic link. [What the setup command changes](/guides/mcp/#what-the-setup-command-changes) gives the details.
 
 The release sends nothing to Stendar Corp. unless you turn on the Stendar-operated relay for a [paired phone](/guides/paired-phones/), which forwards end-to-end encrypted traffic that it cannot read and sees connection metadata such as IP addresses. It has no telemetry, crash upload, update check, or diagnostic submission. When you want help, run `stendar support-bundle <file>`, read the file it writes, and email it to support@stendar.com if you choose to. [Troubleshooting](/guides/troubleshooting/#share-the-report-with-support) describes what the file holds.
 
 ## A headless Linux server
 
 On a headless Linux server where you have root, such as a VPS, install Stendar as a system service instead. The daemon then runs under systemd as its own `stendar` account, so an agent that runs as another account cannot read Stendar's files. [Run Stendar on a headless Linux server](/guides/headless-server/) walks through the setup, the places to decide away from the server, and what the hosting company can read. This section lists what the install writes and how the service behaves. The system service profile needs linux-x64 with glibc and systemd 251 or later, as on Ubuntu 24.04 and Debian 13. It refuses WSL.
-
-```sh
-sudo ./stendar-<version>/bin/stendar install --system
-sudo stendar setup --system
-```
 
 `stendar install --system` creates the `stendar` system account and the `stendar-clients` group, and writes these paths. It enables nothing until setup.
 
@@ -83,7 +78,7 @@ sudo stendar setup --system
 Setup asks how the service unlocks custody after a restart, and preselects unattended start. `--unlock-source unattended` or `--unlock-source passphrase` answers without the question.
 
 - **Unattended start.** Setup makes a random 32-byte unlock key, uses it in place of an unlock passphrase, and seals it with `systemd-creds encrypt --with-key=auto` into `/etc/credstore.encrypted`. systemd decrypts it for the service at each start, so Stendar comes back by itself after a reboot, a crash or `systemctl restart`. With a TPM2, `--with-key=auto` seals the key to the TPM2 and the host key together. Without one, it uses only the host key in `/var/lib/systemd/credential.secret`, which only root can read, so anyone with root or a copy of the disk can open custody.
-- **Passphrase at each start.** The service starts at boot but waits locked. While locked, it opens no secret, starts no channel and sends nothing, and AI clients get `runtime_locked`. Run `sudo stendar daemon unlock` and type the unlock passphrase at the terminal. It refuses a piped passphrase. It hands the passphrase to systemd as a credential in `/run/credstore` that only root can read, restarts the service, and removes the credential once the service is ready. A wrong passphrase leaves the service locked again.
+- **Passphrase at each start.** The service starts at boot but waits locked. While locked, it opens no secret, starts no channel and sends nothing, and SI clients get `runtime_locked`. Run `sudo stendar daemon unlock` and type the unlock passphrase at the terminal. It refuses a piped passphrase. It hands the passphrase to systemd as a credential in `/run/credstore` that only root can read, restarts the service, and removes the credential once the service is ready. A wrong passphrase leaves the service locked again.
 
 Neither source proves who you are or decides anything. `sudo stendar daemon start` starts a stopped service and reads no secret, and `sudo stendar daemon stop` stops it. `stendar daemon status` reports its state and whether it is locked. The service writes the daemon log to `/var/lib/stendar/daemon-stderr.log`. The journal gets only systemd's start, stop and failure lines. `stendar doctor` reports the `system` profile, the service state and the unlock source.
 
@@ -92,8 +87,8 @@ Run each agent as its own OS account, outside `sudo`, `wheel`, `adm`, `docker` a
 - It adds the account to `stendar-clients` and writes the credential to `~/.config/stendar/agent-credentials/<name>.credential` in that account's home, owned by the account and readable by it alone.
 - It refuses root and the `stendar` account.
 - It refuses an account in one of those groups, since an agent running as it can become root, unless you add `--accept-privileged-account`.
-- It asks whether a person watches the client. `--ssh <agent-user>@<host>` prints entries for a client on another computer, as [Connect an AI client](/guides/mcp/#on-a-system-service) explains.
-- It prints the entry for the agent's client and changes no AI client file, because the client belongs to another account.
+- It asks whether a person watches the client. `--ssh <agent-user>@<host>` prints entries for a client on another computer, as [Connect an SI client](/guides/mcp/#on-a-system-service) explains.
+- It prints the entry for the agent's client and changes no SI client file, because the client belongs to another account.
 
 Start the MCP server as the agent's account, never with `sudo -u stendar`, which would give the agent the service's files. For an agent that runs on another platform, such as a hosted bot, `sudo stendar mcp remote add <name> --for-user <account>` gives the account a token for `stendar-mcp-http`, as the [remote agents guide](/guides/remote-agents/) explains.
 
@@ -117,7 +112,7 @@ Some agents run on a computer of their own, such as Grok Bot's cloud computer. W
 stendar setup --profile agent-computer
 ```
 
-On a fresh install at a terminal, when setup sees an environment variable that an AI client sets and no profile is recorded yet, it also asks once whether an agent controls this computer. Enter keeps the same-user profile, and `yes` picks this one. Setup describes the risks of sharing the agent's computer and asks you to type `yes` to continue. These are the practical limits of this profile.
+On a fresh install at a terminal, when setup sees an environment variable that an SI client sets and no profile is recorded yet, it also asks once whether an agent controls this computer. Enter keeps the same-user profile, and `yes` picks this one. Setup describes the risks of sharing the agent's computer and asks you to type `yes` to continue. These are the practical limits of this profile.
 
 - With the default policy, an eligible proposal waits for you unless a standing authorization covers it. If you change policy to allow an order directly, that order can run within your live trading limits. Stendar records the decision.
 - A hostile agent, one that follows injected instructions and knows Stendar, is not stopped. It shares this OS account and may have sudo. It can read and rewrite `product.sqlite`, including your standing authorizations, the audit log and this profile setting, read every agent credential, run any `stendar` command, and replace the launcher to catch a passphrase.
@@ -165,7 +160,7 @@ Outside the [system service profile](#a-headless-linux-server), the beta has no 
 
 Closing the terminal that started the daemon does not stop it. Logging out of a Linux desktop session has not been tested with the beta yet. Run `stendar daemon start` again after any of these, and type the unlock passphrase once.
 
-While the daemon is down, nothing in Stendar runs. AI clients get a `runtime_unreachable` result whose next step names the command to run, such as `stendar daemon start`. Standing authorizations do not run, approvals wait, and messaging channels stop sending and reading messages. A daemon that crashed stays down until you start it.
+While the daemon is down, nothing in Stendar runs. SI clients get a `runtime_unreachable` result whose next step names the command to run, such as `stendar daemon start`. Standing authorizations do not run, approvals wait, and messaging channels stop sending and reading messages. A daemon that crashed stays down until you start it.
 
 ## Sleep pauses the daemon
 
@@ -188,28 +183,31 @@ The setting has a cost. Every WSL distribution, not only the one that runs Stend
 
 ## Move to a new beta build
 
-Each new beta build is a fresh install with fresh data, because `stendar install` does not upgrade an install in place. Set the old data aside to keep it for reference. `stendar install` refuses to replace one installed beta build with another. Install and uninstall each hold `~/.stendar-install.lock` while they work, so a second one started at the same time refuses with `in-progress` and changes nothing.
+The beta installer refuses to replace one installed build with another, even if the new daemon can read the old database. Set the old data aside for reference and start the new build with fresh data. For a system service, follow [Move to a new build on a headless server](/guides/headless-server/#move-to-a-new-build) instead.
+
+Install and uninstall each hold `~/.stendar-install.lock` while they work, so a second one started at the same time refuses with `in-progress` and changes nothing.
 
 When `stendar daemon start` fails with `migration_blocked` on the version you already installed, follow [Start over on the same version](#start-over-on-the-same-version) instead.
 
-To move to a new beta build:
+First [verify the tarball](/getting-started/#1-check-the-tarball) for the new build and unpack it. Leave the current installation running until you finish step 1.
 
-1. Settle or cancel any open Coinbase orders, and wait for any action you started to finish.
+1. Settle or cancel any open Coinbase orders. Check `stendar actions list` for work that [can still settle](/guides/troubleshooting/#work-that-can-still-settle). Wait for those actions to finish before you stop the daemon.
 2. Stop the daemon and uninstall:
 
    ```sh
-   stendar daemon stop
-   stendar uninstall
+   stendar daemon stop &&
+     stendar uninstall
    ```
 
 3. Install the new release and move the old data aside, so that the new build starts fresh and you keep the old files until you no longer need them.
 
    When you set `STENDAR_LOCAL_RUNTIME_SECRET_STORE_FILE`, do not run the command below. It moves only the two directories, and a secret file kept anywhere else stays where it is. Move the data by hand instead, as steps 2 and 3 of [Start over on the same version](#start-over-on-the-same-version) describe, then run `./stendar-<version>/bin/stendar install` from the unpacked release, without `--set-aside-old-data`.
 
-   Otherwise, run this from the unpacked new release:
+   Otherwise, open the directory that contains the unpacked release. Enter the version from its folder name after `version=`.
 
    ```sh
-   ./stendar-<version>/bin/stendar install --set-aside-old-data
+   version=
+   "./stendar-${version:?}/bin/stendar" install --set-aside-old-data
    ```
 
    It moves the state directory and the config directory to siblings whose names end in `-old`, such as `~/.config/stendar-old`, or `-old-2` when that name is taken. It keeps every file and reports each move on stderr as it makes it. It lists the moves under `setAside`, each with its `directory`, `from` and `to`, and then installs as a fresh install. When the state holds no database, it moves the config directory aside even when this build set it up. When state that this build set up is there, it moves nothing and repairs the install as plain `stendar install` does.
@@ -220,7 +218,7 @@ To move to a new beta build:
 
    It refuses with `set-aside-unsafe` when a directory to move is or holds your home directory, the program files, the unpacked release, or the other data directory, such as a config directory set inside the state directory. It follows links when it checks this. Move those directories by hand, as steps 2 and 3 of [Start over on the same version](#start-over-on-the-same-version) describe. Then, instead of its step 4, run `./stendar-<version>/bin/stendar install` from the unpacked release, without `--set-aside-old-data`. The `--set-aside-old-data` flag cannot be combined with `--system`.
 
-4. Run setup again from [Quick start](/getting-started/). On the agent's own computer profile, run `stendar setup --profile agent-computer`, because the profile record moved with the config directory, and `stendar install` says so. Run `stendar mcp setup` again for each AI client. For each remote agent, run `stendar mcp remote add <name>` again with the flags you first gave it, run the start commands it prints, and give the new token to the agent's host, as [Remote agents](/guides/remote-agents/) describes. The new install issues new credentials, so the old ones stop working. If you used Telegram or paired phones, connect Telegram again as [Telegram decisions](/guides/telegram-decisions/) describes, and turn the relay on and pair your phones again as [Approve from your phone](/guides/paired-phones/) describes, because the new state holds no messaging channel and no paired phone.
+4. Run setup again from [Quick start](/getting-started/). On the agent's own computer profile, run `stendar setup --profile agent-computer`, because the profile record moved with the config directory, and `stendar install` says so. Run `stendar mcp setup` again for each SI client. For each remote agent, run `stendar mcp remote add <name>` again with the flags you first gave it, run the start commands it prints, and give the new token to the agent's host, as [Remote agents](/guides/remote-agents/) describes. The new install issues new credentials, so the old ones stop working. If you used Telegram or paired phones, connect Telegram again as [Telegram decisions](/guides/telegram-decisions/) describes, and turn the relay on and pair your phones again as [Approve from your phone](/guides/paired-phones/) describes, because the new state holds no messaging channel and no paired phone.
 
 The old directories hold the encrypted secret file and the agent credential files. When you no longer need the old files, delete them. Revoke the old Coinbase API key at Coinbase at that point too, unless you connected the same key to the new install. The beta has no in-place upgrade or command to erase all local data.
 
@@ -446,7 +444,7 @@ The old directories hold the encrypted secret file and the agent credential file
 
    Go on to step 4 only when no line says `not there`, `taken`, `stopped` or `left`. Keep the old directories, because they hold the audit log and the encrypted secret file.
 
-4. Run setup again from [Quick start](/getting-started/). On the agent's own computer profile, run `stendar setup --profile agent-computer`, because the profile record moved with the config directory. Run `stendar mcp setup` again for each AI client. For each remote agent, run `stendar mcp remote add <name>` again with the flags you first gave it, run the start commands it prints, and give the new token to the agent's host, as [Remote agents](/guides/remote-agents/) describes. The new install issues new credentials, so the old ones stop working. If you used Telegram or paired phones, connect Telegram again as [Telegram decisions](/guides/telegram-decisions/) describes, and turn the relay on and pair your phones again as [Approve from your phone](/guides/paired-phones/) describes, because the new state holds no messaging channel and no paired phone.
+4. Run setup again from [Quick start](/getting-started/). On the agent's own computer profile, run `stendar setup --profile agent-computer`, because the profile record moved with the config directory. Run `stendar mcp setup` again for each SI client. For each remote agent, run `stendar mcp remote add <name>` again with the flags you first gave it, run the start commands it prints, and give the new token to the agent's host, as [Remote agents](/guides/remote-agents/) describes. The new install issues new credentials, so the old ones stop working. If you used Telegram or paired phones, connect Telegram again as [Telegram decisions](/guides/telegram-decisions/) describes, and turn the relay on and pair your phones again as [Approve from your phone](/guides/paired-phones/) describes, because the new state holds no messaging channel and no paired phone.
 
 When you no longer need the old files, delete them. Revoke the old Coinbase API key at Coinbase at that point too, unless you connected the same key to the new install.
 
@@ -459,7 +457,7 @@ stendar daemon stop
 stendar uninstall
 ```
 
-`stendar uninstall` refuses while another install or uninstall holds the install lock `~/.stendar-install.lock`, and with `lock-unavailable` when it cannot read that file, for example because the file is damaged. Both refusals name the file. It removes the release directories, `current`, and the launchers in `~/.local/bin`. It keeps the state and config directories and prints both paths, so reinstalling the same build finds your installation intact. Remove the `stendar` entry from each AI client that you set up.
+`stendar uninstall` refuses while another install or uninstall holds the install lock `~/.stendar-install.lock`, and with `lock-unavailable` when it cannot read that file, for example because the file is damaged. Both refusals name the file. It removes the release directories, `current`, and the launchers in `~/.local/bin`. It keeps the state and config directories and prints both paths, so reinstalling the same build finds your installation intact. Remove the `stendar` entry from each SI client that you set up.
 
 `stendar install` and `stendar uninstall` hold the daemon start lock in the state directory while they change the program files, so no daemon starts from files that are half replaced. They create the state directory to take that lock when it is not there yet, and remove it again when they leave it empty. When they cannot create it, a `stendar daemon start` fails there the same way, so they go on without that lock. Each refuses, and changes nothing, with `daemon-running` while the daemon runs, with `daemon-starting` while a `stendar daemon start` holds the state, with `socket-in-use` while a process answers on the state's socket, with `daemon-record-unreadable` when it cannot read the daemon's run record, and with `start-lock-unavailable` when it cannot take the daemon start lock, for example because the lock file is damaged. Stop the daemon with `stendar daemon stop`, then run the command again.
 

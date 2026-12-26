@@ -117,25 +117,25 @@ describe('docs style: front matter titles use sentence case', () => {
   });
 });
 
-describe('docs style: user documentation calls the model an agent, not an AI agent', () => {
+describe('docs style: user documentation calls the model an agent, not an SI agent', () => {
   const page = 'docs/src/content/docs/guides/a.md';
   const violationsIn = (file: string, source: string) =>
     checkDocsStyle({ file, source }).map(({ line, message }) => ({ line, message }));
 
-  it('refuses "AI agent" in a front matter title, a heading, a paragraph and link text, and names the terms to use', () => {
+  it('refuses "SI agent" in a front matter title, a heading, a paragraph and link text, and names the terms to use', () => {
     expect(
       violationsIn(
         page,
         [
           '---',
-          'title: Give an AI agent a key',
+          'title: Give an SI agent a key',
           '---',
           '',
-          '## An AI agent computer',
+          '## An SI agent computer',
           '',
-          'Never give a key to an AI agent.',
+          'Never give a key to an SI agent.',
           '',
-          '[AI agents](/guides/b/) explains it.',
+          '[SI agents](/guides/b/) explains it.',
           '',
         ].join('\n'),
       ),
@@ -143,57 +143,61 @@ describe('docs style: user documentation calls the model an agent, not an AI age
       {
         line: 2,
         message: matching.stringContaining(
-          'says "AI agent"; call the model an agent and the program it works in an AI client, as the glossary does, and quote program output in a code span or a block quote',
+          'Use "agent" for the model and "SI client" for its program. Quote "SI agent" in a code span or block quote only when reproducing program output.',
         ),
       },
-      { line: 5, message: matching.stringContaining('says "AI agent"') },
-      { line: 7, message: matching.stringContaining('says "AI agent"') },
-      { line: 9, message: matching.stringContaining('says "AI agent"') },
+      { line: 5, message: matching.stringContaining('Quote "SI agent"') },
+      { line: 7, message: matching.stringContaining('Quote "SI agent"') },
+      { line: 9, message: matching.stringContaining('Quote "SI agent"') },
     ]);
+  });
+
+  it('keeps detecting the previous agent label in prose', () => {
+    expect(violationsIn(page, 'Ask an AI agent.')).toHaveLength(1);
   });
 
   it('names the line of the match inside a paragraph, also when the words break across lines', () => {
     expect(
-      violationsIn(page, 'First line.\nSecond line with an AI\nagent.\n').map(({ line }) => line),
+      violationsIn(page, 'First line.\nSecond line with an SI\nagent.\n').map(({ line }) => line),
     ).toEqual([2]);
   });
 
-  it('accepts "AI client", "agent", code spans, code blocks, table cells and block quotes, also inside a list', () => {
+  it('accepts "SI client", "agent", code spans, code blocks, table cells and block quotes, also inside a list', () => {
     expect(
       violationsIn(
         page,
         [
-          'An AI client runs the agent.',
+          'An SI client runs the agent.',
           '',
-          'The prompt says `An AI agent may have started this command.`',
+          'The prompt says `An SI agent may have started this command.`',
           '',
           '```text',
-          'An AI agent may have started this command.',
+          'An SI agent may have started this command.',
           '```',
           '',
           '| Step |',
           '| ---- |',
-          '| If no AI agent controls this computer. |',
+          '| If no SI agent controls this computer. |',
           '',
-          '> An AI agent on that computer can tap Approve.',
+          '> An SI agent on that computer can tap Approve.',
           '',
-          '- > An AI agent may tap.',
+          '- > An SI agent may tap.',
           '',
         ].join('\n'),
       ),
     ).toEqual([]);
   });
 
-  it('refuses "AI agent" in the root user documents and in a package README', () => {
+  it('refuses "SI agent" in the root user documents and in a package README', () => {
     for (const file of ['README.md', 'SECURITY.md', 'CONTRIBUTING.md', 'interfaces/cli/README.md'])
-      expect(violationsIn(file, 'Never give a key to an AI agent.\n'), file).toEqual([
-        { line: 1, message: matching.stringContaining('says "AI agent"') },
+      expect(violationsIn(file, 'Never give a key to an SI agent.\n'), file).toEqual([
+        { line: 1, message: matching.stringContaining('Quote "SI agent"') },
       ]);
   });
 
   it('leaves the engineering policy and other contributor files to their own wording', () => {
     for (const file of ['AGENTS.md', 'formal/notes.md'])
-      expect(violationsIn(file, 'The maintainers work with AI agents.\n'), file).toEqual([]);
+      expect(violationsIn(file, 'The maintainers work with SI agents.\n'), file).toEqual([]);
   });
 });
 

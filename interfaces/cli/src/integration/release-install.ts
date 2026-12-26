@@ -1137,8 +1137,8 @@ const ownAccountAdvice: OccupantAdvice = {
 
 const setupAgainStep = (installation: LocatedInstallation): string =>
   installation.profile === 'agent-computer'
-    ? 'Run stendar setup --profile agent-computer to set Stendar up again on the agent computer profile, because its profile record moved with the config, then stendar mcp setup for each AI client.'
-    : 'Run stendar setup to set Stendar up again, then stendar mcp setup for each AI client.';
+    ? 'Run stendar setup --profile agent-computer to set Stendar up again on the agent computer profile, because its profile record moved with the config, then stendar mcp setup for each SI client.'
+    : 'Run stendar setup to set Stendar up again, then stendar mcp setup for each SI client.';
 
 const installUnderLock = async (
   runtime: IntegrationRuntime,
@@ -1418,7 +1418,7 @@ const uninstallUnderLock = async (
   runtime.stderr.write(
     [
       `Kept Stendar state in ${retained.state} and config in ${retained.config}.`,
-      'Remove the stendar entry from each AI client that you configured.',
+      'Remove the stendar entry from each SI client that you configured.',
       '',
     ].join('\n'),
   );

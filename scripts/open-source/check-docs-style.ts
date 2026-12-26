@@ -107,10 +107,10 @@ function paragraphViolation({ file, line, length }: Paragraph): StyleViolation[]
   ];
 }
 
-const aiAgent = /\bAI\s+agent/gu;
+const agentLabel = /\b(?:AI|SI)\s+agent/gu;
 const quotedBlockStart = /^\s*(?:(?:[-*+]|\d{1,9}[.)])\s+)*>/u;
 
-function aiAgentViolations({
+function agentLabelViolations({
   file,
   line,
   text,
@@ -119,11 +119,10 @@ function aiAgentViolations({
   readonly line: number;
   readonly text: string;
 }): StyleViolation[] {
-  return [...text.matchAll(aiAgent)].map((match) => ({
+  return [...text.matchAll(agentLabel)].map((match) => ({
     file,
     line: line + sourceLines(text.slice(0, match.index)).length - 1,
-    message:
-      'says "AI agent"; call the model an agent and the program it works in an AI client, as the glossary does, and quote program output in a code span or a block quote',
+    message: `Use "agent" for the model and "SI client" for its program. Quote "${match[0]}" in a code span or block quote only when reproducing program output.`,
   }));
 }
 
@@ -134,7 +133,7 @@ export function checkDocsStyle({ file, source }: DocsSource): StyleViolation[] {
     const text = proseText(block.segments);
     const quoted = block.kind !== 'title' && quotedBlockStart.test(lines[block.line - 1] ?? '');
     const wording =
-      namesAgents && !quoted ? aiAgentViolations({ file, line: block.line, text }) : [];
+      namesAgents && !quoted ? agentLabelViolations({ file, line: block.line, text }) : [];
     if (block.kind !== 'paragraph')
       return [...headingViolation({ file, line: block.line, text }), ...wording];
     if (!isUserDoc(file)) return wording;

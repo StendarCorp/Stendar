@@ -142,7 +142,7 @@ describe('the login passphrase terminal rule', () => {
   it('asks the human to type exactly the word confirm', () => {
     expect(markerConfirmationPhrase).toBe('confirm');
     expect(markerConfirmationPrompt).toBe(
-      'An AI agent may have started this command. If you are running it yourself, type "confirm" to continue: ',
+      'An SI agent may have started this command. If you are running it yourself, type "confirm" to continue: ',
     );
   });
 
@@ -422,7 +422,7 @@ describe('the login passphrase terminal rule', () => {
     const result = await read({ source: input.value, automation: false });
     expect(valueOf(result)).toBe(passphrase);
     expect(terminal.output.text()).toBe(
-      'An AI agent may have started this command. Type your passphrase only if you started it yourself.\nLogin passphrase: \n',
+      'An SI agent may have started this command. Type your passphrase only if you started it yourself.\nLogin passphrase: \n',
     );
   });
 

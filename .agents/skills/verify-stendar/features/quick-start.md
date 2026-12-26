@@ -1,6 +1,6 @@
 # Quick start walkthrough
 
-The scenario follows the Quick start page in `docs/src/content/docs/getting-started/index.md` using one unpacked release. It checks install, PATH, setup at a terminal, a same-build daemon restart, AI client setup, and doctor.
+The scenario follows the Quick start page in `docs/src/content/docs/getting-started/index.md` using one unpacked release. It checks install, PATH, setup at a terminal, a same-build daemon restart, SI client setup, and doctor.
 
 ## Sub-features
 

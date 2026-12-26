@@ -3,7 +3,7 @@ title: How Stendar works
 description: The parts of Stendar, how they fit together, and what happens to one order from the agent's request to the audit log.
 ---
 
-Stendar sits between an agent and your Coinbase account. The agent asks for an order. Stendar checks the order against your limits and your policy, asks you when it needs to, sends the order to Coinbase, and records what happened. Your exchange key, your rules, and the record of every decision stay on your computer.
+Stendar sits between your agent and your Coinbase account. The agent proposes an order. Stendar checks your rules, sends eligible orders to Coinbase, and records what happened on the computer that runs Stendar.
 
 This page names each part and follows one order through them. Each section links the guide that covers the details.
 
@@ -13,37 +13,29 @@ This page names each part and follows one order through them. Each section links
 
 The daemon is the Stendar program that runs in the background on your computer. It holds your secrets, applies your policy and limits, sends orders to Coinbase, and writes the books and the audit log. Every other part talks to the daemon.
 
-`stendar setup` starts the daemon the first time. On a user install, you start it again after a reboot with `stendar daemon start`. The daemon keeps your secrets in an encrypted file, and the unlock passphrase decrypts that file each time the daemon starts. While the daemon is down, nothing in Stendar runs. [Installation](/getting-started/installation/) says when the daemon stops and what it writes.
+On a user install, `stendar setup` starts the daemon. Run `stendar daemon start` after a reboot and enter your unlock passphrase to open the encrypted secret file. A [system service](/guides/headless-server/#reboots-outages-and-a-locked-service) can unlock automatically. [Installation](/getting-started/installation/) explains when the daemon stops and what it writes.
 
 ### You and the `stendar` command
 
 Setup enrolls you as the human who decides. You prove that you are that human with your login passphrase, which is a different secret from the unlock passphrase. You use the `stendar` command at a terminal to connect accounts, set limits, decide proposals, and read the record. [CLI commands](/guides/cli/) lists the commands.
 
-### The AI client and its agent credential
+<span id="the-ai-client-and-its-agent-credential"></span>
 
-An AI client is the program you work in, such as Claude Code, Codex CLI, Cursor, Claude Desktop, or the ChatGPT desktop app. The agent is the model working inside it on your behalf.
+### The SI client and its agent credential
 
-`stendar mcp setup <client>` gives the client an agent credential. The credential is a secret in an owner-only file on your computer. The daemon ties it to the agent and to the scopes the agent holds, such as planning and proposing orders. The client's configuration names the credential and never holds the secret. The agent never needs your exchange key or either passphrase. [Connect an AI client](/guides/mcp/) covers each client.
+An SI client is the program you work in. The agent is the model working inside it on your behalf.
+
+`stendar mcp setup <client>` gives the client an agent credential. The credential is a secret in an owner-only file on your computer. The daemon ties it to the agent and to the scopes the agent holds, such as planning and proposing orders. The client's configuration names the credential and never holds the secret. The agent never needs your exchange key or either passphrase. [Connect an SI client](/guides/mcp/) covers each client.
 
 ### The MCP server and its tools
 
-The AI client starts `stendar-mcp-stdio`, Stendar's server for the Model Context Protocol, or MCP. The server reads the agent credential and passes the agent's tool calls to the daemon. It registers ten tools. Every agent gets the same nine:
+A local SI client starts `stendar-mcp-stdio`, Stendar's server for the Model Context Protocol (MCP). The server reads the agent credential and passes tool calls to the daemon. The [agent tools](/guides/mcp/#agent-tools) let the agent read records, plan and propose trades, and ask you for changes. The agent cannot use them to approve a proposal or withdraw funds.
 
-- `stendar_capabilities` reports which tools the agent can use now.
-- `stendar_query` reads records the agent may see, such as its own actions.
-- `stendar_exchange_plan` stores an order plan. A plan moves no money.
-- `stendar_plan_propose` submits a stored plan as a proposal.
-- `stendar_control_request_create` asks you for a change, such as a standing authorization.
-- `stendar_connection_request_create` asks you to connect an account.
-- `stendar_action_cancel` asks to cancel an action that has not ended.
-- `stendar_emergency_stop` stops work at a scope the agent may stop, such as its own. Only a human lifts a stop.
-- `stendar_owner_association_accept` accepts an association you offered the agent's credential.
-
-Through these tools, the agent cannot decide a proposal, accept its own request, or move funds out of an account. The tenth tool, `stendar_approval_card_answer`, carries your answer from an approval card. The card in your AI client calls it when you press Approve or Reject, and an AI client that follows MCP Apps does not list it to the agent. [Approve on a card](/guides/mcp/#approve-on-a-card) says what happens in other clients.
+A client with [card approvals](/guides/mcp/#approve-on-a-card) enabled can answer its own card without showing it to you. Stendar counts the answer as yours.
 
 ### The Coinbase connection
 
-A connection links one Coinbase Advanced Trade portfolio to the daemon. You create the API key at Coinbase, restrict it to a portfolio of its own, and give it view and trade permission without transfer permission. You type the key into Stendar's own prompt, never into an AI chat. The daemon stores the key in the same encrypted file as your other secrets and uses it to sign each request to Coinbase. No connection record, audit record, command output, or diagnostic contains the key.
+A connection links one Coinbase Advanced Trade portfolio to the daemon. Restrict the API key to a dedicated portfolio. Give it view permission for balances and add trade permission only if you want to trade. Leave transfer permission off. You type the key into Stendar's own prompt, never into an SI chat. The daemon stores the key in the same encrypted file as your other secrets and uses it to sign each request to Coinbase. No connection record, audit record, command output, or diagnostic contains the key.
 
 The key's permissions and the money in that portfolio are the limit that Coinbase enforces, whatever happens on your computer. [Connect Coinbase](/guides/coinbase/) walks through the key.
 
@@ -52,7 +44,7 @@ The key's permissions and the money in that portfolio are the limit that Coinbas
 Two sets of rules decide what an order may do.
 
 - The capability controls belong to one connection. They say whether live trading is on, which products the agent may trade, the most one order may cost, and how much and how many orders a day or another window allows. Live trading is off until you turn it on, and no limit has a default amount. [Live trading controls](/guides/live-controls/) explains each field.
-- The policy decides what happens to a proposal that passes those controls: `allow`, `approval_required`, or `deny`. The default policy requires your approval for every order. [Financial controls](/guides/financial-controls/) covers policy rules.
+- The policy decides what happens to a proposal that passes those controls: `allow`, `approval_required`, or `deny`. The default policy requires approval. A matching standing authorization can supply it. [Financial controls](/guides/financial-controls/) covers policy rules.
 
 ### Standing authorizations
 
@@ -63,9 +55,9 @@ A standing authorization is a grant you accept once, at a terminal. It approves 
 When a proposal waits for you, you can decide it in any of these places:
 
 - At a terminal, with `stendar proposals decide` or `stendar proposals review` and your login passphrase.
-- On an approval card in a supported AI client, such as Claude Code or Claude Desktop.
+- On an approval card in a [client that displays it](/guides/mcp/#approve-on-a-card).
 - In a Telegram bot that you create and own, after you turn its decisions on.
-- On a paired phone, after you register its passkey and turn its decisions on.
+- On a [paired phone](/guides/paired-phones/#check-the-page-the-relay-serves), after checking its page, registering a passkey, and turning on approvals.
 
 The first valid decision wins, wherever you make it. Each place trusts something different. [How approvals work](/guides/financial-controls/#how-approvals-work) compares them.
 
@@ -75,9 +67,9 @@ The daemon writes every proposal, decision, and order to an audit log on your co
 
 ### What reaches Stendar Corp.
 
-Nothing reaches Stendar Corp. unless you send it. Stendar has no telemetry, crash reporting, update check, or upload. Your keys, orders, balances, and audit log stay on your computer.
+The installed software sends no telemetry, crash reports, or automatic diagnostic uploads to Stendar Corp. Your exchange receives order requests, and the client or integrations you choose can receive financial details. See the [Privacy Policy](https://stendar.com/legal/privacy-policy/#8-third-party-services-you-use-with-stendar).
 
-The one exception is the optional Stendar-operated relay for a paired phone. It is off until you turn it on. It forwards end-to-end encrypted traffic between the daemon and your phone that it cannot read, and it sees connection metadata such as IP addresses. The same host serves the phone page, which reads what the daemon sends the phone. You can run your own relay instead. [Approve from your phone](/guides/paired-phones/) explains the relay.
+The optional Stendar-operated relay for a paired phone is off by default. It forwards end-to-end encrypted traffic between the daemon and your phone that it cannot read, and it sees connection metadata such as IP addresses. The same host serves the phone page, which reads what the daemon sends the phone. You can run your own relay instead. [Approve from your phone](/guides/paired-phones/) explains the relay.
 
 ## The life of one order
 

@@ -33,15 +33,15 @@ export const confirmLoginPassphrasePrompt = 'Confirm login passphrase: ';
 export const loginPassphraseReadLimit = 8192;
 export const terminalPromptWaitMilliseconds = 120_000;
 export const markerConfirmationPhrase = 'confirm';
-export const markerConfirmationPrompt = `An AI agent may have started this command. If you are running it yourself, type "${markerConfirmationPhrase}" to continue: `;
+export const markerConfirmationPrompt = `An SI agent may have started this command. If you are running it yourself, type "${markerConfirmationPhrase}" to continue: `;
 export const markerNotice =
-  'An AI agent may have started this command. Type your passphrase only if you started it yourself.';
+  'An SI agent may have started this command. Type your passphrase only if you started it yourself.';
 
 export const loginPassphraseRefusals = {
   terminalRequired:
     'terminal-required: Run this command yourself in a terminal you opened. Never give the login passphrase, the unlock passphrase, or a key to an agent.',
   confirmationUnavailable:
-    'confirmation-required: An AI agent may have started this command, and no terminal can confirm it. Run this command yourself in a terminal you opened.',
+    'confirmation-required: An SI agent may have started this command, and no terminal can confirm it. Run this command yourself in a terminal you opened.',
   confirmationMismatch:
     'confirmation-mismatch: The confirmation did not match. Run this command yourself in a terminal you opened.',
   terminalTimeout: `terminal-timeout: The terminal prompt received no input within ${String(terminalPromptWaitMilliseconds / 1000)} seconds.`,
