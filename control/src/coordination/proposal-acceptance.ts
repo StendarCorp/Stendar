@@ -66,7 +66,7 @@ import {
   stopHoldingAction,
   type FinancialCoordinationDependencies,
 } from './financial-support.js';
-import { blockerReference, checkLiveControls, liveControlFailure } from './live-controls.js';
+import { blockerReference, connectionLimits, liveControlFailure } from './live-controls.js';
 
 export interface ProposalAcceptanceDependencies extends FinancialCoordinationDependencies {
   readonly materialBuilders: Readonly<Record<string, DecisionMaterialBuilder>>;
@@ -361,16 +361,11 @@ const waitsAfterApproval = (
   },
 ): boolean => {
   const { access } = dependencies;
-  const live = checkLiveControls(context, {
-    access,
-    liveControls: dependencies.liveControls,
-    plan,
-  });
   return (
     countsTowardLimits({
       document: readActivePolicy(context, { access }).document,
       plan,
-      controls: live.kind === 'passed' ? live.requests : [],
+      controls: connectionLimits(context, { access, plan }),
     }) && closedLimitsFor(context, { access, action }) !== null
   );
 };

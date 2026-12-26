@@ -3108,8 +3108,6 @@ describe('one damaged stored value', () => {
     'stendar_authority_emergency_standings',
     'stendar_authority_messaging_poll_positions',
     'stendar_authority_policy_revisions',
-    'stendar_authority_reservations',
-    'stendar_authority_usage',
     'stendar_identity_credentials',
     'stendar_identity_humans',
     'stendar_lifecycle_trusted_time_checkpoints',

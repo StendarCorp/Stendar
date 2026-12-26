@@ -545,7 +545,6 @@ const accept = async (life: Life, order: Order): Promise<string> => {
         executionPosture: posture,
         validUntil: envelope.validUntil,
       },
-      countsUnderConnection: order.kind === 'live',
     })),
   );
   if (stored.kind !== 'stored') return stored.kind;

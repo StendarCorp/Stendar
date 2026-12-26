@@ -196,6 +196,21 @@ const capabilityControlRequests = (
   return requests;
 };
 
+export const connectionLimits = (
+  context: TransactionContext,
+  {
+    access,
+    plan,
+  }: { readonly access: CapabilityControlsPersistenceAccess; readonly plan: StoredPlan },
+): readonly CapabilityControlRequest[] =>
+  readCapabilityControls(context, {
+    access,
+    bindingIds: [plan.effectFacts.bindingId],
+    workspaceId: plan.workspaceId,
+  }).flatMap((read) =>
+    read.kind === 'controls' ? capabilityControlRequests(read.document, plan.effectFacts) : [],
+  );
+
 const withoutLiveControls = { kind: 'passed', requests: [] } as const satisfies LiveControlCheck;
 
 export const checkLiveControls = (
@@ -219,13 +234,5 @@ export const checkLiveControls = (
   if (failure !== null) {
     return { kind: 'blocked', blocker: withdrawnBlocker(failure.control, failure.controls) };
   }
-  const read = readCapabilityControls(context, {
-    access,
-    bindingIds: [facts.bindingId],
-    workspaceId: plan.workspaceId,
-  })[0];
-  if (read?.kind !== 'controls') {
-    throw new TypeError(`binding ${facts.bindingId} carries no capability controls`);
-  }
-  return { kind: 'passed', requests: capabilityControlRequests(read.document, plan.effectFacts) };
+  return { kind: 'passed', requests: connectionLimits(context, { access, plan }) };
 };

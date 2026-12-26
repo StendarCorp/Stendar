@@ -292,11 +292,7 @@ export interface PlanBlocker {
 }
 
 export type PlanBuildResult =
-  | {
-      readonly kind: 'plan';
-      readonly draft: PlanDraft;
-      readonly countsUnderConnection?: boolean;
-    }
+  | { readonly kind: 'plan'; readonly draft: PlanDraft }
   | { readonly kind: 'blocked'; readonly blocker: PlanBlocker };
 
 export type PlanBuild = (nowMilliseconds: number) => PlanBuildResult;

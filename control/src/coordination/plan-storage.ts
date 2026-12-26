@@ -17,18 +17,19 @@ import {
   type VerifiedPrincipalContext,
 } from '../contracts/domain-envelopes.js';
 import { StorageTransactionError, type TransactionContext } from '../resources/index.js';
+import { countsTowardLimits } from './closed-limits.js';
 import {
   FINANCIAL_AUDIT_EVENTS,
   evaluateCurrentPolicy,
   financialAuditAppender,
   financialAuditRecord,
   financialNow,
-  policyBudgetCapacityRequests,
   policyExpectationFrom,
   readablePolicyOf,
   type EvaluatedPolicy,
   type FinancialCoordinationDependencies,
 } from './financial-support.js';
+import { connectionLimits } from './live-controls.js';
 
 const planCaller = (
   principal: VerifiedPrincipalContext,
@@ -46,15 +47,14 @@ const needsAHold = (
     readonly access: FinancialCoordinationDependencies['access'];
     readonly plan: StoredPlan;
     readonly policy: EvaluatedPolicy;
-    readonly countsUnderConnection: boolean;
     readonly nowMilliseconds: number;
   },
 ): boolean => {
   const { access, plan } = input;
   const { document, evaluation } = input.policy;
   if (evaluation.decision === 'deny') return false;
-  if (input.countsUnderConnection) return true;
-  if (policyBudgetCapacityRequests({ document, facts: plan.effectFacts }).length > 0) return true;
+  const controls = connectionLimits(context, { access, plan });
+  if (countsTowardLimits({ document, plan, controls })) return true;
   return (
     evaluation.decision === 'approval_required' &&
     plan.principalKind !== 'human' &&
@@ -138,7 +138,6 @@ export const makePlanStorage = (dependencies: FinancialCoordinationDependencies)
                   access,
                   plan,
                   policy,
-                  countsUnderConnection: built.countsUnderConnection ?? false,
                   nowMilliseconds: now.nowMilliseconds,
                 }) && readClosedLimits(context, { access }) !== null,
             };

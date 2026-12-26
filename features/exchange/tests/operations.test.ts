@@ -767,30 +767,12 @@ describe('exchange.plan handler with version 2 input', () => {
     });
   });
 
-  it.each([
-    { what: 'a limit of the connection', rolling: 'value', waitsForLimits: true },
-    { what: 'a limit of the connection', rolling: 'value', waitsForLimits: false },
-    { what: 'no limit of the connection', rolling: 'unbounded', waitsForLimits: true },
-    { what: 'no limit of the connection', rolling: 'unbounded', waitsForLimits: false },
-  ] as const)(
-    'names $what to the plan store, and says that the order would wait: $waitsForLimits',
-    async ({ rolling, waitsForLimits }) => {
-      const { invoke, calls } = versionTwoHarness({
-        controls: {
-          ...openControls,
-          limits: {
-            ...openControls.limits,
-            rollingNotional:
-              rolling === 'value'
-                ? { kind: 'value', notional: parseDecimal('1000'), windowMilliseconds: 60_000 }
-                : { kind: 'unbounded' },
-            rollingOrderCount: { kind: 'unbounded' },
-          },
-        },
-        respond: (build) => ({
-          ...storedFrom(build(storageNowMilliseconds)),
-          waitsForLimits,
-        }),
+  it.each([true, false])(
+    'says in the plan whether the order would wait while an amount cannot be read: %s',
+    async (waitsForLimits) => {
+      const { invoke } = versionTwoHarness({
+        controls: openControls,
+        respond: (build) => ({ ...storedFrom(build(storageNowMilliseconds)), waitsForLimits }),
       });
       const entries = [
         matching.objectContaining({ control: { kind: 'limit_records' }, result: 'fail' }),
@@ -799,7 +781,6 @@ describe('exchange.plan handler with version 2 input', () => {
         'readiness',
         waitsForLimits ? matching.arrayContaining(entries) : matching.not.arrayContaining(entries),
       );
-      expect(calls[0]?.built).toMatchObject({ countsUnderConnection: rolling === 'value' });
     },
   );
 

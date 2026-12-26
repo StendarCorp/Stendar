@@ -236,9 +236,6 @@ const LIMITS_UNREADABLE_ENTRY: ExchangeReadinessEntry = {
   result: 'fail',
 };
 
-const hasRollingLimit = ({ limits }: CapabilityControlsDocument): boolean =>
-  [limits.rollingNotional, limits.rollingOrderCount].some(({ kind }) => kind === 'value');
-
 const blockedOutput = (blocked: ExchangePlanV2Blocked): ExchangePlanOutput => ({
   kind: 'blocked',
   blocker: { ...blocked.blocker },
@@ -250,13 +247,9 @@ type PlannedExchange = Pick<
   'envelope' | 'digest' | 'effectFacts' | 'preview' | 'executionPosture' | 'validUntil'
 >;
 
-const planDraft = (
-  planned: PlannedExchange,
-  controls: CapabilityControlsDocument | null,
-): PlanBuildResult => ({
+const planDraft = (planned: PlannedExchange): PlanBuildResult => ({
   kind: 'plan',
   draft: { effectType: EXCHANGE_EFFECT_TYPE, ...planned },
-  countsUnderConnection: controls !== null && hasRollingLimit(controls),
 });
 
 const plannedFields = (result: {
@@ -307,7 +300,7 @@ export const createExchangeOperations = (dependencies: ExchangeOperationsDepende
         buildBlocker = result;
         return { kind: 'blocked', blocker: result.blocker };
       }
-      return planDraft(plannedFields(result), controls);
+      return planDraft(plannedFields(result));
     });
     const readiness = [...preparation.readiness];
     switch (stored.kind) {

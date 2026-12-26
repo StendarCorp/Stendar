@@ -283,6 +283,7 @@ describe('control contract entrypoints', () => {
         ...readSnapshotExports,
         ...storedRowExports,
         ...survivingPassExports,
+        'transactionMemory',
         ...secretHolderExports,
         ...logAnnotationExports,
       ].sort(),
