@@ -542,7 +542,7 @@ describe('verify-stendar terminal driver', () => {
     await expect(
       drive(asksAndEndsWithoutWaiting, [{ prompt: 'Name: ', input: 'alice', secret: false }], {
         promptTimeoutMs: 1_000,
-        scriptCommand: wrapperThatOutlivesItsCommand(`read line && echo "$line" > '${typed}'`),
+        scriptCommand: wrapperThatOutlivesItsCommand(`test -n "$(head -c 1)" && touch '${typed}'`),
       }),
     ).rejects.toThrow('terminal prompt "Name: " did not appear within 1000 ms');
     expect(existsSync(typed)).toBe(false);

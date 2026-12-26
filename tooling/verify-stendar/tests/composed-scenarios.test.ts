@@ -673,6 +673,10 @@ const decidedOutput = commandOutput(0, { kind: 'decided', outcome: 'rejected' })
 const refusedDecideOutput = commandOutput(1, { kind: 'refused' });
 
 const decisionRuntime = () => {
+  vi.useFakeTimers({ toFake: ['performance', 'setTimeout', 'clearTimeout'] });
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
   let version = creationVersion;
   let waitAttempts = 0;
   const pendingWaits: Array<{
@@ -710,10 +714,12 @@ const decisionRuntime = () => {
   };
 };
 
-const flush = () =>
-  new Promise<void>((resolve) => {
+const flush = async () => {
+  await new Promise<void>((resolve) => {
     setImmediate(resolve);
   });
+  await vi.advanceTimersByTimeAsync(0);
+};
 
 const track = <T>(promise: Promise<T>) => {
   let state:
@@ -945,10 +951,6 @@ describe('verify-stendar request-decision wait through a passphrase-gated decide
   });
 
   it('waits the continuation delay from an unchanged reply before re-issuing the wait', async () => {
-    vi.useFakeTimers({ toFake: ['performance', 'setTimeout', 'clearTimeout'] });
-    onTestFinished(() => {
-      vi.useRealTimers();
-    });
     const runtime = decisionRuntime();
     const outcome = track(waitThroughDecision(runtime));
     await flush();
