@@ -1001,6 +1001,14 @@ describe('integration: listener test openings through root lint', () => {
       'createPinnedLocalIpcClientProtocolTransport',
       '@stendar/client-protocol',
     ],
+    ...['startWatchingServerConnections', 'watchClosingStarts', 'watchServerConnections'].map(
+      (watch) => [
+        `the watch ${watch}`,
+        listenerTest,
+        watch,
+        '../fixtures/redesign/client-protocol-listener.js',
+      ],
+    ),
     ['a temporary directory', listenerTest, 'mkdtemp', 'node:fs/promises'],
     ['the hook of whichever test runs', listenerTest, 'onTestFinished', 'vitest'],
     ['that hook in the shared helpers', 'tests/owned-resources.ts', 'onTestFinished', 'vitest'],

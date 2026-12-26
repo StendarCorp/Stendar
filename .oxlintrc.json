@@ -1326,9 +1326,12 @@
                   "createTlsLocalIpcClientProtocolListener",
                   "fetchOver",
                   "startTlsLocalIpcTestListener",
-                  "startTlsLocalIpcTestListenerIn"
+                  "startTlsLocalIpcTestListenerIn",
+                  "startWatchingServerConnections",
+                  "watchClosingStarts",
+                  "watchServerConnections"
                 ],
-                "message": "Open it with openListener, openListenerAt, replaceListener or openClient from tests/fixtures/redesign/owned-local-ipc.ts, which close it when the test ends, also after a failed check or a timeout."
+                "message": "Open it with openListener, openListenerAt, replaceListener, openClient, openClosingWatch or watchConnections from tests/fixtures/redesign/owned-local-ipc.ts, which close it when the test ends, also after a failed check or a timeout."
               },
               {
                 "group": ["@stendar/client-protocol"],
