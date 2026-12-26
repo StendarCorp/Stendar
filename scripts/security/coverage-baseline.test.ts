@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
 import ts from 'typescript';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
   COVERAGE_FLAGS,
@@ -14,6 +14,7 @@ import {
   summarizeCoverage,
 } from '../ci/coverage-baseline.ts';
 import type { CoverageMap } from '../ci/coverage-baseline.ts';
+import { isolatedChildEnvironment } from '../../tests/isolated-home.js';
 import { matching } from '../../tests/matchers.js';
 
 const repoRoot = '/repo';
@@ -90,6 +91,10 @@ const linesMatching = (path: string, pattern: RegExp): readonly number[] =>
     .flatMap((text, index) => (pattern.test(text) ? [index + 1] : []));
 
 describe('coverage baseline', () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
   it('merges hits from every package run, so a file tested only through another package counts as covered', () => {
     const summary = summarizeCoverage({
       repoRoot,
@@ -497,6 +502,7 @@ describe('coverage baseline', () => {
   });
 
   it('counts what a source file contains from the maps Vitest writes for it and for its compiled copy', () => {
+    vi.stubEnv('UNRELATED_TO_COVERAGE', 'set by the parent');
     const scratch = mkdtempSync(join(tmpdir(), 'stendar-coverage-vitest-'));
     const root = join(scratch, 'shapes');
     const workspace = resolve(import.meta.dirname, '../..');
@@ -590,6 +596,7 @@ describe('coverage baseline', () => {
           "import { Counter, later } from '../dist/shapes.js';",
           "import { drain, first, flag, label, pick, settled } from '../src/shapes.ts';",
           "it('runs some of it', async () => {",
+          "  expect(process.env).not.toHaveProperty('UNRELATED_TO_COVERAGE');",
           '  expect(new Counter().double).toBe(6);',
           '  expect(first([5])).toBe(5);',
           "  expect(label('a')).toBe('first');",
@@ -620,7 +627,7 @@ describe('coverage baseline', () => {
           root,
           ...COVERAGE_FLAGS,
         ],
-        { cwd: workspace, encoding: 'utf8' },
+        { cwd: workspace, encoding: 'utf8', env: isolatedChildEnvironment() },
       );
       expect(tests.status, tests.stdout + tests.stderr).toBe(0);
 
