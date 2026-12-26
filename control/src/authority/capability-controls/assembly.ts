@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { parseJsonAnySpelling } from '../../contracts/index.js';
 import { generatedIdCheck, safeTokenCheck } from '../../contracts/persistence-checks.js';
 import type { HumanId } from '../../identity/index.js';
-import type { TransactionContext } from '../../resources/index.js';
+import { storedRecord, type StoredRows, type TransactionContext } from '../../resources/index.js';
 import type { ControlChangeProposalV2, ControlChangeRequest } from '../control-changes/index.js';
 import { ControlChangeAcceptanceRejected } from '../decisions/assembly.js';
 import {
@@ -33,7 +33,7 @@ export interface CapabilityControlsPersistenceAccess {
     context: TransactionContext,
     sql: string,
     parameters?: readonly unknown[],
-  ) => readonly Readonly<Record<string, unknown>>[];
+  ) => StoredRows;
   readonly execute: (
     context: TransactionContext,
     sql: string,
@@ -122,25 +122,23 @@ const storedRowSchema = z
   })
   .strict();
 
-const storedFromRow = (
-  row: Readonly<Record<string, unknown>>,
-  workspaceId: string,
-): StoredControls => {
-  try {
-    const parsedRow = storedRowSchema.parse(row);
-    if (parsedRow.workspace_id !== workspaceId) return { kind: 'foreign' };
-    const written = CapabilityControlsChangeDocumentSchema.parse(
-      parseJsonAnySpelling(parsedRow.document_json),
-    );
-    return {
-      kind: 'stored',
-      document: withWorstPriceMargin(written, DEFAULT_CAPABILITY_CONTROLS),
-      version: parsedRow.version,
-    };
-  } catch (cause) {
-    throw new CapabilityControlsStoredFactError({ cause });
-  }
-};
+const storedFromRow = (workspaceId: string) =>
+  storedRecord('capability control', (row): StoredControls => {
+    try {
+      const parsedRow = storedRowSchema.parse(row);
+      if (parsedRow.workspace_id !== workspaceId) return { kind: 'foreign' };
+      const written = CapabilityControlsChangeDocumentSchema.parse(
+        parseJsonAnySpelling(parsedRow.document_json),
+      );
+      return {
+        kind: 'stored',
+        document: withWorstPriceMargin(written, DEFAULT_CAPABILITY_CONTROLS),
+        version: parsedRow.version,
+      };
+    } catch (cause) {
+      throw new CapabilityControlsStoredFactError({ cause });
+    }
+  });
 
 const readStored = (
   context: TransactionContext,
@@ -154,8 +152,8 @@ const readStored = (
     context,
     `SELECT workspace_id, document_json, version FROM ${controlsTable} WHERE binding_id = ?`,
     [input.bindingId],
-  )[0];
-  return row === undefined ? { kind: 'absent' } : storedFromRow(row, input.workspaceId);
+  ).first;
+  return row === undefined ? { kind: 'absent' } : storedFromRow(input.workspaceId)(row);
 };
 
 const defaultsAtVersionZero = {

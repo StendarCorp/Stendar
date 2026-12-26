@@ -34,7 +34,7 @@ import {
   lifecyclePlaceholderOperations,
   makeLifecycleStatusOperation,
 } from '@stendar/control/lifecycle/assembly';
-import type { TransactionContext } from '@stendar/control/resources';
+import { type TransactionContext, StoredRows } from '@stendar/control/resources';
 import { startTlsLocalIpcTestListener } from '../fixtures/redesign/tls-local-ipc-listener.js';
 
 const transactionContext = (value: unknown): TransactionContext => {
@@ -302,14 +302,11 @@ describe('scoped discovery and enrollment status', () => {
           database.prepare(sql).run(...(parameters ?? []));
         },
         queryRows: (_context: TransactionContext, sql: string, parameters?: readonly unknown[]) =>
-          database.prepare(sql).all(...(parameters ?? [])) as readonly Readonly<
-            Record<string, unknown>
-          >[],
-        queryValue: (_context: TransactionContext, sql: string, parameters?: readonly unknown[]) =>
-          database
-            .prepare(sql)
-            .pluck()
-            .get(...(parameters ?? [])),
+          new StoredRows(
+            database.prepare(sql).all(...(parameters ?? [])) as readonly Readonly<
+              Record<string, unknown>
+            >[],
+          ),
       };
       const readEnrollment = () => readEnrollmentState(transactionContext({}), access).kind;
       const registry = makeOperationRegistry([

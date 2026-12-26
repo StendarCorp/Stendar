@@ -22,7 +22,10 @@ import {
   type SessionProof,
 } from '../../identity/sessions/assembly.js';
 import {
+  storedColumn,
+  storedRecord,
   StorageTransactionError,
+  type StoredRows,
   type ProductDatabaseResource,
   type TransactionContext,
 } from '../../resources/index.js';
@@ -222,7 +225,7 @@ export interface ProposalPersistenceAccess {
     context: TransactionContext,
     sql: string,
     parameters?: readonly unknown[],
-  ) => readonly Readonly<Record<string, unknown>>[];
+  ) => StoredRows;
   readonly execute: (
     context: TransactionContext,
     sql: string,
@@ -281,7 +284,7 @@ const parseFallback = (
   };
 };
 
-const parseRecord = (row: unknown): ProposalAssignmentRecord => {
+const parseRecord = storedRecord('proposal', (row): ProposalAssignmentRecord => {
   const stored = StoredAssignmentSchema.safeParse(row);
   if (!stored.success) throw invalidAssignment();
   const assignment = ProposalAssignmentSchema.safeParse({
@@ -308,7 +311,7 @@ const parseRecord = (row: unknown): ProposalAssignmentRecord => {
     runtimeInstanceId: stored.data.runtime_instance_id,
     resolvedAt: stored.data.resolved_at,
   };
-};
+});
 
 const visibleAssignment = (record: ProposalAssignmentRecord): ProposalAssignment => ({
   actionId: record.actionId,
@@ -323,8 +326,10 @@ const visibleAssignment = (record: ProposalAssignmentRecord): ProposalAssignment
   assignedAt: record.assignedAt,
 });
 
+const countOfRow = storedColumn('count', 'count', Number);
+
 const changedRows = (context: TransactionContext, access: ProposalPersistenceAccess): number =>
-  Number(access.queryRows(context, 'SELECT changes() AS count')[0]?.count);
+  access.queryRows(context, 'SELECT changes() AS count').only(countOfRow);
 
 const globalSelectorKey = (): string => {
   const selector = interpretRouteSelector({ kind: 'global' });
@@ -378,7 +383,7 @@ const readAssignmentVersion = (
     context,
     `SELECT ${recordColumns} FROM ${assignmentsTable} WHERE action_id = ? AND assignment_version = ?`,
     [actionId, assignmentVersion],
-  )[0];
+  ).first;
   if (row === undefined) throw invalidAssignment();
   return parseRecord(row);
 };
@@ -391,7 +396,7 @@ export const readActiveProposalAssignment = (
     context,
     `SELECT ${recordColumns} FROM ${assignmentsTable} WHERE action_id = ? AND status = 'active'`,
     [input.actionId],
-  )[0];
+  ).first;
   return row === undefined ? null : parseRecord(row);
 };
 
@@ -403,23 +408,28 @@ export const readLatestProposalAssignment = (
     context,
     `SELECT ${recordColumns} FROM ${assignmentsTable} WHERE action_id = ? ORDER BY assignment_version DESC LIMIT 1`,
     [input.actionId],
-  )[0];
+  ).first;
   return row === undefined ? null : parseRecord(row);
 };
+
+const newestVersionOfRow = storedColumn('count', 'version', (version): number => {
+  const newest = Number(version);
+  if (!Number.isSafeInteger(newest) || newest < 0) throw invalidAssignment();
+  return newest;
+});
 
 const nextAssignmentVersion = (
   context: TransactionContext,
   access: ProposalPersistenceAccess,
   actionId: string,
 ): number => {
-  const current = Number(
-    access.queryRows(
+  const current = access
+    .queryRows(
       context,
       `SELECT COALESCE(MAX(assignment_version), 0) AS version FROM ${assignmentsTable} WHERE action_id = ?`,
       [actionId],
-    )[0]?.version,
-  );
-  if (!Number.isSafeInteger(current) || current < 0) throw invalidAssignment();
+    )
+    .only(newestVersionOfRow);
   return current + 1;
 };
 
@@ -607,7 +617,7 @@ const StoredDecisionSchema = z
     ]),
   );
 
-const parseDecision = (row: unknown): ProposalDecision => {
+const parseDecision = storedRecord('decision', (row): ProposalDecision => {
   const stored = StoredDecisionSchema.safeParse(row);
   if (!stored.success) throw new TypeError('invalid proposal decision');
   const common = {
@@ -637,7 +647,7 @@ const parseDecision = (row: unknown): ProposalDecision => {
     return { ...approved, approvalValidUntil: validUntil, approvalNoExpiry: false };
   }
   throw new TypeError('invalid proposal decision');
-};
+});
 
 const cardDecisionColumns =
   'action_id, outcome, action_version, plan_digest, material_digest, assignment_version, decision_epoch, human_id, credential_id, host_name, host_version, approval_valid_until, approval_no_expiry, recorded_at';
@@ -671,7 +681,7 @@ const StoredCardDecisionSchema = z
     ]),
   );
 
-const parseCardDecision = (row: unknown): ProposalDecision => {
+const parseCardDecision = storedRecord('decision', (row): ProposalDecision => {
   const stored = StoredCardDecisionSchema.safeParse(row);
   if (!stored.success) throw new TypeError('invalid proposal card decision');
   const common = {
@@ -700,7 +710,7 @@ const parseCardDecision = (row: unknown): ProposalDecision => {
     return { ...approved, approvalValidUntil: validUntil, approvalNoExpiry: false };
   }
   throw new TypeError('invalid proposal card decision');
-};
+});
 
 const recordCardDecision = (
   context: TransactionContext,
@@ -819,13 +829,13 @@ export const readProposalDecision = (
     context,
     `SELECT ${decisionColumns} FROM ${decisionsTable} WHERE action_id = ?`,
     [input.actionId],
-  )[0];
+  ).first;
   if (row !== undefined) return parseDecision(row);
   const card = input.access.queryRows(
     context,
     `SELECT ${cardDecisionColumns} FROM ${cardDecisionsTable} WHERE action_id = ?`,
     [input.actionId],
-  )[0];
+  ).first;
   return card === undefined ? null : parseCardDecision(card);
 };
 
@@ -843,7 +853,7 @@ export const listRecentProposalDecisionsForHuman = (
       `SELECT ${decisionColumns} FROM ${decisionsTable} WHERE human_id = ? ORDER BY recorded_at DESC, action_id DESC LIMIT ?`,
       [input.humanId, input.limit],
     )
-    .map(parseDecision);
+    .allOrNone(parseDecision);
 
 export type ProposalChallengeBeginResult =
   | {
@@ -1025,7 +1035,7 @@ export const listActiveProposalAssignmentsForHuman = (
       input.limit + 1,
     ],
   );
-  const proposals = rows.slice(0, input.limit).map((row) => listedAssignment(parseRecord(row)));
+  const proposals = rows.upTo(input.limit).allOrNone((row) => listedAssignment(parseRecord(row)));
   const last = proposals.at(-1);
   return {
     kind: 'listed',

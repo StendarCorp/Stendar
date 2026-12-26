@@ -166,6 +166,8 @@ const providerTransportAndSecretEffectExports = [
 ];
 const readSnapshotExports = ['ReadSnapshot', 'Unchanged'];
 
+const storedRowExports = ['storedColumn', 'storedRecord', 'StoredRows'];
+
 const secretHolderExports = ['SECRET_REDACTION_MARKER', 'Secret', 'SecretWiped'];
 
 const logAnnotationExports = [
@@ -263,6 +265,7 @@ describe('control contract entrypoints', () => {
         ...releasedResourcesExports,
         ...providerTransportAndSecretEffectExports,
         ...readSnapshotExports,
+        ...storedRowExports,
         ...secretHolderExports,
         ...logAnnotationExports,
       ].sort(),

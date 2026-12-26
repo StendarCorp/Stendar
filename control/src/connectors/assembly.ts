@@ -1,6 +1,6 @@
 import { Data } from 'effect';
 import { z } from 'zod';
-import type { TransactionContext } from '../resources/index.js';
+import { storedRecord, type StoredRows, type TransactionContext } from '../resources/index.js';
 import type { ConnectorDefinitionDescriptor } from './index.js';
 
 export const CONNECTORS_REVISIONS_FACT_ID = 'connectors.revisions';
@@ -18,7 +18,7 @@ export interface ConnectorsPersistenceAccess {
     context: TransactionContext,
     sql: string,
     parameters?: readonly unknown[],
-  ) => readonly Readonly<Record<string, unknown>>[];
+  ) => StoredRows;
   readonly execute: (
     context: TransactionContext,
     sql: string,
@@ -65,15 +65,16 @@ const storedRevisionSchema = z
     firstRecordedAt: row.first_recorded_at,
   }));
 
-const storedRevision = (
-  row: Readonly<Record<string, unknown>>,
-): ConnectorDefinitionDescriptor & { readonly firstRecordedAt: string } => {
-  const parsed = storedRevisionSchema.safeParse(row);
-  if (!parsed.success) {
-    throw new TypeError('stored connector revision row is invalid', { cause: parsed.error });
-  }
-  return parsed.data;
-};
+const storedRevision = storedRecord(
+  'connector revision',
+  (row): ConnectorDefinitionDescriptor & { readonly firstRecordedAt: string } => {
+    const parsed = storedRevisionSchema.safeParse(row);
+    if (!parsed.success) {
+      throw new TypeError('stored connector revision row is invalid', { cause: parsed.error });
+    }
+    return parsed.data;
+  },
+);
 
 const revisionColumns = 'connector_id, revision, definition_digest, first_recorded_at';
 
@@ -90,7 +91,7 @@ export const recordConnectorRevisions = (
       context,
       `SELECT ${revisionColumns} FROM ${revisionsTable} WHERE connector_id = ? AND revision = ?`,
       [descriptor.connectorId, descriptor.revision],
-    )[0];
+    ).first;
     if (row === undefined) return true;
     const stored = storedRevision(row);
     if (stored.definitionDigest !== descriptor.definitionDigest) {
@@ -130,4 +131,4 @@ export const readConnectorRevisions = (
       context,
       `SELECT ${revisionColumns} FROM ${revisionsTable} ORDER BY connector_id, revision`,
     )
-    .map(storedRevision);
+    .allOrNone(storedRevision);

@@ -86,6 +86,7 @@ import {
 import { commitEnrolledPassphrase } from './support/enrolled-passphrase.js';
 import { matching } from '../../tests/matchers.js';
 import { noActiveGrants } from './support/control-change-no-active-grants.js';
+import { columnsOf } from './support/stored-columns.js';
 
 const directories: string[] = [];
 const secret = 'abcdefghijklmno';
@@ -470,7 +471,9 @@ const withDecisions = async <A>(run: (harness: Harness) => Promise<A>): Promise<
             query: (sql, parameters) =>
               Effect.runPromise(
                 resource.read((context) =>
-                  Effect.sync(() => resource.readTransaction(context).queryRows(sql, parameters)),
+                  Effect.sync(() =>
+                    columnsOf(resource.readTransaction(context).queryRows(sql, parameters)),
+                  ),
                 ),
               ),
             failAudit,

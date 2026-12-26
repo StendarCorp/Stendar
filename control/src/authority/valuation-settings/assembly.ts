@@ -7,7 +7,12 @@ import {
 } from '../../contracts/index.js';
 import { safeTokenCheck } from '../../contracts/persistence-checks.js';
 import { DEFAULT_WORKSPACE_ID, type HumanId } from '../../identity/index.js';
-import type { ProductDatabaseResource, TransactionContext } from '../../resources/index.js';
+import {
+  storedRecord,
+  type StoredRows,
+  type ProductDatabaseResource,
+  type TransactionContext,
+} from '../../resources/index.js';
 import type { ControlChangeProposalV2, ControlChangeRequest } from '../control-changes/index.js';
 import { ControlChangeAcceptanceRejected } from '../decisions/assembly.js';
 import {
@@ -31,7 +36,7 @@ export interface ValuationSettingsPersistenceAccess {
     context: TransactionContext,
     sql: string,
     parameters?: readonly unknown[],
-  ) => readonly Readonly<Record<string, unknown>>[];
+  ) => StoredRows;
   readonly execute: (
     context: TransactionContext,
     sql: string,
@@ -84,7 +89,7 @@ const storedSettingSchema = ValuationSettingSchema.extend({
   version: ValuationSettingSchema.shape.version.positive(),
 });
 
-const settingFromRow = (row: Readonly<Record<string, unknown>>): ValuationSetting => {
+const settingFromRow = storedRecord('valuation', (row): ValuationSetting => {
   const parsed = storedSettingSchema.safeParse({
     asset: row.asset,
     connectorId: row.connector_id,
@@ -93,7 +98,7 @@ const settingFromRow = (row: Readonly<Record<string, unknown>>): ValuationSettin
   });
   if (!parsed.success) throw new ValuationSettingsStoredFactError({ cause: parsed.error });
   return parsed.data;
-};
+});
 
 export const readValuationSettings = (
   context: TransactionContext,
@@ -103,7 +108,7 @@ export const readValuationSettings = (
     context,
     `SELECT asset, connector_id, enabled, version FROM ${settingsTable} WHERE asset = ? AND connector_id = ?`,
     [BUILT_IN_VALUATION_SETTING.asset, BUILT_IN_VALUATION_SETTING.connectorId],
-  )[0];
+  ).first;
   return row === undefined ? { ...BUILT_IN_VALUATION_SETTING, version: 0 } : settingFromRow(row);
 };
 

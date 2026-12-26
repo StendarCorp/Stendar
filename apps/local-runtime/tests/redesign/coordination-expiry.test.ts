@@ -181,8 +181,8 @@ const dependencies = (financial: FinancialHarness) => ({
 });
 
 const lifecycleAccess = (financial: FinancialHarness) => ({
-  queryValue: (context: TransactionContext, sql: string, parameters?: readonly unknown[]) =>
-    financial.resource.writeTransaction(context).queryValue(sql, parameters),
+  queryRows: (context: TransactionContext, sql: string, parameters?: readonly unknown[]) =>
+    financial.resource.writeTransaction(context).queryRows(sql, parameters),
   execute: financial.access.execute,
 });
 

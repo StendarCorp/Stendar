@@ -57,6 +57,7 @@ import {
   type PassphraseDerivationResource,
   type TransactionContext,
   type TrustedClockResource,
+  type StoredRows,
 } from '@stendar/control/resources';
 import {
   createClientProtocolAuthorizationHeader,
@@ -76,6 +77,7 @@ import {
 } from '../../src/adapters/sqlite-product-database.js';
 import { NonHumanCredentialPrincipalContextSchema } from '@stendar/control/contracts/domain-envelopes';
 import { matching } from '../../../../tests/matchers.js';
+import { columnsOf, valueOf } from '../../../../control/tests/support/stored-columns.js';
 
 const directories: string[] = [];
 const secret = 'correct horse battery enrollment';
@@ -145,17 +147,12 @@ const withEnrollment = async <A>(
         context: Parameters<SqliteProductDatabaseResource['readTransaction']>[0],
         sql: string,
         parameters?: readonly unknown[],
-      ) => readonly Readonly<Record<string, unknown>>[];
+      ) => StoredRows;
       readonly execute: (
         context: Parameters<SqliteProductDatabaseResource['writeTransaction']>[0],
         sql: string,
         parameters?: readonly unknown[],
       ) => void;
-      readonly queryValue: (
-        context: Parameters<SqliteProductDatabaseResource['writeTransaction']>[0],
-        sql: string,
-        parameters?: readonly unknown[],
-      ) => unknown;
     };
     readonly derivation: PassphraseDerivationResource;
     readonly admission: AuthenticationAdmissionController;
@@ -221,8 +218,6 @@ const withEnrollment = async <A>(
             resource.readTransaction(context).queryRows(sql, parameters),
           execute: (context: TransactionContext, sql: string, parameters?: readonly unknown[]) =>
             resource.writeTransaction(context).execute(sql, parameters),
-          queryValue: (context: TransactionContext, sql: string, parameters?: readonly unknown[]) =>
-            resource.writeTransaction(context).queryValue(sql, parameters),
         };
         const sequence = defineMigrationSequence(
           persistenceDefinitions.map(
@@ -248,8 +243,6 @@ const withEnrollment = async <A>(
           persistence: makeLifecyclePersistence({
             read: resource.read,
             access: {
-              queryValue: (context, sql, parameters) =>
-                resource.readTransaction(context).queryValue(sql, parameters),
               queryRows: (context, sql, parameters) =>
                 resource.readTransaction(context).queryRows(sql, parameters),
               execute: (context, sql, parameters) =>
@@ -325,7 +318,9 @@ const withEnrollment = async <A>(
 const countRows = async (resource: SqliteProductDatabaseResource, sql: string): Promise<number> =>
   Effect.runPromise(
     resource.read((context) =>
-      Effect.sync(() => Number(resource.readTransaction(context).queryRows(sql)[0]?.count)),
+      Effect.sync(() =>
+        Number(columnsOf(resource.readTransaction(context).queryRows(sql))[0]?.count),
+      ),
     ),
   );
 
@@ -567,12 +562,14 @@ describe('first enrollment admission and coordinated completion', () => {
         await Effect.runPromise(
           harness.resource.read((context) =>
             Effect.sync(() =>
-              harness.resource
-                .readTransaction(context)
-                .queryValue(
-                  'SELECT installation_generation FROM stendar_identity_enrollment_attempts WHERE id = ?',
-                  [replacement.attemptId],
-                ),
+              valueOf(
+                harness.resource
+                  .readTransaction(context)
+                  .queryRows(
+                    'SELECT installation_generation FROM stendar_identity_enrollment_attempts WHERE id = ?',
+                    [replacement.attemptId],
+                  ),
+              ),
             ),
           ),
         ),
@@ -745,10 +742,12 @@ describe('first enrollment admission and coordinated completion', () => {
         harness.resource.read((context) =>
           Effect.sync(
             () =>
-              harness.access.queryRows(
-                context,
-                'SELECT payload_digest, receipt_json FROM stendar_identity_enrollment_attempts WHERE id = ?',
-                [admitted.attemptId],
+              columnsOf(
+                harness.access.queryRows(
+                  context,
+                  'SELECT payload_digest, receipt_json FROM stendar_identity_enrollment_attempts WHERE id = ?',
+                  [admitted.attemptId],
+                ),
               )[0],
           ),
         ),
@@ -907,12 +906,14 @@ describe('first enrollment admission and coordinated completion', () => {
         await Effect.runPromise(
           harness.resource.read((context) =>
             Effect.sync(() =>
-              harness.resource
-                .readTransaction(context)
-                .queryValue(
-                  'SELECT status FROM stendar_identity_enrollment_attempts WHERE id = ?',
-                  [admitted.attemptId],
-                ),
+              valueOf(
+                harness.resource
+                  .readTransaction(context)
+                  .queryRows(
+                    'SELECT status FROM stendar_identity_enrollment_attempts WHERE id = ?',
+                    [admitted.attemptId],
+                  ),
+              ),
             ),
           ),
         ),
@@ -921,12 +922,14 @@ describe('first enrollment admission and coordinated completion', () => {
         await Effect.runPromise(
           harness.resource.read((context) =>
             Effect.sync(() =>
-              harness.resource
-                .readTransaction(context)
-                .queryValue(
-                  'SELECT admission_epoch FROM stendar_identity_enrollment_attempts WHERE id = ?',
-                  [replacement.attemptId],
-                ),
+              valueOf(
+                harness.resource
+                  .readTransaction(context)
+                  .queryRows(
+                    'SELECT admission_epoch FROM stendar_identity_enrollment_attempts WHERE id = ?',
+                    [replacement.attemptId],
+                  ),
+              ),
             ),
           ),
         ),
@@ -1037,9 +1040,11 @@ describe('first enrollment admission and coordinated completion', () => {
       const rows = await Effect.runPromise(
         harness.resource.read((context) =>
           Effect.sync(() =>
-            harness.access.queryRows(
-              context,
-              'SELECT salt, verifier FROM stendar_identity_recovery_codes ORDER BY ordinal',
+            columnsOf(
+              harness.access.queryRows(
+                context,
+                'SELECT salt, verifier FROM stendar_identity_recovery_codes ORDER BY ordinal',
+              ),
             ),
           ),
         ),
@@ -1395,7 +1400,7 @@ describe('first enrollment admission and coordinated completion', () => {
       const rowsOf = (sql: string) =>
         Effect.runPromise(
           harness.resource.read((context) =>
-            Effect.sync(() => harness.resource.readTransaction(context).queryRows(sql)),
+            Effect.sync(() => columnsOf(harness.resource.readTransaction(context).queryRows(sql))),
           ),
         );
       const ownerState = async () => ({

@@ -616,11 +616,6 @@ const databaseAccess = (
     sql: string,
     parameters?: readonly unknown[],
   ) => resource.readTransaction(context).queryRows(sql, parameters),
-  queryValue: (
-    context: Parameters<SqliteProductDatabaseResource['readTransaction']>[0],
-    sql: string,
-    parameters?: readonly unknown[],
-  ) => resource.readTransaction(context).queryValue(sql, parameters),
   execute: (
     context: Parameters<SqliteProductDatabaseResource['writeTransaction']>[0],
     sql: string,

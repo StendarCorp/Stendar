@@ -37,10 +37,11 @@ import {
   type ClockUncertaintyReport,
   type TrustedTimeObservation,
 } from '../lifecycle/index.js';
-import type {
-  ProductDatabaseResource,
-  TransactionContext,
-  TrustedClockResource,
+import {
+  storedRecord,
+  type ProductDatabaseResource,
+  type TransactionContext,
+  type TrustedClockResource,
 } from '../resources/index.js';
 
 export type FinancialCoordinationAccess = ActionsPersistenceAccess &
@@ -253,6 +254,12 @@ export const policyBudgetCapacityRequests = (input: {
     count: input.facts.count,
   }));
 
+const credentialCurrency = storedRecord('credential', (row) => ({
+  revoked: row.revoked_at !== null && row.revoked_at !== undefined,
+  revocationVersion: row.revocation_version,
+  expiresAt: typeof row.expires_at === 'string' ? Date.parse(row.expires_at) : Number.NaN,
+}));
+
 export const proposerCredentialCurrent = (
   context: TransactionContext,
   input: {
@@ -267,11 +274,13 @@ export const proposerCredentialCurrent = (
     context,
     'SELECT revoked_at, revocation_version, expires_at FROM stendar_identity_credentials WHERE id = ?',
     [input.credentialId],
-  )[0];
+  ).first;
   if (row === undefined) return false;
-  if (row.revoked_at !== null && row.revoked_at !== undefined) return false;
-  if (row.revocation_version !== input.revocationVersion) return false;
-  if (typeof row.expires_at !== 'string') return false;
-  const expiresAt = Date.parse(row.expires_at);
-  return Number.isFinite(expiresAt) && expiresAt > input.nowMilliseconds;
+  const credential = credentialCurrency(row);
+  return (
+    !credential.revoked &&
+    credential.revocationVersion === input.revocationVersion &&
+    Number.isFinite(credential.expiresAt) &&
+    credential.expiresAt > input.nowMilliseconds
+  );
 };
