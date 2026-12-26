@@ -641,6 +641,8 @@ describe('integration: pnpm lockfile overrides', () => {
     ['postcss', '8.5.22', '8.5.23'],
     ['qs', '6.16.0', '6.16.1'],
     ['semver', '7.8.5', '7.8.6'],
+    ['sharp', '0.35.4', '0.35.5'],
+    ['smol-toml', '1.9.0', '1.9.1'],
     ['source-map-js', '1.2.1', '1.2.2'],
     ['svgo', '4.0.2', '4.1.0'],
     ['terser', '5.51.2', '5.51.3'],
@@ -654,15 +656,13 @@ describe('integration: pnpm lockfile overrides', () => {
     ['vitest', '4.1.10', '4.1.11'],
     ['ws', '7.5.13', '7.5.14'],
     ['ws', '8.21.0', '8.23.0'],
-  ])(
-    'rejects advisory-affected %s %s and accepts the patched %s in its security floor',
-    (packageName, affected, patched) => {
-      const floor = securityFloors.get(packageName);
-      if (floor === undefined) throw new Error(`Expected a security floor for ${packageName}`);
-      expect(satisfies(affected, floor)).toBe(false);
-      expect(satisfies(patched, floor)).toBe(true);
-    },
-  );
+    ['@ungap/structured-clone', '1.3.1', '1.3.2'],
+  ])('rejects %s %s and accepts %s in its security floor', (packageName, affected, patched) => {
+    const floor = securityFloors.get(packageName);
+    if (floor === undefined) throw new Error(`Expected a security floor for ${packageName}`);
+    expect(satisfies(affected, floor)).toBe(false);
+    expect(satisfies(patched, floor)).toBe(true);
+  });
 
   it.each([
     ['cross-spawn', `7.0.${Number.MAX_SAFE_INTEGER}`],
