@@ -13,6 +13,7 @@ type MutateTarget = string | DeclarationRange;
 interface MutationSlice {
   readonly mutate: readonly [MutateTarget, ...MutateTarget[]];
   readonly tests: readonly [string, ...string[]];
+  readonly excludeCompilerTests?: boolean;
   readonly testsInstrumentationBreaks: readonly string[];
   readonly sourcePackages: readonly string[];
   readonly dryRunMinutes: number;
@@ -114,6 +115,7 @@ const secretInputBoundaries = [
 const cliSlice = (mutate: MutationSlice['mutate']): MutationSlice => ({
   mutate,
   tests: ['interfaces/cli/tests/*.test.ts'],
+  excludeCompilerTests: true,
   testsInstrumentationBreaks: [
     'interfaces/cli/tests/acceptance-proof.test.ts',
     'interfaces/cli/tests/consent-prompt-guard.test.ts',
@@ -217,7 +219,7 @@ export const testsReloadingModules = (slice: MutationSlice): readonly string[] =
   testsWhoseSource(reloadsModules, slice);
 
 export const testsRunningTypeScriptCompiler = (slice: MutationSlice): readonly string[] =>
-  testsWhoseSource(runsTypeScriptCompiler, slice);
+  slice.excludeCompilerTests === true ? testsWhoseSource(runsTypeScriptCompiler, slice) : [];
 
 export const sliceSetting = 'STENDAR_MUTATION_SLICE';
 
