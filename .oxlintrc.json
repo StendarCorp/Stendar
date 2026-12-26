@@ -533,7 +533,7 @@
               },
               {
                 "path": "tooling/verify-stendar/src/terminal-driver.ts",
-                "reason": "bounds a terminal session, releases its streams and looks again for a program that has begun to wait for input"
+                "reason": "bounds the wait for each prompt and for the exit, and releases the streams of a session that failed"
               }
             ]
           }
@@ -861,7 +861,7 @@
       }
     },
     {
-      "files": ["scripts/**/*.{ts,mts,cts}"],
+      "files": ["scripts/**/*.{js,mjs,cjs,ts,mts,cts,jsx,tsx}"],
       "rules": {
         "time-policy/owned-timers": ["error", { "context": "source" }]
       }
@@ -1058,7 +1058,7 @@
               },
               {
                 "path": "apps/local-runtime/tests/redesign/messaging-channel.test.ts",
-                "reason": "polls a running daemon for messaging state and delays fixture Telegram polls"
+                "reason": "delays fixture Telegram polls"
               },
               {
                 "path": "apps/local-runtime/tests/redesign/provider-http-transport.test.ts",

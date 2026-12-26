@@ -24,7 +24,7 @@ type Limit =
   | { readonly within: number; readonly tries?: number }
   | { readonly within?: never; readonly tries: number };
 
-export type Wait = Limit & { readonly pause: number; readonly signal?: AbortSignal | undefined };
+type Wait = Limit & { readonly pause: number; readonly signal?: AbortSignal | undefined };
 
 export async function lookUntil<Seen>(
   look: () => Seen | Promise<Seen>,
