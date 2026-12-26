@@ -745,6 +745,7 @@ describe.concurrent.each([
     readonly rules?: string;
     readonly replay?: object;
     readonly shown?: boolean;
+    readonly name?: string;
     readonly lines: readonly string[];
   }>([
     { has: 'the same rules in another order', rules: 'INVARIANTS NeverOpen TypeOK', lines: [] },
@@ -784,29 +785,46 @@ describe.concurrent.each([
       replay: { test: 'code/link.test.ts' },
       lines: ['loses a replay in code/gate.test.ts', 'gains a replay in code/link.test.ts'],
     },
+    {
+      has: 'a replay of another cases file',
+      replay: { cases: 'formal/conformance/gate-new.jsonl' },
+      lines: [
+        'loses a replay of the cases in formal/conformance/gate.jsonl',
+        'gains a replay of the cases in formal/conformance/gate-new.jsonl',
+      ],
+    },
+    { has: 'a name that every object has', name: 'constructor', lines: [] },
   ])(
     'names what is lost when the replacement has $has',
-    async ({ rules = 'INVARIANTS TypeOK NeverOpen', replay = {}, shown = true, lines }) => {
+    async ({
+      rules = 'INVARIANTS TypeOK NeverOpen',
+      replay = {},
+      shown = true,
+      name = 'gate-new',
+      lines,
+    }) => {
+      const landed = { ...gateReplay, configuration: name, ...replay };
       const summary = join(mkdtempSync(join(dir, 'summary-')), 'summary.md');
       const reason = 'more cars ##[add-mask]\u2028Always';
       const { status, stdout, stderr } = await propose(
         {
           ...withGate({
-            configurations: ['gate-new', 'repro-gate-open'],
-            replays: [{ ...gateReplay, configuration: 'gate-new', ...replay }],
-            retired: [{ configuration: 'gate', replacedBy: 'gate-new', reason }],
+            configurations: [name, 'repro-gate-open'],
+            replays: [landed],
+            retired: [{ configuration: 'gate', replacedBy: name, reason }],
           }),
           'formal/Gate.tla': gateModel({ more: ['Always == Cars = Cars'] }),
           'code/link.test.ts': '',
-          'formal/conformance/gate.jsonl': shown ? gateCases : `${firstCase}}\n${secondCase}`,
+          [gateReplay.cases]: null,
+          [landed.cases]: shown ? gateCases : `${firstCase}}\n${secondCase}`,
           [cfg('gate')]: null,
-          [cfg('gate-new')]: `SPECIFICATION Spec\nCONSTANT Cars = 3\n${rules}\n`,
+          [cfg(name)]: `SPECIFICATION Spec\nCONSTANT Cars = 3\n${rules}\n`,
         },
         { GITHUB_STEP_SUMMARY: summary },
       );
       expect(status, stdout + stderr).toBe(0);
       const told = [
-        String.raw`Retires gate of Gate.tla, replaced by gate-new: "more cars \u{23}\u{23}[add-mask]\u{2028}Always"`,
+        String.raw`Retires gate of Gate.tla, replaced by ${name}: "more cars \u{23}\u{23}[add-mask]\u{2028}Always"`,
         ...lines.map((line) => `  ${line}`),
       ];
       expect(stdout.startsWith(`${told.join('\n')}\nok `), stdout).toBe(true);
@@ -905,6 +923,7 @@ it(
       [
         'Retires gate of Gate.tla, replaced by gate-wide: "more lanes"',
         '  loses a replay in code/gate.test.ts',
+        '  loses a replay of the cases in formal/conformance/gate.jsonl',
         '  loses a replay that keeps every',
         '  loses a replay that shows repro-gate-open',
         'Retires repro-gate-open of Gate.tla, without a replacement: "gates stay open"',

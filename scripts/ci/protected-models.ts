@@ -24,7 +24,7 @@ const linesOf = ({ constants, named }: Setting): readonly string[] => [
 
 export function coverageOf(name: string, setting: Setting, model: ModelRegistration) {
   const { replays, violations } = model;
-  const broken = violations[name];
+  const broken = Object.hasOwn(violations, name) ? violations[name] : undefined;
   const replay = replays.find(({ configuration }) => configuration === name);
   const shows = replays.filter((other) => isTable(other) && other.counterexamples.includes(name));
   return [
@@ -35,7 +35,11 @@ export function coverageOf(name: string, setting: Setting, model: ModelRegistrat
     `the result that ${broken === undefined ? 'every rule holds' : `${broken} breaks`}`,
     ...(replay === undefined
       ? []
-      : [`a replay in ${replay.test}`, `a replay that keeps ${replay.keep}`]),
+      : [
+          `a replay in ${replay.test}`,
+          `a replay of the cases in ${replay.cases}`,
+          `a replay that keeps ${replay.keep}`,
+        ]),
     ...(replay !== undefined && isTable(replay)
       ? replay.counterexamples.map((other) => `a replay that shows ${other}`)
       : []),
