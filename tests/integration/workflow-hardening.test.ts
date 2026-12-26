@@ -1629,6 +1629,41 @@ describe('workflow security and required CI contracts', () => {
     }
   });
 
+  it('shards full unit tests while keeping exactly two coverage maps and one build cache writer', () => {
+    const build = parsedWorkflow('ci.yml').jobs['build-test'];
+    const steps = jobSteps('build-test');
+    const unit = steps.find((step) => step.name === 'Run unit tests');
+    const coverage = steps.find((step) => step.id === 'coverage');
+    const reports = jobSteps('coverage-baseline').filter((step) =>
+      step.uses?.startsWith('actions/download-artifact@'),
+    );
+
+    expect(build?.strategy).toEqual({
+      'fail-fast': false,
+      matrix: {
+        os: ['ubuntu-latest'],
+        packages: ['@stendar/cli', '!@stendar/cli'],
+        shard:
+          "${{ fromJSON((github.event_name == 'schedule' || inputs.coverage) && '[1]' || '[1,2]') }}",
+      },
+    });
+    expect(unit?.if).toBe("github.event_name != 'schedule' && !inputs.coverage");
+    expect(unit?.run).toBe(
+      'corepack pnpm turbo test --concurrency=2 --filter=${{ matrix.packages }} -- --shard=${{ matrix.shard }}/2',
+    );
+    expect(coverage?.if).toBe("github.event_name == 'schedule' || inputs.coverage");
+    expect(coverage?.run).toContain('--collect --concurrency=2 --filter=${{ matrix.packages }}');
+    expect(coverage?.run).not.toContain('--shard');
+    expect(reports.map((step) => step.with?.name)).toEqual(['coverage-maps-0', 'coverage-maps-1']);
+    const writers = steps.filter(
+      (step) => step.uses?.startsWith('actions/cache/save@') && step.with?.path === '.turbo/cache',
+    );
+    expect(writers).toHaveLength(1);
+    expect(writers[0]?.if).toBe(
+      "github.ref == 'refs/heads/main' && matrix.packages == '@stendar/cli' && matrix.shard == 1",
+    );
+  });
+
   it('runs property tests with a random seed only on the nightly schedule', () => {
     const ci = workflow('ci.yml');
     const turbo = readJson(
