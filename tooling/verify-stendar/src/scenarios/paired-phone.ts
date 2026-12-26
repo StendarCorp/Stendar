@@ -7,7 +7,7 @@ import {
 import { RELAY_REFUSAL_CLOSE_CODES } from '@stendar/relay-protocol';
 import { z } from 'zod';
 
-import { delay } from '../bounded-io.js';
+import { delay, lookUntil } from '../wait.js';
 import { commandEvidence } from '../financial-support.js';
 import {
   awaitPeerOffline,
@@ -440,18 +440,15 @@ const readStatus = async (context: ScenarioContext): Promise<PolledStatus> => {
   return { result, status: relayStatusSchema.safeParse(lastPrinted(result.stdout)).data };
 };
 
-const statusUntil = async (
+const statusUntil = (
   context: ScenarioContext,
   accepts: (status: RelayStatus) => boolean,
-): Promise<PolledStatus> => {
-  let polled = await readStatus(context);
-  for (let attempt = 1; attempt < statusAttempts; attempt += 1) {
-    if (polled.status !== undefined && accepts(polled.status)) return polled;
-    await delay(settleIntervalMilliseconds, context.signal);
-    polled = await readStatus(context);
-  }
-  return polled;
-};
+): Promise<PolledStatus> =>
+  lookUntil(
+    () => readStatus(context),
+    ({ status }) => status !== undefined && accepts(status),
+    { tries: statusAttempts, pause: settleIntervalMilliseconds, signal: context.signal },
+  );
 
 export type RefusalAttempt =
   | { readonly kind: 'refused'; readonly closeCode: number }
@@ -500,22 +497,22 @@ export const refusalOf = async (input: {
   readonly deadlineMs?: number;
 }): Promise<RefusalOutcome> => {
   const deadlineMs = input.deadlineMs ?? refusalDeadlineMilliseconds;
-  const until = Date.now() + deadlineMs;
-  let last: RefusalOutcome = { kind: 'unanswered', detail: 'the relay was never asked' };
-  for (let tries = 0; tries < refusalAttempts; tries += 1) {
-    const made = await input.attempt();
-    if (made.kind === 'refused') return { kind: 'refused', closeCode: made.closeCode };
-    if (made.kind === 'served') {
-      made.socket.close();
-      return { kind: 'served', detail: made.detail };
-    }
-    last = { kind: 'unanswered', detail: made.detail };
-    if (Date.now() >= until) {
-      return { kind: 'unanswered', detail: `${made.detail} within ${String(deadlineMs)} ms` };
-    }
-    await delay(settleIntervalMilliseconds, input.signal);
+  const asked = performance.now();
+  const made = await lookUntil(input.attempt, ({ kind }) => kind !== 'unanswered', {
+    within: deadlineMs,
+    tries: refusalAttempts,
+    pause: settleIntervalMilliseconds,
+    signal: input.signal,
+  });
+  if (made.kind === 'refused') return { kind: 'refused', closeCode: made.closeCode };
+  if (made.kind === 'served') {
+    made.socket.close();
+    return { kind: 'served', detail: made.detail };
   }
-  return last;
+  const { kind, detail } = made;
+  return performance.now() - asked < deadlineMs
+    ? { kind, detail }
+    : { kind, detail: `${detail} within ${String(deadlineMs)} ms` };
 };
 
 const refusalRecord = (outcome: RefusalOutcome) => ({

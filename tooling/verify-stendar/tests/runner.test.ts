@@ -36,6 +36,7 @@ import { runVerifier, scenarioDeclarationFailures, selectScenarios } from '../sr
 import { productionScenarios } from '../src/scenarios/registry.js';
 import { defaultScriptCommand, utilLinuxScriptAvailable } from '../src/terminal-driver.js';
 import { scenarioApplies, type InvariantResult, type ScenarioModule } from '../src/types.js';
+import { lookUntil } from '../src/wait.js';
 import { matching } from '../../../tests/matchers.js';
 import {
   processRunning,
@@ -171,23 +172,27 @@ function readPid(path: string): number {
 const pidFileBudgetMs = 10_000;
 
 async function waitForPid(path: string, child?: ChildProcess): Promise<number> {
-  const started = Date.now();
-  let pid = positivePidIn(path);
-  while (pid === undefined) {
-    if (child !== undefined && (child.exitCode !== null || child.signalCode !== null)) {
-      throw new Error(
-        `process ${String(child.pid)} exited (${String(child.exitCode ?? child.signalCode)}) before ${path} held a positive pid`,
-      );
-    }
-    if (Date.now() - started > pidFileBudgetMs) {
-      throw new Error(
-        `${path} held no positive pid within ${pidFileBudgetMs} ms; an empty or non-numeric pid file is rejected, because an empty file reads as 0 and signalling PID 0 would signal the process group`,
-      );
-    }
-    await new Promise((resolve) => {
-      setTimeout(resolve, 20);
-    });
-    pid = positivePidIn(path);
+  const pid = await lookUntil(
+    () => {
+      const held = positivePidIn(path);
+      if (
+        held === undefined &&
+        child !== undefined &&
+        (child.exitCode !== null || child.signalCode !== null)
+      ) {
+        throw new Error(
+          `process ${String(child.pid)} exited (${String(child.exitCode ?? child.signalCode)}) before ${path} held a positive pid`,
+        );
+      }
+      return held;
+    },
+    (held) => held !== undefined,
+    { within: pidFileBudgetMs, pause: 20 },
+  );
+  if (pid === undefined) {
+    throw new Error(
+      `${path} held no positive pid within ${pidFileBudgetMs} ms; an empty or non-numeric pid file is rejected, because an empty file reads as 0 and signalling PID 0 would signal the process group`,
+    );
   }
   return pid;
 }
@@ -294,19 +299,19 @@ async function waitForHarnessSteadyState(
   harness: ReturnType<typeof spawnLifetimeHarness>,
   readyPath: string,
 ): Promise<void> {
-  const started = Date.now();
-  while (!existsSync(readyPath)) {
-    const exitLabel = harness.exitLabel();
-    if (exitLabel !== undefined) {
-      throw new Error(`runner exited before steady state (${exitLabel}): ${harness.output()}`);
-    }
-    if (Date.now() - started > harnessSteadyStateBudgetMs) {
-      throw new Error(`runner did not reach steady state: ${harness.output()}`);
-    }
-    await new Promise((resolve) => {
-      setTimeout(resolve, 20);
-    });
-  }
+  const ready = await lookUntil(
+    () => {
+      const exitLabel = harness.exitLabel();
+      if (existsSync(readyPath)) return true;
+      if (exitLabel !== undefined) {
+        throw new Error(`runner exited before steady state (${exitLabel}): ${harness.output()}`);
+      }
+      return false;
+    },
+    (reached) => reached,
+    { within: harnessSteadyStateBudgetMs, pause: 20 },
+  );
+  if (!ready) throw new Error(`runner did not reach steady state: ${harness.output()}`);
 }
 
 describe('verify-stendar scenario runner', () => {
@@ -944,14 +949,12 @@ describe('verify-stendar scenario runner', () => {
       daemonEntry: shellPath,
       scenarios: [
         scenario('alpha', ['alpha-ready'], async (context) => {
-          const deadline = Date.now() + 2_000;
-          while (Date.now() < deadline) {
-            const command = readFileSync(`/proc/${context.daemonPid}/cmdline`, 'utf8');
-            if (!command.includes(shellPath)) return [passed('alpha-ready')];
-            await new Promise((resolve) => {
-              setTimeout(resolve, 20);
-            });
-          }
+          const replaced = await lookUntil(
+            () => !readFileSync(`/proc/${context.daemonPid}/cmdline`, 'utf8').includes(shellPath),
+            (seen) => seen,
+            { within: 2_000, pause: 20 },
+          );
+          if (replaced) return [passed('alpha-ready')];
           return [
             {
               id: 'alpha-ready',

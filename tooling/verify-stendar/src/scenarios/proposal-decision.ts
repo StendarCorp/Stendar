@@ -1,7 +1,7 @@
 import { WaitResultSchema } from '@stendar/client-protocol';
 import { z } from 'zod';
 
-import { delay } from '../bounded-io.js';
+import { delay } from '../wait.js';
 import { waitThroughDecision } from '../decision-wait.js';
 import type { CommandOutput } from '../product-command.js';
 import { verdict } from '../scenario-support.js';

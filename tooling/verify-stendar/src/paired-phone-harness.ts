@@ -32,7 +32,7 @@ import {
   type RelayTokenHash,
 } from '@stendar/relay-protocol';
 
-import { delay } from './bounded-io.js';
+import { delay, lookUntil } from './wait.js';
 import { startRelayEdgeFixture } from './relay-edge-fixture.js';
 
 const relayRegistrationMilliseconds = 10_000;
@@ -186,19 +186,16 @@ const nextSocketEvent = (
     signal,
   );
 
-const retried = async <Outcome>(input: {
+const retried = <Outcome>(input: {
   readonly attempt: () => Promise<Outcome>;
   readonly settled: (outcome: Outcome) => boolean;
   readonly signal: AbortSignal;
-}): Promise<Outcome> => {
-  let last = await input.attempt();
-  for (let tries = 1; tries < relayRegistrationAttempts; tries += 1) {
-    if (input.settled(last)) return last;
-    await delay(relayRetryMilliseconds, input.signal);
-    last = await input.attempt();
-  }
-  return last;
-};
+}): Promise<Outcome> =>
+  lookUntil(input.attempt, input.settled, {
+    tries: relayRegistrationAttempts,
+    pause: relayRetryMilliseconds,
+    signal: input.signal,
+  });
 
 type Handshaken =
   | { readonly kind: 'established'; readonly session: Session }

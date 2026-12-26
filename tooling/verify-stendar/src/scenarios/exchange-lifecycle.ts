@@ -38,7 +38,7 @@ import {
   compareAsStrings,
   rejectionText,
 } from '../financial-support.js';
-import { delay } from '../bounded-io.js';
+import { lookUntil } from '../wait.js';
 
 const decisionSchema = z.object({ kind: z.string(), outcome: z.string().optional() }).loose();
 const postured = { executionPosture: z.string() };
@@ -429,16 +429,15 @@ const runExchangeLifecycle = async (context: ScenarioContext): Promise<Invariant
     ? parsedDecision.data
     : { kind: `exit ${p1Decided.result.status ?? 'null'}` };
 
-  const fillDeadline = Date.now() + actionWaitDefaultMilliseconds;
-  let executing = await waitForAction(session, p1Id, ['executing'], actionWaitDefaultMilliseconds);
-  while (executing.financialResult?.filledQuantity !== '6') {
-    if (Date.now() >= fillDeadline) {
-      throw new Error(
-        `P1 was ${executing.state} with filled ${executing.financialResult?.filledQuantity ?? 'nothing'}, expected executing with 6 filled`,
-      );
-    }
-    await delay(actionPollMilliseconds);
-    executing = await readAction(session, p1Id);
+  const executing = await lookUntil(
+    () => readAction(session, p1Id),
+    ({ financialResult }) => financialResult?.filledQuantity === '6',
+    { within: actionWaitDefaultMilliseconds, pause: actionPollMilliseconds },
+  );
+  if (executing.financialResult?.filledQuantity !== '6') {
+    throw new Error(
+      `P1 was ${executing.state} with filled ${executing.financialResult?.filledQuantity ?? 'nothing'}, expected executing with 6 filled`,
+    );
   }
   const cancelIdentity = freshIdentity('exchange-cancel');
   const cancellation = await session.invoke(
@@ -499,13 +498,13 @@ const runExchangeLifecycle = async (context: ScenarioContext): Promise<Invariant
   const p2Id = acceptedAction('P2', p2Proposed).id;
   const p2Decided = await approveAtTerminal(context, ['proposals', 'decide', p2Id, '--approve']);
   if (p2Decided.result.status !== 0) throw new Error('P2 decision failed');
-  const submitDeadline = Date.now() + venueSubmitDeadlineMilliseconds;
-  let venueBeforeRestart = await venueRecord(context);
-  while (submitsFor(venueBeforeRestart, p2Id) === 0) {
-    if (Date.now() >= submitDeadline) throw new Error('P2 submission did not reach the venue');
-    await delay(venuePollMilliseconds);
-    venueBeforeRestart = await venueRecord(context);
-  }
+  const venueBeforeRestart = await lookUntil(
+    () => venueRecord(context),
+    (venue) => submitsFor(venue, p2Id) > 0,
+    { within: venueSubmitDeadlineMilliseconds, pause: venuePollMilliseconds },
+  );
+  if (submitsFor(venueBeforeRestart, p2Id) === 0)
+    throw new Error('P2 submission did not reach the venue');
   const beforeRestart = await readAction(session, p2Id);
   context.writeEvidence(
     'exchange-14-restart-precondition.json',

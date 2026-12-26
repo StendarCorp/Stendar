@@ -3,7 +3,7 @@ import { join } from 'node:path';
 
 import { z } from 'zod';
 
-import { delay } from '../bounded-io.js';
+import { lookUntil } from '../wait.js';
 import { failed, passed } from '../scenario-support.js';
 import type { InvariantResult, ScenarioContext, ScenarioModule } from '../types.js';
 
@@ -171,14 +171,20 @@ export const supportBundleScenario: ScenarioModule = {
   daemon: { kind: 'production-entry' },
   phases: {
     mutation: async (context) => {
-      const deadline = Date.now() + stabilityDeadlineMilliseconds;
-      let last = await writeBundle(context, 0);
-      const runs = [last];
-      while (loginRefused(last) && Date.now() < deadline && !context.signal.aborted) {
-        await delay(retryMilliseconds, context.signal);
-        last = await writeBundle(context, runs.length);
-        runs.push(last);
-      }
+      const runs: Awaited<ReturnType<typeof writeBundle>>[] = [];
+      const last = await lookUntil(
+        async () => {
+          const written = await writeBundle(context, runs.length);
+          runs.push(written);
+          return written;
+        },
+        (written) => !loginRefused(written),
+        {
+          within: stabilityDeadlineMilliseconds,
+          pause: retryMilliseconds,
+          signal: context.signal,
+        },
+      );
       context.writeEvidence(
         '60-support-bundle.json',
         JSON.stringify({

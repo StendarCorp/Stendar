@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 
 import { composedLivenessTimeoutMs, readComposedLiveness } from '../src/composed-client.js';
 import { prepareScratchLayout } from '../src/scenario-support.js';
+import { lookUntil } from '../src/wait.js';
 
 const certificatePem = `-----BEGIN CERTIFICATE-----
 MIIBnTCCAUOgAwIBAgIUWGmBLKHdV0Q90Wx6M8mACipoi0QwCgYIKoZIzj0EAwIw
@@ -74,21 +75,13 @@ async function hangingComposedEndpoint(): Promise<{
   return { scratchRoot, openConnections };
 }
 
-async function waitForAccept(openConnections: { current: number }, started: number): Promise<void> {
-  await new Promise<void>((resolve, reject) => {
-    const wait = (): void => {
-      if (openConnections.current > 0) {
-        resolve();
-        return;
-      }
-      if (Date.now() - started > 2_000) {
-        reject(new Error('hanging socket did not accept the liveness probe'));
-        return;
-      }
-      setTimeout(wait, 10);
-    };
-    wait();
-  });
+async function waitForAccept(openConnections: { current: number }): Promise<void> {
+  const accepted = await lookUntil(
+    () => openConnections.current > 0,
+    (seen) => seen,
+    { within: 2_000, pause: 10 },
+  );
+  if (!accepted) throw new Error('hanging socket did not accept the liveness probe');
 }
 
 const abortOnlyTimeoutMs = 60_000;
@@ -97,9 +90,8 @@ describe('composed liveness probes', () => {
   it('returns undefined from composed liveness when the abort signal fires while the TLS probe is hung', async () => {
     const { scratchRoot, openConnections } = await hangingComposedEndpoint();
     const controller = new AbortController();
-    const started = Date.now();
     const pending = readComposedLiveness(scratchRoot, controller.signal, abortOnlyTimeoutMs);
-    await waitForAccept(openConnections, started);
+    await waitForAccept(openConnections);
     controller.abort();
     await expect(pending).resolves.toBeUndefined();
   }, 3_000);
@@ -108,7 +100,7 @@ describe('composed liveness probes', () => {
     const { scratchRoot, openConnections } = await hangingComposedEndpoint();
     const started = Date.now();
     const pending = readComposedLiveness(scratchRoot, new AbortController().signal);
-    await waitForAccept(openConnections, started);
+    await waitForAccept(openConnections);
     await expect(pending).resolves.toBeUndefined();
     expect(Date.now() - started).toBeGreaterThanOrEqual(composedLivenessTimeoutMs / 2);
   }, 3_000);

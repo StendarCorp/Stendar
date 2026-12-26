@@ -8,7 +8,7 @@ import {
 } from '@stendar/client-protocol/installation';
 import { z } from 'zod';
 
-import { delay } from '../bounded-io.js';
+import { lookUntil } from '../wait.js';
 import { readComposedLiveness } from '../composed-client.js';
 import {
   failed,
@@ -394,23 +394,15 @@ export const daemonAndDoctorScenario: ScenarioModule = {
       );
       context.writeEvidence('03-status-initialized.json', after.stdout);
       results.push(createdInstallation(after));
-      const deadline = Date.now() + doctorStabilityDeadlineMilliseconds;
-      let doctorRun = await context.runCliResult(
-        ['doctor', '--automation'],
-        `${context.passphrase}\n`,
+      const doctorRun = await lookUntil(
+        () => context.runCliResult(['doctor', '--automation'], `${context.passphrase}\n`),
+        (run) => run.status !== doctorNeedsAction || !refusedLogin(doctorReportOf(run)),
+        {
+          within: doctorStabilityDeadlineMilliseconds,
+          pause: doctorRetryMilliseconds,
+          signal: context.signal,
+        },
       );
-      while (
-        doctorRun.status === doctorNeedsAction &&
-        refusedLogin(doctorReportOf(doctorRun)) &&
-        Date.now() < deadline &&
-        !context.signal.aborted
-      ) {
-        await delay(doctorRetryMilliseconds, context.signal);
-        doctorRun = await context.runCliResult(
-          ['doctor', '--automation'],
-          `${context.passphrase}\n`,
-        );
-      }
       context.writeEvidence('05-doctor.json', doctorRun.stdout);
       results.push(
         await doctorVerdict({

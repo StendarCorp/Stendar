@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-import { delay } from '../bounded-io.js';
+import { lookUntil } from '../wait.js';
 import type { CommandOutput } from '../product-command.js';
 import { failed, passed } from '../scenario-support.js';
 import type { InvariantResult, ScenarioContext, ScenarioModule } from '../types.js';
@@ -175,15 +175,12 @@ const memberAudit = async (context: ScenarioContext, evidence: string) => {
   return records;
 };
 
-const waitForLogin = async (context: ScenarioContext) => {
-  const deadline = Date.now() + 75_000;
-  let last = await context.runCliResult(['status', '--automation'], `${context.passphrase}\n`);
-  while (last.status !== 0 && Date.now() < deadline) {
-    await delay(1_000, context.signal);
-    last = await context.runCliResult(['status', '--automation'], `${context.passphrase}\n`);
-  }
-  return last;
-};
+const waitForLogin = (context: ScenarioContext) =>
+  lookUntil(
+    () => context.runCliResult(['status', '--automation'], `${context.passphrase}\n`),
+    ({ status }) => status === 0,
+    { within: 75_000, pause: 1_000, signal: context.signal },
+  );
 
 export const principalOwnerAssociationScenario: ScenarioModule = {
   name: 'principal-owner-association',

@@ -11,7 +11,7 @@ import {
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 
-import { delay } from '../bounded-io.js';
+import { lookUntil } from '../wait.js';
 import type { ProductCommandResult } from '../product-command.js';
 import { failed, fileText, parsedJson, passed, verdict } from '../scenario-support.js';
 import { releaseStamp, resultField } from './release-install.js';
@@ -153,15 +153,13 @@ const retryWhileClockUncertain = async (
   context: ScenarioContext,
   run: () => Promise<TerminalResult>,
 ): Promise<TerminalResult> => {
-  const deadline = Date.now() + clockRetryDeadlineMs;
-  const attempt = (): Promise<TerminalResult | Error> =>
-    run().catch((error: unknown) => (error instanceof Error ? error : new Error(String(error))));
-  let outcome = await attempt();
-  while (clockUncertain(outcome) && Date.now() < deadline && !context.signal.aborted) {
-    await delay(clockRetryPauseMs, context.signal);
-    context.signal.throwIfAborted();
-    outcome = await attempt();
-  }
+  const outcome = await lookUntil<TerminalResult | Error>(
+    () =>
+      run().catch((error: unknown) => (error instanceof Error ? error : new Error(String(error)))),
+    (attempt) => !clockUncertain(attempt),
+    { within: clockRetryDeadlineMs, pause: clockRetryPauseMs, signal: context.signal },
+  );
+  if (clockUncertain(outcome)) context.signal.throwIfAborted();
   if (outcome instanceof Error) throw outcome;
   return outcome;
 };

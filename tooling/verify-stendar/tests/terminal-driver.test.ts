@@ -22,6 +22,7 @@ import {
   utilLinuxScriptAvailable,
   type TerminalStep,
 } from '../src/terminal-driver.js';
+import { lookUntil } from '../src/wait.js';
 import {
   processRunning,
   processStat,
@@ -54,24 +55,20 @@ function temporaryDirectory(): string {
 
 async function exitedWithin(pidFile: string, timeoutMs: number): Promise<boolean> {
   const pid = Number(readFileSync(pidFile, 'utf8'));
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    if (!processRunning(pid)) return true;
-    await new Promise((resolve) => {
-      setTimeout(resolve, 25);
-    });
-  }
-  return false;
+  return lookUntil(
+    () => !processRunning(pid),
+    (exited) => exited,
+    { within: timeoutMs, pause: 25 },
+  );
 }
 
 async function fileWithin(path: string, timeoutMs: number): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
-  while (!existsSync(path)) {
-    if (Date.now() >= deadline) throw new Error(`${path} did not appear within ${timeoutMs} ms`);
-    await new Promise((resolve) => {
-      setTimeout(resolve, 25);
-    });
-  }
+  const appeared = await lookUntil(
+    () => existsSync(path),
+    (exists) => exists,
+    { within: timeoutMs, pause: 25 },
+  );
+  if (!appeared) throw new Error(`${path} did not appear within ${timeoutMs} ms`);
 }
 
 function drive(

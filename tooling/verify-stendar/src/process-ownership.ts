@@ -8,6 +8,8 @@ import {
   type RecordedProcess,
 } from '@stendar/control/resources/process-signal';
 
+import { lookUntil } from './wait.js';
+
 export type ProcessIdentity = RecordedProcess;
 
 export type { ProcessFileRead };
@@ -44,14 +46,11 @@ export async function waitForProcessGone(
   owned: ProcessIdentity,
   timeoutMs: number,
 ): Promise<boolean> {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    if (!processRunning(owned)) return true;
-    await new Promise((resolve) => {
-      setTimeout(resolve, 25);
-    });
-  }
-  return !processRunning(owned);
+  return lookUntil(
+    () => !processRunning(owned),
+    (gone) => gone,
+    { within: timeoutMs, pause: 25 },
+  );
 }
 
 export interface OwnedDaemonProof extends ProcessIdentity {

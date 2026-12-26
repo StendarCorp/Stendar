@@ -14,7 +14,7 @@ import type { CommandOutput } from './product-command.js';
 import { runCliAtTerminal, unparsed } from './scenario-support.js';
 import type { ScenarioContext } from './types.js';
 import { parseDescribedOperation } from './scenarios/credential-revocation.js';
-import { delay } from './bounded-io.js';
+import { lookUntil } from './wait.js';
 
 export const financialAgentScopes = [
   'exchange:plan',
@@ -224,13 +224,12 @@ export const waitFor = async <Value>(
   done: (value: Value) => boolean,
   timeoutMilliseconds: number,
 ): Promise<Value> => {
-  const deadline = Date.now() + timeoutMilliseconds;
-  for (;;) {
-    const value = await read();
-    if (done(value)) return value;
-    if (Date.now() >= deadline) throw new Error(`${label} after ${timeoutMilliseconds} ms`);
-    await delay(actionPollMilliseconds);
-  }
+  const value = await lookUntil(read, done, {
+    within: timeoutMilliseconds,
+    pause: actionPollMilliseconds,
+  });
+  if (!done(value)) throw new Error(`${label} after ${timeoutMilliseconds} ms`);
+  return value;
 };
 
 export const booksItems = async (
@@ -550,35 +549,30 @@ export const waitForAction = async (
   states: readonly ActionState[],
   timeoutMilliseconds = actionWaitDefaultMilliseconds,
 ): Promise<Action> => {
-  const deadline = Date.now() + timeoutMilliseconds;
-  for (;;) {
-    const action = await readAction(session, actionId);
-    if (states.includes(action.state)) return action;
-    if (Date.now() >= deadline) {
-      throw new Error(
-        `action ${actionId} was ${action.state} after ${timeoutMilliseconds} ms, expected ${states.join(' or ')}`,
-      );
-    }
-    await delay(actionPollMilliseconds);
+  const reached = ({ state }: Action) => states.includes(state);
+  const action = await lookUntil(() => readAction(session, actionId), reached, {
+    within: timeoutMilliseconds,
+    pause: actionPollMilliseconds,
+  });
+  if (!reached(action)) {
+    throw new Error(
+      `action ${actionId} was ${action.state} after ${timeoutMilliseconds} ms, expected ${states.join(' or ')}`,
+    );
   }
+  return action;
 };
 
 export const waitForTrustedClock = async (
   session: AgentSession,
   deadlineMilliseconds: number,
 ): Promise<void> => {
-  const deadline = Date.now() + deadlineMilliseconds;
-  for (;;) {
-    const { clock } = lifecycleStatusSchema.parse(
-      await invokedOutput(session, 'lifecycle.status', {}),
-    );
-    if (clock === 'trusted') return;
-    if (Date.now() >= deadline) {
-      throw new Error(
-        `daemon clock was ${clock} after ${deadlineMilliseconds} ms, expected trusted`,
-      );
-    }
-    await delay(actionPollMilliseconds);
+  const { clock } = await lookUntil(
+    async () => lifecycleStatusSchema.parse(await invokedOutput(session, 'lifecycle.status', {})),
+    (status) => status.clock === 'trusted',
+    { within: deadlineMilliseconds, pause: actionPollMilliseconds },
+  );
+  if (clock !== 'trusted') {
+    throw new Error(`daemon clock was ${clock} after ${deadlineMilliseconds} ms, expected trusted`);
   }
 };
 

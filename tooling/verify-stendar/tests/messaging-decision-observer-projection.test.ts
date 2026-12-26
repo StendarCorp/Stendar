@@ -151,7 +151,7 @@ const emptyRecord = (): TelegramFixtureRecord => ({
   messages: [],
 });
 
-it('keeps the original thirty-second observation, hundred-millisecond polling and null result while recording expiry', async () => {
+it('observes for thirty seconds every hundred milliseconds, looks once more at the end and records expiry', async () => {
   vi.useFakeTimers();
   vi.setSystemTime(0);
   const reads: number[] = [];
@@ -173,11 +173,14 @@ it('keeps the original thirty-second observation, hundred-millisecond polling an
   );
   await vi.advanceTimersByTimeAsync(30_000);
   expect(await result).toBeNull();
-  expect(reads).toHaveLength(300);
+  expect(reads).toHaveLength(301);
   expect(reads.slice(0, 3)).toEqual([0, 100, 200]);
-  expect(reads.at(-1)).toBe(29_900);
+  expect(reads.at(-1)).toBe(30_000);
   expect(writes).toHaveLength(1);
-  expect(readArtifact(writes[0]).phase).toBe('observer_expiry');
+  expect(readArtifact(writes[0])).toMatchObject({
+    phase: 'observer_expiry',
+    deadlineRelation: 'after',
+  });
 });
 
 it('preserves a successful late-read return and marks its diagnostic timing inconclusive', async () => {
