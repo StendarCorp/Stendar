@@ -361,17 +361,18 @@ const waitsAfterApproval = (
   },
 ): boolean => {
   const { access } = dependencies;
-  if (closedLimitsFor(context, { access, action }) === null) return false;
   const live = checkLiveControls(context, {
     access,
     liveControls: dependencies.liveControls,
     plan,
   });
-  return countsTowardLimits({
-    document: readActivePolicy(context, { access }).document,
-    plan,
-    controls: live.kind === 'passed' ? live.requests : [],
-  });
+  return (
+    countsTowardLimits({
+      document: readActivePolicy(context, { access }).document,
+      plan,
+      controls: live.kind === 'passed' ? live.requests : [],
+    }) && closedLimitsFor(context, { access, action }) !== null
+  );
 };
 
 export const assignForApproval = (

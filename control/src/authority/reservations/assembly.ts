@@ -484,6 +484,7 @@ const appendUsages = (
   },
 ): readonly Usage[] => {
   const { actionId, source, recordedAt } = input;
+  if (input.charges.length === 0) return [];
   const ledger = ledgerOf(context, access);
   const usages = input.charges.map((charge): Usage => {
     const { capacity, notional, count } = charge;
