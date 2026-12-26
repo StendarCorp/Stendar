@@ -12,6 +12,7 @@ import {
   type LookupRequest,
   type LookupResult,
   type LookupResultV2,
+  type PlanDraft,
   type ProviderEvidence,
   type ProviderEvidenceKind,
   type ReadOnlyAccess,
@@ -21,7 +22,6 @@ import {
   appendOutcomeEvidence,
   createActionRecord,
   recordCancellationRequest,
-  transitionAction,
   type ActionRow,
 } from '@stendar/control/actions/assembly';
 import { StandingAuthorizationDocumentSchema } from '@stendar/control/authority/standing-authorizations';
@@ -41,6 +41,7 @@ import {
   makeCancellationAttempt,
 } from '@stendar/control/coordination/cancellation';
 import { makeCommitment } from '@stendar/control/coordination/commitment';
+import { financialAuditAppender } from '@stendar/control/coordination/financial-support';
 import { makeExecutionStart } from '@stendar/control/coordination/execution-start';
 import {
   ACTION_PORT_CALL_TIMEOUT_MILLISECONDS,
@@ -74,7 +75,15 @@ import {
   interpretExchangeEvidence,
   type ExchangeEnvelopeV2,
 } from '@stendar/feature-exchange';
+import { exchangeDecisionMaterial } from '@stendar/feature-exchange/assembly';
 import {
+  beginFor,
+  decide,
+  materialFor,
+  proposeForDecision,
+  signChallenge,
+  withDecisions,
+  type SignedChallenge,
   enrolledHuman,
   financialEpoch,
   financialStart,
@@ -245,6 +254,16 @@ interface ExchangeInput {
   readonly recordedAt?: string;
 }
 
+const exchangeDraft = (envelope: ExchangeEnvelopeV2): PlanDraft => ({
+  effectType: 'exchange',
+  envelope,
+  digest: exchangePlanDigestV2(envelope),
+  effectFacts: exchangeEffectFactsV2(envelope),
+  preview: { summary: 'Buy VTK' },
+  executionPosture: posture,
+  validUntil: envelope.validUntil,
+});
+
 const createExchange = async (
   harness: FinancialHarness,
   input: ExchangeInput & {
@@ -255,15 +274,7 @@ const createExchange = async (
   const stored = await Effect.runPromise(
     makePlanStorage(dependencies(harness))(agent, () => ({
       kind: 'plan',
-      draft: {
-        effectType: 'exchange',
-        envelope,
-        digest: exchangePlanDigestV2(envelope),
-        effectFacts: exchangeEffectFactsV2(envelope),
-        preview: { summary: 'Buy VTK' },
-        executionPosture: posture,
-        validUntil: envelope.validUntil,
-      },
+      draft: exchangeDraft(envelope),
     })),
   );
   if (stored.kind !== 'stored') throw new Error(`expected a stored plan ${stored.kind}`);
@@ -445,10 +456,13 @@ const scriptedPort = (): ScriptedPort => {
   };
 };
 
-interface World {
+interface World extends WorkerWorld {
+  readonly grant: string;
+}
+
+interface WorkerWorld {
   readonly harness: FinancialHarness;
   readonly fence: Fence;
-  readonly grant: string;
   readonly venue: ScriptedPort;
   readonly inFlight: InFlightPortCalls;
 }
@@ -460,7 +474,7 @@ const withWorld = (run: (world: World) => Promise<void>) =>
     await run({ harness, fence, grant, venue: scriptedPort(), inFlight: makeInFlightPortCalls() });
   });
 
-const programs = (world: World, options: { readonly providerRequests?: boolean } = {}) => {
+const programs = (world: WorkerWorld, options: { readonly providerRequests?: boolean } = {}) => {
   const base = dependencies(world.harness);
   const ports = [world.venue.port];
   const { commitOutcome } = makeOutcomeRecording({ ...base, ports });
@@ -509,7 +523,7 @@ const absentForGood = {
   acceptanceClosed: true,
 } as const satisfies LookupResult;
 
-const reconcileOnce = (world: World) =>
+const reconcileOnce = (world: WorkerWorld) =>
   Effect.runPromise(
     programs(world).reconciliation.reconcileOnce({
       executionGeneration: world.fence.executionGeneration,
@@ -867,7 +881,7 @@ const cancellationRequestId = async (harness: FinancialHarness, actionId: string
     )
   )[0]?.id;
 
-const workerPassInput = (world: World) => ({
+const workerPassInput = (world: WorkerWorld) => ({
   admissionEpoch: world.fence.admissionEpoch,
   executionGeneration: world.fence.executionGeneration,
   instanceId: workerInstance,
@@ -912,7 +926,7 @@ const acceptVenueBudget = (harness: FinancialHarness) =>
     });
     if (proposal.kind !== 'change_policy') throw new Error('expected a policy change proposal');
     applyAcceptedPolicyChange(context, {
-      appendAudit: () => undefined,
+      appendAudit: financialAuditAppender(harness),
       access: harness.access,
       humanId: enrolledHuman,
       recordedAt: iso(financialStart),
@@ -936,24 +950,7 @@ const acceptVenueBudget = (harness: FinancialHarness) =>
     });
   });
 
-const recordTerminalApproval = (harness: FinancialHarness, pending: ActionRow) =>
-  harness.write((context) =>
-    transitionAction(context, {
-      access: harness.access,
-      actionId: pending.record.id,
-      expectedVersion: pending.record.version,
-      next: {
-        state: 'scheduled',
-        terminalCause: null,
-        pendingReason: null,
-        approvalValidity: { kind: 'expires', validUntil: iso(financialStart + 600_000) },
-        pinnedPolicyRevision: null,
-      },
-      recordedAt: iso(financialStart),
-    }),
-  );
-
-const restartedRuntime = async (world: World) => {
+const restartedRuntime = async (world: WorkerWorld) => {
   const fence = await world.harness.write((context) => ({
     admissionEpoch: commitAdmissionEpoch(context, {
       access: lifecycleAccess(world.harness),
@@ -1016,9 +1013,17 @@ describe('reconciliation after a submission attempt', () => {
   });
 
   it(`replays the model's human-approved walk (seed ${interruptedWalk.seed}) that restarts with its submit outstanding: the restarted worker sends nothing, the original attempt is looked up after the restart, an unconfirmed lookup keeps the budget reserved, the six-of-ten terminal fill is charged once, and stale evidence and a second pass change nothing`, async () => {
-    await withWorld(async (initial) => {
-      const { harness, venue } = initial;
+    await withDecisions(async (decisions) => {
+      const harness = decisions.financial;
+      const venue = scriptedPort();
+      const initial = {
+        harness,
+        venue,
+        fence: await prepareWorld(harness),
+        inFlight: makeInFlightPortCalls(),
+      };
       await acceptVenueBudget(harness);
+      let signed: SignedChallenge | undefined;
       let world = initial;
       let actionId = '';
       let pending: ActionRow | undefined;
@@ -1031,11 +1036,41 @@ describe('reconciliation after a submission attempt', () => {
       for (const [index, entry] of interruptedWalk.walk.entries()) {
         const [label, outcome] = entry.step;
         if (label === 'Propose') {
-          pending = (await exchangeAwaitingApproval(harness, 'caller-interrupted')).action;
+          pending = (
+            await proposeForDecision(
+              decisions,
+              exchangeDraft(tenAtOne),
+              exchangeDecisionMaterial,
+              'interrupted',
+            )
+          ).action;
           actionId = pending.record.id;
+          expect(pending.record.coverage.kind).toBe('human_approval');
+        } else if (label === 'ShowTerms') {
+          if (pending === undefined) throw new Error('missing proposal');
+          const begun = await beginFor(decisions, pending, decisions.human);
+          if (begun.kind !== 'begun')
+            throw new Error(`expected a decision challenge, got ${begun.kind}`);
+          expect(begun.prompt).toMatchObject({
+            requestId: actionId,
+            revisionDigest: pending.record.planDigest,
+            material: {
+              title: 'Buy 10 VTK-USD',
+              lines: matching.arrayContaining([
+                matching.objectContaining({ label: 'Quantity', value: '10' }),
+                matching.objectContaining({ label: 'Limit price', value: '1 USD' }),
+              ]),
+            },
+          });
+          signed = signChallenge(decisions, begun, await materialFor(decisions, pending));
         } else if (label === 'Decide') {
-          if (pending === undefined) throw new Error('a decision before the proposal');
-          await recordTerminalApproval(harness, pending);
+          if (pending === undefined || signed === undefined)
+            throw new Error('missing confirmed terms');
+          expect(entry.step).toEqual(['Decide', 'approve', 'terminal']);
+          expect(await decide(decisions, pending, signed)).toMatchObject({
+            kind: 'decided',
+            outcome: 'approved_once',
+          });
           expect(await auditsOf(harness, 'authority.proposal-decision.decided')).toMatchObject([
             {
               actor_id: enrolledHuman,
