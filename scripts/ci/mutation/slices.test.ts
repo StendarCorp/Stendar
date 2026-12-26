@@ -98,7 +98,8 @@ describe('the test files Vitest finds for a mutation slice', () => {
       const candidates = new Set(
         slice.tests.flatMap((pattern) => globSync(pattern, { cwd: root })),
       );
-      expect([...candidates.difference(found)].sort()).toEqual(expectedExclusions(name));
+      const excluded = [...candidates].filter((file) => !found.has(file));
+      expect(excluded.sort()).toEqual(expectedExclusions(name));
     },
     60_000,
   );
