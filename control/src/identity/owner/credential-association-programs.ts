@@ -1,4 +1,3 @@
-import { parseJsonAnySpelling } from '../../contracts/canonical-json.js';
 import type { AuditRecordInput } from '../../audit/index.js';
 import type {
   NonHumanCredentialPrincipalContext,
@@ -8,7 +7,11 @@ import type { OperationGrantEvidence } from '../../contracts/operation-contract.
 import type { TransactionContext } from '../../resources/index.js';
 import type { IdentityPersistenceAccess } from '../assembly.js';
 import type { HumanId } from '../index.js';
-import { confirmGrantInTransaction, OWNER_SELECTION_PRESENCE_MILLISECONDS } from './assembly.js';
+import {
+  acceptedTermsList,
+  confirmGrantInTransaction,
+  OWNER_SELECTION_PRESENCE_MILLISECONDS,
+} from './assembly.js';
 import { closePendingAssociationOffer } from './association-offers.js';
 import {
   AGENT_CREDENTIAL_KIND,
@@ -23,7 +26,12 @@ import {
   readCredentialAssociation,
   readLiveCredentialAssociation,
   revokeCredentialAssociation,
+  readAssociatedCredential,
+  type AssociatedCredential,
 } from './credential-associations.js';
+import { openAt } from './standing.js';
+
+export { readAssociatedCredential, type AssociatedCredential };
 
 export const CREDENTIAL_ASSOCIATION_PRESENCE_MILLISECONDS = OWNER_SELECTION_PRESENCE_MILLISECONDS;
 
@@ -32,56 +40,22 @@ export interface OwnerViewOperation {
   readonly requiredScopes: readonly string[];
 }
 
+export const OWNER_CONFIRMS_CHOICES = ['always', 'when-it-widens'] as const;
+
+export type OwnerConfirms = (typeof OWNER_CONFIRMS_CHOICES)[number];
+
+export interface OwnerDecisionOperation {
+  readonly operationId: string;
+  readonly requiredScopes: readonly string[];
+  readonly ownerConfirms: OwnerConfirms;
+}
+
 export interface TrustedNow {
   readonly milliseconds: number;
   readonly recordedAt: string;
 }
 
 type AppendAudit = (context: TransactionContext, record: AuditRecordInput) => void;
-
-export interface AssociatedCredential {
-  readonly id: string;
-  readonly principalId: string;
-  readonly principalKind: 'agent' | 'automation';
-  readonly scopes: readonly string[];
-  readonly expiresAt: string;
-  readonly revoked: boolean;
-  readonly revocationVersion: number;
-}
-
-export const readAssociatedCredential = (
-  context: TransactionContext,
-  access: IdentityPersistenceAccess,
-  credentialId: string,
-): AssociatedCredential | null => {
-  const row = access.queryRows(
-    context,
-    'SELECT c.id, c.principal_id, p.kind, c.scopes_json, c.expires_at, c.revoked_at, c.revocation_version FROM stendar_identity_credentials c JOIN stendar_identity_non_human_principals p ON p.id = c.principal_id WHERE c.id = ?',
-    [credentialId],
-  )[0];
-  if (row === undefined) return null;
-  const scopes: unknown =
-    typeof row.scopes_json === 'string' ? parseJsonAnySpelling(row.scopes_json) : null;
-  if (
-    typeof row.id !== 'string' ||
-    typeof row.principal_id !== 'string' ||
-    (row.kind !== 'agent' && row.kind !== 'automation') ||
-    !Array.isArray(scopes) ||
-    !scopes.every((scope) => typeof scope === 'string') ||
-    typeof row.expires_at !== 'string'
-  ) {
-    throw new TypeError('invalid credential record');
-  }
-  return {
-    id: row.id,
-    principalId: row.principal_id,
-    principalKind: row.kind,
-    scopes,
-    expiresAt: row.expires_at,
-    revoked: row.revoked_at !== null,
-    revocationVersion: Number(row.revocation_version),
-  };
-};
 
 export const millisecondsOf = (timestamp: string): number => {
   const value = Date.parse(timestamp);
@@ -127,7 +101,7 @@ const viewOf = (
   const credentialEnded =
     credential === null ||
     credential.revoked ||
-    millisecondsOf(credential.expiresAt) <= input.now.milliseconds;
+    !openAt(credential.expiresAt, input.now.milliseconds);
   const effectiveExpiresAt =
     credential === null
       ? association.expiresAt
@@ -140,8 +114,7 @@ const viewOf = (
       ? 'revoked'
       : credentialEnded
         ? 'credential-ended'
-        : association.expiresAt !== null &&
-            millisecondsOf(association.expiresAt) <= input.now.milliseconds
+        : !openAt(association.expiresAt, input.now.milliseconds)
           ? 'expired'
           : 'active';
   const effectiveScopes =
@@ -249,7 +222,7 @@ export const createCredentialAssociation = (
   if (credential.principalKind !== 'agent') {
     return { kind: 'refused', reason: 'credential-not-an-agent' };
   }
-  if (credential.revoked || millisecondsOf(credential.expiresAt) <= input.now.milliseconds) {
+  if (credential.revoked || !openAt(credential.expiresAt, input.now.milliseconds)) {
     return { kind: 'refused', reason: 'credential-ended' };
   }
   if (!input.scopes.every((scope) => credential.scopes.includes(scope))) {
@@ -462,6 +435,7 @@ export const resolveOwnerRepresentation = (
     readonly operationId: string;
     readonly requiredScopes: readonly string[];
     readonly ownerId: string | null;
+    readonly unrestrictedOnly?: boolean;
   },
 ): OwnerRepresentation | null => {
   if (input.ownerId === null || input.principal.principalKind !== 'agent') return null;
@@ -471,18 +445,14 @@ export const resolveOwnerRepresentation = (
     credentialRef: input.principal.credentialId,
   });
   if (association === null || association.principalId !== input.ownerId) return null;
-  if (
-    association.expiresAt !== null &&
-    millisecondsOf(association.expiresAt) <= input.now.milliseconds
-  ) {
-    return null;
-  }
+  if (input.unrestrictedOnly === true && association.access !== 'unrestricted') return null;
+  if (!openAt(association.expiresAt, input.now.milliseconds)) return null;
   const credential = readAssociatedCredential(context, input.access, input.principal.credentialId);
   if (
     credential === null ||
     credential.revoked ||
     credential.revocationVersion !== input.principal.revocationVersion ||
-    millisecondsOf(credential.expiresAt) <= input.now.milliseconds
+    !openAt(credential.expiresAt, input.now.milliseconds)
   ) {
     return null;
   }
@@ -493,6 +463,17 @@ export const resolveOwnerRepresentation = (
       ? association.scopes === null
       : association.scopes !== null && covered(association.scopes);
   if (!withinAssociation || !covered(credential.scopes) || !covered(input.principal.scopes)) {
+    return null;
+  }
+  if (
+    association.access === 'unrestricted' &&
+    !acceptedTermsList(context, {
+      access: input.access,
+      associationId: association.id,
+      operationId: input.operationId,
+      opening: { kind: input.unrestrictedOnly === true ? 'read' : 'view' },
+    })
+  ) {
     return null;
   }
   input.appendAudit(context, {

@@ -5,6 +5,7 @@ import type { TransactionContext } from '../../resources/index.js';
 import type { IdentityPersistenceAccess } from '../assembly.js';
 import type { HumanId } from '../index.js';
 import { CREDENTIAL_ASSOCIATION_TABLE, auditId } from './credential-associations.js';
+import { openAt, openAtSql } from './standing.js';
 
 export const ASSOCIATION_OFFER_FACT_ID = 'identity.owner-association-offers' as const;
 export const ASSOCIATION_OFFER_TABLE = 'stendar_identity_owner_association_offers';
@@ -223,24 +224,35 @@ export const listPendingAssociationOffers = (
     readonly access: IdentityPersistenceAccess;
     readonly principalId: string;
     readonly credentialRef?: string;
-    readonly waitingAt: string;
+    readonly nowMilliseconds: number;
+    readonly after: AssociationOfferPosition | null;
     readonly limit: number;
   },
 ): readonly AssociationOffer[] =>
   input.access
     .queryRows(
       context,
-      `SELECT ${columns} FROM ${table} WHERE principal_id = ? AND state = 'pending' AND offer_expires_at > ?${
+      `SELECT ${columns} FROM ${table} WHERE principal_id = ? AND state = 'pending' AND ${openAtSql('offer_expires_at')}${
         input.credentialRef === undefined ? '' : ' AND credential_ref = ?'
+      }${
+        input.after === null ? '' : ' AND (created_at < ? OR (created_at = ? AND id < ?))'
       } ORDER BY created_at DESC, id DESC LIMIT ?`,
       [
         input.principalId,
-        input.waitingAt,
+        input.nowMilliseconds,
         ...(input.credentialRef === undefined ? [] : [input.credentialRef]),
+        ...(input.after === null
+          ? []
+          : [input.after.createdAt, input.after.createdAt, input.after.offerId]),
         input.limit,
       ],
     )
     .map(offerOf);
+
+export interface AssociationOfferPosition {
+  readonly createdAt: string;
+  readonly offerId: string;
+}
 
 export const insertAssociationOffer = (
   context: TransactionContext,
@@ -398,7 +410,7 @@ export const closePendingAssociationOffer = (
     access: input.access,
     appendAudit: input.appendAudit,
     offer: pending,
-    ending: Date.parse(pending.offerExpiresAt) <= input.now.milliseconds ? 'expired' : 'void',
+    ending: openAt(pending.offerExpiresAt, input.now.milliseconds) ? 'void' : 'expired',
     actorId: input.actorId,
     recordedAt: input.now.recordedAt,
     reason: 'credential-associated',

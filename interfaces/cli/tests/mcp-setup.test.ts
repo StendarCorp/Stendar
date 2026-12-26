@@ -69,6 +69,15 @@ import type { AgentAccounts } from '../src/integration/agent-account.js';
 import { matching } from '../../../tests/matchers.js';
 import { exitedProcess, neverAssignedPid } from '../../../tests/processes.js';
 
+const ownerDecisionScopeNames = [
+  'actions:clear-restart-hold',
+  'approvals:set-agent-card-approvals',
+  'approvals:set-card-cap',
+  'approvals:set-settings',
+  'emergency:enable-self-stop',
+  'emergency:request-resume',
+];
+
 const oldId = credentialId('2');
 const laterId = credentialId('3');
 const newSecret = secretFor(newId);
@@ -116,6 +125,7 @@ const commandFor = (
     name,
     scopes: agentClientDefaultScopes,
     scopesRequested: false,
+    ownerDecisions: false,
     attendance: { kind: 'given', attendance: 'watched' },
     lifetimeMilliseconds: 90 * dayMilliseconds,
     credentialFile: agentCredentialFile({ configDirectory, name }),
@@ -655,6 +665,21 @@ describe('stendar mcp setup credential file', () => {
         },
       }),
     });
+  });
+
+  it('issues the owner-decision scopes when setup asks for them, and says they act only through an unrestricted association whose offer lists each decision', async () => {
+    const scopes = [...agentClientDefaultScopes, ...ownerDecisionScopeNames].sort();
+    const { daemon, stderr } = await setUp(
+      commandFor('claude-code', { scopes, ownerDecisions: true }),
+    );
+
+    expect(createCalls(daemon)[0]).toMatchObject({
+      input: { proposal: { kind: 'issue_credential', scopes } },
+    });
+    expect(stderr).toContain(
+      `Its credential holds these owner-decision scopes: ${ownerDecisionScopeNames.join(', ')}. They let it make your decision only once you offer it an unrestricted association, and that offer lists each decision before you type yes. It makes them with stendar invoke, not through its MCP tools.`,
+    );
+    expect((await setUp(commandFor('codex'))).stderr).not.toContain('owner-decision scopes');
   });
 
   it('writes no credential file and names the active credential when the runtime reports that one with the same terms refuses a second', async () => {
@@ -1916,6 +1941,7 @@ describe('stendar mcp setup options', () => {
       name: 'claude-code',
       scopes: agentClientDefaultScopes,
       scopesRequested: false,
+      ownerDecisions: false,
       attendance: { kind: 'given', attendance: 'watched' },
       lifetimeMilliseconds: 90 * dayMilliseconds,
       credentialFile: {
@@ -1971,7 +1997,26 @@ describe('stendar mcp setup options', () => {
     const { command, error } = await parse(['codex', '--scope', 'exchange:plan', 'audit:export']);
 
     expect(command).toBeUndefined();
-    expect(error).toBe(`--scope must name scopes from this set: ${agentClientScopes.join(', ')}.`);
+    expect(error).toBe(
+      `--scope must name scopes from this set: ${[...agentClientScopes, ...ownerDecisionScopeNames].sort().join(', ')}.`,
+    );
+  });
+
+  it('adds every owner-decision scope with --owner-decisions, and takes one such scope alone through --scope', async () => {
+    const { command } = await parse(['codex', '--owner-decisions']);
+
+    expect(command?.scopes).toEqual(
+      [...agentClientDefaultScopes, ...ownerDecisionScopeNames].sort(),
+    );
+    expect(command).toMatchObject({ ownerDecisions: true, scopesRequested: false });
+    expect(
+      (await parse(['codex', '--scope', 'actions:read', 'emergency:request-resume'])).command
+        ?.scopes,
+    ).toEqual(['actions:read', 'emergency:request-resume']);
+    expect((await parse(['codex'])).command?.scopes).not.toContain('emergency:request-resume');
+    expect((await parse(['codex', '--owner-decisions'])).command?.scopes).toContain(
+      'emergency:request-resume',
+    );
   });
 
   it('leaves messaging:read out by default outside the agent computer profile and grants it when --scope names it', async () => {
@@ -2083,6 +2128,10 @@ describe('stendar mcp setup options', () => {
       ['claude-code', '--scope', 'exchange:plan', 'audit:read', '--expires-in', '90m'],
       ['claude-desktop', '--name', 'desktop-two', '--expires-in', '90d'],
       ['claude-code', '--print-only', '--expires-in', '2d'],
+      ['codex', '--owner-decisions'],
+      ['cursor', '--scope', 'actions:read', '--owner-decisions'],
+      ['cursor', '--scope', 'emergency:request-resume', '--owner-decisions'],
+      ['cursor', '--scope', 'approvals:set-card-cap', '--owner-decisions'],
     ]) {
       const { command } = await parse(argv, atConfigDirectory());
       if (command === undefined) throw new Error(`fixture ${argv.join(' ')} did not parse`);
@@ -2984,6 +3033,14 @@ describe("stendar mcp setup on the agent's own computer profile", () => {
       await rm(root, { recursive: true, force: true });
     }
   };
+
+  it('takes --owner-decisions as unattended, without the card scope', async () => {
+    const { command, error } = await parseOnAgentComputer(['claude-code', '--owner-decisions']);
+
+    expect(error).toBeUndefined();
+    expect(command?.attendance).toEqual({ kind: 'given', attendance: 'unattended' });
+    expect(command?.scopes).toEqual(matching.arrayContaining(ownerDecisionScopeNames));
+  });
 
   it('sets every client up as unattended, so its credential never holds the card scope', async () => {
     const { command, error } = await parseOnAgentComputer(['claude-code']);

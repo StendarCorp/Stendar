@@ -1,6 +1,6 @@
 # Agent credentials that read the owner's view
 
-The owner can associate one agent credential with themselves. The credential then reads the owner's view of audit records and actions, within the association's scopes and until its expiry. It never makes an owner decision, so it never grants. Revoking the association returns the credential to its own view at once.
+The owner can associate one agent credential with themselves. The credential then reads the owner's view of audit records and actions, within the association's scopes and until its expiry. A limited association never makes an owner decision, so it never grants. Revoking the association returns the credential to its own view at once.
 
 ## Sub-features
 

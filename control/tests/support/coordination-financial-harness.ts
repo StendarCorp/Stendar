@@ -3,11 +3,15 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Effect } from 'effect';
-import { ACTIONS_PERSISTENCE_DEFINITIONS } from '@stendar/control/actions/assembly';
+import {
+  ACTIONS_PERSISTENCE_DEFINITIONS,
+  RESTART_HOLD_SETTER_ASSOCIATION_PERSISTENCE_DEFINITIONS,
+} from '@stendar/control/actions/assembly';
 import { AUDIT_PERSISTENCE_DEFINITIONS } from '@stendar/control/audit/assembly';
 import { AUTHORITY_PERSISTENCE_DEFINITIONS } from '@stendar/control/authority/assembly';
 import {
   EMERGENCY_PERSISTENCE_DEFINITIONS,
+  SELF_STOP_SETTER_ASSOCIATION_PERSISTENCE_DEFINITIONS,
   EMERGENCY_RESUME_INDEX_PERSISTENCE_DEFINITIONS,
 } from '@stendar/control/authority/emergency/assembly';
 import { POLICY_PERSISTENCE_DEFINITIONS } from '@stendar/control/authority/policy/assembly';
@@ -125,12 +129,14 @@ export const withFinancialDatabase = async <A>(
               ...CREDENTIAL_PERSISTENCE_DEFINITIONS,
               ...CREDENTIAL_OS_ACCOUNT_PERSISTENCE_DEFINITIONS,
               ...ACTIONS_PERSISTENCE_DEFINITIONS,
+              ...RESTART_HOLD_SETTER_ASSOCIATION_PERSISTENCE_DEFINITIONS,
               ...POLICY_PERSISTENCE_DEFINITIONS,
               ...RESERVATION_PERSISTENCE_DEFINITIONS,
               ...AUTHORITY_PERSISTENCE_DEFINITIONS,
               ...PROPOSAL_ASSIGNMENT_PERSISTENCE_DEFINITIONS,
               ...STANDING_AUTHORIZATION_PERSISTENCE_DEFINITIONS,
               ...EMERGENCY_PERSISTENCE_DEFINITIONS,
+              ...SELF_STOP_SETTER_ASSOCIATION_PERSISTENCE_DEFINITIONS,
               ...EMERGENCY_RESUME_INDEX_PERSISTENCE_DEFINITIONS,
               ...AUDIT_PERSISTENCE_DEFINITIONS,
             ]) {

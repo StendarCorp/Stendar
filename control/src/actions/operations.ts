@@ -12,6 +12,7 @@ import {
   type RecordVersionWaitResult,
   requireGrantEvidence,
 } from '../contracts/assembly.js';
+import { grantDeciderId } from '../contracts/operation-contract.js';
 import {
   DurableRecordReferenceSchema,
   DurableRecordReferenceWireSchema,
@@ -25,6 +26,7 @@ import { signedCursors } from '../contracts/signed-cursor.js';
 import {
   outcomesByKind,
   DISPATCHER_INVOCATION_REJECTION_CODES,
+  OWNER_CONFIRMATION_REJECTION_CODE,
   defineOperation,
   grantsReversedBy,
   reversedBy,
@@ -64,6 +66,7 @@ export const ACTION_LIST_OPERATION = 'action.list' as const;
 export const ACTION_RESTART_HOLD_READ_OPERATION = 'action.restart-hold.read' as const;
 export const ACTION_RESTART_HOLD_SET_OPERATION = 'action.restart-hold.set' as const;
 export const ACTION_RESTART_HOLD_CLEAR_OPERATION = 'action.restart-hold.clear' as const;
+export const ACTIONS_CLEAR_RESTART_HOLD_SCOPE = 'actions:clear-restart-hold' as const;
 export const ACTIONS_PROPOSE_SCOPE = 'actions:propose';
 export const ACTIONS_READ_SCOPE = 'actions:read';
 export const ACTIONS_CANCEL_SCOPE = 'actions:cancel';
@@ -453,7 +456,12 @@ export const actionRestartHoldReadContract = {
   resultOutcomes: outcomesByKind({ hold: 'succeeded' as const }),
   stateEffect: { kind: 'read' as const },
   authorityEffect: { kind: 'neither' as const },
-  access: accessFor(ACTION_RESTART_HOLD_READ_OPERATION, 'human', 'human-session', []),
+  access: {
+    ...accessFor(ACTION_RESTART_HOLD_READ_OPERATION, 'any', 'verified', [
+      ACTIONS_CLEAR_RESTART_HOLD_SCOPE,
+    ]),
+    linkedAgentRead: 'unrestricted' as const,
+  },
   lifecycle: immediateLifecycle('observed-at'),
 };
 
@@ -498,8 +506,22 @@ export const actionRestartHoldClearContract = {
   }),
   stateEffect: { kind: 'mutation' as const },
   authorityEffect: grantsReversedBy(reversedBy(ACTION_RESTART_HOLD_SET_OPERATION)),
-  access: accessFor(ACTION_RESTART_HOLD_CLEAR_OPERATION, 'human', 'human-session', []),
-  lifecycle: immediateLifecycle('not-applicable'),
+  access: {
+    ...accessFor(ACTION_RESTART_HOLD_CLEAR_OPERATION, 'any', 'verified', [
+      ACTIONS_CLEAR_RESTART_HOLD_SCOPE,
+    ]),
+    ownerDecisionThrough: {
+      association: 'unrestricted' as const,
+      ownerConfirms: 'always' as const,
+    },
+  },
+  lifecycle: {
+    ...immediateLifecycle('not-applicable'),
+    stableInvocationRejectionCodes: [
+      ...invocationRejectionCodes,
+      OWNER_CONFIRMATION_REJECTION_CODE,
+    ],
+  },
 };
 
 export const actionsOperationScopeSources = [
@@ -880,7 +902,7 @@ const actionsOperations = (
   const readRestartHold = defineOperation({
     contract: actionRestartHoldReadContract,
     handler: async (_input, context) => {
-      humanSession(context);
+      VerifiedPrincipalContextSchema.parse(context);
       const hold = await Effect.runPromise(dependencies.restartHold.read());
       return {
         kind: 'hold' as const,
@@ -919,12 +941,12 @@ const actionsOperations = (
 
   const clearRestartHold = defineOperation({
     contract: actionRestartHoldClearContract,
-    handler: async (input, context, grant) =>
+    handler: async (input, _context, grant) =>
       restartHoldOutcome(
         'cleared',
         await Effect.runPromise(
           dependencies.restartHold.set({
-            humanId: String(humanSession(context).humanId),
+            humanId: grantDeciderId(requireGrantEvidence(grant)),
             held: false,
             expectedVersion: input.expectedVersion,
             grant: requireGrantEvidence(grant),

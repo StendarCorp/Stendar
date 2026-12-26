@@ -15,6 +15,7 @@ import {
 } from '@stendar/control/authority/approval-settings';
 import {
   APPROVAL_SETTINGS_PERSISTENCE_DEFINITIONS,
+  APPROVAL_SETTINGS_SETTER_ASSOCIATION_PERSISTENCE_DEFINITIONS,
   readApprovalSettings,
   resolveApprovalValidity,
   setApprovalSetting,
@@ -53,6 +54,7 @@ const withDatabase = async <A>(operation: (database: Database) => Promise<A>): P
           Effect.sync(() => {
             for (const definition of [
               ...APPROVAL_SETTINGS_PERSISTENCE_DEFINITIONS,
+              ...APPROVAL_SETTINGS_SETTER_ASSOCIATION_PERSISTENCE_DEFINITIONS,
               ...AUDIT_PERSISTENCE_DEFINITIONS,
             ]) {
               access.execute(context, definition.createStatement);

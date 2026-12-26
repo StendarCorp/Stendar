@@ -21,6 +21,11 @@ import {
   safeTokenCheck,
   sqlList,
 } from '../contracts/persistence-checks.js';
+import {
+  decidedByEvidence,
+  setterColumnCheck,
+  type OwnerDecidedThrough,
+} from '../contracts/operation-contract.js';
 import type {
   ProductDatabaseResource,
   StorageTransactionError,
@@ -253,6 +258,15 @@ const index = (
   tableName: indexName,
   createStatement: statement,
 });
+
+export const RESTART_HOLD_SETTER_ASSOCIATION_PERSISTENCE_DEFINITIONS: readonly ActionsPersistenceDefinition[] =
+  [
+    index(
+      ACTIONS_FACT_IDS.restartHold,
+      restartHoldTable,
+      `ALTER TABLE ${restartHoldTable} ADD COLUMN set_through_association_id TEXT ${setterColumnCheck('set_through_association_id')}`,
+    ),
+  ];
 
 export const ACTIONS_PERSISTENCE_DEFINITIONS: readonly ActionsPersistenceDefinition[] = [
   table(ACTIONS_FACT_IDS.plans, plansTable, [
@@ -2090,6 +2104,7 @@ export interface SetRestartHoldInput {
   readonly held: boolean;
   readonly expectedVersion: number;
   readonly humanId: string;
+  readonly throughAssociation?: OwnerDecidedThrough | null;
   readonly recordedAt: string;
   readonly appendAudit: (context: TransactionContext, record: AuditRecordInput) => void;
 }
@@ -2109,16 +2124,26 @@ export const setRestartHold = (
   const hold: RestartHold = { held: input.held, version: current.version + 1 };
   input.access.execute(
     context,
-    `INSERT INTO ${restartHoldTable} (singleton, held, version, set_by_human_id, recorded_at) VALUES (1, ?, ?, ?, ?) ON CONFLICT (singleton) DO UPDATE SET held = excluded.held, version = excluded.version, set_by_human_id = excluded.set_by_human_id, recorded_at = excluded.recorded_at`,
-    [hold.held ? 1 : 0, hold.version, input.humanId, recordedAt],
+    `INSERT INTO ${restartHoldTable} (singleton, held, version, set_by_human_id, set_through_association_id, recorded_at) VALUES (1, ?, ?, ?, ?, ?) ON CONFLICT (singleton) DO UPDATE SET held = excluded.held, version = excluded.version, set_by_human_id = excluded.set_by_human_id, set_through_association_id = excluded.set_through_association_id, recorded_at = excluded.recorded_at`,
+    [
+      hold.held ? 1 : 0,
+      hold.version,
+      input.humanId,
+      input.throughAssociation?.associationId ?? null,
+      recordedAt,
+    ],
   );
   input.appendAudit(context, {
     id: `actions-restart-hold-${hold.version}`,
     recordedAt,
     scope: DEFAULT_WORKSPACE_ID,
     eventType: RESTART_HOLD_SET_EVENT,
-    actorId: input.humanId,
-    evidence: { held: hold.held, version: hold.version },
+    actorId: input.throughAssociation?.associationId ?? input.humanId,
+    evidence: {
+      held: hold.held,
+      version: hold.version,
+      ...decidedByEvidence(input.humanId, input.throughAssociation),
+    },
   });
   return { kind: 'set', hold };
 };

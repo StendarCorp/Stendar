@@ -13,8 +13,9 @@ import type { InvariantResult, ScenarioContext, ScenarioModule } from '../types.
 import { parseDescribedOperation } from './credential-revocation.js';
 import { ownerViewFailures, ownViewFailures } from './principal-owner-association.js';
 
-const offerPrompt = 'Offer this association to the agent? Type yes to continue: ';
-const pagePrompt = 'Press Enter to see more of what the agent could do, or type no to stop: ';
+export const offerPrompt = 'Offer this association to the agent? Type yes to continue: ';
+export const pagePrompt =
+  'Press Enter to see more of what the agent could do, or type no to stop: ';
 const sameComputer = 'You confirm this offer on this computer.';
 const enrolledEvent = 'identity.human.enrolled';
 const ownerEstablished = 'identity.owner.established';
@@ -44,8 +45,8 @@ const offerSchema = z.object({
   state: z.string(),
   terms: z.object({ credentialId: z.string(), ownerView: z.array(z.string()) }),
 });
-const offeredSchema = z.object({ kind: z.literal('offered'), offer: offerSchema });
-const acceptedSchema = z.object({
+export const offeredSchema = z.object({ kind: z.literal('offered'), offer: offerSchema });
+export const acceptedSchema = z.object({
   kind: z.literal('accepted'),
   associationId: z.string().min(1),
   offerId: z.string().min(1),
@@ -58,7 +59,7 @@ const rejectedSchema = z.object({
 const offersListedSchema = z.object({
   kind: z.literal('listed'),
   offers: z.array(offerSchema),
-  more: z.boolean(),
+  nextAfter: z.object({ createdAt: z.string(), offerId: z.string() }).nullable(),
 });
 const listedSchema = z.object({
   kind: z.literal('listed'),
@@ -69,10 +70,11 @@ const listedSchema = z.object({
 
 type AuditRecord = z.infer<typeof auditRecordSchema>;
 
-const commandEvidence = (result: CommandOutput): string =>
+export const commandEvidence = (result: CommandOutput): string =>
   JSON.stringify({ status: result.status, stdout: result.stdout, stderr: result.stderr });
 
-const lastJson = (stdout: string): unknown => JSON.parse(stdout.trim().split('\n').at(-1) ?? '');
+export const lastJson = (stdout: string): unknown =>
+  JSON.parse(stdout.trim().split('\n').at(-1) ?? '');
 
 export const termsShownBeforeOffer = (
   transcript: string,
@@ -174,7 +176,7 @@ const outputOf = (result: CommandOutput): unknown => {
 const recordsOf = (result: CommandOutput): readonly AuditRecord[] | undefined =>
   result.status === 0 ? auditPageSchema.parse(outputOf(result)).records : undefined;
 
-const memberAudit = async (context: ScenarioContext, evidence: string) => {
+export const memberAudit = async (context: ScenarioContext, evidence: string) => {
   const pages: unknown[] = [];
   const records: AuditRecord[] = [];
   let cursor: string | null = null;
@@ -200,7 +202,7 @@ const memberAudit = async (context: ScenarioContext, evidence: string) => {
   return records;
 };
 
-const verdictOf = (id: string, failures: readonly string[]): InvariantResult =>
+export const verdictOf = (id: string, failures: readonly string[]): InvariantResult =>
   failures.length === 0 ? passed(id) : failed(id, failures.join(', '));
 
 export const principalOwnerUnrestrictedScenario: ScenarioModule = {

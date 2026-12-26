@@ -5,7 +5,7 @@ import {
   type AuditPersistenceAccess,
 } from '../audit/assembly.js';
 import type { AuditRecordInput } from '../audit/index.js';
-import type { OwnerRepresentationCheck } from '../contracts/assembly.js';
+import type { GrantAuthorization, OwnerRepresentationCheck } from '../contracts/assembly.js';
 import type { NonHumanCredentialPrincipalContext } from '../contracts/domain-envelopes.js';
 import type { OperationGrantEvidence } from '../contracts/operation-contract.js';
 import type { IdentityPersistenceAccess } from '../identity/assembly.js';
@@ -18,8 +18,21 @@ import {
   readOwnerAssociationOffer,
   withdrawAssociationOffer,
 } from '../identity/owner/association-offer-programs.js';
-import type { AssociationOfferConfirmation } from '../identity/owner/association-offers.js';
-import { readOwnership } from '../identity/owner/assembly.js';
+import type {
+  AssociationOfferConfirmation,
+  AssociationOfferPosition,
+} from '../identity/owner/association-offers.js';
+import { decideAsOwner, decideOrAskOwner, readOwnership } from '../identity/owner/assembly.js';
+import {
+  listOwnerConfirmations,
+  settleOwnConfirmation,
+} from '../identity/owner/confirmation-programs.js';
+import {
+  OWNER_CONFIRMATION_RECORD_TYPE,
+  requestOwnerConfirmation,
+  type OwnerConfirmationPosition,
+} from '../identity/owner/confirmations.js';
+import { canonicalJsonStringify } from '../contracts/canonical-json.js';
 import {
   AGENT_CREDENTIAL_KIND,
   readLiveCredentialAssociation,
@@ -31,9 +44,9 @@ import {
   resolveOwnerRepresentation,
   restrictCredentialAssociation,
   revokeOwnerCredentialAssociation,
-  type OwnerViewOperation,
   type TrustedNow,
 } from '../identity/owner/credential-association-programs.js';
+import type { LinkInventory } from '../identity/owner/link-inventory.js';
 import {
   readTrustedTimeOnContext,
   type LifecyclePersistenceAccess,
@@ -59,7 +72,7 @@ type Dependencies = {
     AuditPersistenceAccess &
     Pick<LifecyclePersistenceAccess, 'queryRows'>;
   readonly clock: TrustedClockResource;
-  readonly ownerViewOperations: () => readonly OwnerViewOperation[];
+  readonly linkInventory: () => LinkInventory;
 };
 
 const inTrustedWrite = <A>(
@@ -135,6 +148,7 @@ export const makeOwnerCredentialAssociations = (dependencies: Dependencies) => {
             operationId: request.operationId,
             requiredScopes: request.requiredScopes,
             ownerId: ownership.kind === 'confirmed' ? String(ownership.ownerId) : null,
+            ...(request.unrestrictedOnly === true ? { unrestrictedOnly: true } : {}),
           }),
         };
       }),
@@ -142,8 +156,56 @@ export const makeOwnerCredentialAssociations = (dependencies: Dependencies) => {
     if (resolved.kind === 'clock-uncertain') throw new CredentialAssociationClockUncertain();
     return resolved.representing;
   };
+  const decideGrant: GrantAuthorization = async (request, invocation) => {
+    if (request.principal.kind !== 'non-human-credential') {
+      return Effect.runPromise(
+        dependencies.resource.read((context) =>
+          Effect.sync(() => decideAsOwner(context, { access, ...request })),
+        ),
+      );
+    }
+    const agent = request.principal;
+    const decided = await Effect.runPromise(
+      inTrustedWrite(dependencies, (context, now, appendAudit) => {
+        const decision = decideOrAskOwner(context, {
+          access,
+          ...request,
+          nowMilliseconds: now.milliseconds,
+        });
+        if (decision.kind !== 'owner-confirms') return decision;
+        if (invocation?.judgedFactJson === undefined) {
+          return { kind: 'refused' as const, reason: 'owner-confirms-each-time' as const };
+        }
+        const confirmation = requestOwnerConfirmation(context, {
+          access,
+          appendAudit,
+          ownerId: String(decision.ownerId),
+          associationId: decision.credentialAssociation.associationId,
+          credentialId: decision.credentialAssociation.credentialId,
+          credentialRevocationVersion: agent.revocationVersion,
+          agentId: agent.principalId,
+          operationId: decision.operationId,
+          inputJson: canonicalJsonStringify(invocation.input),
+          inputDigest: decision.inputDigest,
+          judgedFactJson: invocation.judgedFactJson,
+          now,
+        });
+        return {
+          kind: 'owner-confirmation-requested' as const,
+          operationId: confirmation.operationId,
+          inputDigest: confirmation.inputDigest,
+          record: { recordType: OWNER_CONFIRMATION_RECORD_TYPE, recordId: confirmation.id },
+          expiresAt: confirmation.expiresAt,
+        };
+      }),
+    );
+    return decided.kind === 'clock-uncertain'
+      ? { kind: 'refused', reason: 'clock-uncertain' }
+      : decided;
+  };
   return {
     representation,
+    decideGrant,
     create: (input: {
       readonly grant: OperationGrantEvidence;
       readonly credentialId: string;
@@ -156,7 +218,7 @@ export const makeOwnerCredentialAssociations = (dependencies: Dependencies) => {
           access,
           appendAudit,
           now,
-          ownerViewOperations: dependencies.ownerViewOperations(),
+          ownerViewOperations: dependencies.linkInventory().ownerViewOperations,
         }),
       ),
     list: (input: {
@@ -171,7 +233,7 @@ export const makeOwnerCredentialAssociations = (dependencies: Dependencies) => {
           ...input,
           access,
           now,
-          ownerViewOperations: dependencies.ownerViewOperations(),
+          ownerViewOperations: dependencies.linkInventory().ownerViewOperations,
         }),
       })),
     restrict: (input: {
@@ -187,7 +249,7 @@ export const makeOwnerCredentialAssociations = (dependencies: Dependencies) => {
           access,
           appendAudit,
           now,
-          ownerViewOperations: dependencies.ownerViewOperations(),
+          ownerViewOperations: dependencies.linkInventory().ownerViewOperations,
         }),
       ),
     revoke: (input: {
@@ -201,7 +263,7 @@ export const makeOwnerCredentialAssociations = (dependencies: Dependencies) => {
           access,
           appendAudit,
           now,
-          ownerViewOperations: dependencies.ownerViewOperations(),
+          ownerViewOperations: dependencies.linkInventory().ownerViewOperations,
         }),
       ),
     previewOffer: (input: {
@@ -214,7 +276,7 @@ export const makeOwnerCredentialAssociations = (dependencies: Dependencies) => {
           ...input,
           access,
           now,
-          ownerViewOperations: dependencies.ownerViewOperations(),
+          ...dependencies.linkInventory(),
         }),
       ),
     createOffer: (input: {
@@ -230,7 +292,7 @@ export const makeOwnerCredentialAssociations = (dependencies: Dependencies) => {
           access,
           appendAudit,
           now,
-          ownerViewOperations: dependencies.ownerViewOperations(),
+          ...dependencies.linkInventory(),
         }),
       ),
     readOffer: (input: { readonly grant: OperationGrantEvidence; readonly offerId: string }) =>
@@ -240,11 +302,31 @@ export const makeOwnerCredentialAssociations = (dependencies: Dependencies) => {
     listOffers: (input: {
       readonly grant: OperationGrantEvidence;
       readonly credentialId?: string;
+      readonly after: AssociationOfferPosition | null;
     }) =>
       inTrustedWrite(dependencies, (context, now) => ({
         kind: 'listed' as const,
         ...listOwnerAssociationOffers(context, { ...input, access, now }),
       })),
+    listConfirmations: (input: {
+      readonly grant: OperationGrantEvidence;
+      readonly after: OwnerConfirmationPosition | null;
+      readonly confirmationId: string | null;
+    }) =>
+      inTrustedWrite(dependencies, (context, now) => ({
+        kind: 'listed' as const,
+        ...listOwnerConfirmations(context, { ...input, access, now }),
+      })),
+    settleConfirmation: (input: {
+      readonly grant: OperationGrantEvidence;
+      readonly confirmationId: string;
+      readonly answer:
+        | { readonly kind: 'confirm'; readonly inputDigest: string }
+        | { readonly kind: 'decline' };
+    }) =>
+      inTrustedWrite(dependencies, (context, now, appendAudit) =>
+        settleOwnConfirmation(context, { ...input, access, appendAudit, now }),
+      ),
     withdrawOffer: (input: { readonly grant: OperationGrantEvidence; readonly offerId: string }) =>
       inTrustedWrite(dependencies, (context, now, appendAudit) =>
         withdrawAssociationOffer(context, { ...input, access, appendAudit, now }),
@@ -265,7 +347,7 @@ export const makeOwnerCredentialAssociations = (dependencies: Dependencies) => {
           access,
           appendAudit,
           now,
-          ownerViewOperations: dependencies.ownerViewOperations(),
+          ...dependencies.linkInventory(),
         }),
       ),
   };

@@ -307,3 +307,47 @@ export const revokeCredentialAssociation = (
   }
   return revoked;
 };
+
+export interface AssociatedCredential {
+  readonly id: string;
+  readonly principalId: string;
+  readonly principalKind: 'agent' | 'automation';
+  readonly scopes: readonly string[];
+  readonly expiresAt: string;
+  readonly revoked: boolean;
+  readonly revocationVersion: number;
+}
+
+export const readAssociatedCredential = (
+  context: TransactionContext,
+  access: IdentityPersistenceAccess,
+  credentialId: string,
+): AssociatedCredential | null => {
+  const row = access.queryRows(
+    context,
+    'SELECT c.id, c.principal_id, p.kind, c.scopes_json, c.expires_at, c.revoked_at, c.revocation_version FROM stendar_identity_credentials c JOIN stendar_identity_non_human_principals p ON p.id = c.principal_id WHERE c.id = ?',
+    [credentialId],
+  )[0];
+  if (row === undefined) return null;
+  const scopes: unknown =
+    typeof row.scopes_json === 'string' ? parseJsonAnySpelling(row.scopes_json) : null;
+  if (
+    typeof row.id !== 'string' ||
+    typeof row.principal_id !== 'string' ||
+    (row.kind !== 'agent' && row.kind !== 'automation') ||
+    !Array.isArray(scopes) ||
+    !scopes.every((scope) => typeof scope === 'string') ||
+    typeof row.expires_at !== 'string'
+  ) {
+    throw new TypeError('invalid credential record');
+  }
+  return {
+    id: row.id,
+    principalId: row.principal_id,
+    principalKind: row.kind,
+    scopes,
+    expiresAt: row.expires_at,
+    revoked: row.revoked_at !== null,
+    revocationVersion: Number(row.revocation_version),
+  };
+};

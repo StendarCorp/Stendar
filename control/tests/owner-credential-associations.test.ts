@@ -197,6 +197,9 @@ const listPage = (harness: FinancialHarness) => {
           ownerViewOperations: ownerView,
         }),
       })),
+    listConfirmations: unused,
+    settleConfirmation: unused,
+    invokeAsOwner: unused,
     now: () => financialStart,
   });
   const list = operations.find(
@@ -390,7 +393,11 @@ describe('owner credential associations', () => {
         resource: harness.resource,
         access: harness.access,
         clock: harness.clock,
-        ownerViewOperations: () => ownerView,
+        linkInventory: () => ({
+          ownerViewOperations: ownerView,
+          ownerReadOperations: [],
+          ownerDecisionOperations: [],
+        }),
       }).representation;
       const read = (credentialId: string) =>
         representation({
@@ -430,7 +437,11 @@ describe('owner credential associations', () => {
         resource: harness.resource,
         access: harness.access,
         clock: harness.clock,
-        ownerViewOperations: () => ownerView,
+        linkInventory: () => ({
+          ownerViewOperations: ownerView,
+          ownerReadOperations: [],
+          ownerDecisionOperations: [],
+        }),
       });
       const read = () =>
         associations.representation({
@@ -473,7 +484,11 @@ describe('owner credential associations', () => {
         resource: harness.resource,
         access: harness.access,
         clock: harness.clock,
-        ownerViewOperations: () => ownerView,
+        linkInventory: () => ({
+          ownerViewOperations: ownerView,
+          ownerReadOperations: [],
+          ownerDecisionOperations: [],
+        }),
       }).representation;
       const service = makeAuditService({
         resource: harness.resource,

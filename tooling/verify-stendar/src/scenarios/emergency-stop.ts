@@ -12,7 +12,6 @@ import {
   createAgentSession,
   enroll,
   freshIdentity,
-  invokeGuessed,
   issueAgent,
   listProposals,
   occurrences,
@@ -28,7 +27,6 @@ import {
   type ProposedDetail,
   type AgentInvocation,
   type VenueRequestView,
-  unknownOperation,
   type Rejection,
 } from '../financial-support.js';
 
@@ -149,9 +147,11 @@ const newProposalDeniedFailures = ({ p2, principalId }: EmergencyStopObservation
 };
 
 const agentResumeFailures = ({ agentResumeRejection }: EmergencyStopObservation): string[] =>
-  unknownOperation(agentResumeRejection)
+  agentResumeRejection.kind === 'rejected' && agentResumeRejection.code === 'MISSING_SCOPE'
     ? []
-    : [`agent resume returned ${rejectionText(agentResumeRejection)}, expected OPERATION_UNKNOWN`];
+    : [
+        `agent resume returned ${rejectionText(agentResumeRejection)}, expected MISSING_SCOPE for an agent without the resume scope or an unrestricted association`,
+      ];
 
 const humanResumeFailures = ({ human, eventTypes }: EmergencyStopObservation): string[] => {
   const failures: string[] = [];
@@ -434,15 +434,15 @@ const runEmergencyStop = async (context: ScenarioContext): Promise<InvariantResu
   );
 
   const resumeIdentity = freshIdentity('emergency-agent-resume');
-  const agentResume = await invokeGuessed(context, {
-    secret: agent.secret,
-    operationId: 'authority.emergency.resume',
-    input: {
+  const agentResume = await session.invoke(
+    'authority.emergency.resume',
+    {
       idempotencyKey: resumeIdentity.idempotencyKey,
       callerRequestId: resumeIdentity.requestId,
       scope,
     },
-  });
+    resumeIdentity,
+  );
   context.writeEvidence('emergency-09-agent-resume.json', commandEvidence(agentResume.result));
   const freshResume = await runHuman(context, ['emergency', 'resume', '--scope', scopeText]);
   context.writeEvidence(

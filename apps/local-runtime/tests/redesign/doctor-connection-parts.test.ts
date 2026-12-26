@@ -2,7 +2,10 @@ import { ownerGrant } from '../../../../control/tests/support/owner-decision.js'
 import { Effect } from 'effect';
 import { afterEach, describe, expect, it } from 'vitest';
 import { appendAuditRecord, makeAuditPersistence } from '@stendar/control/audit/assembly';
-import { AGENT_CARD_APPROVALS_PERSISTENCE_DEFINITIONS } from '@stendar/control/authority/approval-settings/assembly';
+import {
+  AGENT_CARD_APPROVALS_PERSISTENCE_DEFINITIONS,
+  AGENT_CARD_APPROVALS_SETTER_ASSOCIATION_PERSISTENCE_DEFINITIONS,
+} from '@stendar/control/authority/approval-settings/assembly';
 import {
   MessagingChannelIdSchema,
   PairedPhoneNameSchema,
@@ -886,7 +889,10 @@ describe('doctor connection requests that wait on the human', () => {
         expiresInMilliseconds: duration,
       });
       const credentialId = await harness.write((context) => {
-        for (const definition of AGENT_CARD_APPROVALS_PERSISTENCE_DEFINITIONS) {
+        for (const definition of [
+          ...AGENT_CARD_APPROVALS_PERSISTENCE_DEFINITIONS,
+          ...AGENT_CARD_APPROVALS_SETTER_ASSOCIATION_PERSISTENCE_DEFINITIONS,
+        ]) {
           for (const statement of definition.statements) access.execute(context, statement);
         }
         const scopes = [ACTIONS_APPROVE_ON_CARD_SCOPE];

@@ -797,4 +797,79 @@ export const FROZEN_MIGRATION_UNITS: readonly FrozenMigrationUnit[] = [
     factId: 'authority.proposal-card-decisions',
     definitionChecksum: '0a7de080c7571946f7f2e2cf9cbe0b12a2ccb9e0f09efa07156d3e829640085e',
   },
+  {
+    unitId: 'production-composition-135',
+    factId: 'identity.owner-confirmations',
+    definitionChecksum: '035da0168de5e62c11b97aa68407bb0134a16f9fd00d4c8e51dfc555483c927e',
+  },
+  {
+    unitId: 'production-composition-136',
+    factId: 'identity.owner-confirmations',
+    definitionChecksum: '1382e96342b08e1e0ddcc8c6ec8b1e1ac9b1c3f94952f74fce76d26c5b26fd94',
+  },
+  {
+    unitId: 'production-composition-137',
+    factId: 'identity.owner-confirmations',
+    definitionChecksum: '909d52d9465eef5c74dc6fbe74953a34eabba90a3e8750d7c3884f9c293ef13e',
+  },
+  {
+    unitId: 'production-composition-138',
+    factId: 'identity.owner-confirmations',
+    definitionChecksum: 'abda0a9923bb3906d23d5c574802cc92cddf9f192aeb696cc909fbb5912bda3b',
+  },
+  {
+    unitId: 'production-composition-139',
+    factId: 'identity.owner-confirmations',
+    definitionChecksum: '92590907f0da3ea1b9c9dfc356581814c1bc8e54904e729e2a095edaa95b9c75',
+  },
+  {
+    unitId: 'production-composition-140',
+    factId: 'identity.owner-confirmations',
+    definitionChecksum: 'f1c03bdd821c2bc6a10aecfce8fdb31b85ccca52ccf01fb055e9ebcd0025006f',
+  },
+  {
+    unitId: 'production-composition-141',
+    factId: 'authority.approval-settings',
+    definitionChecksum: '831e93a2f0fc76805608734045c0ecbdd26958c991fef0241341192738b4e83f',
+  },
+  {
+    unitId: 'production-composition-142',
+    factId: 'authority.card-approval-cap',
+    definitionChecksum: '5f785fd93ca9183c396085cdbf6b95d03c54daba0129c1913acff4d9b527b9c8',
+  },
+  {
+    unitId: 'production-composition-143',
+    factId: 'authority.agent-card-approvals',
+    definitionChecksum: '0465df0afe0f055b0e065c84ba9aab384afeaf4fa4a98a07c4536a05c401c67a',
+  },
+  {
+    unitId: 'production-composition-144',
+    factId: 'authority.emergency-grants',
+    definitionChecksum: '982bb473de6484d47a669769ecb7ccc93ca5a8c2a234130d76b4b03581215093',
+  },
+  {
+    unitId: 'production-composition-145',
+    factId: 'actions.restart-hold',
+    definitionChecksum: '23ddd6d152634f7f76b79cec74eb8cb3ca073e53ebd5c246f0bc4d85e25ecba2',
+  },
+  {
+    unitId: 'production-composition-146',
+    factId: 'identity.owner-confirmations',
+    definitionChecksum: 'd288e9af77cf20c9d007a35b113af18a0d56079f7fc4d710a11d862dcad09641',
+  },
+  {
+    unitId: 'production-composition-147',
+    factId: 'identity.owner-confirmations',
+    definitionChecksum: '4a6828c2a73c4165cf47182812a089000267d3c66375d11bccc4ddcf28221836',
+  },
+  {
+    unitId: 'production-composition-148',
+    factId: 'identity.owner-confirmations',
+    definitionChecksum: '0afea28b133596289b2de739c5b725b68ac607b3f6562b651abd83d9c8580cc3',
+  },
+  {
+    unitId: 'production-composition-149',
+    factId: 'identity.owner-confirmations',
+    definitionChecksum: '40898f36fdf73f8dc667c5a8c6d389efe46e4fb0a8b4ba47613ddcc5797da775',
+  },
 ];

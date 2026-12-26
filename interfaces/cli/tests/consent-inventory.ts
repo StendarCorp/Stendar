@@ -304,6 +304,21 @@ export const consentSites: readonly ConsentSite[] = [
     ],
   },
   {
+    site: 'owner-confirmation-confirm',
+    row: 'A20',
+    asks: 'owner confirmations confirm, for an ask a linked credential made',
+    route: [
+      { file: 'integration/curated-owner-associations.ts', scope: 'runOwnerAssociationsCommand' },
+      { file: 'integration/curated-owner-associations.ts', scope: 'confirmWaitingAsk' },
+      {
+        file: 'integration/terms-confirmation.ts',
+        scope: 'confirmTerms',
+        when: 'ownerConfirmationPrompt',
+      },
+      { file: 'integration/terms-confirmation.ts', scope: 'askTerms' },
+    ],
+  },
+  {
     site: 'proposal-review',
     row: 'A16',
     asks: 'proposals review, once for each waiting proposal',
@@ -341,6 +356,8 @@ export const preparatoryCalls: Readonly<Record<string, string>> = {
   'authority.proposal-assignments.list': 'finds the proposal and its decision material',
   'identity.owner.association.offer.preview':
     'reads the terms of the association the prompt shows; it offers nothing',
+  'identity.owner.confirmations.list':
+    'reads the waiting ask whose operation and input the prompt shows; it confirms nothing',
   'authority.proposal-decision.begin':
     'begins the decision challenge whose prompt carries the terms the CLI shows; it decides nothing',
 };

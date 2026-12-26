@@ -664,7 +664,7 @@ const passingEmergency: EmergencyStopObservation = {
   },
   stop: { kind: 'stopped', scopeKey: selfScopeKey, cancelledActionIds: [emergencyP1] },
   p2: { proposed: { kind: 'accepted', action: deniedByStop }, read: deniedByStop },
-  agentResumeRejection: { kind: 'rejected', code: 'OPERATION_UNKNOWN' },
+  agentResumeRejection: { kind: 'rejected', code: 'MISSING_SCOPE' },
   human: {
     authority: { kind: 'emergency-authority-granted', capability: 'resume' },
     resumeKind: 'resumed',
@@ -816,6 +816,14 @@ const failingEmergency: readonly {
     id: 'emergency-agent-cannot-resume',
     observation: { ...passingEmergency, agentResumeRejection: { kind: 'unparsed' } },
     detail: 'output that is not an invocation result',
+  },
+  {
+    id: 'emergency-agent-cannot-resume',
+    observation: {
+      ...passingEmergency,
+      agentResumeRejection: { kind: 'rejected', code: 'OPERATION_UNKNOWN' },
+    },
+    detail: 'expected MISSING_SCOPE',
   },
   {
     id: 'emergency-human-resumes',

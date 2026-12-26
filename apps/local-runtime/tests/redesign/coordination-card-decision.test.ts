@@ -8,8 +8,11 @@ import { readActionRow, type ActionRow } from '@stendar/control/actions/assembly
 import type { AgentCardApprovalsRequest } from '@stendar/control/authority/approval-settings';
 import {
   AGENT_CARD_APPROVALS_PERSISTENCE_DEFINITIONS,
+  AGENT_CARD_APPROVALS_SETTER_ASSOCIATION_PERSISTENCE_DEFINITIONS,
   APPROVAL_SETTINGS_PERSISTENCE_DEFINITIONS,
+  APPROVAL_SETTINGS_SETTER_ASSOCIATION_PERSISTENCE_DEFINITIONS,
   CARD_APPROVAL_CAP_PERSISTENCE_DEFINITIONS,
+  CARD_APPROVAL_CAP_SETTER_ASSOCIATION_PERSISTENCE_DEFINITIONS,
   setAgentCardApprovals,
   setCardApprovalCap,
 } from '@stendar/control/authority/approval-settings/assembly';
@@ -133,12 +136,17 @@ const withCards = <A>(run: (harness: CardHarness) => Promise<A>): Promise<A> =>
     await financial.write((context) => {
       for (const definition of [
         ...APPROVAL_SETTINGS_PERSISTENCE_DEFINITIONS,
+        ...APPROVAL_SETTINGS_SETTER_ASSOCIATION_PERSISTENCE_DEFINITIONS,
         ...PROPOSAL_DECISION_TABLE_DEFINITIONS,
         ...CARD_APPROVAL_CAP_PERSISTENCE_DEFINITIONS,
+        ...CARD_APPROVAL_CAP_SETTER_ASSOCIATION_PERSISTENCE_DEFINITIONS,
       ]) {
         financial.access.execute(context, definition.createStatement);
       }
-      for (const definition of AGENT_CARD_APPROVALS_PERSISTENCE_DEFINITIONS) {
+      for (const definition of [
+        ...AGENT_CARD_APPROVALS_PERSISTENCE_DEFINITIONS,
+        ...AGENT_CARD_APPROVALS_SETTER_ASSOCIATION_PERSISTENCE_DEFINITIONS,
+      ]) {
         for (const statement of definition.statements) {
           financial.access.execute(context, statement);
         }

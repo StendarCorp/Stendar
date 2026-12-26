@@ -36,6 +36,8 @@ export const DISPATCHER_INVOCATION_REJECTION_CODES = [
   'OUTPUT_TOO_LARGE',
 ] as const;
 
+export const OWNER_CONFIRMATION_REJECTION_CODE = 'OWNER_CONFIRMATION_REQUIRED' as const;
+
 export const POST_HANDLER_INVOCATION_REJECTION_CODES = [
   'OUTPUT_INVALID',
   'OUTPUT_TOO_LARGE',
@@ -144,7 +146,15 @@ export const OperationAccessSchema = z
       .refine((names) => new Set(names).size === names.length)
       .optional(),
     ownerDecision: z.literal('required').optional(),
+    ownerDecisionThrough: z
+      .object({
+        association: z.literal('unrestricted'),
+        ownerConfirms: z.enum(['always', 'when-it-widens']),
+      })
+      .strict()
+      .optional(),
     ownerView: z.literal('workspace').optional(),
+    linkedAgentRead: z.literal('unrestricted').optional(),
   })
   .strict();
 
@@ -286,7 +296,109 @@ export interface OperationGrantEvidence {
   readonly principal: VerifiedPrincipalContext;
   readonly operationId: string;
   readonly inputDigest: string;
+  readonly throughAssociation?: {
+    readonly requiredScopes: readonly string[];
+    readonly ownerConfirms: boolean;
+    readonly listedAs: 'always' | 'when-it-widens';
+  };
+  readonly decidedForOwnerId?: string;
+  readonly answering?: { readonly confirmationId: string };
 }
+
+export interface OwnerDecidedThrough {
+  readonly associationId: string;
+  readonly decisionRecordId: string;
+}
+
+export const setterColumnCheck = (column: string): string =>
+  `CHECK (${column} IS NULL OR (length(${column}) = 36 AND ${column} GLOB 'cra_*' AND substr(${column}, 5) NOT GLOB '*[^0-9a-f]*'))`;
+
+export const decidedByEvidence = (
+  humanId: string,
+  through: OwnerDecidedThrough | null | undefined,
+): Readonly<Record<string, string>> =>
+  through === null || through === undefined
+    ? {}
+    : {
+        decidedForOwnerId: humanId,
+        throughAssociationId: through.associationId,
+        decisionRecordId: through.decisionRecordId,
+      };
+
+export class OwnerConfirmationNeeded extends Error {
+  readonly reason: 'always' | 'widens';
+  readonly judgedFactJson: string;
+  constructor(input: { readonly reason: 'always' | 'widens'; readonly judgedFactJson: string }) {
+    super(
+      input.reason === 'widens'
+        ? "the change would give a credential more authority, or what it changes can't be judged, so the owner confirms it"
+        : 'the owner confirms this decision each time',
+    );
+    this.name = 'OwnerConfirmationNeeded';
+    this.reason = input.reason;
+    this.judgedFactJson = input.judgedFactJson;
+  }
+}
+
+export class OwnerAnswerRefused extends Error {
+  readonly reason: string;
+  constructor(reason: string) {
+    super(`the owner's answer to the ask was refused (${reason})`);
+    this.name = 'OwnerAnswerRefused';
+    this.reason = reason;
+  }
+}
+
+export const refusalIssueCode = (reason: string): string =>
+  reason.toUpperCase().replaceAll('-', '_');
+
+export const STORED_RECORD_UNREADABLE_ISSUE = 'STORED_RECORD_UNREADABLE';
+
+export const OUTPUT_REJECTION_CODES = ['OUTPUT_INVALID', 'OUTPUT_TOO_LARGE'] as const;
+
+export class StoredRecordUnreadable extends Error {
+  constructor(cause: unknown) {
+    super(
+      "a stored record this change has to read can't be read, so nothing changed and no ask was made",
+      { cause },
+    );
+    this.name = 'StoredRecordUnreadable';
+  }
+}
+
+const inCauses = <T>(thrown: unknown, found: (value: unknown) => value is T): T | undefined => {
+  const seen = new Set<unknown>();
+  let current = thrown;
+  while (typeof current === 'object' && current !== null && !seen.has(current)) {
+    if (found(current)) return current;
+    seen.add(current);
+    current = 'cause' in current ? current.cause : undefined;
+  }
+  return undefined;
+};
+
+export const ownerAnswerRefused = (thrown: unknown): OwnerAnswerRefused | undefined =>
+  inCauses(thrown, (value): value is OwnerAnswerRefused => value instanceof OwnerAnswerRefused);
+
+export const storedRecordUnreadable = (thrown: unknown): StoredRecordUnreadable | undefined =>
+  inCauses(
+    thrown,
+    (value): value is StoredRecordUnreadable => value instanceof StoredRecordUnreadable,
+  );
+
+export const ownerConfirmationNeeded = (thrown: unknown): OwnerConfirmationNeeded | undefined =>
+  inCauses(
+    thrown,
+    (value): value is OwnerConfirmationNeeded => value instanceof OwnerConfirmationNeeded,
+  );
+
+export const grantDeciderId = (grant: OperationGrantEvidence): string => {
+  if (grant.principal.kind === 'human-session') return String(grant.principal.humanId);
+  if (grant.decidedForOwnerId === undefined) {
+    throw new TypeError('a linked credential decides only for the owner its association names');
+  }
+  return grant.decidedForOwnerId;
+};
 
 export const requireGrantEvidence = (
   grant: OperationGrantEvidence | undefined,

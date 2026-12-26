@@ -52,6 +52,7 @@ import {
 import {
   agentClientDefaultScopes,
   agentClientScopes,
+  ownerDecisionScopes,
   failure,
   issuedExitCode,
   requestedLifetime,
@@ -124,6 +125,7 @@ export interface McpSetupCommand {
   readonly name: AgentCredentialName;
   readonly scopes: readonly string[];
   readonly scopesRequested: boolean;
+  readonly ownerDecisions: boolean;
   readonly attendance: McpAttendanceRequest;
   readonly ssh?: McpSshDestination;
   readonly lifetimeMilliseconds: number;
@@ -283,6 +285,7 @@ export const registerMcpCommands = (
       .description('Issue a credential for one AI client and add its MCP entry to the client')
       .option('--name <name>')
       .option('--scope <scope...>')
+      .option('--owner-decisions')
       .option('--expires-in <duration>')
       .option('--for-user <account>')
       .option('--accept-privileged-account')
@@ -335,11 +338,15 @@ export const registerMcpCommands = (
           layout,
         });
       }
-      const scopes = requestedScopes(
+      const asked = requestedScopes(
         source.scope,
         profileDefaultScopes(layout.profile),
-        agentClientScopes,
+        [...agentClientScopes, ...ownerDecisionScopes].sort(),
       );
+      const ownerDecisions = source.ownerDecisions === true;
+      const scopes = ownerDecisions
+        ? [...new Set([...asked, ...ownerDecisionScopes])].sort()
+        : asked;
       const scopesRequested = source.scope !== undefined;
       const attendance = requestedAttendance(layout.profile, source, scopes, scopesRequested);
       return {
@@ -349,6 +356,7 @@ export const registerMcpCommands = (
           name,
           scopes,
           scopesRequested,
+          ownerDecisions,
           attendance,
           ...(ssh === undefined ? {} : { ssh }),
           lifetimeMilliseconds,
@@ -568,6 +576,18 @@ const setupProgram = (command: ResolvedMcpSetupCommand): CommandWords =>
     ? ['stendar', 'mcp', 'setup']
     : ['sudo', 'stendar', 'mcp', 'setup'];
 
+const scopeWords = (command: ResolvedMcpSetupCommand): readonly string[] => {
+  if (
+    !command.scopesRequested &&
+    mcpClientDefaultScopes(command.attendance).every((scope) => command.scopes.includes(scope))
+  ) {
+    return command.ownerDecisions ? ['--owner-decisions'] : [];
+  }
+  if (!command.ownerDecisions) return ['--scope', ...command.scopes];
+  const named = command.scopes.filter((scope) => !ownerDecisionScopes.includes(scope));
+  return ['--scope', ...(named.length === 0 ? command.scopes : named), '--owner-decisions'];
+};
+
 const setupCommand = (command: ResolvedMcpSetupCommand): string => {
   const attendance = attendanceFlag(command);
   return posixCommand([
@@ -587,10 +607,7 @@ const setupCommand = (command: ResolvedMcpSetupCommand): string => {
     ...(attendance === undefined ? [] : [attendance]),
     ...(command.ssh === undefined ? [] : ['--ssh', `${command.ssh.user}@${command.ssh.host}`]),
     ...(command.printOnly ? ['--print-only'] : []),
-    ...(!command.scopesRequested &&
-    mcpClientDefaultScopes(command.attendance).every((scope) => command.scopes.includes(scope))
-      ? []
-      : ['--scope', ...command.scopes]),
+    ...scopeWords(command),
   ]);
 };
 
@@ -626,6 +643,15 @@ const cardScopeText = (
         }),
       ].join('\n')
     : `${command.client} is set up as ${command.attendance}: its credential has no ${ACTIONS_APPROVE_ON_CARD_SCOPE} scope, so a card answer from it decides nothing. Use another approval route for any proposal that needs your decision.`;
+
+const ownerDecisionLines = (scopes: readonly string[]): readonly string[] => {
+  const held = ownerDecisionScopes.filter((scope) => scopes.includes(scope));
+  return held.length === 0
+    ? []
+    : [
+        `Its credential holds these owner-decision scopes: ${held.join(', ')}. They let it make your decision only once you offer it an unrestricted association, and that offer lists each decision before you type yes. It makes them with stendar invoke, not through its MCP tools.`,
+      ];
+};
 
 const clientConfigPlan = (command: ResolvedMcpSetupCommand): ClientConfigPlan =>
   planClientConfig({
@@ -697,6 +723,7 @@ const report = (
       `Wrote the credential for ${command.client} to ${command.credentialFile.path}.`,
       `It expires at ${input.expiresAt}. Run ${setupCommand(command)} again before then.`,
       cardScopeText(command, input.credentialId, cards, runtime.now()),
+      ...ownerDecisionLines(command.scopes),
       ...clientConfigLines(command, clientConfig, entries),
       ...(authorizedKeys === undefined
         ? []

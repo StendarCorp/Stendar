@@ -53,7 +53,7 @@ The feature passes when:
 - The stop and the resume before any grant each print result `forbidden` and exit `2`, and stderr names `stendar emergency authority --capability stop --scope global` and `stendar emergency authority --capability resume --scope self:agent:<principal-id>` in turn.
 - P1 was `awaiting_approval`, the stop returned `stopped` with scope key `self:agent:<principal-id>` and `cancelledActionIds` equal to exactly P1, and P1 then reads `cancelled` with terminal cause `emergency_stop`.
 - P2 returned `accepted` with state `denied`, terminal cause `emergency_stop`, and blocker `EMERGENCY_STOP` with message `emergency stop at self:agent:<principal-id> is active`, and reading P2 returns the same.
-- The guessed resume returns rejection code `OPERATION_UNKNOWN`.
+- The agent's resume returns rejection code `MISSING_SCOPE`, and the stop stays in place.
 - The authority command printed `emergency-authority-granted` with capability `resume`, the resume printed `resumed`, the emergency list shows no active restriction, and the audit log holds `authority.emergency.stopped` once and `authority.emergency.resume` once.
 - P1 still reads `cancelled` with cause `emergency_stop`, P3 returned `awaiting_approval` and appears in the human's proposals list, and the venue record holds no `submit` request.
 - The revoke printed `revoked`, the resume after it answered with result `forbidden`, and the audit log holds `authority.emergency.grant.revoke` once.
@@ -91,7 +91,7 @@ A stop never claims reversal. It cancels work that has not recorded a submission
 
 Resume reopens only future proposals. It never revives work the stop cancelled. A P1 that leaves `cancelled` after resume is a product defect, not a map correction.
 
-The agent resume must fail as `OPERATION_UNKNOWN`. Agents cannot discover the human-only resume operation, so a guessed call is indistinguishable from an unknown one. A successful agent resume is a product gap.
+The agent resume must fail as `MISSING_SCOPE`. An agent can ask to resume only with the `emergency:request-resume` scope and an unrestricted owner association, and even then the owner confirms each resume, which `principal-owner-decisions` proves. This agent has neither, so a successful agent resume is a product gap.
 
 Resume checks the caller's grant before it looks for a stop, so the resume after the revocation answers `forbidden` even though no stop is active. The same order makes the resume before any grant answer `forbidden` while the self-stop is active.
 
