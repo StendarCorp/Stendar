@@ -55,6 +55,20 @@ const sentChanges = (): StateChange[] => [
 
 const unanswered = (): StateChange[] => sentChanges().filter((change) => !answered.has(change));
 
+const exitProcess = (exitCode: number): void => {
+  process.exit(exitCode);
+};
+
+export const endAtOnce = (exitCode: number): void => {
+  try {
+    process.execve?.('/bin/sh', ['sh', '-c', `exit ${String(exitCode)}`], {});
+  } finally {
+    exitProcess(exitCode);
+  }
+};
+
+let end = exitProcess;
+
 export const outputDrainLimitMilliseconds = 2_000;
 
 const drained = (stream: NodeJS.WriteStream): Promise<void> =>
@@ -74,7 +88,7 @@ const exitAfterOutput = (exitCode: number): void => {
     finished = true;
     clearTimeout(limit);
     if (stopFailures.length === 0) {
-      process.exit(exitCode);
+      end(exitCode);
       return;
     }
     const failure = new AggregateError(stopFailures, `stopping on ${String(received)} failed`);
@@ -224,8 +238,9 @@ const reportingAnUnsettledRun = (): (() => void) => {
 
 export const runUntilTermination = async (
   run: (signal: AbortSignal) => Promise<number>,
-  options: CleanupLimit = {},
+  options: CleanupLimit & { readonly end?: typeof endAtOnce } = {},
 ): Promise<never> => {
+  end = options.end ?? end;
   const controller = new AbortController();
   const hold = holdTermination(() => {
     controller.abort();

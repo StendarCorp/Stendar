@@ -3,7 +3,7 @@ import { addAbortListener } from 'node:events';
 import { closeSync, existsSync, openSync, readSync, realpathSync } from 'node:fs';
 import { isAbsolute, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { runUntilTermination } from '@stendar/control/resources/termination';
+import { endAtOnce, runUntilTermination } from '@stendar/control/resources/termination';
 import {
   ProviderTransportNotSent,
   providerRequestHost,
@@ -311,5 +311,7 @@ const isDirectVerificationEntry = (invokedPath: string | undefined): boolean => 
 };
 
 if (isDirectVerificationEntry(process.argv[1])) {
-  await runUntilTermination((signal) => runVerificationEntry({ signal }));
+  await runUntilTermination((signal) => runVerificationEntry({ signal }), {
+    end: endAtOnce,
+  });
 }
