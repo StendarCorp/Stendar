@@ -323,18 +323,20 @@ const passphraseRecordOfRow = (row: StoredRow, profiles: typeof passphraseDeriva
     };
   });
 
-const currentAuthenticatorOfRow = (row: StoredRow) =>
-  row.decode('user', (row) => ({
-    credentialVersion: row.credential_version,
-    revocationVersion: row.revocation_version,
-    active: row.authority_state === 'active',
-  }));
+const isAuthenticatorStill = (row: StoredRow, record: PassphraseRecord) =>
+  row.decode(
+    'user',
+    (row): boolean =>
+      row.credential_version === record.credentialVersion &&
+      row.revocation_version === record.revocationVersion &&
+      row.authority_state === 'active',
+  );
 
-const workspaceOfRow = (row: StoredRow) =>
-  row.decode('user', (row) => ({
-    id: row.id,
-    open: row.state === 'open',
-  }));
+const openWorkspaceIdOfRow = (row: StoredRow) =>
+  row.decode('user', (row): unknown => {
+    if (row.state !== 'open') throw new TypeError('first human workspace missing');
+    return row.id;
+  });
 
 const memberIdOfRow = (row: StoredRow) => row.decode('user', ({ human_id: id }) => id);
 
@@ -375,18 +377,17 @@ export const createIdentityOwner = (input: {
             'SELECT id, display_name, authority_state, authority_epoch, created_at FROM stendar_identity_humans LIMIT 1',
           ).first;
           if (row === undefined) return null;
-          const workspace = workspaceOfRow(
+          const openWorkspaceId = openWorkspaceIdOfRow(
             input.access.queryRows(
               context,
               "SELECT id, state FROM stendar_identity_workspaces WHERE id = 'default'",
             ).only,
           );
-          if (!workspace.open) throw new TypeError('first human workspace missing');
           const memberHumanIds = input.access
             .queryRows(
               context,
               'SELECT human_id FROM stendar_identity_memberships WHERE workspace_id = ?',
-              [workspace.id],
+              [openWorkspaceId],
             )
             .map((row) => memberIdOfRow(row));
           return row.decode('user', (human): FirstHumanIdentity => {
@@ -396,7 +397,7 @@ export const createIdentityOwner = (input: {
               (human.authority_state !== 'active' && human.authority_state !== 'inactive') ||
               typeof human.authority_epoch !== 'number' ||
               typeof human.created_at !== 'string' ||
-              typeof workspace.id !== 'string' ||
+              typeof openWorkspaceId !== 'string' ||
               !memberHumanIds.every((memberHumanId) => typeof memberHumanId === 'string')
             )
               throw new TypeError('invalid first human record');
@@ -407,7 +408,7 @@ export const createIdentityOwner = (input: {
               authorityEpoch: human.authority_epoch,
               createdAt: human.created_at,
               workspace: {
-                id: workspaceId(workspace.id),
+                id: workspaceId(openWorkspaceId),
                 state: 'open',
                 memberIds: memberHumanIds.map(humanId),
               },
@@ -478,19 +479,15 @@ export const createIdentityOwner = (input: {
                 }
                 const result = yield* input.resource.write((context) =>
                   Effect.sync(() => {
-                    const current = currentAuthenticatorOfRow(
+                    const isCurrent = isAuthenticatorStill(
                       input.access.queryRows(
                         context,
                         'SELECT a.credential_version, a.revocation_version, h.authority_state FROM stendar_identity_passphrase_authenticators a JOIN stendar_identity_humans h ON h.id = a.human_id WHERE a.human_id = ?',
                         [request.humanId],
                       ).only,
+                      record,
                     );
-                    if (
-                      current.credentialVersion !== record.credentialVersion ||
-                      current.revocationVersion !== record.revocationVersion ||
-                      !current.active
-                    )
-                      return { kind: 'credential-stale' } as const;
+                    if (!isCurrent) return { kind: 'credential-stale' } as const;
                     input.access.execute(
                       context,
                       'UPDATE stendar_identity_passphrase_authenticators SET profile_id = ?, salt = ?, verifier = ?, credential_version = credential_version + 1 WHERE human_id = ? AND credential_version = ? AND revocation_version = ?',
@@ -518,19 +515,15 @@ export const createIdentityOwner = (input: {
               }
               const result = yield* input.resource.read((context) =>
                 Effect.sync(() => {
-                  const current = currentAuthenticatorOfRow(
+                  const isCurrent = isAuthenticatorStill(
                     input.access.queryRows(
                       context,
                       'SELECT a.credential_version, a.revocation_version, h.authority_state, h.authority_epoch FROM stendar_identity_passphrase_authenticators a JOIN stendar_identity_humans h ON h.id = a.human_id WHERE a.human_id = ?',
                       [request.humanId],
                     ).only,
+                    record,
                   );
-                  if (
-                    current.credentialVersion !== record.credentialVersion ||
-                    current.revocationVersion !== record.revocationVersion ||
-                    !current.active
-                  )
-                    return { kind: 'credential-stale' } as const;
+                  if (!isCurrent) return { kind: 'credential-stale' } as const;
                   return matched
                     ? ({ kind: 'verified', humanId: request.humanId } as const)
                     : ({ kind: 'wrong-secret' } as const);

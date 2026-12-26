@@ -1902,9 +1902,12 @@ describe('lifecycle activation', () => {
       );
     };
 
-    it('goes on to its migrations when storage counts the number 1', async () => {
+    it('goes on to its migrations, which the installed version does not know, when storage counts the number 1', async () => {
       const activated = await activatedAgain([{ count: 1 }]);
-      expect(activated).not.toMatchObject({ failure: { factId: LINEAGE_POSTURE_FACT_ID } });
+      expect(activated).toMatchObject({
+        _tag: 'Failure',
+        failure: { _tag: 'MigrationHistoryBlocker', kind: 'UnknownMigration' },
+      });
     });
 
     it.each([

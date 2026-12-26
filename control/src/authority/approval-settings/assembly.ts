@@ -496,11 +496,14 @@ const agentCardOfRow = (row: StoredRow) =>
     };
   });
 
-const cardCredentialEndOfRow = (row: StoredRow) =>
-  row.decode('credential', (row) => ({
-    revoked: row.revoked_at !== null && row.revoked_at !== undefined,
-    expiresAt: typeof row.expires_at === 'string' ? Date.parse(row.expires_at) : null,
-  }));
+const isCardCredentialAt = (row: StoredRow, recordedAt: string) =>
+  row.decode(
+    'credential',
+    (row): boolean =>
+      (row.revoked_at === null || row.revoked_at === undefined) &&
+      typeof row.expires_at === 'string' &&
+      !(Date.parse(row.expires_at) <= Date.parse(recordedAt)),
+  );
 
 export const readAgentCardApprovals = (
   context: TransactionContext,
@@ -703,8 +706,7 @@ export const setAgentCardApprovals = (
     [input.credentialId],
   ).first;
   if (credential === undefined) return { kind: 'unknown_credential' };
-  const { revoked, expiresAt } = cardCredentialEndOfRow(credential);
-  if (revoked || expiresAt === null || expiresAt <= Date.parse(input.recordedAt)) {
+  if (!isCardCredentialAt(credential, input.recordedAt)) {
     return { kind: 'unknown_credential' };
   }
   const moved = (input.carriedFrom ?? []).some(

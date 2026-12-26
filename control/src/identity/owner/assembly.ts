@@ -129,11 +129,11 @@ const ownerOfRow = (row: StoredRow) =>
       : { kind: 'inactive' as const };
   });
 
-const authorityOfRow = (row: StoredRow) =>
-  row.decode('user', (row) => ({
-    active: row.authority_state === 'active',
-    epoch: row.authority_epoch,
-  }));
+const isActiveInEpoch = (row: StoredRow, epoch: number) =>
+  row.decode(
+    'user',
+    (row): boolean => row.authority_state === 'active' && row.authority_epoch === epoch,
+  );
 
 const passphraseAssociationOf = (
   context: TransactionContext,
@@ -297,14 +297,15 @@ export const decideAsOwner = (
   if (ownership.kind === 'not-enrolled') return refused('not-enrolled');
   if (ownership.kind === 'unresolved') return refused('ownership-unresolved');
   if (String(ownership.ownerId) !== String(principal.humanId)) return refused('not-the-owner');
-  const member = authorityOfRow(
+  const isCurrentMember = isActiveInEpoch(
     input.access.queryRows(
       context,
       `SELECT authority_state, authority_epoch FROM ${humansTable} WHERE id = ?`,
       [principal.humanId],
     ).only,
+    principal.authorityEpoch,
   );
-  if (!member.active || member.epoch !== principal.authorityEpoch) {
+  if (!isCurrentMember) {
     return refused('authority-stale');
   }
   if (sessionCredentialKind(principal) !== ownership.association.credentialKind) {

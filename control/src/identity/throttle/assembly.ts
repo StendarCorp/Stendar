@@ -172,11 +172,18 @@ const admissionTokenOfRow = (row: StoredRow) =>
     return { epoch: row.admitted_epoch, version: row.admitted_version };
   });
 
-const cooldownOfRow = (row: StoredRow) =>
-  row.decode('user', (row) => ({
-    notBefore: typeof row.not_before_milliseconds === 'number' ? row.not_before_milliseconds : null,
-    admissionVersion: typeof row.admission_version === 'number' ? row.admission_version : null,
-  }));
+const notBeforeOfRow = (row: StoredRow) =>
+  row.decode('user', ({ not_before_milliseconds: notBefore }) =>
+    typeof notBefore === 'number' ? notBefore : null,
+  );
+
+const admissionVersionOfRow = (row: StoredRow) =>
+  row.decode('user', ({ admission_version: version }): number => {
+    if (typeof version !== 'number') {
+      throw new TypeError('credential verification admission version is missing');
+    }
+    return version;
+  });
 
 export const createAuthenticationThrottle = (input: {
   readonly resource: ProductDatabaseResource;
@@ -264,19 +271,16 @@ export const createAuthenticationThrottle = (input: {
             if (leftover !== undefined) {
               recordFailedAttempt(context, id, admissionTokenOfRow(leftover), now);
             }
-            const { notBefore, admissionVersion } = cooldownOfRow(
-              input.access.queryRows(
-                context,
-                'SELECT not_before_milliseconds, admission_version FROM stendar_identity_authentication_throttle WHERE human_id = ?',
-                [id],
-              ).only,
+            const throttled = input.access.queryRows(
+              context,
+              'SELECT not_before_milliseconds, admission_version FROM stendar_identity_authentication_throttle WHERE human_id = ?',
+              [id],
             );
+            const notBefore = notBeforeOfRow(throttled.only);
             if (notBefore !== null && (clockUncertain || now < notBefore)) {
               return { kind: 'cooldown', notBefore } as const;
             }
-            if (admissionVersion === null) {
-              throw new TypeError('credential verification admission version is missing');
-            }
+            const admissionVersion = admissionVersionOfRow(throttled.only);
             input.access.execute(
               context,
               'UPDATE stendar_identity_authentication_throttle SET admission_version = admission_version + 1, admitted_version = admission_version + 1, admitted_epoch = ? WHERE human_id = ? AND admission_version = ? AND admitted_version IS NULL',

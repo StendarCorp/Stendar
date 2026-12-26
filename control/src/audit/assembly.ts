@@ -739,11 +739,16 @@ const recordOrReferenceOfRow = (row: StoredRow) =>
     },
   );
 
-const chainStateOfRow = (row: StoredRow) =>
-  row.decode('audit chain', (row) => ({
-    nextOrdinal: Number(row.next_ordinal),
-    headHash: row.head_hash,
-  }));
+const nextOrdinalOfRow = (row: StoredRow) =>
+  row.decode('audit chain', ({ next_ordinal }) => Number(next_ordinal));
+
+const headHashOfRow = (row: StoredRow) =>
+  row.decode('audit chain', ({ head_hash: hash }) => parseHash(hash, 'chain head'));
+
+const previousHashOfRow = (row: StoredRow) =>
+  row.decode('audit chain', ({ head_hash: hash }) =>
+    hash === null ? null : parseHash(hash, 'chain head'),
+  );
 
 const newestOrdinalOfRow = (row: StoredRow) =>
   row.decode('audit record', ({ ordinal }) => Number(ordinal ?? 0));
@@ -776,13 +781,11 @@ export const makeAuditPersistence = ({
         context,
         'SELECT next_ordinal, head_hash FROM stendar_audit_chain_state WHERE singleton = 1',
       ).first;
-      const state =
-        stored === undefined ? { nextOrdinal: 1, headHash: null } : chainStateOfRow(stored);
-      const ordinal = state.nextOrdinal;
+      const ordinal = stored === undefined ? 1 : nextOrdinalOfRow(stored);
       if (!Number.isSafeInteger(ordinal) || ordinal < 1) {
         throw new TypeError('invalid audit chain state');
       }
-      const previousHash = state.headHash === null ? null : parseHash(state.headHash, 'chain head');
+      const previousHash = stored === undefined ? null : previousHashOfRow(stored);
       const nextWithoutHash = {
         id: record.id,
         ordinal,
@@ -926,7 +929,7 @@ export const makeAuditPersistence = ({
                   },
                 };
           }
-          const { nextOrdinal, headHash } = chainStateOfRow(stored);
+          const nextOrdinal = nextOrdinalOfRow(stored);
           if (!Number.isSafeInteger(nextOrdinal) || nextOrdinal < 2) {
             return {
               ok: false,
@@ -940,7 +943,7 @@ export const makeAuditPersistence = ({
           }
           let expectedHead: string;
           try {
-            expectedHead = parseHash(headHash, 'chain head');
+            expectedHead = headHashOfRow(stored);
           } catch {
             return {
               ok: false,

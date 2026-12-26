@@ -254,12 +254,20 @@ export const policyBudgetCapacityRequests = (input: {
     count: input.facts.count,
   }));
 
-const credentialCurrency = (row: StoredRow) =>
-  row.decode('credential', (row) => ({
-    revoked: row.revoked_at !== null && row.revoked_at !== undefined,
-    revocationVersion: row.revocation_version,
-    expiresAt: typeof row.expires_at === 'string' ? Date.parse(row.expires_at) : Number.NaN,
-  }));
+const isCurrentCredential = (
+  row: StoredRow,
+  at: {
+    readonly revocationVersion: number | null;
+    readonly nowMilliseconds: number;
+  },
+) =>
+  row.decode('credential', (row): boolean => {
+    if (row.revoked_at !== null && row.revoked_at !== undefined) return false;
+    if (row.revocation_version !== at.revocationVersion) return false;
+    if (typeof row.expires_at !== 'string') return false;
+    const expiresAt = Date.parse(row.expires_at);
+    return Number.isFinite(expiresAt) && expiresAt > at.nowMilliseconds;
+  });
 
 export const proposerCredentialCurrent = (
   context: TransactionContext,
@@ -277,11 +285,5 @@ export const proposerCredentialCurrent = (
     [input.credentialId],
   ).first;
   if (row === undefined) return false;
-  const credential = credentialCurrency(row);
-  return (
-    !credential.revoked &&
-    credential.revocationVersion === input.revocationVersion &&
-    Number.isFinite(credential.expiresAt) &&
-    credential.expiresAt > input.nowMilliseconds
-  );
+  return isCurrentCredential(row, input);
 };

@@ -27,9 +27,9 @@ import {
   type SessionTransitionReason,
 } from '../../identity/sessions/assembly.js';
 import type {
-  StoredRow,
   ProductDatabaseResource,
   TransactionContext,
+  StoredRow,
 } from '../../resources/index.js';
 import { turnAgentCardApprovalsOffOnCardScopeChange } from '../approval-settings/assembly.js';
 import type { CapabilityControlsDocument } from '../capability-controls/index.js';
@@ -419,11 +419,11 @@ export const recordAuthorityDecision = (
 
 const sqlValuePresent = (value: unknown): boolean => value !== null && value !== undefined;
 
-const versionAndRevocation = (row: StoredRow) =>
-  row.decode('authorization', (row) => ({
-    version: Number(row.version),
-    revoked: sqlValuePresent(row.revoked_at),
-  }));
+const versionOfRow = (row: StoredRow) =>
+  row.decode('authorization', ({ version }) => Number(version));
+
+const revokedOfRow = (row: StoredRow) =>
+  row.decode('authorization', ({ revoked_at }) => sqlValuePresent(revoked_at));
 
 const actionVersionMatches = (
   context: TransactionContext,
@@ -439,8 +439,7 @@ const actionVersionMatches = (
       [proposal.credentialId],
     ).first;
     if (row === undefined) return false;
-    const credential = versionAndRevocation(row);
-    return !credential.revoked && credential.version === proposal.expectedCredentialVersion;
+    return !revokedOfRow(row) && versionOfRow(row) === proposal.expectedCredentialVersion;
   }
   if (proposal.kind !== 'change_route_management_grant') return true;
   const row = access.queryRows(
@@ -449,9 +448,9 @@ const actionVersionMatches = (
     [proposal.targetHumanId],
   ).first;
   if (row === undefined) return false;
-  const grant = versionAndRevocation(row);
-  if (grant.version !== proposal.expectedGrantVersion) return false;
-  return proposal.change === 'revoke' ? !grant.revoked : grant.revoked;
+  if (versionOfRow(row) !== proposal.expectedGrantVersion) return false;
+  const grantRevoked = revokedOfRow(row);
+  return proposal.change === 'revoke' ? !grantRevoked : grantRevoked;
 };
 
 const acceptanceSupported = (
