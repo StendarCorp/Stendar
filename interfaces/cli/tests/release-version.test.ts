@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
+import { realpathSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
 
 import { CommanderError } from 'commander';
 import { describe, expect, it } from 'vitest';
@@ -15,7 +15,8 @@ import {
 
 const commit = '0123456789abcdef0123456789abcdef01234567';
 const phonePageSha256 = createHash('sha256').update('the phone page').digest('hex');
-const repositoryRoot = resolve(fileURLToPath(new URL('../../../', import.meta.url)));
+const cliPackage = realpathSync(new URL('../../../node_modules/@stendar/cli', import.meta.url));
+const repositoryRoot = resolve(cliPackage, '../..');
 
 const releaseStamp = releaseStampOf(JSON.stringify({ version: '0.1.0-beta.4', commit }));
 const developmentStamp = releaseStampOf(undefined);
