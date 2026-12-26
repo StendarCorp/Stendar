@@ -98,7 +98,10 @@ cat "$name-$latest"
       GH_TOKEN: 'fixture',
       ...movedClock(clock),
     },
+    timeout: 20_000,
+    killSignal: 'SIGKILL',
   });
+  expect(result.error).toBeUndefined();
   expect(result.stderr).toBe('');
   return { outcome: result.stdout, after: Number(readFileSync(clock, 'utf8')) };
 }

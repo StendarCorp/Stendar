@@ -64,7 +64,7 @@ setTimeout(() => undefined, ${programLifetimeMilliseconds});
       { mode: 0o755 },
     );
     const tarball = join(directory, `${release}-linux-x64.tar.gz`);
-    execFileSync('tar', ['-czf', tarball, '-C', directory, release]);
+    execFileSync('tar', ['-czf', tarball, '-C', directory, release], { timeout: 20_000 });
 
     const boot = spawnSync(
       process.execPath,
