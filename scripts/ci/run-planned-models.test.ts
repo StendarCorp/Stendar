@@ -691,7 +691,8 @@ describe.concurrent.each([
   { when: 'main has not moved', from: start, base: start },
   { when: 'main has moved on', from: start, base: commit(start, added) },
 ])('a proposed change when $when', { timeout: 120_000 }, ({ from, base }) => {
-  const propose = (change: Files) => run({ base, head: commit(from, change) });
+  const propose = (change: Files, env: NodeJS.ProcessEnv = {}) =>
+    run({ base, head: commit(from, change), env });
 
   it('passes when it takes nothing away', async () => {
     const { status, stdout, stderr } = await propose({
@@ -727,9 +728,119 @@ describe.concurrent.each([
       [cfg('gate-wide')]: gateSettings.replace('Cars = 3', 'Cars = 4'),
     });
     expect(status, stdout + stderr).toBe(0);
-    expect(stdout).toContain('Retires gate of Gate.tla, replaced by gate-wide: "more cars"');
+    expect(stdout).toContain(
+      [
+        'Retires gate of Gate.tla, replaced by gate-wide: "more cars"',
+        '  loses CONSTANT Cars = 3',
+        '  gains CONSTANT Cars = 4',
+        'ok ',
+      ].join('\n'),
+    );
     expect(stdout).toMatch(/^ok +gate-wide /mu);
     expect(stdout).toContain(currentGate);
+  });
+
+  it.each<{
+    readonly has: string;
+    readonly rules?: string;
+    readonly replay?: object;
+    readonly shown?: boolean;
+    readonly lines: readonly string[];
+  }>([
+    { has: 'the same rules in another order', rules: 'INVARIANTS NeverOpen TypeOK', lines: [] },
+    {
+      has: 'no rule',
+      rules: '',
+      lines: ['loses INVARIANT TypeOK', 'loses INVARIANT NeverOpen'],
+    },
+    { has: 'a rule fewer', rules: 'INVARIANT TypeOK', lines: ['loses INVARIANT NeverOpen'] },
+    {
+      has: 'a rule that is always true',
+      rules: 'INVARIANTS TypeOK Always',
+      lines: ['loses INVARIANT NeverOpen', 'gains INVARIANT Always'],
+    },
+    {
+      has: 'a rule that TLC checks only at the start',
+      rules: 'INVARIANT TypeOK PROPERTY NeverOpen',
+      lines: ['loses INVARIANT NeverOpen', 'gains PROPERTY NeverOpen'],
+    },
+    {
+      has: 'a constraint that can hide states',
+      rules: 'INVARIANTS TypeOK NeverOpen CONSTRAINT Always',
+      lines: ['gains CONSTRAINT Always'],
+    },
+    {
+      has: 'a replay with fewer cases',
+      replay: { keep: 'chosen', counterexamples: [] },
+      shown: false,
+      lines: [
+        'loses a replay that keeps every',
+        'loses a replay that shows repro-gate-open',
+        'gains a replay that keeps chosen',
+      ],
+    },
+    {
+      has: 'a replay in another test',
+      replay: { test: 'code/link.test.ts' },
+      lines: ['loses a replay in code/gate.test.ts', 'gains a replay in code/link.test.ts'],
+    },
+  ])(
+    'names what is lost when the replacement has $has',
+    async ({ rules = 'INVARIANTS TypeOK NeverOpen', replay = {}, shown = true, lines }) => {
+      const summary = join(mkdtempSync(join(dir, 'summary-')), 'summary.md');
+      const reason = 'more cars ##[add-mask]\u2028Always';
+      const { status, stdout, stderr } = await propose(
+        {
+          ...withGate({
+            configurations: ['gate-new', 'repro-gate-open'],
+            replays: [{ ...gateReplay, configuration: 'gate-new', ...replay }],
+            retired: [{ configuration: 'gate', replacedBy: 'gate-new', reason }],
+          }),
+          'formal/Gate.tla': gateModel({ more: ['Always == Cars = Cars'] }),
+          'code/link.test.ts': '',
+          'formal/conformance/gate.jsonl': shown ? gateCases : `${firstCase}}\n${secondCase}`,
+          [cfg('gate')]: null,
+          [cfg('gate-new')]: `SPECIFICATION Spec\nCONSTANT Cars = 3\n${rules}\n`,
+        },
+        { GITHUB_STEP_SUMMARY: summary },
+      );
+      expect(status, stdout + stderr).toBe(0);
+      const told = [
+        String.raw`Retires gate of Gate.tla, replaced by gate-new: "more cars \u{23}\u{23}[add-mask]\u{2028}Always"`,
+        ...lines.map((line) => `  ${line}`),
+      ];
+      expect(stdout.startsWith(`${told.join('\n')}\nok `), stdout).toBe(true);
+      expect(readFileSync(summary, 'utf8')).toBe(
+        `### Retired model settings\n\n${told.map((line) => `    ${line}\n`).join('')}\n`,
+      );
+    },
+  );
+
+  it('names a proved rule that only a counterexample breaks now, and a case that a replay drops', async () => {
+    const { status, stdout, stderr } = await propose({
+      ...withGate({
+        configurations: ['repro-gate-new'],
+        violations: { 'repro-gate-new': 'NeverOpen' },
+        replays: [],
+        retired: [
+          { configuration: 'gate', replacedBy: 'repro-gate-new', reason: 'new name' },
+          { configuration: 'repro-gate-open', replacedBy: 'repro-gate-new', reason: 'new name' },
+        ],
+      }),
+      [cfg('gate')]: null,
+      [cfg('repro-gate-open')]: null,
+      [cfg('repro-gate-new')]: openSettings,
+    });
+    expect(status, stdout + stderr).toBe(0);
+    expect(stdout).toContain('\n  loses the result that every rule holds\n');
+    expect(stdout).toContain('\n  gains the result that NeverOpen breaks\n');
+    expect(stdout).toContain(
+      [
+        'Retires repro-gate-open of Gate.tla, replaced by repro-gate-new: "new name"',
+        '  loses its case in the replay gate',
+        'ok ',
+      ].join('\n'),
+    );
   });
 
   it('passes when it retires a setting whose rule no longer exists, with the reason', async () => {
@@ -747,6 +858,7 @@ describe.concurrent.each([
     expect(stdout).toContain(
       'Retires repro-gate-open of Gate.tla, without a replacement: "gates stay open"',
     );
+    expect(stdout).toContain('\n  loses INVARIANT NeverOpen\n');
   });
 
   it.each([
@@ -790,7 +902,13 @@ it(
     const { status, stdout, stderr } = await run({ base, head });
     expect(status, stderr).toBe(0);
     expect(stdout).toContain(
-      'Retires gate of Gate.tla, replaced by gate-wide, and its replay with it: "more lanes"',
+      [
+        'Retires gate of Gate.tla, replaced by gate-wide: "more lanes"',
+        '  loses a replay in code/gate.test.ts',
+        '  loses a replay that keeps every',
+        '  loses a replay that shows repro-gate-open',
+        'Retires repro-gate-open of Gate.tla, without a replacement: "gates stay open"',
+      ].join('\n'),
     );
     expect(stdout).not.toContain('Retires gate-old');
   },
@@ -961,7 +1079,14 @@ describe.concurrent.each([
       'formal/conformance/steps.json': walksOf(5),
     });
     expect(status, stdout + stderr).toBe(0);
-    expect(stdout).toContain('Retires steps of Steps.tla, replaced by few-steps: "shorter walks"');
+    expect(stdout).toContain(
+      [
+        'Retires steps of Steps.tla, replaced by few-steps: "shorter walks"',
+        '  loses CONSTANT Steps = 6',
+        '  gains CONSTANT Steps = 5',
+        '',
+      ].join('\n'),
+    );
     expect(stdout).toContain(currentWalk);
   });
 });
@@ -1004,9 +1129,9 @@ it(
     });
     const { status, stdout, stderr } = await run({ base, head: settled, plan: plannedWalk });
     expect(status, stderr).toBe(0);
-    expect(stdout).toContain(
-      'Retires steps of Steps.tla, without a replacement, and its replay with it',
-    );
+    expect(stdout).toContain('Retires steps of Steps.tla, without a replacement');
+    expect(stdout).toContain('\n  loses walks through its states\n');
+    expect(stdout).toContain('\n  loses a replay in code/gate.test.ts\n');
     const again = commit(settled, {
       ...registered({ ...link, configurations: [...link.configurations, 'steps'] }, gate, {
         ...steps,

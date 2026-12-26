@@ -1,5 +1,12 @@
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  appendFileSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { Schema } from 'effect';
@@ -14,6 +21,7 @@ import { javaEnvironment } from '../../formal/environment.ts';
 import { readSetting } from '../../formal/settings.ts';
 import { cachedJar } from '../../formal/tools.ts';
 import {
+  coverageOf,
   requireDeclaredNames,
   requireKeptSetting,
   requireProtectedModels,
@@ -51,9 +59,13 @@ const registryOf = (tree: string) =>
 
 const configPath = (name: string) => `formal/configs/${name}.cfg`;
 
-const settingPaths = ({ configurations, replays }: ModelRegistration): readonly string[] => [
-  ...new Set([...configurations.map(configPath), ...replays.map(replayConfiguration)]),
-];
+const settingFiles = ({ configurations, replays }: ModelRegistration) =>
+  new Map([
+    ...configurations.map((name) => [name, configPath(name)] as const),
+    ...replays.map((replay) => [replay.configuration, replayConfiguration(replay)] as const),
+  ]);
+
+const settingPaths = (registration: ModelRegistration) => [...settingFiles(registration).values()];
 
 const filesUnder = (tree: string, path: string): readonly string[] =>
   reviewGitText(process.cwd(), 'ls-tree', '-rz', '--name-only', tree, '--', path)
@@ -161,11 +173,35 @@ const models = registry.filter(
     (planned.some((entry) => entry.model === model) ||
       !protectedModels.some((entry) => entry.model === model)),
 );
-for (const { model, configuration, replacedBy, reason, losesReplay } of retirements)
-  console.log(
+const coveredBy = (tree: string, models: readonly ModelRegistration[], name: string) => {
+  for (const model of models) {
+    const path = settingFiles(model).get(name);
+    if (path !== undefined) return coverageOf(name, readSetting(path, textIn(tree, path)), model);
+  }
+  throw new Error(`Expected the model configuration ${name}`);
+};
+const quoted = (text: string) =>
+  JSON.stringify(text).replace(
+    /#|[^ -~]/gu,
+    (character) => `\\u{${(character.codePointAt(0) ?? 0).toString(16)}}`,
+  );
+const retired = retirements.flatMap(({ model, configuration, replacedBy, reason }) => {
+  const before = coveredBy(base, protectedModels, configuration);
+  const after = replacedBy === undefined ? [] : coveredBy(landing, registry, replacedBy);
+  return [
     `Retires ${configuration} of ${basename(model)}, ${
       replacedBy === undefined ? 'without a replacement' : `replaced by ${replacedBy}`
-    }${losesReplay ? ', and its replay with it' : ''}: ${JSON.stringify(reason)}`,
+    }: ${quoted(reason)}`,
+    ...before.filter((line) => !after.includes(line)).map((line) => `  loses ${line}`),
+    ...after.filter((line) => !before.includes(line)).map((line) => `  gains ${line}`),
+  ];
+});
+for (const line of retired) console.log(line);
+const summary = process.env.GITHUB_STEP_SUMMARY;
+if (summary && retired.length > 0)
+  appendFileSync(
+    summary,
+    `### Retired model settings\n\n${retired.map((line) => `    ${line}\n`).join('')}\n`,
   );
 if (models.length === 0) {
   console.log('No formal models selected for these commits');

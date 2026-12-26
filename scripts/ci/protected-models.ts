@@ -6,7 +6,7 @@ import {
   type Replay,
   type Retirement,
 } from '../../formal/drift.ts';
-import { readSetting } from '../../formal/settings.ts';
+import { readSetting, type Setting } from '../../formal/settings.ts';
 
 const instead = 'register a new configuration and retire this one instead';
 const rules = new Set(['INVARIANT', 'PROPERTY']);
@@ -15,6 +15,32 @@ export interface SettingFile {
   readonly path: string;
   readonly source: string;
   readonly model: Declarations;
+}
+
+const linesOf = ({ constants, named }: Setting): readonly string[] => [
+  ...[...constants].map(([name, value]) => `CONSTANT ${name} = ${value}`),
+  ...[...named].flatMap(([kind, entries]) => entries.map((entry) => `${kind} ${entry}`)),
+];
+
+export function coverageOf(name: string, setting: Setting, model: ModelRegistration) {
+  const { replays, violations } = model;
+  const broken = violations[name];
+  const replay = replays.find(({ configuration }) => configuration === name);
+  const shows = replays.filter((other) => isTable(other) && other.counterexamples.includes(name));
+  return [
+    ...linesOf(setting),
+    replay === undefined || isTable(replay)
+      ? 'a search of every state'
+      : 'walks through its states',
+    `the result that ${broken === undefined ? 'every rule holds' : `${broken} breaks`}`,
+    ...(replay === undefined
+      ? []
+      : [`a replay in ${replay.test}`, `a replay that keeps ${replay.keep}`]),
+    ...(replay !== undefined && isTable(replay)
+      ? replay.counterexamples.map((other) => `a replay that shows ${other}`)
+      : []),
+    ...shows.map(({ configuration }) => `its case in the replay ${configuration}`),
+  ];
 }
 
 export function requireDeclaredNames({ path, source, model }: SettingFile) {
@@ -33,13 +59,9 @@ export function requireDeclaredNames({ path, source, model }: SettingFile) {
 export function requireKeptSetting(before: SettingFile, { path, source }: SettingFile) {
   const was = readSetting(before.path, before.source);
   const now = readSetting(path, source);
-  for (const [name, value] of was.constants)
-    if (now.constants.get(name) !== value)
-      throw new Error(`${path} no longer sets CONSTANT ${name} = ${value}; ${instead}`);
-  for (const [kind, entries] of was.named)
-    for (const entry of entries)
-      if (now.named.get(kind)?.includes(entry) !== true)
-        throw new Error(`${path} no longer sets ${kind} ${entry}; ${instead}`);
+  const kept = linesOf(now);
+  const lost = linesOf(was).find((line) => !kept.includes(line));
+  if (lost !== undefined) throw new Error(`${path} no longer sets ${lost}; ${instead}`);
   for (const [kind, entries] of now.named)
     for (const entry of entries)
       if (!rules.has(kind) && was.named.get(kind)?.includes(entry) !== true)
@@ -73,7 +95,6 @@ function requireKeptReplay(replay: Replay, landing: ModelRegistration) {
 
 export interface NewRetirement extends Retirement {
   readonly model: string;
-  readonly losesReplay: boolean;
 }
 
 function newRetirements(
@@ -91,10 +112,7 @@ function newRetirements(
       throw new Error(`Retires ${configuration}, which ${model} doesn't register on main`);
     if (replacedBy !== undefined && !registered.has(replacedBy))
       throw new Error(`${replacedBy} replaces ${configuration} but ${model} does not register it`);
-    const replayed = (registration: ModelRegistration | undefined, name: string | undefined) =>
-      registration?.replays.some((replay) => replay.configuration === name) === true;
-    const losesReplay = replayed(before, configuration) && !replayed(landing, replacedBy);
-    return [{ model, ...entry, losesReplay }];
+    return [{ model, ...entry }];
   });
 }
 

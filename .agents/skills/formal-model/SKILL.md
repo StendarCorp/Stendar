@@ -196,7 +196,7 @@ No venue binding gives the strict absence proof today. Coinbase and the verifica
 
 ### Retire a configuration
 
-Add a line to `retired` in the model's entry in `formal/models.json`, with the reason and, when another configuration takes over, its name in `replacedBy`. Delete the old `.cfg` and its expected violation. Its replay may go too, and the protected check then says so.
+Add a line to `retired` in the model's entry in `formal/models.json`, with the reason and, when another configuration takes over, its name in `replacedBy`. Delete the old `.cfg` and its expected violation. Its replay may go too. The protected check names everything that the old configuration covered and the new one doesn't. It can't see a rule that keeps its name and is weakened in the `.tla` file.
 
 ```json
 "retired": [{ "configuration": "limits", "replacedBy": "limits-wide", "reason": "three actions instead of two" }]
