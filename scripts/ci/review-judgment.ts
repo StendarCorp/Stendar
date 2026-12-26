@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { describeAuthorization } from './emergency-review.ts';
 import {
   compareExceptions,
+  gitSucceeds,
   NoEmergency,
   observeEmergency,
   readLiveComparison,
@@ -15,9 +16,9 @@ import {
   type LiveComparison,
 } from './emergency-evidence.ts';
 import type { EmergencyAuthorization } from './emergency-review.ts';
-import { admit, ghReader, readQueueFacts } from './queue-admission.ts';
+import { admit, ghReader, readQueueFacts, type Refusal } from './queue-admission.ts';
 import { checkPlans } from './review-coverage-plans.ts';
-import type { ReviewDecision } from './review-decision.ts';
+import { DecisionRefusal, type ReviewDecision } from './review-decision.ts';
 import { reason } from './review-git.ts';
 import { observedRecord, readDecision } from './review-record.ts';
 import {
@@ -28,6 +29,8 @@ import {
   type ReviewRecord,
 } from './review-run.ts';
 
+export type QueuedCandidate = Candidate & { readonly plan: Buffer };
+
 export type Context = {
   readonly cwd: string;
   readonly repo: string;
@@ -35,7 +38,7 @@ export type Context = {
   readonly pullRequest: number;
   readonly head: string;
   readonly base: string;
-  readonly candidate: Candidate | undefined;
+  readonly candidate: QueuedCandidate | undefined;
 };
 
 export class JudgmentStop extends Error {
@@ -73,7 +76,6 @@ const again = 'could not be confirmed again during the review policy checks';
 
 export type JudgedState = {
   readonly head: string;
-  readonly merged: boolean;
   readonly main: string | undefined;
   readonly record: ReviewRecord | undefined;
   readonly emergency: ListedException | undefined;
@@ -85,8 +87,6 @@ export function confirmJudged(
   authorization: EmergencyAuthorization | undefined,
   now: EvidenceTime,
 ) {
-  if (current.merged)
-    throw new Error('The PR merged during the review policy checks. Its coverage cannot be judged');
   if (current.head !== judged.head)
     throw new JudgmentStop(
       'mismatch',
@@ -135,7 +135,8 @@ function reviewed(context: Context, seen: ReviewRecord | undefined) {
   const record = confirmed(() => readDecision(repo, pullRequest, seen));
   const { decision } = record;
   if (decision.verdict === 'hold')
-    throw new Error(
+    throw new DecisionRefusal(
+      'hold',
       `Review of PR ${pullRequest} is on hold. A hold stays in force until a new decision replaces it, and an emergency exception does not lift it`,
     );
   if (decision.verdict === 'emergency')
@@ -159,7 +160,7 @@ function reviewed(context: Context, seen: ReviewRecord | undefined) {
   return { kind: 'reviewed', seen, record } as const;
 }
 
-export type Evaluation = {
+type Evaluation = {
   readonly record: ReviewRecord | undefined;
   readonly decision: ReviewDecision;
   readonly actor: string;
@@ -219,8 +220,47 @@ function evaluate(
   };
 }
 
-export async function judgeCoverage(context: Context, live: LiveComparison, openedAt: string) {
-  const { repo, pullRequest, head, base, candidate } = context;
+type OpenComparison = LiveComparison & { readonly merged: false };
+
+function stillOpen(live: LiveComparison): OpenComparison {
+  if (live.merged)
+    throw new Error('The PR merged during the review policy checks. Its coverage cannot be judged');
+  return { ...live, merged: false };
+}
+
+function queuedOn(cwd: string, { main }: OpenComparison, { base, head }: Candidate) {
+  const contains = (newer: string, older: string) =>
+    gitSucceeds(cwd, 'merge-base', '--is-ancestor', older, newer);
+  if (contains(base, main)) return main;
+  if (contains(main, head)) return base;
+  throw new JudgmentStop(
+    'changed',
+    `Main is at ${main}, which queue base ${base} does not build on. The queue was rebuilt or has moved on, so this queue commit can no longer be judged`,
+  );
+}
+
+export const notAdmitted = (reasons: readonly Refusal[]) =>
+  'PR admission requirements are not met: ' + reasons.map(({ reason }) => reason).join('; ');
+
+export type Judgment =
+  | {
+      readonly kind: 'ready';
+      readonly evaluation: Evaluation;
+      readonly count: 1 | 2;
+      readonly needsFixProof: boolean;
+    }
+  | {
+      readonly kind: 'blocked';
+      readonly evaluation: Evaluation;
+      readonly reasons: readonly [Refusal, ...Refusal[]];
+    };
+
+export async function judgeCoverage(
+  context: Context,
+  live: LiveComparison,
+  openedAt: string,
+): Promise<Judgment> {
+  const { cwd, repo, pullRequest, head, base, candidate } = context;
   const first = readEvidence(() =>
     evaluate(
       context,
@@ -232,15 +272,18 @@ export async function judgeCoverage(context: Context, live: LiveComparison, open
   const judged = first.evidence;
   const { decision, actor, authorization } = judged;
   if (authorization) requireUnexpired(authorization, first.at);
-  const { count, needsFixProof } = classified(() => checkPlans(repo, decision, candidate));
+  const queued = candidate && { ...candidate, main: queuedOn(cwd, stillOpen(live), candidate) };
+  const { count, needsFixProof } = classified(() => checkPlans(repo, decision, queued));
   if (decision.verdict === 'primary-ready' && count === 2)
-    throw new Error('The second reviewer is still required');
+    throw new DecisionRefusal('second-review', 'The second reviewer is still required');
   const request = { pullRequest, head, actor };
-  const result = admit(request, await readQueueFacts(ghReader(), repo, request));
-  if (result.kind !== 'admitted')
-    throw new Error('PR admission requirements are not met: ' + result.reasons.join('; '));
+  const queueFacts = await readQueueFacts(ghReader(), repo, request);
+  const result = admit(request, queueFacts);
+  if (result.kind !== 'admitted' && queueFacts.pullRequest.head !== head)
+    throw new JudgmentStop('unconfirmed', notAdmitted(result.reasons));
   const last = readEvidence(() => {
-    const now = confirmed(() => readLiveComparison(repo, pullRequest));
+    const now = stillOpen(confirmed(() => readLiveComparison(repo, pullRequest)));
+    if (candidate) queuedOn(cwd, now, candidate);
     const record = confirmed(() => observedRecord(repo, pullRequest, openedAt));
     const listed = authorization
       ? confirmed(() => {
@@ -252,7 +295,6 @@ export async function judgeCoverage(context: Context, live: LiveComparison, open
       : undefined;
     const current: JudgedState = {
       head: now.head,
-      merged: now.merged,
       main: now.main,
       record,
       emergency: listed && { id: listed.id, sequence: listed.sequence },
@@ -272,7 +314,6 @@ export async function judgeCoverage(context: Context, live: LiveComparison, open
   confirmJudged(
     {
       head,
-      merged: live.merged,
       main: candidate ? undefined : base,
       record: judged.record,
       emergency: judged.exception,
@@ -294,5 +335,7 @@ export async function judgeCoverage(context: Context, live: LiveComparison, open
       'unconfirmed',
       'Review evidence changed during comparison. The evidence read again at the end is not the evidence that was judged',
     );
-  return { evaluation: judged, count, needsFixProof };
+  if (result.kind !== 'admitted')
+    return { kind: 'blocked', evaluation: judged, reasons: result.reasons };
+  return { kind: 'ready', evaluation: judged, count, needsFixProof };
 }

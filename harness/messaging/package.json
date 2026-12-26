@@ -25,6 +25,7 @@
     "zod": "catalog:"
   },
   "devDependencies": {
+    "@stendar/core": "workspace:*",
     "@stendar/typescript-config": "workspace:*",
     "@types/node": "26.6.11",
     "typescript": "catalog:",

@@ -15,14 +15,24 @@
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
+  "imports": {
+    "#tool-listing": {
+      "types": "./src/built-tool-listing.d.ts",
+      "default": "./dist/tool-listing.json"
+    }
+  },
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
+    },
+    "./stdio": {
+      "types": "./dist/programs/stdio.d.ts",
+      "import": "./dist/programs/stdio.js"
     }
   },
   "scripts": {
-    "build": "tsc",
+    "build": "tsc && tsx scripts/write-tool-listing.ts",
     "test": "vitest run",
     "typecheck": "tsc -p tests/tsconfig.json",
     "clean": "rm -rf dist coverage"
@@ -40,6 +50,7 @@
   "devDependencies": {
     "@stendar/typescript-config": "workspace:*",
     "@types/node": "26.6.11",
+    "tsx": "^4.22.4",
     "typescript": "catalog:",
     "vitest": "catalog:"
   },

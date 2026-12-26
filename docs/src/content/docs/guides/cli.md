@@ -144,6 +144,27 @@ The owner can associate one agent credential with themselves. The credential the
 
 `add` refuses with `presence-not-fresh`, `credential-unknown`, `credential-not-an-agent`, `credential-ended`, `scopes-not-held-by-credential`, `expiry-not-in-future` or `already-associated`. `restrict` and `revoke` refuse with `unknown`, `revoked` or `version-mismatch`, and `restrict` with `not-narrower` when the new scopes and expiry don't narrow the association at all. `list --cursor` refuses an expired or altered cursor with `invalid-cursor`. While the daemon's clock is not trusted, each refuses with `clock-uncertain`, and a read for the owner is refused rather than answered in the agent's own view. Each refusal exits `2` and changes nothing. Only the owner can run these commands; anyone else gets `OPERATION_UNAVAILABLE`.
 
+### Offer an agent credential an unrestricted association
+
+```bash
+stendar owner associations add --credential <credential-id> --unrestricted
+stendar owner associations add --credential <credential-id> --unrestricted --expires 2027-01-31T17:00:00Z
+stendar owner associations add --credential <credential-id> --unrestricted --no-expiry
+stendar owner associations offers list [--credential <credential-id>]
+stendar owner associations offers show --offer <offer-id>
+stendar owner associations offers withdraw --offer <offer-id>
+```
+
+An unrestricted association lets the credential read the owner's view in every operation that declares one and that its own scopes reach, rather than within scopes you list. It still never lets the credential make an owner decision, so it can't grant authority.
+
+`add --unrestricted` needs a login from the last two minutes and a terminal. It shows the agent, the credential, its scopes, when the association ends and every operation the credential could read for you, a page at a time, then asks you to type `yes`. You confirm on the same computer that runs the agent, and the audit log records the offer as a `same-computer` confirmation. Without `--expires` the association ends after 30 days. `--no-expiry` makes it last until you revoke it, and first asks you to type `no expiry`. Answering anything else offers nothing and exits `2`.
+
+The command makes an offer, not an association. It prints the offer with its `offerId` and `termsDigest` and exits `0`. The offer lasts ten minutes, and the agent accepts it with the `stendar_owner_association_accept` MCP tool, quoting that digest. The association exists only once the agent accepts, and then shows in `list` with `access` set to `unrestricted`. A credential has at most one pending offer, and a new offer replaces one whose ten minutes have passed. An acceptance with another digest is refused and leaves the offer pending. A change to the owner, an end to the credential, or a change to the operations the terms listed ends the offer instead, and you offer again. Adding a limited association for the same credential with `add` ends its pending offer for good, and the audit records that as the end of the offer. Once an accepted association is revoked or expires, the agent's acceptance of that offer no longer counts, and repeating it changes nothing.
+
+`offers list` shows your offers that still wait for the agent to accept them, newest first, and `--credential` keeps the ones for one agent credential. When the answer to `add --unrestricted` is lost, check both places the offer can be: `offers list --credential <credential-id>` shows it while it waits, and `offers withdraw` ends it; once the agent has accepted it, `list` shows an unrestricted association for that credential, and `revoke` ends it. `offers show` reads an offer and its state: `pending`, `accepted`, `withdrawn`, `expired` or `void`. `offers withdraw` ends a pending offer. `restrict` can't give an unrestricted association scopes, and refuses with `not-narrower`, but can bring its expiry forward. `revoke` ends it as it ends any association.
+
+`add --unrestricted` refuses with the same reasons as `add`, other than `scopes-not-held-by-credential`, and with `offer-pending` while another offer to the credential is pending, or `terms-changed` when the terms changed between what you read and your answer. `offers show` and `offers withdraw` refuse an offer that isn't yours with `unknown`, and `offers withdraw` refuses an offer that isn't pending with `not-pending`.
+
 ### Accept a request at the terminal
 
 An agent can also create credential, scope, route management, and policy requests, so `requests decide --accept` prints the proposed terms on stderr before it accepts. Below the terms and above the prompt, a `Requested by:` row names who asked: `agent`, `human`, or `automation`, followed by the requester's registered name in quotes when it has one. A name too long for 80 columns is shortened in the middle. A `Requester ID:` row under it gives the requester's ID in full, without quotes, so that row can be wider than 80 columns. When the request's decision prompt names a different requester or request, the command reports a malformed runtime answer, exits `3`, and decides nothing. `stendar requests list` and `stendar requests show` carry the same requester as a `requester` object. The terms depend on the kind of request:
@@ -245,7 +266,7 @@ stendar recover
 
 `stendar recovery-codes show` prints the active set's ID, version and remaining code count, and changes nothing. With no active set, it prints `active: null`. `stendar recovery-codes invalidate` invalidates whichever set is active when it runs. With `--set <set-id>`, it invalidates that set only if it is still the active set. When it is not, or no set is active, the command changes nothing, prints `not-active` with the active set's ID or `null`, says that the named set is already invalid, and exits `2`.
 
-Replacing the set invalidates every prior recovery code. `replace` and `invalidate` each sign a fresh decision challenge, and only the login session that began it can present it. When the daemon refuses the change after it verifies that challenge, for example because the set changed in the meantime, the challenge is spent, and running the command again begins a new one. Authenticator recovery consumes one valid code, replaces the named login passphrase authenticator, and invalidates outstanding sessions. `stendar recover` asks for the replacement login passphrase twice at the terminal, or, with `--automation`, reads it once from `--replacement-fd <fd>`.
+Replacing the set invalidates every prior recovery code. `replace` and `invalidate` each sign a fresh decision challenge, and only the login session that began it can present it. When the daemon refuses the change after it verifies that challenge, for example because the set changed in the meantime, the challenge is spent, and running the command again begins a new one. Authenticator recovery consumes one valid code, replaces the named login passphrase authenticator, and invalidates outstanding sessions. At the terminal, `stendar recover` asks for a recovery code and then for the replacement login passphrase twice. `--code-fd <fd>` reads the code from a descriptor instead. With `--automation`, it reads the replacement passphrase once from `--replacement-fd <fd>`.
 
 ## Read and export audit evidence
 
@@ -391,7 +412,7 @@ These rules hold for every prompt that asks you to accept terms, confirm an acco
 - At a prompt that asks you to type a phrase, such as `yes`, `enable` or `confirm`, anything other than that phrase declines. So does input that ends before you answer.
 - A setup choice prompt with a preselected answer takes that answer when the answer is empty.
 - The command declines an answer that holds a character it did not show, such as a tab or a character past that length.
-- It also declines once Backspace cannot be redrawn. That happens after the terminal width changed while you typed, or when the prompt row and the longest answer would reach the last column.
+- It also declines once Backspace cannot be redrawn. That happens when the prompt row and the longest answer would reach the last column.
 - Either way it says `Stendar did not show every character you typed, so it did not take the answer. Type only the answer shown in the prompt.` It discards the typing that follows, as [After a decline](#after-a-decline) describes.
 - After your answer or a decline, the next output starts on its own line.
 - At every one of these prompts, Ctrl-C or Ctrl-D declines, the command discards the typing that follows in the same way as a refused answer, and it exits `2`. Ctrl-C declines even when it reaches the terminal as the prompt appears, and the command then exits by itself.
@@ -411,9 +432,12 @@ These rules hold for every prompt that asks you to accept terms, confirm an acco
 
 - The terms, the prompt, and the row your answer is typed onto must fit on the terminal. The AI client confirmation and setup's choice prompts need the prompt and the longest answer to fit.
 - The command watches for resizes until you answer, and reads the terminal size again when you answer.
+- When the terminal window changes, the command discards what you typed at the prompt, waits until typing stops for 50 milliseconds, says `The terminal window changed, so this is shown again. Type the answer again.`, and shows the terms and the prompt again. Answers you already gave to earlier questions on that screen stay, and a prompt's time limit keeps running.
+- It does the same when the terminal sent a resize signal but the size looks the same, because a shrink and a restore can arrive as one signal.
+- When typing keeps arriving for one second after the change, such as when a key is held down, it declines and says that typed input kept arriving. Let go of the key, run the command again, and type the answer.
 - It declines when a resize leaves the terms or the prompt unable to fit, even when the terminal is later resized back.
-- It also declines when the terminal sent a resize signal while the prompt waited, even when the size looks the same, because a shrink and a restore can arrive as one signal.
 - When the terms and the prompt do not fit, or a resize leaves them unable to fit, the command says that the terminal is too small and exits `2`.
+- A hidden passphrase prompt and the private key prompt show no terms and nothing you type, so they keep what you typed through a resize.
 
 ### Without a terminal
 

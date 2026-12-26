@@ -40,6 +40,7 @@ import {
   loginRefusalTexts,
   separateTerminal,
   StuckTerminal,
+  unreadAfterTheCommand,
   trackSecretAllocations,
   TypedTerminal,
 } from './passphrase-terminal-harness.js';
@@ -270,7 +271,7 @@ const loginCommands: readonly LoginCommand[] = [
   {
     ...enrolled(['recover'], () => ['--code-fd', String(codeDescriptor)]),
     confirmsTypedPassphrase: true,
-    typedPassphraseRefusal: { code: 2, message: 'Recovery input is invalid.' },
+    typedPassphraseRefusal: { code: 3, message: 'authentication is required' },
     provesTheReadPath: true,
   },
   enrolled(['owner', 'select'], () => ['--code-fd', String(ownerCodeDescriptor)]),
@@ -331,6 +332,15 @@ const loginCommands: readonly LoginCommand[] = [
   enrolled(['owner', 'associations', 'revoke'], () => [
     '--association',
     'cra_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+  ]),
+  enrolled(['owner', 'associations', 'offers', 'list']),
+  enrolled(['owner', 'associations', 'offers', 'show'], () => [
+    '--offer',
+    'cao_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+  ]),
+  enrolled(['owner', 'associations', 'offers', 'withdraw'], () => [
+    '--offer',
+    'cao_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
   ]),
   enrolled(['messaging', 'telegram', 'connect']),
   enrolled(['messaging', 'telegram', 'decisions'], () => ['--mode', 'notify']),
@@ -686,9 +696,11 @@ it('retains Doctor support guidance when a terminal fails to enter raw mode', as
   expect(stdin.reads).toBe(0);
 });
 
+const recoveryCode = 'ABCD-EFGH-JKMN-PQRS-TVWX';
+
 const descriptors: ReadonlyMap<number, string> = new Map([
   [unlockDescriptor, unlockPassphrase],
-  [codeDescriptor, 'table-recovery-code'],
+  [codeDescriptor, recoveryCode],
   [ownerCodeDescriptor, '0123-4567-89AB-CDEF-GHJK'],
 ]);
 
@@ -855,6 +867,138 @@ describe('every command that reads the login passphrase follows the terminal rul
       });
     },
   );
+});
+
+describe('stendar recover reads the recovery code at the terminal or from its descriptor', () => {
+  const malformed = 'The recovery code is not in the form `stendar recovery-codes` shows.';
+  const malformedCode = 'ABCD-EFGH-JKMN';
+  const typedForTheShell = 'typed for the shell';
+
+  it('names the terminal and --code-fd when it has neither, and leaves stdin unread', async () => {
+    const stdin = new CountedInput(overLimit);
+    const result = await run({
+      argv: ['recover'],
+      env: envFor(enrolled(['recover'])),
+      channel: { stdin, stdinIsTTY: false, descriptor: false },
+    });
+    expect(result.code, result.err).toBe(2);
+    expect(result.err).toContain('Run it at a terminal, or pass the code with --code-fd <fd>.');
+    expect(stdin.reads).toBe(0);
+  });
+
+  it('refuses a mistyped code before it asks for the replacement passphrase', async () => {
+    const terminal = new TypedTerminal([malformedCode]);
+    const result = await run({
+      argv: ['recover'],
+      env: envFor(enrolled(['recover'])),
+      channel: { stdin: terminal, stdinIsTTY: true, descriptor: false },
+    });
+    expect(result.code, result.err).toBe(2);
+    expect(result.err).toContain(malformed);
+    expect(result.err).not.toContain(malformedCode);
+    expect(result.err).not.toContain('Login passphrase:');
+    expect(terminal.isRaw).toBe(false);
+  });
+
+  it('refuses a malformed code on the descriptor and leaves stdin unread', async () => {
+    const stdin = new CountedInput(overLimit);
+    const result = await run({
+      argv: ['recover', '--code-fd', String(codeDescriptor), automationFlag],
+      env: envFor(enrolled(['recover'])),
+      channel: { stdin, stdinIsTTY: false, descriptor: false },
+      descriptors: new Map([[codeDescriptor, `${malformedCode}\n`]]),
+    });
+    expect(result.code, result.err).toBe(2);
+    expect(result.err).toContain(malformed);
+    expect(stdin.reads).toBe(0);
+  });
+
+  it.each(
+    ['--code-fd', '--replacement-fd', '--client-key-fd', '--write-client-key-fd'].flatMap(
+      (option) => ['', 'abc'].map((value) => [option, value] as const),
+    ),
+  )('refuses %s "%s" without prompting or reading any input', async (option, value) => {
+    const terminal = new TypedTerminal([typedForTheShell]);
+    const result = await run({
+      argv: ['recover', option, value],
+      env: envFor(enrolled(['recover'])),
+      channel: { stdin: terminal, stdinIsTTY: true, descriptor: false },
+      descriptors,
+    });
+    expect(result.code, result.err).toBe(2);
+    expect(result.err.trim()).toBe(`${option} must be a file descriptor number.`);
+    expect(result.descriptorReads).toEqual([]);
+    expect(terminal.rawModes).toEqual([]);
+    expect(await unreadAfterTheCommand(terminal)).toBe(typedForTheShell);
+  });
+
+  it.each([
+    ['malformed', new Map([[codeDescriptor, malformedCode]]), malformed],
+    ['unreadable', new Map<number, string>(), 'The recovery code descriptor could not be read.'],
+  ])(
+    'leaves the terminal alone when it refuses a %s code on the descriptor',
+    async (_name, supplied, message) => {
+      const terminal = new TypedTerminal([typedForTheShell]);
+      const result = await run({
+        argv: ['recover', '--code-fd', String(codeDescriptor)],
+        env: envFor(enrolled(['recover'])),
+        channel: { stdin: terminal, stdinIsTTY: true, descriptor: false },
+        descriptors: supplied,
+      });
+      expect(result.code, result.err).toBe(2);
+      expect(result.err).toContain(message);
+      expect(terminal.rawModes).toEqual([]);
+      expect(await unreadAfterTheCommand(terminal)).toBe(typedForTheShell);
+    },
+  );
+
+  it('leaves a terminal it read before alone when it refuses a malformed code on the descriptor', async () => {
+    const terminal = new TypedTerminal([malformedCode]);
+    const recover = (options: readonly string[]) =>
+      run({
+        argv: ['recover', ...options],
+        env: envFor(enrolled(['recover'])),
+        channel: { stdin: terminal, stdinIsTTY: true, descriptor: false },
+        descriptors: new Map([[codeDescriptor, malformedCode]]),
+      });
+    const typed = await recover([]);
+    expect(typed.err).toContain(malformed);
+    const rawModesOfTheTypedRead = [...terminal.rawModes];
+    terminal.push(Buffer.from(typedForTheShell));
+
+    const supplied = await recover(['--code-fd', String(codeDescriptor)]);
+
+    expect(supplied.code, supplied.err).toBe(2);
+    expect(supplied.err).toContain(malformed);
+    expect(rawModesOfTheTypedRead).toContain(true);
+    expect(terminal.rawModes).toEqual(rawModesOfTheTypedRead);
+    expect(await unreadAfterTheCommand(terminal)).toBe(typedForTheShell);
+  });
+
+  it.each([
+    ['typed at the terminal', 'refuses as malformed', malformedCode, 2],
+    ['typed at the terminal', 'accepts', recoveryCode, 3],
+    ['on the descriptor', 'refuses as malformed', malformedCode, 2],
+    ['on the descriptor', 'accepts', recoveryCode, 3],
+  ])('leaves no copy in memory of a code %s that it %s', async (source, _outcome, code, exit) => {
+    const typed = source === 'typed at the terminal';
+    const passphrase = randomBytes(12).toString('hex');
+    const tracking = trackSecretAllocations(code);
+    try {
+      const terminal = new TypedTerminal([...(typed ? [code] : []), passphrase, passphrase]);
+      const result = await run({
+        argv: ['recover', ...(typed ? [] : ['--code-fd', String(codeDescriptor)])],
+        env: envFor(enrolled(['recover'])),
+        channel: { stdin: terminal, stdinIsTTY: true, descriptor: false },
+        descriptors: new Map([[codeDescriptor, code]]),
+      });
+      expect(result.code, result.err).toBe(exit);
+      expect(tracking.counts().tracked).toBeGreaterThan(0);
+      expect(tracking.counts().unwiped).toBe(0);
+    } finally {
+      tracking.stop();
+    }
+  });
 });
 
 describe.each(

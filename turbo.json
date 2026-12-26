@@ -39,7 +39,9 @@
         "$TURBO_ROOT$/tests/integration/docs-pages.ts",
         "$TURBO_ROOT$/tests/integration/shard-sequencer.ts",
         "$TURBO_ROOT$/tests/integration/vitest.config.ts",
-        "$TURBO_ROOT$/tests/isolated-home.ts"
+        "$TURBO_ROOT$/tests/isolated-home.ts",
+        "$TURBO_ROOT$/tests/running-files.ts",
+        "$TURBO_ROOT$/tests/test-timeouts.ts"
       ],
       "passThroughEnv": ["VITEST_MAX_WORKERS"],
       "cache": false

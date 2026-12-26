@@ -46,6 +46,12 @@ const dataEntryReads: readonly DataEntryRead[] = [
     calledFrom: ['enable'],
   },
   {
+    file: 'integration/curated.ts',
+    scope: 'readRecoveryCode',
+    reads: 'the recovery code',
+    calledFrom: ['registerCuratedCommands'],
+  },
+  {
     file: 'integration/execute.ts',
     scope: 'runPrepared',
     reads: 'a command secret',
@@ -61,7 +67,7 @@ const dataEntryReads: readonly DataEntryRead[] = [
     file: 'integration/login-passphrase.ts',
     scope: 'readRuledCommandSecret',
     reads: 'a secret other than a passphrase, under the marker rule',
-    calledFrom: ['readBotToken', 'readAdmission', 'runPrepared'],
+    calledFrom: ['readBotToken', 'readAdmission', 'readRecoveryCode', 'runPrepared'],
   },
   {
     file: 'integration/unlock-passphrase.ts',
@@ -101,7 +107,7 @@ const sourceFiles = (directory: string): readonly string[] =>
 
 const functionName = (fn: ts.Node): string | undefined => {
   if (ts.isFunctionDeclaration(fn) || ts.isMethodDeclaration(fn)) {
-    return fn.name !== undefined && ts.isIdentifier(fn.name) ? fn.name.text : undefined;
+    return fn.name !== undefined && ts.isMemberName(fn.name) ? fn.name.text : undefined;
   }
   const holder = fn.parent;
   if (
@@ -337,6 +343,33 @@ describe('every consent and accept prompt in the CLI reads its answer through th
     expect(consentSites.flatMap((site) => site.proposalKind ?? []).toSorted()).toEqual(
       kinds.toSorted(),
     );
+  });
+});
+
+describe('every typed line reads its keys through one input that watches the window', () => {
+  it('takes keys from the terminal only in typedInput, and past a byte limit where every key is discarded', () => {
+    const taking = sites
+      .filter((site) => site.called === 'readOwnedChunk')
+      .map(({ file, scope }) => ({ file, scope }));
+
+    expect(taking).toEqual([
+      { file: 'integration/secret-input.ts', scope: 'typedUntil' },
+      { file: 'integration/secret-input.ts', scope: 'discardedPastLimit' },
+    ]);
+  });
+});
+
+describe('every wait that discards typing runs inside the one deadline of its question', () => {
+  it('starts a wait, or a deadline for one, only in the question that was asked', () => {
+    const starting = (called: string) =>
+      sites
+        .filter((site) => site.called === called && site.file === 'integration/secret-input.ts')
+        .map((site) => site.scope);
+
+    expect({ waits: starting('untilQuiet'), deadlines: starting('begin') }).toEqual({
+      waits: ['#waited', 'afterTheEnd'],
+      deadlines: ['ends', '#waited'],
+    });
   });
 });
 

@@ -146,8 +146,10 @@ const reportedNodeVersion = (report: unknown): unknown => {
   return labels[0];
 };
 
-const initializeRequest = `${JSON.stringify({
-  jsonrpc: '2.0',
+const mcpMessage = (message: object): string =>
+  `${JSON.stringify({ jsonrpc: '2.0', ...message })}\n`;
+
+const initializeRequest = mcpMessage({
   id: 1,
   method: 'initialize',
   params: {
@@ -155,36 +157,45 @@ const initializeRequest = `${JSON.stringify({
     capabilities: {},
     clientInfo: { name: 'stendar-release-boot', version: '0.0.0' },
   },
-})}\n`;
+});
 
-const mcpInitialize = (
+const calledTool = 'stendar_capabilities';
+
+const toolCall =
+  mcpMessage({ method: 'notifications/initialized' }) +
+  mcpMessage({ id: 2, method: 'tools/call', params: { name: calledTool, arguments: {} } });
+
+const mcpInitializeAndCall = (
   launcher: string,
   env: BootEnvironment,
-): Promise<CommandResult & { readonly response: unknown }> =>
-  new Promise((resolveInitialize, rejectInitialize) => {
+): Promise<CommandResult & { readonly initialized: unknown; readonly called: unknown }> =>
+  new Promise((resolveAnswers, rejectAnswers) => {
     const child = spawn(launcher, [], { env, cwd: env.HOME, stdio: ['pipe', 'pipe', 'pipe'] });
     let stdout = '';
     let stderr = '';
-    let response: unknown;
+    const answers: unknown[] = [];
     const timer = setTimeout(() => {
       child.kill('SIGKILL');
-      rejectInitialize(new Error(`stendar-mcp-stdio gave no initialize response\n${stderr}`));
+      rejectAnswers(
+        new Error(`stendar-mcp-stdio answered ${String(answers.length)} of 2 requests\n${stderr}`),
+      );
     }, commandBoundMilliseconds);
     child.stderr.on('data', (chunk: unknown) => {
       stderr += text(chunk);
     });
     child.stdout.on('data', (chunk: unknown) => {
       stdout += text(chunk);
-      const line = stdout.split('\n').find((candidate) => candidate.trim().length > 0);
-      if (response === undefined && stdout.includes('\n') && line !== undefined) {
-        response = JSON.parse(line);
-        child.stdin.end();
+      const lines = stdout.split('\n').slice(0, -1);
+      for (const line of lines.slice(answers.length)) {
+        answers.push(JSON.parse(line));
+        if (answers.length === 1) child.stdin.write(toolCall);
+        else child.stdin.end();
       }
     });
-    child.once('error', rejectInitialize);
+    child.once('error', rejectAnswers);
     child.once('exit', (code: number | null) => {
       clearTimeout(timer);
-      resolveInitialize({ code, response, stdout, stderr });
+      resolveAnswers({ code, initialized: answers[0], called: answers[1], stdout, stderr });
     });
     child.stdin.write(initializeRequest);
   });
@@ -335,19 +346,21 @@ export async function bootReleaseTarball({
       );
     }
 
-    const initialized = await mcpInitialize(join(releaseRoot, 'bin', 'stendar-mcp-stdio'), env);
-    outputs.push(initialized.stdout, initialized.stderr);
-    const mcpServer = fieldOf(
-      fieldOf(fieldOf(initialized.response, 'result'), 'serverInfo'),
-      'name',
-    );
-    if (fieldOf(initialized.response, 'id') !== 1 || typeof mcpServer !== 'string') {
-      throw new Error(
-        `stendar-mcp-stdio did not answer initialize\n${initialized.stdout}${initialized.stderr}`,
-      );
+    const mcp = await mcpInitializeAndCall(join(releaseRoot, 'bin', 'stendar-mcp-stdio'), env);
+    outputs.push(mcp.stdout, mcp.stderr);
+    const mcpServer = fieldOf(fieldOf(fieldOf(mcp.initialized, 'result'), 'serverInfo'), 'name');
+    if (fieldOf(mcp.initialized, 'id') !== 1 || typeof mcpServer !== 'string') {
+      throw new Error(`stendar-mcp-stdio did not answer initialize\n${mcp.stdout}${mcp.stderr}`);
     }
-    if (initialized.code !== 0) {
-      throw new Error(`stendar-mcp-stdio exited ${String(initialized.code)} after stdin closed`);
+    const answeringTool = fieldOf(
+      fieldOf(fieldOf(mcp.called, 'result'), 'structuredContent'),
+      'tool',
+    );
+    if (fieldOf(mcp.called, 'id') !== 2 || answeringTool !== calledTool) {
+      throw new Error(`stendar-mcp-stdio did not run ${calledTool}\n${mcp.stdout}${mcp.stderr}`);
+    }
+    if (mcp.code !== 0) {
+      throw new Error(`stendar-mcp-stdio exited ${String(mcp.code)} after stdin closed`);
     }
 
     const stopped = await launch({
@@ -393,6 +406,6 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     commit: values.commit,
   });
   process.stdout.write(
-    `booted ${booted.version} on the Node ${booted.nodeVersion} that bin/stendar carries: setup, status, doctor, MCP initialize from ${booted.mcpServer}, and daemon stop passed; the daemon ran as ${releaseLauncherProgram} ${booted.daemonRole}\n`,
+    `booted ${booted.version} on the Node ${booted.nodeVersion} that bin/stendar carries: setup, status, doctor, an MCP tool call to ${booted.mcpServer}, and daemon stop passed; the daemon ran as ${releaseLauncherProgram} ${booted.daemonRole}\n`,
   );
 }

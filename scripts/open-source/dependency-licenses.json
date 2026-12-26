@@ -775,6 +775,9 @@
   "boolbase@1.0.0": {
     "license": "ISC"
   },
+  "boolbase@2.0.0": {
+    "license": "ISC"
+  },
   "buffer-from@1.1.2": {
     "license": "MIT"
   },
@@ -844,7 +847,7 @@
   "crossws@0.3.5": {
     "license": "MIT"
   },
-  "css-select@6.0.0": {
+  "css-select@7.0.0": {
     "license": "BSD-2-Clause"
   },
   "css-selector-parser@3.3.0": {
@@ -901,16 +904,16 @@
   "direction@2.0.1": {
     "license": "MIT"
   },
-  "dom-serializer@2.0.0": {
+  "dom-serializer@3.2.0": {
     "license": "MIT"
   },
-  "domelementtype@2.3.0": {
+  "domelementtype@3.0.0": {
     "license": "BSD-2-Clause"
   },
-  "domhandler@5.0.3": {
+  "domhandler@6.0.1": {
     "license": "BSD-2-Clause"
   },
-  "domutils@3.2.2": {
+  "domutils@4.1.2": {
     "license": "BSD-2-Clause"
   },
   "dset@3.1.4": {
@@ -922,10 +925,7 @@
   "end-of-stream@1.4.5": {
     "license": "MIT"
   },
-  "entities@4.5.0": {
-    "license": "BSD-2-Clause"
-  },
-  "entities@6.0.1": {
+  "entities@9.0.0": {
     "license": "BSD-2-Clause"
   },
   "es-module-lexer@2.1.0": {
@@ -1037,7 +1037,7 @@
   "hast-util-format@1.1.0": {
     "license": "MIT"
   },
-  "hast-util-from-html@2.0.3": {
+  "hast-util-from-html@2.1.0": {
     "license": "MIT"
   },
   "hast-util-from-parse5@8.0.3": {
@@ -1061,7 +1061,7 @@
   "hast-util-phrasing@3.0.1": {
     "license": "MIT"
   },
-  "hast-util-raw@9.1.0": {
+  "hast-util-raw@9.2.2": {
     "license": "MIT"
   },
   "hast-util-select@6.0.4": {
@@ -1471,6 +1471,9 @@
   "nth-check@2.1.1": {
     "license": "BSD-2-Clause"
   },
+  "nth-check@3.0.1": {
+    "license": "BSD-2-Clause"
+  },
   "obug@3.0.0": {
     "license": "MIT"
   },
@@ -1504,7 +1507,7 @@
   "parse-latin@7.0.0": {
     "license": "MIT"
   },
-  "parse5@7.3.0": {
+  "parse5@8.1.1": {
     "license": "MIT"
   },
   "path-key@3.1.1": {

@@ -76,6 +76,7 @@ function fixture() {
   put('21', check(21, 'handoff'));
   put('22', check(22, 'prequeue'));
   const job = (id: number) => ({
+    id,
     run_id: id,
     name: 'check / observe',
     status: 'completed',
@@ -148,7 +149,7 @@ case "$4" in
   */collaborators/*/permission) echo '{"permission":"write"}' ;;
   */rules/branches/main*) echo '[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"CI"}]}}]' ;;
   */commits/*/status*) echo '{"total_count":0,"statuses":[]}' ;;
-  */commits/*/check-runs*) echo '{"total_count":1,"check_runs":[{"name":"CI","conclusion":"success"}]}' ;;
+  */commits/*/check-runs*) echo '{"total_count":1,"check_runs":[{"id":1,"name":"CI","status":"completed","conclusion":"success"}]}' ;;
   *) exit 1 ;;
 esac
 `,
@@ -290,14 +291,15 @@ describe('review delivery through GitHub', () => {
     expect(requests()).toEqual([handoff('prequeue')]);
   });
 
-  it('carries original CI and refresh evidence on separate decisions without increasing the round', () => {
+  it('carries original CI, refresh and group evidence on separate decisions without increasing the round', () => {
     const { decision, publish, requests, run, receipt } = fixture();
     const refreshOf = 'c'.repeat(40);
+    const groupTree = 'd'.repeat(40);
     const goAhead = 'Maintainer approved this extra round';
     const extra = { ...decision, round: 4, goAhead };
     for (const input of [
       { ...extra, reviewedRun: 9 },
-      { ...extra, refreshOf },
+      { ...extra, refreshOf, groupTree },
     ]) {
       publish(input);
       expect(success(run('record', JSON.stringify(input)))).toEqual(receipt);
@@ -313,7 +315,11 @@ describe('review delivery through GitHub', () => {
     expect(requests()).toEqual([
       dispatch('review-coverage.yml', { ...common, 'reviewed-run': '9' }),
       handoff('handoff'),
-      dispatch('review-coverage.yml', { ...common, 'refresh-of': refreshOf }),
+      dispatch('review-coverage.yml', {
+        ...common,
+        'refresh-of': refreshOf,
+        'group-tree': groupTree,
+      }),
       handoff('handoff'),
     ]);
   });
