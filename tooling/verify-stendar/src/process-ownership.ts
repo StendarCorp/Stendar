@@ -8,7 +8,7 @@ import {
   type RecordedProcess,
 } from '@stendar/control/resources/process-signal';
 
-import { lookUntil } from './wait.js';
+import { lookUntil } from '@stendar/control/resources/wait';
 
 export type ProcessIdentity = RecordedProcess;
 

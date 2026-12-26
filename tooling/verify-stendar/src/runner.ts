@@ -41,7 +41,7 @@ import {
 } from '@stendar/control/resources/process-signal';
 import { defectOnRejection } from '@stendar/control/resources';
 
-import { lookUntil } from './wait.js';
+import { lookUntil } from '@stendar/control/resources/wait';
 import { readComposedLiveness } from './composed-client.js';
 import { readDaemonHealth } from './daemon-http.js';
 import {

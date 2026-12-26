@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-import { lookUntil } from '../wait.js';
+import { lookUntil } from '@stendar/control/resources/wait';
 import { composedClient } from '../composed-client.js';
 import { failed, passed } from '../scenario-support.js';
 import type { CommandOutput } from '../product-command.js';

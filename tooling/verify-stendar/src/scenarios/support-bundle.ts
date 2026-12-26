@@ -3,7 +3,7 @@ import { join } from 'node:path';
 
 import { z } from 'zod';
 
-import { lookUntil } from '../wait.js';
+import { lookUntil } from '@stendar/control/resources/wait';
 import { failed, passed } from '../scenario-support.js';
 import type { InvariantResult, ScenarioContext, ScenarioModule } from '../types.js';
 

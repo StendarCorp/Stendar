@@ -7,7 +7,7 @@ import {
 import { RELAY_REFUSAL_CLOSE_CODES } from '@stendar/relay-protocol';
 import { z } from 'zod';
 
-import { delay, lookUntil } from '../wait.js';
+import { delay, lookUntil } from '@stendar/control/resources/wait';
 import { commandEvidence } from '../financial-support.js';
 import {
   awaitPeerOffline,

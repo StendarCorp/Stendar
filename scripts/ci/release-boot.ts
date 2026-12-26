@@ -16,7 +16,7 @@ import { parseArgs } from 'node:util';
 import { releaseLauncherProgram } from '../../control/src/resources/packaged.ts';
 import { processRunning } from '../../control/src/resources/process-signal.ts';
 import { internalRoleArguments } from '../../interfaces/cli/src/release/release-layout.ts';
-import { lookUntil } from '../../tooling/verify-stendar/src/wait.ts';
+import { lookUntil } from '../../control/src/resources/wait.ts';
 import { nodeArtifact } from '../security/node-artifact.ts';
 import { fieldOf } from './unknown-fields.ts';
 

@@ -8,7 +8,7 @@ import {
   verifierCleanupLimitMilliseconds,
   type ScenarioModule,
 } from '../dist/index.js';
-import { lookUntil } from '../src/wait.ts';
+import { lookUntil } from '@stendar/control/resources/wait';
 
 const harnessInput = Schema.Struct({ root: Schema.String });
 

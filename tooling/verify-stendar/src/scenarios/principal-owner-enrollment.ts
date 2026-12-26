@@ -2,7 +2,7 @@ import { randomInt } from 'node:crypto';
 import { RECOVERY_CODE_ALPHABET } from '@stendar/core/secret-forms';
 import { z } from 'zod';
 
-import { lookUntil } from '../wait.js';
+import { lookUntil } from '@stendar/control/resources/wait';
 import { failed, isUnparsed, passed, unparsed, verdict } from '../scenario-support.js';
 import type { InvariantResult, ScenarioContext, ScenarioModule } from '../types.js';
 

@@ -27,7 +27,7 @@ import {
   type DaemonEndpoints,
   type VerificationDaemon,
 } from './exchange-lifecycle-harness.ts';
-import { lookUntil } from '../../tooling/verify-stendar/src/wait.ts';
+import { lookUntil } from '@stendar/control/resources/wait';
 
 const testTimeoutMilliseconds = 180_000;
 const grantValidityMilliseconds = 3_600_000;

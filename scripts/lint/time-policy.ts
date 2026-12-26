@@ -66,10 +66,10 @@ const functions: ReadonlySet<Node['type']> = new Set([
 ]);
 
 const waitMessage =
-  'Found a loop that pauses by itself. Such a loop can stop without a last look and miss what arrived during its last pause. Give the look, the pause, and a time or a number of tries to lookUntil in tooling/verify-stendar/src/wait.ts, which always looks once at or after the end. A suppression comment is not the fix.';
+  'Found a loop that pauses by itself. Such a loop can stop without a last look and miss what arrived during its last pause. Give the look, the pause, and a time or a number of tries to lookUntil from @stendar/control/resources/wait, which always looks once at or after the end. A suppression comment is not the fix.';
 
 const handedOnMessage =
-  'Found a pause handed on to other code, which can then build a loop that the time policy cannot see. Call delay where the pause is needed, or give the look, the pause, and a time or a number of tries to lookUntil in tooling/verify-stendar/src/wait.ts. A suppression comment is not the fix.';
+  'Found a pause handed on to other code, which can then build a loop that the time policy cannot see. Call delay where the pause is needed, or give the look, the pause, and a time or a number of tries to lookUntil from @stendar/control/resources/wait. A suppression comment is not the fix.';
 
 const messages = {
   test: 'Found a real timer in a test: {{what}}. A test must not pass or fail because of how long something took. Wait for the event that the code emits (a promise, an exit, an output line, a server event), or install a fake clock (TestClock with Effect, or vi.useFakeTimers) and advance it. A setTimeout or setInterval written in the test file itself needs a test owner entry with its reason, even under vi.useFakeTimers. When only polling can see the state, such as a file or /proc, poll it with vi.waitFor. Let the test runner own the overall timeout. Do not sleep for a set time, and a suppression comment is not the fix.',

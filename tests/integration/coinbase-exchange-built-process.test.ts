@@ -4,7 +4,7 @@ import {
   readCoinbaseFixtureRecord,
   type CoinbaseFixtureConfigurationInput,
 } from '../../tooling/verification-venue/src/coinbase/index.ts';
-import { lookUntil } from '../../tooling/verify-stendar/src/wait.ts';
+import { lookUntil } from '@stendar/control/resources/wait';
 import {
   agentInvoke,
   coinbaseProductId,

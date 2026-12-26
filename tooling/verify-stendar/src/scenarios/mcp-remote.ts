@@ -9,7 +9,7 @@ import { CREDENTIAL_ID_PATTERN, CREDENTIAL_SECRET_PREFIX } from '@stendar/contro
 import { AGENT_REMOTE_TOKEN_PATTERN, AGENT_REMOTE_TOKEN_PREFIX } from '@stendar/control/lifecycle';
 import { z } from 'zod';
 
-import { delay } from '../wait.js';
+import { delay } from '@stendar/control/resources/wait';
 import { inheritedProcessEnvironment } from '../process-environment.js';
 import type { ProductCommandResult } from '../product-command.js';
 import { failed, localRuntimeBindings, verdict } from '../scenario-support.js';

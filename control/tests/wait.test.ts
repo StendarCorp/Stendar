@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
-import { delay, lookUntil } from '../src/wait.js';
+import { delay, lookUntil } from '../src/resources/wait.js';
 
 describe('the shared wait', () => {
   beforeEach(() => {

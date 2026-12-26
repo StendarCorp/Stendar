@@ -5,7 +5,7 @@ import type { ControlChangeCredentialReceipt } from '@stendar/control/authority/
 import { FORMATTED_CREDENTIAL_SECRET_PATTERN } from '@stendar/control/contracts';
 import { z } from 'zod';
 
-import { delay } from '../wait.js';
+import { delay } from '@stendar/control/resources/wait';
 import { waitSchema, waitThroughDecision } from '../decision-wait.js';
 import { forbiddenEvidenceMaterial, holdsSecretFragment } from '../evidence-redaction.js';
 import {

@@ -219,27 +219,33 @@ const accepted = [
 ] as const;
 
 const handedOn = [
-  ['a pause under a new name', "import { delay } from '../wait.js';\nexport const rest = delay;"],
+  [
+    'a pause under a new name',
+    "import { delay } from '@stendar/control/resources/wait';\nexport const rest = delay;",
+  ],
   [
     'a pause as a default',
-    "import { delay } from '../wait.js';\nexport const wait = async ({ sleep = delay } = {}) => { await sleep(5); };",
+    "import { delay } from '@stendar/control/resources/wait';\nexport const wait = async ({ sleep = delay } = {}) => { await sleep(5); };",
   ],
   [
     'a helper that only pauses',
-    "import { delay } from '../wait.js';\nexport const settle = async () => { await delay(5); };",
+    "import { delay } from '@stendar/control/resources/wait';\nexport const settle = async () => { await delay(5); };",
   ],
   [
     'a helper around a bare timer',
     'export const hold = (milliseconds: number) => new Promise((resolve) => { setTimeout(resolve, milliseconds); });',
   ],
-  ['a pause from the shared wait', "export { delay as rest } from '../wait.js';"],
+  [
+    'a pause from the shared wait',
+    "export { delay as rest } from '@stendar/control/resources/wait';",
+  ],
   ['a pause from the timers module', "export { setTimeout as sleep } from 'node:timers/promises';"],
   ['every timer', "export * from 'node:timers/promises';"],
 ] as const;
 
 const looping = (loop: string) =>
   [
-    "import { delay, delay as rest } from '@stendar/verify-stendar/src/wait';",
+    "import { delay, delay as rest } from '@stendar/control/resources/wait';",
     'const over = (end: number) => Date.now() >= end;',
     'const pause = (milliseconds: number) =>',
     '  new Promise((resolve) => { setTimeout(resolve, milliseconds); });',
@@ -267,7 +273,7 @@ describe('integration: one wait decides when to stop looking', () => {
   it.each(loops)('rejects a loop that %s and names the shared wait', (_name, loop) => {
     const hits = lintAt('tooling/verify-stendar/src', 'module.ts', looping(loop))(waitRule);
     expect(hits).toHaveLength(1);
-    expect(hits[0]).toContain('lookUntil in tooling/verify-stendar/src/wait.ts');
+    expect(hits[0]).toContain('lookUntil from @stendar/control/resources/wait');
   });
 
   it.each(loopless)('rejects a wait that %s', (_name, wait) => {
@@ -299,7 +305,7 @@ describe('integration: one wait decides when to stop looking', () => {
 
   it('accepts a loop that does not pause, a pause outside a loop and a limit inside a called function', () => {
     const source = [
-      "import { delay } from '../wait.js';",
+      "import { delay } from '@stendar/control/resources/wait';",
       'const limited = async (run: () => Promise<void>, stop: () => void) => {',
       '  const timer = setTimeout(() => { stop(); }, 1_000);',
       '  await run();',
@@ -324,19 +330,22 @@ describe('integration: one wait decides when to stop looking', () => {
 
   it.each([
     ['scripts/ci', "import { setTimeout as rest } from 'node:timers/promises';"],
-    ['scripts/ci', "import { delay as rest } from '../../tooling/verify-stendar/src/wait.ts';"],
-    ['scripts/ci', "import * as rest from '../../tooling/verify-stendar/src/wait.ts';"],
-    ['scripts/ci', "export const rest = import('../../tooling/verify-stendar/src/wait.ts');"],
-    ['tests/integration', "import { delay } from '../../tooling/verify-stendar/src/wait.ts';"],
-    ['tooling/verify-stendar/src', "import { delay } from './wait.js';"],
-    ['tooling/verify-stendar/tests', "import { delay } from '../src/wait.js';"],
+    ['scripts/ci', "import { delay as rest } from '../../control/src/resources/wait.ts';"],
+    ['scripts/ci', "import * as rest from '../../control/src/resources/wait.ts';"],
+    ['scripts/ci', "export const rest = import('../../control/src/resources/wait.ts');"],
+    ['tests/integration', "import { delay } from '../../control/src/resources/wait.ts';"],
+    ['tooling/verify-stendar/src', "import { delay } from '@stendar/control/resources/wait';"],
+    [
+      'tooling/verify-stendar/tests',
+      "import { delay } from '../../../control/src/resources/wait.js';",
+    ],
   ])('leaves %s no pause to build a wait from: %s', (parent, source) => {
     expect(lintAt(parent, 'module.test.ts', `${source}\n`)(rule)).toHaveLength(1);
   });
 
   it('exempts only the module that holds the shared wait', () => {
     const owners = ruleOwners('time-policy/shared-wait').map(({ path }) => path);
-    expect(owners).toEqual(['tooling/verify-stendar/src/wait.ts']);
+    expect(owners).toEqual(['control/src/resources/wait.ts']);
     const wait = readFileSync(join(repositoryRoot, owners[0] ?? ''), 'utf8');
     expect(lintAt('tooling/verify-stendar/src', 'module.ts', wait)(waitRule)).not.toHaveLength(0);
   });

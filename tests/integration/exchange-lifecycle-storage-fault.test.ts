@@ -22,7 +22,7 @@ import {
   type VerificationDaemon,
 } from './exchange-lifecycle-harness.ts';
 import { childRunning } from '@stendar/control/resources/process-signal';
-import { lookUntil } from '../../tooling/verify-stendar/src/wait.ts';
+import { lookUntil } from '@stendar/control/resources/wait';
 
 const testTimeoutMilliseconds = 180_000;
 const venuePollMilliseconds = 100;

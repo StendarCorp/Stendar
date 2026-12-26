@@ -20,7 +20,7 @@ import {
   type VerificationDaemon,
 } from './exchange-lifecycle-harness.ts';
 import { matching } from '../matchers.js';
-import { lookUntil } from '../../tooling/verify-stendar/src/wait.ts';
+import { lookUntil } from '@stendar/control/resources/wait';
 
 const testTimeoutMilliseconds = 180_000;
 const actionPollMilliseconds = 100;

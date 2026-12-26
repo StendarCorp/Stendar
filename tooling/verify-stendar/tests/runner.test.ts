@@ -36,7 +36,7 @@ import { runVerifier, scenarioDeclarationFailures, selectScenarios } from '../sr
 import { productionScenarios } from '../src/scenarios/registry.js';
 import { defaultScriptCommand, utilLinuxScriptAvailable } from '../src/terminal-driver.js';
 import { scenarioApplies, type InvariantResult, type ScenarioModule } from '../src/types.js';
-import { lookUntil } from '../src/wait.js';
+import { lookUntil } from '@stendar/control/resources/wait';
 import { matching } from '../../../tests/matchers.js';
 import {
   processRunning,

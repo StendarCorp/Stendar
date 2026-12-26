@@ -22,7 +22,7 @@ import {
   utilLinuxScriptAvailable,
   type TerminalStep,
 } from '../src/terminal-driver.js';
-import { lookUntil } from '../src/wait.js';
+import { lookUntil } from '@stendar/control/resources/wait';
 import {
   processRunning,
   processStat,

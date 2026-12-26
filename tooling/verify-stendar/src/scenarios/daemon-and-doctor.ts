@@ -8,7 +8,7 @@ import {
 } from '@stendar/client-protocol/installation';
 import { z } from 'zod';
 
-import { lookUntil } from '../wait.js';
+import { lookUntil } from '@stendar/control/resources/wait';
 import { readComposedLiveness } from '../composed-client.js';
 import {
   failed,

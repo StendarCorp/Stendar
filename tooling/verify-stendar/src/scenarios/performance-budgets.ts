@@ -3,7 +3,7 @@ import { availableParallelism, cpus, loadavg } from 'node:os';
 
 import { z } from 'zod';
 
-import { delay, lookUntil } from '../wait.js';
+import { delay, lookUntil } from '@stendar/control/resources/wait';
 import { baseVenueConfiguration, buyPlanInput, enroll, issueAgent } from '../financial-support.js';
 import {
   openMcpStdioSession,

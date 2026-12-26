@@ -40,7 +40,7 @@ import {
   type AgentSession,
 } from '../../tooling/verify-stendar/src/financial-support.ts';
 import { matching } from '../matchers.js';
-import { delay, lookUntil } from '../../tooling/verify-stendar/src/wait.ts';
+import { delay, lookUntil } from '@stendar/control/resources/wait';
 
 const testTimeoutMilliseconds = 180_000;
 const shutdownBoundMilliseconds = 5_000;

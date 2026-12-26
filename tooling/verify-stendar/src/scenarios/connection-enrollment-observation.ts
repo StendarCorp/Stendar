@@ -34,7 +34,7 @@ import {
   verifierUnlockPassphrase,
 } from '../scenario-support.js';
 import type { InvariantResult, ScenarioContext, ScenarioModule } from '../types.js';
-import { delay, lookUntil } from '../wait.js';
+import { delay, lookUntil } from '@stendar/control/resources/wait';
 
 type FixtureSnapshot = CoinbaseFixtureConfigurationInput['balances'][number];
 

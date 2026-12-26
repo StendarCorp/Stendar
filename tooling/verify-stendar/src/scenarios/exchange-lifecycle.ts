@@ -38,7 +38,7 @@ import {
   compareAsStrings,
   rejectionText,
 } from '../financial-support.js';
-import { lookUntil } from '../wait.js';
+import { lookUntil } from '@stendar/control/resources/wait';
 
 const decisionSchema = z.object({ kind: z.string(), outcome: z.string().optional() }).loose();
 const postured = { executionPosture: z.string() };

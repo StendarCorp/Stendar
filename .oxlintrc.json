@@ -512,7 +512,7 @@
                 "reason": "simulates Telegram long polling and its request timeout"
               },
               {
-                "path": "tooling/verify-stendar/src/wait.ts",
+                "path": "control/src/resources/wait.ts",
                 "reason": "gives scenarios one abortable delay, and gives scenarios, CI scripts and tests one wait that always looks once at its end"
               },
               {
@@ -906,7 +906,7 @@
           {
             "owners": [
               {
-                "path": "tooling/verify-stendar/src/wait.ts",
+                "path": "control/src/resources/wait.ts",
                 "reason": "holds the one wait that decides when to stop looking"
               }
             ]
@@ -1245,7 +1245,7 @@
                 "reason": "holds still over a real reconciliation interval, to show that a fault changes nothing more"
               },
               {
-                "path": "tooling/verify-stendar/tests/wait.test.ts",
+                "path": "control/tests/wait.test.ts",
                 "reason": "checks the pause of the shared wait on a fake clock"
               },
               {

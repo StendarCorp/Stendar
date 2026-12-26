@@ -55,7 +55,7 @@ import {
   readVenueExternalRecord,
   type VenueExternalRecord,
 } from '../../tooling/verification-venue/src/store.ts';
-import { lookUntil } from '../../tooling/verify-stendar/src/wait.ts';
+import { lookUntil } from '@stendar/control/resources/wait';
 
 type SigningKeyPair = { readonly publicKey: KeyObject; readonly privateKey: KeyObject };
 

@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 
 import { composedLivenessTimeoutMs, readComposedLiveness } from '../src/composed-client.js';
 import { prepareScratchLayout } from '../src/scenario-support.js';
-import { lookUntil } from '../src/wait.js';
+import { lookUntil } from '@stendar/control/resources/wait';
 
 const certificatePem = `-----BEGIN CERTIFICATE-----
 MIIBnTCCAUOgAwIBAgIUWGmBLKHdV0Q90Wx6M8mACipoi0QwCgYIKoZIzj0EAwIw

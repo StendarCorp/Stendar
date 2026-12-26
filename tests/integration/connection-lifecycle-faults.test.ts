@@ -26,7 +26,7 @@ import {
   type FixtureRequests,
   type FulfillmentFaultEvidence,
 } from './connection-lifecycle-harness.ts';
-import { delay } from '../../tooling/verify-stendar/src/wait.ts';
+import { delay } from '@stendar/control/resources/wait';
 import {
   recordOf,
   removeTemporaryLayouts,

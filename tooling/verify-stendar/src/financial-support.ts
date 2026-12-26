@@ -14,7 +14,7 @@ import type { CommandOutput } from './product-command.js';
 import { runCliAtTerminal, unparsed } from './scenario-support.js';
 import type { ScenarioContext } from './types.js';
 import { parseDescribedOperation } from './scenarios/credential-revocation.js';
-import { lookUntil } from './wait.js';
+import { lookUntil } from '@stendar/control/resources/wait';
 
 export const financialAgentScopes = [
   'exchange:plan',

@@ -11,7 +11,7 @@ import {
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 
-import { lookUntil } from '../wait.js';
+import { lookUntil } from '@stendar/control/resources/wait';
 import type { ProductCommandResult } from '../product-command.js';
 import { failed, fileText, parsedJson, passed, verdict } from '../scenario-support.js';
 import { releaseStamp, resultField } from './release-install.js';

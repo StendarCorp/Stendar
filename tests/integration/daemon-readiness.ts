@@ -1,5 +1,5 @@
 import type { Liveness } from '@stendar/client-protocol';
-import { lookUntil } from '../../tooling/verify-stendar/src/wait.ts';
+import { lookUntil } from '@stendar/control/resources/wait';
 
 export interface NonceBoundReadinessInput {
   readonly startupNonce: string;

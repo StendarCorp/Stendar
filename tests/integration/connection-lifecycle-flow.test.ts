@@ -34,7 +34,7 @@ import {
   type HumanSession,
 } from './exchange-lifecycle-harness.ts';
 import { matching } from '../matchers.js';
-import { delay, lookUntil } from '../../tooling/verify-stendar/src/wait.ts';
+import { delay, lookUntil } from '@stendar/control/resources/wait';
 
 const stepTimeoutMilliseconds = 180_000;
 const cleanupKillMilliseconds = 30_000;

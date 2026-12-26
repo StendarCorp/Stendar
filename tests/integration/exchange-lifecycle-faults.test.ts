@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { afterEach, describe, expect, it } from 'vitest';
 import { CANCELLATION_REQUEST_STATES } from '@stendar/control/actions';
-import { delay } from '../../tooling/verify-stendar/src/wait.ts';
+import { delay } from '@stendar/control/resources/wait';
 import {
   baseVenueConfiguration,
   cancelAsAgent,

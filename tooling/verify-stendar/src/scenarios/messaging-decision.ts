@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import type { TelegramFixtureRecord } from '@stendar/verification-venue/telegram';
 import { z } from 'zod';
 
-import { delay, lookUntil } from '../wait.js';
+import { delay, lookUntil } from '@stendar/control/resources/wait';
 import {
   acceptedAction,
   agentPrincipalId,

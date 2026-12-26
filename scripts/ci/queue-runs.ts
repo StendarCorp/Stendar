@@ -1,4 +1,4 @@
-import { lookUntil } from '../../tooling/verify-stendar/src/wait.ts';
+import { lookUntil } from '../../control/src/resources/wait.ts';
 import { completeRows, UnavailableEvidence } from './review-run.ts';
 import { fieldOf } from './unknown-fields.ts';
 

@@ -27,7 +27,7 @@ import {
   type RunningDaemon,
   type TemporaryLayout,
 } from './exchange-lifecycle-harness.ts';
-import { lookUntil } from '../../tooling/verify-stendar/src/wait.ts';
+import { lookUntil } from '@stendar/control/resources/wait';
 
 const testTimeoutMilliseconds = 240_000;
 const trustedClockWaitMilliseconds = 90_000;

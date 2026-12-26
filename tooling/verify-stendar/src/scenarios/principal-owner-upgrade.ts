@@ -9,7 +9,7 @@ import { ASSOCIATION_OFFER_PERSISTENCE_DEFINITIONS } from '@stendar/control/iden
 import { CREDENTIAL_ASSOCIATION_PERSISTENCE_DEFINITIONS } from '@stendar/control/identity/owner/credential-associations';
 import { z } from 'zod';
 
-import { lookUntil } from '../wait.js';
+import { lookUntil } from '@stendar/control/resources/wait';
 import { failed, isUnparsed, shownRecoveryCodes, unparsed, verdict } from '../scenario-support.js';
 import type { InvariantResult, ScenarioContext, ScenarioModule } from '../types.js';
 import { parseDescribedOperation } from './credential-revocation.js';

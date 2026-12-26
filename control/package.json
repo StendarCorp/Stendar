@@ -433,6 +433,10 @@
     "./resources/termination": {
       "types": "./dist/resources/termination.d.ts",
       "import": "./dist/resources/termination.js"
+    },
+    "./resources/wait": {
+      "types": "./dist/resources/wait.d.ts",
+      "import": "./dist/resources/wait.js"
     }
   },
   "scripts": {

@@ -41,7 +41,7 @@ import {
 } from './exchange-lifecycle-harness.ts';
 import type { CoinbaseFixtureConfigurationInput } from '../../tooling/verification-venue/src/coinbase/index.ts';
 import { matching } from '../matchers.js';
-import { delay, lookUntil } from '../../tooling/verify-stendar/src/wait.ts';
+import { delay, lookUntil } from '@stendar/control/resources/wait';
 
 const testTimeoutMilliseconds = 480_000;
 const cleanupKillMilliseconds = 30_000;

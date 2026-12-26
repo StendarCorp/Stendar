@@ -32,7 +32,7 @@ import {
   type RelayTokenHash,
 } from '@stendar/relay-protocol';
 
-import { delay, lookUntil } from './wait.js';
+import { delay, lookUntil } from '@stendar/control/resources/wait';
 import { startRelayEdgeFixture } from './relay-edge-fixture.js';
 
 const relayRegistrationMilliseconds = 10_000;
