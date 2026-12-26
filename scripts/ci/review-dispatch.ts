@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process';
 
 import { waitFor } from './queue-runs.ts';
-import { githubJson, githubReadTimeoutMs } from './review-artifacts.ts';
+import { confirmedJson, githubReadTimeoutMs } from './review-artifacts.ts';
 import { positiveId } from './review-decision.ts';
 import { completeRows, runIdentity } from './review-run.ts';
 import { fieldOf } from './unknown-fields.ts';
@@ -77,8 +77,9 @@ function successful(value: unknown) {
 }
 
 function requireHandoffJob(path: string, id: number) {
-  const listing = githubJson(path + '/attempts/1/jobs?per_page=100');
-  const jobs = completeRows(listing, 'jobs', `The job list of run ${id}`);
+  const name = `The job list of run ${id}`;
+  const listing = confirmedJson(path + '/attempts/1/jobs?per_page=100', name);
+  const jobs = completeRows(listing, 'jobs', name);
   const job = jobs.length === 1 ? jobs[0]?.row : undefined;
   const steps = fieldOf(job, 'steps');
   const checks = Array.isArray(steps)
@@ -105,7 +106,7 @@ export async function awaitSuccessfulRun(
   const path = `repos/${repository}/actions/runs/${id}`;
   await waitFor(
     () => {
-      const run = githubJson(path);
+      const run = confirmedJson(path, `Run ${id}`);
       if (
         runIdentity(run, repository, 'workflow_dispatch', workflow)?.id !== id ||
         fieldOf(run, 'head_branch') !== 'main' ||

@@ -39,6 +39,8 @@ const observed = {
   ],
 };
 const incomplete = { ...observed, total_count: 2 };
+const cutOff = '{"total_count": 1, "jo';
+const signedOut = Symbol('signed out');
 const seconds = 1_000;
 const minutes = 60 * seconds;
 
@@ -53,7 +55,10 @@ function waiting(runs: Answers, jobs: Answers = [[0, observed]]) {
     ['jobs', jobs],
   ] as const)
     for (const [at, answer] of answers)
-      writeFileSync(join(root, `${name}-${at}`), JSON.stringify(answer));
+      writeFileSync(
+        join(root, `${name}-${at}`),
+        answer === signedOut ? 'signed out' : answer === cutOff ? cutOff : JSON.stringify(answer),
+      );
   writeFileSync(
     join(root, 'gh'),
     `#!/bin/sh
@@ -69,6 +74,10 @@ for file in "$name"-*; do
   at=\${file#*-}
   if [ "$at" -le "$now" ] && [ "$at" -ge "\${latest:-0}" ]; then latest=$at; fi
 done
+if [ "$(cat "$name-$latest")" = 'signed out' ]; then
+  echo 'gh: Bad credentials (HTTP 401)' >&2
+  exit 1
+fi
 cat "$name-$latest"
 `,
     { mode: 0o755 },
@@ -142,6 +151,41 @@ describe('the wait for a dispatched run', () => {
     expect(outcome).toContain('Timed out waiting for run 21');
     expect(outcome).toContain('The job list of run 21 could not be confirmed');
     expect(after).toBe(20 * minutes);
+  });
+
+  it.each([
+    ['the run', [cutOff, passed], [observed, observed], 'Run 21'],
+    ['its job list', [passed, passed], [cutOff, observed], 'The job list of run 21'],
+  ] as const)(
+    'reads %s again when GitHub sends it as broken JSON, and names that once the 20 minutes are over',
+    (_read, [run, laterRun], [jobs, laterJobs], name) => {
+      expect(
+        waiting(
+          [
+            [0, run],
+            [12 * seconds, laterRun],
+          ],
+          [
+            [0, jobs],
+            [12 * seconds, laterJobs],
+          ],
+        ),
+      ).toEqual({ outcome: 'accepted', after: 15 * seconds });
+      const { outcome, after } = waiting([[0, run]], [[0, jobs]]);
+      expect(outcome).toBe(
+        `Timed out waiting for run 21. Reconcile before retrying. ${name} could not be confirmed: GitHub returned it as text that is not valid JSON`,
+      );
+      expect(after).toBe(20 * minutes);
+    },
+  );
+
+  it.each([
+    ['the run', signedOut, observed],
+    ['its job list', passed, signedOut],
+  ])('refuses at once when GitHub rejects the sign-in for %s', (_read, run, jobs) => {
+    const { outcome, after } = waiting([[0, run]], [[0, jobs]]);
+    expect(outcome).toContain('Bad credentials');
+    expect(after).toBe(0);
   });
 
   it('refuses at once a complete job list without the successful observer step', () => {

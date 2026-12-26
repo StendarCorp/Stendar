@@ -193,12 +193,12 @@ export function completeRows(listing: unknown, kind: ListedKind, name: string) {
 
 type HistoryRun = { readonly id: number; readonly sequence: number; readonly row: unknown };
 
-function readListing(readPage: (page: number) => unknown, name: string, page: number) {
+export function confirmedReply(read: () => unknown, name: string, part = 'it') {
   try {
-    return readPage(page);
+    return read();
   } catch (error) {
     if (error instanceof SyntaxError)
-      throw unconfirmedIn(name, `GitHub returned page ${page} as text that is not valid JSON`);
+      throw unconfirmedIn(name, `GitHub returned ${part} as text that is not valid JSON`);
     throw error;
   }
 }
@@ -220,7 +220,7 @@ function newestRun(
   let total: number | undefined;
   let read = 0;
   for (let page = 1; page <= pages; page += 1) {
-    const listing = readListing(readPage, name, page);
+    const listing = confirmedReply(() => readPage(page), name, `page ${page}`);
     const counted = countedPage(listing, 'runs', unconfirmed, { page, read, total });
     const { rows } = counted;
     total = counted.total;

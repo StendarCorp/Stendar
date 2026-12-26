@@ -22,8 +22,10 @@ export async function waitFor<Evidence>(
   return evidence;
 }
 
+export const mergeGroupCiName = (head: string) => `The CI run list of merge group ${head}`;
+
 export function mergeGroupCi(listing: unknown, repo: string, head: string) {
-  const name = `The CI run list of merge group ${head}`;
+  const name = mergeGroupCiName(head);
   const [run, ...others] = completeRows(listing, 'runs', name);
   if (others.length > 0) throw new Error(`More than one CI run claims merge group ${head}`);
   if (run === undefined) return undefined;

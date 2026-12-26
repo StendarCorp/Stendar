@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { emergencyWorkflow, parseAuthorization } from './emergency-review.ts';
@@ -862,6 +862,54 @@ describe('protected review policy judge', { timeout: 120_000 }, () => {
       );
       expect(readFileSync(clock, 'utf8')).toBe('240000');
     }
+  });
+
+  it.each([
+    [
+      'the CI run list',
+      ({ candidate }: { candidate: string }) =>
+        `actions/workflows/ci.yml/runs?event=merge_group&head_sha=${candidate}&per_page=100`,
+      ({ candidate }: { candidate: string }) => `The CI run list of merge group ${candidate}`,
+    ],
+    [
+      'the artifact list',
+      () => 'actions/runs/5/artifacts?name=stendar-review-plan',
+      () => 'The stendar-review-plan artifact list of run 5',
+    ],
+  ])(
+    'reads %s again when GitHub sends it as broken JSON, and refuses at once when GitHub rejects the sign-in',
+    (_list, pathOf, nameOf) => {
+      const fixture = reviewPolicyFixture();
+      const group = fixture.queue();
+      fixture.decide('primary-ready');
+      const path = pathOf(group);
+      const file = join(fixture.root, `${path}.response`);
+      const clock = join(fixture.root, 'clock');
+      const saved = response(fixture, path);
+      fixture.write(file, '{"total_count": 1, "wor');
+      fixture.later(path, saved);
+      passed(fixture.candidate(group, movedClock(clock)));
+      expect(readFileSync(clock, 'utf8')).toBe('10000');
+      fixture.write(file, '{"total_count": 1, "wor');
+      expect(refused(fixture.candidate(group, movedClock(clock)))).toContain(
+        `the candidate stays unconfirmed. ${nameOf(group)} could not be confirmed: GitHub returned it as text that is not valid JSON`,
+      );
+      expect(readFileSync(clock, 'utf8')).toBe('240000');
+      rmSync(file);
+      refused(fixture.candidate(group, movedClock(clock)));
+      expect(readFileSync(clock, 'utf8')).toBe('0');
+    },
+  );
+
+  it('refuses at once a merge group plan that is saved as broken JSON', () => {
+    const fixture = reviewPolicyFixture();
+    const group = fixture.queue();
+    fixture.decide('primary-ready');
+    fixture.write(join(fixture.root, 'stendar-review-plan.json'), '{"version": 2, "ba');
+    fixture.upload(5, 'stendar-review-plan');
+    const clock = join(fixture.root, 'clock');
+    refused(fixture.candidate(group, movedClock(clock)));
+    expect(readFileSync(clock, 'utf8')).toBe('0');
   });
 
   it('refuses a merge group plan that CI could not have made from main', () => {
