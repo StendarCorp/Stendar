@@ -194,6 +194,7 @@ const storedFrom = (built: PlanBuildResult): PlanStorageResult => {
     }),
     policyExpectation,
     areLimitsReadable: true,
+    countsUnderPolicy: false,
   };
 };
 
@@ -766,6 +767,41 @@ describe('exchange.plan handler with version 2 input', () => {
       ],
     });
   });
+
+  it.each([
+    { what: 'a policy budget', countsUnderPolicy: true, rolling: 'unbounded', waits: true },
+    { what: 'a limit of the connection', countsUnderPolicy: false, rolling: 'value', waits: true },
+    { what: 'no limit', countsUnderPolicy: false, rolling: 'unbounded', waits: false },
+  ] as const)(
+    'says whether an order that counts toward $what would wait while an amount cannot be read',
+    async ({ countsUnderPolicy, rolling, waits }) => {
+      const { invoke } = versionTwoHarness({
+        controls: {
+          ...openControls,
+          limits: {
+            ...openControls.limits,
+            rollingNotional:
+              rolling === 'value'
+                ? { kind: 'value', notional: parseDecimal('1000'), windowMilliseconds: 60_000 }
+                : { kind: 'unbounded' },
+            rollingOrderCount: { kind: 'unbounded' },
+          },
+        },
+        respond: (build) => ({
+          ...storedFrom(build(storageNowMilliseconds)),
+          areLimitsReadable: false,
+          countsUnderPolicy,
+        }),
+      });
+      const entries = [
+        matching.objectContaining({ control: { kind: 'limit_records' }, result: 'fail' }),
+      ];
+      expect(output(await invoke(btcLimitBuy))).toHaveProperty(
+        'readiness',
+        waits ? matching.arrayContaining(entries) : matching.not.arrayContaining(entries),
+      );
+    },
+  );
 
   const btcMarketBuy = {
     accountId: 'acct_1',

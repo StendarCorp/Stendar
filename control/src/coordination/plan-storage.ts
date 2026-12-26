@@ -7,6 +7,7 @@ import {
   type StorePlan,
   type StoredPlan,
 } from '../actions/index.js';
+import { readClosedLimits } from '../authority/reservations/assembly.js';
 import {
   VerifiedPrincipalContextSchema,
   type VerifiedPrincipalContext,
@@ -18,6 +19,7 @@ import {
   financialAuditAppender,
   financialAuditRecord,
   financialNow,
+  policyBudgetCapacityRequests,
   policyExpectationFrom,
   readablePolicyOf,
   type FinancialCoordinationDependencies,
@@ -74,7 +76,8 @@ export const makePlanStorage = (dependencies: FinancialCoordinationDependencies)
               excludeActionId: null,
               nowMilliseconds: now.nowMilliseconds,
             });
-            const policyExpectation = policyExpectationFrom(readablePolicyOf(policy).evaluation);
+            const { evaluation, document } = readablePolicyOf(policy);
+            const policyExpectation = policyExpectationFrom(evaluation);
             appendAudit(
               context,
               financialAuditRecord({
@@ -96,7 +99,9 @@ export const makePlanStorage = (dependencies: FinancialCoordinationDependencies)
               kind: 'stored',
               plan,
               policyExpectation,
-              areLimitsReadable: policy.kind === 'evaluated',
+              areLimitsReadable: readClosedLimits(context, { access }) === null,
+              countsUnderPolicy:
+                policyBudgetCapacityRequests({ document, facts: plan.effectFacts }).length > 0,
             };
           },
           catch: (cause) =>

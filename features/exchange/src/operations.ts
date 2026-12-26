@@ -236,6 +236,9 @@ const LIMITS_UNREADABLE_ENTRY: ExchangeReadinessEntry = {
   result: 'fail',
 };
 
+const hasRollingLimit = ({ limits }: CapabilityControlsDocument): boolean =>
+  [limits.rollingNotional, limits.rollingOrderCount].some(({ kind }) => kind === 'value');
+
 const blockedOutput = (blocked: ExchangePlanV2Blocked): ExchangePlanOutput => ({
   kind: 'blocked',
   blocker: { ...blocked.blocker },
@@ -315,7 +318,10 @@ export const createExchangeOperations = (dependencies: ExchangeOperationsDepende
           readiness: [
             ...readiness,
             ...policyReadiness(stored.policyExpectation),
-            ...(stored.areLimitsReadable ? [] : [LIMITS_UNREADABLE_ENTRY]),
+            ...(!stored.areLimitsReadable &&
+            (stored.countsUnderPolicy || (controls !== null && hasRollingLimit(controls)))
+              ? [LIMITS_UNREADABLE_ENTRY]
+              : []),
           ],
         };
       case 'rejected':
