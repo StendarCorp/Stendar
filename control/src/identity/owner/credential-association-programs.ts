@@ -43,6 +43,8 @@ export interface AssociatedCredential {
   readonly id: string;
   readonly principalId: string;
   readonly principalKind: 'agent' | 'automation';
+  readonly displayName: string;
+  readonly issuedAt: string;
   readonly scopes: readonly string[];
   readonly expiresAt: string;
   readonly revoked: boolean;
@@ -56,7 +58,7 @@ export const readAssociatedCredential = (
 ): AssociatedCredential | null => {
   const row = access.queryRows(
     context,
-    'SELECT c.id, c.principal_id, p.kind, c.scopes_json, c.expires_at, c.revoked_at, c.revocation_version FROM stendar_identity_credentials c JOIN stendar_identity_non_human_principals p ON p.id = c.principal_id WHERE c.id = ?',
+    'SELECT c.id, c.principal_id, p.kind, p.display_name, c.issued_at, c.scopes_json, c.expires_at, c.revoked_at, c.revocation_version FROM stendar_identity_credentials c JOIN stendar_identity_non_human_principals p ON p.id = c.principal_id WHERE c.id = ?',
     [credentialId],
   )[0];
   if (row === undefined) return null;
@@ -66,6 +68,8 @@ export const readAssociatedCredential = (
     typeof row.id !== 'string' ||
     typeof row.principal_id !== 'string' ||
     (row.kind !== 'agent' && row.kind !== 'automation') ||
+    typeof row.display_name !== 'string' ||
+    typeof row.issued_at !== 'string' ||
     !Array.isArray(scopes) ||
     !scopes.every((scope) => typeof scope === 'string') ||
     typeof row.expires_at !== 'string'
@@ -76,6 +80,8 @@ export const readAssociatedCredential = (
     id: row.id,
     principalId: row.principal_id,
     principalKind: row.kind,
+    displayName: row.display_name,
+    issuedAt: row.issued_at,
     scopes,
     expiresAt: row.expires_at,
     revoked: row.revoked_at !== null,

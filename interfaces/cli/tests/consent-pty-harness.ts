@@ -305,7 +305,9 @@ let routed = false;
 
 const offerDigest = 'd'.repeat(64);
 const offerTerms = {
-  revision: 1,
+  revision: 2,
+  agentDisplayName: 'Reader',
+  credentialIssuedAt: '2026-12-01T00:00:00.000Z',
   ownerId: 'human-1',
   ownerAuthorityEpoch: 1,
   credentialId: issuedCredentialId,

@@ -44,13 +44,13 @@ import {
   readLiveCredentialAssociation,
 } from './credential-associations.js';
 
-export const ASSOCIATION_OFFER_TERMS_REVISION = 1;
+export const ASSOCIATION_OFFER_TERMS_REVISION = 2;
 
 type AppendAudit = (context: TransactionContext, record: AuditRecordInput) => void;
 
-export const UnrestrictedAssociationTermsSchema = z
+const revisionOneTermsSchema = z
   .object({
-    revision: z.literal(ASSOCIATION_OFFER_TERMS_REVISION),
+    revision: z.literal(1),
     ownerId: z.string().min(1).max(256),
     ownerAuthorityEpoch: z.number().int().nonnegative(),
     credentialId: z.string().min(1).max(256),
@@ -63,11 +63,22 @@ export const UnrestrictedAssociationTermsSchema = z
   })
   .strict();
 
+export const UnrestrictedAssociationTermsSchema = revisionOneTermsSchema.extend({
+  revision: z.literal(ASSOCIATION_OFFER_TERMS_REVISION),
+  agentDisplayName: z.string().min(1).max(256),
+  credentialIssuedAt: z.string().min(1).max(64),
+});
+
+export const StoredAssociationTermsSchema = z.discriminatedUnion('revision', [
+  revisionOneTermsSchema,
+  UnrestrictedAssociationTermsSchema,
+]);
+
 export type UnrestrictedAssociationTerms = z.infer<typeof UnrestrictedAssociationTermsSchema>;
 
 export interface AssociationOfferView {
   readonly offerId: string;
-  readonly terms: UnrestrictedAssociationTerms;
+  readonly terms: z.infer<typeof StoredAssociationTermsSchema>;
   readonly termsDigest: string;
   readonly confirmation: AssociationOfferConfirmation;
   readonly state: AssociationOfferState;
@@ -104,16 +115,18 @@ const authorityEpochOf = (
 const credentialEnded = (credential: AssociatedCredential, now: TrustedNow): boolean =>
   credential.revoked || millisecondsOf(credential.expiresAt) <= now.milliseconds;
 
-const termsOf = (input: {
+interface TermsInput {
   readonly ownerId: string;
   readonly ownerAuthorityEpoch: number;
   readonly credential: AssociatedCredential;
   readonly expiresAt: string | null;
   readonly ownerViewOperations: readonly OwnerViewOperation[];
-}): UnrestrictedAssociationTerms => {
+}
+
+const revisionOneTerms = (input: TermsInput): z.infer<typeof revisionOneTermsSchema> => {
   const credentialScopes = [...new Set(input.credential.scopes)].sort();
   return {
-    revision: ASSOCIATION_OFFER_TERMS_REVISION,
+    revision: 1,
     ownerId: input.ownerId,
     ownerAuthorityEpoch: input.ownerAuthorityEpoch,
     credentialId: input.credential.id,
@@ -130,6 +143,13 @@ const termsOf = (input: {
       .sort(),
   };
 };
+
+const termsOf = (input: TermsInput): UnrestrictedAssociationTerms => ({
+  ...revisionOneTerms(input),
+  revision: ASSOCIATION_OFFER_TERMS_REVISION,
+  agentDisplayName: input.credential.displayName,
+  credentialIssuedAt: input.credential.issuedAt,
+});
 
 const normalizedExpiry = (expiresAt: string | null): string | null =>
   expiresAt === null ? null : new Date(millisecondsOf(expiresAt)).toISOString();
@@ -204,8 +224,8 @@ const end = (
 ): AssociationOffer =>
   endAssociationOfferWithAudit(context, { ...input, recordedAt: input.now.recordedAt });
 
-const termsOfOffer = (offer: AssociationOffer): UnrestrictedAssociationTerms =>
-  UnrestrictedAssociationTermsSchema.parse(parseCanonicalJson(offer.termsJson));
+const termsOfOffer = (offer: AssociationOffer): AssociationOfferView['terms'] =>
+  StoredAssociationTermsSchema.parse(parseCanonicalJson(offer.termsJson));
 
 const offerView = (offer: AssociationOffer, now: TrustedNow): AssociationOfferView => ({
   offerId: offer.id,
@@ -545,7 +565,8 @@ export const acceptOfferForCredential = (
   if (offer.expiresAt !== null && millisecondsOf(offer.expiresAt) <= input.now.milliseconds) {
     return voidOffer('void', 'expired');
   }
-  const current = termsOf({
+  const review = termsOfOffer(offer).revision === 1 ? revisionOneTerms : termsOf;
+  const current = review({
     ownerId: offer.principalId,
     ownerAuthorityEpoch: offer.ownerAuthorityEpoch,
     credential,
