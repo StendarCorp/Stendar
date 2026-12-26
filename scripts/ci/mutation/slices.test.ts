@@ -12,6 +12,7 @@ import {
   nodesAcrossBoundary,
   reloadsModules,
   sliceSetting,
+  testsRunningTypeScriptCompiler,
 } from './slices.ts';
 
 const fileListSchema = Schema.fromJsonString(Schema.Array(Schema.Struct({ file: Schema.String })));
@@ -31,7 +32,18 @@ describe('the test files a mutation slice leaves out because they reload modules
   });
 });
 
-describe('the test files Vitest finds for a CLI mutation slice', () => {
+describe('the test files Vitest finds for a mutation slice', () => {
+  it('keeps a kernel test that also compiles a TypeScript fixture', () => {
+    const kernel = mutationSlices.get('kernel');
+    if (kernel === undefined) throw new Error('missing kernel mutation slice');
+    expect(
+      testsRunningTypeScriptCompiler({
+        ...kernel,
+        tests: ['control/tests/dispatcher-interface.test.ts'],
+      }),
+    ).toEqual([]);
+  });
+
   const root = fileURLToPath(new URL('../../../', import.meta.url));
 
   const foundFiles = (slice: string): readonly string[] => {
