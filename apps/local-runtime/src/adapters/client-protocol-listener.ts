@@ -1107,6 +1107,7 @@ const answerWait = async (
   response: ServerResponse,
   options: ClientProtocolListenerOptions,
 ): Promise<AnsweredCall> => {
+  if (response.destroyed && !response.writableEnded) return { outcome: { kind: 'client-closed' } };
   const boundedWait = {
     ...waitRequest,
     durationMs: Math.min(waitRequest.durationMs, options.maximumWaitMs),
