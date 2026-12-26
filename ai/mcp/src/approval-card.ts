@@ -13,63 +13,35 @@ import {
 } from '@modelcontextprotocol/server';
 import { actionProposeContract } from '@stendar/control/actions/operations';
 import {
-  proposalCardActionSchema,
   proposalCardAnswerContract,
   proposalCardReadContract,
 } from '@stendar/control/authority/financial-operations';
 import {
   AgentAppHostSchema,
-  CARD_ANSWER_REFUSALS,
   CARD_ANSWERS,
   CARD_APPROVE_OFFERS,
-  CARD_DECIDED_OUTCOMES,
   type AgentAppHost,
   type CardAnswer,
   type CardApproveOffer,
   type DecisionMaterial,
 } from '@stendar/control/authority/proposals';
 import type { OperationReference } from '@stendar/control/contracts/domain-envelopes';
-import { posixCommand, posixWord } from '@stendar/control/contracts/shell-words';
+import { posixCommand } from '@stendar/control/contracts/shell-words';
 import { z } from 'zod';
 
+import { APP_CARD_META_KEY, type AppCard } from './app-card.js';
 import { APP_CARD_MIME_TYPE } from './approval-card-resource.js';
+import type { CardOutcome } from './card-outcome.js';
 import { connectionClientIdentity } from './connection-client-identity.js';
 
+export { APP_CARD_ANSWER_TOOL } from './app-card.js';
+export { CardOutcomeSchema, type CardOutcome } from './card-outcome.js';
+
 export const CARD_INPUT_KEY = 'approval';
-
-export const APP_CARD_META_KEY = 'stendar/approval-card';
-
-export const APP_CARD_ANSWER_TOOL = 'stendar_approval_card_answer';
 
 const UI_EXTENSION = 'io.modelcontextprotocol/ui';
 
 const CARD_STATE_TTL_SECONDS = 600;
-
-export const CardOutcomeSchema = z.discriminatedUnion('kind', [
-  z
-    .object({
-      kind: z.literal('decided'),
-      outcome: z.enum(CARD_DECIDED_OUTCOMES),
-      action: proposalCardActionSchema,
-    })
-    .strict(),
-  z
-    .object({
-      kind: z.literal('not_decided'),
-      reason: z.enum([
-        'dismissed',
-        'not_sent',
-        'not_shown',
-        'clock_uncertain',
-        'unknown',
-        ...CARD_ANSWER_REFUSALS,
-      ]),
-    })
-    .strict(),
-  z.object({ kind: z.literal('outcome_unknown') }).strict(),
-]);
-
-export type CardOutcome = z.infer<typeof CardOutcomeSchema>;
 
 type Proposal = z.infer<typeof actionProposeContract.output>;
 
@@ -182,6 +154,9 @@ const expiryLine = (material: DecisionMaterial) => `This request expires at ${ma
 export const decideCommand = (actionId: string): string =>
   posixCommand(['stendar', 'proposals', 'decide', actionId]);
 
+const showCommand = (actionId: string): string =>
+  posixCommand(['stendar', 'actions', 'show', actionId]);
+
 const cardNotice = (offer: CardApproveOffer, actionId: string) =>
   offer === 'offered'
     ? 'Approve lets Stendar run this action once. Reject denies it. Only you should answer.'
@@ -196,15 +171,6 @@ const cardMessage = (material: DecisionMaterial, offer: CardApproveOffer, action
     expiryLine(material),
     cardNotice(offer, actionId),
   ].join('\n');
-
-const appOutcomeTexts = (actionId: string) => ({
-  approved_once: 'Approved. Stendar runs this action once.',
-  rejected: 'Rejected. Stendar will not run this action.',
-  outcome_unknown: `Stendar could not confirm your answer, so it may have been recorded. Run \`stendar actions show ${posixWord(actionId)}\` to see whether it decided the action.`,
-  above_cap: `This trade is above your card approval cap. To approve it, run \`${decideCommand(actionId)}\` or use your messaging channel.`,
-  retry: 'Your answer did not reach Stendar, and nothing was decided. You can answer again.',
-  not_decided: `Nothing was decided. Decide with \`${decideCommand(actionId)}\` or in your messaging channel.`,
-});
 
 const ClientFactsSchema = z.object({
   capabilities: z.looseObject({
@@ -328,8 +294,11 @@ export const appCardMeta = ({ state, material }: CardShown, token: string) => ({
     feeExplanation: material.feeExplanation,
     expiry: expiryLine(material),
     notice: cardNotice(state.offer, state.binding.actionId),
-    outcomes: appOutcomeTexts(state.binding.actionId),
-  },
+    commands: {
+      show: showCommand(state.binding.actionId),
+      decide: decideCommand(state.binding.actionId),
+    },
+  } satisfies AppCard,
 });
 
 export const AppCardAnswerSchema = z

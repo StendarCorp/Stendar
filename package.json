@@ -123,9 +123,13 @@
       },
       "ai/mcp": {
         "entry": [
+          "src/approval-card-page/index.ts",
           "tests/fixtures/*-compile-fail/*.ts"
         ],
         "paths": {
+          "#approval-card-page": [
+            "./src/built-approval-card-page.d.ts"
+          ],
           "#tool-listing": [
             "./src/built-tool-listing.d.ts"
           ]
