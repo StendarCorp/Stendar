@@ -828,6 +828,20 @@ describe('provider HTTP transport adapter', () => {
     expect(failure).toMatchObject({ reason: 'dns', host: CREDENTIAL_HOST });
   });
 
+  it('reports a host that does not exist as not sent with reason dns', async () => {
+    const host = 'absent.test';
+    const transport = makeProviderHttpTransport({
+      hostRules: hostRules.map((rule) =>
+        rule.host === CREDENTIAL_HOST ? { ...rule, host } : rule,
+      ),
+    });
+
+    const failure = await sendFailure(transport, providerRequest({ host }));
+
+    expect(failure).toBeInstanceOf(ProviderTransportNotSent);
+    expect(failure).toMatchObject({ reason: 'dns', host });
+  });
+
   it('reports a server that accepts the connection and never completes the TLS handshake as not sent with reason connect after the timeout', async () => {
     const server = await startTcpServer(() => undefined);
     const { transport } = transportFor(server.port);

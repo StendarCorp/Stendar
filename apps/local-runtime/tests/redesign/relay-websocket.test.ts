@@ -68,4 +68,40 @@ describe('the relay WebSocket transport', () => {
     expect(frames).toEqual([MAX_FRAME_BYTES]);
     socket.close();
   });
+
+  it('reaches a relay by its host name', async () => {
+    const url = await relayThatSends(['a notice']);
+    const texts: string[] = [];
+    const socket = webSocketRelayTransport.connect(url.replace('127.0.0.1', 'localhost'), {
+      onOpen: () => {},
+      onText: (text) => {
+        texts.push(text);
+      },
+      onBinary: () => {},
+      onClose: () => {},
+    });
+
+    await vi.waitFor(() => {
+      expect(texts).toEqual(['a notice']);
+    });
+    socket.close();
+  });
+
+  it('closes a connection to a host that does not exist without opening it', async () => {
+    const events: string[] = [];
+    webSocketRelayTransport.connect('ws://absent.invalid/relay', {
+      onOpen: () => {
+        events.push('open');
+      },
+      onText: () => {},
+      onBinary: () => {},
+      onClose: (code) => {
+        events.push(`closed ${String(code)}`);
+      },
+    });
+
+    await vi.waitFor(() => {
+      expect(events).toEqual(['closed 1006']);
+    });
+  });
 });
