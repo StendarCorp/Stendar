@@ -247,6 +247,7 @@ function lockedDependents(root: string, lockfile: Record<string, unknown>): Depe
 function overrideFaults(
   overrides: Readonly<Record<string, string>>,
   dependents: readonly Dependent[],
+  lockfile: Record<string, unknown>,
 ): string[] {
   const named = new Set<string>();
   return Object.entries(overrides).flatMap(([selector, target]) => {
@@ -258,6 +259,11 @@ function overrideFaults(
       ];
     }
     named.add(name);
+    if (unresolvedPackages(lockfile, [name]).length > 0) {
+      return [
+        `${line} is for a package that is not locked. Delete it from pnpm-workspace.yaml and run pnpm install.`,
+      ];
+    }
     const replaced = dependents
       .flatMap(({ dependencies, optionalDependencies }) => [
         fieldOf(dependencies, name),
@@ -522,7 +528,7 @@ describe('integration: pnpm lockfile overrides', () => {
   });
 
   it('overrides a dependency only with a floor that a locked package cannot reach by itself', () => {
-    expect(overrideFaults(overrides, lockedDependents(root, lockfile))).toEqual([]);
+    expect(overrideFaults(overrides, lockedDependents(root, lockfile), lockfile)).toEqual([]);
   });
 
   it('locks no version that an override replaces', () => {
@@ -538,13 +544,22 @@ describe('integration: pnpm lockfile overrides', () => {
   describe('override rule', () => {
     const old = { dependencies: { library: '^6.0.0', pinned: '8.21.0', patch: '0.0.2' } };
     const open = { dependencies: { library: '^6.0.0 || ^7.0.0 || ^8.0.0' } };
+    const excluded = { optionalDependencies: { 'platform-binary': '1.0.0' } };
+    const locked = {
+      packages: {
+        'library@7.0.0': {},
+        'pinned@8.23.0': {},
+        'patch@0.0.3': {},
+        'unasked@1.0.0': {},
+      },
+    };
 
     it.each([
       [{ 'library@<7.0.0': '^7.0.0', 'pinned@<8.23.0': '^8.23.0' }, [old]],
       [{ 'pinned@<8.23.0': '^8.23.0' }, [old, open]],
       [{ 'library@<7.0.0': '^7.0.0' }, [{ optionalDependencies: { library: '^6.0.0' } }]],
     ])('accepts %j', (candidate, dependents) => {
-      expect(overrideFaults(candidate, dependents)).toEqual([]);
+      expect(overrideFaults(candidate, dependents, locked)).toEqual([]);
     });
 
     it.each([
@@ -557,15 +572,18 @@ describe('integration: pnpm lockfile overrides', () => {
       [{ library: '7.0.0' }, [old], 'must read'],
       [{ 'old@^1.0.0>pinned@<8.23.0': '^8.23.0' }, [old], 'must read'],
       [{ 'library@<7.0.0': '^7.0.0' }, [open], 'lifts nothing. Delete it'],
-      [{ 'absent@<1.0.0': '^1.0.0' }, [old], 'lifts nothing. Delete it'],
+      [{ 'unasked@<1.0.0': '^1.0.0' }, [old], 'lifts nothing. Delete it'],
+      [{ 'platform-binary@<2.0.0': '^2.0.0' }, [excluded], 'is for a package that is not locked'],
       [{ 'library@<7.0.0': '^7.0.0' }, [old, open], 'keeps library back'],
     ])('rejects %j', (candidate, dependents, fault) => {
-      expect(overrideFaults(candidate, dependents)).toEqual([matching.stringContaining(fault)]);
+      expect(overrideFaults(candidate, dependents, locked)).toEqual([
+        matching.stringContaining(fault),
+      ]);
     });
 
     it('rejects a second line for one package', () => {
       const candidate = { 'pinned@<8.23.0': '^8.23.0', 'pinned@<8.22.0': '^8.22.0' };
-      expect(overrideFaults(candidate, [old])).toEqual([
+      expect(overrideFaults(candidate, [old], locked)).toEqual([
         matching.stringContaining("'pinned@<8.22.0': ^8.22.0 must read"),
       ]);
     });
