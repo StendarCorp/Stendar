@@ -95,9 +95,10 @@ interface WatchedServerConnections {
   readonly firstClosedAt: Promise<number>;
 }
 
-export const watchServerConnections = async <T>(
-  operation: (watched: WatchedServerConnections) => Promise<T>,
-): Promise<{ readonly result: T; readonly serverConnections: number }> => {
+export const startWatchingServerConnections = (): WatchedServerConnections & {
+  readonly serverConnections: () => number;
+  readonly stop: () => void;
+} => {
   const serverSockets = new Set<Socket>();
   const closedAt: number[] = [];
   let firstClosed = (_at: number): void => undefined;
@@ -121,11 +122,24 @@ export const watchServerConnections = async <T>(
     }
   };
   subscribe('http.server.request.start', onRequestStart);
+  return {
+    closedAt,
+    firstClosedAt,
+    serverConnections: () => serverSockets.size,
+    stop: () => {
+      unsubscribe('http.server.request.start', onRequestStart);
+    },
+  };
+};
+
+export const watchServerConnections = async <T>(
+  operation: (watched: WatchedServerConnections) => Promise<T>,
+  watched = startWatchingServerConnections(),
+): Promise<{ readonly result: T; readonly serverConnections: number }> => {
   try {
-    const result = await operation({ closedAt, firstClosedAt });
-    return { result, serverConnections: serverSockets.size };
+    return { result: await operation(watched), serverConnections: watched.serverConnections() };
   } finally {
-    unsubscribe('http.server.request.start', onRequestStart);
+    watched.stop();
   }
 };
 
