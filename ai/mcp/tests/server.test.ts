@@ -42,6 +42,7 @@ import {
   type MCPServerConfig,
 } from '../src/server.js';
 import { connectStdio } from '../src/transports/stdio.js';
+import { HOW_TO_STOP, lineCodexShows } from './fixtures/shown-instructions.js';
 import { matching } from '../../../tests/matchers.js';
 
 const MODERN = { versionNegotiation: { mode: { pin: '2026-07-28' } } } as const;
@@ -79,6 +80,7 @@ const LINUX_KERNEL = '6.8.0-45-generic';
 const WSL_KERNEL = '5.15.153.1-microsoft-standard-WSL2';
 
 const INSTRUCTIONS = [
+  'To stop trading or everything, call stendar_emergency_stop. Say stopped only for the scope it answers stopped, usually your own work (self scope from stendar_capabilities). To stop more, the principal user runs stendar emergency stop --scope global.',
   'Plan before proposing.',
   'Plans are inert.',
   'A proposal may execute at once.',
@@ -843,6 +845,18 @@ describe('stendar MCP server tool list', () => {
       const { client } = await connect(readyServer().config, clientOptions);
 
       expect(client.getInstructions()).toBe(INSTRUCTIONS);
+    },
+  );
+
+  it.each([
+    ['2026-07-28', MODERN],
+    ['2025-06-18', LEGACY],
+  ] as const)(
+    'tells a model that Codex shows only the first line how to stop, when to say stopped, and who stops more, on %s',
+    async (_revision, clientOptions) => {
+      const { client } = await connect(readyServer().config, clientOptions);
+
+      expect(lineCodexShows(client.getInstructions())).toMatch(HOW_TO_STOP);
     },
   );
 
