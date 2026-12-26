@@ -7,7 +7,7 @@ import Database from 'better-sqlite3-multiple-ciphers';
 
 import { packagedAddonPathIn } from '../../control/src/resources/packaged.ts';
 
-const [, , storedValue] = process.argv;
+const [storedValue] = process.argv.slice(2);
 if (storedValue === undefined) {
   throw new Error('pass the value the probe should store in SQLite and read back');
 }

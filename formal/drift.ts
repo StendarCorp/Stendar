@@ -1,7 +1,6 @@
 #!/usr/bin/env node
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
-import { pathToFileURL } from 'node:url';
 
 function strings(value: unknown): value is string[] {
   return Array.isArray(value) && value.every((part: unknown) => typeof part === 'string');
@@ -119,6 +118,6 @@ const main = () => {
   console.log('model drift check passed');
 };
 
-if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (import.meta.main) {
   main();
 }
