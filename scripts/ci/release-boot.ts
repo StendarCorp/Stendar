@@ -16,11 +16,12 @@ import { parseArgs } from 'node:util';
 import { releaseLauncherProgram } from '../../control/src/resources/packaged.ts';
 import { processRunning } from '../../control/src/resources/process-signal.ts';
 import { internalRoleArguments } from '../../interfaces/cli/src/release/release-layout.ts';
+import { lookUntil } from '../../tooling/verify-stendar/src/wait.ts';
 import { nodeArtifact } from '../security/node-artifact.ts';
 import { fieldOf } from './unknown-fields.ts';
 
 const bootPath = '/usr/bin:/bin';
-const commandBoundMilliseconds = 180_000;
+const commandBound = { timeout: 180_000, killSignal: 'SIGKILL' } as const;
 const tarballName = /^(stendar-0\.1\.0-beta\.[1-9][0-9]{0,8})-linux-x64\.tar\.gz$/u;
 
 type BootEnvironment = Readonly<Record<'HOME' | 'PATH' | 'LANG', string>>;
@@ -72,16 +73,13 @@ const run = ({
       env,
       cwd: env.HOME,
       stdio: ['pipe', 'pipe', 'pipe', ...secrets.map(() => 'pipe' as const)],
+      ...commandBound,
     });
     const { stdin: childStdin, stdout: childStdout, stderr: childStderr } = child;
     if (childStdin === null || childStdout === null || childStderr === null)
       throw new TypeError(`${basename(command)} was spawned without piped standard streams`);
     let stdout = '';
     let stderr = '';
-    const timer = setTimeout(() => {
-      child.kill('SIGKILL');
-      rejectRun(new Error(`${basename(command)} ${args[0] ?? ''} did not finish in time`));
-    }, commandBoundMilliseconds);
     childStdout.on('data', (chunk: unknown) => {
       stdout += text(chunk);
     });
@@ -100,8 +98,9 @@ const run = ({
     childStdin.end(stdin ?? '');
     child.once('error', rejectRun);
     child.once('exit', (code: number | null) => {
-      clearTimeout(timer);
-      resolveRun({ code, stdout, stderr });
+      if (child.killed)
+        rejectRun(new Error(`${basename(command)} ${args[0] ?? ''} did not finish in time`));
+      else resolveRun({ code, stdout, stderr });
     });
   });
 
@@ -170,16 +169,15 @@ const mcpInitializeAndCall = (
   env: BootEnvironment,
 ): Promise<CommandResult & { readonly initialized: unknown; readonly called: unknown }> =>
   new Promise((resolveAnswers, rejectAnswers) => {
-    const child = spawn(launcher, [], { env, cwd: env.HOME, stdio: ['pipe', 'pipe', 'pipe'] });
+    const child = spawn(launcher, [], {
+      env,
+      cwd: env.HOME,
+      stdio: ['pipe', 'pipe', 'pipe'],
+      ...commandBound,
+    });
     let stdout = '';
     let stderr = '';
     const answers: unknown[] = [];
-    const timer = setTimeout(() => {
-      child.kill('SIGKILL');
-      rejectAnswers(
-        new Error(`stendar-mcp-stdio answered ${String(answers.length)} of 2 requests\n${stderr}`),
-      );
-    }, commandBoundMilliseconds);
     child.stderr.on('data', (chunk: unknown) => {
       stderr += text(chunk);
     });
@@ -194,20 +192,23 @@ const mcpInitializeAndCall = (
     });
     child.once('error', rejectAnswers);
     child.once('exit', (code: number | null) => {
-      clearTimeout(timer);
-      resolveAnswers({ code, initialized: answers[0], called: answers[1], stdout, stderr });
+      if (child.killed)
+        rejectAnswers(
+          new Error(
+            `stendar-mcp-stdio answered ${String(answers.length)} of 2 requests\n${stderr}`,
+          ),
+        );
+      else resolveAnswers({ code, initialized: answers[0], called: answers[1], stdout, stderr });
     });
     child.stdin.write(initializeRequest);
   });
 
-const waitForExit = async (pid: number): Promise<boolean> => {
-  for (let attempt = 0; attempt < 100 && processRunning(pid); attempt += 1) {
-    await new Promise((resolveWait) => {
-      setTimeout(resolveWait, 100);
-    });
-  }
-  return !processRunning(pid);
-};
+const waitForExit = (pid: number): Promise<boolean> =>
+  lookUntil(
+    () => !processRunning(pid),
+    (exited) => exited,
+    { within: 10_000, pause: 100 },
+  );
 
 export const bootFailureRemedy =
   'The release tarball did not boot the way a user runs it. Fix the product code or the build step in scripts/ci/release-tarball.ts that caused it, rebuild the tarball, and boot it again; do not skip or weaken this boot check.';

@@ -106,7 +106,7 @@ describe('the wait for a dispatched run', () => {
 
   it('refuses a run that never ends only once the 20 minutes are over', () => {
     const { outcome, after } = waiting([[0, pending]]);
-    expect(outcome).toContain('Timed out waiting for run 21. Reconcile before retrying.');
+    expect(outcome).toContain('Timed out waiting for run 21. Reconcile before retrying');
     expect(after).toBe(20 * minutes);
   });
 

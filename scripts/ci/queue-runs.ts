@@ -1,4 +1,4 @@
-import { setTimeout as sleep } from 'node:timers/promises';
+import { lookUntil } from '../../tooling/verify-stendar/src/wait.ts';
 import { completeRows, UnavailableEvidence } from './review-run.ts';
 import { fieldOf } from './unknown-fields.ts';
 
@@ -6,20 +6,20 @@ export async function waitFor<Evidence>(
   read: () => Evidence | undefined,
   { within, pause = 10_000, missing }: { within: number; pause?: number; missing: string },
 ): Promise<Evidence> {
-  const deadline = performance.now() + within;
-  for (;;) {
-    const last = performance.now() >= deadline;
-    let gap = missing;
-    try {
-      const evidence = read();
-      if (evidence !== undefined) return evidence;
-    } catch (error) {
-      if (!(error instanceof UnavailableEvidence)) throw error;
-      gap = `${missing}. ${error.message}`;
-    }
-    if (last) throw new UnavailableEvidence(gap);
-    await sleep(Math.min(pause, Math.max(0, deadline - performance.now())));
-  }
+  const { evidence, gap } = await lookUntil(
+    () => {
+      try {
+        return { evidence: read(), gap: missing };
+      } catch (error) {
+        if (!(error instanceof UnavailableEvidence)) throw error;
+        return { evidence: undefined, gap: `${missing}. ${error.message}` };
+      }
+    },
+    (look) => look.evidence !== undefined,
+    { within, pause },
+  );
+  if (evidence === undefined) throw new UnavailableEvidence(gap);
+  return evidence;
 }
 
 export function mergeGroupCi(listing: unknown, repo: string, head: string) {

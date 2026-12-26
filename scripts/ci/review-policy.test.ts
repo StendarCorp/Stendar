@@ -10,9 +10,9 @@ import {
   reviewPolicyFixture,
   type Outcome,
 } from './review-policy-fixture.ts';
+import { movedClock } from './moved-clock-fixture.ts';
 import type { EvidenceTime } from './emergency-evidence.ts';
 import { confirmJudged, JudgmentStop, type JudgedState } from './review-judgment.ts';
-import { planWaitMinutes } from './review-policy.ts';
 
 type Fixture = ReturnType<typeof reviewPolicyFixture>;
 type QueuedPullRequest = ReturnType<Fixture['pullRequest']>;
@@ -854,16 +854,13 @@ describe('protected review policy judge', { timeout: 120_000 }, () => {
     fixture.decide('primary-ready');
     const artifacts = 'actions/runs/5/artifacts?name=stendar-review-plan';
     const { artifacts: saved } = response(fixture, artifacts) as { artifacts: unknown[] };
-    const speed = 25;
-    const clock = `const now = performance.now.bind(performance); performance.now = () => now() * ${speed};`;
-    const waited = { NODE_OPTIONS: `--import=data:text/javascript,${encodeURIComponent(clock)}` };
+    const clock = join(fixture.root, 'clock');
     for (const copies of [[], [...saved, ...saved]]) {
       fixture.api(artifacts, { total_count: copies.length, artifacts: copies });
-      const started = performance.now();
-      expect(refused(fixture.candidate(group, waited))).toContain(
+      expect(refused(fixture.candidate(group, movedClock(clock)))).toContain(
         `Merge group CI has not saved one readable plan for candidate ${group.candidate}; the candidate stays unconfirmed. Expected one stendar-review-plan artifact for run 5`,
       );
-      expect((performance.now() - started) * speed).toBeGreaterThan(planWaitMinutes * 60_000);
+      expect(readFileSync(clock, 'utf8')).toBe('240000');
     }
   });
 
