@@ -40,6 +40,7 @@ import {
   type SqliteTestDatabase,
 } from '../../../control/tests/support/sqlite-test-database.js';
 import { matching } from '../../../tests/matchers.js';
+import { columnsOf } from '../../../control/tests/support/stored-columns.js';
 
 type Row = Readonly<Record<string, unknown>>;
 type Seed = readonly (readonly [string, Row])[];
@@ -162,7 +163,9 @@ const countRows = (
 ) =>
   Effect.runPromise(
     resource.read((context) =>
-      Effect.sync(() => access.queryRows(context, `SELECT count(*) AS count FROM ${tableName}`)[0]),
+      Effect.sync(
+        () => columnsOf(access.queryRows(context, `SELECT count(*) AS count FROM ${tableName}`))[0],
+      ),
     ),
   );
 
@@ -388,12 +391,12 @@ describe('connections persistence definitions', () => {
       return Effect.runPromise(
         resource.read((context) =>
           Effect.sync(() =>
-            access
-              .queryRows(
+            columnsOf(
+              access.queryRows(
                 context,
                 "SELECT type, name FROM sqlite_master WHERE name LIKE 'stendar_connections_%' ORDER BY rowid",
-              )
-              .map((row) => [row.type, row.name]),
+              ),
+            ).map((row) => [row.type, row.name]),
           ),
         ),
       );

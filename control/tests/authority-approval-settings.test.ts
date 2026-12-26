@@ -24,6 +24,7 @@ import {
 import { humanId } from '@stendar/control/identity';
 import type { TransactionContext } from '@stendar/control/resources';
 import { openSqliteTestDatabase, type SqliteTestDatabase } from './support/sqlite-test-database.js';
+import { columnsOf } from './support/stored-columns.js';
 
 const directories: string[] = [];
 const owner = humanId('human-1');
@@ -126,23 +127,25 @@ const settings = (database: Database) =>
 
 const settingRows = (database: Database) =>
   read(database, (context) =>
-    database.access.queryRows(context, 'SELECT * FROM stendar_authority_approval_settings'),
+    columnsOf(
+      database.access.queryRows(context, 'SELECT * FROM stendar_authority_approval_settings'),
+    ),
   );
 
 const auditRows = (database: Database) =>
   read(database, (context) =>
-    database.access
-      .queryRows(
+    columnsOf(
+      database.access.queryRows(
         context,
         'SELECT scope, event_type, actor_id, recorded_at, evidence_json FROM stendar_audit_records ORDER BY ordinal',
-      )
-      .map((row) => ({
-        scope: row.scope,
-        eventType: row.event_type,
-        actorId: row.actor_id,
-        recordedAt: row.recorded_at,
-        evidence: JSON.parse(String(row.evidence_json)) as unknown,
-      })),
+      ),
+    ).map((row) => ({
+      scope: row.scope,
+      eventType: row.event_type,
+      actorId: row.actor_id,
+      recordedAt: row.recorded_at,
+      evidence: JSON.parse(String(row.evidence_json)) as unknown,
+    })),
   );
 
 describe('approval validity resolution', () => {

@@ -8,7 +8,12 @@ import {
 } from '../../contracts/index.js';
 import { generatedIdCheck, safeTokenCheck, sqlList } from '../../contracts/persistence-checks.js';
 import { DEFAULT_WORKSPACE_ID, humanId, type HumanId } from '../../identity/index.js';
-import type { TransactionContext } from '../../resources/index.js';
+import {
+  storedColumn,
+  storedRecord,
+  type StoredRows,
+  type TransactionContext,
+} from '../../resources/index.js';
 import type { ControlChangeProposalV2, ControlChangeRequest } from '../control-changes/index.js';
 import { ControlChangeAcceptanceRejected } from '../decisions/assembly.js';
 import { readPairedPhoneChannel } from '../messaging/assembly.js';
@@ -59,7 +64,7 @@ export interface EmergencyPersistenceAccess {
     context: TransactionContext,
     sql: string,
     parameters?: readonly unknown[],
-  ) => readonly Readonly<Record<string, unknown>>[];
+  ) => StoredRows;
   readonly execute: (
     context: TransactionContext,
     sql: string,
@@ -405,7 +410,7 @@ const storedAuthority = (
   }
 };
 
-const eventFromRow = (row: Row): EmergencyEvent => {
+const eventFromRow = storedRecord('stop record', (row): EmergencyEvent => {
   const parsed = storedEventSchema.safeParse(row);
   if (!parsed.success) throw storedFactError('restriction', row, 'id');
   const stored = parsed.data;
@@ -429,9 +434,9 @@ const eventFromRow = (row: Row): EmergencyEvent => {
     },
     recordedAt: stored.recorded_at,
   };
-};
+});
 
-const grantFromRow = (row: Row): EmergencyGrant => {
+const grantFromRow = storedRecord('stop permission', (row): EmergencyGrant => {
   const parsed = storedGrantSchema.safeParse(row);
   if (!parsed.success) throw storedFactError('grant', row, 'id');
   const stored = parsed.data;
@@ -446,7 +451,7 @@ const grantFromRow = (row: Row): EmergencyGrant => {
     status: stored.status,
     recordedAt: stored.recorded_at,
   };
-};
+});
 
 const eventColumns =
   'id, sequence, event, scope_kind, scope_key, scope_json, actor_kind, actor_id, authority_source, emergency_grant_id, messaging_channel_id, principal_kind, principal_id, workspace_id, operation_contract_digest, idempotency_key, intent_digest, caller_request_id, recorded_at';
@@ -460,8 +465,8 @@ const isRestriction = (event: EmergencyEvent): event is EmergencyRestriction =>
 const isResumeEvent = (event: EmergencyEvent): event is EmergencyResumeEvent =>
   event.event === 'resume';
 
-const restrictions = (rows: readonly Row[]): readonly EmergencyRestriction[] =>
-  rows.map(eventFromRow).filter(isRestriction);
+const restrictions = (rows: StoredRows): readonly EmergencyRestriction[] =>
+  rows.allOrNone(eventFromRow).filter(isRestriction);
 
 const newEmergencyRestrictionId = (): EmergencyRestrictionId =>
   emergencyRestrictionId(`emr_${randomBytes(16).toString('hex')}`);
@@ -470,16 +475,17 @@ const nextEventSequence = (
   context: TransactionContext,
   access: EmergencyPersistenceAccess,
   scopeKey: string,
-): number => {
-  const next = access.queryRows(
-    context,
-    `SELECT coalesce(max(sequence), 0) + 1 AS next FROM ${restrictionsTable}`,
-  )[0]?.next;
-  if (typeof next !== 'number' || !Number.isSafeInteger(next)) {
-    throw new EmergencyStoredFactError({ fact: 'restriction', id: scopeKey });
-  }
-  return next;
-};
+): number =>
+  access
+    .queryRows(context, `SELECT coalesce(max(sequence), 0) + 1 AS next FROM ${restrictionsTable}`)
+    .only(
+      storedColumn('count', 'next', (next): number => {
+        if (typeof next !== 'number' || !Number.isSafeInteger(next)) {
+          throw new EmergencyStoredFactError({ fact: 'restriction', id: scopeKey });
+        }
+        return next;
+      }),
+    );
 
 const insertEvent = (
   context: TransactionContext,
@@ -514,6 +520,21 @@ const insertEvent = (
   );
 };
 
+const selfStopSettingOfRow = (principalId: string) =>
+  storedRecord('self-stop setting', (row): SelfStopSetting => {
+    const parsed = storedSettingSchema.safeParse(row);
+    if (!parsed.success) {
+      throw new EmergencyStoredFactError({ fact: 'self_stop_setting', id: principalId });
+    }
+    return {
+      kind: 'stored',
+      enabled: parsed.data.enabled === 1,
+      version: parsed.data.version,
+      setByHumanId: humanId(parsed.data.set_by_human_id),
+      recordedAt: parsed.data.recorded_at,
+    };
+  });
+
 export const readSelfStopSetting = (
   context: TransactionContext,
   input: {
@@ -526,19 +547,10 @@ export const readSelfStopSetting = (
     context,
     `SELECT enabled, version, set_by_human_id, recorded_at FROM ${selfStopSettingsTable} WHERE principal_kind = ? AND principal_id = ?`,
     [input.principalKind, input.principalId],
-  )[0];
-  if (row === undefined) return { kind: 'default', enabled: true };
-  const parsed = storedSettingSchema.safeParse(row);
-  if (!parsed.success) {
-    throw new EmergencyStoredFactError({ fact: 'self_stop_setting', id: input.principalId });
-  }
-  return {
-    kind: 'stored',
-    enabled: parsed.data.enabled === 1,
-    version: parsed.data.version,
-    setByHumanId: humanId(parsed.data.set_by_human_id),
-    recordedAt: parsed.data.recorded_at,
-  };
+  ).first;
+  return row === undefined
+    ? { kind: 'default', enabled: true }
+    : selfStopSettingOfRow(input.principalId)(row);
 };
 
 export const listEmergencyGrants = (
@@ -551,20 +563,24 @@ export const listEmergencyGrants = (
       `SELECT ${grantColumns} FROM ${grantsTable} WHERE holder_human_id = ? ORDER BY rowid`,
       [input.holderHumanId],
     )
-    .map(grantFromRow);
+    .allOrNone(grantFromRow);
+
+const workspaceIdOfRow = storedColumn('principal', 'workspace_id', (workspace): string | null =>
+  typeof workspace === 'string' ? workspace : null,
+);
 
 const principalWorkspace = (
   context: TransactionContext,
   access: EmergencyPersistenceAccess,
   scope: EmergencySelfScope,
-): string | null => {
-  const workspace = access.queryRows(
-    context,
-    'SELECT workspace_id FROM stendar_identity_non_human_principals WHERE id = ? AND kind = ?',
-    [scope.principalId, scope.principalKind],
-  )[0]?.workspace_id;
-  return typeof workspace === 'string' ? workspace : null;
-};
+): string | null =>
+  access
+    .queryRows(
+      context,
+      'SELECT workspace_id FROM stendar_identity_non_human_principals WHERE id = ? AND kind = ?',
+      [scope.principalId, scope.principalKind],
+    )
+    .only(workspaceIdOfRow);
 
 export const emergencyScopeWorkspace = (
   context: TransactionContext,
@@ -605,7 +621,7 @@ const coveringGrants = (
       `SELECT ${grantColumns} FROM ${grantsTable} WHERE holder_human_id = ? AND capability = ? AND status = 'active' ORDER BY rowid`,
       [input.holder, input.capability],
     )
-    .map(grantFromRow);
+    .allOrNone(grantFromRow);
   if (scope.kind !== 'self') {
     return grants.filter((grant) => grantCovers({ grantScope: grant.scope, targetScope: scope }));
   }
@@ -723,7 +739,7 @@ const lookupEmergencyEvent = (
       input.event,
       input.idempotencyKey,
     ],
-  )[0];
+  ).first;
   return row === undefined ? null : eventFromRow(row);
 };
 
@@ -736,7 +752,7 @@ const latestResumeForScope = (
     context,
     `SELECT ${eventColumns} FROM ${restrictionsTable} INDEXED BY ${resumeIndex} WHERE scope_key = ? AND event = 'resume' ORDER BY sequence DESC LIMIT 1`,
     [scopeKey],
-  )[0];
+  ).first;
   return row === undefined ? null : eventFromRow(row);
 };
 
@@ -767,6 +783,14 @@ const storedText = (row: Row, column: string): string => {
 const storedOptionalText = (row: Row, column: string): string | null =>
   row[column] === null ? null : storedText(row, column);
 
+const stopKeyMatches = (idempotencyKey: string) =>
+  storedRecord(
+    'stop record',
+    (row) =>
+      storedText(row, 'idempotency_key') ===
+      storedStopKey(idempotencyKey, storedOptionalText(row, 'resumed_by')),
+  );
+
 const stopKeyUsedAtOtherScope = (
   context: TransactionContext,
   input: {
@@ -788,11 +812,7 @@ const stopKeyUsedAtOtherScope = (
         input.scopeKey,
       ],
     )
-    .some(
-      (row) =>
-        storedText(row, 'idempotency_key') ===
-        storedStopKey(input.idempotencyKey, storedOptionalText(row, 'resumed_by')),
-    );
+    .some(stopKeyMatches(input.idempotencyKey));
 
 export const lookupStopEvent = (
   context: TransactionContext,
@@ -882,7 +902,7 @@ const latestEventForScope = (
     context,
     `SELECT ${eventColumns} FROM ${restrictionsTable} WHERE scope_key = ? ORDER BY sequence DESC LIMIT 1`,
     [scopeKey],
-  )[0];
+  ).first;
   return row === undefined ? null : eventFromRow(row);
 };
 
@@ -1055,7 +1075,7 @@ export const activeEmergencyGrantsWithTerms = (
       `SELECT ${grantColumns} FROM ${grantsTable} WHERE holder_human_id = ? AND capability = ? AND scope_key = ? AND status = 'active' ORDER BY rowid LIMIT ?`,
       [input.holderHumanId, input.capability, emergencyScopeKey(input.scope), input.limit],
     )
-    .map((row) => grantFromRow(row).id);
+    .allOrNone((row) => grantFromRow(row).id);
 
 export const applyAcceptedEmergencyAuthority = (
   context: TransactionContext,
@@ -1123,7 +1143,7 @@ export const revokeEmergencyGrants = (
       `SELECT ${grantColumns} FROM ${grantsTable} WHERE holder_human_id = ? AND capability = ? AND scope_key = ? AND status = 'active' ORDER BY rowid`,
       [input.holderHumanId, input.capability, scopeKey],
     )
-    .map(grantFromRow);
+    .allOrNone(grantFromRow);
   if (grants.length === 0) return { kind: 'none_active' };
   const auditWorkspace =
     emergencyScopeWorkspace(context, { access: input.access, scope: input.scope }) ??

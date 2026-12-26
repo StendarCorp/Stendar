@@ -12,7 +12,12 @@ import {
 import type { VerifiedPrincipalContext } from '../../contracts/domain-envelopes.js';
 import { generatedIdCheck, sqlList } from '../../contracts/persistence-checks.js';
 import type { HumanId } from '../../identity/index.js';
-import type { TransactionContext } from '../../resources/index.js';
+import {
+  storedColumn,
+  storedRecord,
+  type StoredRows,
+  type TransactionContext,
+} from '../../resources/index.js';
 import type { ControlChangeProposalV2, ControlChangeRequest } from '../control-changes/index.js';
 import { ControlChangeAcceptanceRejected } from '../decisions/assembly.js';
 import { capacityTotals, listActiveReservationsForCapacity } from '../reservations/assembly.js';
@@ -55,7 +60,7 @@ export interface StandingAuthorizationPersistenceAccess {
     context: TransactionContext,
     sql: string,
     parameters?: readonly unknown[],
-  ) => readonly Readonly<Record<string, unknown>>[];
+  ) => StoredRows;
   readonly execute: (
     context: TransactionContext,
     sql: string,
@@ -217,7 +222,7 @@ const storedDocument = (row: Row, json: string): StandingAuthorizationDocument =
   return parsed.data;
 };
 
-const grantFromRow = (row: Row): StoredGrant => {
+const grantFromRow = storedRecord('authorization', (row): StoredGrant => {
   const parsed = storedRowSchema.safeParse(row);
   if (!parsed.success) throw storedFactError(row, parsed.error);
   const stored = parsed.data;
@@ -237,7 +242,7 @@ const grantFromRow = (row: Row): StoredGrant => {
     status: stored.status,
     document,
   };
-};
+});
 
 const readGrant = (
   context: TransactionContext,
@@ -246,7 +251,7 @@ const readGrant = (
 ): StoredGrant | null => {
   const row = access.queryRows(context, `SELECT ${grantColumns} FROM ${grantsTable} WHERE id = ?`, [
     id,
-  ])[0];
+  ]).first;
   return row === undefined ? null : grantFromRow(row);
 };
 
@@ -300,19 +305,20 @@ const windowTotalsFor = (
 const expiredAt = (document: StandingAuthorizationDocument, now: number): boolean =>
   document.expiry.kind === 'at' && now >= Date.parse(document.expiry.expiresAt);
 
-export const readMaximumStandingAuthorizationSequence = (
-  context: TransactionContext,
-  input: { readonly access: StandingAuthorizationPersistenceAccess },
-): number => {
-  const maximum = input.access.queryRows(
-    context,
-    `SELECT coalesce(max(sequence), 0) AS maximum FROM ${grantsTable}`,
-  )[0]?.maximum;
+const maximumSequenceOfRow = storedColumn('count', 'maximum', (maximum): number => {
   if (typeof maximum !== 'number' || !Number.isSafeInteger(maximum) || maximum < 0) {
     throw new StandingAuthorizationStoredFactError({ id: '' });
   }
   return maximum;
-};
+});
+
+export const readMaximumStandingAuthorizationSequence = (
+  context: TransactionContext,
+  input: { readonly access: StandingAuthorizationPersistenceAccess },
+): number =>
+  input.access
+    .queryRows(context, `SELECT coalesce(max(sequence), 0) AS maximum FROM ${grantsTable}`)
+    .only(maximumSequenceOfRow);
 
 export const activeStandingAuthorizationsWithDocument = (
   context: TransactionContext,
@@ -334,7 +340,7 @@ export const activeStandingAuthorizationsWithDocument = (
         input.document.workspaceId,
       ],
     )
-    .map(grantFromRow)
+    .allOrNone(grantFromRow)
     .filter(
       (grant) =>
         !expiredAt(grant.document, input.now) &&
@@ -443,7 +449,7 @@ export const selectStandingAuthorization = (
       `SELECT ${grantColumns} FROM ${grantsTable} WHERE status = 'active' AND sequence <= ? AND subject_kind = ? AND subject_id = ? ORDER BY sequence`,
       [input.coverageCutoff, proposer.principalKind, proposer.principalId],
     )
-    .map(grantFromRow)
+    .allOrNone(grantFromRow)
     .filter(
       (grant) =>
         !excluded.has(grant.id) &&
@@ -563,8 +569,8 @@ export const listStandingAuthorizationsForPrincipal = (
           ],
         );
   const grants = rows
-    .slice(0, limit)
-    .map(grantFromRow)
+    .upTo(limit)
+    .allOrNone(grantFromRow)
     .map(
       (grant): StandingAuthorizationListEntry => ({
         id: grant.id,

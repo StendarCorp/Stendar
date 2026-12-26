@@ -30,6 +30,7 @@ import { humanId } from '@stendar/control/identity';
 import { IDENTITY_PERSISTENCE_DEFINITIONS } from '@stendar/control/identity/assembly';
 import type { TransactionContext } from '@stendar/control/resources';
 import { openSqliteTestDatabase, type SqliteTestDatabase } from './support/sqlite-test-database.js';
+import { columnsOf } from './support/stored-columns.js';
 
 const directories: string[] = [];
 const firstActionId = `act_${'1'.repeat(32)}`;
@@ -207,10 +208,12 @@ const invalidate = ({ resource, access }: Authority, actionId: string = firstAct
 
 const storedVersions = ({ resource, access }: Authority) =>
   read(resource, (context) =>
-    access.queryRows(
-      context,
-      'SELECT assignment_version, decision_epoch, status FROM stendar_authority_proposal_assignments WHERE action_id = ? ORDER BY assignment_version',
-      [firstActionId],
+    columnsOf(
+      access.queryRows(
+        context,
+        'SELECT assignment_version, decision_epoch, status FROM stendar_authority_proposal_assignments WHERE action_id = ? ORDER BY assignment_version',
+        [firstActionId],
+      ),
     ),
   );
 

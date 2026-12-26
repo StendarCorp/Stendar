@@ -9,7 +9,11 @@ import {
 } from '@stendar/control/audit';
 import type { AuditPersistence, AuditRecord } from '@stendar/control/audit';
 import { makeAuditPersistence, makeAuditService } from '@stendar/control/audit/assembly';
-import type { ProductDatabaseResource, TransactionContext } from '@stendar/control/resources';
+import {
+  StoredRows,
+  type ProductDatabaseResource,
+  type TransactionContext,
+} from '@stendar/control/resources';
 
 const context = {} as TransactionContext;
 
@@ -125,7 +129,7 @@ describe('audit service', () => {
         execute: () => {
           writes += 1;
         },
-        queryRows: () => [],
+        queryRows: () => new StoredRows([]),
       },
       resource,
     });
@@ -242,21 +246,22 @@ describe('audit service', () => {
     const persistence = makeAuditPersistence({
       access: {
         execute: () => undefined,
-        queryRows: () => [
-          {
-            actor_id: null,
-            event_type: 'audit.observed',
-            evidence_json: '{"marker":"ok"}',
-            id: 'audit-1',
-            kind: 'informational',
-            ordinal: 1,
-            previous_hash: null,
-            record_hash: 'ab'.repeat(32),
-            recorded_at: '2026-09-24T00:00:00.000Z',
-            scope: 'workspace-alpha',
-            subject_credential_ids_json: '{',
-          },
-        ],
+        queryRows: () =>
+          new StoredRows([
+            {
+              actor_id: null,
+              event_type: 'audit.observed',
+              evidence_json: '{"marker":"ok"}',
+              id: 'audit-1',
+              kind: 'informational',
+              ordinal: 1,
+              previous_hash: null,
+              record_hash: 'ab'.repeat(32),
+              recorded_at: '2026-09-24T00:00:00.000Z',
+              scope: 'workspace-alpha',
+              subject_credential_ids_json: '{',
+            },
+          ]),
       },
       resource,
     });

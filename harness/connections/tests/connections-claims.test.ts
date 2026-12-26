@@ -42,6 +42,7 @@ import {
   type SqliteTestDatabase,
 } from '../../../control/tests/support/sqlite-test-database.js';
 import { matching } from '../../../tests/matchers.js';
+import { columnsOf } from '../../../control/tests/support/stored-columns.js';
 
 type Row = Readonly<Record<string, unknown>>;
 type HumanPrincipal = Extract<ConnectionsPrincipal, { kind: 'human' }>;
@@ -208,7 +209,7 @@ const read = <A>(owner: Owner, operation: (context: TransactionContext) => A): P
   Effect.runPromise(owner.resource.read((context) => Effect.sync(() => operation(context))));
 
 const rowsOf = (owner: Owner, table: string): Promise<readonly Row[]> =>
-  read(owner, (context) => owner.access.queryRows(context, `SELECT * FROM ${table}`));
+  read(owner, (context) => columnsOf(owner.access.queryRows(context, `SELECT * FROM ${table}`)));
 
 const writtenFacts = async (owner: Owner) => ({
   requests: await rowsOf(owner, requestsTable),
@@ -273,10 +274,12 @@ const claimedBy = async (owner: Owner, principal: ConnectionsPrincipal, requestI
 const claimRow = async (owner: Owner, claimId: string) =>
   (
     await read(owner, (context) =>
-      owner.access.queryRows(
-        context,
-        `SELECT state, ended_at FROM ${claimsTable} WHERE claim_id = ?`,
-        [claimId],
+      columnsOf(
+        owner.access.queryRows(
+          context,
+          `SELECT state, ended_at FROM ${claimsTable} WHERE claim_id = ?`,
+          [claimId],
+        ),
       ),
     )
   )[0];
@@ -319,10 +322,12 @@ const validate = (
 const requestRow = async (owner: Owner, requestId: string) =>
   (
     await read(owner, (context) =>
-      owner.access.queryRows(
-        context,
-        `SELECT state, active_claim_id, version FROM ${requestsTable} WHERE request_id = ?`,
-        [requestId],
+      columnsOf(
+        owner.access.queryRows(
+          context,
+          `SELECT state, active_claim_id, version FROM ${requestsTable} WHERE request_id = ?`,
+          [requestId],
+        ),
       ),
     )
   )[0];

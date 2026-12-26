@@ -31,8 +31,9 @@ import {
   type RevealedCredentialSecret,
 } from '@stendar/control/identity/credentials/assembly';
 import { CONTROL_CHANGE_SAME_TERMS_LIMIT } from '@stendar/control/authority/control-changes';
-import type { TransactionContext } from '@stendar/control/resources';
+import { StoredRows, type TransactionContext } from '@stendar/control/resources';
 import { openSqliteTestDatabase, type SqliteTestDatabase } from './support/sqlite-test-database.js';
+import { columnsOf } from './support/stored-columns.js';
 
 const directories: string[] = [];
 const issuedAt = '2026-09-24T00:00:00.000Z';
@@ -171,11 +172,13 @@ describe('identity non-human credentials', () => {
       expect(secret).toMatch(/\bstendar_credential_[A-Za-z0-9_-]{8,}\b/u);
       const raw = revealRaw(secret, issued.credential.id);
       const verifier = await read(resource, (context) =>
-        resource
-          .readTransaction(context)
-          .queryRows('SELECT verifier FROM stendar_identity_credentials WHERE id = ?', [
-            issued.credential.id,
-          ]),
+        columnsOf(
+          resource
+            .readTransaction(context)
+            .queryRows('SELECT verifier FROM stendar_identity_credentials WHERE id = ?', [
+              issued.credential.id,
+            ]),
+        ),
       );
       expect(
         Buffer.compare(verifier[0]?.verifier as Buffer, createHash('sha256').update(raw).digest()),
@@ -304,13 +307,13 @@ describe('identity non-human credentials', () => {
     expect(closedCredentialScopes([])).toEqual([]);
     expect(() =>
       createCredentialOwner({
-        access: { queryRows: () => [], execute: () => undefined },
+        access: { queryRows: () => new StoredRows([]), execute: () => undefined },
         scopes: ['audit.read', 'audit.read'],
       }),
     ).toThrow('assembled credential scopes must be unique');
     expect(() =>
       createCredentialOwner({
-        access: { queryRows: () => [], execute: () => undefined },
+        access: { queryRows: () => new StoredRows([]), execute: () => undefined },
         scopes: ['Not A Scope'],
       }),
     ).toThrow('assembled credential scope is outside the operation scope grammar');

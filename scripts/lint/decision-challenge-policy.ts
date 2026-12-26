@@ -78,6 +78,8 @@ const iterationNames: ReadonlySet<string> = new Set([
   'some',
   'every',
   'reduce',
+  'allOrNone',
+  'where',
 ]);
 
 const loopTypes: ReadonlySet<string> = new Set([

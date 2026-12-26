@@ -218,6 +218,21 @@ describe('integration: a decide path settles its decision challenge before it re
     expect(result.output).toContain('runs on only some paths');
   });
 
+  it.each(['allOrNone', 'where'])(
+    'rejects a refusal after a settle inside a decoder that %s calls once per stored row',
+    (method) => {
+      const result = lintDecidePath([
+        `const rows = { ${method}: (decode: (id: string) => Spend) => [decode(challengeId)] };`,
+        `rows.${method}((id) => sessions.spendDecisionChallenge(id));`,
+        'if (stale(challengeId)) return "action_stale";',
+        'return "decided";',
+      ]);
+
+      expect(result.status, result.output).toBe(1);
+      expect(result.output).toContain('runs on only some paths');
+    },
+  );
+
   it('accepts refusals that each return the settled result of their own branch', () => {
     const result = lintDecidePath([
       'if (stale(challengeId)) {',

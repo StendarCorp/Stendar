@@ -61,6 +61,7 @@ import {
   type SqliteProductDatabaseResource,
 } from '../../src/adapters/sqlite-product-database.js';
 import { matching } from '../../../../tests/matchers.js';
+import { columnsOf } from '../../../../control/tests/support/stored-columns.js';
 
 type Rail = (typeof CONNECTION_RAILS)[number];
 type Row = Readonly<Record<string, unknown>>;
@@ -379,7 +380,7 @@ const executeInOwnWrite = (owner: Owner, sql: string): Promise<void> =>
   );
 
 const rows = (owner: Owner, table: string): Promise<readonly Row[]> =>
-  read(owner, (context) => owner.access.queryRows(context, `SELECT * FROM ${table}`));
+  read(owner, (context) => columnsOf(owner.access.queryRows(context, `SELECT * FROM ${table}`)));
 
 const generatedP256Key = (): { readonly pem: string; readonly publicKey: KeyObject } => {
   const { privateKey, publicKey } = generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
@@ -2274,9 +2275,9 @@ describe('connections fulfillment of new connections', () => {
       const error = Cause.squash(cause);
       outcomes.push(Cause.pretty(cause), String(error), stackOf(error));
       const tables = await read(owner, (context) =>
-        owner.access
-          .queryRows(context, "SELECT name FROM sqlite_master WHERE type = 'table'")
-          .map((row) => String(row.name)),
+        columnsOf(
+          owner.access.queryRows(context, "SELECT name FROM sqlite_master WHERE type = 'table'"),
+        ).map((row) => String(row.name)),
       );
       const stored = new Map<string, string>();
       for (const table of tables) stored.set(table, JSON.stringify(await rows(owner, table)));

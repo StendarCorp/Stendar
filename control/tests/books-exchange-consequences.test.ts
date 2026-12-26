@@ -12,6 +12,7 @@ import {
 import { BooksConsequencesInputError } from '@stendar/control/books';
 import { addDecimal, parseDecimal } from '@stendar/control/contracts';
 import { openSqliteTestDatabase, type SqliteTestDatabase } from './support/sqlite-test-database.js';
+import { columnsOf } from './support/stored-columns.js';
 
 const directories: string[] = [];
 const bindingId = 'verification-venue';
@@ -71,7 +72,9 @@ const apply = (
   );
 
 const rows = (resource: SqliteTestDatabase, access: BooksPersistenceAccess, sql: string) =>
-  Effect.runPromise(resource.read((context) => Effect.sync(() => access.queryRows(context, sql))));
+  Effect.runPromise(
+    resource.read((context) => Effect.sync(() => columnsOf(access.queryRows(context, sql)))),
+  );
 
 const fill = (index: number, quantity: string, price: string, fee = '0.01') => ({
   id: fillIdentifier(index),

@@ -34,6 +34,7 @@ import {
 } from '@stendar/control/resources';
 import { openSqliteProductDatabase } from '../../src/adapters/sqlite-product-database.js';
 import { noActiveGrants } from '../../../../control/tests/support/control-change-no-active-grants.js';
+import { columnsOf } from '../../../../control/tests/support/stored-columns.js';
 
 const databasePath = process.argv[2];
 if (databasePath === undefined || databasePath.length === 0) {
@@ -179,9 +180,11 @@ await Effect.runPromise(
       const pending = access.queryRows;
       const requestId = yield* resource.read((context) =>
         Effect.sync(() => {
-          const row = pending(
-            context,
-            "SELECT id FROM stendar_authority_control_change_requests_v2 WHERE state = 'pending'",
+          const row = columnsOf(
+            pending(
+              context,
+              "SELECT id FROM stendar_authority_control_change_requests_v2 WHERE state = 'pending'",
+            ),
           )[0];
           if (typeof row?.id !== 'string') throw new Error('expected one pending request');
           return row.id;

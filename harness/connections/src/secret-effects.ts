@@ -3,8 +3,10 @@ import {
   SECRET_EFFECT_STATES,
   isAllowedSecretEffectMove,
   isTerminalSecretEffectState,
+  storedRecord,
   type SecretEffectKind,
   type SecretEffectState,
+  type StoredColumns,
   type TransactionContext,
 } from '@stendar/control/resources';
 import {
@@ -25,7 +27,7 @@ import {
 const secretEffectColumns =
   'secret_effect_id, workspace_id, kind, state, credential_handle, request_id, connection_id, created_at, updated_at, version';
 
-const secretEffectFromRow = (row: Readonly<Record<string, unknown>>): unknown => ({
+const secretEffectFromRow = (row: StoredColumns): unknown => ({
   secretEffectId: row.secret_effect_id,
   workspaceId: row.workspace_id,
   kind: row.kind,
@@ -37,6 +39,18 @@ const secretEffectFromRow = (row: Readonly<Record<string, unknown>>): unknown =>
   updatedAt: row.updated_at,
   version: row.version,
 });
+
+const secretEffectOfRow = (id?: string) =>
+  storedRecord(
+    'credential',
+    (row): SecretEffectRecord =>
+      parseStored(
+        'secret_effect',
+        id ?? (typeof row.secret_effect_id === 'string' ? row.secret_effect_id : 'unknown'),
+        SecretEffectRecordSchema,
+        secretEffectFromRow(row),
+      ),
+  );
 
 export const readSecretEffect = (
   context: TransactionContext,
@@ -51,13 +65,7 @@ export const readSecretEffect = (
     'secret_effect',
     input.secretEffectId,
   );
-  if (row === null) return null;
-  return parseStored(
-    'secret_effect',
-    input.secretEffectId,
-    SecretEffectRecordSchema,
-    secretEffectFromRow(row),
-  );
+  return row === null ? null : secretEffectOfRow(input.secretEffectId)(row);
 };
 
 export const recordSecretEffectIntent = (
@@ -172,11 +180,4 @@ export const listUnfinishedSecretEffects = (
       context,
       `SELECT ${secretEffectColumns} FROM ${CONNECTIONS_TABLES.secretEffects} WHERE ${unfinishedCondition} ORDER BY created_at, secret_effect_id`,
     )
-    .map((row) =>
-      parseStored(
-        'secret_effect',
-        typeof row.secret_effect_id === 'string' ? row.secret_effect_id : 'unknown',
-        SecretEffectRecordSchema,
-        secretEffectFromRow(row),
-      ),
-    );
+    .allOrNone(secretEffectOfRow());

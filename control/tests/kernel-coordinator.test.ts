@@ -23,6 +23,7 @@ import {
   writeCoordinatorFixtureFirst,
   writeCoordinatorFixtureSecond,
 } from './support/coordinator-participant.js';
+import { columnsOf } from './support/stored-columns.js';
 
 const tempDirectories: string[] = [];
 let migrationResource: SqliteTestDatabase;
@@ -63,8 +64,6 @@ const makeSqliteLifecyclePersistence = (resource: SqliteTestDatabase) =>
   makeLifecyclePersistence({
     read: resource.read,
     access: {
-      queryValue: (context, sql, parameters) =>
-        resource.readTransaction(context).queryValue(sql, parameters),
       queryRows: (context, sql, parameters) =>
         resource.readTransaction(context).queryRows(sql, parameters),
       execute: (context, sql, parameters) =>
@@ -96,12 +95,18 @@ const prepareFixture = async (databasePath: string): Promise<void> => {
 const readFixtureValues = (resource: SqliteTestDatabase) =>
   resource.read((context) =>
     Effect.sync(() => ({
-      first: resource
-        .readTransaction(context)
-        .queryRows('SELECT id, value FROM stendar_coordinator_fixture_first_records ORDER BY id'),
-      second: resource
-        .readTransaction(context)
-        .queryRows('SELECT id, value FROM stendar_coordinator_fixture_second_records ORDER BY id'),
+      first: columnsOf(
+        resource
+          .readTransaction(context)
+          .queryRows('SELECT id, value FROM stendar_coordinator_fixture_first_records ORDER BY id'),
+      ),
+      second: columnsOf(
+        resource
+          .readTransaction(context)
+          .queryRows(
+            'SELECT id, value FROM stendar_coordinator_fixture_second_records ORDER BY id',
+          ),
+      ),
     })),
   );
 

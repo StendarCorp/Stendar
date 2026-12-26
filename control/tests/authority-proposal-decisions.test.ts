@@ -50,6 +50,7 @@ import { canonicalJsonBytes } from '@stendar/control/contracts';
 import { openSqliteTestDatabase, type SqliteTestDatabase } from './support/sqlite-test-database.js';
 import { commitEnrolledPassphrase } from './support/enrolled-passphrase.js';
 import { matching } from '../../tests/matchers.js';
+import { columnsOf } from './support/stored-columns.js';
 
 const directories: string[] = [];
 const secret = 'abcdefghijklmno';
@@ -369,9 +370,11 @@ const storedDecisionCount = async (harness: Harness) =>
   Number(
     (
       await read(harness.resource, (context) =>
-        harness.access.queryRows(
-          context,
-          'SELECT COUNT(*) AS count FROM stendar_authority_proposal_decisions',
+        columnsOf(
+          harness.access.queryRows(
+            context,
+            'SELECT COUNT(*) AS count FROM stendar_authority_proposal_decisions',
+          ),
         ),
       )
     )[0]?.count,

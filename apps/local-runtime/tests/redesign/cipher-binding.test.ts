@@ -8,6 +8,7 @@ import {
   initializeFreshSqliteProductDatabase,
   openSqliteProductDatabase,
 } from '../../src/adapters/sqlite-product-database.js';
+import { valueOf } from '../../../../control/tests/support/stored-columns.js';
 
 const localRuntimeRoot = path.resolve(import.meta.dirname, '../..');
 const cipherPackage = 'better-sqlite3-multiple-ciphers';
@@ -46,11 +47,13 @@ describe('cipher-capable SQLite binding', () => {
                 resource.kind === 'healthy'
                   ? resource.read((context) =>
                       Effect.sync(() =>
-                        resource
-                          .readTransaction(context)
-                          .queryValue(
-                            "SELECT COUNT(*) FROM pragma_function_list WHERE name = 'sqlite3mc_version'",
-                          ),
+                        valueOf(
+                          resource
+                            .readTransaction(context)
+                            .queryRows(
+                              "SELECT COUNT(*) FROM pragma_function_list WHERE name = 'sqlite3mc_version'",
+                            ),
+                        ),
                       ),
                     )
                   : Effect.fail(new Error('expected a healthy product database')),

@@ -14,6 +14,8 @@ import {
 } from '../../lifecycle/index.js';
 import {
   runtimeInstanceId,
+  countIs,
+  storedRecord,
   type ProductDatabaseResource,
   type ResourceUnavailable,
   type RuntimeInstanceId,
@@ -574,8 +576,9 @@ export const writeSessionLifetime = (
       [input.lifetimeMinutes, input.expectedVersion],
     );
   }
-  const changes = input.access.queryRows(context, 'SELECT changes() AS count')[0];
-  return changes?.count === 1 ? 'written' : 'stale-version';
+  return input.access.queryRows(context, 'SELECT changes() AS count').only(countIs(1))
+    ? 'written'
+    : 'stale-version';
 };
 
 const validTimestamp = (value: string): boolean => {
@@ -675,6 +678,38 @@ interface ActiveHuman {
   readonly revocationVersion: number;
   readonly credentialVersion: number;
 }
+
+const activeHumanOfRow = storedRecord('user', (row): ActiveHuman | 'inactive-human' => {
+  if (row.authority_state === 'inactive') return 'inactive-human';
+  if (
+    row.authority_state !== 'active' ||
+    !Number.isSafeInteger(row.authority_epoch) ||
+    Number(row.authority_epoch) < 1 ||
+    !Number.isSafeInteger(row.revocation_version) ||
+    Number(row.revocation_version) < 0 ||
+    !Number.isSafeInteger(row.credential_version) ||
+    Number(row.credential_version) < 1
+  ) {
+    throw new TypeError('invalid human authenticator record');
+  }
+  return {
+    authorityEpoch: Number(row.authority_epoch),
+    revocationVersion: Number(row.revocation_version),
+    credentialVersion: Number(row.credential_version),
+  };
+});
+
+const sessionLifetimeOfRow = storedRecord('user', (row) => {
+  if (
+    !Number.isSafeInteger(row.lifetime_minutes) ||
+    !lifetimeMinutes(Number(row.lifetime_minutes)) ||
+    !Number.isSafeInteger(row.version) ||
+    Number(row.version) < 1
+  ) {
+    throw new TypeError('invalid session lifetime setting');
+  }
+  return { minutes: Number(row.lifetime_minutes), version: Number(row.version) };
+});
 
 const sessionView = (session: LiveSession, scopes: readonly string[]): HumanSession => ({
   sessionId: sessionId(session.id),
@@ -824,42 +859,18 @@ const createHumanSessions = (input: {
       context,
       'SELECT lifetime_minutes, version FROM stendar_identity_authentication_settings WHERE id = ?',
       [settingsId],
-    )[0];
-    if (row === undefined) return { minutes: defaultSessionLifetimeMinutes, version: 0 };
-    if (
-      !Number.isSafeInteger(row.lifetime_minutes) ||
-      !lifetimeMinutes(Number(row.lifetime_minutes)) ||
-      !Number.isSafeInteger(row.version) ||
-      Number(row.version) < 1
-    ) {
-      throw new TypeError('invalid session lifetime setting');
-    }
-    return { minutes: Number(row.lifetime_minutes), version: Number(row.version) };
+    ).first;
+    return row === undefined
+      ? { minutes: defaultSessionLifetimeMinutes, version: 0 }
+      : sessionLifetimeOfRow(row);
   };
   const readHuman = (context: TransactionContext, id: HumanId): ActiveHuman | 'inactive-human' => {
     const row = input.access.queryRows(
       context,
       'SELECT h.authority_state, h.authority_epoch, a.revocation_version, a.credential_version FROM stendar_identity_humans h JOIN stendar_identity_passphrase_authenticators a ON a.human_id = h.id WHERE h.id = ?',
       [id],
-    )[0];
-    if (row === undefined) return 'inactive-human';
-    if (row.authority_state === 'inactive') return 'inactive-human';
-    if (
-      row.authority_state !== 'active' ||
-      !Number.isSafeInteger(row.authority_epoch) ||
-      Number(row.authority_epoch) < 1 ||
-      !Number.isSafeInteger(row.revocation_version) ||
-      Number(row.revocation_version) < 0 ||
-      !Number.isSafeInteger(row.credential_version) ||
-      Number(row.credential_version) < 1
-    ) {
-      throw new TypeError('invalid human authenticator record');
-    }
-    return {
-      authorityEpoch: Number(row.authority_epoch),
-      revocationVersion: Number(row.revocation_version),
-      credentialVersion: Number(row.credential_version),
-    };
+    ).first;
+    return row === undefined ? 'inactive-human' : activeHumanOfRow(row);
   };
   const readHumanEffect = (id: HumanId) =>
     input.resource.read((context) => Effect.sync(() => readHuman(context, id)));

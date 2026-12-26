@@ -48,6 +48,7 @@ import {
 import { acquireAuthenticationAdmissionController } from '@stendar/control/identity/throttle/assembly';
 import { openSqliteTestDatabase, type SqliteTestDatabase } from './support/sqlite-test-database.js';
 import { commitEnrolledPassphrase } from './support/enrolled-passphrase.js';
+import { columnsOf } from './support/stored-columns.js';
 
 const directories: string[] = [];
 const secret = 'abcdefghijklmno';
@@ -1478,11 +1479,13 @@ describe('session invalidation', () => {
       const throttleBefore = await Effect.runPromise(
         resource.read((context) =>
           Effect.sync(() =>
-            resource
-              .readTransaction(context)
-              .queryRows(
-                'SELECT human_id, failed_attempt_count, not_before_milliseconds, admission_version FROM stendar_identity_authentication_throttle',
-              ),
+            columnsOf(
+              resource
+                .readTransaction(context)
+                .queryRows(
+                  'SELECT human_id, failed_attempt_count, not_before_milliseconds, admission_version FROM stendar_identity_authentication_throttle',
+                ),
+            ),
           ),
         ),
       );
@@ -1512,11 +1515,13 @@ describe('session invalidation', () => {
       const throttleAfter = await Effect.runPromise(
         resource.read((context) =>
           Effect.sync(() =>
-            resource
-              .readTransaction(context)
-              .queryRows(
-                'SELECT human_id, failed_attempt_count, not_before_milliseconds, admission_version FROM stendar_identity_authentication_throttle',
-              ),
+            columnsOf(
+              resource
+                .readTransaction(context)
+                .queryRows(
+                  'SELECT human_id, failed_attempt_count, not_before_milliseconds, admission_version FROM stendar_identity_authentication_throttle',
+                ),
+            ),
           ),
         ),
       );

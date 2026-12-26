@@ -18,6 +18,7 @@ import {
 } from '@stendar/control/lifecycle/assembly';
 import { StorageTransactionError } from '@stendar/control/resources';
 import { openSqliteTestDatabase, type SqliteTestDatabase } from './support/sqlite-test-database.js';
+import { columnsOf, valueOf } from './support/stored-columns.js';
 
 const tempDirectories: string[] = [];
 let migrationResource: SqliteTestDatabase;
@@ -74,8 +75,6 @@ const makeSqliteLifecyclePersistence = (
   makeLifecyclePersistence({
     read: resource.read,
     access: {
-      queryValue: (context, sql, parameters) =>
-        resource.readTransaction(context).queryValue(sql, parameters),
       queryRows: (context, sql, parameters) =>
         resource.readTransaction(context).queryRows(sql, parameters),
       execute: (context, sql, parameters) => {
@@ -96,11 +95,13 @@ const makeSqliteLifecyclePersistence = (
 const readMigrationHistoryRows = (resource: SqliteTestDatabase) =>
   resource.read((context) =>
     Effect.sync(() =>
-      resource
-        .readTransaction(context)
-        .queryRows(
-          'SELECT ordinal, migration_id, unit_id, definition_checksum, previous_head, cumulative_head, compatibility_class, semantics FROM stendar_lifecycle_migration_history ORDER BY ordinal',
-        ),
+      columnsOf(
+        resource
+          .readTransaction(context)
+          .queryRows(
+            'SELECT ordinal, migration_id, unit_id, definition_checksum, previous_head, cumulative_head, compatibility_class, semantics FROM stendar_lifecycle_migration_history ORDER BY ordinal',
+          ),
+      ),
     ),
   );
 
@@ -502,13 +503,17 @@ describe('lifecycle migration history', () => {
         Effect.sync(() => {
           const access = resource.readTransaction(context);
           expect(
-            access.queryValue(
-              "SELECT COUNT(*) FROM sqlite_schema WHERE type = 'table' AND name = 'lifecycle_fixture_accounts'",
+            valueOf(
+              access.queryRows(
+                "SELECT COUNT(*) FROM sqlite_schema WHERE type = 'table' AND name = 'lifecycle_fixture_accounts'",
+              ),
             ),
           ).toBe(0);
           expect(
-            access.queryValue(
-              "SELECT COUNT(*) FROM sqlite_schema WHERE type = 'table' AND name = 'stendar_lifecycle_migration_history'",
+            valueOf(
+              access.queryRows(
+                "SELECT COUNT(*) FROM sqlite_schema WHERE type = 'table' AND name = 'stendar_lifecycle_migration_history'",
+              ),
             ),
           ).toBe(0);
         }),
@@ -594,9 +599,11 @@ describe('lifecycle migration history', () => {
       resource.read((context) =>
         Effect.sync(() => {
           expect(
-            resource
-              .readTransaction(context)
-              .queryValue('SELECT status FROM lifecycle_fixture_books WHERE id = ?', [1]),
+            valueOf(
+              resource
+                .readTransaction(context)
+                .queryRows('SELECT status FROM lifecycle_fixture_books WHERE id = ?', [1]),
+            ),
           ).toBe('ready');
         }),
       ),
@@ -717,16 +724,22 @@ describe('lifecycle migration history', () => {
     await withResource(databasePath, (resource) =>
       resource.read((context) =>
         Effect.sync(() => {
-          const rows = resource
-            .readTransaction(context)
-            .queryRows('SELECT unit_id FROM stendar_lifecycle_migration_history ORDER BY ordinal');
-          expect(rows.map((row) => row.unit_id)).toEqual(['create_accounts']);
-          expect(
+          const rows = columnsOf(
             resource
               .readTransaction(context)
-              .queryValue(
-                "SELECT COUNT(*) FROM sqlite_schema WHERE type = 'table' AND name = 'lifecycle_fixture_actions'",
+              .queryRows(
+                'SELECT unit_id FROM stendar_lifecycle_migration_history ORDER BY ordinal',
               ),
+          );
+          expect(rows.map((row) => row.unit_id)).toEqual(['create_accounts']);
+          expect(
+            valueOf(
+              resource
+                .readTransaction(context)
+                .queryRows(
+                  "SELECT COUNT(*) FROM sqlite_schema WHERE type = 'table' AND name = 'lifecycle_fixture_actions'",
+                ),
+            ),
           ).toBe(0);
         }),
       ),

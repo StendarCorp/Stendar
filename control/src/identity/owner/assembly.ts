@@ -5,7 +5,12 @@ import type {
   VerifiedPrincipalContext,
 } from '../../contracts/domain-envelopes.js';
 import type { OperationGrantEvidence } from '../../contracts/operation-contract.js';
-import type { TransactionContext } from '../../resources/index.js';
+import {
+  storedColumn,
+  storedRecord,
+  type StoredRows,
+  type TransactionContext,
+} from '../../resources/index.js';
 import type { IdentityPersistenceAccess } from '../assembly.js';
 import { DEFAULT_WORKSPACE_ID, humanId, type HumanId } from '../index.js';
 
@@ -97,14 +102,43 @@ export type Ownership =
       readonly reason: 'no-owner-recorded' | 'owner-inactive' | 'owner-association-missing';
     };
 
-const countOf = (rows: readonly Readonly<Record<string, unknown>>[]): number => {
-  const count = Number(rows[0]?.count);
+const countOfRow = storedColumn('count', 'count', (value): number => {
+  const count = Number(value);
   if (!Number.isSafeInteger(count) || count < 0) throw new TypeError('invalid owner count');
   return count;
-};
+});
+
+const countOf = (rows: StoredRows): number => rows.only(countOfRow);
 
 const isEstablishment = (value: unknown): value is OwnerEstablishment =>
   OWNER_ESTABLISHMENTS.some((candidate) => candidate === value);
+
+const passphraseAssociationOfRow = storedColumn(
+  'credential association',
+  'id',
+  (id): OwnerAssociation => {
+    if (typeof id !== 'string') throw new TypeError('invalid owner association record');
+    return { id, credentialKind: 'passphrase', access: 'unrestricted' };
+  },
+);
+
+const ownerOfRow = storedRecord('owner', (row) => {
+  if (typeof row.principal_id !== 'string' || !isEstablishment(row.established_by)) {
+    throw new TypeError('invalid owner record');
+  }
+  return row.authority_state === 'active'
+    ? {
+        kind: 'active' as const,
+        ownerId: humanId(row.principal_id),
+        establishedBy: row.established_by,
+      }
+    : { kind: 'inactive' as const };
+});
+
+const authorityOfRow = storedRecord('user', (row) => ({
+  active: row.authority_state === 'active',
+  epoch: row.authority_epoch,
+}));
 
 const passphraseAssociationOf = (
   context: TransactionContext,
@@ -115,10 +149,8 @@ const passphraseAssociationOf = (
     context,
     `SELECT id FROM ${associationTable} WHERE principal_id = ? AND credential_kind = 'passphrase' AND credential_ref = ? AND access = 'unrestricted'`,
     [owner, owner],
-  )[0];
-  if (row === undefined) return null;
-  if (typeof row.id !== 'string') throw new TypeError('invalid owner association record');
-  return { id: row.id, credentialKind: 'passphrase', access: 'unrestricted' };
+  ).first;
+  return row === undefined ? null : passphraseAssociationOfRow(row);
 };
 
 export const readOwnership = (
@@ -127,22 +159,20 @@ export const readOwnership = (
 ): Ownership => {
   const humans = countOf(access.queryRows(context, `SELECT COUNT(*) AS count FROM ${humansTable}`));
   if (humans === 0) return { kind: 'not-enrolled' };
-  const owner = access.queryRows(
+  const stored = access.queryRows(
     context,
     `SELECT o.principal_id, o.established_by, h.authority_state FROM ${ownerTable} o JOIN ${humansTable} h ON h.id = o.principal_id WHERE o.slot = 1`,
-  )[0];
-  if (owner === undefined) return { kind: 'unresolved', reason: 'no-owner-recorded' };
-  if (typeof owner.principal_id !== 'string' || !isEstablishment(owner.established_by)) {
-    throw new TypeError('invalid owner record');
-  }
-  if (owner.authority_state !== 'active') return { kind: 'unresolved', reason: 'owner-inactive' };
-  const ownerId = humanId(owner.principal_id);
+  ).first;
+  if (stored === undefined) return { kind: 'unresolved', reason: 'no-owner-recorded' };
+  const owner = ownerOfRow(stored);
+  if (owner.kind === 'inactive') return { kind: 'unresolved', reason: 'owner-inactive' };
+  const { ownerId } = owner;
   const association = passphraseAssociationOf(context, access, ownerId);
   if (association === null) return { kind: 'unresolved', reason: 'owner-association-missing' };
   return {
     kind: 'confirmed',
     ownerId,
-    establishedBy: owner.established_by,
+    establishedBy: owner.establishedBy,
     association,
   };
 };
@@ -272,12 +302,14 @@ export const decideAsOwner = (
   if (ownership.kind === 'not-enrolled') return refused('not-enrolled');
   if (ownership.kind === 'unresolved') return refused('ownership-unresolved');
   if (String(ownership.ownerId) !== String(principal.humanId)) return refused('not-the-owner');
-  const member = input.access.queryRows(
-    context,
-    `SELECT authority_state, authority_epoch FROM ${humansTable} WHERE id = ?`,
-    [principal.humanId],
-  )[0];
-  if (member?.authority_state !== 'active' || member.authority_epoch !== principal.authorityEpoch) {
+  const member = input.access
+    .queryRows(
+      context,
+      `SELECT authority_state, authority_epoch FROM ${humansTable} WHERE id = ?`,
+      [principal.humanId],
+    )
+    .only(authorityOfRow);
+  if (!member.active || member.epoch !== principal.authorityEpoch) {
     return refused('authority-stale');
   }
   if (sessionCredentialKind(principal) !== ownership.association.credentialKind) {

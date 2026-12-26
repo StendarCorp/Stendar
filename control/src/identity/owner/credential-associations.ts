@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { parseJsonAnySpelling } from '../../contracts/canonical-json.js';
 import { canonicalTimestampCheck, sqlList } from '../../contracts/persistence-checks.js';
-import type { TransactionContext } from '../../resources/index.js';
+import { storedRecord, type TransactionContext } from '../../resources/index.js';
 import type { IdentityPersistenceAccess } from '../assembly.js';
 import type { HumanId } from '../index.js';
 
@@ -132,7 +132,7 @@ const scopesOf = (value: unknown): readonly string[] | null => {
   return Object.freeze([...parsed]);
 };
 
-const associationOf = (row: Readonly<Record<string, unknown>>): CredentialAssociation => {
+const associationOf = storedRecord('credential association', (row): CredentialAssociation => {
   if (!isAccess(row.access)) throw new TypeError('invalid credential association access');
   const version = Number(row.version);
   if (!Number.isSafeInteger(version) || version < 1) {
@@ -151,7 +151,7 @@ const associationOf = (row: Readonly<Record<string, unknown>>): CredentialAssoci
     updatedAt: text(row.updated_at, 'update time'),
     revokedAt: textOrNull(row.revoked_at, 'revocation time'),
   };
-};
+});
 
 const columns =
   'id, principal_id, credential_kind, credential_ref, access, scopes_json, expires_at, created_at, version, updated_at, revoked_at';
@@ -162,7 +162,7 @@ export const readCredentialAssociation = (
 ): CredentialAssociation | null => {
   const row = input.access.queryRows(context, `SELECT ${columns} FROM ${table} WHERE id = ?`, [
     input.associationId,
-  ])[0];
+  ]).first;
   return row === undefined ? null : associationOf(row);
 };
 
@@ -178,7 +178,7 @@ export const readLiveCredentialAssociation = (
     context,
     `SELECT ${columns} FROM ${table} WHERE credential_kind = ? AND credential_ref = ? AND revoked_at IS NULL`,
     [input.credentialKind, input.credentialRef],
-  )[0];
+  ).first;
   return row === undefined ? null : associationOf(row);
 };
 
@@ -214,7 +214,7 @@ export const listCredentialAssociations = (
         input.limit,
       ],
     )
-    .map(associationOf);
+    .allOrNone(associationOf);
 
 export const insertCredentialAssociation = (
   context: TransactionContext,
