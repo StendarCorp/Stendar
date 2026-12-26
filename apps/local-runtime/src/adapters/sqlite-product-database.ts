@@ -18,6 +18,7 @@ import {
   StorageOpenError,
   StorageSettingError,
   StorageTransactionError,
+  makeUnreadableLog,
   storageTransactionError as transactionError,
   type CheckpointFacts,
   type ProductDatabaseOpenOptions,
@@ -274,15 +275,20 @@ const storableParameters = (parameters: readonly unknown[]): readonly unknown[] 
   return parameters;
 };
 
+const statementIn = (database: SqliteConnection, sql: string) => {
+  if (!database.inTransaction) throw new Error('the transaction has already ended');
+  return database.prepare(sql);
+};
+
 const makeTransactionAccess = (database: SqliteConnection): SqliteWriteAccess => ({
   execute: (sql, parameters = []) => {
     runSqlite(() => {
-      database.prepare(sql).run(...storableParameters(parameters));
+      statementIn(database, sql).run(...storableParameters(parameters));
     });
   },
   queryValue: (sql, parameters = []) =>
     runSqlite(() => {
-      const row: unknown = database.prepare(sql).get(...storableParameters(parameters));
+      const row: unknown = statementIn(database, sql).get(...storableParameters(parameters));
       if (row === undefined) {
         return undefined;
       }
@@ -290,8 +296,7 @@ const makeTransactionAccess = (database: SqliteConnection): SqliteWriteAccess =>
     }),
   queryRows: (sql, parameters = []) =>
     runSqlite(() =>
-      database
-        .prepare(sql)
+      statementIn(database, sql)
         .all(...storableParameters(parameters))
         .map(sqliteRow),
     ),
@@ -326,6 +331,7 @@ const makeResource = (
   settings: VerifiedConnectionSettings,
 ): SqliteProductDatabaseResource => {
   const connectionPermit = Semaphore.makeUnsafe(1);
+  const logUnreadable = makeUnreadableLog();
   const readAccess = new Map<TransactionContext, SqliteReadAccess>();
   const writeAccess = new Map<TransactionContext, SqliteWriteAccess>();
   const withConnection = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
@@ -369,68 +375,75 @@ const makeResource = (
         if (queryOnly && database.open) {
           database.pragma('query_only = OFF');
         }
-      });
+      }).pipe(Effect.ensuring(logUnreadable(context)));
 
-    return Effect.flatMap(acquire, (context) =>
-      Effect.matchCauseEffect(
-        Effect.catchDefect(operation(context), (defect) => {
-          const failure = transactionFailureFromDefect(defect);
-          return failure === undefined ? Effect.die(defect) : Effect.fail(failure);
-        }),
-        {
-          onFailure: (operationFailure) =>
-            Effect.matchEffect(
-              storageFailure(() => database.exec('ROLLBACK'), transactionError),
-              {
-                onFailure: (finalizationFailure) =>
-                  Effect.matchEffect(invalidateConnection(), {
-                    onFailure: (invalidationFailure) =>
-                      Effect.fail(
-                        new StorageTransactionError({
-                          kind: finalizationFailure.kind,
-                          cause: {
-                            operationFailure,
-                            finalizationFailure: finalizationFailure.cause,
-                            invalidationFailure: invalidationFailure.cause,
-                          },
-                        }),
-                      ),
-                    onSuccess: () =>
-                      Effect.fail(
-                        new StorageTransactionError({
-                          kind: finalizationFailure.kind,
-                          cause: {
-                            operationFailure,
-                            finalizationFailure: finalizationFailure.cause,
-                          },
-                        }),
-                      ),
-                  }),
-                onSuccess: () => Effect.failCause(operationFailure),
+    return Effect.uninterruptibleMask((restore) =>
+      Effect.flatMap(acquire, (context) =>
+        Effect.matchCauseEffect(
+          restore(
+            Effect.catchDefect(
+              Effect.suspend(() => operation(context)),
+              (defect) => {
+                const failure = transactionFailureFromDefect(defect);
+                return failure === undefined ? Effect.die(defect) : Effect.fail(failure);
               },
-            ).pipe(Effect.ensuring(cleanup(context))),
-          onSuccess: (value) =>
-            Effect.matchEffect(
-              storageFailure(() => database.exec('COMMIT'), transactionError),
-              {
-                onFailure: (finalizationFailure) =>
-                  Effect.matchEffect(invalidateConnection(), {
-                    onFailure: (invalidationFailure) =>
-                      Effect.fail(
-                        new StorageTransactionError({
-                          kind: finalizationFailure.kind,
-                          cause: {
-                            finalizationFailure: finalizationFailure.cause,
-                            invalidationFailure: invalidationFailure.cause,
-                          },
-                        }),
-                      ),
-                    onSuccess: () => Effect.fail(finalizationFailure),
-                  }),
-                onSuccess: () => Effect.succeed(value),
-              },
-            ).pipe(Effect.ensuring(cleanup(context))),
-        },
+            ),
+          ),
+          {
+            onFailure: (operationFailure) =>
+              Effect.matchEffect(
+                storageFailure(() => database.exec('ROLLBACK'), transactionError),
+                {
+                  onFailure: (finalizationFailure) =>
+                    Effect.matchEffect(invalidateConnection(), {
+                      onFailure: (invalidationFailure) =>
+                        Effect.fail(
+                          new StorageTransactionError({
+                            kind: finalizationFailure.kind,
+                            cause: {
+                              operationFailure,
+                              finalizationFailure: finalizationFailure.cause,
+                              invalidationFailure: invalidationFailure.cause,
+                            },
+                          }),
+                        ),
+                      onSuccess: () =>
+                        Effect.fail(
+                          new StorageTransactionError({
+                            kind: finalizationFailure.kind,
+                            cause: {
+                              operationFailure,
+                              finalizationFailure: finalizationFailure.cause,
+                            },
+                          }),
+                        ),
+                    }),
+                  onSuccess: () => Effect.failCause(operationFailure),
+                },
+              ).pipe(Effect.ensuring(cleanup(context))),
+            onSuccess: (value) =>
+              Effect.matchEffect(
+                storageFailure(() => statementIn(database, 'COMMIT').run(), transactionError),
+                {
+                  onFailure: (finalizationFailure) =>
+                    Effect.matchEffect(invalidateConnection(), {
+                      onFailure: (invalidationFailure) =>
+                        Effect.fail(
+                          new StorageTransactionError({
+                            kind: finalizationFailure.kind,
+                            cause: {
+                              finalizationFailure: finalizationFailure.cause,
+                              invalidationFailure: invalidationFailure.cause,
+                            },
+                          }),
+                        ),
+                      onSuccess: () => Effect.fail(finalizationFailure),
+                    }),
+                  onSuccess: () => Effect.succeed(value),
+                },
+              ).pipe(Effect.ensuring(cleanup(context))),
+          },
+        ),
       ),
     );
   };

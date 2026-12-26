@@ -1,7 +1,6 @@
 import { Buffer } from 'node:buffer';
 import { randomBytes as nodeRandomBytes } from 'node:crypto';
 import { Effect } from 'effect';
-import { readActionRow, readStoredPlan, type ActionRow } from '../actions/assembly.js';
 import {
   consumePairedPhoneChallenge,
   dropStalePairedPhoneChallenges,
@@ -23,10 +22,6 @@ import {
   type PairedPhonePasskey,
   type RelaySettings,
 } from '../authority/messaging/index.js';
-import {
-  readActiveProposalAssignment,
-  type ProposalAssignmentRecord,
-} from '../authority/proposals/assembly.js';
 import { DecisionMaterialSchema } from '../authority/proposals/index.js';
 import {
   PAIRED_PHONE_CHALLENGE_BYTES,
@@ -63,16 +58,23 @@ import {
   type FinancialCoordinationDependencies,
   type FinancialNow,
 } from './financial-support.js';
-import { commitProposalDecision, proposalDecisionPreconditions } from './proposal-decision.js';
+import {
+  answerIntents,
+  commitProposalDecision,
+  openProposal,
+  proposalDecisionPreconditions,
+  type AwaitingProposal,
+  type ProposalIntent,
+} from './proposal-decision.js';
 
 export interface PairedPhoneDecisionDependencies extends FinancialCoordinationDependencies {
   readonly stop: EmergencyStop;
   readonly randomBytes?: (size: number) => Uint8Array;
 }
 
-export type PhoneSurfaceRefusal = 'relay_disabled' | 'not_found';
+export type PhoneSurfaceRefusal = 'relay_disabled' | 'not_found' | 'unavailable';
 
-export type PhoneProposalRefusal = PhoneSurfaceRefusal | 'not_allowed' | 'stale';
+export type PhoneProposalRefusal = PhoneSurfaceRefusal | 'not_allowed' | 'emergency_stop' | 'stale';
 
 export type PhoneRegistrationRefusal = PhoneSurfaceRefusal | 'passkey_already_registered';
 
@@ -82,7 +84,7 @@ export type PhoneDecisionRefusal = PhoneProposalRefusal | 'passkey_missing' | 'c
 
 export type PhoneDecideRefusal = PhoneDecisionRefusal | 'challenge_rejected';
 
-export type PhoneRefusal = PhoneDecideRefusal | 'passkey_already_registered';
+export type PhoneRefusal = PhoneDecideRefusal | 'passkey_already_registered' | 'unconfirmed';
 
 export type PhoneRegistrationBegin =
   | { readonly kind: 'begun'; readonly challenge: RegistrationChallenge }
@@ -110,7 +112,7 @@ export type PhoneDecided =
 export type PhoneStopped =
   | { readonly kind: 'stopped'; readonly cancelledActionIds: readonly string[] }
   | { readonly kind: 'already_stopped' }
-  | { readonly kind: PhoneSurfaceRefusal };
+  | { readonly kind: PhoneSurfaceRefusal | 'stale' | 'unconfirmed' };
 
 export interface PairedPhoneDecisionPrograms {
   readonly beginPasskeyRegistration: (input: {
@@ -150,14 +152,11 @@ type PhoneSurface =
     }
   | { readonly kind: PhoneSurfaceRefusal };
 
-type DecisionProposal = {
-  readonly action: ActionRow;
-  readonly assignment: ProposalAssignmentRecord;
-};
-
 const refusal = <Kind extends PhoneRefusal>(kind: Kind): { readonly kind: Kind } => ({ kind });
 
-const refusedStop = (kind: PhoneSurfaceRefusal): PhoneStopped => ({ kind });
+const refusedStop = (kind: PhoneSurfaceRefusal | 'stale' | 'unconfirmed'): PhoneStopped => ({
+  kind,
+});
 
 const enabledSettings = (
   settings: RelaySettings,
@@ -171,7 +170,7 @@ const activePhoneOf = (channel: PairedPhoneChannel | null): ActivePhone | null =
 };
 
 const bindingOf = (
-  proposal: DecisionProposal,
+  proposal: AwaitingProposal<ProposalIntent>,
   outcome: MessagingDecisionOutcome,
 ): PairedPhoneChallengeBinding => ({
   actionId: proposal.action.record.id,
@@ -222,45 +221,48 @@ export const makePairedPhoneDecisionPrograms = (
     return { kind: 'serving', phone, pageOrigin, relyingPartyId };
   };
 
-  const proposalFor = (
+  const proposalFor = <Intent extends ProposalIntent>(
     context: TransactionContext,
     input: {
       readonly phone: ActivePhone;
       readonly actionId: string;
       readonly outcome: MessagingDecisionOutcome;
+      readonly intent: Intent;
       readonly now: FinancialNow;
     },
-  ): DecisionProposal | { readonly kind: PhoneProposalRefusal } => {
+  ):
+    | { readonly kind: 'open'; readonly proposal: AwaitingProposal<Intent> }
+    | { readonly kind: PhoneProposalRefusal } => {
     if (input.now.kind === 'trusted') {
-      expireActionWhenDue(context, {
+      const expiry = expireActionWhenDue(context, {
         dependencies,
         appendAudit,
         actionId: input.actionId,
         now: input.now,
       });
+      if (expiry.kind === 'unreadable') return refusal('unavailable');
     }
-    const action = readActionRow(context, access, input.actionId);
-    const assignment = readActiveProposalAssignment(context, { access, actionId: input.actionId });
-    if (
-      action === null ||
-      assignment === null ||
-      assignment.assignedHumanId !== input.phone.humanId
-    ) {
-      return refusal('not_found');
-    }
-    if (action.record.state !== 'awaiting_approval') return refusal('stale');
-    const plan = readStoredPlan(context, access, action.record.planId);
-    if (plan === null) return refusal('stale');
+    const opened = openProposal(context, {
+      dependencies,
+      actionId: input.actionId,
+      intent: input.intent,
+      assignee: input.phone.humanId,
+      whenStopped: () => refusal('emergency_stop'),
+    });
+    if (opened.kind === 'stopped') return opened.answer;
+    if (opened.kind === 'unreadable') return refusal('unavailable');
+    if (opened.kind !== 'awaiting') return refusal('not_found');
+    const { proposal } = opened;
     if (
       !messagingSettingsAllowOutcome({
         settings: input.phone.status.settings,
-        worstCaseNotional: plan.effectFacts.worstCaseNotional,
+        worstCaseNotional: proposal.plan.effectFacts.worstCaseNotional,
         outcome: input.outcome,
       })
     ) {
       return refusal('not_allowed');
     }
-    return { action, assignment };
+    return { kind: 'open', proposal };
   };
 
   const beginPasskeyRegistration: PairedPhoneDecisionPrograms['beginPasskeyRegistration'] = (
@@ -436,13 +438,15 @@ export const makePairedPhoneDecisionPrograms = (
             return refusal('clock_uncertain');
           }
           const nowMilliseconds = Date.parse(now.recordedAt);
-          const proposal = proposalFor(context, {
+          const opened = proposalFor(context, {
             phone: serving.phone,
             actionId: input.actionId,
             outcome: input.outcome,
+            intent: input.outcome === 'approve' ? 'view' : answerIntents[input.outcome],
             now,
           });
-          if ('kind' in proposal) return proposal;
+          if (opened.kind !== 'open') return opened;
+          const { proposal } = opened;
           dropStalePairedPhoneChallenges(context, {
             access,
             channelId: input.channelId,
@@ -555,22 +559,22 @@ export const makePairedPhoneDecisionPrograms = (
               return refusal('clock_uncertain');
             }
             const nowMilliseconds = Date.parse(now.recordedAt);
-            const proposal = proposalFor(context, {
+            const opened = proposalFor(context, {
               phone: serving.phone,
               actionId: observed.binding.actionId,
               outcome,
+              intent: answerIntents[outcome],
               now,
             });
-            if ('kind' in proposal) return proposal;
+            if (opened.kind !== 'open') return opened;
+            const { proposal } = opened;
             if (!sameBinding(bindingOf(proposal, outcome), observed.binding)) {
               return refusal('stale');
             }
-            const decided = outcome === 'approve' ? 'approved_once' : 'rejected';
             const precondition = proposalDecisionPreconditions(context, {
               dependencies,
               proposal,
-              humanId: serving.phone.humanId,
-              outcome: decided,
+              approvalValidity: null,
               pinPolicyRevision: false,
               expected: {
                 actionVersion: observed.binding.actionVersion,
@@ -585,9 +589,10 @@ export const makePairedPhoneDecisionPrograms = (
               case 'action_stale':
               case 'assignment_stale':
                 return refusal('stale');
-              case 'emergency_stop':
               case 'policy_denied':
                 return refusal('not_allowed');
+              case 'unreadable':
+                return refusal('unavailable');
             }
             if (
               !consumePairedPhoneChallenge(context, {
@@ -617,12 +622,7 @@ export const makePairedPhoneDecisionPrograms = (
             commitProposalDecision(context, {
               dependencies,
               appendAudit,
-              proposal,
-              plan: precondition.plan,
-              outcome: decided,
-              approvalValidity: null,
-              pinnedPolicyRevision: precondition.pinnedPolicyRevision,
-              humanId: serving.phone.humanId,
+              ready: precondition.decision,
               proof: {
                 kind: 'paired_device',
                 messagingChannelId: serving.phone.channelId,
@@ -635,7 +635,7 @@ export const makePairedPhoneDecisionPrograms = (
             return {
               kind: 'decided',
               actionId: proposal.action.record.id,
-              outcome: decided,
+              outcome: answerIntents[outcome],
               title: DecisionMaterialSchema.parse(proposal.assignment.material).title,
             };
           });
@@ -663,8 +663,11 @@ export const makePairedPhoneDecisionPrograms = (
         idempotencyKey: key,
         callerRequestId: key,
       });
+      if (stopped.kind === 'needs_new_stop') {
+        return refusedStop(stopped.reason === 'lifted' ? 'stale' : 'unconfirmed');
+      }
       if (stopped.kind !== 'stopped') return refusedStop('not_found');
-      return stopped.replayed
+      return stopped.cancelledActionIds === null
         ? { kind: 'already_stopped' as const }
         : { kind: 'stopped' as const, cancelledActionIds: stopped.cancelledActionIds };
     });

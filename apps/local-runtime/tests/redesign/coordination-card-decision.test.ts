@@ -13,6 +13,7 @@ import {
   setAgentCardApprovals,
   setCardApprovalCap,
 } from '@stendar/control/authority/approval-settings/assembly';
+import { recordStopEvent } from '@stendar/control/authority/emergency/assembly';
 import { commitEnrollmentGlobalRoute } from '@stendar/control/authority/assembly';
 import {
   ACTIONS_APPROVE_ON_CARD_SCOPE,
@@ -47,9 +48,16 @@ import {
   financialStart,
   markTrustedTimeBehind,
   removeFinancialDatabases,
+  seedAgentInWorkspace,
   withFinancialDatabase,
   type FinancialHarness,
 } from '../../../../control/tests/support/coordination-financial-harness.js';
+import {
+  resume,
+  selfScope,
+  stop,
+  stopInput,
+} from '../../../../control/tests/support/emergency-stop-fixtures.js';
 import { commitEnrolledPassphrase } from '../../../../control/tests/support/enrolled-passphrase.js';
 
 const sha256 = (text: string): string => createHash('sha256').update(text, 'utf8').digest('hex');
@@ -598,6 +606,76 @@ describe('approval cards in the agent app', () => {
       expect(await answer(harness, action, card, { answer: 'approve' })).toMatchObject({
         kind: 'not_asking',
       });
+    });
+  });
+
+  it('names the stop, not the cap, to an approval of an action that a stop holds', async () => {
+    await withCards(async (harness) => {
+      const action = await routedProposal(harness);
+      const card = await cardOf(harness, action);
+      await capAt(harness, '1');
+      await harness.financial.write((context) =>
+        recordStopEvent(context, {
+          access: harness.financial.access,
+          scope: selfScope(harness.agent.principalId),
+          actor: { principalKind: 'agent', principalId: harness.agent.principalId },
+          authority: { kind: 'derived_self_stop' },
+          idempotency: {
+            workspaceId: 'default',
+            operationContractDigest: 'f'.repeat(64),
+            idempotencyKey: 'self-stop-1',
+            callerRequestId: 'caller-self-stop-1',
+          },
+          recordedAt: iso(financialStart),
+        }),
+      );
+
+      expect(await answer(harness, action, card, { answer: 'approve' })).toMatchObject({
+        kind: 'emergency_stop',
+      });
+      expect(await storedState(harness, action)).toBe('awaiting_approval');
+      expect(await readCard(harness, action)).toMatchObject({ kind: 'not_asking' });
+      expect(await answer(harness, action, card, { answer: 'reject' })).toMatchObject({
+        kind: 'decided',
+        outcome: 'rejected',
+      });
+    });
+  });
+
+  it('decides nothing on a card whose expired plan cannot be ended', async () => {
+    await withCards(async (harness) => {
+      const action = await routedProposal(harness);
+      const card = await cardOf(harness, action);
+      for (const statement of [
+        'PRAGMA ignore_check_constraints = ON',
+        'PRAGMA foreign_keys = OFF',
+        "UPDATE stendar_actions_plans SET valid_until = '2026-01-01T00:00:00.000Z'",
+        "INSERT INTO stendar_actions_claims (action_id, admission_epoch, execution_generation, instance_id, claimed_at, status) SELECT id, 'damaged', 1, 'worker', '', 'active' FROM stendar_actions_records",
+      ]) {
+        await harness.financial.execute(statement);
+      }
+
+      await expect(answer(harness, action, card, { answer: 'reject' })).rejects.toThrow();
+      expect(await storedState(harness, action)).toBe('awaiting_approval');
+    });
+  });
+
+  it.each([
+    ['while the stop is in force', false],
+    ['after the stop is lifted', true],
+  ])('names the stop to an answer from an open card %s', async (_when, isResumed) => {
+    await withCards(async (harness) => {
+      const action = await routedProposal(harness);
+      const card = await cardOf(harness, action);
+      const scope = selfScope(harness.agent.principalId);
+      await seedAgentInWorkspace(harness.financial, harness.agent.principalId, 'default');
+      await stop(harness.financial, stopInput(harness.agent, scope, 'self-stop-1'));
+      if (isResumed) await resume(harness.financial, scope, 'lift');
+
+      expect(await answer(harness, action, card, { answer: 'approve' })).toMatchObject({
+        kind: 'emergency_stop',
+      });
+      expect(await storedState(harness, action)).toBe('cancelled');
     });
   });
 });

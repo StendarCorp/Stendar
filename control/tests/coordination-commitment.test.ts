@@ -495,7 +495,7 @@ describe('commitment permission and submission attempt transition', () => {
   it('lets a stop committed before the attempt record win: the action ends cancelled with emergency_stop, no attempt exists, and its reservation and claim are released', async () => {
     await withFinancialDatabase(async (harness) => {
       const { action, claim } = await grantAction(harness);
-      await stopAgentSelf(harness);
+      const stop = await stopAgentSelf(harness);
 
       const result = await commit(harness, commitInput(action, claim));
 
@@ -510,6 +510,7 @@ describe('commitment permission and submission attempt transition', () => {
         actionId: action.record.id,
         state: 'cancelled',
         terminalCause: 'emergency_stop',
+        restrictionId: stop.id,
         executionPosture: 'verification_fixture',
         stendarAttribution: { actorId: 'kernel', subjectCredentialIds: [] },
       });

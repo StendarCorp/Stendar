@@ -1,5 +1,8 @@
 import type { MessagingChannelId } from '@stendar/control/authority/messaging';
-import type { PairedPhonePrograms } from '@stendar/control/coordination/paired-phone';
+import type {
+  PairedPhonePrograms,
+  ProposalToNotify,
+} from '@stendar/control/coordination/paired-phone';
 import type { PhonePushSubscription } from '@stendar/control/contracts/paired-phone';
 import { relayPageUrl } from '@stendar/control/contracts/relay-wire';
 import type {
@@ -18,7 +21,7 @@ const PHONE_PUSH_RETRY_CAP_MILLISECONDS = 900_000;
 export interface PhonePushDependencies {
   readonly programs: Pick<
     PairedPhonePrograms,
-    'readRelaySettings' | 'listActiveLinks' | 'listWaitingProposals' | 'dropRefusedPush'
+    'readRelaySettings' | 'listActiveLinks' | 'listProposalsToNotify' | 'dropRefusedPush'
   >;
   readonly transport: ProviderHttpTransport;
   readonly loadKey: () => Effect.Effect<WebPushKey, ResourceUnavailable>;
@@ -44,6 +47,22 @@ const retryDelay = (failures: number): number =>
     PHONE_PUSH_RETRY_BASE_MILLISECONDS * 2 ** (failures - 1),
   );
 
+type Notices = ReadonlyMap<string, ProposalToNotify>;
+
+const entryOf = ({ actionId, assignedAt }: ProposalToNotify): string => `${actionId} ${assignedAt}`;
+
+const entriesWhere = (
+  notices: Notices,
+  matches: (listed: ProposalToNotify, entry: string) => boolean,
+): readonly string[] =>
+  [...notices].filter(([entry, listed]) => matches(listed, entry)).map(([entry]) => entry);
+
+const dueNotices = (notices: Notices, watch: PhoneWatch): readonly string[] =>
+  entriesWhere(notices, ({ isDue }, entry) => isDue && !watch.notified.has(entry));
+
+const stillListed = (notices: Notices, entries: ReadonlySet<string>): readonly string[] =>
+  entriesWhere(notices, (_listed, entry) => entries.has(entry));
+
 export const makePhonePush = (dependencies: PhonePushDependencies): PhonePush => {
   const { programs, transport, loadKey, now, logWarning } = dependencies;
   const watches = new Map<MessagingChannelId, PhoneWatch>();
@@ -54,15 +73,19 @@ export const makePhonePush = (dependencies: PhonePushDependencies): PhonePush =>
     logWarning(`a push to a paired phone did not go through (${reason})`);
   };
 
+  const readNotices = (channelId: MessagingChannelId) =>
+    Effect.map(programs.listProposalsToNotify({ channelId }), (read) =>
+      read.kind === 'read' ? new Map(read.value.map((listed) => [entryOf(listed), listed])) : null,
+    );
+
   const pushTo = (input: {
     readonly channelId: MessagingChannelId;
     readonly watch: PhoneWatch;
-    readonly waiting: ReadonlySet<string>;
     readonly subscription: PhonePushSubscription;
     readonly contact: string;
   }): Effect.Effect<void, StorageTransactionError> =>
     Effect.gen(function* () {
-      const { channelId, watch, waiting, subscription, contact } = input;
+      const { channelId, watch, subscription, contact } = input;
       const loaded = yield* loadKey().pipe(
         Effect.map((key) => ({ kind: 'loaded', key }) as const),
         Effect.catchTag('ResourceUnavailable', (error) =>
@@ -73,6 +96,10 @@ export const makePhonePush = (dependencies: PhonePushDependencies): PhonePush =>
         backOff(watch, `the web push key could not be read: ${loaded.error._tag}`);
         return;
       }
+      const notices = yield* readNotices(channelId);
+      if (notices === null) return;
+      const due = dueNotices(notices, watch);
+      if (due.length === 0) return;
       const outcome = yield* sendProposalWaitingPush({
         transport,
         key: loaded.key,
@@ -82,7 +109,7 @@ export const makePhonePush = (dependencies: PhonePushDependencies): PhonePush =>
       });
       switch (outcome.kind) {
         case 'sent':
-          watch.notified = waiting;
+          watch.notified = new Set([...stillListed(notices, watch.notified), ...due]);
           watch.failures = 0;
           watch.retryAt = 0;
           return;
@@ -117,11 +144,8 @@ export const makePhonePush = (dependencies: PhonePushDependencies): PhonePush =>
       const subscription = link.push;
       if (subscription === null) continue;
       subscribed.add(link.channelId);
-      const read = yield* programs.listWaitingProposals({ channelId: link.channelId });
-      if (read.kind !== 'read') continue;
-      const entryOf = (proposal: { readonly actionId: string; readonly assignedAt: string }) =>
-        `${proposal.actionId} ${proposal.assignedAt}`;
-      const waiting: ReadonlySet<string> = new Set(read.value.map(entryOf));
+      const notices = yield* readNotices(link.channelId);
+      if (notices === null) continue;
       const known = watches.get(link.channelId);
       const watch =
         known?.endpoint === subscription.endpoint
@@ -129,38 +153,36 @@ export const makePhonePush = (dependencies: PhonePushDependencies): PhonePush =>
           : {
               endpoint: subscription.endpoint,
               notified: new Set(
-                read.value
-                  .filter(
-                    (proposal) =>
-                      Date.parse(proposal.assignedAt) < Date.parse(subscription.enabledAt),
-                  )
-                  .map(entryOf),
+                entriesWhere(
+                  notices,
+                  ({ assignedAt }) => Date.parse(assignedAt) < Date.parse(subscription.enabledAt),
+                ),
               ),
               failures: 0,
               retryAt: 0,
             };
       watches.set(link.channelId, watch);
-      if ([...waiting].every((entry) => watch.notified.has(entry))) {
-        watch.notified = waiting;
-        continue;
-      }
+      watch.notified = new Set(stillListed(notices, watch.notified));
+      if (dueNotices(notices, watch).length === 0) continue;
       if (now() < watch.retryAt) continue;
-      yield* pushTo({ channelId: link.channelId, watch, waiting, subscription, contact });
+      yield* pushTo({ channelId: link.channelId, watch, subscription, contact });
     }
     for (const channelId of watches.keys()) {
       if (!subscribed.has(channelId)) watches.delete(channelId);
     }
   });
 
+  let hasFailed = false;
   const run: PhonePush['run'] = Effect.forever(
     pass.pipe(
-      Effect.catchTag('StorageTransactionError', (error) =>
-        Effect.sync(() => {
-          logWarning(
-            `the paired phone push pass failed (${error._tag} ${error.kind}); the next pass retries`,
-          );
-        }),
-      ),
+      Effect.map(() => {
+        hasFailed = false;
+      }),
+      Effect.catchCause((cause) => {
+        if (hasFailed) return Effect.void;
+        hasFailed = true;
+        return Effect.logWarning('the paired phone push pass failed; the next pass retries', cause);
+      }),
       Effect.andThen(Effect.sleep(PHONE_PUSH_PASS_MILLISECONDS)),
     ),
   );

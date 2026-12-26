@@ -9,6 +9,7 @@
     "replace-with-forged-recheck.ts",
     "replace-with-other-subject.ts",
     "minted-proof.ts",
+    "minted-unreadable.ts",
     "write-clock-after-observation.ts"
   ]
 }

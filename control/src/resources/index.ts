@@ -27,6 +27,8 @@ export {
   type LogErrorTag,
 } from './log-error-tags.js';
 export { SECRET_REDACTION_MARKER, Secret, SecretWiped } from './secret.js';
+export { attemptRead, makeUnreadableLog, StoredFactError } from './unreadable.js';
+export type { AttemptedRead, Unreadable } from './unreadable.js';
 
 declare const TransactionContextTypeId: unique symbol;
 declare const PassphraseProfileIdTypeId: unique symbol;

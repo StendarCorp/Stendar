@@ -38,7 +38,11 @@ import {
 import { makePlanStorage } from '@stendar/control/coordination/plan-storage';
 import { makeProposalAcceptance } from '@stendar/control/coordination/proposal-acceptance';
 import {
+  commitProposalDecision,
   makeProposalDecision,
+  openProposal,
+  proposalDecisionPreconditions,
+  type AwaitingProposalDecision,
   type ProposalDecisionPrograms,
   type ProposalDecisionResult,
 } from '@stendar/control/coordination/proposal-decision';
@@ -65,6 +69,7 @@ import { acquireAuthenticationAdmissionController } from '@stendar/control/ident
 import {
   StorageTransactionError,
   type PassphraseDerivationResource,
+  type TransactionContext,
 } from '@stendar/control/resources';
 import {
   enrolledHuman,
@@ -73,7 +78,9 @@ import {
   removeFinancialDatabases,
   withFinancialDatabase,
   type FinancialHarness,
+  seedAgentInWorkspace,
 } from './support/coordination-financial-harness.js';
+import { resume, selfScope } from './support/emergency-stop-fixtures.js';
 import { commitEnrolledPassphrase } from './support/enrolled-passphrase.js';
 
 const sha256 = (text: string): string => createHash('sha256').update(text, 'utf8').digest('hex');
@@ -828,6 +835,58 @@ describe('proposal decision begin', () => {
     });
   });
 
+  const nothingHappens = () => Promise.resolve();
+  const damageTheStop = async (harness: DecisionHarness) => {
+    await stopAgentSelf(harness);
+    for (const statement of [
+      'PRAGMA ignore_check_constraints = ON',
+      'DROP TRIGGER stendar_authority_emergency_standings_follows_records',
+      "UPDATE stendar_authority_emergency_standings SET stop_number = 'none'",
+    ]) {
+      await harness.financial.execute(statement);
+    }
+  };
+
+  it.each([
+    {
+      work: 'that waits',
+      before: nothingHappens,
+      approval: 'offered',
+      allowedDecisions: ['approved_once', 'changes_requested', 'rejected'],
+    },
+    {
+      work: 'that a stop holds',
+      before: stopAgentSelf,
+      approval: 'emergency_stop',
+      allowedDecisions: ['changes_requested', 'rejected'],
+    },
+    {
+      work: 'whose stop cannot be read',
+      before: damageTheStop,
+      approval: 'unavailable',
+      allowedDecisions: ['changes_requested', 'rejected'],
+    },
+  ])(
+    'offers $allowedDecisions for work $work, and a rejection goes through to the end',
+    async ({ before, approval, allowedDecisions }) => {
+      await withDecisions(async (harness) => {
+        const { action } = await routedProposal(harness);
+        await before(harness);
+
+        const begun = await beginFor(harness, action, harness.human);
+
+        if (begun.kind !== 'begun') throw new Error(`expected a begun decision ${begun.kind}`);
+        expect(begun.prompt).toMatchObject({ approval, allowedDecisions });
+        const signed = signChallenge(harness, begun, await materialFor(harness, action));
+        expect(await decide(harness, action, signed, { outcome: 'rejected' })).toMatchObject({
+          kind: 'decided',
+          outcome: 'rejected',
+          action: { record: { state: 'denied', terminalCause: 'rejected' } },
+        });
+      });
+    },
+  );
+
   it('refuses a begin past the open decision challenge limit as challenge_limit', async () => {
     await withDecisions(async (harness) => {
       const { action } = await routedProposal(harness);
@@ -1115,17 +1174,23 @@ describe('proposal decision authority', () => {
     });
   });
 
-  it('answers a human without the active assignment with forbidden on begin and decide', async () => {
+  it('answers a human without the active assignment with forbidden on begin and decide, also when the plan cannot be read', async () => {
     await withDecisions(async (harness) => {
       const { action } = await routedProposal(harness);
       const signed = await challengeFor(harness, action);
       const otherHuman = humanPrincipal('human-2', 'session-human-2');
 
-      const begun = await beginFor(harness, action, otherHuman);
-      const decided = await decide(harness, action, signed, { principal: otherHuman });
+      for (const damage of [
+        null,
+        "UPDATE stendar_actions_plans SET effect_facts_json = json_remove(effect_facts_json, '$.bindingId')",
+      ]) {
+        if (damage !== null) await harness.financial.execute(damage);
+        const begun = await beginFor(harness, action, otherHuman);
+        const decided = await decide(harness, action, signed, { principal: otherHuman });
 
-      expect(begun).toStrictEqual({ kind: 'forbidden' });
-      expect(decided).toStrictEqual({ kind: 'forbidden' });
+        expect(begun).toStrictEqual({ kind: 'forbidden' });
+        expect(decided).toStrictEqual({ kind: 'forbidden' });
+      }
       await expectUndecided(harness, action);
     });
   });
@@ -1241,15 +1306,161 @@ describe('proposal decision staleness', () => {
 });
 
 describe('proposal decision emergency stop', () => {
-  it('refuses approved_once while the proposer self-stop is active, keeps version 1 awaiting approval, and writes no decision or decision audit', async () => {
+  it.each([
+    ['is active', false],
+    ['was lifted before the proposal was cancelled', true],
+  ])(
+    'refuses approved_once when the proposer self-stop %s, keeps version 1 awaiting approval, and writes no decision or decision audit',
+    async (_when, isLifted) => {
+      await withDecisions(async (harness) => {
+        const { action } = await routedProposal(harness);
+        const signed = await challengeFor(harness, action);
+        const stop = await stopAgentSelf(harness);
+        if (isLifted) {
+          await seedAgentInWorkspace(harness.financial, 'agent-1', 'default');
+          await resume(harness.financial, selfScope('agent-1'), 'lift');
+        }
+        const begun = await beginFor(harness, action, harness.human);
+
+        const result = await decide(harness, action, signed);
+
+        expect(begun).toMatchObject({
+          kind: 'begun',
+          prompt: {
+            requestId: action.record.id,
+            requestVersion: 1,
+            approval: 'emergency_stop',
+            allowedDecisions: ['changes_requested', 'rejected'],
+          },
+        });
+        expect(result).toStrictEqual({
+          kind: 'emergency_stop',
+          restrictionId: stop.id,
+          scopeKey: 'self:agent:agent-1',
+        });
+        await expectUndecided(harness, action);
+      });
+    },
+  );
+
+  it('names the stop when the proposer was stopped and its credential revoked', async () => {
     await withDecisions(async (harness) => {
       const { action } = await routedProposal(harness);
-      const stop = await stopAgentSelf(harness);
       const signed = await challengeFor(harness, action);
+      const stop = await stopAgentSelf(harness);
+      await revokeProposerCredential(harness);
 
-      const result = await decide(harness, action, signed);
+      expect(await decide(harness, action, signed)).toStrictEqual({
+        kind: 'emergency_stop',
+        restrictionId: stop.id,
+        scopeKey: 'self:agent:agent-1',
+      });
+      await expectUndecided(harness, action);
+    });
+  });
+
+  it.each([
+    ['another version of the action', { expectedActionVersion: 9 }],
+    ['another assignment', { expectedAssignmentVersion: 9 }],
+  ])('names the stop that holds the action to an approval of %s', async (_what, expected) => {
+    await withDecisions(async (harness) => {
+      const { action } = await routedProposal(harness);
+      const signed = await challengeFor(harness, action);
+      const stop = await stopAgentSelf(harness);
+      const request = decisionRequest(harness, action, signed);
+
+      const result = await Effect.runPromise(
+        harness.programs.decideProposal({ ...request, ...expected }),
+      );
 
       expect(result).toStrictEqual({
+        kind: 'emergency_stop',
+        restrictionId: stop.id,
+        scopeKey: 'self:agent:agent-1',
+      });
+      await expectUndecided(harness, action);
+    });
+  });
+
+  it('tells nobody who was not asked that a stop holds an action without an active assignment', async () => {
+    await withDecisions(async (harness) => {
+      const { action } = await routedProposal(harness);
+      const signed = await challengeFor(harness, action);
+      await stopAgentSelf(harness);
+      await harness.financial.write((context) =>
+        invalidateProposalAssignments(context, {
+          access: harness.financial.access,
+          actionId: action.record.id,
+          recordedAt: iso(financialStart),
+        }),
+      );
+      const otherHuman = humanPrincipal('human-2', 'session-human-2');
+
+      expect(await decide(harness, action, signed, { principal: otherHuman })).toStrictEqual({
+        kind: 'forbidden',
+      });
+      expect(await decide(harness, action, signed)).toMatchObject({ kind: 'emergency_stop' });
+    });
+  });
+
+  it('still answers action_stale for a revoked proposer credential when the stop cannot be read', async () => {
+    await withDecisions(async (harness) => {
+      const { financial } = harness;
+      const { action } = await routedProposal(harness);
+      const signed = await challengeFor(harness, action);
+      await stopAgentSelf(harness);
+      await revokeProposerCredential(harness);
+      for (const damage of [
+        'PRAGMA ignore_check_constraints = ON',
+        'DROP TRIGGER stendar_authority_emergency_standings_follows_records',
+        "UPDATE stendar_authority_emergency_standings SET stop_number = 'none'",
+      ]) {
+        await financial.execute(damage);
+      }
+
+      expect(await decide(harness, action, signed)).toMatchObject({ kind: 'action_stale' });
+      await expectUndecided(harness, action);
+    });
+  });
+
+  it('approves nothing while it cannot be read whether a stop holds the action', async () => {
+    await withDecisions(async (harness) => {
+      const { action } = await routedProposal(harness);
+      const signed = await challengeFor(harness, action);
+      await stopAgentSelf(harness);
+      for (const damage of [
+        'PRAGMA ignore_check_constraints = ON',
+        'DROP TRIGGER stendar_authority_emergency_standings_follows_records',
+        "UPDATE stendar_authority_emergency_standings SET stop_number = 'none'",
+      ]) {
+        await harness.financial.execute(damage);
+      }
+
+      expect((await attemptDecision(harness, action, signed))._tag).toBe('Failure');
+      await expectUndecided(harness, action);
+    });
+  });
+
+  it('decides nothing while a plan that could not be read since before a stop that is lifted cannot be read, and names that stop once it can be read again', async () => {
+    await withDecisions(async (harness) => {
+      const { financial } = harness;
+      const { action } = await routedProposal(harness);
+      const signed = await challengeFor(harness, action);
+      const [stored] = await financial.query('SELECT effect_facts_json FROM stendar_actions_plans');
+      await financial.execute(
+        "UPDATE stendar_actions_plans SET effect_facts_json = json_remove(effect_facts_json, '$.bindingId')",
+      );
+      const stop = await stopAgentSelf(harness);
+      await seedAgentInWorkspace(financial, 'agent-1', 'default');
+      await resume(financial, selfScope('agent-1'), 'lift');
+
+      expect((await attemptDecision(harness, action, signed))._tag).toBe('Failure');
+      await expectUndecided(harness, action);
+
+      await financial.execute('UPDATE stendar_actions_plans SET effect_facts_json = ?', [
+        stored?.['effect_facts_json'],
+      ]);
+      expect(await decide(harness, action, signed)).toStrictEqual({
         kind: 'emergency_stop',
         restrictionId: stop.id,
         scopeKey: 'self:agent:agent-1',
@@ -1442,6 +1653,75 @@ describe('proposal decision challenge accounting', () => {
       const begun = await beginFor(harness, action, harness.human);
 
       expect(begun).toMatchObject({ kind: 'begun' });
+    });
+  });
+});
+
+describe('a decision kept from an earlier transaction', () => {
+  const supportOf = ({ financial }: DecisionHarness) => ({
+    resource: financial.resource,
+    access: financial.access,
+    clock: financial.clock,
+  });
+
+  const check = (
+    context: TransactionContext,
+    harness: DecisionHarness,
+    proposal: AwaitingProposalDecision,
+  ) =>
+    proposalDecisionPreconditions(context, {
+      dependencies: supportOf(harness),
+      proposal,
+      approvalValidity: null,
+      pinPolicyRevision: false,
+      expected: {
+        actionVersion: proposal.action.record.version,
+        planDigest: proposal.action.record.planDigest,
+        assignmentVersion: proposal.assignment.assignmentVersion,
+      },
+      nowMilliseconds: financialStart,
+    });
+
+  const checkedBefore = async (harness: DecisionHarness, action: ActionRow) =>
+    harness.financial.write((context) => {
+      const opened = openProposal(context, {
+        dependencies: supportOf(harness),
+        actionId: action.record.id,
+        intent: 'approved_once',
+        assignee: enrolledHuman,
+        whenStopped: () => ({ kind: 'emergency_stop' as const }),
+      });
+      if (opened.kind !== 'awaiting') throw new Error(`expected a proposal, not ${opened.kind}`);
+      const checked = check(context, harness, opened.proposal);
+      if (checked.kind !== 'ready') throw new Error(`expected a decision, not ${checked.kind}`);
+      return { proposal: opened.proposal, ready: checked.decision };
+    });
+
+  it('cannot be checked again or recorded in a later transaction, so a stop between the two is never missed', async () => {
+    await withDecisions(async (harness) => {
+      const { action } = await routedProposal(harness);
+      const { proposal, ready } = await checkedBefore(harness, action);
+
+      await expect(
+        harness.financial.write((context) => check(context, harness, proposal)),
+      ).rejects.toThrow();
+      await expect(
+        harness.financial.write((context) =>
+          commitProposalDecision(context, {
+            dependencies: supportOf(harness),
+            appendAudit: () => undefined,
+            ready,
+            proof: {
+              kind: 'session',
+              sessionId: `hse_${'a'.repeat(32)}`,
+              methodClass: 'secret-knowledge',
+            },
+            recordedAt: iso(financialStart),
+          }),
+        ),
+      ).rejects.toThrow();
+
+      await expectUndecided(harness, action);
     });
   });
 });

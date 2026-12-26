@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto';
+import path from 'node:path';
+import Database from 'better-sqlite3';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   authenticateHuman,
@@ -10,6 +12,7 @@ import {
   startInProcessDaemon,
   temporaryLayout,
   textField,
+  type CompositionLayout,
   type DaemonEndpoints,
 } from './composition-harness.js';
 import { Effect } from 'effect';
@@ -103,6 +106,20 @@ const humanEmergency = async (
   expect(result).toMatchObject({
     output: { kind: operation === 'stop' ? 'stopped' : 'resumed' },
   });
+};
+
+const alterDatabase = (layout: CompositionLayout, sql: string): void => {
+  const database = new Database(path.join(layout.stateDirectory, 'product.sqlite'), {
+    fileMustExist: true,
+    timeout: 5_000,
+  });
+  try {
+    database.pragma('ignore_check_constraints = ON');
+    database.pragma('foreign_keys = OFF');
+    database.exec(sql);
+  } finally {
+    database.close();
+  }
 };
 
 const principalIdOf = async (daemon: DaemonEndpoints, credentialSecret: string) =>
@@ -277,6 +294,92 @@ describe('doctor.read emergency stop and restart hold parts on the composed daem
 
     expect(ofKind(await humanDoctor(daemon, human, 'doctor-resumed'), 'emergency_stop')).toEqual(
       [],
+    );
+  }, 180_000);
+
+  it('reports a stop it cannot read, or whose record it cannot read, as stop_unreadable with the step that records it again, and one whose scope it cannot read as stop_scope_unreadable', async () => {
+    const layout = temporaryLayout();
+    const daemon = await startInProcessDaemon({ layout });
+    const human = await authenticateHuman(daemon, 'global');
+    const scope = { kind: 'connector', bindingId: 'binding-a' } as const;
+    await humanEmergency(daemon, human, 'stop', 'unreadable-stop', scope);
+    const damage = (change: string) =>
+      alterDatabase(
+        layout,
+        `DROP TRIGGER IF EXISTS stendar_authority_emergency_standings_follows_records; UPDATE stendar_authority_emergency_standings SET ${change}`,
+      );
+    const stops = async (label: string) =>
+      ofKind(await humanDoctor(daemon, human, label), 'emergency_stop');
+
+    alterDatabase(
+      layout,
+      "DROP TRIGGER stendar_authority_emergency_restrictions_kept_update; PRAGMA ignore_check_constraints = ON; UPDATE stendar_authority_emergency_restrictions SET recorded_at = 'yesterday'",
+    );
+    expect(await stops('record-lost')).toEqual([
+      {
+        kind: 'emergency_stop',
+        subjectId: 'connector:binding-a',
+        state: 'stopped',
+        cause: 'stop_unreadable',
+        needsAction: true,
+        step: 'Run `stendar emergency stop --scope connector:binding-a` to record the stop again. Resume it when you want work to continue.',
+      },
+    ]);
+
+    damage("stop_number = 'none'");
+    expect(await stops('unreadable')).toEqual([
+      {
+        kind: 'emergency_stop',
+        subjectId: 'connector:binding-a',
+        state: 'unreadable',
+        cause: 'stop_unreadable',
+        needsAction: true,
+        step: 'Run `stendar emergency stop --scope connector:binding-a` to record the stop again. Resume it when you want work to continue.',
+      },
+    ]);
+
+    damage("scope_key = 'nowhere'");
+    expect(await stops('unreadable-scope')).toEqual([
+      {
+        kind: 'emergency_stop',
+        state: 'unreadable',
+        cause: 'stop_scope_unreadable',
+        needsAction: true,
+      },
+    ]);
+  }, 180_000);
+
+  it('ends waiting work that a stop covered but could not cancel when the daemon starts again, also after a resume', async () => {
+    const layout = temporaryLayout();
+    const start = () => startInProcessDaemon({ layout, ...recordingVenue([]) });
+    const first = await start();
+    const human = await authenticateHuman(first, 'global');
+    const agent = await issueAgent(first, human, 'waiting', M3_AGENT_SCOPES);
+    const { actionId } = await planAndPropose(first, agent.credentialSecret, 'waiting-order');
+    alterDatabase(
+      layout,
+      "CREATE TRIGGER no_cancelling BEFORE UPDATE ON stendar_actions_records WHEN NEW.state = 'cancelled' BEGIN SELECT RAISE(ABORT, 'no'); END",
+    );
+    await humanEmergency(first, human, 'stop', 'interrupted-stop', { kind: 'global' });
+    await humanEmergency(first, human, 'resume', 'early-resume', { kind: 'global' });
+    const read = async (daemon: DaemonEndpoints) =>
+      recordOf(
+        outputOf(await invokeSecret(daemon, agent.credentialSecret, 'action.read', { actionId }))
+          .action,
+      );
+    expect(await read(first)).toMatchObject({ state: 'awaiting_approval' });
+    await first.stop();
+    alterDatabase(layout, 'DROP TRIGGER no_cancelling');
+
+    const second = await start();
+
+    await vi.waitFor(
+      async () =>
+        expect(await read(second)).toMatchObject({
+          state: 'cancelled',
+          terminalCause: 'emergency_stop',
+        }),
+      { timeout: 30_000, interval: 200 },
     );
   }, 180_000);
 

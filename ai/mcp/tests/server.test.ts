@@ -3260,6 +3260,9 @@ const awaitingCardAction = actionDto({
 
 const cardAction = (state: string, version = 1) => ({ actionId: ACTION_ID, version, state });
 
+const HELD_ACTION =
+  'Because of an emergency stop, this action never starts, even after someone lifts the stop. Propose it again after that if you still want it.';
+
 const DECIDE_STEP = {
   kind: 'human-step',
   command: `stendar proposals decide ${ACTION_ID}`,
@@ -3410,6 +3413,38 @@ describe('stendar_plan_propose approval card', () => {
     },
   );
 
+  it('shows no card and names no way to approve a proposal that an emergency stop holds', async () => {
+    const heldAction = actionDto({
+      state: 'awaiting_approval',
+      blocker: {
+        code: 'EMERGENCY_STOP',
+        message: HELD_ACTION,
+        details: { restrictionId: `emr_${'5'.repeat(32)}`, scopeKey: 'global' },
+      },
+    });
+    const { daemon, config } = queryServer((request) =>
+      request.kind === 'invoke' ? normalized(acceptedProposal(heldAction, true)) : undefined,
+    );
+    const { client, asked } = await connectCardClient(config, {
+      action: 'accept',
+      content: { decision: 'approve' },
+    });
+
+    const result = await callPropose(client);
+
+    expect(asked).toEqual([]);
+    expect(result.structuredContent).toMatchObject({
+      next: {
+        kind: 'human-step',
+        command: 'stendar emergency list',
+        guidance: `${HELD_ACTION} A human sees with \`stendar emergency list\` if it is lifted.`,
+      },
+    });
+    expect(result.structuredContent).not.toHaveProperty('card');
+    expect(JSON.stringify(result)).not.toContain('proposals decide');
+    expect(operationIdsOf(daemon.requests)).toEqual(['action.propose']);
+  });
+
   it.each([['a Reject choice', { action: 'accept', content: { decision: 'reject' } }]] as const)(
     'relays %s as a rejection',
     async (_case, reply) => {
@@ -3462,6 +3497,23 @@ describe('stendar_plan_propose approval card', () => {
     expect(result.structuredContent).toMatchObject({
       next: DECIDE_STEP,
       card: { kind: 'not_decided', reason: 'stale' },
+    });
+  });
+
+  it('says that an emergency stop holds the action, and names no way to approve it', async () => {
+    const ready = cardServer({
+      answered: { kind: 'emergency_stop', action: cardAction('awaiting_approval') },
+    });
+    const { client } = await connectCardClient(ready.config, {
+      action: 'accept',
+      content: { decision: 'approve' },
+    });
+
+    const result = await callPropose(client);
+
+    expect(result.structuredContent).toMatchObject({
+      next: null,
+      card: { kind: 'not_decided', reason: 'emergency_stop', guidance: HELD_ACTION },
     });
   });
 
@@ -4041,6 +4093,31 @@ describe('stendar_plan_propose approval card app', () => {
     expect(operationIdsOf(ready.daemon.requests)).not.toContain('authority.proposal-card.answer');
   });
 
+  it('shows on the card page that an emergency stop holds the action, and names no way to approve it', async () => {
+    const ready = cardServer({
+      answered: { kind: 'emergency_stop', action: cardAction('awaiting_approval') },
+    });
+    const { client } = await connectCardClient(
+      ready.config,
+      { action: 'cancel' },
+      MODERN,
+      APPS_ONLY,
+    );
+    const shown = await callPropose(client);
+    const page = openCardPage(client, shown);
+    await vi.waitFor(() => expect(page.root.text()).toContain('Buy 10 VTK'));
+
+    page.button('approve').click();
+
+    await vi.waitFor(() => expect(page.statusText()).toBe(HELD_ACTION));
+    expect(page.button('approve').disabled).toBe(true);
+    const answered = await answerAppCard(client, appCardOf(shown), 'approve');
+    expect(answered.structuredContent).toMatchObject({
+      card: { kind: 'not_decided', reason: 'emergency_stop', guidance: HELD_ACTION },
+      next: null,
+    });
+  });
+
   it('offers only Reject in the app above the card approval cap and relays no Approve', async () => {
     const ready = cardServer({ approve: 'above_cap' });
     const { client } = await connectCardClient(
@@ -4559,7 +4636,7 @@ describe('operation tool output schemas', () => {
       'authority.emergency.stop',
       ['blocked', 'lost', 'refused', 'rejected', 'succeeded', 'unavailable'],
       ['stopped'],
-      ['forbidden', 'rejected', 'unknown'],
+      ['forbidden', 'needs_new_stop', 'rejected', 'unknown'],
     ],
     [
       'stendar_owner_association_accept',
@@ -4950,6 +5027,7 @@ const recordedStop = (overrides: Record<string, unknown> = {}) => ({
   restrictionId: RESTRICTION_ID,
   scopeKey: SELF_SCOPE_KEY,
   cancelledActionIds: [ACTION_ID],
+  cancelledActionCount: 1,
   replayed: false,
   ...overrides,
 });
@@ -5239,7 +5317,13 @@ describe('stendar_emergency_stop resume guidance', () => {
 
   it('names the commands for the scope key the runtime recorded, not the scope the agent sent', async () => {
     const ready = invokedOperation('authority.emergency.stop', () =>
-      normalized(recordedStop({ scopeKey: 'workspace:default', cancelledActionIds: null })),
+      normalized(
+        recordedStop({
+          scopeKey: 'workspace:default',
+          cancelledActionIds: null,
+          cancelledActionCount: null,
+        }),
+      ),
     );
     const { client } = await connect(ready.config);
 
@@ -5835,8 +5919,8 @@ const SAME_KEY_REPEAT = [
 ] as const;
 
 const STOP_SAME_KEY_REPEAT = [
-  'A repeat with the same arguments and the same idempotencyKey returns the first stop when that call took effect.',
-  'After a human lifts the first stop, a repeat with the same idempotencyKey stops the scope again.',
+  'A repeat with the same arguments and the same idempotencyKey changes nothing when that call took effect: it answers stopped while a stop of that scope is in force.',
+  'For a first call or a repeat with the same idempotencyKey, needs_new_stop means that someone lifted the stop or that Stendar cannot confirm it; only a new idempotencyKey then stops the scope again.',
 ] as const;
 
 const NEW_KEY_NEW_CALL = 'A repeat under a new idempotencyKey starts a new call.';

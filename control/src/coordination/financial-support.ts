@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { Effect } from 'effect';
-import type { ActionsPersistenceAccess } from '../actions/assembly.js';
-import type { PolicyExpectation } from '../actions/index.js';
+import type { ActionRow, ActionsPersistenceAccess } from '../actions/assembly.js';
+import type { PolicyExpectation, StoredPlan } from '../actions/index.js';
 import {
   appendAuditRecord,
   makeAuditPersistence,
@@ -9,7 +9,13 @@ import {
 } from '../audit/assembly.js';
 import type { AuditRecordInput } from '../audit/index.js';
 import type { ApprovalSettingsPersistenceAccess } from '../authority/approval-settings/assembly.js';
-import type { EmergencyPersistenceAccess } from '../authority/emergency/assembly.js';
+import {
+  readStandings,
+  stopHoldingAmong,
+  type EmergencyPersistenceAccess,
+  type HoldingStop,
+  type Standings,
+} from '../authority/emergency/assembly.js';
 import {
   readActivePolicy,
   readPolicyRevision,
@@ -85,6 +91,26 @@ export const financialTimeOf = (observation: TrustedTimeObservation): FinancialN
         hostResumed: observation.hostResumed,
       }
     : { kind: 'clock_uncertain', clock: clockUncertaintyReport(observation), recordedAt };
+};
+
+export const stopHoldingAction = (
+  context: TransactionContext,
+  input: {
+    readonly access: EmergencyPersistenceAccess;
+    readonly action: ActionRow;
+    readonly plan: StoredPlan;
+    readonly standings?: Standings;
+  },
+): HoldingStop | null => {
+  const { access, action, plan, standings = readStandings(context, access) } = input;
+  return stopHoldingAmong(context, standings, {
+    access,
+    actionId: action.record.id,
+    workspaceId: action.workspaceId,
+    bindingId: plan.effectFacts.bindingId,
+    principalKind: action.principalKind,
+    principalId: action.principalId,
+  });
 };
 
 export const financialNow = (

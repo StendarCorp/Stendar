@@ -10,6 +10,7 @@ import {
   proposalOperationScopeSources,
 } from '@stendar/control/authority/financial-operations';
 import { createProposalAssignmentReader } from '@stendar/control/authority/proposals/assembly';
+import { proposalApprovalOf } from '@stendar/control/coordination/proposal-decision';
 import {
   narrowCapabilityControls,
   readCapabilityControls,
@@ -84,6 +85,7 @@ export const composeExchangeLifecycleOperations = (input: {
         resource: input.resource,
         access: input.access,
         now,
+        approvalOf: proposalApprovalOf({ access: input.access }),
       }),
     },
     financial: {

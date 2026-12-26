@@ -6,6 +6,7 @@ import {
   derivedSelfStopAllowed,
   emergencyGrantId,
   emergencyRestrictionId,
+  emergencyScopeFromKey,
   emergencyScopeKey,
   grantCovers,
   restrictionAppliesTo,
@@ -42,6 +43,32 @@ describe('emergency scopes', () => {
       'connector:verification-venue',
     );
     expect(emergencyScopeKey(globalScope)).toBe('global');
+  });
+
+  it('a stored key names exactly the scope it was made from, and anything else is unreadable', () => {
+    for (const scope of [
+      globalScope,
+      workspaceScope('global'),
+      workspaceScope('team:connector:x'),
+      connectorScope('venue:a:b'),
+      selfScope({ principalKind: 'automation', principalId: 'agent:nhp_robot' }),
+    ]) {
+      expect(emergencyScopeFromKey(emergencyScopeKey(scope))).toStrictEqual(scope);
+    }
+    for (const key of [
+      'global:x',
+      'global ',
+      'workspace',
+      'workspace:',
+      'self:human:human_1',
+      'self:agent',
+      'constructor',
+      '',
+      null,
+      7,
+    ]) {
+      expect(emergencyScopeFromKey(key), String(key)).toBe('unreadable');
+    }
   });
 
   it('a workspace whose identifier is global keys apart from the global scope', () => {

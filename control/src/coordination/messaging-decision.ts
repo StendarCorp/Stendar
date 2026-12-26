@@ -1,4 +1,3 @@
-import { readActionRow, readStoredPlan } from '../actions/assembly.js';
 import {
   consumeMessagingReference,
   listMessagingReferencesOnMessage,
@@ -20,17 +19,14 @@ import {
   type TelegramMessageId,
   type TelegramUserId,
 } from '../authority/messaging/index.js';
-import {
-  readActiveProposalAssignment,
-  readProposalDecision,
-} from '../authority/proposals/assembly.js';
+import { readProposalDecision } from '../authority/proposals/assembly.js';
 import { DecisionMaterialSchema } from '../authority/proposals/index.js';
 import {
   readTrustedClockCheckpoint,
   readTrustedClockDiscontinuityCount,
 } from '../lifecycle/assembly.js';
 import { TRUSTED_TIME_STABILITY_WINDOW_MILLISECONDS } from '../lifecycle/index.js';
-import type { TransactionContext } from '../resources/index.js';
+import { attemptRead, type TransactionContext } from '../resources/index.js';
 import type { AppendAudit } from './execution-start.js';
 import { expireActionWhenDue } from './expiry.js';
 import type {
@@ -38,7 +34,12 @@ import type {
   FinancialCoordinationDependencies,
   TrustedFinancialNow,
 } from './financial-support.js';
-import { commitProposalDecision, proposalDecisionPreconditions } from './proposal-decision.js';
+import {
+  answerIntents,
+  commitProposalDecision,
+  openProposal,
+  proposalDecisionPreconditions,
+} from './proposal-decision.js';
 
 export type MessagingTap =
   | {
@@ -61,6 +62,7 @@ type MessagingTapEnd =
   | 'action_stale'
   | 'approval_expired'
   | 'not_allowed'
+  | 'emergency_stop'
   | 'clock_uncertain';
 
 export type MessagingDecisionResult =
@@ -71,7 +73,7 @@ export type MessagingDecisionResult =
       readonly assignmentVersion: number;
       readonly title: string;
     }
-  | { readonly kind: MessagingTapEnd | 'refused' };
+  | { readonly kind: MessagingTapEnd | 'unreadable' | 'refused' };
 
 export type MessagingDecisionAccess = FinancialCoordinationAccess & MessagingPersistenceAccess;
 
@@ -94,7 +96,7 @@ const refused = (reason: MessagingRefusedTapReason): MessagingTapDecision => ({
   refusedReason: reason,
 });
 
-const decidedNothing = (kind: MessagingTapEnd): MessagingTapDecision => ({
+const decidedNothing = (kind: MessagingTapEnd | 'unreadable'): MessagingTapDecision => ({
   result: { kind },
   refusedReason: null,
 });
@@ -140,10 +142,14 @@ export const decideMessagingTap = (
       recordedAt,
     });
   }
-  const reference = readMessagingReferenceByHash(context, {
-    access,
-    referenceHash: messagingReferenceHash(tap.reference),
-  });
+  const stored = attemptRead(context, 'button', channel.channelId, () =>
+    readMessagingReferenceByHash(context, {
+      access,
+      referenceHash: messagingReferenceHash(tap.reference),
+    }),
+  );
+  if (stored.kind === 'unreadable') return decidedNothing(stored.kind);
+  const reference = stored.fact;
   if (reference === null || reference.channelId !== channel.channelId) {
     return refused('unknown_reference');
   }
@@ -162,6 +168,17 @@ export const decideMessagingTap = (
     actionId: reference.actionId,
     now,
   });
+  const opened = openProposal(context, {
+    dependencies,
+    actionId: reference.actionId,
+    intent: answerIntents[reference.outcome],
+    assignee: reference.humanId,
+    whenStopped: () => ({
+      result: { kind: 'emergency_stop' as const },
+      refusedReason: null,
+    }),
+  });
+  if (opened.kind === 'stopped') return opened.answer;
   if (reference.state === 'consumed') return decidedNothing('already_decided');
   if (
     reference.state === 'retired' ||
@@ -172,29 +189,37 @@ export const decideMessagingTap = (
   }
   if (messagingChannelPaused(channel)) return decidedNothing('not_allowed');
   if (Date.parse(reference.expiresAt) <= nowMilliseconds) return decidedNothing('approval_expired');
-  const action = readActionRow(context, access, reference.actionId);
-  if (action === null) return decidedNothing('action_stale');
-  if (action.record.state !== 'awaiting_approval') {
-    const decision = readProposalDecision(context, { access, actionId: reference.actionId });
-    if (decision?.assignmentVersion === reference.assignmentVersion) {
-      return decidedNothing('already_decided');
+  switch (opened.kind) {
+    case 'awaiting':
+      break;
+    case 'ended': {
+      const decision = attemptRead(context, 'decision', reference.actionId, () =>
+        readProposalDecision(context, { access, actionId: reference.actionId }),
+      );
+      if (decision.kind === 'unreadable') return decidedNothing(decision.kind);
+      if (decision.fact?.assignmentVersion === reference.assignmentVersion) {
+        return decidedNothing('already_decided');
+      }
+      const cause = opened.action.record.terminalCause;
+      return decidedNothing(
+        cause === 'plan_expired' || cause === 'approval_expired'
+          ? 'approval_expired'
+          : 'action_stale',
+      );
     }
-    const cause = action.record.terminalCause;
-    return decidedNothing(
-      cause === 'plan_expired' || cause === 'approval_expired'
-        ? 'approval_expired'
-        : 'action_stale',
-    );
+    case 'unassigned':
+    case 'not_asked':
+      return refused('binding_mismatch');
+    case 'missing':
+      return decidedNothing('action_stale');
+    case 'unreadable':
+      return decidedNothing(opened.kind);
   }
-  const assignment = readActiveProposalAssignment(context, {
-    access,
-    actionId: reference.actionId,
-  });
+  const { proposal } = opened;
+  const { action, assignment } = proposal;
   if (
-    assignment === null ||
     action.record.version !== reference.actionVersion ||
     action.record.planDigest !== reference.planDigest ||
-    assignment.assignedHumanId !== reference.humanId ||
     assignment.assignmentVersion !== reference.assignmentVersion ||
     assignment.materialDigest !== reference.materialDigest ||
     assignment.decisionEpoch !== reference.decisionEpoch ||
@@ -202,24 +227,19 @@ export const decideMessagingTap = (
   ) {
     return refused('binding_mismatch');
   }
-  const plan = readStoredPlan(context, access, action.record.planId);
   if (
-    plan === null ||
     !messagingSettingsAllowOutcome({
       settings,
-      worstCaseNotional: plan.effectFacts.worstCaseNotional,
+      worstCaseNotional: proposal.plan.effectFacts.worstCaseNotional,
       outcome: reference.outcome,
     })
   ) {
     return decidedNothing('not_allowed');
   }
-  const outcome = reference.outcome === 'approve' ? 'approved_once' : 'rejected';
-  const proposal = { action, assignment };
   const precondition = proposalDecisionPreconditions(context, {
     dependencies,
     proposal,
-    humanId: reference.humanId,
-    outcome,
+    approvalValidity: null,
     pinPolicyRevision: false,
     expected: {
       actionVersion: reference.actionVersion,
@@ -235,19 +255,24 @@ export const decideMessagingTap = (
       return decidedNothing('action_stale');
     case 'assignment_stale':
       return refused('binding_mismatch');
-    case 'emergency_stop':
     case 'policy_denied':
       return decidedNothing('not_allowed');
+    case 'unreadable':
+      return decidedNothing(precondition.kind);
   }
+  const shown = attemptRead(context, 'terms', reference.actionId, () => ({
+    title: DecisionMaterialSchema.parse(assignment.material).title,
+    references: listMessagingReferencesOnMessage(context, {
+      access,
+      channelId: channel.channelId,
+      messageId: tap.messageId,
+    }).map((other) => other.referenceId),
+  }));
+  if (shown.kind === 'unreadable') return decidedNothing(shown.kind);
   commitProposalDecision(context, {
     dependencies,
     appendAudit: input.appendAudit,
-    proposal,
-    plan: precondition.plan,
-    outcome,
-    approvalValidity: null,
-    pinnedPolicyRevision: precondition.pinnedPolicyRevision,
-    humanId: reference.humanId,
+    ready: precondition.decision,
     proof: {
       kind: 'messaging',
       messagingChannelId: channel.channelId,
@@ -260,20 +285,16 @@ export const decideMessagingTap = (
   consumeMessagingReference(context, { access, referenceId: reference.referenceId, recordedAt });
   retireMessagingReferences(context, {
     access,
-    referenceIds: listMessagingReferencesOnMessage(context, {
-      access,
-      channelId: channel.channelId,
-      messageId: tap.messageId,
-    }).map((other) => other.referenceId),
+    referenceIds: shown.fact.references,
     recordedAt,
   });
   return {
     result: {
       kind: 'decided',
-      outcome,
+      outcome: proposal.intent,
       actionId: reference.actionId,
       assignmentVersion: reference.assignmentVersion,
-      title: DecisionMaterialSchema.parse(assignment.material).title,
+      title: shown.fact.title,
     },
     refusedReason: null,
   };

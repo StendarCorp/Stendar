@@ -1,4 +1,4 @@
-import { Cause, Effect } from 'effect';
+import { Effect } from 'effect';
 import { z } from 'zod';
 import {
   grantReadOnlyAccess,
@@ -37,7 +37,7 @@ import { invalidateProposalAssignments } from '../authority/proposals/assembly.j
 import { releaseReservations } from '../authority/reservations/assembly.js';
 import { canonicalJsonStringify, parseDecimal } from '../contracts/index.js';
 import {
-  annotateLog,
+  attemptRead,
   type StorageTransactionError,
   type TransactionContext,
 } from '../resources/index.js';
@@ -101,11 +101,6 @@ interface ReconciliationTarget {
   readonly plan: StoredPlan;
   readonly submission: ActionAttempt;
   readonly cancellation: ActionAttempt | null;
-}
-
-interface UnreadableTarget {
-  readonly actionId: ActionId;
-  readonly error: ActionsStoredFactError;
 }
 
 interface TargetTally {
@@ -302,35 +297,24 @@ export const makeReconciliation = (dependencies: ReconciliationDependencies): Re
     Effect.try({
       try: () => {
         const readable: ReconciliationTarget[] = [];
-        const unreadable: UnreadableTarget[] = [];
         for (const action of listActionsInStates(context, {
           access,
           states: RECONCILING_ACTION_STATES,
         })) {
           const actionId = action.record.id;
-          try {
-            readable.push({
-              action,
-              plan: storedPlanOf(context, access, action),
-              submission: submissionAttemptOf(context, access, actionId),
-              cancellation: cancellationAttemptOf(context, access, actionId),
-            });
-          } catch (error) {
-            if (!(error instanceof ActionsStoredFactError)) throw error;
-            unreadable.push({ actionId, error });
-          }
+          const target = attemptRead(context, 'reconciliation', actionId, () => ({
+            action,
+            plan: storedPlanOf(context, access, action),
+            submission: submissionAttemptOf(context, access, actionId),
+            cancellation: cancellationAttemptOf(context, access, actionId),
+          }));
+          if (target.kind === 'read') readable.push(target.fact);
         }
-        return { readable, unreadable };
+        return readable;
       },
       catch: asStorageError,
     }),
   );
-
-  const logUnreadableTarget = (target: UnreadableTarget) =>
-    Effect.logWarning(
-      'reconciliation target unreadable; the action stays unreconciled',
-      Cause.die(target.error),
-    ).pipe(annotateLog({ actionId: target.actionId }));
 
   const recordedOrderRef = (actionId: ActionId) =>
     resource.read((context) =>
@@ -519,8 +503,7 @@ export const makeReconciliation = (dependencies: ReconciliationDependencies): Re
   const reconcileOnce: Reconciliation['reconcileOnce'] = (input) =>
     Effect.gen(function* () {
       yield* refreshPortCatalog(portCatalog);
-      const { readable: targets, unreadable } = yield* readTargets;
-      yield* Effect.forEach(unreadable, logUnreadableTarget, { discard: true });
+      const targets = yield* readTargets;
       const tally: TargetTally = { lookups: 0, recorded: 0, refused: 0 };
       let skipped = 0;
       for (const target of targets) {

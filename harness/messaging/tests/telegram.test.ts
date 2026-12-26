@@ -649,7 +649,10 @@ describe('Telegram proposal notice rendering', () => {
     ['changes_requested', 'Changes requested'],
     ['expired', 'Expired'],
     ['cancelled', 'Cancelled'],
-    ['stopped', 'Stopped by an emergency stop'],
+    [
+      'stopped',
+      'Because of an emergency stop, this action never starts, even after someone lifts the stop. Propose it again after that if you still want it.\nWhile stendar proposals list still shows it, you can reject it with stendar proposals decide.',
+    ],
     ['no_longer_waiting', 'No longer waits on you'],
   ] as const)('shows the %s result with the title and without the list command', (result, line) => {
     expect(renderProposalNoticeResult({ title: 'Buy 0.5 BTC-USD', result })).toBe(
@@ -771,6 +774,11 @@ describe('Telegram callback answers', () => {
     ['action_stale', 'This proposal changed or ended. Nothing was decided.'],
     ['approval_expired', 'This proposal expired. Nothing was decided.'],
     ['not_allowed', 'Your Telegram decision settings do not allow this. Nothing was decided.'],
+    [
+      'emergency_stop',
+      'Because of an emergency stop, this action never starts, even after someone lifts the stop. Propose it again after that if you still want it.',
+    ],
+    ['unreadable', 'Stendar cannot read what it stored about this proposal. Nothing was decided.'],
     ['clock_uncertain', 'Stendar cannot trust its clock right now. Try again in a minute.'],
     ['refused', 'This button cannot decide anything.'],
   ] as const satisfies readonly (readonly [TelegramTapAnswer, string])[])(

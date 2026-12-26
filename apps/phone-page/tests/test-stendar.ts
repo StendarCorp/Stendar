@@ -46,6 +46,12 @@ import { openRelaySocket, type RelaySocket } from '../src/relay-socket.js';
 
 const initiationFrameType = 1;
 
+type WithheldApproval = NonNullable<
+  Extract<RuntimeMessage, { readonly type: 'decision-material' }>['approval']
+>;
+
+const refusalOf = { emergency_stop: 'emergency-stop', unavailable: 'unavailable' } as const;
+
 export interface WaitingProposal {
   readonly summary: WaitingProposalSummary;
   readonly material: DecisionMaterial;
@@ -141,12 +147,23 @@ export interface TestStendar {
   readonly passkey: Promise<ReceivedPasskey>;
   readonly decisions: () => readonly RecordedDecision[];
   readonly stops: () => number;
+  readonly isStopped: () => boolean;
+  readonly resume: () => void;
   readonly pushServerKey: Uint8Array<ArrayBuffer>;
   readonly pushSubscription: () => PhonePushSubscription | null;
   readonly pinnedSessions: () => number;
   readonly refuse: (type: PhoneRequestType, code: PairedPhoneErrorCode) => void;
+  readonly withhold: (actionId: string, approval: WithheldApproval) => void;
+  readonly withholdBefore: (
+    type: PhoneRequestType,
+    actionId: string,
+    approval: WithheldApproval,
+  ) => void;
+  readonly endElsewhere: (actionId: string, by: 'expiry' | 'stop') => void;
   readonly stopAnswering: () => void;
   readonly loseAnswerAndGoOffline: (type: PhoneRequestType) => void;
+  readonly holdAnswer: (type: PhoneRequestType) => void;
+  readonly sendHeldAnswer: () => Promise<void>;
   readonly stopAnsweringHandshakes: () => void;
   readonly goOffline: () => void;
   readonly comeOnline: () => Promise<void>;
@@ -211,10 +228,19 @@ export const startTestStendar = async (input: {
   >();
   const decisions: RecordedDecision[] = [];
   const settled = new Set<string>();
+  const stoppedActions = new Set<string>();
+  const withheld = new Map<string, WithheldApproval>();
+  const withheldBefore = new Map<PhoneRequestType, () => void>();
+  const endElsewhere = (actionId: string, by: 'expiry' | 'stop'): void => {
+    settled.add(actionId);
+    if (by === 'stop') stoppedActions.add(actionId);
+  };
   let held: WebAuthnCredential | null = null;
   let stops = 0;
-  const takenStops = new Set<string>();
+  const takenStops = new Map<string, 'in-force' | 'lifted'>();
   const lostAnswers = new Set<PhoneRequestType>();
+  const heldAnswers = new Set<PhoneRequestType>();
+  let sendHeldAnswer: () => Promise<void> = () => Promise.reject(new Error('no answer is held'));
 
   const randomBase64url = (): string =>
     btoa(
@@ -245,6 +271,7 @@ export const startTestStendar = async (input: {
 
   const answer = async (request: PhoneRequest): Promise<RuntimeMessage> => {
     const { requestId } = request;
+    withheldBefore.get(request.type)?.();
     const refusal = refusals.get(request.type);
     if (refusal !== undefined) return refused(requestId, refusal);
     switch (request.type) {
@@ -256,17 +283,21 @@ export const startTestStendar = async (input: {
           proposals: waiting().map((proposal) => proposal.summary),
         };
       case 'read-decision-material': {
+        if (stoppedActions.has(request.actionId)) return refused(requestId, 'emergency-stop');
         const found = waiting().find((proposal) => proposal.summary.actionId === request.actionId);
-        return found === undefined
-          ? refused(requestId, 'not-found')
-          : {
-              version: 1,
-              type: 'decision-material',
-              requestId,
-              actionId: request.actionId,
-              material: found.material,
-              outcomes: [...found.outcomes],
-            };
+        if (found === undefined) return refused(requestId, 'not-found');
+        const approval = withheld.get(request.actionId);
+        return {
+          version: 1,
+          type: 'decision-material',
+          requestId,
+          actionId: request.actionId,
+          material: found.material,
+          outcomes: found.outcomes.filter(
+            (outcome) => approval === undefined || outcome === 'reject',
+          ),
+          ...(approval === undefined ? {} : { approval }),
+        };
       }
       case 'begin-passkey-registration': {
         if (held !== null) return refused(requestId, 'passkey-already-registered');
@@ -317,8 +348,13 @@ export const startTestStendar = async (input: {
         if (held === null && request.outcome === 'approve') {
           return refused(requestId, 'passkey-missing');
         }
+        if (stoppedActions.has(request.actionId)) return refused(requestId, 'emergency-stop');
         const found = waiting().find((proposal) => proposal.summary.actionId === request.actionId);
         if (found === undefined) return refused(requestId, 'not-found');
+        const approval = withheld.get(request.actionId);
+        if (request.outcome === 'approve' && approval !== undefined) {
+          return refused(requestId, refusalOf[approval]);
+        }
         const challengeId = newChallengeId();
         const challenge = randomBase64url();
         challenges.set(challengeId, {
@@ -354,6 +390,10 @@ export const startTestStendar = async (input: {
         if (found === undefined || settled.has(open.actionId)) {
           return refused(requestId, 'stale');
         }
+        const approval = withheld.get(open.actionId);
+        if (open.outcome === 'approve' && approval !== undefined) {
+          return refused(requestId, refusalOf[approval]);
+        }
         const checked =
           assertion === undefined || confirming === null
             ? null
@@ -384,13 +424,13 @@ export const startTestStendar = async (input: {
         };
       }
       case 'emergency-stop': {
-        if (takenStops.has(request.stopId)) {
-          return { version: 1, type: 'already-stopped', requestId };
-        }
+        const taken = takenStops.get(request.stopId);
+        if (taken === 'in-force') return { version: 1, type: 'already-stopped', requestId };
+        if (taken === 'lifted') return refused(requestId, 'stale');
         stops += 1;
-        takenStops.add(request.stopId);
+        takenStops.set(request.stopId, 'in-force');
         const cancelled = waiting().map((proposal) => proposal.summary.actionId);
-        for (const actionId of cancelled) settled.add(actionId);
+        for (const actionId of cancelled) endElsewhere(actionId, 'stop');
         return { version: 1, type: 'stopped', requestId, cancelled: cancelled.length };
       }
       case 'list-recent-decisions':
@@ -457,6 +497,13 @@ export const startTestStendar = async (input: {
         requests.push(parsed.request);
         if (!answering) return;
         const answered = await answer(parsed.request);
+        if (heldAnswers.delete(parsed.request.type)) {
+          sendHeldAnswer = async () => {
+            if (state.kind !== 'established') throw new Error('the phone is not connected');
+            socket.send(await sealedFrame(state.session, answered));
+          };
+          return;
+        }
         if (lostAnswers.delete(parsed.request.type)) {
           goOffline();
           return;
@@ -633,12 +680,25 @@ export const startTestStendar = async (input: {
     passkey,
     decisions: () => [...decisions],
     stops: () => stops,
+    isStopped: () => [...takenStops.values()].includes('in-force'),
+    resume: () => {
+      for (const stopId of takenStops.keys()) takenStops.set(stopId, 'lifted');
+    },
     pushServerKey,
     pushSubscription: () => pushSubscription,
     pinnedSessions: () => pinnedSessions,
     refuse: (type, code) => {
       refusals.set(type, code);
     },
+    withhold: (actionId, approval) => {
+      withheld.set(actionId, approval);
+    },
+    withholdBefore: (type, actionId, approval) => {
+      withheldBefore.set(type, () => {
+        withheld.set(actionId, approval);
+      });
+    },
+    endElsewhere,
     stopAnswering: () => {
       answering = false;
     },
@@ -648,6 +708,10 @@ export const startTestStendar = async (input: {
     loseAnswerAndGoOffline: (type) => {
       lostAnswers.add(type);
     },
+    holdAnswer: (type) => {
+      heldAnswers.add(type);
+    },
+    sendHeldAnswer: () => sendHeldAnswer(),
     goOffline,
     comeOnline: async () => {
       await Promise.all(mailboxes.map(connectMailbox));

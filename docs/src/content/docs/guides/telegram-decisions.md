@@ -122,22 +122,26 @@ Stendar sends these messages:
 
 A result shows one of: approved, rejected, changes requested, expired, cancelled, stopped by an emergency stop, or no longer waits on you. You see the same result whether the proposal ended by your tap, in the CLI, by expiry, or by the agent's cancel.
 
+When an emergency stop is why a proposal never starts, its message says so, says that it must be proposed again, and loses its buttons. That holds even while Stendar still lists the proposal as waiting, and after the stop is lifted. While `stendar proposals list` still shows it, you can reject it with `stendar proposals decide`.
+
 ## Decide from Telegram
 
 Tap a button on the newest message. Telegram shows the answer, and Stendar edits the message to show the result without buttons.
 
 Stendar runs every check that a CLI decision runs, including expiry, emergency stops, current policy, and the plan's exact terms. A tap decides exactly the plan that its message showed. If the plan changes, the old buttons stop working and a fresh message arrives.
 
-| Answer                                                                           | Meaning                                                                                                                                                      |
-| -------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `Approved.` or `Rejected.`                                                       | The decision landed.                                                                                                                                         |
-| `This proposal was already decided. Nothing changed.`                            | Someone decided it first, in Telegram or in the CLI.                                                                                                         |
-| `This button no longer works. Use the newest message or stendar proposals list.` | The button retired. Use the newest message.                                                                                                                  |
-| `This proposal changed or ended. Nothing was decided.`                           | The proposal moved on after the message was sent.                                                                                                            |
-| `This proposal expired. Nothing was decided.`                                    | The plan's expiry passed.                                                                                                                                    |
-| `Your Telegram decision settings do not allow this. Nothing was decided.`        | Your mode or cap no longer allows this button's outcome, decisions are paused by a conflict, an emergency stop covers the plan, or current policy denies it. |
-| `Stendar cannot trust its clock right now. Try again in a minute.`               | Stendar has not confirmed its clock, such as after a wake.                                                                                                   |
-| `This button cannot decide anything.`                                            | Stendar refused the tap and gives no detail.                                                                                                                 |
+| Answer                                                                                                                                         | Meaning                                                                                                                   |
+| ---------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| `Approved.` or `Rejected.`                                                                                                                     | The decision landed.                                                                                                      |
+| `This proposal was already decided. Nothing changed.`                                                                                          | Someone decided it first, in Telegram or in the CLI.                                                                      |
+| `This button no longer works. Use the newest message or stendar proposals list.`                                                               | The button retired. Use the newest message.                                                                               |
+| `This proposal changed or ended. Nothing was decided.`                                                                                         | The proposal moved on after the message was sent.                                                                         |
+| `This proposal expired. Nothing was decided.`                                                                                                  | The plan's expiry passed.                                                                                                 |
+| `Your Telegram decision settings do not allow this. Nothing was decided.`                                                                      | Your mode or cap no longer allows this button's outcome, decisions are paused by a conflict, or current policy denies it. |
+| `Because of an emergency stop, this action never starts, even after someone lifts the stop. Propose it again after that if you still want it.` | An emergency stop covered the plan while it waited. The answer stays the same after the stop is lifted.                   |
+| `Stendar cannot read what it stored about this proposal. Nothing was decided.`                                                                 | A record that this decision needs is damaged. The daemon's log has a warning.                                             |
+| `Stendar cannot trust its clock right now. Try again in a minute.`                                                                             | Stendar has not confirmed its clock, such as after a wake.                                                                |
+| `This button cannot decide anything.`                                                                                                          | Stendar refused the tap and gives no detail.                                                                              |
 
 A tap from any Telegram account other than yours gets `This button cannot decide anything.`, and Stendar records it in a bounded `messaging.tap.refused` audit record.
 

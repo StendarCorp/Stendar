@@ -76,6 +76,12 @@ describe('a write that depends on an earlier read', () => {
     );
   });
 
+  it('refuses to compile an unreadable record that no failed read made', () => {
+    expect(compilerErrorIn('minted-unreadable.ts')).toContain(
+      "Property '[madeByAttemptRead]' is missing",
+    );
+  });
+
   it('refuses to compile a recheck proof for another subject', () => {
     expect(compilerErrorIn('replace-with-other-subject.ts')).toContain(
       'Type \'"connection_open_actions"\' is not assignable to type \'"messaging_channel_bot"\'',

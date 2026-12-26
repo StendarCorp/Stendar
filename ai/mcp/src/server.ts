@@ -49,6 +49,7 @@ import {
   type OperationContract as ControlOperationContract,
   type OperationLifecycle,
 } from '@stendar/control/contracts';
+import { HELD_ACTION_TEXT } from '@stendar/control/contracts/emergency-answers';
 import { posixCommand } from '@stendar/control/contracts/shell-words';
 import {
   BlockerSchema,
@@ -93,6 +94,7 @@ import {
   type CardState,
   createCardVerifier,
   decideCommand,
+  isHeld,
   readCard,
   relayCardAnswer,
   returnedCard,
@@ -416,8 +418,8 @@ const KEYED_CALLS = {
     emergencyStopContract,
     {
       sameKey: [
-        'A repeat with the same arguments and the same idempotencyKey returns the first stop when that call took effect.',
-        'After a human lifts the first stop, a repeat with the same idempotencyKey stops the scope again.',
+        'A repeat with the same arguments and the same idempotencyKey changes nothing when that call took effect: it answers stopped while a stop of that scope is in force.',
+        'For a first call or a repeat with the same idempotencyKey, needs_new_stop means that someone lifted the stop or that Stendar cannot confirm it; only a new idempotencyKey then stops the scope again.',
       ],
       newKey: { kind: 'can-record-second', record: 'stop' },
     },
@@ -785,6 +787,7 @@ const ACTION_CANCEL_DESCRIPTION = [
 const EMERGENCY_STOP_DESCRIPTION = [
   'Stop new and unstarted financial work at an emergency scope this agent may stop, such as its own self scope built from the principal that stendar_capabilities reports.',
   `Creates an emergency stop that ${EMERGENCY_STOP_EFFECT} at that scope.`,
+  'An action the stop covers that has not started yet never starts, even after the stop is lifted.',
   'Only a human lifts the stop, in the CLI, and next names the commands the human runs.',
   ...keyedCallAdvice(KEYED_CALLS[EMERGENCY_STOP_TOOL]),
   'Follow the stop with stendar_query of authority.emergency.list.',
@@ -1437,6 +1440,13 @@ const proposalNext = (
   shownInApp = false,
 ): NextStep | null => {
   if (proposal.kind !== 'accepted' || proposal.action.state !== 'awaiting_approval') return null;
+  if (isHeld(proposal.action)) {
+    const command = 'stendar emergency list';
+    return humanStep(
+      command,
+      `${HELD_ACTION_TEXT} A human sees with \`${command}\` if it is lifted.`,
+    );
+  }
   const actionId = proposal.action.id;
   switch (proposal.action.pendingReason) {
     case null: {
@@ -1455,6 +1465,9 @@ const proposalNext = (
     }
   }
 };
+
+const isSettled = (card: CardOutcome): boolean =>
+  card.kind === 'decided' || (card.kind === 'not_decided' && card.reason === 'emergency_stop');
 
 const controlRequestNext = (
   created: z.infer<typeof controlChangeCreateContract.output>,
@@ -1784,7 +1797,7 @@ export function createToolSet(server: McpServer, config: MCPServerConfig): ToolS
     return {
       outcome: 'succeeded' as const,
       result: state.proposal,
-      next: card.kind === 'decided' ? null : proposalNext(state.proposal),
+      next: isSettled(card) ? null : proposalNext(state.proposal),
       card,
     };
   };
@@ -1813,7 +1826,7 @@ export function createToolSet(server: McpServer, config: MCPServerConfig): ToolS
     return {
       ...identity,
       card,
-      next: card.kind === 'decided' ? null : proposalNext(state.proposal, true),
+      next: isSettled(card) ? null : proposalNext(state.proposal, true),
     };
   };
   const tools: readonly ToolDefinition[] = [

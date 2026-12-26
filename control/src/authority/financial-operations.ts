@@ -27,6 +27,7 @@ import {
   IDENTITY_ID_PATTERN,
   type HumanId,
 } from '../identity/index.js';
+import type { AttemptedRead } from '../resources/index.js';
 import { ClockUncertaintyReportSchema, type ClockUncertaintyReport } from '../lifecycle/index.js';
 import type { SessionProof } from '../identity/sessions/assembly.js';
 import {
@@ -65,13 +66,17 @@ import {
   EmergencyScopeSchema,
   EmergencySelfStopOutputSchema,
   EmergencyStopOutputSchema,
+  MAXIMUM_LISTED_CANCELLED_ACTIONS,
+  emergencyScopeKey,
   type EmergencyCapability,
+  type EmergencyNewStopReason,
   type EmergencyScope,
   type EmergencySelfScope,
+  type StoredEmergencyScope,
 } from './emergency/index.js';
 import { PolicyRevisionDocumentWireSchema, type PolicyControlReference } from './policy/index.js';
 import type {
-  ProposalAssignmentPage,
+  OfferedProposalAssignment,
   createProposalAssignmentReader,
 } from './proposals/assembly.js';
 import {
@@ -85,6 +90,7 @@ import {
   type CardDecidedOutcome,
   DecisionMaterialSchema,
   PROPOSAL_DECISION_BEGIN_OPERATION,
+  PROPOSAL_APPROVALS,
   type AgentAppHost,
   type CardAnswer,
   type CardApproveOffer,
@@ -196,6 +202,7 @@ const PROPOSAL_BEGIN_SHAPES: ResultShapes<ProposalDecisionBeginResult, 'action',
   material_changed: 'bare',
   assignment_stale: 'bare',
   action_stale: 'with-action',
+  emergency_stop: 'with-action',
 };
 
 const accessFor = (operationId: string, presence: 'none' | 'fresh-human-presence') => ({
@@ -285,9 +292,11 @@ export const proposalDecisionBeginContract = {
         .strict(),
     ]),
     ['operation-reference.v1', 'proposal-decision-prompt.v1'],
+    2,
   ),
   resultOutcomes: outcomesByKind({
     begun: 'succeeded' as const,
+    emergency_stop: 'refused' as const,
     unknown: 'refused' as const,
     forbidden: 'refused' as const,
     authentication_required: 'refused' as const,
@@ -451,6 +460,7 @@ export const proposalRoutingRetryContract = {
         })
         .strict(),
       actionStaleSchema,
+      z.object({ kind: z.literal('emergency_stop'), ...actionShape }).strict(),
       bareKinds(['unknown', 'clock_uncertain']),
     ]),
     ['operation-reference.v1'],
@@ -460,6 +470,7 @@ export const proposalRoutingRetryContract = {
     'assignment-exists': 'succeeded' as const,
     pending: 'refused' as const,
     action_stale: 'refused' as const,
+    emergency_stop: 'refused' as const,
     unknown: 'refused' as const,
     clock_uncertain: 'refused' as const,
   }),
@@ -491,6 +502,7 @@ export const proposalAssignmentsListContract = {
                   materialDigest: digest,
                   material: DecisionMaterialSchema,
                   assignedAt: timestamp,
+                  approval: z.enum(PROPOSAL_APPROVALS),
                 })
                 .strict(),
             )
@@ -501,6 +513,7 @@ export const proposalAssignmentsListContract = {
       z.object({ kind: z.literal('invalid-request') }).strict(),
     ]),
     ['operation-reference.v1', 'pagination.v1'],
+    2,
   ),
   resultOutcomes: outcomesByKind({
     listed: 'succeeded' as const,
@@ -604,10 +617,12 @@ export const emergencyStopContract = {
     emergencyRequestSchema,
     EmergencyStopOutputSchema,
     ['operation-reference.v1'],
+    2,
   ),
   execution: durableExecution,
   resultOutcomes: outcomesByKind({
     stopped: 'succeeded' as const,
+    needs_new_stop: 'refused' as const,
     forbidden: 'refused' as const,
     unknown: 'refused' as const,
     rejected: 'refused' as const,
@@ -654,23 +669,30 @@ export const emergencyListContract = {
               restrictionId,
               scopeKey: EmergencyScopeKeySchema,
               scope: EmergencyScopeSchema,
-              stoppedAt: timestamp,
+              stoppedAt: timestamp.nullable(),
             })
             .strict(),
         ),
-        grants: z.array(
-          z
-            .object({
-              grantId: emergencyGrantId,
-              capability: EmergencyCapabilitySchema,
-              scopeKey: EmergencyScopeKeySchema,
-            })
-            .strict(),
+        unreadableStops: z.array(
+          z.object({ scopeKey: EmergencyScopeKeySchema.nullable() }).strict(),
         ),
-        selfStop: z.object({ enabled: z.boolean() }).strict().nullable(),
+        grants: z
+          .array(
+            z
+              .object({
+                grantId: emergencyGrantId,
+                capability: EmergencyCapabilitySchema,
+                scopeKey: EmergencyScopeKeySchema,
+              })
+              .strict(),
+          )
+          .nullable(),
+        unreadableGrantCount: z.number().int().nonnegative().nullable(),
+        selfStop: z.object({ enabled: z.boolean().nullable() }).strict().nullable(),
       })
       .strict(),
     ['operation-reference.v1'],
+    2,
   ),
   resultOutcomes: outcomesByKind({ emergency: 'succeeded' as const }),
   stateEffect: { kind: 'read' as const },
@@ -1113,6 +1135,7 @@ export type ProposalDecisionBeginResult =
   | { readonly kind: 'unknown' }
   | { readonly kind: 'forbidden' }
   | { readonly kind: 'action_stale'; readonly action: ProposalActionRow }
+  | { readonly kind: 'emergency_stop'; readonly action: ProposalActionRow }
   | { readonly kind: 'authentication_required' }
   | { readonly kind: 'challenge_limit' }
   | { readonly kind: 'challenge_capacity' }
@@ -1181,7 +1204,7 @@ export interface ProposalOperationDependencies {
         readonly action: ProposalActionRow;
         readonly reason: 'approval_destination_unavailable';
       }
-    | { readonly kind: 'action_stale'; readonly action: ProposalActionRow }
+    | { readonly kind: 'action_stale' | 'emergency_stop'; readonly action: ProposalActionRow }
     | { readonly kind: 'unknown' }
     | { readonly kind: 'clock_uncertain' }
   >;
@@ -1204,7 +1227,7 @@ const humanCaller = (context: unknown) => {
   return parsed.data;
 };
 
-const listedBytes = (proposals: Extract<ProposalAssignmentPage, { kind: 'listed' }>['proposals']) =>
+const listedBytes = (proposals: readonly OfferedProposalAssignment[]) =>
   Buffer.byteLength(
     JSON.stringify({ kind: 'listed', proposals, nextCursor: 'x'.repeat(cursorCharacters) }),
   );
@@ -1300,6 +1323,7 @@ export const createProposalOperations = (dependencies: ProposalOperationDependen
             },
           };
         case 'action_stale':
+        case 'emergency_stop':
           return { kind: result.kind, ...actionView(result.action) };
         case 'assignment_stale':
         case 'authentication_required':
@@ -1358,6 +1382,7 @@ export const createProposalOperations = (dependencies: ProposalOperationDependen
           return { kind: result.kind, ...actionView(result.action), reason: result.reason };
         case 'assignment-exists':
         case 'action_stale':
+        case 'emergency_stop':
           return { kind: result.kind, ...actionView(result.action) };
         case 'clock_uncertain':
         case 'unknown':
@@ -1403,6 +1428,7 @@ export const createProposalOperations = (dependencies: ProposalOperationDependen
           materialDigest: proposal.materialDigest,
           material: DecisionMaterialSchema.parse(proposal.material),
           assignedAt: proposal.assignedAt,
+          approval: proposal.approval,
         })),
         nextCursor: page.nextCursor,
       };
@@ -1424,9 +1450,17 @@ export interface FinancialAuthorityOperationDependencies {
   }) => ProgramResult<
     | {
         readonly kind: 'stopped';
-        readonly restriction: { readonly id: string; readonly scopeKey: string };
+        readonly restriction: {
+          readonly id: string;
+          readonly scopeKey: string;
+        };
         readonly cancelledActionIds: readonly string[] | null;
         readonly replayed: boolean;
+      }
+    | {
+        readonly kind: 'needs_new_stop';
+        readonly scopeKey: string;
+        readonly reason: EmergencyNewStopReason;
       }
     | { readonly kind: 'forbidden' }
     | { readonly kind: 'unknown' }
@@ -1454,14 +1488,17 @@ export interface FinancialAuthorityOperationDependencies {
       readonly id: string;
       readonly scopeKey: string;
       readonly scope: EmergencyScope;
-      readonly recordedAt: string;
+      readonly record: AttemptedRead<{ readonly recordedAt: string }>;
     }[];
-    readonly grants: readonly {
-      readonly id: string;
-      readonly capability: EmergencyCapability;
-      readonly scopeKey: string;
-    }[];
-    readonly selfStop: { readonly enabled: boolean } | null;
+    readonly unreadableScopes: readonly StoredEmergencyScope[];
+    readonly grants: AttemptedRead<
+      readonly AttemptedRead<{
+        readonly id: string;
+        readonly capability: EmergencyCapability;
+        readonly scopeKey: string;
+      }>[]
+    >;
+    readonly selfStop: AttemptedRead<boolean> | null;
   }>;
   readonly configureSelfStop: (
     input: {
@@ -1755,7 +1792,11 @@ export const createFinancialAuthorityOperations = (
         restrictionId: result.restriction.id,
         scopeKey: result.restriction.scopeKey,
         cancelledActionIds:
-          result.cancelledActionIds === null ? null : [...result.cancelledActionIds],
+          result.cancelledActionIds === null ||
+          result.cancelledActionIds.length > MAXIMUM_LISTED_CANCELLED_ACTIONS
+            ? null
+            : [...result.cancelledActionIds],
+        cancelledActionCount: result.cancelledActionIds?.length ?? null,
         replayed: result.replayed,
       };
     },
@@ -1794,20 +1835,35 @@ export const createFinancialAuthorityOperations = (
     contract: emergencyListContract,
     handler: async (_input, context) => {
       const listed = await Effect.runPromise(dependencies.listEmergency(verifiedCaller(context)));
+      const grants = listed.grants.kind === 'read' ? listed.grants.fact : null;
       return {
         kind: 'emergency' as const,
         restrictions: listed.restrictions.map((restriction) => ({
           restrictionId: restriction.id,
           scopeKey: restriction.scopeKey,
           scope: restriction.scope,
-          stoppedAt: restriction.recordedAt,
+          stoppedAt: restriction.record.kind === 'read' ? restriction.record.fact.recordedAt : null,
         })),
-        grants: listed.grants.map((grant) => ({
-          grantId: grant.id,
-          capability: grant.capability,
-          scopeKey: grant.scopeKey,
+        unreadableStops: listed.unreadableScopes.map((scope) => ({
+          scopeKey: scope === 'unreadable' ? null : emergencyScopeKey(scope),
         })),
-        selfStop: listed.selfStop === null ? null : { enabled: listed.selfStop.enabled },
+        grants:
+          grants?.flatMap((grant) =>
+            grant.kind === 'read'
+              ? [
+                  {
+                    grantId: grant.fact.id,
+                    capability: grant.fact.capability,
+                    scopeKey: grant.fact.scopeKey,
+                  },
+                ]
+              : [],
+          ) ?? null,
+        unreadableGrantCount: grants?.filter(({ kind }) => kind === 'unreadable').length ?? null,
+        selfStop:
+          listed.selfStop === null
+            ? null
+            : { enabled: listed.selfStop.kind === 'read' ? listed.selfStop.fact : null },
       };
     },
   }),

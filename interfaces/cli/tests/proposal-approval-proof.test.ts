@@ -5,9 +5,9 @@ import { compileDiagnostics } from './type-probe.js';
 const errors = compileDiagnostics(
   `
 import { submitProposalDecision } from './curated-proposals.js';
-import type { AcceptanceProof, ApprovalProof } from './terms-confirmation.js';
-import type { CuratedConnection, CuratedRuntime } from './curated-support.js';
-declare const runtime: CuratedRuntime;
+import type { AcceptanceProof, ApprovalProof, TermsConfirmationRuntime } from './terms-confirmation.js';
+import type { CuratedConnection } from './curated-support.js';
+declare const runtime: TermsConfirmationRuntime;
 declare const connection: CuratedConnection;
 declare const challenge: Parameters<typeof submitProposalDecision>[2];
 declare const proof: ApprovalProof;

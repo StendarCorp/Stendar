@@ -119,7 +119,15 @@ import {
   removeFinancialDatabases,
   withFinancialDatabase,
   type FinancialHarness,
+  seedAgentInWorkspace,
 } from './support/coordination-financial-harness.js';
+import {
+  agent as stoppingAgent,
+  resume,
+  selfScope,
+  stop,
+  stopInput,
+} from './support/emergency-stop-fixtures.js';
 import { commitEnrolledPassphrase } from './support/enrolled-passphrase.js';
 import { matching } from '../../tests/matchers.js';
 
@@ -761,6 +769,23 @@ const decisionOutcomes = async (harness: Harness, action: ActionRow): Promise<re
       [action.record.id],
     )
   ).map((row) => row.outcome);
+
+const recordSelfStop = (harness: Harness) =>
+  harness.financial.write((context) =>
+    recordStopEvent(context, {
+      access: harness.financial.access,
+      scope: selfScope('agent-1'),
+      actor: { principalKind: 'agent', principalId: 'agent-1' },
+      authority: { kind: 'derived_self_stop' },
+      idempotency: {
+        workspaceId: 'default',
+        operationContractDigest: 'f'.repeat(64),
+        idempotencyKey: 'self-stop-1',
+        callerRequestId: 'caller-self-stop-1',
+      },
+      recordedAt: iso(financialStart),
+    }),
+  );
 
 const enableApprovals = async (harness: Harness, cap = '1000') => {
   const changed = await changeSettings(harness, approveUpTo(cap));
@@ -1616,37 +1641,352 @@ describe('messaging channel decisions', () => {
     });
   });
 
-  it('refuses an Approve tap while an emergency stop covers the plan, as a CLI approval is refused, and leaves the proposal waiting', async () => {
+  it.each([
+    ['while an emergency stop covers the plan', false],
+    ['after the emergency stop that covered the plan was lifted', true],
+  ])(
+    'refuses an Approve tap %s, as a CLI approval is refused, names the stop as the reason, and leaves the proposal waiting',
+    async (_when, isLifted) => {
+      const result = await withHarness(async (harness) => {
+        await enableApprovals(harness);
+        const action = await harness.propose('stopped');
+        const delivered = await deliverOnce(harness);
+        await recordSelfStop(harness);
+        if (isLifted) {
+          await seedAgentInWorkspace(harness.financial, 'agent-1', 'default');
+          await resume(harness.financial, selfScope('agent-1'), 'lift');
+        }
+        return {
+          stopped: await tap(harness, {
+            reference: referenceOf(sentFor(delivered, action), 'approve'),
+            messageId: sentFor(delivered, action).messageId,
+          }),
+          action: await actionOf(harness, action),
+        };
+      });
+
+      expect(result.stopped).toEqual({ kind: 'emergency_stop' });
+      expect(result.action.record.state).toBe('awaiting_approval');
+    },
+  );
+
+  it.each([
+    ['an Approve tap while the stop is in force', 'approve', false, false],
+    ['an Approve tap after the stop is lifted', 'approve', true, false],
+    ['a Reject tap', 'reject', false, false],
+    ['an Approve tap on a button that Stendar already retired', 'approve', false, true],
+    ['a Reject tap on a button that Stendar already retired', 'reject', true, true],
+  ] as const)(
+    'names the stop that cancelled the action to %s',
+    async (_tap, outcome, isResumed, isRetired) => {
+      const result = await withHarness(async (harness) => {
+        await enableApprovals(harness);
+        const action = await harness.propose('stopped');
+        const delivered = await deliverOnce(harness);
+        await seedAgentInWorkspace(harness.financial, 'agent-1', 'default');
+        const scope = selfScope('agent-1');
+        await stop(harness.financial, stopInput(stoppingAgent, scope, 'self-stop-1'));
+        if (isResumed) await resume(harness.financial, scope, 'lift');
+        if (isRetired) await run(harness.deliveries.deliveryWork());
+        return {
+          answered: await tap(harness, {
+            reference: referenceOf(sentFor(delivered, action), outcome),
+            messageId: sentFor(delivered, action).messageId,
+          }),
+          action: await actionOf(harness, action),
+        };
+      });
+
+      expect(result.answered).toEqual({ kind: 'emergency_stop' });
+      expect(result.action.record.state).toBe('cancelled');
+    },
+  );
+
+  it('names the stop to another tap on an approval that the stop cancelled before it started', async () => {
     const result = await withHarness(async (harness) => {
       await enableApprovals(harness);
-      const action = await harness.propose('stopped');
+      const action = await harness.propose('approved');
       const delivered = await deliverOnce(harness);
-      await harness.financial.write((context) =>
-        recordStopEvent(context, {
-          access: harness.financial.access,
-          scope: { kind: 'self', principalKind: 'agent', principalId: 'agent-1' },
-          actor: { principalKind: 'agent', principalId: 'agent-1' },
-          authority: { kind: 'derived_self_stop' },
-          idempotency: {
-            workspaceId: 'default',
-            operationContractDigest: 'f'.repeat(64),
-            idempotencyKey: 'self-stop-1',
-            callerRequestId: 'caller-self-stop-1',
-          },
-          recordedAt: iso(financialStart),
-        }),
-      );
+      const approve = {
+        reference: referenceOf(sentFor(delivered, action), 'approve'),
+        messageId: sentFor(delivered, action).messageId,
+      };
+      const first = await tap(harness, approve);
+      await seedAgentInWorkspace(harness.financial, 'agent-1', 'default');
+      await stop(harness.financial, stopInput(stoppingAgent, selfScope('agent-1'), 'self-stop-1'));
       return {
-        stopped: await tap(harness, {
-          reference: referenceOf(sentFor(delivered, action), 'approve'),
-          messageId: sentFor(delivered, action).messageId,
-        }),
+        first,
+        second: await tap(harness, approve),
         action: await actionOf(harness, action),
       };
     });
 
-    expect(result.stopped).toEqual({ kind: 'not_allowed' });
-    expect(result.action.record.state).toBe('awaiting_approval');
+    expect(result.first).toMatchObject({ kind: 'decided', outcome: 'approved_once' });
+    expect(result.second).toEqual({ kind: 'emergency_stop' });
+    expect(result.action.record.state).toBe('cancelled');
+  });
+
+  it('names the stop that holds the action to an Approve tap on a button that a settings change retired', async () => {
+    const result = await withHarness(async (harness) => {
+      await enableApprovals(harness);
+      const action = await harness.propose('held');
+      const delivered = await deliverOnce(harness);
+      await recordSelfStop(harness);
+      await enableApprovals(harness, '1');
+      const { messageId } = sentFor(delivered, action);
+      const tapped = (outcome: 'approve' | 'reject') =>
+        tap(harness, { reference: referenceOf(sentFor(delivered, action), outcome), messageId });
+      return {
+        approve: await tapped('approve'),
+        reject: await tapped('reject'),
+      };
+    });
+
+    expect(result.approve).toEqual({ kind: 'emergency_stop' });
+    expect(result.reject).toMatchObject({ kind: 'decided', outcome: 'rejected' });
+  });
+
+  it.each([
+    [
+      'whether a stop holds the action',
+      'DROP TRIGGER stendar_authority_emergency_standings_follows_records',
+      "UPDATE stendar_authority_emergency_standings SET stop_number = 'none'",
+    ],
+    [
+      'who was asked to decide',
+      'PRAGMA foreign_keys = OFF',
+      "UPDATE stendar_authority_proposal_assignments SET material_digest = 'damaged'",
+    ],
+  ])('keeps the answer of a retired button when it cannot be read %s', async (_fact, ...damage) => {
+    const answered = await withHarness(async (harness) => {
+      await enableApprovals(harness);
+      const action = await harness.propose('unreadable');
+      const delivered = await deliverOnce(harness);
+      await recordSelfStop(harness);
+      await enableApprovals(harness, '1');
+      await harness.financial.execute('PRAGMA ignore_check_constraints = ON');
+      for (const statement of damage) await harness.financial.execute(statement);
+      return tap(harness, {
+        reference: referenceOf(sentFor(delivered, action), 'approve'),
+        messageId: sentFor(delivered, action).messageId,
+      });
+    });
+
+    expect(answered).toEqual({ kind: 'reference_retired' });
+  });
+
+  const damagedAssignment = [
+    "UPDATE stendar_authority_proposal_assignments SET material_digest = 'damaged' WHERE action_id = ?",
+  ];
+
+  it.each([
+    {
+      fact: 'who was asked about a proposal that a stop ended',
+      stopped: 'ended',
+      damage: damagedAssignment,
+      answer: 'unreadable',
+    },
+    {
+      fact: 'who was asked about a waiting proposal',
+      stopped: 'held',
+      damage: damagedAssignment,
+      answer: 'unreadable',
+    },
+    {
+      fact: 'the plan of a waiting proposal',
+      stopped: 'held',
+      damage: [
+        "UPDATE stendar_actions_plans SET effect_facts_json = json_remove(effect_facts_json, '$.bindingId') WHERE id = (SELECT plan_id FROM stendar_actions_records WHERE id = ?)",
+      ],
+      answer: 'unreadable',
+    },
+    {
+      fact: 'whether a stop holds a waiting proposal',
+      stopped: 'held',
+      damage: [
+        'DROP TRIGGER stendar_authority_emergency_standings_follows_records',
+        "UPDATE stendar_authority_emergency_standings SET stop_number = 'none' WHERE ? <> ''",
+      ],
+      answer: 'unreadable',
+    },
+    {
+      fact: 'the policy that a waiting proposal has to meet',
+      stopped: 'no',
+      damage: [
+        "INSERT INTO stendar_authority_policy_revisions (revision, document_json, document_digest, accepted_request_id, accepted_by_human_id, recorded_at) SELECT 2, 'damaged', 'damaged', ?, '', ''",
+        'INSERT OR REPLACE INTO stendar_authority_active_policy (singleton, revision) VALUES (1, 2)',
+      ],
+      answer: 'unreadable',
+    },
+    {
+      fact: 'how long an approval holds',
+      stopped: 'no',
+      damage: [
+        "INSERT INTO stendar_authority_approval_settings (setting_key, validity_kind, milliseconds, version, set_by_human_id, recorded_at) SELECT 'global', 'milliseconds', 'damaged', 1, 'human-1', ? || ''",
+      ],
+      answer: 'unreadable',
+    },
+    {
+      fact: 'the button that was tapped',
+      stopped: 'no',
+      damage: [
+        "UPDATE stendar_authority_messaging_references SET assignment_version = 'damaged' WHERE action_id = ? AND outcome = 'approve'",
+      ],
+      answer: 'unreadable',
+    },
+    {
+      fact: 'the other button of the same message',
+      stopped: 'no',
+      damage: [
+        "UPDATE stendar_authority_messaging_references SET assignment_version = 'damaged' WHERE action_id = ? AND outcome = 'reject'",
+      ],
+      answer: 'unreadable',
+    },
+    {
+      fact: 'the title of a waiting proposal',
+      stopped: 'no',
+      damage: [
+        "UPDATE stendar_authority_proposal_assignments SET material_json = '{}' WHERE action_id = ?",
+      ],
+      answer: 'unreadable',
+    },
+    {
+      fact: 'who works on a proposal whose plan just expired',
+      stopped: 'no',
+      damage: [
+        "UPDATE stendar_actions_plans SET valid_until = '2026-01-01T00:00:00.000Z' WHERE id = (SELECT plan_id FROM stendar_actions_records WHERE id = ?)",
+        "INSERT INTO stendar_actions_claims (action_id, admission_epoch, execution_generation, instance_id, claimed_at, status) VALUES (?, 'damaged', 1, 'worker', '', 'active')",
+      ],
+      answer: 'action_stale',
+    },
+    {
+      fact: 'what a person decided in the terminal',
+      stopped: 'no',
+      rejected: true,
+      damage: [
+        "UPDATE stendar_authority_proposal_decisions SET material_digest = 'damaged' WHERE action_id = ?",
+      ],
+      answer: 'unreadable',
+    },
+  ])(
+    'answers an Approve tap when it cannot read $fact, and still decides the other tap that came with it',
+    async ({ stopped, rejected = false, damage, answer }) => {
+      const result = await withHarness(async (harness) => {
+        await enableApprovals(harness);
+        const damaged = await harness.propose('damaged');
+        const other = await harness.propose('other');
+        const delivered = await deliverOnce(harness);
+        if (stopped !== 'no') await recordSelfStop(harness);
+        if (stopped === 'ended') {
+          await harness.financial.write((context) =>
+            transitionAction(context, {
+              access: harness.financial.access,
+              actionId: damaged.record.id,
+              expectedVersion: damaged.record.version,
+              next: { state: 'cancelled', terminalCause: 'emergency_stop', pendingReason: null },
+              recordedAt: iso(financialStart),
+            }),
+          );
+        }
+        if (rejected) await (await beginCliDecision(harness, damaged))('rejected');
+        await harness.financial.execute('PRAGMA foreign_keys = OFF');
+        await harness.financial.execute('PRAGMA ignore_check_constraints = ON');
+        for (const statement of damage) {
+          await harness.financial.execute(
+            statement,
+            statement.includes('?') ? [damaged.record.id] : [],
+          );
+        }
+        const tapOn = (action: ActionRow, outcome: 'approve' | 'reject'): MessagingTap => ({
+          kind: 'decision',
+          callbackQueryId: TelegramCallbackQueryIdSchema.parse(`query-${outcome}`),
+          platformUserId: enrolledUser,
+          chatId: enrolledChat,
+          messageId: sentFor(delivered, action).messageId,
+          reference: MessagingDecisionReferenceSchema.parse(
+            referenceOf(sentFor(delivered, action), outcome),
+          ),
+        });
+        const taps = await tapsOf(harness, [tapOn(damaged, 'approve'), tapOn(other, 'reject')]);
+        const rows = await harness.financial.query(
+          'SELECT state FROM stendar_actions_records WHERE id = ?',
+          [damaged.record.id],
+        );
+        return { taps, state: rows[0]?.['state'] };
+      });
+
+      expect(result.taps).toMatchObject([
+        { kind: answer },
+        { kind: 'decided', outcome: 'rejected' },
+      ]);
+      expect(result.state).toBe(
+        rejected ? 'denied' : stopped === 'ended' ? 'cancelled' : 'awaiting_approval',
+      );
+    },
+  );
+
+  it('decides no tap of a batch when the storage fails under one of them, and decides them all once it works again', async () => {
+    const result = await withHarness(async (harness) => {
+      await enableApprovals(harness);
+      const first = await harness.propose('first');
+      const second = await harness.propose('second');
+      const delivered = await deliverOnce(harness);
+      const taps = () =>
+        tapsOf(
+          harness,
+          [second, first].map((action) => ({
+            kind: 'decision' as const,
+            callbackQueryId: TelegramCallbackQueryIdSchema.parse(`query-${action.record.id}`),
+            platformUserId: enrolledUser,
+            chatId: enrolledChat,
+            messageId: sentFor(delivered, action).messageId,
+            reference: MessagingDecisionReferenceSchema.parse(
+              referenceOf(sentFor(delivered, action), 'reject'),
+            ),
+          })),
+        );
+      const movePlans = (from: string, to: string) =>
+        harness.financial.execute(`ALTER TABLE ${from} RENAME TO ${to}`);
+      await harness.financial.execute('PRAGMA legacy_alter_table = ON');
+      await movePlans('stendar_actions_plans', 'elsewhere');
+      const failed = await taps().then(
+        () => 'decided',
+        () => 'failed',
+      );
+      await movePlans('elsewhere', 'stendar_actions_plans');
+      const states = await harness.financial.query(
+        'SELECT DISTINCT state FROM stendar_actions_records',
+      );
+      return { failed, states, again: await taps() };
+    });
+
+    expect(result.failed).toBe('failed');
+    expect(result.states).toEqual([{ state: 'awaiting_approval' }]);
+    expect(result.again).toMatchObject([
+      { kind: 'decided', outcome: 'rejected' },
+      { kind: 'decided', outcome: 'rejected' },
+    ]);
+  });
+
+  it('names no stop for an action that another person was asked to decide since', async () => {
+    const answered = await withHarness(async (harness) => {
+      await enableApprovals(harness);
+      const action = await harness.propose('reassigned');
+      const delivered = await deliverOnce(harness);
+      await seedAgentInWorkspace(harness.financial, 'agent-1', 'default');
+      await stop(harness.financial, stopInput(stoppingAgent, selfScope('agent-1'), 'self-stop-1'));
+      await harness.financial.execute('PRAGMA foreign_keys = OFF');
+      await harness.financial.execute(
+        "UPDATE stendar_authority_proposal_assignments SET assigned_human_id = 'human-2' WHERE action_id = ?",
+        [action.record.id],
+      );
+      return tap(harness, {
+        reference: referenceOf(sentFor(delivered, action), 'approve'),
+        messageId: sentFor(delivered, action).messageId,
+      });
+    });
+
+    expect(answered).toEqual({ kind: 'action_stale' });
   });
 
   it('retires a reference that an earlier runtime instance issued', async () => {

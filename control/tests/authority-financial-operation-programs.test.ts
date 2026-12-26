@@ -1,5 +1,6 @@
 import { Buffer } from 'node:buffer';
 import { Effect } from 'effect';
+import type { ActionRow } from '@stendar/control/actions/assembly';
 import { afterEach, describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { APPROVAL_SETTINGS_PERSISTENCE_DEFINITIONS } from '@stendar/control/authority/approval-settings/assembly';
@@ -42,6 +43,8 @@ import {
   type FinancialHarness,
 } from './support/coordination-financial-harness.js';
 import { matching } from '../../tests/matchers.js';
+import { pendingAction } from './support/emergency-stop-fixtures.js';
+import type { AlterableTestDatabase } from './support/sqlite-test-database.js';
 import { ownerDecidesEveryGrant } from './support/owner-decision.js';
 
 const iso = (milliseconds: number): string => new Date(milliseconds).toISOString();
@@ -92,7 +95,7 @@ const unusedProposalPrograms = new Proxy({} as object, {
 }) as ProposalOperationDependencies;
 
 interface OperationsHarness {
-  readonly financial: FinancialHarness;
+  readonly financial: FinancialHarness<AlterableTestDatabase>;
   readonly describe: (
     principal: VerifiedPrincipalContext,
     operationId: string,
@@ -120,6 +123,7 @@ const withOperations = <A>(run: (harness: OperationsHarness) => Promise<A>): Pro
       resource: financial.resource,
       access: financial.access,
       clock: financial.clock,
+      cancelling: financial.scope,
     };
     const { registry } = makeFinancialAuthorityOperationComposition({
       proposal: unusedProposalPrograms,
@@ -372,11 +376,82 @@ describe('financial authority operations over the coordination programs and SQLi
           restrictionId: matching.stringMatching(/^emr_[0-9a-f]{32}$/u),
           scopeKey: 'self:agent:agent-1',
           cancelledActionIds: [],
+          cancelledActionCount: 0,
           replayed: false,
         });
         expect(replay).toStrictEqual({
           ...(first as object),
           cancelledActionIds: null,
+          cancelledActionCount: null,
+          replayed: true,
+        });
+      });
+    });
+
+    const waitUnder = async (financial: FinancialHarness, count: number) => {
+      await grantEmergency(financial, 'stop', globalScope);
+      const waiting: ActionRow[] = [];
+      for (let index = 0; index < count; index += 1) waiting.push(await pendingAction(financial));
+      return waiting;
+    };
+
+    it.each([
+      [2, true],
+      [1_000, true],
+      [1_001, false],
+    ])(
+      'gives the number of the %i actions it cancelled, and names them unless there are more than it lists',
+      async (count, isListed) => {
+        await withOperations(async ({ financial, invoke }) => {
+          const waiting = await waitUnder(financial, count);
+
+          expect(
+            await invoke(human, 'authority.emergency.stop', stopRequest(globalScope, 'stop-1')),
+          ).toStrictEqual({
+            kind: 'stopped',
+            restrictionId: matching.stringMatching(/^emr_[0-9a-f]{32}$/u),
+            scopeKey: 'global',
+            cancelledActionIds: isListed
+              ? waiting.map((action) => action.record.id).toSorted()
+              : null,
+            cancelledActionCount: count,
+            replayed: false,
+          });
+        });
+      },
+      60_000,
+    );
+
+    it('gives no number and names nothing when it cannot tell whether a waiting action was covered', async () => {
+      await withOperations(async ({ financial, invoke }) => {
+        const [damaged] = await waitUnder(financial, 2);
+        await financial.execute(
+          "UPDATE stendar_actions_plans SET effect_facts_json = json_remove(effect_facts_json, '$.bindingId') WHERE id = ?",
+          [String(damaged?.record.planId)],
+        );
+
+        expect(
+          await invoke(human, 'authority.emergency.stop', stopRequest(globalScope, 'stop-1')),
+        ).toMatchObject({
+          kind: 'stopped',
+          cancelledActionIds: null,
+          cancelledActionCount: null,
+          replayed: false,
+        });
+      });
+    });
+
+    it('gives no number for a repeat of a stop that cancelled something', async () => {
+      await withOperations(async ({ financial, invoke }) => {
+        await waitUnder(financial, 2);
+        const request = stopRequest(globalScope, 'stop-1');
+        const first = await invoke(human, 'authority.emergency.stop', request);
+
+        expect(first).toMatchObject({ cancelledActionCount: 2 });
+        expect(await invoke(human, 'authority.emergency.stop', request)).toStrictEqual({
+          ...(first as object),
+          cancelledActionIds: null,
+          cancelledActionCount: null,
           replayed: true,
         });
       });
@@ -543,6 +618,135 @@ describe('financial authority operations over the coordination programs and SQLi
           'stop@workspace:other-workspace',
           'stop@connector:venue-a',
         ]);
+      });
+    });
+
+    const allowDamage = 'PRAGMA ignore_check_constraints = ON; PRAGMA foreign_keys = OFF';
+    const connectorStop = "scope_key = 'connector:venue-a'";
+    const stoppedScopes = [
+      { scopeKey: 'global', stoppedAt: iso(financialStart) },
+      { scopeKey: 'connector:venue-a', stoppedAt: iso(financialStart) },
+    ];
+    const grantsOf = ['global', 'connector:venue-a'].map((scopeKey) => ({
+      capability: 'stop',
+      scopeKey,
+    }));
+
+    it.each([
+      [
+        'the record of one stop is lost',
+        `DROP TRIGGER stendar_authority_emergency_restrictions_kept_delete; DELETE FROM stendar_authority_emergency_restrictions WHERE ${connectorStop}`,
+        human,
+        [stoppedScopes[0], { scopeKey: 'connector:venue-a', stoppedAt: null }],
+        { grants: grantsOf, unreadableGrantCount: 0, selfStop: null },
+      ],
+      [
+        'the record of one stop is damaged',
+        `DROP TRIGGER stendar_authority_emergency_restrictions_kept_update; UPDATE stendar_authority_emergency_restrictions SET recorded_at = 'yesterday' WHERE ${connectorStop}`,
+        human,
+        [stoppedScopes[0], { scopeKey: 'connector:venue-a', stoppedAt: null }],
+        { grants: grantsOf, unreadableGrantCount: 0, selfStop: null },
+      ],
+      [
+        'the read of the stop records fails',
+        'ALTER TABLE stendar_authority_emergency_restrictions RENAME TO elsewhere',
+        human,
+        stoppedScopes.map(({ scopeKey }) => ({ scopeKey, stoppedAt: null })),
+        { grants: grantsOf, unreadableGrantCount: 0, selfStop: null },
+      ],
+      [
+        'one grant is damaged',
+        `UPDATE stendar_authority_emergency_grants SET scope_json = '{}' WHERE ${connectorStop}`,
+        human,
+        stoppedScopes,
+        { grants: grantsOf.slice(0, 1), unreadableGrantCount: 1, selfStop: null },
+      ],
+      [
+        'the read of the grants fails',
+        'ALTER TABLE stendar_authority_emergency_grants RENAME TO elsewhere',
+        human,
+        stoppedScopes,
+        { grants: null, unreadableGrantCount: null, selfStop: null },
+      ],
+      [
+        'the self-stop setting is damaged',
+        "UPDATE stendar_authority_self_stop_settings SET enabled = 'perhaps'",
+        agent,
+        stoppedScopes,
+        { grants: [], selfStop: { enabled: null } },
+      ],
+      [
+        'the read of the self-stop setting fails',
+        'ALTER TABLE stendar_authority_self_stop_settings RENAME TO elsewhere',
+        agent,
+        stoppedScopes,
+        { grants: [], selfStop: { enabled: null } },
+      ],
+    ])(
+      'still lists every stop, and says what is not available, when %s',
+      async (_name, damage, principal, restrictions, rest) => {
+        await withOperations(async ({ financial, invoke }) => {
+          await seedAgentInWorkspace(financial, 'agent-1', 'default');
+          await invoke(human, 'authority.emergency.self-stop.enable', {
+            principalKind: 'agent',
+            principalId: 'agent-1',
+            expectedVersion: 0,
+          });
+          for (const [scope, key] of [
+            [globalScope, 'global-stop'],
+            [{ kind: 'connector', bindingId: 'venue-a' }, 'connector-stop'],
+          ] as const) {
+            await grantEmergency(financial, 'stop', scope);
+            await invoke(human, 'authority.emergency.stop', stopRequest(scope, key));
+          }
+          financial.resource.alter((database) => {
+            database.exec(`${allowDamage}; ${damage}`);
+          });
+
+          expect(await invoke(principal, 'authority.emergency.list', {})).toMatchObject({
+            restrictions,
+            unreadableStops: [],
+            ...rest,
+          });
+        });
+      },
+    );
+
+    it('lists a readable stop, one without its record and one that it cannot read side by side', async () => {
+      await withOperations(async ({ financial, invoke }) => {
+        await grantEmergency(financial, 'stop', globalScope);
+        for (const bindingId of ['venue-a', 'venue-b', 'venue-c']) {
+          await invoke(
+            human,
+            'authority.emergency.stop',
+            stopRequest({ kind: 'connector', bindingId }, `stop-${bindingId}`),
+          );
+        }
+        financial.resource.alter((database) => {
+          database.exec(
+            `${allowDamage}; DROP TRIGGER stendar_authority_emergency_restrictions_kept_delete; DELETE FROM stendar_authority_emergency_restrictions WHERE scope_key = 'connector:venue-b'; DROP TRIGGER stendar_authority_emergency_standings_follows_records; UPDATE stendar_authority_emergency_standings SET stop_number = 'none' WHERE scope_key = 'connector:venue-c'`,
+          );
+        });
+
+        expect(await invoke(human, 'authority.emergency.list', {})).toMatchObject({
+          restrictions: [
+            { scopeKey: 'connector:venue-a', stoppedAt: iso(financialStart) },
+            { scopeKey: 'connector:venue-b', stoppedAt: null },
+          ],
+          unreadableStops: [{ scopeKey: 'connector:venue-c' }],
+        });
+      });
+    });
+
+    it('answers no list at all when it cannot read which scopes are stopped', async () => {
+      await withOperations(async ({ financial, dispatch }) => {
+        financial.resource.alter((database) => {
+          database.exec('ALTER TABLE stendar_authority_emergency_standings RENAME TO elsewhere');
+        });
+
+        expect((await dispatch(human, 'authority.emergency.list', {})).kind).not.toBe(
+          'normalized-result',
+        );
       });
     });
   });

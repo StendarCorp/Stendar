@@ -1302,6 +1302,56 @@ export const isExpiringState = (
   state: ActionState,
 ): state is (typeof EXPIRING_ACTION_STATES)[number] => expiringStates.has(state);
 
+const WaitingActionSchema = z
+  .object({
+    id: ActionRecordSchema.shape.id,
+    workspace_id: ActionRowSchema.shape.workspaceId,
+    principal_kind: ActionRowSchema.shape.principalKind,
+    principal_id: ActionRowSchema.shape.principalId,
+    binding_id: z.string().nullable(),
+  })
+  .transform((row) => ({
+    id: row.id,
+    workspaceId: row.workspace_id,
+    principalKind: row.principal_kind,
+    principalId: row.principal_id,
+    bindingId: row.binding_id,
+  }));
+
+export type WaitingAction = z.infer<typeof WaitingActionSchema>;
+
+export interface WaitingPosition {
+  readonly position: number;
+  readonly action: WaitingAction | 'unreadable';
+}
+
+export const waitingActionsBefore = (
+  context: TransactionContext,
+  input: {
+    readonly access: ActionsPersistenceAccess;
+    readonly position: number;
+    readonly limit: number;
+  },
+): readonly WaitingPosition[] => {
+  const newest = EXPIRING_ACTION_STATES.map(
+    (state) =>
+      `SELECT * FROM (SELECT rowid AS position FROM ${recordsTable} WHERE state = '${state}' AND rowid < ? ORDER BY rowid DESC LIMIT ?)`,
+  ).join(' UNION ALL ');
+  return input.access
+    .queryRows(
+      context,
+      `WITH waiting AS (${newest} ORDER BY position DESC LIMIT ?) SELECT waiting.position, action.id, action.workspace_id, action.principal_kind, action.principal_id, CASE WHEN json_valid(plan.effect_facts_json) AND json_type(plan.effect_facts_json, '$.bindingId') = 'text' THEN json_extract(plan.effect_facts_json, '$.bindingId') END AS binding_id FROM waiting JOIN ${recordsTable} AS action ON action.rowid = waiting.position LEFT JOIN ${plansTable} AS plan ON plan.id = action.plan_id ORDER BY waiting.position DESC`,
+      [...EXPIRING_ACTION_STATES.flatMap(() => [input.position, input.limit]), input.limit],
+    )
+    .map((row) => {
+      const waiting = WaitingActionSchema.safeParse(row);
+      return {
+        position: z.number().parse(row.position),
+        action: waiting.success ? waiting.data : 'unreadable',
+      };
+    });
+};
+
 const ExpiryCandidateSchema = z
   .object({
     id: ActionRecordSchema.shape.id,

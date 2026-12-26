@@ -5,7 +5,6 @@ import { Effect } from 'effect';
 import { afterEach, describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { readActionRow, type ActionRow } from '@stendar/control/actions/assembly';
-import { readActiveProposalAssignment } from '@stendar/control/authority/proposals/assembly';
 import type { PlanDraft } from '@stendar/control/actions';
 import { APPROVAL_SETTINGS_PERSISTENCE_DEFINITIONS } from '@stendar/control/authority/approval-settings/assembly';
 import { commitEnrollmentGlobalRoute } from '@stendar/control/authority/assembly';
@@ -52,6 +51,7 @@ import {
   type ProviderHttpTransport,
 } from '@stendar/control/resources';
 import {
+  HumanSessionPrincipalContextSchema,
   NonHumanCredentialPrincipalContextSchema,
   type NonHumanCredentialPrincipalContext,
 } from '@stendar/control/contracts/domain-envelopes';
@@ -59,6 +59,7 @@ import {
   makeEmergencyStop,
   type EmergencyStop,
 } from '@stendar/control/coordination/emergency-stop';
+import { makeFinancialAuthorityPrograms } from '@stendar/control/coordination/owner-programs';
 import {
   makePairedPhonePrograms,
   type PairedPhonePrograms,
@@ -71,6 +72,7 @@ import { financialAuditAppender } from '@stendar/control/coordination/financial-
 import { makePlanStorage } from '@stendar/control/coordination/plan-storage';
 import {
   commitProposalDecision,
+  openProposal,
   proposalDecisionPreconditions,
 } from '@stendar/control/coordination/proposal-decision';
 import { makeProposalAcceptance } from '@stendar/control/coordination/proposal-acceptance';
@@ -94,6 +96,7 @@ import {
   enrolledHuman,
   financialStart,
   recordTrustedCheckpoint,
+  readableOnly,
   removeFinancialDatabases,
   withFinancialDatabase,
   type FinancialHarness,
@@ -103,6 +106,7 @@ import {
   newPhoneAuthenticator,
   type PhoneAuthenticator,
 } from './passkey-phone.js';
+import { daemonLogs } from './daemon-logs.js';
 import { matching } from '../../../../tests/matchers.js';
 
 const sha256 = (text: string): string => createHash('sha256').update(text, 'utf8').digest('hex');
@@ -273,9 +277,9 @@ const withHarness = <A>(test: (harness: Harness) => Promise<A>): Promise<A> =>
       phones,
       decisions: makePairedPhoneDecisionPrograms({
         ...dependencies,
-        stop: makeEmergencyStop(dependencies),
+        stop: makeEmergencyStop({ ...dependencies, cancelling: financial.scope }),
       }),
-      stop: makeEmergencyStop(dependencies),
+      stop: makeEmergencyStop({ ...dependencies, cancelling: financial.scope }),
       channelId,
       phone: await newPhoneAuthenticator(),
       propose: async (key, notional = '100.5'): Promise<ActionRow> => {
@@ -353,23 +357,25 @@ const decideAtTheTerminal = (
   harness.financial.write((context) => {
     const { resource, access, clock } = harness.financial;
     const dependencies = { resource, access, clock };
-    const row = readActionRow(context, access, action.record.id);
-    const assignment = readActiveProposalAssignment(context, {
-      access,
+    const opened = openProposal(context, {
+      dependencies,
       actionId: action.record.id,
+      intent: outcome,
+      assignee: enrolledHuman,
+      whenStopped: () => ({ kind: 'emergency_stop' as const }),
     });
-    if (row === null || assignment === null) return 'no_proposal' as const;
-    const proposal = { action: row, assignment };
+    if (opened.kind === 'stopped') return opened.answer;
+    if (opened.kind !== 'awaiting') return 'no_proposal' as const;
+    const { proposal } = opened;
     const precondition = proposalDecisionPreconditions(context, {
       dependencies,
       proposal,
-      humanId: enrolledHuman,
-      outcome,
+      approvalValidity: null,
       pinPolicyRevision: false,
       expected: {
-        actionVersion: row.record.version,
-        planDigest: row.record.planDigest,
-        assignmentVersion: assignment.assignmentVersion,
+        actionVersion: proposal.action.record.version,
+        planDigest: proposal.action.record.planDigest,
+        assignmentVersion: proposal.assignment.assignmentVersion,
       },
       nowMilliseconds: harness.financial.readings.wallClockMilliseconds,
     });
@@ -377,12 +383,7 @@ const decideAtTheTerminal = (
     commitProposalDecision(context, {
       dependencies,
       appendAudit: financialAuditAppender({ resource, access }),
-      proposal,
-      plan: precondition.plan,
-      outcome,
-      approvalValidity: null,
-      pinnedPolicyRevision: precondition.pinnedPolicyRevision,
-      humanId: enrolledHuman,
+      ready: precondition.decision,
       proof: {
         kind: 'session',
         sessionId: terminalSessionId,
@@ -530,7 +531,27 @@ const decide = async (
 
 const stopId = (): PhoneStopId => PhoneStopIdSchema.parse(base64url32());
 
-const resumeEverything = (harness: Harness): Promise<void> =>
+const stopWithoutEndingWork = async (harness: Harness): Promise<void> => {
+  await run(harness.decisions.stopFromPhone({ channelId: harness.channelId, stopId: stopId() }));
+  for (const statement of [
+    "UPDATE stendar_actions_records SET state = 'awaiting_approval', terminal_cause = NULL",
+    "UPDATE stendar_authority_proposal_assignments SET status = 'active', resolved_at = NULL",
+  ]) {
+    await harness.financial.execute(statement);
+  }
+};
+
+const damageStops = async (harness: Harness): Promise<void> => {
+  for (const statement of [
+    'PRAGMA ignore_check_constraints = ON',
+    'DROP TRIGGER stendar_authority_emergency_standings_follows_records',
+    "UPDATE stendar_authority_emergency_standings SET stop_number = 'none'",
+  ]) {
+    await harness.financial.execute(statement);
+  }
+};
+
+const grantResume = (harness: Harness): Promise<void> =>
   harness.financial.write((context) => {
     const { access } = harness.financial;
     applyAcceptedEmergencyAuthority(context, {
@@ -560,6 +581,12 @@ const resumeEverything = (harness: Harness): Promise<void> =>
         assignment: null,
       },
     });
+  });
+
+const resumeEverything = async (harness: Harness): Promise<void> => {
+  await grantResume(harness);
+  await harness.financial.write((context) => {
+    const { access } = harness.financial;
     const resumed = resumeScope(context, {
       access,
       principal: { principalKind: 'human', principalId: enrolledHuman },
@@ -571,10 +598,23 @@ const resumeEverything = (harness: Harness): Promise<void> =>
         callerRequestId: 'caller-phone-resume-1',
       },
       recordedAt: iso(financialStart),
-      appendAudit: () => undefined,
+      appendAudit: financialAuditAppender(harness.financial),
     });
     if (resumed.kind !== 'resumed') throw new Error(`expected a resume ${resumed.kind}`);
   });
+};
+
+const enrolledSession = HumanSessionPrincipalContextSchema.parse({
+  kind: 'human-session',
+  humanId: enrolledHuman,
+  authenticator: { methodClass: 'secret-knowledge', strength: 'single-factor' },
+  runtimeInstanceId: 'runtime-1',
+  sessionId: 'session-1',
+  authenticatedAt: iso(financialStart),
+  authorityEpoch: 1,
+  workspaceId: 'default',
+  scopes: [],
+});
 
 afterEach(() => {
   removeFinancialDatabases();
@@ -729,6 +769,26 @@ describe('deciding a proposal from a paired phone', () => {
     expect(result.again).toEqual({ kind: 'not_found' });
     expect(result.decision).toMatchObject({ outcome: 'approved_once' });
   });
+
+  it.each(['approve', 'reject'] as const)(
+    'answers a phone that asks to %s an ended proposal when it cannot read who was asked',
+    async (outcome) => {
+      const begun = await withHarness(async (harness) => {
+        await harness.settings(approveUpTo('1000'));
+        await enrolPasskey(harness);
+        const action = await harness.propose('ended');
+        await decideAtTheTerminal(harness, action, 'rejected');
+        await harness.financial.execute('PRAGMA ignore_check_constraints = ON');
+        await harness.financial.execute('PRAGMA foreign_keys = OFF');
+        await harness.financial.execute(
+          "UPDATE stendar_authority_proposal_assignments SET material_digest = 'damaged'",
+        );
+        return beginDecision(harness, { action, outcome });
+      });
+
+      expect(begun).toEqual({ kind: 'not_found' });
+    },
+  );
 
   it('decides nothing from a phone challenge begun before the terminal decided that proposal', async () => {
     const result = await withHarness(async (harness) => {
@@ -1436,6 +1496,28 @@ describe('registering the passkey of a paired phone', () => {
   });
 });
 
+const expireBeyondReading = async (harness: Harness, action: ActionRow) => {
+  for (const statement of [
+    'PRAGMA ignore_check_constraints = ON',
+    'PRAGMA foreign_keys = OFF',
+    "UPDATE stendar_actions_plans SET valid_until = '2026-01-01T00:00:00.000Z'",
+  ]) {
+    await harness.financial.execute(statement);
+  }
+  await harness.financial.execute(
+    "INSERT INTO stendar_actions_claims (action_id, admission_epoch, execution_generation, instance_id, claimed_at, status) VALUES (?, 'damaged', 1, 'worker', '', 'active')",
+    [action.record.id],
+  );
+};
+
+const opened = (harness: Harness, action: ActionRow) =>
+  run(
+    harness.phones.readDecisionMaterial({
+      channelId: harness.channelId,
+      actionId: action.record.id,
+    }),
+  );
+
 describe('stopping from a paired phone', () => {
   it('stops everything on the phone key alone: no passkey, and settings that offer no decision', async () => {
     const result = await withHarness(async (harness) => {
@@ -1459,29 +1541,304 @@ describe('stopping from a paired phone', () => {
     expect(result.action.record.state).toBe('cancelled');
   });
 
-  it('stops again on a stop id the person already resumed, rather than replaying it', async () => {
+  it('cancels every waiting action when the phone stops everything', async () => {
     const result = await withHarness(async (harness) => {
-      const repeated = stopId();
-      const request = { channelId: harness.channelId, stopId: repeated };
-      await harness.propose('before-resume');
+      for (let index = 0; index < 1_000; index += 1) await harness.propose('waiting');
+
+      const stopped = await run(
+        Effect.result(
+          harness.decisions.stopFromPhone({ channelId: harness.channelId, stopId: stopId() }),
+        ),
+      );
+
+      return {
+        stopped,
+        states: await harness.financial.query(
+          'SELECT state, COUNT(*) AS count FROM stendar_actions_records GROUP BY state',
+        ),
+      };
+    });
+
+    expect(result.stopped).toMatchObject({ _tag: 'Success', success: { kind: 'stopped' } });
+    expect(result.states).toEqual([{ state: 'cancelled', count: 1_000 }]);
+  }, 60_000);
+
+  it('names the stop to a phone that opens, begins or confirms a decision on an action that the stop cancelled', async () => {
+    const result = await withHarness(async (harness) => {
+      await harness.settings(approveUpTo('1000'));
+      await enrolPasskey(harness);
+      const action = await harness.propose('stopped');
+      const challenge = await openDecision(harness, { action, outcome: 'approve' });
+      await run(
+        harness.decisions.stopFromPhone({ channelId: harness.channelId, stopId: stopId() }),
+      );
+
+      return {
+        confirmed: await confirm(harness, { ...challenge }),
+        begun: await run(
+          harness.decisions.beginDecision({
+            channelId: harness.channelId,
+            actionId: action.record.id,
+            outcome: 'reject',
+          }),
+        ),
+        opened: await opened(harness, action),
+        action: await actionOf(harness, action),
+      };
+    });
+
+    expect(result.confirmed).toEqual({ kind: 'emergency_stop' });
+    expect(result.begun).toEqual({ kind: 'emergency_stop' });
+    expect(result.opened).toEqual({ kind: 'emergency_stop' });
+    expect(result.action.record.state).toBe('cancelled');
+  });
+
+  it.each(['approve', 'reject'] as const)(
+    'lets nobody %s a waiting proposal that another person was asked to decide, also with a challenge from before',
+    async (outcome) => {
+      const result = await withHarness(async (harness) => {
+        await harness.settings(approveUpTo('1000'));
+        await enrolPasskey(harness);
+        const action = await harness.propose('reassigned');
+        const before = await openDecision(harness, { action, outcome });
+        await harness.financial.execute('PRAGMA foreign_keys = OFF');
+        await harness.financial.execute(
+          "UPDATE stendar_authority_proposal_assignments SET assigned_human_id = 'human-2' WHERE action_id = ?",
+          [action.record.id],
+        );
+        return {
+          confirmed: await confirm(harness, { ...before }),
+          begun: await beginDecision(harness, { action, outcome }),
+          action: await actionOf(harness, action),
+          decision: await decisionOf(harness, action),
+        };
+      });
+
+      expect(result).toMatchObject({
+        confirmed: { kind: 'not_found' },
+        begun: { kind: 'not_found' },
+        action: { record: { state: 'awaiting_approval' } },
+        decision: null,
+      });
+    },
+  );
+
+  it('names no stop for an action that another person was asked to decide', async () => {
+    const begun = await withHarness(async (harness) => {
+      await harness.settings(approveUpTo('1000'));
+      const action = await harness.propose('of-someone-else');
+      await run(
+        harness.decisions.stopFromPhone({ channelId: harness.channelId, stopId: stopId() }),
+      );
+      await harness.financial.execute('PRAGMA foreign_keys = OFF');
+      await harness.financial.execute(
+        "UPDATE stendar_authority_proposal_assignments SET assigned_human_id = 'human-2' WHERE action_id = ?",
+        [action.record.id],
+      );
+      return run(
+        harness.decisions.beginDecision({
+          channelId: harness.channelId,
+          actionId: action.record.id,
+          outcome: 'reject',
+        }),
+      );
+    });
+
+    expect(begun).toEqual({ kind: 'not_found' });
+  });
+
+  it('writes in the daemon log why the list of stops leaves something out, once for each record it cannot read', async () => {
+    const result = await withHarness(async (harness) => {
+      const { resource, access, clock } = harness.financial;
+      await run(
+        harness.decisions.stopFromPhone({ channelId: harness.channelId, stopId: stopId() }),
+      );
+      await grantResume(harness);
+      const listed = async () => {
+        const logs = daemonLogs();
+        const list = await run(
+          makeFinancialAuthorityPrograms({ resource, access, clock })
+            .listEmergency(enrolledSession)
+            .pipe(Effect.provide(logs.layer)),
+        );
+        return { list, entries: logs.entries, lines: logs.lines };
+      };
+      const before = await listed();
+      for (const statement of [
+        'DROP TRIGGER stendar_authority_emergency_restrictions_kept_update',
+        'PRAGMA ignore_check_constraints = ON',
+        "UPDATE stendar_authority_emergency_restrictions SET recorded_at = 'yesterday'",
+        "UPDATE stendar_authority_emergency_grants SET scope_json = '{}'",
+      ]) {
+        await harness.financial.execute(statement);
+      }
+      return { before, after: await listed() };
+    });
+
+    expect(result.before.entries).toEqual([]);
+    expect(result.after.list).toMatchObject({
+      restrictions: [{ scopeKey: 'global', record: { kind: 'unreadable' } }],
+      grants: { kind: 'read', fact: [{ kind: 'unreadable' }] },
+    });
+    expect(result.after.entries).toMatchObject([
+      { level: 'warn', message: 'the list of emergency stops leaves out what cannot be read' },
+      {
+        level: 'warn',
+        message: 'a permission to stop or resume cannot be read, so it allows nothing',
+      },
+    ]);
+  });
+
+  it('says that it stopped, without a number, when a phone stop is interrupted, and never starts what waited, also once a person resumes', async () => {
+    const result = await withHarness(async (harness) => {
+      const { resource, access, clock } = harness.financial;
+      const request = { channelId: harness.channelId, stopId: stopId() };
+      await harness.settings(approveUpTo('1000'));
+      await enrolPasskey(harness);
+      const waiting = await harness.propose('interrupted');
+      await grantResume(harness);
+      const resume = (key: string) =>
+        run(
+          makeFinancialAuthorityPrograms({ resource, access, clock }).resumeScope({
+            principal: enrolledSession,
+            scope: { kind: 'global' },
+            idempotencyKey: key,
+            callerRequestId: key,
+            operationContractDigest: 'ef'.repeat(32),
+            grant: ownerGrant(enrolledHuman, 'authority.emergency.resume'),
+          }),
+        );
+      let writes = 0;
+      const interrupted = makePairedPhoneDecisionPrograms({
+        resource,
+        access,
+        clock,
+        stop: makeEmergencyStop({
+          cancelling: harness.financial.scope,
+          access,
+          clock,
+          resource: {
+            ...resource,
+            write: (operation) => {
+              writes += 1;
+              return writes === 1
+                ? resource.write(operation)
+                : Effect.fail(
+                    new StorageTransactionError({
+                      kind: 'operation-failed',
+                      cause: new Error('no'),
+                    }),
+                  );
+            },
+          },
+        }),
+      });
+      return {
+        waiting: waiting.record.id,
+        first: await run(interrupted.stopFromPhone(request)),
+        resumed: await resume('resume-1'),
+        again: await run(harness.decisions.stopFromPhone(request)),
+        decided: await run(
+          harness.decisions.beginDecision({
+            channelId: harness.channelId,
+            actionId: waiting.record.id,
+            outcome: 'approve',
+          }),
+        ),
+        opened: await opened(harness, waiting),
+        rejectable: await run(
+          harness.decisions.beginDecision({
+            channelId: harness.channelId,
+            actionId: waiting.record.id,
+            outcome: 'reject',
+          }),
+        ),
+        left: (await actionOf(harness, waiting)).record.state,
+        action: await run(harness.stop.endStoppedWork).then(() => actionOf(harness, waiting)),
+      };
+    });
+
+    expect(result.first).toEqual({ kind: 'already_stopped' });
+    expect(result.resumed).toMatchObject({ kind: 'resumed' });
+    expect(result.again).toEqual({ kind: 'stale' });
+    expect(result.decided).toEqual({ kind: 'emergency_stop' });
+    expect(result.opened).toMatchObject({
+      kind: 'read',
+      value: { approval: 'emergency_stop', outcomes: ['reject'] },
+    });
+    expect(result.rejectable).toMatchObject({ kind: 'begun' });
+    expect(result.left).toBe('awaiting_approval');
+    expect(result.action.record).toMatchObject({
+      state: 'cancelled',
+      terminalCause: 'emergency_stop',
+    });
+  });
+
+  it('records the stop of a phone when nothing can be read but the stops, the audit log and the phone', async () => {
+    const result = await withHarness(async (harness) => {
+      await harness.propose('unread');
+      const { resource, access, clock } = harness.financial;
+      return {
+        stopped: await run(
+          makeEmergencyStop({
+            cancelling: harness.financial.scope,
+            resource,
+            access: readableOnly(access, [
+              'stendar_authority_emergency_restrictions',
+              'stendar_authority_emergency_standings',
+              'stendar_audit_records',
+              'stendar_audit_chain_state',
+              'stendar_authority_messaging_channels',
+            ]),
+            clock,
+          }).emergencyStopFromPairedPhone({
+            humanId: enrolledHuman,
+            messagingChannelId: harness.channelId,
+            phoneName,
+            idempotencyKey: 'stop-unread',
+            callerRequestId: 'stop-unread',
+          }),
+        ),
+        events: await harness.financial.query(
+          'SELECT event FROM stendar_authority_emergency_restrictions',
+        ),
+      };
+    });
+
+    expect(result.stopped).toMatchObject({ kind: 'stopped', cancelledActionIds: null });
+    expect(result.events).toEqual([{ event: 'stop' }]);
+  });
+
+  it('answers a stop ID that a person already lifted as stale and changes nothing, and stops on the next new one, hours later too', async () => {
+    const result = await withHarness(async (harness) => {
+      const request = { channelId: harness.channelId, stopId: stopId() };
       const first = await run(harness.decisions.stopFromPhone(request));
       await resumeEverything(harness);
       const waiting = await harness.propose('after-resume');
+      const events = () =>
+        harness.financial.query(
+          'SELECT event FROM stendar_authority_emergency_restrictions ORDER BY sequence',
+        );
+      harness.financial.readings.wallClockMilliseconds += 6 * 3_600_000;
+      harness.financial.readings.monotonicMilliseconds += 6 * 3_600_000;
 
       const again = await run(harness.decisions.stopFromPhone(request));
 
       return {
         first,
         again,
+        untouched: { action: await actionOf(harness, waiting), events: await events() },
+        fresh: await run(harness.decisions.stopFromPhone({ ...request, stopId: stopId() })),
         waiting: await actionOf(harness, waiting),
-        events: await harness.financial.query(
-          'SELECT event FROM stendar_authority_emergency_restrictions ORDER BY sequence',
-        ),
+        events: await events(),
       };
     });
 
     expect(result.first).toMatchObject({ kind: 'stopped' });
-    expect(result.again).toEqual({
+    expect(result.again).toEqual({ kind: 'stale' });
+    expect(result.untouched.action.record.state).toBe('awaiting_approval');
+    expect(result.untouched.events.map((row) => row.event)).toEqual(['stop', 'resume']);
+    expect(result.fresh).toEqual({
       kind: 'stopped',
       cancelledActionIds: [result.waiting.record.id],
     });
@@ -1643,12 +2000,7 @@ describe('the clock a paired phone approval needs', () => {
 
 describe('what a paired phone may decide on a waiting proposal', () => {
   const offeredFor = async (harness: Harness, action: ActionRow) => {
-    const read = await run(
-      harness.phones.readDecisionMaterial({
-        channelId: harness.channelId,
-        actionId: action.record.id,
-      }),
-    );
+    const read = await opened(harness, action);
     if (read.kind !== 'read') throw new Error(`expected a read ${read.kind}`);
     return read.value;
   };
@@ -1671,6 +2023,119 @@ describe('what a paired phone may decide on a waiting proposal', () => {
     expect(result.aboveCap.outcomes).toEqual(['reject']);
     expect(result.underCap.outcomes).toEqual(['approve', 'reject']);
     expect(result.underCap.material.title).toBe('Buy 10 VTK-USD');
+  });
+
+  it('opens nothing for a proposal that another person was asked to decide, nor on a revoked phone', async () => {
+    const result = await withHarness(async (harness) => {
+      const reassigned = await harness.propose('reassigned');
+      const waiting = await harness.propose('waiting');
+      await harness.financial.execute('PRAGMA foreign_keys = OFF');
+      await harness.financial.execute(
+        "UPDATE stendar_authority_proposal_assignments SET assigned_human_id = 'human-2' WHERE action_id = ?",
+        [reassigned.record.id],
+      );
+      const before = await opened(harness, waiting);
+      const ofAnother = await opened(harness, reassigned);
+      await run(
+        harness.phones.revokePhone({ humanId: enrolledHuman, channelId: harness.channelId }),
+      );
+      return { before, ofAnother, revoked: await opened(harness, waiting) };
+    });
+
+    expect(result.before.kind).toBe('read');
+    expect(result.ofAnother).toEqual({ kind: 'not-found' });
+    expect(result.revoked).toEqual({ kind: 'not-found' });
+  });
+
+  it('answers unavailable, rather than not found, when the waiting proposal holds material it cannot read', async () => {
+    const answered = await withHarness(async (harness) => {
+      const action = await harness.propose('damaged');
+      await harness.financial.execute('PRAGMA ignore_check_constraints = ON');
+      await harness.financial.execute(
+        "UPDATE stendar_authority_proposal_assignments SET material_json = '{}' WHERE action_id = ?",
+        [action.record.id],
+      );
+      return opened(harness, action);
+    });
+
+    expect(answered).toEqual({ kind: 'unavailable' });
+  });
+
+  it('offers and begins no approval while it cannot be read whether a stop holds the action, and still begins a rejection', async () => {
+    const result = await withHarness(async (harness) => {
+      await harness.settings(approveUpTo('1000'));
+      await enrolPasskey(harness);
+      const action = await harness.propose('unreadable');
+      await stopWithoutEndingWork(harness);
+      const held = await opened(harness, action);
+      await damageStops(harness);
+      const begin = (outcome: 'approve' | 'reject') =>
+        run(
+          harness.decisions.beginDecision({
+            channelId: harness.channelId,
+            actionId: action.record.id,
+            outcome,
+          }),
+        );
+      return {
+        held,
+        unread: await opened(harness, action),
+        approval: await begin('approve'),
+        rejection: await begin('reject'),
+      };
+    });
+
+    expect(result.held).toMatchObject({
+      kind: 'read',
+      value: { approval: 'emergency_stop', outcomes: ['reject'] },
+    });
+    expect(result.unread).toMatchObject({
+      kind: 'read',
+      value: { approval: 'unavailable', outcomes: ['reject'] },
+    });
+    expect(result.approval).toEqual({ kind: 'unavailable' });
+    expect(result.rejection).toMatchObject({ kind: 'begun' });
+  });
+
+  it('decides nothing on a confirmed approval once it cannot be read whether a stop holds the action, and still records a rejection', async () => {
+    const result = await withHarness(async (harness) => {
+      await harness.settings(approveUpTo('1000'));
+      await enrolPasskey(harness);
+      await run(
+        harness.decisions.stopFromPhone({ channelId: harness.channelId, stopId: stopId() }),
+      );
+      await resumeEverything(harness);
+      const action = await harness.propose('unreadable');
+      const approval = await openDecision(harness, { action, outcome: 'approve' });
+      await damageStops(harness);
+      const approved = await confirm(harness, { ...approval });
+      const undecided = {
+        action: await actionOf(harness, action),
+        decision: await decisionOf(harness, action),
+      };
+      return { approved, undecided, rejected: await rejectWithoutPasskey(harness, { action }) };
+    });
+
+    expect(result.approved).toEqual({ kind: 'unavailable' });
+    expect(result.undecided.action.record.state).toBe('awaiting_approval');
+    expect(result.undecided.decision).toBeNull();
+    expect(result.rejected.decided).toMatchObject({ kind: 'decided', outcome: 'rejected' });
+  });
+
+  it('answers a phone, rather than dropping it, when a late decision cannot end its expired plan', async () => {
+    const begun = await withHarness(async (harness) => {
+      const action = await harness.propose('expired');
+      await expireBeyondReading(harness, action);
+      return run(
+        harness.decisions.beginDecision({
+          channelId: harness.channelId,
+          actionId: action.record.id,
+          outcome: 'reject',
+        }),
+      );
+    });
+
+    expect(begun).toEqual({ kind: 'unavailable' });
   });
 });
 

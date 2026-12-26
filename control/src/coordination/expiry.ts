@@ -12,7 +12,7 @@ import {
   type ActionRow,
   type ExpiryCandidate,
 } from '../actions/assembly.js';
-import { ActionsStoredFactError, type StoredPlan } from '../actions/index.js';
+import { ActionsStoredFactError, type ActionClaim, type StoredPlan } from '../actions/index.js';
 import { invalidateProposalAssignments } from '../authority/proposals/assembly.js';
 import {
   applyUncertaintyAllowance,
@@ -21,7 +21,12 @@ import {
 } from '../authority/reservations/assembly.js';
 import { standingAuthorizationId } from '../authority/standing-authorizations/index.js';
 import { readStandingAuthorization } from '../authority/standing-authorizations/assembly.js';
-import type { StorageTransactionError, TransactionContext } from '../resources/index.js';
+import {
+  attemptRead,
+  type AttemptedRead,
+  type StorageTransactionError,
+  type TransactionContext,
+} from '../resources/index.js';
 import { asStorageError, type AppendAudit } from './execution-start.js';
 import {
   FINANCIAL_AUDIT_EVENTS,
@@ -110,14 +115,35 @@ const unchangedSince = (
   current.record.version === observed.version &&
   current.record.state === observed.state;
 
-const endOnContext = (context: TransactionContext, input: StepInput): Step => {
-  const { access } = input.dependencies;
-  const { recordedAt } = input.now;
-  const action = readActionRow(context, access, input.observed.id);
-  if (!unchangedSince(action, input.observed)) return 'skipped';
+interface DueAction {
+  readonly action: ActionRow;
+  readonly plan: StoredPlan;
+  readonly ending: Ending;
+  readonly claim: ActionClaim | null;
+}
+
+const dueActionOf = (
+  context: TransactionContext,
+  input: Omit<StepInput, 'observed'>,
+  action: ActionRow,
+): DueAction | null => {
   const plan = storedPlanOf(context, input.dependencies, action);
   const ending = dueEnding(dueFactsOf(action, plan), input.now.nowMilliseconds);
-  if (ending === null) return 'skipped';
+  if (ending === null) return null;
+  const claim = readActiveClaim(context, {
+    access: input.dependencies.access,
+    actionId: action.record.id,
+  });
+  return { action, plan, ending, claim };
+};
+
+const endDueAction = (
+  context: TransactionContext,
+  input: Omit<StepInput, 'observed'>,
+  { action, plan, ending, claim }: DueAction,
+): Step => {
+  const { access } = input.dependencies;
+  const { recordedAt } = input.now;
   const actionId = action.record.id;
   transitionAction(context, {
     access,
@@ -128,7 +154,6 @@ const endOnContext = (context: TransactionContext, input: StepInput): Step => {
   });
   releaseReservations(context, { access, actionId, recordedAt });
   invalidateProposalAssignments(context, { access, actionId, recordedAt });
-  const claim = readActiveClaim(context, { access, actionId });
   if (claim !== null) releaseClaim(context, { access, claim, recordedAt });
   input.appendAudit(
     context,
@@ -144,14 +169,28 @@ const endOnContext = (context: TransactionContext, input: StepInput): Step => {
   return 'applied';
 };
 
+const endOnContext = (context: TransactionContext, input: StepInput): Step => {
+  const action = readActionRow(context, input.dependencies.access, input.observed.id);
+  if (!unchangedSince(action, input.observed)) return 'skipped';
+  const due = dueActionOf(context, input, action);
+  return due === null ? 'skipped' : endDueAction(context, input, due);
+};
+
 export const expireActionWhenDue = (
   context: TransactionContext,
   input: Omit<StepInput, 'observed'> & { readonly actionId: string },
-): Step => {
-  const observed = readActionRow(context, input.dependencies.access, input.actionId);
-  return observed === null
-    ? 'skipped'
-    : endOnContext(context, { ...input, observed: observed.record });
+): AttemptedRead<Step> => {
+  const due = attemptRead(context, 'expiry', input.actionId, () => {
+    const action = readActionRow(context, input.dependencies.access, input.actionId);
+    return action === null || !isExpiringState(action.record.state)
+      ? null
+      : dueActionOf(context, input, action);
+  });
+  if (due.kind === 'unreadable') return due;
+  return {
+    kind: 'read',
+    fact: due.fact === null ? 'skipped' : endDueAction(context, input, due.fact),
+  };
 };
 
 const coveredByStandingAuthorization = (action: ActionRow): boolean =>

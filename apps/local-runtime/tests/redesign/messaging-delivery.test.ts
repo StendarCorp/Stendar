@@ -2,13 +2,15 @@ import { ownerGrant } from '../../../../control/tests/support/owner-decision.js'
 import { createHash } from 'node:crypto';
 import { Cause, Clock, Effect, Exit, Fiber } from 'effect';
 import { TestClock } from 'effect/testing';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { AlterableTestDatabase } from '../../../../control/tests/support/sqlite-test-database.js';
 import { daemonLogs, type DaemonLogEntry } from './daemon-logs.js';
 import { z } from 'zod';
 import { readActionRow, transitionAction, type ActionRow } from '@stendar/control/actions/assembly';
 import type { ActionTerminalCause, PlanDraft, StoredPlan } from '@stendar/control/actions';
 import { APPROVAL_SETTINGS_PERSISTENCE_DEFINITIONS } from '@stendar/control/authority/approval-settings/assembly';
 import { commitEnrollmentGlobalRoute } from '@stendar/control/authority/assembly';
+import { recordStopEvent } from '@stendar/control/authority/emergency/assembly';
 import {
   MESSAGING_PERSISTENCE_DEFINITIONS,
   advanceMessagingPollPosition,
@@ -51,6 +53,7 @@ import {
 } from '@stendar/control/authority/proposals/assembly';
 import { EffectFactsSchema } from '@stendar/control/contracts';
 import { NonHumanCredentialPrincipalContextSchema } from '@stendar/control/contracts/domain-envelopes';
+import { HELD_ACTION_TEXT } from '@stendar/control/contracts/emergency-answers';
 import {
   makeMessagingDeliveryPrograms,
   type MessagingDeliveryPrograms,
@@ -88,9 +91,11 @@ import {
   financialStart,
   recordTrustedCheckpoint,
   removeFinancialDatabases,
+  seedAgentInWorkspace,
   withFinancialDatabase,
   type FinancialHarness,
 } from '../../../../control/tests/support/coordination-financial-harness.js';
+import { resume, selfScope } from '../../../../control/tests/support/emergency-stop-fixtures.js';
 import { matching } from '../../../../tests/matchers.js';
 
 const sha256 = (text: string): string => createHash('sha256').update(text, 'utf8').digest('hex');
@@ -144,7 +149,7 @@ const draft: PlanDraft = {
 };
 
 interface DeliveryHarness {
-  readonly financial: FinancialHarness;
+  readonly financial: FinancialHarness<AlterableTestDatabase>;
   readonly programs: MessagingDeliveryPrograms;
   readonly channels: MessagingChannelPrograms;
   readonly setSettings: (settings: MessagingDecisionSettings) => Promise<void>;
@@ -459,6 +464,23 @@ const endWithoutDecision = (
 
 const firstMessage = TelegramMessageIdSchema.parse(52);
 
+const holdWaitingWork = (harness: DeliveryHarness) =>
+  harness.financial.write((context) =>
+    recordStopEvent(context, {
+      access: harness.financial.access,
+      scope: selfScope('agent-1'),
+      actor: { principalKind: 'agent', principalId: 'agent-1' },
+      authority: { kind: 'derived_self_stop' },
+      idempotency: {
+        workspaceId: 'default',
+        operationContractDigest: 'f'.repeat(64),
+        idempotencyKey: 'stop-1',
+        callerRequestId: 'caller-stop-1',
+      },
+      recordedAt: new Date(harness.financial.readings.wallClockMilliseconds).toISOString(),
+    }),
+  );
+
 const sendAndRecord = async (harness: DeliveryHarness, action: ActionRow): Promise<void> => {
   await run(
     harness.programs.recordSent({
@@ -589,6 +611,67 @@ describe('messaging delivery work', () => {
       });
     },
   );
+
+  it('ends the message of work that a stop holds, sends no message for more of it, and issues no button, also once the stop is lifted', async () => {
+    await withDelivery(async (harness) => {
+      await harness.setSettings(approvals);
+      const sent = await harness.propose('proposal-1');
+      await sendAndRecord(harness, sent);
+      const unsent = await harness.propose('proposal-2');
+      await holdWaitingWork(harness);
+      const issue = () =>
+        run(
+          harness.programs.issueReferences({
+            channelId: harness.channelId,
+            subject: { actionId: unsent.record.id, assignmentVersion: 1 },
+            outcomes: ['approve', 'reject'],
+          }),
+        );
+      const stopped = [{ kind: 'edit', messageId: 52, result: 'stopped' }];
+
+      expect(await run(harness.programs.deliveryWork())).toMatchObject(stopped);
+      expect(await issue()).toEqual({ kind: 'stale' });
+
+      await seedAgentInWorkspace(harness.financial, 'agent-1', 'default');
+      await resume(harness.financial, selfScope('agent-1'), 'lift');
+      expect(await run(harness.programs.deliveryWork())).toMatchObject(stopped);
+      expect(await issue()).toEqual({ kind: 'stale' });
+
+      const later = await harness.propose('proposal-3');
+      expect(await run(harness.programs.deliveryWork())).toMatchObject([
+        ...stopped,
+        { kind: 'send', subject: { actionId: later.record.id } },
+      ]);
+    });
+  });
+
+  it('offers no button while it cannot be read whether a stop holds the action, and says why in the daemon log', async () => {
+    await withDelivery(async (harness) => {
+      await harness.setSettings(approvals);
+      const action = await harness.propose('proposal-1');
+      await holdWaitingWork(harness);
+      await harness.financial.execute('PRAGMA ignore_check_constraints = ON');
+      await harness.financial.execute(
+        'DROP TRIGGER stendar_authority_emergency_standings_follows_records',
+      );
+      await harness.financial.execute(
+        "UPDATE stendar_authority_emergency_standings SET stop_number = 'none'",
+      );
+
+      const logs = daemonLogs();
+      const work = await run(harness.programs.deliveryWork().pipe(Effect.provide(logs.layer)));
+
+      expect(work).toMatchObject([{ kind: 'send', offer: { kind: 'none' } }]);
+      expect(logs.entries).toMatchObject([
+        {
+          level: 'warn',
+          message:
+            'whether an emergency stop holds an action cannot be read, so nothing offers to approve it and it does not start',
+          context: { actionId: action.record.id },
+        },
+      ]);
+    });
+  });
 
   it('shows an assignment that ended while its action still awaits approval as no longer waiting', async () => {
     await withDelivery(async (harness) => {
@@ -1300,6 +1383,58 @@ describe('messaging decision buttons in the delivery loop', () => {
       });
     });
   });
+
+  it.each([
+    {
+      when: 'a stop holds it',
+      end: async (harness: DeliveryHarness) => {
+        await holdWaitingWork(harness);
+      },
+      result:
+        'Because of an emergency stop, this action never starts, even after someone lifts the stop. Propose it again after that if you still want it.\nWhile stendar proposals list still shows it, you can reject it with stendar proposals decide.',
+    },
+    {
+      when: 'it was rejected',
+      end: (harness: DeliveryHarness, action: ActionRow) => decide(harness, action, 'rejected'),
+      result: 'Rejected',
+    },
+  ])(
+    'takes the buttons off the older message, then ends the newer one, when $when before the older one was edited',
+    async ({ end, result }) => {
+      await withDelivery(async (harness) => {
+        const action = await harness.propose('proposal-1');
+        const telegram = recordingTelegram();
+        const deliver = () =>
+          run(deliverOnce(harness, telegram.transport, makeMessagingChatPacing()));
+        await deliver();
+        await harness.setSettings(approvals);
+        await deliver();
+        await end(harness, action);
+        for (let pass = 0; pass < 4; pass += 1) await deliver();
+
+        expect(telegram.requests.map(({ method }) => method)).toEqual([
+          'sendMessage',
+          'sendMessage',
+          'editMessageText',
+          'editMessageText',
+        ]);
+        expect(telegram.of('editMessageText').map(({ body }) => body)).toEqual([
+          {
+            chat_id: 4_200_001,
+            message_id: 52,
+            text: 'Stendar: a newer message replaces this one\nBuy 10 VTK-USD',
+            reply_markup: { inline_keyboard: [] },
+          },
+          {
+            chat_id: 4_200_001,
+            message_id: 53,
+            text: `Stendar: this proposal no longer waits for your decision\nBuy 10 VTK-USD\nResult: ${result}`,
+            reply_markup: { inline_keyboard: [] },
+          },
+        ]);
+      });
+    },
+  );
 
   it('sends nothing more and issues no reference for a waiting proposal once trusted time reaches its plan validUntil, before any expiry sweep ends it', async () => {
     await withDelivery(async (harness) => {
@@ -2136,6 +2271,206 @@ describe('messaging taps in the poll loop', () => {
     });
   });
 
+  it('tells the enrolled user that an emergency stop holds the action, in the words of every other route', async () => {
+    await withDelivery(async (harness) => {
+      await harness.setSettings(approvals);
+      await harness.propose('proposal-1');
+      const sender = recordingTelegram();
+      await run(deliverOnce(harness, sender.transport));
+      const approve = keyboardOf(sender.of('sendMessage')[0])?.[0]?.[0]?.callback_data ?? '';
+      await holdWaitingWork(harness);
+
+      expect(await answerToTap(harness, { messageId: 52, data: approve })).toBe(HELD_ACTION_TEXT);
+    });
+  });
+
+  it('names the action in the daemon log when a late tap cannot end its expired plan', async () => {
+    await withDelivery(async (harness) => {
+      await harness.setSettings(approvals);
+      const action = await harness.propose('proposal-1');
+      const sender = recordingTelegram();
+      await run(deliverOnce(harness, sender.transport));
+      const approve = keyboardOf(sender.of('sendMessage')[0])?.[0]?.[0]?.callback_data ?? '';
+      await harness.financial.execute('PRAGMA ignore_check_constraints = ON');
+      await harness.financial.execute('PRAGMA foreign_keys = OFF');
+      await harness.financial.execute(
+        "UPDATE stendar_actions_plans SET valid_until = '2026-01-01T00:00:00.000Z'",
+      );
+      await harness.financial.execute(
+        "INSERT INTO stendar_actions_claims (action_id, admission_epoch, execution_generation, instance_id, claimed_at, status) VALUES (?, 'damaged', 1, 'worker', '', 'active')",
+        [action.record.id],
+      );
+      const telegram = polledOnceWith([
+        tapUpdate({ updateId: 9_001, fromId: 4_200_001, messageId: 52, data: approve }),
+      ]);
+      const logs = daemonLogs();
+
+      await run(pollOnce(harness, telegram.transport).pipe(Effect.provide(logs.layer)));
+
+      expect(logs.entries).toMatchObject([
+        {
+          level: 'warn',
+          message: 'whether an action has expired cannot be read, so it stays as it is',
+          context: { actionId: action.record.id },
+        },
+      ]);
+    });
+  });
+
+  it('tells the enrolled user that a stored record cannot be read, and names the action in the daemon log', async () => {
+    await withDelivery(async (harness) => {
+      await harness.setSettings(approvals);
+      const action = await harness.propose('proposal-1');
+      const sender = recordingTelegram();
+      await run(deliverOnce(harness, sender.transport));
+      const approve = keyboardOf(sender.of('sendMessage')[0])?.[0]?.[0]?.callback_data ?? '';
+      await harness.financial.execute('PRAGMA ignore_check_constraints = ON');
+      await harness.financial.execute('PRAGMA foreign_keys = OFF');
+      await harness.financial.execute(
+        "UPDATE stendar_authority_proposal_assignments SET material_digest = 'damaged'",
+      );
+      const telegram = polledOnceWith([
+        tapUpdate({
+          updateId: 9_001,
+          fromId: 4_200_001,
+          messageId: 52,
+          data: approve,
+        }),
+      ]);
+      const logs = daemonLogs();
+
+      await run(pollOnce(harness, telegram.transport).pipe(Effect.provide(logs.layer)));
+
+      expect(telegram.of('answerCallbackQuery').map((request) => request.body)).toEqual([
+        {
+          callback_query_id: 'query-9001',
+          text: 'Stendar cannot read what it stored about this proposal. Nothing was decided.',
+        },
+      ]);
+      expect(logs.entries).toMatchObject([
+        {
+          level: 'warn',
+          message: 'a proposal cannot be read, so an answer to it decides nothing',
+          context: { actionId: action.record.id },
+        },
+      ]);
+    });
+  });
+
+  it('answers a tap on a proposal with a damaged record, and decides the other proposal of the same batch', async () => {
+    await withDelivery(async (harness) => {
+      await harness.setSettings(approvals);
+      const damaged = await harness.propose('proposal-1');
+      const other = await harness.propose('proposal-2', {
+        validUntil: planValidUntil,
+        quantity: '11',
+      });
+      const sender = recordingTelegram();
+      await run(deliverOnce(harness, sender.transport));
+      await run(deliverOnce(harness, sender.transport));
+      const callbacks = sender
+        .of('sendMessage')
+        .map((request) => keyboardOf(request)?.[0]?.[0]?.callback_data ?? '');
+      await harness.financial.execute('PRAGMA ignore_check_constraints = ON');
+      await harness.financial.execute(
+        "UPDATE stendar_actions_plans SET effect_facts_json = '{}' WHERE id = ?",
+        [damaged.record.planId],
+      );
+      const rows = await harness.deliveryRows();
+      const tapOn = ({ record }: ActionRow, updateId: number) => {
+        const messageId = Number(
+          rows.find((row) => row['action_id'] === record.id)?.['message_id'],
+        );
+        const data = callbacks[messageId - 52] ?? '';
+        return tapUpdate({ updateId, fromId: 4_200_001, messageId, data });
+      };
+      const telegram = polledOnceWith([tapOn(damaged, 9_001), tapOn(other, 9_002)]);
+
+      await run(pollOnce(harness, telegram.transport));
+
+      expect(
+        telegram
+          .of('answerCallbackQuery')
+          .map(({ body }) => body)
+          .toSorted((left, right) => JSON.stringify(left).localeCompare(JSON.stringify(right))),
+      ).toEqual([
+        {
+          callback_query_id: 'query-9001',
+          text: 'Stendar cannot read what it stored about this proposal. Nothing was decided.',
+        },
+        { callback_query_id: 'query-9002', text: 'Approved.' },
+      ]);
+      expect(
+        await harness.financial.query(
+          'SELECT action_id, outcome FROM stendar_authority_proposal_decisions',
+        ),
+      ).toEqual([{ action_id: other.record.id, outcome: 'approved_once' }]);
+    });
+  });
+
+  it('answers a tap whichever one stored value about its proposal is damaged, so no damage keeps the chat from being answered', async () => {
+    const aboutProposals = [
+      'stendar_actions_records',
+      'stendar_actions_plans',
+      'stendar_authority_proposal_assignments',
+      'stendar_authority_proposal_decisions',
+      'stendar_authority_emergency_standings',
+      'stendar_identity_credentials',
+      'stendar_identity_humans',
+    ];
+    const damage = "'gar\u0001bage'";
+    const unanswered: string[] = [];
+    const tapWith = (statement: string, isDecided: boolean) =>
+      withDelivery(async (harness) => {
+        await harness.setSettings(approvals);
+        const action = await harness.propose('proposal-1');
+        const sender = recordingTelegram();
+        await run(deliverOnce(harness, sender.transport));
+        const data = keyboardOf(sender.of('sendMessage')[0])?.[0]?.[0]?.callback_data ?? '';
+        if (isDecided) await decide(harness, action, 'approved_once');
+        else await holdWaitingWork(harness);
+        harness.financial.resource.alter((database) => {
+          database.pragma('ignore_check_constraints = ON');
+          database.pragma('foreign_keys = OFF');
+          for (const name of database
+            .prepare("SELECT name FROM sqlite_schema WHERE type = 'trigger'")
+            .pluck()
+            .all()) {
+            database.exec(`DROP TRIGGER ${String(name)}`);
+          }
+          database.exec(statement);
+        });
+        const telegram = polledOnceWith([
+          tapUpdate({ updateId: 9_001, fromId: 4_200_001, messageId: 52, data }),
+        ]);
+        await run(pollOnce(harness, telegram.transport));
+        if (telegram.of('answerCallbackQuery').length === 0) unanswered.push(statement);
+      });
+    const statements = await withDelivery(async ({ financial }) => {
+      const columns = await Promise.all(
+        aboutProposals.map(async (table) =>
+          (
+            await financial.query(
+              'SELECT name FROM pragma_table_info(?) WHERE pk = 0 AND type = ?',
+              [table, 'TEXT'],
+            )
+          ).map(({ name }) => `UPDATE ${table} SET ${String(name)} = ${damage}`),
+        ),
+      );
+      return [
+        ...columns.flat(),
+        `UPDATE stendar_authority_proposal_assignments SET fallback_human_id = ${damage}, fallback_delay_ms = 60000`,
+      ];
+    });
+
+    expect(statements.length).toBeGreaterThan(50);
+    for (const statement of statements) {
+      for (const isDecided of [false, true]) await tapWith(statement, isDecided);
+    }
+
+    expect(unanswered).toEqual([]);
+  }, 120_000);
+
   it('answers a tap from another Telegram user with the one fixed answer and edits nothing', async () => {
     await withDelivery(async (harness) => {
       await harness.setSettings(approvals);
@@ -2194,6 +2529,22 @@ describe('messaging taps in the poll loop', () => {
           for (const event of ['INSERT', 'UPDATE']) {
             await harness.financial.execute(`DROP TRIGGER fail_poll_position_${event}`);
           }
+        };
+      },
+    ],
+    [
+      'meets a mistake in the program while it reads a proposal',
+      async (harness: DeliveryHarness) => {
+        const { access } = harness.financial;
+        const queryRows = access.queryRows;
+        const spy = vi.spyOn(access, 'queryRows').mockImplementation((context, sql, parameters) => {
+          if (sql.includes('FROM stendar_authority_proposal_assignments')) {
+            throw new TypeError('cannot read properties of undefined');
+          }
+          return queryRows(context, sql, parameters);
+        });
+        return async () => {
+          spy.mockRestore();
         };
       },
     ],

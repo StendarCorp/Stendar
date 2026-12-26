@@ -17,6 +17,7 @@ const contractEntrypoints = [
   '@stendar/control/contracts',
   ...browserSafeEntrypoints,
   '@stendar/control/contracts/domain-envelopes',
+  '@stendar/control/contracts/emergency-answers',
   '@stendar/control/contracts/persistence-checks',
   '@stendar/control/contracts/shell-words',
   '@stendar/control/contracts/signed-cursor',
@@ -166,6 +167,8 @@ const providerTransportAndSecretEffectExports = [
 ];
 const readSnapshotExports = ['ReadSnapshot', 'Unchanged'];
 
+const unreadableFactExports = ['attemptRead', 'makeUnreadableLog', 'StoredFactError'];
+
 const secretHolderExports = ['SECRET_REDACTION_MARKER', 'Secret', 'SecretWiped'];
 
 const logAnnotationExports = [
@@ -263,6 +266,7 @@ describe('control contract entrypoints', () => {
         ...releasedResourcesExports,
         ...providerTransportAndSecretEffectExports,
         ...readSnapshotExports,
+        ...unreadableFactExports,
         ...secretHolderExports,
         ...logAnnotationExports,
       ].sort(),

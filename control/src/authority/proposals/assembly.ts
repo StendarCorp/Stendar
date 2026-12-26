@@ -23,6 +23,7 @@ import {
 } from '../../identity/sessions/assembly.js';
 import {
   StorageTransactionError,
+  StoredFactError,
   type ProductDatabaseResource,
   type TransactionContext,
 } from '../../resources/index.js';
@@ -53,6 +54,7 @@ import {
   ProposalAssignmentStale,
   type ApprovalClaims,
   type ProposalAssignment,
+  type ProposalApproval,
   type ProposalAssignmentCause,
   type ProposalDecision,
   type ProposalDecisionProof,
@@ -257,7 +259,7 @@ const StoredAssignmentSchema = z.object({
   route_revision: z.number(),
   assigned_human_id: z.string(),
   human_authority_epoch: positiveInteger,
-  fallback_human_id: z.string().nullable(),
+  fallback_human_id: ProposalAssignmentSchema.shape.assignedHumanId.nullable(),
   fallback_delay_ms: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).nullable(),
   cause: z.string(),
   status: z.string(),
@@ -266,7 +268,7 @@ const StoredAssignmentSchema = z.object({
   resolved_at: z.iso.datetime({ precision: 3 }).nullable(),
 });
 
-const invalidAssignment = (): TypeError => new TypeError('invalid proposal assignment');
+const invalidAssignment = () => new StoredFactError({ message: 'invalid proposal assignment' });
 
 const parseFallback = (
   fallbackHumanId: string | null,
@@ -586,7 +588,7 @@ const StoredDecisionSchema = z
     material_digest: z.string().regex(/^[0-9a-f]{64}$/u),
     assignment_version: positiveInteger,
     decision_epoch: positiveInteger,
-    human_id: z.string().min(1).max(128),
+    human_id: ProposalAssignmentSchema.shape.assignedHumanId,
     recorded_at: z.iso.datetime({ precision: 3 }),
   })
   .and(StoredProofSchema)
@@ -609,7 +611,7 @@ const StoredDecisionSchema = z
 
 const parseDecision = (row: unknown): ProposalDecision => {
   const stored = StoredDecisionSchema.safeParse(row);
-  if (!stored.success) throw new TypeError('invalid proposal decision');
+  if (!stored.success) throw new StoredFactError({ message: 'invalid proposal decision' });
   const common = {
     actionId: stored.data.action_id,
     actionVersion: stored.data.action_version,
@@ -636,7 +638,7 @@ const parseDecision = (row: unknown): ProposalDecision => {
   if (validUntil !== null && stored.data.approval_no_expiry === 0) {
     return { ...approved, approvalValidUntil: validUntil, approvalNoExpiry: false };
   }
-  throw new TypeError('invalid proposal decision');
+  throw new StoredFactError({ message: 'invalid proposal decision' });
 };
 
 const cardDecisionColumns =
@@ -650,7 +652,7 @@ const StoredCardDecisionSchema = z
     material_digest: z.string().regex(/^[0-9a-f]{64}$/u),
     assignment_version: positiveInteger,
     decision_epoch: positiveInteger,
-    human_id: z.string().min(1).max(128),
+    human_id: ProposalAssignmentSchema.shape.assignedHumanId,
     credential_id: z.string().min(1).max(128),
     host_name: AgentAppHostSchema.shape.name,
     host_version: AgentAppHostSchema.shape.version,
@@ -673,7 +675,7 @@ const StoredCardDecisionSchema = z
 
 const parseCardDecision = (row: unknown): ProposalDecision => {
   const stored = StoredCardDecisionSchema.safeParse(row);
-  if (!stored.success) throw new TypeError('invalid proposal card decision');
+  if (!stored.success) throw new StoredFactError({ message: 'invalid proposal card decision' });
   const common = {
     actionId: stored.data.action_id,
     actionVersion: stored.data.action_version,
@@ -699,7 +701,7 @@ const parseCardDecision = (row: unknown): ProposalDecision => {
   if (validUntil !== null && stored.data.approval_no_expiry === 0) {
     return { ...approved, approvalValidUntil: validUntil, approvalNoExpiry: false };
   }
-  throw new TypeError('invalid proposal card decision');
+  throw new StoredFactError({ message: 'invalid proposal card decision' });
 };
 
 const recordCardDecision = (
@@ -931,13 +933,17 @@ export interface ListedProposalAssignment {
   readonly assignedAt: string;
 }
 
-export type ProposalAssignmentPage =
+export type ProposalAssignmentPage<Listed = ListedProposalAssignment> =
   | {
       readonly kind: 'listed';
-      readonly proposals: readonly ListedProposalAssignment[];
+      readonly proposals: readonly Listed[];
       readonly nextCursor: string | null;
     }
   | { readonly kind: 'invalid-request' };
+
+export type OfferedProposalAssignment = ListedProposalAssignment & {
+  readonly approval: ProposalApproval;
+};
 
 const humanBinding = (human: HumanId): string =>
   createHash('sha256').update(human, 'utf8').digest('hex');
@@ -1045,6 +1051,10 @@ export const createProposalAssignmentReader = (input: {
   readonly resource: Pick<ProductDatabaseResource, 'read'>;
   readonly access: ProposalPersistenceAccess;
   readonly now: () => number;
+  readonly approvalOf: (
+    context: TransactionContext,
+    humanId: HumanId,
+  ) => (actionId: string) => ProposalApproval;
 }) => {
   const cursors = signedCursors({
     claims: z
@@ -1057,11 +1067,13 @@ export const createProposalAssignmentReader = (input: {
       readonly humanId: HumanId;
       readonly cursor: string | null;
       readonly limit: number;
-    }): Effect.Effect<ProposalAssignmentPage, StorageTransactionError> =>
+    }): Effect.Effect<ProposalAssignmentPage<OfferedProposalAssignment>, StorageTransactionError> =>
       Effect.suspend(() => {
         const now = input.now();
         if (!Number.isSafeInteger(now)) {
-          return Effect.succeed({ kind: 'invalid-request' } satisfies ProposalAssignmentPage);
+          return Effect.succeed({
+            kind: 'invalid-request',
+          } satisfies ProposalAssignmentPage<OfferedProposalAssignment>);
         }
         let cursor: string | null = null;
         if (request.cursor !== null) {
@@ -1070,27 +1082,38 @@ export const createProposalAssignmentReader = (input: {
             opened.kind === 'invalid' ||
             opened.claims.binding !== humanBinding(request.humanId)
           ) {
-            return Effect.succeed({ kind: 'invalid-request' } satisfies ProposalAssignmentPage);
+            return Effect.succeed({
+              kind: 'invalid-request',
+            } satisfies ProposalAssignmentPage<OfferedProposalAssignment>);
           }
           cursor = opened.claims.cursor;
         }
         return input.resource.read((context) =>
           Effect.try({
-            try: (): ProposalAssignmentPage => {
+            try: (): ProposalAssignmentPage<OfferedProposalAssignment> => {
               const page = listActiveProposalAssignmentsForHuman(context, {
                 access: input.access,
                 humanId: request.humanId,
                 cursor,
                 limit: request.limit,
               });
-              if (page.kind !== 'listed' || page.nextCursor === null) return page;
+              if (page.kind !== 'listed') return page;
+              const { humanId } = request;
+              const approvalOfAction = input.approvalOf(context, humanId);
               return {
-                ...page,
-                nextCursor: cursors.seal({
-                  cursor: page.nextCursor,
-                  binding: humanBinding(request.humanId),
-                  expiresAt: now + listCursorWindowMilliseconds,
-                }),
+                kind: 'listed',
+                proposals: page.proposals.map((proposal) => ({
+                  ...proposal,
+                  approval: approvalOfAction(proposal.actionId),
+                })),
+                nextCursor:
+                  page.nextCursor === null
+                    ? null
+                    : cursors.seal({
+                        cursor: page.nextCursor,
+                        binding: humanBinding(humanId),
+                        expiresAt: now + listCursorWindowMilliseconds,
+                      }),
               };
             },
             catch: (cause) =>

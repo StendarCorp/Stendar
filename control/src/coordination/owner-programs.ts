@@ -30,8 +30,8 @@ import type {
 } from '../authority/emergency/index.js';
 import {
   configureSelfStop,
-  listActiveRestrictions,
-  listEmergencyGrants,
+  listActiveStops,
+  listActiveEmergencyGrants,
   readSelfStopSetting,
   resumeScope,
   revokeEmergencyGrants,
@@ -46,7 +46,11 @@ import type { StandingAuthorizationId } from '../authority/standing-authorizatio
 import type { VerifiedPrincipalContext } from '../contracts/domain-envelopes.js';
 import { humanId, type HumanId } from '../identity/index.js';
 import type { ClockUncertaintyReport, TrustedTimeObservation } from '../lifecycle/index.js';
-import type { StorageTransactionError, TransactionContext } from '../resources/index.js';
+import {
+  attemptRead,
+  type StorageTransactionError,
+  type TransactionContext,
+} from '../resources/index.js';
 import { emergencyPrincipal } from './emergency-stop.js';
 import { asStorageError, type AppendAudit } from './execution-start.js';
 import {
@@ -326,28 +330,39 @@ export const makeFinancialAuthorityPrograms = (dependencies: FinancialCoordinati
     listEmergency: (principal: VerifiedPrincipalContext) =>
       resource.read((context) =>
         Effect.sync(() => {
-          const restrictions = listActiveRestrictions(context, { access });
+          const { restrictions, unreadableScopes } = listActiveStops(context, { access });
           if (principal.kind === 'human-session') {
             return {
               restrictions,
-              grants: listEmergencyGrants(context, {
-                access,
-                holderHumanId: humanId(principal.humanId),
-              }).filter((grant) => grant.status === 'active'),
+              unreadableScopes,
+              grants: attemptRead(context, 'stop list', principal.humanId, () =>
+                listActiveEmergencyGrants(context, {
+                  access,
+                  holderHumanId: humanId(principal.humanId),
+                }),
+              ),
               selfStop: null,
             };
           }
-          const setting = readSelfStopSetting(context, {
-            access,
-            principalKind: principal.principalKind,
-            principalId: principal.principalId,
-          });
           return {
             restrictions: restrictions.filter((restriction) =>
               visibleToNonHuman(restriction.scope, principal),
             ),
-            grants: [],
-            selfStop: { enabled: setting.enabled },
+            unreadableScopes: unreadableScopes.filter(
+              (scope) => scope === 'unreadable' || visibleToNonHuman(scope, principal),
+            ),
+            grants: { kind: 'read' as const, fact: [] },
+            selfStop: attemptRead(
+              context,
+              'stop list',
+              principal.principalId,
+              () =>
+                readSelfStopSetting(context, {
+                  access,
+                  principalKind: principal.principalKind,
+                  principalId: principal.principalId,
+                }).enabled,
+            ),
           };
         }),
       ),

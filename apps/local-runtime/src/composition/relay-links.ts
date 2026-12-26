@@ -368,6 +368,8 @@ const errorMessage = (requestId: string | null, code: PairedPhoneErrorCode): Run
 const refusalCode = (refusal: PhoneRefusal): PairedPhoneErrorCode => {
   switch (refusal) {
     case 'relay_disabled':
+    case 'unavailable':
+    case 'unconfirmed':
       return 'unavailable';
     case 'not_found':
       return 'not-found';
@@ -377,6 +379,8 @@ const refusalCode = (refusal: PhoneRefusal): PairedPhoneErrorCode => {
       return 'passkey-already-registered';
     case 'not_allowed':
       return 'not-allowed';
+    case 'emergency_stop':
+      return 'emergency-stop';
     case 'stale':
       return 'stale';
     case 'challenge_rejected':
@@ -658,6 +662,8 @@ export const makeRelayLinks = (dependencies: RelayLinksDependencies): RelayLinks
             return answer(result.value);
           case 'not-found':
             return Effect.succeed(errorMessage(requestId, 'not-found'));
+          case 'emergency_stop':
+            return Effect.succeed(errorMessage(requestId, 'emergency-stop'));
           case 'relay-disabled':
           case 'unavailable':
             return Effect.succeed(errorMessage(requestId, 'unavailable'));
@@ -740,6 +746,7 @@ export const makeRelayLinks = (dependencies: RelayLinksDependencies): RelayLinks
             actionId: request.actionId,
             material: opened.material,
             outcomes: [...opened.outcomes],
+            ...(opened.approval === 'offered' ? {} : { approval: opened.approval }),
           }),
         );
       case 'list-recent-decisions':

@@ -34,6 +34,7 @@ const outcomeOf = (card, outcomes) => {
   if (card && card.kind === 'decided') return { text: outcomes[card.outcome], kind: 'done', retry: false };
   if (card && card.kind === 'outcome_unknown') return { text: outcomes.outcome_unknown, kind: 'warn', retry: false };
   if (card && card.kind === 'not_decided' && card.reason === 'above_cap') return { text: outcomes.above_cap, kind: 'warn', retry: false };
+  if (card && card.kind === 'not_decided' && card.guidance) return { text: card.guidance, kind: 'warn', retry: false };
   if (card && card.kind === 'not_decided' && RETRYABLE.includes(card.reason)) return { text: outcomes.retry, kind: 'warn', retry: true };
   return { text: outcomes.not_decided, kind: 'warn', retry: false };
 };

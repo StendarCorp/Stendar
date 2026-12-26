@@ -1,4 +1,9 @@
 import {
+  HELD_ACTION_TEXT,
+  newStopNeededText,
+  stoppedText,
+} from '@stendar/control/contracts/emergency-answers';
+import {
   TERMINAL_CODE_ATTEMPTS,
   type DecisionMaterial,
   type PhoneDecisionOutcomes,
@@ -41,6 +46,7 @@ export type DecisionFailure =
   | PasskeyFailureReason
   | 'passkey-missing'
   | 'not-allowed-here'
+  | 'emergency-stop'
   | 'stale'
   | 'challenge-rejected'
   | 'assertion-rejected'
@@ -69,8 +75,8 @@ type DecisionView =
     };
 
 type StopView =
-  | { readonly kind: 'none' | 'asking' | 'stopping' | 'already_stopped' }
-  | { readonly kind: 'stopped'; readonly cancelled: number }
+  | { readonly kind: 'none' | 'asking' | 'stopping' | 'lifted' }
+  | { readonly kind: 'stopped'; readonly cancelled: number | null }
   | { readonly kind: 'failed'; readonly reason: 'refused' | 'unanswered' };
 
 type PasskeyView =
@@ -84,9 +90,11 @@ export type NotificationsView =
   | { readonly kind: 'unavailable'; readonly reason: Exclude<NotificationsSupport, 'supported'> }
   | { readonly kind: 'off' | 'on'; readonly problem: NotificationsProblem | null };
 
+type WithheldApproval = 'emergency_stop' | 'unavailable';
+
 export type OpenedProposal =
   | {
-      readonly kind: 'reading' | 'gone' | 'unanswered' | 'unreadable';
+      readonly kind: 'reading' | 'gone' | 'stopped' | 'unanswered' | 'unreadable';
       readonly actionId: string;
     }
   | {
@@ -94,6 +102,7 @@ export type OpenedProposal =
       readonly actionId: string;
       readonly material: DecisionMaterial;
       readonly outcomes: PhoneDecisionOutcomes;
+      readonly withheld: WithheldApproval | null;
     };
 
 export interface PairedView {
@@ -511,13 +520,19 @@ const decisionFailure: Readonly<Record<DecisionFailure, string>> = {
     'The phone confirmed without checking that it is you. Turn on Face ID, Touch ID, a fingerprint or a screen lock, then try again.',
   'passkey-missing': 'This phone has no passkey registered with Stendar.',
   'not-allowed-here':
-    'This phone may not decide this proposal. Its decision settings, or the amount, rule it out.',
-  stale: 'This proposal moved on. Open it again to see where it stands.',
+    'This phone may not decide this proposal. Its decision settings, the amount or your policy rule it out.',
+  'emergency-stop': 'An emergency stop holds it.',
+  stale: 'This proposal moved on, so this page reads it again.',
   'challenge-rejected': 'This confirmation ran out, or it was already used. Decide again.',
   'assertion-rejected': 'Stendar did not accept the confirmation from this phone.',
   'clock-uncertain': "Stendar's clock is uncertain, so it approves nothing right now.",
   refused: 'Stendar refused this decision.',
   unanswered: 'Stendar did not answer. Open the proposal again to see where it stands.',
+};
+
+const withheldApproval: Readonly<Record<WithheldApproval, string>> = {
+  emergency_stop: HELD_ACTION_TEXT,
+  unavailable: 'Stendar cannot read all it needs, so nobody can approve this proposal now.',
 };
 
 const decidedText: Readonly<Record<'approved_once' | 'rejected', string>> = {
@@ -533,6 +548,7 @@ const decisionNotice = (decision: DecisionView, actionId: string): readonly Node
     case 'decided':
       return [notice(`${decidedText[decision.outcome]}: ${decision.title}`)];
     case 'failed':
+      if (decision.reason === 'unanswered') return [paragraph(decisionFailure.unanswered)];
       return [
         paragraph(
           decision.outcome === 'approve'
@@ -549,13 +565,15 @@ const decisionButtons = (
   opened: Extract<OpenedProposal, { readonly kind: 'shown' }>,
   actions: Actions,
 ): readonly Node[] => {
-  const { actionId, outcomes } = opened;
+  const { actionId, outcomes, withheld } = opened;
   const decision = view.decision;
   if (decision.kind === 'decided' && decision.actionId === actionId) return [];
   if (outcomes.length === 0) {
     return [
       notice(
-        'This phone decides nothing. Raise what it may decide with stendar relay devices decisions, or decide this proposal at the terminal.',
+        withheld === null
+          ? 'This phone decides nothing. Raise what it may decide with stendar relay devices decisions, or decide this proposal at the terminal.'
+          : `This phone decides nothing. Reject this proposal at the terminal with stendar proposals decide ${actionId} --reject.`,
       ),
     ];
   }
@@ -600,7 +618,7 @@ const stopSection = (view: PairedView, actions: Actions): readonly Node[] => {
       return [
         heading('Emergency stop'),
         paragraph(
-          'Stop everything: Stendar cancels every action that has not started and starts nothing new until you resume it at the terminal.',
+          'Stop everything: no action that waits now ever starts, and Stendar starts nothing new until you resume it at the terminal.',
         ),
         button(
           actions.askStop,
@@ -629,26 +647,30 @@ const stopSection = (view: PairedView, actions: Actions): readonly Node[] => {
       return [
         heading('Emergency stop'),
         notice(
-          stop.cancelled === 0
-            ? 'Stendar is stopped. It had nothing to cancel.'
-            : `Stendar is stopped. It cancelled ${String(stop.cancelled)} action${stop.cancelled === 1 ? '' : 's'}.`,
+          stoppedText({
+            scopeKey: 'global',
+            cancelledActionCount: stop.cancelled,
+            replayed: false,
+          }),
         ),
         paragraph('Resume it at the terminal with ', command('stendar emergency resume'), '.'),
       ];
-    case 'already_stopped':
+    case 'lifted':
       return [
         heading('Emergency stop'),
-        notice(
-          'Stendar is stopped. It had already taken this stop, so it cancelled nothing more. The audit log names what that stop cancelled.',
+        notice(newStopNeededText({ scopeKey: 'global', reason: 'lifted' })),
+        button(
+          actions.askStop,
+          { id: 'ask-stop', ...(offline ? { disabled: '' } : {}) },
+          'Stop again',
         ),
-        paragraph('Resume it at the terminal with ', command('stendar emergency resume'), '.'),
       ];
     case 'failed':
       return [
         heading('Emergency stop'),
         paragraph(
           stop.reason === 'unanswered'
-            ? 'Stendar did not answer the stop. Try again.'
+            ? 'Stendar did not confirm the stop, so this page does not know whether it holds. Try again to send a new stop.'
             : 'Stendar refused the stop.',
         ),
         button(
@@ -669,12 +691,15 @@ const openedProposal = (view: PairedView, actions: Actions): readonly Node[] => 
         return [paragraph('Reading the terms.')];
       case 'gone':
         return [paragraph('This proposal no longer waits for your decision.')];
+      case 'stopped':
+        return [paragraph(HELD_ACTION_TEXT)];
       case 'unanswered':
         return [paragraph('Stendar did not answer.'), retry()];
       case 'unreadable':
         return [paragraph('Stendar could not read this proposal.'), retry()];
       case 'shown':
         return [
+          ...(opened.withheld === null ? [] : [notice(withheldApproval[opened.withheld])]),
           element(
             'dl',
             { class: 'terms' },
@@ -683,7 +708,6 @@ const openedProposal = (view: PairedView, actions: Actions): readonly Node[] => 
               element('dd', {}, row.value),
             ]),
           ),
-          ...decisionNotice(view.decision, opened.actionId),
           ...decisionButtons(view, opened, actions),
         ];
     }
@@ -698,6 +722,7 @@ const openedProposal = (view: PairedView, actions: Actions): readonly Node[] => 
     );
   return [
     heading('Proposed action'),
+    ...decisionNotice(view.decision, opened.actionId),
     ...shown(),
     button(actions.closeProposal, { id: 'back', class: 'quiet' }, 'Back to waiting proposals'),
   ];

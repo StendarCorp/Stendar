@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { RECOVERY_CODE_ALPHABET } from '@stendar/core/secret-forms';
 import { canonicalJsonSha256 } from '@stendar/control/contracts';
+import { EMERGENCY_STANDING_PERSISTENCE_DEFINITIONS } from '@stendar/control/authority/emergency/assembly';
 import { PROPOSAL_REAL_INSTANT_PERSISTENCE_DEFINITIONS } from '@stendar/control/authority/proposals/assembly';
 import { OWNER_PERSISTENCE_DEFINITIONS } from '@stendar/control/identity/owner/assembly';
 import { ASSOCIATION_OFFER_PERSISTENCE_DEFINITIONS } from '@stendar/control/identity/owner/association-offers';
@@ -58,14 +59,20 @@ const evidence = (outcome: CommandOutcome): string =>
 
 const migrationUnitChecksum = (
   unitId: string,
-  definition: { readonly createStatement: string; readonly factId: string },
+  definition: { readonly factId: string } & (
+    | { readonly createStatement: string }
+    | { readonly statements: readonly string[] }
+  ),
 ): string =>
   canonicalJsonSha256({
     id: unitId,
     kind: 'transactional',
     compatibilityClass: 'backward_compatible',
     semantics: 'production-composition-v1',
-    definition: { createStatement: definition.createStatement, factId: definition.factId },
+    definition:
+      'createStatement' in definition
+        ? { createStatement: definition.createStatement, factId: definition.factId }
+        : { factId: definition.factId, statements: definition.statements },
   });
 
 const historyRowSchema = z.object({
@@ -79,6 +86,7 @@ const ownerAndLaterUnits = [
   ...CREDENTIAL_ASSOCIATION_PERSISTENCE_DEFINITIONS,
   ...ASSOCIATION_OFFER_PERSISTENCE_DEFINITIONS,
   ...PROPOSAL_REAL_INSTANT_PERSISTENCE_DEFINITIONS,
+  ...EMERGENCY_STANDING_PERSISTENCE_DEFINITIONS,
 ] as const;
 
 const ownerSchemaObjects = [
@@ -105,6 +113,18 @@ const ownerSchemaObjects = [
 ] as const;
 
 type FixtureEdit = (database: DatabaseSync) => void;
+
+const withoutScopeStandings: FixtureEdit = (database) => {
+  database.exec(
+    [
+      'DROP TRIGGER stendar_authority_emergency_action_numbers_assigned',
+      'DROP TABLE stendar_authority_emergency_action_numbers',
+      'DROP TABLE stendar_authority_emergency_standings',
+      'DROP TRIGGER stendar_authority_emergency_restrictions_kept_update',
+      'DROP TRIGGER stendar_authority_emergency_restrictions_kept_delete',
+    ].join(';'),
+  );
+};
 
 const seedBeforeOwners =
   (...edits: readonly FixtureEdit[]) =>
@@ -145,6 +165,7 @@ const seedBeforeOwners =
         database
           .prepare('DELETE FROM stendar_lifecycle_migration_history WHERE ordinal >= ?')
           .run(firstOrdinal);
+        withoutScopeStandings(database);
         for (const [kind, name] of ownerSchemaObjects) database.exec(`DROP ${kind} ${name}`);
         for (const edit of edits) edit(database);
         database.exec('COMMIT');

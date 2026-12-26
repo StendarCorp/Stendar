@@ -42,6 +42,7 @@ import { makeProposalAcceptance } from '@stendar/control/coordination/proposal-a
 import {
   makeProposalDecision,
   makeProposalRoutingRetry,
+  proposalApprovalOf,
 } from '@stendar/control/coordination/proposal-decision';
 import { humanId } from '@stendar/control/identity';
 import { createIdentityOwner } from '@stendar/control/identity/assembly';
@@ -300,6 +301,7 @@ const withOperations = <A>(
               resource: financial.resource,
               access: financial.access,
               now: () => financial.readings.wallClockMilliseconds,
+              approvalOf: proposalApprovalOf({ access: financial.access }),
             }),
           };
           const operations = createProposalOperations(
@@ -425,6 +427,7 @@ interface ListedProposal {
   readonly materialDigest: string;
   readonly material: unknown;
   readonly assignedAt: string;
+  readonly approval: string;
 }
 
 interface ListedPage {
@@ -886,6 +889,7 @@ describe('authority proposal assignment list', () => {
         assignmentVersion: stored?.assignment_version,
         materialDigest: stored?.material_digest,
         material: storedMaterial,
+        approval: 'offered',
       });
     });
   });

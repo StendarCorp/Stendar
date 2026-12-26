@@ -235,6 +235,7 @@ import {
   unavailableDiscoveryResult,
   reportOutcomeUnknownEnvelope,
   writeCommandResults,
+  type PrintedResult,
 } from './curated-support.js';
 import {
   isActionsCommand,
@@ -3023,25 +3024,24 @@ export const executeCuratedCommand = async (
   command: CuratedCommand,
   runtime: ConnectionsRuntime,
 ): Promise<number> => {
-  const printed: string[] = [];
+  let connection: CuratedConnection | undefined;
+  const printed: PrintedResult[] = [];
   const afterOutput: string[] = [];
   const collecting: ConnectionsRuntime & ConnectionsOutput = {
     ...runtime,
     stdout: {
       write: (text: string) => {
-        printed.push(text);
+        printed.push({ line: text, requestId: connection?.lastRequestId() });
       },
     },
     afterOutput: (text) => {
       afterOutput.push(text);
     },
   };
-  let connection: CuratedConnection | undefined;
   const withdrawCutOff = reportOnCutOff(() => {
     writeCommandResults(runtime.stdout, {
       printed: printed.splice(0),
       exitCode: integrationExitCodes.outcomeUnknown,
-      connection,
     });
   });
   const exitCode = await Effect.runPromise(
@@ -3099,7 +3099,7 @@ export const executeCuratedCommand = async (
     ),
   );
   withdrawCutOff();
-  writeCommandResults(runtime.stdout, { printed, exitCode, connection });
+  writeCommandResults(runtime.stdout, { printed, exitCode });
   for (const text of afterOutput) runtime.stderr.write(text);
   return exitCode;
 };

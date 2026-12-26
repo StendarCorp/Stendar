@@ -48,6 +48,23 @@ describe('coordinator transaction context type contract', () => {
     expect(compilerOutput).toContain('not assignable to type');
   });
 
+  it('rejects a decision that names no answer for a stop or answers one with another reason, checks a proposal nobody opened or only looked at, or commits a decision nobody checked', () => {
+    const rejected = compilerOutput
+      .split('\n')
+      .filter((line) => line.includes('proposal-decision-without-stop-check.ts'));
+
+    expect(rejected).toHaveLength(5);
+    expect(compilerOutput).toContain(
+      `Type 'AwaitingProposal<"view">' is not assignable to type 'AwaitingProposalDecision'`,
+    );
+    expect(compilerOutput).toContain("Property 'whenStopped' is missing");
+    expect(compilerOutput).toContain(
+      `Type '"not_allowed"' is not assignable to type '"emergency_stop"'`,
+    );
+    expect(compilerOutput).toContain("Property '[AwaitingProposalTypeId]' is missing");
+    expect(compilerOutput).toContain("Property '[ReadyDecisionTypeId]' is missing");
+  });
+
   it('exposes no private-key export operation on protected secret custody', () => {
     expect(compilerStatus).not.toBe(0);
     expect(compilerOutput).toContain('protected-secret-private-export.ts');
@@ -134,4 +151,54 @@ describe('a control result that can be refused because the clock is uncertain', 
     expect(controlSourceFiles.length).toBeGreaterThan(0);
     expect(controlFindings).toEqual([]);
   });
+});
+
+const sourcesUsing = (name: string): string[] =>
+  controlSourceFiles
+    .filter((sourceFile) => {
+      let isUsed = false;
+      const visit = (node: ts.Node): void => {
+        if (ts.isIdentifier(node) && node.text === name) isUsed = true;
+        ts.forEachChild(node, visit);
+      };
+      visit(sourceFile);
+      return isUsed;
+    })
+    .map(({ fileName }) => relative(sourceRoot, fileName))
+    .sort();
+
+describe('the way every route reaches a proposal it answers', () => {
+  it.each([
+    [
+      'readActiveProposalAssignment',
+      ['authority/proposals/assembly.ts', 'coordination/proposal-decision.ts'],
+    ],
+    [
+      'readLatestProposalAssignment',
+      [
+        'authority/proposals/assembly.ts',
+        'coordination/messaging-channel.ts',
+        'coordination/messaging-delivery.ts',
+        'coordination/paired-phone.ts',
+        'coordination/proposal-decision.ts',
+      ],
+    ],
+    [
+      'listActiveProposalAssignmentsForHuman',
+      [
+        'authority/proposals/assembly.ts',
+        'coordination/messaging-delivery.ts',
+        'coordination/paired-phone.ts',
+      ],
+    ],
+    [
+      'recordProposalDecision',
+      ['authority/proposals/assembly.ts', 'coordination/proposal-decision.ts'],
+    ],
+  ])(
+    'keeps %s with the one opening of a proposal and with what only shows, sends or lists it',
+    (name, users) => {
+      expect(sourcesUsing(name)).toEqual(users);
+    },
+  );
 });

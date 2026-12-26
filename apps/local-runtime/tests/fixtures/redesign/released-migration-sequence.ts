@@ -797,4 +797,19 @@ export const FROZEN_MIGRATION_UNITS: readonly FrozenMigrationUnit[] = [
     factId: 'authority.proposal-card-decisions',
     definitionChecksum: '0a7de080c7571946f7f2e2cf9cbe0b12a2ccb9e0f09efa07156d3e829640085e',
   },
+  {
+    unitId: 'production-composition-135',
+    factId: 'authority.emergency-restrictions',
+    definitionChecksum: '896b1f70559333e3772c374f3308e535e93bbdcf023dbdb46a3e02334fddf752',
+  },
+  {
+    unitId: 'production-composition-136',
+    factId: 'authority.emergency-standings',
+    definitionChecksum: 'cf830ba800278272e63da8c4acce59ac2e4b86cee53b82e2af99a658d2676632',
+  },
+  {
+    unitId: 'production-composition-137',
+    factId: 'authority.emergency-action-numbers',
+    definitionChecksum: 'a1dadbeefa0cbeb7e04a281c51806ed62bb833392a481179f0e5a739447dd3d1',
+  },
 ];

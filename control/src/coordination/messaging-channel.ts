@@ -978,8 +978,8 @@ export const makeMessagingChannelPrograms = (
       ),
     );
 
-  const commitPollBatch: MessagingChannelPrograms['commitPollBatch'] = (input) =>
-    runSingleOwnerWrite({
+  const commitPollBatch: MessagingChannelPrograms['commitPollBatch'] = (input) => {
+    return runSingleOwnerWrite({
       requireTrustedTime: true,
       write: (context, { recordedAt, appendAudit, now }): MessagingPollBatchResult => {
         const channel = readTelegramChannel(context, { access, channelId: input.channelId });
@@ -1066,6 +1066,7 @@ export const makeMessagingChannelPrograms = (
         return { kind: 'committed', claimed, taps };
       },
     });
+  };
 
   const commitRecoveryStep = (
     context: TransactionContext,

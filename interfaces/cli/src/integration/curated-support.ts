@@ -290,16 +290,17 @@ export const reportOutcomeUnknown = (
   return integrationExitCodes.outcomeUnknown;
 };
 
+export interface PrintedResult {
+  readonly line: string;
+  readonly requestId: string | undefined;
+}
+
 export const writeCommandResults = (
   stdout: CuratedOutput['stdout'],
-  input: {
-    readonly printed: readonly string[];
-    readonly exitCode: number;
-    readonly connection: Pick<CuratedConnection, 'lastRequestId'> | undefined;
-  },
+  input: { readonly printed: readonly PrintedResult[]; readonly exitCode: number },
 ): void => {
-  const requestId = input.connection?.lastRequestId() ?? generatedRequestId();
-  for (const line of input.printed) {
+  const generated = generatedRequestId();
+  for (const { line, requestId = generated } of input.printed) {
     const result: unknown = JSON.parse(line);
     stdout.write(commandResultLine({ exitCode: input.exitCode, requestId, result }));
   }
@@ -319,13 +320,17 @@ export const reportOutcomeUnknownEnvelope = (
   unknown: InvocationOutcomeUnknown,
   lost: LostAnswerReport,
 ): number => {
-  const printed: string[] = [];
+  const printed: PrintedResult[] = [];
+  const requestId = connection.lastRequestId();
   const exitCode = reportOutcomeUnknown(
-    { stdout: { write: (line: string) => printed.push(line) }, stderr: runtime.stderr },
+    {
+      stdout: { write: (line: string) => printed.push({ line, requestId }) },
+      stderr: runtime.stderr,
+    },
     unknown,
     lost,
   );
-  writeCommandResults(runtime.stdout, { printed, exitCode, connection });
+  writeCommandResults(runtime.stdout, { printed, exitCode });
   return exitCode;
 };
 
