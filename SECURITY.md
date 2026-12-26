@@ -50,7 +50,7 @@ Stendar applies policy and limits to agents that use its interfaces. A hostile a
 
 ### What holds
 
-- The MCP server's eight agent tools read, plan, propose, request, cancel, and stop. Planning places no order. A control-change request grants nothing until a human accepts it. An agent's app can return an approval card answer if the agent's credential holds `actions:approve-on-card` and card approvals are on for that credential. The accepted beta risks below describe what Stendar trusts when it accepts that answer.
+- The MCP server has 9 agent tools. They let an agent read, plan, propose, request, cancel, stop, and accept an owner association offer. Planning places no order. A control-change request grants nothing until a human accepts it. Only the app can call `stendar_approval_card_answer`. It can return an approval card answer if the agent's credential holds `actions:approve-on-card` and card approvals are on for that credential. The accepted beta risks below describe what Stendar trusts when it accepts that answer.
 - Stendar applies policy and live controls to each proposal. The default policy is `approval_required`. An eligible proposal can proceed without a separate decision when a policy rule allows it, or when approval is required and a standing authorization you accepted covers it. A policy denial takes precedence over a standing authorization.
 - A human-only operation needs a human session. A session comes from the login passphrase, is bound to an in-memory client key, and expires after ten minutes by default. A daemon restart ends every session.
 - Live trading is off until you turn it on. Every capability control is off until you turn it on, and an unset limit denies every live proposal.
