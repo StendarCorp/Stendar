@@ -386,7 +386,7 @@ jobs:
 
   pull-request-unit-tests:
     if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
-    name: Pull request unit tests (${{ matrix.shard }}/3)
+    name: Pull request tests (${{ matrix.suite }}, ${{ matrix.shard }})
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -397,7 +397,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3]
+        suite: [packages, root]
+        shard: ['1/6', '2/6', '3/6', '4/6', '5/6', '6/6']
     steps:
       - name: Start the job clock
         run: echo "STENDAR_JOB_STARTED_AT=$(date +%s)" >> "$GITHUB_ENV"
@@ -452,17 +453,20 @@ jobs:
         run: corepack pnpm install --frozen-lockfile
 
       - name: Select affected work
+        if: matrix.suite == 'packages'
         id: scope
         run: node scripts/ci/select-scope.ts
 
-      - name: Run the root contract tests before any package build
-        run: node scripts/ci/select-scope.ts --root-tests ${{ matrix.shard }}/3
+      - name: Run root contracts without package builds
+        if: matrix.suite == 'root'
+        run: node scripts/ci/select-scope.ts --root-tests ${{ matrix.shard }}
 
       - name: Run unit tests
+        if: matrix.suite == 'packages'
         env:
           CI_AFFECTED: ${{ steps.scope.outputs.affected }}
           CI_PACKAGES: ${{ steps.scope.outputs.packages }}
-        run: node scripts/ci/select-scope.ts --turbo test --concurrency=2 -- --shard=${{ matrix.shard }}/3 --passWithNoTests
+        run: node scripts/ci/select-scope.ts --turbo test --concurrency=2 -- --shard=${{ matrix.shard }} --passWithNoTests
 
       - name: Check the job stayed inside its time budget
         run: node scripts/ci/job-time-budget.ts 30
