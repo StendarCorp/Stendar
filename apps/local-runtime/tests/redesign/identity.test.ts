@@ -33,6 +33,7 @@ import {
   type SqliteProductDatabaseResource,
 } from '../../src/adapters/sqlite-product-database.js';
 import { commitEnrolledPassphrase } from '../../../../control/tests/support/enrolled-passphrase.js';
+import { columnsOf } from '../../../../control/tests/support/stored-columns.js';
 
 const directories: string[] = [];
 const withIdentity = async <A>(
@@ -1294,12 +1295,14 @@ describe('identity passphrase contract', () => {
               const row = yield* resource.read((context) =>
                 Effect.sync(
                   () =>
-                    resource
-                      .readTransaction(context)
-                      .queryRows(
-                        'SELECT admitted_version FROM stendar_identity_authentication_throttle WHERE human_id = ?',
-                        [humanId('human-1')],
-                      )[0],
+                    columnsOf(
+                      resource
+                        .readTransaction(context)
+                        .queryRows(
+                          'SELECT admitted_version FROM stendar_identity_authentication_throttle WHERE human_id = ?',
+                          [humanId('human-1')],
+                        ),
+                    )[0],
                 ),
               );
               if (!admitSignaled && typeof row?.admitted_version === 'number') {
@@ -1404,12 +1407,14 @@ describe('authentication throttle across runtime epochs', () => {
       resource.read((context) =>
         Effect.sync(
           () =>
-            resource
-              .readTransaction(context)
-              .queryRows(
-                'SELECT failed_attempt_count, not_before_milliseconds FROM stendar_identity_authentication_throttle WHERE human_id = ?',
-                [humanId('human-1')],
-              )[0],
+            columnsOf(
+              resource
+                .readTransaction(context)
+                .queryRows(
+                  'SELECT failed_attempt_count, not_before_milliseconds FROM stendar_identity_authentication_throttle WHERE human_id = ?',
+                  [humanId('human-1')],
+                ),
+            )[0],
         ),
       ),
     );

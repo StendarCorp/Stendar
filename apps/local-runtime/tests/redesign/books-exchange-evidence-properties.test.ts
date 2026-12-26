@@ -23,6 +23,7 @@ import {
   openSqliteProductDatabase,
   type SqliteProductDatabaseResource,
 } from '../../src/adapters/sqlite-product-database.js';
+import { columnsOf } from '../../../../control/tests/support/stored-columns.js';
 
 const directory = mkdtempSync(join(tmpdir(), 'stendar-books-evidence-properties-'));
 const actionId = `act_${'5'.repeat(32)}`;
@@ -345,9 +346,11 @@ describe('books and interpretation agree on exchange evidence', () => {
             const [order] = runSync(
               resource.read((context) =>
                 Effect.sync(() =>
-                  access.queryRows(
-                    context,
-                    'SELECT status, filled_quantity, source_sequence, observed_at FROM stendar_books_orders',
+                  columnsOf(
+                    access.queryRows(
+                      context,
+                      'SELECT status, filled_quantity, source_sequence, observed_at FROM stendar_books_orders',
+                    ),
                   ),
                 ),
               ),

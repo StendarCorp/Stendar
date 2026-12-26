@@ -4,7 +4,12 @@ import {
   parseCanonicalJson,
 } from '../../contracts/index.js';
 import { DEFAULT_WORKSPACE_ID, type HumanId } from '../../identity/index.js';
-import type { TransactionContext } from '../../resources/index.js';
+import {
+  storedColumn,
+  storedRecord,
+  type StoredRows,
+  type TransactionContext,
+} from '../../resources/index.js';
 import type { ControlChangeProposalV2, ControlChangeRequest } from '../control-changes/index.js';
 import { ControlChangeAcceptanceRejected } from '../decisions/assembly.js';
 import {
@@ -38,7 +43,7 @@ export interface PolicyPersistenceAccess {
     context: TransactionContext,
     sql: string,
     parameters?: readonly unknown[],
-  ) => readonly Readonly<Record<string, unknown>>[];
+  ) => StoredRows;
   readonly execute: (
     context: TransactionContext,
     sql: string,
@@ -73,14 +78,14 @@ export class PolicyChangeRejected extends ControlChangeAcceptanceRejected {
   }
 }
 
-const storedRevision = (value: unknown): number => {
+const storedRevision = storedColumn('policy', 'revision', (value): number => {
   if (!Number.isSafeInteger(value) || Number(value) <= BUILT_IN_POLICY_REVISION.revision) {
     throw new TypeError('invalid stored policy revision');
   }
   return Number(value);
-};
+});
 
-const storedDocument = (row: Readonly<Record<string, unknown>>): PolicyRevisionDocument => {
+const storedDocument = storedRecord('policy', (row): PolicyRevisionDocument => {
   if (typeof row.document_json !== 'string' || typeof row.document_digest !== 'string') {
     throw new TypeError('invalid stored policy revision');
   }
@@ -95,17 +100,17 @@ const storedDocument = (row: Readonly<Record<string, unknown>>): PolicyRevisionD
     throw new TypeError('invalid stored policy revision');
   }
   return parsed.data;
-};
+});
 
 const activeRow = (context: TransactionContext, access: PolicyPersistenceAccess) =>
   access.queryRows(
     context,
     `SELECT revisions.revision, revisions.document_json, revisions.document_digest FROM ${activeTable} AS active JOIN ${revisionsTable} AS revisions ON revisions.revision = active.revision WHERE active.singleton = 1`,
-  )[0];
+  ).first;
 
 const activeRevision = (context: TransactionContext, access: PolicyPersistenceAccess): number => {
   const row = activeRow(context, access);
-  return row === undefined ? BUILT_IN_POLICY_REVISION.revision : storedRevision(row.revision);
+  return row === undefined ? BUILT_IN_POLICY_REVISION.revision : storedRevision(row);
 };
 
 export const readActivePolicy = (
@@ -114,7 +119,7 @@ export const readActivePolicy = (
 ): ActivePolicy => {
   const row = activeRow(context, input.access);
   if (row === undefined) return BUILT_IN_POLICY_REVISION;
-  return { revision: storedRevision(row.revision), document: storedDocument(row) };
+  return { revision: storedRevision(row), document: storedDocument(row) };
 };
 
 export const readPolicyRevision = (
@@ -131,7 +136,7 @@ export const readPolicyRevision = (
     context,
     `SELECT document_json, document_digest FROM ${revisionsTable} WHERE revision = ?`,
     [input.revision],
-  )[0];
+  ).first;
   return row === undefined ? null : storedDocument(row);
 };
 

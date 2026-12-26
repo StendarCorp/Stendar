@@ -6,6 +6,8 @@ import {
 import {
   SECRET_EFFECT_KINDS,
   SECRET_EFFECT_STATES,
+  type StoredRow,
+  type StoredRows,
   type TransactionContext,
 } from '@stendar/control/resources';
 import {
@@ -51,7 +53,7 @@ export interface ConnectionsPersistenceAccess {
     context: TransactionContext,
     sql: string,
     parameters?: readonly unknown[],
-  ) => readonly Readonly<Record<string, unknown>>[];
+  ) => StoredRows;
   readonly execute: (
     context: TransactionContext,
     sql: string,
@@ -68,14 +70,12 @@ export const CONNECTIONS_TABLES = {
   observationStatus: 'stendar_connections_observation_status',
 } as const;
 
-type Row = Readonly<Record<string, unknown>>;
-
 export const singleRow = (
-  rows: readonly Row[],
+  rows: StoredRows,
   fact: ConnectionsStoredFactError['fact'],
   id: string,
-): Row | null => {
-  const row = rows[0];
+): StoredRow | null => {
+  const row = rows.first;
   if (row === undefined) return null;
   if (rows.length !== 1) throw new ConnectionsStoredFactError({ fact, id });
   return row;

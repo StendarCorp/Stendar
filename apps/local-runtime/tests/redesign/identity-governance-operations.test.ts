@@ -69,6 +69,7 @@ import {
   ownerDecidesEveryGrant,
   recordFixtureOwner,
 } from '../../../../control/tests/support/owner-decision.js';
+import { columnsOf } from '../../../../control/tests/support/stored-columns.js';
 
 const directories: string[] = [];
 const secret = 'abcdefghijklmno';
@@ -265,18 +266,22 @@ const withSurface = async <A>(
             queryRows: (sql, parameters) =>
               Effect.runPromise(
                 resource.read((context) =>
-                  Effect.sync(() => resource.readTransaction(context).queryRows(sql, parameters)),
+                  Effect.sync(() =>
+                    columnsOf(resource.readTransaction(context).queryRows(sql, parameters)),
+                  ),
                 ),
               ),
             countAttempts: () =>
               Effect.runPromise(
                 resource.read((context) =>
                   Effect.sync(() => {
-                    const row = resource
-                      .readTransaction(context)
-                      .queryRows(
-                        'SELECT COUNT(*) AS count FROM stendar_identity_enrollment_attempts',
-                      )[0];
+                    const row = columnsOf(
+                      resource
+                        .readTransaction(context)
+                        .queryRows(
+                          'SELECT COUNT(*) AS count FROM stendar_identity_enrollment_attempts',
+                        ),
+                    )[0];
                     return Number(row?.count ?? 0);
                   }),
                 ),

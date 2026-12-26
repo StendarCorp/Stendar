@@ -31,6 +31,7 @@ import {
   type TrustedClockResource,
 } from '@stendar/control/resources';
 import { openSqliteTestDatabase, type SqliteTestDatabase } from './sqlite-test-database.js';
+import { columnsOf } from './stored-columns.js';
 
 export const financialStart = Date.UTC(2026, 9, 8, 12);
 export const financialEpoch = 'financial-coordination-epoch';
@@ -164,7 +165,9 @@ export const withFinancialDatabase = async <A>(
             query: (sql, parameters) =>
               Effect.runPromise(
                 resource.read((context) =>
-                  Effect.sync(() => resource.readTransaction(context).queryRows(sql, parameters)),
+                  Effect.sync(() =>
+                    columnsOf(resource.readTransaction(context).queryRows(sql, parameters)),
+                  ),
                 ),
               ),
           }),

@@ -10,12 +10,17 @@ import {
   parseCanonicalJson,
   parseJsonAnySpelling,
 } from '../contracts/index.js';
-import { ResourceUnavailable, StorageTransactionError } from '../resources/index.js';
 import { replaceStateFile, requireReplaced } from '../resources/state-file.js';
-import type {
-  ProductDatabaseResource,
-  ProtectedSecretCustodyResource,
-  TransactionContext,
+import {
+  storedColumn,
+  storedRecord,
+  ResourceUnavailable,
+  StorageTransactionError,
+  type StoredColumns,
+  type StoredRows,
+  type ProductDatabaseResource,
+  type ProtectedSecretCustodyResource,
+  type TransactionContext,
 } from '../resources/index.js';
 import {
   AUDIT_EVIDENCE_MANIFEST_DOMAIN_PREFIX,
@@ -111,7 +116,7 @@ export interface AuditPersistenceAccess {
     context: TransactionContext,
     sql: string,
     parameters?: readonly unknown[],
-  ) => readonly Readonly<Record<string, unknown>>[];
+  ) => StoredRows;
   readonly execute: (
     context: TransactionContext,
     sql: string,
@@ -330,7 +335,7 @@ const parseHash = (value: unknown, field: string): string => {
   return value;
 };
 
-const parseRecordRow = (row: Readonly<Record<string, unknown>>): AuditRecord => {
+const parseRecordRow = (row: StoredColumns): AuditRecord => {
   if (!Number.isSafeInteger(row.ordinal) || Number(row.ordinal) < 1) {
     throw new TypeError('invalid audit ordinal');
   }
@@ -480,37 +485,40 @@ const validateLineageRecord = (
   };
 };
 
-const parseLineageRow = (row: Readonly<Record<string, unknown>>): EvidenceSigningLineageRecord => {
-  try {
-    if (
-      row.purpose !== 'evidence-signing' ||
-      row.generation !== 1 ||
-      typeof row.key_id !== 'string' ||
-      typeof row.created_at !== 'string' ||
-      typeof row.public_key_pem !== 'string'
-    ) {
-      throw new AuditStateError({ record: lineageState() });
+const parseLineageRow = storedRecord(
+  'evidence signing lineage',
+  (row): EvidenceSigningLineageRecord => {
+    try {
+      if (
+        row.purpose !== 'evidence-signing' ||
+        row.generation !== 1 ||
+        typeof row.key_id !== 'string' ||
+        typeof row.created_at !== 'string' ||
+        typeof row.public_key_pem !== 'string'
+      ) {
+        throw new AuditStateError({ record: lineageState() });
+      }
+      return validateLineageRecord({
+        createdAt: row.created_at,
+        generation: 1,
+        keyId: row.key_id,
+        publicKeyPem: row.public_key_pem,
+        purpose: 'evidence-signing',
+      });
+    } catch (error) {
+      throw error instanceof AuditStateError
+        ? error
+        : new AuditStateError({ record: lineageState(), cause: error });
     }
-    return validateLineageRecord({
-      createdAt: row.created_at,
-      generation: 1,
-      keyId: row.key_id,
-      publicKeyPem: row.public_key_pem,
-      purpose: 'evidence-signing',
-    });
-  } catch (error) {
-    throw error instanceof AuditStateError
-      ? error
-      : new AuditStateError({ record: lineageState(), cause: error });
-  }
-};
+  },
+);
 
 const manifestBody = (manifest: AuditEvidenceManifest): AuditEvidenceManifestBody => {
   const { signature: _signature, ...body } = manifest;
   return body;
 };
 
-const parseManifestRow = (row: Readonly<Record<string, unknown>>): AuditEvidenceManifest => {
+const parseManifestRow = storedRecord('audit evidence', (row): AuditEvidenceManifest => {
   let value: unknown;
   try {
     value = typeof row.manifest_json === 'string' ? parseCanonicalJson(row.manifest_json) : null;
@@ -522,7 +530,7 @@ const parseManifestRow = (row: Readonly<Record<string, unknown>>): AuditEvidence
     throw new AuditStateError({ record: lineageState() });
   }
   return parsed.data;
-};
+});
 
 const signatureBytes = (body: AuditEvidenceManifestBody): Uint8Array =>
   Buffer.concat([
@@ -699,6 +707,47 @@ export const writeEvidenceManifest = (
   }
 };
 
+const stateReference = (row: StoredColumns): AuditRecordReference => ({
+  ...(typeof row.id === 'string' && isAuditRecordId(row.id) ? { id: row.id } : {}),
+  ordinal: Number.isSafeInteger(row.ordinal) && Number(row.ordinal) > 0 ? Number(row.ordinal) : 1,
+});
+
+const referenceOfRow = storedRecord('audit record', stateReference);
+
+const recordOfRow = storedRecord('audit record', (row): AuditRecord => {
+  try {
+    return parseRecordRow(row);
+  } catch (cause) {
+    throw new AuditStateError({ cause, record: stateReference(row) });
+  }
+});
+
+const recordOrReferenceOfRow = storedRecord(
+  'audit record',
+  (
+    row,
+  ):
+    | { readonly kind: 'record'; readonly record: AuditRecord }
+    | { readonly kind: 'modified'; readonly reference: AuditRecordReference } => {
+    try {
+      return { kind: 'record', record: parseRecordRow(row) };
+    } catch {
+      return { kind: 'modified', reference: stateReference(row) };
+    }
+  },
+);
+
+const chainStateOfRow = storedRecord('audit chain', (row) => ({
+  nextOrdinal: Number(row.next_ordinal),
+  headHash: row.head_hash,
+}));
+
+const newestOrdinalOfRow = storedColumn('audit record', 'ordinal', (ordinal) =>
+  Number(ordinal ?? 0),
+);
+
+const manifestJsonOfRow = storedColumn('audit evidence', 'manifest_json', (json) => json);
+
 export const makeAuditPersistence = ({
   resource,
   access,
@@ -706,18 +755,6 @@ export const makeAuditPersistence = ({
   readonly resource: ProductDatabaseResource;
   readonly access: AuditPersistenceAccess;
 }): AuditPersistence => {
-  const stateReference = (row: Readonly<Record<string, unknown>>): AuditRecordReference => ({
-    ...(typeof row.id === 'string' && isAuditRecordId(row.id) ? { id: row.id } : {}),
-    ordinal: Number.isSafeInteger(row.ordinal) && Number(row.ordinal) > 0 ? Number(row.ordinal) : 1,
-  });
-  const parseRows = (rows: readonly Readonly<Record<string, unknown>>[]): readonly AuditRecord[] =>
-    rows.map((row) => {
-      try {
-        return parseRecordRow(row);
-      } catch (cause) {
-        throw new AuditStateError({ cause, record: stateReference(row) });
-      }
-    });
   const readRows = (sql: string, parameters?: readonly unknown[]) =>
     resource.read((context) =>
       Effect.try({
@@ -725,25 +762,24 @@ export const makeAuditPersistence = ({
           cause instanceof AuditStateError
             ? cause
             : new StorageTransactionError({ kind: 'operation-failed', cause }),
-        try: () => parseRows(access.queryRows(context, sql, parameters)),
+        try: () => access.queryRows(context, sql, parameters).allOrNone(recordOfRow),
       }),
     );
   return {
     append: (context, input, kind) => {
       const record = validateInput(input);
       const { attribution, evidence } = attributedEvidence(record);
-      const state = access.queryRows(
+      const stored = access.queryRows(
         context,
         'SELECT next_ordinal, head_hash FROM stendar_audit_chain_state WHERE singleton = 1',
-      )[0];
-      const ordinal = state === undefined ? 1 : Number(state.next_ordinal);
+      ).first;
+      const state =
+        stored === undefined ? { nextOrdinal: 1, headHash: null } : chainStateOfRow(stored);
+      const ordinal = state.nextOrdinal;
       if (!Number.isSafeInteger(ordinal) || ordinal < 1) {
         throw new TypeError('invalid audit chain state');
       }
-      const previousHash =
-        state?.head_hash === null || state === undefined
-          ? null
-          : parseHash(state.head_hash, 'chain head');
+      const previousHash = state.headHash === null ? null : parseHash(state.headHash, 'chain head');
       const nextWithoutHash = {
         id: record.id,
         ordinal,
@@ -784,14 +820,15 @@ export const makeAuditPersistence = ({
     },
     exportHead: (scope) =>
       resource.read((context) =>
-        Effect.sync(() => {
-          const row = access.queryRows(
-            context,
-            'SELECT COALESCE(MAX(ordinal), 0) AS ordinal FROM stendar_audit_records WHERE scope = ?',
-            [scope],
-          )[0];
-          return Number(row?.ordinal ?? 0);
-        }),
+        Effect.sync(() =>
+          access
+            .queryRows(
+              context,
+              'SELECT COALESCE(MAX(ordinal), 0) AS ordinal FROM stendar_audit_records WHERE scope = ?',
+              [scope],
+            )
+            .only(newestOrdinalOfRow),
+        ),
       ),
     read: (request) => {
       const validated = validateReadRequest(request);
@@ -834,7 +871,7 @@ export const makeAuditPersistence = ({
                 'SELECT manifest_json FROM stendar_audit_evidence_manifests WHERE scope = ? ORDER BY manifest_id',
                 [scope],
               )
-              .map((row) => parseManifestRow(row)),
+              .allOrNone(parseManifestRow),
           catch: (cause) =>
             cause instanceof AuditStateError
               ? cause
@@ -848,7 +885,7 @@ export const makeAuditPersistence = ({
             const row = access.queryRows(
               context,
               'SELECT key_id, purpose, generation, created_at, public_key_pem FROM stendar_audit_evidence_signing_lineage WHERE singleton = 1',
-            )[0];
+            ).first;
             return row === undefined ? null : parseLineageRow(row);
           },
           catch: (cause) =>
@@ -865,15 +902,15 @@ export const makeAuditPersistence = ({
     verify: () =>
       resource.read((context) =>
         Effect.sync(() => {
-          const state = access.queryRows(
+          const stored = access.queryRows(
             context,
             'SELECT next_ordinal, head_hash FROM stendar_audit_chain_state WHERE singleton = 1',
-          )[0];
-          if (state === undefined) {
+          ).first;
+          if (stored === undefined) {
             const first = access.queryRows(
               context,
               `SELECT ${auditRecordProjection} FROM stendar_audit_records ORDER BY ordinal LIMIT 1`,
-            )[0];
+            ).first;
             return first === undefined
               ? { ok: true, checkedRecords: 0 }
               : {
@@ -882,11 +919,11 @@ export const makeAuditPersistence = ({
                   firstBreak: {
                     kind: 'modified-record',
                     expectedOrdinal: 1,
-                    record: stateReference(first),
+                    record: referenceOfRow(first),
                   },
                 };
           }
-          const nextOrdinal = Number(state.next_ordinal);
+          const { nextOrdinal, headHash } = chainStateOfRow(stored);
           if (!Number.isSafeInteger(nextOrdinal) || nextOrdinal < 2) {
             return {
               ok: false,
@@ -900,7 +937,7 @@ export const makeAuditPersistence = ({
           }
           let expectedHead: string;
           try {
-            expectedHead = parseHash(state.head_hash, 'chain head');
+            expectedHead = parseHash(headHash, 'chain head');
           } catch {
             return {
               ok: false,
@@ -923,22 +960,20 @@ export const makeAuditPersistence = ({
             if (rows.length === 0) {
               break;
             }
-            for (const row of rows) {
+            for (const read of rows.allOrNone(recordOrReferenceOfRow)) {
               const expectedOrdinal = afterOrdinal + 1;
-              let record: AuditRecord;
-              try {
-                record = parseRecordRow(row);
-              } catch {
+              if (read.kind === 'modified') {
                 return {
                   ok: false,
                   checkedRecords: expectedOrdinal,
                   firstBreak: {
                     kind: 'modified-record',
                     expectedOrdinal,
-                    record: stateReference(row),
+                    record: read.reference,
                   },
                 };
               }
+              const { record } = read;
               if (record.ordinal !== expectedOrdinal) {
                 return {
                   ok: false,
@@ -1003,9 +1038,9 @@ export const makeAuditPersistence = ({
         context,
         'SELECT manifest_json FROM stendar_audit_evidence_manifests WHERE manifest_id = ?',
         [manifestId],
-      )[0];
+      ).first;
       if (existing !== undefined) {
-        if (existing.manifest_json !== manifestJson) {
+        if (manifestJsonOfRow(existing) !== manifestJson) {
           throw new AuditStateError({ record: { ordinal: parsed.data.auditHead.ordinal } });
         }
         return;
@@ -1023,12 +1058,12 @@ export const makeAuditPersistence = ({
         'INSERT INTO stendar_audit_evidence_signing_lineage (singleton, key_id, purpose, generation, created_at, public_key_pem) VALUES (1, ?, ?, 1, ?, ?) ON CONFLICT(singleton) DO NOTHING',
         [validated.keyId, validated.purpose, validated.createdAt, validated.publicKeyPem],
       );
-      const stored = parseLineageRow(
-        access.queryRows(
+      const stored = access
+        .queryRows(
           context,
           'SELECT key_id, purpose, generation, created_at, public_key_pem FROM stendar_audit_evidence_signing_lineage WHERE singleton = 1',
-        )[0] ?? {},
-      );
+        )
+        .only(parseLineageRow);
       if (stored.keyId !== validated.keyId || stored.publicKeyPem !== validated.publicKeyPem) {
         throw new EvidenceSigningRotationUnsupported({ generation: validated.generation });
       }

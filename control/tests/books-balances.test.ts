@@ -13,6 +13,7 @@ import {
 import { BooksPublicationInputError, BooksStoredFactError } from '@stendar/control/books';
 import { openSqliteTestDatabase, type SqliteTestDatabase } from './support/sqlite-test-database.js';
 import { matching } from '../../tests/matchers.js';
+import { columnsOf } from './support/stored-columns.js';
 
 const directories: string[] = [];
 const bindingId = 'con_0123456789abcdef0123456789abcdef';
@@ -79,7 +80,9 @@ const publish = (
   );
 
 const rows = (resource: SqliteTestDatabase, access: BooksPersistenceAccess, sql: string) =>
-  Effect.runPromise(resource.read((context) => Effect.sync(() => access.queryRows(context, sql))));
+  Effect.runPromise(
+    resource.read((context) => Effect.sync(() => columnsOf(access.queryRows(context, sql)))),
+  );
 
 const balanceRows = (resource: SqliteTestDatabase, access: BooksPersistenceAccess) =>
   rows(

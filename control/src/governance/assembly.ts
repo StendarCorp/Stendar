@@ -3,8 +3,13 @@ import { Effect } from 'effect';
 import type { AuditRecordInput } from '../audit/index.js';
 import { canonicalJsonSha256 } from '../contracts/index.js';
 import { DEFAULT_WORKSPACE_ID, humanId, type HumanId } from '../identity/index.js';
-import { StorageTransactionError, type TransactionContext } from '../resources/index.js';
-import type { ProductDatabaseResource } from '../resources/index.js';
+import {
+  storedRecord,
+  StorageTransactionError,
+  type StoredRows,
+  type TransactionContext,
+  type ProductDatabaseResource,
+} from '../resources/index.js';
 import {
   ACKNOWLEDGMENT_AUDIT_EVENT_TYPE,
   ACKNOWLEDGMENT_KINDS,
@@ -51,7 +56,7 @@ export interface GovernancePersistenceAccess {
     context: TransactionContext,
     sql: string,
     parameters?: readonly unknown[],
-  ) => readonly Readonly<Record<string, unknown>>[];
+  ) => StoredRows;
   readonly execute: (
     context: TransactionContext,
     sql: string,
@@ -173,7 +178,7 @@ const parseDraft = (
 const stateError = (id: string): GovernanceAcknowledgmentStateError =>
   new GovernanceAcknowledgmentStateError({ id });
 
-const parseStoredRow = (row: Readonly<Record<string, unknown>>): AcknowledgmentRecord => {
+const parseStoredRow = storedRecord('acknowledgment', (row): AcknowledgmentRecord => {
   const rawId = typeof row.id === 'string' ? row.id : '';
   let id: AcknowledgmentId;
   let parsedHumanId: HumanId;
@@ -219,7 +224,7 @@ const parseStoredRow = (row: Readonly<Record<string, unknown>>): AcknowledgmentR
     recordedAt: row.recorded_at,
     auditOrdinal: Number(row.audit_ordinal),
   };
-};
+});
 
 const acknowledgmentColumns = 'id, human_id, kind, subject_digest, recorded_at, audit_ordinal';
 
@@ -303,7 +308,7 @@ const readById = (
     `SELECT ${acknowledgmentColumns} FROM stendar_governance_acknowledgments WHERE id = ?`,
     [parsedId],
   );
-  const row = rows[0];
+  const row = rows.first;
   if (row === undefined) return null;
   if (rows.length !== 1) throw stateError(parsedId);
   return parseStoredRow(row);
@@ -328,7 +333,7 @@ const listByHuman = (
       `SELECT ${acknowledgmentColumns} FROM stendar_governance_acknowledgments WHERE human_id = ? ORDER BY audit_ordinal ASC, id ASC`,
       [parsedHumanId],
     )
-    .map((row) => parseStoredRow(row));
+    .allOrNone(parseStoredRow);
 };
 
 export const makeGovernanceAcknowledgmentRecords = (input: {

@@ -30,6 +30,7 @@ import {
   type SqliteTestDatabase,
 } from '../../../control/tests/support/sqlite-test-database.js';
 import { matching } from '../../../tests/matchers.js';
+import { columnsOf } from '../../../control/tests/support/stored-columns.js';
 
 type Row = Readonly<Record<string, unknown>>;
 type Rail = 'live_rail' | 'verification_fixture';
@@ -210,7 +211,7 @@ const read = <A>(owner: Owner, operation: (context: TransactionContext) => A): P
   Effect.runPromise(owner.resource.read((context) => Effect.sync(() => operation(context))));
 
 const rowsOf = (owner: Owner, table: string): Promise<readonly Row[]> =>
-  read(owner, (context) => owner.access.queryRows(context, `SELECT * FROM ${table}`));
+  read(owner, (context) => columnsOf(owner.access.queryRows(context, `SELECT * FROM ${table}`)));
 
 const injectFault = (owner: Owner, sql: string): Promise<void> =>
   Effect.runPromise(
@@ -344,10 +345,12 @@ const createTen = async (owner: Owner, principal: ConnectionsPrincipal): Promise
 
 const storedState = async (owner: Owner, requestId: string) => {
   const rows = await read(owner, (context) =>
-    owner.access.queryRows(
-      context,
-      `SELECT state, version FROM ${requestsTable} WHERE request_id = ?`,
-      [requestId],
+    columnsOf(
+      owner.access.queryRows(
+        context,
+        `SELECT state, version FROM ${requestsTable} WHERE request_id = ?`,
+        [requestId],
+      ),
     ),
   );
   return rows[0];

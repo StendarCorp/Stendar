@@ -57,6 +57,7 @@ import {
 } from '../../src/adapters/sqlite-state-occupancy.js';
 import { operationPause } from '../fixtures/redesign/operation-pause.js';
 import { readStoredRecords } from '../fixtures/redesign/stored-records.js';
+import { columnsOf } from '../../../../control/tests/support/stored-columns.js';
 
 const temporaryDirectories: string[] = [];
 const childProcesses: ChildProcess[] = [];
@@ -1050,10 +1051,10 @@ describe('lifecycle activation', () => {
                       try: () =>
                         commitAdmissionEpoch(context, {
                           access: {
-                            queryValue: (transactionContext, sql, parameters) =>
+                            queryRows: (transactionContext, sql, parameters) =>
                               resource
                                 .writeTransaction(transactionContext)
-                                .queryValue(sql, parameters),
+                                .queryRows(sql, parameters),
                             execute: (transactionContext, sql, parameters) =>
                               resource
                                 .writeTransaction(transactionContext)
@@ -2023,10 +2024,6 @@ describe('lifecycle activation', () => {
               try: () =>
                 recordLineagePosture(context, {
                   access: {
-                    queryValue: (transactionContext, sql, parameters) =>
-                      activated.resource
-                        .writeTransaction(transactionContext)
-                        .queryValue(sql, parameters),
                     queryRows: (transactionContext, sql, parameters) =>
                       activated.resource
                         .writeTransaction(transactionContext)
@@ -2165,11 +2162,13 @@ describe('lifecycle activation', () => {
     const visible = await Effect.runPromise(
       first.resource.read((context) =>
         Effect.sync(() =>
-          first.resource
-            .readTransaction(context)
-            .queryRows(
-              `SELECT posture, recorded_at FROM ${LINEAGE_POSTURE_PERSISTENCE_DEFINITIONS[0].tableName}`,
-            ),
+          columnsOf(
+            first.resource
+              .readTransaction(context)
+              .queryRows(
+                `SELECT posture, recorded_at FROM ${LINEAGE_POSTURE_PERSISTENCE_DEFINITIONS[0].tableName}`,
+              ),
+          ),
         ),
       ),
     );

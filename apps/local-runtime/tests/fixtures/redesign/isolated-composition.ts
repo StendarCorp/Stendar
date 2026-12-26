@@ -60,6 +60,7 @@ import {
   startTlsLocalIpcTestListener,
   type TlsLocalIpcTestListener,
 } from './tls-local-ipc-listener.js';
+import { columnsOf } from '../../../../../control/tests/support/stored-columns.js';
 
 const fixtureRecordTable = 'stendar_fixture_durable_acceptances';
 const fixtureAcceptanceProjection =
@@ -171,8 +172,6 @@ const makeLifecyclePersistenceFor = (resource: SqliteProductDatabaseResource) =>
   makeLifecyclePersistence({
     read: resource.read,
     access: {
-      queryValue: (context, sql, parameters) =>
-        resource.readTransaction(context).queryValue(sql, parameters),
       queryRows: (context, sql, parameters) =>
         resource.readTransaction(context).queryRows(sql, parameters),
       execute: (context, sql, parameters) =>
@@ -239,12 +238,14 @@ const readAcceptanceByBinding = (
     Effect.sync(
       () =>
         FixtureAcceptanceRowSchema.array().parse(
-          resource
-            .readTransaction(context)
-            .queryRows(
-              `SELECT ${fixtureAcceptanceProjection} FROM ${fixtureRecordTable} WHERE principal_key = ? AND operation_id = ? AND idempotency_key = ?`,
-              [owner, operationId, idempotencyKey],
-            ),
+          columnsOf(
+            resource
+              .readTransaction(context)
+              .queryRows(
+                `SELECT ${fixtureAcceptanceProjection} FROM ${fixtureRecordTable} WHERE principal_key = ? AND operation_id = ? AND idempotency_key = ?`,
+                [owner, operationId, idempotencyKey],
+              ),
+          ),
         )[0],
     ),
   );
@@ -258,12 +259,14 @@ const readAcceptanceByReference = (
     Effect.sync(
       () =>
         FixtureAcceptanceRowSchema.array().parse(
-          resource
-            .readTransaction(context)
-            .queryRows(
-              `SELECT ${fixtureAcceptanceProjection} FROM ${fixtureRecordTable} WHERE principal_key = ? AND record_id = ?`,
-              [owner, reference.recordId],
-            ),
+          columnsOf(
+            resource
+              .readTransaction(context)
+              .queryRows(
+                `SELECT ${fixtureAcceptanceProjection} FROM ${fixtureRecordTable} WHERE principal_key = ? AND record_id = ?`,
+                [owner, reference.recordId],
+              ),
+          ),
         )[0],
     ),
   );
@@ -317,11 +320,13 @@ const createPersistentFixtureDispatcher = (input: {
       input.resource.read((context) =>
         Effect.sync(
           () =>
-            input.resource
-              .readTransaction(context)
-              .queryRows(`SELECT version FROM ${fixtureRecordTable} WHERE record_id = ?`, [
-                recordId,
-              ])[0] as { readonly version: number } | undefined,
+            columnsOf(
+              input.resource
+                .readTransaction(context)
+                .queryRows(`SELECT version FROM ${fixtureRecordTable} WHERE record_id = ?`, [
+                  recordId,
+                ]),
+            )[0] as { readonly version: number } | undefined,
         ),
       ),
       (row) =>
@@ -596,11 +601,13 @@ export const startIsolatedRedesignComposition = async (input: {
           opened.read((context) =>
             Effect.sync(() =>
               FixtureAcceptanceRowSchema.array().parse(
-                opened
-                  .readTransaction(context)
-                  .queryRows(
-                    `SELECT ${fixtureAcceptanceProjection} FROM ${fixtureRecordTable} ORDER BY record_id`,
-                  ),
+                columnsOf(
+                  opened
+                    .readTransaction(context)
+                    .queryRows(
+                      `SELECT ${fixtureAcceptanceProjection} FROM ${fixtureRecordTable} ORDER BY record_id`,
+                    ),
+                ),
               ),
             ),
           ),

@@ -5,7 +5,7 @@ import {
   commitEnrollmentAcknowledgments,
   recordAcknowledgment,
 } from '@stendar/control/governance/assembly';
-import type { TransactionContext } from '@stendar/control/resources';
+import { StoredRows, type TransactionContext } from '@stendar/control/resources';
 
 const context = {} as TransactionContext;
 
@@ -16,7 +16,7 @@ const captureWrites = (firstOrdinal = 1) => {
     parameters,
     audits,
     access: {
-      queryRows: () => [],
+      queryRows: () => new StoredRows([]),
       execute: (_context: TransactionContext, _sql: string, values?: readonly unknown[]) => {
         parameters.push([...(values ?? [])]);
       },

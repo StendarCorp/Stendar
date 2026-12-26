@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import type { AuditRecordInput } from '../../audit/index.js';
 import { canonicalTimestampCheck, sqlList } from '../../contracts/persistence-checks.js';
-import type { TransactionContext } from '../../resources/index.js';
+import { storedRecord, type TransactionContext } from '../../resources/index.js';
 import type { IdentityPersistenceAccess } from '../assembly.js';
 import type { HumanId } from '../index.js';
 import { CREDENTIAL_ASSOCIATION_TABLE, auditId } from './credential-associations.js';
@@ -153,7 +153,7 @@ const text = (value: unknown, field: string): string => {
 const textOrNull = (value: unknown, field: string): string | null =>
   value === null ? null : text(value, field);
 
-const offerOf = (row: Readonly<Record<string, unknown>>): AssociationOffer => {
+const offerOf = storedRecord('association offer', (row): AssociationOffer => {
   if (!member(ASSOCIATION_OFFER_ACCESS, row.access)) {
     throw new TypeError('invalid association offer access');
   }
@@ -186,7 +186,7 @@ const offerOf = (row: Readonly<Record<string, unknown>>): AssociationOffer => {
     resolvedAt: textOrNull(row.resolved_at, 'resolution time'),
     associationId: textOrNull(row.association_id, 'association'),
   };
-};
+});
 
 const columns =
   'id, principal_id, credential_kind, credential_ref, access, expires_at, terms_json, terms_digest, confirmation, owner_authority_epoch, created_at, offer_expires_at, decision_operation_id, decision_input_digest, state, resolved_at, association_id';
@@ -197,7 +197,7 @@ export const readAssociationOffer = (
 ): AssociationOffer | null => {
   const row = input.access.queryRows(context, `SELECT ${columns} FROM ${table} WHERE id = ?`, [
     input.offerId,
-  ])[0];
+  ]).first;
   return row === undefined ? null : offerOf(row);
 };
 
@@ -213,7 +213,7 @@ export const readPendingAssociationOffer = (
     context,
     `SELECT ${columns} FROM ${table} WHERE credential_kind = ? AND credential_ref = ? AND state = 'pending'`,
     [input.credentialKind, input.credentialRef],
-  )[0];
+  ).first;
   return row === undefined ? null : offerOf(row);
 };
 
@@ -240,7 +240,7 @@ export const listPendingAssociationOffers = (
         input.limit,
       ],
     )
-    .map(offerOf);
+    .allOrNone(offerOf);
 
 export const insertAssociationOffer = (
   context: TransactionContext,

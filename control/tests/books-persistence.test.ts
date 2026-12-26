@@ -23,6 +23,7 @@ import {
 } from '@stendar/control/books';
 import { DecimalSchema } from '@stendar/control/contracts';
 import { openSqliteTestDatabase, type SqliteTestDatabase } from './support/sqlite-test-database.js';
+import { columnsOf } from './support/stored-columns.js';
 
 const directories: string[] = [];
 const hex = (digit: string): string => digit.repeat(32);
@@ -274,12 +275,12 @@ describe('books persistence definitions', () => {
       return Effect.runPromise(
         resource.read((context) =>
           Effect.sync(() =>
-            access
-              .queryRows(
+            columnsOf(
+              access.queryRows(
                 context,
                 "SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'stendar_books_%' ORDER BY name",
-              )
-              .map((row) => row.name),
+              ),
+            ).map((row) => row.name),
           ),
         ),
       );
@@ -331,9 +332,11 @@ describe('books persistence definitions', () => {
       const fees = await Effect.runPromise(
         resource.read((context) =>
           Effect.sync(() =>
-            access.queryRows(
-              context,
-              'SELECT fee_id, amount FROM stendar_books_fees ORDER BY fee_id',
+            columnsOf(
+              access.queryRows(
+                context,
+                'SELECT fee_id, amount FROM stendar_books_fees ORDER BY fee_id',
+              ),
             ),
           ),
         ),
@@ -372,7 +375,9 @@ describe('books persistence definitions', () => {
       );
       const fills = await Effect.runPromise(
         resource.read((context) =>
-          Effect.sync(() => access.queryRows(context, 'SELECT fill_id FROM stendar_books_fills')),
+          Effect.sync(() =>
+            columnsOf(access.queryRows(context, 'SELECT fill_id FROM stendar_books_fills')),
+          ),
         ),
       );
       return { inserted, fills };
@@ -408,7 +413,9 @@ describe('books persistence definitions', () => {
       );
       const orders = await Effect.runPromise(
         resource.read((context) =>
-          Effect.sync(() => access.queryRows(context, 'SELECT order_id FROM stendar_books_orders')),
+          Effect.sync(() =>
+            columnsOf(access.queryRows(context, 'SELECT order_id FROM stendar_books_orders')),
+          ),
         ),
       );
       return { inserted, orders };
@@ -620,9 +627,11 @@ describe('books persistence definitions', () => {
       const rows = await Effect.runPromise(
         resource.read((context) =>
           Effect.sync(() =>
-            access.queryRows(
-              context,
-              'SELECT amount FROM stendar_books_cash_observations ORDER BY source_sequence',
+            columnsOf(
+              access.queryRows(
+                context,
+                'SELECT amount FROM stendar_books_cash_observations ORDER BY source_sequence',
+              ),
             ),
           ),
         ),

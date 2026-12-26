@@ -118,6 +118,7 @@ import {
 import { M3_AGENT_SCOPES, agentClient, issueAgent, type Human } from './exchange-lifecycle-flow.js';
 import { DOCTOR_SECRET_STEP_TEXT } from '@stendar/control/doctor';
 import { matching } from '../../../../tests/matchers.js';
+import { columnsOf } from '../../../../control/tests/support/stored-columns.js';
 
 const waitForCustody = { timeout: 10_000 };
 
@@ -504,11 +505,11 @@ const listedHandles = (owner: Owner) =>
 
 const productText = (owner: Owner): Promise<string> =>
   read(owner, (context) => {
-    const tables = owner.access
-      .queryRows(context, "SELECT name FROM sqlite_master WHERE type = 'table'")
-      .map((row) => String(row.name));
+    const tables = columnsOf(
+      owner.access.queryRows(context, "SELECT name FROM sqlite_master WHERE type = 'table'"),
+    ).map((row) => String(row.name));
     return JSON.stringify(
-      tables.map((table) => owner.access.queryRows(context, `SELECT * FROM "${table}"`)),
+      tables.map((table) => columnsOf(owner.access.queryRows(context, `SELECT * FROM "${table}"`))),
     );
   });
 
@@ -691,7 +692,7 @@ describe('messaging channel connect', () => {
       expect(await listedHandles(owner)).toEqual([]);
       expect(
         await read(owner, (context) =>
-          owner.access.queryRows(context, `SELECT * FROM ${secretEffectsTable}`),
+          columnsOf(owner.access.queryRows(context, `SELECT * FROM ${secretEffectsTable}`)),
         ),
       ).toEqual([]);
     });

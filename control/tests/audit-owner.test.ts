@@ -25,6 +25,7 @@ import {
   writeCoordinatorFixtureFirst,
 } from './support/coordinator-participant.js';
 import { matching } from '../../tests/matchers.js';
+import { columnsOf } from './support/stored-columns.js';
 
 const tempDirectories: string[] = [];
 
@@ -133,9 +134,11 @@ const rootCause = (error: unknown): unknown =>
 const readFixtureRows = (resource: SqliteTestDatabase) =>
   resource.read((context) =>
     Effect.sync(() =>
-      resource
-        .readTransaction(context)
-        .queryRows('SELECT id, value FROM stendar_coordinator_fixture_first_records'),
+      columnsOf(
+        resource
+          .readTransaction(context)
+          .queryRows('SELECT id, value FROM stendar_coordinator_fixture_first_records'),
+      ),
     ),
   );
 
@@ -297,9 +300,11 @@ describe('audit owner', () => {
               }),
               fixture: resource.read((context) =>
                 Effect.sync(() =>
-                  resource
-                    .readTransaction(context)
-                    .queryRows('SELECT id, value FROM stendar_coordinator_fixture_first_records'),
+                  columnsOf(
+                    resource
+                      .readTransaction(context)
+                      .queryRows('SELECT id, value FROM stendar_coordinator_fixture_first_records'),
+                  ),
                 ),
               ),
             }),

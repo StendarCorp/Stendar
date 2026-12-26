@@ -25,6 +25,7 @@ import {
   openSqliteProductDatabase,
   type SqliteProductDatabaseResource,
 } from '../../src/adapters/sqlite-product-database.js';
+import { columnsOf } from '../../../../control/tests/support/stored-columns.js';
 
 const directories: string[] = [];
 const bindingId = 'coinbase-binding';
@@ -212,7 +213,9 @@ const rows = (
   access: BooksPersistenceAccess,
   sql: string,
 ) =>
-  Effect.runPromise(resource.read((context) => Effect.sync(() => access.queryRows(context, sql))));
+  Effect.runPromise(
+    resource.read((context) => Effect.sync(() => columnsOf(access.queryRows(context, sql)))),
+  );
 
 const tableCount = async (
   resource: SqliteProductDatabaseResource,

@@ -200,12 +200,12 @@ const lineagePostureTablePresent = (
 ): Effect.Effect<boolean, StorageTransactionError> =>
   resource.read((context) =>
     Effect.sync(() => {
-      const count = resource
+      const tables = resource
         .readTransaction(context)
-        .queryValue("SELECT COUNT(*) FROM sqlite_schema WHERE type = 'table' AND name = ?", [
+        .queryRows("SELECT name FROM sqlite_schema WHERE type = 'table' AND name = ?", [
           lineagePostureTableName,
         ]);
-      return count === 1;
+      return tables.length === 1;
     }),
   );
 
@@ -241,8 +241,6 @@ const makePersistence = (resource: SqliteProductDatabaseResource) =>
   makeLifecyclePersistence({
     read: resource.read,
     access: {
-      queryValue: (context, sql, parameters) =>
-        resource.readTransaction(context).queryValue(sql, parameters),
       queryRows: (context, sql, parameters) =>
         resource.readTransaction(context).queryRows(sql, parameters),
       execute: (context, sql, parameters) =>
@@ -259,8 +257,6 @@ const commitActivation = (input: {
   input.resource.write((context) =>
     Effect.gen(function* () {
       const access: LifecyclePersistenceAccess = {
-        queryValue: (transactionContext, sql, parameters) =>
-          input.resource.writeTransaction(transactionContext).queryValue(sql, parameters),
         queryRows: (transactionContext, sql, parameters) =>
           input.resource.writeTransaction(transactionContext).queryRows(sql, parameters),
         execute: (transactionContext, sql, parameters) =>
@@ -439,11 +435,11 @@ export const makeInstallationIdentityGenerationStore = (resource: SqliteProductD
               sql: string,
               parameters?: readonly unknown[],
             ) => resource.writeTransaction(transactionContext).execute(sql, parameters),
-            queryValue: (
+            queryRows: (
               transactionContext: typeof context,
               sql: string,
               parameters?: readonly unknown[],
-            ) => resource.writeTransaction(transactionContext).queryValue(sql, parameters),
+            ) => resource.writeTransaction(transactionContext).queryRows(sql, parameters),
           };
           markInstallationIdentityGenerationPublished(context, {
             access,

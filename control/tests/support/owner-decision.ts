@@ -7,7 +7,7 @@ import {
   OWNER_PERSISTENCE_DEFINITIONS,
   establishOwner,
 } from '@stendar/control/identity/owner/assembly';
-import type { TransactionContext } from '@stendar/control/resources';
+import type { StoredRows, TransactionContext } from '@stendar/control/resources';
 import type { GrantAuthorization } from '@stendar/control/contracts/assembly';
 import type { OperationGrantEvidence } from '@stendar/control/contracts';
 import { HumanSessionPrincipalContextSchema } from '@stendar/control/contracts/domain-envelopes';
@@ -58,10 +58,7 @@ export const ownerGrant = (
 
 interface FixtureDatabase {
   readonly readTransaction: (context: TransactionContext) => {
-    readonly queryRows: (
-      sql: string,
-      parameters?: readonly unknown[],
-    ) => readonly Readonly<Record<string, unknown>>[];
+    readonly queryRows: (sql: string, parameters?: readonly unknown[]) => StoredRows;
   };
   readonly writeTransaction: (context: TransactionContext) => {
     readonly execute: (sql: string, parameters?: readonly unknown[]) => unknown;

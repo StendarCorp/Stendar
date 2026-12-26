@@ -19,6 +19,7 @@ import {
 } from '@stendar/control/audit/assembly';
 import { canonicalJsonBytes } from '@stendar/control/contracts';
 import {
+  StoredRows,
   ProtectedSecretMissing,
   type ProductDatabaseResource,
   type ProtectedSecretCustodyResource,
@@ -65,7 +66,7 @@ const openChainStore = () => {
         database.prepare(sql).run(...(parameters as SqlValue[]));
       },
       queryRows: (_context, sql, parameters = []) =>
-        database.prepare(sql).all(...(parameters as SqlValue[])),
+        new StoredRows(database.prepare(sql).all(...(parameters as SqlValue[]))),
     },
     resource,
   });

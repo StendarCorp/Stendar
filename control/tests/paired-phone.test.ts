@@ -63,6 +63,7 @@ import {
   type ProtectedSecretValueStore,
 } from '@stendar/control/resources/protected-secret-custody';
 import { openSqliteTestDatabase, type SqliteTestDatabase } from './support/sqlite-test-database.js';
+import { columnsOf } from './support/stored-columns.js';
 
 const directories: string[] = [];
 const human = humanId('human-1');
@@ -225,7 +226,11 @@ const unfinishedRelayEffects = (owner: Owner) =>
   );
 
 const tableRows = (owner: Owner, sql: string) =>
-  run(owner.resource.read((context) => Effect.sync(() => owner.access.queryRows(context, sql))));
+  run(
+    owner.resource.read((context) =>
+      Effect.sync(() => columnsOf(owner.access.queryRows(context, sql))),
+    ),
+  );
 
 const material = (title: string, expiresAt = '2026-11-23T12:10:00.000Z') => ({
   revision: 'decision-material.v1',
