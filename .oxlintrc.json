@@ -1058,7 +1058,7 @@
               },
               {
                 "path": "apps/local-runtime/tests/redesign/messaging-channel.test.ts",
-                "reason": "delays fixture Telegram polls"
+                "reason": "polls a running daemon for messaging state and delays fixture Telegram polls"
               },
               {
                 "path": "apps/local-runtime/tests/redesign/provider-http-transport.test.ts",
