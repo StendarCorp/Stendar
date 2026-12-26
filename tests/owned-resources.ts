@@ -8,67 +8,78 @@ import { vi, type TestContext } from 'vitest';
 
 type Release<T> = (resource: T) => void | Promise<void>;
 
-export type OwningTest = Pick<TestContext, 'onTestFinished' | 'task'>;
+export interface OwningTest {
+  readonly task: TestContext['task'];
+  readonly onTestFinished: (end: () => void | Promise<void>) => void;
+}
+
+const { setImmediate: nextTurn } = globalThis;
 
 const stillRuns = (test: OwningTest): boolean => test.task.result?.state === 'run';
 
-const inRunningTest = (test: OwningTest): void => {
+const comesFrom = (failure: unknown, reason: unknown): boolean => {
+  const causes = new Set<unknown>();
+  let cause = failure;
+  while (!causes.has(cause)) {
+    causes.add(cause);
+    cause = cause instanceof Error ? cause.cause : undefined;
+  }
+  return causes.has(reason);
+};
+
+const cannotStartAgain = (): never => {
+  throw new Error('Open another one instead of starting this one again after its test.');
+};
+
+export const ownedNow = <T>(test: OwningTest, open: () => T, release: Release<T>): T => {
+  if (test.task.retry || test.task.repeats || test.task.fails) {
+    Object.assign(test.task, { fails: false });
+    throw new Error('Do this in a test that runs once and has to pass.');
+  }
   if (!stillRuns(test))
     throw new Error(
       'Do this in the body of a running test that has not failed, so that the test can clean it up.',
     );
-};
-
-export const forRunningTest = <T>(test: OwningTest, start: () => Promise<T>): Promise<T> =>
-  new Promise((resolve, reject) => {
-    inRunningTest(test);
-    start().then(resolve, (cause: unknown) => {
-      if (stillRuns(test)) reject(cause);
-    });
-  });
-
-export const wasStopped = (failure: unknown): boolean =>
-  failure instanceof Error && failure.name === 'AbortError';
-
-export const failuresAfter = (
-  test: OwningTest,
-  work: Promise<unknown>,
-): Promise<readonly unknown[]> =>
-  work.then(
-    () => [],
-    (cause: unknown) => (stillRuns(test) || wasStopped(cause) ? [] : [cause]),
-  );
-
-export const throwEach = (failures: readonly unknown[]): void => {
-  if (failures.length > 0) throw new AggregateError(failures);
-};
-
-export const owned = <T>(
-  test: OwningTest,
-  open: (testFinished: AbortSignal) => Promise<T>,
-  release: Release<T>,
-): Promise<T> =>
-  forRunningTest(test, () => {
-    const finished = new AbortController();
-    let releaseOpened = async (): Promise<void> => undefined;
-    test.onTestFinished(async () => {
-      finished.abort();
-      await releaseOpened();
-    });
-    const opening = open(finished.signal);
-    const lateFailures = failuresAfter(test, opening);
-    releaseOpened = () => opening.then(release, async () => throwEach(await lateFailures));
-    return opening;
-  });
-
-export const ownedNow = <T>(test: OwningTest, open: () => T, release: Release<T>): T => {
-  inRunningTest(test);
   let releaseOpened: () => void | Promise<void> = () => undefined;
   test.onTestFinished(() => releaseOpened());
   const resource = open();
   releaseOpened = () => release(resource);
   return resource;
 };
+
+export const owned = <T>(
+  test: OwningTest,
+  open: (stopped: AbortSignal) => Promise<T>,
+  release: Release<T>,
+  stopping = new AbortController(),
+): Promise<T> =>
+  new Promise((resolve, reject) => {
+    const opening = ownedNow(
+      test,
+      () => open(stopping.signal),
+      async (started) => {
+        stopping.abort();
+        await started.then(release, () => undefined);
+        const failure = await lateFailure;
+        if (failure !== undefined && !comesFrom(failure.cause, stopping.signal.reason))
+          throw new AggregateError([failure.cause]);
+      },
+    );
+    const lateFailure = opening.then(
+      (resource) => {
+        if (stillRuns(test)) resolve(resource);
+        return undefined;
+      },
+      async (cause: unknown) => {
+        await new Promise((turned) => {
+          nextTurn(turned);
+        });
+        if (!stillRuns(test)) return { cause };
+        reject(cause);
+        return undefined;
+      },
+    );
+  });
 
 export const temporaryDirectory = (test: OwningTest, prefix: string): Promise<string> =>
   owned(
@@ -93,6 +104,7 @@ const openAt = (test: OwningTest, server: Server, path: string): Promise<Server>
       return server;
     },
     async () => {
+      server.listen = cannotStartAgain;
       const closing = server[Symbol.asyncDispose]();
       for (const socket of accepted) socket.destroy();
       await closing;
@@ -127,27 +139,27 @@ export const openFakeClock = (
       vi.useRealTimers();
     },
   );
+  const step = (change: () => unknown): void => {
+    ownedNow(test, change, () => undefined);
+  };
   return {
     advance: (milliseconds) => {
-      inRunningTest(test);
-      vi.advanceTimersByTime(milliseconds);
+      step(() => vi.advanceTimersByTime(milliseconds));
     },
     set: (time) => {
-      inRunningTest(test);
-      vi.setSystemTime(time);
+      step(() => vi.setSystemTime(time));
     },
     restore: () => {
-      inRunningTest(test);
-      vi.useRealTimers();
+      step(() => vi.useRealTimers());
     },
   };
 };
 
+export const openSocket = <T extends Socket>(test: OwningTest, connect: () => T): T =>
+  ownedNow(test, connect, (socket) => {
+    socket.connect = cannotStartAgain;
+    socket.destroy();
+  });
+
 export const openConnection = (test: OwningTest, path: string): Socket =>
-  ownedNow(
-    test,
-    () => new Socket().connect(path),
-    (socket) => {
-      socket.destroy();
-    },
-  );
+  openSocket(test, () => new Socket().connect(path));

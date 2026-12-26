@@ -1,3 +1,4 @@
+import { addAbortListener } from 'node:events';
 import { setImmediate as eventLoopTurn } from 'node:timers/promises';
 import type { TLSSocket } from 'node:tls';
 import {
@@ -12,20 +13,23 @@ import {
   type TlsLocalIpcClientProtocolListenerOptions,
 } from '../../../src/adapters/client-protocol-listener.js';
 import {
-  failuresAfter,
-  forRunningTest,
+  openSocket,
   owned,
   ownedNow,
   temporaryDirectory,
-  throwEach,
-  wasStopped,
   type OwningTest,
 } from '../../../../../tests/owned-resources.js';
+import {
+  startWatchingServerConnections,
+  watchClosingStarts,
+  watchServerConnections,
+} from './client-protocol-listener.js';
 import {
   connectToLocalIpc,
   fetchOver,
   startTlsLocalIpcTestListenerIn,
   type LocalIpcRequestInit,
+  type PinnedTransportTarget,
   type TlsLocalIpcTestListener,
 } from './tls-local-ipc-listener.js';
 
@@ -41,45 +45,90 @@ export const openInterval = (
   milliseconds: number,
 ): NodeJS.Timeout => ownedNow(test, () => setInterval(run, milliseconds), clearInterval);
 
-export const elapsed = (test: OwningTest, milliseconds: number): Promise<void> =>
-  new Promise((resolve) => {
-    openTimer(test, resolve, milliseconds);
+const timePasses = (milliseconds: number, stopped: AbortSignal): Promise<undefined> =>
+  new Promise((resolve, reject) => {
+    const timer = setTimeout(resolve, milliseconds, undefined);
+    addAbortListener(stopped, () => {
+      clearTimeout(timer);
+      reject(stopped.reason);
+    });
   });
 
-export const within = async <T>(
+const turnsPass = async (turns: number, stopped: AbortSignal): Promise<undefined> => {
+  for (let turn = 0; turn < turns; turn += 1) {
+    await eventLoopTurn();
+    stopped.throwIfAborted();
+  }
+};
+
+export const elapsed = (test: OwningTest, milliseconds: number): Promise<void> =>
+  owned(
+    test,
+    (stopped) => timePasses(milliseconds, stopped),
+    () => undefined,
+  );
+
+const collectFailures = (test: OwningTest): ((failure: unknown) => void) => {
+  const failures: unknown[] = [];
+  let areReported = false;
+  ownedNow(
+    test,
+    () => undefined,
+    () => {
+      areReported = true;
+      if (failures.length > 0) throw new AggregateError(failures);
+    },
+  );
+  return (failure) => {
+    if (areReported) throw failure;
+    failures.push(failure);
+  };
+};
+
+const beforeLimit = async <T>(
+  test: OwningTest,
+  work: () => Promise<T>,
+  limit: (stopped: AbortSignal) => Promise<undefined>,
+): Promise<T | undefined> => {
+  const failsLate = collectFailures(test);
+  const stopping = new AbortController();
+  return owned(
+    test,
+    (stopped) =>
+      new Promise<T | undefined>((resolve, reject) => {
+        void work().then(
+          (value) => {
+            stopping.abort();
+            resolve(value);
+          },
+          (cause: unknown) => {
+            if (stopping.signal.aborted) failsLate(cause);
+            stopping.abort();
+            reject(cause);
+          },
+        );
+        void limit(stopped).then((passed) => {
+          stopping.abort();
+          resolve(passed);
+        }, reject);
+      }),
+    () => undefined,
+    stopping,
+  );
+};
+
+export const within = <T>(
   test: OwningTest,
   milliseconds: number,
-  work: Promise<T>,
-): Promise<T | undefined> => {
-  let timer: NodeJS.Timeout | undefined;
-  const limit = new Promise<undefined>((resolve) => {
-    timer = openTimer(
-      test,
-      () => {
-        resolve(undefined);
-      },
-      milliseconds,
-    );
-  });
-  try {
-    return await Promise.race([work, limit]);
-  } finally {
-    clearTimeout(timer);
-  }
-};
+  work: () => Promise<T>,
+): Promise<T | undefined> =>
+  beforeLimit(test, work, (stopped) => timePasses(milliseconds, stopped));
 
-export const withinTurns = async <T>(turns: number, work: Promise<T>): Promise<T | undefined> => {
-  const ended = new AbortController();
-  const limit = async (): Promise<undefined> => {
-    for (let turn = 0; turn < turns && !ended.signal.aborted; turn += 1) await eventLoopTurn();
-    return undefined;
-  };
-  try {
-    return await Promise.race([work, limit()]);
-  } finally {
-    ended.abort();
-  }
-};
+export const withinTurns = <T>(
+  test: OwningTest,
+  turns: number,
+  work: () => Promise<T>,
+): Promise<T | undefined> => beforeLimit(test, work, (stopped) => turnsPass(turns, stopped));
 
 interface Closable {
   readonly close: () => Promise<void>;
@@ -92,44 +141,60 @@ type Owned<T extends Closable> = T & { readonly [ownedByTest]: OwningTest };
 const isClosed = (failure: unknown): boolean =>
   failure instanceof Error && 'code' in failure && failure.code === 'ERR_SERVER_NOT_RUNNING';
 
-const failuresIn = (results: readonly PromiseSettledResult<void>[]): readonly unknown[] =>
-  results.filter((result) => result.status === 'rejected').map(({ reason }): unknown => reason);
-
 const releasable = <T extends Closable>(
   test: OwningTest,
   resource: T,
+  fails: (failure: unknown) => void,
 ): { readonly closable: Owned<T>; readonly release: () => Promise<void> } => {
-  const closes: Promise<void>[] = [];
-  const lateFailures: Promise<readonly unknown[]>[] = [];
-  const release = async (): Promise<void> => {
-    const closesFirst = closes.length === 0;
-    if (closesFirst) closes.push(resource.close());
-    const settled = await Promise.allSettled(closes);
-    const isReleased = settled.some(({ status }) => status === 'fulfilled');
-    const again = isReleased ? [] : await Promise.allSettled([resource.close()]);
-    throwEach([
-      ...(closesFirst ? failuresIn(settled) : (await Promise.all(lateFailures)).flat()),
-      ...failuresIn(again).filter((failure) => !isClosed(failure)),
-    ]);
+  let isClosing = false;
+  let isReleased = false;
+  const closeEnds: (() => void | Promise<void>)[] = [];
+  const untilRelease: OwningTest = {
+    task: test.task,
+    onTestFinished: (closeEnd) => {
+      closeEnds.unshift(closeEnd);
+    },
   };
-  const close = (): Promise<void> =>
-    forRunningTest(test, () => {
-      const closing = resource.close();
-      closes.push(closing);
-      lateFailures.push(failuresAfter(test, closing));
-      return closing;
-    });
+  const closeOnce = async (): Promise<void> => {
+    isClosing = true;
+    await resource.close();
+    isReleased = true;
+  };
+  const reported = async (closing: () => void | Promise<void>): Promise<void> => {
+    try {
+      await closing();
+    } catch (cause) {
+      for (const failure of cause instanceof AggregateError ? cause.errors : [cause])
+        fails(failure);
+    }
+  };
+  const closeAgain = async (): Promise<void> => {
+    try {
+      await closeOnce();
+    } catch (cause) {
+      if (!isClosed(cause)) throw cause;
+    }
+  };
+  const release = async (): Promise<void> => {
+    await Promise.all(closeEnds.map(reported));
+    if (!isClosing) await reported(closeOnce);
+    if (!isReleased) await reported(closeAgain);
+  };
+  const close = (): Promise<void> => owned(untilRelease, closeOnce, () => undefined);
   return { closable: { ...resource, close, [ownedByTest]: test }, release };
 };
 
 export const openClosable = async <T extends Closable>(
   test: OwningTest,
-  open: (testFinished: AbortSignal) => Promise<T>,
+  open: (stopped: AbortSignal) => Promise<T>,
+  stopping?: AbortController,
 ): Promise<Owned<T>> => {
+  const fails = collectFailures(test);
   const { closable } = await owned(
     test,
-    async (testFinished) => releasable(test, await open(testFinished)),
+    async (stopped) => releasable(test, await open(stopped), fails),
     ({ release }) => release(),
+    stopping,
   );
   return closable;
 };
@@ -137,53 +202,62 @@ export const openClosable = async <T extends Closable>(
 export const openClient = (
   test: OwningTest,
   ...target: Parameters<typeof connectToLocalIpc>
-): TLSSocket =>
-  ownedNow(
-    test,
-    () => connectToLocalIpc(...target),
-    (client) => {
-      client.destroy();
-    },
-  );
+): TLSSocket => openSocket(test, () => connectToLocalIpc(...target));
 
-export const fetchOverLocalIpc = (
+const withSignal = (stopped: AbortSignal, signal: AbortSignal | undefined): AbortSignal =>
+  signal === undefined ? stopped : AbortSignal.any([stopped, signal]);
+
+export const fetchOverLocalIpc = async (
   test: OwningTest,
   socketPath: string,
   path: string,
-  init?: LocalIpcRequestInit,
-): Promise<Response> =>
-  forRunningTest(test, () => fetchOver(() => openClient(test, socketPath), path, init));
-
-const transportOf = (
-  test: OwningTest,
-  transport: ClientProtocolTransport,
-): ClientProtocolTransport => ({
-  request: (request) => forRunningTest(test, () => transport.request(request)),
-});
+  init: LocalIpcRequestInit = {},
+): Promise<Response> => {
+  const client = openClient(test, socketPath);
+  return owned(
+    test,
+    (stopped) =>
+      fetchOver(() => client, path, { ...init, signal: withSignal(stopped, init.signal) }),
+    () => undefined,
+  );
+};
 
 export const openTransport = (
   test: OwningTest,
-  ...target: Parameters<typeof createPinnedLocalIpcClientProtocolTransport>
-): ClientProtocolTransport =>
-  transportOf(test, createPinnedLocalIpcClientProtocolTransport(...target));
+  target: PinnedTransportTarget,
+): ClientProtocolTransport => ({
+  request: (message) =>
+    owned(
+      test,
+      (stopped) =>
+        createPinnedLocalIpcClientProtocolTransport({
+          ...target,
+          signal: withSignal(stopped, target.signal),
+        }).request(message),
+      () => undefined,
+    ),
+});
 
-export const openListener = (
+export const openListener = async (
   test: OwningTest,
   options: Parameters<typeof startTlsLocalIpcTestListenerIn>[1],
-): Promise<Owned<TlsLocalIpcTestListener>> =>
-  forRunningTest(test, async () => {
-    const root = await temporaryDirectory(test, 'stendar-ipc-listener-');
-    return openClosable(test, async () => {
-      const listener = await startTlsLocalIpcTestListenerIn(root, options);
-      return {
-        ...listener,
-        transport: (credential) => transportOf(test, listener.transport(credential)),
-        connect: () => openClient(test, listener.socketPath),
-        fetch: (path: string, init?: LocalIpcRequestInit) =>
-          fetchOverLocalIpc(test, listener.socketPath, path, init),
-      };
-    });
+): Promise<Owned<TlsLocalIpcTestListener>> => {
+  const root = await temporaryDirectory(test, 'stendar-ipc-listener-');
+  return openClosable(test, async () => {
+    const listener = await startTlsLocalIpcTestListenerIn(root, options);
+    return {
+      ...listener,
+      transport: (credential) =>
+        openTransport(test, {
+          ...listener.pinned,
+          ...(credential === undefined ? {} : { credential }),
+        }),
+      connect: () => openClient(test, listener.socketPath),
+      fetch: (path: string, init?: LocalIpcRequestInit) =>
+        fetchOverLocalIpc(test, listener.socketPath, path, init),
+    };
   });
+};
 
 type OwnedListener = Owned<TlsLocalIpcClientProtocolListener>;
 
@@ -195,10 +269,10 @@ export const openListenerAt = (
 
 const startOnceFree = async (
   options: TlsLocalIpcClientProtocolListenerOptions,
-  testFinished: AbortSignal,
+  stopped: AbortSignal,
 ): Promise<TlsLocalIpcClientProtocolListener> => {
   for (;;) {
-    testFinished.throwIfAborted();
+    stopped.throwIfAborted();
     try {
       return await createTlsLocalIpcClientProtocolListener(options);
     } catch (cause) {
@@ -208,33 +282,41 @@ const startOnceFree = async (
   }
 };
 
-export const replaceListener = (
+export const replaceListener = async (
   test: OwningTest,
   running: Owned<Closable>,
   options: TlsLocalIpcClientProtocolListenerOptions,
-): Promise<OwnedListener> =>
-  forRunningTest(test, async () => {
-    const failures: unknown[] = [];
-    test.onTestFinished(() => {
-      throwEach(failures.slice(1));
-    });
-    const failed = new AbortController();
-    const observed = async <T>(work: Promise<T>): Promise<T> => {
-      try {
-        return await work;
-      } catch (cause) {
-        if (!wasStopped(cause)) failures.push(cause);
-        failed.abort();
-        throw cause;
-      }
-    };
-    const [, replacement] = await Promise.all([
-      observed(running.close()),
-      observed(
-        openClosable(test, (testFinished) =>
-          startOnceFree(options, AbortSignal.any([testFinished, failed.signal])),
-        ),
-      ),
-    ]);
-    return replacement;
+): Promise<OwnedListener> => {
+  const stopping = new AbortController();
+  const failsLate = collectFailures(test);
+  const observed = async <T>(side: Promise<T>): Promise<T> => {
+    try {
+      return await side;
+    } catch (cause) {
+      if (stopping.signal.aborted && cause !== stopping.signal.reason) failsLate(cause);
+      stopping.abort();
+      throw cause;
+    }
+  };
+  const [, replacement] = await Promise.all([
+    observed(running.close()),
+    observed(openClosable(test, (stopped) => startOnceFree(options, stopped), stopping)),
+  ]);
+  return replacement;
+};
+
+export const openClosingWatch = (test: OwningTest): ReturnType<typeof watchClosingStarts> =>
+  ownedNow(test, watchClosingStarts, (closing) => {
+    closing.stop();
   });
+
+export const watchConnections = async <T>(
+  test: OwningTest,
+  operation: Parameters<typeof watchServerConnections<T>>[0],
+): ReturnType<typeof watchServerConnections<T>> =>
+  watchServerConnections(
+    operation,
+    ownedNow(test, startWatchingServerConnections, ({ stop }) => {
+      stop();
+    }),
+  );

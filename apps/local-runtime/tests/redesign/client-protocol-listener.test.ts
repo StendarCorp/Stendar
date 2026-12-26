@@ -60,9 +60,6 @@ import {
   largeAnswerOverrides,
   listenerTestOptions,
   statusCodesIn,
-  startWatchingServerConnections,
-  watchClosingStarts,
-  watchServerConnections,
 } from '../fixtures/redesign/client-protocol-listener.js';
 import {
   createTlsListenerIdentity,
@@ -74,12 +71,14 @@ import {
   elapsed,
   fetchOverLocalIpc,
   openClient,
+  openClosingWatch,
   openInterval,
   openListener,
   openListenerAt,
   openTimer,
   openTransport,
   replaceListener,
+  watchConnections,
   within,
   withinTurns,
 } from '../fixtures/redesign/owned-local-ipc.js';
@@ -105,22 +104,6 @@ import {
 
 const stopTheClock = (test: OwningTest): FakeClock =>
   openFakeClock(test, { toFake: ['setTimeout', 'clearTimeout'] });
-
-const openClosingWatch = (test: OwningTest): ReturnType<typeof watchClosingStarts> =>
-  ownedNow(test, watchClosingStarts, (closing) => {
-    closing.stop();
-  });
-
-const watchConnections = <T>(
-  test: OwningTest,
-  operation: Parameters<typeof watchServerConnections<T>>[0],
-) =>
-  watchServerConnections(
-    operation,
-    ownedNow(test, startWatchingServerConnections, ({ stop }) => {
-      stop();
-    }),
-  );
 
 const authorization = (secret: string) =>
   createClientProtocolAuthorizationHeader({
@@ -261,7 +244,7 @@ const rawSocketExchange = (test: OwningTest, socket: Socket) => {
       return statusCodes();
     },
     closedWithin: (withinMs: number): Promise<number | undefined> =>
-      within(test, withinMs, closedAfter),
+      within(test, withinMs, () => closedAfter),
     close: (): void => {
       socket.destroy();
     },
@@ -4041,19 +4024,17 @@ describe('client protocol listener unfinished TLS handshakes', () => {
   );
 
   const stateWithin200Turns = async (
+    test: OwningTest,
     connection: ReturnType<typeof connectWithoutHandshake>,
   ): Promise<'closed' | 'open'> =>
-    (await withinTurns(
-      200,
-      connection.closed.then(() => 'closed' as const),
-    )) ?? 'open';
+    (await withinTurns(test, 200, () => connection.closed.then(() => 'closed' as const))) ?? 'open';
 
   it('closes a connection that is still in the TLS handshake at once on a stopped clock when it closes without a shutdown bound', async (test) => {
     const { listener, unfinished } = await closingDuringHandshake(test);
     stopTheClock(test);
     await Promise.all([
       listener.close(),
-      expect(stateWithin200Turns(unfinished)).resolves.toBe('closed'),
+      expect(stateWithin200Turns(test, unfinished)).resolves.toBe('closed'),
     ]);
   });
 
@@ -4062,9 +4043,9 @@ describe('client protocol listener unfinished TLS handshakes', () => {
     const clock = stopTheClock(test);
     const staysOpenUntilItsBound = async (): Promise<void> => {
       clock.advance(299);
-      await expect(stateWithin200Turns(unfinished)).resolves.toBe('open');
+      await expect(stateWithin200Turns(test, unfinished)).resolves.toBe('open');
       clock.advance(1);
-      await expect(stateWithin200Turns(unfinished)).resolves.toBe('closed');
+      await expect(stateWithin200Turns(test, unfinished)).resolves.toBe('closed');
     };
     await Promise.all([listener.close(), staysOpenUntilItsBound()]);
   });
@@ -4541,7 +4522,7 @@ describe('client protocol listener disconnect and close', () => {
     listener: TlsLocalIpcTestListener,
     boundMs: number,
   ): Promise<'closed' | 'still open'> => {
-    const closing = listener.close().then(() => 'closed' as const);
+    const closing = () => listener.close().then(() => 'closed' as const);
     return (await within(test, boundMs, closing)) ?? 'still open';
   };
 

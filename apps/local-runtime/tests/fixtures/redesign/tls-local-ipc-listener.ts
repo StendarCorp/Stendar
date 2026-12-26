@@ -61,7 +61,12 @@ export interface LocalIpcRequestInit {
   readonly signal?: AbortSignal;
 }
 
+export type PinnedTransportTarget = Parameters<
+  typeof createPinnedLocalIpcClientProtocolTransport
+>[0];
+
 export interface TlsLocalIpcTestListener {
+  readonly pinned: Pick<PinnedTransportTarget, 'socketPath' | 'trustRecordReader'>;
   readonly socketPath: string;
   readonly transport: (credential?: ClientProtocolCredential) => ClientProtocolTransport;
   readonly fetch: (path: string, init?: LocalIpcRequestInit) => Promise<Response>;
@@ -148,12 +153,13 @@ export const startTlsLocalIpcTestListenerIn = async (
         publicKeyFingerprint: identity.fingerprint,
       }),
   };
+  const pinned = { socketPath, trustRecordReader };
   return {
     socketPath,
+    pinned,
     transport: (credential) =>
       createPinnedLocalIpcClientProtocolTransport({
-        socketPath,
-        trustRecordReader,
+        ...pinned,
         ...(credential === undefined ? {} : { credential }),
       }),
     fetch: (path, init) => fetchOver(() => connectToLocalIpc(socketPath), path, init),
