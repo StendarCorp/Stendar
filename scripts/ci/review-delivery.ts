@@ -2,7 +2,14 @@ import { isDeepStrictEqual } from 'node:util';
 
 import { admit, ghReader, readQueueFacts } from './queue-admission.ts';
 import { fullSha, parseDecision, positiveId, type ReviewDecision } from './review-decision.ts';
-import { awaitSuccessfulRun, dispatch, liveComparison, repository } from './review-dispatch.ts';
+import {
+  awaitSuccessfulRun,
+  checkTitle,
+  dispatch,
+  liveComparison,
+  repository,
+  type CheckPurpose,
+} from './review-dispatch.ts';
 import { reviewGitText } from './review-git.ts';
 import { currentRecord, readDecision } from './review-record.ts';
 import { compareRecords } from './review-run.ts';
@@ -10,7 +17,6 @@ import { fieldOf } from './unknown-fields.ts';
 
 type Target = { pullRequest: number; head: string; base: string };
 type Published = ReturnType<typeof readDecision>;
-type Purpose = 'handoff' | 'prequeue';
 
 function targetInputs({ pullRequest, head }: Target) {
   return { 'pull-request': String(pullRequest), head };
@@ -71,13 +77,13 @@ function receipt({ decision, recordId }: Published, handoffRun: number) {
   return { repository, pullRequest, base, head, prRun, decisionRun: recordId, handoffRun };
 }
 
-function verifyCheck({ decision, recordId }: Published, purpose: Purpose, id: number) {
+function verifyCheck({ decision, recordId }: Published, purpose: CheckPurpose, id: number) {
   const { pullRequest, base, head } = decision;
-  const title = `Review ${purpose} PR ${pullRequest} ${head} decision ${recordId}`;
+  const title = checkTitle(purpose, pullRequest, head, recordId);
   return awaitSuccessfulRun('review-handoff.yml', id, base, title);
 }
 
-async function check(result: Published, purpose: Purpose, earlier?: number) {
+async function check(result: Published, purpose: CheckPurpose, earlier?: number) {
   const id = dispatch('review-handoff.yml', {
     ...targetInputs(result.decision),
     decision: String(result.recordId),

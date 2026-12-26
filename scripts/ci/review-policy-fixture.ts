@@ -236,6 +236,48 @@ fi
   api(pilotHistory, { total_count: 0, workflow_runs: [] });
   api(emergencyHistory, { total_count: 0, workflow_runs: [] });
 
+  const deliveryRuns = new Map<number, Record<string, unknown>>();
+  function checks(pullRequest: number, proposed: string, decision: number) {
+    for (const [index, purpose] of ['prequeue', 'handoff'].entries()) {
+      const id = 600 + 2 * decision - index;
+      const minute = 2 - index;
+      const success = { status: 'completed', conclusion: 'success' };
+      api(`actions/runs/${id}/attempts/1/jobs?per_page=100`, {
+        total_count: 1,
+        jobs: [
+          {
+            ...success,
+            id: id + 10,
+            run_id: id,
+            name: 'check / observe',
+            steps: [{ ...success, name: 'Observe the review decision' }],
+          },
+        ],
+      });
+      deliveryRuns.set(id, {
+        ...run,
+        id,
+        run_number: id,
+        display_title: `Review ${purpose} PR ${pullRequest} ${proposed} decision ${decision}`,
+        event: 'workflow_dispatch',
+        path: '.github/workflows/review-handoff.yml',
+        head_branch: 'main',
+        head_sha: base,
+        created_at: `2026-01-01T00:0${minute}:00Z`,
+        updated_at: `2026-01-01T00:0${minute}:30Z`,
+      });
+    }
+    api(
+      'actions/workflows/review-handoff.yml/runs?event=workflow_dispatch&branch=main&per_page=100',
+      {
+        total_count: deliveryRuns.size,
+        workflow_runs: [...deliveryRuns.values()].toSorted(
+          (a, b) => Number(b.run_number) - Number(a.run_number),
+        ),
+      },
+    );
+  }
+
   type Verdict = 'primary-ready' | 'both-ready' | 'hold' | 'emergency';
   const decisions = new Map<number, Record<string, unknown>>();
   function decidePullRequest(
@@ -269,6 +311,8 @@ fi
       ),
     });
     upload(id, 'review-decision');
+    if (decision.verdict === 'primary-ready' || decision.verdict === 'both-ready')
+      checks(pullRequest, decision.head, id);
   }
   function decide(verdict: Verdict, decided = head, id = 3, groupTree?: string) {
     decidePullRequest(7, id, { head: decided, prRun: 2, verdict, groupTree });
@@ -392,6 +436,7 @@ fi
       ],
     });
     upload(id, 'emergency-review-authorization');
+    checks(7, head, id);
   }
   function emergency(overrides: Record<string, string> = {}, createdAt?: string) {
     const recorded = record(overrides, createdAt);

@@ -19,6 +19,7 @@ import type { EmergencyAuthorization } from './emergency-review.ts';
 import { admit, ghReader, readQueueFacts, type Refusal } from './queue-admission.ts';
 import { checkPlans } from './review-coverage-plans.ts';
 import { DecisionRefusal, type ReviewDecision } from './review-decision.ts';
+import { requireDeliveryChecks } from './review-dispatch.ts';
 import { reason } from './review-git.ts';
 import { observedRecord, readDecision } from './review-record.ts';
 import {
@@ -39,6 +40,7 @@ export type Context = {
   readonly head: string;
   readonly base: string;
   readonly candidate: QueuedCandidate | undefined;
+  readonly phase?: 'handoff';
 };
 
 export class JudgmentStop extends Error {
@@ -281,6 +283,8 @@ export async function judgeCoverage(
   const result = admit(request, queueFacts);
   if (result.kind !== 'admitted' && queueFacts.pullRequest.head !== head)
     throw new JudgmentStop('unconfirmed', notAdmitted(result.reasons));
+  if (context.phase !== 'handoff' && result.kind === 'admitted')
+    requireDeliveryChecks(repo, decision, authorization?.run ?? judged.record?.id, openedAt);
   const last = readEvidence(() => {
     const now = stillOpen(confirmed(() => readLiveComparison(repo, pullRequest)));
     if (candidate) queuedOn(cwd, now, candidate);

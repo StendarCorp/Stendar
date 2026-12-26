@@ -308,7 +308,11 @@ async function trustedHandoff(facts: HandoffFacts, repo: string, pullRequest: nu
   const context = { cwd: process.cwd(), repo, policy: base, pullRequest, head, base };
   let judgment: Judgment;
   try {
-    judgment = await judgeCoverage({ ...context, candidate: undefined }, live, openedAt);
+    judgment = await judgeCoverage(
+      { ...context, candidate: undefined, phase: 'handoff' },
+      live,
+      openedAt,
+    );
   } catch (error) {
     if (error instanceof JudgmentStop) throw new CoverageStop(error.kind, error.message);
     throw error;

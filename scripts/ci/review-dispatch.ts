@@ -1,9 +1,9 @@
 import { execFileSync } from 'node:child_process';
 import { setTimeout as sleep } from 'node:timers/promises';
 
-import { githubJson, githubReadTimeoutMs } from './review-artifacts.ts';
+import { githubJson, githubPages, githubReadTimeoutMs } from './review-artifacts.ts';
 import { positiveId } from './review-decision.ts';
-import { completeRows, runIdentity } from './review-run.ts';
+import { completeRows, newestRunSinceOpened, requireRun, runIdentity } from './review-run.ts';
 import { fieldOf } from './unknown-fields.ts';
 
 export const repository = 'StendarCorp/Stendar';
@@ -92,6 +92,69 @@ function requireHandoffJob(path: string, id: number) {
     !successful(checks[0])
   )
     throw new Error(`Run ${id} lacks a successful observer job and step on attempt 1`);
+}
+
+export type CheckPurpose = 'handoff' | 'prequeue';
+
+export function checkTitle(
+  purpose: CheckPurpose,
+  pullRequest: number,
+  head: string,
+  decision: number,
+) {
+  return `Review ${purpose} PR ${pullRequest} ${head} decision ${decision}`;
+}
+
+export function requireDeliveryChecks(
+  repo: string,
+  comparison: { pullRequest: number; base: string; head: string },
+  decision: number | undefined,
+  openedAt: string,
+) {
+  if (!decision) throw new Error('No decision to check before queue entry');
+  const { pullRequest, base, head } = comparison;
+  const path = `repos/${repo}/actions/workflows/review-handoff.yml/runs?event=workflow_dispatch&branch=main&per_page=100`;
+  const read = githubPages(path);
+  const pages = new Map<number, unknown>();
+  function page(index: number) {
+    if (!pages.has(index)) pages.set(index, read(index));
+    return pages.get(index);
+  }
+  const check = (purpose: CheckPurpose) => {
+    const title = checkTitle(purpose, pullRequest, head, decision);
+    const run = newestRunSinceOpened(
+      page,
+      { name: 'Delivery checks', title },
+      pullRequest,
+      openedAt,
+    );
+    if (!run)
+      throw new Error(
+        `Missing ${purpose} check for PR ${pullRequest} at ${head} on decision ${decision}`,
+      );
+    const { id, row } = run;
+    requireRun(row, repo, 'workflow_dispatch', 'review-handoff.yml');
+    if (
+      id === decision ||
+      fieldOf(row, 'head_branch') !== 'main' ||
+      fieldOf(row, 'head_sha') !== base
+    )
+      throw new Error(`Run ${id} does not confirm ${purpose} on main at ${base}`);
+    requireHandoffJob(`repos/${repo}/actions/runs/${id}`, id);
+    return run;
+  };
+  const handoff = check('handoff');
+  const prequeue = check('prequeue');
+  const finished = fieldOf(handoff.row, 'updated_at');
+  const started = fieldOf(prequeue.row, 'created_at');
+  if (
+    handoff.sequence >= prequeue.sequence ||
+    handoff.id === prequeue.id ||
+    typeof finished !== 'string' ||
+    typeof started !== 'string' ||
+    !(Date.parse(finished) <= Date.parse(started))
+  )
+    throw new Error(`Prequeue check ${prequeue.id} must follow successful handoff ${handoff.id}`);
 }
 
 const pending = new Set(['queued', 'in_progress', 'waiting', 'requested', 'pending']);

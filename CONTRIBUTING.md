@@ -80,6 +80,8 @@ node scripts/ci/review-delivery.ts queue "$receipt"
 
 `queue` verifies the first check, runs a distinct check on the same decision and rechecks admission, comparison, queue membership and latest decision before dispatching once with the full reviewed head. Save both check IDs and the queue run ID on the task. For authorized manual entry use `check-only` instead and repeat after a delay.
 
+At queue admission and on each merge candidate, the judge checks the latest handoff and prequeue runs for that PR, head, and decision. Each must pass on its first attempt on the main commit of the decision. The handoff must finish before the prequeue run starts. A diagnostic cannot stand in for either check. During the advisory period, confirm the judgment before queueing.
+
 After a failed check resolve the cause. For the same current verified decision, get a fresh receipt with `node scripts/ci/review-delivery.ts resume "$pr" "$head" "$decision_run"`. If a write times out or lacks a run ID, check dispatch history, decision and queue membership before retrying. Leave uncertain writes pending. Reassess and obtain a new receipt after any commit or decision change.
 
 For diagnostics dispatch **Check review coverage before handoff** on `main` with the PR number and full head SHA. It records nothing and produces no receipt. Inspect its annotation for comparisons, runs, round and next step. Hand off only a ready result. Recheck after a later decision. Treat inconsistent or incomplete history as unconfirmed. The check cannot verify private reports, identity or fix proof.
