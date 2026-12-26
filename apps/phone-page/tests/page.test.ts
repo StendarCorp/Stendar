@@ -88,6 +88,8 @@ const proposals = [
   },
 ];
 const listedTitle = '"Buy 0.01 BTC with USD"';
+const cannotReadEvery =
+  'Stendar cannot read every waiting proposal. Run stendar proposals list at the terminal to see which.';
 
 afterEach(() => {
   closeTestStendars();
@@ -1400,6 +1402,30 @@ describe('the phone page in headless Chrome', () => {
     expect(await harness.page.text()).not.toContain('Waiting for Stendar.');
   }, 60_000);
 
+  it('lists the proposals that Stendar can read, and says while it cannot read another where to see which', async (context) => {
+    requireLane(context, {
+      lane: 'ubuntu-latest',
+      condition: browserPath !== undefined,
+      reason: noBrowser,
+    });
+    const harness = await setUp();
+    harness.stendar.cannotRead(2);
+    await pairPage(harness);
+
+    await harness.page.waitForText(listedTitle);
+    expect(await harness.page.text()).toContain(cannotReadEvery);
+
+    harness.stendar.cannotRead(0);
+    harness.stendar.endElsewhere(actionId, 'expiry');
+    await harness.page.click('#refresh');
+    await vi.waitFor(async () => {
+      expect(await harness.page.text()).not.toContain(listedTitle);
+    });
+    const refreshed = await harness.page.text();
+    expect(refreshed).toContain('"Buy 0.02 BTC with USD"');
+    expect(refreshed).not.toContain(cannotReadEvery);
+  }, 60_000);
+
   it('says that Stendar could not read a proposal, rather than that it no longer waits, when Stendar fails to read it, and reads it on a retry', async (context) => {
     requireLane(context, {
       lane: 'ubuntu-latest',
@@ -1412,7 +1438,11 @@ describe('the phone page in headless Chrome', () => {
 
     await harness.page.click(`[data-action-id="${actionId}"]`);
     await harness.page.waitForText('Stendar could not read this proposal.');
-    expect(await harness.page.text()).not.toContain('no longer waits');
+    const unread = await harness.page.text();
+    expect(unread).not.toContain('no longer waits');
+    expect(unread).toContain(
+      `Reject this proposal at the terminal with stendar proposals decide ${actionId} --reject.`,
+    );
 
     harness.stendar.refuse('read-decision-material', 'not-found');
     await harness.page.click('#retry');

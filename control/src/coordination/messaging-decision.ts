@@ -4,11 +4,11 @@ import {
   readMessagingReferenceByHash,
   retirePendingMessagingReferences,
   type MessagingPersistenceAccess,
+  type MessagingReferenceRecord,
 } from '../authority/messaging/assembly.js';
 import {
   messagingChannelPaused,
   messagingReferenceHash,
-  messagingSettingsAllowOutcome,
   type TelegramChannel,
   type MessagingDecisionReference,
   type MessagingRefusedTapReason,
@@ -16,15 +16,20 @@ import {
   type TelegramChatId,
   type TelegramMessageId,
   type TelegramUserId,
+  type MessagingDecisionSettings,
 } from '../authority/messaging/index.js';
-import { readProposalDecision } from '../authority/proposals/assembly.js';
-import { DecisionMaterialSchema } from '../authority/proposals/index.js';
+import { readProposalDecision, shownTitle } from '../authority/proposals/assembly.js';
 import {
   readTrustedClockCheckpoint,
   readTrustedClockDiscontinuityCount,
 } from '../lifecycle/assembly.js';
 import { TRUSTED_TIME_STABILITY_WINDOW_MILLISECONDS } from '../lifecycle/index.js';
-import { attemptRead, type TransactionContext } from '../resources/index.js';
+import {
+  attemptRead,
+  attemptWrite,
+  type AttemptedRead,
+  type TransactionContext,
+} from '../resources/index.js';
 import type { AppendAudit } from './execution-start.js';
 import { expireActionWhenDue } from './expiry.js';
 import type {
@@ -37,6 +42,7 @@ import {
   commitProposalDecision,
   openProposal,
   proposalDecisionPreconditions,
+  settingsAllow,
 } from './proposal-decision.js';
 
 export type MessagingTap =
@@ -118,11 +124,13 @@ export const decideMessagingTap = (
   if (tap.platformUserId !== account.platformUserId) return refused('not_enrolled_user');
   if (tap.kind === 'unusable') return refused('unknown_reference');
   if (tap.chatId !== account.chatId) return refused('not_enrolled_user');
-  const checkpoint = readTrustedClockCheckpoint(context, { access });
-  const discontinuityCount = readTrustedClockDiscontinuityCount(context, { access });
+  const checkpoint = attemptRead(() => readTrustedClockCheckpoint(context, { access }));
+  const discontinuity = attemptRead(() => readTrustedClockDiscontinuityCount(context, { access }));
   if (
-    checkpoint === null ||
-    nowMilliseconds - checkpoint.wallClockMilliseconds >
+    checkpoint.kind === 'unreadable' ||
+    checkpoint.fact === null ||
+    discontinuity.kind === 'unreadable' ||
+    nowMilliseconds - checkpoint.fact.wallClockMilliseconds >
       TRUSTED_TIME_STABILITY_WINDOW_MILLISECONDS ||
     now.hostResumed ||
     !messagingChannelPolledRecently(context, {
@@ -138,12 +146,8 @@ export const decideMessagingTap = (
     });
   }
   const referenceHash = messagingReferenceHash(tap.reference);
-  const stored = attemptRead(
-    context,
-    'button',
-    channel.channelId,
-    () => readMessagingReferenceByHash(context, { access, referenceHash }),
-    referenceHash,
+  const stored = attemptRead(() =>
+    readMessagingReferenceByHash(context, { access, referenceHash }),
   );
   if (stored.kind === 'unreadable') return decidedNothing(stored.kind);
   const reference = stored.fact;
@@ -159,6 +163,33 @@ export const decideMessagingTap = (
   ) {
     return refused('binding_mismatch');
   }
+  const decided = attemptWrite(
+    (sql) => access.execute(context, sql),
+    () =>
+      decideWithReference(context, {
+        ...input,
+        messageId: tap.messageId,
+        settings,
+        reference,
+        discontinuity,
+      }),
+    reference,
+  );
+  return decided.kind === 'read' ? decided.fact : decidedNothing(decided.kind);
+};
+
+const decideWithReference = (
+  context: TransactionContext,
+  input: Parameters<typeof decideMessagingTap>[1] & {
+    readonly messageId: TelegramMessageId;
+    readonly settings: MessagingDecisionSettings;
+    readonly reference: MessagingReferenceRecord;
+    readonly discontinuity: AttemptedRead<number | null>;
+  },
+): MessagingTapDecision => {
+  const { dependencies, channel, now, settings, reference, discontinuity } = input;
+  const { nowMilliseconds, recordedAt } = now;
+  const { access } = dependencies;
   expireActionWhenDue(context, {
     dependencies,
     appendAudit: input.appendAudit,
@@ -180,7 +211,8 @@ export const decideMessagingTap = (
   if (
     reference.state === 'retired' ||
     reference.runtimeInstanceId !== input.runtimeInstanceId ||
-    reference.discontinuityCount !== discontinuityCount
+    discontinuity.kind === 'unreadable' ||
+    reference.discontinuityCount !== discontinuity.fact
   ) {
     return decidedNothing('reference_retired');
   }
@@ -190,7 +222,7 @@ export const decideMessagingTap = (
     case 'awaiting':
       break;
     case 'ended': {
-      const decision = attemptRead(context, 'decision', reference.actionId, () =>
+      const decision = attemptRead(() =>
         readProposalDecision(context, { access, actionId: reference.actionId }),
       );
       if (decision.kind === 'unreadable') return decidedNothing(decision.kind);
@@ -224,13 +256,7 @@ export const decideMessagingTap = (
   ) {
     return refused('binding_mismatch');
   }
-  if (
-    !messagingSettingsAllowOutcome({
-      settings,
-      worstCaseNotional: proposal.plan.effectFacts.worstCaseNotional,
-      outcome: reference.outcome,
-    })
-  ) {
+  if (!settingsAllow(settings, proposal, reference.outcome)) {
     return decidedNothing('not_allowed');
   }
   const precondition = proposalDecisionPreconditions(context, {
@@ -257,13 +283,6 @@ export const decideMessagingTap = (
     case 'unreadable':
       return decidedNothing(precondition.kind);
   }
-  const shown = attemptRead(
-    context,
-    'terms',
-    reference.actionId,
-    () => DecisionMaterialSchema.parse(assignment.material).title,
-  );
-  if (shown.kind === 'unreadable') return decidedNothing(shown.kind);
   commitProposalDecision(context, {
     dependencies,
     appendAudit: input.appendAudit,
@@ -281,7 +300,7 @@ export const decideMessagingTap = (
   retirePendingMessagingReferences(context, {
     access,
     channelId: channel.channelId,
-    messageId: tap.messageId,
+    messageId: input.messageId,
     recordedAt,
   });
   return {
@@ -290,7 +309,7 @@ export const decideMessagingTap = (
       outcome: proposal.intent,
       actionId: reference.actionId,
       assignmentVersion: reference.assignmentVersion,
-      title: shown.fact,
+      title: shownTitle(assignment),
     },
     refusedReason: null,
   };

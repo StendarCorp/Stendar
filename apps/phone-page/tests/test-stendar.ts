@@ -154,6 +154,7 @@ export interface TestStendar {
   readonly pinnedSessions: () => number;
   readonly refuse: (type: PhoneRequestType, code: PairedPhoneErrorCode) => void;
   readonly withhold: (actionId: string, approval: WithheldApproval) => void;
+  readonly cannotRead: (count: number) => void;
   readonly withholdBefore: (
     type: PhoneRequestType,
     actionId: string,
@@ -230,6 +231,7 @@ export const startTestStendar = async (input: {
   const settled = new Set<string>();
   const stoppedActions = new Set<string>();
   const withheld = new Map<string, WithheldApproval>();
+  let unreadable = 0;
   const withheldBefore = new Map<PhoneRequestType, () => void>();
   const endElsewhere = (actionId: string, by: 'expiry' | 'stop'): void => {
     settled.add(actionId);
@@ -281,6 +283,7 @@ export const startTestStendar = async (input: {
           type: 'waiting-proposals',
           requestId,
           proposals: waiting().map((proposal) => proposal.summary),
+          ...(unreadable === 0 ? {} : { unreadable }),
         };
       case 'read-decision-material': {
         if (stoppedActions.has(request.actionId)) return refused(requestId, 'emergency-stop');
@@ -692,6 +695,9 @@ export const startTestStendar = async (input: {
     },
     withhold: (actionId, approval) => {
       withheld.set(actionId, approval);
+    },
+    cannotRead: (count) => {
+      unreadable = count;
     },
     withholdBefore: (type, actionId, approval) => {
       withheldBefore.set(type, () => {

@@ -23,6 +23,7 @@ import {
 } from '@stendar/control/actions';
 import { StorageTransactionError, type TransactionContext } from '@stendar/control/resources';
 import { openSqliteTestDatabase, type SqliteTestDatabase } from './support/sqlite-test-database.js';
+import { columnsOf } from './support/stored-columns.js';
 import { matching } from '../../tests/matchers.js';
 
 const directories: string[] = [];
@@ -146,7 +147,7 @@ const rejectionReason = async (
 
 const planCount = (resource: SqliteTestDatabase, access: ActionsPersistenceAccess) =>
   read(resource, (context) =>
-    access.queryRows(context, 'SELECT count(*) AS total FROM stendar_actions_plans'),
+    columnsOf(access.queryRows(context, 'SELECT count(*) AS total FROM stendar_actions_plans')),
   );
 
 const proposeContractDigest = 'c'.repeat(64);

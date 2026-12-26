@@ -30,6 +30,7 @@ import {
 import { standingAuthorizationId } from '@stendar/control/authority/standing-authorizations';
 import type { TransactionContext } from '@stendar/control/resources';
 import { openSqliteTestDatabase, type SqliteTestDatabase } from './support/sqlite-test-database.js';
+import { columnsOf } from './support/stored-columns.js';
 import { matching } from '../../tests/matchers.js';
 
 const directories: string[] = [];
@@ -189,10 +190,12 @@ const allowance = (
 
 const reservationRows = (harness: Harness, actionId: string) =>
   read(harness, (context) =>
-    harness.access.queryRows(
-      context,
-      'SELECT status, resolved_at, allowance_applied FROM stendar_authority_reservations WHERE action_id = ? ORDER BY rowid',
-      [actionId],
+    columnsOf(
+      harness.access.queryRows(
+        context,
+        'SELECT status, resolved_at, allowance_applied FROM stendar_authority_reservations WHERE action_id = ? ORDER BY rowid',
+        [actionId],
+      ),
     ),
   );
 
@@ -201,18 +204,22 @@ const activeHolds = (harness: Harness, actionId: string) =>
 
 const usageRows = (harness: Harness) =>
   read(harness, (context) =>
-    harness.access.queryRows(
-      context,
-      'SELECT action_id, capacity_kind, capacity_ref, sequence, notional, count, above_limit, source, recorded_at FROM stendar_authority_usage ORDER BY rowid',
+    columnsOf(
+      harness.access.queryRows(
+        context,
+        'SELECT action_id, capacity_kind, capacity_ref, sequence, notional, count, above_limit, source, recorded_at FROM stendar_authority_usage ORDER BY rowid',
+      ),
     ),
   );
 
 const countReservations = async (harness: Harness): Promise<unknown> =>
   (
     await read(harness, (context) =>
-      harness.access.queryRows(
-        context,
-        'SELECT count(*) AS total FROM stendar_authority_reservations',
+      columnsOf(
+        harness.access.queryRows(
+          context,
+          'SELECT count(*) AS total FROM stendar_authority_reservations',
+        ),
       ),
     )
   )[0]?.total;
@@ -1234,7 +1241,6 @@ const operationsReadingActionAReservation = (
   () => commit(harness, actionA, '6', 1, start + 1_000),
   () => release(harness, actionA, start + 1_000),
   () => allowance(harness, actionA, { kind: 'unbounded' }, start + 1_000),
-  () => contradictOnGrant(harness, actionB),
 ];
 
 const operationsReadingActionAUsage = (harness: Harness): readonly (() => Promise<unknown>)[] => [
@@ -1244,7 +1250,6 @@ const operationsReadingActionAUsage = (harness: Harness): readonly (() => Promis
     ),
   () => totals(harness, { now: start + 1_000 }),
   () => reserve(harness, actionB, [request({ notional: decimal('1') })], start + 1_000),
-  () => contradictOnGrant(harness, actionB),
 ];
 
 const outcomesOf = async (operations: readonly (() => Promise<unknown>)[]): Promise<unknown[]> => {
@@ -1324,4 +1329,23 @@ describe('authority reservations read from stored rows', () => {
       );
     });
   });
+
+  it.each([
+    ['amount held', "UPDATE stendar_authority_reservations SET created_at = 'yesterday'"],
+    ['amount used', "UPDATE stendar_authority_usage SET recorded_at = 'yesterday'"],
+  ])(
+    'records what one action used, as above its limit, while the %s by another cannot be read',
+    async (_what, damage) => {
+      await withDatabase(async (harness) => {
+        await reserveActionA(harness);
+        await reserve(harness, actionB, [request({ notional: decimal('1') })]);
+        await commit(harness, actionB, '1', 1);
+        await write(harness, (context) => harness.access.execute(context, damage));
+
+        const recorded = await contradictOnGrant(harness, actionC);
+
+        expect(recorded).toMatchObject({ actionId: actionC, aboveLimit: true });
+      });
+    },
+  );
 });

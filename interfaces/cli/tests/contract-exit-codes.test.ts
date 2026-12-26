@@ -545,7 +545,7 @@ describe('a curated command exits 0 on each kind its operation contract calls su
     }
   });
 
-  it('audit verify follows audit.verify, and a broken chain that the contract calls succeeded still exits 2', async () => {
+  it('audit verify follows audit.verify, and a broken or repaired chain that the contract calls succeeded still exits 2', async () => {
     const run = curated({ kind: 'audit-verify' });
     const verified = await run(
       answering(auditVerifyContract.operationId, { kind: 'verified', ok: true, checkedRecords: 4 }),
@@ -559,6 +559,19 @@ describe('a curated command exits 0 on each kind its operation contract calls su
         ok: false,
         checkedRecords: 4,
         firstBreak: { kind: 'broken-link', expectedOrdinal: 3, recordOrdinal: 3 },
+        recoveryCount: 0,
+        recoveries: [],
+      }),
+    );
+    const recovered = await run(
+      answering(auditVerifyContract.operationId, {
+        kind: 'recovered',
+        ok: false,
+        checkedRecords: 4,
+        recoveryCount: 1,
+        recoveries: [
+          { recordOrdinal: 3, afterOrdinal: 2, missingRecords: 'unknown', lastRecord: 'unknown' },
+        ],
       }),
     );
 
@@ -566,9 +579,15 @@ describe('a curated command exits 0 on each kind its operation contract calls su
       outcomes: {
         verified: 'succeeded',
         broken: 'succeeded',
+        recovered: 'succeeded',
         'verification-unavailable': 'refused',
       },
     });
-    expect({ verified, unavailable, broken }).toEqual({ verified: 0, unavailable: 2, broken: 2 });
+    expect({ verified, unavailable, broken, recovered }).toEqual({
+      verified: 0,
+      unavailable: 2,
+      broken: 2,
+      recovered: 2,
+    });
   });
 });

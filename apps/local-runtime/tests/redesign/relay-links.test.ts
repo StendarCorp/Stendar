@@ -1284,6 +1284,66 @@ describe('a paired phone session', () => {
     await Effect.runPromise(Fiber.interrupt(supervised));
   });
 
+  it.each([
+    { unreadable: 0, sent: {} },
+    { unreadable: 2, sent: { unreadable: 2 } },
+  ])(
+    'sends the waiting proposals with how many others it cannot read, and names no count when that is $unreadable',
+    async ({ unreadable, sent }) => {
+      const waiting = {
+        actionId: `act_${'0'.repeat(32)}`,
+        title: terms.title,
+        effectType: terms.effectType,
+        assignedAt: '2026-11-24T09:50:00.000Z',
+        expiresAt: terms.expiresAt,
+      };
+      const { ask, answerAt, supervised } = await establish({
+        contacts: [],
+        programs: {
+          listWaitingProposals: () =>
+            Effect.succeed({ kind: 'read', value: { proposals: [waiting], unreadable } }),
+        },
+      });
+
+      await ask({ version: 1, type: 'list-waiting-proposals', requestId: 'r1' });
+
+      await expect(answerAt(1)).resolves.toEqual({
+        kind: 'message',
+        message: {
+          version: 1,
+          type: 'waiting-proposals',
+          requestId: 'r1',
+          proposals: [waiting],
+          ...sent,
+        },
+      });
+      await Effect.runPromise(Fiber.interrupt(supervised));
+    },
+  );
+
+  it('answers unavailable, and lists nothing, when the database fails while the waiting proposals are read', async () => {
+    const { ask, answerAt, warnings, supervised } = await establish({
+      contacts: [],
+      programs: {
+        listWaitingProposals: () =>
+          Effect.fail(
+            new StorageTransactionError({ kind: 'operation-failed', cause: new Error('disk') }),
+          ),
+      },
+    });
+
+    await ask({ version: 1, type: 'list-waiting-proposals', requestId: 'r1' });
+
+    await expect(answerAt(1)).resolves.toEqual({
+      kind: 'message',
+      message: { version: 1, type: 'error', requestId: 'r1', code: 'unavailable' },
+    });
+    expect(warnings).toContain(
+      'a paired phone read failed (StorageTransactionError operation-failed)',
+    );
+    await Effect.runPromise(Fiber.interrupt(supervised));
+  });
+
   it('gives an emergency stop as its own reason when the phone opens, begins or sends a decision on work that a stop holds', async () => {
     const held = () => Effect.succeed({ kind: 'emergency_stop' } as const);
     const { ask, answerAt, supervised } = await establish({

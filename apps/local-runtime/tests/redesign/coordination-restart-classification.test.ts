@@ -40,11 +40,7 @@ import {
   advanceExecutionGeneration,
   commitAdmissionEpoch,
 } from '@stendar/control/lifecycle/assembly';
-import {
-  StorageTransactionError,
-  runtimeInstanceId,
-  type TransactionContext,
-} from '@stendar/control/resources';
+import { StorageTransactionError, runtimeInstanceId } from '@stendar/control/resources';
 import {
   ExchangeEnvelopeV2Schema,
   exchangeEffectFactsV2,
@@ -115,12 +111,6 @@ const dependencies = (harness: FinancialHarness) => ({
   clock: harness.clock,
 });
 
-const lifecycleAccess = (harness: FinancialHarness) => ({
-  queryValue: (context: TransactionContext, sql: string, parameters?: readonly unknown[]) =>
-    harness.resource.writeTransaction(context).queryValue(sql, parameters),
-  execute: harness.access.execute,
-});
-
 interface Fence {
   readonly admissionEpoch: number;
   readonly executionGeneration: number;
@@ -130,12 +120,12 @@ interface Fence {
 const activate = (harness: FinancialHarness, instanceId: string): Promise<Fence> =>
   harness.write((context) => ({
     admissionEpoch: commitAdmissionEpoch(context, {
-      access: lifecycleAccess(harness),
+      access: harness.access,
       instanceId,
       recordedAt: iso(financialStart),
     }).epoch,
     executionGeneration: advanceExecutionGeneration(context, {
-      access: lifecycleAccess(harness),
+      access: harness.access,
       ownerId: runtimeInstanceId(instanceId),
       recordedAt: iso(financialStart),
     }),
@@ -757,6 +747,53 @@ describe('restart classification audit', () => {
         restartHold: false,
       });
       expect(await auditsOf(harness, 'action.restart.classified')).toEqual([]);
+    });
+  });
+});
+
+describe('restart classification of an action that turns out to be damaged', () => {
+  it('an action that cannot be read once its claim is released keeps that claim and its state, and the result and its audit count only the other actions', async () => {
+    await withWorld(async (world) => {
+      const { harness } = world;
+      const { actionId: damagedId } = await executingWithAttempt(world, 'caller-damaged');
+      const { actionId: soundId } = await executingWithAttempt(world, 'caller-executing');
+      const scheduledId = await claimedScheduled(world, 'caller-scheduled');
+      const damagedVersion = await actionVersion(harness, damagedId);
+      const after = await activate(harness, restartedInstance);
+      await harness.execute(
+        `CREATE TRIGGER damage_after_release AFTER UPDATE OF status ON stendar_actions_claims WHEN NEW.status = 'released' AND NEW.action_id = '${damagedId}' BEGIN UPDATE stendar_actions_records SET created_at = 'yesterday' WHERE id = NEW.action_id; END`,
+      );
+
+      const result = await classify(world, after.executionGeneration);
+
+      const expected = {
+        reconciliationRequired: 1,
+        resumable: 1,
+        awaitingApproval: 0,
+        alreadyReconciling: 0,
+        releasedClaims: 2,
+        restartHold: false,
+      };
+      expect(result).toEqual(expected);
+      expect(await auditsOf(harness, 'action.restart.classified')).toMatchObject([
+        { evidence: { ...expected, executionGeneration: after.executionGeneration } },
+      ]);
+      expect(await claimRows(harness, damagedId)).toEqual([
+        { execution_generation: 1, status: 'active' },
+      ]);
+      expect(await actionState(harness, damagedId)).toBe('executing');
+      expect(await actionVersion(harness, damagedId)).toBe(damagedVersion);
+      for (const actionId of [soundId, scheduledId]) {
+        expect(await claimRows(harness, actionId)).toEqual([
+          { execution_generation: 1, status: 'released' },
+        ]);
+      }
+      expect(await actionState(harness, soundId)).toBe('reconciliation_required');
+      expect(
+        (await auditsOf(harness, 'action.restart.reconciliation-required')).map(
+          ({ evidence }) => evidence,
+        ),
+      ).toMatchObject([{ actionId: soundId }]);
     });
   });
 });

@@ -1,3 +1,4 @@
+import { RefusedValueError } from '../contracts/index.js';
 import { Data, type Effect } from 'effect';
 import type { HumanId } from '../identity/index.js';
 import type { StorageTransactionError, TransactionContext } from '../resources/index.js';
@@ -26,7 +27,7 @@ const isAcknowledgmentId = (value: string): value is AcknowledgmentId =>
 
 export const acknowledgmentId = (value: string): AcknowledgmentId => {
   if (!isAcknowledgmentId(value)) {
-    throw new TypeError(
+    throw new RefusedValueError(
       'acknowledgment ID must be a nonempty printable value of at most 128 characters',
     );
   }

@@ -7,7 +7,7 @@ import {
   lookupIdempotencyBinding,
   readActionForPlan,
   readActionForPrincipal,
-  readStoredPlan,
+  readPlanOfAction,
   readStoredPlanForPrincipal,
   transitionAction,
   type ActionInitialState,
@@ -49,7 +49,7 @@ import {
 } from '../contracts/domain-envelopes.js';
 import { HELD_ACTION_TEXT } from '../contracts/emergency-answers.js';
 import type { ClockUncertaintyReport } from '../lifecycle/index.js';
-import { StorageTransactionError, type TransactionContext } from '../resources/index.js';
+import { damaged, StorageTransactionError, type TransactionContext } from '../resources/index.js';
 import {
   FINANCIAL_AUDIT_EVENTS,
   evaluateCurrentPolicy,
@@ -255,7 +255,7 @@ const repeatedProposal = (
   action: ActionRow,
 ): ProposalAcceptanceResult => {
   const plan = isExpiringState(action.record.state)
-    ? readStoredPlan(context, access, action.record.planId)
+    ? readPlanOfAction(context, access, action)
     : null;
   const stop = plan === null ? null : stopHoldingAction(context, { access, action, plan });
   return {
@@ -456,7 +456,11 @@ const replayedAction = (
     actionId: input.actionId,
   });
   if (read.kind !== 'visible') {
-    throw new ActionsStoredFactError({ fact: 'idempotency_binding', id: input.idempotencyKey });
+    throw damaged(
+      context,
+      'repeated request',
+      new ActionsStoredFactError({ fact: 'idempotency_binding', id: input.idempotencyKey }),
+    );
   }
   return repeatedProposal(context, input.dependencies, read.action);
 };
@@ -488,7 +492,11 @@ const boundKeyAnswer = (
       return { kind: 'rejected', reason: 'idempotency-mismatch' };
     case 'replay':
       if (classification.target.kind !== 'action') {
-        throw new ActionsStoredFactError({ fact: 'idempotency_binding', id: body.idempotencyKey });
+        throw damaged(
+          context,
+          'repeated request',
+          new ActionsStoredFactError({ fact: 'idempotency_binding', id: body.idempotencyKey }),
+        );
       }
       return replayedAction(context, {
         dependencies,

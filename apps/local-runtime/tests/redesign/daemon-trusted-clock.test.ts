@@ -36,6 +36,7 @@ import {
   StorageTransactionError,
   type TransactionContext,
 } from '@stendar/control/resources';
+import { columnsOf } from '../../../../control/tests/support/stored-columns.js';
 import {
   createDaemonTrustedClocks,
   createProductionStatusReads,
@@ -453,9 +454,11 @@ const withCheckpointDatabase = async <A>(
                   opened.read((context) =>
                     Effect.sync(
                       () =>
-                        access.queryRows(
-                          context,
-                          'SELECT * FROM stendar_lifecycle_trusted_time_checkpoints WHERE singleton = 1',
+                        columnsOf(
+                          access.queryRows(
+                            context,
+                            'SELECT * FROM stendar_lifecycle_trusted_time_checkpoints WHERE singleton = 1',
+                          ),
                         )[0],
                     ),
                   ),

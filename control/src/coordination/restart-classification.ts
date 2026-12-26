@@ -2,10 +2,12 @@ import { Effect } from 'effect';
 import {
   grantReadOnlyAccess,
   listNonTerminalActions,
+  readActionRow,
   readActiveClaim,
   readRestartHold,
   releaseClaim,
   transitionAction,
+  type ActionRow,
 } from '../actions/assembly.js';
 import { ActionsStoredFactError, type EffectExecutionPort } from '../actions/index.js';
 import { publishObservations } from '../books/assembly.js';
@@ -16,7 +18,14 @@ import {
 } from '../books/index.js';
 import type { ExecutionPosture } from '../contracts/index.js';
 import { DEFAULT_WORKSPACE_ID } from '../identity/index.js';
-import type { StorageTransactionError, TransactionContext } from '../resources/index.js';
+import {
+  attemptRead,
+  attemptWrite,
+  damaged,
+  readableAmong,
+  type StorageTransactionError,
+  type TransactionContext,
+} from '../resources/index.js';
 import { asStorageError, type AppendAudit } from './execution-start.js';
 import {
   FINANCIAL_AUDIT_EVENTS,
@@ -53,17 +62,75 @@ type ClassificationCounts = {
   -readonly [Key in Exclude<keyof RestartClassificationResult, 'restartHold'>]: number;
 };
 
+interface ClassificationStep {
+  readonly access: FinancialCoordinationAccess;
+  readonly appendAudit: AppendAudit;
+  readonly executionGeneration: number;
+  readonly recordedAt: string;
+}
+
+const classifyAction = (
+  context: TransactionContext,
+  input: ClassificationStep,
+  action: ActionRow,
+): readonly (keyof ClassificationCounts)[] => {
+  const { access, recordedAt } = input;
+  const actionId = action.record.id;
+  if (readActionRow(context, access, actionId) === null) {
+    throw damaged(context, 'action', new ActionsStoredFactError({ fact: 'action', id: actionId }));
+  }
+  const claim = readActiveClaim(context, { access, actionId });
+  const isOutdated = claim !== null && claim.executionGeneration < input.executionGeneration;
+  if (isOutdated) releaseClaim(context, { access, claim, recordedAt });
+  const released = isOutdated ? (['releasedClaims'] as const) : [];
+  switch (action.record.state) {
+    case 'executing':
+      transitionAction(context, {
+        access,
+        actionId,
+        expectedVersion: action.record.version,
+        next: { state: 'reconciliation_required', terminalCause: null, pendingReason: null },
+        recordedAt,
+      });
+      input.appendAudit(
+        context,
+        financialAuditRecord({
+          scope: action.workspaceId,
+          eventType: FINANCIAL_AUDIT_EVENTS.restartReconciliationRequired,
+          actorId: KERNEL_ACTOR,
+          evidence: { actionId, executionGeneration: input.executionGeneration },
+          executionPosture: action.executionPosture,
+          recordedAt,
+        }),
+      );
+      return [...released, 'reconciliationRequired'];
+    case 'scheduled':
+      return [...released, 'resumable'];
+    case 'awaiting_approval':
+      return [...released, 'awaitingApproval'];
+    case 'reconciliation_required':
+      return [...released, 'alreadyReconciling'];
+    case 'cancelled':
+    case 'denied':
+    case 'failed':
+    case 'partially_succeeded':
+    case 'plan_stale':
+    case 'succeeded':
+    default:
+      throw damaged(
+        context,
+        'action',
+        new ActionsStoredFactError({ fact: 'action', id: actionId }),
+      );
+  }
+};
+
 const classifyOnContext = (
   context: TransactionContext,
-  input: {
-    readonly access: FinancialCoordinationAccess;
-    readonly appendAudit: AppendAudit;
-    readonly executionGeneration: number;
-    readonly recordedAt: string;
-  },
+  input: ClassificationStep,
 ): RestartClassificationResult => {
   const { access, recordedAt } = input;
-  const actions = listNonTerminalActions(context, { access });
+  const actions = readableAmong(listNonTerminalActions(context, { access }));
   const counts: ClassificationCounts = {
     reconciliationRequired: 0,
     resumable: 0,
@@ -72,54 +139,15 @@ const classifyOnContext = (
     releasedClaims: 0,
   };
   for (const action of actions) {
-    const actionId = action.record.id;
-    const claim = readActiveClaim(context, { access, actionId });
-    if (claim !== null && claim.executionGeneration < input.executionGeneration) {
-      releaseClaim(context, { access, claim, recordedAt });
-      counts.releasedClaims += 1;
-    }
-    switch (action.record.state) {
-      case 'executing':
-        transitionAction(context, {
-          access,
-          actionId,
-          expectedVersion: action.record.version,
-          next: { state: 'reconciliation_required', terminalCause: null, pendingReason: null },
-          recordedAt,
-        });
-        input.appendAudit(
-          context,
-          financialAuditRecord({
-            scope: action.workspaceId,
-            eventType: FINANCIAL_AUDIT_EVENTS.restartReconciliationRequired,
-            actorId: KERNEL_ACTOR,
-            evidence: { actionId, executionGeneration: input.executionGeneration },
-            executionPosture: action.executionPosture,
-            recordedAt,
-          }),
-        );
-        counts.reconciliationRequired += 1;
-        break;
-      case 'scheduled':
-        counts.resumable += 1;
-        break;
-      case 'awaiting_approval':
-        counts.awaitingApproval += 1;
-        break;
-      case 'reconciliation_required':
-        counts.alreadyReconciling += 1;
-        break;
-      case 'cancelled':
-      case 'denied':
-      case 'failed':
-      case 'partially_succeeded':
-      case 'plan_stale':
-      case 'succeeded':
-      default:
-        throw new ActionsStoredFactError({ fact: 'action', id: actionId });
-    }
+    const classified = attemptWrite(
+      (sql) => access.execute(context, sql),
+      () => classifyAction(context, input, action),
+      { actionId: action.record.id },
+    );
+    if (classified.kind === 'read') for (const count of classified.fact) counts[count] += 1;
   }
-  const result = { ...counts, restartHold: readRestartHold(context, { access }).held };
+  const hold = attemptRead(() => readRestartHold(context, { access }));
+  const result = { ...counts, restartHold: hold.kind === 'unreadable' || hold.fact.held };
   const oldest = actions[0];
   if (oldest !== undefined) {
     input.appendAudit(

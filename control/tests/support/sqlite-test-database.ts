@@ -2,6 +2,7 @@ import Database from 'better-sqlite3-multiple-ciphers';
 import { Effect, Semaphore, type Scope } from 'effect';
 import {
   makeUnreadableLog,
+  StoredRows,
   StorageTransactionError,
   storageTransactionError,
   type ProductDatabaseResource,
@@ -10,11 +11,7 @@ import {
 } from '@stendar/control/resources';
 
 interface SqliteTestReadAccess {
-  readonly queryValue: (sql: string, parameters?: readonly unknown[]) => unknown;
-  readonly queryRows: (
-    sql: string,
-    parameters?: readonly unknown[],
-  ) => readonly Readonly<Record<string, unknown>>[];
+  readonly queryRows: (sql: string, parameters?: readonly unknown[]) => StoredRows;
 }
 
 interface SqliteTestWriteAccess extends SqliteTestReadAccess {
@@ -29,6 +26,7 @@ export interface SqliteTestDatabase extends ProductDatabaseResource {
 export interface AlterableTestDatabase extends SqliteTestDatabase {
   readonly snapshot: () => Buffer;
   readonly alter: <A>(change: (database: Database.Database) => A) => A;
+  readonly tablesInWrites: ReadonlySet<string>;
 }
 
 const issuedContexts = new WeakSet<object>();
@@ -58,12 +56,21 @@ const storage = <A>(statement: () => A): A => {
 const storageStep = <A>(statement: () => A) =>
   Effect.try({ try: statement, catch: storageTransactionError });
 
-const accessTo = (database: Database.Database): SqliteTestWriteAccess => {
-  const statements = new Map<string, Database.Statement>();
+const READS_ONLY = /^\s*SELECT\b/iu;
+
+const accessTo = (
+  database: Database.Database,
+  statements: Map<string, Database.Statement>,
+  context: TransactionContext,
+  tablesInWrites: Set<string>,
+): SqliteTestWriteAccess => {
   const prepared = (sql: string): Database.Statement => {
     if (!database.inTransaction) throw new Error('the transaction has already ended');
     const known = statements.get(sql);
     if (known !== undefined) return known;
+    if (!READS_ONLY.test(sql)) {
+      for (const name of sql.match(/stendar_\w+/gu) ?? []) tablesInWrites.add(name);
+    }
     const statement = database.prepare(sql);
     statements.set(sql, statement);
     return statement;
@@ -72,16 +79,15 @@ const accessTo = (database: Database.Database): SqliteTestWriteAccess => {
     execute: (sql, parameters = []) => {
       storage(() => prepared(sql).run(...parameters));
     },
-    queryValue: (sql, parameters = []) =>
-      storage(() => {
-        const row: unknown = prepared(sql).get(...parameters);
-        return isRow(row) ? Object.values(row)[0] : undefined;
-      }),
     queryRows: (sql, parameters = []) =>
-      storage(() =>
-        prepared(sql)
-          .all(...parameters)
-          .filter(isRow),
+      storage(
+        () =>
+          new StoredRows(
+            context,
+            prepared(sql)
+              .all(...parameters)
+              .filter(isRow),
+          ),
       ),
   };
 };
@@ -110,7 +116,8 @@ const makeDatabase = (
 ): AlterableTestDatabase => {
   const permit = Semaphore.makeUnsafe(1);
   const logUnreadable = makeUnreadableLog();
-  const opened = accessTo(database);
+  const statements = new Map<string, Database.Statement>();
+  const tablesInWrites = new Set<string>();
   const readAccess = new Map<TransactionContext, SqliteTestReadAccess>();
   const writeAccess = new Map<TransactionContext, SqliteTestWriteAccess>();
   const transaction =
@@ -122,14 +129,14 @@ const makeDatabase = (
             database.exec(mode === 'write' ? 'BEGIN IMMEDIATE' : 'BEGIN');
             if (mode === 'read') {
               try {
-                database.pragma('query_only = ON');
+                database.exec('PRAGMA query_only = ON');
               } catch (cause) {
                 database.exec('ROLLBACK');
                 throw cause;
               }
             }
             const context = issueContext();
-            const access = opened;
+            const access = accessTo(database, statements, context, tablesInWrites);
             readAccess.set(context, access);
             if (mode === 'write') writeAccess.set(context, access);
             return context;
@@ -148,7 +155,7 @@ const makeDatabase = (
               try {
                 if (database.inTransaction) database.exec('ROLLBACK');
               } finally {
-                if (mode === 'read') database.pragma('query_only = OFF');
+                if (mode === 'read') database.exec('PRAGMA query_only = OFF');
               }
             }).pipe(Effect.ensuring(logUnreadable(context))),
         ),
@@ -167,6 +174,7 @@ const makeDatabase = (
     settings,
     snapshot: () => snapshotOf(database),
     alter: (change) => change(database),
+    tablesInWrites,
     inspect: () =>
       permit.withPermit(
         Effect.sync((): StorageInspection => {

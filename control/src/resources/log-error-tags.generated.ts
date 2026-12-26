@@ -112,6 +112,7 @@ export const PRODUCED_ERROR_NAMES = [
   'RangeError',
   'RecoveryWriteRejected',
   'ReferenceError',
+  'RefusedValueError',
   'RelayConfigError',
   'RelayStaticKeyUnavailable',
   'ReleaseFilesMissing',

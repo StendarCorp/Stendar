@@ -1,6 +1,6 @@
 import { Data } from 'effect';
 import { z } from 'zod';
-import { DecimalSchema } from '../../contracts/index.js';
+import { DecimalSchema, RefusedValueError } from '../../contracts/index.js';
 import { PolicyRuleSchema } from '../policy/index.js';
 import {
   StandingAuthorizationDocumentSchema,
@@ -20,7 +20,7 @@ const isReservationId = (value: string): value is ReservationId => reservationId
 
 export const reservationId = (value: string): ReservationId => {
   if (!isReservationId(value)) {
-    throw new TypeError('reservation ID must match the generated identifier');
+    throw new RefusedValueError('reservation ID must match the generated identifier');
   }
   return value;
 };

@@ -60,11 +60,7 @@ import {
   advanceExecutionGeneration,
   commitAdmissionEpoch,
 } from '@stendar/control/lifecycle/assembly';
-import {
-  StorageTransactionError,
-  runtimeInstanceId,
-  type TransactionContext,
-} from '@stendar/control/resources';
+import { StorageTransactionError, runtimeInstanceId } from '@stendar/control/resources';
 import {
   ExchangeCapabilityFactsSchema,
   ExchangeEnvelopeV2Schema,
@@ -150,12 +146,6 @@ const dependencies = (harness: FinancialHarness) => ({
   clock: harness.clock,
 });
 
-const lifecycleAccess = (harness: FinancialHarness) => ({
-  queryValue: (context: TransactionContext, sql: string, parameters?: readonly unknown[]) =>
-    harness.resource.writeTransaction(context).queryValue(sql, parameters),
-  execute: harness.access.execute,
-});
-
 interface Fence {
   readonly admissionEpoch: number;
   readonly executionGeneration: number;
@@ -169,12 +159,12 @@ const prepareWorld = async (harness: FinancialHarness): Promise<Fence> => {
   });
   return harness.write((context) => ({
     admissionEpoch: commitAdmissionEpoch(context, {
-      access: lifecycleAccess(harness),
+      access: harness.access,
       instanceId: workerInstance,
       recordedAt: iso(financialStart),
     }).epoch,
     executionGeneration: advanceExecutionGeneration(context, {
-      access: lifecycleAccess(harness),
+      access: harness.access,
       ownerId: runtimeInstanceId(workerInstance),
       recordedAt: iso(financialStart),
     }),
@@ -520,10 +510,9 @@ const withTestClock = <A, E>(program: Effect.Effect<A, E>) =>
   Effect.runPromise(Effect.provide(program, TestClock.layer()));
 
 interface CapturedWarning {
+  readonly message: string;
   readonly actionId: unknown;
-  readonly cancellationRequestId: unknown;
   readonly error: unknown;
-  readonly errorCause: unknown;
 }
 
 const runCapturingWarnings = async <A>(program: Effect.Effect<A, StorageTransactionError>) => {
@@ -531,11 +520,10 @@ const runCapturingWarnings = async <A>(program: Effect.Effect<A, StorageTransact
   const result = await Effect.runPromise(program.pipe(Effect.provide(logs.layer)));
   const warnings: CapturedWarning[] = logs.entries
     .filter((entry) => entry.level === 'warn')
-    .map(({ context }) => ({
+    .map(({ message, context }) => ({
+      message,
       actionId: context.actionId,
-      cancellationRequestId: context.cancellationRequestId,
       error: context.error,
-      errorCause: context.errorCause,
     }));
   return { result, warnings };
 };
@@ -956,12 +944,12 @@ const recordTerminalApproval = (harness: FinancialHarness, pending: ActionRow) =
 const restartedRuntime = async (world: World) => {
   const fence = await world.harness.write((context) => ({
     admissionEpoch: commitAdmissionEpoch(context, {
-      access: lifecycleAccess(world.harness),
+      access: world.harness.access,
       instanceId: 'worker-instance-2',
       recordedAt: iso(financialStart),
     }).epoch,
     executionGeneration: advanceExecutionGeneration(context, {
-      access: lifecycleAccess(world.harness),
+      access: world.harness.access,
       ownerId: runtimeInstanceId('worker-instance-2'),
       recordedAt: iso(financialStart),
     }),
@@ -1901,6 +1889,12 @@ describe('reconciliation with provider lookup requests', () => {
   });
 });
 
+const unreadableEvidenceOf = (actionId: string): CapturedWarning => ({
+  message: 'the evidence of an outcome cannot be read, so the outcome stays open',
+  actionId,
+  error: 'ActionsStoredFactError',
+});
+
 describe('reconciliation and cancellation passes that hold one failing action', () => {
   it('with providerRequests true, a reconciling action whose stored evidence no longer parses is held and logged with its action id, keeps its state and reservation, and a reconciling action ordered after it is still looked up', async () => {
     await withRequestWorld(async (world) => {
@@ -1912,18 +1906,13 @@ describe('reconciliation and cancellation passes that hold one failing action', 
 
       expect(pass.result).toEqual({ lookups: 1, recorded: 0, refused: 0, skipped: 0 });
       expect(venue.lookupRequests.map(({ request }) => request.correlationId)).toEqual([readable]);
-      expect(pass.warnings).toHaveLength(1);
-      expect(pass.warnings[0]?.actionId).toBe(corrupt);
-      expect(pass.warnings[0]).toMatchObject({
-        error: 'StorageTransactionError',
-        errorCause: 'ActionsStoredFactError',
-      });
+      expect(pass.warnings).toEqual([unreadableEvidenceOf(corrupt)]);
       expect(await actionState(harness, corrupt)).toBe('executing');
       expect(await reservationStatuses(harness, corrupt)).toEqual(['active']);
     });
   });
 
-  it('with providerRequests true, an awaiting cancellation request whose action evidence no longer parses stays awaiting_attempt with no attempt and is logged with its request and action ids, while a request recorded after it in the same pass is still attempted', async () => {
+  it('with providerRequests true, an awaiting cancellation request whose action evidence no longer parses stays awaiting_attempt with no attempt and is logged with its action id, while a request recorded after it in the same pass is still attempted', async () => {
     await withRequestWorld(async (world) => {
       const { harness, venue } = world;
       const { first: corrupt, second: readable } = await twoExecutingInOrder(world);
@@ -1943,15 +1932,7 @@ describe('reconciliation and cancellation passes that hold one failing action', 
         { state: 'awaiting_attempt', attempt_id: null },
       ]);
       expect(await cancellationCorrelation(harness, corrupt)).toBeUndefined();
-      expect(pass.warnings).toHaveLength(1);
-      expect(pass.warnings[0]?.actionId).toBe(corrupt);
-      expect(pass.warnings[0]?.cancellationRequestId).toBe(
-        await cancellationRequestId(harness, corrupt),
-      );
-      expect(pass.warnings[0]).toMatchObject({
-        error: 'StorageTransactionError',
-        errorCause: 'ActionsStoredFactError',
-      });
+      expect(pass.warnings).toEqual([unreadableEvidenceOf(corrupt)]);
     });
   });
 
@@ -2102,20 +2083,52 @@ describe('reconciliation loop', () => {
     });
   });
 
-  it('a defect in the expiry pass fails the loop fiber', async () => {
-    await withWorld(async (world) => {
-      const exit = await withTestClock(
-        Effect.exit(
-          programs(world).reconciliation.runReconciliationLoop({
-            executionGeneration: world.fence.executionGeneration,
-            expireOnce: () => Effect.die(new Error('expiry crashed')),
-          }),
-        ),
-      );
+  it.each([
+    ['a defect', () => Effect.die(new TypeError('expiry crashed')), 'TypeError'],
+    ['a storage failure', () => Effect.fail(injectedStorageFault()), 'StorageTransactionError'],
+  ] as const)(
+    'keeps looking up outcomes and expiring actions after %s in the expiry pass, and says so once until an expiry pass works again',
+    async (_name, failure, error) => {
+      await withWorld(async (world) => {
+        const { venue } = world;
+        await uncertainAfterSubmit(world, 'caller-loop-defect');
+        const logs = daemonLogs();
+        const failingPasses = new Set([2, 3, 4, 6, 7]);
+        let expiries = 0;
+        const expireOnce = () =>
+          Effect.suspend((): Effect.Effect<ExpiryResult, StorageTransactionError> => {
+            expiries += 1;
+            return failingPasses.has(expiries) ? failure() : Effect.succeed(nothingExpired);
+          });
 
-      expect(Exit.isFailure(exit) && Cause.hasDies(exit.cause)).toBe(true);
-    });
-  });
+        await withTestClock(
+          Effect.gen(function* () {
+            const loop = yield* Effect.forkChild(
+              programs(world).reconciliation.runReconciliationLoop({
+                executionGeneration: world.fence.executionGeneration,
+                expireOnce,
+              }),
+            );
+            yield* settle;
+            for (let tick = 0; tick < 7; tick += 1) {
+              yield* TestClock.adjust(RECONCILIATION_INTERVAL_MILLISECONDS);
+              yield* settle;
+            }
+            yield* Fiber.interrupt(loop);
+          }).pipe(Effect.provide(logs.layer)),
+        );
+
+        const line = {
+          level: 'warn',
+          message: 'the pass that ends expired actions failed; the next pass retries',
+          context: { error },
+        };
+        expect(expiries).toBe(8);
+        expect(venue.lookups).toHaveLength(8);
+        expect(logs.entries).toMatchObject([line, line]);
+      });
+    },
+  );
 });
 
 type ModelStep = readonly [string, ...(string | readonly string[])[]];

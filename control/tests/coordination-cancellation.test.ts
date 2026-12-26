@@ -67,7 +67,6 @@ import {
   StorageTransactionError,
   runtimeInstanceId,
   type PassphraseDerivationResource,
-  type TransactionContext,
 } from '@stendar/control/resources';
 import {
   enrolledHuman,
@@ -206,8 +205,7 @@ const setClock = (harness: FinancialHarness, wallClock: number, monotonic = wall
 };
 
 const lifecycleAccess = (harness: FinancialHarness) => ({
-  queryValue: (context: TransactionContext, sql: string, parameters?: readonly unknown[]) =>
-    harness.resource.writeTransaction(context).queryValue(sql, parameters),
+  queryRows: harness.access.queryRows,
   execute: harness.access.execute,
 });
 

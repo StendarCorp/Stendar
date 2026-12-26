@@ -37,11 +37,7 @@ import {
   advanceExecutionGeneration,
   commitAdmissionEpoch,
 } from '@stendar/control/lifecycle/assembly';
-import {
-  StorageTransactionError,
-  runtimeInstanceId,
-  type TransactionContext,
-} from '@stendar/control/resources';
+import { StorageTransactionError, runtimeInstanceId } from '@stendar/control/resources';
 import {
   ExchangeEnvelopeV2Schema,
   exchangeEffectFactsV2,
@@ -111,12 +107,6 @@ const dependencies = (harness: FinancialHarness) => ({
   clock: harness.clock,
 });
 
-const lifecycleAccess = (harness: FinancialHarness) => ({
-  queryValue: (context: TransactionContext, sql: string, parameters?: readonly unknown[]) =>
-    harness.resource.writeTransaction(context).queryValue(sql, parameters),
-  execute: harness.access.execute,
-});
-
 interface Fence {
   readonly admissionEpoch: number;
   readonly executionGeneration: number;
@@ -130,12 +120,12 @@ const prepareWorld = async (harness: FinancialHarness): Promise<Fence> => {
   });
   return harness.write((context) => ({
     admissionEpoch: commitAdmissionEpoch(context, {
-      access: lifecycleAccess(harness),
+      access: harness.access,
       instanceId: workerInstance,
       recordedAt: iso(financialStart),
     }).epoch,
     executionGeneration: advanceExecutionGeneration(context, {
-      access: lifecycleAccess(harness),
+      access: harness.access,
       ownerId: runtimeInstanceId(workerInstance),
       recordedAt: iso(financialStart),
     }),
@@ -145,7 +135,7 @@ const prepareWorld = async (harness: FinancialHarness): Promise<Fence> => {
 const advanceGeneration = (harness: FinancialHarness) =>
   harness.write((context) =>
     advanceExecutionGeneration(context, {
-      access: lifecycleAccess(harness),
+      access: harness.access,
       ownerId: runtimeInstanceId(workerInstance),
       recordedAt: iso(financialStart),
     }),

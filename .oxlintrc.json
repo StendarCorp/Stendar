@@ -11,6 +11,7 @@
     { "name": "time-policy", "specifier": "./scripts/lint/time-policy.ts" },
     { "name": "file-write-policy", "specifier": "./scripts/lint/file-write-policy.ts" },
     { "name": "stored-json", "specifier": "./scripts/lint/stored-json.ts" },
+    { "name": "stored-damage", "specifier": "./scripts/lint/stored-damage.ts" },
     { "name": "signal-policy", "specifier": "./scripts/lint/signal-policy.ts" },
     { "name": "abort-policy", "specifier": "./scripts/lint/abort-policy.ts" },
     { "name": "process-signal-policy", "specifier": "./scripts/lint/process-signal-policy.ts" },
@@ -791,6 +792,7 @@
     {
       "files": ["**/src/**/*.{js,mjs,cjs,ts,mts,cts,jsx,tsx}"],
       "rules": {
+        "stored-damage/say-what-is-damaged": "error",
         "exit-policy/inspect-cause": "error"
       }
     },

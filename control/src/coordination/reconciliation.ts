@@ -10,7 +10,7 @@ import {
   readActiveClaim,
   readEvidenceForAction,
   readLatestCancellationRequest,
-  readStoredPlan,
+  readPlanOfAction,
   readUnresolvedCancellationRequest,
   recordActionBlocker,
   recordActionOutcome,
@@ -38,6 +38,10 @@ import { releaseReservations } from '../authority/reservations/assembly.js';
 import { canonicalJsonStringify, parseDecimal } from '../contracts/index.js';
 import {
   attemptRead,
+  damaged,
+  holdingFailures,
+  makeSurvivingPasses,
+  readableAmong,
   type StorageTransactionError,
   type TransactionContext,
 } from '../resources/index.js';
@@ -57,7 +61,6 @@ import {
 } from './financial-support.js';
 import {
   ACTION_PORT_CALL_TIMEOUT_MILLISECONDS,
-  holdingFailures,
   refreshPortCatalog,
   resolvePortForPlan,
   type InFlightPortCalls,
@@ -124,18 +127,14 @@ const submissionAttemptOf = (
   const submission = listAttemptsForAction(context, { access, actionId }).find(
     (attempt) => attempt.kind === 'submission',
   );
-  if (submission === undefined) throw new ActionsStoredFactError({ fact: 'attempt', id: actionId });
+  const action = readActionRow(context, access, actionId);
+  if (submission === undefined || submission.executionPosture !== action?.executionPosture)
+    throw damaged(
+      context,
+      'attempt',
+      new ActionsStoredFactError({ fact: 'attempt', id: actionId }),
+    );
   return submission;
-};
-
-const storedPlanOf = (
-  context: TransactionContext,
-  access: ReconciliationDependencies['access'],
-  action: ActionRow,
-): StoredPlan => {
-  const plan = readStoredPlan(context, access, action.record.planId);
-  if (plan === null) throw new ActionsStoredFactError({ fact: 'plan', id: action.record.planId });
-  return plan;
 };
 
 const lookedUpCancellationStates: ReadonlySet<CancellationRequest['state']> = new Set([
@@ -156,7 +155,11 @@ const cancellationAttemptOf = (
     (candidate) => candidate.id === request.attemptId,
   );
   if (attempt === undefined) {
-    throw new ActionsStoredFactError({ fact: 'attempt', id: request.attemptId });
+    throw damaged(
+      context,
+      'attempt',
+      new ActionsStoredFactError({ fact: 'attempt', id: request.attemptId }),
+    );
   }
   return attempt;
 };
@@ -178,7 +181,7 @@ const closeProvenAbsentOnContext = (
   if (action === null || action.record.state !== 'reconciliation_required') {
     return { kind: 'absent' };
   }
-  const plan = storedPlanOf(context, access, action);
+  const plan = readPlanOfAction(context, access, action);
   const recorded = readEvidenceForAction(context, { access, actionId });
   if (
     !provenAbsenceHolds(input.absence, submissionAttemptOf(context, access, actionId), recorded)
@@ -296,21 +299,21 @@ export const makeReconciliation = (dependencies: ReconciliationDependencies): Re
   const readTargets = resource.read((context) =>
     Effect.try({
       try: () => {
-        const readable: ReconciliationTarget[] = [];
-        for (const action of listActionsInStates(context, {
-          access,
-          states: RECONCILING_ACTION_STATES,
-        })) {
-          const actionId = action.record.id;
-          const target = attemptRead(context, 'reconciliation', actionId, () => ({
-            action,
-            plan: storedPlanOf(context, access, action),
-            submission: submissionAttemptOf(context, access, actionId),
-            cancellation: cancellationAttemptOf(context, access, actionId),
-          }));
-          if (target.kind === 'read') readable.push(target.fact);
-        }
-        return readable;
+        const actions = listActionsInStates(context, { access, states: RECONCILING_ACTION_STATES });
+        return readableAmong(
+          readableAmong(actions).map((action) => {
+            const actionId = action.record.id;
+            return attemptRead(
+              (): ReconciliationTarget => ({
+                action,
+                plan: readPlanOfAction(context, access, action),
+                submission: submissionAttemptOf(context, access, actionId),
+                cancellation: cancellationAttemptOf(context, access, actionId),
+              }),
+              { actionId },
+            );
+          }),
+        );
       },
       catch: asStorageError,
     }),
@@ -525,15 +528,22 @@ export const makeReconciliation = (dependencies: ReconciliationDependencies): Re
 
   return {
     reconcileOnce,
-    runReconciliationLoop: ({ executionGeneration, expireOnce }) =>
-      Effect.forever(
-        reconcileOnce({ executionGeneration }).pipe(
-          Effect.catchTag('StorageTransactionError', () => Effect.void),
+    runReconciliationLoop: ({ executionGeneration, expireOnce }) => {
+      const surviving = makeSurvivingPasses();
+      return Effect.forever(
+        surviving(Effect.asVoid(reconcileOnce({ executionGeneration })), {
+          whenFailed: undefined,
+          message: 'the pass that looks up outcomes failed; the next pass retries',
+        }).pipe(
           Effect.andThen(
-            expireOnce().pipe(Effect.catchTag('StorageTransactionError', () => Effect.void)),
+            surviving(Effect.asVoid(expireOnce()), {
+              whenFailed: undefined,
+              message: 'the pass that ends expired actions failed; the next pass retries',
+            }),
           ),
           Effect.andThen(Effect.sleep(RECONCILIATION_INTERVAL_MILLISECONDS)),
         ),
-      ),
+      );
+    },
   };
 };

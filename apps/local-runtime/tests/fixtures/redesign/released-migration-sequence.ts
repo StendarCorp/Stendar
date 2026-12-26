@@ -805,11 +805,11 @@ export const FROZEN_MIGRATION_UNITS: readonly FrozenMigrationUnit[] = [
   {
     unitId: 'production-composition-136',
     factId: 'authority.emergency-standings',
-    definitionChecksum: 'cf830ba800278272e63da8c4acce59ac2e4b86cee53b82e2af99a658d2676632',
+    definitionChecksum: 'efab4b6506462c92c0baddd44fff1674ff9ba31aca3200e03b7c89073c1b34d2',
   },
   {
     unitId: 'production-composition-137',
     factId: 'authority.emergency-action-numbers',
-    definitionChecksum: 'a1dadbeefa0cbeb7e04a281c51806ed62bb833392a481179f0e5a739447dd3d1',
+    definitionChecksum: '9afa3650ad319c32b1102525f593789cdde879f00d0b185905815a80cba0d8df',
   },
 ];

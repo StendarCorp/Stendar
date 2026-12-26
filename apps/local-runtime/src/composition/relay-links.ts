@@ -729,11 +729,12 @@ export const makeRelayLinks = (dependencies: RelayLinksDependencies): RelayLinks
     const { requestId } = request;
     switch (request.type) {
       case 'list-waiting-proposals':
-        return answerRead(requestId, programs.listWaitingProposals({ channelId }), (proposals) => ({
+        return answerRead(requestId, programs.listWaitingProposals({ channelId }), (waiting) => ({
           version: PAIRED_PHONE_PROTOCOL_VERSION,
           type: 'waiting-proposals',
           requestId,
-          proposals: [...proposals],
+          proposals: [...waiting.proposals],
+          ...(waiting.unreadable === 0 ? {} : { unreadable: waiting.unreadable }),
         }));
       case 'read-decision-material':
         return answerRead(

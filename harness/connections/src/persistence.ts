@@ -4,8 +4,11 @@ import {
   sqlList,
 } from '@stendar/control/contracts/persistence-checks';
 import {
+  damaged,
   SECRET_EFFECT_KINDS,
   SECRET_EFFECT_STATES,
+  type StoredRow,
+  type StoredRows,
   type TransactionContext,
 } from '@stendar/control/resources';
 import {
@@ -51,7 +54,7 @@ export interface ConnectionsPersistenceAccess {
     context: TransactionContext,
     sql: string,
     parameters?: readonly unknown[],
-  ) => readonly Readonly<Record<string, unknown>>[];
+  ) => StoredRows;
   readonly execute: (
     context: TransactionContext,
     sql: string,
@@ -68,29 +71,32 @@ export const CONNECTIONS_TABLES = {
   observationStatus: 'stendar_connections_observation_status',
 } as const;
 
-type Row = Readonly<Record<string, unknown>>;
-
 export const singleRow = (
-  rows: readonly Row[],
+  context: TransactionContext,
+  rows: StoredRows,
   fact: ConnectionsStoredFactError['fact'],
   id: string,
-): Row | null => {
-  const row = rows[0];
+): StoredRow | null => {
+  const row = rows.first;
   if (row === undefined) return null;
-  if (rows.length !== 1) throw new ConnectionsStoredFactError({ fact, id });
+  if (rows.length !== 1) {
+    throw damaged(context, 'connection', new ConnectionsStoredFactError({ fact, id }));
+  }
   return row;
 };
 
 export const parseStored = <A>(
   fact: ConnectionsStoredFactError['fact'],
-  id: string,
+  id: unknown,
   schema: {
     readonly safeParse: (value: unknown) => { success: true; data: A } | { success: false };
   },
   value: unknown,
 ): A => {
   const parsed = schema.safeParse(value);
-  if (!parsed.success) throw new ConnectionsStoredFactError({ fact, id });
+  if (!parsed.success) {
+    throw new ConnectionsStoredFactError({ fact, id: typeof id === 'string' ? id : 'unknown' });
+  }
   return parsed.data;
 };
 

@@ -4,6 +4,7 @@ import {
   OffsetDateTimeSchema,
   canonicalJsonSha256,
   secretMaterialPaths,
+  RefusedValueError,
 } from '../../contracts/index.js';
 import {
   FIELD_ISSUE_ENVELOPE_REVISION,
@@ -337,7 +338,7 @@ const isControlChangeRequestId = (value: string): value is ControlChangeRequestI
 
 export const controlChangeRequestId = (value: string): ControlChangeRequestId => {
   if (!isControlChangeRequestId(value)) {
-    throw new TypeError('control-change request ID must match the generated identifier');
+    throw new RefusedValueError('control-change request ID must match the generated identifier');
   }
   return value;
 };

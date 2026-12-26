@@ -2,7 +2,12 @@ import type { OperationGrantEvidence } from '../../contracts/operation-contract.
 import { confirmGrantInTransaction } from '../owner/assembly.js';
 import { createHash, createPublicKey, randomBytes, timingSafeEqual, verify } from 'node:crypto';
 import { Cause, Effect, Exit, type Scope } from 'effect';
-import { canonicalJsonBytes, canonicalJsonStringify } from '../../contracts/index.js';
+import { z } from 'zod';
+import {
+  canonicalJsonBytes,
+  canonicalJsonStringify,
+  RefusedValueError,
+} from '../../contracts/index.js';
 import type {
   AuthenticationStrength,
   SessionMethodClass,
@@ -14,6 +19,8 @@ import {
 } from '../../lifecycle/index.js';
 import {
   runtimeInstanceId,
+  storedColumn,
+  storedRecord,
   type ProductDatabaseResource,
   type ResourceUnavailable,
   type RuntimeInstanceId,
@@ -553,6 +560,8 @@ export interface SessionLifetimeAuditRecord {
   };
 }
 
+const countOfRow = storedColumn('count', 'count', z.number().int().nonnegative());
+
 export const writeSessionLifetime = (
   context: TransactionContext,
   input: {
@@ -574,8 +583,8 @@ export const writeSessionLifetime = (
       [input.lifetimeMinutes, input.expectedVersion],
     );
   }
-  const changes = input.access.queryRows(context, 'SELECT changes() AS count')[0];
-  return changes?.count === 1 ? 'written' : 'stale-version';
+  const changes = input.access.queryRows(context, 'SELECT changes() AS count').only(countOfRow);
+  return changes === 1 ? 'written' : 'stale-version';
 };
 
 const validTimestamp = (value: string): boolean => {
@@ -617,6 +626,41 @@ const lifetimeMinutes = (value: number): boolean =>
   Number.isSafeInteger(value) &&
   value >= minimumSessionLifetimeMinutes &&
   value <= maximumSessionLifetimeMinutes;
+
+const lifetimeFromRow = storedRecord(
+  'user',
+  (row): { readonly minutes: number; readonly version: number } => {
+    if (
+      !Number.isSafeInteger(row.lifetime_minutes) ||
+      !lifetimeMinutes(Number(row.lifetime_minutes)) ||
+      !Number.isSafeInteger(row.version) ||
+      Number(row.version) < 1
+    ) {
+      throw new RefusedValueError('invalid session lifetime setting');
+    }
+    return { minutes: Number(row.lifetime_minutes), version: Number(row.version) };
+  },
+);
+
+const activeHumanFromRow = storedRecord('user', (row): ActiveHuman | 'inactive-human' => {
+  if (row.authority_state === 'inactive') return 'inactive-human';
+  if (
+    row.authority_state !== 'active' ||
+    !Number.isSafeInteger(row.authority_epoch) ||
+    Number(row.authority_epoch) < 1 ||
+    !Number.isSafeInteger(row.revocation_version) ||
+    Number(row.revocation_version) < 0 ||
+    !Number.isSafeInteger(row.credential_version) ||
+    Number(row.credential_version) < 1
+  ) {
+    throw new RefusedValueError('invalid human authenticator record');
+  }
+  return {
+    authorityEpoch: Number(row.authority_epoch),
+    revocationVersion: Number(row.revocation_version),
+    credentialVersion: Number(row.credential_version),
+  };
+});
 
 const binding = (input: { readonly epoch: number; readonly instanceId: string }) => {
   if (!Number.isSafeInteger(input.epoch) || input.epoch < 1) {
@@ -824,42 +868,18 @@ const createHumanSessions = (input: {
       context,
       'SELECT lifetime_minutes, version FROM stendar_identity_authentication_settings WHERE id = ?',
       [settingsId],
-    )[0];
+    ).first;
     if (row === undefined) return { minutes: defaultSessionLifetimeMinutes, version: 0 };
-    if (
-      !Number.isSafeInteger(row.lifetime_minutes) ||
-      !lifetimeMinutes(Number(row.lifetime_minutes)) ||
-      !Number.isSafeInteger(row.version) ||
-      Number(row.version) < 1
-    ) {
-      throw new TypeError('invalid session lifetime setting');
-    }
-    return { minutes: Number(row.lifetime_minutes), version: Number(row.version) };
+    return lifetimeFromRow(row);
   };
   const readHuman = (context: TransactionContext, id: HumanId): ActiveHuman | 'inactive-human' => {
     const row = input.access.queryRows(
       context,
       'SELECT h.authority_state, h.authority_epoch, a.revocation_version, a.credential_version FROM stendar_identity_humans h JOIN stendar_identity_passphrase_authenticators a ON a.human_id = h.id WHERE h.id = ?',
       [id],
-    )[0];
+    ).first;
     if (row === undefined) return 'inactive-human';
-    if (row.authority_state === 'inactive') return 'inactive-human';
-    if (
-      row.authority_state !== 'active' ||
-      !Number.isSafeInteger(row.authority_epoch) ||
-      Number(row.authority_epoch) < 1 ||
-      !Number.isSafeInteger(row.revocation_version) ||
-      Number(row.revocation_version) < 0 ||
-      !Number.isSafeInteger(row.credential_version) ||
-      Number(row.credential_version) < 1
-    ) {
-      throw new TypeError('invalid human authenticator record');
-    }
-    return {
-      authorityEpoch: Number(row.authority_epoch),
-      revocationVersion: Number(row.revocation_version),
-      credentialVersion: Number(row.credential_version),
-    };
+    return activeHumanFromRow(row);
   };
   const readHumanEffect = (id: HumanId) =>
     input.resource.read((context) => Effect.sync(() => readHuman(context, id)));

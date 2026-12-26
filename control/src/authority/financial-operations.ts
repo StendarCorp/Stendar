@@ -27,7 +27,7 @@ import {
   IDENTITY_ID_PATTERN,
   type HumanId,
 } from '../identity/index.js';
-import type { AttemptedRead } from '../resources/index.js';
+import { readableAmong, type AttemptedRead } from '../resources/index.js';
 import { ClockUncertaintyReportSchema, type ClockUncertaintyReport } from '../lifecycle/index.js';
 import type { SessionProof } from '../identity/sessions/assembly.js';
 import {
@@ -194,6 +194,7 @@ const bareKinds = <const Kinds extends readonly [string, ...string[]]>(kinds: Ki
 const PROPOSAL_BEGIN_SHAPES: ResultShapes<ProposalDecisionBeginResult, 'action', 'begun'> = {
   begun: 'begun',
   unknown: 'bare',
+  unreadable: 'bare',
   forbidden: 'bare',
   authentication_required: 'bare',
   challenge_limit: 'bare',
@@ -273,7 +274,7 @@ export const proposalDecisionBeginContract = {
           challengeId: token,
           challenge: HexDecisionChallengeSchema,
           expiresAt: timestamp,
-          prompt: promptSchema,
+          prompt: promptSchema.nullable(),
           expected: z
             .object({
               actionVersion: positiveInteger,
@@ -298,6 +299,7 @@ export const proposalDecisionBeginContract = {
     begun: 'succeeded' as const,
     emergency_stop: 'refused' as const,
     unknown: 'refused' as const,
+    unreadable: 'refused' as const,
     forbidden: 'refused' as const,
     authentication_required: 'refused' as const,
     challenge_limit: 'refused' as const,
@@ -330,6 +332,7 @@ const proposalDecisionOutputFor = <const Outcome extends ProposalDecisionOutcome
       .strict(),
     bareKinds([
       'unknown',
+      'unreadable',
       'forbidden',
       'assignment_stale',
       'challenge_expired',
@@ -379,6 +382,7 @@ export const proposalDecisionApproveContract = {
   resultOutcomes: outcomesByKind({
     decided: 'succeeded' as const,
     unknown: 'refused' as const,
+    unreadable: 'refused' as const,
     forbidden: 'refused' as const,
     assignment_stale: 'refused' as const,
     challenge_expired: 'refused' as const,
@@ -418,6 +422,7 @@ export const proposalDecisionDeclineContract = {
   resultOutcomes: outcomesByKind({
     decided: 'succeeded' as const,
     unknown: 'refused' as const,
+    unreadable: 'refused' as const,
     forbidden: 'refused' as const,
     assignment_stale: 'refused' as const,
     challenge_expired: 'refused' as const,
@@ -461,11 +466,12 @@ export const proposalRoutingRetryContract = {
         .strict(),
       actionStaleSchema,
       z.object({ kind: z.literal('emergency_stop'), ...actionShape }).strict(),
-      bareKinds(['unknown', 'clock_uncertain']),
+      bareKinds(['unknown', 'unreadable', 'clock_uncertain']),
     ]),
     ['operation-reference.v1'],
   ),
   resultOutcomes: outcomesByKind({
+    unreadable: 'refused' as const,
     assigned: 'succeeded' as const,
     'assignment-exists': 'succeeded' as const,
     pending: 'refused' as const,
@@ -500,12 +506,15 @@ export const proposalAssignmentsListContract = {
                   humanAuthorityEpoch: positiveInteger,
                   planDigest: digest,
                   materialDigest: digest,
-                  material: DecisionMaterialSchema,
+                  material: DecisionMaterialSchema.nullable(),
                   assignedAt: timestamp,
                   approval: z.enum(PROPOSAL_APPROVALS),
                 })
                 .strict(),
             )
+            .max(listMaximumLimit),
+          unreadable: z
+            .array(z.object({ actionId: actionId.nullable() }).strict())
             .max(listMaximumLimit),
           nextCursor: nextCursorSchema,
         })
@@ -513,7 +522,7 @@ export const proposalAssignmentsListContract = {
       z.object({ kind: z.literal('invalid-request') }).strict(),
     ]),
     ['operation-reference.v1', 'pagination.v1'],
-    2,
+    3,
   ),
   resultOutcomes: outcomesByKind({
     listed: 'succeeded' as const,
@@ -951,7 +960,7 @@ export const proposalCardReadContract = {
         })
         .strict(),
       z.object({ kind: z.literal('not_asking'), action: proposalCardActionSchema }).strict(),
-      bareKinds(['unknown']),
+      bareKinds(['unknown', 'unreadable']),
     ]),
     ['operation-reference.v1'],
   ),
@@ -959,6 +968,7 @@ export const proposalCardReadContract = {
     asking: 'succeeded' as const,
     not_asking: 'succeeded' as const,
     unknown: 'refused' as const,
+    unreadable: 'refused' as const,
   }),
   stateEffect: { kind: 'read' as const },
   authorityEffect: { kind: 'neither' as const },
@@ -997,12 +1007,13 @@ export const proposalCardAnswerContract = {
       z
         .object({ kind: z.literal('clock_uncertain'), clock: ClockUncertaintyReportSchema })
         .strict(),
-      bareKinds(['unknown']),
+      bareKinds(['unknown', 'unreadable']),
     ]),
     ['operation-reference.v1'],
   ),
   resultOutcomes: outcomesByKind({
     decided: 'succeeded' as const,
+    unreadable: 'refused' as const,
     above_cap: 'refused' as const,
     not_asking: 'refused' as const,
     stale: 'refused' as const,
@@ -1125,7 +1136,7 @@ export type ProposalDecisionBeginResult =
       readonly challengeId: string;
       readonly challenge: Uint8Array;
       readonly expiresAt: string;
-      readonly prompt: ProposalDecisionPrompt;
+      readonly prompt: ProposalDecisionPrompt | null;
       readonly expected: {
         readonly actionVersion: number;
         readonly planDigest: string;
@@ -1133,6 +1144,7 @@ export type ProposalDecisionBeginResult =
       };
     }
   | { readonly kind: 'unknown' }
+  | { readonly kind: 'unreadable' }
   | { readonly kind: 'forbidden' }
   | { readonly kind: 'action_stale'; readonly action: ProposalActionRow }
   | { readonly kind: 'emergency_stop'; readonly action: ProposalActionRow }
@@ -1169,7 +1181,7 @@ export interface ProposalOperationDependencies {
         readonly outcome: ProposalDecisionOutcome;
         readonly action: ProposalActionRow;
       }
-    | { readonly kind: 'unknown' }
+    | { readonly kind: 'unknown' | 'unreadable' }
     | { readonly kind: 'forbidden' }
     | { readonly kind: 'action_stale'; readonly action: ProposalActionRow }
     | { readonly kind: 'assignment_stale' }
@@ -1205,7 +1217,7 @@ export interface ProposalOperationDependencies {
         readonly reason: 'approval_destination_unavailable';
       }
     | { readonly kind: 'action_stale' | 'emergency_stop'; readonly action: ProposalActionRow }
-    | { readonly kind: 'unknown' }
+    | { readonly kind: 'unknown' | 'unreadable' }
     | { readonly kind: 'clock_uncertain' }
   >;
   readonly assignments: Pick<ReturnType<typeof createProposalAssignmentReader>, 'list'>;
@@ -1279,6 +1291,7 @@ const decideProposalWith = async (
     case 'clock_uncertain':
     case 'forbidden':
     case 'unknown':
+    case 'unreadable':
     default:
       return { kind: result.kind };
   }
@@ -1333,6 +1346,7 @@ export const createProposalOperations = (dependencies: ProposalOperationDependen
         case 'material_changed':
         case 'forbidden':
         case 'unknown':
+        case 'unreadable':
         default:
           return { kind: result.kind };
       }
@@ -1386,6 +1400,7 @@ export const createProposalOperations = (dependencies: ProposalOperationDependen
           return { kind: result.kind, ...actionView(result.action) };
         case 'clock_uncertain':
         case 'unknown':
+        case 'unreadable':
         default:
           return { kind: result.kind };
       }
@@ -1426,10 +1441,11 @@ export const createProposalOperations = (dependencies: ProposalOperationDependen
           humanAuthorityEpoch: proposal.humanAuthorityEpoch,
           planDigest: proposal.planDigest,
           materialDigest: proposal.materialDigest,
-          material: DecisionMaterialSchema.parse(proposal.material),
+          material: proposal.material,
           assignedAt: proposal.assignedAt,
           approval: proposal.approval,
         })),
+        unreadable: page.unreadable,
         nextCursor: page.nextCursor,
       };
     },
@@ -1581,7 +1597,7 @@ export interface FinancialAuthorityOperationDependencies {
         };
       }
     | { readonly kind: 'not_asking'; readonly action: ProposalActionRow }
-    | { readonly kind: 'unknown' }
+    | { readonly kind: 'unknown' | 'unreadable' }
   >;
   readonly answerProposalCard: (input: {
     readonly principal: unknown;
@@ -1599,7 +1615,7 @@ export interface FinancialAuthorityOperationDependencies {
       }
     | { readonly kind: CardAnswerRefusal; readonly action: ProposalActionRow }
     | { readonly kind: 'clock_uncertain'; readonly clock: ClockUncertaintyReport }
-    | { readonly kind: 'unknown' }
+    | { readonly kind: 'unknown' | 'unreadable' }
   >;
   readonly readCardApprovalCap: () => ProgramResult<CardApprovalCapSetting>;
   readonly setCardApprovalCap: (input: {
@@ -1848,17 +1864,13 @@ export const createFinancialAuthorityOperations = (
           scopeKey: scope === 'unreadable' ? null : emergencyScopeKey(scope),
         })),
         grants:
-          grants?.flatMap((grant) =>
-            grant.kind === 'read'
-              ? [
-                  {
-                    grantId: grant.fact.id,
-                    capability: grant.fact.capability,
-                    scopeKey: grant.fact.scopeKey,
-                  },
-                ]
-              : [],
-          ) ?? null,
+          grants === null
+            ? null
+            : readableAmong(grants).map(({ id, capability, scopeKey }) => ({
+                grantId: id,
+                capability,
+                scopeKey,
+              })),
         unreadableGrantCount: grants?.filter(({ kind }) => kind === 'unreadable').length ?? null,
         selfStop:
           listed.selfStop === null
@@ -1958,6 +1970,7 @@ export const createFinancialAuthorityOperations = (
         case 'not_asking':
           return { kind: result.kind, action: actionView(result.action) };
         case 'unknown':
+        case 'unreadable':
           return { kind: result.kind };
       }
     },
@@ -1982,6 +1995,7 @@ export const createFinancialAuthorityOperations = (
         case 'clock_uncertain':
           return { kind: result.kind, clock: clockView(result.clock) };
         case 'unknown':
+        case 'unreadable':
           return { kind: result.kind };
         case 'above_cap':
         case 'not_asking':

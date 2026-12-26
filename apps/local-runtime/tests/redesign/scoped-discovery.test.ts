@@ -34,7 +34,7 @@ import {
   lifecyclePlaceholderOperations,
   makeLifecycleStatusOperation,
 } from '@stendar/control/lifecycle/assembly';
-import type { TransactionContext } from '@stendar/control/resources';
+import { StoredRows, type TransactionContext } from '@stendar/control/resources';
 import { startTlsLocalIpcTestListener } from '../fixtures/redesign/tls-local-ipc-listener.js';
 
 const transactionContext = (value: unknown): TransactionContext => {
@@ -78,6 +78,7 @@ const emptyPersistence = (): AuditPersistence => ({
   append: () => {
     throw new Error('this fixture only reads and exports audit records');
   },
+  countThrough: () => Effect.succeed(0),
   exportHead: () => Effect.succeed(0),
   read: () => Effect.succeed({ nextAfterOrdinal: null, records: [] }),
   readChain: () => Effect.succeed([]),
@@ -301,15 +302,13 @@ describe('scoped discovery and enrollment status', () => {
         execute: (_context: TransactionContext, sql: string, parameters?: readonly unknown[]) => {
           database.prepare(sql).run(...(parameters ?? []));
         },
-        queryRows: (_context: TransactionContext, sql: string, parameters?: readonly unknown[]) =>
-          database.prepare(sql).all(...(parameters ?? [])) as readonly Readonly<
-            Record<string, unknown>
-          >[],
-        queryValue: (_context: TransactionContext, sql: string, parameters?: readonly unknown[]) =>
-          database
-            .prepare(sql)
-            .pluck()
-            .get(...(parameters ?? [])),
+        queryRows: (context: TransactionContext, sql: string, parameters?: readonly unknown[]) =>
+          new StoredRows(
+            context,
+            database.prepare(sql).all(...(parameters ?? [])) as readonly Readonly<
+              Record<string, unknown>
+            >[],
+          ),
       };
       const readEnrollment = () => readEnrollmentState(transactionContext({}), access).kind;
       const registry = makeOperationRegistry([

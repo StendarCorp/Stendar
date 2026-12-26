@@ -395,7 +395,7 @@ describe('exchange lifecycle diagnostics through the production logger', () => {
     expect(logLinesContaining(entries, 'injected storage')).toStrictEqual([]);
   }, 120_000);
 
-  it('logs an unreadable reconciliation target with its action ID and the error class only, and leaves the action unreconciled', async () => {
+  it('logs once, with its action ID and the error class only, that the plan of a reconciliation target cannot be read, and leaves the action unreconciled', async () => {
     const entries: Entry[] = [];
     const layout = temporaryLayout();
     const daemon = await startVenueDaemon(layout, entries, neverCompletes);
@@ -407,24 +407,30 @@ describe('exchange lifecycle diagnostics through the production logger', () => {
       `UPDATE stendar_actions_plans SET effect_facts_json = json_set(effect_facts_json, '$.injectedFact', 'injected-stored-value') WHERE id = (SELECT plan_id FROM stendar_actions_records WHERE id = '${proposal.actionId}')`,
     );
 
-    const unreadable = 'reconciliation target unreadable; the action stays unreconciled';
+    const unreadable = 'the plan of an action cannot be read';
     expect(
       await eventually(
         () => logLinesOf(entries, unreadable).length > 0,
         3 * RECONCILIATION_INTERVAL_MILLISECONDS + 10_000,
       ),
     ).toBe(true);
-
-    expect(logLinesOf(entries, unreadable)[0]).toMatchObject({
-      level: 'warn',
-      context: { actionId: proposal.actionId, error: 'ActionsStoredFactError' },
+    await new Promise((resolve) => {
+      setTimeout(resolve, 2 * RECONCILIATION_INTERVAL_MILLISECONDS);
     });
+
+    expect(logLinesOf(entries, unreadable)).toMatchObject([
+      {
+        level: 'warn',
+        context: { actionId: proposal.actionId, error: 'ActionsStoredFactError' },
+      },
+    ]);
+    expect(logLinesOf(entries, 'reconciliation target')).toStrictEqual([]);
     expect(actionState(layout, proposal.actionId)).toBe('executing');
     expect(callsOf(entries, 'lookup')).toStrictEqual([]);
     expect(logLinesContaining(entries, 'injected')).toStrictEqual([]);
   }, 120_000);
 
-  it('logs a held cancellation with its action ID, cancellation request ID and error classes only when the action evidence no longer parses', async () => {
+  it('logs once, with its action ID and the error class only, that the evidence of an action cannot be read when a cancellation needs it, and leaves the action executing', async () => {
     const entries: Entry[] = [];
     const layout = temporaryLayout();
     const daemon = await startVenueDaemon(layout, entries, {
@@ -448,22 +454,20 @@ describe('exchange lifecycle diagnostics through the production logger', () => {
       ),
     ).toMatchObject({ output: { kind: 'requested' } });
 
-    const held = 'cancellation attempt failed; later requests in the pass still run';
-    expect(await eventually(() => logLinesOf(entries, held).length > 0, 10_000)).toBe(true);
-
-    const [request] = readRows(
-      layout,
-      `SELECT id FROM stendar_actions_cancellation_requests WHERE action_id = '${proposal.actionId}'`,
-    );
-    expect(logLinesOf(entries, held)[0]).toMatchObject({
-      level: 'warn',
-      context: {
-        actionId: proposal.actionId,
-        cancellationRequestId: recordOf(request)?.id,
-        error: 'StorageTransactionError',
-        errorCause: 'ActionsStoredFactError',
-      },
+    const unreadable = 'the evidence of an outcome cannot be read';
+    expect(await eventually(() => logLinesOf(entries, unreadable).length > 0, 10_000)).toBe(true);
+    await new Promise((resolve) => {
+      setTimeout(resolve, 2 * RECONCILIATION_INTERVAL_MILLISECONDS);
     });
+
+    expect(logLinesOf(entries, unreadable)).toMatchObject([
+      {
+        level: 'warn',
+        context: { actionId: proposal.actionId, error: 'ActionsStoredFactError' },
+      },
+    ]);
+    expect(logLinesOf(entries, 'cancellation attempt failed')).toStrictEqual([]);
+    expect(actionState(layout, proposal.actionId)).toBe('executing');
     expect(logLinesContaining(entries, 'not-a-timestamp')).toStrictEqual([]);
   }, 120_000);
 

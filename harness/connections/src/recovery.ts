@@ -1,5 +1,9 @@
 import { Effect } from 'effect';
-import type { ProductDatabaseResource, StorageTransactionError } from '@stendar/control/resources';
+import {
+  damaged,
+  type ProductDatabaseResource,
+  type StorageTransactionError,
+} from '@stendar/control/resources';
 import { readEnrollmentClaim } from './claims.js';
 import { lookupConnectionsIdempotencyBinding } from './idempotency.js';
 import {
@@ -95,10 +99,14 @@ export const makeConnectionsRecovery = (dependencies: {
         if (binding === null) return null;
         const target = binding.target;
         if (targetKindsByOperation.get(input.operationId)?.includes(target.kind) !== true) {
-          throw new ConnectionsStoredFactError({
-            fact: 'idempotency_binding',
-            id: input.idempotencyKey,
-          });
+          throw damaged(
+            context,
+            'repeated request',
+            new ConnectionsStoredFactError({
+              fact: 'idempotency_binding',
+              id: input.idempotencyKey,
+            }),
+          );
         }
         switch (target.kind) {
           case 'enrollment_request':
@@ -106,10 +114,14 @@ export const makeConnectionsRecovery = (dependencies: {
           case 'claim': {
             const claim = readEnrollmentClaim(context, { access, claimId: target.id });
             if (claim === null) {
-              throw new ConnectionsStoredFactError({
-                fact: 'idempotency_binding',
-                id: input.idempotencyKey,
-              });
+              throw damaged(
+                context,
+                'repeated request',
+                new ConnectionsStoredFactError({
+                  fact: 'idempotency_binding',
+                  id: input.idempotencyKey,
+                }),
+              );
             }
             return {
               recordType: CONNECTION_ENROLLMENT_REQUEST_RECORD_TYPE,

@@ -13,7 +13,6 @@ import {
 } from '../authority/approval-settings/index.js';
 import {
   holdsCardScope,
-  DecisionMaterialSchema,
   type AgentAppHost,
   type CardAnswer,
   type CardAnswerRefusal,
@@ -57,7 +56,7 @@ export interface ProposalCard {
 export type ProposalCardReadResult =
   | { readonly kind: 'asking'; readonly action: ActionRow; readonly card: ProposalCard }
   | { readonly kind: 'not_asking'; readonly action: ActionRow }
-  | { readonly kind: 'unknown' };
+  | { readonly kind: 'unknown' | 'unreadable' };
 
 export interface ProposalCardAnswerRequest {
   readonly principal: unknown;
@@ -76,7 +75,7 @@ export type ProposalCardAnswerResult =
       readonly action: ActionRow;
     }
   | { readonly kind: CardAnswerRefusal; readonly action: ActionRow }
-  | { readonly kind: 'unknown' }
+  | { readonly kind: 'unknown' | 'unreadable' }
   | { readonly kind: 'clock_uncertain'; readonly clock: ClockUncertaintyReport };
 
 export interface ProposalCards {
@@ -110,7 +109,7 @@ type Observed<Intent extends ProposalIntent, Answer> =
   | { readonly kind: 'asking'; readonly proposal: AwaitingProposal<Intent> }
   | { readonly kind: 'stopped'; readonly answer: Answer }
   | { readonly kind: 'not_asking'; readonly action: ActionRow }
-  | { readonly kind: 'unknown' };
+  | { readonly kind: 'unknown' | 'unreadable' };
 
 const observe = <Intent extends ProposalIntent, Answer extends StopAnswer>(
   context: TransactionContext,
@@ -150,7 +149,7 @@ const observe = <Intent extends ProposalIntent, Answer extends StopAnswer>(
     case 'not_asked':
       return { kind: 'unknown' };
     case 'unreadable':
-      throw new TypeError(`proposal ${input.actionId} cannot be read`);
+      return { kind: opened.kind };
   }
 };
 
@@ -177,20 +176,25 @@ const approveOffer = (
   proposal: AwaitingProposal<ProposalIntent>,
   cap: CardApprovalCap,
 ): CardApproveOffer =>
-  cardApprovalCapAllows({ cap, worstCaseNotional: proposal.plan.effectFacts.worstCaseNotional })
+  proposal.plan.kind === 'read' &&
+  cardApprovalCapAllows({
+    cap,
+    worstCaseNotional: proposal.plan.fact.effectFacts.worstCaseNotional,
+  })
     ? 'offered'
     : 'above_cap';
 
 const cardFor = (
   proposal: AwaitingProposal<ProposalIntent>,
   cap: CardApprovalCap,
-): ProposalCard => {
+): ProposalCard | null => {
   const { action, assignment } = proposal;
+  if (assignment.terms.kind === 'unreadable') return null;
   return {
     assignmentVersion: assignment.assignmentVersion,
     planDigest: action.record.planDigest,
     materialDigest: assignment.materialDigest,
-    material: DecisionMaterialSchema.parse(assignment.material),
+    material: assignment.terms.fact,
     approve: approveOffer(proposal, cap),
   };
 };
@@ -215,7 +219,7 @@ const answerOnContext = (
     actionId: request.actionId,
     now,
   });
-  if (expiry.kind === 'unreadable') throw new TypeError('the proposal cannot be read');
+  if (expiry.kind === 'unreadable') return { kind: expiry.kind };
   const observed = observe(context, {
     dependencies,
     answerer,
@@ -258,7 +262,7 @@ const answerOnContext = (
     case 'policy_denied':
       return { kind: precondition.kind, action };
     case 'unreadable':
-      throw new TypeError(`proposal ${request.actionId} cannot be checked`);
+      return { kind: precondition.kind };
   }
   const committed = commitProposalDecision(context, {
     dependencies,
@@ -304,11 +308,10 @@ export const makeProposalCards = (
               if (observed.kind === 'stopped') return observed.answer;
               if (observed.kind !== 'asking') return observed;
               const { proposal } = observed;
-              return {
-                kind: 'asking',
-                action: proposal.action,
-                card: cardFor(proposal, limit.cap),
-              };
+              const card = cardFor(proposal, limit.cap);
+              return card === null
+                ? { kind: 'unreadable' }
+                : { kind: 'asking', action: proposal.action, card };
             },
             catch: asStorageError,
           });

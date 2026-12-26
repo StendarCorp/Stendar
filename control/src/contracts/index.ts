@@ -119,3 +119,4 @@ export type {
   WebAuthnRegistrationCheck,
   WebAuthnRejection,
 } from './webauthn.js';
+export { RefusedValueError } from './refused-value.js';

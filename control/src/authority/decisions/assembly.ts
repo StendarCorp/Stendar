@@ -1,6 +1,7 @@
 import type { OperationGrantEvidence } from '../../contracts/operation-contract.js';
 import { confirmGrantInTransaction } from '../../identity/owner/assembly.js';
 import { Effect } from 'effect';
+import { z } from 'zod';
 import { canonicalJsonBytes } from '../../contracts/index.js';
 import type { ResultShapes } from '../../contracts/operation-contract.js';
 import {
@@ -26,7 +27,11 @@ import {
   type SessionRejection,
   type SessionTransitionReason,
 } from '../../identity/sessions/assembly.js';
-import type { ProductDatabaseResource, TransactionContext } from '../../resources/index.js';
+import {
+  storedRecord,
+  type ProductDatabaseResource,
+  type TransactionContext,
+} from '../../resources/index.js';
 import { turnAgentCardApprovalsOffOnCardScopeChange } from '../approval-settings/assembly.js';
 import type { CapabilityControlsDocument } from '../capability-controls/index.js';
 import {
@@ -413,7 +418,18 @@ export const recordAuthorityDecision = (
   );
 };
 
-const sqlValuePresent = (value: unknown): boolean => value !== null && value !== undefined;
+const storedVersionSchema = z.object({
+  version: z.number().int(),
+  revoked_at: z.string().nullable(),
+});
+
+const credentialVersionFromRow = storedRecord('credential', (row) =>
+  storedVersionSchema.parse(row),
+);
+
+const grantVersionFromRow = storedRecord('approval setting', (row) =>
+  storedVersionSchema.parse(row),
+);
 
 const actionVersionMatches = (
   context: TransactionContext,
@@ -427,11 +443,11 @@ const actionVersionMatches = (
       context,
       'SELECT version, revoked_at FROM stendar_identity_credentials WHERE id = ?',
       [proposal.credentialId],
-    )[0];
+    ).first;
+    if (row === undefined) return false;
+    const credential = credentialVersionFromRow(row);
     return (
-      row !== undefined &&
-      !sqlValuePresent(row.revoked_at) &&
-      Number(row.version) === proposal.expectedCredentialVersion
+      credential.revoked_at === null && credential.version === proposal.expectedCredentialVersion
     );
   }
   if (proposal.kind !== 'change_route_management_grant') return true;
@@ -439,9 +455,11 @@ const actionVersionMatches = (
     context,
     "SELECT version, revoked_at FROM stendar_authority_grants WHERE human_id = ? AND permission = 'approval_routing:manage' AND scope = 'global'",
     [proposal.targetHumanId],
-  )[0];
-  if (row === undefined || Number(row.version) !== proposal.expectedGrantVersion) return false;
-  const grantRevoked = sqlValuePresent(row.revoked_at);
+  ).first;
+  if (row === undefined) return false;
+  const grant = grantVersionFromRow(row);
+  if (grant.version !== proposal.expectedGrantVersion) return false;
+  const grantRevoked = grant.revoked_at !== null;
   return proposal.change === 'revoke' ? !grantRevoked : grantRevoked;
 };
 

@@ -64,6 +64,7 @@ const listed = (
 ) => ({
   kind: 'listed',
   proposals: ids.map((id) => listItem(id, material)),
+  unreadable: [],
   nextCursor,
 });
 
@@ -346,6 +347,7 @@ const reviewIds = [
 const listedFor = (ids: readonly string[], nextCursor: string | null) => ({
   kind: 'listed',
   proposals: ids.map((id) => listItem(id)),
+  unreadable: [],
   nextCursor,
 });
 
@@ -792,7 +794,7 @@ describe('curated proposals commands', () => {
       { ...listItem(actionId), decisionEpoch: '4' },
     ]) {
       const world = decisionWorld({
-        first: { kind: 'listed', proposals: [item], nextCursor: null },
+        first: { kind: 'listed', proposals: [item], unreadable: [], nextCursor: null },
       });
 
       const result = await run(['proposals', 'decide', actionId, '--approve'], world.client);
@@ -844,7 +846,7 @@ describe('curated proposals commands', () => {
     [
       'Stendar cannot read enough about',
       'unavailable',
-      `Skipped ${actionId}: Stendar cannot read what it needs to offer this approval. Nothing was decided.\n`,
+      `Skipped ${actionId}: Stendar cannot read what it needs to offer this approval. Nothing was decided. To reject it, run stendar proposals decide ${actionId} --reject.\n`,
     ],
   ] as const)('a proposal that %s', (_name, approval, sentence) => {
     it('is not approved, and shows no terms to approve, but says why', async () => {
@@ -887,6 +889,146 @@ describe('curated proposals commands', () => {
       expect(JSON.parse(result.stdout)).toMatchObject({
         decided: [],
         skipped: [{ actionId: reviewIds[0], reason: approval }],
+      });
+    });
+  });
+
+  describe('a page that holds a proposal that Stendar cannot read', () => {
+    const withoutMaterial = { ...listItem(actionId), material: null, approval: 'unavailable' };
+    const page = (
+      proposals: readonly unknown[],
+      unreadable: readonly { readonly actionId: string | null }[],
+    ) => ({ kind: 'listed', proposals, unreadable, nextCursor: null });
+    const cannotRead = (id: string) => `Stendar cannot read ${id}. Nothing was decided.\n`;
+
+    it('is listed whole, with what cannot be read, and exits zero', async () => {
+      const listing = page(
+        [withoutMaterial, listItem(reviewIds[0])],
+        [{ actionId: otherActionId }, { actionId: null }],
+      );
+
+      const result = await run(['proposals', 'list'], connection(vi.fn(async () => listing)));
+
+      expect(result.exitCode).toBe(0);
+      expect(JSON.parse(result.stdout)).toEqual(listing);
+    });
+
+    it.each(['--approve', '--reject', '--request-changes'])(
+      'decides nothing with %s on the proposal itself, and says that Stendar cannot read it',
+      async (flag) => {
+        const world = decisionWorld({
+          first: page([listItem(otherActionId)], [{ actionId: null }, { actionId }]),
+        });
+
+        const result = await run(['proposals', 'decide', actionId, flag], world.client);
+
+        expect(result.exitCode).toBe(2);
+        expect(JSON.parse(result.stdout)).toEqual(
+          failureEnvelope({ kind: 'unreadable', actionId }),
+        );
+        expect(result.stderr).toBe(cannotRead(actionId));
+        expect(world.calls.map(({ operationId }) => operationId)).toEqual([list]);
+      },
+    );
+
+    it('still approves the proposal beside it', async () => {
+      const world = decisionWorld({
+        first: page([listItem(actionId)], [{ actionId: null }, { actionId: otherActionId }]),
+      });
+
+      const result = await run(['proposals', 'decide', actionId, '--approve'], world.client);
+
+      expect(result.exitCode).toBe(0);
+      expect(decideInput(world)).toMatchObject({ actionId });
+    });
+
+    it('is not approved without its terms, and says how to reject it', async () => {
+      const world = decisionWorld({ first: page([withoutMaterial], []) }, begunWith(null));
+
+      const result = await run(['proposals', 'decide', actionId, '--approve'], world.client);
+
+      expect(result.exitCode).toBe(2);
+      expect(JSON.parse(result.stdout)).toEqual(failureEnvelope({ kind: 'unavailable', actionId }));
+      expect(result.stderr).toBe(
+        `Skipped ${actionId}: Stendar cannot read what it needs to offer this approval. Nothing was decided. To reject it, run stendar proposals decide ${actionId} --reject.\n`,
+      );
+      expect(decisionCall(world)).toBeUndefined();
+    });
+
+    it.each([
+      ['--reject', 'rejected'],
+      ['--request-changes', 'changes_requested'],
+    ])('is answered with %s without its terms', async (flag, outcome) => {
+      const world = decisionWorld({ first: page([withoutMaterial], []) }, begunWith(null));
+
+      const result = await run(['proposals', 'decide', actionId, flag], world.client);
+
+      expect(result.exitCode).toBe(0);
+      expect(JSON.parse(result.stdout)).toEqual(decided(outcome));
+      expect(decideInput(world)).toMatchObject({ actionId, outcome });
+    });
+
+    it.each([
+      ['its challenge begins', { kind: 'unreadable' }, undefined],
+      ['its approval arrives', begun, { kind: 'unreadable' }],
+    ])(
+      'is reported when Stendar can no longer read it once %s',
+      async (_when, beginResult, approved) => {
+        const world = decisionWorld({ first: listed([actionId], null) }, beginResult, approved);
+
+        const result = await run(['proposals', 'decide', actionId, '--approve'], world.client);
+
+        expect(result.exitCode).toBe(2);
+        expect(JSON.parse(result.stdout)).toEqual(failureEnvelope({ kind: 'unreadable' }));
+        expect(result.stderr.endsWith(cannotRead(actionId))).toBe(true);
+      },
+    );
+
+    it('is named by a review, which asks about every proposal that it can show', async () => {
+      const world = reviewWorld([], {}, () =>
+        page(
+          [listItem(reviewIds[2]), withoutMaterial, listItem(reviewIds[0])],
+          [{ actionId: otherActionId }, { actionId: null }],
+        ),
+      );
+
+      const result = await run(['proposals', 'review'], world.client, { answer: 'yes' });
+
+      expect(result.exitCode).toBe(0);
+      expect(result.stderr).toContain(cannotRead(otherActionId));
+      expect(result.stderr).toContain(cannotRead('one more proposal'));
+      expect(result.stderr).toContain(
+        `\nProposal 2 of 3\nSkipped ${actionId}: Stendar cannot read what it needs to offer this approval. Nothing was decided. To reject it, run stendar proposals decide ${actionId} --reject.\n`,
+      );
+      expect(operations(world)).toEqual([
+        list,
+        list,
+        begin(reviewIds[0]),
+        approve(reviewIds[0]),
+        list,
+        begin(reviewIds[2]),
+        approve(reviewIds[2]),
+      ]);
+      expect(JSON.parse(result.stdout)).toMatchObject({
+        decided: [{ actionId: reviewIds[0] }, { actionId: reviewIds[2] }],
+        skipped: [{ actionId, reason: 'unavailable' }],
+        stopped: null,
+      });
+    });
+
+    it('is skipped by a review once its challenge finds it unreadable, and the next one is still decided', async () => {
+      const world = reviewWorld([...reviewIds].reverse(), {
+        [reviewIds[1]]: { begin: { kind: 'unreadable' } },
+      });
+
+      const result = await run(['proposals', 'review'], world.client, { answer: 'yes' });
+
+      expect(result.exitCode).toBe(0);
+      expect(result.stderr).toContain(cannotRead(reviewIds[1]));
+      expect(JSON.parse(result.stdout)).toMatchObject({
+        decided: [{ actionId: reviewIds[0] }, { actionId: reviewIds[2] }],
+        skipped: [{ actionId: reviewIds[1], reason: 'unreadable' }],
+        stopped: null,
       });
     });
   });
@@ -1430,7 +1572,12 @@ describe('curated proposals commands', () => {
     const world = reviewWorld([reviewIds[1], reviewIds[0]], {}, (_cursor, listCall) =>
       listCall === 1
         ? listedFor([reviewIds[1], reviewIds[0]], null)
-        : { kind: 'listed', proposals: [listItem(reviewIds[1]), changed], nextCursor: null },
+        : {
+            kind: 'listed',
+            proposals: [listItem(reviewIds[1]), changed],
+            unreadable: [],
+            nextCursor: null,
+          },
     );
 
     const result = await run(['proposals', 'review'], world.client, { answer: 'yes' });
@@ -1495,7 +1642,7 @@ describe('curated proposals commands', () => {
     ],
     [
       'unavailable',
-      `Skipped ${reviewIds[1]}: Stendar cannot read what it needs to offer this approval. Nothing was decided.\n`,
+      `Skipped ${reviewIds[1]}: Stendar cannot read what it needs to offer this approval. Nothing was decided. To reject it, run stendar proposals decide ${reviewIds[1]} --reject.\n`,
     ],
   ])(
     'review asks for no answer on a proposal whose approval is listed as %s, says why, and still asks about the others',
@@ -1508,6 +1655,7 @@ describe('curated proposals commands', () => {
       const world = reviewWorld(newestFirst, {}, () => ({
         kind: 'listed',
         proposals,
+        unreadable: [],
         nextCursor: null,
       }));
 
@@ -1556,6 +1704,7 @@ describe('curated proposals commands', () => {
           first: {
             kind: 'listed',
             proposals: [{ ...listItem(actionId), approval: 'emergency_stop' }],
+            unreadable: [],
             nextCursor: null,
           },
         },
@@ -1576,6 +1725,7 @@ describe('curated proposals commands', () => {
       const world = reviewWorld([reviewIds[0]], {}, () => ({
         kind: 'listed',
         proposals: [{ ...listItem(reviewIds[0]), approval }],
+        unreadable: [],
         nextCursor: null,
       }));
 
@@ -1871,6 +2021,7 @@ describe('curated proposals commands', () => {
           : {
               kind: 'listed',
               proposals: [{ ...listItem(reviewIds[1]), materialDigest: otherDigest }],
+              unreadable: [],
               nextCursor: null,
             },
     );
@@ -1925,6 +2076,7 @@ describe('curated proposals commands', () => {
         first: {
           kind: 'listed',
           proposals: [{ ...listItem(reviewIds[0]), materialDigest: otherDigest }],
+          unreadable: [],
           nextCursor: null,
         },
       },
@@ -2028,6 +2180,20 @@ describe('curated proposals commands', () => {
     expect(result.exitCode).toBe(2);
     expect(JSON.parse(result.stdout)).toEqual(failureEnvelope(held));
     expect(result.stderr).toContain('Because of an emergency stop, this action never starts');
+  });
+
+  it('retry-routing says that Stendar cannot read the action it was asked to route', async () => {
+    const invoke = vi.fn(async (operationId: string) =>
+      operationId === 'action.read'
+        ? { kind: 'visible', action: { id: actionId, version: 2, state: 'awaiting_approval' } }
+        : { kind: 'unreadable' },
+    );
+
+    const result = await run(['proposals', 'retry-routing', actionId], connection(invoke));
+
+    expect(result.exitCode).toBe(2);
+    expect(JSON.parse(result.stdout)).toEqual(failureEnvelope({ kind: 'unreadable' }));
+    expect(result.stderr).toContain(`Stendar cannot read ${actionId}. Nothing was decided.`);
   });
 
   it('retry-routing prints an unknown read and exits two without retrying', async () => {

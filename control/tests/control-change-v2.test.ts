@@ -23,6 +23,7 @@ import {
   CONTROL_CHANGE_V2_PERSISTENCE_DEFINITIONS,
   CONTROL_CHANGE_V2_TABLES,
   createControlChangeOwner,
+  type ControlChangeActiveGrantReaders,
 } from '@stendar/control/authority/control-changes/assembly';
 import type { ControlChangeRequestV2 } from '@stendar/control/authority/control-changes';
 import {
@@ -36,6 +37,17 @@ import {
   type ControlChangeAcceptanceAppliers,
 } from '@stendar/control/authority/decisions/assembly';
 import { makeAuthorityOperationComposition } from '@stendar/control/authority/operations';
+import {
+  activeEmergencyGrantsWithTerms,
+  applyAcceptedEmergencyAuthority,
+  EMERGENCY_PERSISTENCE_DEFINITIONS,
+  EMERGENCY_RESUME_INDEX_PERSISTENCE_DEFINITIONS,
+  EMERGENCY_STANDING_PERSISTENCE_DEFINITIONS,
+} from '@stendar/control/authority/emergency/assembly';
+import { PROPOSAL_ASSIGNMENT_PERSISTENCE_DEFINITIONS } from '@stendar/control/authority/proposals/assembly';
+import { ACTIONS_PERSISTENCE_DEFINITIONS } from '@stendar/control/actions/assembly';
+import { makeEmergencyStop } from '@stendar/control/coordination/emergency-stop';
+import { LIFECYCLE_PERSISTENCE_DEFINITIONS } from '@stendar/control/lifecycle/assembly';
 import { canonicalJsonBytes } from '@stendar/control/contracts';
 import {
   HumanSessionPrincipalContextSchema,
@@ -68,11 +80,14 @@ import { acquireAuthenticationAdmissionController } from '@stendar/control/ident
 import {
   monotonicEpoch,
   type PassphraseDerivationResource,
-  type ProductDatabaseResource,
   type TrustedClockResource,
 } from '@stendar/control/resources';
 import { observeTrustedTime } from '@stendar/control/lifecycle';
-import { openSqliteTestDatabase } from './support/sqlite-test-database.js';
+import {
+  openSqliteTestDatabase,
+  type AlterableTestDatabase,
+} from './support/sqlite-test-database.js';
+import { columnsOf } from './support/stored-columns.js';
 import { commitEnrolledPassphrase } from './support/enrolled-passphrase.js';
 import { noActiveGrants } from './support/control-change-no-active-grants.js';
 import {
@@ -118,8 +133,9 @@ const failureText = (failure: unknown): string => {
 };
 
 interface Harness {
-  readonly resource: ProductDatabaseResource;
+  readonly resource: AlterableTestDatabase;
   readonly access: AuthorityPersistenceAccess;
+  readonly clock: TrustedClockResource;
   readonly sessions: HumanSessionService;
   readonly session: HumanSession;
   readonly privateKey: KeyObject;
@@ -294,13 +310,16 @@ const withDatabase = async <A>(run: (harness: Harness) => Promise<A>): Promise<A
         const query: Harness['query'] = (sql, parameters) =>
           Effect.runPromise(
             resource.read((context) =>
-              Effect.sync(() => resource.readTransaction(context).queryRows(sql, parameters)),
+              Effect.sync(() =>
+                columnsOf(resource.readTransaction(context).queryRows(sql, parameters)),
+              ),
             ),
           );
         return yield* Effect.promise(() =>
           run({
             resource,
             access,
+            clock,
             sessions,
             session: authenticated.session,
             privateKey,
@@ -349,9 +368,10 @@ const ownerClock = {
 const m3Owner = (
   harness: Harness,
   clock: Parameters<typeof createControlChangeOwner>[0]['clock'] = ownerClock,
+  activeGrants: ControlChangeActiveGrantReaders = noActiveGrants,
 ) =>
   createControlChangeOwner({
-    activeGrants: noActiveGrants,
+    activeGrants,
     proposalCompleters: {},
     resource: harness.resource,
     access: harness.access,
@@ -364,6 +384,7 @@ const decisionOwner = (
   harness: Harness,
   options: {
     readonly acceptanceAppliers?: ControlChangeAcceptanceAppliers;
+    readonly activeGrants?: ControlChangeActiveGrantReaders;
   } = {},
 ) =>
   createDecisionOwner({
@@ -587,10 +608,8 @@ describe('control-change owner', () => {
         const access: AuthorityPersistenceAccess = {
           ...harness.access,
           queryRows: (context, sql, parameters) => {
-            const steps = harness.access.queryRows(
-              context,
-              `EXPLAIN QUERY PLAN ${sql}`,
-              parameters,
+            const steps = columnsOf(
+              harness.access.queryRows(context, `EXPLAIN QUERY PLAN ${sql}`, parameters),
             );
             plan.push(...steps.map((step) => String(step.detail)));
             return harness.access.queryRows(context, sql, parameters);
@@ -870,10 +889,12 @@ describe('control-change decisions', () => {
           change_policy: (context, input) => {
             applied.push({
               requestId: input.request.id,
-              state: input.access.queryRows(
-                context,
-                `SELECT state FROM ${CONTROL_CHANGE_V2_TABLES.requests} WHERE id = ?`,
-                [input.request.id],
+              state: columnsOf(
+                input.access.queryRows(
+                  context,
+                  `SELECT state FROM ${CONTROL_CHANGE_V2_TABLES.requests} WHERE id = ?`,
+                  [input.request.id],
+                ),
               ),
               proposal: input.request.proposal,
               humanId: input.humanId,
@@ -994,6 +1015,127 @@ describe('control-change decisions', () => {
           'Accepting grants the requesting human the shown emergency capability at the shown scope. Rejecting grants nothing.',
         ],
       ]);
+    });
+  });
+});
+
+describe('a permission to stop whose record is damaged', () => {
+  const permissionReaders: ControlChangeActiveGrantReaders = {
+    ...noActiveGrants,
+    grant_emergency_authority: (context, { access, terms, limit }) =>
+      activeEmergencyGrantsWithTerms(context, { access, ...terms, limit }),
+  };
+
+  const prepareStops = async (harness: Harness) => {
+    await harness.installGlobalRoute();
+    for (const { createStatement } of [
+      ...LIFECYCLE_PERSISTENCE_DEFINITIONS,
+      ...ACTIONS_PERSISTENCE_DEFINITIONS,
+      ...PROPOSAL_ASSIGNMENT_PERSISTENCE_DEFINITIONS,
+      ...EMERGENCY_PERSISTENCE_DEFINITIONS,
+      ...EMERGENCY_RESUME_INDEX_PERSISTENCE_DEFINITIONS,
+    ]) {
+      await harness.execute(createStatement);
+    }
+    for (const { statements } of EMERGENCY_STANDING_PERSISTENCE_DEFINITIONS) {
+      for (const statement of statements) await harness.execute(statement);
+    }
+  };
+
+  const askAndAccept = async (harness: Harness, key: string) => {
+    const request = await createAccepted(
+      m3Owner(harness, ownerClock, permissionReaders),
+      harness.principal,
+      body(key, proposals.emergencyStop),
+    );
+    const decisions = decisionOwner(harness, {
+      activeGrants: permissionReaders,
+      acceptanceAppliers: {
+        grant_emergency_authority: (context, input) => {
+          applyAcceptedEmergencyAuthority(context, { ...input, appendAudit: harness.append });
+        },
+      },
+    });
+    const decided = await (await decide(harness, decisions, request, key))(decisions);
+    return decided.kind;
+  };
+
+  const stopEverything = (harness: Harness, key: string) =>
+    Effect.runPromise(
+      Effect.scoped(
+        Effect.flatMap(Effect.scope, (cancelling) =>
+          makeEmergencyStop({
+            cancelling,
+            resource: harness.resource,
+            access: harness.access,
+            clock: harness.clock,
+          }).emergencyStop({
+            principal: harness.principal,
+            scope: { kind: 'global' },
+            idempotencyKey: key,
+            callerRequestId: `caller-${key}`,
+            operationContractDigest: digest,
+          }),
+        ),
+      ),
+    );
+
+  const permissions = async (harness: Harness) =>
+    (await harness.query('SELECT id FROM stendar_authority_emergency_grants ORDER BY rowid')).map(
+      ({ id }) => id,
+    );
+
+  it.each([
+    ['scope', "scope_json = '{}'"],
+    ['kind of scope', "scope_kind = 'connector'"],
+  ])(
+    'allows nothing when its %s cannot be read, and gives way to one that is asked for again',
+    async (_what, damage) => {
+      await withDatabase(async (harness) => {
+        await prepareStops(harness);
+        expect(await askAndAccept(harness, 'first-permission')).toBe('decided');
+        expect(await askAndAccept(harness, 'same-permission')).toBe('action_stale');
+        harness.resource.alter((database) => {
+          database.exec(
+            `PRAGMA foreign_keys = OFF; PRAGMA ignore_check_constraints = ON; UPDATE stendar_authority_emergency_grants SET ${damage}; PRAGMA ignore_check_constraints = OFF; PRAGMA foreign_keys = ON`,
+          );
+        });
+        expect(await stopEverything(harness, 'damaged-only')).toEqual({ kind: 'forbidden' });
+
+        expect(await askAndAccept(harness, 'second-permission')).toBe('decided');
+        expect(await stopEverything(harness, 'permitted')).toMatchObject({ kind: 'stopped' });
+
+        const [, second] = await permissions(harness);
+        expect(
+          await harness.query(
+            'SELECT emergency_grant_id FROM stendar_authority_emergency_restrictions',
+          ),
+        ).toEqual([{ emergency_grant_id: second }]);
+
+        await harness.execute(
+          "UPDATE stendar_authority_emergency_grants SET status = 'revoked' WHERE id = ?",
+          [second],
+        );
+        expect(await stopEverything(harness, 'damaged-again')).toEqual({ kind: 'forbidden' });
+      });
+    },
+  );
+
+  it.each([
+    ['request', "accepted_request_id = 'none'"],
+    ['time', "recorded_at = ''"],
+  ])('still allows the stop when only its %s cannot be read', async (_what, damage) => {
+    await withDatabase(async (harness) => {
+      await prepareStops(harness);
+      expect(await askAndAccept(harness, 'first-permission')).toBe('decided');
+      harness.resource.alter((database) => {
+        database.exec(
+          `PRAGMA foreign_keys = OFF; PRAGMA ignore_check_constraints = ON; UPDATE stendar_authority_emergency_grants SET ${damage}; PRAGMA ignore_check_constraints = OFF; PRAGMA foreign_keys = ON`,
+        );
+      });
+
+      expect(await stopEverything(harness, 'permitted')).toMatchObject({ kind: 'stopped' });
+      expect(await askAndAccept(harness, 'same-permission')).toBe('action_stale');
     });
   });
 });

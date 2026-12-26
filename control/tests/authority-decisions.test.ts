@@ -77,6 +77,7 @@ import {
 } from '@stendar/control/resources';
 import type { RouteMutation, RouteSelector } from '@stendar/control/authority';
 import { openSqliteTestDatabase } from './support/sqlite-test-database.js';
+import { columnsOf } from './support/stored-columns.js';
 import {
   expectOneWorkspaceCopyOfAuthorityRecord,
   exportSignedAuditLines,
@@ -470,7 +471,9 @@ const withDecisions = async <A>(run: (harness: Harness) => Promise<A>): Promise<
             query: (sql, parameters) =>
               Effect.runPromise(
                 resource.read((context) =>
-                  Effect.sync(() => resource.readTransaction(context).queryRows(sql, parameters)),
+                  Effect.sync(() =>
+                    columnsOf(resource.readTransaction(context).queryRows(sql, parameters)),
+                  ),
                 ),
               ),
             failAudit,

@@ -6,7 +6,7 @@ import {
   readActiveClaim,
   readClaimEligibility,
   readRestartHold,
-  readStoredPlan,
+  readPlanOfAction,
   recordActionBlocker,
   releaseClaim,
   transitionAction,
@@ -15,6 +15,7 @@ import {
 } from '../actions/assembly.js';
 import {
   ActionRecordSchema,
+  ActionsStoredFactError,
   EXECUTION_PORT_BLOCKERS,
   type ActionClaim,
   type ActionCoverage,
@@ -63,8 +64,9 @@ import {
 } from '../authority/standing-authorizations/index.js';
 import { addDecimal, compareDecimal, type EffectFacts } from '../contracts/index.js';
 import {
-  StorageTransactionError,
   attemptRead,
+  damaged,
+  StorageTransactionError,
   type TransactionContext,
 } from '../resources/index.js';
 import {
@@ -562,6 +564,13 @@ const selectCoverage = (
   for (;;) {
     switch (coverage.kind) {
       case 'human_approval':
+        if (action.approvalValidity.kind === 'none') {
+          throw damaged(
+            context,
+            'action',
+            new ActionsStoredFactError({ fact: 'action', id: actionId }),
+          );
+        }
         return reserve(coverage, policyRequests) ?? { kind: 'reroute' };
       case 'policy_allow':
         if (input.evaluation.decision !== 'allow') {
@@ -700,8 +709,7 @@ const startOnContext = (
   ) {
     return { kind: 'held' };
   }
-  const plan = readStoredPlan(context, access, stored.record.planId);
-  if (plan === null) return notEligible;
+  const plan = readPlanOfAction(context, access, stored);
   const start: StartContext = {
     dependencies,
     appendAudit: input.appendAudit,
@@ -710,9 +718,9 @@ const startOnContext = (
     nowMilliseconds: input.nowMilliseconds,
     recordedAt,
   };
-  const early = attemptRead(context, 'stop', stored.record.id, () =>
-    deadlineOrStopEnding(context, start),
-  );
+  const early = attemptRead(() => deadlineOrStopEnding(context, start), {
+    actionId: stored.record.id,
+  });
   if (early.kind === 'unreadable') return { kind: 'held' };
   if (early.fact !== null) return endAction(context, start, early.fact);
   const eligibility = readClaimEligibility(context, {
@@ -854,8 +862,7 @@ const releaseOnContext = (
   const identity = input.actionId;
   const action = readActionRow(context, access, identity);
   if (action === null || action.record.state !== 'scheduled') return { kind: 'not_eligible' };
-  const plan = readStoredPlan(context, access, action.record.planId);
-  if (plan === null) return { kind: 'not_eligible' };
+  const plan = readPlanOfAction(context, access, action);
   const actionId = action.record.id;
   releaseActiveClaim(context, { dependencies, recordedAt }, actionId);
   releaseReservations(context, { access, actionId, recordedAt });

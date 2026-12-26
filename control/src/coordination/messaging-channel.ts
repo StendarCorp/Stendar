@@ -2,9 +2,8 @@ import { confirmGrantInTransaction } from '../identity/owner/assembly.js';
 import { Buffer } from 'node:buffer';
 import { randomBytes as nodeRandomBytes } from 'node:crypto';
 import { Effect } from 'effect';
-import { readActionRow, readStoredPlan } from '../actions/assembly.js';
-import { readLatestProposalAssignment } from '../authority/proposals/assembly.js';
-import { DecisionMaterialSchema } from '../authority/proposals/index.js';
+import { readActionRow, readPlanOfAction } from '../actions/assembly.js';
+import { readLatestProposalAssignment, shownTitle } from '../authority/proposals/assembly.js';
 import type { AuditPersistenceAccess } from '../audit/assembly.js';
 import type { AuditRecordInput } from '../audit/index.js';
 import {
@@ -28,6 +27,7 @@ import {
   isMessagingCredentialHandleReferenced,
   listOpenPairedPhones,
   listOpenTelegramChannels,
+  listRecoverableMessagingSecretEffects,
   listUnfinishedMessagingSecretEffects,
   markMessagingSecretEffectAbandoned,
   markMessagingSecretEffectApplied,
@@ -81,11 +81,12 @@ import {
 } from '../authority/messaging/index.js';
 import { DEFAULT_WORKSPACE_ID, type HumanId } from '../identity/index.js';
 import {
-  ReadSnapshot,
-  Unchanged,
   attemptRead,
   leaveSecretEffectForRecovery,
+  readableAmong,
+  ReadSnapshot,
   secretEffectRecoveryStep,
+  Unchanged,
   type MessagingCredentialCustody,
   type ProductDatabaseResource,
   type ResourceUnavailable,
@@ -686,7 +687,7 @@ export const makeMessagingChannelPrograms = (
           channelId === undefined
             ? [
                 findOpenTelegramChannel(context, { access, humanId }),
-                ...listOpenPairedPhones(context, { access, humanId }),
+                ...readableAmong(listOpenPairedPhones(context, { access, humanId })),
               ]
             : [readMessagingChannel(context, { access, channelId })];
         return channels.flatMap((channel) =>
@@ -771,7 +772,9 @@ export const makeMessagingChannelPrograms = (
             secretEffectId: intent.secretEffectId,
             recordedAt: support.recordedAt,
           });
-          for (const delivery of listMessagingDeliveries(context, { access, channelId })) {
+          for (const delivery of readableAmong(
+            listMessagingDeliveries(context, { access, channelId }),
+          )) {
             if (delivery.state !== 'failed') continue;
             compactMessagingDelivery(context, {
               access,
@@ -818,12 +821,11 @@ export const makeMessagingChannelPrograms = (
     deliveries: readonly MessagingDelivery[],
   ): readonly MessagingOpenMessage[] =>
     deliveries.flatMap((delivery) => {
-      const latest = readLatestProposalAssignment(context, {
-        access,
-        actionId: delivery.actionId,
-      });
-      if (latest === null) return [];
-      const { title } = DecisionMaterialSchema.parse(latest.material);
+      const latest = attemptRead(() =>
+        readLatestProposalAssignment(context, { access, actionId: delivery.actionId }),
+      );
+      const title =
+        latest.kind === 'read' && latest.fact !== null ? shownTitle(latest.fact) : 'Proposal';
       const shown = [
         delivery.messageId,
         delivery.state === 'sent' ? delivery.replacedMessageId : null,
@@ -850,7 +852,7 @@ export const makeMessagingChannelPrograms = (
             recordedAt: support.recordedAt,
           });
           if (disconnected.kind !== 'disconnected') return { kind: disconnected.kind };
-          const deliveries = listMessagingDeliveries(context, { access, channelId });
+          const deliveries = readableAmong(listMessagingDeliveries(context, { access, channelId }));
           const messages = openMessagesOf(context, deliveries);
           retirePendingReferences(context, { channelId, recordedAt: support.recordedAt });
           for (const delivery of deliveries) {
@@ -952,7 +954,7 @@ export const makeMessagingChannelPrograms = (
   const pollTargets: MessagingChannelPrograms['pollTargets'] = () =>
     resource.read((context) =>
       Effect.map(financialNow(context, { clock, access }), (now) =>
-        listOpenTelegramChannels(context, { access })
+        readableAmong(listOpenTelegramChannels(context, { access }))
           .filter(
             (channel) =>
               (now.kind !== 'trusted' ||
@@ -1123,7 +1125,7 @@ export const makeMessagingChannelPrograms = (
   const recoverAtStartup: MessagingChannelPrograms['recoverAtStartup'] = () =>
     Effect.flatMap(
       resource.read((context) =>
-        Effect.sync(() => listUnfinishedMessagingSecretEffects(context, { access })),
+        Effect.sync(() => listRecoverableMessagingSecretEffects(context, { access })),
       ),
       (records) =>
         Effect.reduce(
@@ -1149,10 +1151,10 @@ export const makeMessagingChannelPrograms = (
       channelId: input.channelId,
       recordedAt: input.recordedAt,
       keeps: (reference) => {
-        const plan = attemptRead(context, 'plan', reference.actionId, () => {
+        const plan = attemptRead(() => {
           const action = readActionRow(context, access, reference.actionId);
-          return action === null ? null : readStoredPlan(context, access, action.record.planId);
-        });
+          return action === null ? null : readPlanOfAction(context, access, action);
+        }, reference);
         return (
           plan.kind === 'read' &&
           plan.fact !== null &&

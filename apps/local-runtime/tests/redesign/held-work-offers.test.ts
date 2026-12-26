@@ -1,5 +1,5 @@
 import { createECDH, createHash, generateKeyPairSync, randomBytes, sign } from 'node:crypto';
-import { Effect, Exit, Fiber, Layer } from 'effect';
+import { Cause, Effect, Exit, Fiber, Layer } from 'effect';
 import { TestClock } from 'effect/testing';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ActionRow } from '@stendar/control/actions/assembly';
@@ -492,16 +492,11 @@ const offers = [
       run(
         makeProposalCards(dependencies(financial))
           .readProposalCard({ principal: proposer, actionId: action.record.id })
-          .pipe(
-            Effect.match({
-              onSuccess: ({ kind }) => kind,
-              onFailure: ({ cause }) => (cause instanceof Error ? cause.message : cause),
-            }),
-          ),
-      ).then((answered) => String(answered).replace(action.record.id, 'it')),
+          .pipe(Effect.map(({ kind }) => kind)),
+      ),
     waiting: 'asking',
     held: 'not_asking',
-    unreadable: 'proposal it cannot be read',
+    unreadable: 'unreadable',
   },
   {
     name: 'the buttons of a new Telegram message',
@@ -578,6 +573,7 @@ const offers = [
     answer: async (prepared, action) => {
       const begun = await beginAtTheTerminal(prepared, action);
       if (begun.kind !== 'begun') return begun.kind;
+      if (begun.prompt === null) return 'the terms cannot be read';
       const { approval, allowedDecisions } = begun.prompt;
       return { approval, allowedDecisions };
     },
@@ -806,7 +802,39 @@ describe('every place that offers a decision', () => {
     },
   );
 
-  it('sends no second notification of a proposal that could not be read for a while, and names it again each time it was read in between', async () => {
+  it('lists on a phone the waiting proposals that it can read and counts the others, and fails as a whole when the database does', async () => {
+    await withFinancialDatabase(async (financial) => {
+      const prepared = await prepare(financial);
+      const withoutTerms = await propose(financial, prepared.proposer, 'proposal-1');
+      const withoutAssignment = await propose(financial, prepared.proposer, 'proposal-2');
+      const readable = await propose(financial, prepared.proposer, 'proposal-3');
+      await financial.execute('PRAGMA ignore_check_constraints = ON');
+      await financial.execute(`${damaged.terms} WHERE action_id = ?`, [withoutTerms.record.id]);
+      await financial.execute(
+        "UPDATE stendar_authority_proposal_assignments SET material_digest = 'damaged' WHERE action_id = ?",
+        [withoutAssignment.record.id],
+      );
+      const { channelId, phones } = prepared.phone;
+      const listed = () => run(Effect.exit(phones.listWaitingProposals({ channelId })));
+
+      expect(await listed()).toMatchObject(
+        Exit.succeed({
+          kind: 'read',
+          value: { proposals: [{ actionId: readable.record.id }], unreadable: 2 },
+        }),
+      );
+      await financial.execute(
+        'ALTER TABLE stendar_authority_proposal_assignments RENAME TO missing_assignments',
+      );
+
+      const failed = await listed();
+      expect(Exit.isFailure(failed) && Cause.squash(failed.cause)).toBeInstanceOf(
+        StorageTransactionError,
+      );
+    });
+  });
+
+  it('sends no second notification of a proposal that could not be read for a while, and names it once however often it is read in between', async () => {
     await withFinancialDatabase(async (financial) => {
       const prepared = await prepare(financial);
       const action = await propose(financial, prepared.proposer, 'proposal-1');
@@ -820,10 +848,7 @@ describe('every place that offers a decision', () => {
       }
 
       expect(sent).toHaveLength(1);
-      expect(logs.entries).toMatchObject([
-        unreadableLine(action, unreadablePlan),
-        unreadableLine(action, unreadablePlan),
-      ]);
+      expect(logs.entries).toMatchObject([unreadableLine(action, unreadablePlan)]);
     });
   });
 
@@ -857,18 +882,16 @@ describe('every place that offers a decision', () => {
       damage: (financial: FinancialHarness) => financial.execute(damaged.plan),
       loops: 'the Telegram loop and the phone loop',
       message: unreadablePlan,
-      whenAnswered: ['whether an action has expired cannot be read, so it stays as it is'],
     },
     {
       what: 'its terms',
       damage: (financial: FinancialHarness) => financial.execute(damaged.terms),
       loops: 'the phone loop alone',
       message: damagedTerms,
-      whenAnswered: [],
     },
   ] as const)(
     'writes one line in the daemon log when $what cannot be read, over sixty passes of $loops that each work and deliver the proposal beside it, and no other for the same fact when every place is asked twice',
-    async ({ damage, loops, message, whenAnswered }) => {
+    async ({ damage, loops, message }) => {
       await withFinancialDatabase(async (financial) => {
         const logs = daemonLogs();
         const prepared = await prepare(financial, logs.layer);
@@ -897,9 +920,7 @@ describe('every place that offers a decision', () => {
           await answer(prepared, action).catch(() => undefined);
         }
 
-        expect(logs.entries).toMatchObject(
-          [message, ...whenAnswered].map((line) => unreadableLine(action, line)),
-        );
+        expect(logs.entries).toMatchObject([unreadableLine(action, message)]);
       });
     },
   );

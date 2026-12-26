@@ -887,7 +887,7 @@ const auditVerify = (
     if (verified === undefined || containsSecretField(result)) return malformed(runtime);
     output(runtime, result);
     const exitCode = contractExitCode(auditVerifyContract, result);
-    return exitCode === integrationExitCodes.success && verified.kind === 'broken'
+    return exitCode === integrationExitCodes.success && verified.ok !== true
       ? auditChainBrokenExitCode
       : exitCode;
   });

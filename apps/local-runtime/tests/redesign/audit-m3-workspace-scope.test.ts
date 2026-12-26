@@ -65,11 +65,7 @@ import {
   advanceExecutionGeneration,
   commitAdmissionEpoch,
 } from '@stendar/control/lifecycle/assembly';
-import {
-  runtimeInstanceId,
-  type PassphraseDerivationResource,
-  type TransactionContext,
-} from '@stendar/control/resources';
+import { runtimeInstanceId, type PassphraseDerivationResource } from '@stendar/control/resources';
 import {
   ExchangeEnvelopeV2Schema,
   exchangeEffectFactsV2,
@@ -227,12 +223,6 @@ interface World {
   readonly exportDirectory: string;
 }
 
-const lifecycleAccess = (financial: FinancialHarness) => ({
-  queryValue: (context: TransactionContext, sql: string, parameters?: readonly unknown[]) =>
-    financial.resource.writeTransaction(context).queryValue(sql, parameters),
-  execute: financial.access.execute,
-});
-
 const dependencies = (financial: FinancialHarness) => ({
   resource: financial.resource,
   access: financial.access,
@@ -258,12 +248,12 @@ const withWorld = <A>(run: (world: World) => Promise<A>): Promise<A> =>
       });
       return {
         admissionEpoch: commitAdmissionEpoch(context, {
-          access: lifecycleAccess(financial),
+          access: financial.access,
           instanceId: runtime,
           recordedAt: iso(financialStart),
         }).epoch,
         executionGeneration: advanceExecutionGeneration(context, {
-          access: lifecycleAccess(financial),
+          access: financial.access,
           ownerId: runtimeInstanceId(runtime),
           recordedAt: iso(financialStart),
         }),

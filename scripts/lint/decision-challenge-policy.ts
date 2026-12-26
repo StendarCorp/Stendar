@@ -45,6 +45,7 @@ const builtinErrors: ReadonlySet<string> = new Set([
   'EvalError',
   'URIError',
   'AggregateError',
+  'RefusedValueError',
 ]);
 
 const effectFailNames: ReadonlySet<string> = new Set(['fail', 'failSync']);

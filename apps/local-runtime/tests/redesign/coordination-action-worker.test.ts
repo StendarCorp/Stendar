@@ -48,7 +48,7 @@ import {
   advanceExecutionGeneration,
   commitAdmissionEpoch,
 } from '@stendar/control/lifecycle/assembly';
-import { runtimeInstanceId, type TransactionContext } from '@stendar/control/resources';
+import { runtimeInstanceId } from '@stendar/control/resources';
 import {
   ExchangeEnvelopeV2Schema,
   exchangeEffectFactsV2,
@@ -126,12 +126,6 @@ const dependencies = (harness: FinancialHarness) => ({
   clock: harness.clock,
 });
 
-const lifecycleAccess = (harness: FinancialHarness) => ({
-  queryValue: (context: TransactionContext, sql: string, parameters?: readonly unknown[]) =>
-    harness.resource.writeTransaction(context).queryValue(sql, parameters),
-  execute: harness.access.execute,
-});
-
 interface Fence {
   readonly admissionEpoch: number;
   readonly executionGeneration: number;
@@ -145,12 +139,12 @@ const prepareWorld = async (harness: FinancialHarness): Promise<Fence> => {
   });
   return harness.write((context) => ({
     admissionEpoch: commitAdmissionEpoch(context, {
-      access: lifecycleAccess(harness),
+      access: harness.access,
       instanceId: workerInstance,
       recordedAt: iso(financialStart),
     }).epoch,
     executionGeneration: advanceExecutionGeneration(context, {
-      access: lifecycleAccess(harness),
+      access: harness.access,
       ownerId: runtimeInstanceId(workerInstance),
       recordedAt: iso(financialStart),
     }),
@@ -1267,6 +1261,78 @@ describe('kernel action worker', () => {
     });
   });
 
+  it.each([
+    { failure: 'a defect', error: 'TypeError' },
+    { failure: 'a storage failure', error: 'StorageTransactionError' },
+  ] as const)(
+    'the worker loop advances the action on the first pass that works after $failure in every pass before it, and says so once until a pass works again',
+    async ({ failure, error }) => {
+      await withFinancialDatabase(async (harness) => {
+        const fence = await prepareWorld(harness);
+        const grant = await createGrant(harness);
+        const venue = recordingPort();
+        const logs = daemonLogs();
+        const { action } = await scheduleExchange(harness, { grant, caller: 'caller-loop-defect' });
+        const actionId = action.record.id;
+        let isDefective = false;
+        const portCatalog: ExecutionPortCatalog = {
+          refresh: () =>
+            Effect.suspend(() =>
+              isDefective ? Effect.die(new TypeError('the port list crashed')) : Effect.void,
+            ),
+          portFor: () => ({ kind: 'port', port: venue.port }),
+        };
+        const requests = 'stendar_actions_cancellation_requests';
+        const setFailing = async (isFailing: boolean): Promise<void> => {
+          if (failure === 'a defect') isDefective = isFailing;
+          else {
+            await harness.execute(
+              isFailing
+                ? `ALTER TABLE ${requests} RENAME TO moved_requests`
+                : `ALTER TABLE moved_requests RENAME TO ${requests}`,
+            );
+          }
+        };
+        await setFailing(true);
+        const passes = (count: number) =>
+          Effect.gen(function* () {
+            for (let pass = 0; pass < count; pass += 1) {
+              yield* TestClock.adjust(ACTION_WORKER_IDLE_POLL_MILLISECONDS);
+              yield* settle;
+            }
+          });
+
+        const states = await withTestClock(
+          Effect.gen(function* () {
+            const worker = yield* Effect.forkChild(
+              actionWorker(harness, venue.port, undefined, portCatalog).runActionWorker(
+                workerInput(fence),
+              ),
+            );
+            yield* settle;
+            yield* passes(4);
+            const failing = yield* Effect.promise(() => actionState(harness, actionId));
+            yield* Effect.promise(() => setFailing(false));
+            yield* passes(1);
+            const working = yield* Effect.promise(() => actionState(harness, actionId));
+            yield* Effect.promise(() => setFailing(true));
+            yield* passes(3);
+            yield* Fiber.interrupt(worker);
+            return { failing, working };
+          }).pipe(Effect.provide(logs.layer)),
+        );
+
+        const line = {
+          level: 'warn',
+          message: 'the pass that starts actions failed; the next pass retries',
+          context: { error },
+        };
+        expect(states).toEqual({ failing: 'scheduled', working: 'succeeded' });
+        expect(logs.entries).toMatchObject([line, line]);
+      });
+    },
+  );
+
   it('a commitment refused because time became untrusted during preparation releases the start, so the action stays scheduled with no active claim, reservation, or attempt and advances once time is trusted again', async () => {
     await withFinancialDatabase(async (harness) => {
       const fence = await prepareWorld(harness);
@@ -1501,7 +1567,7 @@ describe('kernel action worker', () => {
           Effect.promise(() =>
             harness.write((context) =>
               advanceExecutionGeneration(context, {
-                access: lifecycleAccess(harness),
+                access: harness.access,
                 ownerId: runtimeInstanceId('worker-instance-2'),
                 recordedAt: iso(financialStart),
               }),

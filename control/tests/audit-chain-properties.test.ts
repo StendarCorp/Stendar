@@ -20,6 +20,7 @@ import {
 import { canonicalJsonBytes } from '@stendar/control/contracts';
 import {
   ProtectedSecretMissing,
+  StoredRows,
   type ProductDatabaseResource,
   type ProtectedSecretCustodyResource,
   type TransactionContext,
@@ -64,8 +65,8 @@ const openChainStore = () => {
       execute: (_context, sql, parameters = []) => {
         database.prepare(sql).run(...(parameters as SqlValue[]));
       },
-      queryRows: (_context, sql, parameters = []) =>
-        database.prepare(sql).all(...(parameters as SqlValue[])),
+      queryRows: (transaction, sql, parameters = []) =>
+        new StoredRows(transaction, database.prepare(sql).all(...(parameters as SqlValue[]))),
     },
     resource,
   });
@@ -354,6 +355,7 @@ describe('audit chain properties', () => {
         record: { id: 'audit-1', ordinal: 1 },
       },
       ok: false,
+      recoveries: [],
     });
   });
 

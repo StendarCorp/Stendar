@@ -1,9 +1,11 @@
 import { createHash, createPublicKey, randomBytes, verify } from 'node:crypto';
 import { Effect } from 'effect';
+import { z } from 'zod';
 import {
   canonicalJsonBytes,
   canonicalJsonSha256,
   parseJsonAnySpelling,
+  RefusedValueError,
 } from '../../contracts/index.js';
 import {
   clockUncertaintyReport,
@@ -14,8 +16,10 @@ import {
 import { readEnrollmentBinding, type EnrollmentBinding } from '../../lifecycle/assembly.js';
 import {
   PASSPHRASE_SCRYPT_PROFILE_ID,
-  StorageTransactionError,
   passphraseDerivationProfiles,
+  StorageTransactionError,
+  storedColumn,
+  storedRecord,
   type PassphraseDerivationResource,
   type ProductDatabaseResource,
   type TransactionContext,
@@ -42,7 +46,7 @@ const isEnrollmentAttemptId = (value: string): value is EnrollmentAttemptId =>
 
 export const enrollmentAttemptId = (value: string): EnrollmentAttemptId => {
   if (!isEnrollmentAttemptId(value)) {
-    throw new TypeError(
+    throw new RefusedValueError(
       'enrollment attempt ID must be a nonempty printable value of at most 128 characters',
     );
   }
@@ -174,7 +178,7 @@ interface AttemptRow {
   readonly binding: EnrollmentBinding;
   readonly expiresAtMilliseconds: number;
   readonly payloadDigest: string | null;
-  readonly receiptJson: string | null;
+  readonly receipt: EnrollmentReceipt | null;
 }
 
 const prefixed = (prefix: string, value: unknown): Uint8Array =>
@@ -238,26 +242,24 @@ const verifyEd25519 = (
   }
 };
 
-const changedRows = (context: TransactionContext, access: IdentityPersistenceAccess): number => {
-  const count = Number(access.queryRows(context, 'SELECT changes() AS count')[0]?.count);
-  if (!Number.isSafeInteger(count) || count < 0)
-    throw new TypeError('invalid enrollment write count');
-  return count;
-};
+const countOfRow = storedColumn('count', 'count', z.number().int().nonnegative());
+
+const changedRows = (context: TransactionContext, access: IdentityPersistenceAccess): number =>
+  access.queryRows(context, 'SELECT changes() AS count').only(countOfRow);
 
 const nullableInteger = (value: unknown): number | null => {
   if (value === null) return null;
-  if (!Number.isSafeInteger(value)) throw new TypeError('invalid enrollment attempt');
+  if (!Number.isSafeInteger(value)) throw new RefusedValueError('invalid enrollment attempt');
   return Number(value);
 };
 
 const nullableText = (value: unknown): string | null => {
   if (value === null) return null;
-  if (typeof value !== 'string') throw new TypeError('invalid enrollment attempt');
+  if (typeof value !== 'string') throw new RefusedValueError('invalid enrollment attempt');
   return value;
 };
 
-const parseAttempt = (row: Readonly<Record<string, unknown>>): AttemptRow => {
+const parseAttempt = storedRecord('user', (row): AttemptRow => {
   if (
     typeof row.id !== 'string' ||
     !Number.isSafeInteger(row.version) ||
@@ -270,7 +272,7 @@ const parseAttempt = (row: Readonly<Record<string, unknown>>): AttemptRow => {
     !Number.isSafeInteger(row.expires_at_milliseconds) ||
     row.permitted_operation !== ENROLLMENT_PERMITTED_OPERATION
   ) {
-    throw new TypeError('invalid enrollment attempt');
+    throw new RefusedValueError('invalid enrollment attempt');
   }
   return {
     id: enrollmentAttemptId(row.id),
@@ -279,7 +281,7 @@ const parseAttempt = (row: Readonly<Record<string, unknown>>): AttemptRow => {
     clientPublicKey: row.client_public_key,
     expiresAtMilliseconds: Number(row.expires_at_milliseconds),
     payloadDigest: nullableText(row.payload_digest),
-    receiptJson: nullableText(row.receipt_json),
+    receipt: row.receipt_json === null ? null : parseEnrollmentReceipt(row.receipt_json),
     binding: {
       installationGeneration: nullableInteger(row.installation_generation),
       installationId: nullableText(row.installation_id),
@@ -291,7 +293,7 @@ const parseAttempt = (row: Readonly<Record<string, unknown>>): AttemptRow => {
       migrationHistoryCount: 0,
     },
   };
-};
+});
 
 const sameBinding = (stored: EnrollmentBinding, current: EnrollmentBinding): boolean =>
   stored.installationGeneration === current.installationGeneration &&
@@ -310,7 +312,7 @@ const readAttempt = (
     context,
     'SELECT id, version, status, client_public_key, installation_generation, installation_id, lineage_floor, admission_epoch, admission_instance_id, schema_head, permitted_operation, expires_at_milliseconds, payload_digest, receipt_json FROM stendar_identity_enrollment_attempts WHERE id = ?',
     [attemptId],
-  )[0];
+  ).first;
   return row === undefined ? null : parseAttempt(row);
 };
 
@@ -321,7 +323,7 @@ const pendingAttempt = (
   const row = access.queryRows(
     context,
     "SELECT id, version, status, client_public_key, installation_generation, installation_id, lineage_floor, admission_epoch, admission_instance_id, schema_head, permitted_operation, expires_at_milliseconds, payload_digest, receipt_json FROM stendar_identity_enrollment_attempts WHERE status = 'pending'",
-  )[0];
+  ).first;
   return row === undefined ? null : parseAttempt(row);
 };
 
@@ -336,7 +338,8 @@ const plainRecord = (value: unknown): Record<string, unknown> | undefined => {
   return value;
 };
 
-export const parseEnrollmentReceipt = (value: string): EnrollmentReceipt => {
+const parseEnrollmentReceipt = (value: unknown): EnrollmentReceipt => {
+  if (typeof value !== 'string') throw new RefusedValueError('completed enrollment has no receipt');
   const parsed: unknown = parseJsonAnySpelling(value);
   const receipt = plainRecord(parsed);
   const route = plainRecord(receipt?.route);
@@ -357,7 +360,7 @@ export const parseEnrollmentReceipt = (value: string): EnrollmentReceipt => {
       ? recoveryCodes.count !== 8
       : recoveryCodes.kind !== 'declined')
   ) {
-    throw new TypeError('invalid enrollment receipt');
+    throw new RefusedValueError('invalid enrollment receipt');
   }
   const attemptId = enrollmentAttemptId(receipt.attemptId);
   return {
@@ -375,6 +378,18 @@ export const parseEnrollmentReceipt = (value: string): EnrollmentReceipt => {
   };
 };
 
+export const enrollmentReceiptFromRow = storedRecord(
+  'user',
+  (row): EnrollmentReceipt => parseEnrollmentReceipt(row.receipt_json),
+);
+
+const enrolledHumanIdOfRow = storedRecord(
+  'user',
+  (_columns, row): HumanId => humanId(enrollmentReceiptFromRow(row).humanId),
+);
+
+const humanIdOfRow = storedRecord('user', (row): HumanId => humanId(z.string().parse(row.id)));
+
 const enrolledHumanId = (
   context: TransactionContext,
   access: IdentityPersistenceAccess,
@@ -386,11 +401,10 @@ const enrolledHumanId = (
       context,
       "SELECT receipt_json FROM stendar_identity_enrollment_attempts WHERE status = 'consumed' AND receipt_json IS NOT NULL",
     )
-    .map((row) => parseEnrollmentReceipt(String(row.receipt_json)).humanId);
-  if (finishedSetup.length === 1) return humanId(finishedSetup[0]!);
+    .allOrNone(enrolledHumanIdOfRow);
+  if (finishedSetup.length === 1) return finishedSetup[0]!;
   const members = access.queryRows(context, 'SELECT id FROM stendar_identity_humans LIMIT 2');
-  const only = members.length === 1 ? members[0]?.id : undefined;
-  return typeof only === 'string' ? humanId(only) : null;
+  return members.length === 1 ? members.only(humanIdOfRow) : null;
 };
 
 const initializedAdmission = (
@@ -411,13 +425,9 @@ const countQuery = (
   context: TransactionContext,
   access: IdentityPersistenceAccess,
   sql: string,
-): number => {
-  const count = Number(access.queryRows(context, sql)[0]?.count);
-  if (!Number.isSafeInteger(count) || count < 0) {
-    throw new TypeError('invalid enrollment count');
-  }
-  return count;
-};
+): number => access.queryRows(context, sql).only(countOfRow);
+
+const generationStateOfRow = storedColumn('runtime', 'state', z.enum(['staged', 'published']));
 
 const publishedBindingReady = (
   context: TransactionContext,
@@ -436,8 +446,8 @@ const publishedBindingReady = (
     context,
     'SELECT state FROM stendar_lifecycle_installation_identity_generations WHERE generation = ?',
     [binding.installationGeneration],
-  )[0];
-  return generation?.state === 'published';
+  ).first;
+  return generation !== undefined && generationStateOfRow(generation) === 'published';
 };
 
 const expirePendingAttempt = (
@@ -668,7 +678,7 @@ export const createEnrollmentService = (input: {
         if (
           attempt === null ||
           attempt.status !== 'consumed' ||
-          attempt.receiptJson === null ||
+          attempt.receipt === null ||
           !verifyEd25519(
             attempt.clientPublicKey,
             enrollmentReceiptSigningBytes(attempt.id),
@@ -677,7 +687,7 @@ export const createEnrollmentService = (input: {
         ) {
           return { kind: 'none' };
         }
-        return { kind: 'receipt', receipt: parseEnrollmentReceipt(attempt.receiptJson) };
+        return { kind: 'receipt', receipt: attempt.receipt };
       }),
     prepareCompletion: (request: {
       readonly attemptId: EnrollmentAttemptId;
@@ -742,10 +752,10 @@ export const createEnrollmentService = (input: {
           request.signature,
         );
         if (!signatureMatches) return { kind: 'rejected', reason: 'invalid-proof' } as const;
-        if (attempt.status === 'consumed' && attempt.receiptJson !== null) {
+        if (attempt.status === 'consumed' && attempt.receipt !== null) {
           return {
             kind: 'already-completed',
-            receipt: parseEnrollmentReceipt(attempt.receiptJson),
+            receipt: attempt.receipt,
           } as const;
         }
         if (attempt.status !== 'pending')

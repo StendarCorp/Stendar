@@ -3,14 +3,25 @@ import { chmod, lstat, mkdir, open, readdir, unlink } from 'node:fs/promises';
 import path from 'node:path';
 import { SECRET_FORMS } from '@stendar/core/secret-forms';
 import { Effect, Semaphore } from 'effect';
+import { z } from 'zod';
 import {
   canonicalJsonBytes,
   canonicalJsonSha256,
   canonicalJsonStringify,
   parseCanonicalJson,
   parseJsonAnySpelling,
+  RefusedValueError,
 } from '../contracts/index.js';
-import { ResourceUnavailable, StorageTransactionError } from '../resources/index.js';
+import {
+  attemptRead,
+  ResourceUnavailable,
+  StorageTransactionError,
+  storedColumn,
+  storedRecord,
+  type StoredColumns,
+  damaged,
+  type StoredRows,
+} from '../resources/index.js';
 import { replaceStateFile, requireReplaced } from '../resources/state-file.js';
 import type {
   ProductDatabaseResource,
@@ -23,7 +34,10 @@ import {
   AuditEvidenceManifestSchema,
   AuditExportError,
   AuditExportForbidden,
+  AUDIT_CHAIN_RECOVERY_EVENT,
+  AUDIT_CHAIN_RECOVERY_ID,
   AUDIT_FACT_IDS,
+  AuditChainRecoverySchema,
   AuditInputError,
   AuditStateError,
   EvidenceSigningLineageMissing,
@@ -32,11 +46,13 @@ import {
   AUDIT_EXPORT_DIRECTORY_NAME,
 } from './index.js';
 import type {
+  AuditChainRecovery,
   AuditEvidenceManifest,
   AuditEvidenceManifestBody,
   AuditExportDirectory,
   AuditPersistence,
   AuditExportPageRequest,
+  AuditHeldValue,
   AuditReadRequest,
   AuditReadResult,
   DisclosedAuditReadResult,
@@ -44,8 +60,12 @@ import type {
   DisclosedAuditReadRequest,
   AuditRecordId,
   AuditRecordInput,
+  AuditRecordKind,
   AuditRecordReference,
+  AuditRecoveryReference,
   AuditService,
+  AuditVerificationBreakKind,
+  AuditVerificationResult,
   EvidenceSigningLineageRecord,
   SignedAuditExport,
 } from './index.js';
@@ -111,7 +131,7 @@ export interface AuditPersistenceAccess {
     context: TransactionContext,
     sql: string,
     parameters?: readonly unknown[],
-  ) => readonly Readonly<Record<string, unknown>>[];
+  ) => StoredRows;
   readonly execute: (
     context: TransactionContext,
     sql: string,
@@ -323,19 +343,22 @@ const attributionMatchesColumns = (record: AuditRecord): boolean => {
   );
 };
 
+const isRecordHash = (value: unknown): value is string =>
+  typeof value === 'string' && /^[0-9a-f]{64}$/u.test(value);
+
 const parseHash = (value: unknown, field: string): string => {
-  if (typeof value !== 'string' || !/^[0-9a-f]{64}$/u.test(value)) {
-    throw new TypeError(`invalid audit ${field}`);
+  if (!isRecordHash(value)) {
+    throw new RefusedValueError(`invalid audit ${field}`);
   }
   return value;
 };
 
-const parseRecordRow = (row: Readonly<Record<string, unknown>>): AuditRecord => {
+const parseRecordRow = (row: StoredColumns): AuditRecord => {
   if (!Number.isSafeInteger(row.ordinal) || Number(row.ordinal) < 1) {
-    throw new TypeError('invalid audit ordinal');
+    throw new RefusedValueError('invalid audit ordinal');
   }
   if (row.kind !== 'transactional' && row.kind !== 'informational') {
-    throw new TypeError('invalid audit kind');
+    throw new RefusedValueError('invalid audit kind');
   }
   if (
     typeof row.evidence_json !== 'string' ||
@@ -480,7 +503,7 @@ const validateLineageRecord = (
   };
 };
 
-const parseLineageRow = (row: Readonly<Record<string, unknown>>): EvidenceSigningLineageRecord => {
+const lineageFromRow = storedRecord('audit record', (row): EvidenceSigningLineageRecord => {
   try {
     if (
       row.purpose !== 'evidence-signing' ||
@@ -499,18 +522,18 @@ const parseLineageRow = (row: Readonly<Record<string, unknown>>): EvidenceSignin
       purpose: 'evidence-signing',
     });
   } catch (error) {
-    throw error instanceof AuditStateError
-      ? error
-      : new AuditStateError({ record: lineageState(), cause: error });
+    throw error instanceof AuditInputError
+      ? new AuditStateError({ record: lineageState(), cause: error })
+      : error;
   }
-};
+});
 
 const manifestBody = (manifest: AuditEvidenceManifest): AuditEvidenceManifestBody => {
   const { signature: _signature, ...body } = manifest;
   return body;
 };
 
-const parseManifestRow = (row: Readonly<Record<string, unknown>>): AuditEvidenceManifest => {
+const manifestFromRow = storedRecord('audit record', (row): AuditEvidenceManifest => {
   let value: unknown;
   try {
     value = typeof row.manifest_json === 'string' ? parseCanonicalJson(row.manifest_json) : null;
@@ -522,7 +545,7 @@ const parseManifestRow = (row: Readonly<Record<string, unknown>>): AuditEvidence
     throw new AuditStateError({ record: lineageState() });
   }
   return parsed.data;
-};
+});
 
 const signatureBytes = (body: AuditEvidenceManifestBody): Uint8Array =>
   Buffer.concat([
@@ -699,6 +722,154 @@ export const writeEvidenceManifest = (
   }
 };
 
+const stateReference = (row: StoredColumns): AuditRecordReference => ({
+  ...(typeof row.id === 'string' && isAuditRecordId(row.id) ? { id: row.id } : {}),
+  ordinal: Number.isSafeInteger(row.ordinal) && Number(row.ordinal) > 0 ? Number(row.ordinal) : 1,
+});
+
+const recordFromRow = storedRecord('audit record', (row): AuditRecord => {
+  try {
+    return parseRecordRow(row);
+  } catch (cause) {
+    if (!(cause instanceof AuditInputError) && !(cause instanceof RefusedValueError)) throw cause;
+    throw new AuditStateError({ cause, record: stateReference(row) });
+  }
+});
+
+const checkedRecordFromRow = storedRecord('audit record', (columns, row) => ({
+  read: attemptRead(() => recordFromRow(row)),
+  reference: stateReference(columns),
+}));
+
+const heldValue = (value: unknown): AuditHeldValue => {
+  if (value === null || value === undefined) return null;
+  if (typeof value === 'number' && Number.isSafeInteger(value)) return value;
+  if (isRecordHash(value)) return value;
+  const bytes = value instanceof Uint8Array ? value : textEncoder.encode(String(value));
+  return {
+    unreadable:
+      value instanceof Uint8Array ? 'bytes' : typeof value === 'string' ? 'text' : 'number',
+    sha256: createHash('sha256').update(bytes).digest('hex'),
+  };
+};
+
+const heldChainState = storedRecord(
+  'audit chain',
+  (row): NonNullable<AuditChainRecovery['chainStateHeld']> => ({
+    nextOrdinal: heldValue(row.next_ordinal),
+    headHash: heldValue(row.head_hash),
+  }),
+);
+
+const isWhole = (record: AuditRecord): boolean =>
+  canonicalJsonSha256(recordHashInput(record)) === record.hash && attributionMatchesColumns(record);
+
+const lastRecordOfRow = storedRecord('audit chain', (columns, row) => {
+  const read = attemptRead(() => recordFromRow(row));
+  return {
+    ordinal: Number(columns.numbered),
+    recordHash: heldValue(columns.record_hash),
+    isWhole: read.kind === 'read' && isWhole(read.fact),
+  };
+});
+
+const numberOfRow = storedColumn('count', 'ordinal', z.number().int().nonnegative());
+
+const HIGHEST_NUMBER_TAKEN_FROM_A_RECORD = 2 ** 52;
+const HIGHEST_NUMBER_TAKEN_FROM_THE_END = 2 ** 53 - 2 ** 32;
+
+const isCountable = (table: string): string =>
+  `(${table}.ordinal BETWEEN 1 AND ${HIGHEST_NUMBER_TAKEN_FROM_A_RECORD} AND ${table}.ordinal = CAST(${table}.ordinal AS INTEGER))`;
+
+interface ChainEnd {
+  readonly held: AuditChainRecovery['chainStateHeld'];
+  readonly last: ReturnType<typeof lastRecordOfRow> | null;
+  readonly highest: number;
+  readonly isNamedNumberFree: boolean;
+}
+
+const isLastRecordNamed = ({ held, last }: ChainEnd): boolean =>
+  isRecordHash(held?.headHash) && held.headHash === last?.recordHash;
+
+const goesOnAt = (found: ChainEnd): number => {
+  const { held, highest, isNamedNumberFree, last } = found;
+  const named = held?.nextOrdinal;
+  const following = highest + 1;
+  if (
+    typeof named !== 'number' ||
+    named < 1 ||
+    named > HIGHEST_NUMBER_TAKEN_FROM_THE_END ||
+    !isNamedNumberFree
+  ) {
+    return following;
+  }
+  if (!isLastRecordNamed(found)) return Math.max(named, following);
+  return last?.isWhole === true ? following : named;
+};
+
+interface ChainPlace {
+  readonly nextOrdinal: number;
+  readonly headHash: string | null;
+}
+
+const placeAfter = (found: ChainEnd): ChainPlace => ({
+  nextOrdinal: goesOnAt(found),
+  headHash: isRecordHash(found.last?.recordHash) ? found.last.recordHash : null,
+});
+
+const recordsMissing = (found: ChainEnd): AuditChainRecovery['missingRecords'] => {
+  const { held, last } = found;
+  const nextOrdinal = goesOnAt(found);
+  const skipped = nextOrdinal - (last?.ordinal ?? 0) - 1;
+  if (isLastRecordNamed(found)) return skipped > 0 && last?.isWhole === true ? 'unknown' : 0;
+  if (skipped === 0) return 'unknown';
+  return isRecordHash(held?.headHash) && held.nextOrdinal === nextOrdinal ? skipped : 'unknown';
+};
+
+const lastRecordIn = (found: ChainEnd): AuditChainRecovery['lastRecord'] => {
+  if (!isRecordHash(found.held?.headHash)) return 'unknown';
+  return isLastRecordNamed(found) && found.last?.isWhole === true ? 'as-named' : 'not-as-named';
+};
+
+const recoveryOf = (found: ChainEnd): AuditChainRecovery => ({
+  continuesFrom:
+    found.last === null ? null : { ordinal: found.last.ordinal, recordHash: found.last.recordHash },
+  chainStateHeld: found.held,
+  missingRecords: recordsMissing(found),
+  lastRecord: lastRecordIn(found),
+});
+
+const goesOnAfter = (record: AuditRecord, ordinal: number): boolean => {
+  if (record.eventType !== AUDIT_CHAIN_RECOVERY_EVENT) return false;
+  const recovery = AuditChainRecoverySchema.safeParse(record.evidence);
+  return recovery.success && (recovery.data.continuesFrom?.ordinal ?? 0) === ordinal;
+};
+
+const isRepair = `(event_type = '${AUDIT_CHAIN_RECOVERY_EVENT}' OR id GLOB '${AUDIT_CHAIN_RECOVERY_ID}*')`;
+
+const NOT_KNOWN = {
+  afterOrdinal: 'unknown',
+  missingRecords: 'unknown',
+  lastRecord: 'unknown',
+} as const;
+
+const recoveryFromRow = storedRecord('audit record', (columns, row): AuditRecoveryReference => {
+  const read = attemptRead(() => {
+    const record = recordFromRow(row);
+    return isWhole(record) && record.eventType === AUDIT_CHAIN_RECOVERY_EVENT
+      ? AuditChainRecoverySchema.parse(record.evidence)
+      : null;
+  });
+  const record = stateReference(columns);
+  if (read.kind === 'unreadable' || read.fact === null) return { record, ...NOT_KNOWN };
+  const { continuesFrom, missingRecords, lastRecord } = read.fact;
+  return { record, afterOrdinal: continuesFrom?.ordinal ?? 0, missingRecords, lastRecord };
+});
+
+const beyond = (ordinal: number): string => (ordinal === 0 ? '? = 0' : 'ordinal > ?');
+
+const manifestJsonOfRow = storedColumn('audit record', 'manifest_json', z.string());
+
 export const makeAuditPersistence = ({
   resource,
   access,
@@ -706,18 +877,6 @@ export const makeAuditPersistence = ({
   readonly resource: ProductDatabaseResource;
   readonly access: AuditPersistenceAccess;
 }): AuditPersistence => {
-  const stateReference = (row: Readonly<Record<string, unknown>>): AuditRecordReference => ({
-    ...(typeof row.id === 'string' && isAuditRecordId(row.id) ? { id: row.id } : {}),
-    ordinal: Number.isSafeInteger(row.ordinal) && Number(row.ordinal) > 0 ? Number(row.ordinal) : 1,
-  });
-  const parseRows = (rows: readonly Readonly<Record<string, unknown>>[]): readonly AuditRecord[] =>
-    rows.map((row) => {
-      try {
-        return parseRecordRow(row);
-      } catch (cause) {
-        throw new AuditStateError({ cause, record: stateReference(row) });
-      }
-    });
   const readRows = (sql: string, parameters?: readonly unknown[]) =>
     resource.read((context) =>
       Effect.try({
@@ -725,26 +884,71 @@ export const makeAuditPersistence = ({
           cause instanceof AuditStateError
             ? cause
             : new StorageTransactionError({ kind: 'operation-failed', cause }),
-        try: () => parseRows(access.queryRows(context, sql, parameters)),
+        try: () => access.queryRows(context, sql, parameters).allOrNone(recordFromRow),
       }),
     );
-  return {
-    append: (context, input, kind) => {
-      const record = validateInput(input);
-      const { attribution, evidence } = attributedEvidence(record);
-      const state = access.queryRows(
-        context,
-        'SELECT next_ordinal, head_hash FROM stendar_audit_chain_state WHERE singleton = 1',
-      )[0];
-      const ordinal = state === undefined ? 1 : Number(state.next_ordinal);
-      if (!Number.isSafeInteger(ordinal) || ordinal < 1) {
-        throw new TypeError('invalid audit chain state');
-      }
-      const previousHash =
-        state?.head_hash === null || state === undefined
-          ? null
-          : parseHash(state.head_hash, 'chain head');
-      const nextWithoutHash = {
+  const chainEnd = (context: TransactionContext) => {
+    const first = (sql: string, parameters: readonly unknown[] = []) =>
+      access.queryRows(context, sql, parameters).first;
+    const numberIn = (sql: string, parameters: readonly unknown[] = []): number =>
+      access.queryRows(context, sql, parameters).only(numberOfRow);
+    const state = first(
+      'SELECT next_ordinal, head_hash FROM stendar_audit_chain_state WHERE singleton = 1',
+    );
+    const held = state === undefined ? null : heldChainState(state);
+    const indexed = numberIn(
+      `SELECT coalesce(max(ordinal), 0) AS ordinal FROM stendar_audit_records WHERE ${isCountable('stendar_audit_records')}`,
+    );
+    const lastBelow = (highest: number) => {
+      const row = first(
+        `SELECT ${auditRecordProjection}, max(found.number, CASE WHEN ${isCountable('stored')} THEN stored.ordinal ELSE 0 END) AS numbered FROM (SELECT rowid AS place, ordinal AS number FROM stendar_audit_records WHERE ordinal BETWEEN 1 AND ? AND ordinal = CAST(ordinal AS INTEGER)) AS found CROSS JOIN stendar_audit_records AS stored ON stored.rowid = found.place ORDER BY found.number DESC LIMIT 1`,
+        [highest],
+      );
+      return row === undefined ? null : lastRecordOfRow(row);
+    };
+    const named = held?.nextOrdinal;
+    const isNamedNumberFree =
+      typeof named === 'number' &&
+      numberIn('SELECT count(*) AS ordinal FROM stendar_audit_records WHERE ordinal = ?', [
+        named,
+      ]) === 0;
+    if (isNamedNumberFree) {
+      const last = lastBelow(named - 1);
+      const found = { held, last, highest: named - 1, isNamedNumberFree };
+      if (last?.ordinal === named - 1 && isLastRecordNamed(found))
+        return { found, isMatched: true };
+    }
+    const highest =
+      indexed < HIGHEST_NUMBER_TAKEN_FROM_A_RECORD
+        ? indexed
+        : numberIn(
+            `SELECT min(ordinal) AS ordinal FROM stendar_audit_records AS taken WHERE ordinal >= ${HIGHEST_NUMBER_TAKEN_FROM_A_RECORD} AND NOT EXISTS (SELECT 1 FROM stendar_audit_records AS after WHERE after.ordinal IN (taken.ordinal + 1, taken.ordinal + 2))`,
+          );
+    const last = lastBelow(highest);
+    return {
+      found: {
+        held,
+        last,
+        highest: Math.max(highest, last?.ordinal ?? 0),
+        isNamedNumberFree,
+      },
+      isMatched:
+        held === null && first('SELECT ordinal FROM stendar_audit_records LIMIT 1') === undefined,
+    };
+  };
+  const insertRecord = (
+    context: TransactionContext,
+    input: AuditRecordInput,
+    {
+      kind,
+      nextOrdinal: ordinal,
+      headHash: previousHash,
+    }: { readonly kind: AuditRecordKind } & ChainPlace,
+  ): ChainPlace => {
+    const record = validateInput(input);
+    const { attribution, evidence } = attributedEvidence(record);
+    const hash = canonicalJsonSha256(
+      recordHashInput({
         id: record.id,
         ordinal,
         kind,
@@ -753,51 +957,100 @@ export const makeAuditPersistence = ({
         eventType: record.eventType,
         evidence: evidence.value,
         previousHash,
-      } satisfies Omit<AuditRecord, 'hash'>;
-      const next = {
-        ...nextWithoutHash,
-        hash: canonicalJsonSha256(recordHashInput(nextWithoutHash)),
-      } satisfies AuditRecord;
-      access.execute(
+      }),
+    );
+    access.execute(
+      context,
+      'INSERT INTO stendar_audit_records (id, ordinal, kind, recorded_at, scope, event_type, evidence_json, previous_hash, record_hash, actor_id, subject_credential_ids_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      [
+        record.id,
+        ordinal,
+        kind,
+        record.recordedAt,
+        record.scope,
+        record.eventType,
+        evidence.json,
+        previousHash,
+        hash,
+        attribution.actorId,
+        canonicalJsonStringify(attribution.subjectCredentialIds),
+      ],
+    );
+    access.execute(
+      context,
+      'INSERT INTO stendar_audit_chain_state (singleton, next_ordinal, head_hash) VALUES (1, ?, ?) ON CONFLICT(singleton) DO UPDATE SET next_ordinal = excluded.next_ordinal, head_hash = excluded.head_hash',
+      [ordinal + 1, hash],
+    );
+    return { nextOrdinal: ordinal + 1, headHash: hash };
+  };
+  const recoverChain = (
+    context: TransactionContext,
+    { id, recordedAt, scope }: AuditRecordInput,
+    found: ChainEnd,
+  ): ChainPlace => {
+    const evidence = recoveryOf(found);
+    damaged(
+      context,
+      'audit chain',
+      new RefusedValueError(`the audit record goes on after record ${found.last?.ordinal ?? 0}`),
+    );
+    return insertRecord(
+      context,
+      {
+        id: `${AUDIT_CHAIN_RECOVERY_ID}${canonicalJsonSha256({ ...evidence, before: id })}`,
+        recordedAt,
+        scope,
+        eventType: AUDIT_CHAIN_RECOVERY_EVENT,
+        evidence,
+        actorId: null,
+      },
+      { kind: 'transactional', ...placeAfter(found) },
+    );
+  };
+  const recoveriesIn = (context: TransactionContext): readonly AuditRecoveryReference[] =>
+    access
+      .queryRows(
         context,
-        'INSERT INTO stendar_audit_records (id, ordinal, kind, recorded_at, scope, event_type, evidence_json, previous_hash, record_hash, actor_id, subject_credential_ids_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-        [
-          next.id,
-          next.ordinal,
-          next.kind,
-          next.recordedAt,
-          next.scope,
-          next.eventType,
-          evidence.json,
-          next.previousHash,
-          next.hash,
-          attribution.actorId,
-          canonicalJsonStringify(attribution.subjectCredentialIds),
-        ],
-      );
-      access.execute(
-        context,
-        'INSERT INTO stendar_audit_chain_state (singleton, next_ordinal, head_hash) VALUES (1, ?, ?) ON CONFLICT(singleton) DO UPDATE SET next_ordinal = excluded.next_ordinal, head_hash = excluded.head_hash',
-        [ordinal + 1, next.hash],
-      );
-      return ordinal;
+        `SELECT ${auditRecordProjection} FROM stendar_audit_records WHERE ${isRepair} ORDER BY ordinal`,
+      )
+      .allOrNone(recoveryFromRow);
+  return {
+    append: (context, input, kind) => {
+      validateInput(input);
+      const { found, isMatched } = chainEnd(context);
+      const end = isMatched ? placeAfter(found) : recoverChain(context, input, found);
+      insertRecord(context, input, { kind, ...end });
+      return end.nextOrdinal;
     },
+    countThrough: (ordinal) =>
+      resource.read((context) =>
+        Effect.sync(() =>
+          access
+            .queryRows(
+              context,
+              'SELECT count(*) AS ordinal FROM stendar_audit_records WHERE ordinal <= ?',
+              [ordinal],
+            )
+            .only(numberOfRow),
+        ),
+      ),
     exportHead: (scope) =>
       resource.read((context) =>
-        Effect.sync(() => {
-          const row = access.queryRows(
-            context,
-            'SELECT COALESCE(MAX(ordinal), 0) AS ordinal FROM stendar_audit_records WHERE scope = ?',
-            [scope],
-          )[0];
-          return Number(row?.ordinal ?? 0);
-        }),
+        Effect.sync(() =>
+          access
+            .queryRows(
+              context,
+              `SELECT COALESCE(MAX(ordinal), 0) AS ordinal FROM stendar_audit_records WHERE scope = ? OR ${isRepair}`,
+              [scope],
+            )
+            .only(numberOfRow),
+        ),
       ),
     read: (request) => {
       const validated = validateReadRequest(request);
       return Effect.map(
         readRows(
-          `SELECT ${auditRecordProjection} FROM stendar_audit_records WHERE scope = ? AND ordinal > ? ORDER BY ordinal LIMIT ?`,
+          `SELECT ${auditRecordProjection} FROM stendar_audit_records WHERE scope = ? AND ${beyond(validated.afterOrdinal ?? 0)} ORDER BY ordinal LIMIT ?`,
           [validated.scope, validated.afterOrdinal ?? 0, validated.limit + 1],
         ),
         (records): AuditReadResult => ({
@@ -820,7 +1073,7 @@ export const makeAuditPersistence = ({
         return Effect.fail(new AuditStateError({ record: { ordinal: 1 } }));
       }
       return readRows(
-        `SELECT ${auditRecordProjection} FROM stendar_audit_records WHERE ordinal > ? ORDER BY ordinal LIMIT ?`,
+        `SELECT ${auditRecordProjection} FROM stendar_audit_records WHERE ${beyond(request.afterOrdinal)} ORDER BY ordinal LIMIT ?`,
         [request.afterOrdinal, request.limit],
       );
     },
@@ -834,7 +1087,7 @@ export const makeAuditPersistence = ({
                 'SELECT manifest_json FROM stendar_audit_evidence_manifests WHERE scope = ? ORDER BY manifest_id',
                 [scope],
               )
-              .map((row) => parseManifestRow(row)),
+              .allOrNone(manifestFromRow),
           catch: (cause) =>
             cause instanceof AuditStateError
               ? cause
@@ -848,8 +1101,8 @@ export const makeAuditPersistence = ({
             const row = access.queryRows(
               context,
               'SELECT key_id, purpose, generation, created_at, public_key_pem FROM stendar_audit_evidence_signing_lineage WHERE singleton = 1',
-            )[0];
-            return row === undefined ? null : parseLineageRow(row);
+            ).first;
+            return row === undefined ? null : lineageFromRow(row);
           },
           catch: (cause) =>
             cause instanceof AuditStateError
@@ -859,137 +1112,63 @@ export const makeAuditPersistence = ({
       ),
     readExportPage: ({ scope, afterOrdinal, throughOrdinal }: AuditExportPageRequest) =>
       readRows(
-        `SELECT ${auditRecordProjection} FROM stendar_audit_records WHERE scope = ? AND ordinal > ? AND ordinal <= ? ORDER BY ordinal LIMIT ?`,
+        `SELECT ${auditRecordProjection} FROM stendar_audit_records WHERE (scope = ? OR ${isRepair}) AND ${beyond(afterOrdinal)} AND coalesce(ordinal, 0) <= ? ORDER BY ordinal LIMIT ?`,
         [scope, afterOrdinal, throughOrdinal, auditPageSize],
       ),
     verify: () =>
       resource.read((context) =>
-        Effect.sync(() => {
-          const state = access.queryRows(
-            context,
-            'SELECT next_ordinal, head_hash FROM stendar_audit_chain_state WHERE singleton = 1',
-          )[0];
-          if (state === undefined) {
-            const first = access.queryRows(
-              context,
-              `SELECT ${auditRecordProjection} FROM stendar_audit_records ORDER BY ordinal LIMIT 1`,
-            )[0];
-            return first === undefined
-              ? { ok: true, checkedRecords: 0 }
-              : {
-                  ok: false,
-                  checkedRecords: 1,
-                  firstBreak: {
-                    kind: 'modified-record',
-                    expectedOrdinal: 1,
-                    record: stateReference(first),
-                  },
-                };
-          }
-          const nextOrdinal = Number(state.next_ordinal);
-          if (!Number.isSafeInteger(nextOrdinal) || nextOrdinal < 2) {
-            return {
-              ok: false,
-              checkedRecords: 1,
-              firstBreak: {
-                kind: 'modified-record',
-                expectedOrdinal: 1,
-                record: { ordinal: 1 },
-              },
-            };
-          }
-          let expectedHead: string;
-          try {
-            expectedHead = parseHash(state.head_hash, 'chain head');
-          } catch {
-            return {
-              ok: false,
-              checkedRecords: 1,
-              firstBreak: {
-                kind: 'modified-record',
-                expectedOrdinal: 1,
-                record: { ordinal: 1 },
-              },
-            };
-          }
+        Effect.sync((): AuditVerificationResult => {
+          const recoveries = recoveriesIn(context);
+          const brokenAt = (
+            kind: AuditVerificationBreakKind,
+            expectedOrdinal: number,
+            record: AuditRecordReference = { ordinal: expectedOrdinal },
+          ): AuditVerificationResult => ({
+            ok: false,
+            checkedRecords: checkedRecords + 1,
+            firstBreak: { kind, expectedOrdinal, record },
+            recoveries,
+          });
           let afterOrdinal = 0;
+          let checkedRecords = 0;
           let previousHash: string | null = null;
           while (true) {
             const rows = access.queryRows(
               context,
-              `SELECT ${auditRecordProjection} FROM stendar_audit_records WHERE ordinal > ? ORDER BY ordinal LIMIT ?`,
+              `SELECT ${auditRecordProjection} FROM stendar_audit_records WHERE ${beyond(afterOrdinal)} ORDER BY ordinal LIMIT ?`,
               [afterOrdinal, auditPageSize],
             );
-            if (rows.length === 0) {
-              break;
-            }
-            for (const row of rows) {
+            if (rows.length === 0) break;
+            for (const { read, reference } of rows.allOrNone(checkedRecordFromRow)) {
               const expectedOrdinal = afterOrdinal + 1;
-              let record: AuditRecord;
-              try {
-                record = parseRecordRow(row);
-              } catch {
-                return {
-                  ok: false,
-                  checkedRecords: expectedOrdinal,
-                  firstBreak: {
-                    kind: 'modified-record',
-                    expectedOrdinal,
-                    record: stateReference(row),
-                  },
-                };
+              if (read.kind === 'unreadable') {
+                return brokenAt('modified-record', expectedOrdinal, reference);
               }
-              if (record.ordinal !== expectedOrdinal) {
-                return {
-                  ok: false,
-                  checkedRecords: expectedOrdinal,
-                  firstBreak: {
-                    kind: 'removed-record',
-                    expectedOrdinal,
-                    record: { ordinal: expectedOrdinal },
-                  },
-                };
+              const record = read.fact;
+              if (record.ordinal !== expectedOrdinal && !goesOnAfter(record, afterOrdinal)) {
+                return brokenAt('removed-record', expectedOrdinal);
               }
-              if (
-                canonicalJsonSha256(recordHashInput(record)) !== record.hash ||
-                !attributionMatchesColumns(record)
-              ) {
-                return {
-                  ok: false,
-                  checkedRecords: expectedOrdinal,
-                  firstBreak: {
-                    kind: 'modified-record',
-                    expectedOrdinal,
-                    record: safeReference(record),
-                  },
-                };
+              if (!isWhole(record)) {
+                return brokenAt('modified-record', expectedOrdinal, safeReference(record));
               }
               if (record.previousHash !== previousHash) {
-                return {
-                  ok: false,
-                  checkedRecords: expectedOrdinal,
-                  firstBreak: {
-                    kind: 'broken-link',
-                    expectedOrdinal,
-                    record: safeReference(record),
-                  },
-                };
+                return brokenAt('broken-link', expectedOrdinal, safeReference(record));
               }
               afterOrdinal = record.ordinal;
+              checkedRecords += 1;
               previousHash = record.hash;
             }
           }
-          return afterOrdinal === nextOrdinal - 1 && previousHash === expectedHead
-            ? { ok: true, checkedRecords: afterOrdinal }
-            : {
-                ok: false,
-                checkedRecords: afterOrdinal + 1,
-                firstBreak: {
-                  kind: 'removed-record',
-                  expectedOrdinal: afterOrdinal + 1,
-                  record: { ordinal: afterOrdinal + 1 },
-                },
-              };
+          const { found, isMatched } = chainEnd(context);
+          if (!isMatched) {
+            return brokenAt(
+              Number(recordsMissing(found)) > 0 ? 'removed-record' : 'unmatched-end',
+              afterOrdinal + 1,
+            );
+          }
+          return recoveries.length === 0
+            ? { ok: true, checkedRecords }
+            : { ok: false, checkedRecords, firstBreak: null, recoveries };
         }),
       ),
     writeEvidenceManifest: (context, manifest) => {
@@ -1003,9 +1182,9 @@ export const makeAuditPersistence = ({
         context,
         'SELECT manifest_json FROM stendar_audit_evidence_manifests WHERE manifest_id = ?',
         [manifestId],
-      )[0];
+      ).first;
       if (existing !== undefined) {
-        if (existing.manifest_json !== manifestJson) {
+        if (manifestJsonOfRow(existing) !== manifestJson) {
           throw new AuditStateError({ record: { ordinal: parsed.data.auditHead.ordinal } });
         }
         return;
@@ -1023,12 +1202,12 @@ export const makeAuditPersistence = ({
         'INSERT INTO stendar_audit_evidence_signing_lineage (singleton, key_id, purpose, generation, created_at, public_key_pem) VALUES (1, ?, ?, 1, ?, ?) ON CONFLICT(singleton) DO NOTHING',
         [validated.keyId, validated.purpose, validated.createdAt, validated.publicKeyPem],
       );
-      const stored = parseLineageRow(
-        access.queryRows(
+      const stored = access
+        .queryRows(
           context,
           'SELECT key_id, purpose, generation, created_at, public_key_pem FROM stendar_audit_evidence_signing_lineage WHERE singleton = 1',
-        )[0] ?? {},
-      );
+        )
+        .only(lineageFromRow);
       if (stored.keyId !== validated.keyId || stored.publicKeyPem !== validated.publicKeyPem) {
         throw new EvidenceSigningRotationUnsupported({ generation: validated.generation });
       }
@@ -1402,6 +1581,8 @@ export const makeAuditService = ({
           if (collected.head === null || collected.recordCount === 0) {
             return yield* Effect.fail(new AuditInputError({ field: 'export' }));
           }
+          const withheldRecords =
+            (yield* persistence.countThrough(collected.head.ordinal)) - collected.recordCount;
           yield* directory.acquire();
           const exportSha256 = createHash('sha256').update(collected.bytes).digest('hex');
           const body: AuditEvidenceManifestBody = {
@@ -1502,6 +1683,7 @@ export const makeAuditService = ({
           return {
             manifest,
             recordCount: collected.recordCount,
+            withheldRecords,
             exportFileName,
             manifestFileName,
             publicKeyFileName,

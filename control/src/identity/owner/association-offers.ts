@@ -1,7 +1,8 @@
+import { RefusedValueError } from '../../contracts/index.js';
 import { randomBytes } from 'node:crypto';
 import type { AuditRecordInput } from '../../audit/index.js';
 import { canonicalTimestampCheck, sqlList } from '../../contracts/persistence-checks.js';
-import type { TransactionContext } from '../../resources/index.js';
+import { storedRecord, type TransactionContext } from '../../resources/index.js';
 import type { IdentityPersistenceAccess } from '../assembly.js';
 import type { HumanId } from '../index.js';
 import { CREDENTIAL_ASSOCIATION_TABLE, auditId } from './credential-associations.js';
@@ -146,26 +147,26 @@ const member = <Value extends string>(values: readonly Value[], value: unknown):
   values.some((candidate) => candidate === value);
 
 const text = (value: unknown, field: string): string => {
-  if (typeof value !== 'string') throw new TypeError(`invalid association offer ${field}`);
+  if (typeof value !== 'string') throw new RefusedValueError(`invalid association offer ${field}`);
   return value;
 };
 
 const textOrNull = (value: unknown, field: string): string | null =>
   value === null ? null : text(value, field);
 
-const offerOf = (row: Readonly<Record<string, unknown>>): AssociationOffer => {
+const offerOf = storedRecord('credential', (row): AssociationOffer => {
   if (!member(ASSOCIATION_OFFER_ACCESS, row.access)) {
-    throw new TypeError('invalid association offer access');
+    throw new RefusedValueError('invalid association offer access');
   }
   if (!member(ASSOCIATION_OFFER_CONFIRMATIONS, row.confirmation)) {
-    throw new TypeError('invalid association offer confirmation');
+    throw new RefusedValueError('invalid association offer confirmation');
   }
   if (!member(ASSOCIATION_OFFER_STATES, row.state)) {
-    throw new TypeError('invalid association offer state');
+    throw new RefusedValueError('invalid association offer state');
   }
-  const epoch = Number(row.owner_authority_epoch);
-  if (!Number.isSafeInteger(epoch) || epoch < 0) {
-    throw new TypeError('invalid association offer authority epoch');
+  const epoch = row.owner_authority_epoch;
+  if (typeof epoch !== 'number' || !Number.isSafeInteger(epoch) || epoch < 0) {
+    throw new RefusedValueError('invalid association offer authority epoch');
   }
   return {
     id: text(row.id, 'id'),
@@ -186,7 +187,7 @@ const offerOf = (row: Readonly<Record<string, unknown>>): AssociationOffer => {
     resolvedAt: textOrNull(row.resolved_at, 'resolution time'),
     associationId: textOrNull(row.association_id, 'association'),
   };
-};
+});
 
 const columns =
   'id, principal_id, credential_kind, credential_ref, access, expires_at, terms_json, terms_digest, confirmation, owner_authority_epoch, created_at, offer_expires_at, decision_operation_id, decision_input_digest, state, resolved_at, association_id';
@@ -197,7 +198,7 @@ export const readAssociationOffer = (
 ): AssociationOffer | null => {
   const row = input.access.queryRows(context, `SELECT ${columns} FROM ${table} WHERE id = ?`, [
     input.offerId,
-  ])[0];
+  ]).first;
   return row === undefined ? null : offerOf(row);
 };
 
@@ -213,7 +214,7 @@ export const readPendingAssociationOffer = (
     context,
     `SELECT ${columns} FROM ${table} WHERE credential_kind = ? AND credential_ref = ? AND state = 'pending'`,
     [input.credentialKind, input.credentialRef],
-  )[0];
+  ).first;
   return row === undefined ? null : offerOf(row);
 };
 
@@ -240,7 +241,7 @@ export const listPendingAssociationOffers = (
         input.limit,
       ],
     )
-    .map(offerOf);
+    .allOrNone(offerOf);
 
 export const insertAssociationOffer = (
   context: TransactionContext,

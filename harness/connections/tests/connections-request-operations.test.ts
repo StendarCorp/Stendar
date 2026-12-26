@@ -50,6 +50,7 @@ import {
   ownerDecidesEveryGrant,
   recordFixtureOwner,
 } from '../../../control/tests/support/owner-decision.js';
+import { columnsOf } from '../../../control/tests/support/stored-columns.js';
 
 const directories: string[] = [];
 const workspaceId = 'default';
@@ -438,7 +439,12 @@ const requestRows = (harness: Harness): Promise<readonly unknown[]> =>
   Effect.runPromise(
     harness.resource.read((context) =>
       Effect.sync(() =>
-        harness.access.queryRows(context, 'SELECT * FROM stendar_connections_enrollment_requests'),
+        columnsOf(
+          harness.access.queryRows(
+            context,
+            'SELECT * FROM stendar_connections_enrollment_requests',
+          ),
+        ),
       ),
     ),
   );

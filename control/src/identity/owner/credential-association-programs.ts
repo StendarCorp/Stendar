@@ -1,3 +1,4 @@
+import { RefusedValueError } from '../../contracts/index.js';
 import { parseJsonAnySpelling } from '../../contracts/canonical-json.js';
 import type { AuditRecordInput } from '../../audit/index.js';
 import type {
@@ -5,7 +6,7 @@ import type {
   OwnerRepresentation,
 } from '../../contracts/domain-envelopes.js';
 import type { OperationGrantEvidence } from '../../contracts/operation-contract.js';
-import type { TransactionContext } from '../../resources/index.js';
+import { storedRecord, type TransactionContext } from '../../resources/index.js';
 import type { IdentityPersistenceAccess } from '../assembly.js';
 import type { HumanId } from '../index.js';
 import { confirmGrantInTransaction, OWNER_SELECTION_PRESENCE_MILLISECONDS } from './assembly.js';
@@ -49,17 +50,7 @@ export interface AssociatedCredential {
   readonly revocationVersion: number;
 }
 
-export const readAssociatedCredential = (
-  context: TransactionContext,
-  access: IdentityPersistenceAccess,
-  credentialId: string,
-): AssociatedCredential | null => {
-  const row = access.queryRows(
-    context,
-    'SELECT c.id, c.principal_id, p.kind, c.scopes_json, c.expires_at, c.revoked_at, c.revocation_version FROM stendar_identity_credentials c JOIN stendar_identity_non_human_principals p ON p.id = c.principal_id WHERE c.id = ?',
-    [credentialId],
-  )[0];
-  if (row === undefined) return null;
+const associatedCredentialFromRow = storedRecord('credential', (row): AssociatedCredential => {
   const scopes: unknown =
     typeof row.scopes_json === 'string' ? parseJsonAnySpelling(row.scopes_json) : null;
   if (
@@ -68,9 +59,10 @@ export const readAssociatedCredential = (
     (row.kind !== 'agent' && row.kind !== 'automation') ||
     !Array.isArray(scopes) ||
     !scopes.every((scope) => typeof scope === 'string') ||
-    typeof row.expires_at !== 'string'
+    typeof row.expires_at !== 'string' ||
+    !Number.isSafeInteger(row.revocation_version)
   ) {
-    throw new TypeError('invalid credential record');
+    throw new RefusedValueError('invalid credential record');
   }
   return {
     id: row.id,
@@ -81,6 +73,19 @@ export const readAssociatedCredential = (
     revoked: row.revoked_at !== null,
     revocationVersion: Number(row.revocation_version),
   };
+});
+
+export const readAssociatedCredential = (
+  context: TransactionContext,
+  access: IdentityPersistenceAccess,
+  credentialId: string,
+): AssociatedCredential | null => {
+  const row = access.queryRows(
+    context,
+    'SELECT c.id, c.principal_id, p.kind, c.scopes_json, c.expires_at, c.revoked_at, c.revocation_version FROM stendar_identity_credentials c JOIN stendar_identity_non_human_principals p ON p.id = c.principal_id WHERE c.id = ?',
+    [credentialId],
+  ).first;
+  return row === undefined ? null : associatedCredentialFromRow(row);
 };
 
 export const millisecondsOf = (timestamp: string): number => {

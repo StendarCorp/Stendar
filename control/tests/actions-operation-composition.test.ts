@@ -378,8 +378,7 @@ const proposed = async (
 };
 
 const lifecycleAccess = (harness: FinancialHarness) => ({
-  queryValue: (context: TransactionContext, sql: string, parameters?: readonly unknown[]) =>
-    harness.resource.writeTransaction(context).queryValue(sql, parameters),
+  queryRows: harness.access.queryRows,
   execute: harness.access.execute,
 });
 

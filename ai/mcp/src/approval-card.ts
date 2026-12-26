@@ -63,6 +63,7 @@ export const CardOutcomeSchema = z.discriminatedUnion('kind', [
         'not_shown',
         'clock_uncertain',
         'unknown',
+        'unreadable',
         ...CARD_ANSWER_REFUSALS,
       ]),
       guidance: z.literal(HELD_ACTION_TEXT).optional(),
@@ -409,6 +410,7 @@ export const relayCardAnswer = async (request: {
       return { kind: 'decided', outcome: result.outcome, action: result.action };
     case 'clock_uncertain':
     case 'unknown':
+    case 'unreadable':
       return { kind: 'not_decided', reason: result.kind };
     case 'above_cap':
     case 'not_asking':

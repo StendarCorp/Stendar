@@ -100,6 +100,7 @@ import { m3AcceptanceAppliers } from '../../src/exchange-lifecycle/assembly.js';
 import { commitEnrolledPassphrase } from '../../../../control/tests/support/enrolled-passphrase.js';
 import { matching } from '../../../../tests/matchers.js';
 import { noActiveGrants } from '../../../../control/tests/support/control-change-no-active-grants.js';
+import { columnsOf } from '../../../../control/tests/support/stored-columns.js';
 
 const directories: string[] = [];
 const secret = 'abcdefghijklmno';
@@ -361,7 +362,9 @@ const withDatabase = async <A>(run: (harness: Harness) => Promise<A>): Promise<A
             query: (sql, parameters) =>
               Effect.runPromise(
                 resource.read((context) =>
-                  Effect.sync(() => resource.readTransaction(context).queryRows(sql, parameters)),
+                  Effect.sync(() =>
+                    columnsOf(resource.readTransaction(context).queryRows(sql, parameters)),
+                  ),
                 ),
               ),
           }),
@@ -1188,9 +1191,11 @@ const revokeGrants = (
 
 const grantStatuses = (harness: Harness) =>
   read(harness, (context) =>
-    harness.access.queryRows(
-      context,
-      'SELECT id, status FROM stendar_authority_emergency_grants ORDER BY rowid',
+    columnsOf(
+      harness.access.queryRows(
+        context,
+        'SELECT id, status FROM stendar_authority_emergency_grants ORDER BY rowid',
+      ),
     ),
   );
 
@@ -1367,7 +1372,7 @@ describe('authority emergency self-stop settings', () => {
           { enabled: false, version: 1 },
           { enabled: true, version: 2 },
         ].map(({ enabled, version }) => ({
-          id: `authority-emergency-self-stop-configure-agent-${issued.principalId}-${String(version)}`,
+          id: matching.stringMatching(/^authority-emergency-self-stop-configure-[0-9a-f]{32}$/u),
           scope: 'default',
           eventType: 'authority.emergency.self-stop.configure',
           actorId: 'human-1',

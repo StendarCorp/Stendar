@@ -242,6 +242,9 @@ const report = (runtime: CuratedRuntime, contract: OutcomeContract, value: unkno
   return contractExitCode(contract, value);
 };
 
+const listedEntries = ({ proposals, unreadable }: RecordValue): unknown =>
+  Array.isArray(proposals) && Array.isArray(unreadable) ? [...proposals, ...unreadable] : undefined;
+
 const collectAssignments = (
   connection: CuratedConnection,
   collect: (entries: readonly unknown[]) => 'collected' | 'malformed',
@@ -249,7 +252,7 @@ const collectAssignments = (
   collectCursorPages(connection, {
     operationId: proposalAssignmentsListContract.operationId,
     limit: decisionListPageLimit,
-    entries: (listed) => listed.proposals,
+    entries: listedEntries,
     collect,
   });
 
@@ -260,7 +263,7 @@ const findListedProposal = (
   findInCursorPages(connection, {
     operationId: proposalAssignmentsListContract.operationId,
     limit: decisionListPageLimit,
-    entries: (listed) => listed.proposals,
+    entries: listedEntries,
     matches: (entry) => entry.actionId === input.actionId,
     ...(input.cursor === undefined ? {} : { cursor: input.cursor }),
   });
@@ -418,7 +421,12 @@ const explainStop = (
       answered === 'emergency_stop' ||
       (answered !== null && changedKinds.has(answered) && (yield* isStopped(connection, actionId)));
     if (stopped) runtime.afterOutput(`${HELD_ACTION_TEXT}\n`);
-    if (answered === 'unavailable') runtime.afterOutput(`${skippedLine(actionId, answered)}\n`);
+    if (answered === 'unavailable') {
+      runtime.afterOutput(`${skippedLine(actionId, answered)}${rejectionLine(actionId)}\n`);
+    }
+    if (answered === 'unreadable') {
+      runtime.afterOutput(`${skippedLine(actionId, answered)}\n`);
+    }
   });
 
 export const submitProposalDecision = (
@@ -442,9 +450,10 @@ interface PromptExpectation {
 
 type BegunPrompt =
   | { readonly kind: 'prompt'; readonly prompt: ProposalDecisionPrompt }
-  | { readonly kind: 'unusable' };
+  | { readonly kind: 'unusable' | 'unreadable' };
 
 const begunPrompt = (begun: RecordValue, expected: PromptExpectation): BegunPrompt => {
+  if (begun.prompt === null) return { kind: 'unreadable' };
   const parsed = ProposalDecisionPromptSchema.safeParse(begun.prompt);
   if (!parsed.success) return { kind: 'unusable' };
   const prompt = parsed.data;
@@ -469,7 +478,7 @@ const verdictOf = (
     if (decision.outcome !== 'approved_once') {
       return { kind: 'decided', verdict: { outcome: decision.outcome } };
     }
-    if (begun.kind === 'unusable') return { kind: 'refused', exitCode: malformed(runtime) };
+    if (begun.kind !== 'prompt') return { kind: 'refused', exitCode: malformed(runtime) };
     const { material } = begun.prompt;
     const confirmed = yield* confirmProposalApproval(runtime, {
       actionId,
@@ -547,6 +556,9 @@ const beginDecision = (
       const { approval } = prompt.prompt;
       if (approval !== 'offered') return { kind: 'withheld', approval };
     }
+    if (prompt.kind === 'unreadable' && outcome === 'approved_once') {
+      return { kind: 'withheld', approval: 'unavailable' };
+    }
     return { kind: 'begun', actionId, materialVersions, materialDigest, challenge, prompt };
   });
 
@@ -619,6 +631,10 @@ const decideProposal = (
       });
       return { exitCode: integrationExitCodes.rejection, answered: 'unknown' };
     }
+    if (!('planDigest' in listed.entry)) {
+      output(runtime, { kind: 'unreadable', actionId });
+      return { exitCode: integrationExitCodes.rejection, answered: 'unreadable' };
+    }
     const begun = yield* beginDecision(
       connection,
       { actionId, outcome: decision.outcome },
@@ -656,7 +672,7 @@ const decideNamingAnyStop = (
 interface WaitingProposal {
   readonly actionId: string;
   readonly item: RecordValue;
-  readonly material: DecisionMaterial;
+  readonly material: DecisionMaterial | null;
   readonly materialVersions: Readonly<Record<string, number>>;
   readonly approval: ProposalApproval;
 }
@@ -665,6 +681,7 @@ type WaitingProposals =
   | {
       readonly kind: 'listed';
       readonly newestFirst: readonly WaitingProposal[];
+      readonly unreadable: readonly (string | null)[];
       readonly more: boolean;
     }
   | { readonly kind: 'refused'; readonly result: unknown }
@@ -672,6 +689,7 @@ type WaitingProposals =
 
 type WaitingEntry =
   | { readonly kind: 'waiting'; readonly proposal: WaitingProposal }
+  | { readonly kind: 'unreadable'; readonly actionId: string | null }
   | { readonly kind: 'malformed' };
 
 const malformedEntry: WaitingEntry = { kind: 'malformed' };
@@ -679,15 +697,18 @@ const malformedEntry: WaitingEntry = { kind: 'malformed' };
 const waitingProposal = (entry: unknown): WaitingEntry => {
   const item = record(entry);
   const actionId = text(item?.actionId);
+  if (item !== undefined && !('planDigest' in item)) {
+    return { kind: 'unreadable', actionId: actionId ?? null };
+  }
   if (item === undefined || actionId === undefined) return malformedEntry;
-  const parsed = DecisionMaterialSchema.safeParse(item.material);
+  const parsed = DecisionMaterialSchema.nullable().safeParse(item.material);
   const materialVersions = challengeMaterial(actionId, item);
   const approval = PROPOSAL_APPROVALS.find((known) => known === item.approval);
   if (
     approval === undefined ||
     !parsed.success ||
     materialVersions === undefined ||
-    decisionMaterialDigest(parsed.data) !== text(item.materialDigest)
+    (parsed.data !== null && decisionMaterialDigest(parsed.data) !== text(item.materialDigest))
   ) {
     return malformedEntry;
   }
@@ -701,11 +722,18 @@ const waitingProposals = (
   connection: CuratedConnection,
 ): Effect.Effect<WaitingProposals, unknown> => {
   const newestFirst: WaitingProposal[] = [];
+  const unreadable: (string | null)[] = [];
   const seen = new Set<string>();
   const collect = (entries: readonly unknown[]): 'collected' | 'malformed' => {
     for (const entry of entries) {
       const read = waitingProposal(entry);
       if (read.kind === 'malformed') return 'malformed';
+      if (read.kind === 'unreadable') {
+        if (read.actionId === null || !unreadable.includes(read.actionId)) {
+          unreadable.push(read.actionId);
+        }
+        continue;
+      }
       const { proposal } = read;
       if (!seen.has(proposal.actionId)) {
         seen.add(proposal.actionId);
@@ -716,7 +744,7 @@ const waitingProposals = (
   };
   return Effect.map(collectAssignments(connection, collect), (collected) =>
     collected.kind === 'collected'
-      ? { kind: 'listed', newestFirst, more: collected.more }
+      ? { kind: 'listed', newestFirst, unreadable, more: collected.more }
       : collected,
   );
 };
@@ -727,7 +755,8 @@ type SkipReason =
   | 'expired'
   | 'policy_denied'
   | 'emergency_stop'
-  | 'unavailable';
+  | 'unavailable'
+  | 'unreadable';
 
 type StopReason =
   | 'authentication_required'
@@ -760,7 +789,7 @@ const reviewedFrom = (value: unknown, actionId: string): Reviewed => {
   }
   if (kind !== undefined && changedKinds.has(kind)) return { kind: 'skipped', reason: 'changed' };
   if (kind === 'challenge_expired') return { kind: 'skipped', reason: 'expired' };
-  if (kind === 'policy_denied' || kind === 'emergency_stop') {
+  if (kind === 'policy_denied' || kind === 'emergency_stop' || kind === 'unreadable') {
     return { kind: 'skipped', reason: kind };
   }
   if (
@@ -791,6 +820,7 @@ const currentAssignment = (
       if (found.kind !== 'found') return { kind: 'changed' };
       const read = waitingProposal(found.entry);
       if (read.kind === 'malformed') return { kind: 'malformed' };
+      if (read.kind === 'unreadable') return { kind: 'changed' };
       return isDeepStrictEqual(read.proposal.materialVersions, shown.materialVersions) &&
         isDeepStrictEqual(read.proposal.material, shown.material)
         ? { kind: 'current', proposal: read.proposal }
@@ -806,6 +836,7 @@ const reviewOne = (
   Effect.gen(function* () {
     const { actionId, material, approval } = shown;
     if (approval !== 'offered') return { kind: 'skipped', reason: approval };
+    if (material === null) return { kind: 'skipped', reason: 'unavailable' };
     const answer = yield* answerProposal(runtime, {
       actionId,
       material,
@@ -835,8 +866,9 @@ const reviewOne = (
       if (reread.kind !== 'current') return reread;
       return { kind: 'stopped', reason: 'material_disagreement' };
     }
+    if (begun.prompt.kind === 'unreadable') return { kind: 'skipped', reason: 'unavailable' };
     if (
-      begun.prompt.kind === 'unusable' ||
+      begun.prompt.kind !== 'prompt' ||
       !isDeepStrictEqual(begun.prompt.prompt.material, material)
     ) {
       return { kind: 'malformed' };
@@ -867,6 +899,9 @@ const decidedLine = (actionId: string, outcome: ProposalOutcome): string => {
   }
 };
 
+const rejectionLine = (actionId: string): string =>
+  ` To reject it, run stendar proposals decide ${posixWord(actionId)} --reject.`;
+
 const skippedLine = (actionId: string, reason: SkipReason): string => {
   switch (reason) {
     case 'skipped':
@@ -879,6 +914,8 @@ const skippedLine = (actionId: string, reason: SkipReason): string => {
       return `${actionId} was not approved, because your policy denies it.`;
     case 'emergency_stop':
       return `Nothing was decided for ${actionId}. ${HELD_ACTION_TEXT}`;
+    case 'unreadable':
+      return `Stendar cannot read ${actionId}. Nothing was decided.`;
     case 'unavailable':
       return `Skipped ${actionId}: Stendar cannot read what it needs to offer this approval. Nothing was decided.`;
   }
@@ -942,9 +979,15 @@ const reviewProposals = (
     const total = oldestFirst.length;
     const decided: { readonly actionId: string; readonly outcome: ProposalOutcome }[] = [];
     const skipped: { readonly actionId: string; readonly reason: SkipReason }[] = [];
+    const leftOut = waiting.unreadable.length === 0 ? {} : { unreadable: waiting.unreadable };
     const stoppedLine = (detail: string): string =>
       `Stopped after deciding ${decided.length} of ${total} proposals. Nothing more was decided. ${detail}\n`;
-    if (total === 0) runtime.stderr.write('No proposals wait for your decision.\n');
+    if (total === 0 && waiting.unreadable.length === 0) {
+      runtime.stderr.write('No proposals wait for your decision.\n');
+    }
+    for (const actionId of waiting.unreadable) {
+      runtime.stderr.write(`${skippedLine(actionId ?? 'one more proposal', 'unreadable')}\n`);
+    }
     for (const [index, shown] of oldestFirst.entries()) {
       runtime.stderr.write(`\nProposal ${index + 1} of ${total}\n`);
       const reviewed = yield* reviewOne(runtime, connection, shown).pipe(
@@ -1004,6 +1047,7 @@ const reviewProposals = (
           skipped,
           stopped: reviewed.reason,
           more: waiting.more,
+          ...leftOut,
         });
         runtime.afterOutput(stoppedLine(stoppedText(reviewed.reason)));
         return 2;
@@ -1014,13 +1058,20 @@ const reviewProposals = (
       } else {
         skipped.push({ actionId: shown.actionId, reason: reviewed.reason });
         const rejection =
-          shown.approval === 'emergency_stop'
-            ? ` To reject it, run stendar proposals decide ${posixWord(shown.actionId)} --reject.`
+          shown.approval === 'emergency_stop' || reviewed.reason === 'unavailable'
+            ? rejectionLine(shown.actionId)
             : '';
         runtime.stderr.write(`${skippedLine(shown.actionId, reviewed.reason)}${rejection}\n`);
       }
     }
-    output(runtime, { kind: 'reviewed', decided, skipped, stopped: null, more: waiting.more });
+    output(runtime, {
+      kind: 'reviewed',
+      decided,
+      skipped,
+      stopped: null,
+      more: waiting.more,
+      ...leftOut,
+    });
     runtime.afterOutput(
       `Decided ${decided.length} of ${total} proposals.${waiting.more ? ' More proposals wait than one run reads. Run stendar proposals review again for the rest.' : ''}\n`,
     );

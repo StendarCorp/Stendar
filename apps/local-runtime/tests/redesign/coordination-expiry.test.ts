@@ -67,7 +67,6 @@ import {
   StorageTransactionError,
   runtimeInstanceId,
   type PassphraseDerivationResource,
-  type TransactionContext,
 } from '@stendar/control/resources';
 import {
   ExchangeEnvelopeV2Schema,
@@ -180,12 +179,6 @@ const dependencies = (financial: FinancialHarness) => ({
   clock: financial.clock,
 });
 
-const lifecycleAccess = (financial: FinancialHarness) => ({
-  queryValue: (context: TransactionContext, sql: string, parameters?: readonly unknown[]) =>
-    financial.resource.writeTransaction(context).queryValue(sql, parameters),
-  execute: financial.access.execute,
-});
-
 const prepareWorld = async (financial: FinancialHarness): Promise<Fence> => {
   await financial.write((context) => {
     for (const definition of [
@@ -205,12 +198,12 @@ const prepareWorld = async (financial: FinancialHarness): Promise<Fence> => {
   });
   return financial.write((context) => ({
     admissionEpoch: commitAdmissionEpoch(context, {
-      access: lifecycleAccess(financial),
+      access: financial.access,
       instanceId: workerInstance,
       recordedAt: iso(financialStart),
     }).epoch,
     executionGeneration: advanceExecutionGeneration(context, {
-      access: lifecycleAccess(financial),
+      access: financial.access,
       ownerId: runtimeInstanceId(workerInstance),
       recordedAt: iso(financialStart),
     }),

@@ -1,11 +1,13 @@
+import { RefusedValueError } from '../../contracts/index.js';
 import { randomBytes } from 'node:crypto';
+import { z } from 'zod';
 import { sqlList } from '../../contracts/persistence-checks.js';
 import type {
   HumanSessionPrincipalContext,
   VerifiedPrincipalContext,
 } from '../../contracts/domain-envelopes.js';
 import type { OperationGrantEvidence } from '../../contracts/operation-contract.js';
-import type { TransactionContext } from '../../resources/index.js';
+import { storedColumn, storedRecord, type TransactionContext } from '../../resources/index.js';
 import type { IdentityPersistenceAccess } from '../assembly.js';
 import { DEFAULT_WORKSPACE_ID, humanId, type HumanId } from '../index.js';
 
@@ -97,14 +99,48 @@ export type Ownership =
       readonly reason: 'no-owner-recorded' | 'owner-inactive' | 'owner-association-missing';
     };
 
-const countOf = (rows: readonly Readonly<Record<string, unknown>>[]): number => {
-  const count = Number(rows[0]?.count);
-  if (!Number.isSafeInteger(count) || count < 0) throw new TypeError('invalid owner count');
-  return count;
-};
+const countOfRow = storedColumn('count', 'count', z.number().int().nonnegative());
 
 const isEstablishment = (value: unknown): value is OwnerEstablishment =>
   OWNER_ESTABLISHMENTS.some((candidate) => candidate === value);
+
+const associationIdOfRow = storedRecord('credential', (row): string => {
+  if (typeof row.id !== 'string') throw new RefusedValueError('invalid owner association record');
+  return row.id;
+});
+
+const ownerFromRow = storedRecord(
+  'user',
+  (
+    row,
+  ): {
+    readonly ownerId: HumanId;
+    readonly establishedBy: OwnerEstablishment;
+    readonly active: boolean;
+  } => {
+    if (
+      typeof row.principal_id !== 'string' ||
+      !isEstablishment(row.established_by) ||
+      (row.authority_state !== 'active' && row.authority_state !== 'inactive')
+    ) {
+      throw new RefusedValueError('invalid owner record');
+    }
+    return {
+      ownerId: humanId(row.principal_id),
+      establishedBy: row.established_by,
+      active: row.authority_state === 'active',
+    };
+  },
+);
+
+const memberAuthorityFromRow = storedRecord('user', (row) =>
+  z
+    .object({
+      authority_state: z.enum(['active', 'inactive']),
+      authority_epoch: z.number().int(),
+    })
+    .parse(row),
+);
 
 const passphraseAssociationOf = (
   context: TransactionContext,
@@ -115,34 +151,32 @@ const passphraseAssociationOf = (
     context,
     `SELECT id FROM ${associationTable} WHERE principal_id = ? AND credential_kind = 'passphrase' AND credential_ref = ? AND access = 'unrestricted'`,
     [owner, owner],
-  )[0];
+  ).first;
   if (row === undefined) return null;
-  if (typeof row.id !== 'string') throw new TypeError('invalid owner association record');
-  return { id: row.id, credentialKind: 'passphrase', access: 'unrestricted' };
+  return { id: associationIdOfRow(row), credentialKind: 'passphrase', access: 'unrestricted' };
 };
 
 export const readOwnership = (
   context: TransactionContext,
   access: IdentityPersistenceAccess,
 ): Ownership => {
-  const humans = countOf(access.queryRows(context, `SELECT COUNT(*) AS count FROM ${humansTable}`));
+  const humans = access
+    .queryRows(context, `SELECT COUNT(*) AS count FROM ${humansTable}`)
+    .only(countOfRow);
   if (humans === 0) return { kind: 'not-enrolled' };
-  const owner = access.queryRows(
+  const row = access.queryRows(
     context,
     `SELECT o.principal_id, o.established_by, h.authority_state FROM ${ownerTable} o JOIN ${humansTable} h ON h.id = o.principal_id WHERE o.slot = 1`,
-  )[0];
-  if (owner === undefined) return { kind: 'unresolved', reason: 'no-owner-recorded' };
-  if (typeof owner.principal_id !== 'string' || !isEstablishment(owner.established_by)) {
-    throw new TypeError('invalid owner record');
-  }
-  if (owner.authority_state !== 'active') return { kind: 'unresolved', reason: 'owner-inactive' };
-  const ownerId = humanId(owner.principal_id);
+  ).first;
+  if (row === undefined) return { kind: 'unresolved', reason: 'no-owner-recorded' };
+  const { ownerId, establishedBy, active } = ownerFromRow(row);
+  if (!active) return { kind: 'unresolved', reason: 'owner-inactive' };
   const association = passphraseAssociationOf(context, access, ownerId);
   if (association === null) return { kind: 'unresolved', reason: 'owner-association-missing' };
   return {
     kind: 'confirmed',
     ownerId,
-    establishedBy: owner.established_by,
+    establishedBy,
     association,
   };
 };
@@ -186,16 +220,19 @@ export const ownerSelectionCandidacy = (
   access: IdentityPersistenceAccess,
   candidate: HumanId,
 ): OwnerSelectionCandidacy => {
-  if (countOf(access.queryRows(context, `SELECT COUNT(*) AS count FROM ${ownerTable}`)) !== 0) {
+  const owners = access
+    .queryRows(context, `SELECT COUNT(*) AS count FROM ${ownerTable}`)
+    .only(countOfRow);
+  if (owners !== 0) {
     return { kind: 'refused', reason: 'owner-already-recorded' };
   }
-  const eligible = countOf(
-    access.queryRows(
+  const eligible = access
+    .queryRows(
       context,
       `SELECT COUNT(*) AS count FROM ${humansTable} h WHERE h.id = ? AND ${eligibleMember('h')}`,
       [candidate],
-    ),
-  );
+    )
+    .only(countOfRow);
   return eligible === 1 ? { kind: 'eligible' } : { kind: 'refused', reason: 'not-eligible' };
 };
 
@@ -272,11 +309,12 @@ export const decideAsOwner = (
   if (ownership.kind === 'not-enrolled') return refused('not-enrolled');
   if (ownership.kind === 'unresolved') return refused('ownership-unresolved');
   if (String(ownership.ownerId) !== String(principal.humanId)) return refused('not-the-owner');
-  const member = input.access.queryRows(
+  const row = input.access.queryRows(
     context,
     `SELECT authority_state, authority_epoch FROM ${humansTable} WHERE id = ?`,
     [principal.humanId],
-  )[0];
+  ).first;
+  const member = row === undefined ? null : memberAuthorityFromRow(row);
   if (member?.authority_state !== 'active' || member.authority_epoch !== principal.authorityEpoch) {
     return refused('authority-stale');
   }

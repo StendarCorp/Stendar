@@ -1,9 +1,11 @@
 import { randomBytes } from 'node:crypto';
 import { Effect } from 'effect';
+import { z } from 'zod';
 import {
   canonicalJsonSha256,
   canonicalJsonStringify,
   parseCanonicalJson,
+  RefusedValueError,
 } from '../../contracts/index.js';
 import {
   SESSION_METHOD_CLASSES,
@@ -15,7 +17,13 @@ import { sqlList } from '../../contracts/persistence-checks.js';
 import { readHumanAuthority, readPrincipalSummary } from '../../identity/assembly.js';
 import { DEFAULT_CREDENTIAL_LIFETIME_MILLISECONDS, humanId } from '../../identity/index.js';
 import type { TrustedTimeObservation } from '../../lifecycle/index.js';
-import type { ProductDatabaseResource, TransactionContext } from '../../resources/index.js';
+import {
+  damaged,
+  storedColumn,
+  storedRecord,
+  type ProductDatabaseResource,
+  type TransactionContext,
+} from '../../resources/index.js';
 import {
   holdsApprovalRoutingGrant,
   readActiveRouteForSelector,
@@ -306,7 +314,7 @@ const requestVisibilityParameters = (
 };
 
 const changed = (context: TransactionContext, access: AuthorityPersistenceAccess): number =>
-  Number(access.queryRows(context, 'SELECT changes() AS count')[0]?.count);
+  countValue(context, access, 'SELECT changes() AS count', []);
 
 const principalIdentity = (principal: VerifiedPrincipalContext): PrincipalIdentity =>
   principal.kind === 'human-session'
@@ -352,6 +360,39 @@ const sampleClock = (clock: {
     };
   });
 
+const requestIdFromRow = storedRecord(
+  'change request',
+  (row): ControlChangeRequestId => controlChangeRequestId(z.string().parse(row.id)),
+);
+
+const visibleRowFromRow = storedRecord('change request', (row) =>
+  z.object({ id: z.string(), rowid: z.number().int() }).parse(row),
+);
+
+const recordVersionOfRow = storedColumn('change request', 'record_version', z.number().int());
+
+const issuedCredentialIdFromRow = storedRecord('change request', (row): string => {
+  if (typeof row.credential_id !== 'string') {
+    throw new RefusedValueError('accepted credential request has no issued credential');
+  }
+  return row.credential_id;
+});
+
+const bindingFromRow = storedRecord('change request', (row): BindingRow => {
+  if (
+    typeof row.intent_digest !== 'string' ||
+    typeof row.request_id !== 'string' ||
+    typeof row.operation_contract_digest !== 'string'
+  ) {
+    throw new RefusedValueError('invalid idempotency binding');
+  }
+  return {
+    intentDigest: row.intent_digest,
+    requestId: row.request_id,
+    operationContractDigest: row.operation_contract_digest,
+  };
+});
+
 const expireDuePending = <Proposal extends ControlChangeProposalV2>(
   context: TransactionContext,
   work: Work<Proposal>,
@@ -363,10 +404,8 @@ const expireDuePending = <Proposal extends ControlChangeProposalV2>(
     ...parameters,
     new Date(work.time.now).toISOString(),
   ]);
-  for (const row of rows) {
-    if (typeof row.id !== 'string') throw new TypeError('invalid control-change request');
-    const loaded = loadRequest(context, work, row.id);
-    if (loaded === null) throw new TypeError('pending control-change request disappeared');
+  for (const id of rows.allOrNone(requestIdFromRow)) {
+    const loaded = requireRequest(context, work, id, 'pending control-change request disappeared');
     expireIfDue(context, work, loaded);
   }
 };
@@ -376,11 +415,10 @@ const countValue = (
   access: AuthorityPersistenceAccess,
   sql: string,
   parameters: readonly unknown[],
-): number => {
-  const count = Number(access.queryRows(context, sql, parameters)[0]?.count);
-  if (!Number.isSafeInteger(count) || count < 0) throw new TypeError('invalid pending count');
-  return count;
-};
+): number =>
+  access
+    .queryRows(context, sql, parameters)
+    .only(storedColumn('count', 'count', z.number().int().nonnegative()));
 
 type RequestStore<Proposal extends ControlChangeProposalV2> = Pick<
   Work<Proposal>,
@@ -394,9 +432,70 @@ const parseProposal = <Proposal extends ControlChangeProposalV2>(
   try {
     return proposals.parseProposal(parseCanonicalJson(value));
   } catch (cause) {
-    throw new TypeError('invalid control-change revision', { cause });
+    throw new RefusedValueError('invalid control-change revision', { cause });
   }
 };
+
+const requestFromRow = <Proposal extends ControlChangeProposalV2>(
+  proposals: ProposalCodec<Proposal>,
+) =>
+  storedRecord('change request', (row): RequestRow<Proposal> => {
+    if (
+      typeof row.id !== 'string' ||
+      (row.requester_kind !== 'human' &&
+        row.requester_kind !== 'agent' &&
+        row.requester_kind !== 'automation') ||
+      typeof row.requester_id !== 'string' ||
+      typeof row.workspace_id !== 'string' ||
+      typeof row.kind !== 'string' ||
+      (row.category !== 'financial_authority' &&
+        row.category !== 'policy' &&
+        row.category !== 'human_security' &&
+        row.category !== 'integration_access' &&
+        row.category !== 'execution_controls') ||
+      typeof row.proposed_revision_json !== 'string' ||
+      typeof row.revision_digest !== 'string' ||
+      typeof row.disclosure_digest !== 'string' ||
+      typeof row.expires_at !== 'string' ||
+      (row.state !== 'pending' &&
+        row.state !== 'requester_withdrawn' &&
+        row.state !== 'approval_expired' &&
+        row.state !== 'accepted' &&
+        row.state !== 'rejected') ||
+      (row.pending_reason !== null && row.pending_reason !== 'approval_destination_unavailable') ||
+      !Number.isSafeInteger(row.decision_epoch) ||
+      !Number.isSafeInteger(row.record_version) ||
+      typeof row.caller_request_id !== 'string' ||
+      !Number.isFinite(Date.parse(row.expires_at))
+    ) {
+      throw new RefusedValueError('invalid control-change request');
+    }
+    const proposal = parseProposal(proposals, row.proposed_revision_json);
+    if (
+      proposal.kind !== row.kind ||
+      row.category !== categoryForControlChangeKindV2(proposal.kind) ||
+      row.revision_digest !== controlChangeRevisionDigest(proposal) ||
+      row.disclosure_digest !== controlChangeDisclosureDigest(proposal)
+    ) {
+      throw new RefusedValueError('invalid control-change request');
+    }
+    return {
+      id: controlChangeRequestId(row.id),
+      requesterKind: row.requester_kind,
+      requesterId: row.requester_id,
+      workspaceId: row.workspace_id,
+      category: row.category,
+      proposal,
+      revisionDigest: row.revision_digest,
+      disclosureDigest: row.disclosure_digest,
+      expiresAt: row.expires_at,
+      state: row.state,
+      pendingReason: row.pending_reason,
+      decisionEpoch: Number(row.decision_epoch),
+      recordVersion: Number(row.record_version),
+      callerRequestId: row.caller_request_id,
+    };
+  });
 
 const loadRequest = <Proposal extends ControlChangeProposalV2>(
   context: TransactionContext,
@@ -407,63 +506,19 @@ const loadRequest = <Proposal extends ControlChangeProposalV2>(
     context,
     `SELECT id, requester_kind, requester_id, workspace_id, kind, category, proposed_revision_json, revision_digest, disclosure_digest, expires_at, state, pending_reason, decision_epoch, record_version, caller_request_id FROM ${store.tables.requests} WHERE id = ?`,
     [requestId],
-  )[0];
-  if (row === undefined) return null;
-  if (
-    typeof row.id !== 'string' ||
-    (row.requester_kind !== 'human' &&
-      row.requester_kind !== 'agent' &&
-      row.requester_kind !== 'automation') ||
-    typeof row.requester_id !== 'string' ||
-    typeof row.workspace_id !== 'string' ||
-    typeof row.kind !== 'string' ||
-    (row.category !== 'financial_authority' &&
-      row.category !== 'policy' &&
-      row.category !== 'human_security' &&
-      row.category !== 'integration_access' &&
-      row.category !== 'execution_controls') ||
-    typeof row.proposed_revision_json !== 'string' ||
-    typeof row.revision_digest !== 'string' ||
-    typeof row.disclosure_digest !== 'string' ||
-    typeof row.expires_at !== 'string' ||
-    (row.state !== 'pending' &&
-      row.state !== 'requester_withdrawn' &&
-      row.state !== 'approval_expired' &&
-      row.state !== 'accepted' &&
-      row.state !== 'rejected') ||
-    (row.pending_reason !== null && row.pending_reason !== 'approval_destination_unavailable') ||
-    !Number.isSafeInteger(row.decision_epoch) ||
-    !Number.isSafeInteger(row.record_version) ||
-    typeof row.caller_request_id !== 'string' ||
-    !Number.isFinite(Date.parse(row.expires_at))
-  ) {
-    throw new TypeError('invalid control-change request');
-  }
-  const proposal = parseProposal(store.proposals, row.proposed_revision_json);
-  if (
-    proposal.kind !== row.kind ||
-    row.category !== categoryForControlChangeKindV2(proposal.kind) ||
-    row.revision_digest !== controlChangeRevisionDigest(proposal) ||
-    row.disclosure_digest !== controlChangeDisclosureDigest(proposal)
-  ) {
-    throw new TypeError('invalid control-change request');
-  }
-  return {
-    id: controlChangeRequestId(row.id),
-    requesterKind: row.requester_kind,
-    requesterId: row.requester_id,
-    workspaceId: row.workspace_id,
-    category: row.category,
-    proposal,
-    revisionDigest: row.revision_digest,
-    disclosureDigest: row.disclosure_digest,
-    expiresAt: row.expires_at,
-    state: row.state,
-    pendingReason: row.pending_reason,
-    decisionEpoch: Number(row.decision_epoch),
-    recordVersion: Number(row.record_version),
-    callerRequestId: row.caller_request_id,
-  };
+  ).first;
+  return row === undefined ? null : requestFromRow(store.proposals)(row);
+};
+
+const requireRequest = <Proposal extends ControlChangeProposalV2>(
+  context: TransactionContext,
+  store: RequestStore<Proposal>,
+  requestId: string,
+  missing: string,
+): RequestRow<Proposal> => {
+  const loaded = loadRequest(context, store, requestId);
+  if (loaded === null) throw damaged(context, 'change request', new TypeError(missing));
+  return loaded;
 };
 
 const toAssignment = (row: ControlChangeAssignmentRow | null): ControlChangeAssignment | null =>
@@ -561,13 +616,15 @@ const expireIfDue = <Proposal extends ControlChangeProposalV2>(
     [request.id],
   );
   if (changed(context, work.access) !== 1) {
-    const current = loadRequest(context, work, request.id);
-    if (current === null) throw new TypeError('expired control-change request disappeared');
-    return current;
+    return requireRequest(context, work, request.id, 'expired control-change request disappeared');
   }
   invalidateControlChangeAssignment(context, work.access, request.id);
-  const expired = loadRequest(context, work, request.id);
-  if (expired === null) throw new TypeError('expired control-change request disappeared');
+  const expired = requireRequest(
+    context,
+    work,
+    request.id,
+    'expired control-change request disappeared',
+  );
   audit(context, work, expired, 'authority.control-change.expire', null);
   return expired;
 };
@@ -639,20 +696,8 @@ const findBinding = (
     context,
     `SELECT intent_digest, request_id, operation_contract_digest FROM ${tables.bindings} WHERE principal_kind = ? AND principal_id = ? AND workspace_id = ? AND operation_id = ? AND idempotency_key = ?`,
     [identity.kind, identity.id, identity.workspaceId, key.operationId, key.idempotencyKey],
-  )[0];
-  if (row === undefined) return null;
-  if (
-    typeof row.intent_digest !== 'string' ||
-    typeof row.request_id !== 'string' ||
-    typeof row.operation_contract_digest !== 'string'
-  ) {
-    throw new TypeError('invalid idempotency binding');
-  }
-  return {
-    intentDigest: row.intent_digest,
-    requestId: row.request_id,
-    operationContractDigest: row.operation_contract_digest,
-  };
+  ).first;
+  return row === undefined ? null : bindingFromRow(row);
 };
 
 const insertBinding = (
@@ -756,8 +801,12 @@ const createRequest = <Proposal extends ControlChangeProposalV2>(
     ) {
       return { kind: 'rejected', reason: 'idempotency-mismatch' };
     }
-    const existing = loadRequest(context, input, binding.requestId);
-    if (existing === null) throw new TypeError('idempotency binding has no request');
+    const existing = requireRequest(
+      context,
+      input,
+      binding.requestId,
+      'idempotency binding has no request',
+    );
     return {
       kind: 'accepted',
       request: toRequest(context, input.access, expireIfDue(context, input, existing)),
@@ -782,10 +831,14 @@ const createRequest = <Proposal extends ControlChangeProposalV2>(
       context,
       `SELECT id FROM ${input.tables.requests} WHERE requester_kind = ? AND requester_id = ? AND workspace_id = ? AND state = 'pending' AND EXISTS (SELECT 1 FROM ${input.tables.bindings} WHERE request_id = ${input.tables.requests}.id AND intent_digest = ?) ORDER BY rowid LIMIT 1`,
       [identity.kind, identity.id, identity.workspaceId, intentDigest],
-    )[0];
-    if (duplicate !== undefined && typeof duplicate.id === 'string') {
-      const pending = loadRequest(context, input, duplicate.id);
-      if (pending === null) throw new TypeError('pending control-change request disappeared');
+    ).first;
+    if (duplicate !== undefined) {
+      const pending = requireRequest(
+        context,
+        input,
+        requestIdFromRow(duplicate),
+        'pending control-change request disappeared',
+      );
       const current = expireIfDue(context, input, pending);
       if (current.state === 'pending') {
         insertBinding(
@@ -884,8 +937,12 @@ const createRequest = <Proposal extends ControlChangeProposalV2>(
       status: 'active',
     });
   }
-  const stored = loadRequest(context, input, requestId);
-  if (stored === null) throw new TypeError('created control-change request disappeared');
+  const stored = requireRequest(
+    context,
+    input,
+    requestId,
+    'created control-change request disappeared',
+  );
   audit(context, input, stored, 'authority.control-change.create', identity.id);
   return { kind: 'accepted', request: toRequest(context, input.access, stored) };
 };
@@ -973,13 +1030,21 @@ export const commitControlChangeDecision = (
     [input.outcome, input.requestId, input.expectedRecordVersion, input.expectedRevisionDigest],
   );
   if (changed(context, input.access) !== 1) {
-    const raced = loadRequest(context, store, input.requestId);
-    if (raced === null) throw new TypeError('decided control-change request disappeared');
+    const raced = requireRequest(
+      context,
+      store,
+      input.requestId,
+      'decided control-change request disappeared',
+    );
     throw new ControlChangeDecisionRejected(toRequest(context, input.access, raced));
   }
   invalidateControlChangeAssignment(context, input.access, input.requestId);
-  const stored = loadRequest(context, store, input.requestId);
-  if (stored === null) throw new TypeError('decided control-change request disappeared');
+  const stored = requireRequest(
+    context,
+    store,
+    input.requestId,
+    'decided control-change request disappeared',
+  );
   return toRequest(context, input.access, stored);
 };
 
@@ -1019,8 +1084,12 @@ const withdrawRequest = <Proposal extends ControlChangeProposalV2>(
     [current.id],
   );
   if (changed(context, input.access) !== 1) {
-    const raced = loadRequest(context, input, current.id);
-    if (raced === null) throw new TypeError('withdrawn control-change request disappeared');
+    const raced = requireRequest(
+      context,
+      input,
+      current.id,
+      'withdrawn control-change request disappeared',
+    );
     if (raced.state === 'approval_expired') {
       return {
         kind: 'approval_expired',
@@ -1039,8 +1108,12 @@ const withdrawRequest = <Proposal extends ControlChangeProposalV2>(
     };
   }
   invalidateControlChangeAssignment(context, input.access, current.id);
-  const withdrawn = loadRequest(context, input, current.id);
-  if (withdrawn === null) throw new TypeError('withdrawn control-change request disappeared');
+  const withdrawn = requireRequest(
+    context,
+    input,
+    current.id,
+    'withdrawn control-change request disappeared',
+  );
   audit(context, input, withdrawn, 'authority.control-change.withdraw', withdrawn.requesterId);
   return {
     kind: 'requester_withdrawn',
@@ -1101,8 +1174,12 @@ const retryRouting = <Proposal extends ControlChangeProposalV2>(
   if (changed(context, input.access) !== 1) {
     return { kind: 'stale', request: toRequest(context, input.access, current) };
   }
-  const updated = loadRequest(context, input, current.id);
-  if (updated === null) throw new TypeError('routed control-change request disappeared');
+  const updated = requireRequest(
+    context,
+    input,
+    current.id,
+    'routed control-change request disappeared',
+  );
   insertControlChangeAssignment(context, input.access, {
     requestId: updated.id,
     assignmentVersion: 1,
@@ -1196,11 +1273,7 @@ const pendingRequestsWithTerms = <Proposal extends ControlChangeProposalV2>(
         CONTROL_CHANGE_SAME_TERMS_LIMIT,
       ],
     )
-    .map((row) => {
-      if (typeof row.id !== 'string')
-        throw new TypeError('stored control-change request has no ID');
-      return controlChangeRequestId(row.id);
-    });
+    .allOrNone(requestIdFromRow);
 
 export const activeGrantsRefusingAcceptance = (
   context: TransactionContext,
@@ -1406,14 +1479,13 @@ const makeControlChangeOwner = <Proposal extends ControlChangeProposalV2>(
           if (state !== 'accepted' || request.proposal.kind !== 'issue_credential') {
             return { kind: 'not-issued', state };
           }
-          const credentialId = input.access.queryRows(
-            context,
-            `SELECT credential_id FROM ${tables.decisions} WHERE request_id = ? AND outcome = 'accepted'`,
-            [request.id],
-          )[0]?.credential_id;
-          if (typeof credentialId !== 'string') {
-            throw new TypeError('accepted credential request has no issued credential');
-          }
+          const credentialId = input.access
+            .queryRows(
+              context,
+              `SELECT credential_id FROM ${tables.decisions} WHERE request_id = ? AND outcome = 'accepted'`,
+              [request.id],
+            )
+            .only(issuedCredentialIdFromRow);
           return { kind: 'issued', credentialId };
         },
       ),
@@ -1453,12 +1525,14 @@ const makeControlChangeOwner = <Proposal extends ControlChangeProposalV2>(
                 identity.id,
                 identity.workspaceId,
               ])
-              .map((row) => {
-                if (typeof row.id !== 'string')
-                  throw new TypeError('invalid control-change request');
-                const loaded = loadRequest(context, store, row.id);
-                if (loaded === null)
-                  throw new TypeError('listed control-change request disappeared');
+              .allOrNone(requestIdFromRow)
+              .map((id) => {
+                const loaded = requireRequest(
+                  context,
+                  store,
+                  id,
+                  'listed control-change request disappeared',
+                );
                 return toRequest(context, input.access, expireIfDue(context, work(time), loaded));
               }),
           })),
@@ -1493,7 +1567,7 @@ const makeControlChangeOwner = <Proposal extends ControlChangeProposalV2>(
               phase: 'pending' | 'terminal',
               afterRowid: number | null,
               batchSize: number,
-            ): { readonly id: string; readonly rowid: number }[] =>
+            ): readonly { readonly id: string; readonly rowid: number }[] =>
               input.access
                 .queryRows(context, visibleRequestPageSql(tables, phase), [
                   ...requestVisibilityParameters(caller),
@@ -1501,12 +1575,7 @@ const makeControlChangeOwner = <Proposal extends ControlChangeProposalV2>(
                   afterRowid,
                   batchSize,
                 ])
-                .map((row) => {
-                  if (typeof row.id !== 'string' || !Number.isSafeInteger(row.rowid)) {
-                    throw new TypeError('invalid control-change request');
-                  }
-                  return { id: row.id, rowid: Number(row.rowid) };
-                });
+                .allOrNone(visibleRowFromRow);
             const collect = (
               phase: 'pending' | 'terminal',
               afterRowid: number | null,
@@ -1604,17 +1673,13 @@ const makeControlChangeOwner = <Proposal extends ControlChangeProposalV2>(
       }),
     observeRecordVersion: (recordId: string): Effect.Effect<number, Error> =>
       input.resource.read((context) =>
-        Effect.sync(() => {
-          const row = input.access.queryRows(
-            context,
-            `SELECT record_version FROM ${tables.requests} WHERE id = ?`,
-            [recordId],
-          )[0];
-          if (row === undefined || !Number.isSafeInteger(row.record_version)) {
-            throw new Error('control-change record version is missing');
-          }
-          return Number(row.record_version);
-        }),
+        Effect.sync(() =>
+          input.access
+            .queryRows(context, `SELECT record_version FROM ${tables.requests} WHERE id = ?`, [
+              recordId,
+            ])
+            .only(recordVersionOfRow),
+        ),
       ),
     recover: (request: {
       readonly principal: unknown;
@@ -1630,8 +1695,12 @@ const makeControlChangeOwner = <Proposal extends ControlChangeProposalV2>(
           Effect.sync(() => {
             const binding = findBinding(context, input.access, tables, identity, parsedBody.data);
             if (binding === null) return { kind: 'unknown' as const };
-            const loaded = loadRequest(context, store, binding.requestId);
-            if (loaded === null) throw new TypeError('idempotency binding has no request');
+            const loaded = requireRequest(
+              context,
+              store,
+              binding.requestId,
+              'idempotency binding has no request',
+            );
             const current = expireIfDue(context, work(time), loaded);
             return {
               kind: 'recovered' as const,

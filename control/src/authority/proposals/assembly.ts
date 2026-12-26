@@ -1,3 +1,7 @@
+import {
+  DecisionMaterialSchema,
+  type DecisionMaterial,
+} from '../../contracts/decision-material.js';
 import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
 import { Effect } from 'effect';
@@ -22,9 +26,14 @@ import {
   type SessionProof,
 } from '../../identity/sessions/assembly.js';
 import {
+  attemptRead,
   StorageTransactionError,
+  storedColumn,
   StoredFactError,
+  storedRecord,
+  type AttemptedRead,
   type ProductDatabaseResource,
+  type StoredRows,
   type TransactionContext,
 } from '../../resources/index.js';
 import { readActiveRouteForSelector } from '../assembly.js';
@@ -42,6 +51,7 @@ import {
 } from '../decisions/assembly.js';
 import { interpretRouteSelector, type RouteFallback } from '../index.js';
 import {
+  decisionMaterialDigest,
   AGENT_APP_HOST_TEXT_LIMIT,
   AgentAppHostSchema,
   PROPOSAL_ASSIGNMENT_CAUSES,
@@ -224,7 +234,7 @@ export interface ProposalPersistenceAccess {
     context: TransactionContext,
     sql: string,
     parameters?: readonly unknown[],
-  ) => readonly Readonly<Record<string, unknown>>[];
+  ) => StoredRows;
   readonly execute: (
     context: TransactionContext,
     sql: string,
@@ -235,7 +245,7 @@ export interface ProposalPersistenceAccess {
 export type ProposalAssignmentRecord = ProposalAssignment & {
   readonly planDigest: string;
   readonly materialDigest: string;
-  readonly material: unknown;
+  readonly terms: AttemptedRead<DecisionMaterial>;
   readonly humanAuthorityEpoch: number;
   readonly fallback: RouteFallback;
   readonly runtimeInstanceId: string;
@@ -253,7 +263,6 @@ const StoredAssignmentSchema = z.object({
   action_version: z.number(),
   plan_digest: z.string().regex(/^[0-9a-f]{64}$/u),
   material_digest: z.string().regex(/^[0-9a-f]{64}$/u),
-  material_json: z.string(),
   decision_epoch: z.number(),
   selector_key: z.string(),
   route_revision: z.number(),
@@ -283,8 +292,16 @@ const parseFallback = (
   };
 };
 
-const parseRecord = (row: unknown): ProposalAssignmentRecord => {
-  const stored = StoredAssignmentSchema.safeParse(row);
+const termsFromRow = storedRecord('terms', (row): DecisionMaterial => {
+  const terms = DecisionMaterialSchema.parse(
+    parseJsonAnySpelling(z.string().parse(row.material_json)),
+  );
+  if (decisionMaterialDigest(terms) !== row.material_digest) throw invalidAssignment();
+  return terms;
+});
+
+const assignmentFromRow = storedRecord('proposal', (columns, row): ProposalAssignmentRecord => {
+  const stored = StoredAssignmentSchema.safeParse(columns);
   if (!stored.success) throw invalidAssignment();
   const assignment = ProposalAssignmentSchema.safeParse({
     actionId: stored.data.action_id,
@@ -299,18 +316,20 @@ const parseRecord = (row: unknown): ProposalAssignmentRecord => {
     assignedAt: stored.data.assigned_at,
   });
   if (!assignment.success) throw invalidAssignment();
-  const material: unknown = parseJsonAnySpelling(stored.data.material_json);
   return {
     ...assignment.data,
     planDigest: stored.data.plan_digest,
     materialDigest: stored.data.material_digest,
-    material,
+    terms: attemptRead(() => termsFromRow(row)),
     humanAuthorityEpoch: stored.data.human_authority_epoch,
     fallback: parseFallback(stored.data.fallback_human_id, stored.data.fallback_delay_ms),
     runtimeInstanceId: stored.data.runtime_instance_id,
     resolvedAt: stored.data.resolved_at,
   };
-};
+});
+
+export const shownTitle = ({ terms }: Pick<ProposalAssignmentRecord, 'terms'>): string =>
+  terms.kind === 'read' ? terms.fact.title : 'Proposal';
 
 const visibleAssignment = (record: ProposalAssignmentRecord): ProposalAssignment => ({
   actionId: record.actionId,
@@ -325,8 +344,10 @@ const visibleAssignment = (record: ProposalAssignmentRecord): ProposalAssignment
   assignedAt: record.assignedAt,
 });
 
+const countOfRow = storedColumn('count', 'count', z.number().int().nonnegative());
+
 const changedRows = (context: TransactionContext, access: ProposalPersistenceAccess): number =>
-  Number(access.queryRows(context, 'SELECT changes() AS count')[0]?.count);
+  access.queryRows(context, 'SELECT changes() AS count').only(countOfRow);
 
 const globalSelectorKey = (): string => {
   const selector = interpretRouteSelector({ kind: 'global' });
@@ -375,15 +396,14 @@ const readAssignmentVersion = (
   access: ProposalPersistenceAccess,
   actionId: string,
   assignmentVersion: number,
-): ProposalAssignmentRecord => {
-  const row = access.queryRows(
-    context,
-    `SELECT ${recordColumns} FROM ${assignmentsTable} WHERE action_id = ? AND assignment_version = ?`,
-    [actionId, assignmentVersion],
-  )[0];
-  if (row === undefined) throw invalidAssignment();
-  return parseRecord(row);
-};
+): ProposalAssignmentRecord =>
+  access
+    .queryRows(
+      context,
+      `SELECT ${recordColumns} FROM ${assignmentsTable} WHERE action_id = ? AND assignment_version = ?`,
+      [actionId, assignmentVersion],
+    )
+    .only(assignmentFromRow);
 
 export const readActiveProposalAssignment = (
   context: TransactionContext,
@@ -393,8 +413,8 @@ export const readActiveProposalAssignment = (
     context,
     `SELECT ${recordColumns} FROM ${assignmentsTable} WHERE action_id = ? AND status = 'active'`,
     [input.actionId],
-  )[0];
-  return row === undefined ? null : parseRecord(row);
+  ).first;
+  return row === undefined ? null : assignmentFromRow(row);
 };
 
 export const readLatestProposalAssignment = (
@@ -405,25 +425,22 @@ export const readLatestProposalAssignment = (
     context,
     `SELECT ${recordColumns} FROM ${assignmentsTable} WHERE action_id = ? ORDER BY assignment_version DESC LIMIT 1`,
     [input.actionId],
-  )[0];
-  return row === undefined ? null : parseRecord(row);
+  ).first;
+  return row === undefined ? null : assignmentFromRow(row);
 };
 
 const nextAssignmentVersion = (
   context: TransactionContext,
   access: ProposalPersistenceAccess,
   actionId: string,
-): number => {
-  const current = Number(
-    access.queryRows(
+): number =>
+  access
+    .queryRows(
       context,
-      `SELECT COALESCE(MAX(assignment_version), 0) AS version FROM ${assignmentsTable} WHERE action_id = ?`,
+      `SELECT COALESCE(MAX(assignment_version), 0) AS count FROM ${assignmentsTable} WHERE action_id = ?`,
       [actionId],
-    )[0]?.version,
-  );
-  if (!Number.isSafeInteger(current) || current < 0) throw invalidAssignment();
-  return current + 1;
-};
+    )
+    .only(countOfRow) + 1;
 
 const ProposalMaterialSchema = z.json();
 
@@ -609,7 +626,7 @@ const StoredDecisionSchema = z
     ]),
   );
 
-const parseDecision = (row: unknown): ProposalDecision => {
+const parseDecision = storedRecord('decision', (row): ProposalDecision => {
   const stored = StoredDecisionSchema.safeParse(row);
   if (!stored.success) throw new StoredFactError({ message: 'invalid proposal decision' });
   const common = {
@@ -639,7 +656,7 @@ const parseDecision = (row: unknown): ProposalDecision => {
     return { ...approved, approvalValidUntil: validUntil, approvalNoExpiry: false };
   }
   throw new StoredFactError({ message: 'invalid proposal decision' });
-};
+});
 
 const cardDecisionColumns =
   'action_id, outcome, action_version, plan_digest, material_digest, assignment_version, decision_epoch, human_id, credential_id, host_name, host_version, approval_valid_until, approval_no_expiry, recorded_at';
@@ -673,7 +690,7 @@ const StoredCardDecisionSchema = z
     ]),
   );
 
-const parseCardDecision = (row: unknown): ProposalDecision => {
+const parseCardDecision = storedRecord('decision', (row): ProposalDecision => {
   const stored = StoredCardDecisionSchema.safeParse(row);
   if (!stored.success) throw new StoredFactError({ message: 'invalid proposal card decision' });
   const common = {
@@ -702,7 +719,7 @@ const parseCardDecision = (row: unknown): ProposalDecision => {
     return { ...approved, approvalValidUntil: validUntil, approvalNoExpiry: false };
   }
   throw new StoredFactError({ message: 'invalid proposal card decision' });
-};
+});
 
 const recordCardDecision = (
   context: TransactionContext,
@@ -821,13 +838,13 @@ export const readProposalDecision = (
     context,
     `SELECT ${decisionColumns} FROM ${decisionsTable} WHERE action_id = ?`,
     [input.actionId],
-  )[0];
+  ).first;
   if (row !== undefined) return parseDecision(row);
   const card = input.access.queryRows(
     context,
     `SELECT ${cardDecisionColumns} FROM ${cardDecisionsTable} WHERE action_id = ?`,
     [input.actionId],
-  )[0];
+  ).first;
   return card === undefined ? null : parseCardDecision(card);
 };
 
@@ -838,14 +855,14 @@ export const listRecentProposalDecisionsForHuman = (
     readonly humanId: HumanId;
     readonly limit: number;
   },
-): readonly ProposalDecision[] =>
+): readonly AttemptedRead<ProposalDecision>[] =>
   input.access
     .queryRows(
       context,
       `SELECT ${decisionColumns} FROM ${decisionsTable} WHERE human_id = ? ORDER BY recorded_at DESC, action_id DESC LIMIT ?`,
       [input.humanId, input.limit],
     )
-    .map(parseDecision);
+    .each(parseDecision);
 
 export type ProposalChallengeBeginResult =
   | {
@@ -929,14 +946,19 @@ export interface ListedProposalAssignment {
   readonly humanAuthorityEpoch: number;
   readonly planDigest: string;
   readonly materialDigest: string;
-  readonly material: unknown;
+  readonly material: DecisionMaterial | null;
   readonly assignedAt: string;
+}
+
+export interface UnreadableProposal {
+  readonly actionId: string | null;
 }
 
 export type ProposalAssignmentPage<Listed = ListedProposalAssignment> =
   | {
       readonly kind: 'listed';
       readonly proposals: readonly Listed[];
+      readonly unreadable: readonly UnreadableProposal[];
       readonly nextCursor: string | null;
     }
   | { readonly kind: 'invalid-request' };
@@ -948,13 +970,20 @@ export type OfferedProposalAssignment = ListedProposalAssignment & {
 const humanBinding = (human: HumanId): string =>
   createHash('sha256').update(human, 'utf8').digest('hex');
 
-const PositionCursorSchema = z
-  .object({
-    actionId: z.string().regex(/^act_[0-9a-f]{32}$/u),
-    assignedAt: z.iso.datetime({ precision: 3 }),
-    human: z.string().regex(/^[0-9a-f]{64}$/u),
-  })
-  .strict();
+const PositionSchema = z.object({
+  actionId: z.string(),
+  assignedAt: z.string(),
+});
+
+const sortKey = (column: string): string => `hex(CAST(${column} AS BLOB))`;
+
+const positionFromRow = storedRecord('proposal', (row) =>
+  PositionSchema.parse({ actionId: row.action_position, assignedAt: row.assigned_position }),
+);
+
+const PositionCursorSchema = PositionSchema.extend({
+  human: z.string().regex(/^[0-9a-f]{64}$/u),
+}).strict();
 
 type PositionCursor = z.infer<typeof PositionCursorSchema>;
 
@@ -993,7 +1022,7 @@ const listedAssignment = (record: ProposalAssignmentRecord): ListedProposalAssig
   humanAuthorityEpoch: record.humanAuthorityEpoch,
   planDigest: record.planDigest,
   materialDigest: record.materialDigest,
-  material: record.material,
+  material: record.terms.kind === 'read' ? record.terms.fact : null,
   assignedAt: record.assignedAt,
 });
 
@@ -1021,28 +1050,28 @@ export const listActiveProposalAssignmentsForHuman = (
   }
   const rows = input.access.queryRows(
     context,
-    `SELECT ${recordColumns} FROM ${assignmentsTable} WHERE assigned_human_id = ? AND status = 'active' AND (? IS NULL OR assigned_at < ? OR (assigned_at = ? AND action_id < ?)) ORDER BY assigned_at DESC, action_id DESC LIMIT ?`,
+    `SELECT ${recordColumns}, ${sortKey('assigned_at')} AS assigned_position, ${sortKey('action_id')} AS action_position FROM ${assignmentsTable} WHERE assigned_human_id = ? AND status = 'active' AND (? IS NULL OR (assigned_position, action_position) < (?, ?)) ORDER BY assigned_position DESC, action_position DESC LIMIT ?`,
     [
       input.humanId,
-      position?.assignedAt ?? null,
       position?.assignedAt ?? null,
       position?.assignedAt ?? null,
       position?.actionId ?? null,
       input.limit + 1,
     ],
   );
-  const proposals = rows.slice(0, input.limit).map((row) => listedAssignment(parseRecord(row)));
-  const last = proposals.at(-1);
+  const page = rows.upTo(input.limit);
+  const read = page.each(assignmentFromRow);
   return {
     kind: 'listed',
-    proposals,
+    proposals: read.flatMap((record) =>
+      record.kind === 'read' ? [listedAssignment(record.fact)] : [],
+    ),
+    unreadable: read.flatMap((record) =>
+      record.kind === 'read' ? [] : [{ actionId: record.subject.actionId ?? null }],
+    ),
     nextCursor:
-      rows.length > input.limit && last !== undefined
-        ? encodeOpaque({
-            actionId: last.actionId,
-            assignedAt: last.assignedAt,
-            human: humanBinding(input.humanId),
-          })
+      rows.length > input.limit && page.last !== undefined
+        ? encodeOpaque({ ...positionFromRow(page.last), human: humanBinding(input.humanId) })
         : null,
   };
 };
@@ -1101,7 +1130,7 @@ export const createProposalAssignmentReader = (input: {
               const { humanId } = request;
               const approvalOfAction = input.approvalOf(context, humanId);
               return {
-                kind: 'listed',
+                ...page,
                 proposals: page.proposals.map((proposal) => ({
                   ...proposal,
                   approval: approvalOfAction(proposal.actionId),

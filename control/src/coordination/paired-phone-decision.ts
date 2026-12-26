@@ -1,3 +1,4 @@
+import { shownTitle } from '../authority/proposals/assembly.js';
 import { Buffer } from 'node:buffer';
 import { randomBytes as nodeRandomBytes } from 'node:crypto';
 import { Effect } from 'effect';
@@ -14,15 +15,13 @@ import {
   type PairedPhoneChallengeBinding,
   type PairedPhoneChallengeRecord,
 } from '../authority/messaging/assembly.js';
-import {
-  messagingSettingsAllowOutcome,
-  type MessagingChannelId,
-  type MessagingDecisionOutcome,
-  type PairedPhoneChannel,
-  type PairedPhonePasskey,
-  type RelaySettings,
+import type {
+  MessagingChannelId,
+  MessagingDecisionOutcome,
+  PairedPhoneChannel,
+  PairedPhonePasskey,
+  RelaySettings,
 } from '../authority/messaging/index.js';
-import { DecisionMaterialSchema } from '../authority/proposals/index.js';
 import {
   PAIRED_PHONE_CHALLENGE_BYTES,
   PAIRED_PHONE_CHALLENGE_LIFETIME_MILLISECONDS,
@@ -65,6 +64,7 @@ import {
   proposalDecisionPreconditions,
   type AwaitingProposal,
   type ProposalIntent,
+  settingsAllow,
 } from './proposal-decision.js';
 
 export interface PairedPhoneDecisionDependencies extends FinancialCoordinationDependencies {
@@ -253,13 +253,7 @@ export const makePairedPhoneDecisionPrograms = (
     if (opened.kind === 'unreadable') return refusal('unavailable');
     if (opened.kind !== 'awaiting') return refusal('not_found');
     const { proposal } = opened;
-    if (
-      !messagingSettingsAllowOutcome({
-        settings: input.phone.status.settings,
-        worstCaseNotional: proposal.plan.effectFacts.worstCaseNotional,
-        outcome: input.outcome,
-      })
-    ) {
+    if (!settingsAllow(input.phone.status.settings, proposal, input.outcome)) {
       return refusal('not_allowed');
     }
     return { kind: 'open', proposal };
@@ -636,7 +630,7 @@ export const makePairedPhoneDecisionPrograms = (
               kind: 'decided',
               actionId: proposal.action.record.id,
               outcome: answerIntents[outcome],
-              title: DecisionMaterialSchema.parse(proposal.assignment.material).title,
+              title: shownTitle(proposal.assignment),
             };
           });
         }),

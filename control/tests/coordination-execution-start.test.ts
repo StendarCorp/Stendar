@@ -38,6 +38,7 @@ import {
   capacityTotals,
   commitActualUsage,
   listActiveReservations,
+  releaseReservations,
 } from '@stendar/control/authority/reservations/assembly';
 import {
   StandingAuthorizationDocumentSchema,
@@ -65,11 +66,7 @@ import {
   advanceExecutionGeneration,
   commitAdmissionEpoch,
 } from '@stendar/control/lifecycle/assembly';
-import {
-  StorageTransactionError,
-  runtimeInstanceId,
-  type TransactionContext,
-} from '@stendar/control/resources';
+import { StorageTransactionError, runtimeInstanceId } from '@stendar/control/resources';
 import {
   enrolledHuman,
   financialEpoch,
@@ -77,6 +74,7 @@ import {
   removeFinancialDatabases,
   withFinancialDatabase,
   type FinancialHarness,
+  withItsApproval,
 } from './support/coordination-financial-harness.js';
 import { matching } from '../../tests/matchers.js';
 
@@ -167,8 +165,7 @@ const setClock = (harness: FinancialHarness, milliseconds: number): void => {
 };
 
 const lifecycleAccess = (harness: FinancialHarness) => ({
-  queryValue: (context: TransactionContext, sql: string, parameters?: readonly unknown[]) =>
-    harness.resource.writeTransaction(context).queryValue(sql, parameters),
+  queryRows: harness.access.queryRows,
   execute: harness.access.execute,
 });
 
@@ -220,7 +217,7 @@ const storedPlan = async (harness: FinancialHarness, worstCaseNotional: string) 
   return result.plan;
 };
 
-const createAction = (
+const createAction = async (
   harness: FinancialHarness,
   input: {
     readonly plan: StoredPlan;
@@ -229,23 +226,26 @@ const createAction = (
     readonly coverageCutoff: number;
   },
 ) =>
-  harness.write((context) =>
-    createActionRecord(context, {
-      access: harness.access,
-      plan: input.plan,
-      principal: agent,
-      callerRequestId: 'caller-execution-start',
-      coverageCutoff: input.coverageCutoff,
-      acceptedPolicyRevision: 1,
-      explanation: null,
-      initial: {
-        state: input.state,
-        terminalCause: null,
-        pendingReason: null,
-        coverage: input.coverage,
-      },
-      recordedAt: iso(financialStart),
-    }),
+  withItsApproval(
+    harness,
+    await harness.write((context) =>
+      createActionRecord(context, {
+        access: harness.access,
+        plan: input.plan,
+        principal: agent,
+        callerRequestId: 'caller-execution-start',
+        coverageCutoff: input.coverageCutoff,
+        acceptedPolicyRevision: 1,
+        explanation: null,
+        initial: {
+          state: input.state,
+          terminalCause: null,
+          pendingReason: null,
+          coverage: input.coverage,
+        },
+        recordedAt: iso(financialStart),
+      }),
+    ),
   );
 
 const scheduledAction = async (
@@ -655,6 +655,81 @@ describe('execution start coordinated transition', () => {
         executionPosture: 'verification_fixture',
         stendarAttribution: { actorId: 'kernel', subjectCredentialIds: [] },
       });
+    });
+  });
+
+  it.each(
+    ['stendar_authority_reservations', 'stendar_authority_usage'].flatMap((table) =>
+      [
+        "capacity_ref = x'fffe'",
+        "capacity_ref = ''",
+        "capacity_ref = capacity_ref || CAST(x'00' AS TEXT)",
+        "capacity_kind = 'xolicy_rule'",
+        'capacity_kind = 7',
+      ].map((damage) => ({ table, damage })),
+    ),
+  )(
+    'counts an amount in $table against every grant while $damage, and starts an action that still has room beside it',
+    async ({ table, damage }) => {
+      await withFinancialDatabase(async (harness) => {
+        await installGlobalRoute(harness);
+        const fence = await startWorker(harness);
+        const held = await createGrant(harness, '1', grantDocument('10', '10'));
+        const other = await createGrant(harness, '2', grantDocument('10', '9'));
+        const scheduled = (grant: typeof held, worstCaseNotional: string) =>
+          scheduledAction(harness, {
+            worstCaseNotional,
+            coverage: grantCoverage(grant),
+            coverageCutoff: 2,
+          });
+        const first = await scheduled(held, '6');
+        const tooMuch = await scheduled(other, '5');
+        const fitting = await scheduled(other, '3');
+        await start(harness, startInput(first, fence));
+        if (table === 'stendar_authority_usage') {
+          await harness.write((context) =>
+            commitActualUsage(context, {
+              access: harness.access,
+              actionId: first.record.id,
+              actual: { notional: DecimalSchema.parse('6'), count: 1 },
+              recordedAt: iso(financialStart),
+            }),
+          );
+        }
+        await harness.execute('PRAGMA ignore_check_constraints = ON');
+        await harness.execute(`UPDATE ${table} SET ${damage}`);
+
+        expect((await start(harness, startInput(tooMuch, fence))).kind).toBe('rerouted');
+        expect((await start(harness, startInput(fitting, fence))).kind).toBe('reserved');
+      });
+    },
+  );
+
+  it('ends the hold of an action that ends, although the limit it is held under cannot be read', async () => {
+    await withFinancialDatabase(async (harness) => {
+      const fence = await startWorker(harness);
+      const grant = await createGrant(harness, '1', grantDocument('10', '10'));
+      const action = await scheduledAction(harness, {
+        worstCaseNotional: '6',
+        coverage: grantCoverage(grant),
+        coverageCutoff: 1,
+      });
+      await start(harness, startInput(action, fence));
+      await harness.execute('PRAGMA ignore_check_constraints = ON');
+      await harness.execute("UPDATE stendar_authority_reservations SET capacity_ref = x'fffe'");
+      await harness.execute('PRAGMA ignore_check_constraints = OFF');
+      await harness.write((context) =>
+        releaseReservations(context, {
+          access: harness.access,
+          actionId: action.record.id,
+          recordedAt: iso(financialStart),
+        }),
+      );
+
+      const [held] = await harness.query(
+        'SELECT status, resolved_at FROM stendar_authority_reservations',
+      );
+      expect(held).toEqual({ status: 'released', resolved_at: iso(financialStart) });
     });
   });
 

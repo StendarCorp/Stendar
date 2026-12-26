@@ -1,3 +1,4 @@
+import { RefusedValueError } from '../contracts/index.js';
 import { z } from 'zod';
 import { createHash } from 'node:crypto';
 import { canonicalJsonBytes } from '../contracts/canonical-json.js';
@@ -74,7 +75,9 @@ const identityId = <A extends string>(
   name: string,
 ): A => {
   if (!isId(value)) {
-    throw new TypeError(`${name} must be a nonempty printable value of at most 128 characters`);
+    throw new RefusedValueError(
+      `${name} must be a nonempty printable value of at most 128 characters`,
+    );
   }
   return value;
 };

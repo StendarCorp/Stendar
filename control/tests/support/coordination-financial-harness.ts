@@ -1,3 +1,4 @@
+import type { ActionRow } from '@stendar/control/actions/assembly';
 import { recordFixtureOwner } from './owner-decision.js';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -36,6 +37,7 @@ import {
   type AlterableTestDatabase,
   type SqliteTestDatabase,
 } from './sqlite-test-database.js';
+import { columnsOf } from './stored-columns.js';
 
 export const financialStart = Date.UTC(2026, 9, 8, 12);
 export const financialEpoch = 'financial-coordination-epoch';
@@ -187,7 +189,9 @@ export const withFinancialResource = async <A, Resource extends SqliteTestDataba
             query: (sql, parameters) =>
               Effect.runPromise(
                 resource.read((context) =>
-                  Effect.sync(() => resource.readTransaction(context).queryRows(sql, parameters)),
+                  Effect.sync(() =>
+                    columnsOf(resource.readTransaction(context).queryRows(sql, parameters)),
+                  ),
                 ),
               ),
           }),
@@ -250,4 +254,17 @@ export const readableOnly = (
       access.execute(context, sql, parameters);
     },
   };
+};
+
+export const withItsApproval = async (
+  harness: FinancialHarness,
+  action: ActionRow,
+): Promise<ActionRow> => {
+  if (action.record.state !== 'scheduled' || action.record.coverage.kind !== 'human_approval') {
+    return action;
+  }
+  await harness.execute('UPDATE stendar_actions_records SET approval_no_expiry = 1 WHERE id = ?', [
+    action.record.id,
+  ]);
+  return { ...action, approvalValidity: { kind: 'no_expiry' } };
 };

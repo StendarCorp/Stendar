@@ -1,3 +1,4 @@
+import { RefusedValueError } from '../../contracts/index.js';
 import { z } from 'zod';
 import type { EffectFacts } from '../../contracts/index.js';
 
@@ -172,7 +173,7 @@ const generatedId = <A extends string>(
   name: string,
 ): A => {
   if (!isId(value)) {
-    throw new TypeError(`${name} must match the generated identifier`);
+    throw new RefusedValueError(`${name} must match the generated identifier`);
   }
   return value;
 };
@@ -199,7 +200,7 @@ export const emergencyScopeKey = (scope: EmergencyScope): string => {
       return 'global';
     default: {
       const unreachable: never = scope;
-      throw new TypeError(`unknown emergency scope ${String(unreachable)}`);
+      throw new RefusedValueError(`unknown emergency scope ${String(unreachable)}`);
     }
   }
 };

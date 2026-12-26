@@ -55,19 +55,20 @@ import {
   readProposalDecision,
   type ListedProposalAssignment,
   type ProposalPersistenceAccess,
+  shownTitle,
 } from '../authority/proposals/assembly.js';
-import {
-  DecisionMaterialSchema,
-  type DecisionMaterial,
-  type ProposalDecisionOutcome,
-} from '../authority/proposals/index.js';
+import type { DecisionMaterial, ProposalDecisionOutcome } from '../authority/proposals/index.js';
 import type { HumanId } from '../identity/index.js';
 import { readTrustedClockDiscontinuityCount } from '../lifecycle/assembly.js';
-import type {
-  ProductDatabaseResource,
-  StorageTransactionError,
-  TransactionContext,
-  TrustedClockResource,
+import {
+  attemptRead,
+  damaged,
+  readableAmong,
+  StoredFactError,
+  type ProductDatabaseResource,
+  type StorageTransactionError,
+  type TransactionContext,
+  type TrustedClockResource,
 } from '../resources/index.js';
 import { asStorageError } from './execution-start.js';
 import { financialNow } from './financial-support.js';
@@ -240,11 +241,14 @@ export const makeMessagingDeliveryPrograms = (
   ): { readonly title: string; readonly result: MessagingProposalResult } => {
     const latest = readLatestProposalAssignment(context, { access, actionId: subject.actionId });
     if (latest === null) {
-      throw new TypeError(
-        `messaging delivery names action ${subject.actionId} without an assignment`,
+      throw damaged(
+        context,
+        'delivery',
+        new StoredFactError({ message: 'a delivery names an action without an assignment' }),
+        subject,
       );
     }
-    const { title } = DecisionMaterialSchema.parse(latest.material);
+    const title = shownTitle(latest);
     const decision = readProposalDecision(context, { access, actionId: subject.actionId });
     if (decision !== null && decision.assignmentVersion === subject.assignmentVersion) {
       return { title, result: decidedResults[decision.outcome] };
@@ -278,7 +282,9 @@ export const makeMessagingDeliveryPrograms = (
     },
   ): MessagingDecisionOffer | { readonly kind: 'plan_ended' } => {
     if (opened.kind !== 'awaiting') return { kind: 'none' };
-    const { plan } = opened.proposal;
+    const { plan: read } = opened.proposal;
+    if (read.kind === 'unreadable') return { kind: 'none' };
+    const plan = read.fact;
     if (input.nowMilliseconds !== null && planEndedBy(plan, input.nowMilliseconds)) {
       return { kind: 'plan_ended' };
     }
@@ -302,12 +308,17 @@ export const makeMessagingDeliveryPrograms = (
     );
   };
 
+  const isBound = (context: TransactionContext, reference: MessagingReferenceRecord): boolean => {
+    const bound = attemptRead(() => boundToCurrentAction(context, reference), reference);
+    return bound.kind === 'read' && bound.fact;
+  };
+
   const plan = (context: TransactionContext, nowMilliseconds: number | null): DeliveryPlan => {
     const work: MessagingDeliveryWork[] = [];
     const reading = { access, standings: readStandings(context, access) };
     const compactable: (MessagingDeliveryRecordInput & { readonly version: number })[] = [];
     const retirable: MessagingReferenceId[] = [];
-    for (const channel of listOpenTelegramChannels(context, { access })) {
+    for (const channel of readableAmong(listOpenTelegramChannels(context, { access }))) {
       if (channel.status.state !== 'active') continue;
       const { settings } = channel.status;
       const paused = messagingChannelPaused(channel);
@@ -321,13 +332,16 @@ export const makeMessagingDeliveryPrograms = (
         opened: viewed(context, { ...assignment, humanId: channel.humanId }, reading),
       }));
       const waiting = listed.filter(({ opened }) => opened.kind !== 'stopped');
-      const deliveries = listMessagingDeliveries(context, { access, channelId: channel.channelId });
+      const stored = listMessagingDeliveries(context, { access, channelId: channel.channelId });
+      const deliveries = readableAmong(stored);
+      const unreadable = new Set(
+        stored.flatMap((read) => (read.kind === 'unreadable' ? [read.subject.actionId] : [])),
+      );
       const deliveryOf = new Map(deliveries.map((delivery) => [subjectKey(delivery), delivery]));
       const active = new Set(waiting.map(({ assignment }) => subjectKey(assignment)));
-      const pending = listPendingMessagingReferences(context, {
-        access,
-        channelId: channel.channelId,
-      });
+      const pending = readableAmong(
+        listPendingMessagingReferences(context, { access, channelId: channel.channelId }),
+      );
       const pollStale =
         nowMilliseconds !== null &&
         !messagingChannelPolledRecently(context, {
@@ -342,7 +356,7 @@ export const makeMessagingDeliveryPrograms = (
           paused ||
           reference.messageId === null ||
           !active.has(subjectKey(reference)) ||
-          !boundToCurrentAction(context, reference)
+          !isBound(context, reference)
         ) {
           retirable.push(reference.referenceId);
         }
@@ -354,7 +368,9 @@ export const makeMessagingDeliveryPrograms = (
           assignmentVersion: delivery.assignmentVersion,
         };
         if (delivery.state === 'sent') {
-          const ended = endedProposal(context, subject, reading);
+          const read = attemptRead(() => endedProposal(context, subject, reading), subject);
+          if (read.kind === 'unreadable') continue;
+          const ended = read.fact;
           const { messageId, replacedMessageId: older } = delivery;
           if (older === null) work.push({ kind: 'edit', target, subject, messageId, ...ended });
           else
@@ -369,8 +385,14 @@ export const makeMessagingDeliveryPrograms = (
           assignmentVersion: assignment.assignmentVersion,
         };
         const delivery = deliveryOf.get(subjectKey(assignment));
-        const material = DecisionMaterialSchema.parse(assignment.material);
-        if (delivery?.state === 'failed') continue;
+        const { material } = assignment;
+        if (
+          material === null ||
+          delivery?.state === 'failed' ||
+          (delivery === undefined && unreadable.has(assignment.actionId))
+        ) {
+          continue;
+        }
         if (delivery?.state === 'sent' && delivery.replacedMessageId !== null) {
           work.push({
             kind: 'replaced',
@@ -397,17 +419,20 @@ export const makeMessagingDeliveryPrograms = (
         };
         if (delivery?.state === 'sent') {
           if (nowMilliseconds === null) continue;
-          const displayed = listMessagingReferencesOnMessage(context, {
+          const onMessage = listMessagingReferencesOnMessage(context, {
             access,
             channelId: channel.channelId,
             messageId: delivery.messageId,
           });
-          const allLive = displayed.every(
-            (reference) =>
-              reference.state === 'pending' &&
-              boundToCurrentAction(context, reference) &&
-              Date.parse(reference.expiresAt) > nowMilliseconds,
-          );
+          const displayed = readableAmong(onMessage);
+          const allLive =
+            displayed.length === onMessage.length &&
+            displayed.every(
+              (reference) =>
+                reference.state === 'pending' &&
+                isBound(context, reference) &&
+                Date.parse(reference.expiresAt) > nowMilliseconds,
+            );
           if (
             allLive &&
             delivery.paused === (offer.kind === 'paused') &&
@@ -482,7 +507,9 @@ export const makeMessagingDeliveryPrograms = (
             humanId: channel.humanId,
           });
           if (opened.kind !== 'awaiting') return { kind: 'stale' };
-          const { action, assignment, plan: storedPlan } = opened.proposal;
+          const { action, assignment, plan: planRead } = opened.proposal;
+          if (planRead.kind === 'unreadable') return { kind: 'stale' };
+          const storedPlan = planRead.fact;
           if (
             messagingChannelPaused(channel) ||
             assignment.assignmentVersion !== input.subject.assignmentVersion ||
@@ -609,7 +636,9 @@ export const makeMessagingDeliveryPrograms = (
         requireTrustedTime: false,
         write: (context, { recordedAt }) => {
           const discontinuityCount = readTrustedClockDiscontinuityCount(context, { access });
-          for (const { channelId } of listOpenTelegramChannels(context, { access })) {
+          for (const { channelId } of readableAmong(
+            listOpenTelegramChannels(context, { access }),
+          )) {
             retireMessagingReferencesUnless(context, {
               access,
               channelId,

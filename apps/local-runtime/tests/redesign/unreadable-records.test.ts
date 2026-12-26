@@ -2,96 +2,157 @@ import { Effect } from 'effect';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { ActionsStoredFactError } from '@stendar/control/actions';
+import { RefusedValueError } from '@stendar/control/contracts';
 import {
+  attemptPart,
   attemptRead,
+  damaged,
   makeUnreadableLog,
   StorageTransactionError,
-  StoredFactError,
+  storedColumn,
+  storedRecord,
+  StoredRows,
+  type StoredRecordKind,
   type TransactionContext,
 } from '@stendar/control/resources';
 import { daemonLogs } from './daemon-logs.js';
 
-const actionId = (index: number): string => `act_${index.toString(16).padStart(32, '0')}`;
+const hour = 3_600_000;
 
-const damaged = new StoredFactError({ message: 'damaged' });
-const failWith = (cause: unknown) => () => {
-  throw cause;
-};
-const damage = failWith(damaged);
-const fine = () => 'fine';
+const actionId = (index: number): string => `act_${index.toString(16).padStart(32, '0')}`;
+const channelId = `mch_${'a'.repeat(32)}`;
+const referenceId = `mrf_${'b'.repeat(32)}`;
 
 const unreadablePlan =
   'the plan of an action cannot be read, so nothing offers to decide it and it does not start';
+const unreadableAction =
+  'an action cannot be read, so nothing offers to decide it and it does not start';
+const unreadableDelivery =
+  'the delivery of a Telegram message cannot be read, so the message is not sent again';
 const more = 'more stored records cannot be read than this log names';
 
-type Fact = Parameters<typeof attemptRead>[1];
-type Read = readonly [fact: Fact, id: string, read: () => unknown];
+type Row = readonly [record: StoredRecordKind, columns: Readonly<Record<string, unknown>>];
 
 const newContext = (): TransactionContext => Object.freeze({}) as TransactionContext;
+
+const fine = 'fine';
+const damage = 7;
 
 const recordedLog = () => {
   const logs = daemonLogs();
   const clock = { now: 0 };
   const log = makeUnreadableLog(() => clock.now);
-  const transaction = (reads: readonly Read[]): Promise<void> => {
+  const during = (reads: (context: TransactionContext) => void): Promise<void> => {
     const context = newContext();
-    for (const [fact, id, read] of reads) attemptRead(context, fact, id, read);
+    reads(context);
     return Effect.runPromise(Effect.provide(log(context), logs.layer));
   };
-  return { transaction, clock, entries: logs.entries };
+  const transaction = (rows: readonly Row[]): Promise<void> =>
+    during((context) => {
+      for (const [record, columns] of rows) {
+        new StoredRows(context, [columns]).each(storedColumn(record, 'value', z.string()));
+      }
+    });
+  return { during, transaction, clock, entries: logs.entries };
 };
 
-const planLine = (index: number) => ({
+const plan = (index: number, value: unknown = damage): Row => [
+  'plan',
+  { action_id: actionId(index), value },
+];
+const plans = (count: number, first = 0): readonly Row[] =>
+  Array.from({ length: count }, (_, index) => plan(first + index));
+
+const line = (message: string, context: Readonly<Record<string, string>>) => ({
   level: 'warn',
-  message: unreadablePlan,
-  context: { actionId: actionId(index), error: 'StoredFactError' },
+  message,
+  context: { ...context, error: 'StoredFactError' },
 });
+const planLine = (index: number) => line(unreadablePlan, { actionId: actionId(index) });
+const planLines = (count: number, first = 0) =>
+  Array.from({ length: count }, (_, index) => planLine(first + index));
 const moreLine = { level: 'warn', message: more, context: {} };
 
-const plans = (count: number, first = 0): readonly Read[] =>
-  Array.from({ length: count }, (_, index) => ['plan', actionId(first + index), damage] as const);
-
 describe('the log of stored records that cannot be read', () => {
-  it('names one once over sixty passes, and once more only after it was read in between', async () => {
-    const { transaction, entries } = recordedLog();
-    const pass = (read: () => unknown) => transaction([['plan', actionId(1), read]]);
+  it('names a damaged record once in an hour, and once more when an hour has passed', async () => {
+    const { transaction, clock, entries } = recordedLog();
 
-    for (let turn = 0; turn < 60; turn += 1) await pass(damage);
+    for (let turn = 0; turn < 60; turn += 1) {
+      await transaction([plan(1)]);
+      clock.now += 1_000;
+    }
+    clock.now = hour - 1;
+    await transaction([plan(1)]);
     expect(entries).toEqual([planLine(1)]);
-    await pass(fine);
-    expect(entries).toEqual([planLine(1)]);
-    for (let turn = 0; turn < 60; turn += 1) await pass(damage);
+    clock.now = hour;
+    await transaction([plan(1)]);
+    await transaction([plan(1)]);
 
     expect(entries).toEqual([planLine(1), planLine(1)]);
   });
 
-  it('does not repeat a line because another fact about the same action is read each time', async () => {
+  it('names a damaged record once when one transaction reads it more than once', async () => {
     const { transaction, entries } = recordedLog();
 
-    for (let turn = 0; turn < 60; turn += 1) {
-      await transaction([
-        ['proposal', actionId(1), fine],
-        ['plan', actionId(1), damage],
-        ['stop', actionId(1), fine],
-      ]);
-    }
+    await transaction([plan(1), plan(1), plan(1)]);
 
     expect(entries).toEqual([planLine(1)]);
   });
 
-  it('keeps the failure of a fact that the same transaction read before or after it', async () => {
+  it('writes nothing about records that can be read', async () => {
+    const { transaction, entries } = recordedLog();
+
+    await transaction([plan(1, fine), plan(2, fine)]);
+
+    expect(entries).toEqual([]);
+  });
+
+  it('names a damaged record whichever readable ones the same transaction reads', async () => {
     const { transaction, entries } = recordedLog();
 
     for (let turn = 0; turn < 60; turn += 1) {
-      await transaction([
-        ['plan', actionId(1), damage],
-        ['plan', actionId(1), fine],
-        ['plan', actionId(2), fine],
-        ['plan', actionId(2), damage],
-      ]);
+      await transaction([plan(1), plan(1, fine), plan(2, fine), plan(2)]);
     }
 
     expect(entries).toEqual([planLine(1), planLine(2)]);
+  });
+
+  it('names one record once for each kind that it is read as', async () => {
+    const { transaction, entries } = recordedLog();
+    const columns = { action_id: actionId(1), value: damage };
+
+    for (let turn = 0; turn < 60; turn += 1) {
+      await transaction([
+        ['plan', columns],
+        ['action', columns],
+      ]);
+    }
+
+    expect(entries).toEqual([planLine(1), line(unreadableAction, { actionId: actionId(1) })]);
+  });
+
+  it('names both of two damaged rows of one chat', async () => {
+    const { transaction, entries } = recordedLog();
+    const deliveries: readonly Row[] = ['first', 'second'].map((subject) => [
+      'delivery',
+      { channel_id: channelId, subject, value: damage },
+    ]);
+
+    for (let turn = 0; turn < 60; turn += 1) await transaction(deliveries);
+
+    expect(entries).toEqual([
+      line(unreadableDelivery, { channelId }),
+      line(unreadableDelivery, { channelId }),
+    ]);
+  });
+
+  it('names an action once for one kind of record, however else that record is damaged later', async () => {
+    const { transaction, entries } = recordedLog();
+
+    await transaction([plan(1, 7)]);
+    await transaction([plan(1, 8)]);
+
+    expect(entries).toEqual([planLine(1)]);
   });
 
   it('names a hundred of sixteen hundred, and says in one line that there are more', async () => {
@@ -102,101 +163,179 @@ describe('the log of stored records that cannot be read', () => {
       clock.now += 1_000;
     }
 
-    expect(entries).toEqual([
-      ...Array.from({ length: 100 }, (_, index) => planLine(index)),
-      moreLine,
-    ]);
+    expect(entries).toEqual([...planLines(100), moreLine]);
   });
 
-  it('names a new one once a hundred named ones have not been met for more than a minute', async () => {
-    const { transaction, clock, entries } = recordedLog();
-    await transaction(plans(100));
-    entries.splice(0);
-
-    clock.now += 60_000;
-    await transaction(plans(1, 200));
-    expect(entries).toEqual([moreLine]);
-    clock.now += 1;
-    await transaction(plans(1, 200));
-
-    expect(entries).toEqual([moreLine, planLine(200)]);
-  });
-
-  it('gives up the name that was not met for the longest time, and keeps the ones that are still met', async () => {
-    const { transaction, clock, entries } = recordedLog();
-    await transaction(plans(100));
-    entries.splice(0);
-
-    for (let turn = 0; turn < 90; turn += 1) {
-      clock.now += 1_000;
-      await transaction(plans(99, 1));
-    }
-    await transaction([...plans(99, 1), ...plans(1, 200)]);
-
-    expect(entries).toEqual([planLine(200)]);
-  });
-
-  it('says again that there are more once a named one was read', async () => {
+  it('names a hundred of a kind however many of another kind it named', async () => {
     const { transaction, entries } = recordedLog();
     await transaction(plans(101));
     entries.splice(0);
 
-    await transaction([['plan', actionId(0), fine], ...plans(100, 1)]);
-    await transaction(plans(100, 2));
+    await transaction(
+      Array.from({ length: 101 }, (_, index) => [
+        'action',
+        { action_id: actionId(index), value: damage },
+      ]),
+    );
 
-    expect(entries).toEqual([planLine(100), moreLine]);
+    expect(entries).toEqual([
+      ...Array.from({ length: 100 }, (_, index) =>
+        line(unreadableAction, { actionId: actionId(index) }),
+      ),
+      moreLine,
+    ]);
+  });
+
+  it('names a new one, and says again that there are more, only once an hour has passed', async () => {
+    const { transaction, clock, entries } = recordedLog();
+    await transaction(plans(101));
+    entries.splice(0);
+
+    clock.now = hour - 1;
+    await transaction(plans(101, 200));
+    expect(entries).toEqual([]);
+    clock.now = hour;
+    await transaction(plans(101, 200));
+
+    expect(entries).toEqual([...planLines(100, 200), moreLine]);
   });
 
   it.each([
-    ['button', `mch_${'a'.repeat(32)}`, { channelId: `mch_${'a'.repeat(32)}` }],
-    ['stop list', 'human-1', {}],
-    ['stop permission', `egr_${'a'.repeat(32)}`, {}],
-    ['stop', '17', {}],
-    ['stop', actionId(1), { actionId: actionId(1) }],
-  ] as const)('names %s %s by an identifier only when it is one', async (fact, id, context) => {
-    const { transaction, entries } = recordedLog();
+    ['button', { channel_id: channelId }, { channelId }],
+    [
+      'button',
+      { reference_id: referenceId, channel_id: channelId, action_id: actionId(1) },
+      { actionId: actionId(1), channelId, referenceId },
+    ],
+    ['stop record', { human_id: 'human-1' }, {}],
+    ['stop permission', { grant_id: `egr_${'a'.repeat(32)}` }, {}],
+    ['stop', { ordinal: 17 }, {}],
+    ['stop', { action_id: `${actionId(1)} and more` }, {}],
+    ['stop', { action_id: actionId(1) }, { actionId: actionId(1) }],
+  ] as const)(
+    'names a damaged %s with %o by its identifiers and nothing else that it holds',
+    async (record, columns, context) => {
+      const { transaction, entries } = recordedLog();
 
-    await transaction([[fact, id, damage]]);
+      await transaction([[record, { ...columns, value: damage }]]);
 
-    expect(entries).toMatchObject([{ context: { ...context, error: 'StoredFactError' } }]);
-    expect(Object.keys(entries[0]?.context ?? {})).toHaveLength(Object.keys(context).length + 1);
+      expect(entries.map((entry) => entry.context)).toEqual([
+        { ...context, error: 'StoredFactError' },
+      ]);
+    },
+  );
+
+  it('names what the reader knows about a damaged record whose own row does not say it', async () => {
+    const { during, entries } = recordedLog();
+    const planOf = storedColumn('plan', 'value', z.string());
+
+    await during((context) => {
+      attemptRead(
+        () => new StoredRows(context, [{ channel_id: channelId, value: damage }]).only(planOf),
+        { actionId: actionId(1), channelId: `mch_${'c'.repeat(32)}` },
+      );
+    });
+
+    expect(entries).toEqual([line(unreadablePlan, { actionId: actionId(1), channelId })]);
   });
 });
 
 describe('what counts as a stored record that cannot be read', () => {
-  const read = (fact: Fact, cause: unknown) =>
-    attemptRead(newContext(), fact, 'id', failWith(cause));
-  const disk = new StorageTransactionError({
-    kind: 'operation-failed',
-    cause: new Error('the disk is gone'),
-  });
+  const failWith = (cause: unknown) => () => {
+    throw cause;
+  };
 
   it.each([
     ['a failed check of a stored fact', new ActionsStoredFactError({ fact: 'plan', id: 'id' })],
     ['a stored value of another shape', z.string().safeParse(1).error],
+    ['a stored value that its reader refuses', new RefusedValueError('invalid size')],
     ['stored text that is no JSON', new SyntaxError('unexpected end')],
-  ])('is %s', (_name, cause) => {
-    expect(read('plan', cause)).toMatchObject({ kind: 'unreadable' });
+  ])('is %s, met while its row is decoded', async (_name, cause) => {
+    const { during, entries } = recordedLog();
+
+    await during((context) => {
+      const [read] = new StoredRows(context, [{ action_id: actionId(1) }]).each(
+        storedRecord('plan', failWith(cause)),
+      );
+      expect(read).toMatchObject({ kind: 'unreadable', subject: { actionId: actionId(1) } });
+    });
+
+    expect(entries).toMatchObject([
+      { message: unreadablePlan, context: { actionId: actionId(1) } },
+    ]);
+  });
+
+  it('is a record that contradicts the other records of its transaction', async () => {
+    const { during, entries } = recordedLog();
+
+    await during((context) => {
+      const contradiction = new ActionsStoredFactError({ fact: 'plan', id: actionId(1) });
+      const read = attemptRead(
+        failWith(damaged(context, 'plan', contradiction, { actionId: actionId(1) })),
+      );
+      expect(read).toMatchObject({ kind: 'unreadable', subject: { actionId: actionId(1) } });
+    });
+
+    expect(entries).toMatchObject([
+      { message: unreadablePlan, context: { actionId: actionId(1) } },
+    ]);
   });
 
   it.each([
-    ['a storage failure', disk],
+    [
+      'a storage failure',
+      new StorageTransactionError({
+        kind: 'operation-failed',
+        cause: new Error('the disk is gone'),
+      }),
+    ],
     ['a mistake in the program', new TypeError('cannot read properties of undefined')],
     ['a value outside its range', new RangeError('invalid time value')],
     ['anything that is no error', 'damaged'],
-  ])('is never %s, which goes on as it is', (_name, cause) => {
+  ])('is never %s, which goes on as it is and writes no line', async (_name, cause) => {
+    const { during, entries } = recordedLog();
     let caught: unknown;
-    try {
-      read('plan', cause);
-    } catch (thrown) {
-      caught = thrown;
-    }
+
+    await during(() => {
+      try {
+        attemptRead(failWith(cause), { actionId: actionId(1) });
+      } catch (thrown) {
+        caught = thrown;
+      }
+    });
 
     expect(caught).toBe(cause);
+    expect(entries).toEqual([]);
   });
 
-  it('is a storage failure too in the list of emergency stops, which shows the rest', () => {
-    expect(read('stop list', disk)).toMatchObject({ kind: 'unreadable' });
-    expect(() => read('stop list', new TypeError('a mistake'))).toThrow(TypeError);
+  it('is a part that the storage failed to give, named once, while the failure itself stays a storage failure', async () => {
+    const { during, entries } = recordedLog();
+    const failure = new StorageTransactionError({
+      kind: 'operation-failed',
+      cause: new Error('the disk is gone'),
+    });
+    let caught: unknown;
+
+    await during((context) => {
+      const reads = [1, 2].map(() => attemptPart(context, 'stop permission', failWith(failure)));
+      expect(reads).toMatchObject([
+        { kind: 'unreadable', subject: {} },
+        { kind: 'unreadable', subject: {} },
+      ]);
+      try {
+        attemptRead(failWith(failure));
+      } catch (thrown) {
+        caught = thrown;
+      }
+    });
+
+    expect(caught).toBe(failure);
+    expect(entries).toEqual([
+      {
+        level: 'warn',
+        message: 'a permission to stop or resume cannot be read, so it allows nothing',
+        context: { error: 'StorageTransactionError', errorCause: 'Error' },
+      },
+    ]);
   });
 });

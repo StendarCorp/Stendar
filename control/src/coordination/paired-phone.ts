@@ -7,7 +7,6 @@ import {
   listRecentProposalDecisionsForHuman,
   readLatestProposalAssignment,
 } from '../authority/proposals/assembly.js';
-import { DecisionMaterialSchema } from '../authority/proposals/index.js';
 import type { AuditRecordInput } from '../audit/index.js';
 import {
   PAIRED_PHONE_LIST_LIMIT,
@@ -41,8 +40,6 @@ import {
 import {
   MAXIMUM_OPEN_PAIRED_PHONES,
   MessagingChannelIdSchema,
-  messagingDecisionOffer,
-  messagingOfferOutcomes,
   MessagingSecretEffectIdSchema,
   RelayCredentialHandleSchema,
   type MessagingChannelId,
@@ -56,11 +53,13 @@ import {
   type RelayEndpoint,
   type RelaySettings,
   type StoredPhonePush,
+  MESSAGING_DECISION_OUTCOMES,
 } from '../authority/messaging/index.js';
 import { DEFAULT_WORKSPACE_ID, type HumanId } from '../identity/index.js';
 import {
   attemptRead,
   leaveSecretEffectForRecovery,
+  readableAmong,
   secretEffectRecoveryStep,
   type ProductDatabaseResource,
   type RelayCredentialCustody,
@@ -77,6 +76,7 @@ import {
   proposalApprovalOf,
   type AwaitingProposal,
   type ProposalReadDependencies,
+  settingsAllow,
 } from './proposal-decision.js';
 import {
   makeSingleOwnerGrantWrite,
@@ -129,10 +129,15 @@ export type ProposalToNotify = Pick<WaitingProposalSummary, 'actionId' | 'assign
   readonly isDue: boolean;
 };
 
+export interface WaitingProposals {
+  readonly proposals: readonly WaitingProposalSummary[];
+  readonly unreadable: number;
+}
+
 export interface PairedPhoneReadPort {
   readonly listWaitingProposals: (input: {
     readonly channelId: MessagingChannelId;
-  }) => Effect.Effect<PhoneRead<readonly WaitingProposalSummary[]>, StorageTransactionError>;
+  }) => Effect.Effect<PhoneRead<WaitingProposals>, StorageTransactionError>;
   readonly readDecisionMaterial: (input: {
     readonly channelId: MessagingChannelId;
     readonly actionId: string;
@@ -480,9 +485,6 @@ export const makePairedPhonePrograms = (
       }),
     );
 
-  const materialOf = (context: TransactionContext, id: string, material: unknown) =>
-    attemptRead(context, 'terms', id, () => DecisionMaterialSchema.parse(material));
-
   const waitingPage = (context: TransactionContext, phone: PairedPhoneChannel) =>
     listActiveProposalAssignmentsForHuman(context, {
       access,
@@ -493,19 +495,15 @@ export const makePairedPhonePrograms = (
 
   const offeredOutcomes = (
     phone: PairedPhoneChannel,
-    { plan }: AwaitingProposal<'rejected'>,
-  ): PhoneDecisionOutcomes =>
-    phone.status.state === 'active'
-      ? [
-          ...messagingOfferOutcomes(
-            messagingDecisionOffer({
-              settings: phone.status.settings,
-              worstCaseNotional: plan.effectFacts.worstCaseNotional,
-              showsEveryTermsLine: true,
-            }),
-          ),
-        ]
+    proposal: AwaitingProposal<'rejected'>,
+  ): PhoneDecisionOutcomes => {
+    const { status } = phone;
+    return status.state === 'active'
+      ? MESSAGING_DECISION_OUTCOMES.filter((outcome) =>
+          settingsAllow(status.settings, proposal, outcome),
+        )
       : [];
+  };
 
   const pushServiceOf = (push: PhonePushSubscription): string => new URL(push.endpoint).hostname;
 
@@ -861,7 +859,7 @@ export const makePairedPhonePrograms = (
     },
     listOpenPhones: ({ humanId }) =>
       resource.read((context) =>
-        Effect.sync(() => listOpenPairedPhones(context, { access, humanId })),
+        Effect.sync(() => readableAmong(listOpenPairedPhones(context, { access, humanId }))),
       ),
     countOpenPhones: ({ humanId }) =>
       resource.read((context) =>
@@ -884,7 +882,7 @@ export const makePairedPhonePrograms = (
     listActiveLinks: () =>
       resource.read((context) =>
         Effect.sync(() =>
-          listOpenPairedPhones(context, { access }).flatMap((channel) => {
+          readableAmong(listOpenPairedPhones(context, { access })).flatMap((channel) => {
             const link = activeLink(channel);
             return link === null ? [] : [link];
           }),
@@ -912,9 +910,7 @@ export const makePairedPhonePrograms = (
           value: page.proposals.map(({ actionId, assignedAt, material }) => ({
             actionId,
             assignedAt,
-            isDue:
-              approvalOf(actionId) === 'offered' &&
-              materialOf(context, actionId, material).kind === 'read',
+            isDue: approvalOf(actionId) === 'offered' && material !== null,
           })),
         };
       }),
@@ -922,20 +918,27 @@ export const makePairedPhonePrograms = (
       readForPhone(channelId, (context, phone) => {
         const page = waitingPage(context, phone);
         if (page.kind !== 'listed') return { kind: 'unavailable' };
-        const summaries: WaitingProposalSummary[] = [];
-        for (const proposal of page.proposals) {
-          const read = materialOf(context, proposal.actionId, proposal.material);
-          if (read.kind === 'unreadable') return { kind: 'unavailable' };
-          const material = read.fact;
-          summaries.push({
-            actionId: proposal.actionId,
-            title: material.title,
-            effectType: material.effectType,
-            assignedAt: proposal.assignedAt,
-            expiresAt: material.expiresAt,
-          });
-        }
-        return { kind: 'read', value: summaries };
+        return {
+          kind: 'read',
+          value: {
+            proposals: page.proposals.flatMap(({ actionId, assignedAt, material }) =>
+              material === null
+                ? []
+                : [
+                    {
+                      actionId,
+                      title: material.title,
+                      effectType: material.effectType,
+                      assignedAt,
+                      expiresAt: material.expiresAt,
+                    },
+                  ],
+            ),
+            unreadable:
+              page.unreadable.length +
+              page.proposals.filter(({ material }) => material === null).length,
+          },
+        };
       }),
     readDecisionMaterial: ({ channelId, actionId }) =>
       readForPhone(channelId, (context, phone) => {
@@ -949,7 +952,7 @@ export const makePairedPhonePrograms = (
         if (opened.kind === 'stopped') return opened.answer;
         if (opened.kind === 'unreadable') return { kind: 'unavailable' };
         if (opened.kind !== 'awaiting') return { kind: 'not-found' };
-        const read = materialOf(context, actionId, opened.proposal.assignment.material);
+        const read = opened.proposal.assignment.terms;
         const approval = proposalApprovalOf(dependencies)(context, phone.humanId)(actionId);
         if (read.kind === 'unreadable') {
           return { kind: approval === 'emergency_stop' ? approval : 'unavailable' };
@@ -971,26 +974,26 @@ export const makePairedPhonePrograms = (
     dropRefusedPush,
     listRecentDecisions: ({ channelId }) =>
       readForPhone(channelId, (context, phone): PhoneRead<readonly RecentDecision[]> => {
-        const decisions: RecentDecision[] = [];
-        for (const decision of listRecentProposalDecisionsForHuman(context, {
-          access,
-          humanId: phone.humanId,
-          limit: PAIRED_PHONE_LIST_LIMIT,
-        })) {
-          const latest = readLatestProposalAssignment(context, {
+        const decisions = readableAmong(
+          listRecentProposalDecisionsForHuman(context, {
             access,
-            actionId: decision.actionId,
-          });
-          const latestMaterial =
-            latest === null ? null : materialOf(context, decision.actionId, latest.material);
-          if (latestMaterial?.kind === 'unreadable') return { kind: 'unavailable' };
-          decisions.push({
-            actionId: decision.actionId,
-            outcome: decision.outcome,
-            decidedAt: decision.recordedAt,
-            title: latestMaterial === null ? null : latestMaterial.fact.title,
-          });
-        }
+            humanId: phone.humanId,
+            limit: PAIRED_PHONE_LIST_LIMIT,
+          }),
+        ).map(({ actionId, outcome, recordedAt }): RecentDecision => {
+          const latest = attemptRead(() =>
+            readLatestProposalAssignment(context, { access, actionId }),
+          );
+          return {
+            actionId,
+            outcome,
+            decidedAt: recordedAt,
+            title:
+              latest.kind === 'read' && latest.fact?.terms.kind === 'read'
+                ? latest.fact.terms.fact.title
+                : null,
+          };
+        });
         return { kind: 'read', value: decisions };
       }),
   };

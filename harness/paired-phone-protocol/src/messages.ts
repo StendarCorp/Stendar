@@ -219,6 +219,7 @@ const RuntimeMessageSchema = z.discriminatedUnion('type', [
     type: z.literal('waiting-proposals'),
     requestId: RequestIdSchema,
     proposals: z.array(WaitingProposalSummarySchema).max(PAIRED_PHONE_LIST_LIMIT),
+    unreadable: z.number().int().positive().optional(),
   }),
   z.strictObject({
     version,

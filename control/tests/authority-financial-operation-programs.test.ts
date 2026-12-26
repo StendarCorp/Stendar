@@ -849,6 +849,82 @@ describe('financial authority operations over the coordination programs and SQLi
       });
     });
 
+    const damageSetting = (financial: FinancialHarness<AlterableTestDatabase>, column: string) => {
+      financial.resource.alter((database) => {
+        database.exec(
+          `PRAGMA ignore_check_constraints = ON; UPDATE stendar_authority_self_stop_settings SET ${column} = 'perhaps'; PRAGMA ignore_check_constraints = OFF`,
+        );
+      });
+    };
+
+    const settingAudits = async (financial: FinancialHarness) =>
+      (
+        await financial.query(
+          "SELECT json_extract(evidence_json, '$.enabled') AS enabled FROM stendar_audit_records WHERE event_type = 'authority.emergency.self-stop.configure' ORDER BY ordinal",
+        )
+      ).map(({ enabled }) => enabled === 1);
+
+    describe.each(['enabled', 'version'])('over a stored setting whose %s is damaged', (column) => {
+      it.each([
+        ['enable', true, 'stopped'],
+        ['disable', false, 'unknown'],
+      ] as const)(
+        '%s works and is audited each time, also twice in a row',
+        async (change, enabled, answer) => {
+          await withOperations(async ({ financial, invoke }) => {
+            const set = (operation: string, expectedVersion: number) =>
+              invoke(human, `authority.emergency.self-stop.${operation}`, {
+                ...agentOne,
+                expectedVersion,
+              });
+            await seedAgentInWorkspace(financial, 'agent-1', 'default');
+            await set(enabled ? 'disable' : 'enable', 0);
+
+            for (const time of [1, 2]) {
+              damageSetting(financial, column);
+              expect(await invoke(agent, 'authority.emergency.list', {})).toMatchObject({
+                selfStop: { enabled: null },
+              });
+              expect(await set(change, 0), `time ${String(time)}`).toMatchObject({
+                kind: 'set',
+                setting: { ...agentOne, enabled },
+              });
+              expect(await invoke(agent, 'authority.emergency.list', {})).toMatchObject({
+                selfStop: { enabled },
+              });
+            }
+
+            expect(await settingAudits(financial)).toEqual([!enabled, enabled, enabled]);
+            expect(
+              await invoke(
+                agent,
+                'authority.emergency.stop',
+                stopRequest(selfScope('agent-1'), 'after-repair'),
+              ),
+            ).toMatchObject({ kind: answer });
+          });
+        },
+      );
+    });
+
+    it('can be changed again as usual after a damaged setting was replaced', async () => {
+      await withOperations(async ({ financial, invoke }) => {
+        const set = (operation: string, expectedVersion: number) =>
+          invoke(human, `authority.emergency.self-stop.${operation}`, {
+            ...agentOne,
+            expectedVersion,
+          });
+        await seedAgentInWorkspace(financial, 'agent-1', 'default');
+        await set('disable', 0);
+        await set('enable', 1);
+        damageSetting(financial, 'enabled');
+        await set('disable', 0);
+
+        expect(await set('enable', 1)).toMatchObject({ kind: 'set', setting: { enabled: true } });
+        expect(await settingAudits(financial)).toEqual([false, true, false, true]);
+      });
+    });
+
     it('stores the setting at the checkpoint time while trusted time is uncertain', async () => {
       await withOperations(async ({ financial, invoke }) => {
         await seedAgentInWorkspace(financial, 'agent-1', 'default');

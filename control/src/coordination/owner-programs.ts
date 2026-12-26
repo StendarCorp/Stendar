@@ -47,7 +47,7 @@ import type { VerifiedPrincipalContext } from '../contracts/domain-envelopes.js'
 import { humanId, type HumanId } from '../identity/index.js';
 import type { ClockUncertaintyReport, TrustedTimeObservation } from '../lifecycle/index.js';
 import {
-  attemptRead,
+  attemptPart,
   type StorageTransactionError,
   type TransactionContext,
 } from '../resources/index.js';
@@ -335,7 +335,7 @@ export const makeFinancialAuthorityPrograms = (dependencies: FinancialCoordinati
             return {
               restrictions,
               unreadableScopes,
-              grants: attemptRead(context, 'stop list', principal.humanId, () =>
+              grants: attemptPart(context, 'stop permission', () =>
                 listActiveEmergencyGrants(context, {
                   access,
                   holderHumanId: humanId(principal.humanId),
@@ -352,10 +352,9 @@ export const makeFinancialAuthorityPrograms = (dependencies: FinancialCoordinati
               (scope) => scope === 'unreadable' || visibleToNonHuman(scope, principal),
             ),
             grants: { kind: 'read' as const, fact: [] },
-            selfStop: attemptRead(
+            selfStop: attemptPart(
               context,
-              'stop list',
-              principal.principalId,
+              'self-stop setting',
               () =>
                 readSelfStopSetting(context, {
                   access,

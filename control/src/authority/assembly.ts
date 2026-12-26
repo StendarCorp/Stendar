@@ -2,7 +2,8 @@ import type { OperationGrantEvidence } from '../contracts/operation-contract.js'
 import { confirmGrantInTransaction } from '../identity/owner/assembly.js';
 import { createHash } from 'node:crypto';
 import { Effect } from 'effect';
-import { parseJsonAnySpelling } from '../contracts/index.js';
+import { z } from 'zod';
+import { parseJsonAnySpelling, RefusedValueError } from '../contracts/index.js';
 import {
   countRegisteredHumans,
   readRegisteredHuman,
@@ -15,7 +16,14 @@ import {
   type SessionTransitionReason,
   type SettlingDatabaseResource,
 } from '../identity/sessions/assembly.js';
-import type { ProductDatabaseResource, TransactionContext } from '../resources/index.js';
+import {
+  storedColumn,
+  storedRecord,
+  type ProductDatabaseResource,
+  type StoredColumns,
+  type StoredRows,
+  type TransactionContext,
+} from '../resources/index.js';
 import {
   APPROVAL_ROUTING_MANAGE,
   ROUTE_REMOVE_OPERATION,
@@ -68,7 +76,7 @@ export interface AuthorityPersistenceAccess {
     context: TransactionContext,
     sql: string,
     parameters?: readonly unknown[],
-  ) => readonly Readonly<Record<string, unknown>>[];
+  ) => StoredRows;
   readonly execute: (
     context: TransactionContext,
     sql: string,
@@ -162,6 +170,16 @@ export type ApprovalsAdministrator =
   | { readonly kind: 'one'; readonly memberId: string }
   | { readonly kind: 'split'; readonly memberIds: readonly string[] };
 
+const grantHolderFromRow = storedRecord(
+  'approval setting',
+  (row): HumanId => humanId(z.string().parse(row.human_id)),
+);
+
+const routePrimaryFromRow = storedRecord(
+  'approval setting',
+  (row): HumanId => humanId(z.string().parse(row.primary_human_id)),
+);
+
 export const readApprovalsAdministrator = (
   context: TransactionContext,
   access: AuthorityPersistenceAccess,
@@ -172,17 +190,14 @@ export const readApprovalsAdministrator = (
       "SELECT human_id FROM stendar_authority_grants WHERE permission = ? AND scope = 'global' AND revoked_at IS NULL",
       [APPROVAL_ROUTING_MANAGE],
     )
-    .map((row) => String(row.human_id))
-    .filter(
-      (holder) =>
-        readRegisteredHuman(context, identityAccess(access), humanId(holder)) === 'active',
-    );
+    .allOrNone(grantHolderFromRow)
+    .filter((holder) => readRegisteredHuman(context, identityAccess(access), holder) === 'active');
   const primaries = access
     .queryRows(
       context,
       'SELECT revisions.primary_human_id FROM stendar_authority_active_routes AS active JOIN stendar_authority_route_revisions AS revisions ON revisions.selector_key = active.selector_key AND revisions.revision = active.revision WHERE revisions.primary_human_id IS NOT NULL',
     )
-    .map((row) => String(row.primary_human_id));
+    .allOrNone(routePrimaryFromRow);
   const holder = holders.length === 1 ? holders[0] : undefined;
   if (holders.length === 0) return { kind: 'none' };
   if (holder !== undefined && primaries.every((primary) => primary === holder)) {
@@ -206,6 +221,12 @@ export const holdsApprovalRoutingGrant = (
   );
 };
 
+const activeRevisionOfRow = storedColumn(
+  'approval setting',
+  'revision',
+  z.number().int().positive(),
+);
+
 const activeRevision = (
   context: TransactionContext,
   access: AuthorityPersistenceAccess,
@@ -215,30 +236,22 @@ const activeRevision = (
     context,
     'SELECT revision FROM stendar_authority_active_routes WHERE selector_key = ?',
     [selectorKey],
-  )[0];
-  if (row === undefined) return null;
-  if (!Number.isSafeInteger(row.revision) || Number(row.revision) < 1) {
-    throw new TypeError('invalid active route revision');
-  }
-  return Number(row.revision);
+  ).first;
+  return row === undefined ? null : activeRevisionOfRow(row);
 };
 
 const nextRevision = (
   context: TransactionContext,
   access: AuthorityPersistenceAccess,
   selectorKey: string,
-): number => {
-  const row = access.queryRows(
-    context,
-    'SELECT COALESCE(MAX(revision), 0) AS revision FROM stendar_authority_route_revisions WHERE selector_key = ?',
-    [selectorKey],
-  )[0];
-  const current = Number(row?.revision);
-  if (!Number.isSafeInteger(current) || current < 0) {
-    throw new TypeError('invalid route revision history');
-  }
-  return current + 1;
-};
+): number =>
+  access
+    .queryRows(
+      context,
+      'SELECT COALESCE(MAX(revision), 0) AS revision FROM stendar_authority_route_revisions WHERE selector_key = ?',
+      [selectorKey],
+    )
+    .only(storedColumn('count', 'revision', z.number().int().nonnegative())) + 1;
 
 const compareActiveRevision = (actual: number | null, expected: number | null): void => {
   if (actual !== expected) throw new RouteWriteRejected('stale-revision');
@@ -308,10 +321,10 @@ const insertRevision = (
   );
 };
 
-const changedRows = (context: TransactionContext, access: AuthorityPersistenceAccess): number => {
-  const row = access.queryRows(context, 'SELECT changes() AS count')[0];
-  return Number(row?.count);
-};
+const changedRows = (context: TransactionContext, access: AuthorityPersistenceAccess): number =>
+  access
+    .queryRows(context, 'SELECT changes() AS count')
+    .only(storedColumn('count', 'count', z.number().int().nonnegative()));
 
 export const commitEnrollmentGlobalRoute = (
   context: TransactionContext,
@@ -523,12 +536,12 @@ export const removeRoute = (
 const isoTimestamp = (value: unknown): string | null => {
   if (value === null) return null;
   if (typeof value !== 'string' || !Number.isFinite(Date.parse(value))) {
-    throw new TypeError('invalid grant revocation timestamp');
+    throw new RefusedValueError('invalid grant revocation timestamp');
   }
   return value;
 };
 
-const parseGrant = (row: Readonly<Record<string, unknown>>): RoutingGrant => {
+const grantFromRow = storedRecord('approval setting', (row): RoutingGrant => {
   if (
     row.permission !== APPROVAL_ROUTING_MANAGE ||
     row.scope !== 'global' ||
@@ -536,7 +549,7 @@ const parseGrant = (row: Readonly<Record<string, unknown>>): RoutingGrant => {
     typeof row.id !== 'string' ||
     typeof row.human_id !== 'string'
   ) {
-    throw new TypeError('invalid routing grant row');
+    throw new RefusedValueError('invalid routing grant row');
   }
   return {
     id: grantId(row.id),
@@ -546,16 +559,16 @@ const parseGrant = (row: Readonly<Record<string, unknown>>): RoutingGrant => {
     createdBy: { kind: 'initial_enrollment' },
     revokedAt: isoTimestamp(row.revoked_at),
   };
-};
+});
 
-const parseFallback = (row: Readonly<Record<string, unknown>>): RouteFallback => {
+const parseFallback = (row: StoredColumns): RouteFallback => {
   if (row.fallback_human_id === null && row.fallback_delay_ms === null) return { kind: 'none' };
   if (
     typeof row.fallback_human_id !== 'string' ||
     !Number.isSafeInteger(row.fallback_delay_ms) ||
     Number(row.fallback_delay_ms) < 1
   ) {
-    throw new TypeError('invalid route fallback');
+    throw new RefusedValueError('invalid route fallback');
   }
   return {
     kind: 'human',
@@ -565,11 +578,12 @@ const parseFallback = (row: Readonly<Record<string, unknown>>): RouteFallback =>
 };
 
 const parseCanonical = (value: unknown): CanonicalRouteSelector => {
-  if (typeof value !== 'string') throw new TypeError('invalid route selector');
+  if (typeof value !== 'string') throw new RefusedValueError('invalid route selector');
   const parsed: unknown = parseJsonAnySpelling(value);
-  if (typeof parsed !== 'object' || parsed === null) throw new TypeError('invalid route selector');
+  if (typeof parsed !== 'object' || parsed === null)
+    throw new RefusedValueError('invalid route selector');
   const selector = interpretRouteSelector(parsed as { kind?: unknown; category?: unknown });
-  if (selector.kind !== 'supported') throw new TypeError('invalid route selector');
+  if (selector.kind !== 'supported') throw new RefusedValueError('invalid route selector');
   return selector.canonical;
 };
 
@@ -583,34 +597,26 @@ const brokenRoute = (
   (fallback.kind === 'human' &&
     readRegisteredHuman(context, identityAccess(access), fallback.humanId) !== 'active');
 
-export const readActiveRouteForSelector = (
-  context: TransactionContext,
-  access: AuthorityPersistenceAccess,
-  selectorKey: string,
-): {
+interface StoredRoute {
   readonly selectorKey: string;
   readonly revision: number;
   readonly canonical: CanonicalRouteSelector;
   readonly primaryHumanId: HumanId;
   readonly fallback: RouteFallback;
-} | null => {
-  const row = access.queryRows(
-    context,
-    'SELECT revisions.selector_key, revisions.revision, revisions.selector_json, revisions.primary_human_id, revisions.fallback_human_id, revisions.fallback_delay_ms FROM stendar_authority_active_routes AS active JOIN stendar_authority_route_revisions AS revisions ON revisions.selector_key = active.selector_key AND revisions.revision = active.revision WHERE active.selector_key = ?',
-    [selectorKey],
-  )[0];
-  if (row === undefined) return null;
+}
+
+const storedRouteFromRow = storedRecord('approval setting', (row): StoredRoute => {
   if (
     typeof row.primary_human_id !== 'string' ||
     typeof row.selector_key !== 'string' ||
     !Number.isSafeInteger(row.revision)
   ) {
-    throw new TypeError('invalid active route');
+    throw new RefusedValueError('invalid active route');
   }
   const canonical = parseCanonical(row.selector_json);
   const interpreted = interpretRouteSelector(canonical);
   if (interpreted.kind !== 'supported' || interpreted.selectorKey !== row.selector_key) {
-    throw new TypeError('invalid active route');
+    throw new RefusedValueError('invalid active route');
   }
   return {
     selectorKey: row.selector_key,
@@ -619,6 +625,41 @@ export const readActiveRouteForSelector = (
     primaryHumanId: humanId(row.primary_human_id),
     fallback: parseFallback(row),
   };
+});
+
+const routeRevisionFromRow = storedRecord('approval setting', (row): RouteRevisionRecord => {
+  if (
+    (row.mutation !== 'replace' && row.mutation !== 'remove') ||
+    typeof row.selector_key !== 'string' ||
+    typeof row.actor_human_id !== 'string' ||
+    typeof row.challenge_id !== 'string' ||
+    (row.primary_human_id !== null && typeof row.primary_human_id !== 'string') ||
+    !Number.isSafeInteger(row.revision)
+  ) {
+    throw new RefusedValueError('invalid route revision');
+  }
+  return {
+    selectorKey: row.selector_key,
+    revision: Number(row.revision),
+    mutation: row.mutation,
+    primaryHumanId: row.primary_human_id === null ? null : humanId(row.primary_human_id),
+    fallback: parseFallback(row),
+    actorHumanId: humanId(row.actor_human_id),
+    challengeId: routeChallengeId(row.challenge_id),
+  };
+});
+
+export const readActiveRouteForSelector = (
+  context: TransactionContext,
+  access: AuthorityPersistenceAccess,
+  selectorKey: string,
+): StoredRoute | null => {
+  const row = access.queryRows(
+    context,
+    'SELECT revisions.selector_key, revisions.revision, revisions.selector_json, revisions.primary_human_id, revisions.fallback_human_id, revisions.fallback_delay_ms FROM stendar_authority_active_routes AS active JOIN stendar_authority_route_revisions AS revisions ON revisions.selector_key = active.selector_key AND revisions.revision = active.revision WHERE active.selector_key = ?',
+    [selectorKey],
+  ).first;
+  return row === undefined ? null : storedRouteFromRow(row);
 };
 
 export const createAuthorityOwner = (input: {
@@ -643,7 +684,7 @@ export const createAuthorityOwner = (input: {
             'SELECT id, human_id, permission, scope, created_by_kind, revoked_at FROM stendar_authority_grants WHERE human_id = ? ORDER BY id',
             [id],
           )
-          .map(parseGrant),
+          .allOrNone(grantFromRow),
       ),
     ),
   listRoutes: (): Effect.Effect<readonly ActiveRoute[], Error> =>
@@ -654,30 +695,15 @@ export const createAuthorityOwner = (input: {
             context,
             'SELECT revisions.selector_key, revisions.revision, revisions.selector_json, revisions.primary_human_id, revisions.fallback_human_id, revisions.fallback_delay_ms FROM stendar_authority_active_routes AS active JOIN stendar_authority_route_revisions AS revisions ON revisions.selector_key = active.selector_key AND revisions.revision = active.revision ORDER BY revisions.selector_key',
           )
-          .map((row) => {
-            if (
-              typeof row.primary_human_id !== 'string' ||
-              typeof row.selector_key !== 'string' ||
-              !Number.isSafeInteger(row.revision)
-            ) {
-              throw new TypeError('invalid active route');
-            }
-            const primaryHumanId = humanId(row.primary_human_id);
-            const fallback = parseFallback(row);
-            const canonical = parseCanonical(row.selector_json);
-            const interpreted = interpretRouteSelector(canonical);
-            if (interpreted.kind !== 'supported' || interpreted.selectorKey !== row.selector_key) {
-              throw new TypeError('invalid active route');
-            }
-            return {
-              selector: canonical,
-              selectorKey: row.selector_key,
-              revision: Number(row.revision),
-              primaryHumanId,
-              fallback,
-              broken: brokenRoute(context, input.access, primaryHumanId, fallback),
-            };
-          }),
+          .allOrNone(storedRouteFromRow)
+          .map(({ canonical, selectorKey, revision, primaryHumanId, fallback }) => ({
+            selector: canonical,
+            selectorKey,
+            revision,
+            primaryHumanId,
+            fallback,
+            broken: brokenRoute(context, input.access, primaryHumanId, fallback),
+          })),
       ),
     ),
   readRouteHistory: (
@@ -698,27 +724,7 @@ export const createAuthorityOwner = (input: {
             'SELECT selector_key, revision, mutation, primary_human_id, fallback_human_id, fallback_delay_ms, actor_human_id, challenge_id FROM stendar_authority_route_revisions WHERE selector_key = ? ORDER BY revision',
             [interpreted.selectorKey],
           )
-          .map((row) => {
-            if (
-              (row.mutation !== 'replace' && row.mutation !== 'remove') ||
-              typeof row.selector_key !== 'string' ||
-              typeof row.actor_human_id !== 'string' ||
-              typeof row.challenge_id !== 'string' ||
-              (row.primary_human_id !== null && typeof row.primary_human_id !== 'string') ||
-              !Number.isSafeInteger(row.revision)
-            ) {
-              throw new TypeError('invalid route revision');
-            }
-            return {
-              selectorKey: row.selector_key,
-              revision: Number(row.revision),
-              mutation: row.mutation,
-              primaryHumanId: row.primary_human_id === null ? null : humanId(row.primary_human_id),
-              fallback: parseFallback(row),
-              actorHumanId: humanId(row.actor_human_id),
-              challengeId: routeChallengeId(row.challenge_id),
-            };
-          }),
+          .allOrNone(routeRevisionFromRow),
       })),
     );
   },

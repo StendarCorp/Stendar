@@ -11,6 +11,8 @@ import {
   ProposalAssignmentConflict,
   ProposalAssignmentStale,
   approvalClaimsFor,
+  decisionMaterialDigest,
+  type DecisionMaterial,
   type ProposalRoute,
 } from '@stendar/control/authority/proposals';
 import {
@@ -30,6 +32,7 @@ import { humanId } from '@stendar/control/identity';
 import { IDENTITY_PERSISTENCE_DEFINITIONS } from '@stendar/control/identity/assembly';
 import type { TransactionContext } from '@stendar/control/resources';
 import { openSqliteTestDatabase, type SqliteTestDatabase } from './support/sqlite-test-database.js';
+import { columnsOf } from './support/stored-columns.js';
 
 const directories: string[] = [];
 const firstActionId = `act_${'1'.repeat(32)}`;
@@ -39,8 +42,16 @@ const fourthActionId = `act_${'4'.repeat(32)}`;
 const primaryHuman = humanId('human-1');
 const otherHuman = humanId('human-2');
 const planDigest = 'a'.repeat(64);
-const materialDigest = 'b'.repeat(64);
-const material = { summary: 'Buy 10 VTK', consequences: ['debits venue-account-1'] };
+const material: DecisionMaterial = {
+  revision: 'decision-material.v1',
+  effectType: 'exchange',
+  title: 'Buy 10 VTK',
+  lines: [{ label: 'Account', value: 'venue-account-1', disclosureClass: 'identifier' }],
+  consequences: 'Debits venue-account-1',
+  feeExplanation: 'No fee',
+  expiresAt: '2026-10-08T12:15:00.000Z',
+};
+const materialDigest = decisionMaterialDigest(material);
 const runtimeInstanceId = 'runtime-proposal-routing';
 
 const effectFacts = EffectFactsSchema.parse({
@@ -207,10 +218,12 @@ const invalidate = ({ resource, access }: Authority, actionId: string = firstAct
 
 const storedVersions = ({ resource, access }: Authority) =>
   read(resource, (context) =>
-    access.queryRows(
-      context,
-      'SELECT assignment_version, decision_epoch, status FROM stendar_authority_proposal_assignments WHERE action_id = ? ORDER BY assignment_version',
-      [firstActionId],
+    columnsOf(
+      access.queryRows(
+        context,
+        'SELECT assignment_version, decision_epoch, status FROM stendar_authority_proposal_assignments WHERE action_id = ? ORDER BY assignment_version',
+        [firstActionId],
+      ),
     ),
   );
 
@@ -481,7 +494,7 @@ describe('proposal assignments', () => {
         assignedAt: '2026-10-08T12:00:00.000Z',
         planDigest,
         materialDigest,
-        material: { summary: 'Buy 10 VTK', consequences: ['debits venue-account-1'] },
+        terms: { kind: 'read', fact: material },
         humanAuthorityEpoch: 3,
         fallback: { kind: 'human', humanId: 'human-2', delayMilliseconds: 60_000 },
         runtimeInstanceId,
@@ -543,6 +556,7 @@ describe('proposal assignments', () => {
             assignedAt: '2026-10-08T12:01:00.000Z',
           },
         ],
+        unreadable: [],
         nextCursor: null,
       });
     });

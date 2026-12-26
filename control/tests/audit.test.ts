@@ -9,7 +9,11 @@ import {
 } from '@stendar/control/audit';
 import type { AuditPersistence, AuditRecord } from '@stendar/control/audit';
 import { makeAuditPersistence, makeAuditService } from '@stendar/control/audit/assembly';
-import type { ProductDatabaseResource, TransactionContext } from '@stendar/control/resources';
+import {
+  StoredRows,
+  type ProductDatabaseResource,
+  type TransactionContext,
+} from '@stendar/control/resources';
 
 const context = {} as TransactionContext;
 
@@ -46,6 +50,8 @@ const persistenceWith = (
   append: () => {
     throw new Error('this fixture only reads and exports audit records');
   },
+  countThrough: (ordinal) =>
+    Effect.succeed(records.filter((candidate) => candidate.ordinal <= ordinal).length),
   exportHead: () => Effect.succeed(records.at(-1)?.ordinal ?? 0),
   read: () => Effect.succeed({ records: [], nextAfterOrdinal: null }),
   readChain: ({ afterOrdinal, limit }) =>
@@ -125,7 +131,7 @@ describe('audit service', () => {
         execute: () => {
           writes += 1;
         },
-        queryRows: () => [],
+        queryRows: (context) => new StoredRows(context, []),
       },
       resource,
     });
@@ -152,22 +158,30 @@ describe('audit service', () => {
   it('selects every record in the human workspace and only the non-human principal or its credentials', () => {
     const records = [
       {
+        id: 'audit-1',
         actorId: 'agent-1',
+        eventType: 'action.accepted',
         scope: 'workspace-alpha',
         subjectCredentialIds: ['credential-1'],
       },
       {
+        id: 'audit-2',
         actorId: 'agent-2',
+        eventType: 'action.accepted',
         scope: 'workspace-alpha',
         subjectCredentialIds: ['credential-2'],
       },
       {
+        id: 'audit-3',
         actorId: 'agent-1',
+        eventType: 'action.accepted',
         scope: 'workspace-beta',
         subjectCredentialIds: [],
       },
       {
+        id: 'audit-4',
         actorId: null,
+        eventType: 'action.accepted',
         scope: 'workspace-alpha',
         subjectCredentialIds: [],
       },
@@ -242,21 +256,22 @@ describe('audit service', () => {
     const persistence = makeAuditPersistence({
       access: {
         execute: () => undefined,
-        queryRows: () => [
-          {
-            actor_id: null,
-            event_type: 'audit.observed',
-            evidence_json: '{"marker":"ok"}',
-            id: 'audit-1',
-            kind: 'informational',
-            ordinal: 1,
-            previous_hash: null,
-            record_hash: 'ab'.repeat(32),
-            recorded_at: '2026-09-24T00:00:00.000Z',
-            scope: 'workspace-alpha',
-            subject_credential_ids_json: '{',
-          },
-        ],
+        queryRows: (context) =>
+          new StoredRows(context, [
+            {
+              actor_id: null,
+              event_type: 'audit.observed',
+              evidence_json: '{"marker":"ok"}',
+              id: 'audit-1',
+              kind: 'informational',
+              ordinal: 1,
+              previous_hash: null,
+              record_hash: 'ab'.repeat(32),
+              recorded_at: '2026-09-24T00:00:00.000Z',
+              scope: 'workspace-alpha',
+              subject_credential_ids_json: '{',
+            },
+          ]),
       },
       resource,
     });

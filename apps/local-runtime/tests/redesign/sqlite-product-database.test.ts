@@ -7,6 +7,7 @@ import { createHash } from 'node:crypto';
 import Database from 'better-sqlite3';
 import { Cause, Deferred, Effect, Exit, Fiber } from 'effect';
 import { afterEach, assert, describe, expect, it, onTestFinished } from 'vitest';
+import { columnsOf, firstValueOf } from '../../../../control/tests/support/stored-columns.js';
 import { requireLane } from '../../../../tests/applicability.js';
 import {
   StorageInitializationError,
@@ -302,9 +303,11 @@ describe('SQLite product database resource', () => {
               resource.read((context) =>
                 Effect.sync(
                   () =>
-                    resource
-                      .readTransaction(context)
-                      .queryValue('SELECT COUNT(*) FROM fixture_values') ?? -1,
+                    firstValueOf(
+                      resource
+                        .readTransaction(context)
+                        .queryRows('SELECT COUNT(*) FROM fixture_values'),
+                    ) ?? -1,
                 ),
               ),
           ),
@@ -350,9 +353,11 @@ describe('SQLite product database resource', () => {
         yield* insert('after');
         return yield* resource.read((context) =>
           Effect.sync(() =>
-            resource
-              .readTransaction(context)
-              .queryValue('SELECT group_concat(label) FROM fixture_values'),
+            firstValueOf(
+              resource
+                .readTransaction(context)
+                .queryRows('SELECT group_concat(label) FROM fixture_values'),
+            ),
           ),
         );
       }),
@@ -381,9 +386,11 @@ describe('SQLite product database resource', () => {
         );
         const tables = yield* resource.read((context) =>
           Effect.sync(() =>
-            resource
-              .readTransaction(context)
-              .queryValue("SELECT group_concat(name) FROM sqlite_schema WHERE type = 'table'"),
+            firstValueOf(
+              resource
+                .readTransaction(context)
+                .queryRows("SELECT group_concat(name) FROM sqlite_schema WHERE type = 'table'"),
+            ),
           ),
         );
         return { failed: Exit.isFailure(failed), tables };
@@ -407,7 +414,7 @@ describe('SQLite product database resource', () => {
           Effect.sync(() => {
             const transaction = resource.writeTransaction(context);
             transaction.execute('CREATE TABLE fixture_values (id INTEGER PRIMARY KEY)');
-            return transaction.queryValue('SELECT COUNT(*) FROM fixture_values');
+            return firstValueOf(transaction.queryRows('SELECT COUNT(*) FROM fixture_values'));
           }),
         );
       }),
@@ -433,9 +440,11 @@ describe('SQLite product database resource', () => {
         () =>
           resource.read((context) =>
             Effect.sync(() =>
-              resource
-                .readTransaction(context)
-                .queryValue('SELECT value FROM fixture_values WHERE id = ?', [1]),
+              firstValueOf(
+                resource
+                  .readTransaction(context)
+                  .queryRows('SELECT value FROM fixture_values WHERE id = ?', [1]),
+              ),
             ),
           ),
       ),
@@ -474,9 +483,11 @@ describe('SQLite product database resource', () => {
               resource.read((context) =>
                 Effect.sync(
                   () =>
-                    resource
-                      .readTransaction(context)
-                      .queryValue('SELECT COUNT(*) FROM fixture_values') ?? -1,
+                    firstValueOf(
+                      resource
+                        .readTransaction(context)
+                        .queryRows('SELECT COUNT(*) FROM fixture_values'),
+                    ) ?? -1,
                 ),
               ),
           ),
@@ -819,9 +830,11 @@ describe('SQLite product database resource', () => {
     const value = await withResource(databasePath, (resource) =>
       resource.read((context) =>
         Effect.sync(() =>
-          resource
-            .readTransaction(context)
-            .queryValue('SELECT value FROM crash_values WHERE id = ?', [1]),
+          firstValueOf(
+            resource
+              .readTransaction(context)
+              .queryRows('SELECT value FROM crash_values WHERE id = ?', [1]),
+          ),
         ),
       ),
     );
@@ -994,9 +1007,11 @@ describe('SQLite product database resource', () => {
                 resource.read((context) =>
                   Effect.sync(
                     () =>
-                      resource
-                        .readTransaction(context)
-                        .queryValue('SELECT COUNT(*) FROM fixture_values') ?? -1,
+                      firstValueOf(
+                        resource
+                          .readTransaction(context)
+                          .queryRows('SELECT COUNT(*) FROM fixture_values'),
+                      ) ?? -1,
                   ),
                 ),
                 (count) => ({ result, count }),
@@ -1044,9 +1059,11 @@ describe('SQLite product database resource', () => {
                   Effect.result(
                     resource.read((context) =>
                       Effect.sync(() =>
-                        resource
-                          .readTransaction(context)
-                          .queryRows('SELECT id FROM fixture_values WHERE value = ?', [text]),
+                        columnsOf(
+                          resource
+                            .readTransaction(context)
+                            .queryRows('SELECT id FROM fixture_values WHERE value = ?', [text]),
+                        ),
                       ),
                     ),
                   ),
@@ -1055,9 +1072,11 @@ describe('SQLite product database resource', () => {
                       resource.read((context) =>
                         Effect.sync(
                           () =>
-                            resource
-                              .readTransaction(context)
-                              .queryValue('SELECT COUNT(*) FROM fixture_values') ?? -1,
+                            firstValueOf(
+                              resource
+                                .readTransaction(context)
+                                .queryRows('SELECT COUNT(*) FROM fixture_values'),
+                            ) ?? -1,
                         ),
                       ),
                       (count) => ({ count, lookup, write }),
@@ -1078,7 +1097,7 @@ describe('SQLite product database resource', () => {
     },
   );
 
-  it('maps a queryValue SQL failure to a typed Fail without committing the write', async () => {
+  it('maps a queryRows SQL failure to a typed Fail without committing the write', async () => {
     const databasePath = createDatabasePath();
     const outcome = await withResource(databasePath, (resource) =>
       Effect.flatMap(
@@ -1104,9 +1123,11 @@ describe('SQLite product database resource', () => {
                   }),
                   () =>
                     Effect.sync(() =>
-                      resource
-                        .writeTransaction(context)
-                        .queryValue('SELECT value FROM missing_fixture_values WHERE id = ?', [1]),
+                      firstValueOf(
+                        resource
+                          .writeTransaction(context)
+                          .queryRows('SELECT value FROM missing_fixture_values WHERE id = ?', [1]),
+                      ),
                     ),
                 ),
               ),
@@ -1116,9 +1137,11 @@ describe('SQLite product database resource', () => {
                 resource.read((context) =>
                   Effect.sync(
                     () =>
-                      resource
-                        .readTransaction(context)
-                        .queryValue('SELECT COUNT(*) FROM fixture_values') ?? -1,
+                      firstValueOf(
+                        resource
+                          .readTransaction(context)
+                          .queryRows('SELECT COUNT(*) FROM fixture_values'),
+                      ) ?? -1,
                   ),
                 ),
                 (count) => ({ result, count }),
@@ -1151,11 +1174,13 @@ describe('SQLite product database resource', () => {
             Effect.result(
               resource.read((context) =>
                 Effect.sync(() =>
-                  resource
-                    .readTransaction(context)
-                    .queryValue('INSERT INTO fixture_values (value) VALUES (?) RETURNING id', [
-                      'sneaky',
-                    ]),
+                  firstValueOf(
+                    resource
+                      .readTransaction(context)
+                      .queryRows('INSERT INTO fixture_values (value) VALUES (?) RETURNING id', [
+                        'sneaky',
+                      ]),
+                  ),
                 ),
               ),
             ),
@@ -1164,9 +1189,11 @@ describe('SQLite product database resource', () => {
                 resource.read((context) =>
                   Effect.sync(
                     () =>
-                      resource
-                        .readTransaction(context)
-                        .queryValue('SELECT COUNT(*) FROM fixture_values') ?? -1,
+                      firstValueOf(
+                        resource
+                          .readTransaction(context)
+                          .queryRows('SELECT COUNT(*) FROM fixture_values'),
+                      ) ?? -1,
                   ),
                 ),
                 (count) => ({ result, count }),
@@ -1229,9 +1256,11 @@ describe('SQLite product database resource', () => {
                 resource.read((context) =>
                   Effect.sync(
                     () =>
-                      resource
-                        .readTransaction(context)
-                        .queryValue('SELECT COUNT(*) FROM fixture_values') ?? -1,
+                      firstValueOf(
+                        resource
+                          .readTransaction(context)
+                          .queryRows('SELECT COUNT(*) FROM fixture_values'),
+                      ) ?? -1,
                   ),
                 ),
                 (count) => ({ labels, count }),
@@ -1480,7 +1509,9 @@ const orphanWrite = (resource: SqliteProductDatabaseResource) =>
 const parentIds = (resource: SqliteProductDatabaseResource) =>
   resource.read((context) =>
     Effect.sync(() =>
-      resource.readTransaction(context).queryRows('SELECT id FROM fixture_parents ORDER BY id'),
+      columnsOf(
+        resource.readTransaction(context).queryRows('SELECT id FROM fixture_parents ORDER BY id'),
+      ),
     ),
   );
 

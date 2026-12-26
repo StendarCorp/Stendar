@@ -386,6 +386,7 @@ describe('runtime messages', () => {
           },
         ],
       },
+      { version: 1, type: 'waiting-proposals', requestId: 'r1', proposals: [], unreadable: 2 },
       {
         version: 1,
         type: 'decision-material',

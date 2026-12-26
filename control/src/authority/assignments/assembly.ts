@@ -1,5 +1,10 @@
+import { RefusedValueError } from '../../contracts/index.js';
 import { humanId, type HumanId } from '../../identity/index.js';
-import type { TransactionContext } from '../../resources/index.js';
+import {
+  storedRecord,
+  type StoredColumns,
+  type TransactionContext,
+} from '../../resources/index.js';
 import type { AuthorityPersistenceAccess } from '../assembly.js';
 import type { RouteFallback } from '../index.js';
 import { CONTROL_CHANGE_V2_TABLES } from '../control-changes/tables.js';
@@ -73,14 +78,14 @@ export const invalidateControlChangeAssignment = (
   );
 };
 
-const parseFallback = (row: Readonly<Record<string, unknown>>): RouteFallback => {
+const parseFallback = (row: StoredColumns): RouteFallback => {
   if (row.fallback_human_id === null && row.fallback_delay_ms === null) return { kind: 'none' };
   if (
     typeof row.fallback_human_id !== 'string' ||
     !Number.isSafeInteger(row.fallback_delay_ms) ||
     Number(row.fallback_delay_ms) < 1
   ) {
-    throw new TypeError('invalid control-change assignment fallback');
+    throw new RefusedValueError('invalid control-change assignment fallback');
   }
   return {
     kind: 'human',
@@ -89,17 +94,7 @@ const parseFallback = (row: Readonly<Record<string, unknown>>): RouteFallback =>
   };
 };
 
-export const readControlChangeAssignment = (
-  context: TransactionContext,
-  access: AuthorityPersistenceAccess,
-  requestId: string,
-): ControlChangeAssignmentRow | null => {
-  const row = access.queryRows(
-    context,
-    `SELECT request_id, assignment_version, request_version, revision_digest, decision_epoch, selector_key, route_revision, assigned_human_id, human_authority_epoch, fallback_human_id, fallback_delay_ms, runtime_instance_id, cause, assigned_at, status FROM ${CONTROL_CHANGE_V2_TABLES.assignments} WHERE request_id = ?`,
-    [requestId],
-  )[0];
-  if (row === undefined) return null;
+const assignmentFromRow = storedRecord('change request', (row): ControlChangeAssignmentRow => {
   if (
     typeof row.request_id !== 'string' ||
     row.assignment_version !== 1 ||
@@ -115,7 +110,7 @@ export const readControlChangeAssignment = (
     typeof row.assigned_at !== 'string' ||
     (row.status !== 'active' && row.status !== 'invalidated')
   ) {
-    throw new TypeError('invalid control-change assignment');
+    throw new RefusedValueError('invalid control-change assignment');
   }
   return {
     requestId: row.request_id,
@@ -133,4 +128,17 @@ export const readControlChangeAssignment = (
     assignedAt: row.assigned_at,
     status: row.status,
   };
+});
+
+export const readControlChangeAssignment = (
+  context: TransactionContext,
+  access: AuthorityPersistenceAccess,
+  requestId: string,
+): ControlChangeAssignmentRow | null => {
+  const row = access.queryRows(
+    context,
+    `SELECT request_id, assignment_version, request_version, revision_digest, decision_epoch, selector_key, route_revision, assigned_human_id, human_authority_epoch, fallback_human_id, fallback_delay_ms, runtime_instance_id, cause, assigned_at, status FROM ${CONTROL_CHANGE_V2_TABLES.assignments} WHERE request_id = ?`,
+    [requestId],
+  ).first;
+  return row === undefined ? null : assignmentFromRow(row);
 };

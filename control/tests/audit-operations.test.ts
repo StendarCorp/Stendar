@@ -141,6 +141,8 @@ const persistenceFor = (
     append: () => {
       throw new Error('this fixture only reads and exports audit records');
     },
+    countThrough: (ordinal) =>
+      Effect.succeed(records.filter((record) => record.ordinal <= ordinal).length),
     exportHead: (scope) =>
       Effect.succeed([...records].reverse().find((record) => record.scope === scope)?.ordinal ?? 0),
     read: () => Effect.succeed({ nextAfterOrdinal: null, records: [] }),
@@ -555,6 +557,7 @@ describe('audit operation contracts', () => {
             record: { id: modified.id, ordinal: 2 },
           },
           ok: false,
+          recoveries: [],
         }),
       ),
       resource,
@@ -582,6 +585,7 @@ describe('audit operation contracts', () => {
         },
         kind: 'broken',
         ok: false,
+        recoveries: [],
       },
     });
     expect(JSON.stringify(broken)).not.toContain(evidenceMarker);

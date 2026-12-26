@@ -17,7 +17,10 @@ import {
 import {
   AUDIT_EXPORT_OPERATION,
   AUDIT_READ_OPERATION,
+  AUDIT_VERIFICATION_BREAK_KINDS,
   AUDIT_VERIFY_OPERATION,
+  AuditChainRecoverySchema,
+  type AuditRecordReference,
   type AuditService,
 } from './index.js';
 
@@ -254,17 +257,33 @@ export const makeAuditReadOperation = (dependencies: AuditReadOperationDependenc
 
 const verificationBreakSchema = z
   .object({
-    kind: z.enum(['modified-record', 'removed-record', 'broken-link']),
+    kind: z.enum(AUDIT_VERIFICATION_BREAK_KINDS),
     expectedOrdinal: z.number().int().positive(),
     recordOrdinal: z.number().int().positive(),
     recordId: identifier.optional(),
   })
   .strict();
 
+const MAXIMUM_NAMED_RECOVERIES = 100;
+
+const recoveriesSchema = z
+  .array(
+    z
+      .object({
+        recordOrdinal: z.number().int().positive(),
+        recordId: identifier.optional(),
+        afterOrdinal: z.union([z.number().int().nonnegative(), z.literal('unknown')]),
+        missingRecords: AuditChainRecoverySchema.shape.missingRecords,
+        lastRecord: AuditChainRecoverySchema.shape.lastRecord,
+      })
+      .strict(),
+  )
+  .max(MAXIMUM_NAMED_RECOVERIES);
+
 export const auditVerifyContract = {
   operationId: OperationIdSchema.parse(AUDIT_VERIFY_OPERATION),
   owner: 'control.audit',
-  contractVersion: 1,
+  contractVersion: 2,
   description: 'Verify the audit chain and return safe references only',
   input: z.object({}).strict(),
   output: z.discriminatedUnion('kind', [
@@ -281,6 +300,17 @@ export const auditVerifyContract = {
         ok: z.literal(false),
         checkedRecords: z.number().int().nonnegative(),
         firstBreak: verificationBreakSchema,
+        recoveryCount: z.number().int().nonnegative(),
+        recoveries: recoveriesSchema,
+      })
+      .strict(),
+    z
+      .object({
+        kind: z.literal('recovered'),
+        ok: z.literal(false),
+        checkedRecords: z.number().int().nonnegative(),
+        recoveryCount: z.number().int().positive(),
+        recoveries: recoveriesSchema.min(1),
       })
       .strict(),
     z.object({ kind: z.literal('verification-unavailable') }).strict(),
@@ -291,6 +321,7 @@ export const auditVerifyContract = {
   resultOutcomes: outcomesByKind({
     verified: 'succeeded' as const,
     broken: 'succeeded' as const,
+    recovered: 'succeeded' as const,
     'verification-unavailable': 'refused' as const,
   }),
   stateEffect: { kind: 'read' },
@@ -299,6 +330,11 @@ export const auditVerifyContract = {
   lifecycle: immediateLifecycle('not-applicable'),
   capabilityFamily: 'audit',
 } satisfies OperationContract;
+
+const referenceTo = ({ id, ordinal }: AuditRecordReference) => ({
+  recordOrdinal: ordinal,
+  ...(id === undefined ? {} : { recordId: id }),
+});
 
 export const makeAuditVerifyOperation = (dependencies: { readonly service: AuditService }) =>
   defineOperation({
@@ -313,19 +349,34 @@ export const makeAuditVerifyOperation = (dependencies: { readonly service: Audit
             checkedRecords: result.checkedRecords,
           };
         }
-        return {
-          kind: 'broken' as const,
-          ok: false as const,
-          checkedRecords: result.checkedRecords,
-          firstBreak: {
-            expectedOrdinal: result.firstBreak.expectedOrdinal,
-            kind: result.firstBreak.kind,
-            recordOrdinal: result.firstBreak.record.ordinal,
-            ...(result.firstBreak.record.id === undefined
-              ? {}
-              : { recordId: result.firstBreak.record.id }),
-          },
-        };
+        const { checkedRecords, firstBreak } = result;
+        const recoveryCount = result.recoveries.length;
+        const recoveries = result.recoveries
+          .slice(-MAXIMUM_NAMED_RECOVERIES)
+          .map(({ record, ...recovery }) => ({
+            ...referenceTo(record),
+            ...recovery,
+          }));
+        return firstBreak === null
+          ? {
+              kind: 'recovered' as const,
+              ok: false as const,
+              checkedRecords,
+              recoveryCount,
+              recoveries,
+            }
+          : {
+              kind: 'broken' as const,
+              ok: false as const,
+              checkedRecords,
+              firstBreak: {
+                expectedOrdinal: firstBreak.expectedOrdinal,
+                kind: firstBreak.kind,
+                ...referenceTo(firstBreak.record),
+              },
+              recoveryCount,
+              recoveries,
+            };
       } catch {
         return { kind: 'verification-unavailable' as const };
       }
@@ -408,7 +459,7 @@ export const makeAuditExportOperation = (dependencies: AuditExportOperationDepen
           manifestReference: exported.manifestFileName,
           publicKeyReference: exported.publicKeyFileName,
           recordCount: exported.recordCount,
-          withheldRecords: exported.manifest.auditHead.ordinal - exported.recordCount,
+          withheldRecords: exported.withheldRecords,
         };
       } catch {
         return { kind: 'export-failed' as const };

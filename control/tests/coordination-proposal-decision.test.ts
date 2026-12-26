@@ -35,6 +35,7 @@ import {
   type HumanSessionPrincipalContext,
   type NonHumanCredentialPrincipalContext,
 } from '@stendar/control/contracts/domain-envelopes';
+import { makeExecutionStart } from '@stendar/control/coordination/execution-start';
 import { makePlanStorage } from '@stendar/control/coordination/plan-storage';
 import { makeProposalAcceptance } from '@stendar/control/coordination/proposal-acceptance';
 import {
@@ -80,8 +81,19 @@ import {
   type FinancialHarness,
   seedAgentInWorkspace,
 } from './support/coordination-financial-harness.js';
-import { resume, selfScope } from './support/emergency-stop-fixtures.js';
+import {
+  attemptStop,
+  globalScope,
+  grantHumanStop,
+  human as stoppingHuman,
+  resume,
+  selfScope,
+  startWorker,
+  stopInput,
+  workerInstance,
+} from './support/emergency-stop-fixtures.js';
 import { commitEnrolledPassphrase } from './support/enrolled-passphrase.js';
+import type { AlterableTestDatabase } from './support/sqlite-test-database.js';
 
 const sha256 = (text: string): string => createHash('sha256').update(text, 'utf8').digest('hex');
 const iso = (milliseconds: number): string => new Date(milliseconds).toISOString();
@@ -150,7 +162,7 @@ const derivation: PassphraseDerivationResource = {
 };
 
 interface DecisionHarness {
-  readonly financial: FinancialHarness;
+  readonly financial: FinancialHarness<AlterableTestDatabase>;
   readonly programs: ProposalDecisionPrograms;
   readonly sessions: HumanSessionService;
   readonly session: HumanSession;
@@ -312,43 +324,52 @@ const withDecisions = <A>(run: (harness: DecisionHarness) => Promise<A>): Promis
     );
   });
 
-const routedProposal = async (
-  harness: DecisionHarness,
-  input: { readonly key?: string; readonly validUntil?: string } = {},
-): Promise<{ readonly action: ActionRow; readonly plan: StoredPlan }> => {
-  const { financial, agent } = harness;
+const storedPlan = async (
+  { financial, agent }: DecisionHarness,
+  validUntil = planValidUntil,
+): Promise<StoredPlan> => {
   const stored = await Effect.runPromise(
     makePlanStorage({
       resource: financial.resource,
       access: financial.access,
       clock: financial.clock,
-    })(agent, () => ({ kind: 'plan', draft: draft(input.validUntil ?? planValidUntil) })),
+    })(agent, () => ({ kind: 'plan', draft: draft(validUntil) })),
   );
   if (stored.kind !== 'stored') throw new Error(`expected a stored plan ${stored.kind}`);
-  const key = input.key ?? 'proposal-key-1';
-  const result = await Effect.runPromise(
-    makeProposalAcceptance({
-      resource: financial.resource,
-      access: financial.access,
-      clock: financial.clock,
-      materialBuilders: { exchange: exchangeMaterial },
-      runtimeInstanceId: runtime,
-    }).acceptProposal({
-      principal: agent,
-      body: {
-        planId: stored.plan.id,
-        planDigest: stored.plan.digest,
-        idempotencyKey: key,
-        callerRequestId: `caller-${key}`,
-        explanation: null,
-        operationContractDigest,
-      },
-    }),
-  );
+  return stored.plan;
+};
+
+const proposalDependencies = ({ financial }: DecisionHarness) => ({
+  resource: financial.resource,
+  access: financial.access,
+  clock: financial.clock,
+  materialBuilders: { exchange: exchangeMaterial },
+  runtimeInstanceId: runtime,
+});
+
+const proposeFrom = (harness: DecisionHarness, plan: StoredPlan, key: string) =>
+  makeProposalAcceptance(proposalDependencies(harness)).acceptProposal({
+    principal: harness.agent,
+    body: {
+      planId: plan.id,
+      planDigest: plan.digest,
+      idempotencyKey: key,
+      callerRequestId: `caller-${key}`,
+      explanation: null,
+      operationContractDigest,
+    },
+  });
+
+const routedProposal = async (
+  harness: DecisionHarness,
+  input: { readonly key?: string; readonly validUntil?: string } = {},
+): Promise<{ readonly action: ActionRow; readonly plan: StoredPlan }> => {
+  const plan = await storedPlan(harness, input.validUntil);
+  const result = await Effect.runPromise(proposeFrom(harness, plan, input.key ?? 'proposal-key-1'));
   if (result.kind !== 'accepted' || result.action.record.state !== 'awaiting_approval') {
     throw new Error('expected a proposal routed for approval');
   }
-  return { action: result.action, plan: stored.plan };
+  return { action: result.action, plan };
 };
 
 const materialFor = async (
@@ -681,6 +702,17 @@ const retireAssignment = (harness: DecisionHarness, action: ActionRow) =>
     });
   });
 
+const damageTheStop = async (harness: DecisionHarness) => {
+  await stopAgentSelf(harness);
+  for (const statement of [
+    'PRAGMA ignore_check_constraints = ON',
+    'DROP TRIGGER stendar_authority_emergency_standings_follows_records',
+    "UPDATE stendar_authority_emergency_standings SET stop_number = 'none'",
+  ]) {
+    await harness.financial.execute(statement);
+  }
+};
+
 const decisionRefusals: DecisionRefusalCauses = {
   unknown: [
     {
@@ -753,6 +785,14 @@ const decisionRefusals: DecisionRefusalCauses = {
       cause: 'an accepted policy document denies the venue account',
       refuse: (harness) =>
         acceptPolicyDocument(harness, venueAccountRule('deny-venue-account', 'deny')),
+      choice: () => ({}),
+      spends: true,
+    },
+  ],
+  unreadable: [
+    {
+      cause: 'the record of a stop was damaged before the approval arrived',
+      refuse: damageTheStop,
       choice: () => ({}),
       spends: true,
     },
@@ -836,16 +876,6 @@ describe('proposal decision begin', () => {
   });
 
   const nothingHappens = () => Promise.resolve();
-  const damageTheStop = async (harness: DecisionHarness) => {
-    await stopAgentSelf(harness);
-    for (const statement of [
-      'PRAGMA ignore_check_constraints = ON',
-      'DROP TRIGGER stendar_authority_emergency_standings_follows_records',
-      "UPDATE stendar_authority_emergency_standings SET stop_number = 'none'",
-    ]) {
-      await harness.financial.execute(statement);
-    }
-  };
 
   it.each([
     {
@@ -1436,7 +1466,7 @@ describe('proposal decision emergency stop', () => {
         await harness.financial.execute(damage);
       }
 
-      expect((await attemptDecision(harness, action, signed))._tag).toBe('Failure');
+      expect(await decide(harness, action, signed)).toMatchObject({ kind: 'unreadable' });
       await expectUndecided(harness, action);
     });
   });
@@ -1454,7 +1484,7 @@ describe('proposal decision emergency stop', () => {
       await seedAgentInWorkspace(financial, 'agent-1', 'default');
       await resume(financial, selfScope('agent-1'), 'lift');
 
-      expect((await attemptDecision(harness, action, signed))._tag).toBe('Failure');
+      expect(await decide(harness, action, signed)).toMatchObject({ kind: 'unreadable' });
       await expectUndecided(harness, action);
 
       await financial.execute('UPDATE stendar_actions_plans SET effect_facts_json = ?', [
@@ -1482,6 +1512,85 @@ describe('proposal decision emergency stop', () => {
         outcome: 'rejected',
         action: { record: { version: 2, state: 'denied', terminalCause: 'rejected' } },
       });
+    });
+  });
+});
+
+describe('while the end of the audit record cannot be read', () => {
+  const prepared = async (harness: DecisionHarness) => {
+    const { financial } = harness;
+    await grantHumanStop(financial, globalScope);
+    const approved = await routedProposal(harness, { key: 'approved' });
+    await decide(harness, approved.action, await challengeFor(harness, approved.action));
+    const waiting = await routedProposal(harness, { key: 'waiting' });
+    return {
+      approved: approved.action,
+      fence: await startWorker(financial),
+      waiting: waiting.action,
+      signed: await challengeFor(harness, waiting.action),
+      plan: await storedPlan(harness),
+    };
+  };
+
+  type Prepared = Awaited<ReturnType<typeof prepared>>;
+
+  const operations: readonly {
+    readonly name: string;
+    readonly run: (harness: DecisionHarness, ready: Prepared) => Promise<unknown>;
+    readonly done: Readonly<Record<string, unknown>>;
+  }[] = [
+    {
+      name: 'a stop',
+      run: ({ financial }) =>
+        attemptStop(financial, stopInput(stoppingHuman, globalScope, 'chain-stop')),
+      done: { kind: 'stopped' },
+    },
+    {
+      name: 'an approval',
+      run: (harness, { waiting, signed }) => attemptDecision(harness, waiting, signed),
+      done: { kind: 'decided', outcome: 'approved_once' },
+    },
+    {
+      name: 'a proposal',
+      run: (harness, { plan }) =>
+        Effect.runPromise(Effect.result(proposeFrom(harness, plan, 'proposed'))),
+      done: { kind: 'accepted' },
+    },
+    {
+      name: 'a start',
+      run: (harness, { approved, fence }) =>
+        Effect.runPromise(
+          Effect.result(
+            makeExecutionStart(proposalDependencies(harness)).startExecution({
+              actionId: approved.record.id,
+              ...fence,
+              instanceId: workerInstance,
+            }),
+          ),
+        ),
+      done: { kind: 'reserved' },
+    },
+  ];
+
+  it.each(operations)('$name changes nothing', async ({ run, done }) => {
+    await withDecisions(async (harness) => {
+      const ready = await prepared(harness);
+      const before = harness.financial.resource.snapshot();
+      expect(await run(harness, ready)).toMatchObject({ _tag: 'Success', success: done });
+      expect(before.equals(harness.financial.resource.snapshot())).toBe(false);
+    });
+    await withDecisions(async (harness) => {
+      const ready = await prepared(harness);
+      harness.financial.resource.alter((database) => {
+        database.exec(
+          "CREATE TRIGGER no_audit BEFORE INSERT ON stendar_audit_records BEGIN SELECT RAISE(ABORT, 'no audit'); END",
+        );
+      });
+      const before = harness.financial.resource.snapshot();
+
+      expect(await run(harness, ready)).not.toMatchObject({ success: done });
+
+      expect(before.equals(harness.financial.resource.snapshot())).toBe(true);
     });
   });
 });

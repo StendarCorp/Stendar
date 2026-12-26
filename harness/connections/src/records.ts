@@ -1,4 +1,10 @@
-import type { TransactionContext, Unchanged } from '@stendar/control/resources';
+import {
+  attemptRead,
+  storedRecord,
+  type StoredRow,
+  type TransactionContext,
+  type Unchanged,
+} from '@stendar/control/resources';
 import {
   ConnectionIdSchema,
   ConnectionRecordSchema,
@@ -28,39 +34,43 @@ const nullableFlagColumn = (value: boolean | null): number | null =>
 const storedJson = (value: unknown): unknown =>
   typeof value === 'string' ? (JSON.parse(value) as unknown) : value;
 
-const connectionFromRow = (row: Readonly<Record<string, unknown>>): unknown => ({
-  connectionId: row.connection_id,
-  workspaceId: row.workspace_id,
-  connectorId: row.connector_id,
-  connectorRevision: row.connector_revision,
-  rail: row.rail,
-  label: row.label,
-  accountBinding: {
-    providerAccountRef: row.provider_account_ref,
-    accountKind: row.account_kind,
-    booksAccountId: row.books_account_id,
-  },
-  settlementAsset: row.settlement_asset,
-  credential: {
-    handle: row.credential_handle,
-    keyName: row.credential_key_name,
-    fingerprint: row.credential_fingerprint,
-    algorithm: row.credential_algorithm,
-  },
-  permissions: {
-    canView: storedFlag(row.can_view),
-    canTrade: storedFlag(row.can_trade),
-    canTransfer: storedFlag(row.can_transfer),
-    observedAt: row.permissions_observed_at,
-  },
-  warnings: storedJson(row.warnings_json),
-  transferOverride: storedFlag(row.transfer_override),
-  state: row.state,
-  blockedReason: row.blocked_reason,
-  createdAt: row.created_at,
-  updatedAt: row.updated_at,
-  version: row.version,
-});
+const connectionFromRow = storedRecord(
+  'connection',
+  (row): ConnectionRecord =>
+    parseStored('connection', row.connection_id, ConnectionRecordSchema, {
+      connectionId: row.connection_id,
+      workspaceId: row.workspace_id,
+      connectorId: row.connector_id,
+      connectorRevision: row.connector_revision,
+      rail: row.rail,
+      label: row.label,
+      accountBinding: {
+        providerAccountRef: row.provider_account_ref,
+        accountKind: row.account_kind,
+        booksAccountId: row.books_account_id,
+      },
+      settlementAsset: row.settlement_asset,
+      credential: {
+        handle: row.credential_handle,
+        keyName: row.credential_key_name,
+        fingerprint: row.credential_fingerprint,
+        algorithm: row.credential_algorithm,
+      },
+      permissions: {
+        canView: storedFlag(row.can_view),
+        canTrade: storedFlag(row.can_trade),
+        canTransfer: storedFlag(row.can_transfer),
+        observedAt: row.permissions_observed_at,
+      },
+      warnings: storedJson(row.warnings_json),
+      transferOverride: storedFlag(row.transfer_override),
+      state: row.state,
+      blockedReason: row.blocked_reason,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+      version: row.version,
+    }),
+);
 
 export const readConnection = (
   context: TransactionContext,
@@ -70,6 +80,7 @@ export const readConnection = (
   },
 ): ConnectionRecord | null => {
   const row = singleRow(
+    context,
     input.access.queryRows(
       context,
       `SELECT ${connectionColumns} FROM ${CONNECTIONS_TABLES.records} WHERE connection_id = ?`,
@@ -78,13 +89,7 @@ export const readConnection = (
     'connection',
     input.connectionId,
   );
-  if (row === null) return null;
-  return parseStored(
-    'connection',
-    input.connectionId,
-    ConnectionRecordSchema,
-    connectionFromRow(row),
-  );
+  return row === null ? null : connectionFromRow(row);
 };
 
 const currentStates = ['active', 'blocked'] as const satisfies readonly ConnectionRecord['state'][];
@@ -99,14 +104,7 @@ export const listCurrentConnections = (
       `SELECT ${connectionColumns} FROM ${CONNECTIONS_TABLES.records} WHERE workspace_id = ? AND state IN (?, ?) ORDER BY created_at, connection_id`,
       [input.workspaceId, ...currentStates],
     )
-    .map((row) =>
-      parseStored(
-        'connection',
-        typeof row.connection_id === 'string' ? row.connection_id : 'unknown',
-        ConnectionRecordSchema,
-        connectionFromRow(row),
-      ),
-    );
+    .allOrNone(connectionFromRow);
 
 export const listConnections = (
   context: TransactionContext,
@@ -135,15 +133,9 @@ export const listConnections = (
     [...parameters, input.limit + 1],
   );
   const items = rows
+    .allOrNone((row) => row)
     .slice(0, input.limit)
-    .map((row) =>
-      parseStored(
-        'connection',
-        typeof row.connection_id === 'string' ? row.connection_id : 'unknown',
-        ConnectionRecordSchema,
-        connectionFromRow(row),
-      ),
-    );
+    .map(connectionFromRow);
   const last = items.at(-1);
   return {
     items,
@@ -163,21 +155,15 @@ type StoredConnection =
   | { readonly kind: 'readable'; readonly record: ConnectionRecord }
   | { readonly kind: 'unreadable'; readonly connectionId: string };
 
-const storedConnection = (row: Readonly<Record<string, unknown>>): StoredConnection => {
-  const connectionId = typeof row.connection_id === 'string' ? row.connection_id : 'unknown';
-  try {
-    return {
-      kind: 'readable',
-      record: parseStored(
-        'connection',
-        connectionId,
-        ConnectionRecordSchema,
-        connectionFromRow(row),
-      ),
-    };
-  } catch {
-    return { kind: 'unreadable', connectionId };
-  }
+const connectionIdOfRow = storedRecord('connection', (row): string =>
+  typeof row.connection_id === 'string' ? row.connection_id : 'unknown',
+);
+
+const storedConnection = (row: StoredRow): StoredConnection => {
+  const read = attemptRead(() => connectionFromRow(row));
+  return read.kind === 'read'
+    ? { kind: 'readable', record: read.fact }
+    : { kind: 'unreadable', connectionId: connectionIdOfRow(row) };
 };
 
 export const listConnectionsForBinding = (
@@ -186,12 +172,14 @@ export const listConnectionsForBinding = (
 ): ConnectionListing => {
   const readable: ConnectionRecord[] = [];
   const unreadable: string[] = [];
-  for (const row of access.queryRows(
-    context,
-    `SELECT ${connectionColumns} FROM ${CONNECTIONS_TABLES.records} ORDER BY created_at, connection_id`,
-    [],
-  )) {
-    const stored = storedConnection(row);
+  const connections = access
+    .queryRows(
+      context,
+      `SELECT ${connectionColumns} FROM ${CONNECTIONS_TABLES.records} ORDER BY created_at, connection_id`,
+      [],
+    )
+    .allOrNone(storedConnection);
+  for (const stored of connections) {
     if (stored.kind === 'unreadable') unreadable.push(stored.connectionId);
     else readable.push(stored.record);
   }
@@ -279,6 +267,7 @@ export const readLiveConnectionForAccount = (
   },
 ): ConnectionRecord | null => {
   const row = singleRow(
+    context,
     input.access.queryRows(
       context,
       `SELECT ${connectionColumns} FROM ${CONNECTIONS_TABLES.records} WHERE connector_id = ? AND rail = ? AND provider_account_ref = ? AND state <> ?`,
@@ -287,16 +276,15 @@ export const readLiveConnectionForAccount = (
     'connection',
     input.providerAccountRef,
   );
-  if (row === null) return null;
-  return parseStored(
-    'connection',
-    input.providerAccountRef,
-    ConnectionRecordSchema,
-    connectionFromRow(row),
-  );
+  return row === null ? null : connectionFromRow(row);
 };
 
 const activeState = 'active' satisfies ConnectionRecord['state'];
+
+const connectionIdFromRow = storedRecord(
+  'connection',
+  (row): ConnectionId => ConnectionIdSchema.parse(row.connection_id),
+);
 
 export const listActiveConnections = (
   context: TransactionContext,
@@ -308,7 +296,7 @@ export const listActiveConnections = (
       `SELECT connection_id FROM ${CONNECTIONS_TABLES.records} WHERE state = ? ORDER BY created_at, connection_id`,
       [activeState],
     )
-    .map((row) => ConnectionIdSchema.parse(row.connection_id));
+    .allOrNone(connectionIdFromRow);
 
 const currentActiveConnection = (
   context: TransactionContext,

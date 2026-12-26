@@ -1644,7 +1644,10 @@ describe('work held by a stop', () => {
         },
       ]);
       expect(restrictions.map(({ record }) => Object.entries(record))).toStrictEqual([
-        [['kind', 'unreadable']],
+        [
+          ['kind', 'unreadable'],
+          ['subject', {}],
+        ],
       ]);
       expect(unreadableScopes).toStrictEqual([]);
       expect(await propose(harness, agent, 'proposal-key-1')).toMatchObject({

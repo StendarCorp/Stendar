@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { Effect } from 'effect';
+import { z } from 'zod';
 import type { ActionRow, ActionsPersistenceAccess } from '../actions/assembly.js';
 import type { PolicyExpectation, StoredPlan } from '../actions/index.js';
 import {
@@ -43,10 +44,12 @@ import {
   type ClockUncertaintyReport,
   type TrustedTimeObservation,
 } from '../lifecycle/index.js';
-import type {
-  ProductDatabaseResource,
-  TransactionContext,
-  TrustedClockResource,
+import {
+  damaged,
+  storedRecord,
+  type ProductDatabaseResource,
+  type TransactionContext,
+  type TrustedClockResource,
 } from '../resources/index.js';
 
 export type FinancialCoordinationAccess = ActionsPersistenceAccess &
@@ -203,7 +206,11 @@ const pinnedDocument = (
     revision: input.pinnedRevision,
   });
   if (document === null) {
-    throw new TypeError(`pinned policy revision ${input.pinnedRevision} is not stored`);
+    throw damaged(
+      context,
+      'policy',
+      new TypeError(`pinned policy revision ${input.pinnedRevision} is not stored`),
+    );
   }
   return document;
 };
@@ -279,6 +286,16 @@ export const policyBudgetCapacityRequests = (input: {
     count: input.facts.count,
   }));
 
+const proposerCredentialFromRow = storedRecord('credential', (row) =>
+  z
+    .object({
+      revoked_at: z.string().nullable(),
+      revocation_version: z.number().int().positive(),
+      expires_at: z.string().refine((instant) => Number.isFinite(Date.parse(instant))),
+    })
+    .parse(row),
+);
+
 export const proposerCredentialCurrent = (
   context: TransactionContext,
   input: {
@@ -291,13 +308,14 @@ export const proposerCredentialCurrent = (
   if (input.credentialId === null) return true;
   const row = input.access.queryRows(
     context,
-    'SELECT revoked_at, revocation_version, expires_at FROM stendar_identity_credentials WHERE id = ?',
+    'SELECT id, revoked_at, revocation_version, expires_at FROM stendar_identity_credentials WHERE id = ?',
     [input.credentialId],
-  )[0];
+  ).first;
   if (row === undefined) return false;
-  if (row.revoked_at !== null && row.revoked_at !== undefined) return false;
-  if (row.revocation_version !== input.revocationVersion) return false;
-  if (typeof row.expires_at !== 'string') return false;
-  const expiresAt = Date.parse(row.expires_at);
-  return Number.isFinite(expiresAt) && expiresAt > input.nowMilliseconds;
+  const credential = proposerCredentialFromRow(row);
+  return (
+    credential.revoked_at === null &&
+    credential.revocation_version === input.revocationVersion &&
+    Date.parse(credential.expires_at) > input.nowMilliseconds
+  );
 };

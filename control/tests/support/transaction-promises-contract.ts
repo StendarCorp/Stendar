@@ -6,6 +6,7 @@ import { z } from 'zod';
 import { makeEmergencyStop } from '@stendar/control/coordination/emergency-stop';
 import {
   attemptRead,
+  damaged,
   StorageTransactionError,
   StoredFactError,
   type TransactionContext,
@@ -31,6 +32,7 @@ import {
   stopInput,
 } from './emergency-stop-fixtures.js';
 import type { SqliteTestDatabase } from './sqlite-test-database.js';
+import { columnsOf } from './stored-columns.js';
 
 type OpenResource = (
   databasePath: string,
@@ -239,10 +241,9 @@ const createValues: Batch = (resource, context) =>
 const valuesIn = (resource: SqliteTestDatabase) =>
   resource.read((context) =>
     Effect.sync(() =>
-      resource
-        .readTransaction(context)
-        .queryRows('SELECT id FROM promised_values ORDER BY id')
-        .map(({ id }) => id),
+      columnsOf(
+        resource.readTransaction(context).queryRows('SELECT id FROM promised_values ORDER BY id'),
+      ).map(({ id }) => id),
     ),
   );
 
@@ -273,7 +274,7 @@ const describeEndedTransactions = (open: OpenResource): void => {
       };
 
     const ending: Batch = (resource, context) => {
-      resource.readTransaction(context).queryValue(endingSql);
+      resource.readTransaction(context).queryRows(endingSql);
     };
 
     const outcomeOf = async (mode: 'read' | 'write', steps: readonly Batch[], code: string) => {
@@ -310,7 +311,7 @@ const describeEndedTransactions = (open: OpenResource): void => {
               resource.readTransaction(context).queryRows('SELECT 1');
             }, refusals),
             goingOnAfter((resource, context) => {
-              resource.writeTransaction(context).queryValue('SELECT 1');
+              resource.writeTransaction(context).queryRows('SELECT 1');
             }, refusals),
           ],
           code,
@@ -351,7 +352,7 @@ const describeEndedTransactions = (open: OpenResource): void => {
         [
           store('before'),
           (resource, context) => {
-            resource.writeTransaction(context).queryValue('PRAGMA max_page_count = 1');
+            resource.writeTransaction(context).queryRows('PRAGMA max_page_count = 1');
           },
           goingOnAfter(store(large), refusals),
           goingOnAfter(store('after'), refusals),
@@ -436,9 +437,12 @@ const unreadablePlan =
   'the plan of an action cannot be read, so nothing offers to decide it and it does not start';
 
 const meetDamage = (context: TransactionContext): void => {
-  attemptRead(context, 'plan', unreadableAction, () => {
-    throw new StoredFactError({ message: 'damaged' });
-  });
+  attemptRead(
+    () => {
+      throw damaged(context, 'plan', new StoredFactError({ message: 'damaged' }));
+    },
+    { actionId: unreadableAction },
+  );
 };
 
 const named = {
@@ -545,7 +549,7 @@ const describeUnreadableRecords = (open: OpenResource, logTo: LogTo): void => {
           Effect.sync(() => {
             store('written')(resource, context);
             meetDamage(context);
-            resource.readTransaction(context).queryValue(endingSql);
+            resource.readTransaction(context).queryRows(endingSql);
           }),
         );
         return Effect.promise(() =>

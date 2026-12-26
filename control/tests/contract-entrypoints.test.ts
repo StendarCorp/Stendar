@@ -167,7 +167,22 @@ const providerTransportAndSecretEffectExports = [
 ];
 const readSnapshotExports = ['ReadSnapshot', 'Unchanged'];
 
-const unreadableFactExports = ['attemptRead', 'makeUnreadableLog', 'StoredFactError'];
+const storedRowExports = [
+  'attemptPart',
+  'attemptRead',
+  'attemptWrite',
+  'damaged',
+  'damagedToo',
+  'makeUnreadableLog',
+  'readableAmong',
+  'storedColumn',
+  'StoredFactError',
+  'storedRecord',
+  'StoredRow',
+  'StoredRows',
+];
+
+const survivingPassExports = ['holdingFailures', 'leavingOutDamage', 'makeSurvivingPasses'];
 
 const secretHolderExports = ['SECRET_REDACTION_MARKER', 'Secret', 'SecretWiped'];
 
@@ -266,7 +281,8 @@ describe('control contract entrypoints', () => {
         ...releasedResourcesExports,
         ...providerTransportAndSecretEffectExports,
         ...readSnapshotExports,
-        ...unreadableFactExports,
+        ...storedRowExports,
+        ...survivingPassExports,
         ...secretHolderExports,
         ...logAnnotationExports,
       ].sort(),

@@ -1,5 +1,5 @@
 import { Effect } from 'effect';
-import { holdingFailures } from '@stendar/control/coordination/outcome-recording';
+import { holdingFailures } from '@stendar/control/resources';
 
 declare const carried: { readonly connectionId: string; readonly error: string };
 

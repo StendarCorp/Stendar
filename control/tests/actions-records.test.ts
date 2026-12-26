@@ -37,8 +37,9 @@ import {
   NonHumanCredentialPrincipalContextSchema,
   type VerifiedPrincipalContext,
 } from '@stendar/control/contracts/domain-envelopes';
-import type { TransactionContext } from '@stendar/control/resources';
+import { readableAmong, type TransactionContext } from '@stendar/control/resources';
 import { openSqliteTestDatabase, type SqliteTestDatabase } from './support/sqlite-test-database.js';
+import { columnsOf } from './support/stored-columns.js';
 import { matching } from '../../tests/matchers.js';
 
 const directories: string[] = [];
@@ -315,8 +316,9 @@ const actionCount = (database: Database) =>
   read(
     database,
     (context) =>
-      database.access.queryRows(context, 'SELECT count(*) AS total FROM stendar_actions_records')[0]
-        ?.total,
+      columnsOf(
+        database.access.queryRows(context, 'SELECT count(*) AS total FROM stendar_actions_records'),
+      )[0]?.total,
   );
 
 const ownerFor = (database: Database) =>
@@ -961,7 +963,9 @@ describe('actions records recovery and worker reads', () => {
         listNonTerminalActions(context, { access: database.access }),
       );
 
-      expect(pending.map((action) => [action.record.id, action.record.state])).toEqual([
+      expect(
+        readableAmong(pending).map((action) => [action.record.id, action.record.state]),
+      ).toEqual([
         [executingAction.record.id, 'executing'],
         [awaiting.record.id, 'awaiting_approval'],
         [scheduledAction.record.id, 'scheduled'],

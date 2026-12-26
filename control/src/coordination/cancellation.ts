@@ -10,7 +10,7 @@ import {
   readActionRow,
   readActiveClaim,
   readCancellationRequest,
-  readStoredPlan,
+  readPlanOfAction,
   recordActionBlocker,
   recordCancellationAttempt,
   recordCancellationRequest,
@@ -45,7 +45,11 @@ import {
   verifiedPrincipalId,
   type VerifiedPrincipalContext,
 } from '../contracts/domain-envelopes.js';
-import type { StorageTransactionError, TransactionContext } from '../resources/index.js';
+import {
+  damaged,
+  type StorageTransactionError,
+  type TransactionContext,
+} from '../resources/index.js';
 import {
   asStorageError,
   executionAudit,
@@ -212,7 +216,8 @@ const appendStopAudit = (
 
 const requireAction = (context: TransactionContext, step: StopStep, id: ActionId): ActionRow => {
   const action = readActionRow(context, step.dependencies.access, id);
-  if (action === null) throw new ActionsStoredFactError({ fact: 'action', id });
+  if (action === null)
+    throw damaged(context, 'action', new ActionsStoredFactError({ fact: 'action', id }));
   return action;
 };
 
@@ -247,17 +252,25 @@ const replayedCancellation = (
   target: IdempotencyTarget,
 ): CancellationResult => {
   if (target.kind !== 'cancellation_request') {
-    throw new ActionsStoredFactError({
-      fact: 'idempotency_binding',
-      id: step.request.idempotencyKey,
-    });
+    throw damaged(
+      context,
+      'repeated request',
+      new ActionsStoredFactError({
+        fact: 'idempotency_binding',
+        id: step.request.idempotencyKey,
+      }),
+    );
   }
   const request = readCancellationRequest(context, step.dependencies.access, target.id);
   if (request === null) {
-    throw new ActionsStoredFactError({
-      fact: 'idempotency_binding',
-      id: step.request.idempotencyKey,
-    });
+    throw damaged(
+      context,
+      'repeated request',
+      new ActionsStoredFactError({
+        fact: 'idempotency_binding',
+        id: step.request.idempotencyKey,
+      }),
+    );
   }
   return {
     kind: request.state === 'stopped_before_attempt' ? 'stopped' : 'requested',
@@ -336,10 +349,14 @@ const withdrawOnContext = (context: TransactionContext, step: StopStep): Withdra
   if (lookup.kind === 'rejected') return lookup;
   if (lookup.kind === 'replay') {
     if (lookup.target.kind !== 'action') {
-      throw new ActionsStoredFactError({
-        fact: 'idempotency_binding',
-        id: step.request.idempotencyKey,
-      });
+      throw damaged(
+        context,
+        'repeated request',
+        new ActionsStoredFactError({
+          fact: 'idempotency_binding',
+          id: step.request.idempotencyKey,
+        }),
+      );
     }
     return {
       kind: 'withdrawn',
@@ -483,7 +500,12 @@ const providerCancelRequest = (
   const submission = listAttemptsForAction(context, { access, actionId }).find(
     (attempt) => attempt.kind === 'submission',
   );
-  if (submission === undefined) throw new ActionsStoredFactError({ fact: 'attempt', id: actionId });
+  if (submission === undefined)
+    throw damaged(
+      context,
+      'attempt',
+      new ActionsStoredFactError({ fact: 'attempt', id: actionId }),
+    );
   return {
     providerOrderRef: recordedProviderOrderRef(context, access, actionId),
     attemptRecordedAt: submission.createdAt,
@@ -499,9 +521,13 @@ const recordAttemptOnContext = (
   const request = readCancellationRequest(context, access, step.requestId);
   if (request === null || request.state !== 'awaiting_attempt') return attemptNotEligible;
   const action = readActionRow(context, access, request.actionId);
-  if (action === null) throw new ActionsStoredFactError({ fact: 'action', id: request.actionId });
-  const plan = readStoredPlan(context, access, action.record.planId);
-  if (plan === null) throw new ActionsStoredFactError({ fact: 'plan', id: action.record.planId });
+  if (action === null)
+    throw damaged(
+      context,
+      'action',
+      new ActionsStoredFactError({ fact: 'action', id: request.actionId }),
+    );
+  const plan = readPlanOfAction(context, access, action);
   const audit = { appendAudit: step.appendAudit, plan, recordedAt };
   const actionId = action.record.id;
   if (isTerminalActionState(action.record.state)) {

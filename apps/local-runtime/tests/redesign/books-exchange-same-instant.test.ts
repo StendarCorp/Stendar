@@ -20,6 +20,7 @@ import {
   interpretExchangeEvidence,
   type ExchangeEnvelopeV2,
 } from '@stendar/feature-exchange';
+import { columnsOf } from '../../../../control/tests/support/stored-columns.js';
 import {
   initializeFreshSqliteProductDatabase,
   openSqliteProductDatabase,
@@ -212,7 +213,9 @@ const rows = (
   access: BooksPersistenceAccess,
   sql: string,
 ) =>
-  Effect.runPromise(resource.read((context) => Effect.sync(() => access.queryRows(context, sql))));
+  Effect.runPromise(
+    resource.read((context) => Effect.sync(() => columnsOf(access.queryRows(context, sql)))),
+  );
 
 const tableCount = async (
   resource: SqliteProductDatabaseResource,

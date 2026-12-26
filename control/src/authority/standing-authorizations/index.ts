@@ -11,6 +11,7 @@ import {
   scaledToDecimal,
   type Decimal,
   type EffectFacts,
+  RefusedValueError,
 } from '../../contracts/index.js';
 
 export const STANDING_AUTHORIZATION_LIST_OPERATION =
@@ -31,7 +32,7 @@ const isStandingAuthorizationId = (value: string): value is StandingAuthorizatio
 
 export const standingAuthorizationId = (value: string): StandingAuthorizationId => {
   if (!isStandingAuthorizationId(value)) {
-    throw new TypeError('standing authorization ID must match the generated identifier');
+    throw new RefusedValueError('standing authorization ID must match the generated identifier');
   }
   return value;
 };

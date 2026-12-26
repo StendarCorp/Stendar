@@ -66,6 +66,11 @@ export interface ApprovalDeadline {
   readonly approvalNoExpiry: boolean;
 }
 
+const LATEST_INSTANT = Date.UTC(9999, 11, 31, 23, 59, 59, 999);
+
+export const instantAfter = (startMilliseconds: number, milliseconds: number): string =>
+  new Date(Math.min(startMilliseconds + milliseconds, LATEST_INSTANT)).toISOString();
+
 const decidedAtSchema = z.iso.datetime({ offset: true });
 
 export const approvalDeadline = (input: {
@@ -79,9 +84,7 @@ export const approvalDeadline = (input: {
   switch (validity.kind) {
     case 'milliseconds':
       return {
-        approvalValidUntil: new Date(
-          Date.parse(input.decidedAt) + validity.milliseconds,
-        ).toISOString(),
+        approvalValidUntil: instantAfter(Date.parse(input.decidedAt), validity.milliseconds),
         approvalNoExpiry: false,
       };
     case 'no_expiry':

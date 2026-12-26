@@ -160,6 +160,7 @@ describe('stendar CLI', () => {
     expect(result).toEqual({
       auditHead: fixture.manifest.auditHead,
       issues: ['audit head mismatch at ordinal 2'],
+      recoveries: [],
       valid: false,
     });
   });

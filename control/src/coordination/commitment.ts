@@ -4,7 +4,7 @@ import {
   mintSubmissionAuthorization,
   readActionRow,
   readFencedClaim,
-  readStoredPlan,
+  readPlanOfAction,
   recordSubmissionAttempt,
   releaseClaim,
   transitionAction,
@@ -136,8 +136,8 @@ const readCurrentClaim = (
     claim: input.request.claim,
   });
   if (claim === null) return staleClaim;
-  const plan = readStoredPlan(context, access, action.record.planId);
-  return plan === null ? notEligible : { kind: 'current', action, plan, claim };
+  const plan = readPlanOfAction(context, access, action);
+  return { kind: 'current', action, plan, claim };
 };
 
 const restartExecution = (

@@ -6,7 +6,7 @@ import {
   listExpiryCandidates,
   readActionRow,
   readActiveClaim,
-  readStoredPlan,
+  readPlanOfAction,
   releaseClaim,
   transitionAction,
   type ActionRow,
@@ -23,6 +23,10 @@ import { standingAuthorizationId } from '../authority/standing-authorizations/in
 import { readStandingAuthorization } from '../authority/standing-authorizations/assembly.js';
 import {
   attemptRead,
+  attemptWrite,
+  damaged,
+  leavingOutDamage,
+  readableAmong,
   type AttemptedRead,
   type StorageTransactionError,
   type TransactionContext,
@@ -71,16 +75,6 @@ const clockUncertain = { kind: 'clock_uncertain' } as const;
 const planExpired: Ending = { state: 'plan_stale', terminalCause: 'plan_expired' };
 const approvalExpired: Ending = { state: 'cancelled', terminalCause: 'approval_expired' };
 
-const storedPlanOf = (
-  context: TransactionContext,
-  dependencies: FinancialCoordinationDependencies,
-  action: ActionRow,
-): StoredPlan => {
-  const plan = readStoredPlan(context, dependencies.access, action.record.planId);
-  if (plan === null) throw new ActionsStoredFactError({ fact: 'plan', id: action.record.planId });
-  return plan;
-};
-
 type DueFacts = Pick<ExpiryCandidate, 'coverageKind' | 'approvalValidity' | 'planValidUntil'> & {
   readonly state: ActionRow['record']['state'];
 };
@@ -127,7 +121,7 @@ const dueActionOf = (
   input: Omit<StepInput, 'observed'>,
   action: ActionRow,
 ): DueAction | null => {
-  const plan = storedPlanOf(context, input.dependencies, action);
+  const plan = readPlanOfAction(context, input.dependencies.access, action);
   const ending = dueEnding(dueFactsOf(action, plan), input.now.nowMilliseconds);
   if (ending === null) return null;
   const claim = readActiveClaim(context, {
@@ -180,17 +174,21 @@ export const expireActionWhenDue = (
   context: TransactionContext,
   input: Omit<StepInput, 'observed'> & { readonly actionId: string },
 ): AttemptedRead<Step> => {
-  const due = attemptRead(context, 'expiry', input.actionId, () => {
+  const due = attemptRead(() => {
     const action = readActionRow(context, input.dependencies.access, input.actionId);
     return action === null || !isExpiringState(action.record.state)
       ? null
       : dueActionOf(context, input, action);
-  });
+  }, input);
   if (due.kind === 'unreadable') return due;
-  return {
-    kind: 'read',
-    fact: due.fact === null ? 'skipped' : endDueAction(context, input, due.fact),
-  };
+  const { fact } = due;
+  return fact === null
+    ? { kind: 'read', fact: 'skipped' }
+    : attemptWrite(
+        (sql) => input.dependencies.access.execute(context, sql),
+        () => endDueAction(context, input, fact),
+        input,
+      );
 };
 
 const coveredByStandingAuthorization = (action: ActionRow): boolean =>
@@ -212,7 +210,14 @@ const allowOnContext = (context: TransactionContext, input: StepInput): Step => 
     (attempt) => attempt.kind === 'submission',
   );
   if (submission === undefined) {
-    throw new ActionsStoredFactError({ fact: 'attempt', id: actionId });
+    throw damaged(
+      context,
+      'attempt',
+      new ActionsStoredFactError({ fact: 'attempt', id: actionId }),
+      {
+        actionId,
+      },
+    );
   }
   const reservation = listActiveReservations(context, { access, actionId }).find(
     (candidate) =>
@@ -257,14 +262,12 @@ export const makeExpiry = (dependencies: FinancialCoordinationDependencies): Exp
       return yield* Effect.try({
         try: () => {
           return {
-            expiring: listExpiryCandidates(context, {
-              access,
-              nowMilliseconds: now.nowMilliseconds,
-            }).filter((candidate) => dueEnding(candidate, now.nowMilliseconds) !== null),
-            awaitingAllowance: listActionsInStates(context, {
-              access,
-              states: ['reconciliation_required'],
-            })
+            expiring: readableAmong(
+              listExpiryCandidates(context, { access, nowMilliseconds: now.nowMilliseconds }),
+            ).filter((candidate) => dueEnding(candidate, now.nowMilliseconds) !== null),
+            awaitingAllowance: readableAmong(
+              listActionsInStates(context, { access, states: ['reconciliation_required'] }),
+            )
               .filter(coveredByStandingAuthorization)
               .map((action) => action.record),
           };
@@ -301,13 +304,13 @@ export const makeExpiry = (dependencies: FinancialCoordinationDependencies): Exp
       if (candidates === null) return clockUncertain;
       let expired = 0;
       for (const action of candidates.expiring) {
-        const step = yield* stepWrite(endOnContext, action);
+        const step = yield* leavingOutDamage(stepWrite(endOnContext, action), 'skipped');
         if (step === 'clock_uncertain') return clockUncertain;
         if (step === 'applied') expired += 1;
       }
       let allowancesApplied = 0;
       for (const action of candidates.awaitingAllowance) {
-        const step = yield* stepWrite(allowOnContext, action);
+        const step = yield* leavingOutDamage(stepWrite(allowOnContext, action), 'skipped');
         if (step === 'clock_uncertain') return clockUncertain;
         if (step === 'applied') allowancesApplied += 1;
       }

@@ -190,6 +190,8 @@ const createPersistence = (
     append: () => {
       throw new Error('this fixture only reads and exports audit records');
     },
+    countThrough: (ordinal) =>
+      Effect.succeed(records.filter((record) => record.ordinal <= ordinal).length),
     exportHead: (scope) =>
       Effect.succeed(records.findLast((record) => record.scope === scope)?.ordinal ?? 0),
     manifests,
@@ -268,6 +270,7 @@ const exportGoldenChain = async (records: readonly AuditRecord[] = goldenRecords
 const exportStoredChain = async (input: {
   readonly scopes: readonly string[];
   readonly tamper?: string;
+  readonly afterwards?: readonly string[];
 }) => {
   const stateDirectory = mkdtempSync(path.join(tmpdir(), 'stendar-audit-stored-'));
   directories.push(stateDirectory);
@@ -294,8 +297,8 @@ const exportStoredChain = async (input: {
           },
           resource: database,
         });
-        for (const [index, scope] of input.scopes.entries()) {
-          yield* database.write((transaction) =>
+        const append = (index: number, scope: string) =>
+          database.write((transaction) =>
             Effect.sync(() =>
               appendAuditRecord(transaction, {
                 persistence,
@@ -312,9 +315,12 @@ const exportStoredChain = async (input: {
               }),
             ),
           );
-        }
+        for (const [index, scope] of input.scopes.entries()) yield* append(index, scope);
         if (input.tamper !== undefined) {
           yield* execute(input.tamper);
+        }
+        for (const [index, scope] of (input.afterwards ?? []).entries()) {
+          yield* append(input.scopes.length + index, scope);
         }
         const custody = createCustody();
         const service = makeAuditService({
@@ -368,7 +374,9 @@ const runEvidenceVerify = async (files: Awaited<ReturnType<typeof exportStoredCh
     );
   return {
     failure: outcome,
-    result: JSON.parse(String(output.log.mock.calls[0]?.[0])) as { readonly issues: unknown },
+    result: JSON.parse(String(output.log.mock.calls[0]?.[0])) as {
+      readonly issues: unknown;
+    },
   };
 };
 
@@ -405,6 +413,42 @@ describe('stored audit chain, signed export, and the evidence verify command', (
   );
 });
 
+describe('an export of an audit record that was repaired', () => {
+  it.each([
+    ['UPDATE stendar_audit_chain_state SET next_ordinal = 9', 3, 2, 0, 'as-named'],
+    ['DELETE FROM stendar_audit_records WHERE ordinal = 2', 3, 1, 1, 'not-as-named'],
+    ['DELETE FROM stendar_audit_chain_state', 3, 2, 'unknown', 'unknown'],
+    [
+      `UPDATE stendar_audit_chain_state SET head_hash = '${'f'.repeat(64)}'`,
+      3,
+      2,
+      'unknown',
+      'not-as-named',
+    ],
+  ])(
+    'names the repair after %s, also when another workspace caused it',
+    async (tamper, recordOrdinal, afterOrdinal, missingRecords, lastRecord) => {
+      const verified = await runEvidenceVerify(
+        await exportStoredChain({
+          scopes: ['workspace-alpha', 'workspace-alpha'],
+          tamper,
+          afterwards: ['workspace-beta'],
+        }),
+      );
+
+      expect(verified).toEqual({
+        failure: null,
+        result: {
+          auditHead: matching.objectContaining({ ordinal: recordOrdinal }),
+          issues: [],
+          recoveries: [{ recordOrdinal, afterOrdinal, missingRecords, lastRecord }],
+          valid: true,
+        },
+      });
+    },
+  );
+});
+
 describe('signed audit export and the CLI offline verifier', () => {
   it('exports the committed golden chain and verifies the untouched pair', async () => {
     const { exportBytes, exported, lineage, manifestPath, persistence } = await exportGoldenChain();
@@ -427,6 +471,7 @@ describe('signed audit export and the CLI offline verifier', () => {
     ).toEqual({
       auditHead: exported.manifest.auditHead,
       issues: [],
+      recoveries: [],
       valid: true,
     });
     expect(persistence.manifests).toHaveLength(1);
@@ -463,6 +508,7 @@ describe('signed audit export and the CLI offline verifier', () => {
     ).toEqual({
       auditHead: exported.manifest.auditHead,
       issues: ['record hash mismatch at ordinal 2'],
+      recoveries: [],
       valid: false,
     });
   });

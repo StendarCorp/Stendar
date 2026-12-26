@@ -34,7 +34,7 @@ import {
   advanceExecutionGeneration,
   commitAdmissionEpoch,
 } from '@stendar/control/lifecycle/assembly';
-import { runtimeInstanceId, type TransactionContext } from '@stendar/control/resources';
+import { runtimeInstanceId } from '@stendar/control/resources';
 import {
   enrolledHuman,
   financialStart,
@@ -150,8 +150,7 @@ export const acceptanceDependencies = (harness: FinancialHarness) => ({
 });
 
 const lifecycleAccess = (harness: FinancialHarness) => ({
-  queryValue: (context: TransactionContext, sql: string, parameters?: readonly unknown[]) =>
-    harness.resource.writeTransaction(context).queryValue(sql, parameters),
+  queryRows: harness.access.queryRows,
   execute: harness.access.execute,
 });
 

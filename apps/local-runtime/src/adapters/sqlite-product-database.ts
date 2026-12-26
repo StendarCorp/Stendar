@@ -28,6 +28,7 @@ import {
   type StorageSettingName,
   type TransactionContext,
   type VerifiedConnectionSettings,
+  StoredRows,
 } from '@stendar/control/resources';
 
 const synchronousNames = new Map<number, 'full'>([[2, 'full']]);
@@ -119,11 +120,7 @@ const missingDatabaseError = (databasePath: string): StorageOpenError =>
 interface SqliteProductDatabaseOpenOptions extends ProductDatabaseOpenOptions {}
 
 export interface SqliteReadAccess {
-  readonly queryValue: (sql: string, parameters?: readonly unknown[]) => unknown;
-  readonly queryRows: (
-    sql: string,
-    parameters?: readonly unknown[],
-  ) => readonly Readonly<Record<string, unknown>>[];
+  readonly queryRows: (sql: string, parameters?: readonly unknown[]) => StoredRows;
 }
 
 export interface SqliteWriteAccess extends SqliteReadAccess {
@@ -280,25 +277,24 @@ const statementIn = (database: SqliteConnection, sql: string) => {
   return database.prepare(sql);
 };
 
-const makeTransactionAccess = (database: SqliteConnection): SqliteWriteAccess => ({
+const makeTransactionAccess = (
+  database: SqliteConnection,
+  context: TransactionContext,
+): SqliteWriteAccess => ({
   execute: (sql, parameters = []) => {
     runSqlite(() => {
       statementIn(database, sql).run(...storableParameters(parameters));
     });
   },
-  queryValue: (sql, parameters = []) =>
-    runSqlite(() => {
-      const row: unknown = statementIn(database, sql).get(...storableParameters(parameters));
-      if (row === undefined) {
-        return undefined;
-      }
-      return Object.values(sqliteRow(row))[0];
-    }),
   queryRows: (sql, parameters = []) =>
-    runSqlite(() =>
-      statementIn(database, sql)
-        .all(...storableParameters(parameters))
-        .map(sqliteRow),
+    runSqlite(
+      () =>
+        new StoredRows(
+          context,
+          statementIn(database, sql)
+            .all(...storableParameters(parameters))
+            .map(sqliteRow),
+        ),
     ),
 });
 
@@ -358,9 +354,8 @@ const makeResource = (
         throw cause;
       }
       const context = makeContext();
-      const access = makeTransactionAccess(database);
+      const access = makeTransactionAccess(database, context);
       readAccess.set(context, {
-        queryValue: access.queryValue,
         queryRows: access.queryRows,
       });
       if (mode === 'write') {

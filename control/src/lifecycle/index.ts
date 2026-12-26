@@ -76,7 +76,7 @@ export {
   disclosureDiagnosticsLockPath,
   disclosureDiagnosticsPath,
 } from './disclosure-diagnostics.js';
-import { canonicalJsonSha256 } from '../contracts/index.js';
+import { canonicalJsonSha256, RefusedValueError } from '../contracts/index.js';
 import type { CapabilityFamilySchema } from '../contracts/operation-contract.js';
 import type {
   MonotonicEpoch,
@@ -201,7 +201,9 @@ const validatedIdentityValue = <A extends string>(
   name: string,
 ): A => {
   if (!isValue(value)) {
-    throw new TypeError(`${name} must be a nonempty printable value of at most 128 characters`);
+    throw new RefusedValueError(
+      `${name} must be a nonempty printable value of at most 128 characters`,
+    );
   }
   return value;
 };

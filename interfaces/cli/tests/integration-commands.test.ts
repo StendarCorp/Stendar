@@ -2129,6 +2129,7 @@ describe('client protocol integration commands', () => {
       'authority.proposal-assignments.list': () => ({
         kind: 'listed',
         proposals: [proposal],
+        unreadable: [],
         nextCursor: null,
       }),
       'authority.proposal-decision.begin': () => ({
@@ -4595,6 +4596,7 @@ describe('every CLI command in the command registry, classified by what a lost a
         assignedAt: new Date().toISOString(),
       },
     ],
+    unreadable: [],
     nextCursor: null,
   };
   const pendingEnrollment = {

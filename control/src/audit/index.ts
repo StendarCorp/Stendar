@@ -80,6 +80,38 @@ export const AuditEvidenceManifestSchema = AuditEvidenceManifestBodySchema.exten
   signature: z.string().min(1).max(1024),
 }).strict();
 
+export const AUDIT_CHAIN_RECOVERY_EVENT = 'audit.chain-recovered' as const;
+export const AUDIT_CHAIN_RECOVERY_ID = 'audit-recovery-' as const;
+
+export const isChainRecovery = ({
+  id,
+  eventType,
+}: Pick<AuditDisclosureRecord, 'id' | 'eventType'>): boolean =>
+  eventType === AUDIT_CHAIN_RECOVERY_EVENT || id.startsWith(AUDIT_CHAIN_RECOVERY_ID);
+
+const heldValueSchema = z.union([
+  z.number().int(),
+  sha256Schema,
+  z.null(),
+  z.object({ unreadable: z.enum(['text', 'number', 'bytes']), sha256: sha256Schema }).strict(),
+]);
+
+export const AuditChainRecoverySchema = z.object({
+  continuesFrom: z
+    .object({ ordinal: z.number().int().positive(), recordHash: heldValueSchema })
+    .strict()
+    .nullable(),
+  chainStateHeld: z
+    .object({ nextOrdinal: heldValueSchema, headHash: heldValueSchema })
+    .strict()
+    .nullable(),
+  missingRecords: z.union([z.number().int().nonnegative(), z.literal('unknown')]),
+  lastRecord: z.enum(['as-named', 'not-as-named', 'unknown']),
+});
+
+export type AuditHeldValue = z.infer<typeof heldValueSchema>;
+export type AuditChainRecovery = z.infer<typeof AuditChainRecoverySchema>;
+
 export type AuditEvidenceSource = z.infer<typeof AuditEvidenceSourceSchema>;
 export type AuditEvidenceManifestBody = z.infer<typeof AuditEvidenceManifestBodySchema>;
 export type AuditEvidenceManifest = z.infer<typeof AuditEvidenceManifestSchema>;
@@ -109,7 +141,9 @@ export interface EvidenceSigningLineageWriteInterface {
 export type AuditDisclosureProfileName = (typeof AUDIT_DISCLOSURE_PROFILES)[number];
 
 export interface AuditDisclosureRecord {
+  readonly id: string;
   readonly scope: string;
+  readonly eventType: string;
   readonly actorId: string | null;
   readonly subjectCredentialIds: readonly string[];
 }
@@ -135,7 +169,7 @@ export const selectDisclosedAuditRecords = <Candidate extends AuditDisclosureRec
     return principal.kind === 'human'
       ? records.filter(
           (record) =>
-            record.scope === principal.workspaceId &&
+            (record.scope === principal.workspaceId || isChainRecovery(record)) &&
             (principal.omitActorId === undefined || record.actorId !== principal.omitActorId),
         )
       : [];
@@ -168,6 +202,7 @@ export interface AuditExportDirectory {
 export interface SignedAuditExport {
   readonly manifest: AuditEvidenceManifest;
   readonly recordCount: number;
+  readonly withheldRecords: number;
   readonly exportFileName: string;
   readonly manifestFileName: string;
   readonly publicKeyFileName: string;
@@ -209,7 +244,21 @@ export interface AuditRecordReference {
   readonly ordinal: number;
 }
 
-export type AuditVerificationBreakKind = 'modified-record' | 'removed-record' | 'broken-link';
+export const AUDIT_VERIFICATION_BREAK_KINDS = [
+  'modified-record',
+  'removed-record',
+  'broken-link',
+  'unmatched-end',
+] as const;
+
+export type AuditVerificationBreakKind = (typeof AUDIT_VERIFICATION_BREAK_KINDS)[number];
+
+export interface AuditRecoveryReference {
+  readonly record: AuditRecordReference;
+  readonly afterOrdinal: number | 'unknown';
+  readonly missingRecords: AuditChainRecovery['missingRecords'];
+  readonly lastRecord: AuditChainRecovery['lastRecord'];
+}
 
 export type AuditVerificationResult =
   | {
@@ -223,7 +272,8 @@ export type AuditVerificationResult =
         readonly kind: AuditVerificationBreakKind;
         readonly expectedOrdinal: number;
         readonly record: AuditRecordReference;
-      };
+      } | null;
+      readonly recoveries: readonly AuditRecoveryReference[];
     };
 
 export interface AuditReadRequest {
@@ -318,6 +368,7 @@ export interface AuditPersistence {
     request: AuditReadRequest,
   ) => Effect.Effect<AuditReadResult, StorageTransactionError | AuditStateError>;
   readonly exportHead: (scope: string) => Effect.Effect<number, StorageTransactionError>;
+  readonly countThrough: (ordinal: number) => Effect.Effect<number, StorageTransactionError>;
   readonly readExportPage: (
     request: AuditExportPageRequest,
   ) => Effect.Effect<readonly AuditRecord[], StorageTransactionError | AuditStateError>;

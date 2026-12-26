@@ -11,6 +11,7 @@ import {
 } from '@stendar/control/books/assembly';
 import { BooksPublicationInputError } from '@stendar/control/books';
 import { openSqliteTestDatabase, type SqliteTestDatabase } from './support/sqlite-test-database.js';
+import { columnsOf } from './support/stored-columns.js';
 
 const directories: string[] = [];
 const bindingId = 'verification-venue';
@@ -65,7 +66,9 @@ const publish = (
   );
 
 const rows = (resource: SqliteTestDatabase, access: BooksPersistenceAccess, sql: string) =>
-  Effect.runPromise(resource.read((context) => Effect.sync(() => access.queryRows(context, sql))));
+  Effect.runPromise(
+    resource.read((context) => Effect.sync(() => columnsOf(access.queryRows(context, sql)))),
+  );
 
 const provenance = (sourceSequence: number | null, at = observedAt) => ({
   bindingId,

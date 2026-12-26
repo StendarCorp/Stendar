@@ -73,6 +73,7 @@ import {
   removeFinancialDatabases,
   withFinancialDatabase,
   type FinancialHarness,
+  withItsApproval,
 } from '../../../../control/tests/support/coordination-financial-harness.js';
 
 const waitForCustody = { timeout: 10_000 };
@@ -1386,18 +1387,21 @@ const actionOn = async (
     })),
   );
   if (stored.kind !== 'stored') throw new Error(`expected a stored plan ${stored.kind}`);
-  return harness.write((context) =>
-    createActionRecord(context, {
-      access: harness.access,
-      plan: stored.plan,
-      principal: obligationsAgent,
-      callerRequestId: `caller-obligations-${String(input.createdAfter)}`,
-      coverageCutoff: 0,
-      acceptedPolicyRevision: 1,
-      explanation: null,
-      initial: initialStates[input.state],
-      recordedAt: iso(financialStart + input.createdAfter),
-    }),
+  return withItsApproval(
+    harness,
+    await harness.write((context) =>
+      createActionRecord(context, {
+        access: harness.access,
+        plan: stored.plan,
+        principal: obligationsAgent,
+        callerRequestId: `caller-obligations-${String(input.createdAfter)}`,
+        coverageCutoff: 0,
+        acceptedPolicyRevision: 1,
+        explanation: null,
+        initial: initialStates[input.state],
+        recordedAt: iso(financialStart + input.createdAfter),
+      }),
+    ),
   );
 };
 
@@ -1842,12 +1846,6 @@ describe('disconnection obligations under storage faults', () => {
 
 const workerInstance = 'worker-instance-obligations';
 
-const lifecycleAccess = (harness: FinancialHarness) => ({
-  queryValue: (context: TransactionContext, sql: string, parameters?: readonly unknown[]) =>
-    harness.resource.writeTransaction(context).queryValue(sql, parameters),
-  execute: harness.access.execute,
-});
-
 const liveControlsFor = (bindingId: string) => ({
   factsFor: (plan: StoredPlan): LiveControlFacts | null =>
     plan.effectFacts.bindingId === bindingId
@@ -1873,12 +1871,12 @@ const startedOn = async (subject: Disconnecting, action: ActionRow): Promise<Act
   const { harness } = subject;
   const fence = await harness.write((context) => ({
     admissionEpoch: commitAdmissionEpoch(context, {
-      access: lifecycleAccess(harness),
+      access: harness.access,
       instanceId: workerInstance,
       recordedAt: iso(financialStart),
     }).epoch,
     executionGeneration: advanceExecutionGeneration(context, {
-      access: lifecycleAccess(harness),
+      access: harness.access,
       ownerId: runtimeInstanceId(workerInstance),
       recordedAt: iso(financialStart),
     }),

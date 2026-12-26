@@ -11,7 +11,14 @@ import type {
   EffectExecutionPort,
   ExecutionPortCatalog,
 } from '../actions/index.js';
-import { annotateLog, type StorageTransactionError } from '../resources/index.js';
+import {
+  annotateLog,
+  attemptRead,
+  holdingFailures,
+  makeSurvivingPasses,
+  readableAmong,
+  type StorageTransactionError,
+} from '../resources/index.js';
 import type { CancellationAttempt } from './cancellation.js';
 import type { Commitment } from './commitment.js';
 import {
@@ -23,7 +30,6 @@ import type { FinancialCoordinationDependencies } from './financial-support.js';
 import {
   boundedPortCall,
   boundedPreparation,
-  holdingFailures,
   portForPlan,
   refreshPortCatalog,
   type InFlightPortCalls,
@@ -205,16 +211,19 @@ export const makeActionWorker = (dependencies: ActionWorkerDependencies): Action
       const pending = yield* resource.read((context) =>
         Effect.try({
           try: () => ({
-            actions: listActionsInStates(context, { access, states: ['scheduled'] }),
-            requests: listOpenCancellationRequests(context, { access }),
-            hold: readRestartHold(context, { access }),
+            actions: readableAmong(listActionsInStates(context, { access, states: ['scheduled'] })),
+            requests: readableAmong(listOpenCancellationRequests(context, { access })),
+            hold: attemptRead(() => readRestartHold(context, { access })),
           }),
           catch: asStorageError,
         }),
       );
       let advanced = 0;
       for (const action of pending.actions) {
-        if (restartHoldBlocksUnstartedAction(pending.hold, action.createdAt, input.activatedAt)) {
+        if (
+          pending.hold.kind === 'unreadable' ||
+          restartHoldBlocksUnstartedAction(pending.hold.fact, action.createdAt, input.activatedAt)
+        ) {
           continue;
         }
         if (yield* advanceHoldingFailures(action, input)) advanced += 1;
@@ -228,12 +237,14 @@ export const makeActionWorker = (dependencies: ActionWorkerDependencies): Action
     });
   return {
     runActionWorkerPass,
-    runActionWorker: (input) =>
-      Effect.forever(
-        runActionWorkerPass(input).pipe(
-          Effect.catchTag('StorageTransactionError', () => Effect.void),
-          Effect.andThen(Effect.sleep(ACTION_WORKER_IDLE_POLL_MILLISECONDS)),
-        ),
-      ),
+    runActionWorker: (input) => {
+      const surviving = makeSurvivingPasses();
+      return Effect.forever(
+        surviving(Effect.asVoid(runActionWorkerPass(input)), {
+          whenFailed: undefined,
+          message: 'the pass that starts actions failed; the next pass retries',
+        }).pipe(Effect.andThen(Effect.sleep(ACTION_WORKER_IDLE_POLL_MILLISECONDS))),
+      );
+    },
   };
 };

@@ -17,6 +17,7 @@ import {
   exchangeEvidence,
   interpretExchangeEvidence,
 } from '@stendar/feature-exchange';
+import { columnsOf } from '../../../../control/tests/support/stored-columns.js';
 import { propertyRunParameters } from '../../../../sdk/core/tests/support/property-runs.js';
 import {
   initializeFreshSqliteProductDatabase,
@@ -345,9 +346,11 @@ describe('books and interpretation agree on exchange evidence', () => {
             const [order] = runSync(
               resource.read((context) =>
                 Effect.sync(() =>
-                  access.queryRows(
-                    context,
-                    'SELECT status, filled_quantity, source_sequence, observed_at FROM stendar_books_orders',
+                  columnsOf(
+                    access.queryRows(
+                      context,
+                      'SELECT status, filled_quantity, source_sequence, observed_at FROM stendar_books_orders',
+                    ),
                   ),
                 ),
               ),

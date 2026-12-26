@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
-import { canonicalJsonStringify } from '../contracts/index.js';
+import { canonicalJsonStringify, RefusedValueError } from '../contracts/index.js';
 import { humanId, type HumanId } from '../identity/index.js';
 
 export const ROUTING_RETRY_OPERATION = 'authority.routing.retry' as const;
@@ -46,7 +46,9 @@ const isGrantId = (value: string): value is GrantId =>
 
 export const grantId = (value: string): GrantId => {
   if (!isGrantId(value)) {
-    throw new TypeError('grant ID must be a nonempty printable value of at most 128 characters');
+    throw new RefusedValueError(
+      'grant ID must be a nonempty printable value of at most 128 characters',
+    );
   }
   return value;
 };
@@ -56,7 +58,7 @@ const isRouteChallengeId = (value: string): value is RouteChallengeId =>
 
 export const routeChallengeId = (value: string): RouteChallengeId => {
   if (!isRouteChallengeId(value)) {
-    throw new TypeError('route challenge ID must match the generated challenge identifier');
+    throw new RefusedValueError('route challenge ID must match the generated challenge identifier');
   }
   return value;
 };

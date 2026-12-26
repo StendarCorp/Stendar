@@ -46,8 +46,13 @@ import {
   commitAdmissionEpoch,
   type LifecyclePersistenceAccess,
 } from '@stendar/control/lifecycle/assembly';
-import { runtimeInstanceId, type TransactionContext } from '@stendar/control/resources';
+import {
+  readableAmong,
+  runtimeInstanceId,
+  type TransactionContext,
+} from '@stendar/control/resources';
 import { openSqliteTestDatabase, type SqliteTestDatabase } from './support/sqlite-test-database.js';
+import { columnsOf } from './support/stored-columns.js';
 import { matching } from '../../tests/matchers.js';
 
 const directories: string[] = [];
@@ -143,8 +148,6 @@ const withDatabase = async <A>(operation: (database: Database) => Promise<A>): P
       Effect.gen(function* () {
         const resource = yield* openSqliteTestDatabase(databasePath);
         const lifecycle: LifecyclePersistenceAccess = {
-          queryValue: (context, sql, parameters) =>
-            resource.writeTransaction(context).queryValue(sql, parameters),
           queryRows: (context, sql, parameters) =>
             resource.readTransaction(context).queryRows(sql, parameters),
           execute: (context, sql, parameters) =>
@@ -395,9 +398,11 @@ const listOpen = (database: Database) =>
 
 const cancellationRows = (database: Database) =>
   read(database, (context) =>
-    database.access.queryRows(
-      context,
-      'SELECT id, action_id, requester_kind, requester_id, state, attempt_id FROM stendar_actions_cancellation_requests ORDER BY created_at, id',
+    columnsOf(
+      database.access.queryRows(
+        context,
+        'SELECT id, action_id, requester_kind, requester_id, state, attempt_id FROM stendar_actions_cancellation_requests ORDER BY created_at, id',
+      ),
     ),
   );
 
@@ -427,25 +432,27 @@ const readHold = (database: Database) =>
 
 const restartHoldAuditRows = (database: Database) =>
   read(database, (context) =>
-    database.access
-      .queryRows(
+    columnsOf(
+      database.access.queryRows(
         context,
         "SELECT scope, event_type, actor_id, recorded_at, evidence_json FROM stendar_audit_records WHERE event_type = 'action.restart-hold.set' ORDER BY ordinal",
-      )
-      .map((row) => ({
-        scope: row.scope,
-        eventType: row.event_type,
-        actorId: row.actor_id,
-        recordedAt: row.recorded_at,
-        evidence: JSON.parse(String(row.evidence_json)) as unknown,
-      })),
+      ),
+    ).map((row) => ({
+      scope: row.scope,
+      eventType: row.event_type,
+      actorId: row.actor_id,
+      recordedAt: row.recorded_at,
+      evidence: JSON.parse(String(row.evidence_json)) as unknown,
+    })),
   );
 
 const restartHoldRows = (database: Database) =>
   read(database, (context) =>
-    database.access.queryRows(
-      context,
-      'SELECT held, version, set_by_human_id, recorded_at FROM stendar_actions_restart_hold',
+    columnsOf(
+      database.access.queryRows(
+        context,
+        'SELECT held, version, set_by_human_id, recorded_at FROM stendar_actions_restart_hold',
+      ),
     ),
   );
 
@@ -601,7 +608,7 @@ describe('cancellation request lifecycle', () => {
       ];
 
       expect(results).toEqual([{ kind: 'not_eligible' }, { kind: 'not_eligible' }]);
-      expect(await listOpen(database)).toEqual([request]);
+      expect(readableAmong(await listOpen(database))).toEqual([request]);
     });
   });
 
@@ -617,7 +624,7 @@ describe('cancellation request lifecycle', () => {
       const pending = { ...recorded, state: 'pending', updatedAt: at(13) };
       expect(resolved).toEqual({ kind: 'resolved', request: pending });
       expect(repeated).toEqual({ kind: 'already_open', request: pending });
-      expect(await listOpen(database)).toEqual([pending]);
+      expect(readableAmong(await listOpen(database))).toEqual([pending]);
     });
   });
 
@@ -731,7 +738,7 @@ describe('cancellation request lifecycle', () => {
       await resolve(database, pendingRecorded, 'pending', at(40));
       await resolve(database, closedRecorded, 'ambiguous', at(41));
 
-      const listed = await listOpen(database);
+      const listed = readableAmong(await listOpen(database));
 
       expect(listed.map((request) => [request.actionId, request.state])).toEqual([
         [pending.record.id, 'pending'],
@@ -752,10 +759,12 @@ describe('creator withdrawal eligibility', () => {
       expect(result).toEqual({ kind: 'allowed', action });
       expect(
         await read(database, (context) =>
-          database.access.queryRows(
-            context,
-            'SELECT version FROM stendar_actions_records WHERE id = ?',
-            [action.record.id],
+          columnsOf(
+            database.access.queryRows(
+              context,
+              'SELECT version FROM stendar_actions_records WHERE id = ?',
+              [action.record.id],
+            ),
           ),
         ),
       ).toEqual([{ version: 1 }]);

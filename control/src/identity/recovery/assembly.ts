@@ -3,20 +3,24 @@ import { confirmGrantInTransaction } from '../owner/assembly.js';
 import { createHash, createPublicKey, randomBytes, timingSafeEqual, verify } from 'node:crypto';
 import { RECOVERY_CODE_ALPHABET } from '@stendar/core/secret-forms';
 import { Effect } from 'effect';
+import { z } from 'zod';
 import {
   canonicalJsonBytes,
   canonicalJsonStringify,
   parseJsonAnySpelling,
+  RefusedValueError,
 } from '../../contracts/index.js';
 import {
+  derivationProfileNamed,
   PASSPHRASE_SCRYPT_PROFILE_ID,
   passphraseDerivationProfiles,
   StorageTransactionError,
+  storedColumn,
+  storedRecord,
   type PassphraseDerivationResource,
   type PassphraseProfileId,
   type TransactionContext,
   type TrustedClockResource,
-  derivationProfileNamed,
 } from '../../resources/index.js';
 import { recoverAuthenticator, type IdentityPersistenceAccess } from '../assembly.js';
 import {
@@ -117,7 +121,7 @@ export const isRecoveryCodeSetId = (value: string): value is RecoveryCodeSetId =
 
 export const recoveryCodeSetId = (value: string): RecoveryCodeSetId => {
   if (!isRecoveryCodeSetId(value))
-    throw new TypeError('recovery-code set ID is not a generated set ID');
+    throw new RefusedValueError('recovery-code set ID is not a generated set ID');
   return value;
 };
 
@@ -370,11 +374,10 @@ const blob = (value: unknown, length: number): Uint8Array | undefined => {
 const sameBytes = (left: Uint8Array, right: Uint8Array): boolean =>
   left.byteLength === right.byteLength && timingSafeEqual(left, right);
 
-const changesCount = (context: TransactionContext, access: IdentityPersistenceAccess): number => {
-  const count = Number(access.queryRows(context, 'SELECT changes() AS count')[0]?.count);
-  if (!Number.isSafeInteger(count) || count < 0) throw new TypeError('invalid changes count');
-  return count;
-};
+const countOfRow = storedColumn('count', 'count', z.number().int().nonnegative());
+
+const changesCount = (context: TransactionContext, access: IdentityPersistenceAccess): number =>
+  access.queryRows(context, 'SELECT changes() AS count').only(countOfRow);
 
 const integerColumn = (value: unknown): number | undefined =>
   typeof value === 'number' && Number.isSafeInteger(value) ? value : undefined;
@@ -475,6 +478,34 @@ interface StoredRecoveryCode {
   readonly consumed: boolean;
 }
 
+const activeSetFromRow = storedRecord('credential', (row): ActiveRecoverySet => {
+  const version = integerColumn(row.version);
+  if (
+    typeof row.id !== 'string' ||
+    version === undefined ||
+    version < 1 ||
+    typeof row.created_at !== 'string'
+  ) {
+    throw new RefusedValueError('invalid recovery-code set');
+  }
+  return { setId: recoveryCodeSetId(row.id), version, createdAt: row.created_at };
+});
+
+const storedCodeFromRow = storedRecord('credential', (row): StoredRecoveryCode => {
+  const ordinal = integerColumn(row.ordinal);
+  const salt = blob(row.salt, recoveryCodeSaltBytes);
+  const verifier = blob(row.verifier, 32);
+  if (
+    ordinal === undefined ||
+    salt === undefined ||
+    verifier === undefined ||
+    (row.consumed !== 0 && row.consumed !== 1)
+  ) {
+    throw new RefusedValueError('invalid stored recovery code');
+  }
+  return { ordinal, salt, verifier, consumed: row.consumed === 1 };
+});
+
 const readActiveSet = (
   context: TransactionContext,
   access: IdentityPersistenceAccess,
@@ -485,19 +516,10 @@ const readActiveSet = (
     'SELECT id, version, created_at FROM stendar_identity_recovery_code_sets WHERE human_id = ? AND invalidated = 0',
     [id],
   );
-  if (rows.length > 1) throw new TypeError('multiple active recovery-code sets');
-  const row = rows[0];
-  if (row === undefined) return undefined;
-  const version = integerColumn(row.version);
-  if (
-    typeof row.id !== 'string' ||
-    version === undefined ||
-    version < 1 ||
-    typeof row.created_at !== 'string'
-  ) {
-    throw new TypeError('invalid recovery-code set');
+  if (rows.length > 1) {
+    throw new TypeError('multiple active recovery-code sets');
   }
-  return { setId: recoveryCodeSetId(row.id), version, createdAt: row.created_at };
+  return rows.first === undefined ? undefined : activeSetFromRow(rows.first);
 };
 
 const readStoredCodes = (
@@ -510,38 +532,34 @@ const readStoredCodes = (
     'SELECT ordinal, salt, verifier, consumed FROM stendar_identity_recovery_codes WHERE set_id = ? ORDER BY ordinal',
     [setId],
   );
-  if (rows.length !== recoveryCodeCount) throw new TypeError('recovery-code set is incomplete');
-  return rows.map((row, index) => {
-    const ordinal = integerColumn(row.ordinal);
-    const salt = blob(row.salt, recoveryCodeSaltBytes);
-    const verifier = blob(row.verifier, 32);
-    if (
-      ordinal !== index ||
-      salt === undefined ||
-      verifier === undefined ||
-      (row.consumed !== 0 && row.consumed !== 1)
-    ) {
-      throw new TypeError('invalid stored recovery code');
-    }
-    return { ordinal, salt, verifier, consumed: row.consumed === 1 };
-  });
+  if (rows.length !== recoveryCodeCount) {
+    throw new TypeError('recovery-code set is incomplete');
+  }
+  const codes = rows.allOrNone(storedCodeFromRow);
+  if (codes.some((code, index) => code.ordinal !== index)) {
+    throw new TypeError('invalid stored recovery code');
+  }
+  return codes;
 };
 
 const countRemaining = (
   context: TransactionContext,
   access: IdentityPersistenceAccess,
   id: HumanId,
-): number => {
-  const count = integerColumn(
-    access.queryRows(
+): number =>
+  access
+    .queryRows(
       context,
       'SELECT COUNT(*) AS count FROM stendar_identity_recovery_codes AS codes JOIN stendar_identity_recovery_code_sets AS sets ON sets.id = codes.set_id WHERE sets.human_id = ? AND sets.invalidated = 0 AND codes.consumed = 0',
       [id],
-    )[0]?.count,
-  );
-  if (count === undefined) throw new TypeError('invalid recovery-code count');
-  return count;
-};
+    )
+    .only(countOfRow);
+
+const latestAttemptOfRow = storedColumn('user', 'latest', z.number().int().nullable());
+
+const attemptRowOfRow = storedColumn('count', 'attempt_row', z.number().int());
+
+const latestVersionOfRow = storedColumn('count', 'version', z.number().int().nullable());
 
 const admissionWindow = (
   context: TransactionContext,
@@ -549,14 +567,14 @@ const admissionWindow = (
   id: HumanId,
   now: number,
 ): { readonly start: number; readonly end: number } => {
-  const latest = access.queryRows(
-    context,
-    'SELECT MAX(attempted_at) AS latest FROM stendar_identity_recovery_admission WHERE human_id = ?',
-    [id],
-  )[0]?.latest;
-  const latestAt = latest === null || latest === undefined ? now : integerColumn(latest);
-  if (latestAt === undefined) throw new TypeError('invalid recovery admission time');
-  const end = Math.max(now, latestAt);
+  const latest = access
+    .queryRows(
+      context,
+      'SELECT MAX(attempted_at) AS latest FROM stendar_identity_recovery_admission WHERE human_id = ?',
+      [id],
+    )
+    .only(latestAttemptOfRow);
+  const end = Math.max(now, latest ?? now);
   return { start: end - recoveryAdmissionWindowMilliseconds, end };
 };
 
@@ -567,14 +585,13 @@ const recoveryAttemptCount = (
   now: number,
 ): { readonly count: number; readonly end: number } => {
   const window = admissionWindow(context, access, id, now);
-  const count = integerColumn(
-    access.queryRows(
+  const count = access
+    .queryRows(
       context,
       'SELECT COUNT(*) AS count FROM stendar_identity_recovery_admission WHERE human_id = ? AND attempted_at > ? AND attempted_at <= ?',
       [id, window.start, window.end],
-    )[0]?.count,
-  );
-  if (count === undefined) throw new TypeError('invalid recovery admission count');
+    )
+    .only(countOfRow);
   return { count, end: window.end };
 };
 
@@ -597,10 +614,9 @@ const recordRecoveryAttempt = (
     'INSERT INTO stendar_identity_recovery_admission (human_id, attempted_at) VALUES (?, ?)',
     [id, admission.end],
   );
-  const attemptRow = integerColumn(
-    access.queryRows(context, 'SELECT last_insert_rowid() AS attempt_row')[0]?.attempt_row,
-  );
-  if (attemptRow === undefined) throw new TypeError('invalid recovery admission row');
+  const attemptRow = access
+    .queryRows(context, 'SELECT last_insert_rowid() AS attempt_row')
+    .only(attemptRowOfRow);
   return { kind: 'admitted', attemptRow };
 };
 
@@ -637,33 +653,40 @@ const compareAbsentSet = (compact: string): boolean => {
   return matched;
 };
 
-const readAuthenticatorVersions = (
-  context: TransactionContext,
-  access: IdentityPersistenceAccess,
-  id: HumanId,
-):
+type AuthenticatorVersions =
   | { readonly credentialVersion: number; readonly revocationVersion: number }
   | 'inactive'
-  | 'missing' => {
-  const row = access.queryRows(
-    context,
-    'SELECT h.authority_state, a.credential_version, a.revocation_version FROM stendar_identity_humans AS h LEFT JOIN stendar_identity_passphrase_authenticators AS a ON a.human_id = h.id WHERE h.id = ?',
-    [id],
-  )[0];
-  if (row === undefined) return 'missing';
+  | 'missing';
+
+const authenticatorVersionsFromRow = storedRecord('credential', (row): AuthenticatorVersions => {
   if (row.authority_state === 'inactive') return 'inactive';
+  if (row.authority_state !== 'active')
+    throw new RefusedValueError('invalid human authority state');
+  if (row.credential_version === null && row.revocation_version === null) return 'missing';
   const credentialVersion = integerColumn(row.credential_version);
   const revocationVersion = integerColumn(row.revocation_version);
   if (
-    row.authority_state !== 'active' ||
     credentialVersion === undefined ||
     credentialVersion < 1 ||
     revocationVersion === undefined ||
     revocationVersion < 0
   ) {
-    return 'missing';
+    throw new RefusedValueError('invalid authenticator versions');
   }
   return { credentialVersion, revocationVersion };
+});
+
+const readAuthenticatorVersions = (
+  context: TransactionContext,
+  access: IdentityPersistenceAccess,
+  id: HumanId,
+): AuthenticatorVersions => {
+  const row = access.queryRows(
+    context,
+    'SELECT h.authority_state, a.credential_version, a.revocation_version FROM stendar_identity_humans AS h LEFT JOIN stendar_identity_passphrase_authenticators AS a ON a.human_id = h.id WHERE h.id = ?',
+    [id],
+  ).first;
+  return row === undefined ? 'missing' : authenticatorVersionsFromRow(row);
 };
 
 const rejected = (reason: RecoveryRejectionReason): RecoveryWriteRejected =>
@@ -729,13 +752,13 @@ export const replaceRecoveryCodeSet = (
     );
     if (changesCount(context, input.access) !== 1) throw rejected('stale-version');
   }
-  const latest = integerColumn(
-    input.access.queryRows(
+  const latest = input.access
+    .queryRows(
       context,
       'SELECT MAX(version) AS version FROM stendar_identity_recovery_code_sets WHERE human_id = ?',
       [input.humanId],
-    )[0]?.version,
-  );
+    )
+    .only(latestVersionOfRow);
   const version = (latest ?? 0) + 1;
   input.access.execute(
     context,
@@ -901,27 +924,17 @@ const parseRevokedIds = (value: unknown): readonly string[] | undefined => {
   return parsed.filter((entry): entry is string => typeof entry === 'string');
 };
 
-const readReceipt = (
-  context: TransactionContext,
-  access: IdentityPersistenceAccess,
-  attemptId: string,
-):
-  | (AuthenticatorRecoveryReceipt & {
-      readonly clientPublicKey: Uint8Array;
-      readonly consumedOrdinal: number;
-      readonly replacementProfileId: string;
-      readonly replacementSalt: Uint8Array;
-      readonly replacementVerifier: Uint8Array;
-      readonly boundCredentialVersion: number;
-      readonly boundRevocationVersion: number;
-    })
-  | undefined => {
-  const row = access.queryRows(
-    context,
-    'SELECT attempt_id, human_id, client_public_key, set_id, set_version, remaining_code_count, named_authenticator_id, revoked_authenticator_ids_json, credential_version, revocation_version, recorded_at, consumed_ordinal, replacement_profile_id, replacement_salt, replacement_verifier, bound_credential_version, bound_revocation_version FROM stendar_identity_recovery_receipts WHERE attempt_id = ?',
-    [attemptId],
-  )[0];
-  if (row === undefined) return undefined;
+type StoredRecoveryReceipt = AuthenticatorRecoveryReceipt & {
+  readonly clientPublicKey: Uint8Array;
+  readonly consumedOrdinal: number;
+  readonly replacementProfileId: string;
+  readonly replacementSalt: Uint8Array;
+  readonly replacementVerifier: Uint8Array;
+  readonly boundCredentialVersion: number;
+  readonly boundRevocationVersion: number;
+};
+
+const receiptFromRow = storedRecord('credential', (row): StoredRecoveryReceipt => {
   const clientPublicKey = blob(row.client_public_key, 32);
   const setVersion = integerColumn(row.set_version);
   const remainingCodeCount = integerColumn(row.remaining_code_count);
@@ -952,7 +965,7 @@ const readReceipt = (
     boundCredentialVersion === undefined ||
     boundRevocationVersion === undefined
   ) {
-    throw new TypeError('invalid recovery receipt');
+    throw new RefusedValueError('invalid recovery receipt');
   }
   return {
     attemptId: row.attempt_id,
@@ -973,6 +986,19 @@ const readReceipt = (
     boundCredentialVersion,
     boundRevocationVersion,
   };
+});
+
+const readReceipt = (
+  context: TransactionContext,
+  access: IdentityPersistenceAccess,
+  attemptId: string,
+): StoredRecoveryReceipt | undefined => {
+  const row = access.queryRows(
+    context,
+    'SELECT attempt_id, human_id, client_public_key, set_id, set_version, remaining_code_count, named_authenticator_id, revoked_authenticator_ids_json, credential_version, revocation_version, recorded_at, consumed_ordinal, replacement_profile_id, replacement_salt, replacement_verifier, bound_credential_version, bound_revocation_version FROM stendar_identity_recovery_receipts WHERE attempt_id = ?',
+    [attemptId],
+  ).first;
+  return row === undefined ? undefined : receiptFromRow(row);
 };
 
 const sameRecoveryRequest = (

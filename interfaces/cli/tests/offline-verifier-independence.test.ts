@@ -97,7 +97,7 @@ describe('CLI production surface independence from @stendar/control', () => {
 });
 
 describe('CLI offline verifier canonicalization independence', () => {
-  it('imports the audit contract for the manifest schema and canonical vectors while keeping canonicalization in the verifier', () => {
+  it('imports the audit contract for the manifest schema, the repair record and the canonical vectors while keeping canonicalization in the verifier', () => {
     const controlImports = sourceControlImports().filter((entry) =>
       entry.startsWith('evidence-verify.ts:'),
     );
@@ -115,9 +115,12 @@ describe('CLI offline verifier canonicalization independence', () => {
         .filter((name) => name.length > 0),
     );
     expect(importedNames).toEqual([
+      'AUDIT_CHAIN_RECOVERY_EVENT',
       'AUDIT_EVIDENCE_MANIFEST_DOMAIN_PREFIX',
+      'AuditChainRecoverySchema',
       'AuditEvidenceManifestSchema',
       'SIGNED_ARTIFACT_V1_CANONICAL_VECTORS',
+      'AuditChainRecovery',
       'AuditEvidenceManifest',
     ]);
     expect(verifier).not.toContain('canonicalJsonBytes');

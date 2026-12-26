@@ -1,6 +1,6 @@
 import { ownerGrant } from '../../../../control/tests/support/owner-decision.js';
 import { createHash } from 'node:crypto';
-import { Cause, Clock, Effect, Exit, Fiber } from 'effect';
+import { Clock, Effect, Exit, Fiber } from 'effect';
 import { TestClock } from 'effect/testing';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { AlterableTestDatabase } from '../../../../control/tests/support/sqlite-test-database.js';
@@ -105,6 +105,7 @@ const runtime = 'runtime-messaging-delivery';
 const planValidUntil = iso(financialStart + 900_000);
 const deliveriesTable = 'stendar_authority_messaging_deliveries';
 const auditTable = 'stendar_audit_records';
+const assignmentsTable = 'stendar_authority_proposal_assignments';
 const chatId = TelegramChatIdSchema.parse(4_200_001);
 
 const order = {
@@ -2319,7 +2320,7 @@ describe('messaging taps in the poll loop', () => {
       expect(logs.entries).toMatchObject([
         {
           level: 'warn',
-          message: 'whether an action has expired cannot be read, so it stays as it is',
+          message: 'a claim to start an action cannot be read, so the action does not start',
           context: { actionId: action.record.id },
         },
       ]);
@@ -3230,6 +3231,223 @@ const idleDeliveries = (harness: DeliveryHarness): DeliveryHarness['programs'] =
   deliveryWork: () => Effect.succeed([]),
 });
 
+const quantityOf = ({ quantity }: Readonly<Record<string, unknown>>): string =>
+  z.string().parse(quantity);
+
+const materialWithQuantity: DecisionMaterialBuilder = (source) => ({
+  ...material(source),
+  lines: [{ label: 'Quantity', value: quantityOf(source.envelope), disclosureClass: 'terms' }],
+});
+
+describe('a damaged record of one proposal beside another that waits', () => {
+  it.each([
+    {
+      what: 'the terms',
+      wasSent: false,
+      damage: `UPDATE ${assignmentsTable} SET material_json = '{}' WHERE action_id = ?`,
+      message: 'what a proposal shows cannot be read, so no phone or message offers to decide it',
+      sent: 0,
+    },
+    {
+      what: 'the action',
+      wasSent: false,
+      damage: "UPDATE stendar_actions_records SET created_at = 'damaged' WHERE id = ?",
+      message: 'an action cannot be read, so nothing offers to decide it and it does not start',
+      sent: 1,
+    },
+    {
+      what: 'the delivery',
+      wasSent: true,
+      damage: `UPDATE ${deliveriesTable} SET message_id = 'damaged' WHERE action_id = ?`,
+      message:
+        'the delivery of a Telegram message cannot be read, so the message is not sent again',
+      sent: 1,
+    },
+    {
+      what: 'one button',
+      wasSent: true,
+      damage: `UPDATE ${referencesTable} SET assignment_version = 'damaged' WHERE action_id = ? AND outcome = 'reject'`,
+      message: 'the button of a Telegram message cannot be read, so a tap on it decides nothing',
+      sent: 2,
+    },
+  ])(
+    'sends the other message once with its buttons while $what cannot be read, and names the damaged record once in the daemon log',
+    async ({ wasSent, damage, message, sent }) => {
+      await withDelivery(
+        async (harness) => {
+          await harness.setSettings(approvals);
+          const telegram = recordingTelegram();
+          const logs = daemonLogs();
+          const pass = () =>
+            run(deliverOnce(harness, telegram.transport).pipe(Effect.provide(logs.layer)));
+          const quantity = (value: string) => ({ validUntil: planValidUntil, quantity: value });
+          const noticesOf = (value: string) =>
+            telegram
+              .of('sendMessage')
+              .filter(({ body }) => JSON.stringify(body).includes(`Quantity: ${value}`));
+          const damaged = await harness.propose('proposal-1', quantity('10'));
+          if (wasSent) await pass();
+          await harness.financial.execute('PRAGMA ignore_check_constraints = ON');
+          await harness.financial.execute('PRAGMA foreign_keys = OFF');
+          await harness.financial.execute(damage, [damaged.record.id]);
+          await harness.propose('proposal-2', quantity('11'));
+
+          for (let turn = 0; turn < 10; turn += 1) await pass();
+
+          expect(noticesOf('11').map((notice) => keyboardOf(notice)?.[0]?.length)).toEqual([2]);
+          expect(noticesOf('10')).toHaveLength(sent);
+          expect(logs.entries).toMatchObject([
+            { level: 'warn', message, context: { actionId: damaged.record.id } },
+          ]);
+        },
+        { material: materialWithQuantity },
+      );
+    },
+  );
+});
+
+describe('messaging loops that go on after a failing pass', () => {
+  const failures = [
+    ['a defect', () => Effect.die(new TypeError('a mistake')), 'TypeError'],
+    [
+      'a storage failure',
+      () =>
+        Effect.fail(
+          new StorageTransactionError({ kind: 'operation-failed', cause: new Error('disk') }),
+        ),
+      'StorageTransactionError',
+    ],
+  ] as const;
+  const failingBut = <A, E>(
+    workingPass: number,
+    failure: () => Effect.Effect<never, E>,
+    work: () => Effect.Effect<A, E>,
+  ) => {
+    const passes = { count: 0 };
+    return {
+      passes,
+      pass: () =>
+        Effect.suspend(() => {
+          passes.count += 1;
+          return passes.count === workingPass ? work() : failure();
+        }),
+    };
+  };
+  const runLoops = (
+    input: Omit<Parameters<typeof runMessagingDelivery>[0], 'secretEffectSweepMilliseconds'>,
+    until: () => boolean,
+  ) => {
+    const logs = daemonLogs();
+    return withTestClock(
+      Effect.gen(function* () {
+        const loop = yield* Effect.forkChild(runMessagingDelivery(input));
+        yield* Effect.andThen(TestClock.adjust(1_000), settle).pipe(
+          Effect.repeat({ until, times: 60 }),
+        );
+        yield* Fiber.interrupt(loop);
+        return logs.entries;
+      }).pipe(Effect.provide(logs.layer)),
+    );
+  };
+  const twice = (message: string, error: string) => {
+    const line = { level: 'warn', message, context: { error } };
+    return [line, line];
+  };
+
+  it.each(failures)(
+    'sends a waiting message on the first pass that works after %s in every pass before it, and says so once until a pass works again',
+    async (_name, failure, error) => {
+      await withDelivery(async (harness) => {
+        await harness.propose('proposal-1');
+        const telegram = recordingTelegram();
+        const { passes, pass } = failingBut(5, failure, harness.programs.deliveryWork);
+
+        const entries = await runLoops(
+          {
+            programs: idleSweepPrograms(() => Effect.void),
+            deliveries: { ...harness.programs, deliveryWork: pass },
+            transport: telegram.transport,
+          },
+          () => passes.count >= 9,
+        );
+
+        expect(telegram.of('sendMessage')).toHaveLength(1);
+        expect(passes.count).toBe(9);
+        expect(entries).toMatchObject(
+          twice('the pass that sends Telegram messages failed; the next pass retries', error),
+        );
+      });
+    },
+  );
+
+  it.each(failures)(
+    'reads Telegram on the first pass that works after %s in every pass before it, and says so once until a pass works again',
+    async (_name, failure, error) => {
+      await withDelivery(async (harness) => {
+        const telegram = polledOnceWith([]);
+        const { passes, pass } = failingBut(5, failure, harness.channels.pollTargets);
+
+        const entries = await runLoops(
+          {
+            programs: { ...harness.channels, pollTargets: pass },
+            deliveries: idleDeliveries(harness),
+            transport: telegram.transport,
+          },
+          () => passes.count >= 9,
+        );
+
+        expect(telegram.of('getUpdates').length).toBeGreaterThan(0);
+        expect(passes.count).toBe(9);
+        expect(entries).toMatchObject(
+          twice('the pass that reads Telegram failed; the next pass retries', error),
+        );
+      });
+    },
+  );
+
+  it('says once that a sent message could not be recorded over a run of passes, and once more after one was recorded', async () => {
+    await withDelivery(async (harness) => {
+      const telegram = recordingTelegram();
+      const logs = daemonLogs();
+      const pacing = makeMessagingChatPacing();
+      const passes = (count: number) =>
+        Effect.gen(function* () {
+          for (let pass = 0; pass < count; pass += 1) {
+            yield* deliverOnce(harness, telegram.transport, pacing);
+            yield* TestClock.adjust(1_000);
+          }
+        });
+      const refuseRecords = () =>
+        harness.financial.execute(
+          `CREATE TRIGGER fail_delivery_insert BEFORE INSERT ON ${deliveriesTable} BEGIN SELECT RAISE(ABORT, 'injected storage fault'); END`,
+        );
+      await harness.propose('proposal-1');
+      await refuseRecords();
+
+      await withTestClock(
+        Effect.gen(function* () {
+          yield* passes(3);
+          yield* Effect.promise(() =>
+            harness.financial.execute('DROP TRIGGER fail_delivery_insert'),
+          );
+          yield* passes(1);
+          yield* Effect.promise(() => harness.propose('proposal-2'));
+          yield* Effect.promise(refuseRecords);
+          yield* passes(3);
+        }).pipe(Effect.provide(logs.layer)),
+      );
+
+      expect(await harness.deliveryRows()).toHaveLength(1);
+      expect(logs.entries).toMatchObject(
+        twice(
+          'a Telegram message could not be sent and recorded; the next pass retries',
+          'StorageTransactionError',
+        ),
+      );
+    });
+  });
+});
+
 describe('messaging delivery secret-effect sweep', () => {
   it('sweeps removable secret effects once per fifteen minutes, never at start', async () => {
     await withDelivery(async (harness) => {
@@ -3331,13 +3549,18 @@ describe('messaging delivery secret-effect sweep', () => {
     });
   });
 
-  it('propagates a defect in a sweep unlogged and ends the messaging delivery fiber with it', async () => {
+  it('survives a defect in a sweep, names it once and sweeps again', async () => {
     await withDelivery(async (harness) => {
       const telegram = recordingTelegram();
       const logs: DaemonLogEntry[] = [];
-      const defect = new Error('injected sweep defect');
-      const programs = idleSweepPrograms(() => Effect.die(defect));
-      const exit = await withTestClock(
+      let sweeps = 0;
+      const programs = idleSweepPrograms(() =>
+        Effect.suspend(() => {
+          sweeps += 1;
+          return sweeps < 3 ? Effect.die(new Error('injected sweep defect')) : Effect.void;
+        }),
+      );
+      await withTestClock(
         Effect.gen(function* () {
           const loop = yield* Effect.forkChild(
             runMessagingDelivery({
@@ -3346,14 +3569,17 @@ describe('messaging delivery secret-effect sweep', () => {
               transport: telegram.transport,
             }),
           );
-          yield* TestClock.adjust(fifteenMinutes);
-          yield* settle;
-          return yield* Fiber.await(loop);
+          for (const _sweep of [1, 2, 3]) {
+            yield* TestClock.adjust(fifteenMinutes);
+            yield* settle;
+          }
+          yield* Fiber.interrupt(loop);
         }).pipe(Effect.provide(recordingLogs(logs))),
       );
-      if (!Exit.isFailure(exit)) throw new Error('expected the sweep defect to end the loop');
-      expect(Cause.squash(exit.cause)).toBe(defect);
-      expect(logs).toEqual([]);
+      expect(sweeps).toBe(3);
+      expect(logs.map(({ message }) => message)).toEqual([
+        'messaging delivery secret effect sweep failed',
+      ]);
     });
   });
 });

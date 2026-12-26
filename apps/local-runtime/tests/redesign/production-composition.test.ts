@@ -31,7 +31,7 @@ import {
 } from '@stendar/control/contracts/domain-envelopes';
 import { lifecyclePlaceholderOperations } from '@stendar/control/lifecycle/assembly';
 import { ExecutionUncertain } from '@stendar/control/actions';
-import { holdingFailures } from '@stendar/control/coordination/outcome-recording';
+import { holdingFailures } from '@stendar/control/resources';
 import { createInstallationTrustRecordReader } from '@stendar/client-protocol/installation';
 import { locateInstallationEndpoint } from '../../../../interfaces/cli/src/integration/index.ts';
 import {

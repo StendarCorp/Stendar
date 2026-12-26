@@ -21,6 +21,7 @@ import {
   type TrustedClockResource,
 } from '@stendar/control/resources';
 import { openSqliteTestDatabase, type SqliteTestDatabase } from './support/sqlite-test-database.js';
+import { columnsOf } from './support/stored-columns.js';
 import { matching } from '../../tests/matchers.js';
 
 const directories: string[] = [];
@@ -143,19 +144,19 @@ const revisions = (database: Database) =>
 
 const auditRows = (database: Database) =>
   read(database, (context) =>
-    database.access
-      .queryRows(
+    columnsOf(
+      database.access.queryRows(
         context,
         'SELECT id, scope, event_type, actor_id, recorded_at, evidence_json FROM stendar_audit_records ORDER BY ordinal',
-      )
-      .map((row) => ({
-        id: row.id,
-        scope: row.scope,
-        eventType: row.event_type,
-        actorId: row.actor_id,
-        recordedAt: row.recorded_at,
-        evidence: JSON.parse(String(row.evidence_json)) as unknown,
-      })),
+      ),
+    ).map((row) => ({
+      id: row.id,
+      scope: row.scope,
+      eventType: row.event_type,
+      actorId: row.actor_id,
+      recordedAt: row.recorded_at,
+      evidence: JSON.parse(String(row.evidence_json)) as unknown,
+    })),
   );
 
 const recordedAudit = (descriptor: ConnectorDefinitionDescriptor, recordedAt: string) => ({

@@ -59,6 +59,7 @@ import {
   stopInput,
 } from '../../../../control/tests/support/emergency-stop-fixtures.js';
 import { commitEnrolledPassphrase } from '../../../../control/tests/support/enrolled-passphrase.js';
+import { columnsOf } from '../../../../control/tests/support/stored-columns.js';
 
 const sha256 = (text: string): string => createHash('sha256').update(text, 'utf8').digest('hex');
 const iso = (milliseconds: number): string => new Date(milliseconds).toISOString();
@@ -210,10 +211,12 @@ const withCards = <A>(run: (harness: CardHarness) => Promise<A>): Promise<A> =>
 const setCardApprovals = (harness: CardHarness, request: AgentCardApprovalsRequest) => {
   const { financial } = harness;
   return financial.write((context) => {
-    const current = financial.access.queryRows(
-      context,
-      'SELECT version FROM stendar_authority_agent_card_approvals WHERE credential_id = ?',
-      [harness.agent.credentialId],
+    const current = columnsOf(
+      financial.access.queryRows(
+        context,
+        'SELECT version FROM stendar_authority_agent_card_approvals WHERE credential_id = ?',
+        [harness.agent.credentialId],
+      ),
     )[0];
     return setAgentCardApprovals(context, {
       access: financial.access,
@@ -655,7 +658,9 @@ describe('approval cards in the agent app', () => {
         await harness.financial.execute(statement);
       }
 
-      await expect(answer(harness, action, card, { answer: 'reject' })).rejects.toThrow();
+      expect(await answer(harness, action, card, { answer: 'reject' })).toEqual({
+        kind: 'unreadable',
+      });
       expect(await storedState(harness, action)).toBe('awaiting_approval');
     });
   });

@@ -3099,12 +3099,11 @@ const liftedStop = async ({ financial }: Harness): Promise<void> => {
 
 describe('one damaged stored value', () => {
   const sharedByEveryTap = [
-    'stendar_audit_chain_state',
     'stendar_authority_messaging_channels',
-    'stendar_authority_messaging_poll_positions',
     'stendar_lifecycle_trusted_time_checkpoints',
   ];
   const neededToApprove = [
+    'stendar_authority_active_policy',
     'stendar_authority_approval_settings',
     'stendar_authority_emergency_standings',
     'stendar_authority_messaging_poll_positions',
@@ -3113,11 +3112,10 @@ describe('one damaged stored value', () => {
     'stendar_authority_usage',
     'stendar_identity_credentials',
     'stendar_identity_humans',
+    'stendar_lifecycle_trusted_time_checkpoints',
   ];
   const sharedByEveryChange = [
-    'stendar_audit_chain_state',
     'stendar_authority_messaging_channels',
-    'stendar_authority_messaging_poll_positions',
     'stendar_identity_humans',
     'stendar_identity_passphrase_authenticators',
     'stendar_lifecycle_trusted_time_checkpoints',
@@ -3235,7 +3233,7 @@ describe('one damaged stored value', () => {
     expect([...undecided].toSorted()).toEqual(neededToApprove);
     expect([...failed.taps].toSorted()).toEqual(sharedByEveryTap);
     expect([...failed.limit].toSorted()).toEqual(sharedByEveryChange);
-    expect([...failed.stop]).toEqual(['stendar_audit_chain_state']);
+    expect([...failed.stop]).toEqual([]);
     expect([...refused]).toEqual(['stendar_authority_emergency_grants']);
   }, 300_000);
 });

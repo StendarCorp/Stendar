@@ -518,7 +518,7 @@ describe('proposal routing retry staleness', () => {
       await harness.execute('PRAGMA ignore_check_constraints = ON');
       await harness.execute('DROP TRIGGER stendar_authority_emergency_standings_follows_records');
       await harness.execute(`UPDATE ${standings} SET stop_number = 'none'`);
-      expect((await attemptRetry(harness, action))._tag).toBe('Failure');
+      expect(await retry(harness, action)).toMatchObject({ kind: 'unreadable' });
       await expectUnchangedPending(harness, action);
 
       await harness.execute(`UPDATE ${standings} SET stop_number = ?`, [stored?.['stop_number']]);

@@ -6,6 +6,7 @@ import {
   ExecutionPostureSchema,
   canonicalJsonSha256,
   type Decimal,
+  RefusedValueError,
 } from '../contracts/index.js';
 import type { ExchangeConsequences, ObservationBatch } from '../books/index.js';
 import type { StorageTransactionError } from '../resources/index.js';
@@ -33,7 +34,7 @@ const generatedId = <A extends string>(
   name: string,
 ): A => {
   if (!isId(value)) {
-    throw new TypeError(`${name} must match the generated identifier`);
+    throw new RefusedValueError(`${name} must match the generated identifier`);
   }
   return value;
 };

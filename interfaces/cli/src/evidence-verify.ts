@@ -1,11 +1,13 @@
 import { createHash, createPublicKey, verify as verifySignature } from 'node:crypto';
 
 import {
+  AUDIT_CHAIN_RECOVERY_EVENT,
   AUDIT_EVIDENCE_MANIFEST_DOMAIN_PREFIX,
+  AuditChainRecoverySchema,
   AuditEvidenceManifestSchema,
   SIGNED_ARTIFACT_V1_CANONICAL_VECTORS,
 } from '@stendar/control/audit';
-import type { AuditEvidenceManifest } from '@stendar/control/audit';
+import type { AuditChainRecovery, AuditEvidenceManifest } from '@stendar/control/audit';
 
 export { SIGNED_ARTIFACT_V1_CANONICAL_VECTORS };
 
@@ -19,6 +21,14 @@ export interface OfflineEvidenceManifestVerificationResult {
   readonly valid: boolean;
   readonly auditHead: AuditEvidenceManifest['auditHead'] | null;
   readonly issues: readonly string[];
+  readonly recoveries: readonly ExportedRecovery[];
+}
+
+interface ExportedRecovery {
+  readonly recordOrdinal: number;
+  readonly afterOrdinal: number;
+  readonly missingRecords: AuditChainRecovery['missingRecords'];
+  readonly lastRecord: AuditChainRecovery['lastRecord'];
 }
 
 const compareKeyByCodeUnit = (left: string, right: string): number =>
@@ -121,36 +131,53 @@ const parseExportedRecordLine = (line: string): ParsedRecordLine => {
   return { kind: 'record', record: { hash, hashInput, ordinal, previousHash } };
 };
 
-const firstExportRecordIssue = (
+interface CheckedRecords {
+  readonly issue: string | null;
+  readonly recoveries: readonly ExportedRecovery[];
+}
+
+const checkExportRecords = (
   exportFileBytes: Uint8Array,
   auditHead: AuditEvidenceManifest['auditHead'],
-): string | null => {
+): CheckedRecords => {
+  const recoveries: ExportedRecovery[] = [];
+  const stoppedBy = (issue: string): CheckedRecords => ({ issue, recoveries });
   let text: string;
   try {
     text = new TextDecoder('utf-8', { fatal: true }).decode(exportFileBytes);
   } catch {
-    return 'export file is not valid UTF-8';
+    return stoppedBy('export file is not valid UTF-8');
   }
   const lines = text.split('\n');
   if (lines.pop() !== '') {
-    return `export record malformed at line ${lines.length + 1}`;
+    return stoppedBy(`export record malformed at line ${lines.length + 1}`);
   }
   let previous: ExportedRecordLine | null = null;
   for (const [index, line] of lines.entries()) {
     const parsedLine = parseExportedRecordLine(line);
     if (parsedLine.kind === 'malformed') {
-      return `export record malformed at line ${index + 1}`;
+      return stoppedBy(`export record malformed at line ${index + 1}`);
     }
     const record = parsedLine.record;
     if (hashCanonicalPayload(record.hashInput) !== record.hash) {
-      return `record hash mismatch at ordinal ${record.ordinal}`;
+      return stoppedBy(`record hash mismatch at ordinal ${record.ordinal}`);
     }
     if (
       previous !== null &&
       record.ordinal === previous.ordinal + 1 &&
       record.previousHash !== previous.hash
     ) {
-      return `broken link at ordinal ${record.ordinal}`;
+      return stoppedBy(`broken link at ordinal ${record.ordinal}`);
+    }
+    if (record.hashInput['eventType'] === AUDIT_CHAIN_RECOVERY_EVENT) {
+      const recovery = AuditChainRecoverySchema.safeParse(record.hashInput['evidence']);
+      if (!recovery.success) return stoppedBy(`recovery malformed at ordinal ${record.ordinal}`);
+      recoveries.push({
+        recordOrdinal: record.ordinal,
+        afterOrdinal: recovery.data.continuesFrom?.ordinal ?? 0,
+        missingRecords: recovery.data.missingRecords,
+        lastRecord: recovery.data.lastRecord,
+      });
     }
     previous = record;
   }
@@ -159,9 +186,9 @@ const firstExportRecordIssue = (
     previous.ordinal !== auditHead.ordinal ||
     previous.hash !== auditHead.hash
   ) {
-    return `audit head mismatch at ordinal ${previous?.ordinal ?? auditHead.ordinal}`;
+    return stoppedBy(`audit head mismatch at ordinal ${previous?.ordinal ?? auditHead.ordinal}`);
   }
-  return null;
+  return { issue: null, recoveries };
 };
 
 export const verifyEvidenceManifestOffline = (
@@ -172,6 +199,7 @@ export const verifyEvidenceManifestOffline = (
     return {
       auditHead: null,
       issues: ['evidence manifest failed schema validation'],
+      recoveries: [],
       valid: false,
     };
   }
@@ -196,13 +224,14 @@ export const verifyEvidenceManifestOffline = (
   ) {
     issues.push('export digest mismatch');
   }
-  const recordIssue = firstExportRecordIssue(input.exportFileBytes, manifest.auditHead);
-  if (recordIssue !== null) {
-    issues.push(recordIssue);
+  const records = checkExportRecords(input.exportFileBytes, manifest.auditHead);
+  if (records.issue !== null) {
+    issues.push(records.issue);
   }
   return {
     auditHead: manifest.auditHead,
     issues,
+    recoveries: records.recoveries,
     valid: issues.length === 0,
   };
 };

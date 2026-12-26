@@ -18,10 +18,13 @@ import {
 import {
   annotateLog,
   leaveSecretEffectForRecovery,
+  makeSurvivingPasses,
   SWEEP_LOGS,
   type ProviderHttpRequest,
   type ProviderHttpTransport,
   type ProviderTransportNotSent,
+  type StorageTransactionError,
+  type SurvivingPasses,
 } from '@stendar/control/resources';
 import type {
   MessagingDecisionResult,
@@ -291,7 +294,7 @@ const pollChannel = (input: {
   readonly deliveries: Pick<MessagingDeliveryPrograms, 'recordEdited'>;
   readonly transport: ProviderHttpTransport;
   readonly target: MessagingPollTarget;
-}): Effect.Effect<number> =>
+}): Effect.Effect<number, StorageTransactionError> =>
   Effect.gen(function* () {
     const polled = yield* exchange({
       transport: input.transport,
@@ -333,28 +336,26 @@ const pollChannel = (input: {
       (latest, update) => (latest !== null && latest > update.updateId ? latest : update.updateId),
       null,
     );
-    const committed = yield* input.programs
-      .commitPollBatch({
-        channelId: input.target.channelId,
-        lastUpdateId,
-        startCodes: polled.result.flatMap((update) =>
-          update.kind === 'start_code'
-            ? [
-                {
-                  code: update.code,
-                  account: {
-                    platformUserId: update.platformUserId,
-                    chatId: update.chatId,
-                    displayName: update.displayName,
-                  },
+    const committed = yield* input.programs.commitPollBatch({
+      channelId: input.target.channelId,
+      lastUpdateId,
+      startCodes: polled.result.flatMap((update) =>
+        update.kind === 'start_code'
+          ? [
+              {
+                code: update.code,
+                account: {
+                  platformUserId: update.platformUserId,
+                  chatId: update.chatId,
+                  displayName: update.displayName,
                 },
-              ]
-            : [],
-        ),
-        taps: tapsOf(polled.result),
-      })
-      .pipe(Effect.catchTag('StorageTransactionError', () => Effect.succeed(null)));
-    if (committed === null || committed.kind === 'clock_uncertain') {
+              },
+            ]
+          : [],
+      ),
+      taps: tapsOf(polled.result),
+    });
+    if (committed.kind === 'clock_uncertain') {
       return MESSAGING_DELIVERY_IDLE_MILLISECONDS;
     }
     yield* answerTaps({
@@ -378,36 +379,44 @@ export const pollMessagingChannelsOnce = (input: {
   >;
   readonly deliveries: Pick<MessagingDeliveryPrograms, 'recordEdited'>;
   readonly transport: ProviderHttpTransport;
-}): Effect.Effect<number> =>
-  input.programs.pollTargets().pipe(
-    Effect.flatMap((targets) =>
-      targets.length === 0
-        ? Effect.succeed(MESSAGING_DELIVERY_IDLE_MILLISECONDS)
-        : Effect.map(
-            Effect.forEach(targets, (target) =>
-              pollChannel({
-                programs: input.programs,
-                deliveries: input.deliveries,
-                transport: input.transport,
-                target,
-              }),
+  readonly surviving?: SurvivingPasses;
+}): Effect.Effect<number> => {
+  const { surviving = makeSurvivingPasses() } = input;
+  return surviving(
+    input.programs.pollTargets().pipe(
+      Effect.flatMap((targets) =>
+        targets.length === 0
+          ? Effect.succeed(MESSAGING_DELIVERY_IDLE_MILLISECONDS)
+          : Effect.map(
+              Effect.forEach(targets, (target) =>
+                surviving(pollChannel({ ...input, target }), {
+                  whenFailed: MESSAGING_DELIVERY_IDLE_MILLISECONDS,
+                  message:
+                    'what a Telegram bot received could not be recorded; the next pass retries',
+                  name: target.channelId,
+                }),
+              ),
+              (waits) => Math.max(...waits),
             ),
-            (waits) => Math.max(...waits),
-          ),
+      ),
     ),
-    Effect.catchTag('StorageTransactionError', () =>
-      Effect.succeed(MESSAGING_DELIVERY_IDLE_MILLISECONDS),
-    ),
+    {
+      whenFailed: MESSAGING_DELIVERY_IDLE_MILLISECONDS,
+      message: 'the pass that reads Telegram failed; the next pass retries',
+    },
   );
+};
 
 export interface MessagingChatPacing {
   readonly nextMessageAt: Map<TelegramChatId, number>;
   readonly blockedUntil: Map<TelegramChatId, number>;
+  readonly surviving: SurvivingPasses;
 }
 
 export const makeMessagingChatPacing = (): MessagingChatPacing => ({
   nextMessageAt: new Map(),
   blockedUntil: new Map(),
+  surviving: makeSurvivingPasses(),
 });
 
 const deliveryFailure = (
@@ -459,7 +468,7 @@ const deliverWork = (input: {
   readonly transport: ProviderHttpTransport;
   readonly pacing: MessagingChatPacing;
   readonly work: MessagingDeliveryWork;
-}): Effect.Effect<void> =>
+}): Effect.Effect<void, StorageTransactionError> =>
   Effect.gen(function* () {
     const { deliveries, pacing, work } = input;
     const chat = work.target.chatId;
@@ -553,7 +562,7 @@ const deliverWork = (input: {
     yield* edited.kind === 'ok'
       ? deliveries.recordEdited({ ...record, messageId: work.messageId })
       : recordFailure(edited);
-  }).pipe(Effect.catchTag('StorageTransactionError', () => Effect.void));
+  });
 
 const dueWorkPerChat = (
   work: readonly MessagingDeliveryWork[],
@@ -580,17 +589,27 @@ export const deliverMessagingOnce = (input: {
   readonly transport: ProviderHttpTransport;
   readonly pacing: MessagingChatPacing;
 }): Effect.Effect<void> =>
-  input.deliveries.deliveryWork().pipe(
-    Effect.flatMap((work) =>
-      Effect.flatMap(Clock.currentTimeMillis, (now) =>
-        Effect.forEach(
-          dueWorkPerChat(work, input.pacing, now),
-          (item) => deliverWork({ ...input, work: item }),
-          { discard: true },
+  input.pacing.surviving(
+    input.deliveries.deliveryWork().pipe(
+      Effect.flatMap((work) =>
+        Effect.flatMap(Clock.currentTimeMillis, (now) =>
+          Effect.forEach(
+            dueWorkPerChat(work, input.pacing, now),
+            (item) =>
+              input.pacing.surviving(deliverWork({ ...input, work: item }), {
+                whenFailed: undefined,
+                message: 'a Telegram message could not be sent and recorded; the next pass retries',
+                name: String(item.target.chatId),
+              }),
+            { discard: true },
+          ),
         ),
       ),
     ),
-    Effect.catchTag('StorageTransactionError', () => Effect.void),
+    {
+      whenFailed: undefined,
+      message: 'the pass that sends Telegram messages failed; the next pass retries',
+    },
   );
 
 const runDeliveryLoop = (input: {
@@ -616,28 +635,35 @@ const runPollLoop = (input: {
   >;
   readonly deliveries: Pick<MessagingDeliveryPrograms, 'recordEdited'>;
   readonly transport: ProviderHttpTransport;
-}): Effect.Effect<never> =>
-  Effect.forever(
-    Effect.flatMap(pollMessagingChannelsOnce(input), (waitMilliseconds) =>
+}): Effect.Effect<never> => {
+  const surviving = makeSurvivingPasses();
+  return Effect.forever(
+    Effect.flatMap(pollMessagingChannelsOnce({ ...input, surviving }), (waitMilliseconds) =>
       Effect.sleep(waitMilliseconds),
     ),
   );
+};
 
 const MESSAGING_DELIVERY_SWEEP_LOG = SWEEP_LOGS.messagingDelivery;
 
 const runSecretEffectSweepLoop = (input: {
   readonly programs: Pick<MessagingChannelPrograms, 'retryRemovals'>;
   readonly secretEffectSweepMilliseconds?: number;
-}): Effect.Effect<never> =>
-  Effect.forever(
+}): Effect.Effect<never> => {
+  const surviving = makeSurvivingPasses();
+  return Effect.forever(
     Effect.sleep(input.secretEffectSweepMilliseconds ?? secretEffectSweepMillisecondsDefault).pipe(
       Effect.andThen(
-        leaveSecretEffectForRecovery(input.programs.retryRemovals(), {
-          message: 'messaging delivery secret effect sweep failed',
-        }).pipe(MESSAGING_DELIVERY_SWEEP_LOG.annotate({ sweep: 'secret_effects' })),
+        surviving(
+          leaveSecretEffectForRecovery(input.programs.retryRemovals(), {
+            message: 'messaging delivery secret effect sweep failed',
+          }),
+          { whenFailed: undefined, message: 'messaging delivery secret effect sweep failed' },
+        ).pipe(MESSAGING_DELIVERY_SWEEP_LOG.annotate({ sweep: 'secret_effects' })),
       ),
     ),
   );
+};
 
 export const runMessagingDelivery = (input: {
   readonly programs: Pick<

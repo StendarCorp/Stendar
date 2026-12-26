@@ -12,7 +12,13 @@ import {
 import type { VerifiedPrincipalContext } from '../../contracts/domain-envelopes.js';
 import { generatedIdCheck, sqlList } from '../../contracts/persistence-checks.js';
 import type { HumanId } from '../../identity/index.js';
-import type { TransactionContext } from '../../resources/index.js';
+import {
+  storedColumn,
+  storedRecord,
+  type StoredColumns,
+  type StoredRows,
+  type TransactionContext,
+} from '../../resources/index.js';
 import type { ControlChangeProposalV2, ControlChangeRequest } from '../control-changes/index.js';
 import { ControlChangeAcceptanceRejected } from '../decisions/assembly.js';
 import { capacityTotals, listActiveReservationsForCapacity } from '../reservations/assembly.js';
@@ -55,7 +61,7 @@ export interface StandingAuthorizationPersistenceAccess {
     context: TransactionContext,
     sql: string,
     parameters?: readonly unknown[],
-  ) => readonly Readonly<Record<string, unknown>>[];
+  ) => StoredRows;
   readonly execute: (
     context: TransactionContext,
     sql: string,
@@ -177,8 +183,6 @@ export interface StandingAuthorizationListPage {
   readonly nextSequence: number | null;
 }
 
-type Row = Readonly<Record<string, unknown>>;
-
 const grantColumns =
   'id, sequence, version, subject_kind, subject_id, workspace_id, document_json, document_digest, status';
 
@@ -199,13 +203,16 @@ const storedRowSchema = z.object({
   status: z.enum(STANDING_AUTHORIZATION_STATUSES),
 });
 
-const storedFactError = (row: Row, cause?: unknown): StandingAuthorizationStoredFactError =>
+const storedFactError = (
+  row: StoredColumns,
+  cause?: unknown,
+): StandingAuthorizationStoredFactError =>
   new StandingAuthorizationStoredFactError({
     id: typeof row.id === 'string' ? row.id : '',
     ...(cause === undefined ? {} : { cause }),
   });
 
-const storedDocument = (row: Row, json: string): StandingAuthorizationDocument => {
+const storedDocument = (row: StoredColumns, json: string): StandingAuthorizationDocument => {
   let value: unknown;
   try {
     value = parseCanonicalJson(json);
@@ -217,7 +224,7 @@ const storedDocument = (row: Row, json: string): StandingAuthorizationDocument =
   return parsed.data;
 };
 
-const grantFromRow = (row: Row): StoredGrant => {
+const grantFromRow = storedRecord('authorization', (row): StoredGrant => {
   const parsed = storedRowSchema.safeParse(row);
   if (!parsed.success) throw storedFactError(row, parsed.error);
   const stored = parsed.data;
@@ -237,7 +244,7 @@ const grantFromRow = (row: Row): StoredGrant => {
     status: stored.status,
     document,
   };
-};
+});
 
 const readGrant = (
   context: TransactionContext,
@@ -246,7 +253,7 @@ const readGrant = (
 ): StoredGrant | null => {
   const row = access.queryRows(context, `SELECT ${grantColumns} FROM ${grantsTable} WHERE id = ?`, [
     id,
-  ])[0];
+  ]).first;
   return row === undefined ? null : grantFromRow(row);
 };
 
@@ -303,16 +310,10 @@ const expiredAt = (document: StandingAuthorizationDocument, now: number): boolea
 export const readMaximumStandingAuthorizationSequence = (
   context: TransactionContext,
   input: { readonly access: StandingAuthorizationPersistenceAccess },
-): number => {
-  const maximum = input.access.queryRows(
-    context,
-    `SELECT coalesce(max(sequence), 0) AS maximum FROM ${grantsTable}`,
-  )[0]?.maximum;
-  if (typeof maximum !== 'number' || !Number.isSafeInteger(maximum) || maximum < 0) {
-    throw new StandingAuthorizationStoredFactError({ id: '' });
-  }
-  return maximum;
-};
+): number =>
+  input.access
+    .queryRows(context, `SELECT coalesce(max(sequence), 0) AS maximum FROM ${grantsTable}`)
+    .only(storedColumn('count', 'maximum', z.number().int().nonnegative()));
 
 export const activeStandingAuthorizationsWithDocument = (
   context: TransactionContext,
@@ -334,7 +335,7 @@ export const activeStandingAuthorizationsWithDocument = (
         input.document.workspaceId,
       ],
     )
-    .map(grantFromRow)
+    .allOrNone(grantFromRow)
     .filter(
       (grant) =>
         !expiredAt(grant.document, input.now) &&
@@ -443,7 +444,7 @@ export const selectStandingAuthorization = (
       `SELECT ${grantColumns} FROM ${grantsTable} WHERE status = 'active' AND sequence <= ? AND subject_kind = ? AND subject_id = ? ORDER BY sequence`,
       [input.coverageCutoff, proposer.principalKind, proposer.principalId],
     )
-    .map(grantFromRow)
+    .allOrNone(grantFromRow)
     .filter(
       (grant) =>
         !excluded.has(grant.id) &&
@@ -563,6 +564,7 @@ export const listStandingAuthorizationsForPrincipal = (
           ],
         );
   const grants = rows
+    .allOrNone((row) => row)
     .slice(0, limit)
     .map(grantFromRow)
     .map(

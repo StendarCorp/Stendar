@@ -1,8 +1,9 @@
 import {
-  SECRET_EFFECT_KINDS,
-  SECRET_EFFECT_STATES,
   isAllowedSecretEffectMove,
   isTerminalSecretEffectState,
+  SECRET_EFFECT_KINDS,
+  SECRET_EFFECT_STATES,
+  storedRecord,
   type SecretEffectKind,
   type SecretEffectState,
   type TransactionContext,
@@ -25,24 +26,29 @@ import {
 const secretEffectColumns =
   'secret_effect_id, workspace_id, kind, state, credential_handle, request_id, connection_id, created_at, updated_at, version';
 
-const secretEffectFromRow = (row: Readonly<Record<string, unknown>>): unknown => ({
-  secretEffectId: row.secret_effect_id,
-  workspaceId: row.workspace_id,
-  kind: row.kind,
-  state: row.state,
-  credentialHandle: row.credential_handle,
-  requestId: row.request_id,
-  connectionId: row.connection_id,
-  createdAt: row.created_at,
-  updatedAt: row.updated_at,
-  version: row.version,
-});
+const secretEffectFromRow = storedRecord(
+  'connection',
+  (row): SecretEffectRecord =>
+    parseStored('secret_effect', row.secret_effect_id, SecretEffectRecordSchema, {
+      secretEffectId: row.secret_effect_id,
+      workspaceId: row.workspace_id,
+      kind: row.kind,
+      state: row.state,
+      credentialHandle: row.credential_handle,
+      requestId: row.request_id,
+      connectionId: row.connection_id,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+      version: row.version,
+    }),
+);
 
 export const readSecretEffect = (
   context: TransactionContext,
   input: { readonly access: ConnectionsPersistenceAccess; readonly secretEffectId: SecretEffectId },
 ): SecretEffectRecord | null => {
   const row = singleRow(
+    context,
     input.access.queryRows(
       context,
       `SELECT ${secretEffectColumns} FROM ${CONNECTIONS_TABLES.secretEffects} WHERE secret_effect_id = ?`,
@@ -51,13 +57,7 @@ export const readSecretEffect = (
     'secret_effect',
     input.secretEffectId,
   );
-  if (row === null) return null;
-  return parseStored(
-    'secret_effect',
-    input.secretEffectId,
-    SecretEffectRecordSchema,
-    secretEffectFromRow(row),
-  );
+  return row === null ? null : secretEffectFromRow(row);
 };
 
 export const recordSecretEffectIntent = (
@@ -172,11 +172,4 @@ export const listUnfinishedSecretEffects = (
       context,
       `SELECT ${secretEffectColumns} FROM ${CONNECTIONS_TABLES.secretEffects} WHERE ${unfinishedCondition} ORDER BY created_at, secret_effect_id`,
     )
-    .map((row) =>
-      parseStored(
-        'secret_effect',
-        typeof row.secret_effect_id === 'string' ? row.secret_effect_id : 'unknown',
-        SecretEffectRecordSchema,
-        secretEffectFromRow(row),
-      ),
-    );
+    .allOrNone(secretEffectFromRow);

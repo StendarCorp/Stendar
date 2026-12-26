@@ -28,7 +28,11 @@ import {
   verifiedPrincipalId,
   type VerifiedPrincipalContext,
 } from '../contracts/domain-envelopes.js';
-import type { StorageTransactionError, TransactionContext } from '../resources/index.js';
+import {
+  holdingFailures,
+  type StorageTransactionError,
+  type TransactionContext,
+} from '../resources/index.js';
 import { asStorageError, type AppendAudit } from './execution-start.js';
 import {
   FINANCIAL_AUDIT_EVENTS,
@@ -37,7 +41,6 @@ import {
   financialNow,
   type FinancialCoordinationDependencies,
 } from './financial-support.js';
-import { holdingFailures } from './outcome-recording.js';
 import { endStoppedWork } from './stopped-work.js';
 
 export type EmergencyStopDependencies = FinancialCoordinationDependencies & {

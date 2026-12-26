@@ -47,11 +47,7 @@ import {
   advanceExecutionGeneration,
   commitAdmissionEpoch,
 } from '@stendar/control/lifecycle/assembly';
-import {
-  StorageTransactionError,
-  runtimeInstanceId,
-  type TransactionContext,
-} from '@stendar/control/resources';
+import { StorageTransactionError, runtimeInstanceId } from '@stendar/control/resources';
 import {
   enrolledHuman,
   financialEpoch,
@@ -59,6 +55,7 @@ import {
   removeFinancialDatabases,
   withFinancialDatabase,
   type FinancialHarness,
+  withItsApproval,
 } from './support/coordination-financial-harness.js';
 
 const sha256 = (text: string): string => createHash('sha256').update(text, 'utf8').digest('hex');
@@ -143,8 +140,7 @@ const setClock = (harness: FinancialHarness, wallClock: number, monotonic = wall
 };
 
 const lifecycleAccess = (harness: FinancialHarness) => ({
-  queryValue: (context: TransactionContext, sql: string, parameters?: readonly unknown[]) =>
-    harness.resource.writeTransaction(context).queryValue(sql, parameters),
+  queryRows: harness.access.queryRows,
   execute: harness.access.execute,
 });
 
@@ -1099,23 +1095,26 @@ const startedConnectionAction = async (harness: FinancialHarness) => {
     }),
   );
   if (stored.kind !== 'stored') throw new Error(`expected a stored plan ${stored.kind}`);
-  const action = await harness.write((context) =>
-    createActionRecord(context, {
-      access: harness.access,
-      plan: stored.plan,
-      principal: agent,
-      callerRequestId: 'caller-live-commitment',
-      coverageCutoff: 0,
-      acceptedPolicyRevision: 1,
-      explanation: null,
-      initial: {
-        state: 'scheduled',
-        terminalCause: null,
-        pendingReason: null,
-        coverage: { kind: 'human_approval' },
-      },
-      recordedAt: iso(financialStart),
-    }),
+  const action = await withItsApproval(
+    harness,
+    await harness.write((context) =>
+      createActionRecord(context, {
+        access: harness.access,
+        plan: stored.plan,
+        principal: agent,
+        callerRequestId: 'caller-live-commitment',
+        coverageCutoff: 0,
+        acceptedPolicyRevision: 1,
+        explanation: null,
+        initial: {
+          state: 'scheduled',
+          terminalCause: null,
+          pendingReason: null,
+          coverage: { kind: 'human_approval' },
+        },
+        recordedAt: iso(financialStart),
+      }),
+    ),
   );
   const result = await liveStarted(harness, action, fence);
   if (result.kind !== 'reserved') throw new Error(`expected a reserved start ${result.kind}`);

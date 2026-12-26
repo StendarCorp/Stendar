@@ -40,6 +40,10 @@ import {
   type MessagingChannelId,
 } from '@stendar/control/authority/messaging';
 import {
+  decisionMaterialDigest,
+  type DecisionMaterial,
+} from '@stendar/control/authority/proposals';
+import {
   PROPOSAL_ASSIGNMENT_PERSISTENCE_DEFINITIONS,
   PROPOSAL_DECISION_PERSISTENCE_DEFINITIONS,
   insertProposalAssignment,
@@ -63,6 +67,7 @@ import {
   type ProtectedSecretValueStore,
 } from '@stendar/control/resources/protected-secret-custody';
 import { openSqliteTestDatabase, type SqliteTestDatabase } from './support/sqlite-test-database.js';
+import { columnsOf } from './support/stored-columns.js';
 
 const directories: string[] = [];
 const human = humanId('human-1');
@@ -225,9 +230,13 @@ const unfinishedRelayEffects = (owner: Owner) =>
   );
 
 const tableRows = (owner: Owner, sql: string) =>
-  run(owner.resource.read((context) => Effect.sync(() => owner.access.queryRows(context, sql))));
+  run(
+    owner.resource.read((context) =>
+      Effect.sync(() => columnsOf(owner.access.queryRows(context, sql))),
+    ),
+  );
 
-const material = (title: string, expiresAt = '2026-11-23T12:10:00.000Z') => ({
+const material = (title: string, expiresAt = '2026-11-23T12:10:00.000Z'): DecisionMaterial => ({
   revision: 'decision-material.v1',
   effectType: 'exchange-order',
   title,
@@ -256,7 +265,7 @@ const assign = (
           actionVersion: 1,
           planDigest: 'a'.repeat(64),
           material: input.material ?? material(input.title),
-          materialDigest: 'b'.repeat(64),
+          materialDigest: decisionMaterialDigest(material(input.title)),
           route: {
             selectorKey: 'default',
             revision: 1,
@@ -774,22 +783,25 @@ describe('what a paired phone reads', () => {
 
       await expect(run(owner.programs.listWaitingProposals({ channelId }))).resolves.toEqual({
         kind: 'read',
-        value: [
-          {
-            actionId: actionId('3'),
-            title: 'Buy 0.02 BTC',
-            effectType: 'exchange-order',
-            assignedAt: '2026-11-23T11:45:00.000Z',
-            expiresAt: '2026-11-23T12:10:00.000Z',
-          },
-          {
-            actionId: actionId('1'),
-            title: 'Buy 0.01 BTC',
-            effectType: 'exchange-order',
-            assignedAt: '2026-11-23T11:00:00.000Z',
-            expiresAt: '2026-11-23T12:10:00.000Z',
-          },
-        ],
+        value: {
+          proposals: [
+            {
+              actionId: actionId('3'),
+              title: 'Buy 0.02 BTC',
+              effectType: 'exchange-order',
+              assignedAt: '2026-11-23T11:45:00.000Z',
+              expiresAt: '2026-11-23T12:10:00.000Z',
+            },
+            {
+              actionId: actionId('1'),
+              title: 'Buy 0.01 BTC',
+              effectType: 'exchange-order',
+              assignedAt: '2026-11-23T11:00:00.000Z',
+              expiresAt: '2026-11-23T12:10:00.000Z',
+            },
+          ],
+          unreadable: 0,
+        },
       });
     });
   });
@@ -805,7 +817,10 @@ describe('what a paired phone reads', () => {
         at: '2026-11-23T11:00:00.000Z',
       });
       const listed = () => run(owner.programs.listWaitingProposals({ channelId }));
-      expect(await listed()).toMatchObject({ kind: 'read', value: [{ actionId: actionId('1') }] });
+      expect(await listed()).toMatchObject({
+        kind: 'read',
+        value: { proposals: [{ actionId: actionId('1') }], unreadable: 0 },
+      });
 
       await run(owner.programs.revokePhone({ humanId: human, channelId }));
 
@@ -816,7 +831,7 @@ describe('what a paired phone reads', () => {
     });
   });
 
-  it('answers unavailable, rather than a shorter list, when a waiting proposal holds material it cannot read', async () => {
+  it('lists the waiting proposals it can read and counts those whose terms or record it cannot', async () => {
     await withOwner(async (owner) => {
       await relayOn(owner);
       const channelId = await pairedChannel(owner);
@@ -833,14 +848,44 @@ describe('what a paired phone reads', () => {
         at: '2026-11-23T11:30:00.000Z',
         material: { revision: 'decision-material.v1', title: 'Sell 1 ETH' },
       });
+      await assign(owner, {
+        actionId: actionId('3'),
+        to: human,
+        title: 'Buy 2 SOL',
+        at: '2026-11-23T11:40:00.000Z',
+      });
+      await run(
+        owner.resource.write((context) =>
+          Effect.sync(() => {
+            owner.access.execute(context, 'PRAGMA ignore_check_constraints = ON');
+            owner.access.execute(
+              context,
+              "UPDATE stendar_authority_proposal_assignments SET cause = 'none' WHERE action_id = ?",
+              [actionId('3')],
+            );
+          }),
+        ),
+      );
 
       await expect(run(owner.programs.listWaitingProposals({ channelId }))).resolves.toEqual({
-        kind: 'unavailable',
+        kind: 'read',
+        value: {
+          proposals: [
+            {
+              actionId: actionId('1'),
+              title: 'Buy 0.01 BTC',
+              effectType: 'exchange-order',
+              assignedAt: '2026-11-23T11:00:00.000Z',
+              expiresAt: '2026-11-23T12:10:00.000Z',
+            },
+          ],
+          unreadable: 2,
+        },
       });
     });
   });
 
-  it('answers unavailable, rather than a decision with no title, when a decided proposal holds material it cannot read', async () => {
+  it('lists a decision without its title when it cannot read the terms of the decided proposal', async () => {
     await withOwner(async (owner) => {
       await relayOn(owner);
       const channelId = await pairedChannel(owner);
@@ -878,7 +923,15 @@ describe('what a paired phone reads', () => {
       );
 
       await expect(run(owner.programs.listRecentDecisions({ channelId }))).resolves.toEqual({
-        kind: 'unavailable',
+        kind: 'read',
+        value: [
+          {
+            actionId: actionId('1'),
+            outcome: 'rejected',
+            decidedAt: '2026-11-23T10:30:00.000Z',
+            title: null,
+          },
+        ],
       });
     });
   });

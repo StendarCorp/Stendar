@@ -1,6 +1,6 @@
 import { Data, type Effect } from 'effect';
 import { z } from 'zod';
-import { DecimalSchema, ExecutionPostureSchema } from '../contracts/index.js';
+import { DecimalSchema, ExecutionPostureSchema, RefusedValueError } from '../contracts/index.js';
 import type { VerifiedPrincipalContext } from '../contracts/domain-envelopes.js';
 import type { StorageTransactionError } from '../resources/index.js';
 
@@ -24,7 +24,7 @@ const generatedId = <A extends string>(
   name: string,
 ): A => {
   if (!isId(value)) {
-    throw new TypeError(`${name} must match the generated identifier`);
+    throw new RefusedValueError(`${name} must match the generated identifier`);
   }
   return value;
 };

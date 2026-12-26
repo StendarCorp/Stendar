@@ -11,6 +11,7 @@ import type {
   StorageTransactionError,
 } from '@stendar/control/resources';
 import { Effect } from 'effect';
+import { makeSurvivingPasses } from '@stendar/control/resources';
 import type { WebPushKey } from '@stendar/control/resources/protected-secret-custody';
 import { sendProposalWaitingPush } from '../adapters/web-push.js';
 
@@ -172,19 +173,12 @@ export const makePhonePush = (dependencies: PhonePushDependencies): PhonePush =>
     }
   });
 
-  let hasFailed = false;
+  const surviving = makeSurvivingPasses();
   const run: PhonePush['run'] = Effect.forever(
-    pass.pipe(
-      Effect.map(() => {
-        hasFailed = false;
-      }),
-      Effect.catchCause((cause) => {
-        if (hasFailed) return Effect.void;
-        hasFailed = true;
-        return Effect.logWarning('the paired phone push pass failed; the next pass retries', cause);
-      }),
-      Effect.andThen(Effect.sleep(PHONE_PUSH_PASS_MILLISECONDS)),
-    ),
+    surviving(pass, {
+      whenFailed: undefined,
+      message: 'the paired phone push pass failed; the next pass retries',
+    }).pipe(Effect.andThen(Effect.sleep(PHONE_PUSH_PASS_MILLISECONDS))),
   );
 
   return { pass, run };

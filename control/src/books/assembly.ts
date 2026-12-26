@@ -20,8 +20,15 @@ import {
 } from '../contracts/persistence-checks.js';
 import type { VerifiedPrincipalContext } from '../contracts/domain-envelopes.js';
 import {
+  damaged,
   StorageTransactionError,
+  storedRecord,
+  type LogSubject,
   type ProductDatabaseResource,
+  type StoredColumns,
+  type StoredRecordKind,
+  type StoredRow,
+  type StoredRows,
   type TransactionContext,
 } from '../resources/index.js';
 import {
@@ -55,12 +62,14 @@ import {
   orderId,
   type AcquisitionId,
   type BalanceObservation,
+  type BooksAccount,
   type BooksAcquisitionItem,
   type BooksBalanceItem,
   type BooksFee,
   type BooksFeeItem,
   type BooksFill,
   type BooksFillItem,
+  type BooksInstrument,
   type BooksObservationItem,
   type BooksOrder,
   type BooksOrderItem,
@@ -109,7 +118,7 @@ export interface BooksPersistenceAccess {
     context: TransactionContext,
     sql: string,
     parameters?: readonly unknown[],
-  ) => readonly Readonly<Record<string, unknown>>[];
+  ) => StoredRows;
   readonly execute: (
     context: TransactionContext,
     sql: string,
@@ -286,21 +295,26 @@ const cashColumns =
 const holdingColumns =
   'observation_id, account_id, instrument_id, quantity, execution_posture, provenance_binding_id, source_sequence, observed_at, recorded_at';
 
-const textColumn = (row: Readonly<Record<string, unknown>>, key: string): unknown => row[key];
+const textColumn = (row: StoredColumns, key: string): unknown => row[key];
 
-const provenanceFrom = (row: Readonly<Record<string, unknown>>) => ({
+const storedId = (row: StoredColumns, column: string): string => {
+  const value = row[column];
+  return typeof value === 'string' ? value : '';
+};
+
+const provenanceFrom = (row: StoredColumns) => ({
   bindingId: textColumn(row, 'provenance_binding_id'),
   sourceSequence: row.source_sequence === null ? null : row.source_sequence,
   observedAt: textColumn(row, 'observed_at'),
 });
 
-const actionFrom = (row: Readonly<Record<string, unknown>>) => ({
+const actionFrom = (row: StoredColumns) => ({
   actionId: textColumn(row, 'action_id'),
   proposingPrincipalKind: textColumn(row, 'proposing_principal_kind'),
   proposingPrincipalId: textColumn(row, 'proposing_principal_id'),
 });
 
-const factFrom = (row: Readonly<Record<string, unknown>>) => ({
+const factFrom = (row: StoredColumns) => ({
   executionPosture: textColumn(row, 'execution_posture'),
   provenance: provenanceFrom(row),
   recordedAt: textColumn(row, 'recorded_at'),
@@ -309,50 +323,66 @@ const factFrom = (row: Readonly<Record<string, unknown>>) => ({
 const cancellationPendingFrom = (value: unknown): unknown =>
   value === 0 ? false : value === 1 ? true : value;
 
-const orderFromRow = (row: Readonly<Record<string, unknown>>): unknown => ({
-  id: textColumn(row, 'order_id'),
-  accountId: textColumn(row, 'account_id'),
-  instrumentId: textColumn(row, 'instrument_id'),
-  side: textColumn(row, 'side'),
-  orderType: textColumn(row, 'order_type'),
-  quantity: textColumn(row, 'quantity'),
-  limitPrice: row.limit_price === null ? null : row.limit_price,
-  worstPrice: row.worst_price === null ? null : row.worst_price,
-  timeInForce: textColumn(row, 'time_in_force'),
-  status: textColumn(row, 'status'),
-  cancellationPending: cancellationPendingFrom(row.cancellation_pending),
-  filledQuantity: textColumn(row, 'filled_quantity'),
-  remainingQuantity: textColumn(row, 'remaining_quantity'),
-  grossProceeds: row.gross_proceeds === null ? null : row.gross_proceeds,
-  ...actionFrom(row),
-  ...factFrom(row),
-});
+const orderFromRow = storedRecord(
+  'evidence',
+  (row): BooksOrder =>
+    parseStored('order', storedId(row, 'order_id'), BooksOrderSchema, {
+      id: textColumn(row, 'order_id'),
+      accountId: textColumn(row, 'account_id'),
+      instrumentId: textColumn(row, 'instrument_id'),
+      side: textColumn(row, 'side'),
+      orderType: textColumn(row, 'order_type'),
+      quantity: textColumn(row, 'quantity'),
+      limitPrice: row.limit_price === null ? null : row.limit_price,
+      worstPrice: row.worst_price === null ? null : row.worst_price,
+      timeInForce: textColumn(row, 'time_in_force'),
+      status: textColumn(row, 'status'),
+      cancellationPending: cancellationPendingFrom(row.cancellation_pending),
+      filledQuantity: textColumn(row, 'filled_quantity'),
+      remainingQuantity: textColumn(row, 'remaining_quantity'),
+      grossProceeds: row.gross_proceeds === null ? null : row.gross_proceeds,
+      ...actionFrom(row),
+      ...factFrom(row),
+    }),
+);
 
-const fillFromRow = (row: Readonly<Record<string, unknown>>): unknown => ({
-  id: textColumn(row, 'fill_id'),
-  orderId: textColumn(row, 'order_id'),
-  providerFillRef: textColumn(row, 'provider_fill_ref'),
-  quantity: textColumn(row, 'quantity'),
-  price: textColumn(row, 'price'),
-  ...actionFrom(row),
-  ...factFrom(row),
-});
+const fillFromRow = storedRecord(
+  'evidence',
+  (row): BooksFill =>
+    parseStored('fill', storedId(row, 'fill_id'), BooksFillSchema, {
+      id: textColumn(row, 'fill_id'),
+      orderId: textColumn(row, 'order_id'),
+      providerFillRef: textColumn(row, 'provider_fill_ref'),
+      quantity: textColumn(row, 'quantity'),
+      price: textColumn(row, 'price'),
+      ...actionFrom(row),
+      ...factFrom(row),
+    }),
+);
 
-const cashFromRow = (row: Readonly<Record<string, unknown>>): unknown => ({
-  id: textColumn(row, 'observation_id'),
-  accountId: textColumn(row, 'account_id'),
-  asset: textColumn(row, 'asset'),
-  amount: textColumn(row, 'amount'),
-  ...factFrom(row),
-});
+const cashFromRow = storedRecord(
+  'balance',
+  (row): CashObservation =>
+    parseStored('cash_observation', storedId(row, 'observation_id'), CashObservationSchema, {
+      id: textColumn(row, 'observation_id'),
+      accountId: textColumn(row, 'account_id'),
+      asset: textColumn(row, 'asset'),
+      amount: textColumn(row, 'amount'),
+      ...factFrom(row),
+    }),
+);
 
-const holdingFromRow = (row: Readonly<Record<string, unknown>>): unknown => ({
-  id: textColumn(row, 'observation_id'),
-  accountId: textColumn(row, 'account_id'),
-  instrumentId: textColumn(row, 'instrument_id'),
-  quantity: textColumn(row, 'quantity'),
-  ...factFrom(row),
-});
+const holdingFromRow = storedRecord(
+  'balance',
+  (row): HoldingObservation =>
+    parseStored('holding_observation', storedId(row, 'observation_id'), HoldingObservationSchema, {
+      id: textColumn(row, 'observation_id'),
+      accountId: textColumn(row, 'account_id'),
+      instrumentId: textColumn(row, 'instrument_id'),
+      quantity: textColumn(row, 'quantity'),
+      ...factFrom(row),
+    }),
+);
 
 const parseStored = <A>(
   fact: BooksStoredFactError['fact'],
@@ -367,14 +397,36 @@ const parseStored = <A>(
   return parsed.data;
 };
 
-const singleRow = (
-  rows: readonly Readonly<Record<string, unknown>>[],
+const recordKinds = {
+  account: 'balance',
+  instrument: 'balance',
+  order: 'evidence',
+  fill: 'evidence',
+  acquisition: 'evidence',
+  fee: 'evidence',
+  cash_observation: 'balance',
+  holding_observation: 'balance',
+  balance_observation: 'balance',
+  contradiction: 'evidence',
+} as const satisfies Readonly<Record<BooksStoredFactError['fact'], StoredRecordKind>>;
+
+const damagedFact = (
+  context: TransactionContext,
   fact: BooksStoredFactError['fact'],
   id: string,
-): Readonly<Record<string, unknown>> | null => {
-  const row = rows[0];
+  subject: LogSubject = {},
+): BooksStoredFactError =>
+  damaged(context, recordKinds[fact], new BooksStoredFactError({ fact, id }), subject);
+
+const singleRow = (
+  context: TransactionContext,
+  rows: StoredRows,
+  fact: BooksStoredFactError['fact'],
+  id: string,
+): StoredRow | null => {
+  const row = rows.first;
   if (row === undefined) return null;
-  if (rows.length !== 1) throw new BooksStoredFactError({ fact, id });
+  if (rows.length !== 1) throw damagedFact(context, fact, id);
   return row;
 };
 
@@ -395,14 +447,14 @@ export const readOrder = (
 ): BooksOrder | null => {
   const parsedOrderId = requireOrderId(orderIdValue);
   const row = singleRow(
+    context,
     access.queryRows(context, `SELECT ${orderColumns} FROM ${ordersTable} WHERE order_id = ?`, [
       parsedOrderId,
     ]),
     'order',
     parsedOrderId,
   );
-  if (row === null) return null;
-  return parseStored('order', parsedOrderId, BooksOrderSchema, orderFromRow(row));
+  return row === null ? null : orderFromRow(row);
 };
 
 export const readFillsForOrder = (
@@ -415,10 +467,7 @@ export const readFillsForOrder = (
     .queryRows(context, `SELECT ${fillColumns} FROM ${fillsTable} WHERE order_id = ?`, [
       parsedOrderId,
     ])
-    .map((row) => {
-      const id = typeof row.fill_id === 'string' ? row.fill_id : parsedOrderId;
-      return parseStored('fill', id, BooksFillSchema, fillFromRow(row));
-    })
+    .allOrNone(fillFromRow)
     .slice()
     .sort((left, right) => {
       const difference = Date.parse(left.recordedAt) - Date.parse(right.recordedAt);
@@ -471,9 +520,6 @@ const latestOf = <A extends CashObservation | HoldingObservation | BalanceObserv
     return latest;
   }, null);
 
-const storedObservationId = (row: Readonly<Record<string, unknown>>): string =>
-  typeof row.observation_id === 'string' ? row.observation_id : '';
-
 const latestCash = (
   context: TransactionContext,
   access: BooksPersistenceAccess,
@@ -486,14 +532,7 @@ const latestCash = (
         `SELECT ${cashColumns} FROM ${cashObservationsTable} WHERE provenance_binding_id = ? AND account_id = ? AND asset = ?`,
         [identity.bindingId, identity.accountId, identity.asset],
       )
-      .map((row) =>
-        parseStored(
-          'cash_observation',
-          storedObservationId(row),
-          CashObservationSchema,
-          cashFromRow(row),
-        ),
-      ),
+      .allOrNone(cashFromRow),
   );
 
 const latestHolding = (
@@ -508,40 +547,29 @@ const latestHolding = (
         `SELECT ${holdingColumns} FROM ${holdingObservationsTable} WHERE provenance_binding_id = ? AND account_id = ? AND instrument_id = ?`,
         [identity.bindingId, identity.accountId, identity.instrumentId],
       )
-      .map((row) =>
-        parseStored(
-          'holding_observation',
-          storedObservationId(row),
-          HoldingObservationSchema,
-          holdingFromRow(row),
-        ),
-      ),
+      .allOrNone(holdingFromRow),
   );
 
 const balanceColumns =
   'observation_id, account_id, asset, available, held, execution_posture, provenance_binding_id, source_sequence, observed_at, recorded_at';
 
-const balanceFromRow = (row: Readonly<Record<string, unknown>>): unknown => ({
-  id: textColumn(row, 'observation_id'),
-  accountId: textColumn(row, 'account_id'),
-  asset: textColumn(row, 'asset'),
-  available: textColumn(row, 'available'),
-  held: textColumn(row, 'held'),
-  ...factFrom(row),
-});
-
-const storedBalance = (row: Readonly<Record<string, unknown>>): BalanceObservation =>
-  parseStored(
-    'balance_observation',
-    storedObservationId(row),
-    BalanceObservationSchema,
-    balanceFromRow(row),
-  );
+const balanceFromRow = storedRecord(
+  'balance',
+  (row): BalanceObservation =>
+    parseStored('balance_observation', storedId(row, 'observation_id'), BalanceObservationSchema, {
+      id: textColumn(row, 'observation_id'),
+      accountId: textColumn(row, 'account_id'),
+      asset: textColumn(row, 'asset'),
+      available: textColumn(row, 'available'),
+      held: textColumn(row, 'held'),
+      ...factFrom(row),
+    }),
+);
 
 const latestBalance = (
   context: TransactionContext,
   access: BooksPersistenceAccess,
-  identity: Extract<ObservationIdentity, { readonly kind: 'balance' }>,
+  identity: BalanceIdentity,
 ): BalanceObservation | null =>
   latestOf(
     access
@@ -550,7 +578,7 @@ const latestBalance = (
         `SELECT ${balanceColumns} FROM ${balanceObservationsTable} WHERE provenance_binding_id = ? AND account_id = ? AND asset = ?`,
         [identity.bindingId, identity.accountId, identity.asset],
       )
-      .map(storedBalance),
+      .allOrNone(balanceFromRow),
   );
 
 export const readLatestObservation = (
@@ -581,17 +609,25 @@ const accountColumns =
 const instrumentColumns =
   'instrument_id, base_asset, quote_asset, execution_posture, provenance_binding_id, source_sequence, observed_at, recorded_at';
 
-const accountFromRow = (row: Readonly<Record<string, unknown>>): unknown => ({
-  accountId: textColumn(row, 'account_id'),
-  ...factFrom(row),
-});
+const accountFromRow = storedRecord(
+  'balance',
+  (row): BooksAccount =>
+    parseStored('account', storedId(row, 'account_id'), BooksAccountSchema, {
+      accountId: textColumn(row, 'account_id'),
+      ...factFrom(row),
+    }),
+);
 
-const instrumentFromRow = (row: Readonly<Record<string, unknown>>): unknown => ({
-  instrumentId: textColumn(row, 'instrument_id'),
-  baseAsset: textColumn(row, 'base_asset'),
-  quoteAsset: textColumn(row, 'quote_asset'),
-  ...factFrom(row),
-});
+const instrumentFromRow = storedRecord(
+  'balance',
+  (row): BooksInstrument =>
+    parseStored('instrument', storedId(row, 'instrument_id'), BooksInstrumentSchema, {
+      instrumentId: textColumn(row, 'instrument_id'),
+      baseAsset: textColumn(row, 'base_asset'),
+      quoteAsset: textColumn(row, 'quote_asset'),
+      ...factFrom(row),
+    }),
+);
 
 interface ObservedFact {
   readonly executionPosture: ExecutionPosture;
@@ -623,6 +659,13 @@ const sameSource = (stored: ObservedFact, observed: ObservedFact): boolean =>
   stored.executionPosture === observed.executionPosture &&
   stored.provenance.bindingId === observed.provenance.bindingId;
 
+const contradictionFromRow = storedRecord('evidence', (row): ContradictionId => {
+  if (typeof row.contradiction_id !== 'string') {
+    throw new BooksStoredFactError({ fact: 'contradiction', id: storedId(row, 'subject_id') });
+  }
+  return contradictionId(row.contradiction_id);
+});
+
 const recordContradiction = (
   work: WriteWork,
   subjectKind: (typeof BOOK_CONTRADICTION_SUBJECTS)[number],
@@ -632,15 +675,10 @@ const recordContradiction = (
   const conflictingEvidence = canonicalJsonStringify(evidence);
   const existing = work.access.queryRows(
     work.context,
-    `SELECT contradiction_id FROM ${contradictionsTable} WHERE subject_kind = ? AND subject_id = ? AND conflicting_evidence = ? ORDER BY rowid LIMIT 1`,
+    `SELECT contradiction_id, subject_id FROM ${contradictionsTable} WHERE subject_kind = ? AND subject_id = ? AND conflicting_evidence = ? ORDER BY rowid LIMIT 1`,
     [subjectKind, subjectId, conflictingEvidence],
-  )[0];
-  if (existing !== undefined) {
-    if (typeof existing.contradiction_id !== 'string') {
-      throw new BooksStoredFactError({ fact: 'contradiction', id: subjectId });
-    }
-    return contradictionId(existing.contradiction_id);
-  }
+  ).first;
+  if (existing !== undefined) return contradictionFromRow(existing);
   const id = contradictionId(`bcx_${randomBytes(16).toString('hex')}`);
   work.access.execute(
     work.context,
@@ -714,6 +752,7 @@ const publishAccount = (
   account: ObservationBatch['accounts'][number],
 ): IdentityObservationOutcome => {
   const row = singleRow(
+    work.context,
     work.access.queryRows(
       work.context,
       `SELECT ${accountColumns} FROM ${accountsTable} WHERE account_id = ?`,
@@ -722,10 +761,7 @@ const publishAccount = (
     'account',
     account.accountId,
   );
-  const stored =
-    row === null
-      ? null
-      : parseStored('account', account.accountId, BooksAccountSchema, accountFromRow(row));
+  const stored = row === null ? null : accountFromRow(row);
   return publishIdentity(work, {
     subjectKind: 'account',
     subjectId: account.accountId,
@@ -748,6 +784,7 @@ const publishInstrument = (
   instrument: ObservationBatch['instruments'][number],
 ): IdentityObservationOutcome => {
   const row = singleRow(
+    work.context,
     work.access.queryRows(
       work.context,
       `SELECT ${instrumentColumns} FROM ${instrumentsTable} WHERE instrument_id = ?`,
@@ -756,15 +793,7 @@ const publishInstrument = (
     'instrument',
     instrument.instrumentId,
   );
-  const stored =
-    row === null
-      ? null
-      : parseStored(
-          'instrument',
-          instrument.instrumentId,
-          BooksInstrumentSchema,
-          instrumentFromRow(row),
-        );
+  const stored = row === null ? null : instrumentFromRow(row);
   return publishIdentity(work, {
     subjectKind: 'instrument',
     subjectId: instrument.instrumentId,
@@ -967,12 +996,14 @@ const acceptedBalancesByAsset = (
   marker: SnapshotMarker,
 ): readonly BalanceObservation[] => {
   const byAsset = new Map<string, BalanceObservation[]>();
-  for (const row of work.access.queryRows(
-    work.context,
-    `SELECT ${balanceColumns} FROM ${balanceObservationsTable} WHERE provenance_binding_id = ? AND account_id = ?`,
-    [marker.provenance.bindingId, marker.accountId],
-  )) {
-    const stored = storedBalance(row);
+  const balances = work.access
+    .queryRows(
+      work.context,
+      `SELECT ${balanceColumns} FROM ${balanceObservationsTable} WHERE provenance_binding_id = ? AND account_id = ?`,
+      [marker.provenance.bindingId, marker.accountId],
+    )
+    .allOrNone(balanceFromRow);
+  for (const stored of balances) {
     byAsset.set(stored.asset, [...(byAsset.get(stored.asset) ?? []), stored]);
   }
   return [...byAsset.keys()].sort().flatMap((asset) => {
@@ -1102,14 +1133,18 @@ const placeholders = (columns: string): string =>
     .map(() => '?')
     .join(', ');
 
-const feeFromRow = (row: Readonly<Record<string, unknown>>): unknown => ({
-  id: textColumn(row, 'fee_id'),
-  fillId: textColumn(row, 'fill_id'),
-  asset: textColumn(row, 'asset'),
-  amount: textColumn(row, 'amount'),
-  ...actionFrom(row),
-  ...factFrom(row),
-});
+const feeFromRow = storedRecord(
+  'evidence',
+  (row): BooksFee =>
+    parseStored('fee', storedId(row, 'fee_id'), BooksFeeSchema, {
+      id: textColumn(row, 'fee_id'),
+      fillId: textColumn(row, 'fill_id'),
+      asset: textColumn(row, 'asset'),
+      amount: textColumn(row, 'amount'),
+      ...actionFrom(row),
+      ...factFrom(row),
+    }),
+);
 
 const DECIMAL_SCALE = 1_000_000_000_000_000_000n;
 
@@ -1162,8 +1197,9 @@ const fillEvidence = (work: ConsequenceWork, fill: ExchangeFill) => ({
   fill,
 });
 
-const readFeeForFill = (work: WriteWork, fillIdValue: string): BooksFee => {
+const readFeeForFill = (work: ConsequenceWork, fillIdValue: string): BooksFee => {
   const row = singleRow(
+    work.context,
     work.access.queryRows(
       work.context,
       `SELECT ${feeColumns} FROM ${feesTable} WHERE fill_id = ?`,
@@ -1172,12 +1208,15 @@ const readFeeForFill = (work: WriteWork, fillIdValue: string): BooksFee => {
     'fee',
     fillIdValue,
   );
-  if (row === null) throw new BooksStoredFactError({ fact: 'fee', id: fillIdValue });
-  return parseStored('fee', fillIdValue, BooksFeeSchema, feeFromRow(row));
+  if (row === null) {
+    throw damagedFact(work.context, 'fee', fillIdValue, { actionId: work.consequences.actionId });
+  }
+  return feeFromRow(row);
 };
 
 const classifyFill = (work: ConsequenceWork, fill: ExchangeFill): FillClassification => {
   const row = singleRow(
+    work.context,
     work.access.queryRows(
       work.context,
       `SELECT ${fillColumns} FROM ${fillsTable} WHERE provenance_binding_id = ? AND provider_fill_ref = ?`,
@@ -1187,7 +1226,7 @@ const classifyFill = (work: ConsequenceWork, fill: ExchangeFill): FillClassifica
     fill.providerFillRef,
   );
   if (row === null) return { kind: 'new' };
-  const stored = parseStored('fill', fill.providerFillRef, BooksFillSchema, fillFromRow(row));
+  const stored = fillFromRow(row);
   const fee = readFeeForFill(work, stored.id);
   const identical =
     stored.orderId === work.consequences.order.id &&
@@ -1230,15 +1269,10 @@ const orderContradictionIds = (work: ConsequenceWork, orderIdValue: string): Con
   const recorded = work.access
     .queryRows(
       work.context,
-      `SELECT contradiction_id FROM ${contradictionsTable} WHERE (subject_kind = 'order' AND subject_id = ?) OR (subject_kind = 'fill' AND subject_id IN (SELECT fill_id FROM ${fillsTable} WHERE order_id = ?)) ORDER BY rowid`,
+      `SELECT contradiction_id, subject_id FROM ${contradictionsTable} WHERE (subject_kind = 'order' AND subject_id = ?) OR (subject_kind = 'fill' AND subject_id IN (SELECT fill_id FROM ${fillsTable} WHERE order_id = ?)) ORDER BY rowid`,
       [orderIdValue, orderIdValue],
     )
-    .map((row) => {
-      if (typeof row.contradiction_id !== 'string') {
-        throw new BooksStoredFactError({ fact: 'contradiction', id: orderIdValue });
-      }
-      return contradictionId(row.contradiction_id);
-    });
+    .allOrNone(contradictionFromRow);
   return [...recorded, ...work.contradictionIds.filter((id) => !recorded.includes(id))];
 };
 
@@ -1266,7 +1300,9 @@ const insertOrder = (work: ConsequenceWork): BooksOrder => {
     ],
   );
   const stored = readOrder(work.context, work.access, order.id);
-  if (stored === null) throw new BooksStoredFactError({ fact: 'order', id: order.id });
+  if (stored === null) {
+    throw damagedFact(work.context, 'order', order.id, { actionId: work.consequences.actionId });
+  }
   return stored;
 };
 
@@ -1306,7 +1342,9 @@ const insertAcquisition = (
   quantity: bigint,
 ): AcquisitionId => {
   const [first, ...rest] = fills;
-  if (first === undefined) throw new BooksStoredFactError({ fact: 'fill', id: order.id });
+  if (first === undefined) {
+    throw damagedFact(work.context, 'fill', order.id, { actionId: order.actionId });
+  }
   const acquiredAt = rest.reduce(
     (latest, fill) =>
       compareObservationInstants(fill.provenance.observedAt, latest) === 1
@@ -1617,7 +1655,7 @@ const pageRows = (
     readonly cursor: BooksPagePosition | null;
     readonly limit: number;
   },
-): readonly Readonly<Record<string, unknown>>[] => {
+): StoredRows => {
   const conditions: string[] = [];
   const parameters: unknown[] = [];
   if (input.visibility.kind === 'proposer') {
@@ -1643,7 +1681,7 @@ const pageRead =
       readonly access: BooksPersistenceAccess;
     },
     source: PageSource,
-    itemFromRow: (row: Readonly<Record<string, unknown>>) => Item,
+    itemFromRow: (row: StoredRow) => Item,
   ): BooksPageRead<Item> =>
   (request: BooksPageRequest) =>
     dependencies.resource.read((context) =>
@@ -1661,7 +1699,10 @@ const pageRead =
             cursor,
             limit,
           });
-          const items = rows.slice(0, limit).map(itemFromRow);
+          const items = rows
+            .allOrNone((row) => row)
+            .slice(0, limit)
+            .map(itemFromRow);
           const last = items.at(-1);
           return {
             items,
@@ -1687,36 +1728,19 @@ const withoutProposer = <
   return item;
 };
 
-const storedId = (row: Readonly<Record<string, unknown>>, column: string): string => {
-  const value = row[column];
-  return typeof value === 'string' ? value : '';
-};
-
-const orderItemFromRow = (row: Readonly<Record<string, unknown>>): BooksOrderItem => {
-  const order = parseStored(
-    'order',
-    storedId(row, 'order_id'),
-    BooksOrderSchema,
-    orderFromRow(row),
-  );
+const orderItemFromRow = (row: StoredRow): BooksOrderItem => {
+  const order = orderFromRow(row);
   return order.orderType === 'limit' ? withoutProposer(order) : withoutProposer(order);
 };
 
-const fillItemFromRow = (row: Readonly<Record<string, unknown>>): BooksFillItem => {
-  const { providerFillRef: _providerFillRef, ...fill } = withoutProposer(
-    parseStored('fill', storedId(row, 'fill_id'), BooksFillSchema, fillFromRow(row)),
-  );
+const fillItemFromRow = (row: StoredRow): BooksFillItem => {
+  const { providerFillRef: _providerFillRef, ...fill } = withoutProposer(fillFromRow(row));
   return fill;
 };
 
-const feeItemFromRow = (row: Readonly<Record<string, unknown>>): BooksFeeItem =>
-  withoutProposer(parseStored('fee', storedId(row, 'fee_id'), BooksFeeSchema, feeFromRow(row)));
+const feeItemFromRow = (row: StoredRow): BooksFeeItem => withoutProposer(feeFromRow(row));
 
-const storedIdList = (
-  row: Readonly<Record<string, unknown>>,
-  column: string,
-  id: string,
-): unknown => {
+const storedIdList = (row: StoredColumns, column: string, id: string): unknown => {
   const value = row[column];
   if (typeof value !== 'string') throw new BooksStoredFactError({ fact: 'acquisition', id });
   try {
@@ -1727,7 +1751,7 @@ const storedIdList = (
   }
 };
 
-const acquisitionItemFromRow = (row: Readonly<Record<string, unknown>>): BooksAcquisitionItem => {
+const acquisitionItemFromRow = storedRecord('evidence', (row): BooksAcquisitionItem => {
   const id = storedId(row, 'acquisition_id');
   return withoutProposer(
     parseStored('acquisition', id, BooksAcquisitionSchema, {
@@ -1743,25 +1767,21 @@ const acquisitionItemFromRow = (row: Readonly<Record<string, unknown>>): BooksAc
       ...factFrom(row),
     }),
   );
-};
+});
 
-const observationItemFromRow = (row: Readonly<Record<string, unknown>>): BooksObservationItem => {
-  const id = storedId(row, 'observation_id');
-  switch (row.observation_kind) {
+const observationItemFromRow = storedRecord('balance', (columns, row): BooksObservationItem => {
+  switch (columns.observation_kind) {
     case 'cash':
-      return {
-        kind: 'cash',
-        ...parseStored('cash_observation', id, CashObservationSchema, cashFromRow(row)),
-      };
+      return { kind: 'cash', ...cashFromRow(row) };
     case 'holding':
-      return {
-        kind: 'holding',
-        ...parseStored('holding_observation', id, HoldingObservationSchema, holdingFromRow(row)),
-      };
+      return { kind: 'holding', ...holdingFromRow(row) };
     default:
-      throw new BooksStoredFactError({ fact: 'cash_observation', id });
+      throw new BooksStoredFactError({
+        fact: 'cash_observation',
+        id: storedId(columns, 'observation_id'),
+      });
   }
-};
+});
 
 const observationColumns =
   'observation_kind, observation_id, account_id, asset, amount, instrument_id, quantity, execution_posture, provenance_binding_id, source_sequence, observed_at, recorded_at';
@@ -1835,11 +1855,9 @@ export interface BooksBalanceReader {
   >;
 }
 
-const balanceItem = (
-  context: TransactionContext,
-  access: BooksPersistenceAccess,
-  row: Readonly<Record<string, unknown>>,
-): BooksBalanceItem => {
+type BalanceIdentity = Extract<ObservationIdentity, { readonly kind: 'balance' }>;
+
+const balanceIdentityFromRow = storedRecord('balance', (row): BalanceIdentity => {
   const identity = ObservationIdentitySchema.safeParse({
     kind: 'balance',
     bindingId: row.provenance_binding_id,
@@ -1849,22 +1867,23 @@ const balanceItem = (
   if (!identity.success || identity.data.kind !== 'balance') {
     throw new BooksStoredFactError({ fact: 'balance_observation', id: '' });
   }
-  const accepted = latestBalance(context, access, identity.data);
-  if (accepted === null) {
-    throw new BooksStoredFactError({ fact: 'balance_observation', id: '' });
-  }
+  return identity.data;
+});
+
+const balanceItem = (
+  context: TransactionContext,
+  access: BooksPersistenceAccess,
+  identity: BalanceIdentity,
+): BooksBalanceItem => {
+  const accepted = latestBalance(context, access, identity);
+  if (accepted === null) throw damagedFact(context, 'balance_observation', '');
   const contradictionIds = access
     .queryRows(
       context,
-      `SELECT contradiction_id FROM ${contradictionsTable} WHERE subject_kind = 'balance_observation' AND subject_id IN (SELECT observation_id FROM ${balanceObservationsTable} WHERE provenance_binding_id = ? AND account_id = ? AND asset = ?) ORDER BY rowid`,
-      [identity.data.bindingId, identity.data.accountId, identity.data.asset],
+      `SELECT contradiction_id, subject_id FROM ${contradictionsTable} WHERE subject_kind = 'balance_observation' AND subject_id IN (SELECT observation_id FROM ${balanceObservationsTable} WHERE provenance_binding_id = ? AND account_id = ? AND asset = ?) ORDER BY rowid`,
+      [identity.bindingId, identity.accountId, identity.asset],
     )
-    .map((contradiction) => {
-      if (typeof contradiction.contradiction_id !== 'string') {
-        throw new BooksStoredFactError({ fact: 'contradiction', id: accepted.id });
-      }
-      return contradictionId(contradiction.contradiction_id);
-    });
+    .allOrNone(contradictionFromRow);
   return {
     kind: 'balance',
     observationId: accepted.id,
@@ -1875,7 +1894,7 @@ const balanceItem = (
     executionPosture: accepted.executionPosture,
     provenance: accepted.provenance,
     recordedAt: accepted.recordedAt,
-    contradictionIds,
+    contradictionIds: [...contradictionIds],
   };
 };
 
@@ -1925,8 +1944,9 @@ export const createBooksBalanceReader = (dependencies: {
             [...parameters, limit + 1],
           );
           const items = identities
+            .allOrNone((row) => row)
             .slice(0, limit)
-            .map((row) => balanceItem(context, dependencies.access, row));
+            .map((row) => balanceItem(context, dependencies.access, balanceIdentityFromRow(row)));
           const last = items.at(-1);
           return {
             items,

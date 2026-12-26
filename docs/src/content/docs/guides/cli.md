@@ -280,6 +280,8 @@ stendar audit export
 
 The local audit chain also holds records outside your workspace, such as the daemon's route changes and the authority copy of each control-change step. A page for a person carries `withheldRecords`, the number of those records it passed over. Across every page, the records shown plus each page's `withheldRecords` add up to the `checkedRecords` that `stendar audit verify` reports, unless new records arrived in between. A page for an agent credential shows only that agent's records and carries no count, because a count would tell the agent how much other callers did.
 
+`stendar audit verify` checks every record and the link between each two. It answers `verified`, `broken` with the first place that does not fit, or `recovered`. The daemon keeps a note of where the chain ends. When that note does not match the last stored record, for example after disk damage, the daemon goes on after that record and first writes an `audit.chain-recovered` record about the repair, so that a stop and other decisions still work. From then on the command answers `recovered` with exit code `2` and names every repair in `recoveries`: the repair's own `recordOrdinal`, the record it goes on after in `afterOrdinal`, `missingRecords` and `lastRecord`. `missingRecords` is `0` when the note names the last stored record, the number of records that the note counted beyond that record, or `unknown`. `lastRecord` is `as-named` when the note names that record and it still fits its hash, `not-as-named` when it does not, so the record may have been changed or records after it are missing, or `unknown`. No record gets a number that the note had already counted, so the numbers skip the missing ones. When a repair itself was changed, its three values are `unknown`. `recoveries` holds the latest 100 repairs and `recoveryCount` says how many there are. A repair shows on a page for a person and in every export, whichever workspace it belongs to.
+
 `stendar audit export` writes a derived JSONL file, a signed JSON manifest, and an Ed25519 public key in PEM format. The local audit chain remains authoritative.
 
 ### Verify an export offline
@@ -298,7 +300,7 @@ stendar evidence verify ./example.manifest.json \
 
 The command verifies the manifest signature against the supplied public key and checks the JSONL file's SHA-256 digest and byte count against the manifest. It checks each exported record's hash and the links between exported records with consecutive ordinals. It also checks that the last record matches the manifest's `auditHead`.
 
-On success, the command exits `0` and prints a JSON report with `"valid": true`. If the report says `"valid": false`, see `issues` for the verification failures.
+On success, the command exits `0` and prints a JSON report with `"valid": true`. If the report says `"valid": false`, see `issues` for the verification failures. `recoveries` names every repair of the chain that the export holds, as `stendar audit verify` does. A repair does not make the export invalid, but records can be missing or changed where it says so.
 
 The offline check covers the records in your workspace's export. To check the full local audit chain, run `stendar audit verify`.
 

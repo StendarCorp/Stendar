@@ -385,6 +385,7 @@ const answers = (operationId: string, input: unknown): unknown => {
             approval: 'offered',
           },
         ],
+        unreadable: [],
         nextCursor: null,
       };
     case 'authority.proposal-decision.begin':

@@ -31,7 +31,11 @@ export type LinkOffer =
 
 type ProposalList =
   | { readonly kind: 'loading' | 'refused' }
-  | { readonly kind: 'listed'; readonly proposals: readonly WaitingProposalSummary[] };
+  | {
+      readonly kind: 'listed';
+      readonly proposals: readonly WaitingProposalSummary[];
+      readonly unreadable: number;
+    };
 
 export type PasskeyFailure =
   | PasskeyFailureReason
@@ -94,8 +98,13 @@ type WithheldApproval = 'emergency_stop' | 'unavailable';
 
 export type OpenedProposal =
   | {
-      readonly kind: 'reading' | 'gone' | 'stopped' | 'unanswered' | 'unreadable';
+      readonly kind: 'gone' | 'stopped' | 'unreadable';
       readonly actionId: string;
+    }
+  | {
+      readonly kind: 'reading' | 'unanswered';
+      readonly actionId: string;
+      readonly canReject: boolean;
     }
   | {
       readonly kind: 'shown';
@@ -560,9 +569,15 @@ const decisionNotice = (decision: DecisionView, actionId: string): readonly Node
   }
 };
 
+const rejectAtTerminal = (actionId: string): string =>
+  `Reject this proposal at the terminal with stendar proposals decide ${actionId} --reject.`;
+
 const decisionButtons = (
   view: PairedView,
-  opened: Extract<OpenedProposal, { readonly kind: 'shown' }>,
+  opened: Pick<
+    Extract<OpenedProposal, { readonly kind: 'shown' }>,
+    'actionId' | 'outcomes' | 'withheld'
+  >,
   actions: Actions,
 ): readonly Node[] => {
   const { actionId, outcomes, withheld } = opened;
@@ -573,7 +588,7 @@ const decisionButtons = (
       notice(
         withheld === null
           ? 'This phone decides nothing. Raise what it may decide with stendar relay devices decisions, or decide this proposal at the terminal.'
-          : `This phone decides nothing. Reject this proposal at the terminal with stendar proposals decide ${actionId} --reject.`,
+          : `This phone decides nothing. ${rejectAtTerminal(actionId)}`,
       ),
     ];
   }
@@ -688,15 +703,19 @@ const openedProposal = (view: PairedView, actions: Actions): readonly Node[] => 
   const shown = (): readonly Node[] => {
     switch (opened.kind) {
       case 'reading':
-        return [paragraph('Reading the terms.')];
+        return [paragraph('Reading the terms.'), ...rejectStill(opened)];
       case 'gone':
         return [paragraph('This proposal no longer waits for your decision.')];
       case 'stopped':
         return [paragraph(HELD_ACTION_TEXT)];
       case 'unanswered':
-        return [paragraph('Stendar did not answer.'), retry()];
+        return [paragraph('Stendar did not answer.'), retry(), ...rejectStill(opened)];
       case 'unreadable':
-        return [paragraph('Stendar could not read this proposal.'), retry()];
+        return [
+          paragraph('Stendar could not read this proposal.'),
+          paragraph(rejectAtTerminal(opened.actionId)),
+          retry(),
+        ];
       case 'shown':
         return [
           ...(opened.withheld === null ? [] : [notice(withheldApproval[opened.withheld])]),
@@ -712,6 +731,16 @@ const openedProposal = (view: PairedView, actions: Actions): readonly Node[] => 
         ];
     }
   };
+  const rejectStill = ({
+    actionId,
+    canReject,
+  }: {
+    readonly actionId: string;
+    readonly canReject: boolean;
+  }): readonly Node[] =>
+    canReject
+      ? decisionButtons(view, { actionId, outcomes: ['reject'], withheld: null }, actions)
+      : [];
   const retry = (): HTMLButtonElement =>
     button(
       () => {
@@ -752,7 +781,11 @@ const proposalList = (proposals: ProposalList, actions: Actions): Node => {
       return paragraph('Stendar could not list the waiting proposals.');
     case 'listed':
       return proposals.proposals.length === 0
-        ? paragraph('No proposal waits for your decision.')
+        ? paragraph(
+            proposals.unreadable === 0
+              ? 'No proposal waits for your decision.'
+              : 'Stendar cannot show a waiting proposal here.',
+          )
         : element(
             'ul',
             { class: 'proposals' },
@@ -764,6 +797,13 @@ const proposalList = (proposals: ProposalList, actions: Actions): Node => {
 const waitingProposals = (proposals: ProposalList, actions: Actions): readonly Node[] => [
   heading('Waiting proposals'),
   proposalList(proposals, actions),
+  ...(proposals.kind === 'listed' && proposals.unreadable > 0
+    ? [
+        paragraph(
+          'Stendar cannot read every waiting proposal. Run stendar proposals list at the terminal to see which.',
+        ),
+      ]
+    : []),
   button(actions.refresh, { id: 'refresh', class: 'quiet' }, 'Refresh'),
 ];
 

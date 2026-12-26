@@ -1,10 +1,10 @@
-import { Cause, Effect } from 'effect';
+import { Effect } from 'effect';
 import {
   appendOutcomeEvidence,
   readActionRow,
   readActiveClaim,
   readEvidenceForAction,
-  readStoredPlan,
+  readPlanOfAction,
   readUnresolvedCancellationRequest,
   recordActionOutcome,
   releaseClaim,
@@ -53,18 +53,12 @@ import {
   type Decimal,
 } from '../contracts/index.js';
 import { readCurrentExecutionGeneration } from '../lifecycle/assembly.js';
-import {
-  annotateLog,
-  type HeldLogAnnotations,
-  type StorageTransactionError,
-  type TransactionContext,
-} from '../resources/index.js';
+import type { StorageTransactionError, TransactionContext } from '../resources/index.js';
 import { asStorageError, executionAudit, type AppendAudit } from './execution-start.js';
 import {
   FINANCIAL_AUDIT_EVENTS,
   financialAuditAppender,
   financialNow,
-  type FinancialCoordinationAccess,
   type FinancialCoordinationDependencies,
 } from './financial-support.js';
 
@@ -167,25 +161,6 @@ export const makeInFlightPortCalls = (): InFlightPortCalls => {
   };
 };
 
-export const holdingFailures = <A, E, R>(
-  program: Effect.Effect<A, E, R>,
-  hold: {
-    readonly whenHeld: A;
-    readonly message: string;
-    readonly annotations?: HeldLogAnnotations;
-  },
-): Effect.Effect<A, E, R> =>
-  program.pipe(
-    Effect.catchCause((cause) =>
-      Cause.hasInterrupts(cause)
-        ? Effect.failCause(cause)
-        : Effect.logWarning(hold.message, cause).pipe(
-            annotateLog({ ...hold.annotations }),
-            Effect.as(hold.whenHeld),
-          ),
-    ),
-  );
-
 export interface OutcomeRecordingDependencies extends FinancialCoordinationDependencies {
   readonly ports: readonly EffectExecutionPort[];
   readonly portCatalog?: ExecutionPortCatalog;
@@ -226,13 +201,6 @@ interface RecordingStep {
 const unknownAction = { kind: 'unknown' } as const satisfies OutcomeRecordingResult;
 const staleGeneration = { kind: 'stale_generation' } as const satisfies OutcomeRecordingResult;
 const zero = parseDecimal('0');
-
-const generationReads = (access: FinancialCoordinationAccess) => ({
-  queryValue: (context: TransactionContext, sql: string, parameters?: readonly unknown[]) => {
-    const row = access.queryRows(context, sql, parameters)[0];
-    return row === undefined ? undefined : Object.values(row)[0];
-  },
-});
 
 const interpret = (step: RecordingStep): OutcomeInterpretation => {
   if (step.request.uncertain) return uncertainInterpretation(step.action);
@@ -590,9 +558,8 @@ const commitOnContext = (
   if (!identity.success) return unknownAction;
   const action = readActionRow(context, access, identity.data);
   if (action === null) return unknownAction;
-  const plan = readStoredPlan(context, access, action.record.planId);
-  if (plan === null) return unknownAction;
-  const generation = readCurrentExecutionGeneration(context, { access: generationReads(access) });
+  const plan = readPlanOfAction(context, access, action);
+  const generation = readCurrentExecutionGeneration(context, { access });
   if (generation !== request.executionGeneration) return staleGeneration;
   const appended = appendOutcomeEvidence(context, {
     access,

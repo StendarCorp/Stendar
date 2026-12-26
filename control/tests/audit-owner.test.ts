@@ -19,6 +19,7 @@ import {
   makeAuditService,
 } from '@stendar/control/audit/assembly';
 import { openSqliteTestDatabase, type SqliteTestDatabase } from './support/sqlite-test-database.js';
+import { columnsOf } from './support/stored-columns.js';
 import { AUDIT_GOLDEN_FIXTURE_PATH, seedCommittedGoldenAuditChain } from './support/audit-chain.js';
 import {
   COORDINATOR_FIXTURE_PERSISTENCE_DEFINITIONS,
@@ -133,9 +134,11 @@ const rootCause = (error: unknown): unknown =>
 const readFixtureRows = (resource: SqliteTestDatabase) =>
   resource.read((context) =>
     Effect.sync(() =>
-      resource
-        .readTransaction(context)
-        .queryRows('SELECT id, value FROM stendar_coordinator_fixture_first_records'),
+      columnsOf(
+        resource
+          .readTransaction(context)
+          .queryRows('SELECT id, value FROM stendar_coordinator_fixture_first_records'),
+      ),
     ),
   );
 
@@ -168,6 +171,7 @@ const expectFirstBreak = (
       expectedOrdinal: ordinal,
       record: matching.objectContaining({ ordinal }),
     },
+    recoveries: [],
   });
   expect(JSON.stringify(result)).not.toContain('actionId');
   expect(JSON.stringify(result)).not.toContain('receipt');
@@ -297,9 +301,11 @@ describe('audit owner', () => {
               }),
               fixture: resource.read((context) =>
                 Effect.sync(() =>
-                  resource
-                    .readTransaction(context)
-                    .queryRows('SELECT id, value FROM stendar_coordinator_fixture_first_records'),
+                  columnsOf(
+                    resource
+                      .readTransaction(context)
+                      .queryRows('SELECT id, value FROM stendar_coordinator_fixture_first_records'),
+                  ),
                 ),
               ),
             }),
@@ -660,6 +666,7 @@ describe('audit owner', () => {
         expectedOrdinal: 2,
         record: { ordinal: 2 },
       },
+      recoveries: [],
     });
   });
 
