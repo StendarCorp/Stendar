@@ -4,8 +4,15 @@ import { mergeGroupCi, waitFor } from './queue-runs.ts';
 import { githubJson } from './review-artifacts.ts';
 import { planArtifact } from './review-coverage-plans.ts';
 import { fullSha } from './review-decision.ts';
+import { readEnforcement } from './review-enforcement.ts';
 import { reason, reviewGitText } from './review-git.ts';
-import { judgeCoverage, notAdmitted, type QueuedCandidate } from './review-judgment.ts';
+import {
+  judgeCoverage,
+  notAdmitted,
+  reviewEvidence,
+  type QueuedCandidate,
+  type ReviewEvidence,
+} from './review-judgment.ts';
 import { checkCandidate, queueCandidate } from './review-run.ts';
 
 const policyWorkflow = '.github/workflows/review-policy.yml';
@@ -64,7 +71,13 @@ export function requireDefinition(input: {
 type Judged = {
   readonly summary: string;
   readonly judgment:
-    | { pullRequest: number; base: string; head: string; runAttempt: number }
+    | {
+        pullRequest: number;
+        base: string;
+        head: string;
+        runAttempt: number;
+        evidence?: ReviewEvidence;
+      }
     | undefined;
 };
 
@@ -126,7 +139,13 @@ async function judge(): Promise<Judged> {
   const summary = `${evaluation.coverage}. PR ${pullRequest}, current ${base}..${head}${queue}, required reviewers ${count}, policy ${policy}. ${origins}.${proof}`;
   const judgment = candidate
     ? undefined
-    : { pullRequest, base, head, runAttempt: Number(required('GITHUB_RUN_ATTEMPT')) };
+    : {
+        pullRequest,
+        base,
+        head,
+        runAttempt: Number(required('GITHUB_RUN_ATTEMPT')),
+        ...(readEnforcement(cwd) === 'enforced' ? { evidence: reviewEvidence(evaluation) } : {}),
+      };
   return { summary, judgment };
 }
 

@@ -1,20 +1,48 @@
 import { appendFileSync } from 'node:fs';
-import { readLiveComparison } from './emergency-evidence.ts';
 import { fullSha, positiveId } from './review-decision.ts';
 import { readEnforcement } from './review-enforcement.ts';
 import { reason } from './review-git.ts';
+import { confirmAdmission, type ReviewEvidence } from './review-judgment.ts';
+import { fieldOf } from './unknown-fields.ts';
 
 export type Judgment = {
   readonly pullRequest: number;
   readonly base: string;
   readonly head: string;
   readonly runAttempt: number;
+  readonly evidence: ReviewEvidence;
 };
 
 function required(key: string) {
   const value = process.env[key];
   if (!value) throw new Error('Missing ' + key);
   return value;
+}
+
+function keys(value: unknown) {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+    ? Object.keys(value).sort().join()
+    : '';
+}
+
+function validEvidence(value: unknown): value is ReviewEvidence {
+  if (keys(value) !== 'digest,exception,record') return false;
+  const record = fieldOf(value, 'record');
+  const exception = fieldOf(value, 'exception');
+  const digest = fieldOf(value, 'digest');
+  const hasRun = (run: unknown) =>
+    positiveId(fieldOf(run, 'id')) && positiveId(fieldOf(run, 'sequence'));
+  return (
+    typeof digest === 'string' &&
+    /^[a-f0-9]{64}$/.test(digest) &&
+    (record !== null || exception !== null) &&
+    (record === null ||
+      (keys(record) === 'actor,base,id,sequence' &&
+        hasRun(record) &&
+        typeof fieldOf(record, 'actor') === 'string' &&
+        fullSha(fieldOf(record, 'base')))) &&
+    (exception === null || (keys(exception) === 'id,sequence' && hasRun(exception)))
+  );
 }
 
 export function parseJudgment(text: string | undefined): Judgment {
@@ -25,13 +53,10 @@ export function parseJudgment(text: string | undefined): Judgment {
   } catch {
     throw new Error('The review judgment is not valid JSON');
   }
-  const keys =
-    typeof value === 'object' && value !== null && !Array.isArray(value)
-      ? Object.keys(value).sort().join()
-      : '';
   const judgment = value as Record<string, unknown>;
   if (
-    keys !== 'base,head,pullRequest,runAttempt' ||
+    keys(value) !== 'base,evidence,head,pullRequest,runAttempt' ||
+    !validEvidence(judgment.evidence) ||
     !positiveId(judgment.pullRequest) ||
     !fullSha(judgment.base) ||
     !fullSha(judgment.head) ||
@@ -58,10 +83,18 @@ function gate() {
     throw new Error(
       `The review judgment covers ${judgment.base}..${judgment.head}, not the requested ${base}..${head}`,
     );
-  const live = readLiveComparison(required('GITHUB_REPOSITORY'), pullRequest);
-  if (live.merged) throw new Error(`PR ${pullRequest} has already merged`);
-  if (live.head !== head) throw new Error(`PR ${pullRequest} moved from ${head} to ${live.head}`);
-  if (live.main !== base) throw new Error(`Main moved from ${base} to ${live.main}`);
+  confirmAdmission(
+    {
+      cwd: process.cwd(),
+      repo: required('GITHUB_REPOSITORY'),
+      policy: base,
+      pullRequest,
+      head,
+      base,
+      candidate: undefined,
+    },
+    judgment.evidence,
+  );
   return `Queue entry requested for PR ${pullRequest} after a passing review judgment of ${base}..${head}`;
 }
 

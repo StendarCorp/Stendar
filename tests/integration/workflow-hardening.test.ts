@@ -2801,7 +2801,7 @@ describe('nightly and stable release contracts', () => {
         evidence: {
           record: { id: 3, sequence: 3, actor: 'operator', base: fixture.base },
           exception: null,
-          digest: expect.stringMatching(/^[a-f0-9]{64}$/),
+          digest: matching.stringMatching(/^[a-f0-9]{64}$/),
         },
       });
       for (const [unjudged, label] of [

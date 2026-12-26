@@ -1,3 +1,4 @@
+import { hash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { describeAuthorization } from './emergency-review.ts';
 import {
@@ -17,7 +18,6 @@ import {
 } from './emergency-evidence.ts';
 import type { EmergencyAuthorization } from './emergency-review.ts';
 import { admit, ghReader, readQueueFacts, type Refusal } from './queue-admission.ts';
-import { checkPlans } from './review-coverage-plans.ts';
 import { DecisionRefusal, type ReviewDecision } from './review-decision.ts';
 import { reason } from './review-git.ts';
 import { observedRecord, readDecision } from './review-record.ts';
@@ -103,8 +103,7 @@ export function confirmJudged(
       'Review decision changed during comparison. A new decision, including a hold, needs a new judgment',
     );
   if (authorization === undefined) return;
-  const was = judged.emergency?.id === authorization.run ? judged.emergency : undefined;
-  const exception = compareExceptions(was, current.emergency);
+  const exception = compareExceptions(judged.emergency, current.emergency);
   if (exception.kind === 'later')
     throw new JudgmentStop('changed', 'Emergency exception changed during comparison');
   if (exception.kind === 'unconfirmed')
@@ -112,6 +111,8 @@ export function confirmJudged(
       'unconfirmed',
       `Emergency exception history ${again}: ${exception.fact}`,
     );
+  if (exception.now.id !== authorization.run)
+    throw new JudgmentStop('unconfirmed', 'Emergency authorization does not match its run');
   requireUnexpired(authorization, now);
 }
 
@@ -168,6 +169,16 @@ type Evaluation = {
   readonly authorization: EmergencyAuthorization | undefined;
   readonly exception: ListedException | undefined;
 };
+
+export function reviewEvidence(evaluation: Evaluation) {
+  return {
+    record: evaluation.record ?? null,
+    exception: evaluation.exception ?? null,
+    digest: hash('sha256', JSON.stringify(evaluation)),
+  };
+}
+
+export type ReviewEvidence = ReturnType<typeof reviewEvidence>;
 
 function evaluate(
   context: Context,
@@ -255,13 +266,9 @@ export type Judgment =
       readonly reasons: readonly [Refusal, ...Refusal[]];
     };
 
-export async function judgeCoverage(
-  context: Context,
-  live: LiveComparison,
-  openedAt: string,
-): Promise<Judgment> {
-  const { cwd, repo, pullRequest, head, base, candidate } = context;
-  const first = readEvidence(() =>
+function readEvaluation(context: Context, live: LiveComparison, openedAt: string) {
+  const { repo, pullRequest } = context;
+  return readEvidence(() =>
     evaluate(
       context,
       live,
@@ -269,6 +276,36 @@ export async function judgeCoverage(
       () => observeEmergency(repo, pullRequest, openedAt),
     ),
   );
+}
+
+export function confirmAdmission(context: Context, judged: ReviewEvidence) {
+  const { repo, pullRequest, head, base } = context;
+  const live = stillOpen(readLiveComparison(repo, pullRequest));
+  if (!live.openedAt) throw new Error(`Could not read when PR ${pullRequest} opened`);
+  const { evidence, at } = readEvaluation(context, live, live.openedAt);
+  confirmJudged(
+    {
+      head,
+      main: base,
+      record: judged.record ?? undefined,
+      emergency: judged.exception ?? undefined,
+    },
+    { head: live.head, main: live.main, record: evidence.record, emergency: evidence.exception },
+    evidence.authorization,
+    at,
+  );
+  if (!isDeepStrictEqual(reviewEvidence(evidence), judged))
+    throw new JudgmentStop('unconfirmed', 'Review evidence changed after the admission judgment');
+}
+
+export async function judgeCoverage(
+  context: Context,
+  live: LiveComparison,
+  openedAt: string,
+): Promise<Judgment> {
+  const { cwd, repo, pullRequest, head, base, candidate } = context;
+  const { checkPlans } = await import('./review-coverage-plans.ts');
+  const first = readEvaluation(context, live, openedAt);
   const judged = first.evidence;
   const { decision, actor, authorization } = judged;
   if (authorization) requireUnexpired(authorization, first.at);
