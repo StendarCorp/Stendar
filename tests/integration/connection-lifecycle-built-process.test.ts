@@ -24,7 +24,6 @@ import {
   type GeneratedCoinbaseKey,
 } from './connection-lifecycle-harness.ts';
 import {
-  holdFor,
   issueAgentCredential,
   outputOf,
   pinnedClient,
@@ -42,7 +41,7 @@ import {
 } from './exchange-lifecycle-harness.ts';
 import type { CoinbaseFixtureConfigurationInput } from '../../tooling/verification-venue/src/coinbase/index.ts';
 import { matching } from '../matchers.js';
-import { lookUntil } from '../../tooling/verify-stendar/src/wait.ts';
+import { delay, lookUntil } from '../../tooling/verify-stendar/src/wait.ts';
 
 const testTimeoutMilliseconds = 480_000;
 const cleanupKillMilliseconds = 30_000;
@@ -572,7 +571,7 @@ describe('connection enrollment and observation across SIGTERM and restarts of t
         connectionId,
         previousSuccessAt: null,
       });
-      await holdFor(fiberSettleMilliseconds);
+      await delay(fiberSettleMilliseconds);
       const handlesAfterSecondFulfillment = await custodyFileProviderHandles(layout);
       const btcAfterEnrollment = await btcBalance(second, humanAtSecond);
       const publicationsBeforeSecondRestart = eventsOf(
@@ -615,7 +614,7 @@ describe('connection enrollment and observation across SIGTERM and restarts of t
         connectionId,
         previousSuccessAt: observedBeforeSecondRestart,
       });
-      await holdFor(fiberSettleMilliseconds);
+      await delay(fiberSettleMilliseconds);
       const requestsAfterThirdStart = (await fixtureRequests(third)).slice(
         requestsBeforeSecondRestart.length,
       );
@@ -680,7 +679,7 @@ describe('connection enrollment and observation across SIGTERM and restarts of t
         connectionId,
         previousSuccessAt: null,
       });
-      await holdFor(fiberSettleMilliseconds);
+      await delay(fiberSettleMilliseconds);
       const balancesAfterRun = await balanceRows(second, humanAtSecond);
       const publications = eventsOf(
         await auditEntries(second, humanAtSecond),

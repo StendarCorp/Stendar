@@ -1467,8 +1467,3 @@ export const waitForCancellationState = async (input: {
   }
   return replayed;
 };
-
-export const holdFor = (milliseconds: number): Promise<void> =>
-  new Promise((resolve) => {
-    setTimeout(resolve, milliseconds);
-  });

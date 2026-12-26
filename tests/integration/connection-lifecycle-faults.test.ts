@@ -26,8 +26,8 @@ import {
   type FixtureRequests,
   type FulfillmentFaultEvidence,
 } from './connection-lifecycle-harness.ts';
+import { delay } from '../../tooling/verify-stendar/src/wait.ts';
 import {
-  holdFor,
   recordOf,
   removeTemporaryLayouts,
   stopDaemon,
@@ -336,7 +336,7 @@ describe('each Coinbase fixture fault during fulfillment or observation ends in 
       const evidence = await runObservationFault(observationFaultRows.accountsStatus401, track);
       const keyName = evidence.fixture.key.keyName;
 
-      await holdFor(threeFiberPollsMilliseconds);
+      await delay(threeFiberPollsMilliseconds);
       const requestsAfterRefresh = await fixtureRequestsOf(evidence.fixture.daemon);
 
       expect(evidence.settled).toMatchObject({

@@ -202,7 +202,7 @@ export function boundTo(
   );
 }
 
-const childNodes = (node: Node): Node[] =>
+export const childNodes = (node: Node): Node[] =>
   Object.entries(node).flatMap(([key, value]: [string, unknown]) => {
     if (key === 'parent') return [];
     const values: unknown[] = Array.isArray(value) ? value : [value];

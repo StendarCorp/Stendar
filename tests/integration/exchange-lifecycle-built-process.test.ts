@@ -12,7 +12,6 @@ import {
   directoryDigest,
   readStateRecords,
   exchangeAgentScopes,
-  holdFor,
   invokeOperation,
   invokeSecret,
   issueAgentCredential,
@@ -41,7 +40,7 @@ import {
   type AgentSession,
 } from '../../tooling/verify-stendar/src/financial-support.ts';
 import { matching } from '../matchers.js';
-import { lookUntil } from '../../tooling/verify-stendar/src/wait.ts';
+import { delay, lookUntil } from '../../tooling/verify-stendar/src/wait.ts';
 
 const testTimeoutMilliseconds = 180_000;
 const shutdownBoundMilliseconds = 5_000;
@@ -224,7 +223,7 @@ describe('built exchange lifecycle entrypoints', () => {
       });
       expect(reconciled).toMatchObject({ financialResult: { filledQuantity: '10' } });
       expect(attemptKinds(reconciled)).toEqual(['submission']);
-      await holdFor(heldObservationMilliseconds);
+      await delay(heldObservationMilliseconds);
       expect(await readAction({ daemon: second, secret, actionId: actionB })).toMatchObject({
         state: 'scheduled',
         attempts: [],

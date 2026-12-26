@@ -24,7 +24,6 @@ import {
   authedClient,
   authenticateHuman,
   issueAgentCredential,
-  holdFor,
   pinnedClient,
   readCoinbaseFixtureRecord,
   recordOf,
@@ -35,7 +34,7 @@ import {
   type HumanSession,
 } from './exchange-lifecycle-harness.ts';
 import { matching } from '../matchers.js';
-import { lookUntil } from '../../tooling/verify-stendar/src/wait.ts';
+import { delay, lookUntil } from '../../tooling/verify-stendar/src/wait.ts';
 
 const stepTimeoutMilliseconds = 180_000;
 const cleanupKillMilliseconds = 30_000;
@@ -458,7 +457,7 @@ describe('the complete M4 connection lifecycle, run step by step in order over o
     'the fiber observes the new connection once, reading S2 because verification read S1, and the human balances list S2 with verification_fixture posture after only verified fixture requests',
     async () => {
       flow.observedAt = await waitForObservationAfter(null);
-      await holdFor(fiberSettleMilliseconds);
+      await delay(fiberSettleMilliseconds);
 
       const balances = await listBalances();
       const requests = await fixtureRequests();
@@ -566,7 +565,7 @@ describe('the complete M4 connection lifecycle, run step by step in order over o
       const requestsAtDisconnect = await fixtureRequests();
       const humanRead = await asHuman('connections.read', { connectionId });
       const handlesAfter = await custodyFileProviderHandles(layout);
-      await holdFor(fiberSettleMilliseconds);
+      await delay(fiberSettleMilliseconds);
       const requestsAfterPolls = await fixtureRequests();
 
       expect(handlesBefore).toHaveLength(1);
