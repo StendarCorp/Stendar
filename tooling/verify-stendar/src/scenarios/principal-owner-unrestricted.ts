@@ -18,7 +18,8 @@ const readerName = 'Verifier unrestricted reader';
 const readerScope = { name: 'audit:read', operations: ['audit.read'] };
 const offerPrompt = 'Offer this association to the agent? Type yes to continue: ';
 const pagePrompt = 'Press Enter to see more of what the agent could do, or type no to stop: ';
-const sameComputer = 'You confirm this offer on this computer.';
+const sameComputer =
+  'You confirm this offer on this computer. The audit records it as a same-computer confirmation, which is weaker than one from a separate device.';
 const enrolledEvent = 'identity.human.enrolled';
 const ownerEstablished = 'identity.owner.established';
 const offerCreated = 'identity.owner.association.offer.created';
@@ -135,7 +136,10 @@ export const termsShownBeforeOffer = (
     )
       ? []
       : ['the displayed owner view did not match the credential scopes']),
-    ...(shown.some((line) => line.startsWith(sameComputer))
+    ...(shown
+      .slice(last + 1)
+      .join('')
+      .trim() === sameComputer
       ? []
       : ['the same-computer confirmation was not disclosed']),
     ...(isDeepStrictEqual(terms, { ...details, ownerView: operations })
