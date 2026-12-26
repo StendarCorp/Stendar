@@ -146,9 +146,21 @@ const flowRecord = {
   ],
 };
 
+const heldSubmission = {
+  kind: 'submission',
+  status: 'open',
+  ordinal: 0,
+  createdAt: '2026-10-08T12:00:00.000Z',
+};
+
 const restartedRecord = {
   ...flowRecord,
-  requests: [...flowRecord.requests, { kind: 'submit' as const, correlationId: p2 }],
+  requests: [
+    ...flowRecord.requests,
+    { kind: 'submit' as const, correlationId: p2 },
+    { kind: 'lookup' as const, correlationId: p2, outcome: { kind: 'unavailable' } },
+    { kind: 'lookup' as const, correlationId: p2, outcome: { kind: 'found' } },
+  ],
   orders: [
     ...flowRecord.orders,
     { correlationId: p2, filledQuantity: decimal('10'), status: 'filled' },
@@ -198,6 +210,7 @@ const passingObservation: ExchangeLifecycleObservation = {
   restart: {
     p2ActionId: p2,
     stateBeforeRestart: 'executing',
+    attemptsBeforeRestart: [heldSubmission],
     venueBeforeRestart: {
       ...flowRecord,
       requests: [...flowRecord.requests, { kind: 'submit', correlationId: p2 }],
@@ -207,7 +220,7 @@ const passingObservation: ExchangeLifecycleObservation = {
       state: 'succeeded',
       financialResult: { filledQuantity: '10', unfilledQuantity: '0', incurredFees: '0.01' },
       objectiveMet: true,
-      attempts: [{ kind: 'submission' }],
+      attempts: [{ ...heldSubmission, status: 'resolved' }],
     },
     outcomeRecordedBaseline: 1,
     eventTypes: [
@@ -310,6 +323,33 @@ const failingObservations: readonly {
     detail: 'action.outcome.recorded',
   },
   {
+    id: 'exchange-restart-one-outcome',
+    observation: {
+      ...passingObservation,
+      restart: {
+        ...passingObservation.restart,
+        attemptsBeforeRestart: [{ ...heldSubmission, createdAt: '2026-10-08T11:59:59.000Z' }],
+      },
+    },
+    detail: 'original submission',
+  },
+  {
+    id: 'exchange-restart-one-outcome',
+    observation: {
+      ...passingObservation,
+      restart: {
+        ...passingObservation.restart,
+        venueAfterRestart: {
+          ...restartedRecord,
+          requests: restartedRecord.requests.filter(
+            (request) => request.kind !== 'lookup' || request.outcome.kind !== 'unavailable',
+          ),
+        },
+      },
+    },
+    detail: 'lookup',
+  },
+  {
     id: 'exchange-audit-final-chain',
     observation: { ...passingObservation, finalAuditVerified: false },
     detail: 'final audit chain',
@@ -324,7 +364,7 @@ describe('exchange lifecycle invariants', () => {
   });
 
   it.each(failingObservations)(
-    'fails only $id, naming what differed, when only that invariant is broken',
+    'fails only $id and identifies the mismatch in $detail',
     ({ id, observation, detail }) => {
       const results = exchangeLifecycleInvariants(observation);
       expect(results.map((result) => result.id)).toEqual(invariantIds);
