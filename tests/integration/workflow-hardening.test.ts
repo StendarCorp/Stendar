@@ -443,7 +443,9 @@ describe('workflow security and required CI contracts', () => {
   });
 
   it("builds native modules behind Socket Firewall with the job's own Node headers", () => {
-    const install = jobSteps('supply-chain-firewall').find((step) => step.run?.includes('sfw '));
+    const installs = jobSteps('supply-chain-firewall').filter((step) => step.run?.includes('sfw '));
+    expect(installs).toHaveLength(1);
+    const [install] = installs;
     assert(install?.run);
     const scratch = mkdtempSync(join(tmpdir(), 'stendar-firewall-step-'));
     try {
@@ -454,7 +456,7 @@ describe('workflow security and required CI contracts', () => {
       writeFileSync(join(node, 'bin/node'), '#!/bin/sh\n', { mode: 0o755 });
       writeFileSync(
         join(firewall, 'sfw'),
-        '#!/bin/sh\nprintf "%s\\n" "$npm_config_nodedir" "$*"\nexit 7\n',
+        '#!/bin/sh\nprintf "%s\\000" "$npm_config_nodedir" "$#" "$@"\nexit 7\n',
         { mode: 0o755 },
       );
       const result = spawnSync('bash', ['-e', '-c', install.run], {
@@ -465,7 +467,14 @@ describe('workflow security and required CI contracts', () => {
         },
         encoding: 'utf8',
       });
-      expect(result.stdout).toBe(`${node}\npnpm install --frozen-lockfile\n`);
+      expect(result.stdout.split('\0')).toEqual([
+        node,
+        '3',
+        'pnpm',
+        'install',
+        '--frozen-lockfile',
+        '',
+      ]);
       expect(result.status).toBe(7);
     } finally {
       rmSync(scratch, { recursive: true, force: true });
