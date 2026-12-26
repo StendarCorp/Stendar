@@ -954,6 +954,7 @@
         "control/tests/support/damaged-values.ts",
         "control/tests/support/emergency-stop-fixtures.ts",
         "control/tests/support/emergency-stop-routes.ts",
+        "control/tests/support/open-limits.ts",
         "control/tests/support/recorded-calls.ts",
         "control/tests/support/transaction-promises-contract.ts"
       ],

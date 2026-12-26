@@ -467,6 +467,35 @@ describe('doctor.read emergency stop and restart hold parts on the composed daem
     });
   }, 180_000);
 
+  it('names each amount under a limit that cannot be read, and the action if its ID can be read, to the human and never to an agent', async () => {
+    const layout = temporaryLayout();
+    const daemon = await startInProcessDaemon({ layout });
+    const human = await authenticateHuman(daemon, 'global');
+    const agentSecret = await issueCredential(daemon, human, 'agent', 'doctor-limits-agent');
+    const actionId = `act_${'5'.repeat(32)}`;
+
+    expect(ofKind(await humanDoctor(daemon, human, 'doctor-readable'), 'limit_record')).toEqual([]);
+    alterDatabase(
+      layout,
+      `INSERT INTO stendar_authority_usage VALUES
+        ('${actionId}', 'policy_rule', 'budget', 1, '5', 1, 0, 'outcome', 'no date'),
+        ('no action', 'policy_rule', 'budget', 1, '5', 1, 0, 'outcome', '2026-10-08T12:00:00.000Z')`,
+    );
+
+    const unreadable = {
+      kind: 'limit_record',
+      state: 'unreadable',
+      cause: 'limit_record_unreadable',
+      needsAction: true,
+      step: 'Run `stendar actions list` to see the orders that wait.',
+    };
+    expect(ofKind(await humanDoctor(daemon, human, 'doctor-unreadable'), 'limit_record')).toEqual([
+      { ...unreadable, subjectId: 'stendar_authority_usage row 1', subjectLabel: actionId },
+      { ...unreadable, subjectId: 'stendar_authority_usage row 2' },
+    ]);
+    expect(ofKind(await agentDoctor(daemon, agentSecret), 'limit_record')).toEqual([]);
+  }, 180_000);
+
   it('reports the restart hold as restart_hold_on with the step that clears it to the human, never to an agent, and drops it once cleared', async () => {
     const daemon = await startInProcessDaemon({ layout: temporaryLayout() });
     const human = await authenticateHuman(daemon, 'global');

@@ -9,6 +9,14 @@ import {
   CARD_APPROVAL_CAP_PERSISTENCE_DEFINITIONS,
   setAgentCardApprovals,
 } from '@stendar/control/authority/approval-settings/assembly';
+import {
+  ControlChangeProposalV2Schema,
+  controlChangeDisclosureDigest,
+  controlChangeRequestId,
+  controlChangeRevisionDigest,
+} from '@stendar/control/authority/control-changes';
+import { BUILT_IN_POLICY_REVISION } from '@stendar/control/authority/policy';
+import { applyAcceptedPolicyChange } from '@stendar/control/authority/policy/assembly';
 import { recordStopEvent } from '@stendar/control/authority/emergency/assembly';
 import {
   MessagingChannelIdSchema,
@@ -483,20 +491,45 @@ interface Offer<Name extends string = string> {
   readonly waiting: unknown;
   readonly held: unknown;
   readonly unreadable: unknown;
+  readonly terms:
+    | ((prepared: Prepared, action: ActionRow) => Promise<unknown>)
+    | { readonly shownBy: string };
 }
+
+const readCard = ({ financial, proposer, run }: Prepared, action: ActionRow) =>
+  run(
+    makeProposalCards(dependencies(financial)).readProposalCard({
+      principal: proposer,
+      actionId: action.record.id,
+    }),
+  );
+
+const readOnThePhone = ({ phone, run }: Prepared, action: ActionRow) =>
+  run(
+    phone.phones.readDecisionMaterial({
+      channelId: phone.channelId,
+      actionId: action.record.id,
+    }),
+  );
+
+const listAtTheTerminal = ({ financial, run }: Prepared) =>
+  run(
+    createProposalAssignmentReader({
+      resource: financial.resource,
+      access: financial.access,
+      now: () => financial.readings.wallClockMilliseconds,
+      approvalOf: proposalApprovalOf({ access: financial.access }),
+    }).list({ humanId: enrolledHuman, cursor: null, limit: 10 }),
+  );
 
 const offers = [
   {
     name: 'an approval card',
-    answer: ({ financial, proposer, run }, action) =>
-      run(
-        makeProposalCards(dependencies(financial))
-          .readProposalCard({ principal: proposer, actionId: action.record.id })
-          .pipe(Effect.map(({ kind }) => kind)),
-      ),
+    answer: async (prepared, action) => (await readCard(prepared, action)).kind,
     waiting: 'asking',
     held: 'not_asking',
     unreadable: 'unreadable',
+    terms: readCard,
   },
   {
     name: 'the buttons of a new Telegram message',
@@ -507,6 +540,7 @@ const offers = [
     waiting: ['approve_and_reject'],
     held: [],
     unreadable: ['none'],
+    terms: (prepared) => prepared.run(deliveriesOf(prepared).deliveryWork()),
   },
   {
     name: 'the buttons of a Telegram message that was already prepared',
@@ -523,6 +557,7 @@ const offers = [
     waiting: 'issued',
     held: 'stale',
     unreadable: 'stale',
+    terms: { shownBy: 'the message' },
   },
   {
     name: 'a notification on a paired phone',
@@ -534,16 +569,12 @@ const offers = [
     waiting: 1,
     held: 0,
     unreadable: 0,
+    terms: { shownBy: 'the page that it opens' },
   },
   {
     name: 'the buttons on a paired phone',
-    answer: async ({ phone, run }, action) => {
-      const read = await run(
-        phone.phones.readDecisionMaterial({
-          channelId: phone.channelId,
-          actionId: action.record.id,
-        }),
-      );
+    answer: async (prepared, action) => {
+      const read = await readOnThePhone(prepared, action);
       if (read.kind !== 'read') return read.kind;
       const { approval, outcomes } = read.value;
       return { approval, outcomes };
@@ -551,6 +582,7 @@ const offers = [
     waiting: { approval: 'offered', outcomes: ['approve', 'reject'] },
     held: { approval: 'emergency_stop', outcomes: ['reject'] },
     unreadable: { approval: 'unavailable', outcomes: ['reject'] },
+    terms: readOnThePhone,
   },
   {
     name: 'the confirmation on a paired phone',
@@ -567,6 +599,7 @@ const offers = [
     waiting: 'begun',
     held: 'emergency_stop',
     unreadable: 'unavailable',
+    terms: { shownBy: 'the page with the buttons' },
   },
   {
     name: 'the first step at the terminal',
@@ -583,6 +616,7 @@ const offers = [
     },
     held: { approval: 'emergency_stop', allowedDecisions: ['changes_requested', 'rejected'] },
     unreadable: { approval: 'unavailable', allowedDecisions: ['changes_requested', 'rejected'] },
+    terms: beginAtTheTerminal,
   },
   {
     name: "the answer to an agent's repeated proposal",
@@ -609,18 +643,12 @@ const offers = [
     waiting: null,
     held: matching.objectContaining({ code: 'EMERGENCY_STOP' }),
     unreadable: matching.objectContaining({ _tag: 'EmergencyStoredFactError' }),
+    terms: { shownBy: 'the approval card' },
   },
   {
     name: "the terminal's review of waiting proposals",
-    answer: async ({ financial, run }, action) => {
-      const listed = await run(
-        createProposalAssignmentReader({
-          resource: financial.resource,
-          access: financial.access,
-          now: () => financial.readings.wallClockMilliseconds,
-          approvalOf: proposalApprovalOf({ access: financial.access }),
-        }).list({ humanId: enrolledHuman, cursor: null, limit: 10 }),
-      );
+    answer: async (prepared, action) => {
+      const listed = await listAtTheTerminal(prepared);
       if (listed.kind !== 'listed') return listed.kind;
       expect(listed.proposals.map(({ actionId }) => actionId)).toEqual([action.record.id]);
       return listed.proposals[0]?.approval;
@@ -628,6 +656,7 @@ const offers = [
     waiting: 'offered',
     held: 'emergency_stop',
     unreadable: 'unavailable',
+    terms: listAtTheTerminal,
   },
 ] as const satisfies readonly Offer[];
 
@@ -701,7 +730,94 @@ const damageStops = async (financial: FinancialHarness): Promise<void> => {
   }
 };
 
+const limitEveryOrder = (financial: FinancialHarness) =>
+  financial.write((context) => {
+    const proposal = ControlChangeProposalV2Schema.parse({
+      kind: 'change_policy',
+      expectedRevision: 1,
+      document: {
+        ...BUILT_IN_POLICY_REVISION.document,
+        rules: [
+          ...BUILT_IN_POLICY_REVISION.document.rules,
+          {
+            kind: 'rolling_budget',
+            name: 'every-order',
+            match: {
+              effectTypes: { kind: 'any' },
+              accounts: { kind: 'any' },
+              instruments: { kind: 'any' },
+              sides: { kind: 'any' },
+              executionPostures: { kind: 'any' },
+            },
+            windowMilliseconds: 86_400_000,
+            maximumNotional: '1000',
+            onExceed: 'deny',
+          },
+        ],
+      },
+    });
+    if (proposal.kind !== 'change_policy') throw new Error('expected a policy change');
+    applyAcceptedPolicyChange(context, {
+      access: financial.access,
+      appendAudit: () => undefined,
+      humanId: enrolledHuman,
+      recordedAt: iso(financialStart),
+      request: {
+        id: controlChangeRequestId(`ccr_${'9'.repeat(32)}`),
+        requester: { kind: 'agent', id: 'agent-1' },
+        requesterDisplayName: null,
+        workspaceId: 'default',
+        category: 'policy',
+        proposal,
+        revisionDigest: controlChangeRevisionDigest(proposal),
+        disclosureDigest: controlChangeDisclosureDigest(proposal),
+        expiresAt: iso(financialStart + 86_400_000),
+        state: 'accepted',
+        pendingReason: null,
+        decisionEpoch: 1,
+        recordVersion: 2,
+        callerRequestId: 'caller-policy',
+        assignment: null,
+      },
+    });
+  });
+
+const damageAnAmount = async (financial: FinancialHarness) => {
+  for (const statement of [
+    'PRAGMA ignore_check_constraints = ON',
+    "INSERT INTO stendar_authority_usage VALUES ('?', 'policy_rule', 'every-order', 1, '1', 1, 0, 'outcome', '?')",
+    'PRAGMA ignore_check_constraints = OFF',
+  ]) {
+    await financial.execute(statement);
+  }
+};
+
+const WAITS_AFTER_APPROVAL =
+  'While an amount held or used under a limit cannot be read, this order waits even if you approve it. stendar doctor names the record.';
+
+const showsItsTerms = (offers satisfies readonly Offer[]).flatMap(({ name, terms }) =>
+  'shownBy' in terms ? [] : [{ name, terms }],
+);
+
 describe('every place that offers a decision', () => {
+  it.each(showsItsTerms)(
+    'says that the order waits after an approval while an amount under a limit cannot be read, in $name',
+    async ({ terms }) => {
+      await withFinancialDatabase(async (financial) => {
+        const prepared = await prepare(financial);
+        await limitEveryOrder(financial);
+        const shown = async (key: string) => {
+          const action = await propose(financial, prepared.proposer, key);
+          return JSON.stringify(await terms(prepared, action));
+        };
+
+        expect(await shown('before-the-damage')).not.toContain(WAITS_AFTER_APPROVAL);
+        await damageAnAmount(financial);
+        expect(await shown('after-the-damage')).toContain(WAITS_AFTER_APPROVAL);
+      });
+    },
+  );
+
   it.each(offers)(
     'offers an approval of waiting work, and says that a stop holds it, also after the stop is lifted, in $name',
     async ({ answer, waiting, held }) => {
