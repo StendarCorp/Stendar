@@ -18,14 +18,21 @@ import {
 } from '@stendar/control/actions';
 import {
   createActionRecord,
+  readEvidenceForAction,
   recordCancellationRequest,
   type ActionRow,
 } from '@stendar/control/actions/assembly';
 import type { LiveControlFactsReader } from '@stendar/control/authority/capability-controls';
-import { StandingAuthorizationDocumentSchema } from '@stendar/control/authority/standing-authorizations';
+import { capacityTotals } from '@stendar/control/authority/reservations/assembly';
+import {
+  StandingAuthorizationDocumentSchema,
+  standingAuthorizationId,
+  type StandingAuthorizationDocument,
+} from '@stendar/control/authority/standing-authorizations';
 import { applyAcceptedStandingAuthorization } from '@stendar/control/authority/standing-authorizations/assembly';
 import { controlChangeRequestId } from '@stendar/control/authority/control-changes';
 import { BOOKS_PERSISTENCE_DEFINITIONS } from '@stendar/control/books/assembly';
+import { parseDecimal } from '@stendar/control/contracts';
 import { NonHumanCredentialPrincipalContextSchema } from '@stendar/control/contracts/domain-envelopes';
 import {
   ACTION_WORKER_IDLE_POLL_MILLISECONDS,
@@ -35,6 +42,7 @@ import {
 import { makeCancellationAttempt } from '@stendar/control/coordination/cancellation';
 import { makeCommitment } from '@stendar/control/coordination/commitment';
 import { makeExecutionStart } from '@stendar/control/coordination/execution-start';
+import { makeExpiry } from '@stendar/control/coordination/expiry';
 import {
   ACTION_PORT_CALL_TIMEOUT_MILLISECONDS,
   makeInFlightPortCalls,
@@ -44,6 +52,7 @@ import {
 import { makeRestartHoldPrograms } from '@stendar/control/coordination/owner-programs';
 import { makePlanStorage } from '@stendar/control/coordination/plan-storage';
 import { makeReconciliation } from '@stendar/control/coordination/reconciliation';
+import { makeRestartClassification } from '@stendar/control/coordination/restart-classification';
 import {
   advanceExecutionGeneration,
   commitAdmissionEpoch,
@@ -124,10 +133,7 @@ const lifecycleAccess = (harness: FinancialHarness) => ({
   execute: harness.access.execute,
 });
 
-interface Fence {
-  readonly admissionEpoch: number;
-  readonly executionGeneration: number;
-}
+type Fence = Omit<ActionWorkerInput, 'activatedAt'>;
 
 const prepareWorld = async (harness: FinancialHarness): Promise<Fence> => {
   await harness.write((context) => {
@@ -135,21 +141,28 @@ const prepareWorld = async (harness: FinancialHarness): Promise<Fence> => {
       harness.access.execute(context, definition.createStatement);
     }
   });
-  return harness.write((context) => ({
+  return activate(harness, workerInstance);
+};
+
+const activate = (harness: FinancialHarness, instanceId: string): Promise<Fence> =>
+  harness.write((context) => ({
+    instanceId,
     admissionEpoch: commitAdmissionEpoch(context, {
       access: lifecycleAccess(harness),
-      instanceId: workerInstance,
-      recordedAt: iso(financialStart),
+      instanceId,
+      recordedAt: iso(harness.readings.wallClockMilliseconds),
     }).epoch,
     executionGeneration: advanceExecutionGeneration(context, {
       access: lifecycleAccess(harness),
-      ownerId: runtimeInstanceId(workerInstance),
-      recordedAt: iso(financialStart),
+      ownerId: runtimeInstanceId(instanceId),
+      recordedAt: iso(harness.readings.wallClockMilliseconds),
     }),
   }));
-};
 
-const createGrant = async (harness: FinancialHarness): Promise<string> => {
+const createGrant = async (
+  harness: FinancialHarness,
+  uncertainty: StandingAuthorizationDocument['uncertainty'] = { kind: 'none' },
+): Promise<string> => {
   const requestId = controlChangeRequestId(`ccr_${'1'.repeat(32)}`);
   await harness.write((context) =>
     applyAcceptedStandingAuthorization(context, {
@@ -179,7 +192,7 @@ const createGrant = async (harness: FinancialHarness): Promise<string> => {
             rollingCount: { kind: 'bounded', count: 10, windowMilliseconds: day },
             expiry: { kind: 'no_expiry' },
             composition: { kind: 'standalone_only' },
-            uncertainty: { kind: 'none' },
+            uncertainty,
           }),
         },
         revisionDigest: 'ab'.repeat(32),
@@ -408,9 +421,7 @@ const actionWorker = (
 };
 
 const workerInput = (fence: Fence, activatedAt = financialStart): ActionWorkerInput => ({
-  admissionEpoch: fence.admissionEpoch,
-  executionGeneration: fence.executionGeneration,
-  instanceId: workerInstance,
+  ...fence,
   activatedAt: iso(activatedAt),
 });
 
@@ -418,6 +429,7 @@ const reconcileOnce = (
   harness: FinancialHarness,
   port: EffectExecutionPort,
   fence: Fence,
+  inFlight: InFlightPortCalls = makeInFlightPortCalls(),
   portCatalog?: ExecutionPortCatalog,
 ) => {
   const base = {
@@ -428,7 +440,7 @@ const reconcileOnce = (
   return Effect.runPromise(
     makeReconciliation({
       ...base,
-      inFlight: makeInFlightPortCalls(),
+      inFlight,
       commitOutcome: makeOutcomeRecording(base).commitOutcome,
     }).reconcileOnce({ executionGeneration: fence.executionGeneration }),
   );
@@ -519,6 +531,8 @@ const loseOutcomeToStorage = (harness: FinancialHarness): Submission =>
     ),
   ).pipe(Effect.andThen(Effect.fail(new ExecutionUncertain({ reason: 'lost' }))));
 
+const inconclusive = { kind: 'not_found', acceptanceClosed: false } satisfies LookupResult;
+
 const absentFromVenue = { kind: 'not_found', acceptanceClosed: true } satisfies LookupResult;
 
 const settle = Effect.gen(function* () {
@@ -598,6 +612,71 @@ const usageRows = (harness: FinancialHarness, actionId: string) =>
     'SELECT capacity_kind, notional, count, above_limit, source FROM stendar_authority_usage WHERE action_id = ? ORDER BY sequence',
     [actionId],
   );
+
+const audits = async (harness: FinancialHarness, eventType: string) =>
+  (
+    await harness.query(
+      'SELECT evidence_json FROM stendar_audit_records WHERE event_type = ? ORDER BY ordinal',
+      [eventType],
+    )
+  ).map((row) => JSON.parse(String(row.evidence_json)) as unknown);
+
+const recordedEvidence = (harness: FinancialHarness, action: ActionRow) =>
+  Effect.runPromise(
+    harness.resource.read((context) =>
+      Effect.sync(() =>
+        readEvidenceForAction(context, { access: harness.access, actionId: action.record.id }),
+      ),
+    ),
+  );
+
+const grantTotals = (harness: FinancialHarness, grant: string) =>
+  Effect.runPromise(
+    harness.resource.read((context) =>
+      Effect.sync(() =>
+        capacityTotals(context, {
+          access: harness.access,
+          capacity: { kind: 'standing_authorization', ref: standingAuthorizationId(grant) },
+          windowMilliseconds: day,
+          now: harness.readings.wallClockMilliseconds,
+        }),
+      ),
+    ),
+  );
+
+const holdReturnedAnswer = (
+  harness: FinancialHarness,
+  fence: Fence,
+  evidence: readonly ProviderEvidence[],
+  waitForClock = false,
+) =>
+  Effect.gen(function* () {
+    const inFlight = makeInFlightPortCalls();
+    const submitted = yield* Deferred.make<void>();
+    const venue = recordingPort({
+      submit: () => {
+        if (waitForClock) setClockBehindLastTrusted(harness);
+        return signalled(submitted, Effect.succeed(evidence));
+      },
+      lookup: inconclusive,
+    });
+    yield* Effect.promise(() =>
+      harness.execute(
+        "CREATE TRIGGER inject_outcome_fault BEFORE INSERT ON stendar_audit_records WHEN NEW.event_type = 'action.outcome.recorded' BEGIN SELECT RAISE(ABORT, 'injected storage fault'); END",
+      ),
+    );
+    const pass = yield* Effect.forkChild(
+      actionWorker(harness, venue.port, inFlight).runActionWorkerPass(workerInput(fence)),
+    );
+    yield* Deferred.await(submitted);
+    yield* settle;
+    if (waitForClock) {
+      setClockTrusted(harness);
+      yield* TestClock.adjust(ACTION_WORKER_IDLE_POLL_MILLISECONDS);
+      yield* settle;
+    }
+    return { pass, inFlight, venue };
+  });
 
 afterEach(() => {
   removeFinancialDatabases();
@@ -1355,6 +1434,205 @@ describe('kernel action worker', () => {
     });
   });
 
+  it.each([
+    { timing: 'on return', waitForClock: false },
+    { timing: 'after a clock hold', waitForClock: true },
+  ])(
+    'keeps a rejection when the outcome write fails $timing and lookup cannot prove absence',
+    async ({ waitForClock }) => {
+      await withFinancialDatabase(async (harness) => {
+        const fence = await prepareWorld(harness);
+        const grant = await createGrant(harness);
+        const { action } = await scheduleExchange(harness, { grant, caller: 'caller-rejected' });
+        const actionId = action.record.id;
+        await trustCurrentTime(harness);
+        const rejection = item('submission_rejected', 1, {
+          correlationId: actionId,
+          reason: 'insufficient_balance',
+        });
+        const { venue, concurrent } = await withTestClock(
+          Effect.gen(function* () {
+            const { pass, inFlight, venue } = yield* holdReturnedAnswer(
+              harness,
+              fence,
+              [rejection],
+              waitForClock,
+            );
+            yield* Effect.promise(() => harness.execute('DROP TRIGGER inject_outcome_fault'));
+            const concurrent = yield* Effect.promise(() =>
+              reconcileOnce(harness, venue.port, fence, inFlight),
+            );
+            yield* TestClock.adjust(ACTION_WORKER_IDLE_POLL_MILLISECONDS);
+            yield* Fiber.join(pass);
+            return { venue, concurrent };
+          }),
+        );
+        await runPass(harness, venue.port, fence);
+        expect(await actionState(harness, actionId)).toBe('failed');
+        expect(await actionTerminalCause(harness, actionId)).toBe('provider_rejected');
+        expect(concurrent).toMatchObject({ skipped: 1, lookups: 0 });
+        expect(venue.submits).toHaveLength(1);
+        expect(await attemptCount(harness, actionId)).toBe(1);
+        const evidence = await recordedEvidence(harness, action);
+        expect(evidence).toMatchObject([{ evidence: rejection }]);
+        expect(await audits(harness, 'action.outcome.recorded')).toMatchObject([
+          { actionId, attemptId: evidence[0]?.attemptId, state: 'failed', appendedEvidence: 1 },
+        ]);
+        expect(await reservationStatuses(harness, actionId)).toEqual(['released']);
+        expect(await claimStatuses(harness, actionId)).toEqual(['released']);
+        expect(await usageRows(harness, actionId)).toEqual([]);
+      });
+    },
+  );
+
+  it('releases the guard after bounded write retries and keeps the order reserved on an inconclusive lookup', async () => {
+    await withFinancialDatabase(async (harness) => {
+      const fence = await prepareWorld(harness);
+      const grant = await createGrant(harness);
+      const { action } = await scheduleExchange(harness, { grant, caller: 'caller-persistent' });
+      const actionId = action.record.id;
+      const { value, warnings } = await capturingWarnings(
+        Effect.gen(function* () {
+          const { pass, inFlight, venue } = yield* holdReturnedAnswer(
+            harness,
+            fence,
+            fullFill(actionId),
+          );
+          yield* TestClock.adjust(1_749);
+          const held = inFlight.isInFlight(actionId);
+          yield* TestClock.adjust(1);
+          yield* Fiber.join(pass);
+          return { held, inFlight, venue };
+        }).pipe(Effect.provide(TestClock.layer())),
+      );
+      expect(value.held).toBe(true);
+      expect(warnings).toMatchObject([{ actionId, error: 'StorageTransactionError' }]);
+      await harness.execute('DROP TRIGGER inject_outcome_fault');
+      expect(await reconcileOnce(harness, value.venue.port, fence, value.inFlight)).toMatchObject({
+        lookups: 1,
+        recorded: 1,
+      });
+      expect(await actionState(harness, actionId)).toBe('reconciliation_required');
+      expect(await recordedEvidence(harness, action)).toEqual([]);
+      expect(await grantTotals(harness, grant)).toEqual({ notional: '10.04', count: 1 });
+      expect(await usageRows(harness, actionId)).toEqual([]);
+      expect(value.venue.submits).toHaveLength(1);
+    });
+  });
+
+  it.each([
+    {
+      recovery: 'live',
+      uncertainty: { kind: 'bounded', notional: parseDecimal('10.04'), graceMilliseconds: 60_000 },
+      atGrace: '0',
+      allowances: 1,
+    },
+    { recovery: 'restart', uncertainty: { kind: 'none' }, atGrace: '10.04', allowances: 0 },
+  ] as const)(
+    'accounts for an interrupted outcome write through $recovery recovery with $uncertainty.kind allowance',
+    async ({ recovery, uncertainty, atGrace, allowances }) => {
+      await withFinancialDatabase(async (harness) => {
+        const fence = await prepareWorld(harness);
+        const grant = await createGrant(harness, uncertainty);
+        const { action } = await scheduleExchange(harness, { grant, caller: 'caller-interrupted' });
+        const actionId = action.record.id;
+        const { venue, inFlight, concurrent } = await withTestClock(
+          Effect.gen(function* () {
+            const { pass, inFlight, venue } = yield* holdReturnedAnswer(
+              harness,
+              fence,
+              fullFill(actionId),
+            );
+            yield* Effect.promise(() => harness.execute('DROP TRIGGER inject_outcome_fault'));
+            const concurrent = yield* Effect.promise(() =>
+              reconcileOnce(harness, venue.port, fence, inFlight),
+            );
+            yield* Fiber.interrupt(pass);
+            return { venue, inFlight, concurrent };
+          }),
+        );
+        expect(concurrent).toMatchObject({ skipped: 1, lookups: 0 });
+        expect(inFlight.isInFlight(actionId)).toBe(false);
+        expect(await actionState(harness, actionId)).toBe('executing');
+        expect(await claimStatuses(harness, actionId)).toEqual(['active']);
+        expect(await recordedEvidence(harness, action)).toEqual([]);
+        expect(await audits(harness, 'action.outcome.recorded')).toEqual([]);
+        const [attempt] = await harness.query(
+          "SELECT id, status FROM stendar_actions_attempts WHERE action_id = ? AND kind = 'submission'",
+          [actionId],
+        );
+        expect(attempt?.status).toBe('open');
+        const reserved = { notional: '10.04', count: 1 };
+        expect(await grantTotals(harness, grant)).toEqual(reserved);
+
+        const expireAt = (elapsed: number) => {
+          harness.readings.wallClockMilliseconds = financialStart + elapsed;
+          harness.readings.monotonicMilliseconds = financialStart + elapsed;
+          return Effect.runPromise(makeExpiry(dependencies(harness)).expireOnce());
+        };
+        await expireAt(10_000);
+        const current =
+          recovery === 'restart' ? await activate(harness, 'worker-instance-2') : fence;
+        if (recovery === 'restart') {
+          const classified = await Effect.runPromise(
+            makeRestartClassification(dependencies(harness)).classifyAtStartup(current),
+          );
+          expect(classified).toMatchObject({ reconciliationRequired: 1, releasedClaims: 1 });
+          expect(await audits(harness, 'action.restart.reconciliation-required')).toMatchObject([
+            { actionId, executionGeneration: current.executionGeneration },
+          ]);
+        }
+        await runPass(harness, venue.port, current);
+        expect(await reconcileOnce(harness, venue.port, current, inFlight)).toMatchObject({
+          lookups: 1,
+        });
+        expect(await actionState(harness, actionId)).toBe('reconciliation_required');
+        expect(await claimStatuses(harness, actionId)).toEqual([
+          recovery === 'restart' ? 'released' : 'active',
+        ]);
+        expect(await recordedEvidence(harness, action)).toEqual([]);
+        expect(await expireAt(59_999)).toMatchObject({ allowancesApplied: 0 });
+        expect(await grantTotals(harness, grant)).toEqual(reserved);
+        expect(await expireAt(60_000)).toMatchObject({ allowancesApplied: allowances });
+        expect(await grantTotals(harness, grant)).toEqual({ notional: atGrace, count: 1 });
+        expect(await reservationStatuses(harness, actionId)).toEqual(['active']);
+        expect(await usageRows(harness, actionId)).toEqual([]);
+        expect(await audits(harness, 'authority.uncertainty-allowance.applied')).toHaveLength(
+          allowances,
+        );
+
+        const found = {
+          ...venue.port,
+          lookup: () =>
+            Effect.succeed<LookupResult>({ kind: 'found', evidence: fullFill(actionId) }),
+        };
+        await reconcileOnce(harness, found, current, inFlight);
+        await reconcileOnce(harness, found, current, inFlight);
+        expect(await actionState(harness, actionId)).toBe('succeeded');
+        expect(await recordedEvidence(harness, action)).toMatchObject(
+          fullFill(actionId).map((evidence) => ({ attemptId: attempt?.id, evidence })),
+        );
+        expect(await audits(harness, 'action.attempt.recorded')).toMatchObject([
+          { actionId, attemptId: attempt?.id },
+        ]);
+        const recorded = await audits(harness, 'action.outcome.recorded');
+        expect(recorded).toHaveLength(recovery === 'restart' ? 1 : 2);
+        expect(recorded.at(-1)).toMatchObject({
+          actionId,
+          attemptId: attempt?.id,
+          state: 'succeeded',
+          appendedEvidence: 3,
+        });
+        expect(await reservationStatuses(harness, actionId)).toEqual(['consumed']);
+        expect(await claimStatuses(harness, actionId)).toEqual(['released']);
+        expect(await usageRows(harness, actionId)).toMatchObject([{ notional: '10.01', count: 1 }]);
+        expect(await grantTotals(harness, grant)).toEqual({ notional: '10.01', count: 1 });
+        expect(await attemptCount(harness, actionId)).toBe(1);
+        expect(venue.submits).toHaveLength(1);
+      });
+    },
+  );
+
   it('an order whose outcome was lost to a storage fault and that never reached the venue is closed by reconciliation without a restart, which releases its budget and never submits again', async () => {
     await withFinancialDatabase(async (harness) => {
       const fence = await prepareWorld(harness);
@@ -1396,7 +1674,7 @@ describe('kernel action worker', () => {
       await runPass(harness, venue.port, fence);
       await harness.execute('DROP TRIGGER inject_outcome_fault');
 
-      await reconcileOnce(harness, venue.port, fence, {
+      await reconcileOnce(harness, venue.port, fence, makeInFlightPortCalls(), {
         refresh: () => Effect.void,
         portFor: () => ({ kind: 'unavailable', blocker: 'BINDING_UNAVAILABLE' }),
       });
