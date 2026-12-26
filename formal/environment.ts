@@ -14,8 +14,12 @@ const network = [
 const packageManager = [
   'COREPACK_ENABLE_DOWNLOAD_PROMPT',
   'COREPACK_HOME',
+  'NPM_CONFIG_USERCONFIG',
   'PNPM_HOME',
   'XDG_CACHE_HOME',
+  'XDG_DATA_HOME',
+  'npm_config_cache',
+  'pnpm_config_cache_dir',
 ];
 
 const passing = (names: readonly string[]): Record<string, string> =>

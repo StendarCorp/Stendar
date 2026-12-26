@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import { changedBetween, problemWith, relevantSpecifications, runTlc, sourceOf } from '../check.ts';
 import {
   isTable,
@@ -717,6 +717,6 @@ const main = async (): Promise<void> => {
   if (check && process.exitCode !== 1) console.log('conformance cases are current');
 };
 
-if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (import.meta.main) {
   await main();
 }

@@ -138,6 +138,40 @@ describe('the judge of a TLC run', () => {
   });
 });
 
+describe('the judge of how a TLC run ended', () => {
+  const passed = [
+    'Model checking completed. No error has been found.',
+    '90 states generated, 40 distinct states found, 0 states left on queue.',
+  ];
+  const violated = ['Error: Invariant NeverOpen is violated.'];
+
+  it.each([
+    [{ kind: 'pass' }, 0, passed, null],
+    [{ kind: 'pass' }, 1, passed, 'TLC found an error'],
+    [{ kind: 'pass' }, null, passed, 'TLC found an error'],
+    [{ kind: 'violation', property: 'NeverOpen' }, 12, violated, null],
+    [
+      { kind: 'violation', property: 'NeverOpen' },
+      1,
+      violated,
+      'expected NeverOpen to be violated, got: Error: Invariant NeverOpen is violated.',
+    ],
+    [
+      { kind: 'violation', property: 'NeverOpen' },
+      null,
+      violated,
+      'expected NeverOpen to be violated, got: Error: Invariant NeverOpen is violated.',
+    ],
+    [{ kind: 'simulation' }, 0, ['Finished in 9s'], null],
+    [{ kind: 'simulation' }, 1, ['Finished in 9s'], 'the simulation failed'],
+    [{ kind: 'simulation' }, null, ['Finished in 9s'], 'the simulation failed'],
+    [{ kind: 'simulation' }, 0, violated, 'the simulation failed'],
+  ] as const)('gives a %o that ended with %s and %j the verdict %j', (...row) => {
+    const [expected, status, lines, verdict] = row;
+    expect(problemWith(expected, { status, output: lines.join('\n') })).toBe(verdict);
+  });
+});
+
 describe('the registry of formal models', () => {
   const table = {
     configuration: 'gate',

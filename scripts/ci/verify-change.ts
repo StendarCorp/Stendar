@@ -319,9 +319,14 @@ export function runScriptTests({
 }
 
 function touchedReplayTests(tree: string, paths: readonly string[]): readonly string[] {
-  const registry = readFileSync(join(tree, 'formal/models.json'), 'utf8');
-  const models = touchedModels(paths, decodeModelRegistry(registry));
-  return [...new Set(models.flatMap(({ replays }) => replays.map(({ test }) => test)))];
+  const registry = decodeModelRegistry(readFileSync(join(tree, 'formal/models.json'), 'utf8'));
+  const models = touchedModels(paths, registry);
+  const touched = registry.flatMap((model) =>
+    model.replays.flatMap(({ test }) =>
+      models.includes(model) || paths.includes(test) ? [test] : [],
+    ),
+  );
+  return [...new Set(touched)];
 }
 
 export function runModelReplay({

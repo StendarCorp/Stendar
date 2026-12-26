@@ -6,6 +6,7 @@ import {
   readFileSync,
   readdirSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -260,6 +261,32 @@ describe.concurrent('the protected model check', { timeout: 120_000 }, () => {
       'replayed gate from new cases',
       'Passed protected model checks for Link.tla, Gate.tla',
     ]);
+  });
+
+  it('checks every model when the folder for temporary files is a link, and gives Java nothing of its caller', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'planned-model-link-'));
+    directories.push(directory);
+    const link = join(directory, 'link');
+    symlinkSync(mkdtempSync(join(directory, 'real-')), link);
+    const strict =
+      '#!/bin/sh\n[ -z "$REVIEW_FIXTURE_LABEL" ] || exit 3\nPATH="${PATH#*:}"\nexec java "$@"\n';
+    writeFileSync(join(directory, 'java'), strict, { mode: 0o755 });
+    const check = (more: readonly string[]) =>
+      run({
+        base: start,
+        head: commit(start, {
+          'formal/Gate.tla': gateModel({ more: ['NoQueue == waiting = 0', ...more] }),
+          ...(more.length > 0 ? { [cfg('gate')]: `${gateSettings}  NoQueue\n` } : {}),
+        }),
+        env: { TMPDIR: link, PATH: `${directory}:${process.env.PATH}` },
+      });
+    const sound = await check([]);
+    expect(sound.status, sound.stdout + sound.stderr).toBe(0);
+    expect(sound.stdout).toMatch(/^ok +gate /mu);
+    expect(sound.stdout).toContain(currentGate);
+    const broken = await check(['More == waiting']);
+    expect(broken.stdout).toMatch(/^FAIL gate .*TLC found an error/mu);
+    expect(broken.status).not.toBe(0);
   });
 
   it('downloads its tool once for a change to a model, however many programs it starts', async () => {
@@ -777,7 +804,11 @@ const walksOf = (steps: number) =>
         .map((step) => ({ step, state: 'new', grant: 1, cancellation: false })),
     ],
   });
-const stepsModel = ({ constants = 'CONSTANT Steps', labels = walkLabels } = {}) =>
+const stepsModel = ({
+  constants = 'CONSTANT Steps',
+  labels = walkLabels,
+  more = [] as readonly string[],
+} = {}) =>
   tla(
     'Steps',
     'steps model',
@@ -791,6 +822,7 @@ const stepsModel = ({ constants = 'CONSTANT Steps', labels = walkLabels } = {}) 
     'Spec == Init /\\ [][Next]_<<n, step, st, rsv, creq>>',
     'Short == n < 9',
     'TypeOK == n \\in Nat',
+    ...more,
   );
 const walked: Files = {
   ...registered(link, gate, steps),
@@ -865,6 +897,14 @@ describe.concurrent.each([
   ])('is refused as %j', async (text, refusal) => {
     const { status, stderr } = await setting(text);
     expect(stderr).toContain(`formal/conformance/steps.cfg ${refusal}`);
+    expect(status).not.toBe(0);
+  });
+
+  it('is refused when a walk breaks its rule', async () => {
+    const { status, stderr } = await setting(`${walkSettings}INVARIANT EndsEarly\n`, {
+      'formal/Steps.tla': stepsModel({ more: ['EndsEarly == n < 3'] }),
+    });
+    expect(stderr).toContain('the simulation failed');
     expect(status).not.toBe(0);
   });
 

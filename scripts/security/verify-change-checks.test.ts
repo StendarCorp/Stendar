@@ -15,8 +15,10 @@ import { Schema } from 'effect';
 import { describe, expect, it, vi } from 'vitest';
 
 import { failureGuidance } from '../ci/verify-change-guidance.ts';
+import { shownRun } from '../ci/model-replays.ts';
 import { planChange } from '../ci/review-plan.ts';
 import type { FixProof, ProveFixInput } from '../ci/prove-fix.ts';
+import type { TestRun } from '../ci/test-runs.ts';
 import {
   integrationSelection,
   runFormat,
@@ -653,6 +655,21 @@ describe('change verification replays the cases of a touched model against its c
       "export default { test: { include: ['scripts/**/*.test.ts'] } };\n",
     );
     const base = repo.commit();
+    repo.write('scripts/signal.ts', 'export const waits = true;\n');
+    repo.write('formal/tools.ts', "throw new Error('no tool today');\n");
+    const withoutTool = verifyChange({
+      ...repo,
+      base,
+      head: repo.commit(),
+      scriptTestsRunner: undefined,
+      authoredFilesRunner: authoredFilesRunner(passingScan),
+      runner: passingRunner(repo),
+    });
+    expect(withoutTool).toMatchObject({ status: 'failed', reason: 'script-tests-failed' });
+    const log = readFileSync(evidencePath(withoutTool.evidence.scriptTests), 'utf8');
+    expect(log).toContain('no tool today');
+    expect(log).not.toContain('RUN');
+    repo.git('checkout', '-q', base, '--', 'formal/tools.ts');
     const replayedBy = (modifier: string) => {
       repo.write('scripts/signal.ts', `export const waits = ${JSON.stringify(modifier)};\n`);
       repo.write(
@@ -699,6 +716,31 @@ describe('change verification replays the cases of a touched model against its c
     ]);
   });
 
+  it.each([
+    [0, null],
+    [1, 'its tests passed, but Vitest exited 1'],
+    [null, 'its tests passed, but Vitest was stopped before it ended'],
+  ])('judges a run that ended with %s although its tests passed', (status, problem) => {
+    const run: TestRun = {
+      files: [crossingTest],
+      status,
+      reported: true,
+      anyFailed: false,
+      entries: [{ file: crossingTest, test: 'replays one', outcome: 'passed', message: null }],
+    };
+    expect(shownRun(crossingTest, run)).toEqual({ test: crossingTest, passed: 1, problem });
+  });
+
+  it('fails when the change only skips the test that replays the cases', () => {
+    const repo = crossingRepository();
+    repo.write(crossingTest, "import { it } from 'vitest';\nit.skip('replays one', () => {});\n");
+    const result = change(repo);
+    expect(result).toMatchObject({ status: 'failed', reason: 'model-replays-failed' });
+    expect(result.evidence.modelReplays).toMatchObject([
+      { test: crossingTest, problem: 'replays one: skipped' },
+    ]);
+  });
+
   it('fails when the registry of the models is gone, instead of finding nothing to replay', () => {
     const repo = repository();
     repo.git('rm', '-q', 'formal/models.json');
@@ -741,17 +783,19 @@ describe('change verification replays the cases of a touched model against its c
     return { alone: replays.calls, evidence: result.evidence.modelReplays };
   };
 
-  it('runs every replay for a change under formal/, one for a change to its code, and none otherwise', () => {
+  it('runs every replay for a change under formal/, one for a change to its code or its test, and none otherwise', () => {
     expect([
       replayed('formal/Signal.tla').alone,
       replayed('lib/crossing.ts').alone,
       replayed('scripts/signal.ts').alone,
       replayed('lib/other.ts').alone,
+      replayed('lib/crossing.test.ts').alone,
     ]).toEqual([
       ['lib/crossing.test.ts', 'scripts/signal.test.ts'],
       ['lib/crossing.test.ts'],
       ['scripts/signal.test.ts'],
       [],
+      ['lib/crossing.test.ts'],
     ]);
     expect(replayed('lib/other.ts').evidence).toBe(null);
   });

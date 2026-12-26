@@ -3,7 +3,6 @@ import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, rename, rm, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { pathToFileURL } from 'node:url';
 import { readIfPresent } from './files.ts';
 
 const TLA2TOOLS = {
@@ -45,6 +44,6 @@ export const cachedJar = async (): Promise<string> => {
   return path;
 };
 
-if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (import.meta.main) {
   process.stdout.write(await cachedJar());
 }

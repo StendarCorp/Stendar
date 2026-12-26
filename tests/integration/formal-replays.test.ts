@@ -130,6 +130,20 @@ describe('the cases a model gives to a replay', { timeout: 120_000 }, () => {
     expect(lines()).toEqual(lines().toSorted());
   });
 
+  it('come from a TLC that gets nothing it does not need from the caller', async () => {
+    const { generateWith } = await crossing();
+    const directory = mkdtempSync(join(tmpdir(), 'stendar-java-'));
+    onTestFinished(() => rmSync(directory, { recursive: true, force: true }));
+    const strict =
+      '#!/bin/sh\n[ -z "$ONLY_FOR_THE_CALLER" ] || exit 3\nPATH="${PATH#*:}"\nexec java "$@"\n';
+    writeFileSync(join(directory, 'java'), strict, { mode: 0o755 });
+    const { status, stderr } = generateWith(
+      { ONLY_FOR_THE_CALLER: 'set', PATH: `${directory}:${process.env.PATH}` },
+      'Crossing.tla',
+    );
+    expect(status, stderr).toBe(0);
+  });
+
   it('are refused with a wrong answer, a missing case, an unknown case or two answers', async () => {
     const { write, generate, lines } = await crossing();
     generate('Crossing.tla');
@@ -285,6 +299,11 @@ describe('a model whose cases could mislead a replay', { timeout: 120_000 }, () 
       'hides part of its state behind a view',
       { 'formal/configs/crossing.cfg': `${setting('FALSE')}VIEW vars\n` },
       'crossing folds states together with VIEW',
+    ],
+    [
+      'treats some of its states as the same',
+      { 'formal/configs/crossing.cfg': `${setting('FALSE')}SYMMETRY vars\n` },
+      'crossing folds states together with SYMMETRY',
     ],
     [
       'reaches no case',
