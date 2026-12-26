@@ -342,6 +342,19 @@ const loginCommands: readonly LoginCommand[] = [
     '--offer',
     'cao_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
   ]),
+  enrolled(['owner', 'confirmations', 'list']),
+  enrolled(['owner', 'confirmations', 'show'], () => [
+    '--confirmation',
+    'oco_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+  ]),
+  enrolled(['owner', 'confirmations', 'confirm'], () => [
+    '--confirmation',
+    'oco_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+  ]),
+  enrolled(['owner', 'confirmations', 'decline'], () => [
+    '--confirmation',
+    'oco_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+  ]),
   enrolled(['messaging', 'telegram', 'connect']),
   enrolled(['messaging', 'telegram', 'decisions'], () => ['--mode', 'notify']),
   enrolled(['messaging', 'telegram', 'token', 'replace']),

@@ -51,8 +51,15 @@ export type {
 };
 import {
   DISPATCHER_INVOCATION_REJECTION_CODES,
+  OWNER_CONFIRMATION_REJECTION_CODE,
   OperationContractBoundarySchema,
   invocationOutcome,
+  ownerAnswerRefused,
+  ownerConfirmationNeeded,
+  refusalIssueCode,
+  STORED_RECORD_UNREADABLE_ISSUE,
+  storedRecordUnreadable,
+  type OwnerConfirmationNeeded,
   recoversByIdempotencyKey,
   type InvocationOutcome,
   type OperationContract,
@@ -181,6 +188,7 @@ const CatalogRevisionSchema = z
 type CatalogRevision = z.infer<typeof CatalogRevisionSchema>;
 type OperationRegistryRule =
   | 'aliases-forbidden'
+  | 'linked-credential-read-invalid'
   | 'authority-change-must-grant'
   | 'compatibility-range-invalid'
   | 'duplicate-operation-id'
@@ -199,6 +207,8 @@ type OperationRegistryRule =
   | 'owner-conflict'
   | 'owner-decision-requires-human-session'
   | 'owner-view-requires-scoped-agent-read'
+  | 'owner-decision-through-association-invalid'
+  | 'owner-confirmation-code-mismatch'
   | 'presence-requires-human-audience'
   | 'read-must-be-immediate'
   | 'read-must-declare-neither'
@@ -563,6 +573,17 @@ const validateCombination = (contract: OperationContract): void => {
       `stable invocation rejection codes must include ${missingDispatcherCode}`,
     );
   }
+  const asksOwner = contract.access.ownerDecisionThrough !== undefined;
+  if (
+    asksOwner !==
+    contract.lifecycle.stableInvocationRejectionCodes.includes(OWNER_CONFIRMATION_REJECTION_CODE)
+  ) {
+    registryError(
+      contract.operationId,
+      'owner-confirmation-code-mismatch',
+      `stable invocation rejection codes include ${OWNER_CONFIRMATION_REJECTION_CODE} exactly when the owner confirms the operation through a linked credential`,
+    );
+  }
   if (
     contract.compatibility.kind === 'reviewed-range' &&
     contract.compatibility.minimumVersion > contract.compatibility.maximumVersion
@@ -626,6 +647,35 @@ const validateCombination = (contract: OperationContract): void => {
       contract.operationId,
       'non-human-principal-audience-conflict',
       'agent or automation principals cannot use a human audience',
+    );
+  }
+  if (
+    contract.access.ownerDecisionThrough !== undefined &&
+    (contract.authorityEffect.kind !== 'grants' ||
+      contract.access.presence !== 'none' ||
+      contract.access.audience !== 'any' ||
+      contract.access.principalClass !== 'verified' ||
+      contract.access.requiredScopes.length !== 1 ||
+      contract.access.ownerView !== undefined)
+  ) {
+    registryError(
+      contract.operationId,
+      'owner-decision-through-association-invalid',
+      'an owner decision through an unrestricted association is declared only on a grant that needs no fresh presence and that both the owner and a linked credential can call',
+    );
+  }
+  if (
+    contract.access.linkedAgentRead !== undefined &&
+    (contract.stateEffect.kind !== 'read' ||
+      contract.access.audience !== 'any' ||
+      contract.access.principalClass !== 'verified' ||
+      contract.access.requiredScopes.length === 0 ||
+      contract.access.ownerView !== undefined)
+  ) {
+    registryError(
+      contract.operationId,
+      'linked-credential-read-invalid',
+      "a read that a linked credential makes only through the owner's unrestricted association is a scoped read that both the owner and a linked credential can call",
     );
   }
   if (
@@ -703,8 +753,12 @@ const AUTHORITY_EFFECT_RULES: readonly {
   },
   {
     rule: 'grant-requires-human-audience',
-    message: 'only a human-audience operation may declare the authority effect grants',
-    breaks: (contract, authority) => authority === 'grants' && contract.access.audience !== 'human',
+    message:
+      'only a human-audience operation, or one the owner decides through a linked credential, may declare the authority effect grants',
+    breaks: (contract, authority) =>
+      authority === 'grants' &&
+      contract.access.audience !== 'human' &&
+      contract.access.ownerDecisionThrough === undefined,
   },
 ];
 
@@ -900,9 +954,11 @@ const withQueryRequestFields = (result: InvocationDispatchResult): InvocationDis
 const reject = (input: {
   readonly trace: TraceCorrelation;
   readonly code: string;
+  readonly issueCode?: string;
   readonly path: readonly (string | number)[];
   readonly message: string;
   readonly currentContract?: OperationReference;
+  readonly inspect?: { readonly recordType: string; readonly recordId: string };
 }): InvocationDispatchResult =>
   InvocationRejectedSchema.parse({
     revision: 'invocation-rejected.v1',
@@ -914,13 +970,13 @@ const reject = (input: {
         revision: 'field-issue.v1',
         kind: 'field-issue',
         path: [...input.path],
-        code: input.code,
+        code: input.issueCode ?? input.code,
         message: input.message,
       },
     ],
     currentContract: input.currentContract,
-    nextActions:
-      input.currentContract === undefined
+    nextActions: [
+      ...(input.currentContract === undefined
         ? []
         : [
             {
@@ -928,7 +984,22 @@ const reject = (input: {
               kind: 'refresh-contract',
               operation: input.currentContract,
             },
-          ],
+          ]),
+      ...(input.inspect === undefined
+        ? []
+        : [
+            {
+              revision: 'safe-next-action.v1',
+              kind: 'inspect-record',
+              record: {
+                revision: 'durable-record-reference.v1',
+                kind: 'durable-record-reference',
+                recordType: input.inspect.recordType,
+                recordId: input.inspect.recordId,
+              },
+            },
+          ]),
+    ],
     trace: input.trace,
   });
 
@@ -951,6 +1022,10 @@ export type RecordVersionWaitResult =
     };
 
 export interface OperationDispatcher extends InvocationDispatcher {
+  readonly answerOwnerConfirmation: (
+    request: InvocationDispatchRequest,
+    answering: { readonly confirmationId: string },
+  ) => Effect.Effect<InvocationDispatchResult>;
   readonly admits: (principal: VerifiedPrincipalContext) => boolean;
   readonly describe: (
     operationId: string,
@@ -1023,15 +1098,31 @@ const asVersion = (value: number | RecordVersion): RecordVersion =>
       }
     : value;
 
-export type GrantAuthorization = (request: {
-  readonly principal: VerifiedPrincipalContext;
-  readonly operationId: string;
-  readonly inputDigest: string;
-}) => Promise<
+export type GrantAuthorization = (
+  request: {
+    readonly principal: VerifiedPrincipalContext;
+    readonly operationId: string;
+    readonly inputDigest: string;
+    readonly throughAssociation?: {
+      readonly requiredScopes: readonly string[];
+      readonly ownerConfirms: boolean;
+      readonly listedAs: 'always' | 'when-it-widens';
+    };
+  },
+  invocation?: { readonly input: unknown; readonly judgedFactJson?: string },
+) => Promise<
   | {
       readonly kind: 'owner-decision';
       readonly operationId: string;
       readonly inputDigest: string;
+      readonly ownerId?: string;
+    }
+  | {
+      readonly kind: 'owner-confirmation-requested';
+      readonly operationId: string;
+      readonly inputDigest: string;
+      readonly record: { readonly recordType: string; readonly recordId: string };
+      readonly expiresAt: string;
     }
   | { readonly kind: 'refused'; readonly reason: string }
 >;
@@ -1042,15 +1133,19 @@ export type OwnerRepresentationCheck = (request: {
   readonly principal: NonHumanCredentialPrincipalContext;
   readonly operationId: string;
   readonly requiredScopes: readonly string[];
+  readonly unrestrictedOnly?: boolean;
 }) => Promise<OwnerRepresentation | null>;
 
-const withoutRepresentation = (principal: VerifiedPrincipalContext): VerifiedPrincipalContext => {
-  if (principal.kind !== 'non-human-credential' || principal.representing === undefined) {
-    return principal;
-  }
+const ownCredential = (
+  principal: NonHumanCredentialPrincipalContext,
+): NonHumanCredentialPrincipalContext => {
+  if (principal.representing === undefined) return principal;
   const { representing: _ignored, ...own } = principal;
   return own;
 };
+
+const withoutRepresentation = (principal: VerifiedPrincipalContext): VerifiedPrincipalContext =>
+  principal.kind === 'non-human-credential' ? ownCredential(principal) : principal;
 
 const refuseEveryGrant: GrantAuthorization = () =>
   Promise.resolve({ kind: 'refused', reason: 'no-owner-decision' });
@@ -1142,7 +1237,16 @@ export const makeOperationDispatcher = (input: {
     published: PublishedOperationContract,
     definition: Readonly<OperationDefinition>,
     record: (diagnostic: DisclosureDiagnostic) => void,
+    answering?: { readonly confirmationId: string },
   ): Promise<InvocationDispatchResult> => {
+    if (answering !== undefined && request.principal.kind !== 'human-session') {
+      return reject({
+        trace: request.trace,
+        code: 'OPERATION_UNAVAILABLE',
+        path: ['operation'],
+        message: 'only the installation owner answers an ask',
+      });
+    }
     if (input.capabilityActivations !== undefined) {
       const availability = assessOperationAvailability(
         request.principal,
@@ -1217,19 +1321,37 @@ export const makeOperationDispatcher = (input: {
       });
     }
     let grant: GrantEvidence | undefined;
-    const ownerRefusal = async (evidence: GrantEvidence) => {
+    const ownerRefusal = async (evidence: GrantEvidence, needed?: OwnerConfirmationNeeded) => {
+      const judgedFactJson = needed?.judgedFactJson;
       let authorized: Awaited<ReturnType<GrantAuthorization>>;
       try {
-        authorized = await (input.grantAuthorization ?? refuseEveryGrant)(evidence);
+        authorized = await (input.grantAuthorization ?? refuseEveryGrant)(evidence, {
+          input: inputSnapshot,
+          ...(judgedFactJson === undefined ? {} : { judgedFactJson }),
+        });
       } catch {
         authorized = { kind: 'refused', reason: 'owner-decision-unavailable' };
       }
       if (
-        authorized.kind === 'owner-decision' &&
+        authorized.kind === 'owner-confirmation-requested' &&
         authorized.operationId === evidence.operationId &&
         authorized.inputDigest === evidence.inputDigest
       ) {
-        return undefined;
+        return reject({
+          trace: request.trace,
+          code: OWNER_CONFIRMATION_REJECTION_CODE,
+          path: ['operation'],
+          message: `${needed?.message ?? 'the installation owner confirms this'}: ask ${authorized.record.recordId} waits for the owner's answer until ${authorized.expiresAt}, and nothing changes unless they confirm it`,
+          inspect: authorized.record,
+        });
+      }
+      if (
+        authorized.kind === 'owner-decision' &&
+        authorized.operationId === evidence.operationId &&
+        authorized.inputDigest === evidence.inputDigest &&
+        (evidence.principal.kind !== 'non-human-credential' || authorized.ownerId !== undefined)
+      ) {
+        return authorized.ownerId;
       }
       return reject({
         trace: request.trace,
@@ -1242,6 +1364,14 @@ export const makeOperationDispatcher = (input: {
         }${authorized.kind === 'refused' ? ` (${authorized.reason})` : ''}`,
       });
     };
+    if (answering !== undefined && definition.contract.access.ownerDecisionThrough === undefined) {
+      return reject({
+        trace: request.trace,
+        code: 'OPERATION_UNAVAILABLE',
+        path: ['operation'],
+        message: 'no linked credential asks the owner for this operation',
+      });
+    }
     if (
       definition.contract.authorityEffect.kind === 'grants' ||
       definition.contract.access.ownerDecision === 'required'
@@ -1250,9 +1380,48 @@ export const makeOperationDispatcher = (input: {
         principal: request.principal,
         operationId: definition.contract.operationId,
         inputDigest: canonicalJsonSha256(inputSnapshot),
+        ...(definition.contract.access.ownerDecisionThrough === undefined
+          ? {}
+          : {
+              throughAssociation: Object.freeze({
+                requiredScopes: Object.freeze([...definition.contract.access.requiredScopes]),
+                ownerConfirms: false,
+                listedAs: definition.contract.access.ownerDecisionThrough.ownerConfirms,
+              }),
+            }),
+        ...(answering === undefined ? {} : { answering: Object.freeze({ ...answering }) }),
       });
-      const refused = await ownerRefusal(grant);
-      if (refused !== undefined) return refused;
+      const admitted = await ownerRefusal(grant);
+      if (typeof admitted === 'object') return admitted;
+      if (grant.principal.kind === 'non-human-credential' && admitted !== undefined) {
+        grant = Object.freeze({ ...grant, decidedForOwnerId: admitted });
+      }
+    }
+    if (
+      definition.contract.access.linkedAgentRead !== undefined &&
+      request.principal.kind === 'non-human-credential'
+    ) {
+      let linked: OwnerRepresentation | null = null;
+      try {
+        linked =
+          (await input.ownerRepresentation?.({
+            principal: ownCredential(request.principal),
+            operationId: definition.contract.operationId,
+            requiredScopes: definition.contract.access.requiredScopes,
+            unrestrictedOnly: true,
+          })) ?? null;
+      } catch {
+        linked = null;
+      }
+      if (linked === null) {
+        return reject({
+          trace: request.trace,
+          code: 'OPERATION_UNAVAILABLE',
+          path: ['operation'],
+          message:
+            "a linked credential reads this only through the owner's live unrestricted association",
+        });
+      }
     }
     let principal = withoutRepresentation(request.principal);
     if (
@@ -1286,9 +1455,40 @@ export const makeOperationDispatcher = (input: {
         grant,
       );
     } catch (thrown) {
+      const refusedAnswer = answering === undefined ? undefined : ownerAnswerRefused(thrown);
+      if (refusedAnswer !== undefined) {
+        return reject({
+          trace: request.trace,
+          code: OWNER_CONFIRMATION_REJECTION_CODE,
+          issueCode: refusalIssueCode(refusedAnswer.reason),
+          path: ['operation'],
+          message: refusedAnswer.message,
+        });
+      }
+      const unreadableRecord = storedRecordUnreadable(thrown);
+      if (unreadableRecord !== undefined) {
+        return reject({
+          trace: request.trace,
+          code: 'OPERATION_UNAVAILABLE',
+          issueCode: STORED_RECORD_UNREADABLE_ISSUE,
+          path: ['operation'],
+          message: unreadableRecord.message,
+        });
+      }
       if (grant !== undefined) {
-        const withdrawn = await ownerRefusal(grant);
-        if (withdrawn !== undefined) return withdrawn;
+        const raised = grant.throughAssociation;
+        const needed = ownerConfirmationNeeded(thrown);
+        const withdrawn =
+          raised !== undefined && !raised.ownerConfirms && needed !== undefined
+            ? await ownerRefusal(
+                Object.freeze({
+                  ...grant,
+                  throughAssociation: Object.freeze({ ...raised, ownerConfirms: true }),
+                }),
+                needed,
+              )
+            : await ownerRefusal(grant);
+        if (typeof withdrawn === 'object') return withdrawn;
       }
       return disclosureFailure({
         request,
@@ -1409,7 +1609,10 @@ export const makeOperationDispatcher = (input: {
       );
     });
 
-  const dispatch = (request: InvocationDispatchRequest): Effect.Effect<InvocationDispatchResult> =>
+  const dispatchAnswering = (
+    request: InvocationDispatchRequest,
+    answering?: { readonly confirmationId: string },
+  ): Effect.Effect<InvocationDispatchResult> =>
     emittingDiagnostics(async (record) => {
       const published = input.registry.describe(request.operation.operationId);
       const definition = input.registry.resolve(request.operation.operationId);
@@ -1448,8 +1651,11 @@ export const makeOperationDispatcher = (input: {
           currentContract,
         });
       }
-      return execute(request, published, definition, record);
+      return execute(request, published, definition, record, answering);
     });
+
+  const dispatch = (request: InvocationDispatchRequest): Effect.Effect<InvocationDispatchResult> =>
+    dispatchAnswering(request);
 
   const query: OperationDispatcher['query'] = (request) =>
     emittingDiagnostics(async (record) => {
@@ -1584,6 +1790,7 @@ export const makeOperationDispatcher = (input: {
     admits,
     describe,
     dispatch,
+    answerOwnerConfirmation: dispatchAnswering,
     invocationExecutionShape,
     invocationOutcome: outcomeOf,
     query,

@@ -6,6 +6,7 @@ import { transitionAction } from '@stendar/control/actions/assembly';
 import type { PlanDraft, StoredPlan } from '@stendar/control/actions';
 import {
   APPROVAL_SETTINGS_PERSISTENCE_DEFINITIONS,
+  APPROVAL_SETTINGS_SETTER_ASSOCIATION_PERSISTENCE_DEFINITIONS,
   setApprovalSetting,
 } from '@stendar/control/authority/approval-settings/assembly';
 import type { ApprovalValidity } from '@stendar/control/authority/approval-settings';
@@ -193,6 +194,7 @@ const withDecisions = <A>(run: (harness: DecisionHarness) => Promise<A>): Promis
         AUTHENTICATION_SETTINGS_PERSISTENCE_DEFINITION,
         ...PROPOSAL_DECISION_TABLE_DEFINITIONS,
         ...APPROVAL_SETTINGS_PERSISTENCE_DEFINITIONS,
+        ...APPROVAL_SETTINGS_SETTER_ASSOCIATION_PERSISTENCE_DEFINITIONS,
       ]) {
         financial.access.execute(context, definition.createStatement);
       }

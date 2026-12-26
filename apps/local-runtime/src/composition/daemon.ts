@@ -36,6 +36,7 @@ import {
   OperationReferenceSchema,
   TraceCorrelationSchema,
   type DisclosureDiagnostic,
+  type HumanSessionPrincipalContext,
   type OperationReference,
   type VerifiedPrincipalContext,
 } from '@stendar/control/contracts/domain-envelopes';
@@ -77,7 +78,12 @@ import {
   makeAuditVerifyOperation,
 } from '@stendar/control/audit/assembly';
 import { AUDIT_PERSISTENCE_DEFINITIONS } from '@stendar/control/audit/assembly';
-import { AGENT_CARD_APPROVALS_PERSISTENCE_DEFINITIONS } from '@stendar/control/authority/approval-settings/assembly';
+import {
+  AGENT_CARD_APPROVALS_PERSISTENCE_DEFINITIONS,
+  AGENT_CARD_APPROVALS_SETTER_ASSOCIATION_PERSISTENCE_DEFINITIONS,
+  APPROVAL_SETTINGS_SETTER_ASSOCIATION_PERSISTENCE_DEFINITIONS,
+  CARD_APPROVAL_CAP_SETTER_ASSOCIATION_PERSISTENCE_DEFINITIONS,
+} from '@stendar/control/authority/approval-settings/assembly';
 import {
   createAuthorityOwner,
   readApprovalsAdministrator,
@@ -89,7 +95,11 @@ import {
   createControlChangeOwner,
 } from '@stendar/control/authority/control-changes/assembly';
 import { createDecisionOwner } from '@stendar/control/authority/decisions/assembly';
-import { EMERGENCY_RESUME_INDEX_PERSISTENCE_DEFINITIONS } from '@stendar/control/authority/emergency/assembly';
+import {
+  EMERGENCY_RESUME_INDEX_PERSISTENCE_DEFINITIONS,
+  SELF_STOP_SETTER_ASSOCIATION_PERSISTENCE_DEFINITIONS,
+} from '@stendar/control/authority/emergency/assembly';
+import { RESTART_HOLD_SETTER_ASSOCIATION_PERSISTENCE_DEFINITIONS } from '@stendar/control/actions/assembly';
 import { PROPOSAL_REAL_INSTANT_PERSISTENCE_DEFINITIONS } from '@stendar/control/authority/proposals/assembly';
 import {
   MESSAGING_CHANNEL_RECORD_TYPE,
@@ -121,7 +131,6 @@ import { humanId } from '@stendar/control/identity';
 import { IDENTITY_PERSISTENCE_DEFINITIONS } from '@stendar/control/identity/assembly';
 import {
   OWNER_PERSISTENCE_DEFINITIONS,
-  decideAsOwner,
   ownerSelectionCandidacy,
   readOwnership,
   type Ownership,
@@ -131,9 +140,21 @@ import {
   type OwnerSelectionProofFiles,
 } from './owner-selection-proof.js';
 import { ASSOCIATION_OFFER_PERSISTENCE_DEFINITIONS } from '@stendar/control/identity/owner/association-offers';
+import {
+  OWNER_CONFIRMATION_JUDGED_FACT_DEFINITIONS,
+  OWNER_CONFIRMATION_PERSISTENCE_DEFINITIONS,
+} from '@stendar/control/identity/owner/confirmations';
 import { CREDENTIAL_ASSOCIATION_PERSISTENCE_DEFINITIONS } from '@stendar/control/identity/owner/credential-associations';
-import type { OwnerViewOperation } from '@stendar/control/identity/owner/credential-association-programs';
-import { createOwnerAssociationOperations } from '@stendar/control/identity/owner/operations';
+import {
+  EMPTY_LINK_INVENTORY,
+  linkInventoryOf,
+  type LinkInventory,
+} from '@stendar/control/identity/owner/link-inventory';
+import {
+  createOwnerAssociationOperations,
+  rejectedInvocationReason,
+  type OwnerConfirmedInvocation,
+} from '@stendar/control/identity/owner/operations';
 import { makeOwnerCredentialAssociations } from '@stendar/control/coordination/owner-credential-associations';
 import { makeUpgradeOwnerRecording } from '@stendar/control/coordination/owner-upgrade-record';
 import {
@@ -534,6 +555,13 @@ export const PRODUCTION_PERSISTENCE_DEFINITIONS = [
   ...CREDENTIAL_ASSOCIATION_PERSISTENCE_DEFINITIONS,
   ...ASSOCIATION_OFFER_PERSISTENCE_DEFINITIONS,
   ...PROPOSAL_REAL_INSTANT_PERSISTENCE_DEFINITIONS,
+  ...OWNER_CONFIRMATION_PERSISTENCE_DEFINITIONS,
+  ...APPROVAL_SETTINGS_SETTER_ASSOCIATION_PERSISTENCE_DEFINITIONS,
+  ...CARD_APPROVAL_CAP_SETTER_ASSOCIATION_PERSISTENCE_DEFINITIONS,
+  ...AGENT_CARD_APPROVALS_SETTER_ASSOCIATION_PERSISTENCE_DEFINITIONS,
+  ...SELF_STOP_SETTER_ASSOCIATION_PERSISTENCE_DEFINITIONS,
+  ...RESTART_HOLD_SETTER_ASSOCIATION_PERSISTENCE_DEFINITIONS,
+  ...OWNER_CONFIRMATION_JUDGED_FACT_DEFINITIONS,
 ];
 
 type PersistenceDefinition =
@@ -1802,17 +1830,23 @@ export const productionDaemon = (
         stateLineage: installationIdentity.installationId,
       }),
     ];
-    let ownerViewOperations: readonly OwnerViewOperation[] = [];
+    let linkInventory: LinkInventory = EMPTY_LINK_INVENTORY;
     const ownerAssociations = makeOwnerCredentialAssociations({
       resource,
       access,
       clock: clocks.disclosed,
-      ownerViewOperations: () => ownerViewOperations,
+      linkInventory: () => linkInventory,
     });
     const ownerAssociationOperation =
       <Input, Result>(program: (input: Input) => Effect.Effect<Result, unknown>) =>
       (input: Input) =>
         Effect.runPromise(program(input));
+    let invokeAsOwner = (_request: {
+      readonly authenticatedOwner: HumanSessionPrincipalContext;
+      readonly operationId: string;
+      readonly input: unknown;
+      readonly answering: { readonly confirmationId: string };
+    }): Promise<OwnerConfirmedInvocation> => Promise.resolve({ kind: 'failed' });
     const candidates: readonly unknown[] = [
       ...registeredOperations(sessionsForAuthority.registry),
       ...createOwnerAssociationOperations({
@@ -1827,6 +1861,9 @@ export const productionDaemon = (
         withdrawOffer: ownerAssociationOperation(ownerAssociations.withdrawOffer),
         inspectOffer: ownerAssociationOperation(ownerAssociations.inspectOffer),
         acceptOffer: ownerAssociationOperation(ownerAssociations.acceptOffer),
+        listConfirmations: ownerAssociationOperation(ownerAssociations.listConfirmations),
+        settleConfirmation: ownerAssociationOperation(ownerAssociations.settleConfirmation),
+        invokeAsOwner: (request) => invokeAsOwner(request),
         now: () => Date.now(),
       }),
       ...registeredOperations(authorityComposition.registry),
@@ -1931,12 +1968,7 @@ export const productionDaemon = (
     const registry = makeOperationRegistry(registeredDefinitions, {
       mintCatalogRevision: () => 'catalog_production_composition',
     });
-    ownerViewOperations = registeredDefinitions
-      .filter((definition) => definition.contract.access.ownerView === 'workspace')
-      .map((definition) => ({
-        operationId: definition.contract.operationId,
-        requiredScopes: definition.contract.access.requiredScopes,
-      }));
+    linkInventory = linkInventoryOf(registeredDefinitions);
     const disclosureProfiles = Object.fromEntries(
       registry.snapshot.operations.flatMap((operation) => {
         const resolved = registry.resolve(operation.operationId);
@@ -1950,14 +1982,46 @@ export const productionDaemon = (
       registry,
       disclosureProfiles,
       capabilityActivations,
-      grantAuthorization: (request) =>
-        Effect.runPromise(
-          resource.read((context) =>
-            Effect.sync(() => decideAsOwner(context, { access, ...request })),
-          ),
-        ),
+      grantAuthorization: ownerAssociations.decideGrant,
       ownerRepresentation: ownerAssociations.representation,
     });
+    invokeAsOwner = async (request) => {
+      const published = registry.describe(request.operationId);
+      if (published === undefined) return { kind: 'rejected', code: 'OPERATION_UNAVAILABLE' };
+      const dispatched = await runWithDaemonLogging(
+        dispatcher.answerOwnerConfirmation(
+          {
+            principal: request.authenticatedOwner,
+            operation: operationReference(published),
+            input: request.input,
+            trace: traceFor(undefined),
+          },
+          request.answering,
+        ),
+      );
+      if (dispatched.kind === 'invocation-rejected') {
+        const reason = rejectedInvocationReason(dispatched.code, dispatched.fieldIssues[0]?.code);
+        return {
+          kind: 'rejected',
+          code: dispatched.code,
+          ...(reason === undefined ? {} : { reason }),
+        };
+      }
+      if (dispatched.kind !== 'normalized-result') return { kind: 'failed' };
+      const outcome = dispatcher.invocationOutcome(request.operationId, dispatched.output);
+      if (outcome.kind !== 'succeeded') return { kind: 'refused', code: outcome.code };
+      const output = dispatched.output;
+      return {
+        kind: 'succeeded',
+        resultKind:
+          typeof output === 'object' &&
+          output !== null &&
+          'kind' in output &&
+          typeof output.kind === 'string'
+            ? output.kind
+            : null,
+      };
+    };
     const { executionGeneration } = activated;
     if (executionGeneration === null) {
       return yield* Effect.fail(

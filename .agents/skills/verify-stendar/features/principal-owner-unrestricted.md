@@ -1,6 +1,6 @@
 # Agent credentials with an unrestricted owner association
 
-The owner can offer one agent credential an unrestricted association. The owner reads every owner-view operation the credential could use and types `yes` at a terminal. The offer lasts ten minutes and grants nothing until the agent credential accepts it, quoting the digest of the exact terms. Once accepted, the credential reads the owner's view in every operation its own scopes reach. It still makes no owner decision, so it never grants.
+The owner can offer one agent credential an unrestricted association. The owner reads every owner-view operation the credential could use and types `yes` at a terminal. The offer lasts ten minutes and grants nothing until the agent credential accepts it, quoting the digest of the exact terms. Once accepted, the credential reads the owner's view in every operation its own scopes reach. The owner decisions it can make through the association are the subject of [principal-owner-decisions](principal-owner-decisions.md); this credential holds none of their scopes.
 
 ## Sub-features
 

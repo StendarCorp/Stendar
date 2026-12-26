@@ -2917,6 +2917,17 @@ const outcomeCheck = (command: CuratedCommand): LostAnswerAdvice | undefined => 
         '--offer',
         command.offerId,
       ]);
+    case 'owner-confirmations-confirm':
+      return { kind: 'owner-confirmation', confirmationId: command.confirmationId };
+    case 'owner-confirmations-decline':
+      return checkState([
+        'stendar',
+        'owner',
+        'confirmations',
+        'show',
+        '--confirmation',
+        command.confirmationId,
+      ]);
     case 'agent-card-approvals-set':
       return checkState(['stendar', 'credential', 'list']);
     case 'standing-authorizations-revoke':
@@ -2946,6 +2957,8 @@ const outcomeCheck = (command: CuratedCommand): LostAnswerAdvice | undefined => 
     case 'owner-associations-list':
     case 'owner-associations-offers-list':
     case 'owner-associations-offer-show':
+    case 'owner-confirmations-list':
+    case 'owner-confirmations-show':
     case 'recovery-codes-show':
     case 'audit-read':
     case 'audit-verify':

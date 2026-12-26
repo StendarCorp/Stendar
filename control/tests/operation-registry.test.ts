@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { assert, describe, expect, expectTypeOf, it } from 'vitest';
 import {
   DISPATCHER_INVOCATION_REJECTION_CODES,
+  OWNER_CONFIRMATION_REJECTION_CODE,
   defineOperation,
   grantsReversedBy,
   invocationOutcome,
@@ -16,6 +17,10 @@ import {
   type ResultOutcomes,
 } from '@stendar/control/contracts';
 import { auditReadContract } from '@stendar/control/audit/operations';
+import {
+  agentCardApprovalsSetContract,
+  emergencyResumeContract,
+} from '@stendar/control/authority/financial-operations';
 import { OperationIdSchema } from '@stendar/control/contracts/domain-envelopes';
 import {
   OperationRegistryValidationError,
@@ -337,6 +342,76 @@ describe('operation registry', () => {
     );
 
     expect(error.rule).toBe('missing-dispatcher-rejection-code');
+  });
+
+  it('accepts the owner-confirmation rejection code exactly on a contract whose owner confirms it through a linked credential', () => {
+    const unused = async (): Promise<never> => {
+      throw new Error('handler not invoked');
+    };
+    expect(() =>
+      makeOperationRegistry([
+        defineOperation({ contract: emergencyResumeContract, handler: unused }),
+        defineOperation({ contract: agentCardApprovalsSetContract, handler: unused }),
+      ]),
+    ).not.toThrow();
+    const withoutCode = defineOperation({
+      contract: {
+        ...emergencyResumeContract,
+        lifecycle: {
+          ...emergencyResumeContract.lifecycle,
+          stableInvocationRejectionCodes:
+            emergencyResumeContract.lifecycle.stableInvocationRejectionCodes.filter(
+              (code) => code !== OWNER_CONFIRMATION_REJECTION_CODE,
+            ),
+        },
+      },
+      handler: unused,
+    });
+    expectRule('authority.emergency.resume', 'owner-confirmation-code-mismatch', () =>
+      makeOperationRegistry([withoutCode]),
+    );
+    const original = immediateRead();
+    const codeWithoutConfirmation = defineOperation({
+      contract: {
+        ...original.contract,
+        lifecycle: {
+          ...original.contract.lifecycle,
+          stableInvocationRejectionCodes: [
+            ...original.contract.lifecycle.stableInvocationRejectionCodes,
+            OWNER_CONFIRMATION_REJECTION_CODE,
+          ],
+        },
+      },
+      handler: original.handler,
+    });
+    expectRule('fixture.account.read', 'owner-confirmation-code-mismatch', () =>
+      makeOperationRegistry([codeWithoutConfirmation]),
+    );
+  });
+
+  it("accepts a read through the owner's unrestricted link only on a scoped read that the owner and an agent can call", () => {
+    const original = immediateRead();
+    const scoped = {
+      ...original.contract,
+      access: {
+        ...original.contract.access,
+        audience: 'any' as const,
+        principalClass: 'verified' as const,
+        requiredScopes: ['fixture:read'],
+        linkedAgentRead: 'unrestricted' as const,
+      },
+    };
+    expect(() =>
+      makeOperationRegistry([defineOperation({ contract: scoped, handler: original.handler })]),
+    ).not.toThrow();
+    expectRule('fixture.account.read', 'linked-credential-read-invalid', () =>
+      makeOperationRegistry([
+        defineOperation({
+          contract: { ...scoped, access: { ...scoped.access, requiredScopes: [] } },
+          handler: original.handler,
+        }),
+      ]),
+    );
   });
 
   it('retains accepted handler and contract behavior after registration', async () => {

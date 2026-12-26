@@ -31,6 +31,7 @@ const everyAdvice = {
   'unnamed-state': [{ kind: 'unnamed-state' }],
   'revoke-if-listed': [{ kind: 'revoke-if-listed', credentialId: 'cred_fixture' }],
   'association-offer': [{ kind: 'association-offer', credentialId: 'cred_fixture' }],
+  'owner-confirmation': [{ kind: 'owner-confirmation', confirmationId: `oco_${'a'.repeat(32)}` }],
   'issued-credential': [{ kind: 'issued-credential', credentialId: 'cred_fixture' }],
   'agent-credential': [
     { kind: 'agent-credential', rerun: 'stendar mcp setup codex', stage: { kind: 'lost-create' } },
@@ -112,7 +113,7 @@ describe('lost-answer advice of every kind', () => {
     },
   );
 
-  it('after a lost unrestricted offer, names where the owner finds it while it waits and once the agent accepted it, and how each ends', () => {
+  it('after a lost unrestricted offer, names where the owner finds it while it waits and once the agent accepted it, how to page to the accepted one, and how each ends', () => {
     const statement = outcomeUnknownStatement(lost(true), {
       advice: { kind: 'association-offer', credentialId: 'ncr_fixture' },
     });
@@ -120,8 +121,9 @@ describe('lost-answer advice of every kind', () => {
     expect(statement).toContain('stendar owner associations offers list --credential ncr_fixture');
     expect(statement).toContain('stendar owner associations offers withdraw --offer <offer-id>');
     expect(statement).toContain(
-      'an unrestricted association with credentialId ncr_fixture in: stendar owner associations list',
+      'stendar owner associations list, as the association with credentialId ncr_fixture, access unrestricted and state active',
     );
+    expect(statement).toContain('stendar owner associations list --cursor <cursor>');
     expect(statement).toContain('stendar owner associations revoke --association <association-id>');
     expect(repeatAdvice(statement)).toEqual([]);
   });

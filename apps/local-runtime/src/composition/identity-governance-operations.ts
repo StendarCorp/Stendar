@@ -51,6 +51,10 @@ import {
   ownerSelectionCandidacy,
 } from '@stendar/control/identity/owner/assembly';
 import { ASSOCIATION_OFFER_PERSISTENCE_DEFINITIONS } from '@stendar/control/identity/owner/association-offers';
+import {
+  OWNER_CONFIRMATION_JUDGED_FACT_DEFINITIONS,
+  OWNER_CONFIRMATION_PERSISTENCE_DEFINITIONS,
+} from '@stendar/control/identity/owner/confirmations';
 import { CREDENTIAL_ASSOCIATION_PERSISTENCE_DEFINITIONS } from '@stendar/control/identity/owner/credential-associations';
 import {
   AUTHENTICATION_THROTTLE_PERSISTENCE_DEFINITION,
@@ -119,6 +123,8 @@ export const identityGovernancePersistenceStatements = [
   ...OWNER_PERSISTENCE_DEFINITIONS.map(statement),
   ...CREDENTIAL_ASSOCIATION_PERSISTENCE_DEFINITIONS.map(statement),
   ...ASSOCIATION_OFFER_PERSISTENCE_DEFINITIONS.map(statement),
+  ...OWNER_CONFIRMATION_PERSISTENCE_DEFINITIONS.map(statement),
+  ...OWNER_CONFIRMATION_JUDGED_FACT_DEFINITIONS.map(statement),
 ];
 
 const scopeAssemblyService = (): AuditService => {

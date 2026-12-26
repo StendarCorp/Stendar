@@ -27,21 +27,24 @@ import { matching } from '../matchers.js';
 const testTimeoutMilliseconds = 180_000;
 
 const humanOnlyOperations = [
-  'action.restart-hold.read',
   'action.restart-hold.set',
-  'action.restart-hold.clear',
   'authority.proposal-decision.begin',
   'authority.proposal-decision.approve',
   'authority.proposal-decision.decline',
   'authority.proposal-routing.retry',
   'authority.proposal-assignments.list',
-  'authority.emergency.resume',
-  'authority.emergency.self-stop.enable',
   'authority.emergency.self-stop.disable',
   'authority.emergency.grant.revoke',
-  'authority.approval-settings.read',
-  'authority.approval-settings.set',
   'authority.standing-authorization.revoke',
+];
+
+const ownerDecisionOperations = [
+  { operationId: 'action.restart-hold.read', scope: 'actions:clear-restart-hold' },
+  { operationId: 'action.restart-hold.clear', scope: 'actions:clear-restart-hold' },
+  { operationId: 'authority.emergency.resume', scope: 'emergency:request-resume', durable: true },
+  { operationId: 'authority.emergency.self-stop.enable', scope: 'emergency:enable-self-stop' },
+  { operationId: 'authority.approval-settings.read', scope: 'approvals:set-settings' },
+  { operationId: 'authority.approval-settings.set', scope: 'approvals:set-settings' },
 ];
 
 const guessedInvocation = (operationId: string) => ({
@@ -74,7 +77,7 @@ describe('exchange lifecycle discovery through the real listener', () => {
   }, testTimeoutMilliseconds);
 
   it(
-    'an agent with every M3 scope discovers exchange planning and proposal but cannot discover, describe, or invoke the fourteen human-only operations the human sees available',
+    'an agent with every M3 scope discovers exchange planning and proposal, cannot discover, describe, or invoke the human-only operations the human sees available, and is refused for a missing scope on each operation an owner association could let it decide',
     async () => {
       const daemon = await startVerificationDaemon({
         layout: temporaryLayout(),
@@ -99,6 +102,35 @@ describe('exchange lifecycle discovery through the real listener', () => {
         expect(await agent.invoke(guessedInvocation(operationId))).toMatchObject({
           kind: 'invocation-rejected',
           code: 'OPERATION_UNKNOWN',
+        });
+        expect(availabilityOf(humanOperations, operationId)).toBe('available');
+      }
+      for (const { operationId, scope, durable } of ownerDecisionOperations) {
+        expect(
+          agentOperations.filter((operation) => operation.operationId === operationId),
+        ).toEqual([
+          matching.objectContaining({
+            operationId,
+            availability: 'limited',
+            blocker: matching.objectContaining({
+              code: 'MISSING_SCOPE',
+              message: `required scope is missing: ${scope}`,
+            }),
+          }),
+        ]);
+        expect(
+          await invokeSecret(
+            daemon,
+            secret,
+            operationId,
+            {},
+            durable === true
+              ? { idempotencyKey: `idem-${operationId}`, requestId: `request-${operationId}` }
+              : {},
+          ),
+        ).toMatchObject({
+          kind: 'invocation-rejected',
+          code: 'MISSING_SCOPE',
         });
         expect(availabilityOf(humanOperations, operationId)).toBe('available');
       }

@@ -1,3 +1,11 @@
+import { ACTIONS_CLEAR_RESTART_HOLD_SCOPE } from '@stendar/control/actions/operations';
+import {
+  APPROVALS_SET_AGENT_CARD_APPROVALS_SCOPE,
+  APPROVALS_SET_CARD_CAP_SCOPE,
+  APPROVALS_SET_SETTINGS_SCOPE,
+  EMERGENCY_ENABLE_SELF_STOP_SCOPE,
+  EMERGENCY_REQUEST_RESUME_SCOPE,
+} from '@stendar/control/authority/financial-operations';
 import { MESSAGING_READ_SCOPE } from '@stendar/control/authority/messaging';
 import { FORMATTED_CREDENTIAL_SECRET_PATTERN } from '@stendar/control/contracts';
 import { posixWord } from '@stendar/control/contracts/shell-words';
@@ -77,6 +85,17 @@ export const agentClientDefaultScopes: readonly string[] = Object.freeze([
 
 export const agentClientScopes: readonly string[] = Object.freeze(
   [...agentClientDefaultScopes, MESSAGING_READ_SCOPE].sort(),
+);
+
+export const ownerDecisionScopes: readonly string[] = Object.freeze(
+  [
+    ACTIONS_CLEAR_RESTART_HOLD_SCOPE,
+    APPROVALS_SET_AGENT_CARD_APPROVALS_SCOPE,
+    APPROVALS_SET_CARD_CAP_SCOPE,
+    APPROVALS_SET_SETTINGS_SCOPE,
+    EMERGENCY_ENABLE_SELF_STOP_SCOPE,
+    EMERGENCY_REQUEST_RESUME_SCOPE,
+  ].sort(),
 );
 
 const dayMilliseconds = 86_400_000;

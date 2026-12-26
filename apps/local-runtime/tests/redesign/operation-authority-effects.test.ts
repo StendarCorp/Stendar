@@ -64,7 +64,15 @@ const ClassifiedContractSchema = z
   .object({
     stateEffect: declared.stateEffect,
     authorityEffect: declared.authorityEffect,
-    access: z.object({ audience: declared.access.shape.audience }).loose(),
+    access: z
+      .object({
+        audience: declared.access.shape.audience,
+        ownerDecisionThrough: z
+          .object({ association: z.literal('unrestricted') })
+          .loose()
+          .optional(),
+      })
+      .loose(),
   })
   .loose();
 
@@ -81,8 +89,12 @@ const ruleViolation = (contract: ClassifiedContract): string | undefined => {
   if (contract.stateEffect.kind === 'authority-change' && authority !== 'grants') {
     return 'an authority change must declare grants';
   }
-  if (authority === 'grants' && contract.access.audience !== 'human') {
-    return 'only a human-audience operation may declare grants';
+  if (
+    authority === 'grants' &&
+    contract.access.audience !== 'human' &&
+    contract.access.ownerDecisionThrough === undefined
+  ) {
+    return 'only a human-audience operation, or one the owner decides through an unrestricted link, may declare grants';
   }
   return undefined;
 };

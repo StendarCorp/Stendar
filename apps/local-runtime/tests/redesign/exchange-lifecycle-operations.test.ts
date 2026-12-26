@@ -211,6 +211,9 @@ const M2_OPERATION_IDS = [
   'identity.owner.association.restrict',
   'identity.owner.association.revoke',
   'identity.owner.associations.list',
+  'identity.owner.confirmation.confirm',
+  'identity.owner.confirmation.decline',
+  'identity.owner.confirmations.list',
   'identity.principals.list',
   'identity.recovery-codes.invalidate',
   'identity.recovery-codes.replace',
@@ -225,7 +228,21 @@ const M2_OPERATION_IDS = [
 
 const REPLACED_PLACEHOLDERS = ['action.proposal', 'policy.evaluation', 'connector.sync'];
 
+const M3_OWNER_DECISION_OPERATION_IDS = [
+  'action.restart-hold.read',
+  'action.restart-hold.clear',
+  'authority.emergency.resume',
+  'authority.emergency.self-stop.enable',
+  'authority.approval-settings.read',
+  'authority.approval-settings.set',
+  'authority.card-approval-cap.read',
+  'authority.card-approval-cap.set',
+  'authority.agent-card-approvals.list',
+  'authority.agent-card-approvals.set',
+];
+
 const M3_AGENT_OPERATION_IDS = [
+  ...M3_OWNER_DECISION_OPERATION_IDS,
   'identity.owner.association.offer.accept',
   'identity.owner.association.offer.inspect',
   'exchange.plan',
@@ -249,25 +266,15 @@ const M3_AGENT_OPERATION_IDS = [
 ];
 
 const M3_HUMAN_ONLY_OPERATION_IDS = [
-  'action.restart-hold.read',
   'action.restart-hold.set',
-  'action.restart-hold.clear',
   'authority.proposal-decision.begin',
   'authority.proposal-decision.approve',
   'authority.proposal-decision.decline',
   'authority.proposal-routing.retry',
   'authority.proposal-assignments.list',
-  'authority.emergency.resume',
-  'authority.emergency.self-stop.enable',
   'authority.emergency.self-stop.disable',
   'authority.emergency.grant.revoke',
-  'authority.approval-settings.read',
-  'authority.approval-settings.set',
   'authority.standing-authorization.revoke',
-  'authority.card-approval-cap.read',
-  'authority.card-approval-cap.set',
-  'authority.agent-card-approvals.list',
-  'authority.agent-card-approvals.set',
 ];
 
 const M3_AGENT_ONLY_OPERATION_IDS = [
@@ -584,7 +591,7 @@ describe('exchange lifecycle operations', () => {
     expect(discovered).not.toContain('action.proposal');
     expect(discovered).not.toContain('policy.evaluation');
     await expect(
-      client.describe(OperationIdSchema.parse('authority.approval-settings.read')),
+      client.describe(OperationIdSchema.parse('authority.emergency.self-stop.disable')),
     ).resolves.toStrictEqual({ kind: 'operation-unavailable' });
     await expect(
       client.describe(OperationIdSchema.parse('authority.emergency.list')),

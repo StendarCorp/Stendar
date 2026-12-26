@@ -8,6 +8,9 @@ import {
   financialAuthorityOperationScopeSources,
 } from '@stendar/control/authority/financial-operations';
 
+const ownerDecisionOf = (access: object): unknown =>
+  'ownerDecisionThrough' in access ? access.ownerDecisionThrough : undefined;
+
 const families = {
   'authority.emergency.stop': 'authority',
   'authority.emergency.resume': 'authority',
@@ -29,18 +32,30 @@ const families = {
 } as const;
 
 const humanOnly = [
-  'authority.emergency.resume',
-  'authority.emergency.self-stop.enable',
   'authority.emergency.self-stop.disable',
   'authority.emergency.grant.revoke',
-  'authority.approval-settings.read',
-  'authority.approval-settings.set',
   'authority.standing-authorization.revoke',
-  'authority.card-approval-cap.read',
-  'authority.card-approval-cap.set',
-  'authority.agent-card-approvals.list',
-  'authority.agent-card-approvals.set',
 ];
+
+const ownerDecidedThroughLink = {
+  'authority.emergency.resume': { association: 'unrestricted', ownerConfirms: 'always' },
+  'authority.emergency.self-stop.enable': {
+    association: 'unrestricted',
+    ownerConfirms: 'when-it-widens',
+  },
+  'authority.approval-settings.set': {
+    association: 'unrestricted',
+    ownerConfirms: 'when-it-widens',
+  },
+  'authority.card-approval-cap.set': {
+    association: 'unrestricted',
+    ownerConfirms: 'when-it-widens',
+  },
+  'authority.agent-card-approvals.set': {
+    association: 'unrestricted',
+    ownerConfirms: 'when-it-widens',
+  },
+} as const;
 
 const agentOnly = ['authority.proposal-card.read', 'authority.proposal-card.answer'];
 
@@ -57,13 +72,21 @@ describe('financial authority operation contracts', () => {
     }
   });
 
-  it('require only the standing-authorizations:read scope and the card scope for the two card operations', () => {
+  it('require one scope per kind of owner decision, on the decision and on the read it needs, besides the standing-authorizations:read scope and the card scope for the two card operations', () => {
     expect(
       financialAuthorityOperationScopeSources.flatMap((contract) => contract.access.requiredScopes),
     ).toEqual([
+      'emergency:request-resume',
+      'emergency:enable-self-stop',
+      'approvals:set-settings',
+      'approvals:set-settings',
       'standing-authorizations:read',
       'actions:approve-on-card',
       'actions:approve-on-card',
+      'approvals:set-card-cap',
+      'approvals:set-card-cap',
+      'approvals:set-agent-card-approvals',
+      'approvals:set-agent-card-approvals',
     ]);
   });
 
@@ -96,7 +119,7 @@ describe('financial authority operation contracts', () => {
     });
   });
 
-  it('restrict resume, settings, the card cap, agent card approvals, and revocation to a human session, and the card operations to an agent, while every other operation admits any verified principal', () => {
+  it('restrict self-stop disable and revocation to a human session and the card operations to an agent, let a linked credential make exactly the five owner decisions, and admit any verified principal to every other operation', () => {
     for (const contract of financialAuthorityOperationScopeSources) {
       const access = humanOnly.includes(contract.operationId)
         ? { audience: 'human', principalClass: 'human-session' }
@@ -104,6 +127,25 @@ describe('financial authority operation contracts', () => {
           ? { audience: 'non-human', principalClass: 'agent-or-automation' }
           : { audience: 'any', principalClass: 'verified' };
       expect(contract.access, contract.operationId).toMatchObject(access);
+      const decided: Readonly<Record<string, unknown>> = ownerDecidedThroughLink;
+      expect(ownerDecisionOf(contract.access), contract.operationId).toStrictEqual(
+        decided[contract.operationId],
+      );
+    }
+  });
+
+  it("let an agent read the settings behind the owner decisions only through the owner's unrestricted link", () => {
+    const linkedReads = [
+      'authority.approval-settings.read',
+      'authority.card-approval-cap.read',
+      'authority.agent-card-approvals.list',
+    ];
+    for (const contract of financialAuthorityOperationScopeSources) {
+      const linkedRead =
+        'linkedAgentRead' in contract.access ? contract.access.linkedAgentRead : undefined;
+      expect(linkedRead, contract.operationId).toBe(
+        linkedReads.includes(contract.operationId) ? 'unrestricted' : undefined,
+      );
     }
   });
 
