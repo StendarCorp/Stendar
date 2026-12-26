@@ -1509,7 +1509,7 @@ async function waitForStartTime(
     (read) => present(read.startTime) || !read.running,
     { within: 1_000, pause: 20, signal },
   );
-  return present(startTime) ? startTime : readStartTime(pid);
+  return startTime;
 }
 
 async function waitForReady(

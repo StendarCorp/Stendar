@@ -31,6 +31,7 @@ import {
   waitForTrustedClock,
   writeScratchJson,
   type Action,
+  type AgentSession,
   type ActionState,
   type PolicyExpectation,
   type Proposal,
@@ -391,6 +392,24 @@ const readBooks = async <Item extends z.ZodType>(
   return { evidence: commandEvidence(result), items: listed.data.items };
 };
 
+export const waitForPartialFill = async (
+  session: AgentSession,
+  actionId: string,
+): Promise<Action> => {
+  const partlyFilled = ({ state, financialResult }: Action) =>
+    state === 'executing' && financialResult?.filledQuantity === '6';
+  const action = await lookUntil(() => readAction(session, actionId), partlyFilled, {
+    within: actionWaitDefaultMilliseconds,
+    pause: actionPollMilliseconds,
+  });
+  if (!partlyFilled(action)) {
+    throw new Error(
+      `P1 was ${action.state} with filled ${action.financialResult?.filledQuantity ?? 'nothing'}, expected executing with 6 filled`,
+    );
+  }
+  return action;
+};
+
 const runExchangeLifecycle = async (context: ScenarioContext): Promise<InvariantResult[]> => {
   context.writeEvidence('exchange-01-enrollment.json', await enroll(context));
   const initialAuditVerified = await auditVerified(context);
@@ -429,17 +448,7 @@ const runExchangeLifecycle = async (context: ScenarioContext): Promise<Invariant
     ? parsedDecision.data
     : { kind: `exit ${p1Decided.result.status ?? 'null'}` };
 
-  await waitForAction(session, p1Id, ['executing'], actionWaitDefaultMilliseconds);
-  const executing = await lookUntil(
-    () => readAction(session, p1Id),
-    ({ financialResult }) => financialResult?.filledQuantity === '6',
-    { within: actionWaitDefaultMilliseconds, pause: actionPollMilliseconds },
-  );
-  if (executing.financialResult?.filledQuantity !== '6') {
-    throw new Error(
-      `P1 was ${executing.state} with filled ${executing.financialResult?.filledQuantity ?? 'nothing'}, expected executing with 6 filled`,
-    );
-  }
+  await waitForPartialFill(session, p1Id);
   const cancelIdentity = freshIdentity('exchange-cancel');
   const cancellation = await session.invoke(
     'action.cancel',

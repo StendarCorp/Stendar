@@ -1,7 +1,7 @@
 import { StandingAuthorizationDocumentSchema } from '@stendar/control/authority/standing-authorizations';
 import { DecimalSchema } from '@stendar/control/contracts';
 import { VerificationVenueConfigurationSchema } from '@stendar/verification-venue';
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { scenarioDeclarationFailures } from '../src/runner.js';
 import { productionScenarios } from '../src/scenarios/registry.js';
@@ -9,6 +9,7 @@ import { unparsed } from '../src/scenario-support.js';
 import {
   exchangeLifecycleInvariants,
   exchangeLifecycleScenario,
+  waitForPartialFill,
   type ExchangeLifecycleObservation,
 } from '../src/scenarios/exchange-lifecycle.js';
 import {
@@ -3194,6 +3195,71 @@ describe('verify-stendar financial scenario support', () => {
       await expect(readAction(session, p1)).rejects.toThrow(detail);
     },
   );
+
+  describe('the wait for the partial fill of P1', () => {
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ['performance', 'setTimeout', 'clearTimeout'] });
+    });
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    const readings = async (seen: (at: number) => Pick<Action, 'state'> & { filled: string }) => {
+      const started = performance.now();
+      let reads = 0;
+      const context = contextAnswering(() => {
+        reads += 1;
+        const { state, filled } = seen(performance.now() - started);
+        const action = {
+          ...sixOfTenAction,
+          state,
+          financialResult: { ...sixOfTenAction.financialResult, filledQuantity: filled },
+        };
+        return {
+          status: 0,
+          stderr: '',
+          stdout: JSON.stringify({
+            result: { kind: 'normalized-result', output: { kind: 'visible', action } },
+          }),
+        };
+      });
+      const outcome = waitForPartialFill(createAgentSession(context, 'agent-secret'), p1).then(
+        ({ state, financialResult }) => ({ state, filled: financialResult?.filledQuantity }),
+        (error: unknown) => String(error),
+      );
+      const ended = outcome.then(() => performance.now() - started);
+      await vi.runAllTimersAsync();
+      return { outcome: await outcome, after: await ended, reads };
+    };
+    const executing = { state: 'executing', filled: '6' } as const;
+
+    it('takes the first reading when it already shows executing with 6 filled', async () => {
+      expect(await readings(() => executing)).toEqual({ outcome: executing, after: 0, reads: 1 });
+    });
+
+    it('accepts executing with 6 filled that shows only in the last pause of the 30 seconds', async () => {
+      const { outcome, after } = await readings((at) =>
+        at > 29_800 ? executing : { state: 'awaiting_approval', filled: '0' },
+      );
+      expect({ outcome, after }).toEqual({ outcome: executing, after: 30_000 });
+    });
+
+    it.each([
+      ['executing without the fill', 'executing', '5'],
+      ['the fill in another state', 'partially_succeeded', '6'],
+    ] as const)(
+      'fails after 30 seconds on %s, however late executing began',
+      async (_c, state, filled) => {
+        const { outcome, after } = await readings((at) =>
+          at > 20_000 ? { state, filled } : { state: 'awaiting_approval', filled: '0' },
+        );
+        expect(outcome).toBe(
+          `Error: P1 was ${state} with filled ${filled}, expected executing with 6 filled`,
+        );
+        expect(after).toBe(30_000);
+      },
+    );
+  });
 
   it('returns once the daemon reports trusted time after reporting clock_uncertain', async () => {
     const answers = statusAnswers(['clock_uncertain', 'clock_uncertain', 'trusted']);
