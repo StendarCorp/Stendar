@@ -657,7 +657,7 @@ const installedDriver = (
   };
 };
 
-if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
+if (import.meta.main) {
   const argument = process.argv[2];
   if (process.argv.length > 3 || (argument !== undefined && argument !== '--write')) {
     throw new Error('Usage: node scripts/security/check-log-error-names.ts [--write]');

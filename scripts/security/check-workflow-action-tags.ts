@@ -1,7 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { pathToFileURL } from 'node:url';
 
 import { fieldOf } from '../ci/unknown-fields.ts';
 
@@ -255,7 +254,7 @@ export async function checkWorkflowActionTags({
   return { kind: 'checked', count: pins.length, failures };
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (import.meta.main) {
   try {
     const result = await checkWorkflowActionTags({
       cwd: process.cwd(),
