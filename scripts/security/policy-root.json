@@ -33,6 +33,7 @@
     "{control,docs}/{tsconfig.json,tests/tsconfig.json}",
     "{ai,apps,features,harness,interfaces,sdk,tooling}/*/{tsconfig.json,tests/tsconfig.json}",
     "tooling/typescript-config/**",
+    "tooling/verify-stendar/src/wait.ts",
     "turbo.json",
     "ai/mcp/context-budget.json",
     "ai/mcp/scripts/write-tool-listing.ts",
