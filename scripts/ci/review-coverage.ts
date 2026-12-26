@@ -20,7 +20,7 @@ import {
   unavailable,
   type Judgment,
 } from './review-judgment.ts';
-import { checkRefresh } from './review-refresh.ts';
+import { checkRefresh, checkReviewOrigin } from './review-refresh.ts';
 import { fieldOf } from './unknown-fields.ts';
 import { currentRecord, loadRecord, observedRecord, readDecision } from './review-record.ts';
 import {
@@ -370,15 +370,12 @@ async function observe(facts: HandoffFacts) {
       : new Error('The decision must match the requested PR head and protected main');
   const expected: Comparison = { base, head };
   if (live) confirmComparison(facts, pullRequest, expected, live, 'when the check started');
-  if (phase === 'record' && decision.refreshOf)
-    checkRefresh(
-      process.cwd(),
-      repo,
-      decision,
-      decision.refreshOf,
-      Number(required('GITHUB_RUN_ID')),
-    );
+  const running = phase === 'record' ? Number(required('GITHUB_RUN_ID')) : undefined;
+  if (running !== undefined && decision.refreshOf)
+    checkRefresh(process.cwd(), repo, decision, decision.refreshOf, running);
   const { count, reviewed, needsFixProof } = checkPlans(repo, decision);
+  if (running !== undefined && !decision.refreshOf)
+    checkReviewOrigin(process.cwd(), repo, decision, reviewed.head, actor, running);
   const request = { pullRequest, head, actor };
   let queueFacts: Awaited<ReturnType<typeof readQueueFacts>>;
   try {
