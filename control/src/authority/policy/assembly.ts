@@ -4,12 +4,7 @@ import {
   parseCanonicalJson,
 } from '../../contracts/index.js';
 import { DEFAULT_WORKSPACE_ID, type HumanId } from '../../identity/index.js';
-import {
-  storedColumn,
-  storedRecord,
-  type StoredRows,
-  type TransactionContext,
-} from '../../resources/index.js';
+import type { StoredRow, StoredRows, TransactionContext } from '../../resources/index.js';
 import type { ControlChangeProposalV2, ControlChangeRequest } from '../control-changes/index.js';
 import { ControlChangeAcceptanceRejected } from '../decisions/assembly.js';
 import {
@@ -78,29 +73,31 @@ export class PolicyChangeRejected extends ControlChangeAcceptanceRejected {
   }
 }
 
-const storedRevision = storedColumn('policy', 'revision', (value): number => {
-  if (!Number.isSafeInteger(value) || Number(value) <= BUILT_IN_POLICY_REVISION.revision) {
-    throw new TypeError('invalid stored policy revision');
-  }
-  return Number(value);
-});
+const storedRevision = (row: StoredRow) =>
+  row.decode('policy', ({ revision: value }): number => {
+    if (!Number.isSafeInteger(value) || Number(value) <= BUILT_IN_POLICY_REVISION.revision) {
+      throw new TypeError('invalid stored policy revision');
+    }
+    return Number(value);
+  });
 
-const storedDocument = storedRecord('policy', (row): PolicyRevisionDocument => {
-  if (typeof row.document_json !== 'string' || typeof row.document_digest !== 'string') {
-    throw new TypeError('invalid stored policy revision');
-  }
-  let document: unknown;
-  try {
-    document = parseCanonicalJson(row.document_json);
-  } catch (cause) {
-    throw new TypeError('invalid stored policy revision', { cause });
-  }
-  const parsed = PolicyRevisionDocumentSchema.safeParse(document);
-  if (!parsed.success || canonicalJsonSha256(parsed.data) !== row.document_digest) {
-    throw new TypeError('invalid stored policy revision');
-  }
-  return parsed.data;
-});
+const storedDocument = (row: StoredRow) =>
+  row.decode('policy', (row): PolicyRevisionDocument => {
+    if (typeof row.document_json !== 'string' || typeof row.document_digest !== 'string') {
+      throw new TypeError('invalid stored policy revision');
+    }
+    let document: unknown;
+    try {
+      document = parseCanonicalJson(row.document_json);
+    } catch (cause) {
+      throw new TypeError('invalid stored policy revision', { cause });
+    }
+    const parsed = PolicyRevisionDocumentSchema.safeParse(document);
+    if (!parsed.success || canonicalJsonSha256(parsed.data) !== row.document_digest) {
+      throw new TypeError('invalid stored policy revision');
+    }
+    return parsed.data;
+  });
 
 const activeRow = (context: TransactionContext, access: PolicyPersistenceAccess) =>
   access.queryRows(

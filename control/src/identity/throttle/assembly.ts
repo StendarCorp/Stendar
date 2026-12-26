@@ -2,8 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { Deferred, Effect, Queue, Semaphore, type Scope } from 'effect';
 import {
   countIs,
-  storedColumn,
-  storedRecord,
+  type StoredRow,
   type ProductDatabaseResource,
   type StorageTransactionError,
   type TransactionContext,
@@ -157,24 +156,27 @@ export const acquireAuthenticationAdmissionController = (): Effect.Effect<
     (controller) => controller.close(),
   );
 
-const failedAttemptCountOfRow = storedColumn('user', 'failed_attempt_count', (count): number => {
-  if (typeof count !== 'number') {
-    throw new TypeError('credential verification admission is missing');
-  }
-  return count;
-});
+const failedAttemptCountOfRow = (row: StoredRow) =>
+  row.decode('user', ({ failed_attempt_count: count }): number => {
+    if (typeof count !== 'number') {
+      throw new TypeError('credential verification admission is missing');
+    }
+    return count;
+  });
 
-const admissionTokenOfRow = storedRecord('user', (row): AdmissionToken => {
-  if (typeof row.admitted_version !== 'number' || typeof row.admitted_epoch !== 'string') {
-    throw new TypeError('credential verification admission token is invalid');
-  }
-  return { epoch: row.admitted_epoch, version: row.admitted_version };
-});
+const admissionTokenOfRow = (row: StoredRow) =>
+  row.decode('user', (row): AdmissionToken => {
+    if (typeof row.admitted_version !== 'number' || typeof row.admitted_epoch !== 'string') {
+      throw new TypeError('credential verification admission token is invalid');
+    }
+    return { epoch: row.admitted_epoch, version: row.admitted_version };
+  });
 
-const cooldownOfRow = storedRecord('user', (row) => ({
-  notBefore: typeof row.not_before_milliseconds === 'number' ? row.not_before_milliseconds : null,
-  admissionVersion: typeof row.admission_version === 'number' ? row.admission_version : null,
-}));
+const cooldownOfRow = (row: StoredRow) =>
+  row.decode('user', (row) => ({
+    notBefore: typeof row.not_before_milliseconds === 'number' ? row.not_before_milliseconds : null,
+    admissionVersion: typeof row.admission_version === 'number' ? row.admission_version : null,
+  }));
 
 export const createAuthenticationThrottle = (input: {
   readonly resource: ProductDatabaseResource;
@@ -198,13 +200,13 @@ export const createAuthenticationThrottle = (input: {
     token: AdmissionToken,
     now: number,
   ): void => {
-    const recordedAttempts = input.access
-      .queryRows(
+    const recordedAttempts = failedAttemptCountOfRow(
+      input.access.queryRows(
         context,
         'SELECT failed_attempt_count FROM stendar_identity_authentication_throttle WHERE human_id = ?',
         [id],
-      )
-      .only(failedAttemptCountOfRow);
+      ).only,
+    );
     const failedAttemptCount = recordedAttempts + 1;
     const delay =
       failedAttemptCount < 3 ? null : Math.min(1_000 * 2 ** (failedAttemptCount - 3), 15 * 60_000);
@@ -237,7 +239,7 @@ export const createAuthenticationThrottle = (input: {
               [id, token.version, token.epoch],
             );
           }
-          if (!input.access.queryRows(context, 'SELECT changes() AS count').only(countIs(1))) {
+          if (!countIs(input.access.queryRows(context, 'SELECT changes() AS count').only, 1)) {
             throw new TypeError('credential verification completion token is stale');
           }
         }),
@@ -262,13 +264,13 @@ export const createAuthenticationThrottle = (input: {
             if (leftover !== undefined) {
               recordFailedAttempt(context, id, admissionTokenOfRow(leftover), now);
             }
-            const { notBefore, admissionVersion } = input.access
-              .queryRows(
+            const { notBefore, admissionVersion } = cooldownOfRow(
+              input.access.queryRows(
                 context,
                 'SELECT not_before_milliseconds, admission_version FROM stendar_identity_authentication_throttle WHERE human_id = ?',
                 [id],
-              )
-              .only(cooldownOfRow);
+              ).only,
+            );
             if (notBefore !== null && (clockUncertain || now < notBefore)) {
               return { kind: 'cooldown', notBefore } as const;
             }
@@ -280,7 +282,7 @@ export const createAuthenticationThrottle = (input: {
               'UPDATE stendar_identity_authentication_throttle SET admission_version = admission_version + 1, admitted_version = admission_version + 1, admitted_epoch = ? WHERE human_id = ? AND admission_version = ? AND admitted_version IS NULL',
               [epoch, id, admissionVersion],
             );
-            return input.access.queryRows(context, 'SELECT changes() AS count').only(countIs(1))
+            return countIs(input.access.queryRows(context, 'SELECT changes() AS count').only, 1)
               ? ({
                   kind: 'admitted',
                   token: { epoch, version: admissionVersion + 1 },

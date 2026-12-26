@@ -1,8 +1,4 @@
-import {
-  storedRecord,
-  type StoredColumns,
-  type TransactionContext,
-} from '@stendar/control/resources';
+import type { StoredRow, StoredColumns, TransactionContext } from '@stendar/control/resources';
 import {
   ENROLLMENT_CLAIM_VALIDITY_MILLISECONDS,
   EnrollmentClaimSchema,
@@ -32,8 +28,8 @@ const claimFromRow = (row: StoredColumns): unknown => ({
   endedAt: row.ended_at,
 });
 
-const claimOfRow = (id?: string) =>
-  storedRecord(
+const claimOfRow = (row: StoredRow, id?: string) =>
+  row.decode(
     'enrollment',
     (row): EnrollmentClaim =>
       parseStored(
@@ -57,7 +53,7 @@ export const readEnrollmentClaim = (
     'enrollment_claim',
     input.claimId,
   );
-  return row === null ? null : claimOfRow(input.claimId)(row);
+  return row === null ? null : claimOfRow(row, input.claimId);
 };
 
 const activeClaimState = 'active' satisfies EnrollmentClaim['state'];
@@ -76,7 +72,7 @@ export const listExpiredActiveEnrollmentClaims = (
       `SELECT ${claimColumns} FROM ${CONNECTIONS_TABLES.enrollmentClaims} WHERE state = ? AND (admission_epoch <> ? OR expires_at_milliseconds <= ?) ORDER BY expires_at_milliseconds, claim_id`,
       [activeClaimState, input.admissionEpoch, input.nowMilliseconds],
     )
-    .allOrNone(claimOfRow());
+    .map((row) => claimOfRow(row));
 
 export const createEnrollmentClaim = (
   context: TransactionContext,

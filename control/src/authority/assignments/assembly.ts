@@ -1,9 +1,5 @@
 import { humanId, type HumanId } from '../../identity/index.js';
-import {
-  storedRecord,
-  type StoredColumns,
-  type TransactionContext,
-} from '../../resources/index.js';
+import type { StoredRow, StoredColumns, TransactionContext } from '../../resources/index.js';
 import type { AuthorityPersistenceAccess } from '../assembly.js';
 import type { RouteFallback } from '../index.js';
 import { CONTROL_CHANGE_V2_TABLES } from '../control-changes/tables.js';
@@ -93,41 +89,42 @@ const parseFallback = (row: StoredColumns): RouteFallback => {
   };
 };
 
-const assignmentOfRow = storedRecord('authorization', (row): ControlChangeAssignmentRow => {
-  if (
-    typeof row.request_id !== 'string' ||
-    row.assignment_version !== 1 ||
-    !Number.isSafeInteger(row.request_version) ||
-    typeof row.revision_digest !== 'string' ||
-    !Number.isSafeInteger(row.decision_epoch) ||
-    typeof row.selector_key !== 'string' ||
-    !Number.isSafeInteger(row.route_revision) ||
-    typeof row.assigned_human_id !== 'string' ||
-    !Number.isSafeInteger(row.human_authority_epoch) ||
-    typeof row.runtime_instance_id !== 'string' ||
-    (row.cause !== 'initial_resolution' && row.cause !== 'retry_routing') ||
-    typeof row.assigned_at !== 'string' ||
-    (row.status !== 'active' && row.status !== 'invalidated')
-  ) {
-    throw new TypeError('invalid control-change assignment');
-  }
-  return {
-    requestId: row.request_id,
-    assignmentVersion: 1,
-    requestVersion: Number(row.request_version),
-    revisionDigest: row.revision_digest,
-    decisionEpoch: Number(row.decision_epoch),
-    selectorKey: row.selector_key,
-    routeRevision: Number(row.route_revision),
-    assignedHumanId: humanId(row.assigned_human_id),
-    humanAuthorityEpoch: Number(row.human_authority_epoch),
-    fallback: parseFallback(row),
-    runtimeInstanceId: row.runtime_instance_id,
-    cause: row.cause,
-    assignedAt: row.assigned_at,
-    status: row.status,
-  };
-});
+const assignmentOfRow = (row: StoredRow) =>
+  row.decode('authorization', (row): ControlChangeAssignmentRow => {
+    if (
+      typeof row.request_id !== 'string' ||
+      row.assignment_version !== 1 ||
+      !Number.isSafeInteger(row.request_version) ||
+      typeof row.revision_digest !== 'string' ||
+      !Number.isSafeInteger(row.decision_epoch) ||
+      typeof row.selector_key !== 'string' ||
+      !Number.isSafeInteger(row.route_revision) ||
+      typeof row.assigned_human_id !== 'string' ||
+      !Number.isSafeInteger(row.human_authority_epoch) ||
+      typeof row.runtime_instance_id !== 'string' ||
+      (row.cause !== 'initial_resolution' && row.cause !== 'retry_routing') ||
+      typeof row.assigned_at !== 'string' ||
+      (row.status !== 'active' && row.status !== 'invalidated')
+    ) {
+      throw new TypeError('invalid control-change assignment');
+    }
+    return {
+      requestId: row.request_id,
+      assignmentVersion: 1,
+      requestVersion: Number(row.request_version),
+      revisionDigest: row.revision_digest,
+      decisionEpoch: Number(row.decision_epoch),
+      selectorKey: row.selector_key,
+      routeRevision: Number(row.route_revision),
+      assignedHumanId: humanId(row.assigned_human_id),
+      humanAuthorityEpoch: Number(row.human_authority_epoch),
+      fallback: parseFallback(row),
+      runtimeInstanceId: row.runtime_instance_id,
+      cause: row.cause,
+      assignedAt: row.assigned_at,
+      status: row.status,
+    };
+  });
 
 export const readControlChangeAssignment = (
   context: TransactionContext,

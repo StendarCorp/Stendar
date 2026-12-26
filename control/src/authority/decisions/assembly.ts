@@ -26,10 +26,10 @@ import {
   type SessionRejection,
   type SessionTransitionReason,
 } from '../../identity/sessions/assembly.js';
-import {
-  storedRecord,
-  type ProductDatabaseResource,
-  type TransactionContext,
+import type {
+  StoredRow,
+  ProductDatabaseResource,
+  TransactionContext,
 } from '../../resources/index.js';
 import { turnAgentCardApprovalsOffOnCardScopeChange } from '../approval-settings/assembly.js';
 import type { CapabilityControlsDocument } from '../capability-controls/index.js';
@@ -419,10 +419,11 @@ export const recordAuthorityDecision = (
 
 const sqlValuePresent = (value: unknown): boolean => value !== null && value !== undefined;
 
-const versionAndRevocation = storedRecord('authorization', (row) => ({
-  version: Number(row.version),
-  revoked: sqlValuePresent(row.revoked_at),
-}));
+const versionAndRevocation = (row: StoredRow) =>
+  row.decode('authorization', (row) => ({
+    version: Number(row.version),
+    revoked: sqlValuePresent(row.revoked_at),
+  }));
 
 const actionVersionMatches = (
   context: TransactionContext,

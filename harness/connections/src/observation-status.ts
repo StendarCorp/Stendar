@@ -1,9 +1,4 @@
-import {
-  storedColumn,
-  storedRecord,
-  type StoredColumns,
-  type TransactionContext,
-} from '@stendar/control/resources';
+import type { StoredRow, StoredColumns, TransactionContext } from '@stendar/control/resources';
 import {
   ConnectionIdSchema,
   ObservationStatusSchema,
@@ -34,8 +29,8 @@ const statusFromRow = (row: StoredColumns): unknown => ({
   updatedAt: row.updated_at,
 });
 
-const statusOfRow = (id: string) =>
-  storedRecord(
+const statusOfRow = (row: StoredRow, id: string) =>
+  row.decode(
     'balance',
     (row): ObservationStatus =>
       parseStored('observation_status', id, ObservationStatusSchema, statusFromRow(row)),
@@ -54,7 +49,7 @@ export const readObservationStatus = (
     'observation_status',
     input.connectionId,
   );
-  return row === null ? null : statusOfRow(input.connectionId)(row);
+  return row === null ? null : statusOfRow(row, input.connectionId);
 };
 
 interface ObservationStatusChangeInput {
@@ -151,11 +146,8 @@ export const recordObservationStatus = (
 const activeState = 'active' satisfies ConnectionRecord['state'];
 const clockUncertainReason = 'clock_uncertain' satisfies ObservationStatus['lastFailureReason'];
 
-const connectionIdOfRow = storedColumn(
-  'connection',
-  'connection_id',
-  (id): ConnectionId => ConnectionIdSchema.parse(id),
-);
+const connectionIdOfRow = (row: StoredRow) =>
+  row.decode('connection', ({ connection_id: id }): ConnectionId => ConnectionIdSchema.parse(id));
 
 export const listDueObservations = (
   context: TransactionContext,
@@ -167,4 +159,4 @@ export const listDueObservations = (
       `SELECT status.connection_id FROM ${CONNECTIONS_TABLES.observationStatus} AS status JOIN ${CONNECTIONS_TABLES.records} AS connection ON connection.connection_id = status.connection_id WHERE connection.state = ? AND ((status.refresh_requested_at_milliseconds IS NOT NULL AND NOT (status.last_failure_reason IS ? AND status.last_failure_at IS status.last_attempt_at)) OR status.next_run_at_milliseconds <= ?) ORDER BY status.connection_id`,
       [activeState, clockUncertainReason, input.nowMilliseconds],
     )
-    .allOrNone(connectionIdOfRow);
+    .map((row) => connectionIdOfRow(row));

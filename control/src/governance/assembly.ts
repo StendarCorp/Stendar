@@ -4,7 +4,7 @@ import type { AuditRecordInput } from '../audit/index.js';
 import { canonicalJsonSha256 } from '../contracts/index.js';
 import { DEFAULT_WORKSPACE_ID, humanId, type HumanId } from '../identity/index.js';
 import {
-  storedRecord,
+  type StoredRow,
   StorageTransactionError,
   type StoredRows,
   type TransactionContext,
@@ -178,53 +178,54 @@ const parseDraft = (
 const stateError = (id: string): GovernanceAcknowledgmentStateError =>
   new GovernanceAcknowledgmentStateError({ id });
 
-const parseStoredRow = storedRecord('acknowledgment', (row): AcknowledgmentRecord => {
-  const rawId = typeof row.id === 'string' ? row.id : '';
-  let id: AcknowledgmentId;
-  let parsedHumanId: HumanId;
-  try {
-    if (typeof row.id !== 'string') throw stateError(rawId);
-    id = acknowledgmentId(row.id);
-  } catch (cause) {
-    if (cause instanceof GovernanceAcknowledgmentStateError) throw cause;
-    throw stateError(rawId);
-  }
-  try {
-    if (typeof row.human_id !== 'string') throw stateError(id);
-    parsedHumanId = humanId(row.human_id);
-  } catch (cause) {
-    if (cause instanceof GovernanceAcknowledgmentStateError) throw cause;
-    throw stateError(id);
-  }
-  if (
-    row.kind !== 'setup_authority_disclosure' &&
-    row.kind !== 'passphrase_strength_override' &&
-    row.kind !== 'recovery_codes_declined'
-  ) {
-    throw stateError(id);
-  }
-  if (typeof row.subject_digest !== 'string' || !/^[0-9a-f]{64}$/u.test(row.subject_digest)) {
-    throw stateError(id);
-  }
-  if (
-    typeof row.recorded_at !== 'string' ||
-    textEncoder.encode(row.recorded_at).byteLength > maximumTimestampBytes ||
-    !Number.isFinite(Date.parse(row.recorded_at))
-  ) {
-    throw stateError(id);
-  }
-  if (!Number.isSafeInteger(row.audit_ordinal) || Number(row.audit_ordinal) < 1) {
-    throw stateError(id);
-  }
-  return {
-    id,
-    humanId: parsedHumanId,
-    kind: row.kind,
-    subjectDigest: row.subject_digest,
-    recordedAt: row.recorded_at,
-    auditOrdinal: Number(row.audit_ordinal),
-  };
-});
+const parseStoredRow = (row: StoredRow) =>
+  row.decode('acknowledgment', (row): AcknowledgmentRecord => {
+    const rawId = typeof row.id === 'string' ? row.id : '';
+    let id: AcknowledgmentId;
+    let parsedHumanId: HumanId;
+    try {
+      if (typeof row.id !== 'string') throw stateError(rawId);
+      id = acknowledgmentId(row.id);
+    } catch (cause) {
+      if (cause instanceof GovernanceAcknowledgmentStateError) throw cause;
+      throw stateError(rawId);
+    }
+    try {
+      if (typeof row.human_id !== 'string') throw stateError(id);
+      parsedHumanId = humanId(row.human_id);
+    } catch (cause) {
+      if (cause instanceof GovernanceAcknowledgmentStateError) throw cause;
+      throw stateError(id);
+    }
+    if (
+      row.kind !== 'setup_authority_disclosure' &&
+      row.kind !== 'passphrase_strength_override' &&
+      row.kind !== 'recovery_codes_declined'
+    ) {
+      throw stateError(id);
+    }
+    if (typeof row.subject_digest !== 'string' || !/^[0-9a-f]{64}$/u.test(row.subject_digest)) {
+      throw stateError(id);
+    }
+    if (
+      typeof row.recorded_at !== 'string' ||
+      textEncoder.encode(row.recorded_at).byteLength > maximumTimestampBytes ||
+      !Number.isFinite(Date.parse(row.recorded_at))
+    ) {
+      throw stateError(id);
+    }
+    if (!Number.isSafeInteger(row.audit_ordinal) || Number(row.audit_ordinal) < 1) {
+      throw stateError(id);
+    }
+    return {
+      id,
+      humanId: parsedHumanId,
+      kind: row.kind,
+      subjectDigest: row.subject_digest,
+      recordedAt: row.recorded_at,
+      auditOrdinal: Number(row.audit_ordinal),
+    };
+  });
 
 const acknowledgmentColumns = 'id, human_id, kind, subject_digest, recorded_at, audit_ordinal';
 
@@ -333,7 +334,7 @@ const listByHuman = (
       `SELECT ${acknowledgmentColumns} FROM stendar_governance_acknowledgments WHERE human_id = ? ORDER BY audit_ordinal ASC, id ASC`,
       [parsedHumanId],
     )
-    .allOrNone(parseStoredRow);
+    .map((row) => parseStoredRow(row));
 };
 
 export const makeGovernanceAcknowledgmentRecords = (input: {

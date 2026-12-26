@@ -7,12 +7,11 @@ import {
   sqlList,
 } from '../../contracts/persistence-checks.js';
 import { DEFAULT_WORKSPACE_ID, type HumanId } from '../../identity/index.js';
-import {
-  storedColumn,
-  storedRecord,
-  type StoredColumns,
-  type StoredRows,
-  type TransactionContext,
+import type {
+  StoredRow,
+  StoredColumns,
+  StoredRows,
+  TransactionContext,
 } from '../../resources/index.js';
 import { ACTIONS_APPROVE_ON_CARD_SCOPE, holdsCardScope } from '../proposals/index.js';
 import {
@@ -156,23 +155,24 @@ const storedSettingSchema = z.object({
   version: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
 });
 
-const settingFromRow = storedRecord('approval setting', (row): ApprovalSetting => {
-  const parsed = storedSettingSchema.safeParse({
-    settingKey: row.setting_key,
-    value: {
-      kind: row.validity_kind,
-      ...(row.milliseconds === null ? {} : { milliseconds: row.milliseconds }),
-    },
-    version: row.version,
-  });
-  if (!parsed.success) {
-    throw new ApprovalSettingsStoredFactError({
-      settingKey: typeof row.setting_key === 'string' ? row.setting_key : '',
-      cause: parsed.error,
+const settingFromRow = (row: StoredRow) =>
+  row.decode('approval setting', (row): ApprovalSetting => {
+    const parsed = storedSettingSchema.safeParse({
+      settingKey: row.setting_key,
+      value: {
+        kind: row.validity_kind,
+        ...(row.milliseconds === null ? {} : { milliseconds: row.milliseconds }),
+      },
+      version: row.version,
     });
-  }
-  return parsed.data;
-});
+    if (!parsed.success) {
+      throw new ApprovalSettingsStoredFactError({
+        settingKey: typeof row.setting_key === 'string' ? row.setting_key : '',
+        cause: parsed.error,
+      });
+    }
+    return parsed.data;
+  });
 
 const settingColumns = 'setting_key, validity_kind, milliseconds, version';
 
@@ -201,7 +201,7 @@ export const readApprovalSettings = (
 ): readonly ApprovalSetting[] =>
   input.access
     .queryRows(context, `SELECT ${settingColumns} FROM ${settingsTable} ORDER BY setting_key`)
-    .allOrNone(settingFromRow);
+    .map((row) => settingFromRow(row));
 
 export const resolveApprovalValidity = (
   context: TransactionContext,
@@ -318,19 +318,20 @@ const storedCardCapSchema = z.object({
   version: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
 });
 
-const cardApprovalCapOfRow = storedRecord('approval setting', (row): CardApprovalCapSetting => {
-  const parsed = storedCardCapSchema.safeParse({
-    cap: { kind: row.cap_kind, ...(row.amount === null ? {} : { amount: row.amount }) },
-    version: row.version,
-  });
-  if (!parsed.success) {
-    throw new ApprovalSettingsStoredFactError({
-      settingKey: 'card_approval_cap',
-      cause: parsed.error,
+const cardApprovalCapOfRow = (row: StoredRow) =>
+  row.decode('approval setting', (row): CardApprovalCapSetting => {
+    const parsed = storedCardCapSchema.safeParse({
+      cap: { kind: row.cap_kind, ...(row.amount === null ? {} : { amount: row.amount }) },
+      version: row.version,
     });
-  }
-  return { kind: 'set', cap: parsed.data.cap, version: parsed.data.version };
-});
+    if (!parsed.success) {
+      throw new ApprovalSettingsStoredFactError({
+        settingKey: 'card_approval_cap',
+        cause: parsed.error,
+      });
+    }
+    return { kind: 'set', cap: parsed.data.cap, version: parsed.data.version };
+  });
 
 export const readCardApprovalCap = (
   context: TransactionContext,
@@ -467,35 +468,39 @@ const agentCardSettingFromRow = (row: StoredColumns): AgentCardApprovalsSetting 
 
 const agentCardColumns = 'a.state, a.cap_kind, a.amount, a.ends_at, a.version';
 
-const agentCardSettingOfRow = storedRecord('approval setting', agentCardSettingFromRow);
+const agentCardSettingOfRow = (row: StoredRow) =>
+  row.decode('approval setting', (columns) => agentCardSettingFromRow(columns));
 
-const cardScopeHeldOfRow = storedColumn('credential', 'scopes_json', (scopesJson): boolean => {
-  if (typeof scopesJson !== 'string') return false;
-  const scopes = z.array(z.string()).safeParse(parseJsonAnySpelling(scopesJson));
-  return scopes.success && holdsCardScope(scopes.data);
-});
+const cardScopeHeldOfRow = (row: StoredRow) =>
+  row.decode('credential', ({ scopes_json: scopesJson }): boolean => {
+    if (typeof scopesJson !== 'string') return false;
+    const scopes = z.array(z.string()).safeParse(parseJsonAnySpelling(scopesJson));
+    return scopes.success && holdsCardScope(scopes.data);
+  });
 
-const agentCardOfRow = storedRecord('approval setting', (row) => {
-  const setting = agentCardSettingFromRow(row);
-  if (
-    typeof row.id !== 'string' ||
-    typeof row.display_name !== 'string' ||
-    typeof row.expires_at !== 'string'
-  ) {
-    throw new ApprovalSettingsStoredFactError({ settingKey: 'agent_card_approvals' });
-  }
-  return {
-    credentialId: row.id,
-    displayName: row.display_name,
-    expiresAt: Date.parse(row.expires_at),
-    setting,
-  };
-});
+const agentCardOfRow = (row: StoredRow) =>
+  row.decode('approval setting', (row) => {
+    const setting = agentCardSettingFromRow(row);
+    if (
+      typeof row.id !== 'string' ||
+      typeof row.display_name !== 'string' ||
+      typeof row.expires_at !== 'string'
+    ) {
+      throw new ApprovalSettingsStoredFactError({ settingKey: 'agent_card_approvals' });
+    }
+    return {
+      credentialId: row.id,
+      displayName: row.display_name,
+      expiresAt: Date.parse(row.expires_at),
+      setting,
+    };
+  });
 
-const cardCredentialEndOfRow = storedRecord('credential', (row) => ({
-  revoked: row.revoked_at !== null && row.revoked_at !== undefined,
-  expiresAt: typeof row.expires_at === 'string' ? Date.parse(row.expires_at) : null,
-}));
+const cardCredentialEndOfRow = (row: StoredRow) =>
+  row.decode('credential', (row) => ({
+    revoked: row.revoked_at !== null && row.revoked_at !== undefined,
+    expiresAt: typeof row.expires_at === 'string' ? Date.parse(row.expires_at) : null,
+  }));
 
 export const readAgentCardApprovals = (
   context: TransactionContext,
@@ -534,8 +539,8 @@ export const listAgentCardApprovals = (
        ORDER BY c.issued_at, c.id`,
       credentialIdParameters,
     )
-    .where(cardScopeHeldOfRow)
-    .allOrNone(agentCardOfRow)
+    .filter((row) => cardScopeHeldOfRow(row))
+    .map((row) => agentCardOfRow(row))
     .map(({ credentialId, displayName, expiresAt, setting }) => ({
       expired: expiresAt <= now,
       entry: {

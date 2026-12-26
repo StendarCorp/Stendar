@@ -1,9 +1,8 @@
-import {
-  storedColumn,
-  storedRecord,
-  type StoredColumns,
-  type TransactionContext,
-  type Unchanged,
+import type {
+  StoredRow,
+  StoredColumns,
+  TransactionContext,
+  Unchanged,
 } from '@stendar/control/resources';
 import {
   ConnectionIdSchema,
@@ -68,8 +67,8 @@ const connectionFromRow = (row: StoredColumns): unknown => ({
   version: row.version,
 });
 
-const connectionOfRow = (id?: string) =>
-  storedRecord(
+const connectionOfRow = (row: StoredRow, id?: string) =>
+  row.decode(
     'connection',
     (row): ConnectionRecord =>
       parseStored(
@@ -96,7 +95,7 @@ export const readConnection = (
     'connection',
     input.connectionId,
   );
-  return row === null ? null : connectionOfRow(input.connectionId)(row);
+  return row === null ? null : connectionOfRow(row, input.connectionId);
 };
 
 const currentStates = ['active', 'blocked'] as const satisfies readonly ConnectionRecord['state'][];
@@ -111,7 +110,7 @@ export const listCurrentConnections = (
       `SELECT ${connectionColumns} FROM ${CONNECTIONS_TABLES.records} WHERE workspace_id = ? AND state IN (?, ?) ORDER BY created_at, connection_id`,
       [input.workspaceId, ...currentStates],
     )
-    .allOrNone(connectionOfRow());
+    .map((row) => connectionOfRow(row));
 
 export const listConnections = (
   context: TransactionContext,
@@ -139,7 +138,7 @@ export const listConnections = (
     `SELECT ${connectionColumns} FROM ${CONNECTIONS_TABLES.records} WHERE ${conditions.join(' AND ')} ORDER BY created_at, connection_id LIMIT ?`,
     [...parameters, input.limit + 1],
   );
-  const items = rows.upTo(input.limit).allOrNone(connectionOfRow());
+  const items = rows.upTo(input.limit).map((row) => connectionOfRow(row));
   const last = items.at(-1);
   return {
     items,
@@ -159,22 +158,23 @@ type StoredConnection =
   | { readonly kind: 'readable'; readonly record: ConnectionRecord }
   | { readonly kind: 'unreadable'; readonly connectionId: string };
 
-const storedConnection = storedRecord('connection', (row): StoredConnection => {
-  const connectionId = typeof row.connection_id === 'string' ? row.connection_id : 'unknown';
-  try {
-    return {
-      kind: 'readable',
-      record: parseStored(
-        'connection',
-        connectionId,
-        ConnectionRecordSchema,
-        connectionFromRow(row),
-      ),
-    };
-  } catch {
-    return { kind: 'unreadable', connectionId };
-  }
-});
+const storedConnection = (row: StoredRow) =>
+  row.decode('connection', (row): StoredConnection => {
+    const connectionId = typeof row.connection_id === 'string' ? row.connection_id : 'unknown';
+    try {
+      return {
+        kind: 'readable',
+        record: parseStored(
+          'connection',
+          connectionId,
+          ConnectionRecordSchema,
+          connectionFromRow(row),
+        ),
+      };
+    } catch {
+      return { kind: 'unreadable', connectionId };
+    }
+  });
 
 export const listConnectionsForBinding = (
   context: TransactionContext,
@@ -188,7 +188,7 @@ export const listConnectionsForBinding = (
       `SELECT ${connectionColumns} FROM ${CONNECTIONS_TABLES.records} ORDER BY created_at, connection_id`,
       [],
     )
-    .allOrNone(storedConnection);
+    .map((row) => storedConnection(row));
   for (const stored of connections) {
     if (stored.kind === 'unreadable') unreadable.push(stored.connectionId);
     else readable.push(stored.record);
@@ -285,16 +285,13 @@ export const readLiveConnectionForAccount = (
     'connection',
     input.providerAccountRef,
   );
-  return row === null ? null : connectionOfRow(input.providerAccountRef)(row);
+  return row === null ? null : connectionOfRow(row, input.providerAccountRef);
 };
 
 const activeState = 'active' satisfies ConnectionRecord['state'];
 
-const connectionIdOfRow = storedColumn(
-  'connection',
-  'connection_id',
-  (id): ConnectionId => ConnectionIdSchema.parse(id),
-);
+const connectionIdOfRow = (row: StoredRow) =>
+  row.decode('connection', ({ connection_id: id }): ConnectionId => ConnectionIdSchema.parse(id));
 
 export const listActiveConnections = (
   context: TransactionContext,
@@ -306,7 +303,7 @@ export const listActiveConnections = (
       `SELECT connection_id FROM ${CONNECTIONS_TABLES.records} WHERE state = ? ORDER BY created_at, connection_id`,
       [activeState],
     )
-    .allOrNone(connectionIdOfRow);
+    .map((row) => connectionIdOfRow(row));
 
 const currentActiveConnection = (
   context: TransactionContext,

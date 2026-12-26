@@ -12,8 +12,6 @@ import {
 } from '../contracts/index.js';
 import { replaceStateFile, requireReplaced } from '../resources/state-file.js';
 import {
-  storedColumn,
-  storedRecord,
   ResourceUnavailable,
   StorageTransactionError,
   type StoredColumns,
@@ -487,9 +485,8 @@ const validateLineageRecord = (
   };
 };
 
-const parseLineageRow = storedRecord(
-  'evidence signing lineage',
-  (row): EvidenceSigningLineageRecord => {
+const parseLineageRow = (row: StoredRow) =>
+  row.decode('evidence signing lineage', (row): EvidenceSigningLineageRecord => {
     try {
       if (
         row.purpose !== 'evidence-signing' ||
@@ -512,27 +509,27 @@ const parseLineageRow = storedRecord(
         ? error
         : new AuditStateError({ record: lineageState(), cause: error });
     }
-  },
-);
+  });
 
 const manifestBody = (manifest: AuditEvidenceManifest): AuditEvidenceManifestBody => {
   const { signature: _signature, ...body } = manifest;
   return body;
 };
 
-const parseManifestRow = storedRecord('audit evidence', (row): AuditEvidenceManifest => {
-  let value: unknown;
-  try {
-    value = typeof row.manifest_json === 'string' ? parseCanonicalJson(row.manifest_json) : null;
-  } catch (cause) {
-    throw new AuditStateError({ cause, record: lineageState() });
-  }
-  const parsed = AuditEvidenceManifestSchema.safeParse(value);
-  if (!parsed.success) {
-    throw new AuditStateError({ record: lineageState() });
-  }
-  return parsed.data;
-});
+const parseManifestRow = (row: StoredRow) =>
+  row.decode('audit evidence', (row): AuditEvidenceManifest => {
+    let value: unknown;
+    try {
+      value = typeof row.manifest_json === 'string' ? parseCanonicalJson(row.manifest_json) : null;
+    } catch (cause) {
+      throw new AuditStateError({ cause, record: lineageState() });
+    }
+    const parsed = AuditEvidenceManifestSchema.safeParse(value);
+    if (!parsed.success) {
+      throw new AuditStateError({ record: lineageState() });
+    }
+    return parsed.data;
+  });
 
 const signatureBytes = (body: AuditEvidenceManifestBody): Uint8Array =>
   Buffer.concat([
@@ -714,41 +711,45 @@ const stateReference = (row: StoredColumns): AuditRecordReference => ({
   ordinal: Number.isSafeInteger(row.ordinal) && Number(row.ordinal) > 0 ? Number(row.ordinal) : 1,
 });
 
-const referenceOfRow = storedRecord('audit record', stateReference);
+const referenceOfRow = (row: StoredRow) =>
+  row.decode('audit record', (columns) => stateReference(columns));
 
-const recordOfRow = storedRecord('audit record', (row): AuditRecord => {
-  try {
-    return parseRecordRow(row);
-  } catch (cause) {
-    throw new AuditStateError({ cause, record: stateReference(row) });
-  }
-});
-
-const recordOrReferenceOfRow = storedRecord(
-  'audit record',
-  (
-    row,
-  ):
-    | { readonly kind: 'record'; readonly record: AuditRecord }
-    | { readonly kind: 'modified'; readonly reference: AuditRecordReference } => {
+const recordOfRow = (row: StoredRow) =>
+  row.decode('audit record', (row): AuditRecord => {
     try {
-      return { kind: 'record', record: parseRecordRow(row) };
-    } catch {
-      return { kind: 'modified', reference: stateReference(row) };
+      return parseRecordRow(row);
+    } catch (cause) {
+      throw new AuditStateError({ cause, record: stateReference(row) });
     }
-  },
-);
+  });
 
-const chainStateOfRow = storedRecord('audit chain', (row) => ({
-  nextOrdinal: Number(row.next_ordinal),
-  headHash: row.head_hash,
-}));
+const recordOrReferenceOfRow = (row: StoredRow) =>
+  row.decode(
+    'audit record',
+    (
+      row,
+    ):
+      | { readonly kind: 'record'; readonly record: AuditRecord }
+      | { readonly kind: 'modified'; readonly reference: AuditRecordReference } => {
+      try {
+        return { kind: 'record', record: parseRecordRow(row) };
+      } catch {
+        return { kind: 'modified', reference: stateReference(row) };
+      }
+    },
+  );
 
-const newestOrdinalOfRow = storedColumn('audit record', 'ordinal', (ordinal) =>
-  Number(ordinal ?? 0),
-);
+const chainStateOfRow = (row: StoredRow) =>
+  row.decode('audit chain', (row) => ({
+    nextOrdinal: Number(row.next_ordinal),
+    headHash: row.head_hash,
+  }));
 
-const manifestJsonOfRow = storedColumn('audit evidence', 'manifest_json', (json) => json);
+const newestOrdinalOfRow = (row: StoredRow) =>
+  row.decode('audit record', ({ ordinal }) => Number(ordinal ?? 0));
+
+const manifestJsonOfRow = (row: StoredRow) =>
+  row.decode('audit evidence', ({ manifest_json: json }) => json);
 
 export const makeAuditPersistence = ({
   resource,
@@ -764,7 +765,7 @@ export const makeAuditPersistence = ({
           cause instanceof AuditStateError
             ? cause
             : new StorageTransactionError({ kind: 'operation-failed', cause }),
-        try: () => access.queryRows(context, sql, parameters).allOrNone(recordOfRow),
+        try: () => access.queryRows(context, sql, parameters).map((row) => recordOfRow(row)),
       }),
     );
   return {
@@ -823,13 +824,13 @@ export const makeAuditPersistence = ({
     exportHead: (scope) =>
       resource.read((context) =>
         Effect.sync(() =>
-          access
-            .queryRows(
+          newestOrdinalOfRow(
+            access.queryRows(
               context,
               'SELECT COALESCE(MAX(ordinal), 0) AS ordinal FROM stendar_audit_records WHERE scope = ?',
               [scope],
-            )
-            .only(newestOrdinalOfRow),
+            ).only,
+          ),
         ),
       ),
     read: (request) => {
@@ -873,7 +874,7 @@ export const makeAuditPersistence = ({
                 'SELECT manifest_json FROM stendar_audit_evidence_manifests WHERE scope = ? ORDER BY manifest_id',
                 [scope],
               )
-              .allOrNone(parseManifestRow),
+              .map((row) => parseManifestRow(row)),
           catch: (cause) =>
             cause instanceof AuditStateError
               ? cause
@@ -999,7 +1000,7 @@ export const makeAuditPersistence = ({
             if (rows.length === 0) {
               break;
             }
-            rows.some(breaksAt);
+            rows.some((row) => breaksAt(row));
             const [firstBreak] = breaks;
             if (firstBreak !== undefined) {
               return { ok: false, checkedRecords: firstBreak.expectedOrdinal, firstBreak };
@@ -1049,12 +1050,12 @@ export const makeAuditPersistence = ({
         'INSERT INTO stendar_audit_evidence_signing_lineage (singleton, key_id, purpose, generation, created_at, public_key_pem) VALUES (1, ?, ?, 1, ?, ?) ON CONFLICT(singleton) DO NOTHING',
         [validated.keyId, validated.purpose, validated.createdAt, validated.publicKeyPem],
       );
-      const stored = access
-        .queryRows(
+      const stored = parseLineageRow(
+        access.queryRows(
           context,
           'SELECT key_id, purpose, generation, created_at, public_key_pem FROM stendar_audit_evidence_signing_lineage WHERE singleton = 1',
-        )
-        .only(parseLineageRow);
+        ).only,
+      );
       if (stored.keyId !== validated.keyId || stored.publicKeyPem !== validated.publicKeyPem) {
         throw new EvidenceSigningRotationUnsupported({ generation: validated.generation });
       }

@@ -5,7 +5,7 @@ import type {
   OwnerRepresentation,
 } from '../../contracts/domain-envelopes.js';
 import type { OperationGrantEvidence } from '../../contracts/operation-contract.js';
-import { storedRecord, type TransactionContext } from '../../resources/index.js';
+import type { TransactionContext, StoredRow } from '../../resources/index.js';
 import type { IdentityPersistenceAccess } from '../assembly.js';
 import type { HumanId } from '../index.js';
 import { confirmGrantInTransaction, OWNER_SELECTION_PRESENCE_MILLISECONDS } from './assembly.js';
@@ -49,29 +49,30 @@ export interface AssociatedCredential {
   readonly revocationVersion: number;
 }
 
-const associatedCredentialOfRow = storedRecord('credential', (row): AssociatedCredential => {
-  const scopes: unknown =
-    typeof row.scopes_json === 'string' ? parseJsonAnySpelling(row.scopes_json) : null;
-  if (
-    typeof row.id !== 'string' ||
-    typeof row.principal_id !== 'string' ||
-    (row.kind !== 'agent' && row.kind !== 'automation') ||
-    !Array.isArray(scopes) ||
-    !scopes.every((scope) => typeof scope === 'string') ||
-    typeof row.expires_at !== 'string'
-  ) {
-    throw new TypeError('invalid credential record');
-  }
-  return {
-    id: row.id,
-    principalId: row.principal_id,
-    principalKind: row.kind,
-    scopes,
-    expiresAt: row.expires_at,
-    revoked: row.revoked_at !== null,
-    revocationVersion: Number(row.revocation_version),
-  };
-});
+const associatedCredentialOfRow = (row: StoredRow) =>
+  row.decode('credential', (row): AssociatedCredential => {
+    const scopes: unknown =
+      typeof row.scopes_json === 'string' ? parseJsonAnySpelling(row.scopes_json) : null;
+    if (
+      typeof row.id !== 'string' ||
+      typeof row.principal_id !== 'string' ||
+      (row.kind !== 'agent' && row.kind !== 'automation') ||
+      !Array.isArray(scopes) ||
+      !scopes.every((scope) => typeof scope === 'string') ||
+      typeof row.expires_at !== 'string'
+    ) {
+      throw new TypeError('invalid credential record');
+    }
+    return {
+      id: row.id,
+      principalId: row.principal_id,
+      principalKind: row.kind,
+      scopes,
+      expiresAt: row.expires_at,
+      revoked: row.revoked_at !== null,
+      revocationVersion: Number(row.revocation_version),
+    };
+  });
 
 export const readAssociatedCredential = (
   context: TransactionContext,

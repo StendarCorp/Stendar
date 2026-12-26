@@ -1,9 +1,5 @@
 import type { z } from 'zod';
-import {
-  storedRecord,
-  type StoredColumns,
-  type TransactionContext,
-} from '@stendar/control/resources';
+import type { StoredRow, StoredColumns, TransactionContext } from '@stendar/control/resources';
 import { ConnectionsIdempotencyBindingSchema, type ConnectionsIdempotencyTarget } from './index.js';
 import {
   CONNECTIONS_TABLES,
@@ -34,8 +30,8 @@ const bindingFromRow = (row: StoredColumns): unknown => ({
   createdAt: row.created_at,
 });
 
-const bindingOfRow = (id: string) =>
-  storedRecord(
+const bindingOfRow = (row: StoredRow, id: string) =>
+  row.decode(
     'repeated request',
     (row): ConnectionsIdempotencyBinding =>
       parseStored(
@@ -71,7 +67,7 @@ export const lookupConnectionsIdempotencyBinding = (
     'idempotency_binding',
     input.idempotencyKey,
   );
-  return row === null ? null : bindingOfRow(input.idempotencyKey)(row);
+  return row === null ? null : bindingOfRow(row, input.idempotencyKey);
 };
 
 export const classifyConnectionsIdempotency = (

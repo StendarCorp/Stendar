@@ -2,8 +2,7 @@ import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { Effect } from 'effect';
 import {
   countIs,
-  storedColumn,
-  storedRecord,
+  type StoredRow,
   PASSPHRASE_SCRYPT_PROFILE_ID,
   StorageTransactionError,
   passphraseDerivationProfiles,
@@ -80,16 +79,13 @@ export interface IdentityPersistenceAccess {
   ) => void;
 }
 
-const countOfRow = storedColumn('count', 'count', Number);
+const countOfRow = (row: StoredRow) => row.decode('count', ({ count }) => Number(count));
 
-const authorityStateOfRow = storedColumn(
-  'user',
-  'authority_state',
-  (state): 'active' | 'inactive' => {
+const authorityStateOfRow = (row: StoredRow) =>
+  row.decode('user', ({ authority_state: state }): 'active' | 'inactive' => {
     if (state === 'active' || state === 'inactive') return state;
     throw new TypeError('invalid human authority state');
-  },
-);
+  });
 
 export const readRegisteredHuman = (
   context: TransactionContext,
@@ -104,9 +100,8 @@ export const readRegisteredHuman = (
   return row === undefined ? 'missing' : authorityStateOfRow(row);
 };
 
-const humanAuthorityOfRow = storedRecord(
-  'user',
-  (row): { readonly state: 'active' | 'inactive'; readonly epoch: number } => {
+const humanAuthorityOfRow = (row: StoredRow) =>
+  row.decode('user', (row): { readonly state: 'active' | 'inactive'; readonly epoch: number } => {
     if (
       (row.authority_state === 'active' || row.authority_state === 'inactive') &&
       Number.isSafeInteger(row.authority_epoch) &&
@@ -115,8 +110,7 @@ const humanAuthorityOfRow = storedRecord(
       return { state: row.authority_state, epoch: Number(row.authority_epoch) };
     }
     throw new TypeError('invalid human authority record');
-  },
-);
+  });
 
 export const readHumanAuthority = (
   context: TransactionContext,
@@ -144,13 +138,14 @@ export interface PrincipalSummary extends PrincipalReference {
   readonly displayName: string | null;
 }
 
-const displayNameOfRow = storedColumn('principal', 'display_name', (displayName): string | null =>
-  typeof displayName === 'string' &&
-  displayName.trim().length > 0 &&
-  displayName.length <= PRINCIPAL_DISPLAY_NAME_MAXIMUM_LENGTH
-    ? displayName
-    : null,
-);
+const displayNameOfRow = (row: StoredRow) =>
+  row.decode('principal', ({ display_name: displayName }): string | null =>
+    typeof displayName === 'string' &&
+    displayName.trim().length > 0 &&
+    displayName.length <= PRINCIPAL_DISPLAY_NAME_MAXIMUM_LENGTH
+      ? displayName
+      : null,
+  );
 
 export const readPrincipalSummary = (
   context: TransactionContext,
@@ -167,16 +162,16 @@ export const readPrincipalSummary = (
           'SELECT display_name FROM stendar_identity_non_human_principals WHERE id = ? AND kind = ?',
           [principal.id, principal.kind],
         );
-  return { kind: principal.kind, id: principal.id, displayName: rows.only(displayNameOfRow) };
+  return { kind: principal.kind, id: principal.id, displayName: displayNameOfRow(rows.only) };
 };
 
 export const countRegisteredHumans = (
   context: TransactionContext,
   access: IdentityPersistenceAccess,
 ): number => {
-  const count = access
-    .queryRows(context, 'SELECT COUNT(*) AS count FROM stendar_identity_humans')
-    .only(countOfRow);
+  const count = countOfRow(
+    access.queryRows(context, 'SELECT COUNT(*) AS count FROM stendar_identity_humans').only,
+  );
   if (!Number.isSafeInteger(count) || count < 0) {
     throw new TypeError('invalid human count');
   }
@@ -286,7 +281,7 @@ export const recoverAuthenticator = (
       input.expectedRevocationVersion,
     ],
   );
-  if (!input.access.queryRows(context, 'SELECT changes() AS count').only(countIs(1))) {
+  if (!countIs(input.access.queryRows(context, 'SELECT changes() AS count').only, 1)) {
     throw new TypeError('authenticator recovery versions are stale');
   }
 };
@@ -299,8 +294,8 @@ interface PassphraseRecord {
   readonly revocationVersion: number;
 }
 
-const passphraseRecordOfRow = (profiles: typeof passphraseDerivationProfiles) =>
-  storedRecord('user', (row): PassphraseRecord | VerificationResult => {
+const passphraseRecordOfRow = (row: StoredRow, profiles: typeof passphraseDerivationProfiles) =>
+  row.decode('user', (row): PassphraseRecord | VerificationResult => {
     if (row.method !== 'passphrase' || row.encoding_version !== PASSPHRASE_ENCODING_VERSION)
       return { kind: 'invalid-record', reason: 'invalid-encoding' };
     const profile =
@@ -328,18 +323,20 @@ const passphraseRecordOfRow = (profiles: typeof passphraseDerivationProfiles) =>
     };
   });
 
-const currentAuthenticatorOfRow = storedRecord('user', (row) => ({
-  credentialVersion: row.credential_version,
-  revocationVersion: row.revocation_version,
-  active: row.authority_state === 'active',
-}));
+const currentAuthenticatorOfRow = (row: StoredRow) =>
+  row.decode('user', (row) => ({
+    credentialVersion: row.credential_version,
+    revocationVersion: row.revocation_version,
+    active: row.authority_state === 'active',
+  }));
 
-const workspaceOfRow = storedRecord('user', (row) => ({
-  id: row.id,
-  open: row.state === 'open',
-}));
+const workspaceOfRow = (row: StoredRow) =>
+  row.decode('user', (row) => ({
+    id: row.id,
+    open: row.state === 'open',
+  }));
 
-const memberIdOfRow = storedColumn('user', 'human_id', (id) => id);
+const memberIdOfRow = (row: StoredRow) => row.decode('user', ({ human_id: id }) => id);
 
 export const createIdentityOwner = (input: {
   readonly resource: ProductDatabaseResource;
@@ -366,7 +363,7 @@ export const createIdentityOwner = (input: {
           'SELECT method, profile_id, encoding_version, salt, verifier, credential_version, revocation_version FROM stendar_identity_passphrase_authenticators WHERE human_id = ?',
           [id],
         ).first;
-        return row === undefined ? null : passphraseRecordOfRow(profiles)(row);
+        return row === undefined ? null : passphraseRecordOfRow(row, profiles);
       }),
     );
   return {
@@ -378,12 +375,12 @@ export const createIdentityOwner = (input: {
             'SELECT id, display_name, authority_state, authority_epoch, created_at FROM stendar_identity_humans LIMIT 1',
           ).first;
           if (row === undefined) return null;
-          const workspace = input.access
-            .queryRows(
+          const workspace = workspaceOfRow(
+            input.access.queryRows(
               context,
               "SELECT id, state FROM stendar_identity_workspaces WHERE id = 'default'",
-            )
-            .only(workspaceOfRow);
+            ).only,
+          );
           if (!workspace.open) throw new TypeError('first human workspace missing');
           const memberHumanIds = input.access
             .queryRows(
@@ -391,8 +388,8 @@ export const createIdentityOwner = (input: {
               'SELECT human_id FROM stendar_identity_memberships WHERE workspace_id = ?',
               [workspace.id],
             )
-            .allOrNone(memberIdOfRow);
-          return storedRecord('user', (human): FirstHumanIdentity => {
+            .map((row) => memberIdOfRow(row));
+          return row.decode('user', (human): FirstHumanIdentity => {
             if (
               typeof human.id !== 'string' ||
               typeof human.display_name !== 'string' ||
@@ -415,7 +412,7 @@ export const createIdentityOwner = (input: {
                 memberIds: memberHumanIds.map(humanId),
               },
             };
-          })(row);
+          });
         }),
       ),
     verifyPassphrase: (request: {
@@ -481,13 +478,13 @@ export const createIdentityOwner = (input: {
                 }
                 const result = yield* input.resource.write((context) =>
                   Effect.sync(() => {
-                    const current = input.access
-                      .queryRows(
+                    const current = currentAuthenticatorOfRow(
+                      input.access.queryRows(
                         context,
                         'SELECT a.credential_version, a.revocation_version, h.authority_state FROM stendar_identity_passphrase_authenticators a JOIN stendar_identity_humans h ON h.id = a.human_id WHERE a.human_id = ?',
                         [request.humanId],
-                      )
-                      .only(currentAuthenticatorOfRow);
+                      ).only,
+                    );
                     if (
                       current.credentialVersion !== record.credentialVersion ||
                       current.revocationVersion !== record.revocationVersion ||
@@ -506,9 +503,10 @@ export const createIdentityOwner = (input: {
                         record.revocationVersion,
                       ],
                     );
-                    return input.access
-                      .queryRows(context, 'SELECT changes() AS count')
-                      .only(countIs(1))
+                    return countIs(
+                      input.access.queryRows(context, 'SELECT changes() AS count').only,
+                      1,
+                    )
                       ? ({ kind: 'verified', humanId: request.humanId } as const)
                       : ({ kind: 'credential-stale' } as const);
                   }),
@@ -520,13 +518,13 @@ export const createIdentityOwner = (input: {
               }
               const result = yield* input.resource.read((context) =>
                 Effect.sync(() => {
-                  const current = input.access
-                    .queryRows(
+                  const current = currentAuthenticatorOfRow(
+                    input.access.queryRows(
                       context,
                       'SELECT a.credential_version, a.revocation_version, h.authority_state, h.authority_epoch FROM stendar_identity_passphrase_authenticators a JOIN stendar_identity_humans h ON h.id = a.human_id WHERE a.human_id = ?',
                       [request.humanId],
-                    )
-                    .only(currentAuthenticatorOfRow);
+                    ).only,
+                  );
                   if (
                     current.credentialVersion !== record.credentialVersion ||
                     current.revocationVersion !== record.revocationVersion ||

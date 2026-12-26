@@ -42,23 +42,20 @@ import {
 import {
   PASSPHRASE_SCRYPT_PROFILE_ID,
   StorageTransactionError,
-  storedColumn,
   type PassphraseDerivationResource,
   type ProductDatabaseResource,
   type TrustedClockResource,
+  type StoredRow,
 } from '../resources/index.js';
 import type { IdentityPersistenceAccess } from '../identity/assembly.js';
 
-const completedReceiptOfRow = storedColumn(
-  'enrollment',
-  'receipt_json',
-  (receipt): EnrollmentReceipt => {
+const completedReceiptOfRow = (row: StoredRow) =>
+  row.decode('enrollment', ({ receipt_json: receipt }): EnrollmentReceipt => {
     if (typeof receipt !== 'string') {
       throw new TypeError('completed enrollment has no receipt');
     }
     return parseEnrollmentReceipt(receipt);
-  },
-);
+  });
 
 export type FirstEnrollmentResult =
   | {
@@ -362,13 +359,13 @@ export const completeFirstEnrollment = (input: {
         if (failure.reason === 'already-completed') {
           const stored = yield* input.resource.read((context) =>
             Effect.sync(() =>
-              input.access
-                .queryRows(
+              completedReceiptOfRow(
+                input.access.queryRows(
                   context,
                   'SELECT receipt_json FROM stendar_identity_enrollment_attempts WHERE id = ? AND status = ?',
                   [prepared.attempt.id, 'consumed'],
-                )
-                .only(completedReceiptOfRow),
+                ).only,
+              ),
             ),
           );
           return { kind: 'already-completed', receipt: stored } as const;

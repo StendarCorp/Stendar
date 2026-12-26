@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { parseJsonAnySpelling } from '../../contracts/index.js';
 import { generatedIdCheck, safeTokenCheck } from '../../contracts/persistence-checks.js';
 import type { HumanId } from '../../identity/index.js';
-import { storedRecord, type StoredRows, type TransactionContext } from '../../resources/index.js';
+import type { StoredRows, TransactionContext, StoredRow } from '../../resources/index.js';
 import type { ControlChangeProposalV2, ControlChangeRequest } from '../control-changes/index.js';
 import { ControlChangeAcceptanceRejected } from '../decisions/assembly.js';
 import {
@@ -122,8 +122,8 @@ const storedRowSchema = z
   })
   .strict();
 
-const storedFromRow = (workspaceId: string) =>
-  storedRecord('capability control', (row): StoredControls => {
+const storedFromRow = (row: StoredRow, workspaceId: string) =>
+  row.decode('capability control', (row): StoredControls => {
     try {
       const parsedRow = storedRowSchema.parse(row);
       if (parsedRow.workspace_id !== workspaceId) return { kind: 'foreign' };
@@ -153,7 +153,7 @@ const readStored = (
     `SELECT workspace_id, document_json, version FROM ${controlsTable} WHERE binding_id = ?`,
     [input.bindingId],
   ).first;
-  return row === undefined ? { kind: 'absent' } : storedFromRow(input.workspaceId)(row);
+  return row === undefined ? { kind: 'absent' } : storedFromRow(row, input.workspaceId);
 };
 
 const defaultsAtVersionZero = {

@@ -1,8 +1,9 @@
-import { storedRecord, type StoredColumns, type StoredRows } from '@stendar/control/resources';
+import type { StoredColumns, StoredRow, StoredRows } from '@stendar/control/resources';
 
-const everyColumn = storedRecord('row', (columns): StoredColumns => ({ ...columns }));
+const everyColumn = (row: StoredRow) =>
+  row.decode('row', (columns): StoredColumns => ({ ...columns }));
 
 export const columnsOf = (rows: StoredRows): readonly StoredColumns[] =>
-  rows.allOrNone(everyColumn);
+  rows.map((row) => everyColumn(row));
 
 export const valueOf = (rows: StoredRows): unknown => Object.values(columnsOf(rows)[0] ?? {})[0];

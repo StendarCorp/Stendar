@@ -1,9 +1,9 @@
 import { z } from 'zod';
-import {
-  storedRecord,
-  type StoredColumns,
-  type TransactionContext,
-  type StoredRows,
+import type {
+  StoredRow,
+  StoredColumns,
+  TransactionContext,
+  StoredRows,
 } from '@stendar/control/resources';
 import type { ConnectionsIdempotencyBinding } from './idempotency.js';
 import { randomHex } from './identifiers.js';
@@ -47,16 +47,17 @@ const requestFromRow = (row: StoredColumns): unknown => ({
   version: row.version,
 });
 
-const parseStoredRequest = storedRecord(
-  'enrollment',
-  (row): EnrollmentRequest =>
-    parseStored(
-      'enrollment_request',
-      typeof row.request_id === 'string' ? row.request_id : 'unknown',
-      EnrollmentRequestSchema,
-      requestFromRow(row),
-    ),
-);
+const parseStoredRequest = (row: StoredRow) =>
+  row.decode(
+    'enrollment',
+    (row): EnrollmentRequest =>
+      parseStored(
+        'enrollment_request',
+        typeof row.request_id === 'string' ? row.request_id : 'unknown',
+        EnrollmentRequestSchema,
+        requestFromRow(row),
+      ),
+  );
 
 export const readEnrollmentRequest = (
   context: TransactionContext,
@@ -315,7 +316,7 @@ export const listEnrollmentRequests = (
     `SELECT ${requestColumns} FROM ${CONNECTIONS_TABLES.enrollmentRequests} WHERE ${conditions.join(' AND ')} ORDER BY created_at, request_id LIMIT ?`,
     [...parameters, input.limit + 1],
   );
-  const items = rows.upTo(input.limit).allOrNone(parseStoredRequest);
+  const items = rows.upTo(input.limit).map((row) => parseStoredRequest(row));
   const last = items.at(-1);
   return {
     items,
@@ -332,7 +333,8 @@ const pendingCountSchema = z.object({ pending: z.number().int().nonnegative() })
 
 const pendingCountOf = (row: unknown): number => pendingCountSchema.parse(row).pending;
 
-const pendingCountOfRow = storedRecord('count', pendingCountOf);
+const pendingCountOfRow = (row: StoredRow) =>
+  row.decode('count', (columns) => pendingCountOf(columns));
 
 const pendingCountIn = ({ first }: StoredRows): number =>
   first === undefined ? pendingCountOf(first) : pendingCountOfRow(first);
@@ -393,7 +395,7 @@ export const listOverduePendingEnrollmentRequests = (
       `SELECT ${requestColumns} FROM ${CONNECTIONS_TABLES.enrollmentRequests} WHERE state = ? AND expires_at_milliseconds <= ?${requesterCondition} ORDER BY expires_at_milliseconds, request_id`,
       [pendingState, input.nowMilliseconds, ...requesterParameters],
     )
-    .allOrNone(parseStoredRequest);
+    .map((row) => parseStoredRequest(row));
 };
 
 interface PendingRequestChangeInput {

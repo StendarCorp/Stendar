@@ -21,14 +21,12 @@ import {
   safeTokenCheck,
   sqlList,
 } from '../contracts/persistence-checks.js';
-import {
-  storedColumn,
-  storedRecord,
-  type StoredRow,
-  type StoredRows,
-  type ProductDatabaseResource,
-  type StorageTransactionError,
-  type TransactionContext,
+import type {
+  StoredRow,
+  StoredRows,
+  ProductDatabaseResource,
+  StorageTransactionError,
+  TransactionContext,
 } from '../resources/index.js';
 import { readCurrentExecutionGeneration, readEnrollmentBinding } from '../lifecycle/assembly.js';
 import type { AuditRecordInput } from '../audit/index.js';
@@ -495,7 +493,7 @@ const parseStored = <A>(
   return parsed.data;
 };
 
-const countOfRow = storedColumn('count', 'count', Number);
+const countOfRow = (row: StoredRow) => row.decode('count', ({ count }) => Number(count));
 
 const requireIdentifier = <A>(
   value: unknown,
@@ -590,8 +588,8 @@ const actionFromRow = (row: Row, id: string): unknown => ({
   updatedAt: row.updated_at,
 });
 
-const storedPlanOfRow = (id: PlanId) =>
-  storedRecord(
+const storedPlanOfRow = (row: StoredRow, id: PlanId) =>
+  row.decode(
     'plan',
     (row): StoredPlan => parseStored('plan', id, StoredPlanSchema, planFromRow(row, id)),
   );
@@ -614,7 +612,7 @@ const queryPlan = (
           [parsedPlanId, owner.principal.kind, owner.principal.id, owner.workspaceId],
         );
   const row = singleRow(rows, 'plan', parsedPlanId);
-  return row === null ? null : storedPlanOfRow(parsedPlanId)(row);
+  return row === null ? null : storedPlanOfRow(row, parsedPlanId);
 };
 
 export const readStoredPlan = (
@@ -735,8 +733,8 @@ const idempotencyBindingFromRow = (row: Row): unknown => ({
   createdAt: row.created_at,
 });
 
-const idempotencyBindingOfRow = (idempotencyKey: string) =>
-  storedRecord(
+const idempotencyBindingOfRow = (row: StoredRow, idempotencyKey: string) =>
+  row.decode(
     'repeated request',
     (row): IdempotencyBinding =>
       parseStored(
@@ -772,7 +770,7 @@ export const lookupIdempotencyBinding = (
     'idempotency_binding',
     input.idempotencyKey,
   );
-  return row === null ? null : idempotencyBindingOfRow(input.idempotencyKey)(row);
+  return row === null ? null : idempotencyBindingOfRow(row, input.idempotencyKey);
 };
 
 export const classifyIdempotency = (
@@ -829,10 +827,11 @@ export const readActionRow = (
   return row === null ? null : parseActionRow(row);
 };
 
-const parseActionRow = storedRecord('action', (row): ActionRow => {
-  const id = typeof row.id === 'string' ? row.id : '';
-  return parseStored('action', id, ActionRowSchema, actionFromRow(row, id));
-});
+const parseActionRow = (row: StoredRow) =>
+  row.decode('action', (row): ActionRow => {
+    const id = typeof row.id === 'string' ? row.id : '';
+    return parseStored('action', id, ActionRowSchema, actionFromRow(row, id));
+  });
 
 type ActionLifecycleFields = Pick<ActionRecord, 'state' | 'terminalCause' | 'pendingReason'>;
 
@@ -1087,7 +1086,7 @@ export const transitionAction = (
     `UPDATE ${recordsTable} SET ${actionUpdateAssignments}, version = ?, updated_at = ? WHERE id = ? AND version = ?`,
     [...mutableColumnValues(fields), version, recordedAt, input.actionId, input.expectedVersion],
   );
-  const changed = input.access.queryRows(context, 'SELECT changes() AS count').only(countOfRow);
+  const changed = countOfRow(input.access.queryRows(context, 'SELECT changes() AS count').only);
   if (changed !== 1) throw conflict(readActionVersion(context, input));
   return requireStoredAction(context, input.access, input.actionId);
 };
@@ -1245,7 +1244,7 @@ export const listActionsForPrincipal = (
       limit + 1,
     ],
   );
-  const actions = rows.upTo(limit).allOrNone(parseActionRow);
+  const actions = rows.upTo(limit).map((row) => parseActionRow(row));
   const last = actions[actions.length - 1];
   return {
     kind: 'listed',
@@ -1264,8 +1263,8 @@ export const listActionsForPrincipal = (
   };
 };
 
-const actionVersionOfRow = (id: ActionId) =>
-  storedColumn('action', 'version', (version): number => {
+const actionVersionOfRow = (row: StoredRow, id: ActionId) =>
+  row.decode('action', ({ version }): number => {
     if (typeof version !== 'number' || !Number.isSafeInteger(version) || version < 1) {
       throw storedFactError('action', id);
     }
@@ -1282,7 +1281,7 @@ export const readActionVersion = (
     'action',
     id,
   );
-  return row === null ? null : actionVersionOfRow(id)(row);
+  return row === null ? null : actionVersionOfRow(row, id);
 };
 
 export const listNonTerminalActions = (
@@ -1294,7 +1293,7 @@ export const listNonTerminalActions = (
       context,
       `SELECT ${actionColumns} FROM ${recordsTable} WHERE state NOT IN (${sqlList(TERMINAL_ACTION_STATES)}) ORDER BY created_at ASC, id ASC`,
     )
-    .allOrNone(parseActionRow);
+    .map((row) => parseActionRow(row));
 
 export const listActionsInStates = (
   context: TransactionContext,
@@ -1309,7 +1308,7 @@ export const listActionsInStates = (
       `SELECT ${actionColumns} FROM ${recordsTable} WHERE state IN (${input.states.map(() => '?').join(', ')}) ORDER BY created_at ASC, id ASC`,
       input.states,
     )
-    .allOrNone(parseActionRow);
+    .map((row) => parseActionRow(row));
 
 export const EXPIRING_ACTION_STATES = ['awaiting_approval', 'scheduled'] as const;
 
@@ -1333,26 +1332,27 @@ export type ExpiryCandidate = z.infer<typeof ExpiryCandidateSchema> & {
   readonly planValidUntil: StoredPlan['validUntil'];
 };
 
-const parseExpiryCandidate = storedRecord('expiry', (row): ExpiryCandidate => {
-  const id = typeof row.id === 'string' ? row.id : '';
-  const candidate = parseStored('action', id, ExpiryCandidateSchema, {
-    id: row.id,
-    version: row.version,
-    state: row.state,
-    coverageKind: row.coverage_kind,
-    approvalValidity: approvalValidityFromRow(row, id),
+const parseExpiryCandidate = (row: StoredRow) =>
+  row.decode('expiry', (row): ExpiryCandidate => {
+    const id = typeof row.id === 'string' ? row.id : '';
+    const candidate = parseStored('action', id, ExpiryCandidateSchema, {
+      id: row.id,
+      version: row.version,
+      state: row.state,
+      coverageKind: row.coverage_kind,
+      approvalValidity: approvalValidityFromRow(row, id),
+    });
+    const planId = typeof row.plan_id === 'string' ? row.plan_id : '';
+    return {
+      ...candidate,
+      planValidUntil: parseStored(
+        'plan',
+        planId,
+        StoredPlanSchema.shape.validUntil,
+        row.plan_valid_until,
+      ),
+    };
   });
-  const planId = typeof row.plan_id === 'string' ? row.plan_id : '';
-  return {
-    ...candidate,
-    planValidUntil: parseStored(
-      'plan',
-      planId,
-      StoredPlanSchema.shape.validUntil,
-      row.plan_valid_until,
-    ),
-  };
-});
 
 const sqliteTimeRoundingMarginMilliseconds = 1_000;
 
@@ -1375,7 +1375,7 @@ export const listExpiryCandidates = (
         possiblyDueHorizonSeconds(input.nowMilliseconds),
       ],
     )
-    .allOrNone(parseExpiryCandidate);
+    .map((row) => parseExpiryCandidate(row));
 
 export const listOpenActionsForBinding = (
   context: TransactionContext,
@@ -1387,7 +1387,7 @@ export const listOpenActionsForBinding = (
       `SELECT ${actionColumns} FROM ${recordsTable} WHERE plan_id IN (SELECT id FROM ${plansTable} WHERE json_extract(effect_facts_json, '$.bindingId') = ?) AND state NOT IN (${sqlList(TERMINAL_ACTION_STATES)}) ORDER BY created_at ASC, id ASC`,
       [input.bindingId],
     )
-    .allOrNone(parseActionRow)
+    .map((row) => parseActionRow(row))
     .map((action) => ({ actionId: action.record.id, state: action.record.state }));
 
 export const recoverActionByBinding = (
@@ -1467,8 +1467,8 @@ const claimFromRow = (row: Row): unknown => ({
   claimedAt: row.claimed_at,
 });
 
-const claimOfRow = (id: ActionId) =>
-  storedRecord(
+const claimOfRow = (row: StoredRow, id: ActionId) =>
+  row.decode(
     'claim',
     (row): ActionClaim => parseStored('claim', id, ActionClaimSchema, claimFromRow(row)),
   );
@@ -1486,7 +1486,7 @@ export const readActiveClaim = (
     'claim',
     input.actionId,
   );
-  return row === null ? null : claimOfRow(input.actionId)(row);
+  return row === null ? null : claimOfRow(row, input.actionId);
 };
 
 export const readFencedClaim = (
@@ -1600,22 +1600,23 @@ const attemptFromRow = (row: Row): unknown => ({
   createdAt: row.created_at,
 });
 
-const attemptOfRow = (id: string) =>
-  storedRecord(
+const attemptOfRow = (row: StoredRow, id: string) =>
+  row.decode(
     'attempt',
     (row): ActionAttempt => parseStored('attempt', id, ActionAttemptSchema, attemptFromRow(row)),
   );
 
-const listedAttemptOfRow = storedRecord(
-  'attempt',
-  (row): ActionAttempt =>
-    parseStored(
-      'attempt',
-      typeof row.id === 'string' ? row.id : '',
-      ActionAttemptSchema,
-      attemptFromRow(row),
-    ),
-);
+const listedAttemptOfRow = (row: StoredRow) =>
+  row.decode(
+    'attempt',
+    (row): ActionAttempt =>
+      parseStored(
+        'attempt',
+        typeof row.id === 'string' ? row.id : '',
+        ActionAttemptSchema,
+        attemptFromRow(row),
+      ),
+  );
 
 const readAttempt = (
   context: TransactionContext,
@@ -1627,7 +1628,7 @@ const readAttempt = (
     'attempt',
     id,
   );
-  return row === null ? null : attemptOfRow(id)(row);
+  return row === null ? null : attemptOfRow(row, id);
 };
 
 export const readActionAttempts = (
@@ -1641,7 +1642,7 @@ export const readActionAttempts = (
     `SELECT ${attemptColumns} FROM ${attemptsTable} WHERE action_id IN (${input.actionIds.map(() => '?').join(', ')}) ORDER BY ordinal ASC, created_at ASC, id ASC`,
     input.actionIds,
   );
-  for (const attempt of rows.allOrNone(listedAttemptOfRow)) {
+  for (const attempt of rows.map((row) => listedAttemptOfRow(row))) {
     attempts.get(attempt.actionId)?.push(attempt);
   }
   return attempts;
@@ -1748,11 +1749,12 @@ export type CancellationAttemptResult =
   | { readonly kind: 'not_eligible' };
 
 const newestNumberOfRow = (
+  row: StoredRow,
   fact: 'attempt' | 'outcome_evidence',
   column: 'ordinal' | 'sequence',
   id: string,
 ) =>
-  storedColumn('count', column, (newest): number => {
+  row.decode('count', ({ [column]: newest }): number => {
     if (typeof newest !== 'number' || !Number.isSafeInteger(newest) || newest < 0) {
       throw storedFactError(fact, id);
     }
@@ -1764,13 +1766,16 @@ const nextCancellationOrdinal = (
   access: ActionsPersistenceAccess,
   id: ActionId,
 ): number => {
-  const latest = access
-    .queryRows(
+  const latest = newestNumberOfRow(
+    access.queryRows(
       context,
       `SELECT COALESCE(MAX(ordinal), 0) AS ordinal FROM ${attemptsTable} WHERE action_id = ? AND kind = 'cancellation'`,
       [id],
-    )
-    .only(newestNumberOfRow('attempt', 'ordinal', id));
+    ).only,
+    'attempt',
+    'ordinal',
+    id,
+  );
   return latest + 1;
 };
 
@@ -1832,16 +1837,17 @@ const cancellationRequestFromRow = (row: Row): unknown => ({
   updatedAt: row.updated_at,
 });
 
-const parseCancellationRequestRow = storedRecord(
-  'cancellation',
-  (row): CancellationRequest =>
-    parseStored(
-      'cancellation_request',
-      typeof row.id === 'string' ? row.id : '',
-      CancellationRequestSchema,
-      cancellationRequestFromRow(row),
-    ),
-);
+const parseCancellationRequestRow = (row: StoredRow) =>
+  row.decode(
+    'cancellation',
+    (row): CancellationRequest =>
+      parseStored(
+        'cancellation_request',
+        typeof row.id === 'string' ? row.id : '',
+        CancellationRequestSchema,
+        cancellationRequestFromRow(row),
+      ),
+  );
 
 export const readCancellationRequest = (
   context: TransactionContext,
@@ -2039,7 +2045,7 @@ export const listOpenCancellationRequests = (
       context,
       `SELECT ${cancellationRequestColumns} FROM ${cancellationRequestsTable} WHERE state IN (${sqlList(listedCancellationStates)}) ORDER BY created_at ASC, id ASC`,
     )
-    .allOrNone(parseCancellationRequestRow);
+    .map((row) => parseCancellationRequestRow(row));
 
 export type WithdrawalCheckResult =
   | { readonly kind: 'allowed'; readonly action: ActionRow }
@@ -2071,14 +2077,15 @@ export const checkWithdrawal = (
 const RESTART_HOLD_SET_EVENT = 'action.restart-hold.set';
 const RESTART_HOLD_ABSENT: RestartHold = { held: false, version: 0 };
 
-const restartHoldOfRow = storedRecord(
-  'action start',
-  (row): RestartHold =>
-    parseStored('restart_hold', 'singleton', RestartHoldSchema, {
-      held: flag(row.held),
-      version: row.version,
-    }),
-);
+const restartHoldOfRow = (row: StoredRow) =>
+  row.decode(
+    'action start',
+    (row): RestartHold =>
+      parseStored('restart_hold', 'singleton', RestartHoldSchema, {
+        held: flag(row.held),
+        version: row.version,
+      }),
+  );
 
 export const readRestartHold = (
   context: TransactionContext,
@@ -2100,21 +2107,22 @@ export type RestartHoldSetting = RestartHold & {
   readonly recordedAt: string | null;
 };
 
-const restartHoldSettingOfRow = storedRecord(
-  'action start',
-  (row): RestartHoldSetting =>
-    parseStored(
-      'restart_hold',
-      'singleton',
-      RestartHoldSchema.extend({ setByHumanId: safeToken, recordedAt: timestamp }),
-      {
-        held: flag(row.held),
-        version: row.version,
-        setByHumanId: row.set_by_human_id,
-        recordedAt: row.recorded_at,
-      },
-    ),
-);
+const restartHoldSettingOfRow = (row: StoredRow) =>
+  row.decode(
+    'action start',
+    (row): RestartHoldSetting =>
+      parseStored(
+        'restart_hold',
+        'singleton',
+        RestartHoldSchema.extend({ setByHumanId: safeToken, recordedAt: timestamp }),
+        {
+          held: flag(row.held),
+          version: row.version,
+          setByHumanId: row.set_by_human_id,
+          recordedAt: row.recorded_at,
+        },
+      ),
+  );
 
 export const readRestartHoldSetting = (
   context: TransactionContext,
@@ -2195,13 +2203,16 @@ const nextEvidenceSequence = (
   access: ActionsPersistenceAccess,
   id: AttemptId,
 ): number => {
-  const latest = access
-    .queryRows(
+  const latest = newestNumberOfRow(
+    access.queryRows(
       context,
       `SELECT COALESCE(MAX(sequence), 0) AS sequence FROM ${outcomeEvidenceTable} WHERE attempt_id = ?`,
       [id],
-    )
-    .only(newestNumberOfRow('outcome_evidence', 'sequence', id));
+    ).only,
+    'outcome_evidence',
+    'sequence',
+    id,
+  );
   return latest + 1;
 };
 
@@ -2398,8 +2409,8 @@ const recordedEvidenceFromRow = (row: Row, id: string): unknown => ({
   recordedAt: row.recorded_at,
 });
 
-const evidenceOfRow = (forAction: ActionId) =>
-  storedRecord('evidence', (row): RecordedOutcomeEvidence => {
+const evidenceOfRow = (row: StoredRow, forAction: ActionId) =>
+  row.decode('evidence', (row): RecordedOutcomeEvidence => {
     const id = typeof row.attempt_id === 'string' ? row.attempt_id : forAction;
     return parseStored(
       'outcome_evidence',
@@ -2419,7 +2430,7 @@ export const readEvidenceForAction = (
       `SELECT e.attempt_id, a.kind AS attempt_kind, a.ordinal AS attempt_ordinal, e.sequence, e.evidence_kind, e.evidence_json, e.evidence_digest, e.execution_posture, e.source_sequence, e.observed_at, e.recorded_at FROM ${outcomeEvidenceTable} e JOIN ${attemptsTable} a ON a.id = e.attempt_id WHERE a.action_id = ? ORDER BY ${attemptKindOrder}, a.ordinal, e.sequence`,
       [input.actionId],
     )
-    .allOrNone(evidenceOfRow(input.actionId));
+    .map((row) => evidenceOfRow(row, input.actionId));
 
 const OUTCOME_TARGETS = {
   working: { state: 'executing', terminalCause: null },
@@ -2685,9 +2696,7 @@ export const createActionsOwner = (input: {
             `SELECT COUNT(*) AS count FROM ${recordsTable} WHERE ${visibleActionsClause} AND state IN (${sqlList(RECONCILING_ACTION_STATES)})`,
             visibleActionsParameters(actionCaller(principal)),
           )
-          .only(
-            storedColumn('count', 'count', (count): number => z.int().nonnegative().parse(count)),
-          ),
+          .only.decode('count', ({ count }): number => z.int().nonnegative().parse(count)),
       ),
     readSnapshot,
     list: (

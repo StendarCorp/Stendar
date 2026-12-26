@@ -15,7 +15,7 @@ import {
 import {
   runtimeInstanceId,
   countIs,
-  storedRecord,
+  type StoredRow,
   type ProductDatabaseResource,
   type ResourceUnavailable,
   type RuntimeInstanceId,
@@ -576,7 +576,7 @@ export const writeSessionLifetime = (
       [input.lifetimeMinutes, input.expectedVersion],
     );
   }
-  return input.access.queryRows(context, 'SELECT changes() AS count').only(countIs(1))
+  return countIs(input.access.queryRows(context, 'SELECT changes() AS count').only, 1)
     ? 'written'
     : 'stale-version';
 };
@@ -679,37 +679,39 @@ interface ActiveHuman {
   readonly credentialVersion: number;
 }
 
-const activeHumanOfRow = storedRecord('user', (row): ActiveHuman | 'inactive-human' => {
-  if (row.authority_state === 'inactive') return 'inactive-human';
-  if (
-    row.authority_state !== 'active' ||
-    !Number.isSafeInteger(row.authority_epoch) ||
-    Number(row.authority_epoch) < 1 ||
-    !Number.isSafeInteger(row.revocation_version) ||
-    Number(row.revocation_version) < 0 ||
-    !Number.isSafeInteger(row.credential_version) ||
-    Number(row.credential_version) < 1
-  ) {
-    throw new TypeError('invalid human authenticator record');
-  }
-  return {
-    authorityEpoch: Number(row.authority_epoch),
-    revocationVersion: Number(row.revocation_version),
-    credentialVersion: Number(row.credential_version),
-  };
-});
+const activeHumanOfRow = (row: StoredRow) =>
+  row.decode('user', (row): ActiveHuman | 'inactive-human' => {
+    if (row.authority_state === 'inactive') return 'inactive-human';
+    if (
+      row.authority_state !== 'active' ||
+      !Number.isSafeInteger(row.authority_epoch) ||
+      Number(row.authority_epoch) < 1 ||
+      !Number.isSafeInteger(row.revocation_version) ||
+      Number(row.revocation_version) < 0 ||
+      !Number.isSafeInteger(row.credential_version) ||
+      Number(row.credential_version) < 1
+    ) {
+      throw new TypeError('invalid human authenticator record');
+    }
+    return {
+      authorityEpoch: Number(row.authority_epoch),
+      revocationVersion: Number(row.revocation_version),
+      credentialVersion: Number(row.credential_version),
+    };
+  });
 
-const sessionLifetimeOfRow = storedRecord('user', (row) => {
-  if (
-    !Number.isSafeInteger(row.lifetime_minutes) ||
-    !lifetimeMinutes(Number(row.lifetime_minutes)) ||
-    !Number.isSafeInteger(row.version) ||
-    Number(row.version) < 1
-  ) {
-    throw new TypeError('invalid session lifetime setting');
-  }
-  return { minutes: Number(row.lifetime_minutes), version: Number(row.version) };
-});
+const sessionLifetimeOfRow = (row: StoredRow) =>
+  row.decode('user', (row) => {
+    if (
+      !Number.isSafeInteger(row.lifetime_minutes) ||
+      !lifetimeMinutes(Number(row.lifetime_minutes)) ||
+      !Number.isSafeInteger(row.version) ||
+      Number(row.version) < 1
+    ) {
+      throw new TypeError('invalid session lifetime setting');
+    }
+    return { minutes: Number(row.lifetime_minutes), version: Number(row.version) };
+  });
 
 const sessionView = (session: LiveSession, scopes: readonly string[]): HumanSession => ({
   sessionId: sessionId(session.id),

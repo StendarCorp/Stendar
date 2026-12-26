@@ -5,12 +5,7 @@ import type {
   VerifiedPrincipalContext,
 } from '../../contracts/domain-envelopes.js';
 import type { OperationGrantEvidence } from '../../contracts/operation-contract.js';
-import {
-  storedColumn,
-  storedRecord,
-  type StoredRows,
-  type TransactionContext,
-} from '../../resources/index.js';
+import type { StoredRow, StoredRows, TransactionContext } from '../../resources/index.js';
 import type { IdentityPersistenceAccess } from '../assembly.js';
 import { DEFAULT_WORKSPACE_ID, humanId, type HumanId } from '../index.js';
 
@@ -102,43 +97,43 @@ export type Ownership =
       readonly reason: 'no-owner-recorded' | 'owner-inactive' | 'owner-association-missing';
     };
 
-const countOfRow = storedColumn('count', 'count', (value): number => {
-  const count = Number(value);
-  if (!Number.isSafeInteger(count) || count < 0) throw new TypeError('invalid owner count');
-  return count;
-});
+const countOfRow = (row: StoredRow) =>
+  row.decode('count', ({ count: value }): number => {
+    const count = Number(value);
+    if (!Number.isSafeInteger(count) || count < 0) throw new TypeError('invalid owner count');
+    return count;
+  });
 
-const countOf = (rows: StoredRows): number => rows.only(countOfRow);
+const countOf = (rows: StoredRows): number => countOfRow(rows.only);
 
 const isEstablishment = (value: unknown): value is OwnerEstablishment =>
   OWNER_ESTABLISHMENTS.some((candidate) => candidate === value);
 
-const passphraseAssociationOfRow = storedColumn(
-  'credential association',
-  'id',
-  (id): OwnerAssociation => {
+const passphraseAssociationOfRow = (row: StoredRow) =>
+  row.decode('credential association', ({ id }): OwnerAssociation => {
     if (typeof id !== 'string') throw new TypeError('invalid owner association record');
     return { id, credentialKind: 'passphrase', access: 'unrestricted' };
-  },
-);
+  });
 
-const ownerOfRow = storedRecord('owner', (row) => {
-  if (typeof row.principal_id !== 'string' || !isEstablishment(row.established_by)) {
-    throw new TypeError('invalid owner record');
-  }
-  return row.authority_state === 'active'
-    ? {
-        kind: 'active' as const,
-        ownerId: humanId(row.principal_id),
-        establishedBy: row.established_by,
-      }
-    : { kind: 'inactive' as const };
-});
+const ownerOfRow = (row: StoredRow) =>
+  row.decode('owner', (row) => {
+    if (typeof row.principal_id !== 'string' || !isEstablishment(row.established_by)) {
+      throw new TypeError('invalid owner record');
+    }
+    return row.authority_state === 'active'
+      ? {
+          kind: 'active' as const,
+          ownerId: humanId(row.principal_id),
+          establishedBy: row.established_by,
+        }
+      : { kind: 'inactive' as const };
+  });
 
-const authorityOfRow = storedRecord('user', (row) => ({
-  active: row.authority_state === 'active',
-  epoch: row.authority_epoch,
-}));
+const authorityOfRow = (row: StoredRow) =>
+  row.decode('user', (row) => ({
+    active: row.authority_state === 'active',
+    epoch: row.authority_epoch,
+  }));
 
 const passphraseAssociationOf = (
   context: TransactionContext,
@@ -302,13 +297,13 @@ export const decideAsOwner = (
   if (ownership.kind === 'not-enrolled') return refused('not-enrolled');
   if (ownership.kind === 'unresolved') return refused('ownership-unresolved');
   if (String(ownership.ownerId) !== String(principal.humanId)) return refused('not-the-owner');
-  const member = input.access
-    .queryRows(
+  const member = authorityOfRow(
+    input.access.queryRows(
       context,
       `SELECT authority_state, authority_epoch FROM ${humansTable} WHERE id = ?`,
       [principal.humanId],
-    )
-    .only(authorityOfRow);
+    ).only,
+  );
   if (!member.active || member.epoch !== principal.authorityEpoch) {
     return refused('authority-stale');
   }

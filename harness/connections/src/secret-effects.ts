@@ -3,7 +3,7 @@ import {
   SECRET_EFFECT_STATES,
   isAllowedSecretEffectMove,
   isTerminalSecretEffectState,
-  storedRecord,
+  type StoredRow,
   type SecretEffectKind,
   type SecretEffectState,
   type StoredColumns,
@@ -40,8 +40,8 @@ const secretEffectFromRow = (row: StoredColumns): unknown => ({
   version: row.version,
 });
 
-const secretEffectOfRow = (id?: string) =>
-  storedRecord(
+const secretEffectOfRow = (row: StoredRow, id?: string) =>
+  row.decode(
     'credential',
     (row): SecretEffectRecord =>
       parseStored(
@@ -65,7 +65,7 @@ export const readSecretEffect = (
     'secret_effect',
     input.secretEffectId,
   );
-  return row === null ? null : secretEffectOfRow(input.secretEffectId)(row);
+  return row === null ? null : secretEffectOfRow(row, input.secretEffectId);
 };
 
 export const recordSecretEffectIntent = (
@@ -180,4 +180,4 @@ export const listUnfinishedSecretEffects = (
       context,
       `SELECT ${secretEffectColumns} FROM ${CONNECTIONS_TABLES.secretEffects} WHERE ${unfinishedCondition} ORDER BY created_at, secret_effect_id`,
     )
-    .allOrNone(secretEffectOfRow());
+    .map((row) => secretEffectOfRow(row));

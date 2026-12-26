@@ -26,14 +26,7 @@ export {
   type LogErrorCode,
   type LogErrorTag,
 } from './log-error-tags.js';
-export {
-  countIs,
-  storedColumn,
-  storedRecord,
-  type StoredRow,
-  StoredRows,
-  type StoredColumns,
-} from './stored-rows.js';
+export { countIs, type StoredRow, StoredRows, type StoredColumns } from './stored-rows.js';
 export { SECRET_REDACTION_MARKER, Secret, SecretWiped } from './secret.js';
 
 declare const TransactionContextTypeId: unique symbol;
