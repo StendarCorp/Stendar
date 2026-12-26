@@ -18,7 +18,10 @@ const importedFrom = (source: ts.SourceFile, isOwner: (specifier: string) => boo
         return [];
       }
       const bindings = statement.importClause?.namedBindings;
-      if (bindings === undefined || !ts.isNamedImports(bindings)) return [];
+      if (bindings === undefined) return [];
+      if (!ts.isNamedImports(bindings)) {
+        throw new Error(`${source.fileName} imports a whole module, so its calls are not listed`);
+      }
       return bindings.elements.map(({ name, propertyName }): [string, string] => [
         name.text,
         (propertyName ?? name).text,
@@ -26,19 +29,29 @@ const importedFrom = (source: ts.SourceFile, isOwner: (specifier: string) => boo
     }),
   );
 
+const namesAProperty = (node: ts.Identifier): boolean =>
+  (ts.isPropertyAssignment(node.parent) || ts.isPropertyAccessExpression(node.parent)) &&
+  node.parent.name === node;
+
 export const callSitesIn = (
   directory: string,
   isOwner: (specifier: string) => boolean,
 ): readonly string[] =>
   sourceFilesIn(directory).flatMap((file) => {
-    const source = ts.createSourceFile(file, readFileSync(file, 'utf8'), ts.ScriptTarget.Latest);
+    const source = ts.createSourceFile(
+      file,
+      readFileSync(file, 'utf8'),
+      ts.ScriptTarget.Latest,
+      true,
+    );
     const imported = importedFrom(source, isOwner);
     const sites: string[] = [];
     const visit = (node: ts.Node): void => {
-      if (ts.isCallExpression(node) && ts.isIdentifier(node.expression)) {
-        const name = imported.get(node.expression.text);
+      if (ts.isImportDeclaration(node) || ts.isTypeNode(node)) return;
+      if (ts.isIdentifier(node) && !namesAProperty(node)) {
+        const name = imported.get(node.text);
         if (name !== undefined) {
-          const { line } = source.getLineAndCharacterOfPosition(node.expression.getStart(source));
+          const { line } = source.getLineAndCharacterOfPosition(node.getStart(source));
           sites.push(`${file}:${String(line + 1)} ${name}`);
         }
       }

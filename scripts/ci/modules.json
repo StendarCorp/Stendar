@@ -946,6 +946,7 @@
         "control/tests/kernel-coordinator.test.ts",
         "control/tests/messaging-decision.test.ts",
         "control/tests/paired-phone.test.ts",
+        "control/tests/support/call-sites.ts",
         "control/tests/support/coordination-financial-harness.ts",
         "control/tests/support/coordinator-participant.ts",
         "control/tests/support/damaged-values-refused.ts",
@@ -953,6 +954,7 @@
         "control/tests/support/damaged-values.ts",
         "control/tests/support/emergency-stop-fixtures.ts",
         "control/tests/support/emergency-stop-routes.ts",
+        "control/tests/support/recorded-calls.ts",
         "control/tests/support/transaction-promises-contract.ts"
       ],
       "moneyPath": true

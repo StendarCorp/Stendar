@@ -58,7 +58,7 @@ export interface CoinbaseFixture extends ProviderHttpTransport {
   readonly answer: (method: string, requestPath: string, response: ProviderHttpResponse) => void;
 }
 
-const coinbaseFixture = (): CoinbaseFixture => {
+export const coinbaseFixture = (): CoinbaseFixture => {
   const requests: ProviderHttpRequest[] = [];
   const state = { rejected: false };
   const answers = new Map<string, ProviderHttpResponse>();
