@@ -21,6 +21,7 @@ import {
   type VerifiedPrincipalContext,
 } from '@stendar/control/contracts/domain-envelopes';
 import { humanId } from '@stendar/control/identity';
+import { lookUntil } from '@stendar/control/resources/wait';
 import { readTrustedTime, trustedWallClockMilliseconds } from '@stendar/control/lifecycle';
 import { LIFECYCLE_PERSISTENCE_DEFINITIONS } from '@stendar/control/lifecycle/assembly';
 import {
@@ -3123,14 +3124,12 @@ describe('messaging daemon composition', () => {
     ]);
     world.webhookUrl = 'https://hooks.example/bot';
     world.pollConflict = true;
-    let conflicted = active;
-    for (let attempt = 0; attempt < 100; attempt += 1) {
-      conflicted = await humanDoctor(`doctor-human-conflict-${String(attempt)}`);
-      if (messagingParts(conflicted)[0]?.cause === 'messaging_conflict_webhook_set') break;
-      await new Promise((resolve) => {
-        setTimeout(resolve, 100);
-      });
-    }
+    let reads = 0;
+    const conflicted = await lookUntil(
+      () => humanDoctor(`doctor-human-conflict-${String((reads += 1))}`),
+      (view) => messagingParts(view)[0]?.cause === 'messaging_conflict_webhook_set',
+      { tries: 101, pause: 100 },
+    );
     const [conflictPart] = messagingParts(conflicted);
     expect(conflictPart).toMatchObject({
       cause: 'messaging_conflict_webhook_set',
@@ -3231,12 +3230,9 @@ describe('messaging daemon composition', () => {
     expect(deliveryCount()).toBe(1);
     const world = newTelegramWorld();
     await startMessagingDaemon(layout, world);
-    for (let attempt = 0; attempt < 100 && deliveryCount() !== 0; attempt += 1) {
-      await new Promise((resolve) => {
-        setTimeout(resolve, 100);
-      });
-    }
-    expect(deliveryCount()).toBe(0);
+    expect(await lookUntil(deliveryCount, (count) => count === 0, { tries: 101, pause: 100 })).toBe(
+      0,
+    );
     expect(world.requests.map((request) => request.method)).toContain('getUpdates');
     expect(world.requests.map((request) => request.method)).not.toContain('sendMessage');
   }, 180_000);
