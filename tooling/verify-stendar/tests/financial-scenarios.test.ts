@@ -3244,6 +3244,19 @@ describe('verify-stendar financial scenario support', () => {
       expect({ outcome, after }).toEqual({ outcome: executing, after: 30_000 });
     });
 
+    it('fails after 30 seconds when executing and the fill show only on different readings', async () => {
+      const { outcome, after } = await readings((at) =>
+        at < 10_000
+          ? { state: 'executing', filled: '5' }
+          : { state: 'partially_succeeded', filled: '6' },
+      );
+      expect({ outcome, after }).toEqual({
+        outcome:
+          'Error: P1 was partially_succeeded with filled 6, expected executing with 6 filled',
+        after: 30_000,
+      });
+    });
+
     it.each([
       ['executing without the fill', 'executing', '5'],
       ['the fill in another state', 'partially_succeeded', '6'],
