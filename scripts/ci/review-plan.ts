@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, posix, resolve } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
 import { relevantSpecifications, replayedSpecifications } from '../../formal/check.ts';
 import { selectChangeIntegration } from './exchange-integration.ts';
@@ -654,7 +654,7 @@ export function planChange(
   }
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (import.meta.main) {
   const args = process.argv.slice(2);
   const index = args.indexOf('--repo');
   const repo = index === -1 ? process.cwd() : args.splice(index, 2)[1];
