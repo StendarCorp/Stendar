@@ -88,6 +88,7 @@ export const CONNECTIONS_AUDIT_EVENTS = {
   secretEffectIntended: 'connections.secret-effect.intended',
   secretEffectRemoved: 'connections.secret-effect.removed',
   secretEffectRecovered: 'connections.secret-effect.recovered',
+  secretEffectsUnrecovered: 'connections.secret-effects.unrecovered',
   fulfillmentCommitted: 'connections.fulfillment.committed',
   fulfillmentFailed: 'connections.fulfillment.failed',
   credentialReplaced: 'connections.credential.replaced',
