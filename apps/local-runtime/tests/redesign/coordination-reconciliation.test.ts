@@ -1113,6 +1113,9 @@ describe('reconciliation after a submission attempt', () => {
           if (pass === undefined) throw new Error('a restart without a worker pass');
           await Effect.runPromise(Fiber.interrupt(pass));
           ({ world, classified } = await restartedRuntime(world));
+          await expect(initial.harness.query('SELECT 1')).rejects.toBeInstanceOf(
+            StorageTransactionError,
+          );
           await Effect.runPromise(
             programs(world).worker.runActionWorkerPass({
               ...workerPassInput(world),
@@ -1152,6 +1155,20 @@ describe('reconciliation after a submission attempt', () => {
       const recorded = await auditsOf(harness, 'action.outcome.recorded');
       const [attempt] = original;
       if (attempt === undefined) throw new Error('the walk recorded no submission attempt');
+      expect(recorded).toMatchObject([
+        {
+          scope: 'default',
+          actor_id: 'kernel',
+          evidence: {
+            actionId,
+            attemptId: attempt.id,
+            previousState: 'reconciliation_required',
+            state: 'partially_succeeded',
+            filledQuantity: '6',
+            unfilledQuantity: '4',
+          },
+        },
+      ]);
 
       const stale = await Effect.runPromise(
         makeOutcomeRecording({
