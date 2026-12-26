@@ -15,6 +15,7 @@ import { basename, delimiter, dirname, join, sep } from 'node:path';
 import process from 'node:process';
 import { pathToFileURL } from 'node:url';
 import { load } from 'js-yaml';
+import { callerEnvironment } from '../../formal/environment.ts';
 
 import { processRunning, recordProcess } from '../../control/src/resources/process-signal.ts';
 
@@ -68,7 +69,7 @@ const textOf = (value: unknown): string => {
 };
 
 export const withoutImplicitInstall = (): Record<string, string | undefined> => ({
-  ...process.env,
+  ...callerEnvironment(),
   pnpm_config_verify_deps_before_run: 'false',
 });
 

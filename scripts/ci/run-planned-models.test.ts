@@ -35,7 +35,12 @@ const toolPath = `${lightJava}:${process.env.PATH}`;
 
 const tla = (name: string, note: string, ...lines: readonly string[]) =>
   [`\\* ${note}`, `---- MODULE ${name} ----`, ...lines, '====', ''].join('\n');
-const steady = ['VARIABLE x', 'Init == x = 0', 'Spec == Init /\\ [][UNCHANGED x]_x'];
+const steady = [
+  'VARIABLE x',
+  'Init == x = 0',
+  'Spec == Init /\\ [][UNCHANGED x]_x',
+  'Resting == x = 0',
+];
 const linkModel = (note = 'link model') =>
   tla(
     'Link',
@@ -45,6 +50,7 @@ const linkModel = (note = 'link model') =>
     'Init == x = 0',
     "Next == x = 0 /\\ x' = 1",
     'Spec == Init /\\ [][Next]_x',
+    'Moving == x \\in Nat',
     'NoStranger == x = 0',
     'NoEcho == x < 1',
   );
@@ -110,6 +116,7 @@ const cfg = (name: string) => `formal/configs/${name}.cfg`;
 const gateSettings =
   'SPECIFICATION Spec\nCONSTANTS\n  Cars = 3\nINVARIANTS\n  TypeOK\n  NeverOpen\n';
 
+const linkSettings = 'SPECIFICATION Spec\nINVARIANT Moving\n';
 const openSettings = 'SPECIFICATION Spec\nCONSTANT Cars = 0\nINVARIANT NeverOpen\n';
 const drivers = Object.fromEntries(
   globSync('formal/**/*.ts').map((path) => [path, readFileSync(path, 'utf8')]),
@@ -121,7 +128,7 @@ const approved: Files = {
   ...registered(link, gate),
   'formal/Link.tla': linkModel(),
   'formal/Gate.tla': gateModel(),
-  [cfg('link')]: 'SPECIFICATION Spec\n',
+  [cfg('link')]: linkSettings,
   [cfg('repro-link-open')]: 'SPECIFICATION Spec\nINVARIANT NoStranger\n',
   [cfg('gate')]: gateSettings,
   [cfg('repro-gate-open')]: openSettings,
@@ -241,11 +248,10 @@ function fixture(files: Files) {
   return { dir, commit, run, start: commit(undefined, files) };
 }
 
-const linkSettings = 'SPECIFICATION Spec\n';
 const wideLink = { ...link, configurations: [...link.configurations, 'link-wide'] };
 const added: Files = {
   ...registered(wideLink, gate),
-  [cfg('link-wide')]: 'SPECIFICATION Spec\n',
+  [cfg('link-wide')]: linkSettings,
 };
 const withGate = (change: Partial<Registration>) => registered(link, { ...gate, ...change });
 const { dir, commit, run, start } = fixture(approved);
@@ -332,12 +338,12 @@ describe.concurrent('the protected model check', { timeout: 120_000 }, () => {
   });
 
   it.each([
-    ['the tool', { STENDAR_TLA2TOOLS_JAR: 'held/stendar/tla2tools-1.7.4.jar' }],
-    ['the cache', { STENDAR_TLA2TOOLS_JAR: undefined, XDG_CACHE_HOME: 'held' }],
-    ['temporary files', { TMPDIR: 'held' }],
-  ])('reads and checks a changed model when %s has a relative path', async (_name, env) => {
-    mkdirSync(join(dir, 'held/stendar'), { recursive: true });
-    copyFileSync(jar, join(dir, 'held/stendar/tla2tools-1.7.4.jar'));
+    ['the tool', 'tool', { STENDAR_TLA2TOOLS_JAR: 'tool/stendar/tla2tools-1.7.4.jar' }],
+    ['the cache', 'cache', { STENDAR_TLA2TOOLS_JAR: undefined, XDG_CACHE_HOME: 'cache' }],
+    ['temporary files', 'temporary', { TMPDIR: 'temporary' }],
+  ])('reads and checks a changed model when %s has a relative path', async (_name, folder, env) => {
+    mkdirSync(join(dir, folder, 'stendar'), { recursive: true });
+    copyFileSync(jar, join(dir, folder, 'stendar/tla2tools-1.7.4.jar'));
     const { status, stdout, stderr } = await run({
       base: start,
       head: commit(start, { 'formal/Gate.tla': gateModel({ more: ['More == waiting'] }) }),
@@ -400,6 +406,17 @@ describe.concurrent('the protected model check', { timeout: 120_000 }, () => {
       head: commit(start, { 'code/link.ts': 'changed' }),
       plan: { checks: ['model:Gate.tla', 'model-conformance'], models: ['Gate.tla'] },
     });
+    expect(result.stderr).toContain('Missing required model: Link.tla');
+    expect(result.status).not.toBe(0);
+  });
+
+  it('rejects a plan that omits a specification whose code main has renamed since', async () => {
+    const code = 'export const links = 4;\nexport const spares = 2;\n';
+    const former = commit(start, { 'code/former.ts': code });
+    const head = commit(former, { 'code/former.ts': code.replace('2', '3') });
+    const base = commit(former, { 'code/former.ts': null, 'code/link.ts': code });
+    const plan = { checks: ['model:Gate.tla', 'model-conformance'], models: ['Gate.tla'] };
+    const result = await run({ base, head, plan });
     expect(result.stderr).toContain('Missing required model: Link.tla');
     expect(result.status).not.toBe(0);
   });
@@ -554,6 +571,14 @@ const weakened: readonly (readonly [string, Files, string])[] = [
     'empties the heading of its rules',
     { [cfg('repro-gate-open')]: 'SPECIFICATION Spec\nCONSTANT Cars = 0\nINVARIANT\n' },
     'formal/configs/repro-gate-open.cfg names nothing under INVARIANT',
+  ],
+  [
+    'adds a setting without a rule',
+    {
+      ...withGate({ configurations: [...gate.configurations, 'gate-new'] }),
+      [cfg('gate-new')]: 'SPECIFICATION Spec\nCONSTANT Cars = 0\n',
+    },
+    'formal/configs/gate-new.cfg names neither an INVARIANT nor a PROPERTY',
   ],
   [
     'names a rule twice',
@@ -818,7 +843,7 @@ const steps = {
   violations: {},
   replays: [walk],
 };
-const walkSettings = 'SPECIFICATION Spec\nCONSTANT Steps = 6\nCONSTRAINT Short\n';
+const walkSettings = 'SPECIFICATION Spec\nCONSTANT Steps = 6\nCONSTRAINT Short\nINVARIANT Counts\n';
 const walkLabels = [
   ['Start', 'reserved'],
   ['Commit', 'committed'],
@@ -853,6 +878,7 @@ const stepsModel = ({
     "Next == n < Steps /\\ n' = n + 1 /\\ step' = Labels[n + 1] /\\ UNCHANGED <<st, rsv, creq>>",
     'Spec == Init /\\ [][Next]_<<n, step, st, rsv, creq>>',
     'Short == n < 9',
+    'Counts == n \\in Nat',
     'TypeOK == n \\in Nat',
     ...more,
   );
@@ -921,7 +947,10 @@ describe.concurrent.each([
 
   it.each([
     [walkSettings.replace('Steps = 6', 'Steps = 5'), 'no longer sets CONSTANT Steps = 6'],
-    [`${walkSettings}  Shorter\n`, 'adds CONSTRAINT Shorter, which can hide a broken rule'],
+    [
+      `${walkSettings}CONSTRAINT Shorter\n`,
+      'adds CONSTRAINT Shorter, which can hide a broken rule',
+    ],
     [`${walkSettings}VIEW Steps\n`, 'adds VIEW Steps, which can hide a broken rule'],
     [`${walkSettings}\\* note\n`, 'holds "\\\\", which no setting needs'],
     [`${walkSettings}CONSTANT Rests = 1\n`, 'gives Rests a value, but its model declares no such'],
@@ -1013,7 +1042,7 @@ it(
         replays: [],
         retired,
       }),
-      [cfg('steps')]: 'SPECIFICATION Spec\n',
+      [cfg('steps')]: linkSettings,
     });
     expect((await run({ base: settled, head: again, plan: plannedWalk })).stderr).toContain(
       'The retired configuration steps is registered again',
@@ -1156,7 +1185,7 @@ describe.concurrent('the protected model check with its own drivers', { timeout:
           configurations: ['shadow'],
           violations: {},
         }),
-        [cfg('shadow')]: 'SPECIFICATION Spec\n',
+        [cfg('shadow')]: 'SPECIFICATION Spec\nINVARIANT Resting\n',
         'formal/TLC.tla': standardModule,
         'formal/Signal.tla': signalModel().replace('light = "green" \\/ Careless', 'TRUE'),
       },

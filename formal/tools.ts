@@ -14,8 +14,8 @@ const TLA2TOOLS = {
 const sha256 = (bytes: Buffer): string => createHash('sha256').update(bytes).digest('hex');
 
 export const cachedJar = async (): Promise<string> => {
-  const { STENDAR_TLA2TOOLS_JAR: override, XDG_CACHE_HOME: cache } = process.env;
-  const cacheRoot = cache === undefined || cache === '' ? join(homedir(), '.cache') : cache;
+  const override = process.env.STENDAR_TLA2TOOLS_JAR || undefined;
+  const cacheRoot = process.env.XDG_CACHE_HOME || join(homedir(), '.cache');
   const path = resolve(
     override ?? join(cacheRoot, 'stendar', `tla2tools-${TLA2TOOLS.version}.jar`),
   );

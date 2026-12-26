@@ -1,3 +1,5 @@
+import { resolve } from 'node:path';
+
 const machine = ['PATH', 'HOME', 'TMPDIR'];
 const network = [
   'HTTPS_PROXY',
@@ -22,13 +24,41 @@ const packageManager = [
   'pnpm_config_cache_dir',
 ];
 
+const places = new Set([
+  'npm_config_store_dir',
+  'npm_config_userconfig',
+  'pnpm_config_store_dir',
+  'CURL_CA_BUNDLE',
+  'HOME',
+  'JAVA_HOME',
+  'NODE_EXTRA_CA_CERTS',
+  'NPM_CONFIG_CACHE',
+  'SSL_CERT_DIR',
+  'SSL_CERT_FILE',
+  'STENDAR_TLA2TOOLS_JAR',
+  'TEMP',
+  'TMP',
+  'TMPDIR',
+  'XDG_CONFIG_HOME',
+  'XDG_STATE_HOME',
+  ...packageManager.filter((name) => name !== 'COREPACK_ENABLE_DOWNLOAD_PROMPT'),
+]);
+
+const isRelative = (path: string) => !/^(?:[~/]|$)|\$\{/u.test(path);
+
 const passing = (names: readonly string[]): Record<string, string> =>
   Object.fromEntries(
     names.flatMap((name) => {
       const value = process.env[name];
-      return value === undefined ? [] : [[name, value]];
+      if (value === undefined) return [];
+      return [[name, places.has(name) && isRelative(value) ? resolve(value) : value]];
     }),
   );
+
+export const callerEnvironment = (): NodeJS.ProcessEnv => ({
+  ...process.env,
+  ...passing([...places]),
+});
 
 export const javaEnvironment = () => passing([...machine, 'JAVA_HOME']);
 

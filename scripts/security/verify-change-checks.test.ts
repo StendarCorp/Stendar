@@ -10,7 +10,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { dirname, join, relative } from 'node:path';
 import { Schema } from 'effect';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -22,6 +22,7 @@ import type { TestRun } from '../ci/test-runs.ts';
 import {
   integrationSelection,
   runFormat,
+  runMergedInstall,
   runTypecheck,
   selectIntegrationFiles,
   verifyChange,
@@ -117,6 +118,29 @@ describe('change verification checks formatting and lint on the merged tree', ()
     lintRunner: undefined,
     typeAwareLintRunner: undefined,
   };
+
+  it('gives every program the folder that the caller named, whatever folder it starts in', () => {
+    const repo = repository();
+    const programs = join(repo.evidenceParent, 'programs');
+    mkdirSync(programs);
+    writeFileSync(
+      join(programs, 'corepack'),
+      `#!/bin/sh\necho "$TMPDIR|$NPM_CONFIG_CACHE|$npm_config_cache|$NPM_CONFIG_USERCONFIG|$XDG_CACHE_HOME" >> ${programs}/folders\n`,
+      { mode: 0o755 },
+    );
+    vi.stubEnv('PATH', `${programs}:${process.env.PATH}`);
+    vi.stubEnv('TMPDIR', relative(process.cwd(), programs));
+    vi.stubEnv('NPM_CONFIG_CACHE', relative(process.cwd(), programs));
+    vi.stubEnv('npm_config_cache', '~/cache');
+    vi.stubEnv('NPM_CONFIG_USERCONFIG', '${HOME}/settings');
+    vi.stubEnv('XDG_CACHE_HOME', '');
+    const input = { cwd: repo.cwd, evidenceDirectory: repo.evidenceParent };
+    expect([runMergedInstall(input).status, runFormat(input).status]).toEqual([0, 0]);
+    const folders = readFileSync(join(programs, 'folders'), 'utf8').trim().split('\n');
+    expect(new Set(folders)).toEqual(
+      new Set([`${programs}|${programs}|~/cache|\${HOME}/settings|`]),
+    );
+  });
 
   it.each([
     ['format', runFormat],
@@ -825,6 +849,55 @@ describe('change verification replays the cases of a touched model against its c
     expect(result).toMatchObject({ status: 'passed' });
     expect(replays.calls).toEqual(['lib/crossing.test.ts']);
   });
+
+  it.each(['--global', '--local'])(
+    'merges the same way whatever the %s settings and the attributes have Git do with a renamed folder and a conflict',
+    (scope) => {
+      const rail = (gauge: number, sleepers: number) =>
+        `export const gauge = ${gauge};\nexport const sleepers = ${sleepers};\nexport const lamps = 3;\n`;
+      const merge = (onMain: (repo: ReturnType<typeof repository>) => void) => {
+        const repo = repository();
+        repo.write('lib/crossing.ts', rail(1435, 1700));
+        repo.write('lib/signal.ts', 'export const arms = 2;\n');
+        repo.write('.gitattributes', '*.ts merge=union\n');
+        const start = repo.commit();
+        repo.write('lib/crossing.ts', rail(1435, 1800));
+        const edit = repo.commit();
+        repo.write('lib/barrier.ts', 'export const barriers = 4;\n');
+        const addition = repo.commit();
+        repo.git('checkout', '-q', '--detach', start);
+        onMain(repo);
+        const base = repo.commit();
+        vi.stubEnv('GIT_CONFIG_GLOBAL', join(repo.evidenceParent, 'caller.gitconfig'));
+        for (const [name, value] of [
+          ['merge.directoryRenames', 'true'],
+          ['merge.renames', 'false'],
+          ['merge.renameLimit', '1'],
+          ['merge.default', 'union'],
+          ['merge.renormalize', 'true'],
+        ] as const)
+          execFileSync('git', ['config', scope, name, value], { cwd: repo.cwd });
+        return (head: 'edit' | 'addition') => {
+          const commit = { edit, addition }[head];
+          repo.git('checkout', '-q', '--detach', commit);
+          return verifyChange({
+            ...repo,
+            base,
+            head: commit,
+            authoredFilesRunner: authoredFilesRunner(passingScan),
+            runner: passingRunner(repo),
+          });
+        };
+      };
+      const renamed = merge((repo) => {
+        repo.git('mv', 'lib', 'rails');
+      });
+      expect(renamed('edit')).toMatchObject({ status: 'passed' });
+      expect(renamed('addition')).toMatchObject({ reason: 'merge-conflict' });
+      const edited = merge((repo) => repo.write('lib/crossing.ts', rail(1435, 1900)));
+      expect(edited('edit')).toMatchObject({ reason: 'merge-conflict' });
+    },
+  );
 
   it('takes a replay from the script tests only when their report shows that all of it passed', () => {
     const reported =

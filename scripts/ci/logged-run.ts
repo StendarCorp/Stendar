@@ -1,6 +1,7 @@
 import { spawnSync } from 'node:child_process';
 import type { SpawnSyncReturns } from 'node:child_process';
 import { closeSync, openSync } from 'node:fs';
+import { callerEnvironment } from '../../formal/environment.ts';
 
 export function runLogged<R extends object>({
   log,
@@ -28,5 +29,6 @@ export const frozenInstall = ({
 }): SpawnSyncReturns<Buffer> =>
   spawnSync('corepack', ['pnpm', 'install', '--frozen-lockfile'], {
     cwd,
+    env: callerEnvironment(),
     stdio: ['ignore', descriptor, descriptor],
   });

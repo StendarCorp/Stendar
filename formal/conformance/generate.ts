@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { changedBetween, problemWith, relevantSpecifications, runTlc, sourceOf } from '../check.ts';
+import { problemWith, relevantSpecifications, runTlc, sourceOf } from '../check.ts';
 import {
   isTable,
   MODELS,
@@ -14,6 +14,7 @@ import {
 } from '../drift.ts';
 import { pnpmEnvironment } from '../environment.ts';
 import { readIfPresent, scratchFolder } from '../files.ts';
+import { touchedPaths } from '../git.ts';
 import { readSetting } from '../settings.ts';
 import { cachedJar } from '../tools.ts';
 
@@ -673,7 +674,7 @@ const requestedSpecifications = (args: readonly string[]): ReadonlySet<string> |
       'usage: node formal/conformance/generate.ts --check --if-changed <base> <head>',
     );
   }
-  return relevantSpecifications(changedBetween(base, head));
+  return relevantSpecifications(touchedPaths(process.cwd(), base, head));
 };
 
 const main = async (): Promise<void> => {

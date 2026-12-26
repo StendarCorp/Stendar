@@ -9,8 +9,9 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join, posix } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { dirname, join, posix, relative } from 'node:path';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { MODELS } from '../../formal/drift.ts';
 import { isolatedChildEnvironment } from '../../tests/isolated-home.ts';
 import { matching } from '../../tests/matchers.ts';
 import policyRoot from '../security/policy-root.json' with { type: 'json' };
@@ -325,6 +326,85 @@ describe('review plan', { timeout: 30_000 }, () => {
     expect(plan.verificationDepth).toBe(4);
     expect(plan.requiresFreshReview).toBe(true);
     expect(plan.checks).toContain('admission-policy-tests');
+  });
+
+  it('names the model of code that main has renamed since, and changes nothing else in the plan', () => {
+    const modelled = MODELS.find(({ model }) => model === 'formal/Pairing.tla')?.paths[0] ?? '';
+    const code = 'export const links = 4;\nexport const spares = 2;\n';
+    const planAfterRename = (target: string) => {
+      const r = repository();
+      const former = 'src/cli/former.ts';
+      r.write(former, code);
+      const start = r.commit('code under its former name');
+      r.write(former, code.replace('2', '3'));
+      const head = r.commit('change it there');
+      r.git('checkout', '-q', '--detach', start);
+      r.git('rm', '-q', former);
+      r.write(target, code);
+      return planChange({ repo: r.repo, base: r.commit('rename it on main'), head });
+    };
+    const missed = planAfterRename(modelled);
+    const ordinary = planAfterRename(join(dirname(modelled), 'unmodelled.ts'));
+    expect(ordinary.models).toEqual([]);
+    expect(missed.models).toEqual(['Pairing.tla']);
+    expect(missed.checks.filter((check) => !ordinary.checks.includes(check))).toEqual([
+      'model:Pairing.tla',
+    ]);
+    expect([missed.reviewerCount, ordinary.reviewerCount]).toEqual([1, 1]);
+    expect(missed.verificationDepth).toBe(4);
+    const named = { rule: 'formal-invariant', path: modelled, side: 'candidate' };
+    expect(missed.reasons).toContainEqual(named);
+    expect(missed.reasons.filter(({ rule }) => rule !== named.rule)).toEqual(ordinary.reasons);
+  });
+
+  it('plans a change that conflicts with main from its own files', () => {
+    const modelled = MODELS.find(({ model }) => model === 'formal/Pairing.tla')?.paths[0] ?? '';
+    const r = repository();
+    r.write(modelled, 'export const links = 1;\n');
+    const start = r.commit('modelled code');
+    r.write(modelled, 'export const links = 2;\n');
+    const head = r.commit('change it');
+    r.git('checkout', '-q', '--detach', start);
+    r.write(modelled, 'export const links = 3;\n');
+    const conflicting = planChange({ repo: r.repo, base: r.commit('change it on main'), head });
+    const alone = planChange({ repo: r.repo, base: start, head });
+    expect(conflicting.models).toEqual(['Pairing.tla']);
+    expect([conflicting.checks, conflicting.reviewerCount, conflicting.verificationDepth]).toEqual([
+      alone.checks,
+      alone.reviewerCount,
+      alone.verificationDepth,
+    ]);
+  });
+
+  it('gives the reasons of one changed file together', () => {
+    const [first = '', second = ''] = MODELS.flatMap(({ paths }) => paths)
+      .filter((path) => path.startsWith('control/src/coordination/'))
+      .toSorted();
+    const r = repository();
+    r.write(first, 'export const first = 1;\n');
+    r.write(second, 'export const second = 1;\n');
+    const { reasons } = planChange({ repo: r.repo, base: r.base, head: r.commit('add both') });
+    const rules = (path: string) =>
+      reasons.filter((reason) => reason.path === path && reason.side === 'change');
+    expect(rules(first).map(({ rule }) => rule)).toContain('formal-invariant');
+    expect(reasons.filter(({ side }) => side === 'candidate')).toEqual([]);
+    expect(reasons.filter(({ side }) => side === 'change')).toEqual([
+      ...rules(first),
+      ...rules(second),
+    ]);
+  });
+
+  it('plans from a scratch folder that the caller names from where it stands', () => {
+    const r = repository();
+    r.write('src/cli/price.ts', 'export const price = 5;\n');
+    const head = r.commit('change a price');
+    const scratch = join(r.repo, '.git', 'scratch');
+    mkdirSync(scratch);
+    vi.stubEnv('TMPDIR', relative(process.cwd(), scratch));
+    onTestFinished(() => {
+      vi.unstubAllEnvs();
+    });
+    expect(planChange({ repo: r.repo, base: r.base, head }).models).toEqual([]);
   });
 
   it('keeps one reviewer for action list page limits alone and two for a mixed execution edit', () => {

@@ -2,6 +2,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import {
   copyFileSync,
   existsSync,
+  globSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -1145,7 +1146,8 @@ describe('workflow security and required CI contracts', () => {
       git('init', '-q');
       for (const path of [...MODELLED_PATHS, ...MODEL_PATHS]) write(path, path);
       copyFileSync(join(root, mapping), join(repo, mapping));
-      copyFileSync(join(root, 'formal/drift.ts'), join(repo, 'formal/drift.ts'));
+      for (const driver of globSync('formal/*.ts', { cwd: root }))
+        copyFileSync(join(root, driver), join(repo, driver));
       write('scripts/ci/run-planned-models.ts', 'console.log("after protected drift");');
       const original = readFileSync(join(repo, mapping), 'utf8');
       const base = commit('protected model inventory');
@@ -1159,7 +1161,10 @@ describe('workflow security and required CI contracts', () => {
       const updated = commit('update its model');
       write(mapping, original.replace(oldPath, newPath + '.missing'));
       const missing = commit('declare a missing target');
-      const run = (tree: string, head: string, command: string) => {
+      git('checkout', '-q', '--detach', base);
+      write(oldPath, `${oldPath}\nchanged`);
+      const behind = commit('change the code under its former name');
+      const run = (tree: string, head: string, command: string, target = base) => {
         git('checkout', '-q', '--detach', tree);
         return spawnSync('bash', ['-ec', command], {
           cwd: repo,
@@ -1168,7 +1173,7 @@ describe('workflow security and required CI contracts', () => {
             ...env,
             RUNNER_TEMP: directory,
             GITHUB_WORKSPACE: repo,
-            TURBO_SCM_BASE: base,
+            TURBO_SCM_BASE: target,
             TURBO_SCM_HEAD: head,
             GITHUB_STEP_SUMMARY: '/dev/null',
           },
@@ -1185,6 +1190,9 @@ describe('workflow security and required CI contracts', () => {
         const refusal = run(base, moved, protectedChecks);
         expect(refusal.status).not.toBe(0);
         expect(refusal.stderr).toContain('but not formal/Pairing.tla');
+        const renamedSince = run(moved, behind, protectedChecks, moved);
+        expect(renamedSince.status).not.toBe(0);
+        expect(renamedSince.stderr).toContain(`but not formal/Pairing.tla:\n  ${newPath}`);
       }
       const candidateCheck = jobSteps('pull-request-static').find(
         (step) => step.name === 'Check the proposed formal model mapping',

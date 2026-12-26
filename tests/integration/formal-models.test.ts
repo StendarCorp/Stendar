@@ -1,8 +1,8 @@
 import { spawnSync } from 'node:child_process';
 import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { resolve } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { dirname, resolve } from 'node:path';
+import { describe, expect, it, onTestFinished } from 'vitest';
 import { problemWith, relevantSpecifications, specificationFor } from '../../formal/check.ts';
 import { decodeModelRegistry, driftProblem, MODELS, touchedModels } from '../../formal/drift.ts';
 import { cachedJar } from '../../formal/tools.ts';
@@ -110,6 +110,72 @@ describe('the formal models and the code each one describes', () => {
       }),
     ]).toEqual([null, null]);
   });
+
+  it.each([
+    'Model-Unchanged:\nCo-Authored-By: Signaller <signaller@localhost>',
+    'Model-Unchanged: \t\r\n\r\nThe rest of the message',
+    'Model-Unchanged:',
+  ])('does not take %j for a reason why the model still holds', (trailer) => {
+    const problem = driftProblem({
+      changedPaths: [pathOf('MoneyActions.tla')],
+      commitMessages: [`fix: a change\n\n${trailer}`],
+    });
+    expect(problem).toContain('This change touches modelled code but not formal/MoneyActions.tla:');
+  });
+
+  it.each(['check.ts', 'conformance/generate.ts'])(
+    'has formal/%s check a model whose code main has renamed since the change was made',
+    (driver) => {
+      const dir = mkdtempSync(resolve(tmpdir(), 'stendar-renamed-code-'));
+      onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+      const git = (...args: string[]) => {
+        const identity = ['-c', 'user.name=fixture', '-c', 'user.email=fixture@localhost'];
+        const { status, stdout, stderr } = spawnSync(
+          'git',
+          [...identity, '-c', 'commit.gpgSign=false', ...args],
+          {
+            cwd: dir,
+            encoding: 'utf8',
+            env: { ...isolatedChildEnvironment(), PATH: process.env.PATH },
+          },
+        );
+        expect(status, stderr).toBe(0);
+        return stdout.trim();
+      };
+      const commit = (path: string, text: string) => {
+        mkdirSync(dirname(resolve(dir, path)), { recursive: true });
+        writeFileSync(resolve(dir, path), text);
+        git('add', '--all');
+        git('commit', '-qm', 'change');
+        return git('rev-parse', 'HEAD');
+      };
+      const code = 'export const gauge = 1435;\nexport const sleepers = 1700;\n';
+      git('init', '-q');
+      const start = commit('src/former-name.ts', code);
+      const head = commit('src/former-name.ts', code.replace('1700', '1800'));
+      git('checkout', '-q', '--detach', start);
+      git('rm', '-q', 'src/former-name.ts');
+      const base = commit(pathOf('MoneyActions.tla'), code);
+      const { status, stdout, stderr } = spawnSync(
+        process.execPath,
+        [resolve(root, 'formal', driver), '--check', '--if-changed', base, head].filter(
+          (argument) => driver !== 'check.ts' || argument !== '--check',
+        ),
+        {
+          cwd: dir,
+          encoding: 'utf8',
+          env: {
+            ...isolatedChildEnvironment(),
+            PATH: process.env.PATH,
+            STENDAR_TLA2TOOLS_JAR: resolve(dir, 'none.jar'),
+          },
+        },
+      );
+      expect(stdout).toBe('');
+      expect(stderr).toContain('STENDAR_TLA2TOOLS_JAR names a missing file');
+      expect(status).not.toBe(0);
+    },
+  );
 });
 
 describe('the judge of a TLC run', () => {
@@ -135,6 +201,8 @@ describe('the judge of a TLC run', () => {
     ['a count without a digit', [ended, counted(',', '0')]],
     ['a count with digits missing', [ended, counted('1,04', '0')]],
     ['a second summary that contradicts it', [ended, counted('40', '0'), counted('40', '7')]],
+    ['a second summary without a state', [ended, counted('40', '0'), counted('0', '0')]],
+    ['a second summary with digits missing', [ended, counted('40', '0'), counted('1,04', '0')]],
     ['an earlier summary that contradicts it', [ended, counted('40', '7'), counted('40', '0')]],
     ['a summary from before the end', [counted('40', '0'), ended]],
   ])('refuses a run with %s', (_name, lines) => {

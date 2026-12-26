@@ -4,6 +4,7 @@ import { join, posix, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import ts from 'typescript';
 import { relevantSpecifications, replayedSpecifications } from '../../formal/check.ts';
+import { mergedTree } from '../../formal/git.ts';
 import { selectChangeIntegration } from './exchange-integration.ts';
 import { isPolicyRootPath } from '../security/policy-root.ts';
 import { runFeatureVerificationCheck } from './feature-verification.ts';
@@ -16,13 +17,7 @@ import {
   type CreateImportResolver,
 } from './money-path.ts';
 import { fixProofScope } from './prove-fix.ts';
-import {
-  mergedTree,
-  reviewDiff,
-  reviewGitText,
-  reviewReader,
-  type ReviewReader,
-} from './review-git.ts';
+import { reviewDiff, reviewGitText, reviewReader, type ReviewReader } from './review-git.ts';
 import { isPlainDocumentPath, isPrivilegedOperatorGuide } from './verify-change.ts';
 
 type Side = 'base' | 'target' | 'head' | 'candidate' | 'reviewed' | 'prospective' | 'change';
@@ -385,6 +380,13 @@ function classify(
     for (const proof of proofs) checks.add(proof);
     reasons.push({ rule, path, side });
   };
+  const addModels = (path: string, side: Side) => {
+    for (const model of relevantSpecifications([path])) {
+      models.add(model);
+      add('formal-invariant', path, side, 4, `model:${model}`);
+      if (replayedSpecifications.has(model)) checks.add('model-conformance');
+    }
+  };
 
   const plainDocs =
     !integration.selected &&
@@ -443,13 +445,11 @@ function classify(
       )
     )
       add('release-authenticity', path, 'change', 4, 'artifact-trust-refusal');
-    for (const model of relevantSpecifications([path])) {
-      models.add(model);
-      add('formal-invariant', path, 'change', 4, `model:${model}`);
-      if (replayedSpecifications.has(model)) checks.add('model-conformance');
-    }
+    addModels(path, 'change');
     if (path.startsWith('scripts/')) checks.add('script-tests');
   }
+  for (const path of reader.touched(base, head))
+    if (!paths.includes(path)) addModels(path, 'candidate');
 
   const views: [Side, string, ReadonlyMap<string, string>][] = [
     ['base', mergeBase, before],
@@ -457,7 +457,7 @@ function classify(
   ];
   if (base !== mergeBase) {
     views.push(['target', base, treeEntries(reader, base)]);
-    const candidate = mergedTree(repo, base, head);
+    const candidate = reader.merged(base, head);
     if (candidate !== undefined)
       views.push(['candidate', candidate, treeEntries(reader, candidate)]);
   }
@@ -627,7 +627,7 @@ export function planChange(
       git(repo, 'rev-parse', '--verify', `${sha}^{commit}`).trim() !== sha
     )
       throw new Error('review:plan requires full commit SHAs present in the source repository');
-  const scratch = mkdtempSync(join(tmpdir(), 'stendar-review-plan-'));
+  const scratch = mkdtempSync(resolve(tmpdir(), 'stendar-review-plan-'));
   try {
     const checkout = join(scratch, 'source');
     git(

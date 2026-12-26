@@ -241,6 +241,25 @@ describe('a fix proof asks the real Vitest report for its evidence', () => {
     });
   });
 
+  it('proves a fix beside another file that fails in a test or only in a hook', () => {
+    const others = [
+      "it('fails', () => { throw new Error('no'); });",
+      "describe('later', () => { afterAll(() => { throw new Error('no'); }); it('ends', () => {}); });",
+    ];
+    for (const failing of others) {
+      const repo = repository();
+      repo.write(
+        'tests/integration/more/tests/integration/total.test.ts',
+        `import { afterAll, describe, it } from 'vitest';\nit('is another file', () => {});\n${failing}\n`,
+      );
+      const base = repo.commit('test(total): add a failing file');
+      repo.write('src/total.ts', fixedTotal);
+      repo.write('tests/integration/total.test.ts', totalTest('expect(total(1, 2)).toBe(3);'));
+      const proof = prove({ ...repo, base }, repo.commit('fix(total): add the amounts'));
+      expect(proof.verdict, failing).toBe('proven');
+    }
+  });
+
   it('refuses a fix whose test file fails only in a hook, also when another file fails too', () => {
     const repo = repository();
     repo.write(

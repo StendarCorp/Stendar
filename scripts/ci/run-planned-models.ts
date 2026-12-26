@@ -11,6 +11,7 @@ import {
   type ModelRegistration,
 } from '../../formal/drift.ts';
 import { javaEnvironment } from '../../formal/environment.ts';
+import { mergedTree, pathsBetween } from '../../formal/git.ts';
 import { readSetting } from '../../formal/settings.ts';
 import { cachedJar } from '../../formal/tools.ts';
 import {
@@ -18,7 +19,7 @@ import {
   requireKeptSetting,
   requireProtectedModels,
 } from './protected-models.ts';
-import { mergedTree, reviewGit, reviewGitText } from './review-git.ts';
+import { reviewGit, reviewGitText } from './review-git.ts';
 
 const plan = Schema.decodeUnknownSync(
   Schema.Struct({
@@ -132,19 +133,11 @@ if (
 ) {
   throw new Error('The protected plan and model obligations disagree');
 }
-const changed = reviewGitText(
-  process.cwd(),
-  'diff',
-  '--no-renames',
-  '--name-only',
-  '-z',
-  base + '...' + head,
-  '--',
-).split('\0');
-for (const { model } of touchedModels(changed, protectedModels))
+const landing = mergedTree(process.cwd(), base, head);
+const touched = pathsBetween(process.cwd(), { base, head, merged: landing });
+for (const { model } of touchedModels(touched, protectedModels))
   if (!planned.some((entry) => entry.model === model))
     throw new Error('Missing required model: ' + basename(model));
-const landing = mergedTree(process.cwd(), base, head);
 if (landing === undefined) throw new Error('The proposed head conflicts with the protected base');
 const registry = registryOf(landing);
 const retirements = requireProtectedModels(protectedModels, registry);

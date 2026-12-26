@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { execFileSync, spawn } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { MODELS, touchedModels } from './drift.ts';
 import { javaEnvironment } from './environment.ts';
 import { scratchFolder } from './files.ts';
+import { touchedPaths } from './git.ts';
 import { readSetting } from './settings.ts';
 import { cachedJar } from './tools.ts';
 
@@ -162,11 +163,6 @@ export const replayedSpecifications: ReadonlySet<string> = new Set(
   MODELS.filter(({ replays }) => replays.length > 0).map(({ model }) => basename(model)),
 );
 
-export const changedBetween = (base: string, head: string): readonly string[] =>
-  execFileSync('git', ['diff', '--name-only', `${base}...${head}`], { encoding: 'utf8' })
-    .split('\n')
-    .filter((path) => path.length > 0);
-
 const main = async (): Promise<void> => {
   let requested = process.argv.slice(2);
   let relevant: ReadonlySet<string> | null = null;
@@ -175,7 +171,7 @@ const main = async (): Promise<void> => {
     if (base === undefined || head === undefined) {
       throw new Error('usage: node formal/check.ts --if-changed <base> <head>');
     }
-    relevant = relevantSpecifications(changedBetween(base, head));
+    relevant = relevantSpecifications(touchedPaths(process.cwd(), base, head));
     if (relevant.size === 0) {
       console.log('the change touches neither a model nor modelled code; nothing to check');
       return;

@@ -38,6 +38,7 @@ describe('the folder that a caller names for the tool', () => {
     ['a relative copy', { STENDAR_TLA2TOOLS_JAR: `held/${cached}` }, 'held'],
     ['a relative cache', { XDG_CACHE_HOME: 'held' }, 'held'],
     ['an empty cache setting', { XDG_CACHE_HOME: '' }, '.cache'],
+    ['an empty copy setting', { STENDAR_TLA2TOOLS_JAR: '' }, '.cache'],
   ])('is the one it means there, for %s', async (_name, env, folder) => {
     const directory = realpathSync(mkdtempSync(join(tmpdir(), 'stendar-tool-')));
     onTestFinished(() => rmSync(directory, { recursive: true, force: true }));
@@ -73,6 +74,14 @@ describe('the reader of model settings', () => {
     });
   });
 
+  it.each(['INVARIANT Safe', 'PROPERTY Ends'])('accepts %j as the only rule', (rule) => {
+    const { named } = parseSetting(`SPECIFICATION Spec ${rule}`);
+    expect([...named].map(([kind, [name]]) => `${kind} ${name}`)).toEqual([
+      'SPECIFICATION Spec',
+      rule,
+    ]);
+  });
+
   it.each([
     ['', 'is empty'],
     [' \n', 'is empty'],
@@ -100,6 +109,11 @@ describe('the reader of model settings', () => {
     ['INVARIANT TypeOK (* NeverOpen *)', 'holds "(", which no setting needs'],
     ['INVARIANT Type\u200bOK', 'holds "\u200b", which no setting needs'],
     ['CONSTANT Small = 1x', 'holds "1", which no setting needs'],
+    ['SPECIFICATION Spec', 'names neither an INVARIANT nor a PROPERTY'],
+    [
+      'SPECIFICATION Spec CONSTANT Small = 1 CONSTRAINT Short',
+      'names neither an INVARIANT nor a PROPERTY',
+    ],
   ])('refuses %j', (source, refusal) => {
     expect(() => parseSetting(source)).toThrow(refusal);
   });
