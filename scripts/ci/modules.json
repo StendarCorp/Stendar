@@ -1220,7 +1220,8 @@
         "apps/relay/vitest.config.ts",
         "apps/relay/README.md",
         "apps/relay/Dockerfile",
-        "apps/relay/Dockerfile.dockerignore"
+        "apps/relay/Dockerfile.dockerignore",
+        "apps/relay/scripts"
       ]
     },
     {
