@@ -5,14 +5,33 @@ import {
 } from '../src/scenarios/principal-owner-unrestricted.js';
 
 const prompt = 'Offer this association to the agent? Type yes to continue: ';
-const shown = [
+const expected = {
+  agentId: 'p1',
+  agentDisplayName: 'Verifier unrestricted reader',
+  credentialId: 'ncr_1',
+  credentialIssuedAt: '2027-01-01T00:00:00.000Z',
+  credentialScopes: ['audit:read'],
+  credentialExpiresAt: '2027-01-08T00:00:00.000Z',
+  expiresAt: '2027-01-31T00:00:00.000Z',
+  operations: ['audit.read'],
+};
+const { operations, ...details } = expected;
+const terms = { ...details, ownerView: operations };
+const fields = [
   'Unrestricted owner association',
+  'Agent: p1',
+  'Agent name: "Verifier unrestricted reader"',
   'Credential: ncr_1',
+  'Credential issued: 2027-01-01T00:00:00.000Z',
+  'Credential scopes: audit:read',
+  'Credential expires: 2027-01-08T00:00:00.000Z',
+  'Association ends: 2027-01-31T00:00:00.000Z',
+  'The agent could use your owner view in 1 operation:',
   '  audit.read',
-  '  action.list',
+  'It cannot change who owns this installation or make owner decisions for you.',
   'You confirm this offer on this computer. The audit records it as a same-computer confirmation.',
-  prompt,
-].join('\n');
+];
+const shown = [...fields, prompt].join('\r\n');
 
 const record = (eventType: string, actorId: string | null, subjects: readonly string[] = []) => ({
   eventType,
@@ -31,28 +50,43 @@ const complete = [
 const input = { associationId: 'cra_1', credentialId: 'ncr_1', agentId: null };
 
 describe('principal owner unrestricted checks', () => {
-  it('passes the shown terms only when the credential, every operation and the same-computer confirmation come before the prompt', () => {
-    expect(
-      termsShownBeforeOffer(shown, {
-        credentialId: 'ncr_1',
-        operations: ['audit.read', 'action.list'],
-      }),
-    ).toEqual([]);
-    expect(
-      termsShownBeforeOffer(shown, { credentialId: 'ncr_1', operations: ['books.list'] }),
-    ).toEqual(['the terms did not list books.list']);
-    expect(
-      termsShownBeforeOffer(`${prompt}\nUnrestricted owner association ncr_1`, {
-        credentialId: 'ncr_1',
-        operations: [],
-      }),
-    ).toEqual([
-      'the terms had no heading',
-      'the terms did not name the credential',
-      'the same-computer confirmation was not disclosed',
-    ]);
-    expect(termsShownBeforeOffer('nothing', { credentialId: 'ncr_1', operations: [] })).toEqual([
+  it('requires every term and the same-computer disclosure before the first prompt', () => {
+    expect(termsShownBeforeOffer(shown, expected, terms)).toEqual([]);
+    for (const field of fields) {
+      const late = shown.replace(field, '') + field;
+      expect(termsShownBeforeOffer(late, expected, terms), field).not.toEqual([]);
+    }
+    expect(termsShownBeforeOffer(`${prompt}\n${shown}`, expected, terms)).not.toEqual([]);
+    expect(termsShownBeforeOffer('nothing', expected, terms)).toEqual([
       'the offer prompt was never shown',
+    ]);
+  });
+
+  it('rejects extra, missing or substituted operations in the display and in the offer', () => {
+    for (const ownerView of [
+      ['audit.read', 'action.list'],
+      ['audit.read', 'audit.read'],
+      [],
+      ['books.list'],
+    ]) {
+      const transcript = shown.replace('  audit.read', ownerView.map((id) => `  ${id}`).join('\n'));
+      expect(termsShownBeforeOffer(transcript, expected, terms), ownerView.join()).not.toEqual([]);
+      expect(termsShownBeforeOffer(shown, expected, { ...terms, ownerView })).not.toEqual([]);
+    }
+    expect(termsShownBeforeOffer(shown.replace('ncr_1', 'ncr_10'), expected, terms)).not.toEqual(
+      [],
+    );
+    expect(termsShownBeforeOffer(shown, expected, { ...terms, agentId: 'other' })).not.toEqual([]);
+  });
+
+  it('rejects a different nonmember as the accepting agent', () => {
+    const wrongAgent = complete.map((entry) =>
+      entry.eventType === 'identity.owner.association.offer.accepted'
+        ? record(entry.eventType, 'p2', ['ncr_1'])
+        : entry,
+    );
+    expect(offerAuditFailures(wrongAgent, input)).toEqual([
+      'the acceptance was not recorded once under the agent',
     ]);
   });
 
