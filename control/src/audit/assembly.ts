@@ -1256,7 +1256,7 @@ export const auditRecordNames = (
   return (
     input.access.queryRows(
       context,
-      `SELECT 1 AS found FROM stendar_audit_records WHERE event_type = ? AND json_extract(evidence_json, '$.${input.evidenceField}') = ? LIMIT 1`,
+      `SELECT 1 AS found FROM stendar_audit_records WHERE event_type = ? AND CASE WHEN json_valid(evidence_json) THEN json_extract(evidence_json, '$.${input.evidenceField}') END = ? LIMIT 1`,
       [input.eventType, input.value],
     ).length > 0
   );

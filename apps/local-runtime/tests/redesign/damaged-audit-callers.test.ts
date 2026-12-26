@@ -45,6 +45,11 @@ const DAMAGES = {
     "evidence_json = 'garbage'",
     'rowid = 1',
   ),
+  'the evidence of the records about the owner': changed(
+    'stendar_audit_records',
+    "evidence_json = 'garbage'",
+    "event_type = 'identity.owner.established'",
+  ),
 } satisfies Readonly<Record<string, AuditDamage>>;
 
 const repaired = {
@@ -75,6 +80,7 @@ const WHAT_THE_AUDIT_SAYS = {
   },
   'the time of the last record': unreadable,
   'the evidence of the first record': unreadable,
+  'the evidence of the records about the owner': unreadable,
 } satisfies Readonly<Record<keyof typeof DAMAGES, typeof repaired>>;
 
 const NEVER_CALLED = {
