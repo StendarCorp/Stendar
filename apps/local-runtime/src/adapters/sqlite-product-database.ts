@@ -18,11 +18,13 @@ import {
   StorageOpenError,
   StorageSettingError,
   StorageTransactionError,
+  logOfThisFiber,
   makeUnreadableLog,
   storageTransactionError as transactionError,
   type CheckpointFacts,
   type ProductDatabaseOpenOptions,
   type DamagedProductDatabaseResource,
+  type LogWriter,
   type StorageInspection,
   type StorageResourceError,
   type StorageSettingName,
@@ -325,6 +327,7 @@ const migrationDamage = (
 const makeResource = (
   database: SqliteConnection,
   settings: VerifiedConnectionSettings,
+  logged: LogWriter,
 ): SqliteProductDatabaseResource => {
   const connectionPermit = Semaphore.makeUnsafe(1);
   const logUnreadable = makeUnreadableLog();
@@ -370,7 +373,7 @@ const makeResource = (
         if (queryOnly && database.open) {
           database.pragma('query_only = OFF');
         }
-      }).pipe(Effect.ensuring(logUnreadable(context)));
+      }).pipe(Effect.ensuring(logged(logUnreadable(context))));
 
     return Effect.uninterruptibleMask((restore) =>
       Effect.flatMap(acquire, (context) =>
@@ -536,47 +539,15 @@ export const openSqliteProductDatabase = (
   StorageResourceError,
   Scope
 > =>
-  Effect.acquireRelease(
-    storageFailure(
-      () => {
-        validateOptions(options);
-        restrictStateDirectory(options.databasePath);
-        const files = restrictSqliteFiles(options.databasePath);
-        if (files.kind === 'absent') throw missingDatabaseError(options.databasePath);
-        if (files.kind === 'empty') {
-          return {
-            database: null,
-            resource: {
-              kind: 'damaged',
-              inspect: () =>
-                Effect.succeed({
-                  integrity: 'damaged',
-                  detail: 'product-database-identity-missing',
-                } as const),
-            } satisfies DamagedProductDatabaseResource,
-          };
-        }
-        const inspectionDatabase = openSqliteConnection(options.databasePath, {
-          readonly: true,
-          fileMustExist: true,
-        });
-        try {
-          const integrity = String(inspectionDatabase.pragma('quick_check', { simple: true }));
-          if (integrity !== 'ok') {
-            inspectionDatabase.close();
-            return {
-              database: null,
-              resource: {
-                kind: 'damaged',
-                inspect: () => Effect.succeed({ integrity: 'damaged', detail: integrity } as const),
-              } satisfies DamagedProductDatabaseResource,
-            };
-          }
-          const applicationId = Number(
-            inspectionDatabase.pragma('application_id', { simple: true }),
-          );
-          if (applicationId !== productDatabaseApplicationId) {
-            inspectionDatabase.close();
+  Effect.flatMap(logOfThisFiber, (logged) =>
+    Effect.acquireRelease(
+      storageFailure(
+        () => {
+          validateOptions(options);
+          restrictStateDirectory(options.databasePath);
+          const files = restrictSqliteFiles(options.databasePath);
+          if (files.kind === 'absent') throw missingDatabaseError(options.databasePath);
+          if (files.kind === 'empty') {
             return {
               database: null,
               resource: {
@@ -589,61 +560,96 @@ export const openSqliteProductDatabase = (
               } satisfies DamagedProductDatabaseResource,
             };
           }
-          inspectionDatabase.close();
-          const database = openSqliteConnection(options.databasePath, { fileMustExist: true });
+          const inspectionDatabase = openSqliteConnection(options.databasePath, {
+            readonly: true,
+            fileMustExist: true,
+          });
           try {
-            const settings = configureConnection(database, options);
-            restrictSqliteFiles(options.databasePath);
-            return { database, resource: makeResource(database, settings) };
+            const integrity = String(inspectionDatabase.pragma('quick_check', { simple: true }));
+            if (integrity !== 'ok') {
+              inspectionDatabase.close();
+              return {
+                database: null,
+                resource: {
+                  kind: 'damaged',
+                  inspect: () =>
+                    Effect.succeed({ integrity: 'damaged', detail: integrity } as const),
+                } satisfies DamagedProductDatabaseResource,
+              };
+            }
+            const applicationId = Number(
+              inspectionDatabase.pragma('application_id', { simple: true }),
+            );
+            if (applicationId !== productDatabaseApplicationId) {
+              inspectionDatabase.close();
+              return {
+                database: null,
+                resource: {
+                  kind: 'damaged',
+                  inspect: () =>
+                    Effect.succeed({
+                      integrity: 'damaged',
+                      detail: 'product-database-identity-missing',
+                    } as const),
+                } satisfies DamagedProductDatabaseResource,
+              };
+            }
+            inspectionDatabase.close();
+            const database = openSqliteConnection(options.databasePath, { fileMustExist: true });
+            try {
+              const settings = configureConnection(database, options);
+              restrictSqliteFiles(options.databasePath);
+              return { database, resource: makeResource(database, settings, logged) };
+            } catch (cause) {
+              database.close();
+              if (cause instanceof StorageSettingError) {
+                throw cause;
+              }
+              throw new StorageOpenError({ path: options.databasePath, cause });
+            }
           } catch (cause) {
-            database.close();
-            if (cause instanceof StorageSettingError) {
+            if (inspectionDatabase.open) {
+              inspectionDatabase.close();
+            }
+            if (cause instanceof StorageSettingError || cause instanceof StorageOpenError) {
               throw cause;
+            }
+            if (
+              cause instanceof Error &&
+              /file is not a database|database disk image is malformed/iu.test(cause.message)
+            ) {
+              return {
+                database: null,
+                resource: {
+                  kind: 'damaged',
+                  inspect: () =>
+                    Effect.succeed({
+                      integrity: 'damaged',
+                      detail: 'integrity-check-failed',
+                    } as const),
+                } satisfies DamagedProductDatabaseResource,
+              };
             }
             throw new StorageOpenError({ path: options.databasePath, cause });
           }
-        } catch (cause) {
-          if (inspectionDatabase.open) {
-            inspectionDatabase.close();
+        },
+        (cause) =>
+          cause instanceof StorageSettingError || cause instanceof StorageOpenError
+            ? cause
+            : new StorageOpenError({ path: options.databasePath, cause }),
+      ),
+      ({ database, resource }) =>
+        Effect.sync(() => {
+          if (database?.open === true) {
+            if (resource.kind === 'healthy') {
+              closeDatabasePreservingWal(options.databasePath, database);
+            } else {
+              database.close();
+            }
           }
-          if (cause instanceof StorageSettingError || cause instanceof StorageOpenError) {
-            throw cause;
-          }
-          if (
-            cause instanceof Error &&
-            /file is not a database|database disk image is malformed/iu.test(cause.message)
-          ) {
-            return {
-              database: null,
-              resource: {
-                kind: 'damaged',
-                inspect: () =>
-                  Effect.succeed({
-                    integrity: 'damaged',
-                    detail: 'integrity-check-failed',
-                  } as const),
-              } satisfies DamagedProductDatabaseResource,
-            };
-          }
-          throw new StorageOpenError({ path: options.databasePath, cause });
-        }
-      },
-      (cause) =>
-        cause instanceof StorageSettingError || cause instanceof StorageOpenError
-          ? cause
-          : new StorageOpenError({ path: options.databasePath, cause }),
-    ),
-    ({ database, resource }) =>
-      Effect.sync(() => {
-        if (database?.open === true) {
-          if (resource.kind === 'healthy') {
-            closeDatabasePreservingWal(options.databasePath, database);
-          } else {
-            database.close();
-          }
-        }
-      }),
-  ).pipe(Effect.map(({ resource }) => resource));
+        }),
+    ).pipe(Effect.map(({ resource }) => resource)),
+  );
 
 export const initializeFreshSqliteProductDatabase = (
   options: ProductDatabaseOpenOptions,

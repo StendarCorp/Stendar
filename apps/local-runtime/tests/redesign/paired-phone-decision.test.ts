@@ -1,7 +1,7 @@
 import { ownerGrant } from '../../../../control/tests/support/owner-decision.js';
 import { Buffer } from 'node:buffer';
 import { createDecipheriv, createECDH, createHash, hkdfSync, randomBytes } from 'node:crypto';
-import { Effect } from 'effect';
+import { Context, Effect, Scope } from 'effect';
 import { afterEach, describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { readActionRow, type ActionRow } from '@stendar/control/actions/assembly';
@@ -277,9 +277,15 @@ const withHarness = <A>(test: (harness: Harness) => Promise<A>): Promise<A> =>
       phones,
       decisions: makePairedPhoneDecisionPrograms({
         ...dependencies,
-        stop: makeEmergencyStop({ ...dependencies, cancelling: financial.scope }),
+        stop: makeEmergencyStop({
+          ...dependencies,
+          cancelling: Context.make(Scope.Scope, financial.scope),
+        }),
       }),
-      stop: makeEmergencyStop({ ...dependencies, cancelling: financial.scope }),
+      stop: makeEmergencyStop({
+        ...dependencies,
+        cancelling: Context.make(Scope.Scope, financial.scope),
+      }),
       channelId,
       phone: await newPhoneAuthenticator(),
       propose: async (key, notional = '100.5'): Promise<ActionRow> => {
@@ -1656,6 +1662,7 @@ describe('stopping from a paired phone', () => {
       await grantResume(harness);
       const listed = async () => {
         const logs = daemonLogs();
+        harness.financial.logTo(logs.layer);
         const list = await run(
           makeFinancialAuthorityPrograms({ resource, access, clock })
             .listEmergency(enrolledSession)
@@ -1714,7 +1721,7 @@ describe('stopping from a paired phone', () => {
         access,
         clock,
         stop: makeEmergencyStop({
-          cancelling: harness.financial.scope,
+          cancelling: Context.make(Scope.Scope, harness.financial.scope),
           access,
           clock,
           resource: {
@@ -1781,7 +1788,7 @@ describe('stopping from a paired phone', () => {
       return {
         stopped: await run(
           makeEmergencyStop({
-            cancelling: harness.financial.scope,
+            cancelling: Context.make(Scope.Scope, harness.financial.scope),
             resource,
             access: readableOnly(access, [
               'stendar_authority_emergency_restrictions',

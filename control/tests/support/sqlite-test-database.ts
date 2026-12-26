@@ -1,10 +1,12 @@
 import Database from 'better-sqlite3-multiple-ciphers';
 import { Effect, Semaphore, type Scope } from 'effect';
 import {
+  logOfThisFiber,
   makeUnreadableLog,
   StoredRows,
   StorageTransactionError,
   storageTransactionError,
+  type LogWriter,
   type ProductDatabaseResource,
   type StorageInspection,
   type TransactionContext,
@@ -113,6 +115,7 @@ const snapshotOf = (database: Database.Database): Buffer => {
 const makeDatabase = (
   database: Database.Database,
   settings: ProductDatabaseResource['settings'],
+  logged: LogWriter,
 ): AlterableTestDatabase => {
   const permit = Semaphore.makeUnsafe(1);
   const logUnreadable = makeUnreadableLog();
@@ -157,7 +160,7 @@ const makeDatabase = (
               } finally {
                 if (mode === 'read') database.exec('PRAGMA query_only = OFF');
               }
-            }).pipe(Effect.ensuring(logUnreadable(context))),
+            }).pipe(Effect.ensuring(logged(logUnreadable(context)))),
         ),
       );
   const accessFor = <Access>(
@@ -211,7 +214,7 @@ export const openSqliteTestDatabase = (
     foreignKeys: true,
     busyTimeoutMs,
   } as const satisfies ProductDatabaseResource['settings'];
-  return Effect.map(
+  return Effect.flatMap(
     Effect.acquireRelease(
       Effect.sync(() => {
         const database = new Database(source);
@@ -223,6 +226,6 @@ export const openSqliteTestDatabase = (
       }),
       (database) => Effect.sync(() => database.close()),
     ),
-    (database) => makeDatabase(database, settings),
+    (database) => Effect.map(logOfThisFiber, (logged) => makeDatabase(database, settings, logged)),
   );
 };

@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { Cause, Data, Effect } from 'effect';
+import { Cause, Data, Effect, Logger } from 'effect';
 import { z } from 'zod';
 import { RefusedValueError } from '../contracts/index.js';
 import type { TransactionContext } from './index.js';
@@ -316,6 +316,13 @@ export class StoredRows extends Sealed {
   }
 }
 
+export type LogWriter = (lines: Effect.Effect<void>) => Effect.Effect<void>;
+
+export const logOfThisFiber: Effect.Effect<LogWriter> = Effect.map(
+  Logger.CurrentLoggers,
+  (loggers) => (lines) => Effect.provideService(lines, Logger.CurrentLoggers, loggers),
+);
+
 const lineFor = ({ record, cause, subject }: Damage): Effect.Effect<void> =>
   Effect.logWarning(UNREADABLE_RECORDS[record], Cause.fail(cause)).pipe(annotateLog(subject));
 
@@ -336,11 +343,15 @@ export const makeUnreadableLog = (monotonicNow: () => number = () => performance
       if (now - (saidMoreAt.get(damage.record) ?? -Infinity) < NAMED_AGAIN_AFTER_MILLISECONDS) {
         return Effect.void;
       }
-      saidMoreAt.set(damage.record, now);
-      return Effect.logWarning('more stored records cannot be read than this log names');
+      return Effect.andThen(
+        Effect.logWarning('more stored records cannot be read than this log names'),
+        Effect.sync(() => saidMoreAt.set(damage.record, now)),
+      );
     }
-    names.set(damage.key, now);
-    return lineFor(damage);
+    return Effect.andThen(
+      lineFor(damage),
+      Effect.sync(() => names.set(damage.key, now)),
+    );
   };
 
   return (context: TransactionContext): Effect.Effect<void> =>

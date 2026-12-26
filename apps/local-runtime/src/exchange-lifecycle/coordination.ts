@@ -33,7 +33,7 @@ import {
   makeRestartClassification,
   makeStartupObservation,
 } from '@stendar/control/coordination/restart-classification';
-import type { Scope } from 'effect';
+import type { Context, Scope } from 'effect';
 
 export const EXCHANGE_LIFECYCLE_OWNED_FIBERS = ['action-worker', 'reconciliation-loop'] as const;
 
@@ -41,7 +41,7 @@ export type ExchangeLifecycleCoordinationDependencies = ProposalAcceptanceDepend
   ProposalDecisionDependencies & {
     readonly ports: readonly EffectExecutionPort[];
     readonly portCatalog: ExecutionPortCatalog;
-    readonly cancelling: Scope.Scope;
+    readonly cancelling: Context.Context<Scope.Scope>;
     readonly liveControls: { readonly factsFor: LiveControlFactsReader };
   };
 

@@ -174,6 +174,7 @@ const storedRowExports = [
   'countIs',
   'damaged',
   'damagedToo',
+  'logOfThisFiber',
   'makeUnreadableLog',
   'readableAmong',
   'storedColumn',

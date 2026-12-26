@@ -1669,7 +1669,7 @@ export const productionDaemon = (
       nowMilliseconds: coinbaseConnection.nowMilliseconds,
     });
     const coordination = makeExchangeLifecycleCoordination({
-      cancelling: yield* Effect.scope,
+      cancelling: yield* Effect.context<Scope>(),
       resource,
       access,
       clock: clocks.disclosed,

@@ -15,6 +15,7 @@ import {
   type StoredRecordKind,
   type TransactionContext,
 } from '@stendar/control/resources';
+import { createRuntimeLogger, daemonLogLayer } from '../../src/composition/daemon.js';
 import { daemonLogs } from './daemon-logs.js';
 
 const hour = 3_600_000;
@@ -74,6 +75,34 @@ const planLines = (count: number, first = 0) =>
 const moreLine = { level: 'warn', message: more, context: {} };
 
 describe('the log of stored records that cannot be read', () => {
+  it.each([
+    { what: 'the name of a record', rows: plans(1), lines: 1 },
+    { what: 'the line about more records', rows: plans(101), lines: 101 },
+  ])('writes $what again when the log broke on it, and then once', async ({ rows, lines }) => {
+    const written: string[] = [];
+    let tries = 0;
+    const breaking = daemonLogLayer(
+      createRuntimeLogger((_level, line) => {
+        tries += 1;
+        if (tries === lines) throw new Error('the log is full');
+        written.push(line);
+      }),
+      () => undefined,
+    );
+    const log = makeUnreadableLog(() => 0);
+
+    for (let turn = 0; turn < 3; turn += 1) {
+      const context = newContext();
+      for (const [record, columns] of rows) {
+        new StoredRows(context, [columns]).each(storedColumn(record, 'value', z.string()));
+      }
+      await Effect.runPromiseExit(Effect.provide(log(context), breaking));
+    }
+
+    expect(written).toHaveLength(lines);
+    expect(tries).toBe(lines + 1);
+  });
+
   it('names a damaged record once in an hour, and once more when an hour has passed', async () => {
     const { transaction, clock, entries } = recordedLog();
 

@@ -1,4 +1,4 @@
-import { Effect, Fiber, type Scope } from 'effect';
+import { Context, Effect, Fiber, Scope } from 'effect';
 import type { WaitingAction } from '../actions/assembly.js';
 import type { ActionId } from '../actions/index.js';
 import {
@@ -44,7 +44,7 @@ import {
 import { endStoppedWork } from './stopped-work.js';
 
 export type EmergencyStopDependencies = FinancialCoordinationDependencies & {
-  readonly cancelling: Scope.Scope;
+  readonly cancelling: Context.Context<Scope.Scope>;
 };
 
 export interface EmergencyStopInput {
@@ -321,7 +321,10 @@ export const makeEmergencyStop = (dependencies: EmergencyStopDependencies): Emer
             ? decision
             : {
                 kind: decision.kind,
-                answer: yield* Effect.forkIn(cancelAndAnswer(scope), cancelling),
+                answer: yield* Effect.forkIn(
+                  Effect.provideContext(cancelAndAnswer(scope), cancelling),
+                  Context.get(cancelling, Scope.Scope),
+                ),
               };
         }),
       );

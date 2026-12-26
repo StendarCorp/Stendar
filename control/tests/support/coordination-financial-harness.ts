@@ -3,7 +3,7 @@ import { recordFixtureOwner } from './owner-decision.js';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { Effect, type Scope } from 'effect';
+import { Effect, Logger, type Layer, type Scope } from 'effect';
 import { ACTIONS_PERSISTENCE_DEFINITIONS } from '@stendar/control/actions/assembly';
 import { AUDIT_PERSISTENCE_DEFINITIONS } from '@stendar/control/audit/assembly';
 import { AUTHORITY_PERSISTENCE_DEFINITIONS } from '@stendar/control/authority/assembly';
@@ -54,6 +54,7 @@ export interface FinancialHarness<Resource extends SqliteTestDatabase = SqliteTe
   readonly access: FinancialCoordinationAccess;
   readonly clock: TrustedClockResource;
   readonly readings: ClockReadings;
+  readonly logTo: (log: Layer.Layer<never>) => void;
   readonly write: <A>(operation: (context: TransactionContext) => A) => Promise<A>;
   readonly execute: (sql: string, parameters?: readonly unknown[]) => Promise<void>;
   readonly query: (
@@ -129,7 +130,8 @@ export const withFinancialResource = async <A, Resource extends SqliteTestDataba
     Effect.scoped(
       Effect.gen(function* () {
         const scope = yield* Effect.scope;
-        const resource = yield* open;
+        const loggers = new Set(yield* Logger.CurrentLoggers);
+        const resource = yield* Effect.provideService(open, Logger.CurrentLoggers, loggers);
         const access: FinancialCoordinationAccess = {
           queryRows: (context, sql, parameters) =>
             resource.readTransaction(context).queryRows(sql, parameters),
@@ -178,6 +180,12 @@ export const withFinancialResource = async <A, Resource extends SqliteTestDataba
             access,
             clock,
             readings,
+            logTo: (log) => {
+              loggers.clear();
+              for (const logger of Effect.runSync(Effect.provide(Logger.CurrentLoggers, log))) {
+                loggers.add(logger);
+              }
+            },
             write: (operation) =>
               Effect.runPromise(resource.write((context) => Effect.sync(() => operation(context)))),
             execute: (sql, parameters) =>

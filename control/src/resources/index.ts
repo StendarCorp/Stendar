@@ -34,6 +34,7 @@ export {
   countIs,
   damaged,
   damagedToo,
+  logOfThisFiber,
   makeUnreadableLog,
   readableAmong,
   storedColumn,
@@ -46,6 +47,7 @@ export { transactionMemory } from './transaction-memory.js';
 export type {
   AttemptedRead,
   LogSubject,
+  LogWriter,
   StoredColumns,
   StoredRecordKind,
   Unreadable,

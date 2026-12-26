@@ -660,6 +660,7 @@ describe('messaging delivery work', () => {
       );
 
       const logs = daemonLogs();
+      harness.financial.logTo(logs.layer);
       const work = await run(harness.programs.deliveryWork().pipe(Effect.provide(logs.layer)));
 
       expect(work).toMatchObject([{ kind: 'send', offer: { kind: 'none' } }]);
@@ -2314,6 +2315,7 @@ describe('messaging taps in the poll loop', () => {
         tapUpdate({ updateId: 9_001, fromId: 4_200_001, messageId: 52, data: approve }),
       ]);
       const logs = daemonLogs();
+      harness.financial.logTo(logs.layer);
 
       await run(pollOnce(harness, telegram.transport).pipe(Effect.provide(logs.layer)));
 
@@ -2348,6 +2350,7 @@ describe('messaging taps in the poll loop', () => {
         }),
       ]);
       const logs = daemonLogs();
+      harness.financial.logTo(logs.layer);
 
       await run(pollOnce(harness, telegram.transport).pipe(Effect.provide(logs.layer)));
 
@@ -2440,6 +2443,7 @@ describe('messaging taps in the poll loop', () => {
         );
       }
       const logs = daemonLogs();
+      harness.financial.logTo(logs.layer);
       let updateId = 9_000;
 
       for (const index of [1, 0, 1, 2, 0, 2, 1]) {
@@ -3278,6 +3282,7 @@ describe('a damaged record of one proposal beside another that waits', () => {
           await harness.setSettings(approvals);
           const telegram = recordingTelegram();
           const logs = daemonLogs();
+          harness.financial.logTo(logs.layer);
           const pass = () =>
             run(deliverOnce(harness, telegram.transport).pipe(Effect.provide(logs.layer)));
           const quantity = (value: string) => ({ validUntil: planValidUntil, quantity: value });
@@ -3409,6 +3414,7 @@ describe('messaging loops that go on after a failing pass', () => {
     await withDelivery(async (harness) => {
       const telegram = recordingTelegram();
       const logs = daemonLogs();
+      harness.financial.logTo(logs.layer);
       const pacing = makeMessagingChatPacing();
       const passes = (count: number) =>
         Effect.gen(function* () {

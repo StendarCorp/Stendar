@@ -1,5 +1,5 @@
 import { Buffer } from 'node:buffer';
-import { Effect } from 'effect';
+import { Context, Effect, Scope } from 'effect';
 import type { ActionRow } from '@stendar/control/actions/assembly';
 import { afterEach, describe, expect, it } from 'vitest';
 import { z } from 'zod';
@@ -123,7 +123,7 @@ const withOperations = <A>(run: (harness: OperationsHarness) => Promise<A>): Pro
       resource: financial.resource,
       access: financial.access,
       clock: financial.clock,
-      cancelling: financial.scope,
+      cancelling: Context.make(Scope.Scope, financial.scope),
     };
     const { registry } = makeFinancialAuthorityOperationComposition({
       proposal: unusedProposalPrograms,

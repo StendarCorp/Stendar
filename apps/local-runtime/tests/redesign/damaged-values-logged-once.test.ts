@@ -49,6 +49,7 @@ describe('a damaged stored value that every pass meets again', () => {
         });
       },
       async (world) => {
+        world.db.logTo(logs.layer);
         for (let count = 0; count < 10; count += 1) {
           const program: Effect.Effect<unknown, unknown> = pass(world);
           await run(program.pipe(Effect.provide(logs.layer)));

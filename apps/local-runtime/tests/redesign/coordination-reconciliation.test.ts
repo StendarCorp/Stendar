@@ -515,8 +515,12 @@ interface CapturedWarning {
   readonly error: unknown;
 }
 
-const runCapturingWarnings = async <A>(program: Effect.Effect<A, StorageTransactionError>) => {
+const runCapturingWarnings = async <A>(
+  harness: FinancialHarness,
+  program: Effect.Effect<A, StorageTransactionError>,
+) => {
   const logs = daemonLogs();
+  harness.logTo(logs.layer);
   const result = await Effect.runPromise(program.pipe(Effect.provide(logs.layer)));
   const warnings: CapturedWarning[] = logs.entries
     .filter((entry) => entry.level === 'warn')
@@ -533,6 +537,7 @@ const reconcileCapturingWarnings = (
   options: { readonly providerRequests?: boolean } = {},
 ) =>
   runCapturingWarnings(
+    world.harness,
     programs(world, options).reconciliation.reconcileOnce({
       executionGeneration: world.fence.executionGeneration,
     }),
@@ -1921,6 +1926,7 @@ describe('reconciliation and cancellation passes that hold one failing action', 
       await corruptStoredEvidence(harness, corrupt);
 
       const pass = await runCapturingWarnings(
+        harness,
         programs(world, { providerRequests: true }).worker.runActionWorkerPass(
           workerPassInput(world),
         ),
@@ -1943,6 +1949,7 @@ describe('reconciliation and cancellation passes that hold one failing action', 
       venue.queueRequestLookup(Effect.interrupt);
 
       const { result: exit, warnings } = await runCapturingWarnings(
+        world.harness,
         Effect.exit(
           programs(world, { providerRequests: true }).reconciliation.reconcileOnce({
             executionGeneration: world.fence.executionGeneration,
@@ -1979,6 +1986,7 @@ describe('reconciliation and cancellation passes that hold one failing action', 
       };
 
       const { result: exit, warnings } = await runCapturingWarnings(
+        harness,
         Effect.exit(
           programs(interrupting, { providerRequests: true }).worker.runActionWorkerPass(
             workerPassInput(interrupting),

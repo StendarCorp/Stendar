@@ -906,6 +906,7 @@ describe('every place that offers a decision', () => {
         await financial.execute(damage);
         const { sent, pass } = phonePushOf(prepared);
         const logs = daemonLogs();
+        financial.logTo(logs.layer);
 
         await run(Effect.provide(pass, logs.layer));
         expect(sent).toEqual([]);
@@ -956,6 +957,7 @@ describe('every place that offers a decision', () => {
       const action = await propose(financial, prepared.proposer, 'proposal-1');
       const { sent, pass } = phonePushOf(prepared);
       const logs = daemonLogs();
+      financial.logTo(logs.layer);
       await run(Effect.provide(pass, logs.layer));
 
       for (const statement of [damaged.plan, repairedPlan, damaged.plan, repairedPlan]) {
@@ -1010,6 +1012,7 @@ describe('every place that offers a decision', () => {
     async ({ damage, loops, message }) => {
       await withFinancialDatabase(async (financial) => {
         const logs = daemonLogs();
+        financial.logTo(logs.layer);
         const prepared = await prepare(financial, logs.layer);
         const action = await propose(financial, prepared.proposer, 'proposal-1');
         await damage(financial);
@@ -1044,6 +1047,7 @@ describe('every place that offers a decision', () => {
   it('writes one line in the daemon log when whether a stop holds an action cannot be read, over sixty passes of the Telegram loop and the phone loop that each work and offer nothing, and no other for the same fact when every place is asked twice', async () => {
     await withFinancialDatabase(async (financial) => {
       const logs = daemonLogs();
+      financial.logTo(logs.layer);
       const prepared = await prepare(financial, logs.layer);
       const action = await propose(financial, prepared.proposer, 'proposal-1');
       await holdWork(financial);
@@ -1069,6 +1073,7 @@ describe('every place that offers a decision', () => {
     await withFinancialDatabase(async (financial) => {
       const prepared = await prepare(financial);
       const logs = daemonLogs();
+      financial.logTo(logs.layer);
       const reached = Promise.withResolvers<void>();
       const { run: loop } = phonePushOf(prepared, async () => undefined, {
         ...prepared.phone.phones,
@@ -1114,6 +1119,7 @@ describe('every place that offers a decision', () => {
       await withFinancialDatabase(async (financial) => {
         const prepared = await prepare(financial);
         const logs = daemonLogs();
+        financial.logTo(logs.layer);
         const { phones } = prepared.phone;
         let passes = 0;
         let isFailing = true;

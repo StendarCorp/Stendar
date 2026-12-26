@@ -1,6 +1,6 @@
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import Database from 'better-sqlite3-multiple-ciphers';
-import { Effect, Exit, Fiber, Scheduler, Scope, type Layer } from 'effect';
+import { Context, Effect, Exit, Fiber, Scheduler, Scope, type Layer } from 'effect';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { makeEmergencyStop } from '@stendar/control/coordination/emergency-stop';
@@ -112,7 +112,10 @@ const stopInterrupted = (
     const cancelling = yield* Scope.make();
     const steps = interruptAtStep(step, target);
     const request = yield* Effect.forkChild(
-      makeEmergencyStop({ ...dependencies(harness), cancelling })
+      makeEmergencyStop({
+        ...dependencies(harness),
+        cancelling: Context.make(Scope.Scope, cancelling),
+      })
         .emergencyStop(stopInput(human, globalScope, 'interrupted'))
         .pipe(Effect.provideService(Scheduler.Scheduler, steps.scheduler)),
     );
@@ -464,8 +467,7 @@ const describeUnreadableRecords = (open: OpenResource, logTo: LogTo): void => {
       }
     };
 
-    const linesOf = (databasePath: string) => {
-      const lines: WrittenLine[] = [];
+    const linesOf = (databasePath: string, lines: WrittenLine[] = []) => {
       const layer = logTo((line) => {
         const written = WrittenLineSchema.parse(JSON.parse(line));
         const other = new Database(databasePath, { timeout: 0 });
@@ -483,23 +485,26 @@ const describeUnreadableRecords = (open: OpenResource, logTo: LogTo): void => {
       return { lines, layer };
     };
 
+    const linesOfTheOpened = () => {
+      const lines: WrittenLine[] = [];
+      return { lines, logAt: (databasePath: string) => linesOf(databasePath, lines).layer };
+    };
+
     const withValues = async <A>(
-      use: (
-        resource: SqliteTestDatabase,
-        databasePath: string,
-      ) => Effect.Effect<A, unknown, Scope.Scope>,
+      logAt: (databasePath: string) => Layer.Layer<never>,
+      use: (resource: SqliteTestDatabase) => Effect.Effect<A, unknown, Scope.Scope>,
     ): Promise<A> => {
       const databasePath = newDatabasePath();
       return Effect.runPromise(
         Effect.scoped(
           Effect.gen(function* () {
-            const resource = yield* open(databasePath);
+            const resource = yield* Effect.provide(open(databasePath), logAt(databasePath));
             yield* resource.write((context) =>
               Effect.sync(() => {
                 createValues(resource, context);
               }),
             );
-            return yield* use(resource, databasePath);
+            return yield* use(resource);
           }),
         ),
       );
@@ -528,23 +533,21 @@ const describeUnreadableRecords = (open: OpenResource, logTo: LogTo): void => {
     ] as const)(
       'is named once in the log after %s, when the database is free again',
       async (_name, mode, ending, stored) => {
-        const lines = await withValues((resource, databasePath) => {
-          const log = linesOf(databasePath);
-          return batch(resource, ending, mode).pipe(
+        const { lines, logAt } = linesOfTheOpened();
+        await withValues(logAt, (resource) =>
+          batch(resource, ending, mode).pipe(
             Effect.exit,
             Effect.andThen(Effect.exit(batch(resource, ending, 'read'))),
-            Effect.provide(log.layer),
-            Effect.as(log.lines),
-          );
-        });
+          ),
+        );
 
         expect(lines).toEqual([{ ...named, stored }]);
       },
     );
 
     it.each(endings)('is named after %s ended the transaction early', async (_name, code) => {
-      const lines = await withValues((resource, databasePath) => {
-        const log = linesOf(databasePath);
+      const { lines, logAt } = linesOfTheOpened();
+      await withValues(logAt, (resource) => {
         const ended = resource.write((context) =>
           Effect.sync(() => {
             store('written')(resource, context);
@@ -553,10 +556,8 @@ const describeUnreadableRecords = (open: OpenResource, logTo: LogTo): void => {
           }),
         );
         return Effect.promise(() =>
-          endingTheTransactionWith(code, () =>
-            Effect.runPromiseExit(Effect.provide(ended, log.layer)),
-          ),
-        ).pipe(Effect.as(log.lines));
+          endingTheTransactionWith(code, () => Effect.runPromiseExit(ended)),
+        );
       });
 
       expect(lines).toEqual([{ ...named, stored: [] }]);
@@ -574,11 +575,13 @@ const describeUnreadableRecords = (open: OpenResource, logTo: LogTo): void => {
           throw new Error('the log is full');
         });
 
-        const { exit, kept } = await withValues((resource) =>
-          Effect.gen(function* () {
-            const exit = yield* Effect.exit(Effect.provide(batch(resource, ending), breaking));
-            return { exit, kept: yield* valuesIn(resource) };
-          }),
+        const { exit, kept } = await withValues(
+          () => breaking,
+          (resource) =>
+            Effect.gen(function* () {
+              const exit = yield* Effect.exit(batch(resource, ending));
+              return { exit, kept: yield* valuesIn(resource) };
+            }),
         );
 
         expect(written).toBe(1);
@@ -587,15 +590,46 @@ const describeUnreadableRecords = (open: OpenResource, logTo: LogTo): void => {
       },
     );
 
+    it('is named again after the next transaction when the log broke on its line', async () => {
+      let written = 0;
+      const breakingOnce = logTo(() => {
+        written += 1;
+        if (written === 1) throw new Error('the log is full');
+      });
+
+      await withValues(
+        () => breakingOnce,
+        (resource) => Effect.replicateEffect(batch(resource, Effect.void, 'read'), 3),
+      );
+
+      expect(written).toBe(2);
+    });
+
+    it('is named in the log of the program that opened the database, whoever asks', async () => {
+      const { lines, logAt } = linesOfTheOpened();
+      const asked: string[] = [];
+      await withValues(logAt, (resource) =>
+        batch(resource, Effect.void, 'read').pipe(
+          Effect.provide(
+            logTo((line) => {
+              asked.push(line);
+            }),
+          ),
+        ),
+      );
+
+      expect(lines).toEqual([{ ...named, stored: [] }]);
+      expect(asked).toEqual([]);
+    });
+
     it('is named by the next run when the process ends after the commit and before the line', async () => {
       let files: StoredFiles = [];
-      await withValues((resource, databasePath) =>
-        Effect.provide(
-          batch(resource, Effect.void),
+      await withValues(
+        (databasePath) =>
           logTo(() => {
             files = readFiles(databasePath);
           }),
-        ),
+        (resource) => batch(resource, Effect.void),
       );
       const databasePath = writeCopy(files);
       const log = linesOf(databasePath);

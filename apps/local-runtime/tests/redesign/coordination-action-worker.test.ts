@@ -544,8 +544,9 @@ interface LoggedWarning {
   readonly errorCause: unknown;
 }
 
-const capturingWarnings = async <A, E>(program: Effect.Effect<A, E>) => {
+const capturingWarnings = async <A, E>(harness: FinancialHarness, program: Effect.Effect<A, E>) => {
   const logs = daemonLogs();
+  harness.logTo(logs.layer);
   const value = await Effect.runPromise(program.pipe(Effect.provide(logs.layer)));
   const warnings: LoggedWarning[] = logs.entries
     .filter((entry) => entry.level === 'warn')
@@ -933,7 +934,7 @@ describe('kernel action worker', () => {
         `CREATE TRIGGER inject_storage_fault BEFORE INSERT ON stendar_actions_claims WHEN NEW.action_id = '${faultedId}' BEGIN SELECT RAISE(ABORT, 'injected storage fault'); END`,
       );
 
-      const pass = await capturingWarnings(worker.runActionWorkerPass(workerInput(fence)));
+      const pass = await capturingWarnings(harness, worker.runActionWorkerPass(workerInput(fence)));
       const afterFault = {
         state: await actionState(harness, faultedId),
         claims: await claimStatuses(harness, faultedId),
@@ -987,6 +988,7 @@ describe('kernel action worker', () => {
       const worker = actionWorker(harness, venue.port);
 
       const passes = await capturingWarnings(
+        harness,
         Effect.forEach(Array.from({ length: 60 }), () =>
           worker.runActionWorkerPass(workerInput(fence)),
         ),
@@ -1033,6 +1035,7 @@ describe('kernel action worker', () => {
       };
 
       const pass = await capturingWarnings(
+        harness,
         actionWorker(harness, venue.port, makeInFlightPortCalls(), undefined, {
           factsFor,
         }).runActionWorkerPass(workerInput(fence)),
@@ -1490,6 +1493,7 @@ describe('kernel action worker', () => {
       });
 
       const faulted = await capturingWarnings(
+        harness,
         actionWorker(harness, venue.port).runActionWorkerPass(workerInput(fence)),
       );
       await harness.execute('DROP TRIGGER inject_outcome_fault');
@@ -1576,6 +1580,7 @@ describe('kernel action worker', () => {
       });
 
       const pass = await capturingWarnings(
+        harness,
         actionWorker(harness, venue.port).runActionWorkerPass(workerInput(fence)),
       );
 
@@ -1598,7 +1603,10 @@ describe('kernel action worker', () => {
         "CREATE TRIGGER inject_attempt_insert_fault BEFORE INSERT ON stendar_actions_attempts BEGIN SELECT RAISE(ABORT, 'injected storage fault'); END",
       );
 
-      const faulted = await capturingWarnings(worker.runActionWorkerPass(workerInput(fence)));
+      const faulted = await capturingWarnings(
+        harness,
+        worker.runActionWorkerPass(workerInput(fence)),
+      );
       await harness.execute('DROP TRIGGER inject_attempt_insert_fault');
       const released = {
         state: await actionState(harness, actionId),
@@ -1642,7 +1650,10 @@ describe('kernel action worker', () => {
         "CREATE TRIGGER inject_claim_release_fault BEFORE UPDATE ON stendar_actions_claims WHEN NEW.status = 'released' BEGIN SELECT RAISE(ABORT, 'injected storage fault'); END",
       );
 
-      const faulted = await capturingWarnings(worker.runActionWorkerPass(workerInput(fence)));
+      const faulted = await capturingWarnings(
+        harness,
+        worker.runActionWorkerPass(workerInput(fence)),
+      );
       await harness.execute('DROP TRIGGER inject_attempt_insert_fault');
       await harness.execute('DROP TRIGGER inject_claim_release_fault');
       const stuck = {
@@ -1795,6 +1806,7 @@ describe('kernel action worker', () => {
       const actionId = action.record.id;
       const venue = recordingPort();
       const pass = await capturingWarnings(
+        harness,
         actionWorker(harness, { ...venue.port, effectType: 'transfer' }).runActionWorkerPass(
           workerInput(fence),
         ),

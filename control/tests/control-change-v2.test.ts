@@ -2,7 +2,7 @@ import { createHash, generateKeyPairSync, sign, type KeyObject } from 'node:cryp
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { Effect } from 'effect';
+import { Effect, type Scope } from 'effect';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   appendAuditRecord,
@@ -1063,7 +1063,7 @@ describe('a permission to stop whose record is damaged', () => {
   const stopEverything = (harness: Harness, key: string) =>
     Effect.runPromise(
       Effect.scoped(
-        Effect.flatMap(Effect.scope, (cancelling) =>
+        Effect.flatMap(Effect.context<Scope.Scope>(), (cancelling) =>
           makeEmergencyStop({
             cancelling,
             resource: harness.resource,

@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { Effect } from 'effect';
+import { Context, Effect, Scope } from 'effect';
 import type { ActionClaim, ActionCoverage, PlanDraft } from '@stendar/control/actions';
 import { createActionRecord, type ActionRow } from '@stendar/control/actions/assembly';
 import { commitEnrollmentGlobalRoute } from '@stendar/control/authority/assembly';
@@ -119,7 +119,7 @@ const exchangeMaterial: DecisionMaterialBuilder = (source) => ({
 });
 
 export const dependencies = (harness: FinancialHarness) => ({
-  cancelling: harness.scope,
+  cancelling: Context.make(Scope.Scope, harness.scope),
   resource: harness.resource,
   access: harness.access,
   clock: harness.clock,
