@@ -62,9 +62,10 @@ import {
   type McpSetupHost,
 } from '../src/integration/mcp-setup.js';
 import type { McpClient } from '../src/integration/mcp-client-config.js';
-import { localCredentialStore } from '../src/integration/credential-store.js';
+import { localCredentialStore, type CredentialStore } from '../src/integration/credential-store.js';
 import { codexGetJson, fakeClients, type FakeClients } from './mcp-fake-clients.js';
 import { failedAfterChange } from '../src/integration/outcome-unknown.js';
+import { readFailure } from '../src/integration/execute.js';
 import type { AgentAccounts } from '../src/integration/agent-account.js';
 import { matching } from '../../../tests/matchers.js';
 import { exitedProcess, neverAssignedPid } from '../../../tests/processes.js';
@@ -167,6 +168,7 @@ const setUp = async (
   fileSystem: StateFileSystem = nodeStateFileSystem,
   accounts?: AgentAccounts,
   clients: FakeClients = fakeClients(configDirectory),
+  overStore: (store: CredentialStore) => CredentialStore = (store) => store,
 ) => {
   const stdout = capture();
   const stderr = capture();
@@ -176,7 +178,7 @@ const setUp = async (
       stderr: stderr.stream,
       connection: daemon.connection,
       now: () => now,
-      credentialStore: (setup) => localCredentialStore(setup.credentialFile, fileSystem),
+      credentialStore: (setup) => overStore(localCredentialStore(setup.credentialFile, fileSystem)),
       clientConfig: clients.host,
       ...(accounts === undefined ? {} : { accounts }),
     }),
@@ -862,6 +864,25 @@ describe('stendar mcp setup credential file', () => {
       );
     },
   );
+
+  it('names the credential it was issued when the write of the credential file throws', async () => {
+    const thrown = await setUp(
+      commandFor('codex'),
+      fakeDaemon(),
+      nodeStateFileSystem,
+      undefined,
+      undefined,
+      (store) => ({ ...store, write: () => Promise.reject(new Error('EIO: i/o error, write')) }),
+    ).then(
+      () => undefined,
+      (cause: unknown) => readFailure(cause),
+    );
+
+    expect(thrown?.failure).toMatchObject({
+      message: 'Writing the credential file failed: EIO: i/o error, write',
+    });
+    expect(thrown?.told('')).toContain(`stendar credential revoke ${newId}`);
+  });
 
   it('keeps the replaced file, revokes the old credential, and converges on a retry when the directory sync fails after the rename', async () => {
     mkdirSync(join(configDirectory, 'agent-credentials'), { mode: 0o700 });
