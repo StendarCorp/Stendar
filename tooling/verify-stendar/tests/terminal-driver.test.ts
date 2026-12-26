@@ -169,6 +169,17 @@ process.stdin.on('data', (chunk) => {
 process.stderr.write('Name: ');
 `;
 
+const printsAfterItsPrompt = `
+${collectsAllInput}
+for (let dots = 1; dots <= 5; dots += 1) setTimeout(() => process.stderr.write('.'), dots * 100);
+`;
+
+const asksLate = `
+setTimeout(() => {
+  ${collectsAllInput}
+}, 1_500);
+`;
+
 const asksAndEnds = `
 process.stderr.write('Name: ');
 setTimeout(() => process.exit(7), 200);
@@ -375,6 +386,51 @@ describe('verify-stendar terminal driver', () => {
       { promptTimeoutMs: 2_000, inputWait: onlyInTheLastLook(2_000) },
     );
     expect(JSON.parse(result.stdout)).toBe('alice\n');
+  });
+
+  it('types once when more output arrives while it waits for the program', async (context) => {
+    requireLane(context, {
+      lane: 'ubuntu-latest',
+      condition: scriptAvailable,
+      reason: scriptReason,
+    });
+    let printed = '';
+    const result = await drive(
+      printsAfterItsPrompt,
+      [{ prompt: 'Name: ', input: 'alice', secret: false }],
+      {
+        onOutput: (terminal) => {
+          printed = terminal;
+        },
+        inputWait: { reached: () => printed.endsWith('.....'), pauseMs: 5 },
+      },
+    );
+    expect(JSON.parse(result.stdout)).toBe('alice\n');
+  });
+
+  it('counts the time before the prompt towards the limit of the step', async (context) => {
+    requireLane(context, {
+      lane: 'ubuntu-latest',
+      condition: scriptAvailable,
+      reason: scriptReason,
+    });
+    const started = performance.now();
+    const looks: number[] = [];
+    await expect(
+      drive(asksLate, [{ prompt: 'Name: ', input: 'alice', secret: false }], {
+        promptTimeoutMs: 3_000,
+        inputWait: {
+          reached: () => {
+            looks.push(performance.now() - started);
+            return false;
+          },
+          pauseMs: 60_000,
+        },
+      }),
+    ).rejects.toThrow('did not appear within 3000 ms');
+    const [first = 0, last = 0] = looks;
+    expect(looks).toHaveLength(2);
+    expect(last - first).toBeLessThan(2_000);
   });
 
   it('answers a page prompt in the last look too, and then the named prompt', async (context) => {

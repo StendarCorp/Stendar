@@ -877,7 +877,7 @@ describe('protected review policy judge', { timeout: 120_000 }, () => {
       () => 'The stendar-review-plan artifact list of run 5',
     ],
   ])(
-    'reads %s again when GitHub sends it as broken JSON, and refuses at once when GitHub rejects the sign-in',
+    'reads %s again when GitHub sends it as broken JSON, and refuses at once when the read itself fails',
     (_list, pathOf, nameOf) => {
       const fixture = reviewPolicyFixture();
       const group = fixture.queue();
@@ -896,7 +896,9 @@ describe('protected review policy judge', { timeout: 120_000 }, () => {
       );
       expect(readFileSync(clock, 'utf8')).toBe('240000');
       rmSync(file);
-      refused(fixture.candidate(group, movedClock(clock)));
+      expect(refused(fixture.candidate(group, movedClock(clock)))).toContain(
+        'Unable to read Git or GitHub evidence',
+      );
       expect(readFileSync(clock, 'utf8')).toBe('0');
     },
   );
@@ -908,7 +910,7 @@ describe('protected review policy judge', { timeout: 120_000 }, () => {
     fixture.write(join(fixture.root, 'stendar-review-plan.json'), '{"version": 2, "ba');
     fixture.upload(5, 'stendar-review-plan');
     const clock = join(fixture.root, 'clock');
-    refused(fixture.candidate(group, movedClock(clock)));
+    expect(refused(fixture.candidate(group, movedClock(clock)))).toContain('in JSON at position');
     expect(readFileSync(clock, 'utf8')).toBe('0');
   });
 

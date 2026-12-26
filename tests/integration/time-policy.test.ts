@@ -34,6 +34,10 @@ const timers = [
   ],
   ['a required timers module', "const timers = require('timers');\nexport { timers };"],
   ['a re-exported timers sleep', "export { setTimeout as sleep } from 'node:timers/promises';"],
+  [
+    'a timers sleep re-exported beside a type',
+    "export { type setInterval, setTimeout } from 'node:timers/promises';",
+  ],
   ['a re-exported timers module', "export * from 'node:timers/promises';"],
   ['a dynamic timers import', "export const timers = import('node:timers/promises');"],
   ['a setTimeout kept under another name', 'const later = setTimeout;\nlater(() => {}, 10);'],
