@@ -78,8 +78,7 @@ const emptyPersistence = (): AuditPersistence => ({
   append: () => {
     throw new Error('this fixture only reads and exports audit records');
   },
-  countThrough: () => Effect.succeed(0),
-  exportHead: () => Effect.succeed(0),
+  lastStoredPlace: () => Effect.succeed(0),
   read: () => Effect.succeed({ nextAfterOrdinal: null, records: [] }),
   readChain: () => Effect.succeed([]),
   readEvidenceManifests: () => Effect.succeed([]),

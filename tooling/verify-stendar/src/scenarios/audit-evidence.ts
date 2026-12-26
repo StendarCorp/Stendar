@@ -167,7 +167,7 @@ export const auditEvidenceScenario: ScenarioModule = {
           ? passed('audit-export-location')
           : failed(
               'audit-export-location',
-              `export named ${exported.exportDirectory ?? 'no folder'}, ${exported.recordCount ?? 'no'} records and ${exported.withheldRecords ?? 'no'} withheld; the file holds ${exportLines} lines and the manifest head is ${manifest.auditHead.ordinal}`,
+              `export named ${exported.exportDirectory ?? 'no folder'}, ${exported.recordCount ?? 'no'} records and ${exported.withheldRecords ?? 'no'} left out; the file holds ${exportLines} lines, and in a chain without loss or damage the two counts add up to the last exported record's number, ${manifest.auditHead.ordinal}`,
             ),
       );
       const offline = await context.runCliResult([

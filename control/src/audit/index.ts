@@ -98,14 +98,17 @@ const heldValueSchema = z.union([
 
 export const AuditChainRecoverySchema = z.object({
   continuesFrom: z
-    .object({ ordinal: z.number().int().positive(), recordHash: heldValueSchema })
+    .object({
+      ordinal: z.union([z.number().int().positive(), z.literal('unknown')]),
+      recordHash: heldValueSchema,
+    })
     .strict()
     .nullable(),
   chainStateHeld: z
     .object({ nextOrdinal: heldValueSchema, headHash: heldValueSchema })
     .strict()
     .nullable(),
-  missingRecords: z.union([z.number().int().nonnegative(), z.literal('unknown')]),
+  missingRecords: z.union([z.literal(0), z.literal('unknown')]),
   lastRecord: z.enum(['as-named', 'not-as-named', 'unknown']),
 });
 
@@ -310,8 +313,13 @@ export interface AuditExportResult {
 
 export interface AuditExportPageRequest {
   readonly scope: string;
-  readonly afterOrdinal: number;
-  readonly throughOrdinal: number;
+  readonly afterPlace: number;
+  readonly throughPlace: number;
+}
+
+export interface AuditExportRow {
+  readonly place: number;
+  readonly record: AuditRecord | null;
 }
 
 export interface AuditExportSink<E> {
@@ -367,11 +375,10 @@ export interface AuditPersistence {
   readonly read: (
     request: AuditReadRequest,
   ) => Effect.Effect<AuditReadResult, StorageTransactionError | AuditStateError>;
-  readonly exportHead: (scope: string) => Effect.Effect<number, StorageTransactionError>;
-  readonly countThrough: (ordinal: number) => Effect.Effect<number, StorageTransactionError>;
+  readonly lastStoredPlace: () => Effect.Effect<number, StorageTransactionError>;
   readonly readExportPage: (
     request: AuditExportPageRequest,
-  ) => Effect.Effect<readonly AuditRecord[], StorageTransactionError | AuditStateError>;
+  ) => Effect.Effect<readonly AuditExportRow[], StorageTransactionError | AuditStateError>;
   readonly readChain: (
     request: AuditChainPageRequest,
   ) => Effect.Effect<readonly AuditRecord[], StorageTransactionError | AuditStateError>;

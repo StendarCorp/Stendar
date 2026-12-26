@@ -36,3 +36,40 @@ describe('integration: control parses JSON through the stored-json owner', () =>
     expect(result.status, result.output).toBe(0);
   });
 });
+
+describe('integration: only the audit module names the tables of the audit record', () => {
+  const lintStatement = (parent: string, statement: string) =>
+    lintWorkspaceFixture({
+      parent,
+      files: { 'assembly.ts': `export const statement = ${statement};\n` },
+    });
+
+  it.each([
+    [
+      'a read in another control module',
+      'control/src/lifecycle',
+      "'SELECT recorded_at FROM stendar_audit_records'",
+    ],
+    [
+      'a template in an app',
+      'apps/local-runtime/src',
+      '`DELETE FROM stendar_audit_chain_state WHERE singleton = ${1}`',
+    ],
+  ])('rejects %s', (_name, parent, statement) => {
+    const result = lintStatement(parent, statement);
+    expect(result.status, result.output).toBe(1);
+    expect(result.output).toContain('stored-damage(table-through-owner)');
+  });
+
+  it.each([
+    ['the audit module', 'control/src/audit', "'SELECT recorded_at FROM stendar_audit_records'"],
+    [
+      'another audit table elsewhere',
+      'control/src/lifecycle',
+      "'SELECT scope FROM stendar_audit_evidence_manifests'",
+    ],
+  ])('accepts %s', (_name, parent, statement) => {
+    const result = lintStatement(parent, statement);
+    expect(result.status, result.output).toBe(0);
+  });
+});

@@ -141,25 +141,20 @@ const persistenceFor = (
     append: () => {
       throw new Error('this fixture only reads and exports audit records');
     },
-    countThrough: (ordinal) =>
-      Effect.succeed(records.filter((record) => record.ordinal <= ordinal).length),
-    exportHead: (scope) =>
-      Effect.succeed([...records].reverse().find((record) => record.scope === scope)?.ordinal ?? 0),
+    lastStoredPlace: () => Effect.succeed(records.length),
     read: () => Effect.succeed({ nextAfterOrdinal: null, records: [] }),
     readChain: ({ afterOrdinal, limit }) =>
       Effect.succeed(records.filter((record) => record.ordinal > afterOrdinal).slice(0, limit)),
     readEvidenceManifests: () => Effect.succeed([]),
     readEvidenceSigningLineage: () => Effect.succeed(lineage),
-    readExportPage: ({ afterOrdinal, scope, throughOrdinal }) =>
+    readExportPage: ({ afterPlace, scope, throughPlace }) =>
       Effect.succeed(
         records
-          .filter(
-            (record) =>
-              record.scope === scope &&
-              record.ordinal > afterOrdinal &&
-              record.ordinal <= throughOrdinal,
-          )
-          .slice(0, 200),
+          .map((record, index) => ({
+            place: index + 1,
+            record: record.scope === scope ? record : null,
+          }))
+          .slice(afterPlace, Math.min(afterPlace + 200, throughPlace)),
       ),
     verify,
     writeEvidenceManifest: () => undefined,

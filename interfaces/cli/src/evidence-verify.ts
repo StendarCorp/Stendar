@@ -26,7 +26,7 @@ export interface OfflineEvidenceManifestVerificationResult {
 
 interface ExportedRecovery {
   readonly recordOrdinal: number;
-  readonly afterOrdinal: number;
+  readonly afterOrdinal: number | 'unknown';
   readonly missingRecords: AuditChainRecovery['missingRecords'];
   readonly lastRecord: AuditChainRecovery['lastRecord'];
 }

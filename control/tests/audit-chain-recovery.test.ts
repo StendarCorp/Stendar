@@ -6,11 +6,12 @@ import { afterEach, describe, expect, it } from 'vitest';
 import type { AuditRecordInput } from '@stendar/control/audit';
 import {
   AUDIT_PERSISTENCE_DEFINITIONS,
+  lastAuditedInstant,
   makeAuditPersistence,
   makeAuditService,
 } from '@stendar/control/audit/assembly';
 import { auditVerifyContract, makeAuditVerifyOperation } from '@stendar/control/audit/operations';
-import { exportSignedAuditLines } from './support/audit-chain.js';
+import { exportSignedAudit } from './support/audit-chain.js';
 import { matching } from '../../tests/matchers.js';
 import {
   openSqliteTestDatabase,
@@ -57,7 +58,7 @@ const openStore = (resource: AlterableTestDatabase) => {
     exported: (scope: string) => {
       const stateDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'stendar-audit-recovery-'));
       directories.push(stateDirectory);
-      return exportSignedAuditLines({ resource, access, stateDirectory, scope });
+      return exportSignedAudit({ resource, access, stateDirectory, scope });
     },
     append: (id: string, scope?: string) =>
       Effect.runPromise(service.appendInformational(recordNamed(id, scope))),
@@ -112,6 +113,14 @@ const change = ({ resource }: ReturnType<typeof openStore>, sql: string) => {
     );
   });
 };
+
+const numbersStored = ({ resource }: ReturnType<typeof openStore>): readonly unknown[] =>
+  resource.alter((database) =>
+    database
+      .prepare('SELECT ordinal FROM stendar_audit_records NOT INDEXED ORDER BY rowid')
+      .pluck()
+      .all(),
+  );
 
 const OTHER_HASH = 'f'.repeat(64);
 
@@ -183,14 +192,14 @@ const DAMAGED_ENDS = [
     end: 'the last two records are cut off',
     sql: 'DELETE FROM stendar_audit_records WHERE ordinal > 1',
     before: 'removed-record',
-    recovery: { recordOrdinal: 4, afterOrdinal: 1, missing: 2, lastRecord: 'not-as-named' },
+    recovery: { recordOrdinal: 4, afterOrdinal: 1, missing: 'unknown', lastRecord: 'not-as-named' },
     held: { nextOrdinal: 4 },
   },
   {
     end: 'every record is cut off',
     sql: 'DELETE FROM stendar_audit_records',
     before: 'removed-record',
-    recovery: { recordOrdinal: 4, afterOrdinal: 0, missing: 3, lastRecord: 'not-as-named' },
+    recovery: { recordOrdinal: 4, afterOrdinal: 0, missing: 'unknown', lastRecord: 'not-as-named' },
     held: { nextOrdinal: 4 },
   },
 ] as const;
@@ -248,9 +257,9 @@ describe('the audit record goes on after its end was damaged, and says so', () =
   it.each([
     ['its content is changed', "SET evidence_json = '{}'", 'modified-record', 3, 0],
     ['its hash is damaged', "SET record_hash = 'garbage'", 'modified-record', 3, 1],
-    ['its number is text', "SET ordinal = 'garbage'", 'modified-record', 7, 1],
-    ['its number leaves no room', 'SET ordinal = 9007199254740991', 'removed-record', 7, 1],
-    ['its number is another one', 'SET ordinal = 40', 'removed-record', 3, 1],
+    ['its number is text', "SET ordinal = 'garbage'", 'modified-record', 3, 0],
+    ['its number leaves no room', 'SET ordinal = 9007199254740991', 'modified-record', 3, 0],
+    ['its number is another one', 'SET ordinal = 40', 'modified-record', 3, 0],
   ] as const)(
     'goes on after a last record that is itself damaged, and still reports the break where it stands: %s',
     (_, sql, kind, expectedOrdinal, recoveries) =>
@@ -266,11 +275,15 @@ describe('the audit record goes on after its end was damaged, and says so', () =
   );
 
   it.each([
-    { indexed: 2, chain: [1, 2, 3, 4] },
-    { indexed: 4, chain: [1, 2, 3, 5, 6] },
+    { indexed: 2, chain: [1, 2, 3, 4], verified: { ok: true, checkedRecords: 4 } },
+    {
+      indexed: 4,
+      chain: [1, 2, 3, 5, 6],
+      verified: { ok: false, firstBreak: null, recoveries: [{ afterOrdinal: 3 }] },
+    },
   ])(
     'gives no number twice when the index of the numbers holds $indexed for record 3',
-    ({ indexed, chain }) =>
+    ({ indexed, chain, verified }) =>
       withThreeRecords(async (store) => {
         store.resource.alter((database) => {
           database.unsafeMode(true);
@@ -286,14 +299,8 @@ describe('the audit record goes on after its end was damaged, and says so', () =
 
         await store.append('audit-4');
 
-        const stored = store.resource.alter((database) =>
-          database
-            .prepare('SELECT ordinal FROM stendar_audit_records NOT INDEXED ORDER BY rowid')
-            .pluck()
-            .all(),
-        );
-        expect(stored).toEqual(chain);
-        expect(await store.verify()).toMatchObject({ ok: false });
+        expect(numbersStored(store)).toEqual(chain);
+        expect(await store.verify()).toMatchObject(verified);
       }),
   );
 
@@ -307,7 +314,7 @@ describe('the audit record goes on after its end was damaged, and says so', () =
       expect(disclosed.withheldRecords).toBe(1);
 
       const exported = await store.exported('workspace-alpha');
-      expect(exported.map(({ ordinal, eventType }) => [ordinal, eventType])).toEqual([
+      expect(exported.lines.map(({ ordinal, eventType }) => [ordinal, eventType])).toEqual([
         [1, 'action.accepted'],
         [2, 'action.accepted'],
         [4, 'audit.chain-recovered'],
@@ -380,7 +387,10 @@ describe('the audit record goes on after its end was damaged, and says so', () =
       change(store, 'DELETE FROM stendar_audit_records WHERE ordinal IN (2, 3)');
       await store.append('audit-5');
 
-      expect(await Effect.runPromise(store.persistence.countThrough(5))).toBe(3);
+      expect(await store.exported('workspace-alpha')).toMatchObject({
+        recordCount: 2,
+        withheldRecords: 1,
+      });
     }));
 
   it('keeps recording when the last record is gone from the table but not from the index of the numbers', () =>
@@ -406,42 +416,48 @@ describe('the audit record goes on after its end was damaged, and says so', () =
       expect(await store.verify()).toMatchObject({
         ok: false,
         recoveries: matching.arrayContaining([
-          matching.objectContaining({ afterOrdinal: 2, missingRecords: 1 }),
+          matching.objectContaining({ afterOrdinal: 2, missingRecords: 'unknown' }),
         ]),
       });
     }));
 
-  it('counts a second loss with the repair and the numbers that the first one had', () =>
+  it('goes on after the numbers of the first loss and its repair when they are lost too', () =>
     withThreeRecords(async (store) => {
       change(store, 'DELETE FROM stendar_audit_records WHERE ordinal > 1');
       await store.append('audit-4');
       expect(await store.verify()).toMatchObject({
-        recoveries: [{ record: { ordinal: 4 }, afterOrdinal: 1, missingRecords: 2 }],
+        recoveries: [{ record: { ordinal: 4 }, afterOrdinal: 1, missingRecords: 'unknown' }],
       });
       change(store, 'DELETE FROM stendar_audit_records WHERE ordinal > 1');
       await store.append('audit-5');
 
       expect(await store.verify()).toMatchObject({
         firstBreak: null,
-        recoveries: [{ record: { ordinal: 6 }, afterOrdinal: 1, missingRecords: 4 }],
+        recoveries: [{ record: { ordinal: 6 }, afterOrdinal: 1, missingRecords: 'unknown' }],
       });
     }));
 
   it.each([
-    ['another number', 'SET ordinal = 40', ''],
-    ['other content', "SET evidence_json = '{}'", 'SET next_ordinal = 9'],
-  ])('does not vouch for a last record that has %s but still its old hash', (_, record, end) =>
+    ['another number', 'SET ordinal = 40'],
+    ['other content', "SET evidence_json = '{}'"],
+  ])('does not vouch for a last record that has %s but still its old hash', (_, record) =>
     withThreeRecords(async (store) => {
-      change(store, `UPDATE stendar_audit_records ${record} WHERE ordinal = 3`);
-      if (end !== '') change(store, `UPDATE stendar_audit_chain_state ${end}`);
+      change(
+        store,
+        `UPDATE stendar_audit_records ${record} WHERE ordinal = 3; UPDATE stendar_audit_chain_state SET next_ordinal = 'garbage'`,
+      );
       await store.append('audit-4');
 
-      expect(await store.verify()).toMatchObject({ recoveries: [{ lastRecord: 'not-as-named' }] });
+      expect(await store.verify()).toMatchObject({
+        recoveries: [
+          { afterOrdinal: 'unknown', missingRecords: 'unknown', lastRecord: 'not-as-named' },
+        ],
+      });
     }),
   );
 
   it.each([
-    ['its words are edited', `evidence_json = replace(evidence_json, ':2', ':0')`],
+    ['its words are edited', `evidence_json = replace(evidence_json, ':4', ':5')`],
     ['its words cannot be read', "evidence_json = 'garbage'"],
     ['its type is another one', "event_type = 'audit.chain-recoverex'"],
     ['its id is another one', "id = 'another'"],
@@ -472,6 +488,166 @@ describe('the audit record goes on after its end was damaged, and says so', () =
       ).toBe(true);
     }),
   );
+
+  it.each([2 ** 52 - 1, 2 ** 53 - 1])(
+    'gives the numbers after the last one that can be proven when the last record reads as %d and the end is gone',
+    (number) =>
+      withThreeRecords(async (store) => {
+        change(
+          store,
+          `UPDATE stendar_audit_records SET ordinal = ${number} WHERE ordinal = 3; DELETE FROM stendar_audit_chain_state`,
+        );
+        for (const id of ['audit-4', 'audit-5', 'audit-6', 'audit-7', 'audit-8']) {
+          await store.append(id);
+        }
+
+        expect(numbersStored(store)).toEqual([1, 2, number, 4, 5, 6, 7, 8, 9]);
+        expect(await store.verify()).toMatchObject({
+          firstBreak: { kind: 'modified-record', expectedOrdinal: 3 },
+          recoveries: [
+            {
+              record: { ordinal: 4 },
+              afterOrdinal: 'unknown',
+              missingRecords: 'unknown',
+              lastRecord: 'unknown',
+            },
+          ],
+        });
+      }),
+  );
+
+  it('takes two free numbers when the end has another hash and its number is that of an earlier record', () =>
+    withThreeRecords(async (store) => {
+      change(
+        store,
+        `UPDATE stendar_audit_records SET ordinal = 4 WHERE ordinal = 2; UPDATE stendar_audit_chain_state SET head_hash = '${OTHER_HASH}'`,
+      );
+      await store.append('audit-4');
+      await store.append('audit-5');
+
+      expect(numbersStored(store)).toEqual([1, 4, 3, 5, 6, 7]);
+    }));
+
+  it('takes the number that the end names after a last record that no longer fits its hash, up to 2^32 ahead', () =>
+    withThreeRecords(async (store) => {
+      const changeContent = (ordinal: number) => {
+        change(
+          store,
+          `UPDATE stendar_audit_records SET evidence_json = '{}' WHERE ordinal = ${ordinal}`,
+        );
+      };
+      const furthest = 3 + 2 ** 32;
+      changeContent(3);
+      change(store, `UPDATE stendar_audit_chain_state SET next_ordinal = ${furthest}`);
+      await store.append('audit-4');
+      expect(numbersStored(store)).toEqual([1, 2, 3, furthest]);
+
+      changeContent(furthest);
+      change(store, `UPDATE stendar_audit_chain_state SET next_ordinal = ${5 + 2 ** 32}`);
+      await store.append('audit-5');
+      expect(numbersStored(store)).toEqual([1, 2, 3, furthest, 5, 6]);
+    }));
+
+  it('says that lost records are unknown when the end is gone with them', () =>
+    withThreeRecords(async (store) => {
+      change(
+        store,
+        'DELETE FROM stendar_audit_records WHERE ordinal > 1; DELETE FROM stendar_audit_chain_state',
+      );
+      await store.append('audit-4');
+
+      expect(numbersStored(store)).toEqual([1, 2, 3]);
+      expect(await store.verify()).toEqual({
+        ok: false,
+        checkedRecords: 3,
+        firstBreak: null,
+        recoveries: [
+          {
+            record: { id: matching.stringMatching(/^audit-recovery-/u), ordinal: 2 },
+            afterOrdinal: 1,
+            missingRecords: 'unknown',
+            lastRecord: 'unknown',
+          },
+        ],
+      });
+    }));
+
+  it('starts an empty record with number 1 and no repair', () =>
+    withThreeRecords(async (store) => {
+      change(store, 'DELETE FROM stendar_audit_records; DELETE FROM stendar_audit_chain_state');
+      await store.append('audit-4');
+
+      expect(numbersStored(store)).toEqual([1]);
+      expect(await store.verify()).toEqual({ ok: true, checkedRecords: 1 });
+    }));
+
+  it('finds a last record that fits its hash however many damaged ones follow it', () =>
+    withThreeRecords(async (store) => {
+      for (let number = 4; number <= 450; number += 1) await store.append(`audit-${number}`);
+      change(
+        store,
+        "UPDATE stendar_audit_records SET evidence_json = '{}' WHERE ordinal > 7; DELETE FROM stendar_audit_chain_state",
+      );
+      await store.append('audit-451');
+
+      expect(numbersStored(store).slice(-3)).toEqual([450, 451, 452]);
+    }));
+
+  it('reports a record that is stored in another place as a broken link, not as removed', () =>
+    withThreeRecords(async (store) => {
+      change(
+        store,
+        'CREATE TABLE moved AS SELECT * FROM stendar_audit_records WHERE ordinal = 2; DELETE FROM stendar_audit_records WHERE ordinal = 2; INSERT INTO stendar_audit_records SELECT * FROM moved',
+      );
+
+      expect(numbersStored(store)).toEqual([1, 3, 2]);
+      expect(await store.verify()).toMatchObject({
+        firstBreak: { kind: 'broken-link', expectedOrdinal: 2, record: { ordinal: 3 } },
+      });
+    }));
+
+  it('reports numbers that were skipped after a record that was damaged then and is whole again', () =>
+    withThreeRecords(async (store) => {
+      const swapContent = (from: string, to: string) => {
+        change(
+          store,
+          `UPDATE stendar_audit_records SET evidence_json = replace(evidence_json, '${from}', '${to}') WHERE ordinal = 3`,
+        );
+      };
+      swapContent('audit-3', 'audit-x');
+      change(store, 'UPDATE stendar_audit_chain_state SET next_ordinal = 9');
+      await store.append('audit-4');
+      swapContent('audit-x', 'audit-3');
+
+      expect(numbersStored(store)).toEqual([1, 2, 3, 9]);
+      expect(await store.verify()).toMatchObject({
+        firstBreak: { kind: 'removed-record', expectedOrdinal: 4 },
+      });
+    }));
+
+  it('gives the clock the time of the record that was stored last, whatever number an earlier one shows', () =>
+    withThreeRecords(async (store) => {
+      const instant = () =>
+        Effect.runPromise(
+          store.resource.read((context) =>
+            Effect.sync(() => lastAuditedInstant(context, { access: store.access })),
+          ),
+        );
+      change(
+        store,
+        "UPDATE stendar_audit_records SET recorded_at = '2026-09-14T01:00:0' || ordinal || '.000Z'",
+      );
+      expect(await instant()).toBe(Date.parse('2026-09-14T01:00:03.000Z'));
+
+      change(
+        store,
+        'UPDATE stendar_audit_records SET ordinal = 9007199254740991 WHERE ordinal = 1',
+      );
+      expect(await instant()).toBe(Date.parse('2026-09-14T01:00:03.000Z'));
+
+      change(store, 'DELETE FROM stendar_audit_records');
+      expect(await instant()).toBeUndefined();
+    }));
 
   it('answers within its size however many repairs there are, and says how many', () =>
     withThreeRecords(async (store) => {

@@ -636,6 +636,107 @@ describe('evidence-signing lineage and signed audit export', () => {
     expect(fs.readdirSync(exportDirectory).some((name) => name.endsWith('.partial'))).toBe(false);
   });
 
+  const exportAfter = async (input: {
+    readonly scopes: readonly string[];
+    readonly change?: string;
+  }) => {
+    const stateDirectory = createStateDirectory();
+    const exported = await withResource(path.join(stateDirectory, 'product.sqlite'), (resource) =>
+      Effect.gen(function* () {
+        yield* prepareFixture(resource);
+        const persistence = makePersistence(resource);
+        const { service, enrollLineage } = auditWithLineage({
+          custody: createProtectedSecretCustodyResource(createStore()),
+          exportDirectory: createFilesystemAuditExportDirectory(stateDirectory),
+          persistence,
+          resource,
+        });
+        yield* enrollLineage('2026-09-14T04:00:00.000Z');
+        yield* resource.write((context) =>
+          Effect.sync(() => {
+            for (const [index, scope] of input.scopes.entries()) {
+              persistence.append(
+                context,
+                { ...records[0], id: `audit-${index + 1}`, scope },
+                'transactional',
+              );
+            }
+            if (input.change !== undefined) {
+              resource.writeTransaction(context).execute(input.change);
+            }
+          }),
+        );
+        return yield* service.exportSignedEvidence({
+          caller: { kind: 'human' },
+          createdAt: '2026-09-14T04:00:01.000Z',
+          runtimeInstance: 'runtime-1',
+          scope: 'workspace-alpha',
+          stateLineage: 'state-1',
+        });
+      }),
+    );
+    const ordinals = fs
+      .readFileSync(path.join(stateDirectory, 'audit-exports', exported.exportFileName), 'utf8')
+      .trimEnd()
+      .split('\n')
+      .map((line) => (JSON.parse(line) as { readonly ordinal: number }).ordinal);
+    return { exported, ordinals };
+  };
+
+  const manyFrom = (scope: string, length: number) => Array.from({ length }, () => scope);
+
+  const threeAmongMany = [
+    'workspace-alpha',
+    ...manyFrom('workspace-beta', 450),
+    'workspace-alpha',
+    ...manyFrom('workspace-beta', 230),
+    'workspace-alpha',
+    ...manyFrom('workspace-beta', 205),
+  ];
+
+  it('exports and counts every record stored up to the last exported one', async () => {
+    const { exported, ordinals } = await exportAfter({ scopes: threeAmongMany });
+
+    expect(ordinals).toEqual([1, 452, 683]);
+    expect(exported.manifest.auditHead.ordinal).toBe(683);
+    expect(exported).toMatchObject({ recordCount: 3, withheldRecords: 680 });
+  });
+
+  it.each([
+    [
+      'workspace is unreadable',
+      "UPDATE stendar_audit_records SET scope = x'80' WHERE ordinal = 9",
+      680,
+    ],
+    [
+      'number is damaged',
+      'UPDATE stendar_audit_records SET ordinal = 900000 WHERE ordinal = 9',
+      680,
+    ],
+    ['row is lost', 'DELETE FROM stendar_audit_records WHERE ordinal = 9', 679],
+  ])(
+    'counts what is stored when the %s for a record of another workspace',
+    async (_, change, withheldRecords) => {
+      const { exported, ordinals } = await exportAfter({ scopes: threeAmongMany, change });
+
+      expect(ordinals).toEqual([1, 452, 683]);
+      expect(exported).toMatchObject({ recordCount: 3, withheldRecords });
+    },
+  );
+
+  it.each([
+    "ordinal = 'garbage' WHERE ordinal = 452",
+    "evidence_json = '{' WHERE ordinal = 683",
+    "record_hash = 'garbage' WHERE ordinal = 1",
+  ])('refuses to export while a record of the workspace cannot be read: %s', async (change) => {
+    await expect(
+      exportAfter({
+        scopes: threeAmongMany,
+        change: `UPDATE stendar_audit_records SET ${change}`,
+      }),
+    ).rejects.toThrow();
+  });
+
   it('does not follow a symbolic-link export directory', async () => {
     const stateDirectory = createStateDirectory();
     const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'stendar-audit-outside-'));

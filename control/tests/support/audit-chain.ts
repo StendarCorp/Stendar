@@ -94,12 +94,12 @@ export const seedCommittedGoldenAuditChain = (resource: SqliteTestDatabase) =>
     }),
   );
 
-export const exportSignedAuditLines = async (input: {
+export const exportSignedAudit = async (input: {
   readonly resource: SqliteTestDatabase;
   readonly access: AuditPersistenceAccess;
   readonly stateDirectory: string;
   readonly scope: string;
-}): Promise<readonly Readonly<Record<string, unknown>>[]> => {
+}) => {
   const secrets = new Map<string, string>();
   const custody = createProtectedSecretCustodyResource({
     get: (secretRef) => Effect.succeed(secrets.get(secretRef) ?? null),
@@ -134,12 +134,22 @@ export const exportSignedAuditLines = async (input: {
         }),
     ),
   );
-  return fs
-    .readFileSync(path.join(input.stateDirectory, 'audit-exports', exported.exportFileName), 'utf8')
-    .trimEnd()
-    .split('\n')
-    .map((line) => JSON.parse(line) as Readonly<Record<string, unknown>>);
+  return {
+    ...exported,
+    lines: fs
+      .readFileSync(
+        path.join(input.stateDirectory, 'audit-exports', exported.exportFileName),
+        'utf8',
+      )
+      .trimEnd()
+      .split('\n')
+      .map((line) => JSON.parse(line) as Readonly<Record<string, unknown>>),
+  };
 };
+
+export const exportSignedAuditLines = async (
+  input: Parameters<typeof exportSignedAudit>[0],
+): Promise<readonly Readonly<Record<string, unknown>>[]> => (await exportSignedAudit(input)).lines;
 
 export interface HumanWorkspaceAuditView {
   readonly disclosed: readonly AuditRecord[];
@@ -170,12 +180,13 @@ export const readHumanWorkspaceAuditView = async (input: {
     if (page.nextAfterOrdinal === null) break;
     afterOrdinal = page.nextAfterOrdinal;
   }
-  const exported = await exportSignedAuditLines({ ...input, scope: input.workspaceId }).catch(
-    (cause: unknown) => {
-      if (cause instanceof AuditInputError && cause.field === 'export') return [];
-      throw cause;
-    },
-  );
+  const { lines: exported } = await exportSignedAudit({
+    ...input,
+    scope: input.workspaceId,
+  }).catch((cause: unknown) => {
+    if (cause instanceof AuditInputError && cause.field === 'export') return { lines: [] };
+    throw cause;
+  });
   const chain: AuditRecord[] = [];
   for (;;) {
     const page = await Effect.runPromise(

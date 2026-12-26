@@ -30,7 +30,8 @@ The feature passes when all of these hold:
 - Initial verification reports `kind: "verified"` and `ok: true`.
 - The records shown across the read pages plus each page's `withheldRecords` equal the initial `checkedRecords`.
 - The export result's `exportDirectory` is the scratch state's `audit-exports` folder.
-- The export result's `recordCount` equals the export file's line count, and `recordCount` plus `withheldRecords` equals the manifest's `auditHead` ordinal.
+- The export result's `recordCount` equals the export file's line count.
+- `recordCount` plus `withheldRecords`, the records stored up to the last exported one, equals the manifest's `auditHead` ordinal. This holds because the initial verification found nothing lost or damaged.
 - The offline verifier exits 0.
 - Final verification reports `ok: true` with at least one checked record.
 

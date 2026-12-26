@@ -793,6 +793,17 @@
       "files": ["**/src/**/*.{js,mjs,cjs,ts,mts,cts,jsx,tsx}"],
       "rules": {
         "stored-damage/say-what-is-damaged": "error",
+        "stored-damage/table-through-owner": [
+          "error",
+          {
+            "owners": [
+              {
+                "module": "control/src/audit",
+                "tables": ["stendar_audit_records", "stendar_audit_chain_state"]
+              }
+            ]
+          }
+        ],
         "exit-policy/inspect-cause": "error"
       }
     },

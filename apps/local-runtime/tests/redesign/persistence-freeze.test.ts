@@ -257,6 +257,52 @@ describe('frozen persistence schema', () => {
     expect(readRows(state.productDatabasePath, 'PRAGMA foreign_key_check')).toStrictEqual([]);
   });
 
+  it('every unit after the audit records, and a VACUUM, keeps them in the order in which they were stored', async () => {
+    const state = temporaryState();
+    const auditPosition = PRODUCTION_PERSISTENCE_DEFINITIONS.findIndex(
+      (definition) => definition.tableName === 'stendar_audit_records',
+    );
+    await activateBuild({
+      ...state,
+      definitions: PRODUCTION_PERSISTENCE_DEFINITIONS.slice(0, auditPosition + 1),
+    });
+    const stored = Array.from({ length: 300 }, (_, index) => ({
+      id: `stored-${index}`,
+      ordinal: 1_000 + ((index * 127) % 307),
+    }));
+    const inOrder =
+      "SELECT id, ordinal FROM stendar_audit_records NOT INDEXED WHERE id LIKE 'stored-%' ORDER BY rowid";
+    const database = new Database(state.productDatabasePath, { fileMustExist: true });
+    try {
+      const insert = database.prepare(
+        "INSERT INTO stendar_audit_records (id, ordinal, kind, recorded_at, scope, event_type, evidence_json, previous_hash, record_hash) VALUES (?, ?, 'transactional', '2026-12-01T00:00:00.000Z', 'default', 'order.stored', '{}', NULL, 'hash')",
+      );
+      database.transaction(() => {
+        for (const { id, ordinal } of stored) insert.run(id, ordinal);
+      })();
+    } finally {
+      database.close();
+    }
+
+    await activateBuild({
+      ...state,
+      instanceId: 'after-every-unit',
+      definitions: PRODUCTION_PERSISTENCE_DEFINITIONS,
+    });
+    expect(readRows(state.productDatabasePath, inOrder)).toStrictEqual(stored);
+
+    const vacuumed = new Database(state.productDatabasePath, { fileMustExist: true });
+    try {
+      vacuumed.prepare("DELETE FROM stendar_audit_records WHERE id = 'stored-7'").run();
+      vacuumed.exec('VACUUM');
+    } finally {
+      vacuumed.close();
+    }
+    expect(readRows(state.productDatabasePath, inOrder)).toStrictEqual(
+      stored.filter(({ id }) => id !== 'stored-7'),
+    );
+  });
+
   it('an appended unit that would leave a dangling reference fails activation and commits nothing', async () => {
     const state = await frozenStateWithOneMember();
     const historyBefore = migrationHistory(state.productDatabasePath);

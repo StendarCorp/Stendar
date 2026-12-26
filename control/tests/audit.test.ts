@@ -50,22 +50,18 @@ const persistenceWith = (
   append: () => {
     throw new Error('this fixture only reads and exports audit records');
   },
-  countThrough: (ordinal) =>
-    Effect.succeed(records.filter((candidate) => candidate.ordinal <= ordinal).length),
-  exportHead: () => Effect.succeed(records.at(-1)?.ordinal ?? 0),
+  lastStoredPlace: () => Effect.succeed(records.length),
   read: () => Effect.succeed({ records: [], nextAfterOrdinal: null }),
   readChain: ({ afterOrdinal, limit }) =>
     Effect.succeed(records.filter((candidate) => candidate.ordinal > afterOrdinal).slice(0, limit)),
   readEvidenceManifests: () => Effect.succeed([]),
   readEvidenceSigningLineage: () => Effect.succeed(null),
-  readExportPage: ({ afterOrdinal, throughOrdinal }) => {
-    writePage?.(afterOrdinal);
+  readExportPage: ({ afterPlace, throughPlace }) => {
+    writePage?.(afterPlace);
     return Effect.succeed(
       records
-        .filter(
-          (candidate) => candidate.ordinal > afterOrdinal && candidate.ordinal <= throughOrdinal,
-        )
-        .slice(0, 200),
+        .map((candidate, index) => ({ place: index + 1, record: candidate }))
+        .slice(afterPlace, Math.min(afterPlace + 200, throughPlace)),
     );
   },
   verify: () => Effect.succeed({ ok: true, checkedRecords: records.length }),
@@ -76,12 +72,12 @@ const persistenceWith = (
 describe('audit service', () => {
   it('exports through bounded pages and reports the derived artifact size', async () => {
     const records = Array.from({ length: 201 }, (_, index) => record(index + 1));
-    const requestedAfterOrdinals: number[] = [];
+    const requestedAfterPlaces: number[] = [];
     const chunks: Buffer[] = [];
     const result = await Effect.runPromise(
       makeAuditService({
-        persistence: persistenceWith(records, (afterOrdinal) => {
-          requestedAfterOrdinals.push(afterOrdinal);
+        persistence: persistenceWith(records, (afterPlace) => {
+          requestedAfterPlaces.push(afterPlace);
         }),
         resource,
       }).deriveJsonl({
@@ -93,7 +89,7 @@ describe('audit service', () => {
       }),
     );
 
-    expect(requestedAfterOrdinals).toEqual([0, 200, 201]);
+    expect(requestedAfterPlaces).toEqual([0, 200, 201]);
     expect(chunks).toHaveLength(2);
     expect(result).toEqual({
       byteCount: Buffer.concat(chunks).byteLength,
@@ -102,12 +98,12 @@ describe('audit service', () => {
   });
 
   it('stops paging and returns a typed export error when the sink fails', async () => {
-    const requestedAfterOrdinals: number[] = [];
+    const requestedAfterPlaces: number[] = [];
     const result = await Effect.runPromise(
       Effect.result(
         makeAuditService({
-          persistence: persistenceWith([record(1), record(2)], (afterOrdinal) => {
-            requestedAfterOrdinals.push(afterOrdinal);
+          persistence: persistenceWith([record(1), record(2)], (afterPlace) => {
+            requestedAfterPlaces.push(afterPlace);
           }),
           resource,
         }).deriveJsonl({
@@ -121,7 +117,7 @@ describe('audit service', () => {
     if (result._tag === 'Failure') {
       expect(result.failure).toBeInstanceOf(AuditExportError);
     }
-    expect(requestedAfterOrdinals).toEqual([0]);
+    expect(requestedAfterPlaces).toEqual([0]);
   });
 
   it('rejects lossy evidence before invoking persistence writes', async () => {

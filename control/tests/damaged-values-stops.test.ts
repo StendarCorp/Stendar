@@ -14,7 +14,7 @@ const WHAT_THE_AUDIT_SAYS_AFTERWARDS = {
   'stendar_audit_chain_state.head_hash': ['recovered, unknown missing'],
   'stendar_audit_chain_state.next_ordinal': ['recovered, 0 missing'],
   'stendar_audit_chain_state.the row': ['recovered, unknown missing'],
-  stendar_audit_records: ['broken by a modified-record', 'broken by a removed-record'],
+  stendar_audit_records: ['broken by a modified-record'],
 };
 
 const THE_PERMISSION_OF_THE_USER_TO_STOP = [

@@ -1,3 +1,4 @@
+import { lastAuditedInstant } from '../audit/assembly.js';
 import { RefusedValueError } from '../contracts/index.js';
 import { Effect } from 'effect';
 import { z } from 'zod';
@@ -625,12 +626,6 @@ const recordedInstantOfRow = storedRecord('clock', (row): number => {
   return row.wall_clock_milliseconds;
 });
 
-const auditedInstantOfRow = storedRecord('audit record', (row): number => {
-  const instant = typeof row.recorded_at === 'string' ? Date.parse(row.recorded_at) : NaN;
-  if (!isInstant(instant)) throw new RefusedValueError('invalid audit time');
-  return instant;
-});
-
 const readable = <Fact>(read: () => Fact | undefined): Fact | undefined => {
   const attempted = attemptRead(read);
   return attempted.kind === 'read' ? attempted.fact : undefined;
@@ -669,15 +664,7 @@ const recoverTrustedClock = (
           recordedInstantOfRow,
         ),
       ) ?? wallClockMilliseconds,
-      readable(() =>
-        firstOf(
-          access.queryRows(
-            context,
-            'SELECT recorded_at FROM stendar_audit_records ORDER BY ordinal DESC LIMIT 1',
-          ),
-          auditedInstantOfRow,
-        ),
-      ) ?? wallClockMilliseconds,
+      readable(() => lastAuditedInstant(context, { access })) ?? wallClockMilliseconds,
     );
   const discontinuities = readable(
     () => readTrustedClockDiscontinuityCount(context, { access }) ?? undefined,

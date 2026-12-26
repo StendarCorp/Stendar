@@ -20,6 +20,7 @@ import {
   storedRecord,
   type StoredColumns,
   damaged,
+  type StoredRow,
   type StoredRows,
 } from '../resources/index.js';
 import { replaceStateFile, requireReplaced } from '../resources/state-file.js';
@@ -51,7 +52,8 @@ import type {
   AuditEvidenceManifestBody,
   AuditExportDirectory,
   AuditPersistence,
-  AuditExportPageRequest,
+  AuditExportRow,
+  AuditExportSink,
   AuditHeldValue,
   AuditReadRequest,
   AuditReadResult,
@@ -736,7 +738,10 @@ const recordFromRow = storedRecord('audit record', (row): AuditRecord => {
   }
 });
 
+const placeOf = (columns: StoredColumns): number => Number(columns.place);
+
 const checkedRecordFromRow = storedRecord('audit record', (columns, row) => ({
+  place: placeOf(columns),
   read: attemptRead(() => recordFromRow(row)),
   reference: stateReference(columns),
 }));
@@ -764,85 +769,80 @@ const heldChainState = storedRecord(
 const isWhole = (record: AuditRecord): boolean =>
   canonicalJsonSha256(recordHashInput(record)) === record.hash && attributionMatchesColumns(record);
 
-const lastRecordOfRow = storedRecord('audit chain', (columns, row) => {
+const placedRecordFromRow = storedRecord('audit chain', (columns, row) => {
   const read = attemptRead(() => recordFromRow(row));
   return {
-    ordinal: Number(columns.numbered),
+    place: placeOf(columns),
     recordHash: heldValue(columns.record_hash),
-    isWhole: read.kind === 'read' && isWhole(read.fact),
+    provenOrdinal: read.kind === 'read' && isWhole(read.fact) ? read.fact.ordinal : null,
   };
 });
 
+type PlacedRecord = ReturnType<typeof placedRecordFromRow>;
+
 const numberOfRow = storedColumn('count', 'ordinal', z.number().int().nonnegative());
 
-const HIGHEST_NUMBER_TAKEN_FROM_A_RECORD = 2 ** 52;
-const HIGHEST_NUMBER_TAKEN_FROM_THE_END = 2 ** 53 - 2 ** 32;
-
-const isCountable = (table: string): string =>
-  `(${table}.ordinal BETWEEN 1 AND ${HIGHEST_NUMBER_TAKEN_FROM_A_RECORD} AND ${table}.ordinal = CAST(${table}.ordinal AS INTEGER))`;
+const FURTHEST_BELIEVABLE = 2 ** 32;
 
 interface ChainEnd {
   readonly held: AuditChainRecovery['chainStateHeld'];
-  readonly last: ReturnType<typeof lastRecordOfRow> | null;
-  readonly highest: number;
-  readonly isNamedNumberFree: boolean;
+  readonly last: PlacedRecord | null;
+  readonly base: number;
+  readonly nextOrdinal: number;
+  readonly isLastNamed: boolean;
+  readonly isLastNamedAndProven: boolean;
 }
 
-const isLastRecordNamed = ({ held, last }: ChainEnd): boolean =>
-  isRecordHash(held?.headHash) && held.headHash === last?.recordHash;
-
-const goesOnAt = (found: ChainEnd): number => {
-  const { held, highest, isNamedNumberFree, last } = found;
+const chainEndOf = ({ held, last, base }: Pick<ChainEnd, 'held' | 'last' | 'base'>): ChainEnd => {
+  const isLastNamed = isRecordHash(held?.headHash) && held.headHash === last?.recordHash;
+  const isLastNamedAndProven = isLastNamed && last?.provenOrdinal !== null;
   const named = held?.nextOrdinal;
-  const following = highest + 1;
-  if (
-    typeof named !== 'number' ||
-    named < 1 ||
-    named > HIGHEST_NUMBER_TAKEN_FROM_THE_END ||
-    !isNamedNumberFree
-  ) {
-    return following;
-  }
-  if (!isLastRecordNamed(found)) return Math.max(named, following);
-  return last?.isWhole === true ? following : named;
+  const isBelievable =
+    typeof named === 'number' && named > base && named <= base + FURTHEST_BELIEVABLE;
+  return {
+    held,
+    last,
+    base,
+    nextOrdinal: isBelievable && !isLastNamedAndProven ? named : base + 1,
+    isLastNamed,
+    isLastNamedAndProven,
+  };
 };
+
+const isAsLeft = ({ held, last, nextOrdinal, isLastNamed }: ChainEnd): boolean =>
+  last === null ? held === null : isLastNamed && held?.nextOrdinal === nextOrdinal;
 
 interface ChainPlace {
   readonly nextOrdinal: number;
   readonly headHash: string | null;
 }
 
-const placeAfter = (found: ChainEnd): ChainPlace => ({
-  nextOrdinal: goesOnAt(found),
-  headHash: isRecordHash(found.last?.recordHash) ? found.last.recordHash : null,
+const placeAfter = ({ last }: ChainEnd, nextOrdinal: number): ChainPlace => ({
+  nextOrdinal,
+  headHash: isRecordHash(last?.recordHash) ? last.recordHash : null,
 });
 
-const recordsMissing = (found: ChainEnd): AuditChainRecovery['missingRecords'] => {
-  const { held, last } = found;
-  const nextOrdinal = goesOnAt(found);
-  const skipped = nextOrdinal - (last?.ordinal ?? 0) - 1;
-  if (isLastRecordNamed(found)) return skipped > 0 && last?.isWhole === true ? 'unknown' : 0;
-  if (skipped === 0) return 'unknown';
-  return isRecordHash(held?.headHash) && held.nextOrdinal === nextOrdinal ? skipped : 'unknown';
-};
+const namesLostRecords = ({ held, base, nextOrdinal, isLastNamed }: ChainEnd): boolean =>
+  !isLastNamed && isRecordHash(held?.headHash) && nextOrdinal > base + 1;
 
-const lastRecordIn = (found: ChainEnd): AuditChainRecovery['lastRecord'] => {
-  if (!isRecordHash(found.held?.headHash)) return 'unknown';
-  return isLastRecordNamed(found) && found.last?.isWhole === true ? 'as-named' : 'not-as-named';
-};
-
-const recoveryOf = (found: ChainEnd): AuditChainRecovery => ({
+const recoveryOf = ({ held, last, isLastNamedAndProven }: ChainEnd): AuditChainRecovery => ({
   continuesFrom:
-    found.last === null ? null : { ordinal: found.last.ordinal, recordHash: found.last.recordHash },
-  chainStateHeld: found.held,
-  missingRecords: recordsMissing(found),
-  lastRecord: lastRecordIn(found),
+    last === null
+      ? null
+      : { ordinal: last.provenOrdinal ?? 'unknown', recordHash: last.recordHash },
+  chainStateHeld: held,
+  missingRecords: isLastNamedAndProven ? 0 : 'unknown',
+  lastRecord: isRecordHash(held?.headHash)
+    ? isLastNamedAndProven
+      ? 'as-named'
+      : 'not-as-named'
+    : 'unknown',
 });
 
-const goesOnAfter = (record: AuditRecord, ordinal: number): boolean => {
+const goesOnAfter = (record: AuditRecord, previousHash: string | null): boolean => {
   if (record.eventType !== AUDIT_CHAIN_RECOVERY_EVENT) return false;
   const recovery = AuditChainRecoverySchema.safeParse(record.evidence);
-  return recovery.success && (recovery.data.continuesFrom?.ordinal ?? 0) === ordinal;
+  return recovery.success && (recovery.data.continuesFrom?.recordHash ?? null) === previousHash;
 };
 
 const isRepair = `(event_type = '${AUDIT_CHAIN_RECOVERY_EVENT}' OR id GLOB '${AUDIT_CHAIN_RECOVERY_ID}*')`;
@@ -866,6 +866,20 @@ const recoveryFromRow = storedRecord('audit record', (columns, row): AuditRecove
   return { record, afterOrdinal: continuesFrom?.ordinal ?? 0, missingRecords, lastRecord };
 });
 
+const exportRowFromRow = storedRecord(
+  'audit record',
+  (columns, row): AuditExportRow => ({
+    place: placeOf(columns),
+    record: columns.is_exported === 1 ? recordFromRow(row) : null,
+  }),
+);
+
+const auditedInstantFromRow = storedRecord('audit record', (row): number => {
+  const instant = typeof row.recorded_at === 'string' ? Date.parse(row.recorded_at) : NaN;
+  if (!(instant >= 0)) throw new RefusedValueError('invalid audit time');
+  return instant;
+});
+
 const beyond = (ordinal: number): string => (ordinal === 0 ? '? = 0' : 'ordinal > ?');
 
 const manifestJsonOfRow = storedColumn('audit record', 'manifest_json', z.string());
@@ -877,64 +891,78 @@ export const makeAuditPersistence = ({
   readonly resource: ProductDatabaseResource;
   readonly access: AuditPersistenceAccess;
 }): AuditPersistence => {
-  const readRows = (sql: string, parameters?: readonly unknown[]) =>
+  const readDecoded = <Fact>(
+    decode: (row: StoredRow) => Fact,
+    sql: string,
+    parameters?: readonly unknown[],
+  ) =>
     resource.read((context) =>
       Effect.try({
         catch: (cause) =>
           cause instanceof AuditStateError
             ? cause
             : new StorageTransactionError({ kind: 'operation-failed', cause }),
-        try: () => access.queryRows(context, sql, parameters).allOrNone(recordFromRow),
+        try: () => access.queryRows(context, sql, parameters).allOrNone(decode),
       }),
     );
-  const chainEnd = (context: TransactionContext) => {
-    const first = (sql: string, parameters: readonly unknown[] = []) =>
-      access.queryRows(context, sql, parameters).first;
-    const numberIn = (sql: string, parameters: readonly unknown[] = []): number =>
-      access.queryRows(context, sql, parameters).only(numberOfRow);
-    const state = first(
-      'SELECT next_ordinal, head_hash FROM stendar_audit_chain_state WHERE singleton = 1',
-    );
-    const held = state === undefined ? null : heldChainState(state);
-    const indexed = numberIn(
-      `SELECT coalesce(max(ordinal), 0) AS ordinal FROM stendar_audit_records WHERE ${isCountable('stendar_audit_records')}`,
-    );
-    const lastBelow = (highest: number) => {
-      const row = first(
-        `SELECT ${auditRecordProjection}, max(found.number, CASE WHEN ${isCountable('stored')} THEN stored.ordinal ELSE 0 END) AS numbered FROM (SELECT rowid AS place, ordinal AS number FROM stendar_audit_records WHERE ordinal BETWEEN 1 AND ? AND ordinal = CAST(ordinal AS INTEGER)) AS found CROSS JOIN stendar_audit_records AS stored ON stored.rowid = found.place ORDER BY found.number DESC LIMIT 1`,
-        [highest],
-      );
-      return row === undefined ? null : lastRecordOfRow(row);
-    };
-    const named = held?.nextOrdinal;
-    const isNamedNumberFree =
-      typeof named === 'number' &&
-      numberIn('SELECT count(*) AS ordinal FROM stendar_audit_records WHERE ordinal = ?', [
-        named,
-      ]) === 0;
-    if (isNamedNumberFree) {
-      const last = lastBelow(named - 1);
-      const found = { held, last, highest: named - 1, isNamedNumberFree };
-      if (last?.ordinal === named - 1 && isLastRecordNamed(found))
-        return { found, isMatched: true };
+  const readRows = (sql: string, parameters?: readonly unknown[]) =>
+    readDecoded(recordFromRow, sql, parameters);
+  const placedRecords = (
+    context: TransactionContext,
+    which: string,
+    parameters?: readonly unknown[],
+  ): readonly PlacedRecord[] =>
+    access
+      .queryRows(
+        context,
+        `SELECT rowid AS place, ${auditRecordProjection} FROM stendar_audit_records ${which}`,
+        parameters,
+      )
+      .allOrNone(placedRecordFromRow);
+  const baseAfter = (context: TransactionContext, last: PlacedRecord | null): number => {
+    if (last === null) return 0;
+    if (last.provenOrdinal !== null) return last.provenOrdinal;
+    let unproven = 1;
+    let { place } = last;
+    while (true) {
+      const page = placedRecords(context, 'WHERE rowid < ? ORDER BY rowid DESC LIMIT ?', [
+        place,
+        auditPageSize,
+      ]);
+      for (const { provenOrdinal } of page) {
+        if (provenOrdinal !== null) return provenOrdinal + unproven;
+        unproven += 1;
+      }
+      const first = page.at(-1);
+      if (first === undefined) return unproven;
+      ({ place } = first);
     }
-    const highest =
-      indexed < HIGHEST_NUMBER_TAKEN_FROM_A_RECORD
-        ? indexed
-        : numberIn(
-            `SELECT min(ordinal) AS ordinal FROM stendar_audit_records AS taken WHERE ordinal >= ${HIGHEST_NUMBER_TAKEN_FROM_A_RECORD} AND NOT EXISTS (SELECT 1 FROM stendar_audit_records AS after WHERE after.ordinal IN (taken.ordinal + 1, taken.ordinal + 2))`,
-          );
-    const last = lastBelow(highest);
-    return {
-      found: {
-        held,
-        last,
-        highest: Math.max(highest, last?.ordinal ?? 0),
-        isNamedNumberFree,
-      },
-      isMatched:
-        held === null && first('SELECT ordinal FROM stendar_audit_records LIMIT 1') === undefined,
-    };
+  };
+  const areFree = (context: TransactionContext, ordinals: readonly number[]): boolean =>
+    access
+      .queryRows(
+        context,
+        `SELECT count(*) AS ordinal FROM stendar_audit_records WHERE ordinal IN (${ordinals.map(() => '?').join(', ')})`,
+        ordinals,
+      )
+      .only(numberOfRow) === 0;
+  const isStored = (context: TransactionContext, recordHash: string | null): boolean =>
+    access.queryRows(
+      context,
+      'SELECT 1 AS found FROM stendar_audit_records WHERE record_hash = ? LIMIT 1',
+      [recordHash],
+    ).length > 0;
+  const chainEnd = (context: TransactionContext): ChainEnd => {
+    const state = access.queryRows(
+      context,
+      'SELECT next_ordinal, head_hash FROM stendar_audit_chain_state WHERE singleton = 1',
+    ).first;
+    const last = placedRecords(context, 'ORDER BY rowid DESC LIMIT 1').at(0) ?? null;
+    return chainEndOf({
+      held: state === undefined ? null : heldChainState(state),
+      last,
+      base: baseAfter(context, last),
+    });
   };
   const insertRecord = (
     context: TransactionContext,
@@ -992,8 +1020,10 @@ export const makeAuditPersistence = ({
     damaged(
       context,
       'audit chain',
-      new RefusedValueError(`the audit record goes on after record ${found.last?.ordinal ?? 0}`),
+      new RefusedValueError(`the audit record goes on after record ${found.base}`),
     );
+    let { nextOrdinal } = found;
+    while (!areFree(context, [nextOrdinal, nextOrdinal + 1])) nextOrdinal += 1;
     return insertRecord(
       context,
       {
@@ -1004,44 +1034,34 @@ export const makeAuditPersistence = ({
         evidence,
         actorId: null,
       },
-      { kind: 'transactional', ...placeAfter(found) },
+      { kind: 'transactional', ...placeAfter(found, nextOrdinal) },
     );
   };
   const recoveriesIn = (context: TransactionContext): readonly AuditRecoveryReference[] =>
     access
       .queryRows(
         context,
-        `SELECT ${auditRecordProjection} FROM stendar_audit_records WHERE ${isRepair} ORDER BY ordinal`,
+        `SELECT ${auditRecordProjection} FROM stendar_audit_records WHERE ${isRepair} ORDER BY rowid`,
       )
       .allOrNone(recoveryFromRow);
   return {
     append: (context, input, kind) => {
       validateInput(input);
-      const { found, isMatched } = chainEnd(context);
-      const end = isMatched ? placeAfter(found) : recoverChain(context, input, found);
+      const found = chainEnd(context);
+      const end =
+        isAsLeft(found) && areFree(context, [found.nextOrdinal])
+          ? placeAfter(found, found.nextOrdinal)
+          : recoverChain(context, input, found);
       insertRecord(context, input, { kind, ...end });
       return end.nextOrdinal;
     },
-    countThrough: (ordinal) =>
+    lastStoredPlace: () =>
       resource.read((context) =>
         Effect.sync(() =>
           access
             .queryRows(
               context,
-              'SELECT count(*) AS ordinal FROM stendar_audit_records WHERE ordinal <= ?',
-              [ordinal],
-            )
-            .only(numberOfRow),
-        ),
-      ),
-    exportHead: (scope) =>
-      resource.read((context) =>
-        Effect.sync(() =>
-          access
-            .queryRows(
-              context,
-              `SELECT COALESCE(MAX(ordinal), 0) AS ordinal FROM stendar_audit_records WHERE scope = ? OR ${isRepair}`,
-              [scope],
+              'SELECT coalesce(max(rowid), 0) AS ordinal FROM stendar_audit_records',
             )
             .only(numberOfRow),
         ),
@@ -1110,10 +1130,11 @@ export const makeAuditPersistence = ({
               : new StorageTransactionError({ kind: 'operation-failed', cause }),
         }),
       ),
-    readExportPage: ({ scope, afterOrdinal, throughOrdinal }: AuditExportPageRequest) =>
-      readRows(
-        `SELECT ${auditRecordProjection} FROM stendar_audit_records WHERE (scope = ? OR ${isRepair}) AND ${beyond(afterOrdinal)} AND coalesce(ordinal, 0) <= ? ORDER BY ordinal LIMIT ?`,
-        [scope, afterOrdinal, throughOrdinal, auditPageSize],
+    readExportPage: ({ scope, afterPlace, throughPlace }) =>
+      readDecoded(
+        exportRowFromRow,
+        `SELECT rowid AS place, (scope = ? OR ${isRepair}) AS is_exported, ${auditRecordProjection} FROM stendar_audit_records WHERE rowid > ? AND rowid <= ? ORDER BY rowid LIMIT ?`,
+        [scope, afterPlace, throughPlace, auditPageSize],
       ),
     verify: () =>
       resource.read((context) =>
@@ -1129,40 +1150,45 @@ export const makeAuditPersistence = ({
             firstBreak: { kind, expectedOrdinal, record },
             recoveries,
           });
+          let afterPlace = 0;
           let afterOrdinal = 0;
           let checkedRecords = 0;
           let previousHash: string | null = null;
           while (true) {
             const rows = access.queryRows(
               context,
-              `SELECT ${auditRecordProjection} FROM stendar_audit_records WHERE ${beyond(afterOrdinal)} ORDER BY ordinal LIMIT ?`,
-              [afterOrdinal, auditPageSize],
+              `SELECT rowid AS place, ${auditRecordProjection} FROM stendar_audit_records WHERE rowid > ? ORDER BY rowid LIMIT ?`,
+              [afterPlace, auditPageSize],
             );
             if (rows.length === 0) break;
-            for (const { read, reference } of rows.allOrNone(checkedRecordFromRow)) {
+            for (const { place, read, reference } of rows.allOrNone(checkedRecordFromRow)) {
               const expectedOrdinal = afterOrdinal + 1;
               if (read.kind === 'unreadable') {
                 return brokenAt('modified-record', expectedOrdinal, reference);
               }
               const record = read.fact;
-              if (record.ordinal !== expectedOrdinal && !goesOnAfter(record, afterOrdinal)) {
-                return brokenAt('removed-record', expectedOrdinal);
-              }
               if (!isWhole(record)) {
                 return brokenAt('modified-record', expectedOrdinal, safeReference(record));
+              }
+              if (record.ordinal !== expectedOrdinal && !goesOnAfter(record, previousHash)) {
+                return record.previousHash !== previousHash &&
+                  isStored(context, record.previousHash)
+                  ? brokenAt('broken-link', expectedOrdinal, safeReference(record))
+                  : brokenAt('removed-record', expectedOrdinal);
               }
               if (record.previousHash !== previousHash) {
                 return brokenAt('broken-link', expectedOrdinal, safeReference(record));
               }
+              afterPlace = place;
               afterOrdinal = record.ordinal;
               checkedRecords += 1;
               previousHash = record.hash;
             }
           }
-          const { found, isMatched } = chainEnd(context);
-          if (!isMatched) {
+          const end = chainEnd(context);
+          if (!isAsLeft(end)) {
             return brokenAt(
-              Number(recordsMissing(found)) > 0 ? 'removed-record' : 'unmatched-end',
+              namesLostRecords(end) ? 'removed-record' : 'unmatched-end',
               afterOrdinal + 1,
             );
           }
@@ -1236,6 +1262,17 @@ export const auditRecordNames = (
   );
 };
 
+export const lastAuditedInstant = (
+  context: TransactionContext,
+  { access }: { readonly access: Pick<AuditPersistenceAccess, 'queryRows'> },
+): number | undefined => {
+  const { first } = access.queryRows(
+    context,
+    'SELECT recorded_at FROM stendar_audit_records ORDER BY rowid DESC LIMIT 1',
+  );
+  return first === undefined ? undefined : auditedInstantFromRow(first);
+};
+
 export const appendAuditRecord = (
   context: TransactionContext,
   input: AppendAuditRecordInput,
@@ -1272,59 +1309,62 @@ const jsonlPage = (records: readonly AuditRecord[]): Buffer =>
     'utf8',
   );
 
-const collectScopedJsonl = (
+interface WalkedExport {
+  readonly recordCount: number;
+  readonly withheldRecords: number;
+  readonly byteCount: number;
+  readonly head: AuditRecord | null;
+}
+
+const walkExport = <E>(
   persistence: AuditPersistence,
-  scope: string,
+  sink: AuditExportSink<E>,
 ): Effect.Effect<
-  {
-    readonly bytes: Buffer;
-    readonly recordCount: number;
-    readonly head: AuditRecord | null;
-  },
-  StorageTransactionError | AuditStateError | AuditInputError
+  WalkedExport,
+  StorageTransactionError | AuditStateError | AuditInputError | AuditExportError
 > =>
-  Effect.flatMap(
-    Effect.try({
+  Effect.gen(function* () {
+    const scope = yield* Effect.try({
+      try: () => nonemptyString(sink.scope, 'scope'),
       catch: () => new AuditInputError({ field: 'scope' }),
-      try: () => nonemptyString(scope, 'scope'),
-    }),
-    (validatedScope) =>
-      Effect.flatMap(persistence.exportHead(validatedScope), (throughOrdinal) => {
-        const writePages = (
-          afterOrdinal: number,
-          chunks: readonly Buffer[],
-          recordCount: number,
-          head: AuditRecord | null,
-        ): Effect.Effect<
-          {
-            readonly bytes: Buffer;
-            readonly recordCount: number;
-            readonly head: AuditRecord | null;
-          },
-          StorageTransactionError | AuditStateError
-        > =>
-          Effect.flatMap(
-            persistence.readExportPage({ afterOrdinal, scope: validatedScope, throughOrdinal }),
-            (records) => {
-              if (records.length === 0) {
-                return Effect.succeed({
-                  bytes: Buffer.concat(chunks),
-                  head,
-                  recordCount,
-                });
-              }
-              const page = jsonlPage(records);
-              return writePages(
-                records.at(-1)!.ordinal,
-                [...chunks, page],
-                recordCount + records.length,
-                records.at(-1)!,
-              );
-            },
-          );
-        return writePages(0, [], 0, null);
-      }),
-  );
+    });
+    const throughPlace = yield* persistence.lastStoredPlace();
+    let afterPlace = 0;
+    let withheldSinceHead = 0;
+    let walked: WalkedExport = { recordCount: 0, withheldRecords: 0, byteCount: 0, head: null };
+    while (true) {
+      const rows = yield* persistence.readExportPage({ scope, afterPlace, throughPlace });
+      const lastRow = rows.at(-1);
+      if (lastRow === undefined) return walked;
+      afterPlace = lastRow.place;
+      const records = rows.flatMap(({ record }) => (record === null ? [] : [record]));
+      const head = records.at(-1);
+      if (head === undefined) {
+        withheldSinceHead += rows.length;
+        continue;
+      }
+      const bytes = jsonlPage(records);
+      yield* sink.write(bytes).pipe(Effect.mapError((cause) => new AuditExportError({ cause })));
+      const throughHead = rows.findLastIndex(({ record }) => record !== null) + 1;
+      walked = {
+        recordCount: walked.recordCount + records.length,
+        withheldRecords: walked.withheldRecords + withheldSinceHead + throughHead - records.length,
+        byteCount: walked.byteCount + bytes.byteLength,
+        head,
+      };
+      withheldSinceHead = rows.length - throughHead;
+    }
+  });
+
+const collectExport = (persistence: AuditPersistence, scope: string) =>
+  Effect.suspend(() => {
+    const chunks: Buffer[] = [];
+    const write = (bytes: Buffer) => Effect.sync(() => void chunks.push(bytes));
+    return Effect.map(walkExport(persistence, { scope, write }), (walked) => ({
+      ...walked,
+      bytes: Buffer.concat(chunks),
+    }));
+  });
 
 const requireCustody = (
   custody: ProtectedSecretCustodyResource | undefined,
@@ -1508,44 +1548,10 @@ export const makeAuditService = ({
       }),
     ),
   deriveJsonl: (sink) =>
-    Effect.flatMap(
-      Effect.try({
-        try: () => nonemptyString(sink.scope, 'scope'),
-        catch: () => new AuditInputError({ field: 'scope' }),
-      }),
-      (scope) =>
-        Effect.flatMap(persistence.exportHead(scope), (throughOrdinal) => {
-          const writePages = (
-            afterOrdinal: number,
-            recordCount: number,
-            byteCount: number,
-          ): Effect.Effect<
-            { readonly recordCount: number; readonly byteCount: number },
-            StorageTransactionError | AuditStateError | AuditExportError
-          > =>
-            Effect.flatMap(
-              persistence.readExportPage({ scope, afterOrdinal, throughOrdinal }),
-              (records) => {
-                if (records.length === 0) {
-                  return Effect.succeed({ recordCount, byteCount });
-                }
-                const bytes = jsonlPage(records);
-                return Effect.flatMap(
-                  sink
-                    .write(bytes)
-                    .pipe(Effect.mapError((cause) => new AuditExportError({ cause }))),
-                  () =>
-                    writePages(
-                      records.at(-1)!.ordinal,
-                      recordCount + records.length,
-                      byteCount + bytes.byteLength,
-                    ),
-                );
-              },
-            );
-          return writePages(0, 0, 0);
-        }),
-    ),
+    Effect.map(walkExport(persistence, sink), ({ recordCount, byteCount }) => ({
+      recordCount,
+      byteCount,
+    })),
   exportSignedEvidence: (input) => {
     if (input.caller.kind !== 'human') {
       return Effect.fail(new AuditExportForbidden({ caller: 'non-human' }));
@@ -1577,12 +1583,10 @@ export const makeAuditService = ({
               new EvidenceSigningLineageMissing({ purpose: 'evidence-signing' }),
             );
           }
-          const collected = yield* collectScopedJsonl(persistence, input.scope);
+          const collected = yield* collectExport(persistence, input.scope);
           if (collected.head === null || collected.recordCount === 0) {
             return yield* Effect.fail(new AuditInputError({ field: 'export' }));
           }
-          const withheldRecords =
-            (yield* persistence.countThrough(collected.head.ordinal)) - collected.recordCount;
           yield* directory.acquire();
           const exportSha256 = createHash('sha256').update(collected.bytes).digest('hex');
           const body: AuditEvidenceManifestBody = {
@@ -1683,7 +1687,7 @@ export const makeAuditService = ({
           return {
             manifest,
             recordCount: collected.recordCount,
-            withheldRecords,
+            withheldRecords: collected.withheldRecords,
             exportFileName,
             manifestFileName,
             publicKeyFileName,

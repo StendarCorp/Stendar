@@ -33,6 +33,7 @@ import {
   type Json,
 } from './support/json-values.js';
 import { assertProperty } from '../../sdk/core/tests/support/property-runs.js';
+import { matching } from '../../tests/matchers.js';
 
 const SIGNED_MANIFEST_DOMAIN_LINE = 'stendar:signed-artifact:v1:audit-evidence-manifest:v1\n';
 const ATTRIBUTION_KEY = 'stendarAttribution';
@@ -368,7 +369,7 @@ describe('audit chain properties', () => {
           .prepare('UPDATE stendar_audit_records SET ordinal = ? WHERE ordinal = ?')
           .run(records.length + 1 + distance, ordinal);
         expect(verifyChain(store)).toMatchObject({
-          firstBreak: { expectedOrdinal: ordinal, kind: 'removed-record' },
+          firstBreak: { expectedOrdinal: ordinal, kind: 'modified-record' },
           ok: false,
         });
       }),
@@ -594,8 +595,10 @@ const signedExportCase = fc
 
 type SignedExportCase = typeof signedExportCase extends fc.Arbitrary<infer Case> ? Case : never;
 
-const exportSigned = ({ manifest, records }: SignedExportCase) => {
-  const { persistence } = appendChain(records);
+const signExport = (
+  persistence: ReturnType<typeof openChainStore>['persistence'],
+  manifest: SignedExportCase['manifest'],
+) => {
   const directory = memoryExportDirectory();
   const service = makeAuditService({
     custody,
@@ -631,8 +634,11 @@ const exportSigned = ({ manifest, records }: SignedExportCase) => {
   const { signature, ...body } = exported.manifest;
   const exportBytes = directory.files.get(exported.exportFileName);
   if (exportBytes === undefined) throw new Error('the signed export wrote no export file');
-  return { body, exportBytes, signature: Buffer.from(signature, 'base64') };
+  return { body, exportBytes, exported, signature: Buffer.from(signature, 'base64') };
 };
+
+const exportSigned = ({ manifest, records }: SignedExportCase) =>
+  signExport(appendChain(records).persistence, manifest);
 
 type ManifestBody = ReturnType<typeof exportSigned>['body'];
 
@@ -885,6 +891,252 @@ describe('signed audit evidence properties', () => {
         ]);
         expect(rebuiltBytes).toEqual(signedBytes(body));
         expect(sign(null, rebuiltBytes, signingKeys.privateKey)).toEqual(signature);
+      }),
+    );
+  });
+});
+
+const exportedWorkspace = 'workspace-exported';
+
+type DamagedNumber = { readonly is: SqlValue } | { readonly afterLast: number };
+
+const damagedNumber = fc.oneof(
+  fc
+    .constantFrom<SqlValue>(1, 2, 3, 5, 7, 0, -1, 2.5, 'garbage', 2 ** 52, 2 ** 52 - 1, 2 ** 53 - 1)
+    .map((is): DamagedNumber => ({ is })),
+  fc
+    .constantFrom(1, 2, 3, 4, 2 ** 32 - 1, 2 ** 32, 2 ** 32 + 1)
+    .map((afterLast): DamagedNumber => ({ afterLast })),
+);
+
+const chainStep = fc.oneof(
+  {
+    weight: 6,
+    arbitrary: fc.record({
+      kind: fc.constant('write' as const),
+      scope: fc.constantFrom(exportedWorkspace, 'workspace-other'),
+    }),
+  },
+  {
+    weight: 3,
+    arbitrary: fc.record({
+      kind: fc.constant('number' as const),
+      fromEnd: fc.nat({ max: 4 }),
+      number: damagedNumber,
+    }),
+  },
+  {
+    weight: 2,
+    arbitrary: fc.record({
+      kind: fc.constantFrom('hash' as const, 'content' as const),
+      fromEnd: fc.nat({ max: 4 }),
+    }),
+  },
+  {
+    weight: 2,
+    arbitrary: fc.record({
+      kind: fc.constant('lose' as const),
+      fromEnd: fc.nat({ max: 3 }),
+      count: fc.integer({ min: 1, max: 3 }),
+    }),
+  },
+  {
+    weight: 1,
+    arbitrary: fc.record({ kind: fc.constant('end number' as const), number: damagedNumber }),
+  },
+  {
+    weight: 1,
+    arbitrary: fc.record({
+      kind: fc.constant('end hash' as const),
+      hash: fc.constantFrom(null, 'garbage', 'f'.repeat(64)),
+    }),
+  },
+  { weight: 1, arbitrary: fc.record({ kind: fc.constant('end gone' as const) }) },
+);
+
+interface KeptRecord {
+  readonly id: string;
+  readonly scope: string;
+  readonly ordinal: number;
+  readonly recovery: Readonly<Record<string, unknown>> | null;
+  number: SqlValue;
+  hasOwnHash: boolean;
+  hasOwnContent: boolean;
+}
+
+const fitsItsHash = (kept: KeptRecord): boolean =>
+  kept.hasOwnHash && kept.hasOwnContent && kept.number === kept.ordinal;
+
+const canBeRead = ({ hasOwnHash, number }: KeptRecord): boolean =>
+  hasOwnHash && Number.isSafeInteger(number) && Number(number) > 0;
+
+const keptFrom = (row: StoredRow): KeptRecord => ({
+  id: String(row.id),
+  scope: String(row.scope),
+  ordinal: Number(row.ordinal),
+  recovery:
+    row.event_type === 'audit.chain-recovered'
+      ? (JSON.parse(String(row.evidence_json)) as Readonly<Record<string, unknown>>)
+      : null,
+  number: row.ordinal ?? null,
+  hasOwnHash: true,
+  hasOwnContent: true,
+});
+
+const openDamagedChain = () => {
+  const { database, persistence } = openChainStore();
+  database.exec('PRAGMA ignore_check_constraints = ON');
+  const kept: KeptRecord[] = [];
+  const everGiven = new Set<number>();
+  let writes = 0;
+  let isEndDamaged = false;
+  let wasEndDamagedAtAWrite = false;
+  let isLastLost = false;
+  let isAnyLost = false;
+  const change = (sql: string, ...parameters: SqlValue[]) => {
+    database.prepare(sql).run(...parameters);
+  };
+  const valueOf = (number: DamagedNumber): SqlValue =>
+    'is' in number ? number.is : Number(kept.at(-1)?.ordinal ?? 0) + number.afterLast;
+  const write = (scope: string) => {
+    const last = kept.at(-1);
+    const isAsLeft =
+      !isEndDamaged &&
+      !isLastLost &&
+      (last === undefined || fitsItsHash(last)) &&
+      !kept.some(({ number }) => number === (last?.ordinal ?? 0) + 1);
+    wasEndDamagedAtAWrite ||= isEndDamaged;
+    writes += 1;
+    const id = `record-${writes}`;
+    persistence.append(
+      context,
+      {
+        actorId: null,
+        eventType: 'property.written',
+        evidence: { writes },
+        id,
+        recordedAt: '2026-09-24T00:00:00.000Z',
+        scope,
+      },
+      'transactional',
+    );
+    const stored = database
+      .prepare('SELECT * FROM stendar_audit_records ORDER BY rowid')
+      .all() as StoredRow[];
+    expect(stored.slice(0, kept.length).map((row) => row.id)).toEqual(kept.map(({ id }) => id));
+    const added = stored.slice(kept.length).map(keptFrom);
+    expect(added.map((record) => (record.recovery === null ? record.id : 'repair'))).toEqual(
+      isAsLeft || added.length === 1 ? [id] : ['repair', id],
+    );
+    const highestProven = Math.max(0, ...kept.filter(fitsItsHash).map(({ ordinal }) => ordinal));
+    for (const { ordinal, recovery } of added) {
+      expect(Number.isSafeInteger(ordinal)).toBe(true);
+      expect(ordinal).toBeGreaterThan(highestProven);
+      if (!wasEndDamagedAtAWrite) expect(everGiven).not.toContain(ordinal);
+      if (recovery === null) continue;
+      if (isLastLost) expect(recovery.missingRecords).toBe('unknown');
+      expect(recovery.continuesFrom).toEqual(
+        last === undefined
+          ? null
+          : matching.objectContaining({ ordinal: fitsItsHash(last) ? last.ordinal : 'unknown' }),
+      );
+    }
+    kept.push(...added);
+    for (const { ordinal } of added) everGiven.add(ordinal);
+    isEndDamaged = false;
+    isLastLost = false;
+  };
+  const damage = (
+    step: Exclude<typeof chainStep extends fc.Arbitrary<infer T> ? T : never, { kind: 'write' }>,
+  ) => {
+    switch (step.kind) {
+      case 'number': {
+        const record = kept.at(-1 - step.fromEnd);
+        const number = valueOf(step.number);
+        if (record === undefined || kept.some((other) => other.number === number)) return;
+        change('UPDATE stendar_audit_records SET ordinal = ? WHERE id = ?', number, record.id);
+        record.number = number;
+        return;
+      }
+      case 'hash':
+      case 'content': {
+        const record = kept.at(-1 - step.fromEnd);
+        if (record === undefined) return;
+        if (step.kind === 'hash') {
+          change(
+            "UPDATE stendar_audit_records SET record_hash = 'garbage' WHERE id = ?",
+            record.id,
+          );
+          record.hasOwnHash = false;
+        } else {
+          change("UPDATE stendar_audit_records SET evidence_json = '{}' WHERE id = ?", record.id);
+          record.hasOwnContent = false;
+        }
+        return;
+      }
+      case 'lose': {
+        const until = Math.max(0, kept.length - step.fromEnd);
+        const lost = kept.splice(Math.max(0, until - step.count), Math.min(until, step.count));
+        for (const { id } of lost) change('DELETE FROM stendar_audit_records WHERE id = ?', id);
+        isAnyLost ||= lost.length > 0;
+        isLastLost ||= lost.length > 0 && step.fromEnd === 0;
+        return;
+      }
+      case 'end number':
+        change('UPDATE stendar_audit_chain_state SET next_ordinal = ?', valueOf(step.number));
+        break;
+      case 'end hash':
+        change('UPDATE stendar_audit_chain_state SET head_hash = ?', step.hash);
+        break;
+      case 'end gone':
+        change('DELETE FROM stendar_audit_chain_state');
+        break;
+    }
+    isEndDamaged = true;
+  };
+  return { persistence, kept, write, damage, isAnyLost: () => isAnyLost };
+};
+
+describe('audit chain after generated damage and losses', () => {
+  it('keeps every write, gives no proven number again, and answers verification and export from what is stored', () => {
+    assertProperty(
+      fc.property(fc.array(chainStep, { minLength: 4, maxLength: 24 }), (steps) => {
+        const chain = openDamagedChain();
+        const { kept, persistence } = chain;
+        for (const step of [...steps, { kind: 'write' as const, scope: exportedWorkspace }]) {
+          if (step.kind !== 'write') {
+            chain.damage(step);
+            continue;
+          }
+          chain.write(step.scope);
+          const verified = Effect.runSync(persistence.verify());
+          if (!kept.every(fitsItsHash)) expect(verified.ok).toBe(false);
+          if (!verified.ok && verified.firstBreak?.kind === 'removed-record') {
+            expect(chain.isAnyLost()).toBe(true);
+          }
+        }
+        const own = kept.filter(
+          ({ scope, recovery }) => scope === exportedWorkspace || recovery !== null,
+        );
+        const exportAll = () =>
+          signExport(persistence, {
+            createdAt: '2026-09-24T00:00:00.000Z',
+            runtimeInstance: 'runtime-1',
+            scope: exportedWorkspace,
+            stateLineage: 'state-1',
+          });
+        if (!own.every(canBeRead)) {
+          expect(exportAll).toThrow();
+          return;
+        }
+        const { exported, exportBytes } = exportAll();
+        const exportedIds = Buffer.from(exportBytes)
+          .toString('utf8')
+          .trimEnd()
+          .split('\n')
+          .map((line) => (JSON.parse(line) as { readonly id: string }).id);
+        expect(exportedIds).toEqual(own.map(({ id }) => id));
+        expect(exported.recordCount + exported.withheldRecords).toBe(kept.length);
       }),
     );
   });

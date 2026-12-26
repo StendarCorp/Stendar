@@ -190,10 +190,7 @@ const createPersistence = (
     append: () => {
       throw new Error('this fixture only reads and exports audit records');
     },
-    countThrough: (ordinal) =>
-      Effect.succeed(records.filter((record) => record.ordinal <= ordinal).length),
-    exportHead: (scope) =>
-      Effect.succeed(records.findLast((record) => record.scope === scope)?.ordinal ?? 0),
+    lastStoredPlace: () => Effect.succeed(records.length),
     manifests,
     read: () => Effect.succeed({ records: [], nextAfterOrdinal: null }),
     readChain: ({ afterOrdinal, limit }) =>
@@ -201,16 +198,14 @@ const createPersistence = (
     readEvidenceManifests: (scope) =>
       Effect.succeed(manifests.filter((manifest) => manifest.scope === scope)),
     readEvidenceSigningLineage: () => Effect.succeed(lineage),
-    readExportPage: ({ scope, afterOrdinal, throughOrdinal }) =>
+    readExportPage: ({ scope, afterPlace, throughPlace }) =>
       Effect.succeed(
         records
-          .filter(
-            (record) =>
-              record.scope === scope &&
-              record.ordinal > afterOrdinal &&
-              record.ordinal <= throughOrdinal,
-          )
-          .slice(0, 200),
+          .map((record, index) => ({
+            place: index + 1,
+            record: record.scope === scope ? record : null,
+          }))
+          .slice(afterPlace, Math.min(afterPlace + 200, throughPlace)),
       ),
     verify: () => Effect.succeed({ ok: true, checkedRecords: records.length }),
     writeEvidenceManifest: (_context, manifest) => {
@@ -416,7 +411,7 @@ describe('stored audit chain, signed export, and the evidence verify command', (
 describe('an export of an audit record that was repaired', () => {
   it.each([
     ['UPDATE stendar_audit_chain_state SET next_ordinal = 9', 3, 2, 0, 'as-named'],
-    ['DELETE FROM stendar_audit_records WHERE ordinal = 2', 3, 1, 1, 'not-as-named'],
+    ['DELETE FROM stendar_audit_records WHERE ordinal = 2', 3, 1, 'unknown', 'not-as-named'],
     ['DELETE FROM stendar_audit_chain_state', 3, 2, 'unknown', 'unknown'],
     [
       `UPDATE stendar_audit_chain_state SET head_hash = '${'f'.repeat(64)}'`,
