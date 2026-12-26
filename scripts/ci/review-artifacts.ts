@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { UnavailableEvidence } from './review-run.ts';
+import { confirmedReply, UnavailableEvidence } from './review-run.ts';
 import { fieldOf } from './unknown-fields.ts';
 
 export const githubReadTimeoutMs = 30_000;
@@ -27,12 +27,18 @@ export function githubJson(path: string): unknown {
   return JSON.parse(github(path).toString('utf8'));
 }
 
+export const confirmedJson = (path: string, name: string) =>
+  confirmedReply(() => githubJson(path), name);
+
 export const githubPages = (path: string) => (page: number) =>
   githubJson(page === 1 ? path : `${path}&page=${page}`);
 
 export function readArtifact(repo: string, runId: number, name: string, filename: string): Buffer {
   const actions = `repos/${repo}/actions`;
-  const listing = githubJson(`${actions}/runs/${runId}/artifacts?name=${encodeURIComponent(name)}`);
+  const listing = confirmedJson(
+    `${actions}/runs/${runId}/artifacts?name=${encodeURIComponent(name)}`,
+    `The ${name} artifact list of run ${runId}`,
+  );
   const artifacts = fieldOf(listing, 'artifacts');
   if (fieldOf(listing, 'total_count') !== 1 || !Array.isArray(artifacts) || artifacts.length !== 1)
     throw new UnavailableEvidence(`Expected one ${name} artifact for run ${runId}`);

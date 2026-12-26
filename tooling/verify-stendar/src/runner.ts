@@ -41,7 +41,7 @@ import {
 } from '@stendar/control/resources/process-signal';
 import { defectOnRejection } from '@stendar/control/resources';
 
-import { delay } from './bounded-io.js';
+import { lookUntil } from '@stendar/control/resources/wait';
 import { readComposedLiveness } from './composed-client.js';
 import { readDaemonHealth } from './daemon-http.js';
 import {
@@ -428,6 +428,7 @@ function removeOwnedScratch(scratchRoot: string): void {
 }
 
 const daemonShutdownMilliseconds = 10_000;
+const endingDaemonMilliseconds = 1_000;
 
 export const verifierCleanupLimitMilliseconds = 2 * daemonShutdownMilliseconds;
 
@@ -439,15 +440,15 @@ async function releaseDaemon(
   readStartTime: (pid: number) => string | undefined,
 ): Promise<void> {
   if (!processRunning(daemon.pid)) return;
-  const deadline = Date.now() + 1_000;
-  let liveness = await readOwnedLiveness(daemon, signal);
-  while (!liveness && Date.now() < deadline && processRunning(daemon.pid) && !signal.aborted) {
-    await delay(20, signal);
-    liveness = await readOwnedLiveness(daemon, signal);
-  }
+  const liveness = await lookUntil(
+    () => readOwnedLiveness(daemon, signal),
+    (read) => read !== undefined || !processRunning(daemon.pid),
+    { within: 1_000, pause: 20, signal },
+  );
   const proved = ownershipMatches(daemon, liveness?.startupNonce, readStartTime);
   if (!proved) {
-    state.refusedSignals.push(daemon.pid);
+    const ended = await waitForProcessGone(daemon, endingDaemonMilliseconds);
+    if (!ended) state.refusedSignals.push(daemon.pid);
     return;
   }
   if (signalProcess(daemon, 'SIGTERM') === 'gone') return;
@@ -1505,14 +1506,12 @@ async function waitForStartTime(
   signal: AbortSignal,
   readStartTime: (pid: number) => string | undefined,
 ): Promise<string | undefined> {
-  const deadline = Date.now() + 1_000;
-  while (Date.now() < deadline) {
-    const startTime = readStartTime(pid);
-    if (present(startTime)) return startTime;
-    if (signal.aborted || !processRunning(pid)) return undefined;
-    await delay(20, signal);
-  }
-  return readStartTime(pid);
+  const { startTime } = await lookUntil(
+    () => ({ startTime: readStartTime(pid), running: processRunning(pid) }),
+    (read) => present(read.startTime) || !read.running,
+    { within: 1_000, pause: 20, signal },
+  );
+  return startTime;
 }
 
 async function waitForReady(
@@ -1521,14 +1520,16 @@ async function waitForReady(
   intervalMs: number,
   signal: AbortSignal,
 ): Promise<boolean> {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    if (signal.aborted || !processRunning(daemon.pid)) return false;
-    const liveness = await readOwnedLiveness(daemon, signal);
-    if (liveness?.startupNonce === daemon.startupNonce) return true;
-    await delay(intervalMs, signal);
-  }
-  return false;
+  const seen = await lookUntil(
+    async () => {
+      if (!processRunning(daemon.pid)) return 'gone';
+      const liveness = await readOwnedLiveness(daemon, signal);
+      return liveness?.startupNonce === daemon.startupNonce ? 'ready' : 'starting';
+    },
+    (state) => state !== 'starting',
+    { within: timeoutMs, pause: intervalMs, signal },
+  );
+  return seen === 'ready';
 }
 
 async function readOwnedLiveness(

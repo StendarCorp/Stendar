@@ -9,7 +9,7 @@ import { ASSOCIATION_OFFER_PERSISTENCE_DEFINITIONS } from '@stendar/control/iden
 import { CREDENTIAL_ASSOCIATION_PERSISTENCE_DEFINITIONS } from '@stendar/control/identity/owner/credential-associations';
 import { z } from 'zod';
 
-import { delay } from '../bounded-io.js';
+import { lookUntil } from '@stendar/control/resources/wait';
 import { failed, isUnparsed, shownRecoveryCodes, unparsed, verdict } from '../scenario-support.js';
 import type { InvariantResult, ScenarioContext, ScenarioModule } from '../types.js';
 import { parseDescribedOperation } from './credential-revocation.js';
@@ -258,21 +258,15 @@ const ownerPart = (report: DoctorReport | typeof unparsed): string =>
       })();
 
 async function settledDoctor(context: ScenarioContext, name: string): Promise<string> {
-  const deadline = Date.now() + loginDeadlineMilliseconds;
-  let run = await context.runCliResult(['doctor', '--automation'], `${context.passphrase}\n`);
   const refusedLogin = (stdout: string): boolean => {
     const report = doctorReportOf(stdout);
     return !isUnparsed(report) && report.parts.some((part) => part.cause === 'login_refused');
   };
-  while (
-    run.status === doctorNeedsAction &&
-    refusedLogin(run.stdout) &&
-    Date.now() < deadline &&
-    !context.signal.aborted
-  ) {
-    await delay(loginRetryMilliseconds, context.signal);
-    run = await context.runCliResult(['doctor', '--automation'], `${context.passphrase}\n`);
-  }
+  const run = await lookUntil(
+    () => context.runCliResult(['doctor', '--automation'], `${context.passphrase}\n`),
+    ({ status, stdout }) => status !== doctorNeedsAction || !refusedLogin(stdout),
+    { within: loginDeadlineMilliseconds, pause: loginRetryMilliseconds, signal: context.signal },
+  );
   context.writeEvidence(name, run.stdout);
   return ownerPart(doctorReportOf(run.stdout));
 }

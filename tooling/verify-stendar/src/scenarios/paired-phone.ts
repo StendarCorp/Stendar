@@ -7,7 +7,7 @@ import {
 import { RELAY_REFUSAL_CLOSE_CODES } from '@stendar/relay-protocol';
 import { z } from 'zod';
 
-import { delay } from '../bounded-io.js';
+import { lookAfter, lookUntil, within } from '@stendar/control/resources/wait';
 import { commandEvidence } from '../financial-support.js';
 import {
   awaitPeerOffline,
@@ -304,8 +304,7 @@ const phoneThroughPairing = async (
     deviceToken: assigned.message.deviceToken,
     runtimeTokenHash: assigned.message.runtimeTokenHash,
   };
-  await delay(mailboxHoldMilliseconds, input.signal);
-  const heldOpen = input.waiting();
+  const heldOpen = await lookAfter(mailboxHoldMilliseconds, input.waiting, input.signal);
   const connected = await connectPairedPhoneUntilServed(mailbox, input.signal);
   if (connected.kind !== 'connected') {
     return {
@@ -339,15 +338,9 @@ const pairAtTerminal = async (input: {
 }): Promise<PairingRun> => {
   let started: { readonly link: string; readonly run: Promise<PhoneRun> } | undefined;
   let running = true;
-  let showCode: (code: string | undefined) => void = () => {};
-  const code = new Promise<string | undefined>((settle) => {
-    showCode = settle;
-  });
-  const codeWait = new AbortController();
-  void delay(codeShownMilliseconds, AbortSignal.any([codeWait.signal, input.context.signal])).then(
-    () => {
-      showCode(undefined);
-    },
+  const { promise: codeOrEnd, resolve: showCode } = Promise.withResolvers<string | undefined>();
+  const code = within(codeOrEnd, codeShownMilliseconds, input.context.signal).then((ended) =>
+    ended.kind === 'value' ? ended.value : undefined,
   );
   const watch = (terminal: string): void => {
     const shown = shownCode(terminal);
@@ -390,7 +383,6 @@ const pairAtTerminal = async (input: {
     started === undefined
       ? { kind: 'failed', detail: 'the terminal showed no pairing link' }
       : await started.run;
-  codeWait.abort();
   const run = ran.kind === 'ran' ? ran.run : undefined;
   return {
     run,
@@ -440,18 +432,15 @@ const readStatus = async (context: ScenarioContext): Promise<PolledStatus> => {
   return { result, status: relayStatusSchema.safeParse(lastPrinted(result.stdout)).data };
 };
 
-const statusUntil = async (
+const statusUntil = (
   context: ScenarioContext,
   accepts: (status: RelayStatus) => boolean,
-): Promise<PolledStatus> => {
-  let polled = await readStatus(context);
-  for (let attempt = 1; attempt < statusAttempts; attempt += 1) {
-    if (polled.status !== undefined && accepts(polled.status)) return polled;
-    await delay(settleIntervalMilliseconds, context.signal);
-    polled = await readStatus(context);
-  }
-  return polled;
-};
+): Promise<PolledStatus> =>
+  lookUntil(
+    () => readStatus(context),
+    ({ status }) => status !== undefined && accepts(status),
+    { tries: statusAttempts, pause: settleIntervalMilliseconds, signal: context.signal },
+  );
 
 export type RefusalAttempt =
   | { readonly kind: 'refused'; readonly closeCode: number }
@@ -500,22 +489,22 @@ export const refusalOf = async (input: {
   readonly deadlineMs?: number;
 }): Promise<RefusalOutcome> => {
   const deadlineMs = input.deadlineMs ?? refusalDeadlineMilliseconds;
-  const until = Date.now() + deadlineMs;
-  let last: RefusalOutcome = { kind: 'unanswered', detail: 'the relay was never asked' };
-  for (let tries = 0; tries < refusalAttempts; tries += 1) {
-    const made = await input.attempt();
-    if (made.kind === 'refused') return { kind: 'refused', closeCode: made.closeCode };
-    if (made.kind === 'served') {
-      made.socket.close();
-      return { kind: 'served', detail: made.detail };
-    }
-    last = { kind: 'unanswered', detail: made.detail };
-    if (Date.now() >= until) {
-      return { kind: 'unanswered', detail: `${made.detail} within ${String(deadlineMs)} ms` };
-    }
-    await delay(settleIntervalMilliseconds, input.signal);
+  const asked = performance.now();
+  const made = await lookUntil(input.attempt, ({ kind }) => kind !== 'unanswered', {
+    within: deadlineMs,
+    tries: refusalAttempts,
+    pause: settleIntervalMilliseconds,
+    signal: input.signal,
+  });
+  if (made.kind === 'refused') return { kind: 'refused', closeCode: made.closeCode };
+  if (made.kind === 'served') {
+    made.socket.close();
+    return { kind: 'served', detail: made.detail };
   }
-  return last;
+  const { kind, detail } = made;
+  return performance.now() - asked < deadlineMs
+    ? { kind, detail }
+    : { kind, detail: `${detail} within ${String(deadlineMs)} ms` };
 };
 
 const refusalRecord = (outcome: RefusalOutcome) => ({

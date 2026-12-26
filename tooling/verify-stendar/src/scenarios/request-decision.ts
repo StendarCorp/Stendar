@@ -5,7 +5,6 @@ import type { ControlChangeCredentialReceipt } from '@stendar/control/authority/
 import { FORMATTED_CREDENTIAL_SECRET_PATTERN } from '@stendar/control/contracts';
 import { z } from 'zod';
 
-import { delay } from '../bounded-io.js';
 import { waitSchema, waitThroughDecision } from '../decision-wait.js';
 import { forbiddenEvidenceMaterial, holdsSecretFragment } from '../evidence-redaction.js';
 import {
@@ -418,7 +417,7 @@ export const waitThroughHumanDecision = (input: {
               stdout: result.stdout,
               stderr: result.stderr,
             })),
-    pause: (milliseconds) => delay(milliseconds, input.context.signal),
+    signal: input.context.signal,
   });
 
 export function applyRejectionFailures(

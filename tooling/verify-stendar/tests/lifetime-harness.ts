@@ -8,6 +8,7 @@ import {
   verifierCleanupLimitMilliseconds,
   type ScenarioModule,
 } from '../dist/index.js';
+import { lookUntil } from '@stendar/control/resources/wait';
 
 const harnessInput = Schema.Struct({ root: Schema.String });
 
@@ -37,14 +38,7 @@ const hold: ScenarioModule = {
   phases: {
     mutation: async (context) => {
       writeFileSync(readyFile, `${context.daemonPid}\n`);
-      await new Promise((resolve) => {
-        const timer = setInterval(() => {
-          if (context.signal.aborted) {
-            clearInterval(timer);
-            resolve(undefined);
-          }
-        }, 20);
-      });
+      await lookUntil(() => context.signal.aborted, Boolean, { within: Infinity, pause: 20 });
       return [{ id: 'hold-steady', status: 'passed' }];
     },
   },

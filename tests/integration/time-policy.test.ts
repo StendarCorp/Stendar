@@ -3,6 +3,7 @@ import { basename, join, resolve } from 'node:path';
 
 import { Schema } from 'effect';
 import { describe, expect, it } from 'vitest';
+import { scriptExtensions } from '../../scripts/ci/typescript-source.js';
 import { reasonedOwners, ruleSettings } from '../rule-owners.js';
 import { lintWorkspaceFixture } from '../workspace-fixture.js';
 
@@ -32,6 +33,12 @@ const timers = [
     "import { setTimeout as sleep } from 'node:timers/promises';\nawait sleep(10);",
   ],
   ['a required timers module', "const timers = require('timers');\nexport { timers };"],
+  ['a re-exported timers sleep', "export { setTimeout as sleep } from 'node:timers/promises';"],
+  [
+    'a timers sleep re-exported beside a type',
+    "export { type setInterval, setTimeout } from 'node:timers/promises';",
+  ],
+  ['a re-exported timers module', "export * from 'node:timers/promises';"],
   ['a dynamic timers import', "export const timers = import('node:timers/promises');"],
   ['a setTimeout kept under another name', 'const later = setTimeout;\nlater(() => {}, 10);'],
   [
@@ -63,6 +70,18 @@ describe('integration: timers only where time is owned', () => {
     expect(result.output).toContain('time-policy owners in .oxlintrc.json');
   });
 
+  it('covers a script of every type that the repository reads as a script', () => {
+    const names = scriptExtensions.map((extension) => `timer-in-${extension.slice(1)}${extension}`);
+    const result = lintWorkspaceFixture({
+      parent: 'scripts/ci',
+      files: Object.fromEntries(names.map((name) => [name, 'setTimeout(() => {}, 10);\n'])),
+    });
+    expect(names).toContain('timer-in-tsx.tsx');
+    expect(result.status, result.output).toBe(1);
+    expect(names.filter((name) => !result.output.includes(name))).toEqual([]);
+    expect(result.output.split(rule)).toHaveLength(names.length + 1);
+  });
+
   it.each(timers)('rejects %s in a test and names the fix', (_name, source) => {
     const result = lintSource(`${source}\n`, 'test', 'module.test.ts');
     expect(result.status, result.output).toBe(1);
@@ -70,10 +89,12 @@ describe('integration: timers only where time is owned', () => {
     expect(result.output).toContain('Wait for the event that the code emits');
   });
 
-  it('accepts a local function named setTimeout, type imports, property names and an unrelated Effect member', () => {
+  it('accepts a local function named setTimeout, type imports and exports, property names and an unrelated Effect member', () => {
     const result = lintSource(
       [
         "import type { setTimeout as Timer } from 'node:timers/promises';",
+        "export { type setInterval } from 'node:timers/promises';",
+        "export type { setImmediate } from 'node:timers/promises';",
         "import { Effect } from 'effect';",
         'const setTimeout = (run: () => void) => run();',
         'setTimeout(() => {});',

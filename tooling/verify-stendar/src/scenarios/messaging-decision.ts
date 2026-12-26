@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import type { TelegramFixtureRecord } from '@stendar/verification-venue/telegram';
 import { z } from 'zod';
 
-import { delay } from '../bounded-io.js';
+import { lookAfter, lookUntil } from '@stendar/control/resources/wait';
 import {
   acceptedAction,
   agentPrincipalId,
@@ -204,20 +204,18 @@ const lastLineKind = (stdout: string): string => {
   }
 };
 
-const settle = async <A>(
+const settle = <A>(
   signal: AbortSignal,
   read: () => Promise<A | null> | A | null,
   timeoutMs = settleTimeoutMs,
   observeDeadline?: (deadline: number) => void,
 ): Promise<A | null> => {
-  const deadline = Date.now() + timeoutMs;
-  observeDeadline?.(deadline);
-  while (Date.now() < deadline) {
-    const value = await read();
-    if (value !== null) return value;
-    await delay(settleIntervalMs, signal);
-  }
-  return null;
+  observeDeadline?.(Date.now() + timeoutMs);
+  return lookUntil(read, (value) => value !== null, {
+    within: timeoutMs,
+    pause: settleIntervalMs,
+    signal,
+  });
 };
 
 const messagingStatus = async (context: ScenarioContext) => {
@@ -1000,11 +998,11 @@ const actionSettledIn = async (
 const refusedAuditMilliseconds = 150_000;
 
 const waitForRefusedAudit = async (context: ScenarioContext): Promise<void> => {
-  const deadline = Date.now() + refusedAuditMilliseconds;
-  while (Date.now() < deadline) {
-    if (occurrences(await auditEventTypes(context), 'messaging.tap.refused') >= 2) return;
-    await delay(2_000, context.signal);
-  }
+  await lookUntil(
+    async () => occurrences(await auditEventTypes(context), 'messaging.tap.refused'),
+    (refused) => refused >= 2,
+    { within: refusedAuditMilliseconds, pause: 2_000, signal: context.signal },
+  );
 };
 
 const decideFromTelegram = async (
@@ -1317,8 +1315,11 @@ const pauseOnWebhookAndReplaceToken = async (
   const duringConflict = await messagingStatus(context);
   context.writeEvidence('messaging-22-status-during-conflict.json', duringConflict.evidence);
   await telegram.deleteWebhook();
-  await delay(pausedObservationMilliseconds, context.signal);
-  const afterDelete = await messagingStatus(context);
+  const afterDelete = await lookAfter(
+    pausedObservationMilliseconds,
+    () => messagingStatus(context),
+    context.signal,
+  );
   context.writeEvidence('messaging-23-status-after-webhook-deleted.json', afterDelete.evidence);
   const pausedId = paused?.messageId ?? withButtons.messageId;
   const afterWebhookDeleted = {

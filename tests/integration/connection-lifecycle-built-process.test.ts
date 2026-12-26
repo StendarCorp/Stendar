@@ -24,7 +24,6 @@ import {
   type GeneratedCoinbaseKey,
 } from './connection-lifecycle-harness.ts';
 import {
-  holdFor,
   issueAgentCredential,
   outputOf,
   pinnedClient,
@@ -42,6 +41,7 @@ import {
 } from './exchange-lifecycle-harness.ts';
 import type { CoinbaseFixtureConfigurationInput } from '../../tooling/verification-venue/src/coinbase/index.ts';
 import { matching } from '../matchers.js';
+import { lookAfter, lookUntil } from '@stendar/control/resources/wait';
 
 const testTimeoutMilliseconds = 480_000;
 const cleanupKillMilliseconds = 30_000;
@@ -81,16 +81,19 @@ const waitForHeldRequest = async (
   daemon: FixtureDaemon,
   endpoint: 'key_permissions' | 'accounts',
 ): Promise<void> => {
-  const deadline = Date.now() + fixtureWaitMilliseconds;
-  for (;;) {
-    const requests = await fixtureRequestsOrNoneBeforeOpen(daemon);
-    if (requests.some((request) => request.endpoint === endpoint && request.fault === 'hold')) {
-      return;
-    }
-    if (Date.now() >= deadline) {
-      throw new Error(`the fixture never held a ${endpoint} request ${JSON.stringify(requests)}`);
-    }
-    await holdFor(fixturePollMilliseconds);
+  const { requests, held } = await lookUntil(
+    async () => {
+      const seen = await fixtureRequestsOrNoneBeforeOpen(daemon);
+      return {
+        requests: seen,
+        held: seen.some((request) => request.endpoint === endpoint && request.fault === 'hold'),
+      };
+    },
+    (seen) => seen.held,
+    { within: fixtureWaitMilliseconds, pause: fixturePollMilliseconds },
+  );
+  if (!held) {
+    throw new Error(`the fixture never held a ${endpoint} request ${JSON.stringify(requests)}`);
   }
 };
 
@@ -215,15 +218,16 @@ const waitForObservationAfter = async (input: {
   readonly connectionId: string;
   readonly previousSuccessAt: unknown;
 }): Promise<void> => {
-  const deadline = Date.now() + observationWaitMilliseconds;
-  for (;;) {
-    const observation = recordOf((await readConnection(input))?.observation);
-    const succeededAt = observation?.lastSuccessAt;
-    if (typeof succeededAt === 'string' && succeededAt !== input.previousSuccessAt) return;
-    if (Date.now() >= deadline) {
-      throw new Error(`the observation did not succeed ${JSON.stringify(observation)}`);
-    }
-    await holdFor(observationPollMilliseconds);
+  const succeeded = (observation: ReturnType<typeof recordOf>) =>
+    typeof observation?.lastSuccessAt === 'string' &&
+    observation.lastSuccessAt !== input.previousSuccessAt;
+  const observation = await lookUntil(
+    async () => recordOf((await readConnection(input))?.observation),
+    succeeded,
+    { within: observationWaitMilliseconds, pause: observationPollMilliseconds },
+  );
+  if (!succeeded(observation)) {
+    throw new Error(`the observation did not succeed ${JSON.stringify(observation)}`);
   }
 };
 
@@ -241,18 +245,16 @@ const readRequestAsAgent = (input: {
 
 const claimExpiryWaitMilliseconds = 10_000;
 
-const readRequestOnceClaimExpires = async (input: {
+const readRequestOnceClaimExpires = (input: {
   readonly daemon: FixtureDaemon;
   readonly secret: string;
   readonly requestId: string;
-}) => {
-  const deadline = Date.now() + claimExpiryWaitMilliseconds;
-  for (;;) {
-    const read = await readRequestAsAgent(input);
-    if (recordOf(read.request)?.activeClaimId === null || Date.now() >= deadline) return read;
-    await holdFor(observationPollMilliseconds);
-  }
-};
+}) =>
+  lookUntil(
+    () => readRequestAsAgent(input),
+    (read) => recordOf(read.request)?.activeClaimId === null,
+    { within: claimExpiryWaitMilliseconds, pause: observationPollMilliseconds },
+  );
 
 const loginAfterRestart = async (
   daemon: FixtureDaemon,
@@ -343,11 +345,10 @@ const observeAdmissionWhileRecoveryHeld = async (input: {
     );
     attempts.push(pending);
   };
-  const deadline = Date.now() + admissionObservationMilliseconds;
-  do {
-    attempt();
-    await holdFor(admissionProbePollMilliseconds);
-  } while (Date.now() < deadline);
+  await lookUntil(attempt, () => false, {
+    within: admissionObservationMilliseconds,
+    pause: admissionProbePollMilliseconds,
+  });
   return {
     admittedBeforeRelease: () => admittedBeforeRelease,
     completedBeforeRelease: () => completedBeforeRelease,
@@ -570,8 +571,9 @@ describe('connection enrollment and observation across SIGTERM and restarts of t
         connectionId,
         previousSuccessAt: null,
       });
-      await holdFor(fiberSettleMilliseconds);
-      const handlesAfterSecondFulfillment = await custodyFileProviderHandles(layout);
+      const handlesAfterSecondFulfillment = await lookAfter(fiberSettleMilliseconds, () =>
+        custodyFileProviderHandles(layout),
+      );
       const btcAfterEnrollment = await btcBalance(second, humanAtSecond);
       const publicationsBeforeSecondRestart = eventsOf(
         await auditEntries(second, humanAtSecond),
@@ -613,10 +615,9 @@ describe('connection enrollment and observation across SIGTERM and restarts of t
         connectionId,
         previousSuccessAt: observedBeforeSecondRestart,
       });
-      await holdFor(fiberSettleMilliseconds);
-      const requestsAfterThirdStart = (await fixtureRequests(third)).slice(
-        requestsBeforeSecondRestart.length,
-      );
+      const requestsAfterThirdStart = (
+        await lookAfter(fiberSettleMilliseconds, () => fixtureRequests(third))
+      ).slice(requestsBeforeSecondRestart.length);
       const btcAfterRestart = await btcBalance(third, humanAtThird);
       const publicationsAfterRestart = eventsOf(
         await auditEntries(third, humanAtThird),
@@ -678,8 +679,9 @@ describe('connection enrollment and observation across SIGTERM and restarts of t
         connectionId,
         previousSuccessAt: null,
       });
-      await holdFor(fiberSettleMilliseconds);
-      const balancesAfterRun = await balanceRows(second, humanAtSecond);
+      const balancesAfterRun = await lookAfter(fiberSettleMilliseconds, () =>
+        balanceRows(second, humanAtSecond),
+      );
       const publications = eventsOf(
         await auditEntries(second, humanAtSecond),
         publicationEventType,

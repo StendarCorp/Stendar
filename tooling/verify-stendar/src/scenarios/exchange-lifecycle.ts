@@ -31,6 +31,7 @@ import {
   waitForTrustedClock,
   writeScratchJson,
   type Action,
+  type AgentSession,
   type ActionState,
   type PolicyExpectation,
   type Proposal,
@@ -38,7 +39,7 @@ import {
   compareAsStrings,
   rejectionText,
 } from '../financial-support.js';
-import { delay } from '../bounded-io.js';
+import { lookUntil } from '@stendar/control/resources/wait';
 
 const decisionSchema = z.object({ kind: z.string(), outcome: z.string().optional() }).loose();
 const postured = { executionPosture: z.string() };
@@ -391,6 +392,24 @@ const readBooks = async <Item extends z.ZodType>(
   return { evidence: commandEvidence(result), items: listed.data.items };
 };
 
+export const waitForPartialFill = async (
+  session: AgentSession,
+  actionId: string,
+): Promise<Action> => {
+  const partlyFilled = ({ state, financialResult }: Action) =>
+    state === 'executing' && financialResult?.filledQuantity === '6';
+  const action = await lookUntil(() => readAction(session, actionId), partlyFilled, {
+    within: actionWaitDefaultMilliseconds,
+    pause: actionPollMilliseconds,
+  });
+  if (!partlyFilled(action)) {
+    throw new Error(
+      `P1 was ${action.state} with filled ${action.financialResult?.filledQuantity ?? 'nothing'}, expected executing with 6 filled`,
+    );
+  }
+  return action;
+};
+
 const runExchangeLifecycle = async (context: ScenarioContext): Promise<InvariantResult[]> => {
   context.writeEvidence('exchange-01-enrollment.json', await enroll(context));
   const initialAuditVerified = await auditVerified(context);
@@ -429,17 +448,7 @@ const runExchangeLifecycle = async (context: ScenarioContext): Promise<Invariant
     ? parsedDecision.data
     : { kind: `exit ${p1Decided.result.status ?? 'null'}` };
 
-  const fillDeadline = Date.now() + actionWaitDefaultMilliseconds;
-  let executing = await waitForAction(session, p1Id, ['executing'], actionWaitDefaultMilliseconds);
-  while (executing.financialResult?.filledQuantity !== '6') {
-    if (Date.now() >= fillDeadline) {
-      throw new Error(
-        `P1 was ${executing.state} with filled ${executing.financialResult?.filledQuantity ?? 'nothing'}, expected executing with 6 filled`,
-      );
-    }
-    await delay(actionPollMilliseconds);
-    executing = await readAction(session, p1Id);
-  }
+  await waitForPartialFill(session, p1Id);
   const cancelIdentity = freshIdentity('exchange-cancel');
   const cancellation = await session.invoke(
     'action.cancel',
@@ -499,13 +508,13 @@ const runExchangeLifecycle = async (context: ScenarioContext): Promise<Invariant
   const p2Id = acceptedAction('P2', p2Proposed).id;
   const p2Decided = await approveAtTerminal(context, ['proposals', 'decide', p2Id, '--approve']);
   if (p2Decided.result.status !== 0) throw new Error('P2 decision failed');
-  const submitDeadline = Date.now() + venueSubmitDeadlineMilliseconds;
-  let venueBeforeRestart = await venueRecord(context);
-  while (submitsFor(venueBeforeRestart, p2Id) === 0) {
-    if (Date.now() >= submitDeadline) throw new Error('P2 submission did not reach the venue');
-    await delay(venuePollMilliseconds);
-    venueBeforeRestart = await venueRecord(context);
-  }
+  const venueBeforeRestart = await lookUntil(
+    () => venueRecord(context),
+    (venue) => submitsFor(venue, p2Id) > 0,
+    { within: venueSubmitDeadlineMilliseconds, pause: venuePollMilliseconds },
+  );
+  if (submitsFor(venueBeforeRestart, p2Id) === 0)
+    throw new Error('P2 submission did not reach the venue');
   const beforeRestart = await readAction(session, p2Id);
   context.writeEvidence(
     'exchange-14-restart-precondition.json',

@@ -34,7 +34,7 @@ import {
   verifierUnlockPassphrase,
 } from '../scenario-support.js';
 import type { InvariantResult, ScenarioContext, ScenarioModule } from '../types.js';
-import { delay } from '../bounded-io.js';
+import { lookAfter, lookUntil } from '@stendar/control/resources/wait';
 
 type FixtureSnapshot = CoinbaseFixtureConfigurationInput['balances'][number];
 
@@ -457,24 +457,25 @@ const waitForObservationAfter = async (
   input: { readonly connectionId: string; readonly previousSuccessAt: string | null },
 ): Promise<string> => {
   const { connectionId, previousSuccessAt } = input;
-  const deadline = Date.now() + observationWaitMilliseconds;
-  for (;;) {
-    const { observation } = await showConnection(context, connectionId);
-    const succeededAt = observation?.lastSuccessAt ?? null;
-    if (
-      succeededAt !== null &&
-      succeededAt !== previousSuccessAt &&
-      observation?.refreshRequestedAtMilliseconds === null
-    ) {
-      return succeededAt;
-    }
-    if (observation?.health === 'failing' || Date.now() >= deadline) {
-      throw new Error(
-        `the observation did not succeed: health ${String(observation?.health)} after ${observationWaitMilliseconds} ms`,
-      );
-    }
-    await delay(observationPollMilliseconds);
+  const { health, succeededAt } = await lookUntil(
+    async () => {
+      const { observation } = await showConnection(context, connectionId);
+      const last = observation?.lastSuccessAt ?? null;
+      const settled = observation?.refreshRequestedAtMilliseconds === null;
+      return {
+        health: observation?.health,
+        succeededAt: settled && last !== previousSuccessAt ? last : null,
+      };
+    },
+    (seen) => seen.succeededAt !== null || seen.health === 'failing',
+    { within: observationWaitMilliseconds, pause: observationPollMilliseconds },
+  );
+  if (succeededAt === null) {
+    throw new Error(
+      `the observation did not succeed: health ${String(health)} after ${observationWaitMilliseconds} ms`,
+    );
   }
+  return succeededAt;
 };
 
 const fixtureRequestCount = async (context: ScenarioContext): Promise<number> => {
@@ -648,8 +649,9 @@ const runConnectionEnrollmentObservation = async (
   const disconnected = await runHuman(context, ['connections', 'disconnect', connectionId]);
   const requestsAtDisconnect = await fixtureRequestCount(context);
   const { state } = await showConnection(context, connectionId);
-  await delay(fiberSettleMilliseconds);
-  const requestsAfterSettle = await fixtureRequestCount(context);
+  const requestsAfterSettle = await lookAfter(fiberSettleMilliseconds, () =>
+    fixtureRequestCount(context),
+  );
   const disconnect = {
     kind: outputKind(disconnected.output, `exit ${String(disconnected.result.status)}`),
     state,

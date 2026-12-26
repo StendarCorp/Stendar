@@ -512,8 +512,8 @@
                 "reason": "simulates Telegram long polling and its request timeout"
               },
               {
-                "path": "tooling/verify-stendar/src/bounded-io.ts",
-                "reason": "gives scenarios one abortable delay for polling a running product"
+                "path": "control/src/resources/wait.ts",
+                "reason": "holds the pause behind every wait, look and limit that scenarios, CI scripts and tests take from it"
               },
               {
                 "path": "tooling/verify-stendar/src/daemon-http.ts",
@@ -528,16 +528,12 @@
                 "reason": "bounds the wait for the MCP child to exit"
               },
               {
-                "path": "tooling/verify-stendar/src/process-ownership.ts",
-                "reason": "polls whether an owned process has exited"
-              },
-              {
                 "path": "tooling/verify-stendar/src/product-command.ts",
                 "reason": "bounds product commands"
               },
               {
                 "path": "tooling/verify-stendar/src/terminal-driver.ts",
-                "reason": "bounds a terminal session and releases its streams"
+                "reason": "bounds the wait for each prompt and for the exit, and releases the streams of a session that failed"
               }
             ]
           }
@@ -865,6 +861,12 @@
       }
     },
     {
+      "files": ["scripts/**/*.{js,mjs,cjs,ts,mts,cts,jsx,tsx}"],
+      "rules": {
+        "time-policy/owned-timers": ["error", { "context": "source" }]
+      }
+    },
+    {
       "files": ["control/src/contracts/canonical-json.ts"],
       "rules": {
         "stored-json/one-owner": "off"
@@ -1148,71 +1150,47 @@
               },
               {
                 "path": "tests/integration/coinbase-exchange-harness.ts",
-                "reason": "polls a built daemon process or bounds it with a kill timer"
+                "reason": "bounds a built program with a kill timer"
               },
               {
                 "path": "tests/integration/connection-lifecycle-built-process.test.ts",
-                "reason": "polls a built daemon process or bounds it with a kill timer"
+                "reason": "ends an admission probe after a set time and bounds a built program with a kill timer"
               },
               {
                 "path": "tests/integration/connection-lifecycle-entrypoints.test.ts",
-                "reason": "polls a built daemon process or bounds it with a kill timer"
+                "reason": "bounds a built program with a kill timer"
               },
               {
                 "path": "tests/integration/connection-lifecycle-flow.test.ts",
-                "reason": "polls a built daemon process or bounds it with a kill timer"
+                "reason": "bounds a built program with a kill timer"
               },
               {
                 "path": "tests/integration/connection-lifecycle-harness.ts",
-                "reason": "polls a built daemon process or bounds it with a kill timer"
+                "reason": "bounds the wait for a built program to report and stops it with a kill timer"
               },
               {
                 "path": "tests/integration/connection-lifecycle-restart-claim.test.ts",
-                "reason": "polls a built daemon process or bounds it with a kill timer"
-              },
-              {
-                "path": "tests/integration/daemon-readiness.ts",
-                "reason": "polls a built daemon process or bounds it with a kill timer"
+                "reason": "bounds a built program with a kill timer"
               },
               {
                 "path": "tests/integration/exchange-lifecycle-built-process.test.ts",
-                "reason": "polls a built daemon process or bounds it with a kill timer"
-              },
-              {
-                "path": "tests/integration/exchange-lifecycle-disclosure.test.ts",
-                "reason": "polls a built daemon process or bounds it with a kill timer"
+                "reason": "bounds a built program with a kill timer"
               },
               {
                 "path": "tests/integration/exchange-lifecycle-harness.ts",
-                "reason": "polls a built daemon process or bounds it with a kill timer"
-              },
-              {
-                "path": "tests/integration/exchange-lifecycle-races.test.ts",
-                "reason": "polls a built daemon process or bounds it with a kill timer"
+                "reason": "bounds the wait for a built program to report and stops it with a kill timer"
               },
               {
                 "path": "tooling/verification-venue/tests/entrypoint.test.ts",
                 "reason": "polls a built venue entry until it is ready"
               },
               {
-                "path": "tooling/verify-stendar/tests/composed-client.test.ts",
-                "reason": "polls a hanging socket until it accepts the liveness probe"
-              },
-              {
                 "path": "tooling/verify-stendar/tests/fake-daemon.ts",
-                "reason": "stands in for a daemon that starts listening late"
-              },
-              {
-                "path": "tooling/verify-stendar/tests/lifetime-harness.ts",
-                "reason": "stands in for a long-running process"
+                "reason": "stands in for a daemon that starts listening once a file appears and exits a set time after SIGTERM"
               },
               {
                 "path": "tooling/verify-stendar/tests/runner.test.ts",
-                "reason": "polls pid files and /proc, which emit no event"
-              },
-              {
-                "path": "tooling/verify-stendar/tests/terminal-driver.test.ts",
-                "reason": "checks the terminal driver against a real process"
+                "reason": "bounds a verifier process with a kill timer"
               }
             ]
           }

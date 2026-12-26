@@ -129,6 +129,7 @@ const assemblyEntrypoints = [
   '@stendar/control/resources/protected-secret-custody',
   '@stendar/control/resources/state-file',
   '@stendar/control/resources/termination',
+  '@stendar/control/resources/wait',
 ];
 const releasedResourcesExports = [
   'InvalidTrustRecord',

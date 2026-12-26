@@ -498,6 +498,7 @@ fi
     head,
     ci,
     ciRun,
+    upload,
     plan,
     pullRequestAt,
     requiredCheck,

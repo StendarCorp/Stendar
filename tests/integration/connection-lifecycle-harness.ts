@@ -33,12 +33,12 @@ import { readStoredHumanId, writeEnrollmentClient } from '@stendar/client-protoc
 import { withProcessSessionKeyPkcs8 } from '../../interfaces/cli/src/integration/session-key.ts';
 import { decryptScryptAesGcmPayload } from '../../apps/local-runtime/src/adapters/configured-protected-secret-custody.ts';
 import { openSqliteProductDatabase } from '../../apps/local-runtime/src/adapters/sqlite-product-database.ts';
+import { lookAfter, lookUntil } from '@stendar/control/resources/wait';
 import {
   authedClient,
   authenticateHuman,
   baseVenueConfiguration,
   enrollThroughDescriptor,
-  holdFor,
   invokeOperation,
   invokeSecret,
   launchVerificationDaemon,
@@ -432,18 +432,12 @@ const waitForTrustedClock = async (
   daemon: FixtureDaemon,
   readStatus: () => Promise<Readonly<Record<string, unknown>>>,
 ): Promise<void> => {
-  const deadline =
-    daemon.readyAtMilliseconds +
-    TRUSTED_TIME_STABILITY_WINDOW_MILLISECONDS +
-    trustedClockMarginMilliseconds;
-  for (;;) {
-    const status = await readStatus();
-    if (status.clock === 'trusted') return;
-    if (Date.now() >= deadline) {
-      throw new Error(`the daemon clock stayed ${JSON.stringify(status.clock)}`);
-    }
-    await holdFor(trustedClockPollMilliseconds);
-  }
+  const expected = daemon.readyAtMilliseconds + TRUSTED_TIME_STABILITY_WINDOW_MILLISECONDS;
+  const { clock } = await lookUntil(readStatus, (status) => status.clock === 'trusted', {
+    within: expected + trustedClockMarginMilliseconds - Date.now(),
+    pause: trustedClockPollMilliseconds,
+  });
+  if (clock !== 'trusted') throw new Error(`the daemon clock stayed ${JSON.stringify(clock)}`);
 };
 
 export const waitForTrustedTime = (daemon: FixtureDaemon, human: HumanSession): Promise<void> =>
@@ -643,27 +637,29 @@ export const waitForObservationSettled = async (
   human: HumanSession,
   connectionId: string,
 ): Promise<Readonly<Record<string, unknown>>> => {
-  const deadline = Date.now() + observationWaitMilliseconds;
-  for (;;) {
-    const read = await invokeAsHuman({
-      daemon,
-      human,
-      operationId: 'connections.read',
-      operationInput: { connectionId },
-    });
+  const settled = (read: Readonly<Record<string, unknown>>) => {
     const observation = recordOf(recordOf(read.connection)?.observation);
-    if (
+    return (
       observation !== undefined &&
       observation.health !== 'unobserved' &&
       observation.refreshRequestedAtMilliseconds === null
-    ) {
-      return read;
-    }
-    if (Date.now() >= deadline) {
-      throw new Error(`the observation of ${connectionId} did not settle ${JSON.stringify(read)}`);
-    }
-    await holdFor(observationPollMilliseconds);
+    );
+  };
+  const read = await lookUntil(
+    () =>
+      invokeAsHuman({
+        daemon,
+        human,
+        operationId: 'connections.read',
+        operationInput: { connectionId },
+      }),
+    settled,
+    { within: observationWaitMilliseconds, pause: observationPollMilliseconds },
+  );
+  if (!settled(read)) {
+    throw new Error(`the observation of ${connectionId} did not settle ${JSON.stringify(read)}`);
   }
+  return read;
 };
 
 export const listHumanBalances = async (
@@ -895,7 +891,9 @@ export const runFulfillmentFault = async (
     operationInput: {},
   });
   const handlesAfter = await custodyFileProviderHandles(daemon.layout);
-  await holdFor(threeFiberPollsMilliseconds);
+  const fixtureRequests = await lookAfter(threeFiberPollsMilliseconds, () =>
+    fixtureRequestsOf(daemon),
+  );
   return {
     fixture,
     submittedKey,
@@ -907,7 +905,7 @@ export const runFulfillmentFault = async (
     requestRead,
     connections,
     handlesAfter,
-    fixtureRequests: await fixtureRequestsOf(daemon),
+    fixtureRequests,
   };
 };
 
@@ -942,8 +940,9 @@ export const runObservationFault = async (
   const settled = await waitForObservationSettled(daemon, human, connectionId);
   const balances = await listHumanBalances(daemon, human);
   const requestsAtSettle = await fixtureRequestsOf(daemon);
-  await holdFor(threeFiberPollsMilliseconds);
-  const requestsAfterPolls = await fixtureRequestsOf(daemon);
+  const requestsAfterPolls = await lookAfter(threeFiberPollsMilliseconds, () =>
+    fixtureRequestsOf(daemon),
+  );
   const refresh = await invokeAsHuman({
     daemon,
     human,

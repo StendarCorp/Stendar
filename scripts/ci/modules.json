@@ -953,6 +953,7 @@
         "control/tests/protected-secret-custody.test.ts",
         "control/tests/state-file.test.ts",
         "control/tests/termination.test.ts",
+        "control/tests/wait.test.ts",
         "control/tests/support/protected-secret-file-store.ts"
       ],
       "custody": true

@@ -12,7 +12,6 @@ import {
   directoryDigest,
   readStateRecords,
   exchangeAgentScopes,
-  holdFor,
   invokeOperation,
   invokeSecret,
   issueAgentCredential,
@@ -41,6 +40,7 @@ import {
   type AgentSession,
 } from '../../tooling/verify-stendar/src/financial-support.ts';
 import { matching } from '../matchers.js';
+import { lookAfter, lookUntil } from '@stendar/control/resources/wait';
 
 const testTimeoutMilliseconds = 180_000;
 const shutdownBoundMilliseconds = 5_000;
@@ -62,13 +62,12 @@ const submitCorrelations = async (daemon: Pick<RunningDaemon, 'stateDirectory'>)
     .map((request) => request.correlationId);
 
 const waitForSubmitRequest = async (daemon: RunningDaemon, actionId: string): Promise<void> => {
-  const deadline = Date.now() + venueWaitMilliseconds;
-  while (!(await submitCorrelations(daemon)).includes(actionId)) {
-    if (Date.now() >= deadline) {
-      throw new Error(`the venue never recorded a submit request for ${actionId}`);
-    }
-    await holdFor(venuePollMilliseconds);
-  }
+  const submitted = await lookUntil(
+    async () => (await submitCorrelations(daemon)).includes(actionId),
+    (seen) => seen,
+    { within: venueWaitMilliseconds, pause: venuePollMilliseconds },
+  );
+  if (!submitted) throw new Error(`the venue never recorded a submit request for ${actionId}`);
 };
 
 const readAction = async (input: {
@@ -224,8 +223,10 @@ describe('built exchange lifecycle entrypoints', () => {
       });
       expect(reconciled).toMatchObject({ financialResult: { filledQuantity: '10' } });
       expect(attemptKinds(reconciled)).toEqual(['submission']);
-      await holdFor(heldObservationMilliseconds);
-      expect(await readAction({ daemon: second, secret, actionId: actionB })).toMatchObject({
+      const heldAction = await lookAfter(heldObservationMilliseconds, () =>
+        readAction({ daemon: second, secret, actionId: actionB }),
+      );
+      expect(heldAction).toMatchObject({
         state: 'scheduled',
         attempts: [],
       });

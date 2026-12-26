@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-import { delay } from '../bounded-io.js';
+import { lookUntil } from '@stendar/control/resources/wait';
 import { composedClient } from '../composed-client.js';
 import { failed, passed } from '../scenario-support.js';
 import type { CommandOutput } from '../product-command.js';
@@ -148,15 +148,12 @@ const invoke = async (
     `${secret}\n`,
   );
 
-const waitForInitializedStatus = async (context: ScenarioContext) => {
-  const deadline = Date.now() + 75_000;
-  let last = await context.runCliResult(['status', '--automation'], `${context.passphrase}\n`);
-  while (last.status !== 0 && Date.now() < deadline) {
-    await delay(1_000, context.signal);
-    last = await context.runCliResult(['status', '--automation'], `${context.passphrase}\n`);
-  }
-  return last;
-};
+const waitForInitializedStatus = (context: ScenarioContext) =>
+  lookUntil(
+    () => context.runCliResult(['status', '--automation'], `${context.passphrase}\n`),
+    ({ status }) => status === 0,
+    { within: 75_000, pause: 1_000, signal: context.signal },
+  );
 
 const unauthenticated = (result: {
   readonly status: number | null;
