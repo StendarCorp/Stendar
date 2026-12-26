@@ -2798,6 +2798,11 @@ describe('nightly and stable release contracts', () => {
         base: fixture.base,
         head: fixture.head,
         runAttempt: 1,
+        evidence: {
+          record: { id: 3, sequence: 3, actor: 'operator', base: fixture.base },
+          exception: null,
+          digest: expect.stringMatching(/^[a-f0-9]{64}$/),
+        },
       });
       for (const [unjudged, label] of [
         ['', 'pending'],

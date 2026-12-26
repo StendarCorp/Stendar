@@ -1,0 +1,100 @@
+import { expect, it } from 'vitest';
+import { passed, reviewPolicyFixture } from './review-policy-fixture.ts';
+
+type Fixture = ReturnType<typeof reviewPolicyFixture>;
+
+function judgment(fixture: Fixture) {
+  fixture.enforce('enforced');
+  const result = fixture.admission();
+  passed(result);
+  const output = /^judgment=(.+)$/m.exec(result.output)?.[1];
+  if (!output) throw new Error('The judge supplied no judgment');
+  return output;
+}
+
+function stopped(result: ReturnType<Fixture['gate']>) {
+  expect(result.output, result.summary).toBe('');
+  expect(result.status).toBe(1);
+  return result.summary;
+}
+
+it('stops queue entry when this PR receives a hold after judgment', () => {
+  const fixture = reviewPolicyFixture();
+  const group = fixture.queue({ ahead: true });
+  fixture.decide('primary-ready', fixture.head, 3, group.tree);
+  const other = fixture.pullRequest(8, { 'notes/other.md': 'other' });
+  const judged = judgment(fixture);
+  other.decide('hold');
+  expect(fixture.gate(judged).output).toBe('enqueue=true\n');
+  fixture.decide('hold', fixture.head, 82);
+  expect(stopped(fixture.gate(judged))).toContain('Review of PR 7 is on hold');
+});
+
+it('requires a fresh judgment even when a newer decision gives the same verdict', () => {
+  const fixture = reviewPolicyFixture();
+  fixture.decide('primary-ready');
+  const judged = judgment(fixture);
+  fixture.decide('primary-ready', fixture.head, 4);
+  expect(stopped(fixture.gate(judged))).toContain('Review decision changed');
+});
+
+it('refuses queue entry when the decision history is incomplete after judgment', () => {
+  const fixture = reviewPolicyFixture();
+  fixture.decide('primary-ready');
+  const judged = judgment(fixture);
+  fixture.api(fixture.pilotHistory, { total_count: 1, workflow_runs: [] });
+  expect(stopped(fixture.gate(judged))).toContain('Review history could not be confirmed');
+});
+
+it('requires the judged exception to remain valid through queue entry', () => {
+  const fixture = reviewPolicyFixture();
+  fixture.emergency();
+  const judged = judgment(fixture);
+  expect(fixture.gate(judged).output).toBe('enqueue=true\n');
+  const clock = `Date.now = () => ${Date.parse(String(fixture.authorization().expiresAt))};`;
+  const expired = fixture.gate(judged, {
+    NODE_OPTIONS: `--import=data:text/javascript,${encodeURIComponent(clock)}`,
+  });
+  expect(stopped(expired)).toContain('exception from run 40 expired');
+});
+
+it('refuses queue entry when the exception history is incomplete after judgment', () => {
+  const fixture = reviewPolicyFixture();
+  fixture.emergency();
+  const judged = judgment(fixture);
+  fixture.api(fixture.emergencyHistory, { total_count: 1, workflow_runs: [] });
+  expect(stopped(fixture.gate(judged))).toContain('Emergency exception history');
+});
+
+it('refuses a changed decision artifact even if GitHub still lists the same run', () => {
+  const fixture = reviewPolicyFixture();
+  fixture.decide('both-ready');
+  const judged = judgment(fixture);
+  fixture.decide('primary-ready');
+  expect(stopped(fixture.gate(judged))).toContain('Review evidence changed');
+});
+
+it('refuses an enforced judgment without the evidence that passed', () => {
+  const fixture = reviewPolicyFixture();
+  fixture.decide('primary-ready');
+  const judged = JSON.parse(judgment(fixture)) as Record<string, unknown>;
+  delete judged.evidence;
+  expect(stopped(fixture.gate(JSON.stringify(judged)))).toContain('incomplete or invalid');
+});
+
+it('refuses an exception replaced after judgment', () => {
+  const fixture = reviewPolicyFixture();
+  fixture.emergency();
+  const judged = judgment(fixture);
+  passed(fixture.record({}, undefined, 41));
+  fixture.publishEmergency({}, 41);
+  expect(stopped(fixture.gate(judged))).toContain('Emergency exception changed');
+});
+
+it('refuses queue entry when GitHub omits the opening time needed to check history', () => {
+  const fixture = reviewPolicyFixture();
+  fixture.decide('primary-ready');
+  const judged = judgment(fixture);
+  fixture.pullRequestAt(fixture.head, { created_at: null });
+  expect(stopped(fixture.gate(judged))).toContain('when PR 7 opened');
+});
