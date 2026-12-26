@@ -533,7 +533,10 @@ const withFileKeys = <T extends object>(
     Object.entries(coverage).map(([file, data]) => [key(file), { ...data, path: key(file) }]),
   );
 
-function trackedSourceFiles(repoRoot: string, packages: readonly WorkspacePackage[]): string[] {
+export function trackedSourceFiles(
+  repoRoot: string,
+  packages: readonly WorkspacePackage[],
+): string[] {
   const output = execFileSync(
     'git',
     ['ls-files', '-z', '--', ...packages.map((pkg) => `${pkg.path}/src`)],

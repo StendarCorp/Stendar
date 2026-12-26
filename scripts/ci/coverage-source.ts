@@ -12,8 +12,12 @@ interface EntryRange {
   readonly end: { readonly line: number; readonly column: number | null };
 }
 
-export interface SourceConstruct {
+interface SourcePlace {
   readonly start: Position;
+  readonly firstMapped: Position;
+}
+
+export interface SourceConstruct extends SourcePlace {
   readonly kind: string;
   readonly ways: number;
 }
@@ -151,46 +155,52 @@ export function sourceConstructs(path: string, text: string): SourceConstructs {
     return { line: line + 1, column: character };
   };
   let compilesToMore: string | undefined;
-  const addStatement = (node: ts.Node): void => {
-    statements.push({ start: startOf(node), kind: LINE, ways: 1 });
+  const placeOf = (node: ts.Node, mapped = node): SourcePlace => ({
+    start: startOf(node),
+    firstMapped: startOf(mapped),
+  });
+  const expressionPlace = (expression: ts.Expression): SourcePlace =>
+    placeOf(unwrapped(expression), leftmostOperand(expression));
+  const addStatement = (place: SourcePlace): void => {
+    statements.push({ ...place, kind: LINE, ways: 1 });
   };
-  const addFunction = (node: ts.Node): void => {
-    functions.push({ start: startOf(node), kind: FUNCTION, ways: 1 });
+  const addFunction = (place: SourcePlace): void => {
+    functions.push({ ...place, kind: FUNCTION, ways: 1 });
   };
-  const addBranch = (type: string, node: ts.Node, ways: number): void => {
-    branches.push({ start: startOf(node), kind: branchKind(type, ways), ways });
+  const addBranch = (type: string, place: SourcePlace, ways: number): void => {
+    branches.push({ ...place, kind: branchKind(type, ways), ways });
   };
   const addFieldValues = ({ members }: ts.ClassLikeDeclaration): void => {
     for (const member of members)
       if (ts.isPropertyDeclaration(member) && member.initializer && !isDeclaredOnly(member))
-        addStatement(leftmostOperand(member.initializer));
+        addStatement(expressionPlace(member.initializer));
   };
   const visit = (node: ts.Node, insideLogical: boolean, isTarget: boolean): void => {
     if (isDeclaredOnly(node)) return;
     compilesToMore ??= typeScriptOnlyCode(node);
     if (ts.isExpressionStatement(node)) {
-      if (!isUseStrict(node)) addStatement(firstMapped(node.expression));
-    } else if (statementKinds.has(node.kind)) addStatement(node);
+      if (!isUseStrict(node)) addStatement(placeOf(node, firstMapped(node.expression)));
+    } else if (statementKinds.has(node.kind)) addStatement(placeOf(node));
     if (ts.isVariableDeclaration(node) && node.initializer)
-      addStatement(leftmostOperand(node.initializer));
+      addStatement(expressionPlace(node.initializer));
     if (ts.isArrowFunction(node) && !ts.isBlock(node.body)) {
-      const body = leftmostOperand(node.body);
+      const body = expressionPlace(node.body);
       addStatement(body);
       addFunction(body);
     } else if (ts.isFunctionLike(node) && 'body' in node && node.body) {
-      addFunction(node.body);
+      addFunction(placeOf(node.body));
     }
-    if (ts.isIfStatement(node)) addBranch('if', node, 2);
+    if (ts.isIfStatement(node)) addBranch('if', placeOf(node), 2);
     if (ts.isSwitchStatement(node) && node.caseBlock.clauses.length > 0)
-      addBranch('switch', node, node.caseBlock.clauses.length);
-    if (ts.isConditionalExpression(node)) addBranch('cond-expr', leftmostOperand(node), 2);
+      addBranch('switch', placeOf(node), node.caseBlock.clauses.length);
+    if (ts.isConditionalExpression(node)) addBranch('cond-expr', expressionPlace(node), 2);
     if (isLogical(node) && !insideLogical)
-      addBranch('binary-expr', leftmostOperand(node), logicalOperands(node));
+      addBranch('binary-expr', expressionPlace(node), logicalOperands(node));
     if ((ts.isParameter(node) || ts.isBindingElement(node)) && node.initializer)
-      addBranch('default-arg', node.name, 1);
+      addBranch('default-arg', placeOf(node.name), 1);
     if (ts.isShorthandPropertyAssignment(node) && node.objectAssignmentInitializer)
-      addBranch('default-arg', node.name, 1);
-    if (isTarget && isAssignment(node)) addBranch('default-arg', node.left, 1);
+      addBranch('default-arg', placeOf(node.name), 1);
+    if (isTarget && isAssignment(node)) addBranch('default-arg', placeOf(node.left), 1);
     const childInsideLogical = isLogical(node) || (isWrapper(node) && insideLogical);
     ts.forEachChild(node, (child) => {
       if (ts.isClassLike(node) && child === node.members[0]) addFieldValues(node);
@@ -209,8 +219,11 @@ const isSamePosition = (left: Position, right: Position): boolean =>
 
 const fits = (construct: SourceConstruct, { range, kind }: MapEntry): boolean =>
   construct.kind === kind &&
-  isAtOrBefore(range.start, construct.start) &&
-  isAtOrBefore(construct.start, { line: range.end.line, column: range.end.column ?? Infinity });
+  isAtOrBefore(range.start, construct.firstMapped) &&
+  isAtOrBefore(construct.firstMapped, {
+    line: range.end.line,
+    column: range.end.column ?? Infinity,
+  });
 
 export function whyNotWhole(
   constructs: readonly SourceConstruct[],
@@ -229,7 +242,7 @@ export function whyNotWhole(
           fits(later.construct, entry) &&
           later.entry !== undefined &&
           fits(construct, later.entry) &&
-          !isSamePosition(construct.start, later.construct.start),
+          !isSamePosition(construct.firstMapped, later.construct.firstMapped),
       );
     if (other !== undefined)
       return `its entries for the ${construct.kind} on line ${construct.start.line} and the ${other.construct.kind} on line ${other.construct.start.line} could be swapped`;

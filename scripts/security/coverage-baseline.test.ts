@@ -1,9 +1,11 @@
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { stripTypeScriptTypes } from 'node:module';
 import { join, resolve } from 'node:path';
 
 import ts from 'typescript';
+import { Schema } from 'effect';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
@@ -12,9 +14,12 @@ import {
   renderMarkdown,
   run,
   summarizeCoverage,
+  trackedSourceFiles,
 } from '../ci/coverage-baseline.ts';
 import type { CoverageMap } from '../ci/coverage-baseline.ts';
 import { isolatedChildEnvironment } from '../../tests/isolated-home.js';
+import { moneyPathSourceRoots, readModules } from '../ci/modules.ts';
+import { packageGraph } from '../ci/select-scope.ts';
 import { matching } from '../../tests/matchers.js';
 
 const repoRoot = '/repo';
@@ -103,6 +108,122 @@ function savedBranches(workspace: string, hits: readonly (readonly [number, numb
   return mapEntry({
     branches: places.map(([type, where], index) => [type, where, hits[index] ?? [0, 0]]),
   });
+}
+
+const workspaceRoot = resolve(import.meta.dirname, '../..');
+
+const located = Schema.Struct({
+  start: Schema.Struct({ line: Schema.Number, column: Schema.Number }),
+});
+const convertedSource = Schema.Struct({
+  statementMap: Schema.Record(Schema.String, located),
+  fnMap: Schema.Record(Schema.String, Schema.Struct({ loc: located })),
+  branchMap: Schema.Record(Schema.String, Schema.Struct({ type: Schema.String, loc: located })),
+  b: Schema.Record(Schema.String, Schema.Array(Schema.Number)),
+});
+
+interface Converter {
+  remapCoverage(
+    file: string,
+    wrapperLength: number,
+    loaded: { readonly code: string },
+    functions: readonly object[],
+  ): Promise<Readonly<Record<string, unknown>>>;
+}
+
+const convertsCoverage = (provider: object): provider is Converter =>
+  'remapCoverage' in provider && typeof provider.remapCoverage === 'function';
+
+const shapes = [
+  'if (guard);',
+  '(() =>',
+  '  go())();',
+  '(',
+  '  (first, second = 1) => first',
+  ')(1);',
+  'const read = (',
+  '  go ?? (() => 1)',
+  ').run;',
+  'const pick = (a) => (',
+  '  (a',
+  '    ? b',
+  '    : c)',
+  ').d;',
+  'const generic = <',
+  '  T,',
+  '>(value: T) => (',
+  '  (value as T | undefined) ?? go()',
+  ');',
+  'class Order {',
+  '  read = (',
+  '    go || stop',
+  '  ).run;',
+  '  method(): void {}',
+  '  static last = (() =>',
+  '    1)();',
+  '}',
+  'for (const { a = (',
+  '  go && stop',
+  ').b } of list) if (a) continue;',
+  '(',
+  '  go as unknown',
+  '), stop();',
+];
+
+async function vitestsConverter(): Promise<Converter> {
+  const { default: coverageProvider } = await import('../ci/coverage-provider.ts');
+  const provider: object = Object.assign(coverageProvider.getProvider(), { options: {} });
+  if (!convertsCoverage(provider))
+    throw new Error(
+      "Vitest's coverage provider has no remapCoverage any more, so nothing checks what the report lists. Call what took its place here.",
+    );
+  return provider;
+}
+
+function withoutTypes(file: string, source: string): string {
+  try {
+    return stripTypeScriptTypes(source);
+  } catch (cause) {
+    throw new Error(
+      `The types of ${file} cannot be blanked in place, so nothing can check what the report counts in it.`,
+      { cause },
+    );
+  }
+}
+
+async function comparedWithConverter(
+  file: string,
+  source: string,
+  converter: Converter,
+): Promise<{ readonly listed: readonly string[]; readonly found: readonly string[] }> {
+  const { FUNCTION, LINE, branchKind, sourceConstructs } = await import('../ci/coverage-source.ts');
+  const code = withoutTypes(file, source);
+  const converted = await converter.remapCoverage('file:///source.js', 0, { code }, []);
+  const { statementMap, fnMap, branchMap, b } = Schema.decodeUnknownSync(convertedSource)(
+    Object.values(converted)[0],
+  );
+  const place = (kind: string, { line, column }: Range['start']): string =>
+    `${kind} at ${line}:${column}`;
+  const parsed = ts.createSourceFile(file, source, ts.ScriptTarget.Latest);
+  const pastTypeParameters = ({ line, column }: Range['start']): Range['start'] => {
+    const offset = parsed.getPositionOfLineAndCharacter(line - 1, column);
+    const blank = source[offset] === '<' ? code.slice(offset).search(/\S/u) : 0;
+    const start = parsed.getLineAndCharacterOfPosition(offset + blank);
+    return { line: start.line + 1, column: start.character };
+  };
+  const { lines, functions, branches } = sourceConstructs(file, source);
+  return {
+    listed: [...lines, ...functions, ...branches].map(({ kind, start }) =>
+      place(kind, pastTypeParameters(start)),
+    ),
+    found: [
+      ...Object.values(statementMap).map(({ start }) => place(LINE, start)),
+      ...Object.values(fnMap).map(({ loc }) => place(FUNCTION, loc.start)),
+      ...Object.entries(branchMap).map(([id, { type, loc }]) =>
+        place(branchKind(type, b[id]?.length ?? 0), loc.start),
+      ),
+    ],
+  };
 }
 
 describe('coverage baseline', () => {
@@ -612,6 +733,50 @@ describe('coverage baseline', () => {
       },
     );
 
+    it.each([
+      {
+        starts: 'a statement that is a function with its body on the next line',
+        source: ['if (guard);', '(() =>', '  go())();'],
+        exact: [range(1, 0, 1, 11), range(2, 0, 3, 9), range(3, 2, 3, 6)],
+        shifted: [range(1, 0), range(3, 2, 3), range(3, 2, 3)],
+      },
+      {
+        starts: 'a statement in parentheses',
+        source: ['if (guard);', '(', '  go() || (() => 1)', ').run();'],
+        exact: [range(1, 0, 1, 11), range(2, 0, 4, 8), range(3, 17, 3, 18)],
+        shifted: [range(1, 0), range(3, 2, 4), range(3, 17, 3)],
+      },
+      {
+        starts: 'an initializer',
+        source: ['if (guard);', 'const read = (', '  go() || (() => 1)', ').run;'],
+        exact: [range(1, 0, 1, 11), range(2, 13, 4, 5), range(3, 17, 3, 18)],
+        shifted: [range(1, 0), range(3, 2, 4), range(3, 17, 3)],
+      },
+    ])(
+      'counts the line on which $starts, wherever a map starts it and whichever copy comes first',
+      ({ source, exact, shifted }) => {
+        const copyOf = (places: readonly Range[], hits: readonly number[]): Entry =>
+          mapEntry({ statements: places.map((place, index) => [place, hits[index] ?? 0]) });
+        for (const [first, second] of [
+          [exact, shifted],
+          [shifted, exact],
+        ] as const)
+          for (const { hits, covered } of [
+            { hits: [1, 0, 0], covered: 1 },
+            { hits: [1, 1, 1], covered: 3 },
+          ]) {
+            const { row, summary } = summarize(
+              source,
+              ['control', copyOf(first, hits)],
+              ['internal/apps/local-runtime', copyOf(second, [1, 0, 0])],
+            );
+
+            expect(row).toMatchObject({ lines: { total: 3, covered } });
+            expect(summary.leftOut.filter(({ column }) => column === 'lines')).toEqual([]);
+          }
+      },
+    );
+
     it('names a copy that lists no line, no function and no branch of a source that has them', () => {
       const whole = mapEntry({
         statements: [
@@ -689,6 +854,46 @@ describe('coverage baseline', () => {
       ]);
       expect(markdown).toContain(`- \`${file}\`: functions`);
     });
+  });
+
+  it('lists the lines, functions and branches of every source file where the converter that Vitest uses finds them', async () => {
+    const converter = await vitestsConverter();
+    const files = trackedSourceFiles(
+      workspaceRoot,
+      packageGraph([], { cwd: workspaceRoot }).filter(({ path }) => path !== '.'),
+    );
+    const compared: string[] = [];
+    const differing: Record<string, string> = {};
+
+    for (const file of files) {
+      const source = readFileSync(join(workspaceRoot, file), 'utf8');
+      const { listed, found } = await comparedWithConverter(file, source, converter);
+      const length = Math.max(listed.length, found.length);
+      const first = Array.from({ length }, (_, index) => index).find(
+        (index) => listed[index] !== found[index],
+      );
+      if (first !== undefined)
+        differing[file] =
+          `number ${first + 1} is listed as ${listed[first] ?? 'nothing'} and found as ${found[first] ?? 'nothing'}`;
+      compared.push(file);
+    }
+
+    expect(differing).toEqual({});
+    const moneyPathRoots = moneyPathSourceRoots(readModules(workspaceRoot));
+    expect(moneyPathRoots).not.toEqual([]);
+    for (const root of moneyPathRoots)
+      expect(compared, root).toContainEqual(matching.stringContaining(root));
+  });
+
+  it('lists shapes that no source file has yet where the converter that Vitest uses finds them', async () => {
+    const { listed, found } = await comparedWithConverter(
+      'shapes.ts',
+      shapes.join('\n'),
+      await vitestsConverter(),
+    );
+
+    expect(listed).toEqual(found);
+    expect(listed.length).toBeGreaterThan(shapes.length);
   });
 
   it('counts what a source file contains from the maps Vitest writes for it and for its compiled copy', () => {
