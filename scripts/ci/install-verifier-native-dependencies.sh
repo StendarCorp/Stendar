@@ -8,6 +8,12 @@ chmod 0755 "$apt_workspace"
 mkdir "$apt_workspace/empty-sources" "$apt_workspace/lists" "$apt_workspace/archives"
 
 packages=(libsecret-1-0 libsecret-1-dev pkg-config)
+if [[ $# -eq 2 && $2 == --ccache ]]; then
+  packages=(ccache "${packages[@]}")
+elif [[ $# -ne 1 ]]; then
+  printf 'Expected an APT sources file and optional --ccache.\n' >&2
+  exit 1
+fi
 sources="$apt_workspace/ubuntu.sources"
 mirror_list="$apt_workspace/mirrors.txt"
 cp -- "$runner_sources" "$sources"
