@@ -242,8 +242,10 @@ const report = (runtime: CuratedRuntime, contract: OutcomeContract, value: unkno
   return contractExitCode(contract, value);
 };
 
+const isList = (value: unknown): value is readonly unknown[] => Array.isArray(value);
+
 const listedEntries = ({ proposals, unreadable }: RecordValue): unknown =>
-  Array.isArray(proposals) && Array.isArray(unreadable) ? [...proposals, ...unreadable] : undefined;
+  isList(proposals) && isList(unreadable) ? [...proposals, ...unreadable] : undefined;
 
 const collectAssignments = (
   connection: CuratedConnection,

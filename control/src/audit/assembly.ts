@@ -746,11 +746,17 @@ const checkedRecordFromRow = storedRecord('audit record', (columns, row) => ({
   reference: stateReference(columns),
 }));
 
+const textOf = (value: unknown): string =>
+  typeof value === 'string' ? value : JSON.stringify(value);
+
 const heldValue = (value: unknown): AuditHeldValue => {
   if (value === null || value === undefined) return null;
   if (typeof value === 'number' && Number.isSafeInteger(value)) return value;
   if (isRecordHash(value)) return value;
-  const bytes = value instanceof Uint8Array ? value : textEncoder.encode(String(value));
+  const bytes =
+    value instanceof Uint8Array
+      ? value
+      : textEncoder.encode(typeof value === 'number' ? String(value) : textOf(value));
   return {
     unreadable:
       value instanceof Uint8Array ? 'bytes' : typeof value === 'string' ? 'text' : 'number',
