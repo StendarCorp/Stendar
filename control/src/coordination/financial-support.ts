@@ -23,6 +23,7 @@ import {
   type PolicyPersistenceAccess,
 } from '../authority/policy/assembly.js';
 import {
+  UNREADABLE_BUDGETS,
   evaluatePolicy,
   policyRuleMatches,
   type PolicyBudgetWindow,
@@ -34,7 +35,11 @@ import {
   capacityTotals,
   type ReservationPersistenceAccess,
 } from '../authority/reservations/assembly.js';
-import type { ReservationRequest } from '../authority/reservations/index.js';
+import {
+  areClosedLimits,
+  type ClosedLimits,
+  type ReservationRequest,
+} from '../authority/reservations/index.js';
 import type { StandingAuthorizationPersistenceAccess } from '../authority/standing-authorizations/assembly.js';
 import type { BooksPersistenceAccess } from '../books/assembly.js';
 import type { EffectFacts, ExecutionPosture } from '../contracts/index.js';
@@ -215,6 +220,19 @@ const pinnedDocument = (
   return document;
 };
 
+export interface EvaluatedPolicy {
+  readonly evaluation: PolicyEvaluation;
+  readonly document: PolicyDocument;
+}
+
+export type CurrentPolicy =
+  | ({ readonly kind: 'evaluated' } & EvaluatedPolicy)
+  | {
+      readonly kind: 'limits_closed';
+      readonly closed: ClosedLimits;
+      readonly withoutLimits: EvaluatedPolicy;
+    };
+
 export const evaluateCurrentPolicy = (
   context: TransactionContext,
   input: {
@@ -224,7 +242,7 @@ export const evaluateCurrentPolicy = (
     readonly excludeActionId: string | null;
     readonly nowMilliseconds: number;
   },
-): { readonly evaluation: PolicyEvaluation; readonly document: PolicyDocument } => {
+): CurrentPolicy => {
   const policy =
     input.pinnedRevision === null
       ? readActivePolicy(context, { access: input.access })
@@ -236,25 +254,34 @@ export const evaluateCurrentPolicy = (
           }),
         };
   const budgets: Record<string, PolicyBudgetWindow> = {};
+  let closed: ClosedLimits | null = null;
   for (const rule of matchedBudgetRules(policy.document, input.facts)) {
-    budgets[rule.name] = capacityTotals(context, {
+    const totals = capacityTotals(context, {
       access: input.access,
       capacity: { kind: 'policy_rule', ref: rule.name },
       windowMilliseconds: rule.windowMilliseconds,
       now: input.nowMilliseconds,
       ...(input.excludeActionId === null ? {} : { excludeActionId: input.excludeActionId }),
     });
+    if (areClosedLimits(totals)) closed = totals;
+    else budgets[rule.name] = totals;
   }
-  return {
+  const evaluated: EvaluatedPolicy = {
     evaluation: evaluatePolicy({
       revision: policy.revision,
       document: policy.document,
       facts: input.facts,
-      budgets,
+      budgets: closed === null ? budgets : UNREADABLE_BUDGETS,
     }),
     document: policy.document,
   };
+  return closed === null
+    ? { kind: 'evaluated', ...evaluated }
+    : { kind: 'limits_closed', closed, withoutLimits: evaluated };
 };
+
+export const readablePolicyOf = (policy: CurrentPolicy): EvaluatedPolicy =>
+  policy.kind === 'evaluated' ? policy : policy.withoutLimits;
 
 export const policyExpectationFrom = (evaluation: PolicyEvaluation): PolicyExpectation => ({
   revision: evaluation.revision,

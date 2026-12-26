@@ -2701,6 +2701,7 @@ const messagingDoctorParts = async (
     readMessagingChannels: owner.programs.read,
     readRelayStatus: () => Effect.die(new Error('the messaging part reads no relay')),
     readEmergencyStops: () => Effect.die(new Error('the messaging part reads no emergency stop')),
+    readClosedLimits: () => Effect.die(new Error('unexpected read of limits')),
     countAwaitingReconciliation: () => Effect.die(new Error('unexpected read of actions')),
     countWaitingForHuman: () => Effect.die(new Error('unexpected read of control changes')),
     readRoutes: () => Effect.die(new Error('unexpected read of approval routes')),

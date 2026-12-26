@@ -164,6 +164,7 @@ export const decideMessagingTap = (
     return refused('binding_mismatch');
   }
   const decided = attemptWrite(
+    context,
     (sql) => access.execute(context, sql),
     () =>
       decideWithReference(context, {

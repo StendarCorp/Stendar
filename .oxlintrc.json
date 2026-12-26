@@ -800,6 +800,10 @@
               {
                 "module": "control/src/audit",
                 "tables": ["stendar_audit_records", "stendar_audit_chain_state"]
+              },
+              {
+                "module": "control/src/authority/reservations",
+                "tables": ["stendar_authority_reservations", "stendar_authority_usage"]
               }
             ]
           }

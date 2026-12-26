@@ -601,21 +601,26 @@ const standingAuthorizationEntrySchema = z
     version: positiveInteger,
     status: z.enum(['active', 'revoked', 'expired']),
     document: StandingAuthorizationDocumentWireSchema,
-    remaining: z
-      .object({
-        notional: boundedOrUnbounded({ amount: DecimalSchema }),
-        count: boundedOrUnbounded({ count: version }),
-      })
-      .strict(),
-    reservations: z.array(
+    remaining: z.union([
       z
         .object({
-          actionId,
-          notional: DecimalSchema,
-          count: version,
+          notional: boundedOrUnbounded({ amount: DecimalSchema }),
+          count: boundedOrUnbounded({ count: version }),
         })
         .strict(),
-    ),
+      z.object({ kind: z.literal('unknown'), reason: z.literal('LIMITS_UNREADABLE') }).strict(),
+    ]),
+    reservations: z
+      .array(
+        z
+          .object({
+            actionId,
+            notional: DecimalSchema,
+            count: version,
+          })
+          .strict(),
+      )
+      .nullable(),
   })
   .strict();
 
@@ -1723,11 +1728,12 @@ const standingAuthorizationListOperation = (
         status: grant.status,
         document: grant.document,
         remaining: grant.remaining,
-        reservations: grant.reservations.map((reservation) => ({
-          actionId: reservation.actionId,
-          notional: reservation.notional,
-          count: reservation.count,
-        })),
+        reservations:
+          grant.reservations?.map((reservation) => ({
+            actionId: reservation.actionId,
+            notional: reservation.notional,
+            count: reservation.count,
+          })) ?? null,
       }));
       const encodedBytes = (count: number, continued: boolean): number =>
         Buffer.byteLength(

@@ -140,6 +140,7 @@ const classifyOnContext = (
   };
   for (const action of actions) {
     const classified = attemptWrite(
+      context,
       (sql) => access.execute(context, sql),
       () => classifyAction(context, input, action),
       { actionId: action.record.id },

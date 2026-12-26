@@ -9,15 +9,16 @@ import {
   RESERVATION_PERSISTENCE_DEFINITIONS,
   applyUncertaintyAllowance,
   capacityTotals,
+  chargeLateUsage,
+  chargeOpenUsage,
   commitActualUsage,
   listActiveReservations,
   listActiveReservationsForCapacity,
-  listReservationsForAction,
-  recordContradictingUsage,
+  readClosedLimits,
   releaseReservations,
   reserveCapacity,
-  sumUsageForAction,
   type ReservationPersistenceAccess,
+  type SpentAmount,
 } from '@stendar/control/authority/reservations/assembly';
 import {
   ReservationInputError,
@@ -28,10 +29,15 @@ import {
   type UncertaintyAllowance,
 } from '@stendar/control/authority/reservations';
 import { standingAuthorizationId } from '@stendar/control/authority/standing-authorizations';
-import type { TransactionContext } from '@stendar/control/resources';
+import {
+  StoredFactError,
+  attemptWrite as attemptInTransaction,
+  damaged,
+  type TransactionContext,
+} from '@stendar/control/resources';
+import { whileOpen } from './support/open-limits.js';
 import { openSqliteTestDatabase, type SqliteTestDatabase } from './support/sqlite-test-database.js';
 import { columnsOf } from './support/stored-columns.js';
-import { matching } from '../../tests/matchers.js';
 
 const directories: string[] = [];
 const hex = (digit: string): string => digit.repeat(32);
@@ -147,6 +153,16 @@ const commit = (
     }),
   );
 
+const chargeLate = (harness: Harness, actionId: string, spent: SpentAmount) =>
+  write(harness, (context) =>
+    chargeLateUsage(context, {
+      access: harness.access,
+      actionId,
+      spent,
+      recordedAt: iso(start + 1_000),
+    }),
+  );
+
 const release = (harness: Harness, actionId: string, at: number = start) =>
   write(harness, (context) =>
     releaseReservations(context, { access: harness.access, actionId, recordedAt: iso(at) }),
@@ -200,7 +216,9 @@ const reservationRows = (harness: Harness, actionId: string) =>
   );
 
 const activeHolds = (harness: Harness, actionId: string) =>
-  read(harness, (context) => listActiveReservations(context, { access: harness.access, actionId }));
+  read(harness, (context) =>
+    whileOpen(listActiveReservations(context, { access: harness.access, actionId })),
+  );
 
 const usageRows = (harness: Harness) =>
   read(harness, (context) =>
@@ -277,7 +295,7 @@ describe('authority reservations and usage', () => {
       });
 
       const released = await release(harness, actionB, start + 3_000);
-      expect(released.map((reservation) => reservation.status)).toEqual(['released']);
+      expect(released).toBe(1);
       expect(await reservationRows(harness, actionB)).toEqual([
         { status: 'released', resolved_at: iso(start + 3_000), allowance_applied: 0 },
       ]);
@@ -507,7 +525,10 @@ describe('authority reservations and usage', () => {
       });
       expect(await totals(harness, { now: start + 59_999 })).toEqual({ notional: '8', count: 2 });
 
-      expect(await allowance(harness, actionA, bounded, start + 60_000)).toEqual({ applied: true });
+      expect(await allowance(harness, actionA, bounded, start + 60_000)).toEqual({
+        applied: true,
+        notional: '4',
+      });
       expect(await totals(harness, { now: start + 60_000 })).toEqual({ notional: '4', count: 2 });
 
       expect(await allowance(harness, actionB, bounded, start + 60_000)).toEqual({
@@ -525,6 +546,7 @@ describe('authority reservations and usage', () => {
       await reserve(harness, actionA, [request()]);
       expect(await allowance(harness, actionA, { kind: 'unbounded' }, start)).toEqual({
         applied: true,
+        notional: '6',
       });
       expect(await totals(harness)).toEqual({ notional: '0', count: 1 });
     });
@@ -542,6 +564,7 @@ describe('authority reservations and usage', () => {
       });
       expect(await allowance(harness, actionA, { kind: 'unbounded' }, later)).toEqual({
         applied: true,
+        notional: '6',
       });
       expect(await allowance(harness, actionA, { kind: 'unbounded' }, later)).toEqual({
         applied: false,
@@ -567,8 +590,14 @@ describe('authority reservations and usage', () => {
         request({ notional: decimal('0.01'), notionalLimit: generous }),
       ]);
 
-      expect(await allowance(harness, actionA, bounded, start)).toEqual({ applied: true });
-      expect(await allowance(harness, actionB, bounded, start)).toEqual({ applied: true });
+      expect(await allowance(harness, actionA, bounded, start)).toEqual({
+        applied: true,
+        notional: '2',
+      });
+      expect(await allowance(harness, actionB, bounded, start)).toEqual({
+        applied: true,
+        notional: '3',
+      });
       expect(await allowance(harness, actionC, bounded, start)).toEqual({ applied: false });
       expect(await reservationRows(harness, actionB)).toEqual([
         { status: 'active', resolved_at: null, allowance_applied: 1 },
@@ -590,34 +619,37 @@ describe('authority reservations and usage', () => {
     });
   });
 
-  it("sums every usage row an action recorded on one capacity and no other action's or capacity's rows", async () => {
+  it("charges a late total less everything the action used under each limit, and never counts another action's usage", async () => {
     await withDatabase(async (harness) => {
-      const contradict = (actionId: string, capacity: Capacity, notional: string, count: number) =>
-        write(harness, (context) =>
-          recordContradictingUsage(context, {
-            access: harness.access,
-            actionId,
-            capacity,
-            notional: decimal(notional),
-            count,
-            recordedAt: iso(start + 1_000),
-          }),
-        );
-      await reserve(harness, actionA, [request()]);
+      const both = [limitless, { ...limitless, capacity: budgetRule }];
+      await reserve(harness, actionA, both);
       await commit(harness, actionA, '6', 1);
-      await contradict(actionA, grant, '1.5', 2);
-      await contradict(actionA, grant, '0.25', 3);
-      await contradict(actionA, budgetRule, '7', 5);
-      await contradict(actionB, grant, '9', 7);
+      await reserve(harness, actionB, [limitless]);
+      await commit(harness, actionB, '9', 1);
+      const added = await chargeLate(harness, actionA, { kind: 'added', notional: decimal('1.5') });
+      expect(added.map(({ capacity, notional, count }) => [capacity, notional, count])).toEqual([
+        [grant, '1.5', 0],
+        [budgetRule, '1.5', 0],
+      ]);
 
-      const sum = (actionId: string, capacity: Capacity) =>
-        read(harness, (context) =>
-          sumUsageForAction(context, { access: harness.access, actionId, capacity }),
-        );
+      const total = await chargeLate(harness, actionA, {
+        kind: 'total',
+        notional: decimal('7.75'),
+        count: 3,
+      });
 
-      expect(await sum(actionA, grant)).toEqual({ notional: '7.75', count: 6 });
-      expect(await sum(actionA, budgetRule)).toEqual({ notional: '7', count: 5 });
-      expect(await sum(actionB, grant)).toEqual({ notional: '9', count: 7 });
+      expect(total.map(({ capacity, notional, count }) => [capacity, notional, count])).toEqual([
+        [grant, '0.25', 2],
+        [budgetRule, '0.25', 2],
+      ]);
+      expect(await totals(harness, { now: start + 1_000 })).toEqual({
+        notional: '16.75',
+        count: 4,
+      });
+      expect(await totals(harness, { capacity: budgetRule, now: start + 1_000 })).toEqual({
+        notional: '7.75',
+        count: 3,
+      });
     });
   });
 
@@ -630,28 +662,23 @@ describe('authority reservations and usage', () => {
       expect(await totals(harness)).toEqual({ notional: '9.94', count: 2 });
       const earlier = await usageRows(harness);
 
-      const contradiction = await write(harness, (context) =>
-        recordContradictingUsage(context, {
-          access: harness.access,
+      const contradiction = await chargeLate(harness, actionA, {
+        kind: 'added',
+        notional: decimal('3'),
+      });
+
+      expect(contradiction).toEqual([
+        {
           actionId: actionA,
           capacity: grant,
-          notional: decimal('3'),
+          sequence: 2,
+          notional: '3',
           count: 0,
-          notionalLimit: rollingTen,
+          aboveLimit: true,
+          source: 'contradiction',
           recordedAt: iso(start + 1_000),
-        }),
-      );
-
-      expect(contradiction).toEqual({
-        actionId: actionA,
-        capacity: grant,
-        sequence: 2,
-        notional: '3',
-        count: 0,
-        aboveLimit: true,
-        source: 'contradiction',
-        recordedAt: iso(start + 1_000),
-      });
+        },
+      ]);
       const after = await usageRows(harness);
       expect(after.slice(0, earlier.length)).toEqual(earlier);
       expect(after[earlier.length]).toMatchObject({ above_limit: 1, source: 'contradiction' });
@@ -760,7 +787,9 @@ describe('authority reservations and usage', () => {
       expect(forAction.map((reservation) => reservation.capacity)).toEqual([grant, budgetRule]);
 
       const forCapacity = await read(harness, (context) =>
-        listActiveReservationsForCapacity(context, { access: harness.access, capacity: grant }),
+        whileOpen(
+          listActiveReservationsForCapacity(context, { access: harness.access, capacity: grant }),
+        ),
       );
       expect(forCapacity.map((reservation) => reservation.actionId)).toEqual([actionA]);
     });
@@ -934,7 +963,7 @@ describe('authority reservations for capability_control capacities', () => {
       });
 
       const released = await release(harness, actionB, start + 3_000);
-      expect(released.map((reservation) => reservation.status)).toEqual(['released']);
+      expect(released).toBe(1);
       expect(await totals(harness, { capacity: liveNotional, now: start + 3_000 })).toEqual({
         notional: '5.94',
         count: 1,
@@ -1210,142 +1239,242 @@ const tamper = (harness: Harness, sql: string, parameters: readonly string[]): v
   }
 };
 
-const contradictOnGrant = (harness: Harness, actionId: string) =>
-  write(harness, (context) =>
-    recordContradictingUsage(context, {
-      access: harness.access,
-      actionId,
-      capacity: grant,
-      notional: decimal('1'),
-      count: 1,
-      notionalLimit: rollingTen,
-      recordedAt: iso(start + 1_000),
-    }),
-  );
+const columnDamages = {
+  stendar_authority_reservations: {
+    id: "'rsv_short'",
+    action_id: "'act_short'",
+    capacity_kind: "'unknown'",
+    capacity_ref: "''",
+    notional: "'6.0'",
+    count: '-1',
+    limit_notional: "'none'",
+    notional_window_milliseconds: '0',
+    limit_count: '-1',
+    count_window_milliseconds: '0',
+    status: "'unknown'",
+    allowance_applied: '7',
+    created_at: "'yesterday'",
+    resolved_at: "'yesterday'",
+  },
+  stendar_authority_usage: {
+    action_id: "'act_short'",
+    capacity_kind: "'unknown'",
+    capacity_ref: "''",
+    sequence: '0',
+    notional: "'6.0'",
+    count: '-1',
+    above_limit: '7',
+    source: "'unknown'",
+    recorded_at: "'yesterday'",
+  },
+} as const;
 
-const operationsReadingActionAReservation = (
-  harness: Harness,
-): readonly (() => Promise<unknown>)[] => [
-  () => activeHolds(harness, actionA),
-  () =>
-    read(harness, (context) =>
-      listReservationsForAction(context, { access: harness.access, actionId: actionA }),
-    ),
-  () =>
-    read(harness, (context) =>
-      listActiveReservationsForCapacity(context, { access: harness.access, capacity: grant }),
-    ),
-  () => totals(harness),
-  () => reserve(harness, actionA, [request()], start + 1_000),
-  () => reserve(harness, actionB, [request({ notional: decimal('1') })], start + 1_000),
-  () => commit(harness, actionA, '6', 1, start + 1_000),
-  () => release(harness, actionA, start + 1_000),
-  () => allowance(harness, actionA, { kind: 'unbounded' }, start + 1_000),
-];
+const damageCases = Object.entries(columnDamages).flatMap(([table, columns]) =>
+  Object.entries(columns).map(([column, value]): readonly [string, string, string] => [
+    table,
+    column,
+    value,
+  ]),
+);
 
-const operationsReadingActionAUsage = (harness: Harness): readonly (() => Promise<unknown>)[] => [
-  () =>
-    read(harness, (context) =>
-      sumUsageForAction(context, { access: harness.access, actionId: actionA, capacity: grant }),
-    ),
-  () => totals(harness, { now: start + 1_000 }),
-  () => reserve(harness, actionB, [request({ notional: decimal('1') })], start + 1_000),
-];
+const other: Capacity = { kind: 'policy_rule', ref: 'another_limit' };
 
-const outcomesOf = async (operations: readonly (() => Promise<unknown>)[]): Promise<unknown[]> => {
-  const outcomes: unknown[] = [];
-  for (const operation of operations) {
-    outcomes.push(
-      await operation().then(
-        () => 'completed',
-        (cause: unknown) => cause,
-      ),
-    );
-  }
-  return outcomes;
+const seedOneOfEach = async (harness: Harness): Promise<void> => {
+  await reserve(harness, actionA, [request()]);
+  await commit(harness, actionA, '1', 1);
+  await reserve(harness, actionB, [{ ...limitless, capacity: other }]);
 };
 
-const refusals = (count: number, expected: Readonly<Record<string, string>>): unknown[] =>
-  Array.from({ length: count }, (): unknown =>
-    matching.objectContaining({ _tag: 'ReservationStoredFactError', ...expected }),
+const damageOldest = (harness: Harness, table: string, column: string, value: string) =>
+  tamper(
+    harness,
+    `UPDATE ${table} SET ${column} = ${value} WHERE rowid = (SELECT min(rowid) FROM ${table})`,
+    [],
   );
 
-const reserveActionA = async (harness: Harness): Promise<string> => {
-  const reserved = await reserve(harness, actionA, [request()]);
-  const id = reserved.kind === 'reserved' ? reserved.reservations[0]?.id : undefined;
-  if (id === undefined) throw new Error('expected the reservation id');
-  return id;
-};
+describe('authority reservations while a stored amount cannot be read', () => {
+  it.each(damageCases)(
+    'closes every limit, holds nothing new and names the record, for a damaged %s.%s',
+    async (table, column, value) => {
+      await withDatabase(async (harness) => {
+        await seedOneOfEach(harness);
+        damageOldest(harness, table, column, value);
+        const closed = {
+          kind: 'limits_closed',
+          unreadable: [
+            {
+              table,
+              row: 1,
+              ...(column === 'action_id' ? {} : { actionId: actionA }),
+            },
+          ],
+        };
 
-describe('authority reservations read from stored rows', () => {
-  it('refuses a stored reservation the table accepts but the reservation schema rejects on every operation that reads it', async () => {
+        expect(await totals(harness)).toEqual(closed);
+        expect(await totals(harness, { capacity: other })).toEqual(closed);
+        expect(await reserve(harness, actionC, [{ ...limitless, capacity: budgetRule }])).toEqual(
+          closed,
+        );
+        expect(await countReservations(harness)).toBe(2);
+        expect(await reserve(harness, actionC, [])).toEqual({ kind: 'reserved', reservations: [] });
+        expect(await allowance(harness, actionB, { kind: 'unbounded' }, start)).toEqual({
+          applied: false,
+        });
+      });
+    },
+  );
+
+  it.each(damageCases)(
+    'ends what another action holds, and records what it used as above the limit, for a damaged %s.%s',
+    async (table, column, value) => {
+      await withDatabase(async (harness) => {
+        await seedOneOfEach(harness);
+        await reserve(harness, actionC, [limitless]);
+        damageOldest(harness, table, column, value);
+
+        const used = await commit(harness, actionC, '2', 1);
+
+        expect(used).toMatchObject([{ actionId: actionC, notional: '2', aboveLimit: true }]);
+        expect(await release(harness, actionB)).toBe(1);
+        expect(await reservationRows(harness, actionB)).toMatchObject([{ status: 'released' }]);
+        expect(await reservationRows(harness, actionC)).toMatchObject([{ status: 'consumed' }]);
+      });
+    },
+  );
+
+  it.each(["''", "'unknown'"])(
+    'ends a hold whose status reads %s, so that the limits open again',
+    async (status) => {
+      await withDatabase(async (harness) => {
+        await reserve(harness, actionA, [request()]);
+        damageOldest(harness, 'stendar_authority_reservations', 'status', status);
+        expect(await totals(harness)).toMatchObject({ kind: 'limits_closed' });
+
+        expect(await release(harness, actionA)).toBe(1);
+
+        expect(await totals(harness)).toEqual({ notional: '0', count: 0 });
+      });
+    },
+  );
+
+  it('raises every limit that a row of the action names to the total spent, and leaves the unreadable row as it is', async () => {
     await withDatabase(async (harness) => {
-      const id = await reserveActionA(harness);
-      await write(harness, (context) =>
-        harness.access.execute(
-          context,
-          'UPDATE stendar_authority_reservations SET created_at = ? WHERE id = ?',
-          ['not a timestamp', id],
-        ),
-      );
+      await reserve(harness, actionA, [limitless, { ...limitless, capacity: budgetRule }]);
+      damageOldest(harness, 'stendar_authority_reservations', 'notional', "'6.0'");
 
-      const operations = operationsReadingActionAReservation(harness);
-      expect(await outcomesOf(operations)).toEqual(
-        refusals(operations.length, { fact: 'reservation', id }),
-      );
-    });
-  });
+      const charged = await commit(harness, actionA, '5', 1);
 
-  it('refuses a stored active reservation that names a resolution time on every operation that reads it', async () => {
-    await withDatabase(async (harness) => {
-      const id = await reserveActionA(harness);
-      tamper(harness, 'UPDATE stendar_authority_reservations SET resolved_at = ? WHERE id = ?', [
-        iso(start + 500),
-        id,
+      expect(charged).toMatchObject([
+        { capacity: grant, notional: '5', count: 1, aboveLimit: true, source: 'outcome' },
+        { capacity: budgetRule, notional: '5', count: 1, aboveLimit: true, source: 'outcome' },
       ]);
-
-      const operations = operationsReadingActionAReservation(harness);
-      expect(await outcomesOf(operations)).toEqual(
-        refusals(operations.length, { fact: 'reservation', id }),
-      );
+      expect(await reservationRows(harness, actionA)).toMatchObject([
+        { status: 'active' },
+        { status: 'consumed' },
+      ]);
+      expect(
+        await chargeLate(harness, actionA, { kind: 'total', notional: decimal('7'), count: 1 }),
+      ).toMatchObject([
+        { capacity: grant, notional: '2', count: 0 },
+        { capacity: budgetRule, notional: '2', count: 0 },
+      ]);
     });
   });
 
-  it('refuses a stored usage row the table accepts but the usage schema rejects on every operation that reads it', async () => {
+  it('counts an unreadable used amount as nothing recorded, so a late total is charged whole', async () => {
     await withDatabase(async (harness) => {
-      await reserveActionA(harness);
-      await commit(harness, actionA, '6', 1);
-      await write(harness, (context) =>
-        harness.access.execute(
-          context,
-          'UPDATE stendar_authority_usage SET recorded_at = ? WHERE action_id = ?',
-          ['yesterday', actionA],
-        ),
-      );
+      await reserve(harness, actionA, [limitless]);
+      await commit(harness, actionA, '5', 1);
+      damageOldest(harness, 'stendar_authority_usage', 'notional', "'5.0'");
 
-      const operations = operationsReadingActionAUsage(harness);
-      expect(await outcomesOf(operations)).toEqual(
-        refusals(operations.length, { fact: 'usage', id: actionA }),
-      );
+      expect(
+        await chargeLate(harness, actionA, { kind: 'total', notional: decimal('7'), count: 1 }),
+      ).toMatchObject([{ capacity: grant, sequence: 2, notional: '7', count: 1 }]);
     });
   });
 
   it.each([
-    ['amount held', "UPDATE stendar_authority_reservations SET created_at = 'yesterday'"],
-    ['amount used', "UPDATE stendar_authority_usage SET recorded_at = 'yesterday'"],
+    ['2', 3],
+    ["'x'", 2],
+    ['9007199254740993', 2],
   ])(
-    'records what one action used, as above its limit, while the %s by another cannot be read',
-    async (_what, damage) => {
+    'gives the next used amount a free number when the first one is stored as %s',
+    async (stored, expected) => {
       await withDatabase(async (harness) => {
-        await reserveActionA(harness);
-        await reserve(harness, actionB, [request({ notional: decimal('1') })]);
-        await commit(harness, actionB, '1', 1);
-        await write(harness, (context) => harness.access.execute(context, damage));
+        await reserve(harness, actionA, [limitless]);
+        await commit(harness, actionA, '5', 1);
+        damageOldest(harness, 'stendar_authority_usage', 'sequence', stored);
 
-        const recorded = await contradictOnGrant(harness, actionC);
-
-        expect(recorded).toMatchObject({ actionId: actionC, aboveLimit: true });
+        expect(
+          await chargeLate(harness, actionA, { kind: 'added', notional: decimal('1') }),
+        ).toMatchObject([{ sequence: expected }]);
       });
     },
   );
+
+  it('tops an open order up to what it spent once its hold no longer covers it, and charges the whole amount when the hold cannot be read', async () => {
+    await withDatabase(async (harness) => {
+      const open = (spent: string) =>
+        write(harness, (context) =>
+          chargeOpenUsage(context, {
+            access: harness.access,
+            actionId: actionA,
+            spent: decimal(spent),
+            recordedAt: iso(start + 1_000),
+          }),
+        );
+      await reserve(harness, actionA, [limitless]);
+      expect(await open('6')).toEqual([]);
+      expect(await open('7')).toMatchObject([{ notional: '1', count: 0, source: 'contradiction' }]);
+      expect(await open('7')).toEqual([]);
+      damageOldest(harness, 'stendar_authority_reservations', 'notional', "'6.0'");
+
+      expect(await open('8')).toMatchObject([{ notional: '7', count: 0, aboveLimit: true }]);
+    });
+  });
+
+  it('counts a hold again when what released it is undone inside the same transaction', async () => {
+    await withDatabase(async (harness) => {
+      await reserve(harness, actionA, [request()]);
+
+      const counted = await write(harness, (context) => {
+        const { access } = harness;
+        const heldNow = () =>
+          capacityTotals(context, { access, capacity: grant, windowMilliseconds: day, now: start });
+        const during = attemptInTransaction(
+          context,
+          (sql) => access.execute(context, sql),
+          () => {
+            releaseReservations(context, { access, actionId: actionA, recordedAt: iso(start) });
+            expect(heldNow()).toEqual({ notional: '0', count: 0 });
+            throw damaged(context, 'action', new StoredFactError({ message: 'invalid action' }));
+          },
+        );
+        return { during: during.kind, after: heldNow() };
+      });
+
+      expect(counted).toEqual({ during: 'unreadable', after: { notional: '6', count: 1 } });
+    });
+  });
+
+  it('looks again at the record it saw last, and reads everything once that record can be read', async () => {
+    await withDatabase(async (harness) => {
+      await seedOneOfEach(harness);
+      const seen = { table: 'stendar_authority_usage', row: 1, actionId: actionA } as const;
+      const closedNow = () =>
+        read(harness, (context) =>
+          readClosedLimits(context, { access: harness.access, lastSeen: seen }),
+        );
+      expect(await closedNow()).toBeNull();
+      damageOldest(harness, 'stendar_authority_usage', 'notional', "'1.0'");
+      expect(await closedNow()).toEqual({ kind: 'limits_closed', unreadable: [seen] });
+      damageOldest(harness, 'stendar_authority_reservations', 'notional', "'6.0'");
+      damageOldest(harness, 'stendar_authority_usage', 'notional', "'1'");
+
+      expect(await closedNow()).toEqual({
+        kind: 'limits_closed',
+        unreadable: [{ table: 'stendar_authority_reservations', row: 1, actionId: actionA }],
+      });
+    });
+  });
 });

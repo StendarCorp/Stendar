@@ -8,14 +8,15 @@ import {
   sqlList,
 } from '../../contracts/persistence-checks.js';
 import {
+  attemptRead,
   damaged,
   storedColumn,
   storedRecord,
+  transactionMemory,
   type LogSubject,
   type StoredRow,
   type StoredRows,
   type TransactionContext,
-  attemptRead,
 } from '../../resources/index.js';
 import type { StandingAuthorizationId } from '../standing-authorizations/index.js';
 import {
@@ -23,7 +24,6 @@ import {
   CAPABILITY_CONTROL_CAPACITY_LIMITS,
   CAPACITY_KINDS,
   CapacitySchema,
-  CountLimitSchema,
   NotionalLimitSchema,
   RESERVATION_STATUSES,
   ReservationActionIdSchema,
@@ -38,16 +38,18 @@ import {
   reservationId,
   type ActualUsage,
   type Capacity,
+  type CapacityRoom,
   type CapacityTotals,
+  type ClosedLimits,
   type CountLimit,
   type NotionalLimit,
   type Reservation,
   type ReservationInputField,
   type ReservationRequest,
   type ReservationResult,
-  type ReservationStatus,
   type UncertaintyAllowance,
   type UncertaintyAllowanceResult,
+  type UnreadableAmount,
   type Usage,
   type UsageSource,
 } from './index.js';
@@ -244,103 +246,116 @@ const storedTotal = (
   }
 };
 
-const activeForAction = (
-  context: TransactionContext,
-  access: ReservationPersistenceAccess,
-  actionId: string,
-): readonly Reservation[] =>
-  access
-    .queryRows(
-      context,
-      `SELECT ${reservationColumns} FROM ${reservationsTable} WHERE action_id = ? AND ${countsAsActive} ORDER BY rowid`,
-      [actionId],
-    )
-    .allOrNone(reservationFromRow);
+const notEnded = `(status IS NULL OR status NOT IN (${sqlList(
+  RESERVATION_STATUSES.filter((status) => status !== 'active'),
+)}))`;
 
-const countsAsActive = `(status = 'active' OR status IS NULL OR status NOT IN (${sqlList(RESERVATION_STATUSES)}))`;
-
-const hasNoLimitName = `(typeof(capacity_ref) <> 'text' OR length(CAST(capacity_ref AS BLOB)) <> length(capacity_ref) OR coalesce(${namedCapacity}, 0) = 0)`;
-
-const countsFor = `((capacity_kind = ? AND capacity_ref = ?) OR ${hasNoLimitName})`;
-
-interface CountedAmount {
-  readonly actionId: string;
-  readonly notional: Decimal;
-  readonly count: number;
-  readonly allowanceApplied: boolean;
-  readonly recordedAt: string | null;
-}
-
-const limitNameFromRow = storedRecord('limit name', (row): Capacity => {
+const limitNameFromRow = storedRecord('reservation', (row): Capacity => {
   const parsed = CapacitySchema.safeParse({ kind: row.capacity_kind, ref: row.capacity_ref });
   if (!parsed.success) throw storedFactErrorOf('usage', row.action_id);
   return parsed.data;
 });
 
-const AmountWithoutLimitNameSchema = ActualUsageSchema.extend({
-  actionId: ReservationActionIdSchema,
-  allowanceApplied: ReservationSchema.shape.allowanceApplied,
-  recordedAt: timestampSchema.nullable(),
+const placeOfRow = storedRecord('reservation', (row) => {
+  const actionId = ReservationActionIdSchema.safeParse(row.action_id);
+  const place = { row: Number(row.place) };
+  return actionId.success ? { ...place, actionId: actionId.data } : place;
 });
 
-const amountWithoutLimitName = storedRecord('reservation', (row): CountedAmount => {
-  const parsed = AmountWithoutLimitNameSchema.safeParse({
-    actionId: row.action_id,
-    notional: row.notional,
-    count: row.count,
-    allowanceApplied: flag(row.allowance_applied ?? 0),
-    recordedAt: row.recorded_at ?? null,
-  });
-  if (!parsed.success) throw storedFactErrorOf('usage', row.action_id);
-  return parsed.data;
-});
+interface OpenLedger {
+  readonly kind: 'open';
+  readonly held: readonly Reservation[];
+  readonly used: readonly Usage[];
+}
 
-const amountsIn = (
-  rows: StoredRows,
-  whole: (row: StoredRow) => CountedAmount,
-): readonly CountedAmount[] =>
-  rows.allOrNone((row) =>
-    attemptRead(() => limitNameFromRow(row)).kind === 'read'
-      ? whole(row)
-      : amountWithoutLimitName(row),
-  );
+const ledgers = transactionMemory<OpenLedger | ClosedLimits>();
 
-const amountsHeld = (
+const readLedger = (
   context: TransactionContext,
   access: ReservationPersistenceAccess,
-  capacity: Capacity,
-): readonly CountedAmount[] =>
-  amountsIn(
-    access.queryRows(
-      context,
-      `SELECT ${reservationColumns} FROM ${reservationsTable} WHERE ${countsFor} AND ${countsAsActive} ORDER BY rowid`,
-      [capacity.kind, capacity.ref],
-    ),
-    (row) => ({ ...reservationFromRow(row), recordedAt: null }),
-  );
+): OpenLedger | ClosedLimits => {
+  const unreadable: UnreadableAmount[] = [];
+  const readWhole = <Fact>(
+    table: UnreadableAmount['table'],
+    columns: string,
+    decode: (row: StoredRow) => Fact,
+  ): readonly Fact[] =>
+    access
+      .queryRows(context, `SELECT rowid AS place, ${columns} FROM ${table} NOT INDEXED`)
+      .allOrNone((row) => {
+        const read = attemptRead(() => decode(row));
+        if (read.kind === 'read') return [read.fact];
+        unreadable.push({ table, ...placeOfRow(row) });
+        return [];
+      })
+      .flat();
+  const held = readWhole(reservationsTable, reservationColumns, reservationFromRow);
+  const used = readWhole(usageTable, usageColumns, usageFromRow);
+  const [first, ...rest] = unreadable;
+  return first === undefined
+    ? { kind: 'open', held, used }
+    : { kind: 'limits_closed', unreadable: [first, ...rest] };
+};
 
-const amountsUsed = (
+const ledgerOf = (
   context: TransactionContext,
   access: ReservationPersistenceAccess,
-  capacity: Capacity,
-): readonly CountedAmount[] =>
-  amountsIn(
-    access.queryRows(context, `SELECT ${usageColumns} FROM ${usageTable} WHERE ${countsFor}`, [
-      capacity.kind,
-      capacity.ref,
-    ]),
-    (row) => ({ ...usageFromRow(row), allowanceApplied: false }),
-  );
+): OpenLedger | ClosedLimits =>
+  ledgers.recall(context) ?? ledgers.keep(context, readLedger(context, access));
 
-const heldReservation = (
+const write = (
   context: TransactionContext,
   access: ReservationPersistenceAccess,
-  actionId: string,
-  capacity: Capacity,
-): Reservation | null =>
-  activeForAction(context, access, actionId).find(
-    (reservation) => capacityKey(reservation.capacity) === capacityKey(capacity),
-  ) ?? null;
+  sql: string,
+  parameters: readonly unknown[],
+): void => {
+  if (ledgers.recall(context)?.kind === 'open') ledgers.forget(context);
+  access.execute(context, sql, parameters);
+};
+
+const isStillUnreadable = (
+  context: TransactionContext,
+  access: ReservationPersistenceAccess,
+  { table, row }: UnreadableAmount,
+): boolean => {
+  const [columns, decode] =
+    table === reservationsTable
+      ? [reservationColumns, reservationFromRow]
+      : [usageColumns, usageFromRow];
+  return access
+    .queryRows(context, `SELECT ${columns} FROM ${table} WHERE rowid = ?`, [row])
+    .allOrNone((stored) => attemptRead(() => decode(stored)).kind === 'unreadable')
+    .includes(true);
+};
+
+export const readClosedLimits = (
+  context: TransactionContext,
+  input: {
+    readonly access: ReservationPersistenceAccess;
+    readonly lastSeen?: UnreadableAmount;
+  },
+): ClosedLimits | null => {
+  const { access, lastSeen } = input;
+  if (
+    ledgers.recall(context) === undefined &&
+    lastSeen !== undefined &&
+    isStillUnreadable(context, access, lastSeen)
+  ) {
+    ledgers.keep(context, { kind: 'limits_closed', unreadable: [lastSeen] });
+  }
+  const ledger = ledgerOf(context, access);
+  return ledger.kind === 'open' ? null : ledger;
+};
+
+const isActiveFor =
+  (actionId: string) =>
+  (reservation: Reservation): boolean =>
+    reservation.status === 'active' && reservation.actionId === actionId;
+
+const isUnder =
+  ({ kind, ref }: Capacity) =>
+  ({ capacity }: { readonly capacity: Capacity }): boolean =>
+    capacity.kind === kind && capacity.ref === ref;
 
 const limitsMatch = (
   stored: NotionalLimit | CountLimit | null,
@@ -364,8 +379,7 @@ interface ScaledTotals {
 }
 
 const windowTotals = (
-  context: TransactionContext,
-  access: ReservationPersistenceAccess,
+  ledger: OpenLedger,
   input: {
     readonly capacity: Capacity;
     readonly windowMilliseconds: number | null;
@@ -373,21 +387,21 @@ const windowTotals = (
     readonly excludeActionId: string | null;
   },
 ): ScaledTotals => {
+  const { windowMilliseconds } = input;
   let notional = 0n;
   let count = 0;
-  for (const used of amountsUsed(context, access, input.capacity)) {
+  for (const used of ledger.used.filter(isUnder(input.capacity))) {
     if (
-      input.windowMilliseconds !== null &&
-      used.recordedAt !== null &&
-      input.now - Date.parse(used.recordedAt) >= input.windowMilliseconds
+      windowMilliseconds !== null &&
+      input.now - Date.parse(used.recordedAt) >= windowMilliseconds
     ) {
       continue;
     }
     notional += decimalToScaled(used.notional);
     count += used.count;
   }
-  for (const held of amountsHeld(context, access, input.capacity)) {
-    if (held.actionId === input.excludeActionId) continue;
+  for (const held of ledger.held.filter(isUnder(input.capacity))) {
+    if (held.status !== 'active' || held.actionId === input.excludeActionId) continue;
     if (!held.allowanceApplied) notional += decimalToScaled(held.notional);
     count += held.count;
   }
@@ -395,8 +409,7 @@ const windowTotals = (
 };
 
 const fitsLimits = (
-  context: TransactionContext,
-  access: ReservationPersistenceAccess,
+  ledger: OpenLedger,
   input: {
     readonly capacity: Capacity;
     readonly notional: Decimal;
@@ -408,7 +421,7 @@ const fitsLimits = (
   },
 ): boolean => {
   const totalsOver = (windowMilliseconds: number | null): ScaledTotals =>
-    windowTotals(context, access, {
+    windowTotals(ledger, {
       capacity: input.capacity,
       windowMilliseconds,
       now: input.now,
@@ -425,77 +438,171 @@ const fitsLimits = (
   return notionalFits && countFits;
 };
 
-const appendUsage = (
+const countIn = (
+  context: TransactionContext,
+  access: ReservationPersistenceAccess,
+  sql: string,
+  parameters: readonly unknown[] = [],
+): number =>
+  access
+    .queryRows(context, sql, parameters)
+    .only(storedColumn('count', 'count', z.number().int().nonnegative()));
+
+const freeSequence = (
+  context: TransactionContext,
+  access: ReservationPersistenceAccess,
+  key: readonly [actionId: string, kind: Capacity['kind'], ref: string],
+): number => {
+  const ofKey = `FROM ${usageTable} WHERE action_id = ? AND capacity_kind = ? AND capacity_ref = ?`;
+  let sequence = countIn(context, access, `SELECT count(*) AS count ${ofKey}`, key) + 1;
+  while (
+    countIn(context, access, `SELECT count(*) AS count ${ofKey} AND sequence = ?`, [
+      ...key,
+      sequence,
+    ]) > 0
+  ) {
+    sequence += 1;
+  }
+  return sequence;
+};
+
+interface UsageCharge extends ActualUsage {
+  readonly capacity: Capacity;
+  readonly notionalLimit: NotionalLimit | null;
+  readonly countLimit: CountLimit | null;
+}
+
+const appendUsages = (
   context: TransactionContext,
   access: ReservationPersistenceAccess,
   input: {
     readonly actionId: string;
-    readonly capacity: Capacity;
-    readonly notional: Decimal;
-    readonly count: number;
-    readonly notionalLimit: NotionalLimit | null;
-    readonly countLimit: CountLimit | null;
+    readonly charges: readonly UsageCharge[];
     readonly source: UsageSource;
+    readonly countsOwnHolds: boolean;
     readonly recordedAt: string;
   },
-): Usage => {
-  const fits = attemptRead(() =>
-    fitsLimits(context, access, {
-      ...input,
-      now: Date.parse(input.recordedAt),
-      excludeActionId: null,
-    }),
-  );
-  const aboveLimit = fits.kind === 'unreadable' || !fits.fact;
-  const next = access
-    .queryRows(
+): readonly Usage[] => {
+  const { actionId, source, recordedAt } = input;
+  const ledger = ledgerOf(context, access);
+  const usages = input.charges.map((charge): Usage => {
+    const { capacity, notional, count } = charge;
+    return {
+      actionId,
+      capacity,
+      sequence: freeSequence(context, access, [actionId, capacity.kind, capacity.ref]),
+      notional,
+      count,
+      aboveLimit:
+        ledger.kind === 'limits_closed' ||
+        !fitsLimits(ledger, {
+          ...charge,
+          now: Date.parse(recordedAt),
+          excludeActionId: input.countsOwnHolds ? null : actionId,
+        }),
+      source,
+      recordedAt,
+    };
+  });
+  for (const usage of usages) {
+    write(
       context,
-      `SELECT coalesce(max(sequence), 0) + 1 AS next FROM ${usageTable} WHERE action_id = ? AND capacity_kind = ? AND capacity_ref = ?`,
-      [input.actionId, input.capacity.kind, input.capacity.ref],
-    )
-    .only(storedColumn('count', 'next', z.number().int()));
-  const usage: Usage = {
-    actionId: input.actionId,
-    capacity: input.capacity,
-    sequence: next,
-    notional: input.notional,
-    count: input.count,
-    aboveLimit,
-    source: input.source,
-    recordedAt: input.recordedAt,
-  };
-  access.execute(
-    context,
-    `INSERT INTO ${usageTable} (${usageColumns}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    [
-      usage.actionId,
-      usage.capacity.kind,
-      usage.capacity.ref,
-      usage.sequence,
-      usage.notional,
-      usage.count,
-      usage.aboveLimit ? 1 : 0,
-      usage.source,
-      usage.recordedAt,
-    ],
-  );
-  return usage;
+      access,
+      `INSERT INTO ${usageTable} (${usageColumns}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        usage.actionId,
+        usage.capacity.kind,
+        usage.capacity.ref,
+        usage.sequence,
+        usage.notional,
+        usage.count,
+        usage.aboveLimit ? 1 : 0,
+        usage.source,
+        usage.recordedAt,
+      ],
+    );
+  }
+  return usages;
 };
 
-const resolveActive = (
+interface OwnRows {
+  readonly areWhole: boolean;
+  readonly held: readonly Reservation[];
+  readonly used: readonly Usage[];
+  readonly named: readonly Capacity[];
+}
+
+const ownRows = (
   context: TransactionContext,
   access: ReservationPersistenceAccess,
-  reservation: Reservation,
-  status: Exclude<ReservationStatus, 'active'>,
-  resolvedAt: string,
-): Reservation => {
-  access.execute(
-    context,
-    `UPDATE ${reservationsTable} SET status = ?, resolved_at = ? WHERE id = ? AND status = 'active'`,
-    [status, resolvedAt, reservation.id],
-  );
-  return { ...reservation, status, resolvedAt };
+  actionId: string,
+): OwnRows => {
+  const named = new Map<string, Capacity>();
+  let areWhole = true;
+  const readOwn = <Fact>(table: string, columns: string, decode: (row: StoredRow) => Fact) =>
+    access
+      .queryRows(context, `SELECT ${columns} FROM ${table} WHERE action_id = ? ORDER BY rowid`, [
+        actionId,
+      ])
+      .allOrNone((row) => {
+        const name = attemptRead(() => limitNameFromRow(row));
+        if (name.kind === 'read') named.set(capacityKey(name.fact), name.fact);
+        const read = attemptRead(() => decode(row));
+        if (read.kind === 'read') return [read.fact];
+        areWhole = false;
+        return [];
+      })
+      .flat();
+  const held = readOwn(reservationsTable, reservationColumns, reservationFromRow);
+  const used = readOwn(usageTable, usageColumns, usageFromRow);
+  return { areWhole, held, used, named: [...named.values()] };
 };
+
+const historyUnder = (own: OwnRows, capacity: Capacity): ScaledTotals => {
+  const used = own.used.filter(isUnder(capacity));
+  return {
+    notional: used.reduce((total, usage) => total + decimalToScaled(usage.notional), 0n),
+    count: used.reduce((total, usage) => total + usage.count, 0),
+  };
+};
+
+export type SpentAmount =
+  | ({ readonly kind: 'total' } & ActualUsage)
+  | { readonly kind: 'added'; readonly notional: Decimal };
+
+const SpentAmountSchema = z.discriminatedUnion('kind', [
+  ActualUsageSchema.extend({ kind: z.literal('total') }),
+  z.object({ kind: z.literal('added'), notional: ActualUsageSchema.shape.notional }).strict(),
+]);
+
+const stillUncharged = (
+  context: TransactionContext,
+  spent: SpentAmount,
+  history: ScaledTotals,
+): ActualUsage => {
+  if (spent.kind === 'added') {
+    return { notional: spent.notional, count: history.count === 0 ? 1 : 0 };
+  }
+  const notional = decimalToScaled(spent.notional) - history.notional;
+  return {
+    notional: storedTotal(context, notional > 0n ? notional : 0n),
+    count: Math.max(spent.count - history.count, 0),
+  };
+};
+
+const chargesByName = (
+  context: TransactionContext,
+  own: OwnRows,
+  spent: SpentAmount,
+): readonly UsageCharge[] =>
+  own.named
+    .map((capacity) => ({
+      capacity,
+      notionalLimit: null,
+      countLimit: null,
+      ...stillUncharged(context, spent, historyUnder(own, capacity)),
+    }))
+    .filter(({ notional, count }) => decimalToScaled(notional) > 0n || count > 0);
 
 export const capacityTotals = (
   context: TransactionContext,
@@ -506,8 +613,8 @@ export const capacityTotals = (
     readonly now: number;
     readonly excludeActionId?: string;
   },
-): CapacityTotals => {
-  const totals = windowTotals(context, input.access, {
+): CapacityTotals | ClosedLimits => {
+  const query = {
     capacity: parseInput(CapacitySchema, input.capacity, 'capacity'),
     windowMilliseconds: parseInput(windowSchema, input.windowMilliseconds, 'windowMilliseconds'),
     now: parseInput(instantSchema, input.now, 'now'),
@@ -515,8 +622,40 @@ export const capacityTotals = (
       input.excludeActionId === undefined
         ? null
         : parseInput(ReservationActionIdSchema, input.excludeActionId, 'excludeActionId'),
-  });
+  };
+  const ledger = ledgerOf(context, input.access);
+  if (ledger.kind === 'limits_closed') return ledger;
+  const totals = windowTotals(ledger, query);
   return { notional: storedTotal(context, totals.notional), count: totals.count };
+};
+
+export const roomFor = (
+  context: TransactionContext,
+  input: {
+    readonly access: ReservationPersistenceAccess;
+    readonly actionId: string;
+    readonly request: ReservationRequest;
+    readonly now: number;
+  },
+): CapacityRoom | ClosedLimits => {
+  const { capacity, notional, count, notionalLimit, countLimit } = parseInput(
+    ReservationRequestSchema,
+    input.request,
+    'requests',
+  );
+  const ledger = ledgerOf(context, input.access);
+  if (ledger.kind === 'limits_closed') return ledger;
+  return fitsLimits(ledger, {
+    capacity,
+    notional,
+    count,
+    notionalLimit: notionalLimit ?? null,
+    countLimit: countLimit ?? null,
+    now: parseInput(instantSchema, input.now, 'now'),
+    excludeActionId: parseInput(ReservationActionIdSchema, input.actionId, 'actionId'),
+  })
+    ? { kind: 'fits' }
+    : { kind: 'insufficient', capacity };
 };
 
 export const reserveCapacity = (
@@ -536,10 +675,14 @@ export const reserveCapacity = (
   const recordedAt = parseInput(timestampSchema, input.recordedAt, 'recordedAt');
   const keys = requests.map((request) => capacityKey(request.capacity));
   if (new Set(keys).size !== keys.length) throw new ReservationInputError({ field: 'requests' });
+  if (requests.length === 0) return { kind: 'reserved', reservations: [] };
+  const ledger = ledgerOf(context, access);
+  if (ledger.kind === 'limits_closed') return ledger;
+  const own = ledger.held.filter(isActiveFor(actionId));
   const planned: { readonly reservation: Reservation; readonly held: boolean }[] = [];
   for (const request of requests) {
-    const held = heldReservation(context, access, actionId, request.capacity);
-    if (held !== null) {
+    const held = own.find(isUnder(request.capacity));
+    if (held !== undefined) {
       if (!heldRequestMatches(held, request)) {
         return { kind: 'insufficient', capacity: request.capacity };
       }
@@ -549,7 +692,7 @@ export const reserveCapacity = (
     const notionalLimit = request.notionalLimit ?? null;
     const countLimit = request.countLimit ?? null;
     if (
-      !fitsLimits(context, access, {
+      !fitsLimits(ledger, {
         capacity: request.capacity,
         notional: request.notional,
         count: request.count,
@@ -580,8 +723,9 @@ export const reserveCapacity = (
   }
   for (const { reservation, held } of planned) {
     if (held) continue;
-    access.execute(
+    write(
       context,
+      access,
       `INSERT INTO ${reservationsTable} (${reservationColumns}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         reservation.id,
@@ -617,18 +761,97 @@ export const commitActualUsage = (
   const actionId = parseInput(ReservationActionIdSchema, input.actionId, 'actionId');
   const actual = parseInput(ActualUsageSchema, input.actual, 'actual');
   const recordedAt = parseInput(timestampSchema, input.recordedAt, 'recordedAt');
-  return activeForAction(context, access, actionId).map((reservation) => {
-    resolveActive(context, access, reservation, 'consumed', recordedAt);
-    return appendUsage(context, access, {
-      actionId,
-      capacity: reservation.capacity,
-      notional: actual.notional,
-      count: actual.count,
-      notionalLimit: reservation.notionalLimit,
-      countLimit: reservation.countLimit,
-      source: 'outcome',
-      recordedAt,
-    });
+  const own = ownRows(context, access, actionId);
+  const active = own.held.filter(isActiveFor(actionId));
+  const usages = appendUsages(context, access, {
+    actionId,
+    charges: own.areWhole
+      ? active.map(({ capacity, notionalLimit, countLimit }) => ({
+          capacity,
+          notionalLimit,
+          countLimit,
+          ...actual,
+        }))
+      : chargesByName(context, own, { kind: 'total', ...actual }),
+    source: 'outcome',
+    countsOwnHolds: false,
+    recordedAt,
+  });
+  for (const reservation of active) {
+    write(
+      context,
+      access,
+      `UPDATE ${reservationsTable} SET status = 'consumed', resolved_at = ? WHERE id = ? AND status = 'active'`,
+      [recordedAt, reservation.id],
+    );
+  }
+  return usages;
+};
+
+export const chargeOpenUsage = (
+  context: TransactionContext,
+  input: {
+    readonly access: ReservationPersistenceAccess;
+    readonly actionId: string;
+    readonly spent: Decimal;
+    readonly recordedAt: string;
+  },
+): readonly Usage[] => {
+  const { access } = input;
+  const actionId = parseInput(ReservationActionIdSchema, input.actionId, 'actionId');
+  const spent = parseInput(ActualUsageSchema.shape.notional, input.spent, 'notional');
+  const own = ownRows(context, access, actionId);
+  const charges = own.areWhole
+    ? own.held.filter(isActiveFor(actionId)).flatMap((reservation): readonly UsageCharge[] => {
+        const covered =
+          decimalToScaled(reservation.notional) + historyUnder(own, reservation.capacity).notional;
+        const above = decimalToScaled(spent) - covered;
+        return above > 0n
+          ? [{ ...reservation, notional: storedTotal(context, above), count: 0 }]
+          : [];
+      })
+    : chargesByName(context, own, { kind: 'total', notional: spent, count: 0 });
+  return appendUsages(context, access, {
+    actionId,
+    charges,
+    source: 'contradiction',
+    countsOwnHolds: true,
+    recordedAt: parseInput(timestampSchema, input.recordedAt, 'recordedAt'),
+  });
+};
+
+export const chargeLateUsage = (
+  context: TransactionContext,
+  input: {
+    readonly access: ReservationPersistenceAccess;
+    readonly actionId: string;
+    readonly spent: SpentAmount;
+    readonly recordedAt: string;
+  },
+): readonly Usage[] => {
+  const { access } = input;
+  const actionId = parseInput(ReservationActionIdSchema, input.actionId, 'actionId');
+  const spent = parseInput(SpentAmountSchema, input.spent, 'actual');
+  const own = ownRows(context, access, actionId);
+  const latest = [
+    ...new Map(own.held.map((held) => [capacityKey(held.capacity), held])).values(),
+  ].map((reservation) => ({ reservation, history: historyUnder(own, reservation.capacity) }));
+  const isCharged = ({ history }: { readonly history: ScaledTotals }): boolean =>
+    history.notional > 0n || history.count > 0;
+  const charges = own.areWhole
+    ? (latest.some(isCharged) ? latest.filter(isCharged) : latest)
+        .map(({ reservation, history }) => ({
+          ...reservation,
+          ...stillUncharged(context, spent, history),
+        }))
+        .filter(({ notional }) => decimalToScaled(notional) > 0n)
+    : chargesByName(context, own, spent);
+  return appendUsages(context, access, {
+    actionId,
+    charges,
+    source: 'contradiction',
+    countsOwnHolds: true,
+    recordedAt: parseInput(timestampSchema, input.recordedAt, 'recordedAt'),
   });
 };
 
@@ -639,18 +862,17 @@ export const releaseReservations = (
     readonly actionId: string;
     readonly recordedAt: string;
   },
-): readonly Reservation[] => {
+): number => {
   const { access } = input;
   const actionId = parseInput(ReservationActionIdSchema, input.actionId, 'actionId');
   const recordedAt = parseInput(timestampSchema, input.recordedAt, 'recordedAt');
-  access.execute(
+  write(
     context,
-    `UPDATE ${reservationsTable} SET status = 'released', resolved_at = ? WHERE action_id = ? AND ${countsAsActive} AND ${hasNoLimitName}`,
+    access,
+    `UPDATE ${reservationsTable} SET status = 'released', resolved_at = ? WHERE action_id = ? AND ${notEnded}`,
     [recordedAt, actionId],
   );
-  return activeForAction(context, access, actionId).map((reservation) =>
-    resolveActive(context, access, reservation, 'released', recordedAt),
-  );
+  return countIn(context, access, 'SELECT changes() AS count');
 };
 
 const notApplied: UncertaintyAllowanceResult = { applied: false };
@@ -694,108 +916,54 @@ export const applyUncertaintyAllowance = (
       throw new TypeError(`unsupported uncertainty allowance ${String(unexpected)}`);
     }
   }
-  const reservation = heldReservation(context, access, actionId, capacity);
-  if (reservation === null || reservation.allowanceApplied) return notApplied;
   if (now < uncertainSince + graceMilliseconds) return notApplied;
+  const ledger = ledgerOf(context, access);
+  if (ledger.kind === 'limits_closed') return notApplied;
+  const active = ledger.held.filter(isUnder(capacity)).filter(({ status }) => status === 'active');
+  const reservation = active.find(isActiveFor(actionId));
+  if (reservation === undefined || reservation.allowanceApplied) return notApplied;
   if (bound !== null) {
-    const allowanceTotal = amountsHeld(context, access, capacity)
+    const allowanceTotal = active
       .filter((candidate) => candidate.allowanceApplied)
       .reduce((total, candidate) => total + decimalToScaled(candidate.notional), 0n);
     if (allowanceTotal + decimalToScaled(reservation.notional) > bound) return notApplied;
   }
-  access.execute(
+  write(
     context,
+    access,
     `UPDATE ${reservationsTable} SET allowance_applied = 1 WHERE id = ? AND status = 'active' AND allowance_applied = 0`,
     [reservation.id],
   );
-  return { applied: true };
+  return { applied: true, notional: reservation.notional };
 };
 
-export const recordContradictingUsage = (
+const activeWhere = (
   context: TransactionContext,
-  input: {
-    readonly access: ReservationPersistenceAccess;
-    readonly actionId: string;
-    readonly capacity: Capacity;
-    readonly notional: Decimal;
-    readonly count: number;
-    readonly notionalLimit?: NotionalLimit;
-    readonly countLimit?: CountLimit;
-    readonly recordedAt: string;
-  },
-): Usage => {
-  return appendUsage(context, input.access, {
-    actionId: parseInput(ReservationActionIdSchema, input.actionId, 'actionId'),
-    capacity: parseInput(CapacitySchema, input.capacity, 'capacity'),
-    notional: parseInput(ActualUsageSchema.shape.notional, input.notional, 'notional'),
-    count: parseInput(ActualUsageSchema.shape.count, input.count, 'count'),
-    notionalLimit:
-      parseInput(NotionalLimitSchema.optional(), input.notionalLimit, 'notionalLimit') ?? null,
-    countLimit: parseInput(CountLimitSchema.optional(), input.countLimit, 'countLimit') ?? null,
-    source: 'contradiction',
-    recordedAt: parseInput(timestampSchema, input.recordedAt, 'recordedAt'),
-  });
+  access: ReservationPersistenceAccess,
+  isWanted: (reservation: Reservation) => boolean,
+): readonly Reservation[] | ClosedLimits => {
+  const ledger = ledgerOf(context, access);
+  return ledger.kind === 'limits_closed'
+    ? ledger
+    : ledger.held.filter((held) => held.status === 'active' && isWanted(held));
 };
 
 export const listActiveReservations = (
   context: TransactionContext,
   input: { readonly access: ReservationPersistenceAccess; readonly actionId: string },
-): readonly Reservation[] =>
-  activeForAction(
+): readonly Reservation[] | ClosedLimits =>
+  activeWhere(
     context,
     input.access,
-    parseInput(ReservationActionIdSchema, input.actionId, 'actionId'),
+    isActiveFor(parseInput(ReservationActionIdSchema, input.actionId, 'actionId')),
   );
-
-export const listReservationsForAction = (
-  context: TransactionContext,
-  input: { readonly access: ReservationPersistenceAccess; readonly actionId: string },
-): readonly Reservation[] =>
-  input.access
-    .queryRows(
-      context,
-      `SELECT ${reservationColumns} FROM ${reservationsTable} WHERE action_id = ? ORDER BY rowid`,
-      [parseInput(ReservationActionIdSchema, input.actionId, 'actionId')],
-    )
-    .allOrNone(reservationFromRow);
-
-export const sumUsageForAction = (
-  context: TransactionContext,
-  input: {
-    readonly access: ReservationPersistenceAccess;
-    readonly actionId: string;
-    readonly capacity: Capacity;
-  },
-): CapacityTotals => {
-  const actionId = parseInput(ReservationActionIdSchema, input.actionId, 'actionId');
-  const capacity = parseInput(CapacitySchema, input.capacity, 'capacity');
-  const usages = input.access
-    .queryRows(
-      context,
-      `SELECT ${usageColumns} FROM ${usageTable} WHERE action_id = ? AND capacity_kind = ? AND capacity_ref = ?`,
-      [actionId, capacity.kind, capacity.ref],
-    )
-    .allOrNone(usageFromRow);
-  return {
-    notional: storedTotal(
-      context,
-      usages.reduce((total, usage) => total + decimalToScaled(usage.notional), 0n),
-      { actionId },
-    ),
-    count: usages.reduce((total, usage) => total + usage.count, 0),
-  };
-};
 
 export const listActiveReservationsForCapacity = (
   context: TransactionContext,
   input: { readonly access: ReservationPersistenceAccess; readonly capacity: Capacity },
-): readonly Reservation[] => {
-  const capacity = parseInput(CapacitySchema, input.capacity, 'capacity');
-  return input.access
-    .queryRows(
-      context,
-      `SELECT ${reservationColumns} FROM ${reservationsTable} WHERE capacity_kind = ? AND capacity_ref = ? AND ${countsAsActive} ORDER BY rowid`,
-      [capacity.kind, capacity.ref],
-    )
-    .allOrNone(reservationFromRow);
-};
+): readonly Reservation[] | ClosedLimits =>
+  activeWhere(
+    context,
+    input.access,
+    isUnder(parseInput(CapacitySchema, input.capacity, 'capacity')),
+  );

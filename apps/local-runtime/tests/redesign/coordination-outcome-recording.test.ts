@@ -66,6 +66,7 @@ import {
   withFinancialDatabase,
   type FinancialHarness,
 } from '../../../../control/tests/support/coordination-financial-harness.js';
+import { whileOpen } from '../../../../control/tests/support/open-limits.js';
 
 const iso = (milliseconds: number): string => new Date(milliseconds).toISOString();
 const day = 86_400_000;
@@ -625,7 +626,7 @@ const standingWindow = (harness: FinancialHarness, grant: string) =>
   );
 
 const standingWindowCount = (harness: FinancialHarness, grant: string) =>
-  standingWindow(harness, grant).then((totals) => totals.count);
+  standingWindow(harness, grant).then((totals) => whileOpen(totals).count);
 
 const audits = async (harness: FinancialHarness, eventType: string) =>
   (

@@ -70,6 +70,7 @@ import {
   financialAuditRecord,
   financialNow,
   policyExpectationFrom,
+  readablePolicyOf,
   proposerCredentialCurrent,
   stopHoldingAction,
   type FinancialCoordinationDependencies,
@@ -577,13 +578,15 @@ const checkDecision = (
   if (plan.kind === 'unreadable') return plan;
   if (credential.kind === 'unreadable') return credential;
   const { effectFacts, effectType } = plan.fact;
-  const { evaluation } = evaluateCurrentPolicy(context, {
-    access,
-    facts: effectFacts,
-    pinnedRevision: null,
-    excludeActionId: action.record.id,
-    nowMilliseconds: input.nowMilliseconds,
-  });
+  const { evaluation } = readablePolicyOf(
+    evaluateCurrentPolicy(context, {
+      access,
+      facts: effectFacts,
+      pinnedRevision: null,
+      excludeActionId: action.record.id,
+      nowMilliseconds: input.nowMilliseconds,
+    }),
+  );
   if (evaluation.decision === 'deny') {
     const expectation = policyExpectationFrom(evaluation);
     return {

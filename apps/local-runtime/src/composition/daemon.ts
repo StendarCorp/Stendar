@@ -1907,6 +1907,7 @@ export const productionDaemon = (
         readEmergencyStops: coordination.financialAuthority.listEmergency,
         readRestartHold: coordination.restartHold.read,
         countAwaitingReconciliation: exchangeOperations.countAwaitingReconciliation,
+        readClosedLimits: coordination.financialAuthority.readClosedLimits,
         countWaitingForHuman: controlChanges.countWaitingForHuman,
         readRoutes: authority.listRoutes,
       }),

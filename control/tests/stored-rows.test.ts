@@ -155,10 +155,10 @@ describe('stored rows', () => {
   });
 
   it('undoes what a damaged item wrote and keeps what the items around it wrote', async () => {
-    const outcome = await withItems(({ rows, execute }) => {
+    const outcome = await withItems(({ context, rows, execute }) => {
       execute('CREATE TABLE seen (name TEXT)');
       const see = (row: StoredRow | undefined, name: string) =>
-        attemptWrite(execute, () => {
+        attemptWrite(context, execute, () => {
           execute(`INSERT INTO seen VALUES ('${name}')`);
           if (row === undefined) throw new Error('expected a row');
           return itemFromRow(row).size;

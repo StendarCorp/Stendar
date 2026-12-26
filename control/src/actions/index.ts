@@ -309,6 +309,7 @@ export type PlanStorageResult =
       readonly kind: 'stored';
       readonly plan: StoredPlan;
       readonly policyExpectation: PolicyExpectation;
+      readonly areLimitsReadable: boolean;
     }
   | { readonly kind: 'blocked'; readonly blocker: PlanBlocker }
   | { readonly kind: 'rejected'; readonly reason: string }

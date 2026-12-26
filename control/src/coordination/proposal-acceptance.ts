@@ -9,6 +9,7 @@ import {
   readActionForPrincipal,
   readPlanOfAction,
   readStoredPlanForPrincipal,
+  recordActionBlocker,
   transitionAction,
   type ActionInitialState,
   type ActionRow,
@@ -23,6 +24,7 @@ import {
 import type { AuditRecordInput } from '../audit/index.js';
 import type { LiveControlFactsReader } from '../authority/capability-controls/index.js';
 import { stopHolding, type HoldingStop } from '../authority/emergency/assembly.js';
+import { readActivePolicy } from '../authority/policy/assembly.js';
 import type { PolicyEvaluation } from '../authority/policy/index.js';
 import { insertProposalAssignment, resolveProposalRoute } from '../authority/proposals/assembly.js';
 import {
@@ -35,7 +37,7 @@ import {
   type ProposalRoute,
 } from '../authority/proposals/index.js';
 import { reserveCapacity } from '../authority/reservations/assembly.js';
-import type { ReservationRequest } from '../authority/reservations/index.js';
+import { areClosedLimits, type ReservationRequest } from '../authority/reservations/index.js';
 import {
   grantCapacityRequest,
   readMaximumStandingAuthorizationSequence,
@@ -50,6 +52,7 @@ import {
 import { HELD_ACTION_TEXT } from '../contracts/emergency-answers.js';
 import type { ClockUncertaintyReport } from '../lifecycle/index.js';
 import { damaged, StorageTransactionError, type TransactionContext } from '../resources/index.js';
+import { closedLimitsFor, countsTowardLimits, limitsUnreadableBlocker } from './closed-limits.js';
 import {
   FINANCIAL_AUDIT_EVENTS,
   evaluateCurrentPolicy,
@@ -59,10 +62,11 @@ import {
   policyBlocker,
   policyBudgetCapacityRequests,
   policyExpectationFrom,
+  readablePolicyOf,
   stopHoldingAction,
   type FinancialCoordinationDependencies,
 } from './financial-support.js';
-import { liveControlFailure, type LiveControlReference } from './live-controls.js';
+import { blockerReference, checkLiveControls, liveControlFailure } from './live-controls.js';
 
 export interface ProposalAcceptanceDependencies extends FinancialCoordinationDependencies {
   readonly materialBuilders: Readonly<Record<string, DecisionMaterialBuilder>>;
@@ -172,7 +176,9 @@ const standingOrHuman = (
           now: input.nowMilliseconds,
           excludeIds: input.excludeIds,
         });
-  if (grant === null) return awaitingApproval(context, { dependencies, plan });
+  if (grant === null || areClosedLimits(grant)) {
+    return awaitingApproval(context, { dependencies, plan });
+  }
   return {
     initial: {
       state: 'scheduled',
@@ -200,11 +206,6 @@ const policyDenied = (blocker: NonNullable<ActionInitialState['blocker']>): Init
   route: null,
   grant: null,
 });
-
-const blockerReference = (reference: LiveControlReference): Record<string, string> =>
-  reference.kind === 'capability_control'
-    ? { kind: reference.kind, bindingId: reference.bindingId, field: reference.field }
-    : { kind: reference.kind, asset: reference.asset };
 
 const liveControlDenial = (
   context: TransactionContext,
@@ -340,6 +341,39 @@ const materialBuilderFor = (
   return builder;
 };
 
+const WAITS_LINE = {
+  label: 'After approval',
+  value:
+    'While an amount held or used under a limit cannot be read, this order waits even if you approve it. stendar doctor names the record.',
+  disclosureClass: 'terms',
+} as const;
+
+const waitsAfterApproval = (
+  context: TransactionContext,
+  {
+    dependencies,
+    plan,
+    action,
+  }: {
+    readonly dependencies: ProposalAcceptanceDependencies;
+    readonly plan: StoredPlan;
+    readonly action: ActionRow;
+  },
+): boolean => {
+  const { access } = dependencies;
+  if (closedLimitsFor(context, { access, action }) === null) return false;
+  const live = checkLiveControls(context, {
+    access,
+    liveControls: dependencies.liveControls,
+    plan,
+  });
+  return countsTowardLimits({
+    document: readActivePolicy(context, { access }).document,
+    plan,
+    controls: live.kind === 'passed' ? live.requests : [],
+  });
+};
+
 export const assignForApproval = (
   context: TransactionContext,
   input: {
@@ -353,14 +387,15 @@ export const assignForApproval = (
 ): ProposalAssignment => {
   const { dependencies, plan, action } = input;
   const build = materialBuilderFor(dependencies.materialBuilders, plan.effectType);
+  const built = build({
+    effectType: plan.effectType,
+    envelope: plan.envelope,
+    effectFacts: plan.effectFacts,
+    preview: plan.preview,
+    validUntil: plan.validUntil,
+  });
   const material = DecisionMaterialSchema.parse(
-    build({
-      effectType: plan.effectType,
-      envelope: plan.envelope,
-      effectFacts: plan.effectFacts,
-      preview: plan.preview,
-      validUntil: plan.validUntil,
-    }),
+    waitsAfterApproval(context, input) ? { ...built, lines: [WAITS_LINE, ...built.lines] } : built,
   );
   return insertProposalAssignment(context, {
     access: dependencies.access,
@@ -415,6 +450,17 @@ const holdSchedule = (
       recordedAt: input.recordedAt,
     });
     if (reserved.kind === 'reserved') return { action, route: decision.route };
+    if (reserved.kind === 'limits_closed') {
+      return {
+        action: recordActionBlocker(context, {
+          access: input.dependencies.access,
+          actionId: action.record.id,
+          blocker: limitsUnreadableBlocker(reserved),
+          recordedAt: input.recordedAt,
+        }),
+        route: decision.route,
+      };
+    }
     if (decision.grant !== null) excluded.push(decision.grant.id);
     decision = standingOrHuman(context, {
       dependencies: input.dependencies,
@@ -556,13 +602,15 @@ const acceptOnContext = (
     return { kind: 'rejected', reason: 'plan-expired' };
   }
   const coverageCutoff = readMaximumStandingAuthorizationSequence(context, { access });
-  const { evaluation, document } = evaluateCurrentPolicy(context, {
-    access,
-    facts: plan.effectFacts,
-    pinnedRevision: null,
-    excludeActionId: null,
-    nowMilliseconds: input.nowMilliseconds,
-  });
+  const { evaluation, document } = readablePolicyOf(
+    evaluateCurrentPolicy(context, {
+      access,
+      facts: plan.effectFacts,
+      pinnedRevision: null,
+      excludeActionId: null,
+      nowMilliseconds: input.nowMilliseconds,
+    }),
+  );
   const decision = initialDecision(context, {
     dependencies,
     plan,

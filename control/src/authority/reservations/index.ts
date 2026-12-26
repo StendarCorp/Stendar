@@ -1,6 +1,6 @@
 import { Data } from 'effect';
 import { z } from 'zod';
-import { DecimalSchema, RefusedValueError } from '../../contracts/index.js';
+import { DecimalSchema, RefusedValueError, type Decimal } from '../../contracts/index.js';
 import { PolicyRuleSchema } from '../policy/index.js';
 import {
   StandingAuthorizationDocumentSchema,
@@ -155,13 +155,35 @@ export type Usage = z.infer<typeof UsageSchema>;
 
 export type CapacityTotals = StandingAuthorizationWindowTotals;
 
-export type ReservationResult =
-  | { readonly kind: 'reserved'; readonly reservations: readonly Reservation[] }
+export const UnreadableAmountSchema = z
+  .object({
+    table: z.enum(['stendar_authority_reservations', 'stendar_authority_usage']),
+    row: z.number().int(),
+    actionId: ReservationActionIdSchema.optional(),
+  })
+  .strict();
+export type UnreadableAmount = z.infer<typeof UnreadableAmountSchema>;
+
+export interface ClosedLimits {
+  readonly kind: 'limits_closed';
+  readonly unreadable: readonly [UnreadableAmount, ...UnreadableAmount[]];
+}
+
+export const areClosedLimits = (value: object): value is ClosedLimits =>
+  'kind' in value && value.kind === 'limits_closed';
+
+export type CapacityRoom =
+  | { readonly kind: 'fits' }
   | { readonly kind: 'insufficient'; readonly capacity: Capacity };
 
-export interface UncertaintyAllowanceResult {
-  readonly applied: boolean;
-}
+export type ReservationResult =
+  | { readonly kind: 'reserved'; readonly reservations: readonly Reservation[] }
+  | { readonly kind: 'insufficient'; readonly capacity: Capacity }
+  | ClosedLimits;
+
+export type UncertaintyAllowanceResult =
+  | { readonly applied: false }
+  | { readonly applied: true; readonly notional: Decimal };
 
 export type ReservationInputField =
   | 'actionId'

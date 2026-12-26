@@ -116,15 +116,17 @@ const evaluate = (
     readonly pinnedRevision?: number;
   },
 ) =>
-  harness.write((context) =>
-    evaluateCurrentPolicy(context, {
+  harness.write((context) => {
+    const policy = evaluateCurrentPolicy(context, {
       access: harness.access,
       facts: facts(input.worstCaseNotional),
       pinnedRevision: input.pinnedRevision ?? null,
       excludeActionId: input.excludeActionId ?? null,
       nowMilliseconds: financialStart + 60_000,
-    }),
-  );
+    });
+    if (policy.kind !== 'evaluated') throw new Error(`expected open limits, got ${policy.kind}`);
+    return policy;
+  });
 
 const budgetDocument = {
   defaultDecision: 'allow',

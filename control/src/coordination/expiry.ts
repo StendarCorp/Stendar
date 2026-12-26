@@ -16,7 +16,6 @@ import { ActionsStoredFactError, type ActionClaim, type StoredPlan } from '../ac
 import { invalidateProposalAssignments } from '../authority/proposals/assembly.js';
 import {
   applyUncertaintyAllowance,
-  listActiveReservations,
   releaseReservations,
 } from '../authority/reservations/assembly.js';
 import { standingAuthorizationId } from '../authority/standing-authorizations/index.js';
@@ -185,6 +184,7 @@ export const expireActionWhenDue = (
   return fact === null
     ? { kind: 'read', fact: 'skipped' }
     : attemptWrite(
+        context,
         (sql) => input.dependencies.access.execute(context, sql),
         () => endDueAction(context, input, fact),
         input,
@@ -219,11 +219,6 @@ const allowOnContext = (context: TransactionContext, input: StepInput): Step => 
       },
     );
   }
-  const reservation = listActiveReservations(context, { access, actionId }).find(
-    (candidate) =>
-      candidate.capacity.kind === 'standing_authorization' && candidate.capacity.ref === grant.id,
-  );
-  if (reservation === undefined) return 'skipped';
   const allowance = applyUncertaintyAllowance(context, {
     access,
     actionId,
@@ -242,7 +237,7 @@ const allowOnContext = (context: TransactionContext, input: StepInput): Step => 
       evidence: {
         actionId,
         standingAuthorizationId: grant.id,
-        notional: reservation.notional,
+        notional: allowance.notional,
       },
       executionPosture: action.executionPosture,
       recordedAt: input.now.recordedAt,

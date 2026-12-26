@@ -21,8 +21,17 @@ import {
 } from '../../resources/index.js';
 import type { ControlChangeProposalV2, ControlChangeRequest } from '../control-changes/index.js';
 import { ControlChangeAcceptanceRejected } from '../decisions/assembly.js';
-import { capacityTotals, listActiveReservationsForCapacity } from '../reservations/assembly.js';
-import type { Capacity, ReservationRequest } from '../reservations/index.js';
+import {
+  capacityTotals,
+  listActiveReservationsForCapacity,
+  readClosedLimits,
+} from '../reservations/assembly.js';
+import {
+  areClosedLimits,
+  type Capacity,
+  type ClosedLimits,
+  type ReservationRequest,
+} from '../reservations/index.js';
 import {
   StandingAuthorizationStoredDocumentSchema,
   canonicalStandingAuthorizationDocument,
@@ -158,18 +167,22 @@ export interface StandingAuthorizationCreateAuditRecord {
   };
 }
 
+export const UNKNOWN_REMAINING = { kind: 'unknown', reason: 'LIMITS_UNREADABLE' } as const;
+
 export interface StandingAuthorizationListEntry {
   readonly id: StandingAuthorizationId;
   readonly sequence: number;
   readonly version: number;
   readonly status: StandingAuthorizationStatus | 'expired';
   readonly document: StandingAuthorizationDocument;
-  readonly remaining: StandingAuthorizationRemaining;
-  readonly reservations: readonly {
-    readonly actionId: string;
-    readonly notional: Decimal;
-    readonly count: number;
-  }[];
+  readonly remaining: StandingAuthorizationRemaining | typeof UNKNOWN_REMAINING;
+  readonly reservations:
+    | readonly {
+        readonly actionId: string;
+        readonly notional: Decimal;
+        readonly count: number;
+      }[]
+    | null;
 }
 
 export interface StandingAuthorizationPageRequest {
@@ -285,7 +298,7 @@ const windowTotalsFor = (
     readonly now: number;
     readonly excludeActionId?: string;
   },
-): StandingAuthorizationWindowTotals => {
+): StandingAuthorizationWindowTotals | ClosedLimits => {
   const { rollingNotional, rollingCount } = input.grant.document;
   const totalsOver = (windowMilliseconds: number) =>
     capacityTotals(context, {
@@ -295,13 +308,14 @@ const windowTotalsFor = (
       now: input.now,
       ...(input.excludeActionId === undefined ? {} : { excludeActionId: input.excludeActionId }),
     });
-  return {
-    notional:
-      rollingNotional.kind === 'bounded'
-        ? totalsOver(rollingNotional.windowMilliseconds).notional
-        : zeroNotional,
-    count: rollingCount.kind === 'bounded' ? totalsOver(rollingCount.windowMilliseconds).count : 0,
-  };
+  const nothing: StandingAuthorizationWindowTotals = { notional: zeroNotional, count: 0 };
+  const byNotional =
+    rollingNotional.kind === 'bounded' ? totalsOver(rollingNotional.windowMilliseconds) : nothing;
+  if (areClosedLimits(byNotional)) return byNotional;
+  const byCount =
+    rollingCount.kind === 'bounded' ? totalsOver(rollingCount.windowMilliseconds) : nothing;
+  if (areClosedLimits(byCount)) return byCount;
+  return { notional: byNotional.notional, count: byCount.count };
 };
 
 const expiredAt = (document: StandingAuthorizationDocument, now: number): boolean =>
@@ -432,13 +446,13 @@ export const selectStandingAuthorization = (
     readonly excludeIds: readonly StandingAuthorizationId[];
     readonly excludeActionId?: string;
   },
-): SelectedStandingAuthorization | null => {
+): SelectedStandingAuthorization | ClosedLimits | null => {
   const { access, facts, proposer, now } = input;
   if (!Number.isSafeInteger(input.coverageCutoff) || input.coverageCutoff < 0) {
     throw new TypeError('standing authorization coverage cutoff must be a non-negative integer');
   }
   const excluded = new Set<string>(input.excludeIds);
-  const candidates = access
+  const matching = access
     .queryRows(
       context,
       `SELECT ${grantColumns} FROM ${grantsTable} WHERE status = 'active' AND sequence <= ? AND subject_kind = ? AND subject_id = ? ORDER BY sequence`,
@@ -450,18 +464,21 @@ export const selectStandingAuthorization = (
         !excluded.has(grant.id) &&
         matchStandingAuthorization({ document: grant.document, facts, proposer, now }).kind ===
           'match',
-    )
-    .flatMap((grant) => {
-      const totals = windowTotalsFor(context, {
-        access,
-        grant,
-        now,
-        ...(input.excludeActionId === undefined ? {} : { excludeActionId: input.excludeActionId }),
-      });
-      return isSufficient({ document: grant.document, totals, facts })
-        ? [{ ...grant, remaining: remainingCapacity({ document: grant.document, totals }) }]
-        : [];
+    );
+  if (matching.length === 0) return null;
+  const closed = readClosedLimits(context, { access });
+  if (closed !== null) return closed;
+  const candidates = matching.flatMap((grant) => {
+    const totals = windowTotalsFor(context, {
+      access,
+      grant,
+      now,
+      ...(input.excludeActionId === undefined ? {} : { excludeActionId: input.excludeActionId }),
     });
+    return !areClosedLimits(totals) && isSufficient({ document: grant.document, totals, facts })
+      ? [{ ...grant, remaining: remainingCapacity({ document: grant.document, totals }) }]
+      : [];
+  });
   const selected = selectNarrowest(candidates);
   return selected === null
     ? null
@@ -567,28 +584,31 @@ export const listStandingAuthorizationsForPrincipal = (
     .allOrNone((row) => row)
     .slice(0, limit)
     .map(grantFromRow)
-    .map(
-      (grant): StandingAuthorizationListEntry => ({
+    .map((grant): StandingAuthorizationListEntry => {
+      const totals = windowTotalsFor(context, { access, grant, now });
+      const active = listActiveReservationsForCapacity(context, {
+        access,
+        capacity: grantCapacity(grant.id),
+      });
+      return {
         id: grant.id,
         sequence: grant.sequence,
         version: grant.version,
         status:
           grant.status === 'active' && expiredAt(grant.document, now) ? 'expired' : grant.status,
         document: grant.document,
-        remaining: remainingCapacity({
-          document: grant.document,
-          totals: windowTotalsFor(context, { access, grant, now }),
-        }),
-        reservations: listActiveReservationsForCapacity(context, {
-          access,
-          capacity: grantCapacity(grant.id),
-        }).map((reservation) => ({
-          actionId: reservation.actionId,
-          notional: reservation.notional,
-          count: reservation.count,
-        })),
-      }),
-    );
+        remaining: areClosedLimits(totals)
+          ? UNKNOWN_REMAINING
+          : remainingCapacity({ document: grant.document, totals }),
+        reservations: areClosedLimits(active)
+          ? null
+          : active.map((reservation) => ({
+              actionId: reservation.actionId,
+              notional: reservation.notional,
+              count: reservation.count,
+            })),
+      };
+    });
   return {
     grants,
     nextSequence: rows.length > limit ? (grants.at(-1)?.sequence ?? null) : null,

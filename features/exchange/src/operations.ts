@@ -231,6 +231,11 @@ const policyReadiness = (policyExpectation: PolicyExpectation): ExchangeReadines
   },
 ];
 
+const LIMITS_UNREADABLE_ENTRY: ExchangeReadinessEntry = {
+  control: { kind: 'limit_records' },
+  result: 'fail',
+};
+
 const blockedOutput = (blocked: ExchangePlanV2Blocked): ExchangePlanOutput => ({
   kind: 'blocked',
   blocker: { ...blocked.blocker },
@@ -307,7 +312,11 @@ export const createExchangeOperations = (dependencies: ExchangeOperationsDepende
           preview: ExchangePreviewV2Schema.parse(stored.plan.preview),
           validUntil: stored.plan.validUntil,
           policyExpectation: stored.policyExpectation,
-          readiness: [...readiness, ...policyReadiness(stored.policyExpectation)],
+          readiness: [
+            ...readiness,
+            ...policyReadiness(stored.policyExpectation),
+            ...(stored.areLimitsReadable ? [] : [LIMITS_UNREADABLE_ENTRY]),
+          ],
         };
       case 'rejected':
         return { kind: 'blocked', blocker: PLAN_REJECTED, readiness };

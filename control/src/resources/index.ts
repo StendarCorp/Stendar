@@ -41,6 +41,7 @@ export {
   StoredRow,
   StoredRows,
 } from './stored-rows.js';
+export { transactionMemory } from './transaction-memory.js';
 export type {
   AttemptedRead,
   LogSubject,

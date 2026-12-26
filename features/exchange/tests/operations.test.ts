@@ -193,6 +193,7 @@ const storedFrom = (built: PlanBuildResult): PlanStorageResult => {
       createdAt: new Date(storageNowMilliseconds).toISOString(),
     }),
     policyExpectation,
+    areLimitsReadable: true,
   };
 };
 

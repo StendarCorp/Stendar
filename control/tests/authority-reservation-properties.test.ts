@@ -23,6 +23,7 @@ import { standingAuthorizationId } from '@stendar/control/authority/standing-aut
 import { parseDecimal, type Decimal } from '@stendar/control/contracts';
 import { StoredRows, type TransactionContext } from '@stendar/control/resources';
 import { assertProperty } from '../../sdk/core/tests/support/property-runs.js';
+import { whileOpen } from './support/open-limits.js';
 
 const HOUR = 3_600_000;
 const DAY = 86_400_000;
@@ -30,7 +31,6 @@ const START = Date.parse('2026-10-08T12:00:00.000Z');
 const ACTIONS = 3;
 const FRESH_ACTION = ACTIONS;
 const WINDOWS = [HOUR, DAY, null] as const;
-const context = {} as TransactionContext;
 
 const CAPACITY_NAMES = ['grant', 'rule'] as const;
 type CapacityName = (typeof CAPACITY_NAMES)[number];
@@ -123,6 +123,7 @@ const requestFor = (settings: Settings, name: CapacityName, amount: Amount): Res
 };
 
 interface Ledger {
+  readonly context: TransactionContext;
   readonly access: ReservationPersistenceAccess;
   now: number;
 }
@@ -161,14 +162,19 @@ const withLedger = <A>(run: (ledger: Ledger) => A): A => {
     for (const definition of RESERVATION_PERSISTENCE_DEFINITIONS) {
       database.exec(definition.createStatement);
     }
-    return run({ access, now: START });
+    return run({ context: {} as TransactionContext, access, now: START });
   } finally {
     database.close();
   }
 };
 
 const activeReservations = (ledger: Ledger, action: number): readonly Reservation[] =>
-  listActiveReservations(context, { access: ledger.access, actionId: actionId(action) });
+  whileOpen(
+    listActiveReservations(ledger.context, {
+      access: ledger.access,
+      actionId: actionId(action),
+    }),
+  );
 
 const totalsOf = (
   ledger: Ledger,
@@ -176,31 +182,37 @@ const totalsOf = (
   windowMilliseconds: number | null,
   input: { readonly now?: number; readonly excludeAction?: number } = {},
 ): Amount => {
-  const totals = capacityTotals(context, {
-    access: ledger.access,
-    capacity: capacities[name],
-    windowMilliseconds,
-    now: input.now ?? ledger.now,
-    ...(input.excludeAction === undefined
-      ? {}
-      : { excludeActionId: actionId(input.excludeAction) }),
-  });
+  const totals = whileOpen(
+    capacityTotals(ledger.context, {
+      access: ledger.access,
+      capacity: capacities[name],
+      windowMilliseconds,
+      now: input.now ?? ledger.now,
+      ...(input.excludeAction === undefined
+        ? {}
+        : { excludeActionId: actionId(input.excludeAction) }),
+    }),
+  );
   return { quarters: quartersOf(totals.notional), count: totals.count };
 };
 
 const exemptQuarters = (ledger: Ledger): bigint =>
-  listActiveReservationsForCapacity(context, {
-    access: ledger.access,
-    capacity: capacities.grant,
-  })
+  whileOpen(
+    listActiveReservationsForCapacity(ledger.context, {
+      access: ledger.access,
+      capacity: capacities.grant,
+    }),
+  )
     .filter((reservation) => reservation.allowanceApplied)
     .reduce((total, reservation) => total + quartersOf(reservation.notional), 0n);
 
 const heldGrantOrders = (ledger: Ledger): number =>
-  listActiveReservationsForCapacity(context, {
-    access: ledger.access,
-    capacity: capacities.grant,
-  }).reduce((total, reservation) => total + reservation.count, 0);
+  whileOpen(
+    listActiveReservationsForCapacity(ledger.context, {
+      access: ledger.access,
+      capacity: capacities.grant,
+    }),
+  ).reduce((total, reservation) => total + reservation.count, 0);
 
 const planMove = (ledger: Ledger, step: Step): Move => {
   switch (step.kind) {
@@ -240,7 +252,7 @@ const planMove = (ledger: Ledger, step: Step): Move => {
 };
 
 const applyToLedger = (ledger: Ledger, settings: Settings, move: Move): unknown => {
-  const { access } = ledger;
+  const { access, context } = ledger;
   const recordedAt = new Date(ledger.now).toISOString();
   switch (move.kind) {
     case 'reserve': {
@@ -251,7 +263,8 @@ const applyToLedger = (ledger: Ledger, settings: Settings, move: Move): unknown 
         now: ledger.now,
         recordedAt,
       });
-      return result.kind === 'reserved' ? 'reserved' : `no room in ${nameOf(result.capacity)}`;
+      const outcome = whileOpen(result);
+      return outcome.kind === 'reserved' ? 'reserved' : `no room in ${nameOf(outcome.capacity)}`;
     }
     case 'commit':
       return commitActualUsage(context, {
@@ -265,7 +278,7 @@ const applyToLedger = (ledger: Ledger, settings: Settings, move: Move): unknown 
         access,
         actionId: actionId(move.action),
         recordedAt,
-      }).map((reservation) => nameOf(reservation.capacity));
+      });
     case 'uncertain':
       return applyUncertaintyAllowance(context, {
         access,
@@ -389,7 +402,7 @@ const applyToModel = (model: Model, settings: Settings, move: Move): unknown => 
     case 'release': {
       const released = model.reservations.filter(ofAction);
       model.reservations = model.reservations.filter((held) => !ofAction(held));
-      return released.map((held) => held.name);
+      return released.length;
     }
     case 'uncertain': {
       const allowance = settings.uncertainty;

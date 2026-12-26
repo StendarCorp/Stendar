@@ -19,6 +19,7 @@ import {
   financialAuditRecord,
   financialNow,
   policyExpectationFrom,
+  readablePolicyOf,
   type FinancialCoordinationDependencies,
 } from './financial-support.js';
 
@@ -66,14 +67,14 @@ export const makePlanStorage = (dependencies: FinancialCoordinationDependencies)
               if (cause instanceof PlanRejected) return { kind: 'rejected', reason: cause.reason };
               throw cause;
             }
-            const { evaluation } = evaluateCurrentPolicy(context, {
+            const policy = evaluateCurrentPolicy(context, {
               access,
               facts: plan.effectFacts,
               pinnedRevision: null,
               excludeActionId: null,
               nowMilliseconds: now.nowMilliseconds,
             });
-            const policyExpectation = policyExpectationFrom(evaluation);
+            const policyExpectation = policyExpectationFrom(readablePolicyOf(policy).evaluation);
             appendAudit(
               context,
               financialAuditRecord({
@@ -91,7 +92,12 @@ export const makePlanStorage = (dependencies: FinancialCoordinationDependencies)
                 recordedAt: now.recordedAt,
               }),
             );
-            return { kind: 'stored', plan, policyExpectation };
+            return {
+              kind: 'stored',
+              plan,
+              policyExpectation,
+              areLimitsReadable: policy.kind === 'evaluated',
+            };
           },
           catch: (cause) =>
             cause instanceof StorageTransactionError

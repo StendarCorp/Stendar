@@ -67,6 +67,7 @@ import {
   commitAdmissionEpoch,
 } from '@stendar/control/lifecycle/assembly';
 import { StorageTransactionError, runtimeInstanceId } from '@stendar/control/resources';
+import { whileOpen } from './support/open-limits.js';
 import {
   enrolledHuman,
   financialEpoch,
@@ -499,7 +500,9 @@ const readGrant = (harness: FinancialHarness, id: ReturnType<typeof standingAuth
 const readActiveReservations = (harness: FinancialHarness, actionId: string) =>
   Effect.runPromise(
     harness.resource.read((context) =>
-      Effect.sync(() => listActiveReservations(context, { access: harness.access, actionId })),
+      Effect.sync(() =>
+        whileOpen(listActiveReservations(context, { access: harness.access, actionId })),
+      ),
     ),
   );
 
@@ -669,7 +672,7 @@ describe('execution start coordinated transition', () => {
       ].map((damage) => ({ table, damage })),
     ),
   )(
-    'counts an amount in $table against every grant while $damage, and starts an action that still has room beside it',
+    'starts no action that counts toward a limit while $damage in $table, keeps its coverage, and starts it once the amount can be read again',
     async ({ table, damage }) => {
       await withFinancialDatabase(async (harness) => {
         await installGlobalRoute(harness);
@@ -683,8 +686,7 @@ describe('execution start coordinated transition', () => {
             coverageCutoff: 2,
           });
         const first = await scheduled(held, '6');
-        const tooMuch = await scheduled(other, '5');
-        const fitting = await scheduled(other, '3');
+        const waiting = await scheduled(other, '3');
         await start(harness, startInput(first, fence));
         if (table === 'stendar_authority_usage') {
           await harness.write((context) =>
@@ -697,10 +699,31 @@ describe('execution start coordinated transition', () => {
           );
         }
         await harness.execute('PRAGMA ignore_check_constraints = ON');
+        const [column] = damage.split(' ');
+        const [stored] = await harness.query(`SELECT ${column} AS value FROM ${table}`);
         await harness.execute(`UPDATE ${table} SET ${damage}`);
 
-        expect((await start(harness, startInput(tooMuch, fence))).kind).toBe('rerouted');
-        expect((await start(harness, startInput(fitting, fence))).kind).toBe('reserved');
+        const blocked = await start(harness, startInput(waiting, fence));
+        expect(blocked).toMatchObject({
+          kind: 'blocked',
+          action: {
+            record: { state: 'scheduled', coverage: grantCoverage(other) },
+            blocker: {
+              code: 'LIMITS_UNREADABLE',
+              details: { table, row: 1, actionId: first.record.id },
+            },
+          },
+        });
+        const audited = await executionAudits(harness);
+        expect(await start(harness, startInput(waiting, fence))).toEqual(blocked);
+        expect(await executionAudits(harness)).toEqual(audited);
+        expect(await activeReservations(harness, waiting.record.id)).toStrictEqual([]);
+
+        await harness.execute(`UPDATE ${table} SET ${column} = ?`, [stored?.value]);
+        expect(await start(harness, startInput(waiting, fence))).toMatchObject({
+          kind: 'reserved',
+          action: { blocker: null },
+        });
       });
     },
   );

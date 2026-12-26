@@ -422,6 +422,7 @@ const withConnectionOwner = (run: (owner: ConnectionOwner) => Promise<void>) =>
               readRelayStatus: () => Effect.die(new Error('the connection parts read no relay')),
               readEmergencyStops: () =>
                 Effect.die(new Error('the connection parts read no emergency stop')),
+              readClosedLimits: () => Effect.succeed(null),
               countAwaitingReconciliation: () =>
                 Effect.die(new Error('unexpected read of actions')),
               countWaitingForHuman: () =>
@@ -973,6 +974,7 @@ describe('doctor connection requests that wait on the human', () => {
               ],
             }),
           readEmergencyStops: () => Effect.succeed({ restrictions: [], unreadableScopes: [] }),
+          readClosedLimits: () => Effect.succeed(null),
           countAwaitingReconciliation: () => Effect.succeed(0),
           countWaitingForHuman: () => Effect.succeed(0),
           readRoutes: () => Effect.succeed([]),

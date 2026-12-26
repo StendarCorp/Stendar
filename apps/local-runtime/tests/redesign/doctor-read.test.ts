@@ -458,6 +458,7 @@ const withEnrollmentOwner = async (
               readRelayStatus: () =>
                 Effect.succeed({ kind: 'status', relay: { state: 'disabled' }, phones: [] }),
               readEmergencyStops: () => Effect.succeed({ restrictions: [], unreadableScopes: [] }),
+              readClosedLimits: () => Effect.succeed(null),
               countAwaitingReconciliation: () => Effect.succeed(0),
               countWaitingForHuman: () => Effect.succeed(0),
               readRoutes: () => Effect.succeed([]),

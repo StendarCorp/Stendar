@@ -26,13 +26,6 @@ import {
   type StoredPlan,
 } from '../actions/index.js';
 import type { AuditRecordInput } from '../audit/index.js';
-import { readCapabilityControls } from '../authority/capability-controls/assembly.js';
-import {
-  capabilityControlReference,
-  type CapabilityControlField,
-  type CapabilityControlsDocument,
-  type LiveControlFactsReader,
-} from '../authority/capability-controls/index.js';
 import type { EmergencyRestrictionId } from '../authority/emergency/index.js';
 import type { PolicyEvaluation } from '../authority/policy/index.js';
 import {
@@ -40,13 +33,9 @@ import {
   resolveProposalRoute,
 } from '../authority/proposals/assembly.js';
 import { approvalClaimsFor } from '../authority/proposals/index.js';
+import { releaseReservations, reserveCapacity } from '../authority/reservations/assembly.js';
 import {
-  capacityTotals,
-  releaseReservations,
-  reserveCapacity,
-} from '../authority/reservations/assembly.js';
-import {
-  capabilityControlCapacityRef,
+  areClosedLimits,
   capacityKey,
   type Reservation,
   type ReservationRequest,
@@ -62,13 +51,19 @@ import {
   type StandingAuthorizationId,
   type StandingAuthorizationSubject,
 } from '../authority/standing-authorizations/index.js';
-import { addDecimal, compareDecimal, type EffectFacts } from '../contracts/index.js';
 import {
   attemptRead,
   damaged,
   StorageTransactionError,
   type TransactionContext,
 } from '../resources/index.js';
+import {
+  closedLimitsFor,
+  countsTowardLimits,
+  isLimitsUnreadableBlocker,
+  limitBlocker,
+  limitsUnreadableBlocker,
+} from './closed-limits.js';
 import {
   FINANCIAL_AUDIT_EVENTS,
   evaluateCurrentPolicy,
@@ -77,12 +72,18 @@ import {
   financialNow,
   policyBlocker,
   policyBudgetCapacityRequests,
+  readablePolicyOf,
   stopHoldingAction,
   type FinancialAuditEvent,
-  type FinancialCoordinationAccess,
   type FinancialCoordinationDependencies,
 } from './financial-support.js';
-import { liveControlFailure, type LiveControlReference } from './live-controls.js';
+import {
+  checkLiveControls,
+  exhaustedLimitBlocker,
+  type ActionBlocker,
+  type CapabilityControlRequest,
+  type LiveControlCheck,
+} from './live-controls.js';
 import { assignForApproval, type ProposalAcceptanceDependencies } from './proposal-acceptance.js';
 
 export type ExecutionStartDependencies = ProposalAcceptanceDependencies;
@@ -231,20 +232,6 @@ export const endAction = (
   return { kind: 'ended', action };
 };
 
-type ActionBlocker = NonNullable<ActionRow['blocker']>;
-
-type RollingLimitField = Extract<CapabilityControlField, `limits.rolling${string}`>;
-
-export interface CapabilityControlRequest {
-  readonly bindingId: string;
-  readonly field: RollingLimitField;
-  readonly request: ReservationRequest;
-}
-
-export type LiveControlCheck =
-  | { readonly kind: 'passed'; readonly requests: readonly CapabilityControlRequest[] }
-  | { readonly kind: 'blocked'; readonly blocker: ActionBlocker };
-
 const LIVE_CONTROL_BLOCKER_CODES: readonly unknown[] = [
   'CAPABILITY_CONTROL_WITHDRAWN',
   'VALUATION_WITHDRAWN',
@@ -263,7 +250,7 @@ export const isBindingBlocker = (blocker: ActionRow['blocker']): boolean =>
   hasBlockerCode(blocker, EXECUTION_PORT_BLOCKERS);
 
 const isClearedAtStart = (blocker: ActionRow['blocker']): boolean =>
-  isLiveControlBlocker(blocker) || isBindingBlocker(blocker);
+  isLiveControlBlocker(blocker) || isBindingBlocker(blocker) || isLimitsUnreadableBlocker(blocker);
 
 const bindingBlockerMessage = (code: ExecutionPortBlocker, plan: StoredPlan): string => {
   const { bindingId, bindingRevision } = plan.effectFacts;
@@ -287,153 +274,6 @@ export const bindingBlocker = (code: ExecutionPortBlocker, plan: StoredPlan): Ac
   details: { bindingId: plan.effectFacts.bindingId },
 });
 
-const blockerReference = (reference: LiveControlReference): Record<string, string> =>
-  reference.kind === 'capability_control'
-    ? { kind: reference.kind, bindingId: reference.bindingId, field: reference.field }
-    : { kind: reference.kind, asset: reference.asset };
-
-export const withdrawnBlocker = (
-  control: LiveControlReference,
-  controls: readonly LiveControlReference[],
-): ActionBlocker => {
-  const details = {
-    control: blockerReference(control),
-    controls: controls.map(blockerReference),
-  };
-  return control.kind === 'capability_control'
-    ? {
-        code: 'CAPABILITY_CONTROL_WITHDRAWN',
-        message: `${control.field} no longer permits this order`,
-        details,
-      }
-    : {
-        code: 'VALUATION_WITHDRAWN',
-        message: `the valuation rule for ${control.asset} is no longer enabled`,
-        details,
-      };
-};
-
-export const exhaustedLimitBlocker = ({
-  bindingId,
-  field,
-}: CapabilityControlRequest): ActionBlocker => {
-  const control = blockerReference(capabilityControlReference(bindingId, field));
-  return {
-    code: 'CAPABILITY_CONTROL_WITHDRAWN',
-    message: `${field} has no room for this order`,
-    details: { control, controls: [control] },
-  };
-};
-
-const capabilityControlRequests = (
-  document: CapabilityControlsDocument,
-  facts: EffectFacts,
-): CapabilityControlRequest[] => {
-  const { rollingNotional, rollingOrderCount } = document.limits;
-  const requests: CapabilityControlRequest[] = [];
-  if (rollingNotional.kind === 'value') {
-    requests.push({
-      bindingId: facts.bindingId,
-      field: 'limits.rollingNotional',
-      request: {
-        capacity: {
-          kind: 'capability_control',
-          ref: capabilityControlCapacityRef(facts.bindingId, 'rollingNotional'),
-        },
-        notional: facts.worstCaseNotional,
-        count: 1,
-        notionalLimit: {
-          limit: rollingNotional.notional,
-          windowMilliseconds: rollingNotional.windowMilliseconds,
-        },
-      },
-    });
-  }
-  if (rollingOrderCount.kind === 'value') {
-    requests.push({
-      bindingId: facts.bindingId,
-      field: 'limits.rollingOrderCount',
-      request: {
-        capacity: {
-          kind: 'capability_control',
-          ref: capabilityControlCapacityRef(facts.bindingId, 'rollingOrderCount'),
-        },
-        notional: facts.worstCaseNotional,
-        count: 1,
-        countLimit: {
-          limit: rollingOrderCount.count,
-          windowMilliseconds: rollingOrderCount.windowMilliseconds,
-        },
-      },
-    });
-  }
-  return requests;
-};
-
-const withoutLiveControls = { kind: 'passed', requests: [] } as const satisfies LiveControlCheck;
-
-export const checkLiveControls = (
-  context: TransactionContext,
-  input: {
-    readonly access: FinancialCoordinationAccess;
-    readonly liveControls: { readonly factsFor: LiveControlFactsReader } | undefined;
-    readonly plan: StoredPlan;
-  },
-): LiveControlCheck => {
-  const { access, plan } = input;
-  const facts = input.liveControls?.factsFor(plan) ?? null;
-  if (facts === null) return withoutLiveControls;
-  if (
-    facts.bindingId !== plan.effectFacts.bindingId ||
-    facts.worstCaseNotional !== plan.effectFacts.worstCaseNotional
-  ) {
-    throw new TypeError('live-control facts must carry the binding and worst case of the plan');
-  }
-  const failure = liveControlFailure(context, { access, workspaceId: plan.workspaceId, facts });
-  if (failure !== null) {
-    return { kind: 'blocked', blocker: withdrawnBlocker(failure.control, failure.controls) };
-  }
-  const read = readCapabilityControls(context, {
-    access,
-    bindingIds: [facts.bindingId],
-    workspaceId: plan.workspaceId,
-  })[0];
-  if (read?.kind !== 'controls') {
-    throw new TypeError(`binding ${facts.bindingId} carries no capability controls`);
-  }
-  return { kind: 'passed', requests: capabilityControlRequests(read.document, plan.effectFacts) };
-};
-
-export const hasRoom = (
-  context: TransactionContext,
-  input: {
-    readonly access: FinancialCoordinationAccess;
-    readonly actionId: string;
-    readonly request: ReservationRequest;
-    readonly now: number;
-  },
-): boolean => {
-  const { request } = input;
-  const totals = (windowMilliseconds: number | null) =>
-    capacityTotals(context, {
-      access: input.access,
-      capacity: request.capacity,
-      windowMilliseconds,
-      now: input.now,
-      excludeActionId: input.actionId,
-    });
-  const notionalFits =
-    request.notionalLimit === undefined ||
-    compareDecimal(
-      addDecimal(totals(request.notionalLimit.windowMilliseconds).notional, request.notional),
-      request.notionalLimit.limit,
-    ) <= 0;
-  const countFits =
-    request.countLimit === undefined ||
-    totals(request.countLimit.windowMilliseconds).count + request.count <= request.countLimit.limit;
-  return notionalFits && countFits;
-};
-
 export interface BlockedExecution {
   readonly kind: 'blocked';
   readonly action: ActionRow;
@@ -451,11 +291,7 @@ export const blockExecution = (
   const claim = readActiveClaim(context, { access, actionId });
   if (claim !== null) releaseClaim(context, { access, claim, recordedAt });
   const released = releaseReservations(context, { access, actionId, recordedAt });
-  if (
-    action.record.version !== step.action.record.version ||
-    claim !== null ||
-    released.length > 0
-  ) {
+  if (action.record.version !== step.action.record.version || claim !== null || released > 0) {
     executionAudit(step, context, FINANCIAL_AUDIT_EVENTS.executionBlocked, { actionId, blocker });
   }
   return { kind: 'blocked', action };
@@ -520,6 +356,56 @@ export const proposerSubject = (action: ActionRow): StandingAuthorizationSubject
     ? null
     : { principalKind: action.principalKind, principalId: action.principalId };
 
+const coveringGrant = (
+  context: TransactionContext,
+  start: StartContext,
+  coverage: ActionCoverage,
+): ReturnType<typeof readStandingAuthorization> => {
+  const proposer = proposerSubject(start.action);
+  if (coverage.kind !== 'standing_authorization' || proposer === null) return null;
+  const { access } = start.dependencies;
+  const id = standingAuthorizationId(coverage.standingAuthorizationId);
+  const check = checkStandingAuthorizationForCommitment(context, {
+    access,
+    id,
+    version: coverage.standingAuthorizationVersion,
+    facts: start.plan.effectFacts,
+    proposer,
+    now: start.nowMilliseconds,
+  });
+  return check.kind === 'valid' ? readStandingAuthorization(context, { access, id }) : null;
+};
+
+const waitWhileLimitsClosed = (
+  context: TransactionContext,
+  start: StartContext,
+  controls: readonly CapabilityControlRequest[],
+): BlockedExecution | EndedExecution | null => {
+  const { action, plan } = start;
+  const { access } = start.dependencies;
+  const { coverage } = action.record;
+  const closed = closedLimitsFor(context, { access, action });
+  if (closed === null) return null;
+  const policy = readablePolicyOf(
+    evaluateCurrentPolicy(context, {
+      access,
+      facts: plan.effectFacts,
+      pinnedRevision: action.pinnedPolicyRevision,
+      excludeActionId: action.record.id,
+      nowMilliseconds: start.nowMilliseconds,
+    }),
+  );
+  if (policy.evaluation.decision === 'deny') {
+    return endAction(context, start, policyDeniedEnding(policy.evaluation));
+  }
+  const needsGrant =
+    coverage.kind !== 'human_approval' &&
+    (policy.evaluation.decision !== 'allow' || coveringGrant(context, start, coverage) !== null);
+  return needsGrant || countsTowardLimits({ document: policy.document, plan, controls })
+    ? blockExecution(context, start, limitsUnreadableBlocker(closed))
+    : null;
+};
+
 const selectCoverage = (
   context: TransactionContext,
   start: StartContext,
@@ -553,6 +439,9 @@ const selectCoverage = (
     if (reserved.kind === 'reserved') {
       return { kind: 'reserved', coverage, reservations: reserved.reservations };
     }
+    if (reserved.kind === 'limits_closed') {
+      return { kind: 'blocked', blocker: limitsUnreadableBlocker(reserved) };
+    }
     const exhausted = input.live.requests.find(
       (control) => capacityKey(control.request.capacity) === capacityKey(reserved.capacity),
     );
@@ -580,21 +469,7 @@ const selectCoverage = (
         return reserve(coverage, policyRequests) ?? { kind: 'reroute' };
       case 'standing_authorization': {
         const grantId = standingAuthorizationId(coverage.standingAuthorizationId);
-        const check =
-          proposer === null
-            ? { kind: 'no_match' as const }
-            : checkStandingAuthorizationForCommitment(context, {
-                access,
-                id: grantId,
-                version: coverage.standingAuthorizationVersion,
-                facts,
-                proposer,
-                now: nowMilliseconds,
-              });
-        const grant =
-          check.kind === 'valid'
-            ? readStandingAuthorization(context, { access, id: grantId })
-            : null;
+        const grant = coveringGrant(context, start, coverage);
         const reserved =
           grant === null
             ? null
@@ -622,6 +497,9 @@ const selectCoverage = (
                 excludeActionId: actionId,
               });
         if (selected === null) return { kind: 'reroute' };
+        if (areClosedLimits(selected)) {
+          return { kind: 'blocked', blocker: limitsUnreadableBlocker(selected) };
+        }
         coverage = {
           kind: 'standing_authorization',
           standingAuthorizationId: selected.id,
@@ -741,18 +619,15 @@ const startOnContext = (
     plan,
   });
   if (live.kind === 'blocked') return blockExecution(context, start, live.blocker);
-  const exhausted = live.requests.find(
-    (control) =>
-      !hasRoom(context, {
-        access,
-        actionId: stored.record.id,
-        request: control.request,
-        now: input.nowMilliseconds,
-      }),
-  );
-  if (exhausted !== undefined) {
-    return blockExecution(context, start, exhaustedLimitBlocker(exhausted));
-  }
+  const waiting = waitWhileLimitsClosed(context, start, live.requests);
+  if (waiting !== null) return waiting;
+  const limited = limitBlocker(context, {
+    access,
+    actionId: stored.record.id,
+    controls: live.requests,
+    now: input.nowMilliseconds,
+  });
+  if (limited !== null) return blockExecution(context, start, limited);
   const claimed = claimAction(context, {
     access,
     actionId: stored.record.id,
@@ -763,13 +638,15 @@ const startOnContext = (
   });
   if (claimed.kind === 'already_claimed') return { kind: 'already_claimed' };
   if (claimed.kind === 'not_claimable') return notEligible;
-  const { evaluation, document } = evaluateCurrentPolicy(context, {
-    access,
-    facts: plan.effectFacts,
-    pinnedRevision: stored.pinnedPolicyRevision,
-    excludeActionId: stored.record.id,
-    nowMilliseconds: input.nowMilliseconds,
-  });
+  const { evaluation, document } = readablePolicyOf(
+    evaluateCurrentPolicy(context, {
+      access,
+      facts: plan.effectFacts,
+      pinnedRevision: stored.pinnedPolicyRevision,
+      excludeActionId: stored.record.id,
+      nowMilliseconds: input.nowMilliseconds,
+    }),
+  );
   if (evaluation.decision === 'deny') {
     return endAction(context, start, policyDeniedEnding(evaluation));
   }

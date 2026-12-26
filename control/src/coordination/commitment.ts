@@ -23,7 +23,7 @@ import {
   type LiveControlFactsReader,
 } from '../authority/capability-controls/index.js';
 import { listActiveReservations, releaseReservations } from '../authority/reservations/assembly.js';
-import { capacityKey, type Capacity } from '../authority/reservations/index.js';
+import { areClosedLimits, capacityKey, type Capacity } from '../authority/reservations/index.js';
 import {
   checkStandingAuthorizationForCommitment,
   grantCapacityRequest,
@@ -31,18 +31,15 @@ import {
 } from '../authority/standing-authorizations/assembly.js';
 import { standingAuthorizationId } from '../authority/standing-authorizations/index.js';
 import type { StorageTransactionError, TransactionContext } from '../resources/index.js';
+import { limitBlocker, limitsUnreadableBlocker } from './closed-limits.js';
 import {
   asStorageError,
   blockExecution,
-  checkLiveControls,
   deadlineOrStopEnding,
   endAction,
-  exhaustedLimitBlocker,
-  hasRoom,
   executionAudit,
   policyDeniedEnding,
   proposerSubject,
-  withdrawnBlocker,
   type AppendAudit,
   type BlockedExecution,
   type EndedExecution,
@@ -56,8 +53,10 @@ import {
   financialAuditAppender,
   financialNow,
   policyBudgetCapacityRequests,
+  readablePolicyOf,
   type FinancialCoordinationDependencies,
 } from './financial-support.js';
+import { checkLiveControls, withdrawnBlocker } from './live-controls.js';
 
 export interface CommitmentDependencies extends FinancialCoordinationDependencies {
   readonly liveControls?: { readonly factsFor: LiveControlFactsReader };
@@ -230,13 +229,15 @@ const checkSubmissionAuthority = (
   if (ending !== null) return { kind: 'ended', ending };
   const coverage = checkCoverage(context, step);
   if (coverage.kind === 'restart') return restartAuthority;
-  const { evaluation, document } = evaluateCurrentPolicy(context, {
-    access,
-    facts,
-    pinnedRevision: action.pinnedPolicyRevision,
-    excludeActionId: actionId,
-    nowMilliseconds,
-  });
+  const { evaluation, document } = readablePolicyOf(
+    evaluateCurrentPolicy(context, {
+      access,
+      facts,
+      pinnedRevision: action.pinnedPolicyRevision,
+      excludeActionId: actionId,
+      nowMilliseconds,
+    }),
+  );
   if (evaluation.decision === 'deny') {
     return { kind: 'ended', ending: policyDeniedEnding(evaluation) };
   }
@@ -246,15 +247,17 @@ const checkSubmissionAuthority = (
   ) {
     return restartAuthority;
   }
-  const held = new Set(
-    listActiveReservations(context, { access, actionId }).map((reservation) =>
-      capacityKey(reservation.capacity),
-    ),
-  );
   const required = [
     ...coverage.capacities,
     ...policyBudgetCapacityRequests({ document, facts }).map((request) => request.capacity),
   ];
+  const active = listActiveReservations(context, { access, actionId });
+  if (areClosedLimits(active) && required.length > 0) {
+    return { kind: 'blocked', blocker: limitsUnreadableBlocker(active) };
+  }
+  const held = new Set(
+    areClosedLimits(active) ? [] : active.map(({ capacity }) => capacityKey(capacity)),
+  );
   if (!required.every((capacity) => held.has(capacityKey(capacity)))) return restartAuthority;
   const live = checkLiveControls(context, {
     access,
@@ -262,14 +265,21 @@ const checkSubmissionAuthority = (
     plan,
   });
   if (live.kind === 'blocked') return { kind: 'blocked', blocker: live.blocker };
+  if (areClosedLimits(active) && live.requests.length > 0) {
+    return { kind: 'blocked', blocker: limitsUnreadableBlocker(active) };
+  }
   for (const control of live.requests) {
     if (!held.has(capacityKey(control.request.capacity))) {
       const reference = capabilityControlReference(control.bindingId, control.field);
       return { kind: 'blocked', blocker: withdrawnBlocker(reference, [reference]) };
     }
-    if (!hasRoom(context, { access, actionId, request: control.request, now: nowMilliseconds })) {
-      return { kind: 'blocked', blocker: exhaustedLimitBlocker(control) };
-    }
+    const limited = limitBlocker(context, {
+      access,
+      actionId,
+      controls: [control],
+      now: nowMilliseconds,
+    });
+    if (limited !== null) return { kind: 'blocked', blocker: limited };
   }
   return { kind: 'authorized', authorization: mintSubmissionAuthorization(context, actionId) };
 };

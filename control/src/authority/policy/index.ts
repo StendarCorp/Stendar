@@ -152,6 +152,8 @@ const policyBudgetWindowSchema = z
 export type PolicyBudgetWindow = z.infer<typeof policyBudgetWindowSchema>;
 export type PolicyBudgetTotals = Readonly<Record<string, PolicyBudgetWindow>>;
 
+export const UNREADABLE_BUDGETS = 'unreadable';
+
 export interface PolicyControlReference {
   readonly kind: 'policy_rule' | 'default_decision' | 'raise_limit' | 'standing_authorization';
 }
@@ -187,7 +189,11 @@ const parseFacts = (value: unknown): EffectFacts => {
   return parsed.data;
 };
 
-const readBudget = (budgets: PolicyBudgetTotals, ruleName: string): PolicyBudgetWindow => {
+const readBudget = (
+  budgets: PolicyBudgetTotals | typeof UNREADABLE_BUDGETS,
+  ruleName: string,
+): PolicyBudgetWindow | null => {
+  if (budgets === UNREADABLE_BUDGETS) return null;
   if (budgets === null || typeof budgets !== 'object') {
     throw new TypeError('policy budget totals must be an object');
   }
@@ -241,7 +247,7 @@ const summedCountAbove = (windowCount: number, actionCount: number, maximum: num
 const contributionForRule = (
   rule: PolicyRule,
   facts: EffectFacts,
-  budgets: PolicyBudgetTotals,
+  budgets: PolicyBudgetTotals | typeof UNREADABLE_BUDGETS,
 ): PolicyContribution | null => {
   if (!policyRuleMatches(rule, facts)) return null;
   switch (rule.kind) {
@@ -263,7 +269,10 @@ const contributionForRule = (
       };
     case 'rolling_budget': {
       const budget = readBudget(budgets, rule.name);
-      if (!summedNotionalAbove(budget.notional, facts.worstCaseNotional, rule.maximumNotional)) {
+      if (
+        budget === null ||
+        !summedNotionalAbove(budget.notional, facts.worstCaseNotional, rule.maximumNotional)
+      ) {
         return null;
       }
       return {
@@ -274,7 +283,9 @@ const contributionForRule = (
     }
     case 'velocity': {
       const budget = readBudget(budgets, rule.name);
-      if (!summedCountAbove(budget.count, facts.count, rule.maximumCount)) return null;
+      if (budget === null || !summedCountAbove(budget.count, facts.count, rule.maximumCount)) {
+        return null;
+      }
       return {
         ruleName: rule.name,
         decision: rule.onExceed,
@@ -340,7 +351,7 @@ export const evaluatePolicy = (input: {
     readonly rules: readonly PolicyRule[];
   };
   readonly facts: EffectFacts;
-  readonly budgets: PolicyBudgetTotals;
+  readonly budgets: PolicyBudgetTotals | typeof UNREADABLE_BUDGETS;
 }): PolicyEvaluation => {
   if (!Number.isSafeInteger(input.revision) || input.revision < 1) {
     throw new TypeError('policy revision must be a positive integer');

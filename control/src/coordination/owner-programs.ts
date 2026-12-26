@@ -37,6 +37,7 @@ import {
   revokeEmergencyGrants,
 } from '../authority/emergency/assembly.js';
 import { readActivePolicy, readPolicyRevision } from '../authority/policy/assembly.js';
+import { readClosedLimits } from '../authority/reservations/assembly.js';
 import {
   listStandingAuthorizationsForPrincipal,
   revokeStandingAuthorization,
@@ -307,6 +308,10 @@ export const makeFinancialAuthorityPrograms = (dependencies: FinancialCoordinati
             appendAudit,
           }),
       }),
+    readClosedLimits: () =>
+      resource.read((context) =>
+        Effect.try({ try: () => readClosedLimits(context, { access }), catch: asStorageError }),
+      ),
     listStandingAuthorizations: (request: StandingAuthorizationPageRequest) =>
       resource.read((context) =>
         Effect.gen(function* () {

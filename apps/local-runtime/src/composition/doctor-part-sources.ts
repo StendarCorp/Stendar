@@ -8,6 +8,7 @@ import { makeDoctorClockPart } from './doctor-clock-part.js';
 import { makeDoctorConnectionParts } from './doctor-connection-parts.js';
 import { makeDoctorEmergencyStopPart } from './doctor-emergency-stop-part.js';
 import { makeDoctorEnrollmentPart } from './doctor-enrollment-part.js';
+import { makeDoctorLimitRecordsPart } from './doctor-limit-records-part.js';
 import { makeDoctorMessagingPart } from './doctor-messaging-part.js';
 import { makeDoctorOwnerPart } from './doctor-owner-part.js';
 import { makeDoctorRelayPart } from './doctor-relay-part.js';
@@ -25,6 +26,7 @@ export const makeDoctorPartSources = (
     Parameters<typeof makeDoctorEmergencyStopPart>[0] &
     Parameters<typeof makeDoctorRestartHoldPart>[0] &
     Parameters<typeof makeDoctorActionsPart>[0] &
+    Parameters<typeof makeDoctorLimitRecordsPart>[0] &
     Parameters<typeof makeDoctorAuthorityParts>[0],
 ): readonly DoctorPartSource[] => [
   makeDoctorClockPart(),
@@ -39,5 +41,6 @@ export const makeDoctorPartSources = (
   makeDoctorEmergencyStopPart(input),
   makeDoctorRestartHoldPart(input),
   makeDoctorActionsPart(input),
+  makeDoctorLimitRecordsPart(input),
   makeDoctorAuthorityParts(input),
 ];

@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { RefusedValueError } from '../contracts/index.js';
 import type { TransactionContext } from './index.js';
 import { annotateLog, type LogAnnotations } from './log-annotations.js';
+import { noteRollback } from './transaction-memory.js';
 
 const UNREADABLE_RECORDS = {
   acknowledgment: 'an acknowledgment cannot be read, so nothing counts as acknowledged by it',
@@ -30,15 +31,14 @@ const UNREADABLE_RECORDS = {
   delivery: 'the delivery of a Telegram message cannot be read, so the message is not sent again',
   evidence: 'the evidence of an outcome cannot be read, so the outcome stays open',
   expiry: 'whether an action has expired cannot be read, so it stays as it is',
-  'limit name':
-    'the limit that an amount is held or used under cannot be read, so the amount counts against every limit',
   plan: 'the plan of an action cannot be read, so nothing offers to decide it and it does not start',
   policy: 'the policy cannot be read, so nothing is approved under it',
   position: 'the place in a chat cannot be read, so the buttons that were sent no longer count',
   proposal: 'a proposal cannot be read, so an answer to it decides nothing',
   'repeated request':
     'the record of an earlier request cannot be read, so the same request is not answered again',
-  reservation: 'an amount held or used under a limit cannot be read, so the limit allows nothing',
+  reservation:
+    'an amount held or used under a limit cannot be read, so no order starts that counts toward a limit',
   runtime: 'a record of an earlier run cannot be read, so nothing continues from it',
   'self-stop setting':
     'the setting for a stop of its own cannot be read, so it allows no such stop',
@@ -252,13 +252,17 @@ export const attemptPart = <Fact>(
 };
 
 export const attemptWrite = <Fact>(
+  context: TransactionContext,
   execute: (sql: string) => void,
   write: () => Fact,
   subject: LogSubject = {},
 ): AttemptedRead<Fact> => {
   execute('SAVEPOINT one_item');
   const written = attemptRead(write, subject);
-  if (written.kind === 'unreadable') execute('ROLLBACK TO one_item');
+  if (written.kind === 'unreadable') {
+    execute('ROLLBACK TO one_item');
+    noteRollback(context);
+  }
   execute('RELEASE one_item');
   return written;
 };

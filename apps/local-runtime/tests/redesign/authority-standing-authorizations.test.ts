@@ -43,7 +43,7 @@ import { ControlChangeAcceptanceRejected } from '@stendar/control/authority/deci
 import { createDecisionOwner } from '@stendar/control/authority/decisions/assembly';
 import {
   RESERVATION_PERSISTENCE_DEFINITIONS,
-  recordContradictingUsage,
+  commitActualUsage,
   reserveCapacity,
 } from '@stendar/control/authority/reservations/assembly';
 import {
@@ -115,6 +115,7 @@ import {
 import { commitEnrolledPassphrase } from '../../../../control/tests/support/enrolled-passphrase.js';
 import { matching } from '../../../../tests/matchers.js';
 import { noActiveGrants } from '../../../../control/tests/support/control-change-no-active-grants.js';
+import { whileOpen } from '../../../../control/tests/support/open-limits.js';
 import { columnsOf } from '../../../../control/tests/support/stored-columns.js';
 
 const directories: string[] = [];
@@ -464,15 +465,17 @@ const select = (
   },
 ) =>
   read(harness, (context) =>
-    selectStandingAuthorization(context, {
-      access: harness.access,
-      facts: input.facts ?? facts(),
-      proposer: input.proposer ?? agentOne,
-      coverageCutoff: input.coverageCutoff,
-      now: input.now ?? start,
-      excludeIds: input.excludeIds ?? [],
-      ...(input.excludeActionId === undefined ? {} : { excludeActionId: input.excludeActionId }),
-    }),
+    whileOpen(
+      selectStandingAuthorization(context, {
+        access: harness.access,
+        facts: input.facts ?? facts(),
+        proposer: input.proposer ?? agentOne,
+        coverageCutoff: input.coverageCutoff,
+        now: input.now ?? start,
+        excludeIds: input.excludeIds ?? [],
+        ...(input.excludeActionId === undefined ? {} : { excludeActionId: input.excludeActionId }),
+      }),
+    ),
   );
 
 const commitmentCheck = (
@@ -1426,17 +1429,27 @@ describe('standing authorization selection', () => {
     await withDatabase(async (harness) => {
       const standing = document();
       const spent = async (actionId: string, id: StandingAuthorizationId, notional: string) =>
-        write(harness, (context) =>
-          recordContradictingUsage(context, {
-            access: harness.access,
+        write(harness, (context) => {
+          const { access } = harness;
+          const recordedAt = iso(start);
+          const { capacity } = grantCapacityRequest({
+            grant: { id, document: standing },
+            facts: facts(),
+          });
+          reserveCapacity(context, {
+            access,
             actionId,
-            capacity: grantCapacityRequest({ grant: { id, document: standing }, facts: facts() })
-              .capacity,
-            notional: parseDecimal(notional),
-            count: 0,
-            recordedAt: iso(start),
-          }),
-        );
+            requests: [{ capacity, notional: parseDecimal('0'), count: 0 }],
+            now: start,
+            recordedAt,
+          });
+          return commitActualUsage(context, {
+            access,
+            actionId,
+            actual: { notional: parseDecimal(notional), count: 0 },
+            recordedAt,
+          });
+        });
       const overspent = await createGrant(harness, standing);
       await spent(actionA, overspent, '10.01');
       expect(

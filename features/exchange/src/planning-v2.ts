@@ -113,6 +113,7 @@ const ReadinessControlSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('standing_authorization') }).strict(),
   z.object({ kind: z.literal('policy_rule') }).strict(),
   z.object({ kind: z.literal('default_decision') }).strict(),
+  z.object({ kind: z.literal('limit_records') }).strict(),
 ]);
 
 export type ExchangeReadinessControl = z.infer<typeof ReadinessControlSchema>;

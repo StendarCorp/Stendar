@@ -30,18 +30,11 @@ import {
   type StoredPlan,
 } from '../actions/index.js';
 import {
+  chargeLateUsage,
+  chargeOpenUsage,
   commitActualUsage,
-  listActiveReservations,
-  listReservationsForAction,
-  recordContradictingUsage,
   releaseReservations,
-  sumUsageForAction,
 } from '../authority/reservations/assembly.js';
-import {
-  capacityKey,
-  type CapacityTotals,
-  type Reservation,
-} from '../authority/reservations/index.js';
 import { applyExchangeConsequences, publishObservations } from '../books/assembly.js';
 import type { ContradictionId, ExchangeFillOutcome } from '../books/index.js';
 import {
@@ -49,7 +42,6 @@ import {
   compareDecimal,
   multiplyDecimal,
   parseDecimal,
-  subtractDecimal,
   type Decimal,
 } from '../contracts/index.js';
 import { readCurrentExecutionGeneration } from '../lifecycle/assembly.js';
@@ -286,68 +278,21 @@ const applyBooks = (
   return { contradictionIds: [...contradictionIds], recordedFills };
 };
 
-const latestReservationPerCapacity = (
-  reservations: readonly Reservation[],
-): readonly Reservation[] => [
-  ...new Map(
-    reservations.map((reservation) => [capacityKey(reservation.capacity), reservation]),
-  ).values(),
-];
-
-const capacityHasRecordedUsage = (history: CapacityTotals): boolean =>
-  compareDecimal(history.notional, zero) === 1 || history.count > 0;
-
-const usageCharge = (
-  exposure: OutcomeInterpretation['exposure'],
-  history: CapacityTotals,
-  insertedNotional: Decimal,
-): { readonly notional: Decimal; readonly count: number } | null => {
-  if (exposure.kind === 'resolved') {
-    if (compareDecimal(exposure.actualNotional, history.notional) !== 1) return null;
-    return {
-      notional: subtractDecimal(exposure.actualNotional, history.notional),
-      count: Math.max(exposure.actualCount - history.count, 0),
-    };
-  }
-  return { notional: insertedNotional, count: history.count === 0 ? 1 : 0 };
-};
-
 const recordUsageAboveHistory = (
   step: RecordingStep,
-  interpretation: OutcomeInterpretation,
+  { exposure }: OutcomeInterpretation,
   insertedNotional: Decimal,
 ) => {
-  const { exposure } = interpretation;
   if (exposure.kind !== 'resolved' && compareDecimal(insertedNotional, zero) !== 1) return;
-  const { context, recordedAt } = step;
-  const { access } = step.dependencies;
-  const actionId = step.action.record.id;
-  const histories = latestReservationPerCapacity(
-    listReservationsForAction(context, { access, actionId }),
-  ).map((reservation) => ({
-    reservation,
-    history: sumUsageForAction(context, {
-      access,
-      actionId,
-      capacity: reservation.capacity,
-    }),
-  }));
-  const someCapacityHasUsage = histories.some(({ history }) => capacityHasRecordedUsage(history));
-  for (const { reservation, history } of histories) {
-    if (someCapacityHasUsage && !capacityHasRecordedUsage(history)) continue;
-    const charge = usageCharge(exposure, history, insertedNotional);
-    if (charge === null || compareDecimal(charge.notional, zero) !== 1) continue;
-    recordContradictingUsage(context, {
-      access,
-      actionId,
-      capacity: reservation.capacity,
-      notional: charge.notional,
-      count: charge.count,
-      ...(reservation.notionalLimit === null ? {} : { notionalLimit: reservation.notionalLimit }),
-      ...(reservation.countLimit === null ? {} : { countLimit: reservation.countLimit }),
-      recordedAt,
-    });
-  }
+  chargeLateUsage(step.context, {
+    access: step.dependencies.access,
+    actionId: step.action.record.id,
+    spent:
+      exposure.kind === 'resolved'
+        ? { kind: 'total', notional: exposure.actualNotional, count: exposure.actualCount }
+        : { kind: 'added', notional: insertedNotional },
+    recordedAt: step.recordedAt,
+  });
 };
 
 const recordOpenFillShortfall = (
@@ -356,30 +301,14 @@ const recordOpenFillShortfall = (
   fills: readonly ExchangeFillOutcome[],
 ) => {
   if (!fills.some((outcome) => outcome.kind === 'recorded')) return;
-  const covered = storedFillNotional(books, fills);
-  if (compareDecimal(covered, zero) !== 1) return;
-  const { context, recordedAt } = step;
-  const { access } = step.dependencies;
-  const actionId = step.action.record.id;
-  for (const reservation of listActiveReservations(context, { access, actionId })) {
-    const history = sumUsageForAction(context, {
-      access,
-      actionId,
-      capacity: reservation.capacity,
-    });
-    const held = addDecimal(reservation.notional, history.notional);
-    if (compareDecimal(covered, held) !== 1) continue;
-    recordContradictingUsage(context, {
-      access,
-      actionId,
-      capacity: reservation.capacity,
-      notional: subtractDecimal(covered, held),
-      count: 0,
-      ...(reservation.notionalLimit === null ? {} : { notionalLimit: reservation.notionalLimit }),
-      ...(reservation.countLimit === null ? {} : { countLimit: reservation.countLimit }),
-      recordedAt,
-    });
-  }
+  const spent = storedFillNotional(books, fills);
+  if (compareDecimal(spent, zero) !== 1) return;
+  chargeOpenUsage(step.context, {
+    access: step.dependencies.access,
+    actionId: step.action.record.id,
+    spent,
+    recordedAt: step.recordedAt,
+  });
 };
 
 const applyReservationConsequences = (

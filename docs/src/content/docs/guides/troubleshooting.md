@@ -443,6 +443,16 @@ Each active [emergency stop](/guides/financial-controls/#emergency-stop-and-resu
 
 While the [restart hold](/guides/financial-controls/#hold-work-across-restarts) is on, doctor shows a `restart_hold` part with the state `on`. The hold is a deliberate state, so it needs no action. Turn it off when you want unstarted work to advance after a restart again. Only a human sees this part.
 
+### Records of amounts under limits
+
+| Cause                     | Needs action | Next step                                               | Needs a secret |
+| ------------------------- | ------------ | ------------------------------------------------------- | -------------- |
+| `limit_record_unreadable` | Yes          | Run `stendar actions list` to see the orders that wait. | No             |
+
+Stendar adds up what your orders hold and use under each limit from its stored records. While it cannot read one of them, no total can be trusted, so an order that counts toward any limit waits with the blocker `LIMITS_UNREADABLE` until the record can be read again or its plan expires. A proposal that asks for your approval says so in its terms, and an approval you give is kept while the order waits. Orders that count toward no limit, cancellations, and emergency stops go on as usual.
+
+Doctor shows one `limit_record` part with the state `unreadable` for each such record. `subjectId` names its table and row, and `subjectLabel` names the action when Stendar can still read it. Only a human sees this part.
+
 ### Parts not shown
 
 | Kind                                                 | Next step                                                            | Needs a secret |

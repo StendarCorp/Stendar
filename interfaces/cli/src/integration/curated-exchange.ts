@@ -305,6 +305,8 @@ const referenceText = (control: ExchangePlanBlockerControl): string => {
     case 'policy_rule':
     case 'default_decision':
       return control.kind;
+    case 'limit_records':
+      return 'limit_records: an amount held or used under a limit cannot be read, so this order would wait; stendar doctor names the record';
     case 'capability_control':
       return `capability_control ${control.bindingId} ${control.field}`;
     case 'provider_permission':
