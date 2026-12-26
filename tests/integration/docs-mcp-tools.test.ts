@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
 import { operationToolEntries, toolListing } from '../../ai/mcp/src/server.ts';
@@ -38,6 +39,13 @@ describe('docs: the MCP tools match the tools the MCP server registers', () => {
   it('reads at least one agent tool and one app-only tool from the list the server gives, so the comparison never runs on nothing', () => {
     expect(agentTools.length).toBeGreaterThan(0);
     expect(appOnlyTools.length).toBeGreaterThan(0);
+  });
+
+  it('keeps the security summary in sync with the agent tool count and the app-only tools', () => {
+    const security = readFileSync(new URL('../../SECURITY.md', import.meta.url), 'utf8');
+    expect(security).toContain(`The MCP server has ${String(agentTools.length)} agent tools.`);
+    for (const name of appOnlyTools)
+      expect(security).toContain(`Only the app can call \`${name}\``);
   });
 
   it('lists exactly the agent tools on the page that owns the tool list', () => {
