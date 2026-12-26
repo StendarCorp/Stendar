@@ -1433,6 +1433,50 @@ describe('authority reservations while a stored amount cannot be read', () => {
     });
   });
 
+  it('counts what the same transaction has just held, charged and released', async () => {
+    await withDatabase(async (harness) => {
+      const counted = await write(harness, (context) => {
+        const { access } = harness;
+        const recordedAt = iso(start);
+        const after = (step: () => unknown) => {
+          step();
+          return capacityTotals(context, {
+            access,
+            capacity: grant,
+            windowMilliseconds: day,
+            now: start,
+          });
+        };
+        const hold = (actionId: string) => () =>
+          reserveCapacity(context, {
+            access,
+            actionId,
+            requests: [request()],
+            now: start,
+            recordedAt,
+          });
+        const actual = { notional: decimal('2'), count: 1 };
+        return [
+          after(() => undefined),
+          after(hold(actionA)),
+          after(() =>
+            commitActualUsage(context, { access, actionId: actionA, actual, recordedAt }),
+          ),
+          after(hold(actionB)),
+          after(() => releaseReservations(context, { access, actionId: actionB, recordedAt })),
+        ];
+      });
+
+      expect(counted).toEqual([
+        { notional: '0', count: 0 },
+        { notional: '6', count: 1 },
+        { notional: '2', count: 1 },
+        { notional: '8', count: 2 },
+        { notional: '2', count: 1 },
+      ]);
+    });
+  });
+
   it('counts a hold again when what released it is undone inside the same transaction', async () => {
     await withDatabase(async (harness) => {
       await reserve(harness, actionA, [request()]);
