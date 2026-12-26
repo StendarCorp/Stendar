@@ -33,8 +33,8 @@ So on a VPS, you trust the hosting company with the exchange key and the Telegra
 [Download and verify the Linux x64 tarball](/getting-started/#1-check-the-tarball), then unpack it on the server. Go to the directory that contains the unpacked release. Put the version in your filename after `version=`, then run the block. Setup runs only when the install worked.
 
 ```sh
-version=
-sudo "./stendar-${version:?}/bin/stendar" install --system &&
+version= &&
+  sudo "./stendar-${version:?}/bin/stendar" install --system &&
   sudo stendar setup --system
 ```
 
@@ -66,17 +66,17 @@ If you chose a passphrase at each start and the service is locked, run `sudo ste
 Create an OS account for each agent, outside `sudo`, `wheel`, `adm`, `docker` and `lxd`, then issue its credential. Put a new account name after `agent_account=`. For another client, name `codex`, `claude-desktop`, or `cursor` in place of `claude-code`. Setup runs only when `useradd` created the account:
 
 ```sh
-agent_account=
-sudo useradd --create-home --shell /bin/bash "${agent_account:?}" &&
+agent_account= &&
+  sudo useradd --create-home --shell /bin/bash "${agent_account:?}" &&
   sudo stendar mcp setup claude-code --for-user "${agent_account:?}"
 ```
 
 For an agent account that you already created, put its name after `agent_account=` and the client after `client=`. When an earlier setup stopped, do what its message says first:
 
 ```sh
-agent_account=
-client=
-sudo stendar mcp setup "${client:?}" --for-user "${agent_account:?}"
+agent_account= &&
+  client= &&
+  sudo stendar mcp setup "${client:?}" --for-user "${agent_account:?}"
 ```
 
 Setup adds the account to `stendar-clients` and writes the credential into that account's home, readable by the account alone. The daemon binds the credential to the account and refuses it from any other. Setup always refuses root and the `stendar` account. It refuses an account in one of those groups, since an agent running as it can become root and read custody, unless you add `--accept-privileged-account`.
