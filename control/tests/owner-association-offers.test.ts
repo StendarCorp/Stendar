@@ -35,6 +35,7 @@ import {
   ownerAssociationOfferInspectContract,
   ownerAssociationOfferReadContract,
 } from '@stendar/control/identity/owner/operations';
+import { RECOVERY_CODE_PERSISTENCE_DEFINITIONS } from '@stendar/control/identity/recovery/assembly';
 import type { TransactionContext } from '@stendar/control/resources';
 import {
   enrolledHuman,
@@ -221,8 +222,18 @@ const offerState = async (harness: FinancialHarness, offerId: string) =>
     )
   )[0]?.state;
 
-const ownerRows = (harness: FinancialHarness) =>
-  harness.query('SELECT * FROM stendar_identity_owner ORDER BY rowid');
+const ownerRows = async (harness: FinancialHarness) => ({
+  owner: await harness.query('SELECT * FROM stendar_identity_owner ORDER BY rowid'),
+  passphrase: await harness.query(
+    'SELECT * FROM stendar_identity_passphrase_authenticators ORDER BY human_id',
+  ),
+  recoverySets: await harness.query(
+    'SELECT * FROM stendar_identity_recovery_code_sets ORDER BY id',
+  ),
+  recoveryCodes: await harness.query(
+    'SELECT * FROM stendar_identity_recovery_codes ORDER BY set_id, ordinal',
+  ),
+});
 
 describe('owner association offers', () => {
   it('shows the owner every owner-view operation the credential can use, and offers exactly those terms to that credential for ten minutes', async () => {
@@ -357,10 +368,18 @@ describe('owner association offers', () => {
     });
   });
 
-  it('makes the association only when the credential accepts the same terms, attributes the offer to the owner and the acceptance to the agent, and leaves the owner unchanged', async () => {
+  it('makes the association only when the credential accepts the same terms, attributes the offer to the owner and the acceptance to the agent, and preserves the owner, passphrase and recovery codes', async () => {
     await withOffers(async (harness) => {
       await seedCredential(harness, 'cred-agent');
+      await harness.write((context) => {
+        for (const definition of RECOVERY_CODE_PERSISTENCE_DEFINITIONS) {
+          harness.access.execute(context, definition.createStatement);
+        }
+      });
       const ownerBefore = await ownerRows(harness);
+      expect(ownerBefore.passphrase).toHaveLength(1);
+      expect(ownerBefore.recoverySets).toHaveLength(1);
+      expect(ownerBefore.recoveryCodes).toHaveLength(8);
       const pending = await offered(harness, 'cred-agent');
       const accepted = await accept(harness, {
         offerId: pending.offerId,
