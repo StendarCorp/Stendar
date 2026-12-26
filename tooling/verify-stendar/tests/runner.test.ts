@@ -933,29 +933,35 @@ describe('verify-stendar scenario runner', () => {
     expect(processRunning(daemonPid)).toBe(true);
   });
 
-  it('takes a daemon that ends while its ownership is checked as released', async () => {
+  it.each([
+    ['ends instead of answering', () => ({})],
+    [
+      'answers for another start and is still ending',
+      (ending: string) => ({
+        STENDAR_VERIFY_DAEMON_CONTROL: ending,
+        STENDAR_VERIFY_END_AFTER_HEALTH_MS: '300',
+      }),
+    ],
+  ])('takes a daemon that %s when its ownership is checked as released', async (_, environment) => {
     const evidence = temporaryDirectory();
     const scratch = temporaryDirectory();
-    const pidFile = join(evidence, 'daemon.pid');
-    const seen = new Set<number>();
+    const ending = join(evidence, 'ending');
+    const signalLog = join(evidence, 'signals.log');
     const result = await runVerifier({
       ...baseInput(packageRoot, evidence, scratch),
-      scenarios: [scenario('alpha', ['alpha-ready'], async () => [passed('alpha-ready')])],
-      daemonEnvironment: { STENDAR_VERIFY_DAEMON_PID_FILE: pidFile },
-      readProcessStartTime: (pid) => {
-        const owned = recordProcess(pid);
-        if (owned === undefined || pid === process.pid || !seen.has(pid)) {
-          seen.add(pid);
-          return owned?.startTime;
-        }
-        signalProcess(owned, 'SIGKILL');
-        while (processRunning(owned));
-        return undefined;
+      scenarios: [
+        scenario('alpha', ['alpha-ready'], async () => {
+          writeFileSync(ending, 'mismatch');
+          return [passed('alpha-ready')];
+        }),
+      ],
+      daemonEnvironment: {
+        STENDAR_VERIFY_END_ON_HEALTH_FILE: ending,
+        STENDAR_VERIFY_DAEMON_SIGNAL_LOG: signalLog,
+        ...environment(ending),
       },
     });
-    const daemonPid = readPid(pidFile);
-    remember(daemonPid);
-    expect(processRunning(daemonPid)).toBe(false);
+    expect(existsSync(signalLog)).toBe(false);
     expect(result.summary).toMatchObject({ cleanup: 'released', refusedSignals: [] });
     expect(result.exitCode).toBe(0);
   });

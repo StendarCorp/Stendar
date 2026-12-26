@@ -428,6 +428,7 @@ function removeOwnedScratch(scratchRoot: string): void {
 }
 
 const daemonShutdownMilliseconds = 10_000;
+const endingDaemonMilliseconds = 1_000;
 
 export const verifierCleanupLimitMilliseconds = 2 * daemonShutdownMilliseconds;
 
@@ -446,7 +447,8 @@ async function releaseDaemon(
   );
   const proved = ownershipMatches(daemon, liveness?.startupNonce, readStartTime);
   if (!proved) {
-    if (processRunning(daemon)) state.refusedSignals.push(daemon.pid);
+    const ended = await waitForProcessGone(daemon, endingDaemonMilliseconds);
+    if (!ended) state.refusedSignals.push(daemon.pid);
     return;
   }
   if (signalProcess(daemon, 'SIGTERM') === 'gone') return;
