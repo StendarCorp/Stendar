@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
 
 import type { CommandOutput } from '../product-command.js';
@@ -13,6 +14,8 @@ import type { InvariantResult, ScenarioContext, ScenarioModule } from '../types.
 import { parseDescribedOperation } from './credential-revocation.js';
 import { ownerViewFailures, ownViewFailures } from './principal-owner-association.js';
 
+const readerName = 'Verifier unrestricted reader';
+const readerScope = { name: 'audit:read', operations: ['audit.read'] };
 const offerPrompt = 'Offer this association to the agent? Type yes to continue: ';
 const pagePrompt = 'Press Enter to see more of what the agent could do, or type no to stop: ';
 const sameComputer = 'You confirm this offer on this computer.';
@@ -26,6 +29,18 @@ const associationUsed = 'identity.owner.association.used';
 const issueSchema = z.object({
   kind: z.literal('credential-issued'),
   credentialId: z.string().min(1),
+});
+const inventorySchema = z.object({
+  kind: z.literal('credentials'),
+  credentials: z.array(
+    z.object({
+      id: z.string(),
+      principalId: z.string().min(1),
+      issuedAt: z.iso.datetime(),
+      expiresAt: z.iso.datetime(),
+      scopes: z.array(z.string()),
+    }),
+  ),
 });
 const auditRecordSchema = z.object({
   actorId: z.string().nullable(),
@@ -42,7 +57,16 @@ const offerSchema = z.object({
   termsDigest: z.string().regex(/^[0-9a-f]{64}$/u),
   confirmation: z.string(),
   state: z.string(),
-  terms: z.object({ credentialId: z.string(), ownerView: z.array(z.string()) }),
+  terms: z.object({
+    credentialId: z.string(),
+    agentId: z.string(),
+    agentDisplayName: z.string(),
+    credentialIssuedAt: z.string(),
+    credentialScopes: z.array(z.string()),
+    credentialExpiresAt: z.string(),
+    expiresAt: z.string(),
+    ownerView: z.array(z.string()),
+  }),
 });
 const offeredSchema = z.object({ kind: z.literal('offered'), offer: offerSchema });
 const acceptedSchema = z.object({
@@ -74,20 +98,49 @@ const commandEvidence = (result: CommandOutput): string =>
 
 const lastJson = (stdout: string): unknown => JSON.parse(stdout.trim().split('\n').at(-1) ?? '');
 
+type OfferTerms = z.infer<typeof offerSchema>['terms'];
+
 export const termsShownBeforeOffer = (
   transcript: string,
-  expected: { readonly credentialId: string; readonly operations: readonly string[] },
+  expected: Omit<OfferTerms, 'ownerView'> & { readonly operations: readonly string[] },
+  terms: OfferTerms,
 ): string[] => {
-  const prompt = transcript.lastIndexOf(offerPrompt);
+  const prompt = transcript.indexOf(offerPrompt);
   if (prompt < 0) return ['the offer prompt was never shown'];
-  const shown = transcript.slice(0, prompt);
+  const shown = transcript.slice(0, prompt).split(/\r?\n/u);
+  const { operations, ...details } = expected;
+  const fields = [
+    'Unrestricted owner association',
+    `Agent: ${expected.agentId}`,
+    `Agent name: "${expected.agentDisplayName}"`,
+    `Credential: ${expected.credentialId}`,
+    `Credential issued: ${expected.credentialIssuedAt}`,
+    `Credential scopes: ${expected.credentialScopes.join(', ')}`,
+    `Credential expires: ${expected.credentialExpiresAt}`,
+    `Association ends: ${expected.expiresAt}`,
+  ];
+  const first = shown.indexOf('The agent could use your owner view in 1 operation:');
+  const last = shown.indexOf(
+    'It cannot change who owns this installation or make owner decisions for you.',
+  );
   return [
-    ...(shown.includes('Unrestricted owner association') ? [] : ['the terms had no heading']),
-    ...(shown.includes(expected.credentialId) ? [] : ['the terms did not name the credential']),
-    ...(shown.includes(sameComputer) ? [] : ['the same-computer confirmation was not disclosed']),
-    ...expected.operations
-      .filter((operation) => !shown.includes(operation))
-      .map((operation) => `the terms did not list ${operation}`),
+    ...fields
+      .filter((field) => !shown.includes(field))
+      .map((field) => `the terms did not show ${field}`),
+    ...(first >= 0 &&
+    last > first &&
+    isDeepStrictEqual(
+      shown.slice(first + 1, last),
+      operations.map((id) => `  ${id}`),
+    )
+      ? []
+      : ['the displayed owner view did not match the credential scopes']),
+    ...(shown.some((line) => line.startsWith(sameComputer))
+      ? []
+      : ['the same-computer confirmation was not disclosed']),
+    ...(isDeepStrictEqual(terms, { ...details, ownerView: operations })
+      ? []
+      : ['the offer did not match the issued credential and requested association']),
   ];
 };
 
@@ -96,7 +149,7 @@ export const offerAuditFailures = (
   input: {
     readonly associationId: string;
     readonly credentialId: string;
-    readonly agentId: string | null;
+    readonly agentId: string;
   },
 ): string[] => {
   const owners = records.filter((record) => record.eventType === ownerEstablished);
@@ -122,7 +175,7 @@ export const offerAuditFailures = (
     accepted[0]?.actorId === null ||
     accepted[0]?.actorId === undefined ||
     memberIds.has(accepted[0].actorId) ||
-    (input.agentId !== null && accepted[0].actorId !== input.agentId)
+    accepted[0].actorId !== input.agentId
   ) {
     failures.push('the acceptance was not recorded once under the agent');
   }
@@ -222,6 +275,7 @@ export const principalOwnerUnrestrictedScenario: ScenarioModule = {
   },
   artifacts: [
     '70-unrestricted-issue.json',
+    '70-unrestricted-inventory.json',
     '71-unrestricted-offer.json',
     '72-unrestricted-inspect.json',
     '73-unrestricted-read-before.json',
@@ -245,11 +299,11 @@ export const principalOwnerUnrestrictedScenario: ScenarioModule = {
           '--kind',
           'agent',
           '--name',
-          'Verifier unrestricted reader',
+          readerName,
           '--scope',
-          'audit:read',
+          readerScope.name,
           '--expires-in',
-          '30d',
+          '7d',
           '--output-fd',
           '3',
           '--automation',
@@ -261,8 +315,39 @@ export const principalOwnerUnrestrictedScenario: ScenarioModule = {
       context.rememberSecret(secret);
       const credentialId = issueSchema.parse(JSON.parse(issued.stdout)).credentialId;
 
+      const inventory = await context.runCli(
+        ['credential', 'list', '--automation'],
+        `${context.passphrase}\n`,
+      );
+      context.writeEvidence('70-unrestricted-inventory.json', inventory);
+      const matches = inventorySchema
+        .parse(lastJson(inventory))
+        .credentials.filter((entry) => entry.id === credentialId);
+      const credential = matches[0];
+      if (
+        matches.length !== 1 ||
+        credential === undefined ||
+        !isDeepStrictEqual(credential.scopes, [readerScope.name])
+      ) {
+        return [
+          failed(
+            'owner-unrestricted-terms-confirmed',
+            'the inventory did not identify the issued reader',
+          ),
+        ];
+      }
+      const expiresAt = new Date(Date.parse(credential.issuedAt) + 30 * 86_400_000).toISOString();
       const offering = await runCliAtTerminal(context, {
-        args: ['owner', 'associations', 'add', '--credential', credentialId, '--unrestricted'],
+        args: [
+          'owner',
+          'associations',
+          'add',
+          '--credential',
+          credentialId,
+          '--unrestricted',
+          '--expires',
+          expiresAt,
+        ],
         confirmations: [{ prompt: offerPrompt, input: 'yes' }],
         pagePrompt,
       });
@@ -280,13 +365,20 @@ export const principalOwnerUnrestrictedScenario: ScenarioModule = {
       const offer = offered.data.offer;
       const results: InvariantResult[] = [
         verdictOf('owner-unrestricted-terms-confirmed', [
-          ...termsShownBeforeOffer(offering.transcript, {
-            credentialId,
-            operations: offer.terms.ownerView,
-          }),
-          ...(offer.terms.ownerView.includes('audit.read')
-            ? []
-            : ['the terms did not include audit.read']),
+          ...termsShownBeforeOffer(
+            offering.transcript,
+            {
+              credentialId,
+              agentId: credential.principalId,
+              agentDisplayName: readerName,
+              credentialIssuedAt: credential.issuedAt,
+              credentialScopes: credential.scopes,
+              credentialExpiresAt: credential.expiresAt,
+              expiresAt,
+              operations: readerScope.operations,
+            },
+            offer.terms,
+          ),
           ...(offer.confirmation === 'same-computer' && offer.state === 'pending'
             ? []
             : ['the offer was not pending with a same-computer confirmation']),
@@ -418,7 +510,7 @@ export const principalOwnerUnrestrictedScenario: ScenarioModule = {
             ? offerAuditFailures(audit, {
                 associationId: accepted.data.associationId,
                 credentialId,
-                agentId: null,
+                agentId: credential.principalId,
               })
             : ['there was no association to attribute'],
         ),

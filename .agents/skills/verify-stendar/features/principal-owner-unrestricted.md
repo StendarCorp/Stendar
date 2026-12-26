@@ -4,7 +4,7 @@ The owner can offer one agent credential an unrestricted association. The owner 
 
 ## Sub-features
 
-- `stendar owner associations add --unrestricted` showing the credential, every owner-view operation it could use and the same-computer confirmation before the prompt
+- `stendar owner associations add --unrestricted` showing the agent name, both IDs, the issue date, the scopes, both expiries, every owner-view operation the credential could use and the same-computer confirmation before the prompt
 - The agent reading its pending offer through `identity.owner.association.offer.inspect`, while it still reads only its own records and the owner lists no association for it
 - Finding an offer without the answer that created it, in both outcomes: `stendar owner associations offers list --credential` shows it while it waits, and once accepted it is gone from there and `stendar owner associations list` shows the unrestricted association for that credential
 - `identity.owner.association.offer.accept` refusing other terms and leaving the offer pending
@@ -27,19 +27,20 @@ The agent accepts with the `stendar_owner_association_accept` MCP tool, or with 
 
 ## Driving it with the verification helper
 
-After the runner's own setup, the helper issues an agent credential with `audit:read`. It runs `stendar owner associations add --unrestricted` in a pseudo-terminal, logs in and types `yes`. With the agent credential it inspects the offer and reads the audit, and the owner lists the associations and the offers that wait for that credential. The agent then accepts with a wrong digest and accepts with the shown digest. The owner lists the offers for that credential and the associations again, and the agent reads the audit again. Last, the helper reads every page of the member's audit.
+After the runner's own setup, the helper issues a seven-day agent credential with only `audit:read`. It looks up the credential ID with `stendar credential list` to get the principal ID and dates. It requests an association that ends 30 days after issuance. It runs `stendar owner associations add --unrestricted --expires <time>` in a pseudo-terminal, logs in and types `yes`. With the agent credential it inspects the offer and reads the audit, and the owner lists the associations and the offers that wait for that credential. The agent then accepts with a wrong digest and accepts with the shown digest. The owner lists the offers for that credential and the associations again, and the agent reads the audit again. Last, the helper reads every page of the member's audit.
 
 The feature passes when all of these hold:
 
-- The transcript shows the heading, the credential, every operation the offer lists and the same-computer disclosure before the prompt, and the offer is pending with a same-computer confirmation.
+- Before the first prompt, the transcript shows the heading, the registered name, both IDs, the issue date, the scope and both expiries. It lists only `audit.read` and discloses same-computer confirmation. The pending offer matches the issued credential, the requested expiry and that one operation.
 - Before acceptance the agent reads its offer with the same digest, reads only records that name it, the owner lists no association for the credential, and the owner's offer list for the credential holds that one pending offer.
 - The acceptance with a wrong digest is refused as `terms-digest-mismatch` and is not retryable.
 - After acceptance the owner's offer list for the credential is empty, the owner's association list holds exactly one association for the credential, the accepted one, as `unrestricted`, and the credential's read includes the member's `identity.human.enrolled` record.
-- The audit holds one owner, one `identity.owner.association.offer.created` under the owner, one `identity.owner.association.offer.accepted` under an actor who is not a member, one `identity.owner.association.created` under the owner, and every `identity.owner.association.used` under the association.
+- The audit holds one owner, one `identity.owner.association.offer.created` under the owner, one `identity.owner.association.offer.accepted` under the principal that the inventory names for that credential, one `identity.owner.association.created` under the owner, and every `identity.owner.association.used` under the association.
 
 Evidence:
 
 - `70-unrestricted-issue.json`
+- `70-unrestricted-inventory.json`
 - `71-unrestricted-offer.json`
 - `72-unrestricted-inspect.json`
 - `73-unrestricted-read-before.json`

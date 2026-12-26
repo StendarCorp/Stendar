@@ -47,7 +47,7 @@ const complete = [
   record('identity.owner.association.created', 'h1', ['ncr_1']),
   record('identity.owner.association.used', 'cra_1', ['ncr_1']),
 ];
-const input = { associationId: 'cra_1', credentialId: 'ncr_1', agentId: null };
+const input = { associationId: 'cra_1', credentialId: 'ncr_1', agentId: 'p1' };
 
 describe('principal owner unrestricted checks', () => {
   it('requires every term and the same-computer disclosure before the first prompt', () => {
