@@ -57,6 +57,8 @@ Evidence:
 
 Focused tests in [owner-association-offers.test.ts](../../../../control/tests/owner-association-offers.test.ts) check the offer terms, the ten-minute lifetime, withdrawal, the refusals, the offers that a change to the owner, the credential or the shown operations voids, the offer that a limited association of the same credential ends, the kept table, each scope limit on its own, that a repeated acceptance returns the first one only while its association is active, and the owner's list of waiting offers, which fills a page past expired offers.
 
+The acceptance test compares the owner, passphrase authenticator, recovery set and all eight recovery code records before and after the offer.
+
 ## Gotchas
 
 `stendar owner associations add --unrestricted` needs a login from the last two minutes and a terminal. With `--no-expiry` it first asks you to type `no expiry`.

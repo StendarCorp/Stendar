@@ -35,7 +35,12 @@ import {
   ownerAssociationOfferInspectContract,
   ownerAssociationOfferReadContract,
 } from '@stendar/control/identity/owner/operations';
-import { RECOVERY_CODE_PERSISTENCE_DEFINITIONS } from '@stendar/control/identity/recovery/assembly';
+import { commitEnrollmentAuthenticator } from '@stendar/control/identity/assembly';
+import {
+  RECOVERY_CODE_PERSISTENCE_DEFINITIONS,
+  commitEnrollmentRecoverySet,
+  recoveryCodeSetId,
+} from '@stendar/control/identity/recovery/assembly';
 import type { TransactionContext } from '@stendar/control/resources';
 import {
   enrolledHuman,
@@ -375,6 +380,23 @@ describe('owner association offers', () => {
         for (const definition of RECOVERY_CODE_PERSISTENCE_DEFINITIONS) {
           harness.access.execute(context, definition.createStatement);
         }
+        commitEnrollmentAuthenticator(context, {
+          access: harness.access,
+          humanId: enrolledHuman,
+          salt: new Uint8Array(16).fill(1),
+          verifier: new Uint8Array(32).fill(2),
+        });
+        commitEnrollmentRecoverySet(context, {
+          access: harness.access,
+          humanId: enrolledHuman,
+          choice: 'create',
+          setId: recoveryCodeSetId(`rcs_${'d'.repeat(32)}`),
+          createdAt: now.recordedAt,
+          records: Array.from({ length: 8 }, (_, index) => ({
+            salt: new Uint8Array(16).fill(index + 1),
+            verifier: new Uint8Array(32).fill(index + 2),
+          })),
+        });
       });
       const ownerBefore = await ownerRows(harness);
       expect(ownerBefore.passphrase).toHaveLength(1);
