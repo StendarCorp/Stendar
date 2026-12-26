@@ -10,6 +10,7 @@ import {
   counted,
   escaped,
   fitsLaidOut,
+  inFull,
   joined,
   literal,
   token,
@@ -45,15 +46,18 @@ const fitsWith = (rows: readonly TermsText[], prompt: string, screen: TerminalSc
 const termsRows = (terms: UnrestrictedAssociationTerms): readonly TermsText[] => [
   literal('Unrestricted owner association'),
   joined(literal('Agent: '), token(terms.agentId)),
+  joined(literal('Agent name: '), inFull(terms.agentDisplayName)),
   joined(literal('Credential: '), token(terms.credentialId)),
+  joined(literal('Credential issued: '), escaped(terms.credentialIssuedAt)),
   joined(
     literal('Credential scopes: '),
     terms.credentialScopes.length === 0
       ? literal('none')
       : escaped(terms.credentialScopes.join(', ')),
   ),
+  joined(literal('Credential expires: '), escaped(terms.credentialExpiresAt)),
   joined(
-    literal('Ends: '),
+    literal('Association ends: '),
     terms.expiresAt === null ? literal('never, until you revoke it') : escaped(terms.expiresAt),
   ),
   joined(
