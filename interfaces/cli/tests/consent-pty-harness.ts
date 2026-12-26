@@ -304,16 +304,17 @@ const readPrompts: Readonly<Partial<Record<ConsentSite, unknown>>> = {
 let routed = false;
 
 const offerDigest = 'd'.repeat(64);
+const secondCredential = inputArgument === 'second-credential';
 const offerTerms = {
   revision: 2,
-  agentDisplayName: 'Reader',
-  credentialIssuedAt: '2026-12-01T00:00:00.000Z',
+  agentDisplayName: 'Reader "A"\n\u001b[2J\u202e',
+  credentialIssuedAt: secondCredential ? '2026-12-02T00:00:00.000Z' : '2026-12-01T00:00:00.000Z',
   ownerId: 'human-1',
   ownerAuthorityEpoch: 1,
-  credentialId: issuedCredentialId,
-  agentId: 'agent-1',
+  credentialId: secondCredential ? `ncr_${'2'.repeat(32)}` : issuedCredentialId,
+  agentId: secondCredential ? 'agent-2' : 'agent-1',
   credentialScopes: ['actions:read', 'audit:read'],
-  credentialExpiresAt: '2027-03-01T00:00:00.000Z',
+  credentialExpiresAt: '2027-01-01T00:00:00.000Z',
   access: 'unrestricted',
   expiresAt: site === 'owner-association-no-expiry' ? null : '2027-01-20T00:00:00.000Z',
   ownerView: ['action.list', 'audit.read'],
@@ -805,7 +806,7 @@ const exitCodeOf = (current: ConsentSite): Promise<number> => {
       return executeCuratedCommand(
         {
           kind: 'owner-associations-offer',
-          credentialId: issuedCredentialId,
+          credentialId: offerTerms.credentialId,
           expiry:
             current === 'owner-association-no-expiry'
               ? { kind: 'never' }
