@@ -17,6 +17,14 @@ import { moneyPathSourceRoots, readModules } from './modules.ts';
 import { Schema } from 'effect';
 import libCoverage from 'istanbul-lib-coverage';
 
+import {
+  FUNCTION,
+  LINE,
+  branchKind,
+  placeInSourceOrder,
+  sourceConstructs,
+} from './coverage-source.ts';
+import type { MapEntry, SourceConstruct, SourceConstructs } from './coverage-source.ts';
 import { packageGraph } from './select-scope.ts';
 import type { WorkspacePackage } from './select-scope.ts';
 
@@ -34,28 +42,18 @@ export const COVERAGE_FLAGS = [
 const sourcePattern = /\.(?:[cm]?[jt]sx?)$/;
 const excludedSourcePattern = /(?:\.d\.[cm]?ts|\.(?:test|spec)\.[cm]?[jt]sx?)$/;
 
-const positionSchema = Schema.Struct({ line: Schema.Number, column: Schema.Number });
-const rangeSchema = Schema.Struct({ start: positionSchema });
-const unplacedRangeSchema = Schema.Struct({ start: Schema.Record(Schema.String, Schema.Never) });
-const branchLocationSchema = Schema.Union([rangeSchema, unplacedRangeSchema]);
+const rangeSchema = Schema.Struct({
+  start: Schema.Struct({ line: Schema.Number, column: Schema.Number }),
+  end: Schema.Struct({ line: Schema.Number, column: Schema.NullOr(Schema.Number) }),
+});
 const hitsSchema = Schema.Record(Schema.String, Schema.Number);
 
 const fileCoverageSchema = Schema.Struct({
   statementMap: Schema.Record(Schema.String, rangeSchema),
   s: hitsSchema,
-  fnMap: Schema.Record(
-    Schema.String,
-    Schema.Struct({ decl: Schema.optionalKey(rangeSchema), loc: Schema.optionalKey(rangeSchema) }),
-  ),
+  fnMap: Schema.Record(Schema.String, Schema.Struct({ loc: rangeSchema })),
   f: hitsSchema,
-  branchMap: Schema.Record(
-    Schema.String,
-    Schema.Struct({
-      type: Schema.String,
-      loc: Schema.optionalKey(rangeSchema),
-      locations: Schema.Array(branchLocationSchema),
-    }),
-  ),
+  branchMap: Schema.Record(Schema.String, Schema.Struct({ type: Schema.String, loc: rangeSchema })),
   b: Schema.Record(Schema.String, Schema.Array(Schema.Number)),
 });
 
@@ -68,22 +66,7 @@ const fileSummarySchema = Schema.Struct({
   functions: totalsSchema,
 });
 
-type Range = typeof rangeSchema.Type;
-type BranchLocation = typeof branchLocationSchema.Type;
-
-interface FileCoverageData {
-  readonly statementMap: Readonly<Record<string, Range>>;
-  s: Record<string, number>;
-  readonly fnMap: Readonly<Record<string, { readonly decl?: Range; readonly loc?: Range }>>;
-  f: Record<string, number>;
-  readonly branchMap: Readonly<
-    Record<
-      string,
-      { readonly type: string; readonly loc?: Range; readonly locations: readonly BranchLocation[] }
-    >
-  >;
-  b: Record<string, readonly number[]>;
-}
+type FileCoverageData = typeof fileCoverageSchema.Type;
 
 interface CoverageRun {
   readonly path: string;
@@ -126,8 +109,21 @@ export type BelowThreshold =
       readonly lines: Metric;
     };
 
+export interface SourcePlace {
+  readonly file: string;
+  readonly line: number;
+  readonly kind: string;
+}
+
+export interface UnplacedEntry extends SourcePlace {
+  readonly run: string;
+  readonly cause: string;
+}
+
 export interface CoverageBaseline {
   readonly threshold: number;
+  readonly unplaced: readonly UnplacedEntry[];
+  readonly unreported: readonly SourcePlace[];
   readonly packages: readonly (CoverageGroup & { readonly name: string; readonly path: string })[];
   readonly moneyPath: CoverageGroup & {
     readonly roots: readonly (CoverageGroup & { readonly root: string })[];
@@ -196,95 +192,125 @@ function group(
   };
 }
 
-const startKey = (range: BranchLocation | undefined): string => {
-  if (range === undefined || !('line' in range.start))
-    throw new TypeError(
-      'A coverage map entry has no start location. Pass the coverage-final.json that Vitest wrote with the flags in COVERAGE_FLAGS.',
-    );
-  return `${range.start.line}:${range.start.column}`;
-};
-
-function idsByKeyInOrder<E>(
-  map: Readonly<Record<string, E>>,
-  key: (entry: E) => string,
-): Map<string, string[]> {
-  const ids = new Map<string, string[]>();
-  for (const [id, entry] of Object.entries(map)) {
-    const k = key(entry);
-    let list = ids.get(k);
-    if (list === undefined) {
-      list = [];
-      ids.set(k, list);
-    }
-    list.push(id);
-  }
-  return ids;
+interface MeasuredConstruct extends SourceConstruct {
+  readonly reported: boolean;
+  readonly hits: readonly number[];
 }
 
-function addMatchingHits<E, H>(
-  targetMap: Readonly<Record<string, E>>,
-  targetHits: Record<string, H>,
-  sourceMap: Readonly<Record<string, E>>,
-  sourceHits: Readonly<Record<string, H>>,
-  key: (entry: E) => string,
-  add: (hits: Record<string, H>, id: string, value: H) => void,
-): void {
-  const targets = idsByKeyInOrder(targetMap, key);
-  for (const [k, ids] of idsByKeyInOrder(sourceMap, key)) {
-    const matches = targets.get(k) ?? [];
-    ids.forEach((id, index) => {
-      const match = matches[index];
-      const hits = sourceHits[id];
-      if (match !== undefined && hits !== undefined) add(targetHits, match, hits);
-    });
-  }
+interface MeasuredFile {
+  readonly summary: FileSummary;
+  readonly unplaced: readonly UnplacedEntry[];
+  readonly unreported: readonly SourcePlace[];
 }
 
-export function mergeRuns(
+const statementEntries = ({ statementMap, s }: FileCoverageData): readonly MapEntry[] =>
+  Object.entries(statementMap).map(([id, range]) => ({ range, kind: LINE, hits: [s[id] ?? 0] }));
+
+const functionEntries = ({ fnMap, f }: FileCoverageData): readonly MapEntry[] =>
+  Object.entries(fnMap).map(([id, { loc }]) => ({
+    range: loc,
+    kind: FUNCTION,
+    hits: [f[id] ?? 0],
+  }));
+
+const branchEntries = ({ branchMap, b }: FileCoverageData): readonly MapEntry[] =>
+  Object.entries(branchMap).map(([id, { type, loc }]) => {
+    const hits = b[id] ?? [];
+    return { range: loc, kind: branchKind(type, hits.length), hits };
+  });
+
+function measure(
+  file: string,
+  constructs: readonly SourceConstruct[],
   runs: readonly CoverageRun[],
-  ownerPath: string | undefined,
-): FileCoverageData {
-  const shapeRun = runs.find((run) => run.path === ownerPath) ?? runs[0];
-  if (shapeRun === undefined)
-    throw new TypeError(
-      'mergeRuns needs at least one coverage run. Pass every run that loaded the file.',
-    );
-  const merged = structuredClone(shapeRun.data);
-  const addCount = (hits: Record<string, number>, id: string, count: number): void => {
-    const current = hits[id];
-    if (current !== undefined) hits[id] = current + count;
-  };
-  const addCounts = (
-    hits: Record<string, readonly number[]>,
-    id: string,
-    counts: readonly number[],
-  ): void => {
-    const current = hits[id];
-    if (current === undefined || counts.length !== current.length) return;
-    hits[id] = current.map((count, index) => count + (counts[index] ?? 0));
-  };
-  for (const run of runs) {
-    if (run === shapeRun) continue;
-    const { data } = run;
-    addMatchingHits(merged.statementMap, merged.s, data.statementMap, data.s, startKey, addCount);
-    addMatchingHits(
-      merged.fnMap,
-      merged.f,
-      data.fnMap,
-      data.f,
-      (fn) => startKey(fn.decl ?? fn.loc),
-      addCount,
-    );
-    addMatchingHits(
-      merged.branchMap,
-      merged.b,
-      data.branchMap,
-      data.b,
-      (branch) => `${branch.type}@${startKey(branch.loc ?? branch.locations[0])}`,
-      addCounts,
-    );
+  entriesOf: (data: FileCoverageData) => readonly MapEntry[],
+): {
+  readonly measured: readonly MeasuredConstruct[];
+  readonly unplaced: readonly UnplacedEntry[];
+} {
+  const hits = constructs.map(({ ways }) => Array.from({ length: ways }, () => 0));
+  const reported = new Set<number>();
+  const unplaced: UnplacedEntry[] = [];
+  for (const { path, data } of runs) {
+    for (const { entry, index, takenBefore } of placeInSourceOrder(constructs, entriesOf(data))) {
+      if (index === null || takenBefore) {
+        const { start, end } = entry.range;
+        const to =
+          end.column === null
+            ? `the end of line ${end.line}`
+            : `line ${end.line} column ${end.column}`;
+        unplaced.push({
+          file,
+          line: start.line,
+          kind: entry.kind,
+          run: path,
+          cause:
+            index === null
+              ? `the source has none that starts between line ${start.line} column ${start.column} and ${to}`
+              : `another entry of the same map took the one on line ${constructs[index]?.start.line}`,
+        });
+        continue;
+      }
+      reported.add(index);
+      hits[index] = entry.hits.map((count, way) => count + (hits[index]?.[way] ?? 0));
+    }
   }
-  return merged;
+  return {
+    measured: constructs.map((construct, index) => ({
+      ...construct,
+      reported: reported.has(index),
+      hits: hits[index] ?? [],
+    })),
+    unplaced,
+  };
+}
+
+const byIndex = <T, U>(items: readonly T[], value: (item: T) => U): Record<string, U> =>
+  Object.fromEntries(items.map((item, index) => [index, value(item)]));
+
+function measureFile(
+  file: string,
+  source: SourceConstructs,
+  runs: readonly CoverageRun[],
+): MeasuredFile {
+  const statements = measure(file, source.statements, runs, statementEntries);
+  const functions = measure(file, source.functions, runs, functionEntries);
+  const branches = measure(file, source.branches, runs, branchEntries);
+  const firstHits = ({ hits }: MeasuredConstruct): number => hits[0] ?? 0;
+  const summary = Schema.decodeUnknownSync(fileSummarySchema)(
+    libCoverage
+      .createFileCoverage({
+        path: file,
+        statementMap: byIndex(statements.measured, ({ start }) => ({ start })),
+        s: byIndex(statements.measured, firstHits),
+        fnMap: byIndex(functions.measured, ({ start }) => ({ loc: { start } })),
+        f: byIndex(functions.measured, firstHits),
+        branchMap: byIndex(branches.measured, ({ start }) => ({ loc: { start } })),
+        b: byIndex(branches.measured, ({ hits }) => hits),
+      })
+      .toSummary()
+      .toJSON(),
+  );
+  const reportedLines = new Set(
+    statements.measured.filter(({ reported }) => reported).map(({ start }) => start.line),
+  );
+  const unreportedLines = new Set(
+    statements.measured.map(({ start }) => start.line).filter((line) => !reportedLines.has(line)),
+  );
+  return {
+    summary: {
+      lines: summary.lines,
+      branches: summary.branches,
+      functions: summary.functions,
+    },
+    unplaced: [...statements.unplaced, ...functions.unplaced, ...branches.unplaced],
+    unreported: [
+      ...[...unreportedLines].map((line) => ({ file, line, kind: LINE })),
+      ...[...functions.measured, ...branches.measured]
+        .filter(({ reported }) => !reported)
+        .map(({ start, kind }) => ({ file, line: start.line, kind })),
+    ],
+  };
 }
 
 export function summarizeCoverage(options: {
@@ -292,6 +318,7 @@ export function summarizeCoverage(options: {
   readonly repoRoot: string;
   readonly packages: readonly WorkspacePackage[];
   readonly sourceFiles: readonly string[];
+  readonly readSource: (file: string) => string;
   readonly moneyPathRoots: readonly string[];
   readonly threshold?: number;
 }): CoverageBaseline {
@@ -300,6 +327,7 @@ export function summarizeCoverage(options: {
     repoRoot,
     packages,
     sourceFiles,
+    readSource,
     moneyPathRoots,
     threshold = BRANCH_THRESHOLD,
   } = options;
@@ -318,16 +346,13 @@ export function summarizeCoverage(options: {
     }
   }
   const coverageByFile = new Map<string, FileSummary>();
+  const unplaced: UnplacedEntry[] = [];
+  const unreported: SourcePlace[] = [];
   for (const [file, runs] of runsByFile) {
-    const pkg = owner(file, packages);
-    const summary = Schema.decodeUnknownSync(fileSummarySchema)(
-      libCoverage.createFileCoverage(mergeRuns(runs, pkg?.path)).toSummary().toJSON(),
-    );
-    coverageByFile.set(file, {
-      lines: summary.lines,
-      branches: summary.branches,
-      functions: summary.functions,
-    });
+    const measuredFile = measureFile(file, sourceConstructs(file, readSource(file)), runs);
+    coverageByFile.set(file, measuredFile.summary);
+    unplaced.push(...measuredFile.unplaced);
+    unreported.push(...measuredFile.unreported);
   }
 
   const filesByPackage = new Map(packages.map((pkg): [string, string[]] => [pkg.name, []]));
@@ -372,6 +397,8 @@ export function summarizeCoverage(options: {
 
   return {
     threshold,
+    unplaced,
+    unreported,
     packages: packageRows,
     moneyPath: {
       ...group(moneyFiles, coverageByFile),
@@ -388,7 +415,7 @@ export function renderMarkdown(summary: CoverageBaseline): string {
   const lines = [
     '# Coverage baseline',
     '',
-    'Line, branch, and function coverage of each package\'s tracked `src` files, merged across every package\'s unit tests. "Not loaded" counts source files no test imports; they are left out of the percentages.',
+    'Line, branch, and function coverage of each package\'s tracked `src` files, merged across every package\'s unit tests. The source file says what there is to cover. "Not loaded" counts source files no test imports; they are left out of the percentages.',
     '',
     '| Package | Lines | Branches | Functions | Files loaded | Not loaded |',
     '| --- | --- | --- | --- | --- | --- |',
@@ -405,6 +432,27 @@ export function renderMarkdown(summary: CoverageBaseline): string {
       '### Source files no test loads',
       '',
       ...unloaded.map((file) => `- \`${file}\``),
+    );
+  }
+  if (summary.unplaced.length > 0) {
+    lines.push(
+      '',
+      '### Map entries left out of the count',
+      '',
+      ...summary.unplaced.map(
+        ({ file, line, kind, run: tests, cause }) =>
+          `- \`${file}:${line}\`: ${kind} from the tests of \`${tests}\`, because ${cause}`,
+      ),
+    );
+  }
+  if (summary.unreported.length > 0) {
+    lines.push(
+      '',
+      '### Source that no map reports',
+      '',
+      'It counts as not covered. A map can leave a place out, for example when it gives two places the same range.',
+      '',
+      ...summary.unreported.map(({ file, line, kind }) => `- \`${file}:${line}\`: ${kind}`),
     );
   }
   const money = summary.moneyPath;
@@ -581,6 +629,7 @@ export function run({
     repoRoot,
     packages,
     sourceFiles: trackedSourceFiles(repoRoot, packages),
+    readSource: (file) => readFileSync(join(repoRoot, file), 'utf8'),
     moneyPathRoots,
   });
   const markdown = renderMarkdown(summary);

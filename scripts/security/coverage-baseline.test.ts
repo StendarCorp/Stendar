@@ -1,47 +1,73 @@
+import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
+import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
 
-import { parseArguments, renderMarkdown, run, summarizeCoverage } from '../ci/coverage-baseline.ts';
+import {
+  COVERAGE_FLAGS,
+  parseArguments,
+  renderMarkdown,
+  run,
+  summarizeCoverage,
+} from '../ci/coverage-baseline.ts';
+import type { CoverageMap } from '../ci/coverage-baseline.ts';
 import { matching } from '../../tests/matchers.js';
 
 const repoRoot = '/repo';
 
-const loc = (line: number, end = 10) => ({
-  start: { line, column: 0 },
-  end: { line, column: end },
+const range = (line: number, column: number, endLine = line, endColumn: number | null = null) => ({
+  start: { line, column },
+  end: { line: endLine, column: endColumn },
 });
+
+type Range = ReturnType<typeof range>;
+type Hits<T> = readonly [Range, T];
+
+function mapEntry({
+  statements = [],
+  functions = [],
+  branches = [],
+}: {
+  readonly statements?: readonly Hits<number>[];
+  readonly functions?: readonly Hits<number>[];
+  readonly branches?: readonly (readonly [string, Range, readonly number[]])[];
+}) {
+  return {
+    path: 'as written by the run',
+    statementMap: Object.fromEntries(statements.map(([where], index) => [index, where])),
+    s: Object.fromEntries(statements.map(([, hits], index) => [index, hits])),
+    fnMap: Object.fromEntries(
+      functions.map(([where], index) => [index, { name: 'f', decl: where, loc: where }]),
+    ),
+    f: Object.fromEntries(functions.map(([, hits], index) => [index, hits])),
+    branchMap: Object.fromEntries(
+      branches.map(([type, where, hits], index) => [
+        index,
+        { type, loc: where, locations: hits.map(() => where) },
+      ]),
+    ),
+    b: Object.fromEntries(branches.map(([, , hits], index) => [index, hits])),
+  };
+}
+
+const sourceText = (lines: number, branches: number): string =>
+  Array.from({ length: lines }, (_, index) => (index < branches ? 'if (go);' : 'go();')).join('\n');
 
 function fileCoverage(
   file: string,
-  {
-    statements,
-    branches = [],
-    end = 10,
-  }: { statements: number[]; branches?: [number, number][]; end?: number },
+  { statements, branches = [] }: { statements: number[]; branches?: [number, number][] },
 ) {
   const path = `${repoRoot}/${file}`;
   return {
     [path]: {
+      ...mapEntry({
+        statements: statements.map((hits, index) => [range(index + 1, 0), hits]),
+        branches: branches.map((hits, index) => ['if', range(index + 1, 0), hits]),
+      }),
       path,
-      statementMap: Object.fromEntries(statements.map((_, index) => [index, loc(index + 1, end)])),
-      s: Object.fromEntries(statements.map((hits, index) => [index, hits])),
-      fnMap: { 0: { name: 'f', decl: loc(1), loc: loc(1), line: 1 } },
-      f: { 0: statements[0] ?? 0 },
-      branchMap: Object.fromEntries(
-        branches.map((_, index) => [
-          index,
-          {
-            type: 'if',
-            line: index + 1,
-            loc: loc(index + 1, end),
-            locations: [loc(index + 1, end), loc(index + 1, end)],
-          },
-        ]),
-      ),
-      b: Object.fromEntries(branches.map((hits, index) => [index, hits])),
     },
   };
 }
@@ -58,12 +84,18 @@ const packages = [
   { name: 'local-runtime', path: 'internal/apps/local-runtime' },
 ];
 
+const linesMatching = (path: string, pattern: RegExp): readonly number[] =>
+  readFileSync(path, 'utf8')
+    .split('\n')
+    .flatMap((text, index) => (pattern.test(text) ? [index + 1] : []));
+
 describe('coverage baseline', () => {
   it('merges hits from every package run, so a file tested only through another package counts as covered', () => {
     const summary = summarizeCoverage({
       repoRoot,
       packages,
       sourceFiles: ['control/src/books/ledger.ts'],
+      readSource: () => sourceText(4, 1),
       moneyPathRoots: ['control/src/books'],
       coverageMaps: [
         packageRun(
@@ -105,6 +137,7 @@ describe('coverage baseline', () => {
         'internal/apps/local-runtime/src/connections/open.ts',
         'internal/apps/local-runtime/src/connections/idle.ts',
       ],
+      readSource: (file) => (file.startsWith('control/') ? sourceText(2, 0) : sourceText(3, 2)),
       moneyPathRoots: ['internal/apps/local-runtime/src/connections'],
       coverageMaps: [
         fileCoverage('control/src/actions/run.ts', { statements: [1, 1] }),
@@ -162,11 +195,12 @@ describe('coverage baseline', () => {
         'control/src/authority/b.ts',
         'control/src/authority/c.ts',
       ],
+      readSource: (file) => (file.endsWith('c.ts') ? sourceText(1, 0) : sourceText(5, 5)),
       moneyPathRoots: ['control/src/authority'],
       threshold: 80,
       coverageMaps: [
         fileCoverage('control/src/authority/a.ts', {
-          statements: [1],
+          statements: [1, 1, 1, 1, 1],
           branches: [
             [1, 1],
             [1, 1],
@@ -176,7 +210,7 @@ describe('coverage baseline', () => {
           ],
         }),
         fileCoverage('control/src/authority/b.ts', {
-          statements: [1],
+          statements: [1, 1, 1, 1, 1],
           branches: [
             [1, 1],
             [1, 0],
@@ -193,46 +227,419 @@ describe('coverage baseline', () => {
       ['control/src/authority/b.ts', 70],
     ]);
     const markdown = renderMarkdown(summary);
-    expect(markdown).toContain('| `control/src/authority/b.ts` | 70% (7/10) | 100% (1/1) |');
+    expect(markdown).toContain('| `control/src/authority/b.ts` | 70% (7/10) | 100% (5/5) |');
     expect(markdown).toContain('| **All money-path roots** |');
   });
 
-  it("adds hits from a run that reaches a file through dist to the owner run's shape, so no branch counts twice", () => {
-    const summary = summarizeCoverage({
-      repoRoot,
-      packages,
-      sourceFiles: ['control/src/books/ledger.ts'],
-      moneyPathRoots: ['control/src/books'],
-      coverageMaps: [
-        packageRun(
-          'internal/apps/local-runtime',
-          fileCoverage('control/src/books/ledger.ts', {
-            statements: [1, 1, 0],
-            branches: [
-              [0, 1],
-              [0, 0],
-              [4, 0],
-            ],
-            end: 7,
-          }),
-        ),
-        packageRun(
+  describe('rests every column on the source file', () => {
+    const file = 'control/src/books/ledger.ts';
+    const summarize = (
+      source: readonly string[],
+      ...runs: readonly [string, ReturnType<typeof mapEntry>][]
+    ) => {
+      const summary = summarizeCoverage({
+        repoRoot,
+        packages,
+        sourceFiles: [file],
+        readSource: () => source.join('\n'),
+        moneyPathRoots: ['control/src/books'],
+        coverageMaps: runs.map(([path, entry]) => ({
+          path,
+          coverage: { [`${repoRoot}/${file}`]: entry },
+        })),
+      });
+      const [row] = summary.packages;
+      return { row, summary, markdown: renderMarkdown(summary) };
+    };
+
+    it('counts each line, branch and function once when one map lists the file twice, as a bundle beside the source does', () => {
+      const { row, summary } = summarize(
+        ['const pick = (a, b) => {', '  if (a) go(b);', '  return a ?? b;', '};'],
+        [
           'control',
-          fileCoverage('control/src/books/ledger.ts', {
-            statements: [1, 0, 0],
+          mapEntry({
+            statements: [
+              [range(1, 13, 4, 1), 1],
+              [range(2, 2, 2, 15), 2],
+              [range(2, 9, 2, 15), 0],
+              [range(3, 2, 3, 16), 2],
+              [range(1, 13, 1), 1],
+              [range(2, 2), 3],
+              [range(2, 8), 0],
+              [range(3, 2), 3],
+            ],
+            functions: [
+              [range(1, 23, 4, 1), 0],
+              [range(1, 22, 3), 3],
+            ],
             branches: [
-              [1, 0],
-              [0, 0],
+              ['if', range(2, 2, 2, 15), [0, 2]],
+              ['binary-expr', range(3, 9, 3, 15), [2, 0]],
+              ['if', range(2, 1), [0, 3]],
+              ['binary-expr', range(3, 8), [3, 0]],
             ],
           }),
-        ),
-      ],
+        ],
+      );
+
+      expect(row).toMatchObject({
+        lines: { total: 3, covered: 3 },
+        branches: { total: 4, covered: 2 },
+        functions: { total: 1, covered: 1 },
+      });
+      expect(summary.unplaced).toEqual([]);
+      expect(summary.unreported).toEqual([]);
     });
 
-    expect(summary.packages[0]).toMatchObject({
-      lines: { total: 3, covered: 2 },
-      branches: { total: 4, covered: 2, pct: 50 },
+    it.each([
+      {
+        moved: 'a line late, past the parenthesis that opens the body',
+        source: ['const price = (order) =>', '  (', '    order.value', '  );'],
+        exact: range(2, 2, 4, 3),
+        shifted: range(3, 4, 4),
+      },
+      {
+        moved: 'before the arrow',
+        source: ['const run = later(() => (', '  go()', '));'],
+        exact: range(2, 2, 2, 6),
+        shifted: range(1, 18, 2),
+      },
+    ])('matches a function whose start a map moved $moved', ({ source, exact, shifted }) => {
+      const { row, summary } = summarize(
+        source,
+        ['control', mapEntry({ functions: [[exact, 0]] })],
+        ['internal/apps/local-runtime', mapEntry({ functions: [[shifted, 4]] })],
+      );
+
+      expect(row).toMatchObject({ functions: { total: 1, covered: 1 } });
+      expect(summary.unplaced).toEqual([]);
     });
+
+    it.each([
+      {
+        between: 'nothing',
+        source: ['const wait = (drop = () => 1) =>', '  (done) => {', '    drop(done);', '  };'],
+        moved: [
+          [range(1, 27, 4), 5],
+          [range(1, 27, 1), 0],
+          [range(2, 12, 4), 0],
+        ],
+        exact: [
+          [range(2, 2, 4, 3), 0],
+          [range(1, 27, 1, 28), 4],
+          [range(2, 12, 4, 3), 0],
+        ],
+        covered: 2,
+      },
+      {
+        between: 'a function nested in the sibling',
+        source: ['pair(', '  (x) => () => x,', '  () => 1,', ');'],
+        moved: [
+          [range(2, 9, 2), 0],
+          [range(2, 15, 2), 0],
+          [range(2, 9, 3), 5],
+        ],
+        exact: [
+          [range(2, 9, 2, 16), 0],
+          [range(2, 15, 2, 16), 0],
+          [range(3, 8, 3, 9), 0],
+        ],
+        covered: 1,
+      },
+    ] as const)(
+      'gives a function its own hits when a map moved its start back past a sibling, with $between between them',
+      ({ source, moved, exact, covered }) => {
+        const { row, summary } = summarize(
+          source,
+          ['control', mapEntry({ functions: exact })],
+          ['internal/apps/local-runtime', mapEntry({ functions: moved })],
+        );
+
+        expect(row).toMatchObject({ functions: { total: 3, covered } });
+        expect(summary.unplaced).toEqual([]);
+      },
+    );
+
+    it('gives a nested branch its own hits when a map moved its start back to the branch around it', () => {
+      const { row, summary } = summarize(
+        ['const id = text((read(o) ?? {}).id) ?? "";'],
+        [
+          'control',
+          mapEntry({
+            branches: [
+              ['binary-expr', range(1, 6), [3, 0]],
+              ['binary-expr', range(1, 11, 1, 30), [3, 2]],
+            ],
+          }),
+        ],
+        [
+          'internal/apps/local-runtime',
+          mapEntry({
+            branches: [
+              ['binary-expr', range(1, 11), [3, 1]],
+              ['binary-expr', range(1, 17, 1, 30), [3, 0]],
+            ],
+          }),
+        ],
+      );
+
+      expect(row).toMatchObject({ branches: { total: 4, covered: 4 } });
+      expect(summary.unplaced).toEqual([]);
+    });
+
+    it('names a branch that only a compiled map has and leaves it out of the count', () => {
+      const { row, summary, markdown } = summarize(
+        ['go();', 'if (go);'],
+        [
+          'internal/apps/local-runtime',
+          mapEntry({
+            branches: [
+              ['if', range(1, 0), [0, 3]],
+              ['cond-expr', range(1, 0, 2, 8), [4, 0]],
+              ['if', range(2, 0), [1, 0]],
+            ],
+          }),
+        ],
+      );
+
+      expect(row).toMatchObject({ branches: { total: 2, covered: 1 } });
+      expect(summary.unplaced).toEqual([
+        {
+          file,
+          line: 1,
+          kind: 'if branch with 2 ways',
+          run: 'internal/apps/local-runtime',
+          cause: 'the source has none that starts between line 1 column 0 and the end of line 1',
+        },
+        {
+          file,
+          line: 1,
+          kind: 'cond-expr branch with 2 ways',
+          run: 'internal/apps/local-runtime',
+          cause: 'the source has none that starts between line 1 column 0 and line 2 column 8',
+        },
+      ]);
+      expect(markdown).toContain(
+        `- \`${file}:1\`: if branch with 2 ways from the tests of \`internal/apps/local-runtime\`, because the source has none that starts between line 1 column 0 and the end of line 1`,
+      );
+    });
+
+    it('names an entry that lands on a construct another entry of the same map took, and leaves its hits out', () => {
+      const { row, summary } = summarize(
+        ['go();', 'if (go);', 'go(', ');'],
+        [
+          'control',
+          mapEntry({
+            branches: [
+              ['if', range(2, 0), [1, 0]],
+              ['if', range(1, 0, 4), [0, 4]],
+            ],
+          }),
+        ],
+      );
+
+      expect(row).toMatchObject({ branches: { total: 2, covered: 1 } });
+      expect(summary.unplaced).toEqual([
+        {
+          file,
+          line: 1,
+          kind: 'if branch with 2 ways',
+          run: 'control',
+          cause: 'another entry of the same map took the one on line 2',
+        },
+      ]);
+    });
+
+    it('counts what runs in a class heritage clause, and nothing that only declares a type', () => {
+      const { row, summary } = summarize(
+        [
+          'class Order extends model(() => 1) {}',
+          'type Pick = (a: 1) => 2;',
+          'declare const ambient = 1;',
+        ],
+        ['control', mapEntry({ statements: [[range(1, 32), 1]], functions: [[range(1, 32), 1]] })],
+      );
+
+      expect(row).toMatchObject({
+        lines: { total: 1, covered: 1 },
+        branches: { total: 0 },
+        functions: { total: 1, covered: 1 },
+      });
+      expect(summary.unplaced).toEqual([]);
+    });
+
+    it('counts a line, branch or function that no map reports as not covered and names it', () => {
+      const { row, summary, markdown } = summarize(
+        ['go();', 'const pick = (a) => {', '  return a ? 1 : 2;', '};'],
+        [
+          'control',
+          mapEntry({
+            statements: [
+              [range(1, 0), 1],
+              [range(2, 13, 4), 1],
+            ],
+          }),
+        ],
+      );
+
+      expect(row).toMatchObject({
+        lines: { total: 3, covered: 2 },
+        branches: { total: 2, covered: 0 },
+        functions: { total: 1, covered: 0 },
+      });
+      expect(summary.unreported).toEqual([
+        { file, line: 3, kind: 'line' },
+        { file, line: 2, kind: 'function' },
+        { file, line: 3, kind: 'cond-expr branch with 2 ways' },
+      ]);
+      expect(markdown).toContain(`- \`${file}:2\`: function`);
+    });
+  });
+
+  it('counts what a source file contains from the maps Vitest writes for it and for its compiled copy', () => {
+    const scratch = mkdtempSync(join(tmpdir(), 'stendar-coverage-vitest-'));
+    const root = join(scratch, 'shapes');
+    const workspace = resolve(import.meta.dirname, '../..');
+    const file = 'shapes/src/shapes.ts';
+    const source = [
+      'type Shape = { readonly kind: string };',
+      'declare const ambient = 1;',
+      'const limit = 3;',
+      'export class Counter {',
+      '  count = limit;',
+      '  get double(): number {',
+      '    return this.count * 2;',
+      '  }',
+      '  reset(): void {',
+      '    this.count = 0;',
+      '  }',
+      '}',
+      'export const first = (values: readonly number[], fallback = 0): number => {',
+      '  for (const value of values) {',
+      '    if (value > limit) return value;',
+      '  }',
+      '  return fallback;',
+      '};',
+      'export const label = (kind: string): string => {',
+      '  switch (kind) {',
+      "    case 'a':",
+      "      return 'first';",
+      "    case 'b':",
+      "      return 'second';",
+      '    default:',
+      '      throw new TypeError(kind);',
+      '  }',
+      '};',
+      'export const pick = (a?: Shape, b?: Shape): string =>',
+      "  (a ?? b)?.kind ?? ((a || b) && limit ? 'x' : 'y');",
+      'export const drain = (queue: number[]): number => {',
+      '  let total = 0;',
+      '  while (queue.length > 0) {',
+      '    const next = queue.pop();',
+      '    if (next === undefined) break;',
+      '    if (next < 0) continue;',
+      '    total += next;',
+      '  }',
+      '  do {',
+      '    total += 1;',
+      '  } while (total < 0);',
+      '  try {',
+      '    total = JSON.parse(String(total)) as number;',
+      '  } catch {',
+      '    total = 0;',
+      '  }',
+      '  for (let index = 0; index < 1; index += 1) total += index;',
+      '  for (const key in { total }) {',
+      '    total += key.length;',
+      '  }',
+      "  scan: for (const key of 'ab') if (key === 'b') break scan;",
+      '  return total;',
+      '};',
+      'export const later = (run: (tasks: { task: () => number }) => number): number =>',
+      '  run({ task: () => limit }) + 1;',
+      'export const flag = (text: string, secret: string): readonly string[] =>',
+      "  (secret.length > 0 && text.includes(secret)) || text === 'x' ? ['leak'] : [];",
+      'export const settled = async (text: string): Promise<string> => {',
+      '  const found =',
+      "    (await Promise.resolve(text)) || 'none';",
+      '  return found;',
+      '};',
+    ].join('\n');
+    try {
+      for (const directory of ['src', 'dist', 'tests'])
+        mkdirSync(join(root, directory), { recursive: true });
+      writeFileSync(join(root, 'package.json'), '{ "type": "module" }');
+      writeFileSync(join(scratch, file), source);
+      const compiled = ts.transpileModule(source, {
+        fileName: 'shapes.ts',
+        compilerOptions: {
+          target: ts.ScriptTarget.ESNext,
+          module: ts.ModuleKind.ESNext,
+          sourceMap: true,
+        },
+      });
+      writeFileSync(join(root, 'dist/shapes.js'), compiled.outputText);
+      writeFileSync(
+        join(root, 'dist/shapes.js.map'),
+        compiled.sourceMapText?.replace('"shapes.ts"', '"../src/shapes.ts"') ?? '',
+      );
+      writeFileSync(
+        join(root, 'tests/shapes.test.js'),
+        [
+          "import { expect, it } from 'vitest';",
+          "import { Counter } from '../dist/shapes.js';",
+          "import { drain, first, flag, label, later, pick, settled } from '../src/shapes.ts';",
+          "it('runs some of it', async () => {",
+          '  expect(new Counter().double).toBe(6);',
+          '  expect(first([5])).toBe(5);',
+          "  expect(label('a')).toBe('first');",
+          "  expect(pick()).toBe('y');",
+          '  expect(drain([2, -1])).toBe(8);',
+          '  expect(later(() => 1)).toBe(2);',
+          "  expect(flag('ab', 'a')).toEqual(['leak']);",
+          "  expect(await settled('a')).toBe('a');",
+          '});',
+        ].join('\n'),
+      );
+      const tests = spawnSync(
+        process.execPath,
+        [
+          join(workspace, 'node_modules/vitest/vitest.mjs'),
+          'run',
+          '--root',
+          root,
+          ...COVERAGE_FLAGS,
+        ],
+        { cwd: workspace, encoding: 'utf8' },
+      );
+      expect(tests.status, tests.stdout + tests.stderr).toBe(0);
+
+      const summary = summarizeCoverage({
+        repoRoot: scratch,
+        packages: [{ name: 'shapes', path: 'shapes' }],
+        sourceFiles: [file],
+        readSource: () => source,
+        moneyPathRoots: [],
+        coverageMaps: [
+          {
+            path: 'shapes',
+            coverage: JSON.parse(
+              readFileSync(join(root, 'coverage/coverage-final.json'), 'utf8'),
+            ) as CoverageMap['coverage'],
+          },
+        ],
+      });
+
+      expect(summary.unplaced).toEqual([]);
+      expect(summary.unreported).toEqual([]);
+      expect(summary.packages[0]).toMatchObject({
+        lines: { total: 39, covered: 34 },
+        branches: { total: 28, covered: 19 },
+        functions: { total: 10, covered: 8 },
+      });
+    } finally {
+      rmSync(scratch, { recursive: true, force: true });
+    }
   });
 
   it('passes turbo options through only after --collect', () => {
@@ -274,14 +681,20 @@ describe('coverage baseline', () => {
     const scratch = mkdtempSync(join(tmpdir(), 'stendar-coverage-maps-'));
     const workspace = resolve(import.meta.dirname, '../..');
     const sourceFile = 'control/src/actions/assembly.ts';
-    const absolute = (map: Coverage): Coverage =>
-      Object.fromEntries(
-        Object.entries(map).map(([, entry]) => [
-          join(workspace, sourceFile),
-          { ...entry, path: join(workspace, sourceFile) },
-        ]),
-      ) as Coverage;
-    const writeMap = (root: string, packagePath: string, map: Coverage): void => {
+    const [first = 0, second = 0] = linesMatching(join(workspace, sourceFile), /^ {2,}return /);
+    const mapWithHits = ([one, two]: readonly [number, number]) => ({
+      [join(workspace, sourceFile)]: mapEntry({
+        statements: [
+          [range(first, 0), one],
+          [range(second, 0), two],
+        ],
+      }),
+    });
+    const writeMap = (
+      root: string,
+      packagePath: string,
+      map: ReturnType<typeof mapWithHits>,
+    ): void => {
       mkdirSync(join(root, packagePath, 'coverage'), { recursive: true });
       writeFileSync(
         join(root, packagePath, 'coverage', 'coverage-final.json'),
@@ -292,12 +705,8 @@ describe('coverage baseline', () => {
       const firstLeg = join(scratch, 'first-leg');
       const secondLeg = join(scratch, 'second-leg');
       const merged = join(scratch, 'merged');
-      writeMap(firstLeg, 'control', absolute(fileCoverage(sourceFile, { statements: [1, 0] })));
-      writeMap(
-        secondLeg,
-        'interfaces/cli',
-        absolute(fileCoverage(sourceFile, { statements: [0, 1] })),
-      );
+      writeMap(firstLeg, 'control', mapWithHits([1, 0]));
+      writeMap(secondLeg, 'interfaces/cli', mapWithHits([0, 1]));
       for (const leg of [firstLeg, secondLeg]) {
         const saved = run({
           argv: ['--maps', leg, '--save-maps', merged],
@@ -338,28 +747,19 @@ describe('coverage baseline', () => {
     const scratch = mkdtempSync(join(tmpdir(), 'stendar-coverage-maps-'));
     const workspace = resolve(import.meta.dirname, '../..');
     const sourceFile = 'apps/local-runtime/src/adapters/client-protocol-listener.ts';
+    const [line = 0] = linesMatching(join(workspace, sourceFile), /^ {2}if \(/);
     const v8Entry = {
       path: sourceFile,
-      statementMap: { 3: { start: { line: 194, column: 2 }, end: { line: 194, column: null } } },
+      statementMap: { 3: range(line, 2) },
       s: { 3: 635 },
-      fnMap: {
-        0: {
-          name: '(anonymous_0)',
-          decl: { start: { line: 188, column: 17 }, end: { line: 188, column: null } },
-          loc: { start: { line: 193, column: 11 }, end: { line: 210, column: null } },
-          line: 193,
-        },
-      },
-      f: { 0: 635 },
+      fnMap: {},
+      f: {},
       branchMap: {
         0: {
-          loc: { start: { line: 194, column: 2 }, end: { line: 194, column: null } },
+          loc: range(line, 2),
           type: 'if',
-          locations: [
-            { start: { line: 194, column: 2 }, end: { line: 194, column: null } },
-            { start: {}, end: {} },
-          ],
-          line: 194,
+          locations: [range(line, 2), { start: {}, end: {} }],
+          line,
         },
       },
       b: { 0: [8, 627] },
@@ -383,7 +783,7 @@ describe('coverage baseline', () => {
         packages: matching.arrayContaining([
           matching.objectContaining({
             path: 'apps/local-runtime',
-            branches: matching.objectContaining({ total: 2, covered: 2 }),
+            branches: matching.objectContaining({ covered: 2 }),
           }),
         ]),
       });
