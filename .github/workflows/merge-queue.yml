@@ -136,6 +136,7 @@ jobs:
     runs-on: ubuntu-24.04
     environment: merge-queue
     permissions:
+      contents: read
       actions: read
       pull-requests: read
       checks: read
@@ -300,6 +301,7 @@ jobs:
             pr.merged === false && pr.draft === false &&
             !pr.labels.some(label => label.name.toLowerCase().startsWith('outside-')), 'open comparison');
           latest('review-coverage.yml', 'Review coverage for PR ', '&branch=main', record);
+          requireCurrent(read('commits/main').sha === base, 'current main');
           if (exception) {
             const now = Date.now();
             requireCurrent(Date.parse(exception.issuedAt) <= now && now < Date.parse(exception.expiresAt),

@@ -642,6 +642,7 @@ gh api graphql -f query='mutation($pullRequest: ID!, $head: GitObjectID!) { enqu
       jobs: { enqueue: { steps: [Step, { run: string }, Step] } };
     };
     const enqueuePermissions = {
+      contents: 'read',
       actions: 'read',
       'pull-requests': 'read',
       checks: 'read',
@@ -666,7 +667,7 @@ gh api graphql -f query='mutation($pullRequest: ID!, $head: GitObjectID!) { enqu
     const enqueueStep = (run = enqueueRun): Step => ({ name: 'Enqueue', env: queueEnv, run });
     const sameAttempt = `!cancelled() && ${mainOnly} && needs.admit.outputs.run-attempt == github.run_attempt && needs.gate.result == 'success' && needs.gate.outputs.enqueue == 'true'`;
     const differs = (path: string) =>
-      `merge-queue.yml jobs.enqueue${path} differs from the one enqueue job this check allows; the enqueue job needs admit and gate, runs on main unless cancelled, in the same run attempt and only when the gate succeeds and asks for entry, on ubuntu-24.04 in its environment with read access only to actions, pull requests, checks and statuses, and runs only the pinned token action, the pinned read-only confirmation with the job token, and the one enqueue script with the App token, QUEUE_PULL_REQUEST_ID and QUEUE_HEAD`;
+      `merge-queue.yml jobs.enqueue${path} differs from the one enqueue job this check allows; the enqueue job needs admit and gate, runs on main unless cancelled, in the same run attempt and only when the gate succeeds and asks for entry, on ubuntu-24.04 in its environment with read access only to contents, actions, pull requests, checks and statuses, and runs only the pinned token action, the pinned read-only confirmation with the job token, and the one enqueue script with the App token, QUEUE_PULL_REQUEST_ID and QUEUE_HEAD`;
     const admitDiffers = (path: string) =>
       `merge-queue.yml jobs.admit${path} differs from the one admit job this check allows; the admit job runs on main on ubuntu-24.04 with read access to contents, pull requests, checks and statuses, outputs only the pull request id from its admit step and the run attempt, and runs only the job clock, checkout and setup-node at their manifest SHAs, the admission script with GH_TOKEN, QUEUE_PULL_REQUEST and QUEUE_HEAD, and the time budget`;
     const gateDiffers = (path: string) =>
@@ -841,8 +842,13 @@ gh api graphql -f query='mutation($pullRequest: ID!, $head: GitObjectID!) { enqu
         '.if',
       ],
       [
+        'no main commit access',
+        { permissions: { ...enqueuePermissions, contents: undefined } },
+        '.permissions.contents',
+      ],
+      [
         'no Actions history access',
-        { permissions: { 'pull-requests': 'read' } },
+        { permissions: { ...enqueuePermissions, actions: undefined } },
         '.permissions.actions',
       ],
       [
@@ -857,8 +863,8 @@ gh api graphql -f query='mutation($pullRequest: ID!, $head: GitObjectID!) { enqu
       ],
       [
         'additional GITHUB_TOKEN access',
-        { permissions: { ...enqueuePermissions, contents: 'read' } },
-        '.permissions.contents',
+        { permissions: { ...enqueuePermissions, issues: 'read' } },
+        '.permissions.issues',
       ],
       ['a self-hosted runner', { 'runs-on': ['self-hosted'] }, '.runs-on'],
       ['a matrix', { strategy: { matrix: { attempt: [1, 2] } } }, '.strategy'],

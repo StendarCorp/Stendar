@@ -2711,12 +2711,7 @@ describe('nightly and stable release contracts', () => {
       expect(jobs.enqueue?.if).toBe(
         `!cancelled() && ${mainOnly} && needs.admit.outputs.run-attempt == github.run_attempt && needs.gate.result == 'success' && needs.gate.outputs.enqueue == 'true'`,
       );
-      expect(jobs.enqueue?.permissions).toEqual({
-        actions: 'read',
-        'pull-requests': 'read',
-        checks: 'read',
-        statuses: 'read',
-      });
+      expect(jobs.enqueue?.permissions).toEqual(readOnly);
       function runs(condition: unknown, context: Record<string, string>) {
         assert(typeof condition === 'string');
         return condition.split(' && ').every((term) => {
@@ -2997,7 +2992,10 @@ printf '%s\\n' "$*" >> ../enqueue.log
           },
         ]);
       expect
-        .soft(requests(access, accepted, () => requireChecks(99)), 'changed required check app')
+        .soft(
+          requests(access, accepted, () => requireChecks(99)),
+          'changed required check app',
+        )
         .toBe(0);
       access.api(
         rules + '1',
@@ -3045,6 +3043,13 @@ printf '%s\\n' "$*" >> ../enqueue.log
       changed.enforce('enforced');
       changed.decide('primary-ready');
       const ready = judgmentOf(changed.admission());
+      expect
+        .soft(
+          requests(changed, ready, () => changed.api('commits/main', { sha: changed.original })),
+          'main advanced after gate while the pull request still reports the reviewed base',
+        )
+        .toBe(0);
+      changed.api('commits/main', { sha: changed.base });
       expect
         .soft(
           requests(changed, ready, () =>
