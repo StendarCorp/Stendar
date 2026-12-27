@@ -68,7 +68,11 @@ export function parseJudgment(text: string | undefined): Judgment {
 
 async function gate() {
   if (readEnforcement(process.cwd()) === 'advisory')
-    return 'Review enforcement is advisory, so queue entry does not wait for a passing judgment';
+    return {
+      summary:
+        'Review enforcement is advisory, so queue entry does not wait for a passing judgment',
+      confirmation: 'advisory',
+    };
   if (required('GITHUB_REF') !== 'refs/heads/main')
     throw new Error('Queue entry is checked only on main');
   const pullRequest = Number(required('QUEUE_PULL_REQUEST'));
@@ -83,7 +87,7 @@ async function gate() {
     throw new Error(
       `The review judgment covers ${judgment.base}..${judgment.head}, not the requested ${base}..${head}`,
     );
-  await confirmAdmission(
+  const confirmation = await confirmAdmission(
     {
       cwd: process.cwd(),
       repo: required('GITHUB_REPOSITORY'),
@@ -96,15 +100,24 @@ async function gate() {
     judgment.evidence,
     required('GITHUB_TRIGGERING_ACTOR'),
   );
-  return `Queue entry requested for PR ${pullRequest} after a passing review judgment of ${base}..${head}`;
+  return {
+    summary: `Queue entry requested for PR ${pullRequest} after a passing review judgment of ${base}..${head}`,
+    confirmation: JSON.stringify({
+      pullRequest,
+      base,
+      head,
+      runAttempt: judgment.runAttempt,
+      ...confirmation,
+    }),
+  };
 }
 
 if (import.meta.main) {
   const summary = required('GITHUB_STEP_SUMMARY');
   try {
-    const line = await gate();
+    const { summary: line, confirmation } = await gate();
     appendFileSync(summary, line + '.\n');
-    appendFileSync(required('GITHUB_OUTPUT'), 'enqueue=true\n');
+    appendFileSync(required('GITHUB_OUTPUT'), `enqueue=true\nconfirmation=${confirmation}\n`);
   } catch (error) {
     appendFileSync(summary, 'Queue entry not requested: ' + reason(error) + '.\n');
     process.stderr.write(reason(error) + '\n');

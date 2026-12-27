@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { dump } from 'js-yaml';
+import { dump, load } from 'js-yaml';
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -638,6 +638,20 @@ describe('workflow hardening check', () => {
     const enqueueRun = `set -euo pipefail
 gh api graphql -f query='mutation($pullRequest: ID!, $head: GitObjectID!) { enqueuePullRequest(input: {pullRequestId: $pullRequest, expectedHeadOid: $head}) { mergeQueueEntry { position } } }' -f pullRequest="$QUEUE_PULL_REQUEST_ID" -f head="$QUEUE_HEAD"
 `;
+    const { jobs } = load(readFileSync(join(WORKFLOW_DIRECTORY, 'merge-queue.yml'), 'utf8')) as {
+      jobs: { enqueue: { steps: [Step, { run: string }, Step] } };
+    };
+    const confirmationStep: Step = {
+      name: 'Confirm',
+      env: {
+        GH_TOKEN: '${{ github.token }}',
+        QUEUE_PULL_REQUEST: '${{ inputs.pull-request }}',
+        QUEUE_PULL_REQUEST_ID: '${{ needs.admit.outputs.pull-request-id }}',
+        QUEUE_HEAD: '${{ inputs.head }}',
+        QUEUE_CONFIRMATION: '${{ needs.gate.outputs.confirmation }}',
+      },
+      run: jobs.enqueue.steps[1].run,
+    };
     const queueEnv = {
       GH_TOKEN: '${{ steps.token.outputs.token }}',
       QUEUE_PULL_REQUEST_ID: '${{ needs.admit.outputs.pull-request-id }}',
@@ -646,11 +660,11 @@ gh api graphql -f query='mutation($pullRequest: ID!, $head: GitObjectID!) { enqu
     const enqueueStep = (run = enqueueRun): Step => ({ name: 'Enqueue', env: queueEnv, run });
     const sameAttempt = `!cancelled() && ${mainOnly} && needs.admit.outputs.run-attempt == github.run_attempt && needs.gate.result == 'success' && needs.gate.outputs.enqueue == 'true'`;
     const differs = (path: string) =>
-      `merge-queue.yml jobs.enqueue${path} differs from the one enqueue job this check allows; the enqueue job needs admit and gate, runs on main unless cancelled, in the same run attempt and only when the gate succeeds and asks for entry, on ubuntu-24.04 in its environment with permissions: {}, and has two steps: the token action at its manifest SHA with its two credentials and three write permissions, then the one enqueue script with only GH_TOKEN, QUEUE_PULL_REQUEST_ID and QUEUE_HEAD`;
+      `merge-queue.yml jobs.enqueue${path} differs from the one enqueue job this check allows; the enqueue job needs admit and gate, runs on main unless cancelled, in the same run attempt and only when the gate succeeds and asks for entry, on ubuntu-24.04 in its environment with read access only to actions and pull requests, and runs only the pinned token action, the pinned read-only confirmation with the job token, and the one enqueue script with the App token, QUEUE_PULL_REQUEST_ID and QUEUE_HEAD`;
     const admitDiffers = (path: string) =>
       `merge-queue.yml jobs.admit${path} differs from the one admit job this check allows; the admit job runs on main on ubuntu-24.04 with read access to contents, pull requests, checks and statuses, outputs only the pull request id from its admit step and the run attempt, and runs only the job clock, checkout and setup-node at their manifest SHAs, the admission script with GH_TOKEN, QUEUE_PULL_REQUEST and QUEUE_HEAD, and the time budget`;
     const gateDiffers = (path: string) =>
-      `merge-queue.yml jobs.gate${path} differs from the one gate job this check allows; the gate job needs admit and judge-review, runs on main unless cancelled and only after admit succeeds, on ubuntu-24.04 with no environment and read access to contents, actions, pull requests, checks and statuses, outputs only enqueue from its gate step, and runs only the job clock, checkout and setup-node at their manifest SHAs, the queue gate script with GH_TOKEN, QUEUE_PULL_REQUEST, QUEUE_HEAD and QUEUE_JUDGMENT, and the time budget`;
+      `merge-queue.yml jobs.gate${path} differs from the one gate job this check allows; the gate job needs admit and judge-review, runs on main unless cancelled and only after admit succeeds, on ubuntu-24.04 with no environment and read access to contents, actions, pull requests, checks and statuses, outputs only enqueue and confirmation from its gate step, and runs only the job clock, checkout and setup-node at their manifest SHAs, the queue gate script with GH_TOKEN, QUEUE_PULL_REQUEST, QUEUE_HEAD and QUEUE_JUDGMENT, and the time budget`;
     const gateStep: Step = {
       name: 'Gate',
       id: 'gate',
@@ -739,7 +753,10 @@ gh api graphql -f query='mutation($pullRequest: ID!, $head: GitObjectID!) { enqu
                 statuses: 'read',
               },
               'timeout-minutes': 5,
-              outputs: { enqueue: '${{ steps.gate.outputs.enqueue }}' },
+              outputs: {
+                enqueue: '${{ steps.gate.outputs.enqueue }}',
+                confirmation: '${{ steps.gate.outputs.confirmation }}',
+              },
               steps: gateSteps,
               ...overrides.gate,
             },
@@ -749,9 +766,9 @@ gh api graphql -f query='mutation($pullRequest: ID!, $head: GitObjectID!) { enqu
               if: sameAttempt,
               'runs-on': 'ubuntu-24.04',
               environment: 'merge-queue',
-              permissions: {},
+              permissions: { actions: 'read', 'pull-requests': 'read' },
               'timeout-minutes': 5,
-              steps: [tokenStep, enqueueStep()],
+              steps: [tokenStep, confirmationStep, enqueueStep()],
               ...overrides.enqueue,
             },
           },
@@ -818,9 +835,14 @@ gh api graphql -f query='mutation($pullRequest: ID!, $head: GitObjectID!) { enqu
         '.if',
       ],
       [
-        'GITHUB_TOKEN access',
+        'no Actions history access',
         { permissions: { 'pull-requests': 'read' } },
-        '.permissions.pull-requests',
+        '.permissions.actions',
+      ],
+      [
+        'additional GITHUB_TOKEN access',
+        { permissions: { actions: 'read', 'pull-requests': 'read', contents: 'read' } },
+        '.permissions.contents',
       ],
       ['a self-hosted runner', { 'runs-on': ['self-hosted'] }, '.runs-on'],
       ['a matrix', { strategy: { matrix: { attempt: [1, 2] } } }, '.strategy'],
@@ -841,9 +863,53 @@ gh api graphql -f query='mutation($pullRequest: ID!, $head: GitObjectID!) { enqu
     });
 
     it.each([
-      ['a checkout first', [checkout, tokenStep, enqueueStep()], '.steps'],
-      ['a second token step', [tokenStep, tokenStep, enqueueStep()], '.steps'],
-      ['a second enqueue', [tokenStep, enqueueStep(), enqueueStep()], '.steps'],
+      [
+        'a bypassed read',
+        [tokenStep, { ...confirmationStep, run: 'true' }, enqueueStep()],
+        '.steps[1].run',
+      ],
+      [
+        'an added command during confirmation',
+        [
+          tokenStep,
+          { ...confirmationStep, run: jobs.enqueue.steps[1].run + '\necho confirmed' },
+          enqueueStep(),
+        ],
+        '.steps[1].run',
+      ],
+      [
+        'a confirmation that ignores errors',
+        [tokenStep, { ...confirmationStep, 'continue-on-error': true }, enqueueStep()],
+        '.steps[1].continue-on-error',
+      ],
+      [
+        'the writer credential during confirmation',
+        [
+          tokenStep,
+          {
+            ...confirmationStep,
+            env: { ...(confirmationStep.env as Step), GH_TOKEN: queueEnv.GH_TOKEN },
+          },
+          enqueueStep(),
+        ],
+        '.steps[1].env.GH_TOKEN',
+      ],
+      [
+        'an advisory override during confirmation',
+        [
+          tokenStep,
+          {
+            ...confirmationStep,
+            env: { ...(confirmationStep.env as Step), QUEUE_CONFIRMATION: 'advisory' },
+          },
+          enqueueStep(),
+        ],
+        '.steps[1].env.QUEUE_CONFIRMATION',
+      ],
+      ['a delay after confirmation', [confirmationStep, tokenStep, enqueueStep()], '.steps[0].id'],
+      ['a checkout first', [checkout, tokenStep, confirmationStep, enqueueStep()], '.steps'],
+      ['a second token step', [tokenStep, tokenStep, confirmationStep, enqueueStep()], '.steps'],
+      ['a second enqueue', [tokenStep, confirmationStep, enqueueStep(), enqueueStep()], '.steps'],
       [
         'a token permission left at read',
         [
@@ -851,6 +917,7 @@ gh api graphql -f query='mutation($pullRequest: ID!, $head: GitObjectID!) { enqu
             ...tokenStep,
             with: { ...(tokenStep.with as Step), 'permission-merge-queues': 'read' },
           },
+          confirmationStep,
           enqueueStep(),
         ],
         '.steps[0].with.permission-merge-queues',
@@ -862,35 +929,52 @@ gh api graphql -f query='mutation($pullRequest: ID!, $head: GitObjectID!) { enqu
             ...tokenStep,
             with: { ...(tokenStep.with as Step), 'permission-workflows': 'write' },
           },
+          confirmationStep,
           enqueueStep(),
         ],
         '.steps[0].with.permission-workflows',
       ],
       [
         'token step variables',
-        [{ ...tokenStep, env: { NODE_OPTIONS: '--require ./x' } }, enqueueStep()],
+        [{ ...tokenStep, env: { NODE_OPTIONS: '--require ./x' } }, confirmationStep, enqueueStep()],
         '.steps[0].env',
       ],
       [
         'a head from another expression',
-        [tokenStep, { ...enqueueStep(), env: { ...queueEnv, QUEUE_HEAD: '${{ github.sha }}' } }],
-        '.steps[1].env.QUEUE_HEAD',
+        [
+          tokenStep,
+          confirmationStep,
+          { ...enqueueStep(), env: { ...queueEnv, QUEUE_HEAD: '${{ github.sha }}' } },
+        ],
+        '.steps[2].env.QUEUE_HEAD',
       ],
       [
         'a variable that loads code into the enqueue shell',
-        [tokenStep, { ...enqueueStep(), env: { ...queueEnv, BASH_ENV: 'run.sh' } }],
-        '.steps[1].env.BASH_ENV',
+        [
+          tokenStep,
+          confirmationStep,
+          { ...enqueueStep(), env: { ...queueEnv, BASH_ENV: 'run.sh' } },
+        ],
+        '.steps[2].env.BASH_ENV',
       ],
       [
         'enqueue variables from an expression',
-        [tokenStep, { ...enqueueStep(), env: '${{ fromJSON(inputs.env) }}' }],
-        '.steps[1].env',
+        [tokenStep, confirmationStep, { ...enqueueStep(), env: '${{ fromJSON(inputs.env) }}' }],
+        '.steps[2].env',
       ],
-      ['another shell', [tokenStep, { ...enqueueStep(), shell: 'python {0}' }], '.steps[1].shell'],
+      [
+        'another shell',
+        [tokenStep, confirmationStep, { ...enqueueStep(), shell: 'python {0}' }],
+        '.steps[2].shell',
+      ],
       [
         'an expression in a step name',
-        [tokenStep, { ...enqueueStep(), name: 'Queue ${{ steps.token.outputs.token }}' }],
-        '.steps[1].name',
+        [
+          tokenStep,
+          confirmationStep,
+          { ...enqueueStep(), name: 'Queue ${{ steps.token.outputs.token }}' },
+        ],
+        '.steps[2].name',
       ],
     ])('refuses enqueue steps with %s', (_case, steps, path) => {
       expect(queueViolations(withSteps(...steps))).toEqual([differs(path)]);
@@ -914,8 +998,8 @@ gh api graphql -f query='mutation($pullRequest: ID!, $head: GitObjectID!) { enqu
         enqueueRun.replace('expectedHeadOid: $head', 'expectedHeadOid: $head, jump: true'),
       ],
     ])('refuses an enqueue script with %s', (_case, run) => {
-      expect(queueViolations(withSteps(tokenStep, enqueueStep(run)))).toEqual([
-        differs('.steps[1].run'),
+      expect(queueViolations(withSteps(tokenStep, confirmationStep, enqueueStep(run)))).toEqual([
+        differs('.steps[2].run'),
       ]);
     });
 
@@ -925,7 +1009,9 @@ gh api graphql -f query='mutation($pullRequest: ID!, $head: GitObjectID!) { enqu
     ])(
       'refuses a token action named by %s, which could run other code with the queue key',
       (_case, uses) => {
-        expect(queueViolations(withSteps({ ...tokenStep, uses }, enqueueStep()))).toEqual([
+        expect(
+          queueViolations(withSteps({ ...tokenStep, uses }, confirmationStep, enqueueStep())),
+        ).toEqual([
           differs('.steps[0].uses'),
           'merge-queue.yml jobs.enqueue reads the secrets context outside its token step; pass the queue App key only to the token action as its credentials',
         ]);
@@ -997,6 +1083,11 @@ gh api graphql -f query='mutation($pullRequest: ID!, $head: GitObjectID!) { enqu
           },
         },
         '.permissions.actions',
+      ],
+      [
+        'a forged confirmation',
+        { outputs: { enqueue: '${{ steps.gate.outputs.enqueue }}', confirmation: 'advisory' } },
+        '.outputs.confirmation',
       ],
       [
         'an output that always asks for entry',
@@ -1077,8 +1168,8 @@ gh api graphql -f query='mutation($pullRequest: ID!, $head: GitObjectID!) { enqu
         ...enqueueStep(),
         env: { ...queueEnv, GH_TOKEN: '${{ secrets.QUEUE_APP_PRIVATE_KEY }}' },
       };
-      expect(queueViolations(withSteps(tokenStep, leaked))).toEqual([
-        differs('.steps[1].env.GH_TOKEN'),
+      expect(queueViolations(withSteps(tokenStep, confirmationStep, leaked))).toEqual([
+        differs('.steps[2].env.GH_TOKEN'),
         'merge-queue.yml jobs.enqueue reads the secrets context outside its token step; pass the queue App key only to the token action as its credentials',
       ]);
     });

@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 
+import { hash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import process from 'node:process';
@@ -104,11 +105,13 @@ function pinnedAction(name: string): string {
 
 const tokenAction = 'actions/create-github-app-token';
 const tokenCredentials = new Set(['app-id', 'private-key']);
+const confirmationRun = Symbol('read-only queue confirmation');
+const confirmationDigest = '45370e7d0831ef32fd16b7ce6d211afd4f6a9db9f5cd73285c86c839ed799b42';
 const enqueueRun = `set -euo pipefail
 gh api graphql -f query='mutation($pullRequest: ID!, $head: GitObjectID!) { enqueuePullRequest(input: {pullRequestId: $pullRequest, expectedHeadOid: $head}) { mergeQueueEntry { position } } }' -f pullRequest="$QUEUE_PULL_REQUEST_ID" -f head="$QUEUE_HEAD"`;
 const queueLabels = new Set(['name', 'timeout-minutes']);
 const queueShapeFix =
-  'the enqueue job needs admit and gate, runs on main unless cancelled, in the same run attempt and only when the gate succeeds and asks for entry, on ubuntu-24.04 in its environment with permissions: {}, and has two steps: the token action at its manifest SHA with its two credentials and three write permissions, then the one enqueue script with only GH_TOKEN, QUEUE_PULL_REQUEST_ID and QUEUE_HEAD';
+  'the enqueue job needs admit and gate, runs on main unless cancelled, in the same run attempt and only when the gate succeeds and asks for entry, on ubuntu-24.04 in its environment with read access only to actions and pull requests, and runs only the pinned token action, the pinned read-only confirmation with the job token, and the one enqueue script with the App token, QUEUE_PULL_REQUEST_ID and QUEUE_HEAD';
 const admitShapeFix =
   'the admit job runs on main on ubuntu-24.04 with read access to contents, pull requests, checks and statuses, outputs only the pull request id from its admit step and the run attempt, and runs only the job clock, checkout and setup-node at their manifest SHAs, the admission script with GH_TOKEN, QUEUE_PULL_REQUEST and QUEUE_HEAD, and the time budget';
 
@@ -140,7 +143,7 @@ function admitJob(): YamlMapping {
 }
 
 const gateShapeFix =
-  'the gate job needs admit and judge-review, runs on main unless cancelled and only after admit succeeds, on ubuntu-24.04 with no environment and read access to contents, actions, pull requests, checks and statuses, outputs only enqueue from its gate step, and runs only the job clock, checkout and setup-node at their manifest SHAs, the queue gate script with GH_TOKEN, QUEUE_PULL_REQUEST, QUEUE_HEAD and QUEUE_JUDGMENT, and the time budget';
+  'the gate job needs admit and judge-review, runs on main unless cancelled and only after admit succeeds, on ubuntu-24.04 with no environment and read access to contents, actions, pull requests, checks and statuses, outputs only enqueue and confirmation from its gate step, and runs only the job clock, checkout and setup-node at their manifest SHAs, the queue gate script with GH_TOKEN, QUEUE_PULL_REQUEST, QUEUE_HEAD and QUEUE_JUDGMENT, and the time budget';
 
 function gateJob(): YamlMapping {
   return {
@@ -154,7 +157,10 @@ function gateJob(): YamlMapping {
       checks: 'read',
       statuses: 'read',
     },
-    outputs: { enqueue: '${{ steps.gate.outputs.enqueue }}' },
+    outputs: {
+      enqueue: '${{ steps.gate.outputs.enqueue }}',
+      confirmation: '${{ steps.gate.outputs.confirmation }}',
+    },
     steps: [
       { run: 'echo "STENDAR_JOB_STARTED_AT=$(date +%s)" >> "$GITHUB_ENV"' },
       { uses: pinnedAction('actions/checkout'), with: { 'persist-credentials': false } },
@@ -180,7 +186,7 @@ function enqueueJob(environment: string): YamlMapping {
     if: `!cancelled() && ${mainBranchCondition} && needs.admit.outputs.run-attempt == github.run_attempt && needs.gate.result == 'success' && needs.gate.outputs.enqueue == 'true'`,
     'runs-on': 'ubuntu-24.04',
     environment,
-    permissions: {},
+    permissions: { actions: 'read', 'pull-requests': 'read' },
     steps: [
       {
         id: 'token',
@@ -192,6 +198,16 @@ function enqueueJob(environment: string): YamlMapping {
           'permission-merge-queues': 'write',
           'permission-pull-requests': 'write',
         },
+      },
+      {
+        env: {
+          GH_TOKEN: '${{ github.token }}',
+          QUEUE_PULL_REQUEST: '${{ inputs.pull-request }}',
+          QUEUE_PULL_REQUEST_ID: '${{ needs.admit.outputs.pull-request-id }}',
+          QUEUE_HEAD: '${{ inputs.head }}',
+          QUEUE_CONFIRMATION: '${{ needs.gate.outputs.confirmation }}',
+        },
+        run: confirmationRun,
       },
       {
         env: {
@@ -582,6 +598,10 @@ function comparableJob(job: unknown): unknown {
 }
 
 function firstDifference(actual: unknown, expected: unknown, path: string): string | undefined {
+  if (expected === confirmationRun)
+    return typeof actual === 'string' && hash('sha256', actual) === confirmationDigest
+      ? undefined
+      : path;
   if (isMapping(expected)) {
     if (!isMapping(actual)) return path;
     for (const key of new Set([...Object.keys(expected), ...Object.keys(actual)])) {

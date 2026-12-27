@@ -2698,7 +2698,7 @@ describe('nightly and stable release contracts', () => {
       expect(jobs.enqueue?.if).toBe(
         `!cancelled() && ${mainOnly} && needs.admit.outputs.run-attempt == github.run_attempt && needs.gate.result == 'success' && needs.gate.outputs.enqueue == 'true'`,
       );
-      expect(jobs.enqueue?.permissions).toEqual({});
+      expect(jobs.enqueue?.permissions).toEqual({ actions: 'read', 'pull-requests': 'read' });
       function runs(condition: unknown, context: Record<string, string>) {
         assert(typeof condition === 'string');
         return condition.split(' && ').every((term) => {
@@ -2767,7 +2767,10 @@ describe('nightly and stable release contracts', () => {
           QUEUE_PULL_REQUEST: number,
           QUEUE_HEAD: target.head,
         });
-        if (afterGate) passed(outcome);
+        if (afterGate) {
+          passed(outcome);
+          expect(outcome.output).not.toContain('confirmation=advisory');
+        }
         if (!/^enqueue=true$/m.test(outcome.output)) return 0;
         afterGate?.();
         const bin = join(fixture.root, 'enqueue-bin');
@@ -2796,8 +2799,10 @@ printf '%s\\n' "$*" >> ../enqueue.log
           assert(typeof step.run === 'string');
           const env: Record<string, string> = {};
           for (const [key, expression] of Object.entries(step.env ?? {})) {
-            assert(typeof expression === 'string' && expression in values);
-            env[key] = values[expression];
+            assert(typeof expression === 'string');
+            const value = values[expression];
+            assert(value !== undefined);
+            env[key] = value;
           }
           const result = spawnSync('bash', ['-e', '-c', step.run], {
             cwd: fixture.repo,
@@ -2877,8 +2882,8 @@ printf '%s\\n' "$*" >> ../enqueue.log
       expect(requests(fixture, judgment), 'unknown mode').toBe(0);
 
       const waiting = reviewPolicyFixture();
-      waiting.enforce('enforced');
       const other = waiting.pullRequest(8, { 'notes/other.md': 'other' });
+      waiting.enforce('enforced');
       other.decide('primary-ready');
       waiting.decide('primary-ready');
       const prior = judgmentOf(waiting.admission());

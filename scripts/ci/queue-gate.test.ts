@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { assert, describe, expect, it } from 'vitest';
+import type { Judgment } from './queue-gate.ts';
 import { passed, reviewPolicyFixture } from './review-policy-fixture.ts';
 
 type Fixture = ReturnType<typeof reviewPolicyFixture>;
@@ -12,6 +13,21 @@ function judgment(fixture: Fixture, env: Record<string, string> = {}) {
   const output = /^judgment=(.+)$/m.exec(result.output)?.[1];
   if (!output) throw new Error('The judge supplied no judgment');
   return output;
+}
+
+function admitted(result: ReturnType<Fixture['gate']>, judged: string) {
+  passed(result);
+  const confirmation = /^enqueue=true\nconfirmation=(.+)\n$/.exec(result.output)?.[1];
+  assert(confirmation);
+  const { pullRequest, base, head, runAttempt, evidence } = JSON.parse(judged) as Judgment;
+  expect(JSON.parse(confirmation)).toMatchObject({
+    pullRequest,
+    base,
+    head,
+    runAttempt,
+    record: evidence.record,
+    exception: evidence.exception,
+  });
 }
 
 function stopped(result: ReturnType<Fixture['gate']>) {
@@ -28,7 +44,7 @@ describe('Enforced queue entry', { timeout: 30000 }, () => {
     const other = fixture.pullRequest(8, { 'notes/other.md': 'other' });
     const judged = judgment(fixture);
     other.decide('hold');
-    expect(fixture.gate(judged).output).toBe('enqueue=true\n');
+    admitted(fixture.gate(judged), judged);
     fixture.decide('hold', fixture.head, 82);
     expect(stopped(fixture.gate(judged))).toContain('Review of PR 7 is on hold');
   });
@@ -65,8 +81,7 @@ describe('Enforced queue entry', { timeout: 30000 }, () => {
     change(fixture);
     expect(stopped(fixture.gate(judged))).toContain(reason);
     const unaffected = fixture.gate(eligible, { QUEUE_PULL_REQUEST: '8', QUEUE_HEAD: other.head });
-    passed(unaffected);
-    expect(unaffected.output).toBe('enqueue=true\n');
+    admitted(unaffected, eligible);
   });
 
   it.each(['author', 'dispatcher', 'operator'])(
@@ -79,7 +94,7 @@ describe('Enforced queue entry', { timeout: 30000 }, () => {
       fixture.decide('primary-ready');
       const judged = judgment(fixture);
       const dispatch = { GITHUB_TRIGGERING_ACTOR: 'dispatcher' };
-      expect(fixture.gate(judged, dispatch).output).toBe('enqueue=true\n');
+      admitted(fixture.gate(judged, dispatch), judged);
       fixture.api(`collaborators/${actor}/permission`, { permission: 'read' });
       expect(stopped(fixture.gate(judged, dispatch))).toContain('has read access');
     },
@@ -94,7 +109,7 @@ describe('Enforced queue entry', { timeout: 30000 }, () => {
       run === 2 ? [fixture.base, fixture.head] : [fixture.original, fixture.reviewed];
     fixture.decide('primary-ready', fixture.head, 3, undefined, run === 1 ? run : undefined);
     const judged = judgment(fixture);
-    expect(fixture.gate(judged).output).toBe('enqueue=true\n');
+    admitted(fixture.gate(judged), judged);
     const refuses = (change: string, reason: string) => {
       const result = fixture.gate(judged);
       expect.soft(result, change).toMatchObject({ status: 1, output: '' });
@@ -187,7 +202,7 @@ describe('Enforced queue entry', { timeout: 30000 }, () => {
     const fixture = reviewPolicyFixture();
     fixture.emergency();
     const judged = judgment(fixture);
-    expect(fixture.gate(judged).output).toBe('enqueue=true\n');
+    admitted(fixture.gate(judged), judged);
     const clock = `Date.now = () => ${Date.parse(String(fixture.authorization().expiresAt))};`;
     const expired = fixture.gate(judged, {
       NODE_OPTIONS: `--import=data:text/javascript,${encodeURIComponent(clock)}`,

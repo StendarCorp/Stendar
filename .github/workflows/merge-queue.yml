@@ -102,6 +102,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       enqueue: ${{ steps.gate.outputs.enqueue }}
+      confirmation: ${{ steps.gate.outputs.confirmation }}
     steps:
       - name: Start the job clock
         run: echo "STENDAR_JOB_STARTED_AT=$(date +%s)" >> "$GITHUB_ENV"
@@ -134,7 +135,9 @@ jobs:
     name: Queue the reviewed head
     runs-on: ubuntu-24.04
     environment: merge-queue
-    permissions: {}
+    permissions:
+      actions: read
+      pull-requests: read
     timeout-minutes: 5
     steps:
       - name: Mint the queue App token
@@ -146,6 +149,101 @@ jobs:
           permission-contents: write
           permission-merge-queues: write
           permission-pull-requests: write
+
+      - name: Confirm the gate evidence with read-only access
+        env:
+          GH_TOKEN: ${{ github.token }}
+          QUEUE_PULL_REQUEST: ${{ inputs.pull-request }}
+          QUEUE_PULL_REQUEST_ID: ${{ needs.admit.outputs.pull-request-id }}
+          QUEUE_HEAD: ${{ inputs.head }}
+          QUEUE_CONFIRMATION: ${{ needs.gate.outputs.confirmation }}
+        run: |
+          set -euo pipefail
+          node --input-type=commonjs <<'NODE'
+          const { execFileSync } = require('node:child_process');
+          const env = process.env;
+          if (env.QUEUE_CONFIRMATION === 'advisory') process.exit(0);
+          const { pullRequest, base, head, runAttempt, plans, openedAt, record, exception } =
+            JSON.parse(env.QUEUE_CONFIRMATION);
+          function requireCurrent(ok, fact) {
+            if (!ok) throw new Error('Cannot confirm ' + fact + ' before queue entry');
+          }
+          requireCurrent(String(pullRequest) === env.QUEUE_PULL_REQUEST && head === env.QUEUE_HEAD &&
+            base === env.GITHUB_SHA && String(runAttempt) === env.GITHUB_RUN_ATTEMPT &&
+            (record || exception) && plans[0].head === head, 'gate evidence');
+          const repo = env.GITHUB_REPOSITORY;
+          function read(path) {
+            const raw = execFileSync('gh', ['api', '--method', 'GET', 'repos/' + repo + '/' + path],
+              { timeout: 30000, maxBuffer: 16 * 1024 * 1024, stdio: 'pipe' });
+            return JSON.parse(raw.toString('utf8'));
+          }
+          function artifact(run, name, id, digest) {
+            const listing = read('actions/runs/' + run + '/artifacts?name=' + name);
+            const file = listing.artifacts[0];
+            requireCurrent(listing.total_count === 1 && listing.artifacts.length === 1 &&
+              file.id === id && file.name === name && file.workflow_run.id === run &&
+              file.expired === false && file.digest === 'sha256:' + digest, name);
+          }
+          function successful(row, workflow, event, id, sha, actor) {
+            requireCurrent(row.id === id && row.path === '.github/workflows/' + workflow &&
+              row.repository.full_name === repo && row.head_repository.full_name === repo &&
+              row.event === event && row.actor.login === actor && row.head_sha === sha &&
+              row.run_attempt === 1 && row.status === 'completed' && row.conclusion === 'success', workflow);
+          }
+          function latest(workflow, title, branch, expected) {
+            const path = 'actions/workflows/' + workflow + '/runs?event=workflow_dispatch' + branch + '&per_page=100';
+            let total;
+            let prior = Infinity;
+            const seen = new Set();
+            for (let page = 1; page <= 10; page++) {
+              const { total_count: count, workflow_runs: rows } = read(page === 1 ? path : path + '&page=' + page);
+              total ??= count;
+              requireCurrent(Number.isSafeInteger(count) && count === total && Array.isArray(rows) &&
+                rows.length === Math.min(100, count - seen.size), 'complete history');
+              for (const row of rows) {
+                requireCurrent(Number.isSafeInteger(row.id) && row.id > 0 && !seen.has(row.id) &&
+                  Number.isSafeInteger(row.run_number) && row.run_number > 0 && row.run_number < prior &&
+                  typeof row.display_title === 'string' && row.display_title.trim(), 'history order');
+                seen.add(row.id);
+                prior = row.run_number;
+              }
+              const row = rows.find(item => item.display_title === title + pullRequest);
+              if (row) {
+                requireCurrent(expected && row.run_number === expected.sequence && row.head_branch === 'main',
+                  'latest ' + title + pullRequest);
+                successful(row, workflow, 'workflow_dispatch', expected.id, expected.base, expected.actor);
+                return;
+              }
+              if (seen.size === count || Date.parse(rows.at(-1).created_at) < Date.parse(openedAt)) {
+                requireCurrent(expected === null, 'recorded ' + title + pullRequest);
+                return;
+              }
+            }
+            throw new Error('Incomplete review history');
+          }
+          for (const plan of plans) {
+            successful(read('actions/runs/' + plan.run.id), 'ci.yml', 'pull_request',
+              plan.run.id, plan.head, plan.run.actor);
+            artifact(plan.run.id, 'stendar-review-plan', plan.artifact, plan.digest);
+          }
+          if (record) artifact(record.id, 'review-decision', record.artifact.id, record.artifact.digest);
+          if (exception) {
+            artifact(exception.id, 'emergency-review-authorization', exception.artifact.id, exception.artifact.digest);
+            latest('emergency-review.yml', 'Emergency review for PR ', '', exception);
+          }
+          const pr = read('pulls/' + pullRequest);
+          requireCurrent(pr.number === pullRequest && pr.node_id === env.QUEUE_PULL_REQUEST_ID &&
+            pr.head.sha === head && pr.head.repo.full_name === repo && pr.base.ref === 'main' &&
+            pr.head.repo.id === pr.base.repo.id && pr.base.sha === base && pr.created_at === openedAt &&
+            pr.state === 'open' && pr.merged === false && pr.draft === false &&
+            !pr.labels.some(label => label.name.toLowerCase().startsWith('outside-')), 'open comparison');
+          latest('review-coverage.yml', 'Review coverage for PR ', '&branch=main', record);
+          if (exception) {
+            const now = Date.now();
+            requireCurrent(Date.parse(exception.issuedAt) <= now && now < Date.parse(exception.expiresAt),
+              'unexpired exception');
+          }
+          NODE
 
       - name: Queue the pull request at the reviewed head
         env:

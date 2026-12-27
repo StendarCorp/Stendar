@@ -9,7 +9,7 @@ import {
   utcInstant,
   type EmergencyAuthorization,
 } from './emergency-review.ts';
-import { githubJson, githubPages, readArtifact } from './review-artifacts.ts';
+import { githubJson, githubPages, verifiedArtifact } from './review-artifacts.ts';
 import { fullSha } from './review-decision.ts';
 import { reviewGitText } from './review-git.ts';
 import {
@@ -111,13 +111,19 @@ function isMerged(cwd: string, head: string, policy: string) {
   return gitSucceeds(cwd, 'merge-base', '--is-ancestor', head, policy);
 }
 
-export function verifyEmergency(input: {
+type EmergencyInput = {
   readonly repo: string;
   readonly pullRequest: number;
   readonly policy: string;
   readonly cwd: string;
   readonly observed: EmergencyObservation;
-}): EmergencyAuthorization {
+};
+
+export function verifyEmergency(input: EmergencyInput): EmergencyAuthorization {
+  return emergencyEvidence(input).authorization;
+}
+
+export function emergencyEvidence(input: EmergencyInput) {
   const { repo, pullRequest, policy, cwd, observed } = input;
   const { run } = observed;
   const incomplete = [
@@ -169,9 +175,8 @@ export function verifyEmergency(input: {
     throw new Error(
       `The recording workflow or policy code used by emergency run ${id} differs from the protected version at ${policy}: ${changed.join(', ')}. Record a new exception`,
     );
-  const recorded: unknown = JSON.parse(
-    readArtifact(repo, id, emergencyArtifact, emergencyFile).toString('utf8'),
-  );
+  const artifact = verifiedArtifact(repo, id, emergencyArtifact, emergencyFile);
+  const recorded: unknown = JSON.parse(artifact.contents.toString('utf8'));
   let authorization: EmergencyAuthorization;
   try {
     authorization = parseAuthorization(recorded);
@@ -190,7 +195,7 @@ export function verifyEmergency(input: {
     utcInstant(authorization.issuedAt) !== created
   )
     throw new Error(`The authorization from emergency run ${id} does not match its GitHub run`);
-  return authorization;
+  return { authorization, artifact: { id: artifact.id, digest: artifact.digest } };
 }
 
 declare const readAfterEvidence: unique symbol;

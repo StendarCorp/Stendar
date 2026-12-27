@@ -10,7 +10,7 @@ import {
   requireExactComparison,
   readEvidence,
   requireUnexpired,
-  verifyEmergency,
+  emergencyEvidence,
   type EmergencyObservation,
   type EvidenceTime,
   type ListedException,
@@ -138,6 +138,7 @@ function reviewed(context: Context, seen: ReviewRecord | undefined) {
     return {
       kind: 'missing',
       seen,
+      artifact: undefined,
       reason: `No review decision is recorded for PR ${pullRequest}`,
     } as const;
   const record = confirmed(() => readDecision(repo, pullRequest, seen));
@@ -151,24 +152,31 @@ function reviewed(context: Context, seen: ReviewRecord | undefined) {
     return {
       kind: 'missing',
       seen,
+      artifact: record.artifact,
       reason: `The latest review decision for PR ${pullRequest} is an emergency simulation, which never authorizes a merge`,
     } as const;
   if (decision.head !== head)
     return {
       kind: 'missing',
       seen,
+      artifact: record.artifact,
       reason: `The latest review decision for PR ${pullRequest} covers head ${decision.head}, but the PR is at ${head}`,
     } as const;
   if (!candidate && decision.base !== base)
     return {
       kind: 'missing',
       seen,
+      artifact: record.artifact,
       reason: `The latest review decision for PR ${pullRequest} covers base ${decision.base}, but main is at ${base}`,
     } as const;
-  return { kind: 'reviewed', seen, record } as const;
+  return { kind: 'reviewed', seen, record, artifact: record.artifact } as const;
 }
 
+type Artifact = { readonly id: number; readonly digest: string };
+
 type Evaluation = {
+  readonly decisionArtifact: Artifact | undefined;
+  readonly exceptionArtifact: Artifact | undefined;
   readonly record: ReviewRecord | undefined;
   readonly decision: ReviewDecision;
   readonly actor: string;
@@ -202,6 +210,8 @@ function evaluate(
     const { decision, actor } = review.record;
     return {
       record: review.seen,
+      decisionArtifact: review.artifact,
+      exceptionArtifact: undefined,
       decision,
       actor,
       coverage:
@@ -213,10 +223,17 @@ function evaluate(
     };
   }
   let authorization: EmergencyAuthorization;
+  let exceptionArtifact: Artifact;
   let observed: EmergencyObservation;
   try {
     observed = observe();
-    authorization = verifyEmergency({ repo, pullRequest, policy, cwd, observed });
+    ({ authorization, artifact: exceptionArtifact } = emergencyEvidence({
+      repo,
+      pullRequest,
+      policy,
+      cwd,
+      observed,
+    }));
     requireExactComparison({ authorization, live, base, queued: !!candidate, cwd, policy });
   } catch (error) {
     const message = `${review.reason}. ${error instanceof NoEmergency ? 'No emergency exception applies either' : reason(error)}`;
@@ -226,6 +243,8 @@ function evaluate(
   }
   return {
     record: review.seen,
+    decisionArtifact: review.artifact,
+    exceptionArtifact,
     decision: {
       pullRequest,
       base: authorization.base,
@@ -300,9 +319,8 @@ export async function confirmAdmission(
   const admission = await confirmQueueAccess(ghReader(), repo, request, dispatcher);
   if (admission.kind === 'refused')
     throw new JudgmentStop('unconfirmed', notAdmitted(admission.reasons));
-  const { evidence: current, at } = readEvidence(() =>
-    reviewEvidence(evaluation, readPrPlans(repo, evaluation.decision).identities),
-  );
+  const { evidence: plans, at } = readEvidence(() => readPrPlans(repo, evaluation.decision));
+  const current = reviewEvidence(evaluation, plans.identities);
   confirmJudged(
     {
       head,
@@ -322,6 +340,25 @@ export async function confirmAdmission(
   if (!isDeepStrictEqual(current, judged))
     throw new JudgmentStop('unconfirmed', 'Review evidence changed after the admission judgment');
   reconfirmEvaluation(context, live.openedAt, evaluation);
+  const { authorization, decisionArtifact, exceptionArtifact } = evaluation;
+  const selected =
+    plans.current === plans.original ? [plans.current] : [plans.current, plans.original];
+  return {
+    openedAt: live.openedAt,
+    plans: selected.map(({ head, identity }) => ({ head, ...identity })),
+    record: current.record && { ...current.record, artifact: decisionArtifact },
+    exception:
+      authorization && current.exception
+        ? {
+            ...current.exception,
+            artifact: exceptionArtifact,
+            actor: authorization.githubActor,
+            base: authorization.base,
+            issuedAt: authorization.issuedAt,
+            expiresAt: authorization.expiresAt,
+          }
+        : null,
+  };
 }
 
 function reconfirmEvaluation(context: Context, openedAt: string, judged: Evaluation) {

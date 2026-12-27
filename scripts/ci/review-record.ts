@@ -1,4 +1,4 @@
-import { githubPages, readArtifact } from './review-artifacts.ts';
+import { githubPages, verifiedArtifact } from './review-artifacts.ts';
 import { parseDecision } from './review-decision.ts';
 import { earlierRun, latestRecord, observeRecord, type ReviewRecord } from './review-run.ts';
 
@@ -22,7 +22,11 @@ export function loadRecord(repo: string, pullRequest: number, openedAt?: string)
 }
 
 export function readDecision(repo: string, pullRequest: number, record: ReviewRecord) {
-  const raw = readArtifact(repo, record.id, 'review-decision', 'review-decision.json');
+  const {
+    contents: raw,
+    id,
+    digest,
+  } = verifiedArtifact(repo, record.id, 'review-decision', 'review-decision.json');
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw.toString('utf8'));
@@ -32,7 +36,7 @@ export function readDecision(repo: string, pullRequest: number, record: ReviewRe
   const decision = parseDecision(parsed);
   if (decision.base !== record.base || decision.pullRequest !== pullRequest)
     throw new Error('Decision does not match the recording workflow');
-  return { decision, actor: record.actor, recordId: record.id, record };
+  return { decision, actor: record.actor, recordId: record.id, record, artifact: { id, digest } };
 }
 
 export function observedRecord(repo: string, pullRequest: number, openedAt?: string) {
