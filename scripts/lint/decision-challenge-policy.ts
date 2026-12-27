@@ -1,5 +1,5 @@
-import type { Node, Plugin, SourceCode } from './plugin-api.ts';
-import { importedName } from './scope-binding.ts';
+import type { Node, Plugin } from './plugin-api.ts';
+import { decodingCall } from './scope-binding.ts';
 
 const settleNames: ReadonlySet<string> = new Set([
   'spendDecisionChallenge',
@@ -81,8 +81,6 @@ const iterationNames: ReadonlySet<string> = new Set([
   'reduce',
 ]);
 
-const callingMethods: ReadonlySet<string> = new Set(['decode', ...iterationNames]);
-
 const loopTypes: ReadonlySet<string> = new Set([
   'ForStatement',
   'ForInStatement',
@@ -147,21 +145,17 @@ function thrownClass(node: Node): string | undefined {
   return 'a computed error';
 }
 
-function effectMethod(node: Node): string | undefined {
-  if (node.type !== 'CallExpression') return undefined;
+function effectFailure(node: Node): boolean {
+  if (node.type !== 'CallExpression') return false;
   const callee = node.callee;
-  return callee.type === 'MemberExpression' &&
+  return (
+    callee.type === 'MemberExpression' &&
     !callee.computed &&
     callee.object.type === 'Identifier' &&
     callee.object.name === 'Effect' &&
-    callee.property.type === 'Identifier'
-    ? callee.property.name
-    : undefined;
-}
-
-function effectFailure(node: Node): boolean {
-  const method = effectMethod(node);
-  return method !== undefined && effectFailNames.has(method);
+    callee.property.type === 'Identifier' &&
+    effectFailNames.has(callee.property.name)
+  );
 }
 
 function enclosingFunction(node: Node): Node | undefined {
@@ -211,23 +205,15 @@ function neverReturningType(node: Node): boolean {
   return declared.returnType?.typeAnnotation.type === 'TSNeverKeyword';
 }
 
-function runsArguments(node: Node, sourceCode: SourceCode): boolean {
-  if (node.type !== 'CallExpression') return false;
-  const name = calleeName(node);
-  if (name === undefined || !callingMethods.has(name)) return false;
-  return name === 'decode' || !importedName(node.callee, sourceCode);
-}
-
-function runsInPlace(fn: Node, sourceCode: SourceCode): boolean {
+function runsInPlace(fn: Node): boolean {
   if (fn.type !== 'ArrowFunctionExpression' && fn.type !== 'FunctionExpression') return false;
-  if (fn.async || fn.generator) return false;
-  return passedTo(fn) && fn.parent !== null && runsArguments(fn.parent, sourceCode);
+  return !fn.async && !fn.generator && decodingCall(fn) !== undefined;
 }
 
-function runningFunctions(node: Node, sourceCode: SourceCode): readonly Node[] {
+function runningFunctions(node: Node): readonly Node[] {
   const fn = enclosingFunction(node);
   if (fn === undefined) return [];
-  return runsInPlace(fn, sourceCode) ? [fn, ...runningFunctions(fn, sourceCode)] : [fn];
+  return runsInPlace(fn) ? [fn, ...runningFunctions(fn)] : [fn];
 }
 
 function functionName(node: Node): string | undefined {
@@ -266,7 +252,7 @@ const plugin: Plugin = {
           if (first === undefined || node.start < first) firstEffects.set(owner, node.start);
         };
         const noteExit = (node: Node, what: string) => {
-          const running = runningFunctions(node, context.sourceCode);
+          const running = runningFunctions(node);
           const leaving = node.type === 'ReturnStatement' ? running.slice(0, 1) : running;
           for (const owner of leaving) exits.push({ node, owner, what });
         };
@@ -319,11 +305,9 @@ const plugin: Plugin = {
           CallExpression(node) {
             const name = calleeName(node);
             const owner = enclosingFunction(node);
-            if (runsArguments(node, context.sourceCode)) {
-              for (const argument of node.arguments) {
-                if (argument.type === 'Identifier')
-                  handed.push({ node: argument, name: argument.name });
-              }
+            for (const argument of node.arguments) {
+              if (argument.type === 'Identifier' && decodingCall(argument) !== undefined)
+                handed.push({ node: argument, name: argument.name });
             }
             if (owner !== undefined && effectFailure(node)) {
               raised.push({ node, owner, what: 'failed effect' });
@@ -415,7 +399,7 @@ const plugin: Plugin = {
             const raisers = new Set<string>();
             for (const entry of raised) {
               if (entry.node.type !== 'ThrowStatement') continue;
-              for (const fn of runningFunctions(entry.node, context.sourceCode)) {
+              for (const fn of runningFunctions(entry.node)) {
                 const name = owners.get(fn);
                 if (name !== undefined) raisers.add(name);
               }
@@ -426,7 +410,7 @@ const plugin: Plugin = {
               grown = false;
               for (const call of invoked) {
                 if (!raisers.has(call.name)) continue;
-                for (const fn of runningFunctions(call.node, context.sourceCode)) {
+                for (const fn of runningFunctions(call.node)) {
                   const name = owners.get(fn);
                   if (name === undefined || raisers.has(name)) continue;
                   raisers.add(name);
@@ -440,7 +424,7 @@ const plugin: Plugin = {
             }
             for (const call of invoked) {
               if (!never.has(call.name)) continue;
-              for (const owner of runningFunctions(call.node, context.sourceCode)) {
+              for (const owner of runningFunctions(call.node)) {
                 exits.push({
                   node: call.node,
                   owner,

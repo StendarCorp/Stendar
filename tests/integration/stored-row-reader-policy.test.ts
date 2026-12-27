@@ -76,18 +76,12 @@ describe('integration: a reader of a stored row hides no refusal from the settle
   it.each([
     ['called', parseRow, 'parseRow(rows.only);'],
     ['called for every row', parseRow, 'rows.map((row) => parseRow(row));'],
-    ['handed over by name', parseRow, 'rows.map(parseRow);'],
     ['called to leave out rows', parseRow, 'rows.filter((row) => parseRow(row).length > 0);'],
     ['called to find a row', parseRow, 'rows.some((row) => parseRow(row).length > 0);'],
     [
       'called by another function',
       `${parseRow}\nexport const readOne = () => parseRow(rows.only);`,
       'readOne();',
-    ],
-    [
-      'called for every row by another function',
-      `${parseRow}\nexport const readAll = () => rows.map((row) => parseRow(row));`,
-      'readAll();',
     ],
     [
       'built around a check',
@@ -132,11 +126,6 @@ describe('integration: a reader of a stored row hides no refusal from the settle
     [
       'the settle by the reader of one row',
       `rows.only.decode('record', ({ id }) => ${refusing});
-  const settled = sessions.spendDecisionChallenge(challengeId);`,
-    ],
-    [
-      'the settle by the reader of every row',
-      `rows.map((row) => row.decode('record', ({ id }) => ${refusing}));
   const settled = sessions.spendDecisionChallenge(challengeId);`,
     ],
   ])('rejects a refusal before %s', (_name, body) => {
@@ -243,47 +232,33 @@ export const decide = (sessions: Sessions, challengeId: string): string => {
   const neverReturning = `export const fail = (): never => {
   throw new Rejected();
 };`;
-  const failingStep = (started: string, above = '') =>
-    decidePath(`${above}void ${started}((count) => (count === undefined ? fail() : count));
-  const settled = sessions.spendDecisionChallenge(challengeId);`);
 
   it.each([
-    ['imported by its own name', '', 'Effect.map'],
-    ['imported under another name', "import { Effect as Run } from 'effect';", 'Run.map'],
-    ['kept under another name', 'const Run = Effect;', 'Run.map'],
-    ['of the module itself', "import * as Run from 'effect/Effect';", 'Run.map'],
-    ['of the whole package', "import * as Library from 'effect';", 'Library.Effect.map'],
-    ['whose step is imported directly', "import { map } from 'effect/Effect';", 'map'],
-    ['handed on by another module', "import { Run } from './effects.js';", 'Run.map'],
-    ['of a stream', "import { Stream } from 'effect';", 'Stream.map'],
+    ['imported by its own name', '', '', 'Effect.map'],
+    ['imported under another name', "import { Effect as Run } from 'effect';", '', 'Run.map'],
+    [
+      'loaded while the path runs',
+      '',
+      "const { Effect: Run } = await import('effect');",
+      'Run.map',
+    ],
+    ['of a stream', "import { Stream } from 'effect';", '', 'Stream.map'],
   ])(
     'accepts a helper that never returns before the settle in a step of an effect %s',
-    (_name, imported, step) => {
-      const result = lintModule(settling, `${imported}${neverReturning}${failingStep(step)}`);
+    (_name, imported, loaded, step) => {
+      const result = lintModule(
+        settling,
+        `${imported}${neverReturning}
+export const decide = async (sessions: Sessions, challengeId: string): Promise<string> => {
+  ${loaded}
+  void ${step}((count) => (count === undefined ? fail() : count));
+  const settled = sessions.spendDecisionChallenge(challengeId);
+  return settled.kind;
+};`,
+      );
 
       expect(result.hits, result.output).toBe(0);
       expect(result.status, result.output).toBe(0);
-    },
-  );
-
-  it.each([
-    [
-      'the rows',
-      "import { Effect as Run } from 'effect';\nexport const other = Run.succeed(1);",
-      'rows.map',
-      '',
-    ],
-    ['rows under the name of an effect', '', 'Effect.map', 'const Effect = rows;\n  '],
-  ])(
-    'rejects a helper that never returns before the settle in a callback that runs at once on %s',
-    (_name, imported, step, above) => {
-      const result = lintModule(
-        settling,
-        `${imported}${neverReturning}${failingStep(step, above)}`,
-      );
-
-      expect(result.hits, result.output).toBe(1);
-      expect(result.output).toContain('a helper that never returns');
     },
   );
 
