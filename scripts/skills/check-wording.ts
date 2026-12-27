@@ -7,7 +7,6 @@ import process from 'node:process';
 
 import { instructionRoots } from '../security/check-agent-reads.ts';
 import { withoutRepositoryEnvironment } from '../security/git-environment.ts';
-import { isDirectInvocation } from '../security/yaml-config.ts';
 
 import { findForbiddenNames, findForbiddenText, namesIn, readManifest } from './refresh-pstack.ts';
 
@@ -66,7 +65,7 @@ export function findForbiddenWording(root: string): ForbiddenWording[] {
   ];
 }
 
-if (isDirectInvocation(import.meta.url)) {
+if (import.meta.main) {
   const found = findForbiddenWording(process.cwd());
   for (const { file, name } of found) {
     process.stderr.write(`${file}: uses "${name}", which ${manifestFile} forbids.\n`);

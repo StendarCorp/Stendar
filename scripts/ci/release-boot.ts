@@ -11,7 +11,6 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, delimiter, join, resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { releaseLauncherProgram } from '../../control/src/resources/packaged.ts';
 import { processRunning } from '../../control/src/resources/process-signal.ts';
@@ -393,7 +392,7 @@ export async function bootReleaseTarball({
   }
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (import.meta.main) {
   const { values } = parseArgs({
     options: { tarball: { type: 'string' }, commit: { type: 'string' } },
     strict: true,

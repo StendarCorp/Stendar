@@ -11,7 +11,7 @@ import {
 } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { pathToFileURL } from 'node:url';
 
 import { Schema } from 'effect';
 
@@ -810,30 +810,12 @@ export function verifyChange(options: VerifyChangeOptions): ChangeResult {
 const corepackMissing = (): boolean =>
   spawnSync('corepack', ['--version'], { stdio: 'ignore' }).error !== undefined;
 
-export function isVerifyChangeEntrypoint({
-  invokedPath,
-  module,
-}: {
-  readonly invokedPath: string | undefined;
-  readonly module: Pick<ImportMeta, 'main' | 'url'>;
-}): boolean {
-  if (!module.main) return false;
-  if (!invokedPath || realpathSync(invokedPath) !== realpathSync(fileURLToPath(module.url))) {
-    throw new Error('verify:change: could not confirm the CLI entry point');
-  }
-  return true;
-}
-
-const isEntrypoint = isVerifyChangeEntrypoint({
-  invokedPath: process.argv[1],
-  module: { main: import.meta.main, url: import.meta.url },
-});
-if (isEntrypoint && corepackMissing()) {
+if (import.meta.main && corepackMissing()) {
   process.stderr.write(
     'verify:change: corepack is not on PATH. Node 25 and later do not ship it; run node scripts/ci/install-corepack.ts to install the pinned version.\n',
   );
   process.exitCode = 1;
-} else if (isEntrypoint) {
+} else if (import.meta.main) {
   const [base, head, ...extra] = process.argv.slice(2);
   const result = verifyChange({ base: extra.length ? undefined : base, head });
   process.stdout.write(`${JSON.stringify(result)}\n`);

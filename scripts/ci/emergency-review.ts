@@ -1,6 +1,5 @@
 import { appendFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { pathToFileURL } from 'node:url';
 import { githubJson } from './review-artifacts.ts';
 import { fullSha } from './review-decision.ts';
 import { requireRun } from './review-run.ts';
@@ -239,7 +238,7 @@ function record(): EmergencyAuthorization {
   };
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (import.meta.main) {
   const summary = required('GITHUB_STEP_SUMMARY');
   try {
     const authorization = parseAuthorization(record());

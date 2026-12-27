@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import { cachedJar, MONEY_SPECIFICATION, modelRelevant, runTlc } from '../check.ts';
 
 const directory = dirname(fileURLToPath(import.meta.url));
@@ -365,9 +365,10 @@ export const generateInterrupted = async (jar: string): Promise<InterruptedEntry
 };
 
 const main = async (): Promise<void> => {
-  const changed = process.argv.indexOf('--if-changed');
+  const args = process.argv.slice(2);
+  const changed = args.indexOf('--if-changed');
   if (changed !== -1) {
-    const [base, head] = process.argv.slice(changed + 1);
+    const [base, head] = args.slice(changed + 1);
     if (base === undefined || head === undefined) {
       throw new Error(
         'usage: node formal/conformance/generate.ts --check --if-changed <base> <head>',
@@ -383,7 +384,7 @@ const main = async (): Promise<void> => {
     { path: output, value: { seed: SEED, walks: await generate(jar) } },
     { path: interruptedOutput, value: { seed: SEED, walk: await generateInterrupted(jar) } },
   ];
-  if (process.argv.includes('--check')) {
+  if (args.includes('--check')) {
     for (const { path, value } of generated) {
       const committed = await readFile(path, 'utf8')
         .then((text) => {
@@ -410,6 +411,6 @@ const main = async (): Promise<void> => {
   }
 };
 
-if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (import.meta.main) {
   await main();
 }

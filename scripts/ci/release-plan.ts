@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { appendFileSync } from 'node:fs';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 
 const mainRef = 'refs/remotes/origin/main';
@@ -218,7 +218,7 @@ const writeOutputs = (plan: NightlyPlan | StablePlan): void => {
   if ('reason' in plan && plan.reason) process.stdout.write(`${plan.reason}\n`);
 };
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (import.meta.main) {
   const { positionals, values } = parseArgs({
     allowPositionals: true,
     options: { commit: { type: 'string' }, ref: { type: 'string' } },

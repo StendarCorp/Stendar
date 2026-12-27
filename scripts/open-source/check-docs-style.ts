@@ -14,7 +14,7 @@ import {
   markdownProse,
   sourceLines,
 } from '../security/markdown.ts';
-import { isDirectInvocation, reportViolations } from '../security/yaml-config.ts';
+import { reportViolations } from '../security/yaml-config.ts';
 
 const properNames = [
   'Stendar Corp',
@@ -390,7 +390,7 @@ export function findDocsStyleViolations(root: string): StyleViolation[] {
   return [...files.flatMap((file) => checkDocsStyle({ file, source: read(file) })), ...siteChecks];
 }
 
-if (isDirectInvocation(import.meta.url)) {
+if (import.meta.main) {
   const violations = findDocsStyleViolations(process.cwd());
   reportViolations(violations.map(({ file, line, message }) => `${file}:${line}: ${message}`));
 }
