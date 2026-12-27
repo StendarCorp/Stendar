@@ -242,6 +242,20 @@ jobs:
               row.event === event && row.actor.login === actor && row.head_sha === sha &&
               row.run_attempt === 1 && row.status === 'completed' && row.conclusion === 'success', workflow);
           }
+          function historyTime(value) {
+            requireCurrent(typeof value === 'string' &&
+              /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$/.test(value), 'UTC history time');
+            const time = Date.parse(value);
+            requireCurrent(Number.isFinite(time) &&
+              new Date(time).toISOString().slice(0, 19) === value.slice(0, 19), 'calendar date');
+            return time;
+          }
+          const opened = historyTime(openedAt);
+          const unfinished = new Set(['queued', 'in_progress', 'waiting', 'requested', 'pending']);
+          const conclusions = new Set([
+            'success', 'failure', 'cancelled', 'timed_out', 'action_required',
+            'neutral', 'skipped', 'stale', 'startup_failure',
+          ]);
           function latest(workflow, title, branch, expected) {
             const path = 'actions/workflows/' + workflow + '/runs?event=workflow_dispatch' + branch + '&per_page=100';
             let total;
@@ -258,6 +272,9 @@ jobs:
                   typeof row.display_title === 'string' && row.display_title.trim(), 'history order');
                 seen.add(row.id);
                 prior = row.run_number;
+                if (row.display_title === title + pullRequest)
+                  requireCurrent(row.status === 'completed' ? conclusions.has(row.conclusion) :
+                    unfinished.has(row.status) && row.conclusion === null, 'review run state');
               }
               const row = rows.find(item => item.display_title === title + pullRequest);
               if (row) {
@@ -266,7 +283,8 @@ jobs:
                 successful(row, workflow, 'workflow_dispatch', expected.id, expected.base, expected.actor);
                 return row;
               }
-              if (seen.size === count || Date.parse(rows.at(-1).created_at) < Date.parse(openedAt)) {
+              const created = rows.at(-1)?.created_at;
+              if (seen.size === count || (created !== undefined && historyTime(created) < opened)) {
                 requireCurrent(expected === null, 'recorded ' + title + pullRequest);
                 return;
               }

@@ -2865,6 +2865,74 @@ printf '%s\\n' "$*" >> ../enqueue.log
         }
         return calls.length;
       }
+      function checkOlderRuns(fixture: Fixture, judgment: string, history: string) {
+        const original = listed(fixture, history) as Listing;
+        const [newest] = original.workflow_runs;
+        assert(newest);
+        for (const [label, change, expected] of [
+          ['missing status', { status: undefined }, 0],
+          ['unfinished success', { status: 'in_progress' }, 0],
+          ['unknown conclusion', { conclusion: 'unknown' }, 0],
+          ['unknown status', { status: 'paused', conclusion: null }, 0],
+          ['failed', { conclusion: 'failure' }, 1],
+          ['cancelled', { conclusion: 'cancelled' }, 1],
+          ['queued', { status: 'queued', conclusion: null }, 1],
+          [
+            'another PR',
+            { display_title: String(newest.display_title).replace(/7$/, '8'), status: 'paused' },
+            1,
+          ],
+        ] as const) {
+          const older = { ...newest, id: 1, run_number: 1, ...change };
+          expect
+            .soft(
+              requests(fixture, judgment, () =>
+                fixture.api(history, { total_count: 2, workflow_runs: [newest, older] }),
+              ),
+              history + ' older run ' + label,
+            )
+            .toBe(expected);
+          fixture.api(history, original);
+        }
+      }
+      function checkHistoryBoundary(fixture: Fixture, judgment: string) {
+        const path = fixture.pilotHistory;
+        const empty = listed(fixture, path);
+        const other = (id: number) => ({
+          id,
+          run_number: id,
+          display_title: 'Review coverage for PR 8',
+        });
+        const laterDecision = { ...other(1), display_title: 'Review coverage for PR 7' };
+        for (const [label, created_at, next, expected] of [
+          ['invalid text', 'yesterday', other(1), 0],
+          ['date only', '2025-12-31', other(1), 0],
+          ['offset', '2025-12-31T23:00:00+01:00', other(1), 0],
+          ['impossible day', '2025-02-30T00:00:00Z', other(1), 0],
+          ['numeric time', 1735689600, other(1), 0],
+          ['null time', null, other(1), 0],
+          ['older than opening', '2025-12-31T23:59:59.999Z', laterDecision, 1],
+          ['equal to opening', '2026-01-01T00:00:00Z', laterDecision, 0],
+          ['after opening', '2026-01-01T00:00:00.1Z', laterDecision, 0],
+          ['absent with decision', undefined, laterDecision, 0],
+          ['absent without decision', undefined, other(1), 1],
+        ] as const) {
+          const first = Array.from({ length: 99 }, (_, i) => other(101 - i));
+          expect
+            .soft(
+              requests(fixture, judgment, () => {
+                fixture.api(path, {
+                  total_count: 101,
+                  workflow_runs: [...first, { ...other(2), created_at }],
+                });
+                fixture.api(path + '&page=2', { total_count: 101, workflow_runs: [next] });
+              }),
+              'review history boundary ' + label,
+            )
+            .toBe(expected);
+          fixture.api(path, empty);
+        }
+      }
       const judgmentOf = (outcome: Outcome) => /^judgment=(.*)$/m.exec(outcome.output)?.[1] ?? '';
 
       const fixture = reviewPolicyFixture();
@@ -2897,6 +2965,7 @@ printf '%s\\n' "$*" >> ../enqueue.log
       ] as const)
         expect(requests(fixture, unjudged), label).toBe(0);
       expect(requests(fixture, judgment)).toBe(1);
+      checkOlderRuns(fixture, judgment, fixture.pilotHistory);
 
       fixture.api('commits/main', { sha: fixture.original });
       expect(requests(fixture, judgment), 'main moved').toBe(0);
@@ -3052,6 +3121,8 @@ printf '%s\\n' "$*" >> ../enqueue.log
       delayed.enforce('enforced');
       delayed.emergency();
       const authorized = judgmentOf(delayed.admission());
+      checkOlderRuns(delayed, authorized, delayed.emergencyHistory);
+      checkHistoryBoundary(delayed, authorized);
       const expiry = Date.parse(String(delayed.authorization().expiresAt));
       expect(
         requests(delayed, authorized, undefined, undefined, expiry - 1),
