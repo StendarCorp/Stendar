@@ -2266,6 +2266,18 @@ describe('nightly and stable release contracts', () => {
     );
   });
 
+  type Fixture = ReturnType<typeof reviewPolicyFixture>;
+  type Listing = { workflow_runs: Record<string, unknown>[] };
+  const listed = (fixture: Fixture, path: string): unknown =>
+    JSON.parse(readFileSync(join(fixture.root, path + '.response'), 'utf8'));
+  const relist = (fixture: Fixture, path: string, change: Record<string, unknown>) => {
+    const listing = listed(fixture, path) as Listing;
+    return {
+      ...listing,
+      workflow_runs: listing.workflow_runs.map((run) => ({ ...run, ...change })),
+    };
+  };
+
   it(
     'hands off, checks before queueing and admits on the same trusted decision when enforcement is simulated',
     { timeout: 240_000 },
@@ -2380,17 +2392,6 @@ describe('nightly and stable release contracts', () => {
         expect(refused(unread.admission()), label).not.toContain(exception);
       }
 
-      type Fixture = ReturnType<typeof enforced>;
-      type Listing = { workflow_runs: Record<string, unknown>[] };
-      const listed = (fixture: Fixture, path: string): unknown =>
-        JSON.parse(readFileSync(join(fixture.root, path + '.response'), 'utf8'));
-      const relist = (fixture: Fixture, path: string, change: Record<string, unknown>) => {
-        const listing = listed(fixture, path) as Listing;
-        return {
-          ...listing,
-          workflow_runs: listing.workflow_runs.map((run) => ({ ...run, ...change })),
-        };
-      };
       const artifacts = 'actions/runs/3/artifacts?name=review-decision';
       const unconfirmed = (label: string, fixture: Fixture) => {
         const summary = notReady(fixture.handoff());
@@ -3009,6 +3010,24 @@ printf '%s\\n' "$*" >> ../enqueue.log
           'changed required check app',
         )
         .toBe(0);
+      requireChecks(99);
+      const reportCheck = (id: number) =>
+        access.api(checks + '&per_page=100&page=1', {
+          total_count: 1,
+          check_runs: [
+            { id: 7, name: 'ci', status: 'completed', conclusion: 'success', app: { id } },
+          ],
+        });
+      reportCheck(99);
+      const bound = judgmentOf(access.admission());
+      expect(requests(access, bound), 'required app reported success').toBe(1);
+      expect
+        .soft(
+          requests(access, bound, () => reportCheck(98)),
+          'reporting app changed after gate',
+        )
+        .toBe(0);
+      access.requiredCheck('success');
       access.api(
         rules + '1',
         Array.from({ length: 100 }, () => ({ type: 'creation' })),
@@ -3038,6 +3057,25 @@ printf '%s\\n' "$*" >> ../enqueue.log
         requests(delayed, authorized, undefined, undefined, expiry - 1),
         'valid exception',
       ).toBe(1);
+      const issued = String(delayed.authorization().issuedAt);
+      const history = delayed.emergencyHistory;
+      const original = listed(delayed, history);
+      for (const [label, created_at, expected] of [
+        ['same UTC second', issued.replace('.000Z', 'Z'), 1],
+        ['missing creation time', undefined, 0],
+        ['different creation time', new Date(Date.parse(issued) - 1000).toISOString(), 0],
+        ['non-UTC creation time', issued.replace('Z', '+00:00'), 0],
+      ] as const) {
+        expect
+          .soft(
+            requests(delayed, authorized, () =>
+              delayed.api(history, relist(delayed, history, { created_at })),
+            ),
+            label,
+          )
+          .toBe(expected);
+        delayed.api(history, original);
+      }
       expect
         .soft(requests(delayed, authorized, undefined, undefined, expiry), 'expired after gate')
         .toBe(0);

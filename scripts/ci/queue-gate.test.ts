@@ -44,9 +44,22 @@ describe('Enforced queue entry', { timeout: 30000 }, () => {
     const other = fixture.pullRequest(8, { 'notes/other.md': 'other' });
     const judged = judgment(fixture);
     other.decide('hold');
-    admitted(fixture.gate(judged), judged);
+    const unaffected = fixture.gate(judged);
+    passed(unaffected);
+    expect(unaffected.output).toMatch(/^enqueue=true$/m);
     fixture.decide('hold', fixture.head, 82);
     expect(stopped(fixture.gate(judged))).toContain('Review of PR 7 is on hold');
+  });
+
+  it('emits the matching confirmation when another PR receives a hold', () => {
+    const fixture = reviewPolicyFixture();
+    fixture.decide('primary-ready');
+    const other = fixture.pullRequest(8, { 'notes/other.md': 'other' });
+    const judged = judgment(fixture);
+    other.decide('hold');
+    const result = fixture.gate(judged);
+    admitted(result, judged);
+    expect(result.summary).toContain('Queue entry requested for PR 7');
   });
 
   it.each([

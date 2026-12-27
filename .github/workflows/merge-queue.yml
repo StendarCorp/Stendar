@@ -264,7 +264,7 @@ jobs:
                 requireCurrent(expected && row.run_number === expected.sequence && row.head_branch === 'main',
                   'latest ' + title + pullRequest);
                 successful(row, workflow, 'workflow_dispatch', expected.id, expected.base, expected.actor);
-                return;
+                return row;
               }
               if (seen.size === count || Date.parse(rows.at(-1).created_at) < Date.parse(openedAt)) {
                 requireCurrent(expected === null, 'recorded ' + title + pullRequest);
@@ -281,7 +281,10 @@ jobs:
           if (record) artifact(record.id, 'review-decision', record.artifact.id, record.artifact.digest);
           if (exception) {
             artifact(exception.id, 'emergency-review-authorization', exception.artifact.id, exception.artifact.digest);
-            latest('emergency-review.yml', 'Emergency review for PR ', '', exception);
+            const run = latest('emergency-review.yml', 'Emergency review for PR ', '', exception);
+            const issued = new Date(exception.issuedAt).toISOString();
+            requireCurrent(run.created_at === issued || run.created_at === issued.replace(/\.000Z$/, 'Z'),
+              'emergency run creation time');
           }
           confirmChecks();
           requireCurrent(dispatcher === env.GITHUB_TRIGGERING_ACTOR, 'dispatcher');
