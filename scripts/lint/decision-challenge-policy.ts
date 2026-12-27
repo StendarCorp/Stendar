@@ -440,6 +440,15 @@ const plugin: Plugin = {
               const first = firstEffects.get(exit.owner);
               return first !== undefined && exit.node.start > first;
             };
+            const reported = { branched: new Set<Node>(), unsettled: new Set<Node>() };
+            const reportOnce = (
+              exit: { readonly node: Node; readonly what: string },
+              messageId: keyof typeof reported,
+            ): void => {
+              if (reported[messageId].has(exit.node)) return;
+              reported[messageId].add(exit.node);
+              context.report({ node: exit.node, messageId, data: { what: exit.what } });
+            };
             for (const exit of exits) {
               if (exit.what === 'silent return') continue;
               const first = dominating.get(exit.owner) ?? settlePoints.get(exit.owner);
@@ -449,19 +458,11 @@ const plugin: Plugin = {
                 if (branch === undefined || exit.node.start <= branch) continue;
                 if (settledFirst !== undefined && settledFirst < exit.node.start) continue;
                 if (settling(exit.node) || !checked(exit)) continue;
-                context.report({
-                  node: exit.node,
-                  messageId: 'branched',
-                  data: { what: exit.what },
-                });
+                reportOnce(exit, 'branched');
                 continue;
               }
               if (settling(exit.node) || !checked(exit)) continue;
-              context.report({
-                node: exit.node,
-                messageId: 'unsettled',
-                data: { what: exit.what },
-              });
+              reportOnce(exit, 'unsettled');
             }
             for (const call of calls) {
               if (call.name !== 'refuse') continue;

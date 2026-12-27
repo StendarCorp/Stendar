@@ -129,6 +129,13 @@ describe('integration: a reader of a stored row hides no refusal from the settle
   const settled = sessions.spendDecisionChallenge(challengeId);`,
     ],
     [
+      'the settle that follows it inside the same reader',
+      `const settled = rows.only.decode('record', ({ id }) => {
+    if (id.length === 0) throw new Rejected();
+    return sessions.spendDecisionChallenge(challengeId);
+  });`,
+    ],
+    [
       'the settle by the reader of each row of a loop',
       `for (const row of [rows.only]) row.decode('record', ({ id }) => ${refusing});
   const settled = sessions.spendDecisionChallenge(challengeId);`,
