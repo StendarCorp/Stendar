@@ -783,6 +783,8 @@ describe('review coverage observer', { timeout: 30_000 }, () => {
     it.each([
       ['absent', 'No earlier decision'],
       ['held', 'is hold, not ready'],
+      ['unfinished', 'still being recorded'],
+      ['different head', 'covers head'],
       ['unsuccessful', 'did not succeed'],
       ['wrong round', 'keeps round 2'],
       ['different base', 'covers a different base'],
@@ -801,6 +803,7 @@ describe('review coverage observer', { timeout: 30_000 }, () => {
         observe,
         decisionFile,
         original,
+        reviewed,
         recorded,
       } = fixture();
       git('switch', '--detach', base);
@@ -821,7 +824,7 @@ describe('review coverage observer', { timeout: 30_000 }, () => {
           {
             ...last,
             base: previous,
-            head,
+            head: prior === 'different head' ? reviewed : head,
             prRun: 2,
             round: prior === 'wrong round' ? 2 : 1,
             verdict: prior === 'held' ? 'hold' : 'primary-ready',
@@ -834,7 +837,11 @@ describe('review coverage observer', { timeout: 30_000 }, () => {
       const older = recordRun(
         3,
         previous,
-        prior === 'unsuccessful' ? { conclusion: 'failure' } : {},
+        prior === 'unfinished'
+          ? { status: 'in_progress', conclusion: null }
+          : prior === 'unsuccessful'
+            ? { conclusion: 'failure' }
+            : {},
       );
       const runs = prior === 'absent' ? [current] : [current, older];
       api(history, { total_count: runs.length, workflow_runs: runs });
@@ -846,6 +853,9 @@ describe('review coverage observer', { timeout: 30_000 }, () => {
         expect(result.stderr).toContain(reason);
         expect(result.status).toBe(1);
         expect(existsSync(decisionFile)).toBe(false);
+        expect(result.stderr).not.toMatch(/counts toward the limit|next round number|refresh-only/);
+        expect(result.stderr).toContain('carry');
+        if (prior !== 'unfinished') expect(result.stderr).toContain('valid evidence');
       }
     });
 
