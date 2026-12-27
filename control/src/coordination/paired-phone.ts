@@ -1,3 +1,4 @@
+import { credentialImportCleanup } from './credential-import.js';
 import type { OperationGrantEvidence } from '../contracts/operation-contract.js';
 import { Buffer } from 'node:buffer';
 import { randomBytes as nodeRandomBytes } from 'node:crypto';
@@ -389,8 +390,8 @@ export const makePairedPhonePrograms = (
       annotations: { secretEffectId: intent.secretEffectId },
     });
 
-  const abandonImport = (intent: RelaySecretEffectRecord, actorId: HumanId): Effect.Effect<void> =>
-    leaveSecretEffectForRecovery(
+  const abandonImport = (intent: RelaySecretEffectRecord, actorId: HumanId) =>
+    credentialImportCleanup(
       Effect.andThen(
         runSingleOwnerWrite({
           requireTrustedTime: false,
@@ -442,7 +443,7 @@ export const makePairedPhonePrograms = (
           }),
         );
       if (imported) return intent;
-      yield* abandonImport(intent, input.actorId);
+      yield* abandonImport(intent, input.actorId).bestEffort;
       return null;
     });
 
@@ -616,7 +617,9 @@ export const makePairedPhonePrograms = (
           };
         },
       }).pipe(
-        Effect.tapError(() => (intent === null ? Effect.void : abandonImport(intent, humanId))),
+        Effect.tapError(() =>
+          intent === null ? Effect.void : abandonImport(intent, humanId).afterFailedWrite,
+        ),
       );
       if (committed.removal !== null) yield* removeLater(committed.removal);
       return { kind: 'enabled' as const, endpoint, version: committed.version };
@@ -699,8 +702,8 @@ export const makePairedPhonePrograms = (
           });
           return { kind: 'paired', channel };
         },
-      }).pipe(Effect.tapError(() => abandonImport(intent, input.humanId)));
-      if (committed.kind !== 'paired') yield* abandonImport(intent, input.humanId);
+      }).pipe(Effect.tapError(() => abandonImport(intent, input.humanId).bestEffort));
+      if (committed.kind !== 'paired') yield* abandonImport(intent, input.humanId).bestEffort;
       return committed;
     });
 
