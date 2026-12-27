@@ -644,21 +644,21 @@ describe('verify:change reads the pull request static checks from ci.yml', () =>
           space: readlinkSync('/proc/self/ns/pid'),
         }),
       );
+      repo.git('checkout', '--quiet', '--detach', repo.head);
       const sweep = () =>
         verifyChange({
           ...repo,
-          head,
           runner: passingRunner(repo),
           authoredFilesRunner: authoredFilesRunner(passingScan),
         });
       release('checks');
       await expect.poll(() => processRunning(checks)).toBe(false);
-      expect(sweep().status).toBe('passed');
+      expect(sweep().reason).toBe('full-verifier-passed');
       expect(processRunning(tests)).toBe(true);
       expect(worktrees(repo.cwd)).toContain('worktree ' + merged);
       release('tests');
       await expect.poll(() => processRunning(tests)).toBe(false);
-      expect(sweep().status).toBe('passed');
+      expect(sweep().reason).toBe('full-verifier-passed');
       expect(worktrees(repo.cwd)).toHaveLength(1);
     } finally {
       release('tests');

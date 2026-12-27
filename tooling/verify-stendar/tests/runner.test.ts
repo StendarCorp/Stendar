@@ -1743,7 +1743,7 @@ describe('verify-stendar verification launch groups', () => {
             return {
               port: 443,
               loopbackAddress: '127.0.0.1',
-              loopbackHosts: [],
+              loopbackHosts: ['exchange.invalid'],
               caCertificatePath: join(directory, 'ca'),
               hostsFile: join(directory, 'hosts'),
               stateDirectory: directory,
@@ -1776,6 +1776,7 @@ describe('verify-stendar verification launch groups', () => {
         .filter((name) => name.startsWith('launched-'))
         .map((name) => readPid(join(evidence, name)));
       pids.forEach(remember);
+      expect(pids).toHaveLength(1);
       expect(opened).toEqual([join(scratch, 'first', 'coinbase')]);
       const pid = pids[0]!;
       expect(result.exitCode).toBe(1);

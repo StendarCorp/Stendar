@@ -223,7 +223,7 @@ function productEntrypoints(input: RunVerifierInput): ProductEntrypoints {
 }
 
 interface ReleaseState {
-  acquired: boolean;
+  unresolved: boolean;
   refusedSignals: number[];
   leftRunning: number[];
 }
@@ -609,13 +609,74 @@ export async function runVerifier(
   chmodSync(scratchRoot, 0o700);
   const secrets = createRunSecrets();
   const secretValues = [secrets.daemonToken, secrets.passphrase, verifierUnlockPassphrase];
-  const state: ReleaseState = { acquired: false, refusedSignals: [], leftRunning: [] };
+  const state: ReleaseState = { unresolved: false, refusedSignals: [], leftRunning: [] };
   const controller = new AbortController();
   const abort = () => controller.abort();
   let stopping: Disposable | undefined;
   if (input.signal?.aborted === true) abort();
   else if (input.signal !== undefined) stopping = addAbortListener(input.signal, abort);
   const scenarioResults = new Map<string, InvariantResult[]>();
+  const runtimes = new Map<LaunchGroup, DaemonHandle | undefined>();
+  const collected = (failed: boolean, detail?: string): VerifierSummary => {
+    const selected = new Set(selection.selected.map(({ name }) => name));
+    const scenarios = executionScenarios(selection.selected, selection.registry).flatMap(
+      (scenario) => {
+        const recorded = scenarioResults.get(scenario.name);
+        if (!selected.has(scenario.name) && !recorded) return [];
+        const invariants = completeInvariants(scenario, recorded ?? [], detail);
+        if (invariants.every((invariant) => invariant.status === 'passed')) {
+          if (!selected.has(scenario.name)) return [];
+          const missing = scenario.artifacts.find(
+            (artifact) => !existsSync(join(evidenceRoot, artifact)),
+          );
+          if (missing !== undefined) {
+            return [
+              {
+                name: scenario.name,
+                invariants: invariants.map(
+                  ({ id }): InvariantResult => ({
+                    id,
+                    status: 'failed',
+                    detail: 'missing evidence artifact ' + missing,
+                  }),
+                ),
+              },
+            ];
+          }
+        }
+        return [{ name: scenario.name, invariants }];
+      },
+    );
+    let runtime: VerifierSummary['runtime'] = {
+      daemonPid: null,
+      startupNonce: null,
+      baseUrl: null,
+    };
+    const verificationRuntimes: NonNullable<VerifierSummary['verificationRuntimes']> = [];
+    for (const [group, daemon] of runtimes) {
+      if (!daemon) continue;
+      const identity = { daemonPid: daemon.pid, startupNonce: daemon.startupNonce };
+      if (group.kind === 'production-entry') runtime = { ...identity, baseUrl: daemon.baseUrl };
+      else verificationRuntimes.push({ scenario: group.scenarios[0].name, ...identity });
+    }
+    const passed =
+      !failed &&
+      scenarios.every(({ invariants }) =>
+        invariants.every((invariant) => invariant.status === 'passed'),
+      );
+    return {
+      schemaVersion: 1,
+      result: passed ? 'passed' : 'failed',
+      scenarios,
+      skipped: [...selection.skipped],
+      refusedSignals: [],
+      cleanup:
+        runtime.daemonPid !== null || verificationRuntimes.length ? 'released' : 'not-acquired',
+      runtime,
+      verificationRuntimes,
+      ...(detail === undefined ? {} : { detail }),
+    };
+  };
   let summary: VerifierSummary;
   try {
     if (declarationFailures.length > 0) {
@@ -641,7 +702,7 @@ export async function runVerifier(
     } else if (entrypoints.kind === 'refused') {
       summary = { ...blankSummary(selection, entrypoints.detail), detail: entrypoints.detail };
     } else {
-      summary = await Effect.runPromise(
+      const groupFailed = await Effect.runPromise(
         runProgram(
           input,
           entrypoints,
@@ -653,25 +714,17 @@ export async function runVerifier(
           state,
           controller.signal,
           scenarioResults,
+          runtimes,
           mount,
         ),
         {
           signal: controller.signal,
         },
       );
+      summary = collected(groupFailed);
     }
   } catch (error) {
-    const detail = error instanceof Error ? error.message : 'verifier failed';
-    summary = blankSummary(selection, detail);
-    summary = {
-      ...summary,
-      cleanup: state.acquired ? 'released' : 'not-acquired',
-      runtime: {
-        daemonPid: state.refusedSignals[0] ?? null,
-        startupNonce: secrets.startupNonce,
-        baseUrl: summary.runtime.baseUrl,
-      },
-    };
+    summary = collected(true, error instanceof Error ? error.message : 'verifier failed');
   } finally {
     stopping?.[Symbol.dispose]();
   }
@@ -695,13 +748,17 @@ export async function runVerifier(
       gateFailures,
     };
   }
-  if (state.refusedSignals.length > 0 || state.leftRunning.length > 0) {
+  if (state.unresolved || state.refusedSignals.length > 0 || state.leftRunning.length > 0) {
     summary = {
       ...summary,
       result: 'failed',
       refusedSignals: state.refusedSignals,
       leftRunning: state.leftRunning,
-      cleanup: state.leftRunning.length > 0 ? 'left-running' : 'refused-signal',
+      cleanup: state.unresolved
+        ? 'unresolved-launch'
+        : state.leftRunning.length > 0
+          ? 'left-running'
+          : 'refused-signal',
       runtime: {
         ...summary.runtime,
         daemonPid: summary.runtime.daemonPid ?? state.refusedSignals[0] ?? null,
@@ -825,17 +882,18 @@ interface GroupRun {
   readonly signal: AbortSignal;
   readonly workspaceGate: boolean;
   readonly scenarioResults: Map<string, InvariantResult[]>;
+  readonly runtimes: Map<LaunchGroup, DaemonHandle | undefined>;
   readonly selectedNames: ReadonlySet<string>;
   readonly readStartTime: (pid: number) => string | undefined;
 }
 
 function runGroup(run: GroupRun, group: LaunchGroup) {
   return Effect.gen(function* () {
-    const state: ReleaseState = { acquired: false, refusedSignals: [], leftRunning: [] };
+    const state: ReleaseState = { unresolved: false, refusedSignals: [], leftRunning: [] };
     const outcome = yield* runGroupDaemon({ ...run, state }, group).pipe(
       Effect.ensuring(
         Effect.sync(() => {
-          run.state.acquired ||= state.acquired;
+          run.state.unresolved ||= state.unresolved;
           run.state.refusedSignals.push(...state.refusedSignals);
           run.state.leftRunning.push(...state.leftRunning);
         }),
@@ -1028,6 +1086,7 @@ function runGroupDaemon(run: GroupRun, group: LaunchGroup) {
             programPath: namespace.launcherProgram,
             planPath,
           });
+          state.unresolved = true;
           const launched = await runProductCommand({
             command: launcher.command,
             args: [...launcher.args],
@@ -1051,12 +1110,10 @@ function runGroupDaemon(run: GroupRun, group: LaunchGroup) {
           }
           const startTime = await waitForStartTime(pid, acquisitionSignal(start), readStartTime);
           if (!present(startTime)) {
-            state.refusedSignals.push(pid);
             throw new Error('daemon start time was not proved');
           }
           const entry = commandLineEntry(pid, launchedEntry(group.launch));
           if (entry === undefined) {
-            state.refusedSignals.push(pid);
             throw new Error('the daemon in the mount namespace does not run the expected entry');
           }
           if (connected !== undefined) {
@@ -1073,6 +1130,7 @@ function runGroupDaemon(run: GroupRun, group: LaunchGroup) {
         start: DaemonStart,
       ): Promise<DaemonHandle> => {
         const launcher = start === 'create' ? setupArguments : daemonStartArguments;
+        state.unresolved = true;
         const result = await runProductCommand({
           command: run.entrypoints.cli.command,
           args: [...run.entrypoints.cli.args, ...launcher],
@@ -1095,6 +1153,7 @@ function runGroupDaemon(run: GroupRun, group: LaunchGroup) {
           recorded.record.end.kind === 'started'
             ? recorded.record
             : undefined;
+        state.unresolved = launched === undefined;
         if (result.status !== 0) {
           if (launched !== undefined && processRunning(launched.pid)) {
             state.refusedSignals.push(launched.pid);
@@ -1116,27 +1175,56 @@ function runGroupDaemon(run: GroupRun, group: LaunchGroup) {
         }
         return handle(launched.pid, startTime, startupNonce, entry);
       };
-      const launchDaemon = ((): ((
+      const reconcileNamespace = async (directory: string, startupNonce: string) => {
+        const file = join(directory, 'daemon.pid');
+        if (!existsSync(file)) return;
+        const pid = Number(readFileSync(file, 'utf8').trim());
+        if (!Number.isSafeInteger(pid) || pid <= 0) return;
+        if (processRunning(pid)) {
+          const startTime = readStartTime(pid);
+          const entry = commandLineEntry(pid, launchedEntry(group.launch));
+          if (present(startTime) && entry !== undefined) {
+            await releaseDaemon(
+              handle(pid, startTime, startupNonce, entry),
+              state,
+              input.shutdownTimeoutMs ?? daemonShutdownMilliseconds,
+              AbortSignal.timeout(2_000),
+              readStartTime,
+            );
+          } else state.refusedSignals.push(pid);
+        }
+        state.unresolved = false;
+      };
+      const launchDaemon = async (
         startupNonce: string,
         start: DaemonStart,
-      ) => Promise<DaemonHandle>) => {
+      ): Promise<DaemonHandle> => {
+        if (state.unresolved) throw new Error('a previous daemon launch is unresolved');
         switch (group.kind) {
           case 'production-entry':
           case 'production-entry-own-installation':
-            return launchThroughCli;
+            return launchThroughCli(startupNonce, start);
           case 'production-entry-fake-coinbase':
-            return launchInNamespace;
+            try {
+              const daemon = await launchInNamespace(startupNonce, start);
+              state.unresolved = false;
+              return daemon;
+            } catch (error) {
+              if (state.unresolved && group.namespace)
+                await reconcileNamespace(group.namespace.directory, startupNonce);
+              throw error;
+            }
           case 'verification-entry':
-            return launchVerificationEntry;
+            return launchVerificationEntry(startupNonce, start);
         }
-      })();
+      };
       let closing = false;
       let restarting: Promise<void> | undefined;
       const daemon = yield* Effect.acquireRelease(
         Effect.tryPromise({
           try: async () => {
             const current = await launchDaemon(group.startupNonce, 'create');
-            state.acquired = true;
+            run.runtimes.set(group, current);
             return { current };
           },
           catch: (cause) => cause,
@@ -1249,6 +1337,7 @@ function runGroupDaemon(run: GroupRun, group: LaunchGroup) {
             signal.throwIfAborted();
             const launchedAt = performance.now();
             daemon.current = await launchDaemon(randomUUID(), 'restart');
+            run.runtimes.set(group, daemon.current);
             const replacementReady = await waitForReady(
               daemon.current,
               input.startupTimeoutMs ?? 20_000,
@@ -1286,6 +1375,7 @@ function runProgram(
   state: ReleaseState,
   signal: AbortSignal,
   scenarioResults: Map<string, InvariantResult[]>,
+  runtimes: GroupRun['runtimes'],
   mount: typeof privateMount,
 ) {
   return Effect.gen(function* () {
@@ -1293,10 +1383,7 @@ function runProgram(
     const readStartTime =
       input.readProcessStartTime ?? ((pid: number) => recordProcess(pid)?.startTime);
     if (!present(readStartTime(process.pid))) {
-      return {
-        ...blankSummary(selection, 'this host cannot prove daemon process start time'),
-        verificationRuntimes: [],
-      };
+      throw new Error('this host cannot prove daemon process start time');
     }
     for (const scenario of selection.selected) scenarioResults.set(scenario.name, []);
     for (const scenario of selection.selected) {
@@ -1327,6 +1414,7 @@ function runProgram(
       state,
       signal,
       scenarioResults,
+      runtimes,
       selectedNames,
       readStartTime,
     };
@@ -1417,17 +1505,12 @@ function runProgram(
         environment: {},
       });
     }
+    for (const group of groups) runtimes.set(group, undefined);
     const results = yield* Effect.forEach(
       groups,
       (group) => Effect.map(Effect.exit(runGroup(run, group)), (result) => ({ group, result })),
       { concurrency: run.workspaceGate ? 4 : 1 },
     );
-    let runtime: VerifierSummary['runtime'] = {
-      daemonPid: null,
-      startupNonce: null,
-      baseUrl: null,
-    };
-    const verificationRuntimes: NonNullable<VerifierSummary['verificationRuntimes']> = [];
     let groupFailed = false;
     const recordGroup = (
       group: LaunchGroup,
@@ -1442,19 +1525,11 @@ function runProgram(
         fail(causeMessage(Cause.squash(result.cause)));
         return;
       }
-      const { ready, daemon, baseUrl } = result.value;
-      if (group.kind === 'production-entry') {
-        runtime = { daemonPid: daemon.pid, startupNonce: daemon.startupNonce, baseUrl };
-        if (!ready) fail('startup nonce did not match the captured daemon');
-        return;
-      }
-      verificationRuntimes.push({
-        scenario: group.scenarios[0].name,
-        daemonPid: daemon.pid,
-        startupNonce: daemon.startupNonce,
-      });
-      if (ready) return;
+      if (result.value.ready) return;
       switch (group.kind) {
+        case 'production-entry':
+          fail('startup nonce did not match the captured daemon');
+          break;
         case 'verification-entry':
           fail('verification daemon did not reach nonce-bound liveness');
           break;
@@ -1471,10 +1546,12 @@ function runProgram(
       const daemon = scenario.daemon;
       if (daemon.kind !== 'production-entry-fake-coinbase') continue;
       const unresolved = [...state.refusedSignals, ...state.leftRunning];
-      if (unresolved.length > 0) {
+      if (state.unresolved || unresolved.length > 0) {
         failScenario(
           scenario,
-          `private mount blocked by incomplete daemon cleanup for PID ${unresolved.join(', ')}`,
+          state.unresolved
+            ? 'private mount blocked by incomplete daemon cleanup after an unresolved launch'
+            : `private mount blocked by incomplete daemon cleanup for PID ${unresolved.join(', ')}`,
           scenarioResults,
           true,
         );
@@ -1550,34 +1627,7 @@ function runProgram(
       );
       recordGroup(group, result);
     }
-    const scenarios = executing.flatMap((scenario) => {
-      const selected = selectedNames.has(scenario.name);
-      const recorded = scenarioResults.get(scenario.name);
-      if (!selected && !recorded) return [];
-      const invariants = completeInvariants(scenario, recorded ?? []);
-      if (!selected && invariants.every((invariant) => invariant.status === 'passed')) return [];
-      return [{ name: scenario.name, invariants }];
-    });
-    for (const scenario of scenarios) {
-      if (scenario.invariants.every((invariant) => invariant.status === 'passed')) {
-        assertArtifacts(scenario.name, selection.registry, evidenceRoot);
-      }
-    }
-    const passed =
-      !groupFailed &&
-      scenarios.every((scenario) =>
-        scenario.invariants.every((invariant) => invariant.status === 'passed'),
-      );
-    return {
-      schemaVersion: 1 as const,
-      result: passed ? ('passed' as const) : ('failed' as const),
-      scenarios,
-      skipped: [...selection.skipped],
-      refusedSignals: [],
-      cleanup: state.acquired ? ('released' as const) : ('not-acquired' as const),
-      runtime,
-      verificationRuntimes,
-    };
+    return groupFailed;
   });
 }
 
@@ -1748,23 +1798,8 @@ function failDependents(
 function completeInvariants(
   scenario: ScenarioModule,
   results: readonly InvariantResult[],
+  detail = 'invariant was not proved',
 ): InvariantResult[] {
   const byId = new Map(results.map((result) => [result.id, result]));
-  return scenario.invariantIds.map(
-    (id) => byId.get(id) ?? { id, status: 'failed', detail: 'invariant was not proved' },
-  );
-}
-
-function assertArtifacts(
-  name: string,
-  registry: readonly ScenarioModule[],
-  evidenceRoot: string,
-): void {
-  const scenario = registry.find((entry) => entry.name === name);
-  if (!scenario) return;
-  for (const artifact of scenario.artifacts) {
-    if (!existsSync(join(evidenceRoot, artifact))) {
-      throw new Error(`missing evidence artifact ${artifact}`);
-    }
-  }
+  return scenario.invariantIds.map((id) => byId.get(id) ?? { id, status: 'failed', detail });
 }

@@ -35,7 +35,12 @@ import { failureGuidance } from './verify-change-guidance.ts';
 import { selectChangeIntegration } from './exchange-integration.ts';
 export { integrationSelection, selectIntegrationFiles } from './exchange-integration.ts';
 import { changedFiles, packageGraph, selectCiScope, turboArguments } from './select-scope.ts';
-import { ownerRecord, removeStaleCheckouts, withoutImplicitInstall } from './run-static-checks.ts';
+import {
+  mergedCheckoutInUse,
+  ownerRecord,
+  removeStaleCheckouts,
+  withoutImplicitInstall,
+} from './run-static-checks.ts';
 import { fieldOf } from './unknown-fields.ts';
 import { frozenInstall, runLogged } from './logged-run.ts';
 import { shownRun, type ShownRun } from './model-replays.ts';
@@ -349,11 +354,15 @@ export function runStaticChecks({
   return runLogged({
     log: join(evidenceDirectory, 'static-checks.log'),
     run: (descriptor) =>
-      spawnSync(process.execPath, [join(cwd, 'scripts/ci/run-static-checks.ts'), base, head], {
-        cwd,
-        env: withoutImplicitInstall(),
-        stdio: ['ignore', descriptor, descriptor],
-      }),
+      spawnSync(
+        process.execPath,
+        [join(cwd, 'scripts/ci/run-static-checks.ts'), base, head, evidenceDirectory],
+        {
+          cwd,
+          env: withoutImplicitInstall(),
+          stdio: ['ignore', descriptor, descriptor],
+        },
+      ),
   });
 }
 
@@ -704,7 +713,8 @@ export function verifyChange(options: VerifyChangeOptions): ChangeResult {
           (directory) =>
             (basename(directory) === 'merged' || basename(directory) === 'base') &&
             dirname(dirname(directory)) === evidenceParent &&
-            basename(dirname(directory)).startsWith('change-'),
+            basename(dirname(directory)).startsWith('change-') &&
+            !mergedCheckoutInUse(directory),
         );
         writeFileSync(join(evidenceDirectory, 'owner'), ownerRecord(), { mode: 0o600 });
       }
@@ -867,6 +877,8 @@ export function verifyChange(options: VerifyChangeOptions): ChangeResult {
   }
   if (scratch) {
     try {
+      if (mergedCheckoutInUse(scratch))
+        throw new Error('Static checks may still use the merged checkout');
       git('worktree', 'remove', '--force', scratch);
     } catch {
       if (result.status !== 'failed') result.reason = 'merged-cleanup-failed';

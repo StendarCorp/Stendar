@@ -217,8 +217,7 @@ const staticCheckout = (directory: string): boolean =>
 
 const activeGroupFile = (directory: string) => join(dirname(directory), 'active-group');
 
-const checkoutInUse = (directory: string): boolean => {
-  const path = activeGroupFile(directory);
+const groupInUse = (path: string): boolean => {
   if (!existsSync(path)) return false;
   const group = Number(readFileSync(path, 'utf8'));
   if (!Number.isSafeInteger(group) || group <= 0 || process.platform !== 'linux') return true;
@@ -228,8 +227,17 @@ const checkoutInUse = (directory: string): boolean => {
   });
 };
 
+export const mergedCheckoutInUse = (directory: string): boolean => {
+  const parent = dirname(directory);
+  const runner = join(parent, 'static-owner');
+  return (
+    (existsSync(runner) && !deadOwner(runner)) ||
+    ['tests', 'checks'].some((lane) => groupInUse(join(parent, 'active-group-' + lane)))
+  );
+};
+
 const removeStaticCheckout = (cwd: string, directory: string, ...force: string[]): void => {
-  if (checkoutInUse(directory)) return;
+  if (groupInUse(activeGroupFile(directory))) return;
   removeWorktree(cwd, directory, ...force);
   rmSync(dirname(directory), { recursive: true, force: true });
 };
@@ -363,7 +371,12 @@ export function readStaticChecks(cwd: string): StaticCheck[] {
 export async function runStaticChecks(
   cwd: string,
   compared: ComparedCommits = {},
+  evidenceDirectory?: string,
 ): Promise<string[]> {
+  const merged =
+    evidenceDirectory && join(evidenceDirectory, 'merged') === cwd ? evidenceDirectory : undefined;
+  const owner = merged && join(merged, 'static-owner');
+  if (owner) writeFileSync(owner, ownerRecord(), { mode: 0o600 });
   const checks = readStaticChecks(cwd);
   const failed = new Set<StaticCheck>();
   const checkouts = new Map<string, Checkout>();
@@ -371,10 +384,11 @@ export async function runStaticChecks(
   const hold = holdTermination(() => controller.abort());
   const runTogether = async (groups: Map<string, StaticCheck[]>) => {
     const results = await Promise.allSettled(
-      [...groups.values()].map(async (steps) => {
+      [...groups].map(async ([lane, steps]) => {
+        const active = merged && join(merged, 'active-group-' + lane);
         for (const step of steps) {
           if (controller.signal.aborted) break;
-          if (!(await runCheck(cwd, compared, step, checkouts, controller.signal)))
+          if (!(await runCheck(cwd, compared, step, checkouts, controller.signal, active)))
             failed.add(step);
         }
       }),
@@ -399,6 +413,7 @@ export async function runStaticChecks(
         if (checkout.directory) removeStaticCheckout(cwd, checkout.directory, '--force');
     } finally {
       hold.release();
+      if (owner) rmSync(owner);
     }
   }
   const names = checks.filter((check) => failed.has(check)).map((check) => check.name);
@@ -412,6 +427,7 @@ async function runCheck(
   check: StaticCheck,
   checkouts: Map<string, Checkout>,
   signal: AbortSignal,
+  installedGroup: string | undefined,
 ): Promise<boolean> {
   process.stdout.write(`static check (${check.job}): ${check.name}\n`);
   const missing = [...new Set(Object.values(check.commits))].filter(
@@ -439,7 +455,7 @@ async function runCheck(
   if (check.job === 'pull-request-model') env.STENDAR_FORMAL_DIR = 'formal';
   for (const [name, commit] of Object.entries(check.commits)) env[name] = compared[commit];
   const active =
-    !check.packages && checkout.directory ? activeGroupFile(checkout.directory) : undefined;
+    !check.packages && checkout.directory ? activeGroupFile(checkout.directory) : installedGroup;
   if (active) writeFileSync(active, 'starting', { mode: 0o600 });
   const group = process.platform === 'linux';
   const child = spawn('bash', ['-e', '-o', 'pipefail', '-c', check.run], {
@@ -466,6 +482,9 @@ async function runCheck(
 }
 
 if (import.meta.main) {
-  const [base, head] = process.argv.slice(2);
-  process.exitCode = (await runStaticChecks(process.cwd(), { base, head })).length ? 1 : 0;
+  const [base, head, evidenceDirectory] = process.argv.slice(2);
+  process.exitCode = (await runStaticChecks(process.cwd(), { base, head }, evidenceDirectory))
+    .length
+    ? 1
+    : 0;
 }
