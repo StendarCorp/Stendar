@@ -191,7 +191,12 @@ export function completeRows(listing: unknown, kind: ListedKind, name: string) {
   return listed;
 }
 
-type HistoryRun = { readonly id: number; readonly sequence: number; readonly row: unknown };
+export type HistoryRun = {
+  readonly id: number;
+  readonly sequence: number;
+  readonly title: string;
+  readonly row: unknown;
+};
 
 function readListing(readPage: (page: number) => unknown, name: string, page: number) {
   try {
@@ -203,13 +208,12 @@ function readListing(readPage: (page: number) => unknown, name: string, page: nu
   }
 }
 
-function newestRun(
+export function* runPages(
   readPage: (page: number) => unknown,
-  { name, title }: RunHistory,
+  name: string,
   pullRequest: number,
   openedAt?: string,
-  skipped?: number,
-): HistoryRun | undefined {
+): Generator<readonly HistoryRun[]> {
   const unconfirmed = (fact: string) => unconfirmedIn(name, fact);
   const opened = openedAt === undefined ? undefined : timeOf(openedAt);
   if (openedAt !== undefined && opened === undefined)
@@ -224,29 +228,20 @@ function newestRun(
     const counted = countedPage(listing, 'runs', unconfirmed, { page, read, total });
     const { rows } = counted;
     total = counted.total;
-    for (const row of rows) {
+    yield rows.map((row) => {
       const id = fieldOf(row, 'id');
       const sequence = fieldOf(row, 'run_number');
-      const name = fieldOf(row, 'display_title');
-      if (!positive(id) || !positive(sequence) || !filled(name))
+      const title = fieldOf(row, 'display_title');
+      if (!positive(id) || !positive(sequence) || !filled(title))
         throw unconfirmed(`a run on page ${page} has no valid id, number or title`);
       if (ids.has(id) || sequence >= previous)
         throw unconfirmed('its runs are not in a single newest-first order');
       ids.add(id);
       previous = sequence;
-    }
-    const matching = rows.filter((row) => fieldOf(row, 'display_title') === title);
-    const match = matching.find((row) => fieldOf(row, 'id') !== skipped);
-    for (const row of matching.filter((row) => row !== match))
-      knownConclusion(row, name, Number(fieldOf(row, 'id')));
-    if (match !== undefined)
-      return {
-        id: Number(fieldOf(match, 'id')),
-        sequence: Number(fieldOf(match, 'run_number')),
-        row: match,
-      };
+      return { id, sequence, title, row };
+    });
     read += rows.length;
-    if (read === total) return undefined;
+    if (read === total) return;
     if (opened === undefined) continue;
     const created = fieldOf(rows.at(-1), 'created_at');
     if (created === undefined) continue;
@@ -255,11 +250,27 @@ function newestRun(
       throw unconfirmed(
         `run ${String(fieldOf(rows.at(-1), 'id'))} on page ${page} is listed with a creation time that is not a time`,
       );
-    if (oldest < opened) return undefined;
+    if (oldest < opened) return;
   }
   if (opened === undefined)
     throw unconfirmed(`none of the newest ${read} of ${total} runs is for PR ${pullRequest}`);
   throw new UnconfirmedHistory(`${name} could not be read back to when PR ${pullRequest} opened`);
+}
+
+function newestRun(
+  readPage: (page: number) => unknown,
+  { name, title }: RunHistory,
+  pullRequest: number,
+  openedAt?: string,
+  skipped?: number,
+): HistoryRun | undefined {
+  for (const page of runPages(readPage, name, pullRequest, openedAt)) {
+    const matching = page.filter((run) => run.title === title);
+    const match = matching.find((run) => run.id !== skipped);
+    for (const run of matching) if (run !== match) knownConclusion(run.row, name, run.id);
+    if (match) return match;
+  }
+  return undefined;
 }
 
 export function newestRunSinceOpened(

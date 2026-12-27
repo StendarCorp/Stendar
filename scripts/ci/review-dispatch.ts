@@ -5,7 +5,9 @@ import { githubJson, githubPages, githubReadTimeoutMs } from './review-artifacts
 import { positiveId } from './review-decision.ts';
 import {
   completeRows,
-  newestRunSinceOpened,
+  knownConclusion,
+  runPages,
+  type HistoryRun,
   requireRun,
   runIdentity,
   timeOf,
@@ -114,7 +116,7 @@ export function checkTitle(
   return `Review ${purpose} PR ${pullRequest} ${head} decision ${decision}`;
 }
 
-export function requireDeliveryChecks(
+export function currentDelivery(
   repo: string,
   comparison: { pullRequest: number; base: string; head: string },
   decision: number | undefined,
@@ -123,24 +125,9 @@ export function requireDeliveryChecks(
   if (!decision) throw new Error('No decision to check before queue entry');
   const { pullRequest, base, head } = comparison;
   const path = `repos/${repo}/actions/workflows/review-handoff.yml/runs?event=workflow_dispatch&branch=main&per_page=100`;
-  const read = githubPages(path);
-  const pages = new Map<number, unknown>();
-  function page(index: number) {
-    if (!pages.has(index)) pages.set(index, read(index));
-    return pages.get(index);
-  }
-  const check = (purpose: CheckPurpose) => {
-    const title = checkTitle(purpose, pullRequest, head, decision);
-    const run = newestRunSinceOpened(
-      page,
-      { name: 'Delivery checks', title },
-      pullRequest,
-      openedAt,
-    );
-    if (!run)
-      throw new Error(
-        `Missing ${purpose} check for PR ${pullRequest} at ${head} on decision ${decision}`,
-      );
+  const handoffTitle = checkTitle('handoff', pullRequest, head, decision);
+  const prequeueTitle = checkTitle('prequeue', pullRequest, head, decision);
+  const check = (run: HistoryRun, purpose: CheckPurpose) => {
     const { id, row } = run;
     const identity = requireRun(row, repo, 'workflow_dispatch', 'review-handoff.yml');
     if (
@@ -154,14 +141,31 @@ export function requireDeliveryChecks(
     if (at === undefined) throw new Error(`Invalid ${purpose} timestamp for run ${id}`);
     return { ...identity, sequence: run.sequence, job, at };
   };
-  const handoff = check('handoff');
-  const prequeue = check('prequeue');
-  if (
-    handoff.sequence >= prequeue.sequence ||
-    handoff.id === prequeue.id ||
-    handoff.at >= prequeue.at
-  )
-    throw new Error(`Prequeue check ${prequeue.id} must follow successful handoff ${handoff.id}`);
+  const history = 'Delivery checks';
+  let prequeue: ReturnType<typeof check> | undefined;
+  for (const page of runPages(githubPages(path), history, pullRequest, openedAt)) {
+    const matching = page.filter(({ title }) => title === handoffTitle || title === prequeueTitle);
+    for (const { id, row } of matching) knownConclusion(row, history, id);
+    for (const run of matching) {
+      if (run.title === prequeueTitle) {
+        const attempt = check(run, 'prequeue');
+        prequeue ??= attempt;
+        continue;
+      }
+      const handoff = check(run, 'handoff');
+      if (prequeue && handoff.at >= prequeue.at)
+        throw new Error(
+          `Prequeue check ${prequeue.id} must follow successful handoff ${handoff.id}`,
+        );
+      return { handoff, prequeue };
+    }
+  }
+  throw new Error(`Missing handoff check for PR ${pullRequest} at ${head} on decision ${decision}`);
+}
+
+export function requireDeliveryChecks(...target: Parameters<typeof currentDelivery>) {
+  const { handoff, prequeue } = currentDelivery(...target);
+  if (!prequeue) throw new Error(`Missing prequeue check after handoff ${handoff.id}`);
   return { handoff, prequeue };
 }
 

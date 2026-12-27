@@ -5,9 +5,11 @@ import { fullSha, parseDecision, positiveId, type ReviewDecision } from './revie
 import {
   awaitSuccessfulRun,
   checkTitle,
+  currentDelivery,
   dispatch,
   liveComparison,
   repository,
+  requireDeliveryChecks,
   type CheckPurpose,
 } from './review-dispatch.ts';
 import { reviewGitText } from './review-git.ts';
@@ -16,7 +18,7 @@ import { compareRecords } from './review-run.ts';
 import { fieldOf } from './unknown-fields.ts';
 
 type Target = { pullRequest: number; head: string; base: string };
-type Published = ReturnType<typeof readDecision>;
+type Published = ReturnType<typeof published>;
 
 function targetInputs({ pullRequest, head }: Target) {
   return { 'pull-request': String(pullRequest), head };
@@ -56,7 +58,7 @@ function published(target: Target, decisionRun: number) {
   const result = readDecision(repository, pullRequest, record);
   if (result.decision.head !== head)
     throw new Error(`Decision ${decisionRun} covers another PR head`);
-  return result;
+  return { ...result, openedAt };
 }
 
 function requireReady({ decision }: Published) {
@@ -95,10 +97,18 @@ async function check(result: Published, purpose: CheckPurpose, earlier?: number)
   return id;
 }
 
+function confirmHandoff({ decision, recordId, openedAt }: Published, expected: number) {
+  const { handoff } = currentDelivery(repository, decision, recordId, openedAt);
+  if (handoff.id !== expected)
+    throw new Error(`Expected handoff ${expected}, found ${handoff.id}. Obtain a fresh receipt.`);
+  return handoff;
+}
+
 async function prepare(result: Published) {
   requireReady(result);
   const handoffRun = await check(result, 'handoff');
   confirmLatest(result);
+  confirmHandoff(result, handoffRun);
   return receipt(result, handoffRun);
 }
 
@@ -139,6 +149,7 @@ async function prequeue(operation: 'queue' | 'check-only', value: unknown) {
   if (!isDeepStrictEqual(first, value))
     throw new Error('Receipt does not match the published decision');
   await verifyCheck(result, 'handoff', handoffRun);
+  const handoff = confirmHandoff(result, handoffRun);
   const prequeueRun = await check(result, 'prequeue', handoffRun);
   await verifyCheck(result, 'handoff', handoffRun);
   const { actor } = liveComparison(pullRequest, base, head);
@@ -147,6 +158,9 @@ async function prequeue(operation: 'queue' | 'check-only', value: unknown) {
   if (admission.kind === 'refused')
     throw new Error(admission.reasons.map(({ reason }) => reason).join('\n'));
   confirmLatest(result);
+  const latest = requireDeliveryChecks(repository, result.decision, decisionRun, result.openedAt);
+  if (!isDeepStrictEqual(latest.handoff, handoff) || latest.prequeue.id !== prequeueRun)
+    throw new Error('Delivery checks changed during prequeue. Obtain a fresh receipt.');
   const checked = { ...first, prequeueRun };
   if (operation === 'check-only') return checked;
   const queueRun = dispatch('merge-queue.yml', targetInputs(result.decision));
