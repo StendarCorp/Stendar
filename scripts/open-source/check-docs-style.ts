@@ -107,7 +107,7 @@ function paragraphViolation({ file, line, length }: Paragraph): StyleViolation[]
   ];
 }
 
-const agentLabel = /\b(?:AI|SI)\s+agent/gu;
+const agentLabel = /\b(?:(?:AI|SI)\s+(?:agent|client|chat)s?|super intelligence)\b/gu;
 const quotedBlockStart = /^\s*(?:(?:[-*+]|\d{1,9}[.)])\s+)*>/u;
 
 function agentLabelViolations({
@@ -122,7 +122,7 @@ function agentLabelViolations({
   return [...text.matchAll(agentLabel)].map((match) => ({
     file,
     line: line + sourceLines(text.slice(0, match.index)).length - 1,
-    message: `Use "agent" for the model and "SI client" for its program. Quote "${match[0]}" in a code span or block quote only when reproducing program output.`,
+    message: `Use "agent" for the model and "agent client" or "client" for the program. Quote "${match[0]}" in a code span or block quote only when reproducing program output.`,
   }));
 }
 

@@ -8,7 +8,10 @@ import {
   isAllowedActionMove,
   type ActionState,
 } from '@stendar/control/actions';
+import { DecimalSchema } from '@stendar/control/contracts';
 import { EMERGENCY_CAPABILITIES } from '@stendar/control/authority/emergency';
+import { markerNotice } from '../../interfaces/cli/src/integration/login-passphrase.ts';
+import { messagingWeaknessStatement } from '@stendar/control/authority/messaging';
 import { readDocsPage } from './docs-pages.ts';
 
 const ownerPage = 'guides/live-controls.md';
@@ -123,6 +126,25 @@ describe('docs: emergency controls for live orders', () => {
       expect(blocks.indexOf(command), command).toBeGreaterThan(blocks.indexOf(grant));
     },
   );
+});
+
+describe('docs: quoted authorization warnings', () => {
+  it.each(['guides/cli.md', 'guides/coinbase.md'])(
+    'quotes the terminal notice verbatim in %s',
+    (page) => {
+      expect(readDocsPage(page)).toContain(`\`${markerNotice}\``);
+    },
+  );
+
+  it('quotes the Telegram approval warning with the per-action cap as a placeholder', () => {
+    const amount = DecimalSchema.parse('250');
+    const displayed = messagingWeaknessStatement({
+      kind: 'telegram',
+      settings: { cap: { amount, kind: 'bounded' }, kind: 'approve_and_reject' },
+    });
+    const guide = readDocsPage('guides/telegram-decisions.md');
+    expect(guide.split('\n')).toContain(`> ${displayed.replace(amount, '{cap}')}`);
+  });
 });
 
 describe('docs: decisions and cancellation requests', () => {

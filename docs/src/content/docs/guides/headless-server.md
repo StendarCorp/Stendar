@@ -11,11 +11,13 @@ You need root or `sudo` access on a Linux x64 server with glibc and systemd 251 
 
 You can decide from the server's terminal over SSH. For approvals away from the terminal, set up [an approval card](#approve-from-a-computer-you-watch-over-ssh), [Telegram](#approve-for-unattended-agents-with-telegram), or [a paired phone](/guides/paired-phones/).
 
-## Start with the Coinbase key
+<span id="start-with-the-coinbase-key"></span>
 
-[Create a dedicated Coinbase portfolio and API key](/guides/coinbase/#start-with-a-portfolio-for-stendar) before setup. Give the key view and trade permissions, with transfer permission off. Fund the portfolio with only what you are willing to lose. The hosting company can read the server's files and memory, so the permissions and portfolio that Coinbase enforces matter even with separate accounts for your agents.
+## Start with the exchange key
 
-If your server has fixed public outbound IP addresses, add them to the key's [Coinbase IP allowlist](https://docs.cdp.coinbase.com/get-started/authentication/security-best-practices#ip-allowlist-configuration). Use the addresses Coinbase sees for requests from the server running Stendar. Coinbase accepts IPv4, IPv6, and CIDR ranges.
+Before setup, [restrict your exchange key to a dedicated account or portfolio](/guides/coinbase/#start-with-a-portfolio-for-stendar). Give the key view and trade permissions. Leave transfers disabled. Keep only what you are willing to lose in that account or portfolio. The hosting company can read the server's files and memory, so these restrictions matter even when each agent has a separate OS account.
+
+If your server has fixed public outbound IP addresses, restrict the key to those addresses where your exchange allows it. For Coinbase, add the addresses Coinbase sees for requests from your server to the key's [IP allowlist](https://docs.cdp.coinbase.com/get-started/authentication/security-best-practices#ip-allowlist-configuration). Coinbase accepts IPv4, IPv6, and CIDR ranges.
 
 ## Who can read what
 
@@ -26,7 +28,7 @@ If your server has fixed public outbound IP addresses, add them to the key's [Co
 | The hosting company                            | Everything Stendar holds, while the server runs: its memory, its disk, its console, and any virtual TPM it provides. Neither unlock source protects against it.                                                                                                                                                                                                                                        |
 | A copy of the disk, such as a backup           | With unattended start and no TPM2, everything, because the copy holds the host key that seals the unlock key. With unattended start and a TPM2, it depends on whether the provider's virtual TPM state travels with the copy. With a passphrase at each start, the copy holds the secret file, which it cannot open without your unlock passphrase, and the database, which the beta does not encrypt. |
 
-So on a VPS, you trust the hosting company with the exchange key and the Telegram bot token. A trade-only key on a portfolio of its own is what limits that trust.
+On a VPS, you trust the hosting company with the exchange key and the Telegram bot token. Restricting the key to trading on a dedicated account or portfolio limits how much the host can put at risk.
 
 ## Install and set up
 
@@ -59,7 +61,7 @@ Run human commands, such as `stendar proposals decide` and `stendar messaging te
 sudo usermod -aG stendar-clients "$(id -un)"
 ```
 
-If you chose a passphrase at each start and the service is locked, run `sudo stendar daemon unlock` first. Then [connect Coinbase](/guides/coinbase/) from your own account and check the install with `sudo stendar doctor`. Check for the `system` profile and an active service. [Troubleshooting](/guides/troubleshooting/#install-profile) explains the rest of the report.
+If you chose a passphrase at each start and the service is locked, run `sudo stendar daemon unlock` first. Then [connect your exchange account](/guides/coinbase/) from your own account and check the install with `sudo stendar doctor`. Check for the `system` profile and an active service. [Troubleshooting](/guides/troubleshooting/#install-profile) explains the rest of the report.
 
 ## Give each agent its own account
 
@@ -86,7 +88,7 @@ The unlock setting controls whether the daemon can start on its own. Choose sepa
 - **Watched.** An app you watch, such as Claude Code or Claude Desktop on your own computer. It gets the approval card scope, and setup turns card approvals on for its credential, so your answer on the card counts as your approval. When the account had a credential for this client before, setup can keep a stricter setting or leave card approvals off, so check the setting it prints. `--watched` answers without the question.
 - **Unattended.** An agent nobody watches, such as a bot or a scheduled job on the server. It never gets the card scope, so a card answer from it decides nothing. Enter, `--unattended`, and a run with no terminal all choose this.
 
-Setup prints the client entry and changes no SI client file, because the client belongs to the agent's account. Add the entry to the agent's client as that account. Start the MCP server as the agent's account. Never start it with `sudo -u stendar`, which would give the agent every file the service holds. [Connect an SI client](/guides/mcp/#on-a-system-service) describes setup on a system service in full.
+Setup prints the client entry and leaves the client's configuration unchanged. Use the agent's OS account to add the entry to the client and start the MCP server. Never start it with `sudo -u stendar`, which would give the agent every file the service holds. [Connect an agent client](/guides/mcp/#on-a-system-service) describes setup on a system service in full.
 
 For a hosted agent that connects to MCP by URL, follow [Remote agents](/guides/remote-agents/). It connects through your tunnel to an MCP server that runs as the agent's Linux account.
 
@@ -130,13 +132,13 @@ Setup and `stendar doctor` warn when you have no place to decide away from the t
 - **Telegram unreachable.** Proposals keep waiting, and a plan whose expiry passes fails closed. `stendar messaging status` and doctor show the time since the last successful poll. [Sleep and restart](/guides/telegram-decisions/#sleep-and-restart) says when earlier buttons stop working.
 - **The SSH connection drops before you answer a card.** The card decides nothing, and the proposal keeps waiting for you to decide in another place.
 
-Before trading, [check your authority to stop and resume](/guides/financial-controls/#emergency-stop-and-resume) from a terminal over SSH. An emergency stop cannot recall orders already sent to Coinbase. To cut off one credential, use `stendar credential revoke <credential-id>`.
+Before trading, [check your authority to stop and resume](/guides/financial-controls/#emergency-stop-and-resume) from a terminal over SSH. An emergency stop cannot recall orders already sent to the exchange. To cut off one credential, use `stendar credential revoke <credential-id>`.
 
 ## Move to a new build
 
 `sudo stendar install --system` refuses to install a newer or an older build over the installed one. It also refuses to install over the kept data in `/var/lib/stendar` and `/etc/stendar` that another build set up, with the refusals that [A headless Linux server](/getting-started/installation/#a-headless-linux-server) lists. A new build is a fresh install with fresh data, as [Move to a new beta build](/getting-started/installation/#move-to-a-new-beta-build) explains.
 
-1. Settle or cancel any open Coinbase orders, and wait for any action you started to finish. If setup refused because systemd-creds cannot open the sealed unlock key, Stendar cannot reach that custody, so cancel open orders and check balances on Coinbase itself.
+1. Settle or cancel any open orders on your exchange, and wait for any action you started to finish. If setup refused because systemd-creds cannot open the sealed unlock key, Stendar cannot reach that custody, so cancel open orders and check balances directly on your exchange.
 2. Uninstall the old build. This stops and disables the service:
 
    ```sh
@@ -152,7 +154,7 @@ Before trading, [check your authority to stop and resume](/guides/financial-cont
      sudo mv -T /etc/credstore.encrypted/stendar.unlock-key "/etc/credstore.encrypted/stendar.unlock-key-${old:?}"
    ```
 
-   Run the block as one paste. A move that fails stops the ones after it, so the sealed key never moves without its data. When the service waited for a passphrase there is no sealed key, so the last move says the file does not exist after the other two have moved, and that is expected. If another move fails, fix its cause, then run only the moves that did not run, in the same shell so that they reuse `$old`. Go on to step 4 only when `/etc/stendar`, `/var/lib/stendar` and `/etc/credstore.encrypted/stendar.unlock-key` are all gone. The old Coinbase API key stays live while you keep the old files. Revoke it at Coinbase when you no longer need them.
+   Run the block as one paste. A move that fails stops the ones after it, so the sealed key never moves without its data. When the service waited for a passphrase there is no sealed key, so the last move says the file does not exist after the other two have moved, and that is expected. If another move fails, fix its cause, then run only the moves that did not run, in the same shell so that they reuse `$old`. Go on to step 4 only when `/etc/stendar`, `/var/lib/stendar` and `/etc/credstore.encrypted/stendar.unlock-key` are all gone. The old API key stays live while you keep the old files. Revoke it through your exchange when you no longer need them.
 
 4. Install and set up the new build as in [Install and set up](#install-and-set-up), then run `sudo stendar mcp setup` again for each agent account, because the new install issues new credentials.
 
@@ -164,4 +166,4 @@ sudo stendar uninstall --system
 
 It stops and disables the service, and removes the unit, the release and the launcher links. It keeps `/etc/stendar`, `/var/lib/stendar`, the sealed unlock key, the `stendar` account and the `stendar-clients` group, so the kept data still opens. Remove the `stendar` entry from each app and the line from each agent's `authorized_keys`.
 
-To remove your data as well, first settle or cancel open Coinbase orders, revoke the Coinbase key at Coinbase, and revoke the bot token with `@BotFather` if you connected Telegram. Then delete `/etc/stendar`, `/var/lib/stendar` and `/etc/credstore.encrypted/stendar.unlock-key`, and the `agent-credentials` directory under `~/.config/stendar` in each agent's home. Deleting them destroys the audit log, the books and the stored secrets for good.
+To remove your data as well, first settle or cancel open orders, revoke the API key through your exchange, and revoke the bot token with `@BotFather` if you connected Telegram. Then delete `/etc/stendar`, `/var/lib/stendar` and `/etc/credstore.encrypted/stendar.unlock-key`, and the `agent-credentials` directory under `~/.config/stendar` in each agent's home. Deleting them destroys the audit log, the books and the stored secrets for good.

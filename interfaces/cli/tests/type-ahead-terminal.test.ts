@@ -162,7 +162,7 @@ describe('a typed confirmation on a real terminal counts only when typed after i
   );
 
   it(
-    'does not pass the SI-agent marker gate on a confirm typed before its prompt appeared',
+    'does not pass the agent marker gate on a confirm typed before its prompt appeared',
     async (context) => {
       requireLane(context, {
         lane: 'ubuntu-latest',
@@ -187,7 +187,7 @@ describe('a typed confirmation on a real terminal counts only when typed after i
   );
 
   it(
-    'passes the SI-agent marker gate on a confirm typed after its prompt appeared',
+    'passes the agent marker gate on a confirm typed after its prompt appeared',
     async (context) => {
       requireLane(context, {
         lane: 'ubuntu-latest',
@@ -209,7 +209,7 @@ describe('a typed confirmation on a real terminal counts only when typed after i
   );
 
   it(
-    'does not take a passphrase typed before the SI-agent notice line and the passphrase prompt appeared',
+    'does not take a passphrase typed before the agent notice line and the passphrase prompt appeared',
     async (context) => {
       requireLane(context, {
         lane: 'ubuntu-latest',
@@ -298,7 +298,7 @@ const confirmationAfterShrinking = (): ((transcript: string, type: TypeAtTermina
   };
 };
 
-describe('the SI-agent marker confirmation on a terminal shrunk while it waits', () => {
+describe('the agent marker confirmation on a terminal shrunk while it waits', () => {
   it(
     'refuses a confirmation typed after the terminal became too small and takes the typing that follows, so none of it reaches the shell',
     async (context) => {
@@ -428,7 +428,7 @@ describe('a typed confirmation on a real terminal is refused while typed-ahead i
   );
 
   it(
-    'does not pass the SI-agent marker gate or show its prompt while a confirm keeps arriving',
+    'does not pass the agent marker gate or show its prompt while a confirm keeps arriving',
     async (context) => {
       requireLane(context, {
         lane: 'ubuntu-latest',

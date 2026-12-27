@@ -11,7 +11,14 @@ The record Stendar keeps for one proposed order, from the proposal to its outcom
 
 ## Agent
 
-The model that works in your SI client and calls Stendar's tools on your behalf. Stendar identifies it by the credential the client uses. See [How Stendar works](/getting-started/how-it-works/).
+The model that works in your [agent client](#agent-client) and calls Stendar's tools on your behalf. Stendar identifies it by the credential the client uses. See [How Stendar works](/getting-started/how-it-works/).
+
+<span id="ai-client"></span>
+<span id="si-client"></span>
+
+## Agent client
+
+An app that runs an agent and connects it to Stendar. Check [which features your client supports](/guides/mcp/#choose-an-agent-client) before relying on approval cards.
 
 ## Agent credential
 
@@ -27,7 +34,7 @@ The record of every proposal, decision, and order, kept on your computer. Each r
 
 ## Binding
 
-The connection that a plan trades through. For Coinbase, the binding ID is the connection ID, which starts with `con_`. Plans name it as `bindingId` or `--binding`. See [Live trading controls](/guides/live-controls/).
+The connection that a plan trades through. The binding ID is the connection ID, which starts with `con_`. Plans name it as `bindingId` or `--binding`. See [Live trading controls](/guides/live-controls/).
 
 ## Books
 
@@ -39,11 +46,11 @@ The settings of one connection that every live order must pass: whether live tra
 
 ## Card approval
 
-An approval or rejection that your SI client returns to Stendar. A client with card approvals enabled can answer without showing the card. Stendar counts the decision as yours. Review the [credential setting and optional caps](/guides/financial-controls/#turn-card-approvals-on-or-off-for-one-agent).
+An approval or rejection that your client returns to Stendar. A client with card approvals enabled can answer without showing the card. Stendar counts the decision as yours. Review the [credential setting and optional caps](/guides/financial-controls/#turn-card-approvals-on-or-off-for-one-agent).
 
 ## Connection
 
-A link between one provider account, such as a Coinbase portfolio, and your daemon. Stendar stores the account's key and reads its balances through the connection. See [Connections](/guides/connections/).
+A link between a provider account and your daemon. Stendar stores the account's key and reads its balances through the connection. See [Connections](/guides/connections/).
 
 ## Control-change request
 
@@ -51,7 +58,7 @@ A request to change what agents may do, such as a standing authorization, a poli
 
 ## Custody
 
-How the daemon holds your secrets, such as the Coinbase key and the Telegram bot token. The unlock passphrase opens their encrypted secret file. A system service can open it with a sealed unlock key instead. See [Installation](/getting-started/installation/).
+How the daemon holds your secrets, such as your exchange key and the Telegram bot token. The unlock passphrase opens their encrypted secret file. A system service can open it with a sealed unlock key instead. See [Installation](/getting-started/installation/).
 
 ## Daemon
 
@@ -87,7 +94,7 @@ The secret that proves you are the human who decides. Commands that read your ac
 
 ## MCP
 
-The Model Context Protocol. SI clients use it to call [agent tools](/guides/mcp/#agent-tools) and, where supported, to display [approval cards](/guides/mcp/#approve-on-a-card).
+The Model Context Protocol. Agent clients use it to call [agent tools](/guides/mcp/#agent-tools) and, where supported, to display [approval cards](/guides/mcp/#approve-on-a-card).
 
 ## Notional
 
@@ -111,7 +118,7 @@ An order that Stendar has checked and stored but not sent. `stendar_exchange_pla
 
 ## Place to decide
 
-Where you approve or reject a waiting proposal: the CLI at a terminal, an approval card in your SI client, a Telegram bot you own, or a paired phone. On a system service, doctor's `approval_route` part reports `no_off_host_approval_route` when you have no place to decide away from the server's terminal. See [How approvals work](/guides/financial-controls/#how-approvals-work).
+Where you approve or reject a waiting proposal: the CLI at a terminal, an approval card in your agent client, a Telegram bot you own, or a paired phone. On a system service, doctor's `approval_route` part reports `no_off_host_approval_route` when you have no place to decide away from the server's terminal. See [How approvals work](/guides/financial-controls/#how-approvals-work).
 
 ## Policy
 
@@ -119,7 +126,7 @@ Your rules for proposals that pass the capability controls. A rule can `allow`, 
 
 ## Posture
 
-The kind of execution a plan asks for. A Coinbase plan on your real account uses `live_rail`. `paper_mode` returns `PAPER_UNAVAILABLE` on Coinbase, and `verification_fixture` belongs to Stendar's own test installations. See [Live trading controls](/guides/live-controls/).
+The kind of execution a plan asks for. A plan for your real account uses `live_rail`. `paper_mode` returns `PAPER_UNAVAILABLE` on Coinbase, and `verification_fixture` belongs to Stendar's own test installations. See [Live trading controls](/guides/live-controls/).
 
 ## Proposal
 
@@ -149,12 +156,6 @@ A permission that an agent credential holds, such as `exchange:plan`, `actions:p
 
 The currency, USD or USDC, that Coinbase uses to settle a trade on a USD-quoted market. Stendar records it on the connection and books the fees of those trades in it. See [Connect Coinbase](/guides/coinbase/).
 
-<span id="ai-client"></span>
-
-## SI client
-
-Stendar uses SI to mean super intelligence. An SI client runs an agent and connects it to Stendar. Check [which features your client supports](/guides/mcp/#choose-an-si-client) before relying on approval cards.
-
 ## Standing authorization
 
 A grant that you accept once, at a terminal, to approve proposals inside its scope and limits. It ends after 30 days unless its file says otherwise. Any agent with a shell on your OS account can use it up to its limits. See [Financial controls](/guides/financial-controls/).
@@ -169,7 +170,7 @@ The passphrase that opens the daemon's encrypted secret file when you unlock it.
 
 ## Weak recovery
 
-A capability control that every Coinbase plan needs set to `accepted`. Coinbase gives Stendar no reliable way to look up an order after a lost answer. Accepting weak recovery means accepting that such an order may have executed while Stendar waits to learn its outcome. See [Live trading controls](/guides/live-controls/).
+After a lost reply, Stendar may have no reliable way to tell whether the exchange received an order. Even if a search finds nothing, the order may have filled. On connections with this limitation, including Coinbase, Stendar blocks planning until you set `weakRecovery` to `accepted`. See [Weak recovery](/guides/live-controls/#weak-recovery).
 
 ## Worst price
 

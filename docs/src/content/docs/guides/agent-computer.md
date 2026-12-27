@@ -9,11 +9,11 @@ This experimental guide covers installation on a hosted computer that an agent c
 
 Before you start, you need:
 
-- A computer you control, to create the Coinbase key and check the release tarball.
+- A computer you control, to create your exchange key and check the release tarball.
 - A way to type at the agent computer's terminal yourself, such as Grok Bot's Take control.
-- A [dedicated Coinbase portfolio and API key](/guides/coinbase/#start-with-a-portfolio-for-stendar).
+- An [API key restricted to a dedicated account or portfolio](/guides/coinbase/#start-with-a-portfolio-for-stendar).
 
-On such a computer, the agent shares Stendar's operating system account and can read or change its files. The computer's provider has access too. To keep the Coinbase key on a computer you control and still connect a hosted agent, follow [Remote agents](/guides/remote-agents/#worked-example-grok-bot) instead.
+On such a computer, the agent shares Stendar's operating system account and can read or change its files. The computer's provider has access too. To keep your exchange key on a computer you control and still connect a hosted agent, follow [Remote agents](/guides/remote-agents/#worked-example-grok-bot) instead.
 
 ## What the profile changes
 
@@ -36,13 +36,15 @@ Setup and `stendar doctor` describe the risks of sharing the agent's computer. T
 - With the default policy, an eligible proposal waits for you unless a standing authorization covers it. If you change policy to allow an order directly, that order can run within your live trading limits. Stendar records the decision.
 - A hostile agent, one that follows injected instructions and knows Stendar, is not stopped. It shares this OS account and may have sudo. It can read and rewrite `product.sqlite`, including your standing authorizations, the audit log and this profile setting, read every agent credential, run any `stendar` command, and replace the launcher to catch a passphrase.
 - The provider that runs this computer can read everything on it.
-- Coinbase enforces the key's permissions and portfolio restriction. Use a key with view and trade permissions on a dedicated portfolio, with transfer permission off.
+- Your exchange enforces the key's permissions and account restrictions. Use a key with view and trade permissions on a dedicated account or portfolio. Leave transfers disabled.
 
-## Start with the Coinbase key
+<span id="start-with-the-coinbase-key"></span>
 
-On a computer you control, [create a dedicated Coinbase portfolio and API key](/guides/coinbase/#start-with-a-portfolio-for-stendar). Give the key view and trade permissions, with transfer permission off. Fund the portfolio with only what you are willing to lose. Keep the key for the connection step after setup.
+## Start with the exchange key
 
-Never sign in to Coinbase in the agent computer's browser. The agent can use that browser, and a signed-in session lets it create a key of its own with any permission. `stendar connections add coinbase` repeats this advice on this profile.
+On a computer you control, [create an API key for a dedicated account or portfolio](/guides/coinbase/#start-with-a-portfolio-for-stendar). Give the key view and trade permissions. Leave transfers disabled. Keep only what you are willing to lose in that account or portfolio. Save the key for the connection step after setup.
+
+Never sign in to your exchange in the agent computer's browser. The agent can use that browser, and a signed-in session lets it create a key of its own with any permission. `stendar connections add coinbase` repeats this advice on this profile.
 
 ## Check the tarball yourself
 
@@ -70,7 +72,7 @@ cd ~ &&
 stendar setup --profile agent-computer
 ```
 
-Setup starts the daemon. Run `stendar daemon status` and check that its `runState` line says `running`. Then [connect the Coinbase key](/guides/coinbase/) from the terminal while you control the computer.
+Setup starts the daemon. Run `stendar daemon status` and check that its `runState` line says `running`. Then [connect your exchange key](/guides/coinbase/) from the terminal while you control the computer.
 
 ## Connect the agent
 
@@ -119,7 +121,7 @@ A hosted agent computer can pause, move to a fresh machine, or roll back to a sa
 
 The daemon's database keeps recent changes in a second file beside `product.sqlite`. A copy taken while the daemon runs can pair the two files from different moments and lose committed changes. Before you update or reset the computer:
 
-1. Settle or cancel any open Coinbase orders, and wait for any action you started to finish.
+1. Settle or cancel any open orders on your exchange, and wait for any action you started to finish.
 2. [Export the audit log](#export-the-audit-log) and copy it off the computer. The export needs the daemon running.
 3. Stop the daemon:
 
@@ -139,9 +141,9 @@ If you are not at the computer, the agent can start the daemon locked:
 stendar daemon start --locked
 ```
 
-The command reads no passphrase. The locked daemon opens no secret, accepts no SI client and sends nothing to Coinbase or Telegram. `stendar daemon status` and `stendar doctor` report `locked`, and SI clients get `runtime_locked` with the step `stendar daemon unlock`. When you next control the computer, run `stendar daemon unlock` and type the unlock passphrase. A boot command, cron entry or service unit can run `stendar daemon start --locked`, but Stendar does not set one up.
+The command reads no passphrase. The locked daemon opens no secret, accepts no client connections and sends nothing to your exchange or Telegram. `stendar daemon status` and `stendar doctor` report `locked`, and clients receive `runtime_locked` with the step `stendar daemon unlock`. When you next control the computer, run `stendar daemon unlock` and type the unlock passphrase. A boot command, cron entry or service unit can run `stendar daemon start --locked`, but Stendar does not set one up.
 
-Compare the open orders and fills at Coinbase with `stendar books orders` and `stendar books fills` before you let the agent trade again. A rolled-back database can forget an order, and the standing authorization use that came with it.
+Compare the open orders and fills on your exchange with `stendar books orders` and `stendar books fills` before you let the agent trade again. A rolled-back database can forget an order, and the standing authorization use that came with it.
 
 When the program files or launchers are gone, [repair the install](#repair-the-install). When the state is gone too, run `stendar install --set-aside-old-data` as [Move to a new beta build](/getting-started/installation/#move-to-a-new-beta-build) does. With no database in the state, it moves the config directory aside, whichever build set it up. Then set Stendar up again with `stendar setup --profile agent-computer`, because the profile record moved with the config.
 

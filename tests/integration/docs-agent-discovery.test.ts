@@ -126,9 +126,30 @@ describe('built documentation for agents', () => {
     expect(readOutput('llms.txt')).not.toContain('## Other documentation');
   });
 
-  it('uses SI in the published client guide and preserves earlier client bookmarks', () => {
-    expect(readOutput('llms.txt')).toContain('Connect an SI client');
-    expect(readOutput('guides/glossary.md')).toContain('super intelligence');
+  it('uses the agent client terminology throughout the agent index and Markdown pages', () => {
+    const pages = readdirSync(outDir, { recursive: true, encoding: 'utf8' }).filter((file) =>
+      file.endsWith('.md'),
+    );
+    for (const path of ['llms.txt', ...pages]) {
+      expect(readOutput(path), path).not.toMatch(/\bSI\b|super intelligence|\bAI clients?\b/u);
+    }
+    expect(readOutput('guides/glossary.md')).toMatch(/^## Agent client$/mu);
+  });
+
+  it('lists the agent client guide and preserves earlier client and connection bookmarks', () => {
+    expect(readOutput('llms.txt')).toContain(
+      '[Connect an agent client](https://docs.stendar.com/guides/mcp.md)',
+    );
+    expect(readOutput('guides/mcp.md')).toMatch(/^# Connect an agent client$/mu);
+    const guide = readOutput('guides/mcp/index.html');
+    expect(guide).toContain('id="choose-an-agent-client"');
+    expect(guide).toContain('id="ask-a-human-to-connect-an-exchange-account"');
+    expect(guide).toContain('id="ask-a-human-to-connect-coinbase"');
+    for (const page of ['guides/agent-computer', 'guides/headless-server']) {
+      const html = readOutput(`${page}/index.html`);
+      expect(html).toContain('id="start-with-the-exchange-key"');
+      expect(html).toContain('id="start-with-the-coinbase-key"');
+    }
     for (const [page, fragment] of [
       ['getting-started', '6-set-up-an-ai-client'],
       ['getting-started/how-it-works', 'the-ai-client-and-its-agent-credential'],
@@ -142,6 +163,11 @@ describe('built documentation for agents', () => {
       const html = readOutput(`${page}/index.html`);
       expect(html).toContain(`id="${fragment}"`);
       expect(html).toContain(`id="${fragment.replace(/\bai\b/u, 'si')}"`);
+      const current = fragment.replace(
+        /\bai-client/u,
+        page === 'getting-started/how-it-works' ? 'client' : 'agent-client',
+      );
+      expect(html).toContain(`id="${current}"`);
     }
   });
 
@@ -272,12 +298,12 @@ describe('documentation HTTP responses', () => {
       env: publicSite,
       request: request('/guides/mcp.md'),
       next: async () =>
-        new Response('# Connect an SI client', {
+        new Response('# Connect an agent client', {
           headers: { 'content-type': 'application/octet-stream' },
         }),
     });
     expect(response.headers.get('content-type')).toBe('text/markdown; charset=utf-8');
-    expect(await response.text()).toBe('# Connect an SI client');
+    expect(await response.text()).toBe('# Connect an agent client');
   });
 
   it('preserves revalidation and identifies cached Markdown without a response body', async () => {

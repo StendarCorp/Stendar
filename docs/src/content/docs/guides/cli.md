@@ -194,8 +194,9 @@ In each of these cases, the command exits `2` with `requests-decide-declined` an
 - The request is of a kind whose terms the command cannot show. The command never accepts it, and says so.
 
 <span id="connect-an-ai-client"></span>
+<span id="connect-an-si-client"></span>
 
-## Connect an SI client
+## Connect an agent client
 
 - `stendar mcp setup <client>`
 - `stendar mcp remote add <name>`
@@ -203,7 +204,7 @@ In each of these cases, the command exits `2` with `requests-decide-declined` an
 - `stendar mcp remote rotate <name>`
 - `stendar mcp remote revoke <name>`
 
-`stendar mcp setup` connects an SI client that starts `stendar-mcp-stdio` on this machine. It issues the client's credential and adds the `stendar` entry to Claude Code, Codex, or Cursor, and `--print-only` prints the entry instead, as [What the setup command changes](/guides/mcp/#what-the-setup-command-changes) describes. `stendar mcp remote` gives an agent that runs elsewhere a credential and a token for `stendar-mcp-http`, and `--service` writes a service file that runs the server. When `setup` or `remote add` runs again for a name, it revokes every unrevoked credential that the daemon lists with that name for the same OS account. Its result lists the ones other than the credential file's in `replacedCredentials`. It revokes the credential file's credential only when the daemon lists it under that name and account, and it exits `3` when it cannot list them. On a system install, run it with `sudo` and `--for-user <account>`. [Connect an SI client](/guides/mcp/#reach-stendar-from-an-agent-that-runs-elsewhere) describes both, and the [remote agents guide](/guides/remote-agents/) walks through the tunnel.
+`stendar mcp setup` connects an agent client that starts `stendar-mcp-stdio` on this machine. It issues the client's credential and adds the `stendar` entry to Claude Code, Codex, or Cursor, and `--print-only` prints the entry instead, as [What the setup command changes](/guides/mcp/#what-the-setup-command-changes) describes. `stendar mcp remote` gives an agent that runs elsewhere a credential and a token for `stendar-mcp-http`, and `--service` writes a service file that runs the server. When `setup` or `remote add` runs again for a name, it revokes every unrevoked credential that the daemon lists with that name for the same OS account. Its result lists the ones other than the credential file's in `replacedCredentials`. It revokes the credential file's credential only when the daemon lists it under that name and account, and it exits `3` when it cannot list them. On a system install, run it with `sudo` and `--for-user <account>`. [Connect an agent client](/guides/mcp/#reach-stendar-from-an-agent-that-runs-elsewhere) describes both, and the [remote agents guide](/guides/remote-agents/) walks through the tunnel.
 
 ## Connect a provider account
 
@@ -325,7 +326,7 @@ When no terminal is available, such as in a command that runs after a reboot, st
 stendar daemon start --locked
 ```
 
-The command reads no passphrase and refuses `--unlock-secret-fd` and `--automation`. The locked daemon opens no secret, starts no socket, and sends nothing. The command reports `locked`, or `already-locked` when a locked daemon already runs. When the daemon already runs unlocked, it exits `2` with `running_unlocked`, reads no input and leaves the daemon as it is; run `stendar daemon stop` first to run it locked. `stendar daemon status` and `stendar doctor` report the run state `locked`, and SI clients get `runtime_locked`. While the daemon is locked, `stendar daemon start` without `--locked` exits `2` with `runtime_locked`.
+The command reads no passphrase and refuses `--unlock-secret-fd` and `--automation`. The locked daemon opens no secret, starts no socket, and sends nothing. The command reports `locked`, or `already-locked` when a locked daemon already runs. When the daemon already runs unlocked, it exits `2` with `running_unlocked`, reads no input and leaves the daemon as it is; run `stendar daemon stop` first to run it locked. `stendar daemon status` and `stendar doctor` report the run state `locked`, and clients receive `runtime_locked`. While the daemon is locked, `stendar daemon start` without `--locked` exits `2` with `runtime_locked`.
 
 To unlock it, run this command at a terminal and type the unlock passphrase:
 
@@ -375,7 +376,7 @@ On the [system service](/getting-started/installation/#a-headless-linux-server),
 
 ## Answer a prompt at the terminal
 
-These rules hold for every prompt that asks you to accept terms, confirm an account or the SI client marker, make a setup choice, or choose the Coinbase settlement asset. Where a rule also covers a passphrase prompt, it says so. A command that declines says why and exits `2`. Each command's own section names the result it prints.
+These rules hold for every prompt that asks you to accept terms, confirm an account, make a setup choice, choose the Coinbase settlement asset, or [confirm that you started a command yourself](#when-an-agent-client-started-the-command). Where a rule also covers a passphrase prompt, it says so. A command that declines says why and exits `2`. Each command's own section names the result it prints.
 
 [Terminal prompt limits](/guides/security/#terminal-prompt-limits) lists the limits of these rules that Stendar accepts for the beta, and the repository's `SECURITY.md` explains them.
 
@@ -383,7 +384,7 @@ These rules hold for every prompt that asks you to accept terms, confirm an acco
 
 - Before it shows the terms and the prompt, the command discards anything typed ahead and waits until typing stops for 50 milliseconds. When the terminal showed that input on the row where the prompt starts, the command clears the row first.
 - When typed input keeps arriving for a full second without that pause, the command shows neither the terms nor the prompt. It says `Typed input kept arriving at the prompt, so none of it was taken as the answer.` and exits `2`.
-- The same rule holds before the SI client confirmation and before a passphrase prompt at a terminal that an SI client marked, as [Automation](#automation) describes.
+- When Stendar detects an agent client, the same rule applies before the `confirm` prompt and before passphrase prompts at that terminal. See [When an agent client started the command](#when-an-agent-client-started-the-command).
 - The command also discards anything that reaches the terminal as the prompt appears. Only what you type after the prompt appears counts. A key pressed at the very instant the prompt appears may be discarded, or may still count.
 - When the command pauses right after it writes the prompt, it also discards what you type during the pause. The prompt shows none of it and keeps waiting, so type the answer again.
 
@@ -406,13 +407,13 @@ These rules hold for every prompt that asks you to accept terms, confirm an acco
 - A prompt that read your answer and then refused it discards typing until it stops for 50 milliseconds, for at most one second, before it says why, so none of it reaches your shell.
 - When typing keeps arriving for that whole second, the command says `Typed input kept arriving at the prompt, so none of it was taken as the answer.`, and what arrives after that second goes to your shell.
 - When that input holds Ctrl-C, a prompt that asks you to accept terms or confirm an account declines with its own message. A hidden passphrase prompt, the private key prompt, and a new passphrase that is not valid UTF-8 say `The secret input was cancelled.`. Every other prompt says `The answer was cancelled, so nothing was taken.`, including the step that finds two passphrase entries do not match.
-- The refusals that discard this way include a setup choice, settlement asset, or SI client marker confirmation prompt that the terminal is too small to show or whose stderr is not a terminal, an answer a terms prompt does not accept, an answer the prompt did not show in full, a terms screen that no longer fits once you answer, a setup choice it does not offer, an install profile change you decline or that setup cannot record, a login confirmation phrase that does not match, two passphrase entries that do not match, a new passphrase that is not valid UTF-8, an unlock passphrase that matches the login passphrase, a private key longer than 8,192 bytes or whose first line is not its BEGIN line, a key name left blank, a settlement asset that is not `USD`, `USDC`, or `detect`, and the three blank answers that end the settlement prompt.
+- The refusals that discard this way include a setup choice, settlement asset, or `confirm` prompt that the terminal is too small to show or whose stderr is not a terminal, an answer a terms prompt does not accept, an answer the prompt did not show in full, a terms screen that no longer fits once you answer, a setup choice it does not offer, an install profile change you decline or that setup cannot record, a login confirmation phrase that does not match, two passphrase entries that do not match, a new passphrase that is not valid UTF-8, an unlock passphrase that matches the login passphrase, a private key longer than 8,192 bytes or whose first line is not its BEGIN line, a key name left blank, a settlement asset that is not `USD`, `USDC`, or `detect`, and the three blank answers that end the settlement prompt.
 - After any other decline, input that keeps arriving goes to your shell once the command exits.
 - The Coinbase key name prompt is not one of these prompts. It reads a line with the terminal's own line editing, so the terminal echoes what you type however long it is, input typed before the prompt appeared counts as the answer, and Ctrl-C ends the command on `SIGINT` with status `130` and no message. The command still discards the typing that follows when it refuses three blank answers, and it still takes only a line you ended with Enter.
 
 ### Terminal size and resizing
 
-- The terms, the prompt, and the row your answer is typed onto must fit on the terminal. The SI client confirmation and setup's choice prompts need the prompt and the longest answer to fit.
+- The terms, the prompt, and the row your answer is typed onto must fit on the terminal. The `confirm` prompt and setup's choice prompts need the prompt and the longest answer to fit.
 - The command watches for resizes until you answer, and reads the terminal size again when you answer.
 - When the terminal window changes, the command discards what you typed at the prompt, waits until typing stops for 50 milliseconds, says `The terminal window changed, so this is shown again. Type the answer again.`, and shows the terms and the prompt again. Answers you already gave to earlier questions on that screen stay, and a prompt's time limit keeps running.
 - It does the same when the terminal sent a resize signal but the size looks the same, because a shrink and a restore can arrive as one signal.
@@ -423,9 +424,9 @@ These rules hold for every prompt that asks you to accept terms, confirm an acco
 
 ### Without a terminal
 
-- The terms, setup's choice prompts, the SI client confirmation, and the SI client notice line need stderr on the terminal. When stderr is piped or redirected, setup's choice prompts and the confirmation say that the prompt is shown only on a terminal. The terms say that they are shown only on a terminal, and a command that would write the notice line says the same before it asks for the passphrase or another secret. Each exits `2`.
+- The terms, setup's choice prompts, the `confirm` prompt, and the notice that an agent may have started the command need stderr on the terminal. When stderr is piped or redirected, setup's choice prompts and the `confirm` prompt say that the prompt is shown only on a terminal. The terms say that they are shown only on a terminal, and a command that would write the notice line says the same before it asks for the passphrase or another secret. Each exits `2`.
 - On a terminal that cannot switch to raw mode, which lets Stendar read each key as you press it, the login and unlock passphrase prompts and setup's choice prompts refuse with `terminal-required`. When the terminal itself cannot be read, they refuse with `terminal-unreadable`. Both exit `2`.
-- The login and unlock passphrase prompts, the SI client confirmation, and setup's choice prompts give up with `terminal-timeout` when no answer ends with Enter within 120 seconds. When you typed at the prompt before the wait ran out, they keep reading until you press Enter or typing pauses for one second, for at most 30 more seconds, and take none of it. Before they say so, they discard typing until it stops for 50 milliseconds, for at most one second, so an answer typed as the prompt gives up does not reach your shell.
+- The login and unlock passphrase prompts, the `confirm` prompt, and setup's choice prompts give up with `terminal-timeout` when no answer ends with Enter within 120 seconds. When you typed at the prompt before the wait ran out, they keep reading until you press Enter or typing pauses for one second, for at most 30 more seconds, and take none of it. Before they say so, they discard typing until it stops for 50 milliseconds, for at most one second, so an answer typed as the prompt gives up does not reach your shell.
 
 ### Signals
 
@@ -499,7 +500,7 @@ When the lost answer belongs to accepting a request the command created itself, 
 
 When the lost answer belonged to the accept of a credential request, in `stendar credential issue` or `stendar requests decide --accept`, the credential's secret was not printed. Stderr names `stendar requests receipt <request-id>`, which prints the exact credential ID to revoke with `stendar credential revoke <credential-id>`. While the receipt says `pending`, revoke nothing. A lost answer from an earlier step, such as the routing retry in `stendar requests decide --accept`, or from the accept of a request that issues no credential, names only the request check.
 
-`stendar mcp setup`, `stendar messaging telegram connect`, `stendar messaging telegram decisions`, `stendar messaging telegram token replace` and `stendar messaging telegram disconnect` report a lost answer the same way. The last two keep their `replace-unconfirmed` and `disconnect-unconfirmed` results. [Connect an SI client](/guides/mcp/) and [Telegram decisions](/guides/telegram-decisions/) give their checks.
+`stendar mcp setup`, `stendar messaging telegram connect`, `stendar messaging telegram decisions`, `stendar messaging telegram token replace` and `stendar messaging telegram disconnect` report a lost answer the same way. The last two keep their `replace-unconfirmed` and `disconnect-unconfirmed` results. [Connect an agent client](/guides/mcp/) and [Telegram decisions](/guides/telegram-decisions/) give their checks.
 
 `stendar relay enable`, `stendar relay disable`, `stendar relay pair`, `stendar relay devices rename`, `stendar relay devices revoke` and `stendar relay devices decisions` report a lost answer the same way and name `stendar relay status` as the check, as [Approve from your phone](/guides/paired-phones/) describes.
 
@@ -516,12 +517,13 @@ Every command that logs you in reads the login passphrase at the terminal you op
 Every flag that reads a secret from a descriptor, such as `--secret-fd`, `--unlock-secret-fd`, or `--key-fd`, reads only a file, pipe, or socket. On Linux, that descriptor must also have been open when the command started. The flag refuses a terminal, a pipe the command can also write, and a descriptor other than standard input that names the command's own standard output or standard error. A mistaken descriptor fails at once instead of waiting for input that never comes.
 
 <span id="when-an-ai-client-started-the-command"></span>
+<span id="when-an-si-client-started-the-command"></span>
 
-### When an SI client started the command
+### When an agent client started the command
 
-Stendar knows the environment variables that Claude Code, Codex, Copilot, Gemini CLI, Cline, and several other SI clients set. It also knows `CURSOR_AGENT` and `GROK_BOT_CLAIM_PRINCIPAL`, which Grok Bot reported in the shell of its own computer. When one of them shows that an SI client started the command, Stendar writes a notice line or asks for a typed confirmation before it reads the login passphrase or the unlock passphrase. At the terminal, it also writes the notice line before the other secrets you type there: the Coinbase private key, the Telegram bot token, the relay shared secret or admission token, and the secret at the `Credential: ` prompt.
+Stendar knows the environment variables that Claude Code, Codex, Copilot, Gemini CLI, Cline, and several other clients set. It also knows `CURSOR_AGENT` and `GROK_BOT_CLAIM_PRINCIPAL`, which Grok Bot reported in the shell of its own computer. When one of them shows that an agent client started the command, Stendar writes a notice line or asks for a typed confirmation before it reads the login passphrase or the unlock passphrase. At the terminal, it also writes the notice line before the other secrets you type there: the Coinbase private key, the Telegram bot token, the relay shared secret or admission token, and the secret at the `Credential: ` prompt.
 
-Before you type a passphrase or one of those secrets at the terminal, Stendar writes the notice line `An SI agent may have started this command. Type your passphrase only if you started it yourself.` above its prompt. A command writes the notice line once, before the first secret that you type at the terminal. Stendar then discards anything typed before that prompt appeared. It does the same before every later secret prompt at a marked terminal, including `Confirm login passphrase: ` and `Confirm unlock passphrase: `. The other secrets read from a descriptor or from standard input get no notice line and no confirmation.
+Before you type a passphrase or one of those secrets at the terminal, Stendar writes the notice line `An agent may have started this command. Type your passphrase only if you started it yourself.` above its prompt. A command writes the notice line once, before the first secret that you type at the terminal. Stendar then discards anything typed before that prompt appeared. It does the same before every later secret prompt at a marked terminal, including `Confirm login passphrase: ` and `Confirm unlock passphrase: `. The other secrets read from a descriptor or from standard input get no notice line and no confirmation.
 
 When `--automation` reads a passphrase from standard input or a descriptor, Stendar instead asks you to type `confirm` at the controlling terminal first. `--automation` does not skip that confirmation.
 

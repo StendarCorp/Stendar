@@ -1,9 +1,9 @@
 ---
 title: Place your first order
-description: Plan a small Coinbase market buy, review and approve it at the terminal, then check the outcome, fees, and audit log.
+description: Plan a small order, review and approve it at the terminal, then check the outcome, fees, and audit log.
 ---
 
-In this tutorial you enable one product, ask your agent to plan a 10 USD purchase of BTC on Coinbase, and decide at your terminal. You then check how much filled and what you paid. [How Stendar works](/getting-started/how-it-works/) explains the steps.
+This tutorial uses Coinbase as an example. You'll ask your agent to plan a 10 USD purchase of BTC, review it at your terminal, and check the outcome and fees. [How Stendar works](/getting-started/how-it-works/) explains the steps.
 
 ## Before you start
 
@@ -14,7 +14,7 @@ This order uses real money. Live trading is off until you turn it on, and this t
 Gather what you need for the walkthrough.
 
 - Stendar installed and the daemon running, as the [quick start](/getting-started/) leaves it.
-- An SI client connected with `stendar mcp setup`, as [Connect an SI client](/guides/mcp/) describes.
+- A client connected with `stendar mcp setup`, as [Connect an agent client](/guides/mcp/) describes.
 - A Coinbase portfolio connected through a key with view and trade permission and no transfer permission, as [Connect Coinbase](/guides/coinbase/) describes. Fund the portfolio with a little more than 10 USD, or the same in USDC.
 - Your login passphrase, and a terminal that you opened yourself. Never let the agent type the passphrase or a confirmation for you.
 - [Emergency stop and resume permissions](/guides/financial-controls/#emergency-stop-and-resume). Check them before enabling trading. A stop blocks new proposals in its scope and cancels work without a submission attempt. Orders with a recorded attempt can still settle.
@@ -52,7 +52,7 @@ Read the disclosures at your terminal. Type `enable` only if the settings match 
 
 ## 3) Ask your agent for a plan
 
-In your SI client, ask the agent in your own words, for example:
+Ask your agent to plan the order. You can use the following prompt or put it in your own words.
 
 ```text
 Use Stendar to plan a market buy of 10 USD of BTC. Show me the plan. Do not propose it yet.

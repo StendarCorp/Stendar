@@ -5,9 +5,9 @@ sidebar:
   order: 3
 ---
 
-Use this guide when a hosted agent connects to MCP by URL. Run `stendar-mcp-http` on the machine that runs Stendar. The MCP server listens on a local port, and your tunnel gives the agent an HTTPS URL for that port. Your Stendar daemon keeps the Coinbase key, applies policy and approvals, and records actions in the audit log.
+Use this guide when a hosted agent connects to MCP by URL. Run `stendar-mcp-http` on the machine that runs Stendar. The MCP server listens on a local port, and your tunnel gives the agent an HTTPS URL for that port. Your Stendar daemon keeps your exchange key, applies policy and approvals, and records actions in the audit log.
 
-[Set up Stendar and check that the daemon is running](/getting-started/#5-check-the-daemon). If you trade on Coinbase, [connect a key for a dedicated portfolio](/guides/coinbase/#start-with-a-portfolio-for-stendar) with view and trade permissions and transfer permission off. Coinbase enforces that limit even if someone gets the agent's token.
+[Set up Stendar and check that the daemon is running](/getting-started/#5-check-the-daemon). If you plan to trade, [restrict your exchange key to a dedicated account or portfolio](/guides/coinbase/#start-with-a-portfolio-for-stendar). Give it view and trade permissions. Leave transfers disabled. Your exchange enforces these restrictions even if someone gets the agent's token.
 
 Choose [Cloudflare Tunnel with Access](#cloudflare-tunnel-with-a-cloudflare-access-policy) if the agent cannot join your private network. Use [Tailscale Serve](#tailscale-serve) if the agent can join your tailnet. Set up the tunnel before issuing the token, so you know the hostname and authentication settings.
 
@@ -63,7 +63,7 @@ sudo stendar mcp remote add grok-bot --for-user grok --allowed-host "${host:?}" 
 
 The agent account writes the credential and the token into its own home, and the credential is bound to that account. `--service` writes `/etc/systemd/system/stendar-mcp-http-grok-bot_grok.service`, which runs the server as `grok`, never as `stendar`. `add` refuses root and the `stendar` account, and an account in `sudo`, `wheel`, `adm`, `docker` or `lxd` unless you add `--accept-privileged-account`. Pass `--for-user grok` to `rotate`, `revoke` and `list` too.
 
-[Connect an SI client](/guides/mcp/#reach-stendar-from-an-agent-that-runs-elsewhere) lists every option of `stendar mcp remote`, and the `@stendar/mcp` README in the repository lists every check the server makes.
+[Connect an agent client](/guides/mcp/#reach-stendar-from-an-agent-that-runs-elsewhere) lists every option of `stendar mcp remote`, and the `@stendar/mcp` README in the repository lists every check the server makes.
 
 ## Cloudflare Tunnel with a Cloudflare Access policy
 
@@ -148,7 +148,7 @@ Anyone who presents the remote token and passes the tunnel's authentication chec
 
 - It can call [agent tools](/guides/mcp/#agent-tools) within the credential's permissions. A trade can run automatically if your policy allows it directly or a standing authorization you granted supplies the required approval. Live trading limits still apply.
 - The token gives no access to your human session or Telegram decisions. If card approvals are on for the agent credential, its holder can answer its own approval card, up to the card cap that applies. [Approve on a card in your agent's app](/guides/financial-controls/#approve-on-a-card-in-your-agents-app) explains what the card trusts.
-- Coinbase enforces the API key's portfolio restriction and trade and transfer permissions.
+- Your exchange enforces the API key's account restrictions and its trade and transfer permissions.
 
 Run `stendar doctor` to check the token and credential expiry and the agent's card settings. A token never outlives its credential. Follow the report to rotate the token or replace both the credential and token. Give the new token to the agent's host.
 

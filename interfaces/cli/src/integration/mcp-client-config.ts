@@ -646,10 +646,10 @@ const clientChecks: Readonly<Record<McpClient, string>> = {
 };
 
 const printReasons = (client: McpClient): Readonly<Record<PrintReason, string>> => ({
-  'print-only': '--print-only was given, so Stendar changed no SI client file.',
+  'print-only': 'Stendar left the client configuration unchanged because you used --print-only.',
   'other-account':
-    'The credential is for another account, and Stendar changes no SI client file in another account.',
-  ssh: 'The client runs on another computer, so Stendar changed no SI client file and no SSH file.',
+    'The credential belongs to another account. Stendar left its client configuration unchanged.',
+  ssh: 'The client runs on another computer. Stendar left the client and SSH configurations unchanged.',
   'windows-app': `${mcpClientNames[client]} runs on Windows, outside WSL, so Stendar cannot change its configuration from here.`,
   'config-path-unknown':
     'Anthropic documents no Claude Desktop configuration file on Linux, so Stendar changed none.',

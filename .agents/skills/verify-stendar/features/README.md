@@ -14,7 +14,7 @@ This map lists the user-observable end states that `verify-stendar` proves witho
 - [Login passphrase terminal rule](terminal-rule.md)
 - [Support bundle](support-bundle.md)
 - [Release install and uninstall](release-install.md)
-- [SI client setup](mcp-setup.md)
+- [Agent client setup](mcp-setup.md)
 - [Remote agent endpoint](mcp-remote.md)
 - [Quick start walkthrough](quick-start.md)
 - [Deterministic-venue exchange lifecycle](exchange-lifecycle.md)

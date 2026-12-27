@@ -117,7 +117,7 @@ describe('docs style: front matter titles use sentence case', () => {
   });
 });
 
-describe('docs style: user documentation calls the model an agent, not an SI agent', () => {
+describe('docs style: user documentation distinguishes agents and clients', () => {
   const page = 'docs/src/content/docs/guides/a.md';
   const violationsIn = (file: string, source: string) =>
     checkDocsStyle({ file, source }).map(({ line, message }) => ({ line, message }));
@@ -143,18 +143,21 @@ describe('docs style: user documentation calls the model an agent, not an SI age
       {
         line: 2,
         message: matching.stringContaining(
-          'Use "agent" for the model and "SI client" for its program. Quote "SI agent" in a code span or block quote only when reproducing program output.',
+          'Use "agent" for the model and "agent client" or "client" for the program. Quote "SI agent" in a code span or block quote only when reproducing program output.',
         ),
       },
       { line: 5, message: matching.stringContaining('Quote "SI agent"') },
       { line: 7, message: matching.stringContaining('Quote "SI agent"') },
-      { line: 9, message: matching.stringContaining('Quote "SI agent"') },
+      { line: 9, message: matching.stringContaining('Quote "SI agents"') },
     ]);
   });
 
-  it('keeps detecting the previous agent label in prose', () => {
-    expect(violationsIn(page, 'Ask an AI agent.')).toHaveLength(1);
-  });
+  it.each(['AI agent', 'AI client', 'SI clients', 'SI chat', 'super intelligence'])(
+    'rejects the outdated label "%s" in prose',
+    (label) => {
+      expect(violationsIn(page, `Learn about ${label}.`)).toHaveLength(1);
+    },
+  );
 
   it('names the line of the match inside a paragraph, also when the words break across lines', () => {
     expect(
@@ -162,12 +165,12 @@ describe('docs style: user documentation calls the model an agent, not an SI age
     ).toEqual([2]);
   });
 
-  it('accepts "SI client", "agent", code spans, code blocks, table cells and block quotes, also inside a list', () => {
+  it('accepts "agent client", "client", "agent", code spans, code blocks, table cells and block quotes, also inside a list', () => {
     expect(
       violationsIn(
         page,
         [
-          'An SI client runs the agent.',
+          'An agent client runs the agent. You can restart the client.',
           '',
           'The prompt says `An SI agent may have started this command.`',
           '',

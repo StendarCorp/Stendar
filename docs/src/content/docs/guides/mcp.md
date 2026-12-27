@@ -1,17 +1,18 @@
 ---
-title: Connect an SI client
-description: Connect a local SI client, see which tools the agent can call, and check whether its app can return an approval card answer.
+title: Connect an agent client
+description: Connect a local agent client, see which tools your agent can call, and check whether the client can answer approval cards.
 sidebar:
   order: 2
 ---
 
-Your [SI client](/guides/glossary/#si-client) uses the Model Context Protocol (MCP) to plan and propose trades. The client's Stendar credential gives it permission to call specific tools. The daemon keeps your Coinbase key, checks your trading and approval rules, submits eligible orders, and records what happened.
+Your [agent client](/guides/glossary/#agent-client) uses the Model Context Protocol (MCP) to plan and propose trades. The client's Stendar credential gives it permission to call specific tools. The daemon keeps your exchange key, checks your trading and approval rules, submits eligible orders, and records what happened.
 
-Before you start, [install Stendar and run setup](/getting-started/) so that the daemon runs. Have your login passphrase ready. You do not need a Coinbase account to connect a client.
+Before you start, [install Stendar and run setup](/getting-started/) so that the daemon runs. Have your login passphrase ready. You do not need an exchange account to connect a client.
 
 <span id="choose-an-ai-client"></span>
+<span id="choose-an-si-client"></span>
 
-## Choose an SI client
+## Choose an agent client
 
 Each client in the table starts `stendar-mcp-stdio --credential <name>` with absolute paths. [Check whether your app can show approval cards](#approve-on-a-card) separately. At the terminal, you can review proposals assigned to you. If a proposal is missing, [check the approval route](/guides/troubleshooting/#approval-route).
 
@@ -119,14 +120,14 @@ On Windows, the client starts the server inside your WSL distribution through `w
 VS Code and Gemini CLI are untested.
 
 :::caution[Security]
-Client configuration files are plaintext. They name the credential, never its secret. Keep wallet private keys, your login passphrase, your unlock passphrase, and recovery codes out of every SI client configuration. See [Security model](/guides/security/).
+Client configuration files are plaintext. They name the credential, never its secret. Keep wallet private keys, your login passphrase, your unlock passphrase, and recovery codes out of every client configuration. See [Security model](/guides/security/).
 :::
 
 ## Agent quick start
 
-Your agent can follow these steps once your client is connected. They check the connection and preview an order without placing one.
+These steps let your agent check the connection and preview an order without placing one.
 
-1. Once your SI client is connected, have the agent call the read-only `stendar_capabilities` tool with empty arguments. You can do this before connecting Coinbase. See the [installation quick start](/getting-started/) and [client setup instructions](#choose-an-si-client).
+1. Once your client is connected, have the agent call the read-only `stendar_capabilities` tool with empty arguments. You can do this before connecting an exchange account. See the [installation quick start](/getting-started/) and [client setup instructions](#choose-an-agent-client).
 
    ```json
    {
@@ -146,7 +147,7 @@ Your agent can follow these steps once your client is connected. They check the 
    }
    ```
 
-3. Preview a Coinbase market buy with `stendar_exchange_plan`. Planning requires a connection whose key has trade permission and whose controls already accept weak recovery. Live trading is off until you turn it on, and it can stay off for this example. See [Coinbase live controls](/guides/live-controls/#no-paper-mode-on-coinbase).
+3. Preview a market buy with `stendar_exchange_plan`. Planning requires a connection whose key has trade permission and whose controls already accept weak recovery. Live trading is off until you turn it on, and it can stay off for this example. See [Live trading controls](/guides/live-controls/).
 
    Replace `<connectionId>` and `<accountId>` with the values from step 2.
 
@@ -169,7 +170,7 @@ Your agent can follow these steps once your client is connected. They check the 
 
    This example sizes a BTC buy from 50 USD. Supply exactly one size as a decimal string, `quoteNotional` in the quote asset or `quantity` in the base asset. The plan defaults to a 15-minute validity and exact completion for the planned quantity.
 
-   The example gives no `worstPrice`, so Stendar sets it from Coinbase's live ask plus the connection's [`worstPriceMargin`](/guides/live-controls/#capability-controls), 1% by default, and sizes the order from it. The preview's `priceBound` is that worst price, its `priceBoundSetBy` is `stendar`, and its `priceBoundQuote` and `priceBoundMargin` give the quote and the margin. These fields are in the tool's structured result and its text result. When the plan gives a `worstPrice`, `priceBoundSetBy` is `caller` and the other two are `null`. The approval terms and `stendar exchange plan` show the same source in a `Worst price set by` line. To choose the worst price yourself, add `worstPrice`. To answer a question such as "what is BTC at?", call `stendar_query` with `kind` set to `exchange.quote.read` and the `bindingId`, `accountId`, `baseAsset`, and `quoteAsset` arguments. It returns the bid, the ask, and when Coinbase gave them, and stores nothing.
+   The example gives no `worstPrice`, so Stendar sets it from the exchange's live ask plus the connection's [`worstPriceMargin`](/guides/live-controls/#capability-controls), 1% by default, and sizes the order from it. The preview's `priceBound` is that worst price, its `priceBoundSetBy` is `stendar`, and its `priceBoundQuote` and `priceBoundMargin` give the quote and the margin. These fields are in the tool's structured result and its text result. When the plan gives a `worstPrice`, `priceBoundSetBy` is `caller` and the other two are `null`. The approval terms and `stendar exchange plan` show the same source in a `Worst price set by` line. To choose the worst price yourself, add `worstPrice`. To answer a question such as "what is BTC at?", call `stendar_query` with `kind` set to `exchange.quote.read` and the `bindingId`, `accountId`, `baseAsset`, and `quoteAsset` arguments. It returns the bid, the ask, and the time the exchange quoted those prices. It stores nothing.
 
 4. If `structuredContent.result.kind` is `planned`, show the user the `preview`, `readiness`, and `validUntil` fields. If the tool returns an error, show it to the user. Stop there. A stored plan is inert and places no order. `stendar_plan_propose` can send a real order immediately when live trading is enabled and policy or a standing authorization allows it.
 
@@ -189,7 +190,7 @@ The server lists the same tools for every agent. Call `stendar_capabilities` to 
 | `stendar_exchange_plan`             | Calls `exchange.plan` and returns an inert plan with its `planId` and `planDigest`. It moves no money.                                                                                                                                    |
 | `stendar_plan_propose`              | Calls `action.propose` with a stored plan and the agent's `idempotencyKey`. The action may run at once when policy allows it or a standing authorization covers it. The default policy is `approval_required`. One plan makes one action. |
 | `stendar_control_request_create`    | Calls `authority.control-change.create` with the agent's proposal, such as a standing authorization or a policy change. The request grants nothing until a human accepts it.                                                              |
-| `stendar_connection_request_create` | Calls `connections.enrollment-request.create` to ask a human to connect an account, such as Coinbase, for a connector and rail. The request holds no secret and grants nothing.                                                           |
+| `stendar_connection_request_create` | Calls `connections.enrollment-request.create` to ask a human to connect an exchange account for a connector and rail. The request holds no secret and grants nothing.                                                                     |
 | `stendar_action_cancel`             | Calls `action.cancel` to request cancellation of the agent's own action, including one that waits for approval.                                                                                                                           |
 | `stendar_emergency_stop`            | Calls `authority.emergency.stop` at a scope the agent may stop, such as its own self scope. Only a human lifts the stop.                                                                                                                  |
 | `stendar_owner_association_accept`  | Calls `identity.owner.association.offer.accept` to accept the owner's pending offer of an unrestricted association for the agent's own credential, quoting the digest of the exact terms. It grants nothing the owner did not offer.      |
@@ -256,9 +257,13 @@ On the app card, `stendar_plan_propose` returns at once with `next` naming the c
 
 On a same-user install, every agent runs as your OS account. An agent that can run shell commands could read another agent's credential file and answer cards with that agent's looser setting, such as one with no agent cap or no end time. The shared card cap applies to every card, whichever credential answers it, so it is the limit that still holds. Set it to the most you would let any card approve, as [Cap what a card can approve](/guides/financial-controls/#cap-what-a-card-can-approve) shows.
 
-## Ask a human to connect Coinbase
+<span id="ask-a-human-to-connect-coinbase"></span>
 
-`stendar_connection_request_create` needs the `connections:request` scope. Without it, the call returns `MISSING_SCOPE`. The agent names `kind` `new_connection`, the `connectorId` `coinbase-advanced-trade`, and the `rail`, `live_rail` on an ordinary installation. The result names `setupGuideUrl`, the published [Coinbase guide](/guides/coinbase/) that the connector definition names, so the agent can walk you through creating the key on Coinbase's side. A connector with no published guide has `setupGuideUrl: null`, and the guidance names no URL.
+## Ask a human to connect an exchange account
+
+`stendar_connection_request_create` needs the `connections:request` scope. Without it, the call returns `MISSING_SCOPE`. The agent sets `kind` to `new_connection` and specifies the `connectorId` and `rail`. On an ordinary installation, the `rail` is `live_rail`.
+
+For example, when `connectorId` is `coinbase-advanced-trade`, the result links to the [Coinbase guide](/guides/coinbase/) in `setupGuideUrl`. The agent can use that guide to walk you through creating the key. If the connector has no published guide, the result contains `setupGuideUrl: null` and the guidance omits the link.
 
 The agent never asks for, receives, or relays the key. You run `stendar connections fulfill <requestId>` and type the key at its protected prompt. The [connections guide](/guides/connections/) describes requests and fulfillment. The agent reads its request with `stendar_query` of `connections.enrollment-request.read` and lists its requests with `connections.enrollment-request.list`. Another principal's request reads as `unknown`.
 
@@ -291,7 +296,7 @@ A connection that fails before the server sent the call, such as a missing socke
 
 `stendar install` installs `stendar-mcp-stdio` with the CLI and daemon from the release tarball, and links it into `~/.local/bin`. `@stendar/mcp` is not published to npm. The stdio server communicates over stdin and stdout. It holds no durable state and listens on no port. For an agent on another computer, see [how to connect through your own tunnel](#reach-stendar-from-an-agent-that-runs-elsewhere).
 
-Your SI client runs this command:
+Your client runs this command.
 
 ```sh
 stendar-mcp-stdio --credential <name>
@@ -314,7 +319,7 @@ On every tool call the server reads `<config directory>/agent-credentials/<name>
 
 A replaced file takes effect on the next call, so you rotate the credential by replacing the file. The server reads no secret from an environment variable, an argument, or stdin. No tool result or diagnostic contains the secret, the file contents, or the credential name.
 
-`stendar mcp setup <client>` writes this file for you. The command needs your login passphrase. It issues a credential named after the [client](#choose-an-si-client), or after `--name`, with a 90-day lifetime. `--scope` narrows the scopes and `--expires-in` shortens the lifetime. `--scope` also accepts `messaging:read`, which lets the agent run the read-only relay and messaging status commands with `--credential <name>`, as [Let the agent read status](/guides/agent-computer/#let-the-agent-read-status) describes. Setup grants `messaging:read` without `--scope` only on [the agent's own computer profile](/getting-started/installation/#the-agents-own-computer).
+`stendar mcp setup <client>` writes this file for you. The command needs your login passphrase. It issues a credential named after the [client](#choose-an-agent-client), or after `--name`, with a 90-day lifetime. `--scope` narrows the scopes and `--expires-in` shortens the lifetime. `--scope` also accepts `messaging:read`, which lets the agent run the read-only relay and messaging status commands with `--credential <name>`, as [Let the agent read status](/guides/agent-computer/#let-the-agent-read-status) describes. Setup grants `messaging:read` without `--scope` only on [the agent's own computer profile](/getting-started/installation/#the-agents-own-computer).
 
 It writes the file through a temporary file and a rename, then revokes every unrevoked credential that the daemon lists with the same name for the same OS account, expired ones included, so running it again rotates the credential. The daemon's list decides which credentials setup replaces. The file is only a hint, so a deleted or rewritten file leaves no old credential behind. Setup asks the daemon for the credentials under that name and account, so the credentials of your other agents never crowd that answer out. The daemon answers with the unrevoked ones alone and says whether a revoked one is left under that name, so the credentials that earlier runs revoked never crowd it out, however many times you run setup for one name. Setup revokes the credential the old file names only when the daemon lists it under that name and account. When the daemon lists it for another name or account, does not list it, or does not answer about it, setup neither revokes it nor carries its card setting over, exits `3`, and names it to check with `stendar credential list`.
 
@@ -335,7 +340,7 @@ When setup cannot tell whether it revoked the credential the file held before, i
 
 On a [system service](/getting-started/installation/) install, run `sudo stendar mcp setup <client> --for-user <account>`, naming the OS account the agent runs as. Setup needs `--for-user` there, and refuses it on any other install. It adds the account to `stendar-clients`, binds the credential to the account, and writes the file as that account to `~/.config/stendar/agent-credentials/<name>.credential` in the account's home.
 
-It refuses root and the `stendar` account, and refuses an account in `sudo`, `wheel`, `adm`, `docker` or `lxd` unless you add `--accept-privileged-account`, which prints the risk. Setup changes no SI client file in another account, so it prints the entry for you to add to the agent's client. The entry starts `/usr/local/bin/stendar-mcp-stdio`. The server reads the credential from its own account's home and connects to `/run/stendar/runtime.sock`. The daemon refuses the credential when another account presents it, and a refused credential returns `AUTHENTICATION_REJECTED`.
+It refuses root and the `stendar` account, and refuses an account in `sudo`, `wheel`, `adm`, `docker` or `lxd` unless you add `--accept-privileged-account`, which prints the risk. Setup leaves the client's configuration unchanged in the other account. It prints the entry for you to add to the agent's client. The entry starts `/usr/local/bin/stendar-mcp-stdio`. The server reads the credential from its own account's home and connects to `/run/stendar/runtime.sock`. The daemon refuses the credential when another account presents it, and a refused credential returns `AUTHENTICATION_REJECTED`.
 
 The account can change the file, so setup revokes the credential the file names only when the daemon lists it with the same name for that account. Otherwise it leaves that credential, exits `3`, and names it to check with `stendar credential list`. The credentials that the daemon lists with the same name for that account are revoked either way. Never start the server with `sudo -u stendar`. [Run Stendar on a headless Linux server](/guides/headless-server/) walks through the whole setup.
 
@@ -358,7 +363,7 @@ Card approvals also stay off when every credential that the daemon lists under t
 
 Setup sets card approvals after it writes the credential file. When that step fails, setup keeps the new credential and exits `3`. Stderr says why card approvals did not turn on, prints the stored setting, and names the `stendar credential card-approvals <credentialId> --on` command for the setting it tried. That command repeats `--cap` and, for a setting it carried over, gives `--for` the time left until the carried end time, which stderr also names. When the answer to that step is lost, setup cannot tell whether card approvals turned on. It exits `6`, names `stendar credential list`, which shows the setting, and prints the command that turns them on if they are off.
 
-When the client runs on another computer, `--ssh <agent-user>@<host>` prints entries for that computer instead. `<agent-user>` must be the `--for-user` account. Each entry starts `ssh -T <agent-user>@<host> /usr/local/bin/stendar-mcp-stdio --credential <name>`, so the server runs on this host as the agent's account. Setup also prints a line for `~/.ssh/authorized_keys` in the agent account's home, `restrict,command="/usr/local/bin/stendar-mcp-stdio --credential <name>" <public key>`. Put the public key of the client computer's SSH key in place of `<public key>`. `restrict` turns off forwarding and the terminal, and `command` runs the server whatever command the client sends, as sshd(8) describes under AUTHORIZED_KEYS FILE FORMAT. Stendar edits no SI client file and no SSH file. In the result these entries have the form `ssh`, and `authorizedKeys` holds the `file` and the `line`.
+When the client runs on another computer, `--ssh <agent-user>@<host>` prints entries for that computer instead. `<agent-user>` must be the `--for-user` account. Each entry starts `ssh -T <agent-user>@<host> /usr/local/bin/stendar-mcp-stdio --credential <name>`, so the server runs on this host as the agent's account. Setup also prints a line for `~/.ssh/authorized_keys` in the agent account's home, `restrict,command="/usr/local/bin/stendar-mcp-stdio --credential <name>" <public key>`. Put the public key of the client computer's SSH key in place of `<public key>`. `restrict` turns off forwarding and the terminal, and `command` runs the server whatever command the client sends, as sshd(8) describes under AUTHORIZED_KEYS FILE FORMAT. Stendar leaves client configuration and SSH files unchanged. In the result these entries have the form `ssh`, and `authorizedKeys` holds the `file` and the `line`.
 
 To approve proposals away from a system installation's terminal, set up another place to decide: a watched client, Telegram, or a paired phone. Without one, setup warns once and `stendar doctor` shows `no_off_host_approval_route`. At the terminal you can decide a proposal assigned to you before it expires. These count as a place to decide away from the terminal:
 
@@ -400,7 +405,7 @@ Each of these steps tells you to run it yourself in a terminal and never to give
 
 An expired or revoked credential returns `AUTHENTICATION_REJECTED` with `stendar mcp setup <client>` as its next step.
 
-If the stdio server cannot load the code that runs its tools, every call returns `isError: true` and plain text, with no code. The text says that the call sent nothing to Stendar and to restart your SI app. For `stendar_emergency_stop` it also names `stendar emergency stop --scope global`, who can run it, and what that stop does not reach. The server writes the cause to stderr.
+If the stdio server cannot load the code that runs its tools, every call returns `isError: true` and plain text, with no code. The message says the call sent nothing to Stendar and asks you to restart your client. For `stendar_emergency_stop` it also names `stendar emergency stop --scope global`, who can run it, and what that stop does not reach. The server writes the cause to stderr.
 
 ## Reach Stendar from an agent that runs elsewhere
 

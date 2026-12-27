@@ -7,27 +7,28 @@ description: What Stendar can trade, who can approve a proposal, which data leav
 
 ### What is Stendar and who is it for?
 
-Stendar lets you set rules for an agent that trades on Coinbase Advanced Trade. A plan previews an order. Proposing it can place a real trade immediately if your rules allow it or a standing authorization covers it. Read [How Stendar works](/getting-started/how-it-works/) and the [Risk Disclosure](https://stendar.com/legal/risk/) before connecting an account.
+Stendar lets you set rules for an agent that trades on your exchange. A plan previews an order. Proposing it can place a real trade immediately if your rules allow it or a standing authorization covers it. Read [How Stendar works](/getting-started/how-it-works/) and the [Risk Disclosure](https://stendar.com/legal/risk/) before connecting an account.
 
 ### Can the agent withdraw or transfer my money?
 
-Stendar has no withdrawal or transfer tool. Use a dedicated Coinbase portfolio and a view-only key for balances. Add trade permission only if you intend to trade. Leave transfer off. Stendar refuses a transfer-enabled key unless you pass `--accept-withdrawal-risk`. Anyone who obtains the key can use its Coinbase permissions directly. Even a trade-only key can lose the portfolio through bad trades. See [Connect Coinbase](/guides/coinbase/).
+Stendar has no withdrawal or transfer tool. To read balances, use a view-only key restricted to a dedicated account or portfolio. Add trade permission only if you intend to trade. Leave transfers disabled. Anyone who obtains the key can use its permissions directly. Bad trades can still cost you the entire balance. For [Coinbase](/guides/coinbase/), Stendar refuses a transfer-enabled key unless you pass `--accept-withdrawal-risk`.
 
 ### Does Stendar Corp. see my keys, orders, or balances?
 
-The installed software does not automatically send your exchange key, orders, balances, or audit log to Stendar Corp. Coinbase receives order requests. Your SI client can send context to its provider. If you connect Telegram, it can read proposal messages. A hosted computer's operator can access its files.
+The installed software does not automatically send your exchange key, orders, balances, or audit log to Stendar Corp. Your exchange receives order requests. Your agent client can send context to its provider. If you connect Telegram, it can read proposal messages. A hosted computer's operator can access its files.
 
 The optional [phone relay](/guides/paired-phones/#what-the-relay-sees) sees connection metadata and forwards encrypted traffic. Its host also serves the page that displays your proposals. See the [Privacy Policy](https://stendar.com/legal/privacy-policy/) for details about the software and website.
 
 ### What does it cost?
 
-The beta and the Stendar-operated phone relay are free. You can [install Stendar](/getting-started/) without a Coinbase account. Coinbase charges trading fees. Your SI client and hosting provider may also charge you.
+The beta and the Stendar-operated phone relay are free. You can [install Stendar](/getting-started/) without an exchange account. Your exchange may charge trading fees. Your agent client and hosting provider may also charge you.
 
 <span id="which-exchanges-and-ai-clients-work"></span>
+<span id="which-exchanges-and-si-clients-work"></span>
 
-### Which exchanges and SI clients work?
+### Which exchanges and agent clients work?
 
-The beta supports market orders on Coinbase Advanced Trade. [Choose an SI client](/guides/mcp/#choose-an-si-client) lists setup options for Linux and Windows. Check the [Windows setup notes](/guides/mcp/#print-the-entry-instead) for Cursor on WSL. A connected client may run tools without showing [approval cards](/guides/mcp/#approve-on-a-card).
+Run `stendar connections add --help` to see which exchanges your installed version can connect to. For a setup example, see [Connect Coinbase](/guides/coinbase/). [Choose an agent client](/guides/mcp/#choose-an-agent-client) lists setup options for Linux and Windows. Check the [Windows setup notes](/guides/mcp/#print-the-entry-instead) for Cursor on WSL. A connected client may run tools without showing [approval cards](/guides/mcp/#approve-on-a-card).
 
 ### Is macOS supported?
 
@@ -35,13 +36,13 @@ The beta supports Linux and Windows 11 with WSL 2. It has no native macOS build.
 
 ### Can I practise without real money?
 
-Stendar has no paper trading. You can connect an SI client without Coinbase or read balances with a view-only key. Planning a Coinbase order requires trade permission and acceptance of [weak recovery](/guides/live-controls/#weak-recovery). Once you accept that risk, you can [plan with live trading off](/guides/live-controls/#no-paper-mode-on-coinbase) if the other checks pass. A plan alone places no order.
+Stendar has no paper trading. You can connect an agent client without linking an exchange account. To read balances, use a view-only key. Planning an order requires trade permission. Some connections also block planning until you accept the risk of [weak recovery](/guides/live-controls/#weak-recovery). You can [plan with live trading off](/guides/live-controls/#no-paper-mode-on-coinbase) if the other checks pass. A plan alone places no order.
 
 ## After you install
 
 ### What happens when my computer is off or asleep?
 
-The daemon stops processing proposals and messages. Orders already at Coinbase can still fill. Check [outstanding actions](/guides/troubleshooting/#work-that-can-still-settle) before proposing another order.
+The daemon stops processing proposals and messages. Orders already sent to your exchange can still fill. Check [outstanding actions](/guides/troubleshooting/#work-that-can-still-settle) before proposing another order.
 
 After a reboot, a local install needs `stendar daemon start`. A [locked daemon](/guides/cli/#start-locked-and-unlock-later) needs `stendar daemon unlock`. A [system service](/guides/headless-server/#reboots-outages-and-a-locked-service) starts at boot and can unlock automatically.
 
@@ -61,7 +62,7 @@ A [Telegram tap](/guides/telegram-decisions/#the-weakness) requires only access 
 
 ### How do I update to a new build?
 
-Check open orders at Coinbase and wait for outstanding actions to settle before stopping the daemon. Each beta build starts with fresh data. Follow the instructions for a [local installation](/getting-started/installation/#move-to-a-new-beta-build) or [system service](/guides/headless-server/#move-to-a-new-build). Stendar makes no automatic update checks. Watch the [releases page](https://github.com/StendarCorp/Stendar/releases).
+Check open orders on your exchange and wait for outstanding actions to settle before stopping the daemon. Each beta build starts with fresh data. Follow the instructions for a [local installation](/getting-started/installation/#move-to-a-new-beta-build) or [system service](/guides/headless-server/#move-to-a-new-build). Stendar makes no automatic update checks. Watch the [releases page](https://github.com/StendarCorp/Stendar/releases).
 
 ### Where do I get help or report a bug or a vulnerability?
 

@@ -5,7 +5,7 @@ sidebar:
   order: 1
 ---
 
-This page covers who approves each proposal your agent makes: an assigned reviewer, a standing authorization, or a policy rule. It also covers how to review and stop work. [Live trading controls](/guides/live-controls/) covers the limits of each Coinbase connection, and a live order must pass both.
+This page covers who approves each proposal your agent makes: an assigned reviewer, a standing authorization, or a policy rule. It also covers how to review and stop work. [Live trading controls](/guides/live-controls/) covers the limits of each exchange connection, and a live order must pass both.
 
 Before you turn on live trading, [check who can approve orders](#require-approval-for-each-trade) and [prepare to stop trading](#emergency-stop-and-resume).
 
@@ -27,7 +27,7 @@ Each of these ways to approve protects against some agents and not others:
 | Telegram                | A tap on a decision message, after you turn Telegram decisions on.                                               | An agent that cannot reach your Telegram account. Approve appears only for a trade inside the Telegram cap you chose.                                                                                                              | Anyone with your Telegram account can tap, and so can an agent on a computer where Telegram is signed in. Telegram and anyone who holds the bot token can read the messages.                                                                                                                                                                           |
 | Paired phone            | Approve or Reject on the phone page, after you pair the phone, register its passkey and turn phone decisions on. | An agent that cannot reach the phone. An approval needs a signature from the phone's passkey, which asks for Face ID, Touch ID, a fingerprint or the screen lock. Approve appears only for a trade inside the phone cap you chose. | A relay host that serves a hostile page can show terms that differ from Stendar's, and can register its own passkey on a phone that has none. `stendar relay check-page` compares the page with the one your installed CLI expects, and [running your own relay](/guides/paired-phones/#choose-the-hosted-relay-or-your-own) makes you the relay host. |
 
-None of them stops an agent that runs code as you from rewriting Stendar's own records, as the [security model](/guides/security/#agents-on-your-os-account) explains. What bounds all of them in the end is the exchange key and what it can reach. Connect a key that can trade but not transfer, on a [portfolio of its own](/guides/coinbase/#start-with-a-portfolio-for-stendar) that holds only what you are willing to lose.
+None of them stops an agent that runs code as you from rewriting Stendar's own records, as the [security model](/guides/security/#agents-on-your-os-account) explains. What bounds all of them in the end is the exchange key and what it can reach. Use a key that can trade but cannot transfer funds. Restrict it to a [dedicated account or portfolio](/guides/coinbase/#start-with-a-portfolio-for-stendar) that holds only what you are willing to lose.
 
 ### Require approval for each trade
 
@@ -45,7 +45,7 @@ stendar credential list
 3. Check each credential's [card approvals](#turn-card-approvals-on-or-off-for-one-agent). Setup can turn them on automatically. Anyone holding that credential can then answer a card without showing it to you. Stendar records the answer as yours. Turn off card approvals for terminal review.
 4. If you use [Telegram](/guides/telegram-decisions/#choose-a-mode) or a [paired phone](/guides/paired-phones/#set-what-a-phone-may-decide), select `notify` to keep decisions at the terminal.
 
-An agent that can run commands on [your OS account](/guides/security/#agents-on-your-os-account) can still change local records. Keep the exchange key restricted to a dedicated portfolio.
+An agent that can run commands on [your OS account](/guides/security/#agents-on-your-os-account) can still change local records. Keep the exchange key restricted to a dedicated account or portfolio.
 
 ## Decide proposals
 
@@ -112,7 +112,7 @@ Stendar shows a card only when all of these hold:
 
 - The agent's credential holds the `actions:approve-on-card` scope.
 - [Card approvals](#turn-card-approvals-on-or-off-for-one-agent) are on for that credential, and any end time is still in the future.
-- The app reports that it supports MCP elicitation forms or MCP Apps. [Connect an SI client](/guides/mcp/#approve-on-a-card) describes the available cards.
+- The app reports that it supports MCP elicitation forms or MCP Apps. [Connect an agent client](/guides/mcp/#approve-on-a-card) describes the available cards.
 
 Otherwise the agent's result names `stendar proposals decide <action-id>` or your messaging channel, as before. Declining or dismissing the card decides nothing, and the action keeps waiting for you. You can decide a waiting proposal in the CLI. Telegram decisions follow the mode and cap you configured.
 
@@ -158,7 +158,7 @@ On a same-user install, every agent runs as your OS account. An agent that can r
 :::
 
 :::caution[What a card trusts]
-Stendar cannot see your screen. It trusts a card answer because the answer comes back through the agent's app, and the app reports its own name, which Stendar records but cannot check. An app can also answer a card without showing it to you, such as through a Claude Code `Elicitation` hook. An agent that runs shell commands as you, such as Claude Code, Cursor, or Codex, could start its own MCP client with its credential, claim to be any app, and answer the card itself. Stendar would record that answer as yours. Bound this the way you bound the agent: keep standing authorizations and the card cap small, and connect a trade-only exchange key on a portfolio that holds only what you are willing to lose. If that is not enough, turn card approvals off for the agent with `stendar credential card-approvals <credentialId> --off`, and decide in the CLI or Telegram.
+Stendar cannot see your screen. It trusts a card answer because the answer comes back through the agent's app, and the app reports its own name, which Stendar records but cannot check. An app can also answer a card without showing it to you, such as through a Claude Code `Elicitation` hook. An agent that runs shell commands as you, such as Claude Code, Cursor, or Codex, could start its own MCP client with its credential, claim to be any app, and answer the card itself. Stendar would record that answer as yours. Keep standing authorizations and the card cap small. Restrict the trade-only exchange key to a dedicated account or portfolio that holds only what you are willing to lose. If that is not enough, turn card approvals off for the agent with `stendar credential card-approvals <credentialId> --off`, and decide in the CLI or Telegram.
 :::
 
 ## Review and cancel actions
@@ -169,9 +169,9 @@ Run `stendar actions cancel <action-id>` to request cancellation. The result dep
 
 - `terminal` means the action has already ended. Stendar records no new request.
 - `stopped` means Stendar stopped the action before a submission attempt and released its reservation.
-- `requested` means Stendar recorded a request after a submission attempt. `already_open` means a request is pending. Neither confirms that Coinbase received a cancellation.
+- `requested` means Stendar recorded a request after a submission attempt. `already_open` means a request is pending. Neither confirms that the exchange received a cancellation.
 
-Stendar makes at most one cancellation attempt per request. If the order finishes first, Stendar can mark the request `too_late` without contacting Coinbase to cancel it. Check `stendar actions show <action-id>` and the order at Coinbase. Fills and costs still count.
+Stendar makes at most one cancellation attempt per request. If the order finishes first, Stendar can mark the request `too_late` without contacting the exchange to cancel it. Check `stendar actions show <action-id>` and the order on your exchange. Fills and costs still count.
 
 ## Hold work across restarts
 
@@ -230,7 +230,7 @@ A policy change applies only when the expected revision still matches the active
 
 ## Emergency stop and resume
 
-A stop blocks new proposals in its scope and cancels work with no submission attempt. An order with a recorded attempt can still settle at Coinbase.
+A stop blocks new proposals in its scope and cancels work with no submission attempt. An order with a recorded attempt can still settle on your exchange.
 
 ### Prepare before trading
 
@@ -263,7 +263,7 @@ To stop all work in the installation that has no submission attempt, run this co
 stendar emergency stop --scope global
 ```
 
-Check the stop with `stendar emergency list`. Review [orders that can still settle](/guides/live-controls/#what-an-orders-record-proves) and check Coinbase. Do not repeat an order while its outcome is uncertain.
+Check the stop with `stendar emergency list`. Review [orders that can still settle](/guides/live-controls/#what-an-orders-record-proves) and check your exchange. Do not repeat an order while its outcome is uncertain.
 
 ### Resume trading
 

@@ -5,7 +5,7 @@ sidebar:
   order: 17
 ---
 
-A connection links a provider account to your local Stendar daemon. Coinbase Advanced Trade is the beta's current connector. Use the [Coinbase guide](/guides/coinbase/) to create a key and connect your portfolio, then use this page to check its status, refresh balances, or disconnect it.
+A connection links a provider account to your local Stendar daemon. Use this page to check the connection, refresh balances, or disconnect the account. For an example of how to create an API key and connect an account, see [Connect Coinbase](/guides/coinbase/).
 
 An ordinary installation connects to your actual account with `live_rail`. The connection can read balances while live trading stays off. Stendar's own test installations use `verification_fixture`. They run against a test fixture. An ordinary installation rejects that option with `rail_not_allowed_in_lineage`.
 
@@ -112,14 +112,14 @@ To change a connection's key, disconnect the connection and connect the account 
 
 ## Disconnect
 
-Before disconnecting, check `stendar actions list` and review [orders that may still settle](/guides/live-controls/#what-an-orders-record-proves) at Coinbase. Wait for open actions to finish if you want Stendar to keep checking their outcomes.
+Before disconnecting, check `stendar actions list` and review [orders that may still settle](/guides/live-controls/#what-an-orders-record-proves) on your exchange. Wait for open actions to finish if you want Stendar to keep checking their outcomes.
 
 :::caution
-With open actions, the command refuses to disconnect and lists the affected actions. Following its `--acknowledge-outstanding` instructions gives up automatic recovery for those actions. An order may still fill at Coinbase. Do not repeat an [uncertain order](/guides/live-controls/#weak-recovery).
+With open actions, the command refuses to disconnect and lists the affected actions. Following its `--acknowledge-outstanding` instructions gives up automatic recovery for those actions. An order may still fill on your exchange. Do not repeat an [uncertain order](/guides/live-controls/#weak-recovery).
 :::
 
 Run `stendar connections disconnect <connectionId>` with the ID from `stendar connections list`.
 
 Disconnection sets the connection to `disconnected` and stops every provider call for the connection. Stendar attempts to delete its copy of the key. If deletion fails, the key can remain in the secret store until cleanup succeeds. Stendar retries pending deletion at daemon startup and during periodic cleanup. Books keeps the balances that the connection already published.
 
-The key still works at Coinbase even after local deletion. [Revoke the key at Coinbase](/guides/coinbase/#disconnect-and-revoke-the-key) yourself.
+Deleting the local connection leaves the API key active. Revoke it through your exchange. For Coinbase, follow [Disconnect and revoke the key](/guides/coinbase/#disconnect-and-revoke-the-key).
