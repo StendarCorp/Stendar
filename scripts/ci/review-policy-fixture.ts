@@ -241,7 +241,13 @@ fi
   function decidePullRequest(
     pullRequest: number,
     id: number,
-    decision: { head: string; prRun: number; verdict: Verdict; groupTree?: string | undefined },
+    decision: {
+      head: string;
+      prRun: number;
+      verdict: Verdict;
+      groupTree?: string | undefined;
+      reviewedRun?: number | undefined;
+    },
   ) {
     write(
       join(root, 'review-decision.json'),
@@ -270,8 +276,14 @@ fi
     });
     upload(id, 'review-decision');
   }
-  function decide(verdict: Verdict, decided = head, id = 3, groupTree?: string) {
-    decidePullRequest(7, id, { head: decided, prRun: 2, verdict, groupTree });
+  function decide(
+    verdict: Verdict,
+    decided = head,
+    id = 3,
+    groupTree?: string,
+    reviewedRun?: number,
+  ) {
+    decidePullRequest(7, id, { head: decided, prRun: 2, verdict, groupTree, reviewedRun });
   }
   function pullRequest(number: number, files: Readonly<Record<string, string>>) {
     git('switch', '--detach', base);

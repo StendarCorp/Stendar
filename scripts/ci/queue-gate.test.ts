@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { passed, reviewPolicyFixture } from './review-policy-fixture.ts';
 
@@ -82,6 +84,61 @@ describe('Enforced queue entry', { timeout: 30000 }, () => {
       expect(stopped(fixture.gate(judged, dispatch))).toContain('has read access');
     },
   );
+
+  it.each([
+    ['current', 2],
+    ['carried', 1],
+  ] as const)('requires the same successful %s CI run and plan through queue entry', (_, run) => {
+    const fixture = reviewPolicyFixture();
+    const [base, head] =
+      run === 2 ? [fixture.base, fixture.head] : [fixture.original, fixture.reviewed];
+    fixture.decide('primary-ready', fixture.head, 3, undefined, run === 1 ? run : undefined);
+    const judged = judgment(fixture);
+    expect(fixture.gate(judged).output).toBe('enqueue=true\n');
+    const refuses = (change: string, reason: string) => {
+      const result = fixture.gate(judged);
+      expect.soft(result, change).toMatchObject({ status: 1, output: '' });
+      expect.soft(result.summary, change).toContain(reason);
+    };
+    fixture.ciRun(run, head, { run_attempt: 2 });
+    refuses('rerun', 'successful first attempt');
+    fixture.ciRun(run, head, { status: 'in_progress', conclusion: null });
+    refuses('pending', 'has not finished');
+    fixture.ciRun(run, head, { conclusion: 'failure' });
+    refuses('failed', 'successful first attempt');
+    fixture.ciRun(run, head, { actor: { login: 'another' } });
+    refuses('different run actor', 'Review evidence changed');
+    fixture.ciRun(run, head);
+    const listing = `actions/runs/${run}/artifacts?name=stendar-review-plan`;
+    const saved = JSON.parse(readFileSync(join(fixture.root, listing + '.response'), 'utf8')) as {
+      artifacts: [Record<string, unknown>];
+    };
+    const [artifact] = saved.artifacts;
+    fixture.api(listing, { total_count: 0, artifacts: [] });
+    refuses('missing plan', 'Expected one stendar-review-plan');
+    fixture.api(listing, { total_count: 1, artifacts: [{ ...artifact, expired: true }] });
+    refuses('expired plan', 'Invalid or expired stendar-review-plan');
+    const archive = readFileSync(join(fixture.root, `actions/artifacts/${run}/zip.response`));
+    fixture.write(join(fixture.root, 'actions/artifacts/90/zip.response'), archive);
+    fixture.api(listing, { total_count: 1, artifacts: [{ ...artifact, id: 90 }] });
+    refuses('replacement with the same contents', 'Review evidence changed');
+    fixture.plan(run, base, head, { reviewerCount: 2 });
+    refuses('changed contents', 'Review evidence changed');
+  });
+
+  it('refuses an exception that expires during the final plan read', () => {
+    const fixture = reviewPolicyFixture();
+    fixture.emergency();
+    const judged = judgment(fixture);
+    const expires = Date.parse(String(fixture.authorization().expiresAt));
+    const clock = `import { readFileSync } from 'node:fs';
+      Date.now = () => readFileSync('../reads', 'utf8').includes('actions/artifacts/2/zip')
+        ? ${expires} : ${expires - 1};`;
+    const result = fixture.gate(judged, {
+      NODE_OPTIONS: `--import=data:text/javascript,${encodeURIComponent(clock)}`,
+    });
+    expect(stopped(result)).toContain('exception from run 40 expired');
+  });
 
   it('requires a fresh judgment even when a newer decision gives the same verdict', () => {
     const fixture = reviewPolicyFixture();
