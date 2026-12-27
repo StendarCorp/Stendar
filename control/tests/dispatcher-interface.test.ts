@@ -684,75 +684,84 @@ describe('trusted-principal dispatcher seam', () => {
     );
   });
 
-  it('records a handler failure and refuses the next request if the owner decision has expired', async () => {
-    const contract = contractFor({
-      operationId: 'fixture.owner.update',
-      audience: 'human',
-      principalClass: 'human-session',
-      scopes: ['fixture.human'],
-      output: z.object({ updated: z.boolean() }).strict(),
-    });
-    let authorized = true;
-    let commits = 0;
-    const registry = makeOperationRegistry([
-      defineOperation({
-        contract: {
-          ...contract,
-          stateEffect: { kind: 'mutation' },
-          access: { ...contract.access, ownerDecision: 'required' },
-        },
-        handler: async () => {
-          commits += 1;
-          authorized = false;
-          throw new Error('private handler detail');
-        },
-      }),
-    ]);
-    const dispatcher = makeOperationDispatcher({
-      registry,
-      disclosureProfiles: passThroughDisclosure,
-      diagnosticReference: () => 'diagnostic_update',
-      grantAuthorization: async ({ operationId, inputDigest }) =>
-        authorized
-          ? { kind: 'owner-decision', operationId, inputDigest }
-          : { kind: 'refused', reason: 'authority-stale' },
-    });
-    const operation = referenceFor(registry, contract.operationId);
-    const invoke = (id: string) =>
-      withDiagnostics(
-        dispatcher.dispatch({
-          principal: humanPrincipal,
-          operation,
-          input: {},
-          trace: traceFor(id),
+  it.each(['ordinary', 'unreadable prototype'])(
+    'records a handler failure and refuses the next request if the owner decision has expired (%s)',
+    async (errorKind) => {
+      const contract = contractFor({
+        operationId: 'fixture.owner.update',
+        audience: 'human',
+        principalClass: 'human-session',
+        scopes: ['fixture.human'],
+        output: z.object({ updated: z.boolean() }).strict(),
+      });
+      let authorized = true;
+      let commits = 0;
+      const registry = makeOperationRegistry([
+        defineOperation({
+          contract: {
+            ...contract,
+            stateEffect: { kind: 'mutation' },
+            access: { ...contract.access, ownerDecision: 'required' },
+          },
+          handler: async () => {
+            commits += 1;
+            authorized = false;
+            const failure = new Error('private handler detail');
+            if (errorKind === 'ordinary') throw failure;
+            throw new Proxy(failure, {
+              getPrototypeOf: () => {
+                throw new Error('private handler detail');
+              },
+            });
+          },
         }),
-      );
+      ]);
+      const dispatcher = makeOperationDispatcher({
+        registry,
+        disclosureProfiles: passThroughDisclosure,
+        diagnosticReference: () => 'diagnostic_update',
+        grantAuthorization: async ({ operationId, inputDigest }) =>
+          authorized
+            ? { kind: 'owner-decision', operationId, inputDigest }
+            : { kind: 'refused', reason: 'authority-stale' },
+      });
+      const operation = referenceFor(registry, contract.operationId);
+      const invoke = (id: string) =>
+        withDiagnostics(
+          dispatcher.dispatch({
+            principal: humanPrincipal,
+            operation,
+            input: {},
+            trace: traceFor(id),
+          }),
+        );
 
-    const failed = await invoke('first');
-    expect(commits).toBe(1);
-    expect(failed).toMatchObject({
-      result: {
-        kind: 'disclosure-failure',
-        code: 'DISCLOSURE_FAILED',
-        diagnosticReference: 'diagnostic_update',
-      },
-      diagnostics: [
-        {
+      const failed = await invoke('first');
+      expect(commits).toBe(1);
+      expect(failed).toMatchObject({
+        result: {
+          kind: 'disclosure-failure',
+          code: 'DISCLOSURE_FAILED',
           diagnosticReference: 'diagnostic_update',
-          operationId: 'fixture.owner.update',
-          phase: 'handler',
-          errorType: 'Error',
         },
-      ],
-    });
-    expect(JSON.stringify(failed)).not.toContain('private handler detail');
+        diagnostics: [
+          {
+            diagnosticReference: 'diagnostic_update',
+            operationId: 'fixture.owner.update',
+            phase: 'handler',
+            errorType: 'Error',
+          },
+        ],
+      });
+      expect(JSON.stringify(failed)).not.toContain('private handler detail');
 
-    expect(await invoke('next')).toMatchObject({
-      result: { kind: 'invocation-rejected', code: 'OPERATION_UNAVAILABLE' },
-      diagnostics: [],
-    });
-    expect(commits).toBe(1);
-  });
+      expect(await invoke('next')).toMatchObject({
+        result: { kind: 'invocation-rejected', code: 'OPERATION_UNAVAILABLE' },
+        diagnostics: [],
+      });
+      expect(commits).toBe(1);
+    },
+  );
 
   it.each([
     ['credential prefix', 'stendar_credential_0123456789abcdef'],

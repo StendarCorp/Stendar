@@ -244,7 +244,9 @@ const dispatch = (
     }),
   });
   if (diagnostics === undefined) return Effect.runPromise(operation);
-  const recorder = disclosureDiagnosticLogger((entry) => diagnostics.push(entry));
+  const recorder = disclosureDiagnosticLogger((entry) => {
+    diagnostics.push(entry);
+  });
   return Effect.runPromise(operation.pipe(Effect.provide(Logger.layer([recorder]))));
 };
 
