@@ -28,7 +28,7 @@ const lightJava = mkdtempSync(join(tmpdir(), 'planned-model-java-'));
 directories.push(lightJava);
 writeFileSync(
   join(lightJava, 'java'),
-  '#!/bin/sh\nPATH="${PATH#*:}"\nexec java -XX:ActiveProcessorCount=1 -XX:TieredStopAtLevel=1 -XX:+UseSerialGC "$@"\n',
+  '#!/bin/sh\nPATH="${PATH#*:}"\nexec java -XX:ActiveProcessorCount=1 -XX:+PerfDisableSharedMem -XX:TieredStopAtLevel=1 -XX:+UseSerialGC "$@"\n',
   { mode: 0o755 },
 );
 const toolPath = `${lightJava}:${process.env.PATH}`;
