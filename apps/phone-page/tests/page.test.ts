@@ -975,7 +975,7 @@ describe('the phone page in headless Chrome', () => {
   );
 
   it.for(['begin-decision', 'decide'] as const)(
-    'offers nothing from the moment %s refuses an approval until Stendar has read the proposal again',
+    'offers only Reject from the moment %s refuses an approval until Stendar has read the proposal again',
     { timeout: 60_000 },
     async (refused, context) => {
       requireLane(context, {
@@ -993,7 +993,7 @@ describe('the phone page in headless Chrome', () => {
 
       await harness.page.click('#approve');
       await harness.page.waitForText('An emergency stop holds it.');
-      expect(await decisionButtonIds(harness.page)).toEqual([]);
+      expect(await decisionButtonIds(harness.page)).toEqual(['reject']);
       expect(await harness.page.text()).toContain('Reading the terms.');
       await vi.waitFor(() => harness.stendar.sendHeldAnswer(), 10_000);
       await harness.page.waitForText(HELD_ACTION);
@@ -1002,7 +1002,7 @@ describe('the phone page in headless Chrome', () => {
     },
   );
 
-  it('offers nothing from the press on its own stop until Stendar has read the proposal again', async (context) => {
+  it('offers only Reject from the press on its own stop until Stendar has read the proposal again', async (context) => {
     requireLane(context, {
       lane: 'ubuntu-latest',
       condition: browserPath !== undefined,
@@ -1016,7 +1016,7 @@ describe('the phone page in headless Chrome', () => {
     await harness.page.click('#ask-stop');
     await harness.page.click('#stop');
     await harness.page.waitForText('Stopping.');
-    expect(await decisionButtonIds(harness.page)).toEqual([]);
+    expect(await decisionButtonIds(harness.page)).toEqual(['reject']);
     expect(await harness.page.text()).toContain('Reading the terms.');
     await vi.waitFor(() => harness.stendar.sendHeldAnswer(), 10_000);
     await harness.page.waitForText(HELD_ACTION);
@@ -1082,7 +1082,7 @@ describe('the phone page in headless Chrome', () => {
     expect(await decisionButtonIds(harness.page)).toEqual([]);
   }, 60_000);
 
-  it('offers nothing for the open proposal when the answer to its own stop is lost', async (context) => {
+  it('offers only Reject for the open proposal when the answer to its own stop is lost', async (context) => {
     requireLane(context, {
       lane: 'ubuntu-latest',
       condition: browserPath !== undefined,
@@ -1098,7 +1098,7 @@ describe('the phone page in headless Chrome', () => {
     await harness.page.waitForText(UNCONFIRMED);
     await harness.page.waitForText('Stendar did not answer.');
 
-    expect(await decisionButtonIds(harness.page)).toEqual([]);
+    expect(await decisionButtonIds(harness.page)).toEqual(['reject']);
   }, 60_000);
 
   it('keeps the offer when the person breaks off the confirmation, because Stendar refused nothing', async (context) => {

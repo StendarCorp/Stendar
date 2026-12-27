@@ -98,8 +98,13 @@ type WithheldApproval = 'emergency_stop' | 'unavailable';
 
 export type OpenedProposal =
   | {
-      readonly kind: 'reading' | 'gone' | 'stopped' | 'unanswered' | 'unreadable';
+      readonly kind: 'gone' | 'stopped' | 'unreadable';
       readonly actionId: string;
+    }
+  | {
+      readonly kind: 'reading' | 'unanswered';
+      readonly actionId: string;
+      readonly canReject: boolean;
     }
   | {
       readonly kind: 'shown';
@@ -569,7 +574,10 @@ const rejectAtTerminal = (actionId: string): string =>
 
 const decisionButtons = (
   view: PairedView,
-  opened: Extract<OpenedProposal, { readonly kind: 'shown' }>,
+  opened: Pick<
+    Extract<OpenedProposal, { readonly kind: 'shown' }>,
+    'actionId' | 'outcomes' | 'withheld'
+  >,
   actions: Actions,
 ): readonly Node[] => {
   const { actionId, outcomes, withheld } = opened;
@@ -695,13 +703,13 @@ const openedProposal = (view: PairedView, actions: Actions): readonly Node[] => 
   const shown = (): readonly Node[] => {
     switch (opened.kind) {
       case 'reading':
-        return [paragraph('Reading the terms.')];
+        return [paragraph('Reading the terms.'), ...rejectStill(opened)];
       case 'gone':
         return [paragraph('This proposal no longer waits for your decision.')];
       case 'stopped':
         return [paragraph(HELD_ACTION_TEXT)];
       case 'unanswered':
-        return [paragraph('Stendar did not answer.'), retry()];
+        return [paragraph('Stendar did not answer.'), retry(), ...rejectStill(opened)];
       case 'unreadable':
         return [
           paragraph('Stendar could not read this proposal.'),
@@ -723,6 +731,16 @@ const openedProposal = (view: PairedView, actions: Actions): readonly Node[] => 
         ];
     }
   };
+  const rejectStill = ({
+    actionId,
+    canReject,
+  }: {
+    readonly actionId: string;
+    readonly canReject: boolean;
+  }): readonly Node[] =>
+    canReject
+      ? decisionButtons(view, { actionId, outcomes: ['reject'], withheld: null }, actions)
+      : [];
   const retry = (): HTMLButtonElement =>
     button(
       () => {
