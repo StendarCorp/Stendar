@@ -561,6 +561,48 @@ describe('review coverage observer', { timeout: 30_000 }, () => {
     });
 
     describe.each(['carry', 'refresh'] as const)('%s at recording', (kind) => {
+      it.each(['base', 'head', 'unavailable', 'unchanged'])(
+        'checks the original comparison of a carried predecessor after the final main read: %s',
+        (change) => {
+          const context = fixture();
+          const { api, base, head, ci, original, reviewed, root, publishEarlier, decisionFile } =
+            context;
+          const current = mergeMainAgain(context);
+          if (change === 'base' || change === 'head') {
+            ci(1, change === 'base' ? base : original, change === 'head' ? head : reviewed);
+            cpSync(join(root, 'actions'), join(root, 'after-main/actions'), { recursive: true });
+            ci(1, original, reviewed);
+          }
+          if (change === 'unavailable')
+            api('after-main/actions/runs/1/artifacts?name=stendar-review-plan', {
+              total_count: 0,
+              artifacts: [],
+            });
+          publishEarlier({ ...last, base, head, prRun: 2, reviewedRun: 1 }, [], base);
+          rmSync(decisionFile);
+          const result = context.observe(
+            'record',
+            kind === 'carry' ? { ...current, REVIEW_ROUND: '3' } : refresh(reviewed, current),
+          );
+          if (change === 'unchanged') {
+            expect(result.status, result.stderr).toBe(0);
+            expect(context.recorded()).toMatchObject({
+              base: current.REVIEW_BASE,
+              head: current.REVIEW_HEAD,
+              prRun: 6,
+              round: 3,
+              ...(kind === 'carry' ? { reviewedRun: 1 } : { refreshOf: reviewed }),
+            });
+          } else {
+            expect(result.status, result.stderr).toBe(1);
+            expect(result.stderr).toContain(
+              change === 'unavailable' ? 'artifact' : 'changed during recording',
+            );
+            expect(existsSync(decisionFile)).toBe(false);
+          }
+        },
+      );
+
       it.each(['retried', 'superseded', 'unavailable', 'changed', 'unchanged'])(
         'checks a predecessor that is %s after the final main read',
         (change) => {
