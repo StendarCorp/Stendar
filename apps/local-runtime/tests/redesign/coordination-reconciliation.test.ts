@@ -382,6 +382,7 @@ const fullTen = (actionId: string) => [
 type Submission = Effect.Effect<readonly ProviderEvidence[], ExecutionUncertain>;
 
 type ScopedCall = Pick<ActionScopedAccess, 'actionId' | 'bindingId' | 'correlationId'>;
+type SubmitCall = ScopedCall & Pick<StoredPlan, 'envelope'>;
 
 const expectedSubmission = (actionId: string) => ({
   actionId,
@@ -407,7 +408,7 @@ interface LookupCall {
 
 interface ScriptedPort {
   readonly port: EffectExecutionPort;
-  readonly submits: ScopedCall[];
+  readonly submits: SubmitCall[];
   readonly lookups: LookupCall[];
   readonly queueLookup: (...results: (LookupResult | Effect.Effect<LookupResult>)[]) => void;
   readonly queueSubmit: (...results: Submission[]) => void;
@@ -421,7 +422,7 @@ const lostResponse: Submission = Effect.fail(
 const scriptedPort = (
   prepare: EffectExecutionPort['prepare'] = () => Effect.succeed({ kind: 'ready' }),
 ): ScriptedPort => {
-  const submits: ScopedCall[] = [];
+  const submits: SubmitCall[] = [];
   const lookups: LookupCall[] = [];
   const lookupQueue: Effect.Effect<LookupResult>[] = [];
   const submitQueue: Submission[] = [];
@@ -444,12 +445,13 @@ const scriptedPort = (
       effectType: 'exchange',
       bindingId,
       prepare,
-      submit: (_plan, access) =>
+      submit: (plan, access) =>
         Effect.suspend(() => {
           submits.push({
             actionId: access.actionId,
             bindingId: access.bindingId,
             correlationId: access.correlationId,
+            envelope: plan.envelope,
           });
           return submitQueue.shift() ?? lostResponse;
         }),
