@@ -2660,6 +2660,19 @@ describe('nightly and stable release contracts', () => {
     },
   );
 
+  function recordedRequests(log: string) {
+    return log.split('\\n').filter(Boolean);
+  }
+
+  it('counts duplicate queue requests even when they have the same arguments', () => {
+    const call = 'api graphql enqueuePullRequest pullRequest=PR_7 head=abc';
+    expect(recordedRequests('')).toEqual([]);
+    expect(recordedRequests(call + '\n')).toHaveLength(1);
+    const duplicates = recordedRequests(call + '\n' + call + '\n');
+    expect(duplicates).toHaveLength(2);
+    expect(duplicates).toEqual([call, call]);
+  });
+
   it(
     'requests queue entry once, only after a successful judgment of the current comparison',
     { timeout: 240_000 },
@@ -2763,7 +2776,10 @@ describe('nightly and stable release contracts', () => {
         now?: number,
       ) {
         const number = String(target.number);
+        const dispatcher = 'dispatcher';
+        fixture.api('collaborators/dispatcher/permission', { permission: 'write' });
         const outcome = fixture.gate(judgment, {
+          GITHUB_TRIGGERING_ACTOR: dispatcher,
           QUEUE_PULL_REQUEST: number,
           QUEUE_HEAD: target.head,
         });
@@ -2813,6 +2829,7 @@ printf '%s\\n' "$*" >> ../enqueue.log
               GITHUB_REPOSITORY: 'org/app',
               GITHUB_SHA: fixture.base,
               GITHUB_RUN_ATTEMPT: '1',
+              GITHUB_TRIGGERING_ACTOR: dispatcher,
               ...(now === undefined
                 ? {}
                 : {
@@ -2826,7 +2843,7 @@ printf '%s\\n' "$*" >> ../enqueue.log
           if (env.GH_TOKEN === 'writer') expect(result.status, result.stderr).toBe(0);
           if (result.status !== 0) break;
         }
-        const calls = readFileSync(log, 'utf8').split('\\n').filter(Boolean);
+        const calls = recordedRequests(readFileSync(log, 'utf8'));
         for (const call of calls) {
           expect(call).toContain('api graphql');
           expect(call).toContain('enqueuePullRequest');
@@ -2897,6 +2914,105 @@ printf '%s\\n' "$*" >> ../enqueue.log
         )
         .toBe(0);
       expect(requests(waiting, independent, undefined, other), 'independent PR').toBe(1);
+
+      const access = reviewPolicyFixture();
+      const unaffected = access.pullRequest(8, { 'notes/peer.md': 'peer' });
+      access.enforce('enforced');
+      access.pullRequestAt(access.head, { user: { login: 'author' } });
+      access.api('collaborators/author/permission', { permission: 'write' });
+      unaffected.decide('primary-ready');
+      access.decide('primary-ready');
+      const peer = judgmentOf(access.admission({ REVIEW_PR: '8', REVIEW_HEAD: unaffected.head }));
+      const accepted = judgmentOf(access.admission());
+      for (const account of ['author', 'dispatcher', 'operator']) {
+        const path = 'collaborators/' + account + '/permission';
+        expect
+          .soft(
+            requests(access, accepted, () => access.api(path, { permission: 'read' })),
+            account + ' lost write access after gate',
+          )
+          .toBe(0);
+        access.api(path, { permission: 'write' });
+      }
+      expect
+        .soft(
+          requests(access, accepted, () => access.pullRequestAt(access.head)),
+          'changed author after gate',
+        )
+        .toBe(0);
+      access.pullRequestAt(access.head, { user: { login: 'author' } });
+      const statuses = 'commits/' + access.head + '/status?per_page=100&page=1';
+      expect
+        .soft(
+          requests(access, accepted, () =>
+            access.api(statuses, {
+              total_count: 2,
+              statuses: [{ id: 1, context: 'ci', state: 'success' }],
+            }),
+          ),
+          'incomplete status history',
+        )
+        .toBe(0);
+      access.requiredCheck('success');
+      const checks = 'commits/' + access.head + '/check-runs?check_name=ci&filter=latest';
+      for (const state of ['failure', 'pending']) {
+        expect
+          .soft(
+            requests(access, accepted, () => access.requiredCheck(state)),
+            state + ' required status after gate',
+          )
+          .toBe(0);
+        access.requiredCheck('success');
+        expect
+          .soft(
+            requests(access, accepted, () =>
+              access.api(checks + '&per_page=100&page=1', {
+                total_count: 1,
+                check_runs: [
+                  {
+                    id: 7,
+                    name: 'ci',
+                    status: state === 'failure' ? 'completed' : 'in_progress',
+                    conclusion: state === 'failure' ? 'failure' : null,
+                  },
+                ],
+              }),
+            ),
+            state + ' required check run after gate',
+          )
+          .toBe(0);
+        access.requiredCheck('success');
+      }
+      const rules = 'rules/branches/main?per_page=100&page=';
+      const requireChecks = (appId?: number, page = 1) =>
+        access.api(rules + String(page), [
+          {
+            type: 'required_status_checks',
+            parameters: { required_status_checks: [{ context: 'ci', integration_id: appId }] },
+          },
+        ]);
+      expect
+        .soft(requests(access, accepted, () => requireChecks(99)), 'changed required check app')
+        .toBe(0);
+      access.api(
+        rules + '1',
+        Array.from({ length: 100 }, () => ({ type: 'creation' })),
+      );
+      requireChecks(undefined, 2);
+      expect(
+        requests(access, accepted, () => {
+          access.api(statuses, {
+            total_count: 2,
+            statuses: [
+              { id: 2, context: 'informational', state: 'pending' },
+              { id: 1, context: 'ci', state: 'success' },
+            ],
+          });
+        }),
+        'unrelated pending status',
+      ).toBe(1);
+      access.requiredCheck('failure');
+      expect(requests(access, peer, undefined, unaffected), 'independent checks').toBe(1);
 
       const delayed = reviewPolicyFixture();
       delayed.enforce('enforced');
