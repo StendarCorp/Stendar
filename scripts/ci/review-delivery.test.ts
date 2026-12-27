@@ -152,7 +152,8 @@ case "$4" in
     for file in live history pr 21 checks; do
       if test -e "next-$file"; then cp "next-$file" "$file"; fi
     done
-    cat jobs22 ;;
+    cat jobs22
+    if test -e next-jobs22; then cp next-jobs22 jobs22; fi ;;
   */actions/runs/*) cat "$(basename "$4")" ;;
   */pulls/7) cat pr ;;
   */collaborators/*/permission) echo '{"permission":"write"}' ;;
@@ -283,6 +284,51 @@ describe('review delivery through GitHub', () => {
       expect(requests()).toEqual([handoff('prequeue')]);
     },
   );
+
+  describe.each(['queue', 'check-only'])('%s', (operation) => {
+    it.each([
+      { change: 'actor', row: { actor: { login: 'other' } } },
+      { change: 'observer job', observer: 44 },
+      { change: 'sequence', row: { run_number: 23 } },
+      { change: 'start time', row: { created_at: '2026-01-01T00:22:10Z' } },
+    ])('withholds entry when the same prequeue ID changes its $change', (next) => {
+      const { run, put, requests, receipt, checks, check, job } = fixture();
+      put('next-checks', checks({ ...check(22, 'prequeue'), ...next.row }, check(21, 'handoff')));
+      if (next.observer)
+        put('next-jobs22', { total_count: 1, jobs: [{ ...job(22), id: next.observer }] });
+      const result = run(operation, JSON.stringify(receipt));
+      expect(result.status).toBe(1);
+      expect(result.stdout).toBe('');
+      expect(requests()).toEqual([handoff('prequeue')]);
+    });
+  });
+
+  it('refuses a direct handoff without a run number before dispatching prequeue', () => {
+    const { run, put, requests, receipt, check } = fixture();
+    put('21', { ...check(21, 'handoff'), run_number: null });
+    const result = run('queue', JSON.stringify(receipt));
+    expect(result.status).toBe(1);
+    expect(result.stdout).toBe('');
+    expect(requests()).toEqual([]);
+  });
+
+  it('withholds a receipt when the direct handoff and its history disagree', () => {
+    const { run, put, requests, check } = fixture();
+    put('21', { ...check(21, 'handoff'), actor: { login: 'other' } });
+    const result = run('resume', '7', head, '20');
+    expect(result.status).toBe(1);
+    expect(result.stdout).toBe('');
+    expect(requests()).toEqual([handoff('handoff')]);
+  });
+
+  it('refuses a change to the direct handoff while prequeue runs', () => {
+    const { run, put, requests, receipt, check } = fixture();
+    put('next-21', { ...check(21, 'handoff'), updated_at: '2026-01-01T00:21:40Z' });
+    const result = run('queue', JSON.stringify(receipt));
+    expect(result.status).toBe(1);
+    expect(result.stdout).toBe('');
+    expect(requests()).toEqual([handoff('prequeue')]);
+  });
 
   it('withholds a superseded handoff receipt and refuses to use it for a manual entry', () => {
     const { run, put, requests, receipt, checks, check, job } = fixture();
