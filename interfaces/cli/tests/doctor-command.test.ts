@@ -484,7 +484,9 @@ describe('stendar doctor install profile', () => {
     if (unlock.openServiceFiles === true) chmodSync(paths.stateDirectory, 0o755);
     if (unlock.readableServiceFile === true) {
       chmodSync(paths.configDirectory, 0o711);
-      writeFileSync(path.join(paths.configDirectory, 'custody.json'), '{}\n', { mode: 0o644 });
+      const file = path.join(paths.configDirectory, 'custody.json');
+      writeFileSync(file, '{}\n');
+      chmodSync(file, 0o644);
     }
     const accounts = unlock.clientAccounts ?? {};
     if (unlock.locked === true) writeFileSync(paths.lockMarkerPath, '{}\n');
