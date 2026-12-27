@@ -127,6 +127,7 @@ const checkViews = async (views: {
           : { accepted: true, records: complete },
       ),
     runCliResult: async ([command, operationId, subject, body]) => {
+      if (operationId === undefined) return unused();
       if (command === 'describe') {
         return reply({
           result: {
