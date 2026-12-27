@@ -866,6 +866,7 @@
         "control/tests/audit-chain-properties.test.ts",
         "control/tests/audit-evidence-export.test.ts",
         "control/tests/audit-owner.test.ts",
+        "control/tests/audit-unreadable-columns.test.ts",
         "control/tests/fixtures/audit-owner-v1.golden.jsonl",
         "control/tests/support/audit-chain.ts"
       ],
@@ -944,6 +945,10 @@
         "control/src/resources",
         "control/tests/log-error-tags.test.ts",
         "control/tests/log-annotations.test.ts",
+        "control/tests/stored-rows.test.ts",
+        "control/tests/stored-row-reads.test.ts",
+        "control/tests/support/stored-columns.ts",
+        "control/tests/support/watched-rows.ts",
         "control/tests/fixtures/log-annotations-compile-fail",
         "control/tests/secret-effects.test.ts",
         "control/tests/read-snapshot.test.ts",

@@ -86,6 +86,15 @@ import {
 import { commitEnrolledPassphrase } from './support/enrolled-passphrase.js';
 import { matching } from '../../tests/matchers.js';
 import { noActiveGrants } from './support/control-change-no-active-grants.js';
+import { columnsOf } from './support/stored-columns.js';
+import {
+  columnsAsked,
+  watchedAccess,
+  withColumns,
+  withUnreadable,
+  type Answer,
+  type ReadStep,
+} from './support/watched-rows.js';
 
 const directories: string[] = [];
 const secret = 'abcdefghijklmno';
@@ -167,6 +176,7 @@ interface Harness {
     parameters?: readonly unknown[],
   ) => Promise<readonly Readonly<Record<string, unknown>>[]>;
   readonly failAudit: { current: boolean };
+  readonly answerWith: (read: string, answer: Answer) => readonly ReadStep[];
   readonly nextRequestId: () => string;
   readonly exportSignedAudit: (scope: string) => ReturnType<typeof exportSignedAuditLines>;
   readonly auditView: (workspaceId: string) => Promise<HumanWorkspaceAuditView>;
@@ -213,12 +223,9 @@ const withDecisions = async <A>(run: (harness: Harness) => Promise<A>): Promise<
     Effect.scoped(
       Effect.gen(function* () {
         const resource = yield* openSqliteTestDatabase(databasePath, 2_000);
-        const access: AuthorityPersistenceAccess = {
-          queryRows: (context, sql, parameters) =>
-            resource.readTransaction(context).queryRows(sql, parameters),
-          execute: (context, sql, parameters) =>
-            resource.writeTransaction(context).execute(sql, parameters),
-        };
+        const answers: [string, Answer][] = [];
+        const steps: ReadStep[] = [];
+        const access: AuthorityPersistenceAccess = watchedAccess(resource, answers, steps);
         const admission = yield* acquireAuthenticationAdmissionController();
         yield* resource.write((context) =>
           Effect.sync(() => {
@@ -470,10 +477,16 @@ const withDecisions = async <A>(run: (harness: Harness) => Promise<A>): Promise<
             query: (sql, parameters) =>
               Effect.runPromise(
                 resource.read((context) =>
-                  Effect.sync(() => resource.readTransaction(context).queryRows(sql, parameters)),
+                  Effect.sync(() =>
+                    columnsOf(resource.readTransaction(context).queryRows(sql, parameters)),
+                  ),
                 ),
               ),
             failAudit,
+            answerWith: (read, answer) => {
+              answers.push([read, answer]);
+              return steps;
+            },
             nextRequestId,
             exportSignedAudit: (scope) =>
               exportSignedAuditLines({ resource, access, stateDirectory: directory, scope }),
@@ -838,6 +851,39 @@ describe('authority decisions', () => {
         [created.credentialId],
       );
       expect(rows).toEqual([{ scopes_json: '["books.read"]', version: 1 }]);
+      expect(await requestState(harness, scopeRequest.id)).toBe('pending');
+    });
+  });
+
+  it('returns action_stale for a revoked credential whatever its version is', async () => {
+    await withDecisions(async (harness) => {
+      const issued = await prepared(harness, issueBody('idem-revoked-base'));
+      const created = await decide(harness, issued, signed(await beginFor(harness, issued)));
+      if (created.kind !== 'decided' || created.credentialId === null) {
+        throw new Error('expected the issued credential');
+      }
+      const scopeRequest = await acceptRequest(harness.owner, {
+        idempotencyKey: 'idem-revoked-scope',
+        callerRequestId: 'caller-idem-revoked-scope',
+        operationId: 'authority.control-change.create',
+        operationContractDigest: digest,
+        proposal: {
+          kind: 'change_credential_scopes',
+          credentialId: created.credentialId,
+          scopes: ['books.write'],
+          expectedCredentialVersion: 1,
+        },
+      });
+      const proof = await beginFor(harness, scopeRequest);
+      const read = 'SELECT version, revoked_at FROM stendar_identity_credentials';
+      const steps = harness.answerWith(
+        read,
+        withUnreadable(['version'], withColumns({ revoked_at: '2026-09-23T00:00:00.000Z' })),
+      );
+      expect(await decide(harness, scopeRequest, signed(proof))).toMatchObject({
+        kind: 'action_stale',
+      });
+      expect(columnsAsked(steps, read)).toEqual(['revoked_at']);
       expect(await requestState(harness, scopeRequest.id)).toBe('pending');
     });
   });
@@ -1236,7 +1282,10 @@ describe('authority decisions', () => {
         },
       });
       const proof = await beginFor(harness, request);
+      const read = 'SELECT version, revoked_at FROM stendar_authority_grants WHERE human_id';
+      const steps = harness.answerWith(read, withUnreadable(['revoked_at']));
       expect(await decide(harness, request, signed(proof))).toMatchObject({ kind: 'action_stale' });
+      expect(columnsAsked(steps, read)).toEqual(['version']);
       expect(
         await harness.query('SELECT version, revoked_at FROM stendar_authority_grants'),
       ).toEqual([{ version: 1, revoked_at: null }]);
