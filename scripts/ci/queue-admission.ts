@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process';
+import { hash } from 'node:crypto';
 import { appendFileSync } from 'node:fs';
 import process from 'node:process';
 
@@ -440,20 +441,39 @@ export async function readQueueFacts(
   };
 }
 
+function checkDigest(facts: QueueFacts): string {
+  const names = new Set(facts.requiredChecks.map(({ context }) => context));
+  const checks = facts.requiredChecks.map(({ context, appId }) => [context, appId]);
+  const runs = facts.checkRuns
+    .filter(({ name }) => names.has(name))
+    .map(({ name, appId, conclusion }) => [name, appId, conclusion]);
+  const statuses = facts.statuses
+    .filter(({ context }) => names.has(context))
+    .map(({ context, state }) => [context, state]);
+  const evidence = [checks, runs, statuses].map((rows) =>
+    rows.map((row) => JSON.stringify(row)).sort(),
+  );
+  return hash('sha256', JSON.stringify(evidence));
+}
+
 export async function confirmQueueAccess(
   github: GitHubReader,
   repository: string,
   request: QueueRequest,
   dispatcher: string,
-): Promise<Admission> {
+) {
   const facts = await readQueueFacts(github, repository, request);
   const admission = admit(request, facts);
-  if (admission.kind === 'refused' || request.actor === dispatcher) return admission;
-  const access = await github.get(accessPath(`/repos/${repository}`, dispatcher));
-  return admit(
-    { ...request, actor: dispatcher },
-    { ...facts, actorAccess: parseAccess(access, dispatcher) },
-  );
+  if (admission.kind === 'refused') return admission;
+  if (request.actor !== dispatcher) {
+    const access = await github.get(accessPath(`/repos/${repository}`, dispatcher));
+    const dispatch = admit(
+      { ...request, actor: dispatcher },
+      { ...facts, actorAccess: parseAccess(access, dispatcher) },
+    );
+    if (dispatch.kind === 'refused') return dispatch;
+  }
+  return { ...admission, author: facts.pullRequest.author, checkDigest: checkDigest(facts) };
 }
 
 const httpStatus = /\(HTTP (\d{3})\)/;

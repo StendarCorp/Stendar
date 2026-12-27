@@ -138,6 +138,8 @@ jobs:
     permissions:
       actions: read
       pull-requests: read
+      checks: read
+      statuses: read
     timeout-minutes: 5
     steps:
       - name: Mint the queue App token
@@ -163,8 +165,10 @@ jobs:
           const { execFileSync } = require('node:child_process');
           const env = process.env;
           if (env.QUEUE_CONFIRMATION === 'advisory') process.exit(0);
-          const { pullRequest, base, head, runAttempt, plans, openedAt, record, exception } =
-            JSON.parse(env.QUEUE_CONFIRMATION);
+          const {
+            pullRequest, base, head, runAttempt, plans, openedAt, record, exception,
+            author, dispatcher, checkDigest,
+          } = JSON.parse(env.QUEUE_CONFIRMATION);
           function requireCurrent(ok, fact) {
             if (!ok) throw new Error('Cannot confirm ' + fact + ' before queue entry');
           }
@@ -176,6 +180,53 @@ jobs:
             const raw = execFileSync('gh', ['api', '--method', 'GET', 'repos/' + repo + '/' + path],
               { timeout: 30000, maxBuffer: 16 * 1024 * 1024, stdio: 'pipe' });
             return JSON.parse(raw.toString('utf8'));
+          }
+          function pages(path, key) {
+            const rows = [];
+            const ids = new Set();
+            let total;
+            const prefix = path + (path.includes('?') ? '&' : '?') + 'per_page=100&page=';
+            for (let page = 1; page <= 10; page++) {
+              const result = read(prefix + page);
+              const items = key ? result[key] : result;
+              requireCurrent(Array.isArray(items) && items.length <= 100, 'admission page');
+              if (key) {
+                total ??= result.total_count;
+                requireCurrent(Number.isSafeInteger(total) && result.total_count === total &&
+                  items.length === Math.min(100, total - rows.length), 'complete ' + key);
+                for (const item of items) {
+                  requireCurrent(Number.isSafeInteger(item.id) && item.id > 0 && !ids.has(item.id),
+                    'distinct ' + key);
+                  ids.add(item.id);
+                }
+              }
+              rows.push(...items);
+              if (key ? rows.length === total : items.length < 100) return rows;
+            }
+            throw new Error('Incomplete admission evidence');
+          }
+          function confirmChecks() {
+            const checks = pages('rules/branches/main')
+              .filter(rule => rule.type === 'required_status_checks')
+              .flatMap(rule => rule.parameters.required_status_checks.map(check =>
+                [check.context, check.integration_id]));
+            const names = new Set(checks.map(([name]) => name));
+            const commit = 'commits/' + head;
+            const statuses = pages(commit + '/status', 'statuses')
+              .filter(status => names.has(status.context))
+              .map(status => [status.context, status.state]);
+            const runs = checks.flatMap(([name]) =>
+              pages(commit + '/check-runs?check_name=' + encodeURIComponent(name) +
+                '&filter=latest', 'check_runs'))
+              .filter(run => names.has(run.name))
+              .map(run => [
+                run.name, run.app?.id, run.status === 'completed' ? run.conclusion : null,
+              ]);
+            const evidence = [checks, runs, statuses].map(rows =>
+              rows.map(row => JSON.stringify(row)).sort());
+            const digest = require('node:crypto').createHash('sha256');
+            digest.update(JSON.stringify(evidence));
+            requireCurrent(digest.digest('hex') === checkDigest, 'required checks');
           }
           function artifact(run, name, id, digest) {
             const listing = read('actions/runs/' + run + '/artifacts?name=' + name);
@@ -231,11 +282,22 @@ jobs:
             artifact(exception.id, 'emergency-review-authorization', exception.artifact.id, exception.artifact.digest);
             latest('emergency-review.yml', 'Emergency review for PR ', '', exception);
           }
+          confirmChecks();
+          requireCurrent(dispatcher === env.GITHUB_TRIGGERING_ACTOR, 'dispatcher');
+          const actor = exception ? exception.actor : record.actor;
+          for (const account of new Set([author, dispatcher, actor])) {
+            requireCurrent(typeof account === 'string' && account &&
+              account !== '.' && account !== '..', 'account');
+            const access = read('collaborators/' + encodeURIComponent(account) + '/permission');
+            requireCurrent(['admin', 'maintain', 'write'].some(level =>
+              access.role_name === level || access.permission === level), 'write access');
+          }
           const pr = read('pulls/' + pullRequest);
           requireCurrent(pr.number === pullRequest && pr.node_id === env.QUEUE_PULL_REQUEST_ID &&
             pr.head.sha === head && pr.head.repo.full_name === repo && pr.base.ref === 'main' &&
             pr.head.repo.id === pr.base.repo.id && pr.base.sha === base && pr.created_at === openedAt &&
-            pr.state === 'open' && pr.merged === false && pr.draft === false &&
+            pr.user.login === author && pr.state === 'open' &&
+            pr.merged === false && pr.draft === false &&
             !pr.labels.some(label => label.name.toLowerCase().startsWith('outside-')), 'open comparison');
           latest('review-coverage.yml', 'Review coverage for PR ', '&branch=main', record);
           if (exception) {

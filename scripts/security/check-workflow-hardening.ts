@@ -106,12 +106,12 @@ function pinnedAction(name: string): string {
 const tokenAction = 'actions/create-github-app-token';
 const tokenCredentials = new Set(['app-id', 'private-key']);
 const confirmationRun = Symbol('read-only queue confirmation');
-const confirmationDigest = '45370e7d0831ef32fd16b7ce6d211afd4f6a9db9f5cd73285c86c839ed799b42';
+const confirmationDigest = 'cff9852b1d4b89d074bf44b91b0a37b40b10d7f8da15811041534292b6acf6e7';
 const enqueueRun = `set -euo pipefail
 gh api graphql -f query='mutation($pullRequest: ID!, $head: GitObjectID!) { enqueuePullRequest(input: {pullRequestId: $pullRequest, expectedHeadOid: $head}) { mergeQueueEntry { position } } }' -f pullRequest="$QUEUE_PULL_REQUEST_ID" -f head="$QUEUE_HEAD"`;
 const queueLabels = new Set(['name', 'timeout-minutes']);
 const queueShapeFix =
-  'the enqueue job needs admit and gate, runs on main unless cancelled, in the same run attempt and only when the gate succeeds and asks for entry, on ubuntu-24.04 in its environment with read access only to actions and pull requests, and runs only the pinned token action, the pinned read-only confirmation with the job token, and the one enqueue script with the App token, QUEUE_PULL_REQUEST_ID and QUEUE_HEAD';
+  'the enqueue job needs admit and gate, runs on main unless cancelled, in the same run attempt and only when the gate succeeds and asks for entry, on ubuntu-24.04 in its environment with read access only to actions, pull requests, checks and statuses, and runs only the pinned token action, the pinned read-only confirmation with the job token, and the one enqueue script with the App token, QUEUE_PULL_REQUEST_ID and QUEUE_HEAD';
 const admitShapeFix =
   'the admit job runs on main on ubuntu-24.04 with read access to contents, pull requests, checks and statuses, outputs only the pull request id from its admit step and the run attempt, and runs only the job clock, checkout and setup-node at their manifest SHAs, the admission script with GH_TOKEN, QUEUE_PULL_REQUEST and QUEUE_HEAD, and the time budget';
 
@@ -186,7 +186,7 @@ function enqueueJob(environment: string): YamlMapping {
     if: `!cancelled() && ${mainBranchCondition} && needs.admit.outputs.run-attempt == github.run_attempt && needs.gate.result == 'success' && needs.gate.outputs.enqueue == 'true'`,
     'runs-on': 'ubuntu-24.04',
     environment,
-    permissions: { actions: 'read', 'pull-requests': 'read' },
+    permissions: { actions: 'read', 'pull-requests': 'read', checks: 'read', statuses: 'read' },
     steps: [
       {
         id: 'token',

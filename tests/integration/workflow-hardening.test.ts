@@ -2661,7 +2661,7 @@ describe('nightly and stable release contracts', () => {
   );
 
   function recordedRequests(log: string) {
-    return log.split('\\n').filter(Boolean);
+    return log.split('\n').filter(Boolean);
   }
 
   it('counts duplicate queue requests even when they have the same arguments', () => {
@@ -2711,7 +2711,12 @@ describe('nightly and stable release contracts', () => {
       expect(jobs.enqueue?.if).toBe(
         `!cancelled() && ${mainOnly} && needs.admit.outputs.run-attempt == github.run_attempt && needs.gate.result == 'success' && needs.gate.outputs.enqueue == 'true'`,
       );
-      expect(jobs.enqueue?.permissions).toEqual({ actions: 'read', 'pull-requests': 'read' });
+      expect(jobs.enqueue?.permissions).toEqual({
+        actions: 'read',
+        'pull-requests': 'read',
+        checks: 'read',
+        statuses: 'read',
+      });
       function runs(condition: unknown, context: Record<string, string>) {
         assert(typeof condition === 'string');
         return condition.split(' && ').every((term) => {

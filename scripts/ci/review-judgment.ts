@@ -345,6 +345,9 @@ export async function confirmAdmission(
     plans.current === plans.original ? [plans.current] : [plans.current, plans.original];
   return {
     openedAt: live.openedAt,
+    author: admission.author,
+    dispatcher,
+    checkDigest: admission.checkDigest,
     plans: selected.map(({ head, identity }) => ({ head, ...identity })),
     record: current.record && { ...current.record, artifact: decisionArtifact },
     exception:
