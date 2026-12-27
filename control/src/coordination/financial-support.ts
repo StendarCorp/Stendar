@@ -38,6 +38,7 @@ import {
   type TrustedTimeObservation,
 } from '../lifecycle/index.js';
 import type {
+  StoredRow,
   ProductDatabaseResource,
   TransactionContext,
   TrustedClockResource,
@@ -253,6 +254,21 @@ export const policyBudgetCapacityRequests = (input: {
     count: input.facts.count,
   }));
 
+const isCurrentCredential = (
+  row: StoredRow,
+  at: {
+    readonly revocationVersion: number | null;
+    readonly nowMilliseconds: number;
+  },
+) =>
+  row.decode('credential', (row): boolean => {
+    if (row.revoked_at !== null && row.revoked_at !== undefined) return false;
+    if (row.revocation_version !== at.revocationVersion) return false;
+    if (typeof row.expires_at !== 'string') return false;
+    const expiresAt = Date.parse(row.expires_at);
+    return Number.isFinite(expiresAt) && expiresAt > at.nowMilliseconds;
+  });
+
 export const proposerCredentialCurrent = (
   context: TransactionContext,
   input: {
@@ -267,11 +283,7 @@ export const proposerCredentialCurrent = (
     context,
     'SELECT revoked_at, revocation_version, expires_at FROM stendar_identity_credentials WHERE id = ?',
     [input.credentialId],
-  )[0];
+  ).first;
   if (row === undefined) return false;
-  if (row.revoked_at !== null && row.revoked_at !== undefined) return false;
-  if (row.revocation_version !== input.revocationVersion) return false;
-  if (typeof row.expires_at !== 'string') return false;
-  const expiresAt = Date.parse(row.expires_at);
-  return Number.isFinite(expiresAt) && expiresAt > input.nowMilliseconds;
+  return isCurrentCredential(row, input);
 };

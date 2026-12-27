@@ -61,6 +61,7 @@ import { humanId } from '@stendar/control/identity';
 import { IDENTITY_PERSISTENCE_DEFINITIONS } from '@stendar/control/identity/assembly';
 import { decideAsOwner } from '@stendar/control/identity/owner/assembly';
 import { recordFixtureOwner } from '../../../../control/tests/support/owner-decision.js';
+import { columnsOf } from '../../../../control/tests/support/stored-columns.js';
 
 type Row = Readonly<Record<string, unknown>>;
 type CustodyCall = keyof ProtectedSecretHandleCustody;
@@ -454,7 +455,9 @@ const read = <A>(harness: Harness, run: (context: TransactionContext) => A): Pro
   Effect.runPromise(harness.resource.read((context) => Effect.sync(() => run(context))));
 
 const rows = (harness: Harness, table: string): Promise<readonly Row[]> =>
-  read(harness, (context) => harness.access.queryRows(context, `SELECT * FROM ${table}`));
+  read(harness, (context) =>
+    columnsOf(harness.access.queryRows(context, `SELECT * FROM ${table}`)),
+  );
 
 const executeInOwnWrite = (harness: Harness, sql: string): Promise<void> =>
   Effect.runPromise(
@@ -617,12 +620,12 @@ const fulfillmentBindings = async (harness: Harness) =>
 
 const fulfillmentEvents = (harness: Harness) =>
   read(harness, (context) =>
-    harness.access
-      .queryRows(
+    columnsOf(
+      harness.access.queryRows(
         context,
         "SELECT event_type FROM stendar_audit_records WHERE event_type LIKE 'connections.fulfillment.%' OR event_type LIKE 'connections.secret-effect.%' ORDER BY ordinal",
-      )
-      .map((row) => row.event_type),
+      ),
+    ).map((row) => row.event_type),
   );
 
 const AcceptedSchema = z
