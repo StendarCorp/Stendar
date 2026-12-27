@@ -41,11 +41,13 @@ describe('docs: the MCP tools match the tools the MCP server registers', () => {
     expect(appOnlyTools.length).toBeGreaterThan(0);
   });
 
-  it('keeps the security summary in sync with the agent tool count and the app-only tools', () => {
+  it('keeps the security summary in sync with the agent tool count and app-only visibility', () => {
     const security = readFileSync(new URL('../../SECURITY.md', import.meta.url), 'utf8');
     expect(security).toContain(`The MCP server has ${String(agentTools.length)} agent tools.`);
-    for (const name of appOnlyTools)
-      expect(security).toContain(`Only the app can call \`${name}\``);
+    for (const name of appOnlyTools) {
+      expect(security).toContain(`\`${name}\` is marked app-only`);
+      expect(security).not.toContain(`Only the app can call \`${name}\``);
+    }
   });
 
   it('lists exactly the agent tools on the page that owns the tool list', () => {
