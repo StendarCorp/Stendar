@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { githubJson } from './review-artifacts.ts';
 import { reviewGitText } from './review-git.ts';
 import { fieldOf } from './unknown-fields.ts';
@@ -76,9 +77,16 @@ function checkPredecessor(
 ) {
   const { pullRequest, base, head } = decision;
   const record = earlierRecord(repo, decision, running);
-  const { decision: previous } = readDecision(repo, pullRequest, record);
-  const reviewed =
-    previous.reviewedRun === undefined ? previous : reviewedComparison(repo, previous.reviewedRun);
+  const readEvidence = () => {
+    const { decision: previous } = readDecision(repo, pullRequest, record);
+    const reviewed =
+      previous.reviewedRun === undefined
+        ? previous
+        : reviewedComparison(repo, previous.reviewedRun);
+    return { previous, reviewed };
+  };
+  const evidence = readEvidence();
+  const { previous, reviewed } = evidence;
   const recordedAgain =
     reviewedBase === undefined &&
     previous.base === base &&
@@ -90,6 +98,16 @@ function checkPredecessor(
       decision,
       `The latest decision for PR ${pullRequest} covers a different base`,
     );
+  return () => {
+    if (
+      !isDeepStrictEqual(evidence, readEvidence()) ||
+      !isDeepStrictEqual(record, earlierRecord(repo, decision, running))
+    )
+      throw predecessorError(
+        decision,
+        `The prior decision for PR ${pullRequest} changed during recording`,
+      );
+  };
 }
 
 export function checkRefresh(
@@ -100,8 +118,9 @@ export function checkRefresh(
   running: number,
 ) {
   const { base, head } = decision;
-  checkPredecessor(repo, decision, refreshOf, running);
+  const confirm = checkPredecessor(repo, decision, refreshOf, running);
   checkMerges(cwd, base, head, refreshOf);
+  return confirm;
 }
 
 function completeReview(review: unknown) {
@@ -153,10 +172,8 @@ export function checkReviewOrigin(
 ) {
   if (decision.verdict === 'hold' || decision.verdict === 'emergency') return;
   const { base, head } = decision;
-  if (reviewed.head !== head || reviewed.base !== base) {
-    checkPredecessor(repo, decision, reviewed.head, running, reviewed.base);
-    return;
-  }
+  if (reviewed.head !== head || reviewed.base !== base)
+    return checkPredecessor(repo, decision, reviewed.head, running, reviewed.base);
   const [, first, second] = reviewGitText(cwd, 'rev-list', '-1', '--parents', head)
     .trim()
     .split(' ');

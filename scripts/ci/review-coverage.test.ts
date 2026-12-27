@@ -1,6 +1,14 @@
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { describe, expect, it, onTestFinished } from 'vitest';
@@ -80,6 +88,7 @@ function fixture({
 cd .. || exit 1
 path="\${4#repos/org/app/}"
 cat "$path.response" || exit 1
+if [ "$path" = commits/main ] && [ -d after-main ]; then cp -R after-main/. . || exit 1; fi
 if [ -f "$path.once.response" ]; then rm "$path.response"; fi
 if [ -f "$path.next.response" ]; then mv "$path.next.response" "$path.response"; fi
 `,
@@ -549,6 +558,69 @@ describe('review coverage observer', { timeout: 30_000 }, () => {
       REVIEW_ROUND: '3',
       REVIEW_REFRESH_OF: refreshOf,
       ...fields,
+    });
+
+    describe.each(['carry', 'refresh'] as const)('%s at recording', (kind) => {
+      it.each(['retried', 'superseded', 'unavailable', 'changed', 'unchanged'])(
+        'checks a predecessor that is %s after the final main read',
+        (change) => {
+          const {
+            api,
+            history,
+            publishOriginal,
+            publishRuns,
+            root,
+            recordRun,
+            original,
+            running,
+            observe,
+            reviewed,
+            decisionFile,
+            recorded,
+          } = fixture();
+          if (change === 'changed') {
+            publishOriginal(2);
+            cpSync(join(root, 'actions'), join(root, 'after-main/actions'), { recursive: true });
+          }
+          if (change === 'superseded') {
+            publishOriginal(3);
+            publishRuns(recordRun(4, original));
+          }
+          publishOriginal(3);
+          rmSync(decisionFile);
+          const prior = recordRun(3, original, { run_attempt: change === 'retried' ? 2 : 1 });
+          const earlier = change === 'superseded' ? [recordRun(4, original), prior] : [prior];
+          const runs = [running(), ...earlier];
+          api('after-main/' + history, { total_count: runs.length, workflow_runs: runs });
+          if (change === 'unavailable')
+            api('after-main/actions/runs/3/artifacts?name=review-decision', {
+              total_count: 0,
+              artifacts: [],
+            });
+          const result = observe(
+            'record',
+            kind === 'carry' ? { REVIEW_ROUND: '3' } : refresh(reviewed),
+          );
+          if (change === 'unchanged') {
+            expect(result.status, result.stderr).toBe(0);
+            expect(recorded()).toMatchObject(
+              kind === 'carry' ? { reviewedRun: 1, round: 3 } : { refreshOf: reviewed, round: 3 },
+            );
+          } else {
+            expect(result.status, result.stderr).toBe(1);
+            expect(existsSync(decisionFile)).toBe(false);
+          }
+        },
+      );
+    });
+
+    it('refuses a counted review if approval is withdrawn after the final main read', () => {
+      const { api, reviews, observe, decisionFile } = fixture();
+      api('after-main/' + reviews, []);
+      const result = observe('record', { REVIEW_REVIEWED_RUN: '' });
+      expect(result.status, result.stderr).toBe(1);
+      expect(result.stderr).toContain('approval');
+      expect(existsSync(decisionFile)).toBe(false);
     });
 
     it('records a ready review of a clean merge of main at the same round, with no go-ahead', () => {

@@ -371,13 +371,16 @@ async function observe(facts: HandoffFacts) {
   const expected: Comparison = { base, head };
   if (live) confirmComparison(facts, pullRequest, expected, live, 'when the check started');
   const running = phase === 'record' ? Number(required('GITHUB_RUN_ID')) : undefined;
-  if (running !== undefined && decision.refreshOf)
-    checkRefresh(process.cwd(), repo, decision, decision.refreshOf, running);
-  const { count, reviewed, needsFixProof } = checkPlans(repo, decision);
-  const confirmApproval =
-    running !== undefined && !decision.refreshOf
-      ? checkReviewOrigin(process.cwd(), repo, decision, reviewed, actor, running)
+  const confirmRefresh =
+    running !== undefined && decision.refreshOf
+      ? checkRefresh(process.cwd(), repo, decision, decision.refreshOf, running)
       : undefined;
+  const { count, reviewed, needsFixProof } = checkPlans(repo, decision);
+  const confirmOrigin =
+    running === undefined
+      ? undefined
+      : (confirmRefresh ??
+        checkReviewOrigin(process.cwd(), repo, decision, reviewed, actor, running));
   const request = { pullRequest, head, actor };
   let queueFacts: Awaited<ReturnType<typeof readQueueFacts>>;
   try {
@@ -418,7 +421,7 @@ async function observe(facts: HandoffFacts) {
         : assessDecision(decision, count, process.env.REVIEW_EXCEPTION, Date.now());
   if (result.kind !== 'admitted') throw admissionStop(result.reasons);
   if (phase === 'record') {
-    confirmApproval?.();
+    confirmOrigin?.();
     writeFileSync(join(required('RUNNER_TEMP'), 'review-decision.json'), JSON.stringify(decision));
   }
   const comparison =
