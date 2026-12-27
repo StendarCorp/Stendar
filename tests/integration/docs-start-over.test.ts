@@ -742,7 +742,7 @@ describe('the documented move to a new beta build', () => {
       /When you set `STENDAR_LOCAL_RUNTIME_SECRET_STORE_FILE`, do not run the command below\..*steps 2 and 3 of \[Start over on the same version\]\(#start-over-on-the-same-version\).*without `--set-aside-old-data`\./,
     );
     const command = section.indexOf(
-      '```sh\n   ./stendar-<version>/bin/stendar install --set-aside-old-data\n',
+      '```sh\n   version=\n   "./stendar-${version:?}/bin/stendar" install --set-aside-old-data\n',
     );
 
     expect(warning).toBeGreaterThan(-1);
