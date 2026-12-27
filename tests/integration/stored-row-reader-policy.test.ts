@@ -146,6 +146,99 @@ describe('integration: a reader of a stored row hides no refusal from the settle
     expect(result.output).toContain('Settle the challenge before the first exit');
   });
 
+  it('rejects a refusal by a helper that never returns inside a reader before the settle', () => {
+    const result = lintModule(
+      settling,
+      `const fail = (): never => { throw new Rejected(); };${decidePath(`rows.only.decode('record', ({ id }) => {
+    if (id.length === 0) fail();
+    return id;
+  });
+  const settled = sessions.spendDecisionChallenge(challengeId);`)}`,
+    );
+
+    expect(result.hits, result.output).toBe(1);
+    expect(result.output).toContain('a helper that never returns');
+  });
+
+  it.each([
+    [
+      'a refusal before the settle inside a callback',
+      `export const decide = (sessions: Sessions, resource: Resource, ids: readonly string[]) => {
+  resource.write(() => 1);
+  resource.write(() => 2);
+  return ids.map((id) => {
+    if (id === '') throw new Rejected();
+    return sessions.spendDecisionChallenge(id);
+  });
+};`,
+      'Settle the challenge before the first exit',
+    ],
+    [
+      'a path that only hands over the name of the settle',
+      `export const spend = (id: string) => sessions.spendDecisionChallenge(id);
+declare const sessions: Sessions;
+interface Input {
+  readonly ids: readonly string[];
+  readonly challengeId: string;
+  readonly signature: string;
+}
+export const decide = (context: string, input: Input) => {
+  const settled = input.ids.map(spend);
+  if (stale(input.challengeId + input.signature)) return context;
+  return settled.length;
+};`,
+      'never settles the challenge',
+    ],
+    [
+      'a refusal before the settle after the name of the settle was handed over',
+      `export const spend = (sessions: Sessions, id: string) => sessions.spendDecisionChallenge(id);
+declare const labels: { readonly decode: (first: unknown) => void };
+export const decide = (sessions: Sessions, challengeId: string): string => {
+  labels.decode(spend);
+  if (stale(challengeId)) return 'action_stale';
+  return spend(sessions, challengeId).kind;
+};`,
+      'Settle the challenge before the first exit',
+    ],
+    [
+      'a throw after the settle whose catch only hands over the refusal',
+      `export const decide = (sessions: Sessions, challengeId: string, refuse: (value: string) => void) => {
+  sessions.spendDecisionChallenge(challengeId);
+  try {
+    if (stale(challengeId)) throw new Rejected();
+  } catch {
+    [challengeId].forEach(refuse);
+  }
+  return 'decided';
+};`,
+      'comes after the decision challenge is settled',
+    ],
+  ])('still rejects %s', (_name, source, message) => {
+    const result = lintModule(settling, source);
+
+    expect(result.hits, result.output).toBe(1);
+    expect(result.output).toContain(message);
+  });
+
+  it.each([
+    [
+      'an asynchronous callback',
+      'rows.map(async (row) => {\n    await Promise.resolve(row);\n    throw new Rejected();\n  })',
+    ],
+    [
+      'a step of an effect',
+      'work.pipe(Effect.map((count) => {\n    if (count > 1) throw new Rejected();\n    return count;\n  }))',
+    ],
+  ])('accepts a throw before the settle in %s, which fails later', (_name, started) => {
+    const result = lintModule(
+      settling,
+      decidePath(`void ${started};
+  const settled = sessions.spendDecisionChallenge(challengeId);`),
+    );
+
+    expect(result.hits, result.output).toBe(0);
+  });
+
   it('accepts a refusal by a reader before a path that settles nothing', () => {
     const result = lintModule(
       settling,
@@ -166,6 +259,13 @@ describe('integration: a reader of a stored row hides nothing from the rules tha
       parseRow.replace('parseRow', 'recordOfRow'),
       'recordOfRow(rows.only)',
     ],
+    [
+      'written as a function declaration',
+      `export function recordOfRow(row: Row) {
+  return row.decode('record', ({ id }) => id.trim());
+}`,
+      'recordOfRow(rows.only)',
+    ],
   ])('rejects a default in place of the failure of a reader %s', (_name, readers, read) => {
     const result = lintModule(defaulting, `${readers}${swallowed(read)}`);
 
@@ -184,14 +284,27 @@ describe('integration: a reader of a stored row hides nothing from the rules tha
     expect(result.hits, result.output).toBe(1);
   });
 
-  it('rejects a rejection turned into a crash after a reader returned its work', () => {
-    const result = lintModule(
-      promises,
+  it.each([
+    [
+      'written in place',
       `export const later = (row: Row) =>
-  row.decode('action', ({ id }) => Effect.tryPromise(() => Promise.resolve(id)));
-export const run = () => Effect.orDie(later(rows.only));`,
-    );
+  row.decode('action', ({ id }) => Effect.tryPromise(() => Promise.resolve(id)));`,
+    ],
+    [
+      'handed over by name',
+      `export const workOf = ({ id }: { readonly id: string }) =>
+  Effect.tryPromise(() => Promise.resolve(id));
+export const later = (row: Row) => row.decode('action', workOf);`,
+    ],
+  ])(
+    'rejects a rejection turned into a crash after a reader %s returned its work',
+    (_name, readers) => {
+      const result = lintModule(
+        promises,
+        `${readers}\nexport const run = () => Effect.orDie(later(rows.only));`,
+      );
 
-    expect(result.hits, result.output).toBe(1);
-  });
+      expect(result.hits, result.output).toBe(1);
+    },
+  );
 });

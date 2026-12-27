@@ -146,17 +146,21 @@ function thrownClass(node: Node): string | undefined {
   return 'a computed error';
 }
 
-function effectFailure(node: Node): boolean {
-  if (node.type !== 'CallExpression') return false;
+function effectMethod(node: Node): string | undefined {
+  if (node.type !== 'CallExpression') return undefined;
   const callee = node.callee;
-  return (
-    callee.type === 'MemberExpression' &&
+  return callee.type === 'MemberExpression' &&
     !callee.computed &&
     callee.object.type === 'Identifier' &&
     callee.object.name === 'Effect' &&
-    callee.property.type === 'Identifier' &&
-    effectFailNames.has(callee.property.name)
-  );
+    callee.property.type === 'Identifier'
+    ? callee.property.name
+    : undefined;
+}
+
+function effectFailure(node: Node): boolean {
+  const method = effectMethod(node);
+  return method !== undefined && effectFailNames.has(method);
 }
 
 function enclosingFunction(node: Node): Node | undefined {
@@ -206,21 +210,29 @@ function neverReturningType(node: Node): boolean {
   return declared.returnType?.typeAnnotation.type === 'TSNeverKeyword';
 }
 
-function runsInPlace(fn: Node): boolean {
-  return fn.parent !== null && passedTo(fn) && callingMethods.has(calleeName(fn.parent) ?? '');
+function runsArguments(node: Node): boolean {
+  if (node.type !== 'CallExpression' || effectMethod(node)) return false;
+  const name = calleeName(node);
+  return name !== undefined && callingMethods.has(name);
 }
 
-function runningFunction(node: Node): Node | undefined {
+function runsInPlace(fn: Node): boolean {
+  if (fn.type !== 'ArrowFunctionExpression' && fn.type !== 'FunctionExpression') return false;
+  if (fn.async || fn.generator) return false;
+  return passedTo(fn) && fn.parent !== null && runsArguments(fn.parent);
+}
+
+function runningFunctions(node: Node): readonly Node[] {
   const fn = enclosingFunction(node);
-  return fn !== undefined && runsInPlace(fn) ? runningFunction(fn) : fn;
+  if (fn === undefined) return [];
+  return runsInPlace(fn) ? [fn, ...runningFunctions(fn)] : [fn];
 }
 
 function functionName(node: Node): string | undefined {
   if (node.type === 'FunctionDeclaration' && node.id !== null) return node.id.name;
   const owner = node.parent;
   if (owner?.type === 'VariableDeclarator' && owner.id.type === 'Identifier') return owner.id.name;
-  const running = runsInPlace(node) ? runningFunction(node) : undefined;
-  return running && functionName(running);
+  return undefined;
 }
 
 const plugin: Plugin = {
@@ -237,6 +249,7 @@ const plugin: Plugin = {
           readonly name: string;
           readonly bare: boolean;
         }[] = [];
+        const handed: { readonly node: Node; readonly name: string }[] = [];
         const owners = new Map<Node, string | undefined>();
         const reads = new Map<Node, Set<string>>();
         const inside = new Map<Node, Set<string>>();
@@ -251,9 +264,9 @@ const plugin: Plugin = {
           if (first === undefined || node.start < first) firstEffects.set(owner, node.start);
         };
         const noteExit = (node: Node, what: string) => {
-          const owner =
-            node.type === 'ThrowStatement' ? runningFunction(node) : enclosingFunction(node);
-          if (owner !== undefined) exits.push({ node, owner, what });
+          const running = runningFunctions(node);
+          const leaving = node.type === 'ReturnStatement' ? running.slice(0, 1) : running;
+          for (const owner of leaving) exits.push({ node, owner, what });
         };
         const refuses = (owner: Node): boolean =>
           exits.some((exit) => exit.owner === owner && exit.what !== 'silent return');
@@ -304,10 +317,10 @@ const plugin: Plugin = {
           CallExpression(node) {
             const name = calleeName(node);
             const owner = enclosingFunction(node);
-            if (owner !== undefined && name !== undefined && callingMethods.has(name)) {
+            if (runsArguments(node)) {
               for (const argument of node.arguments) {
-                if (argument.type !== 'Identifier') continue;
-                calls.push({ node: argument, owner, name: argument.name, bare: true });
+                if (argument.type === 'Identifier')
+                  handed.push({ node: argument, name: argument.name });
               }
             }
             if (owner !== undefined && effectFailure(node)) {
@@ -400,31 +413,38 @@ const plugin: Plugin = {
             const raisers = new Set<string>();
             for (const entry of raised) {
               if (entry.node.type !== 'ThrowStatement') continue;
-              const name = owners.get(entry.owner);
-              if (name !== undefined) raisers.add(name);
+              for (const fn of runningFunctions(entry.node)) {
+                const name = owners.get(fn);
+                if (name !== undefined) raisers.add(name);
+              }
             }
+            const invoked = [...calls.filter((call) => call.bare), ...handed];
             grown = true;
             while (grown) {
               grown = false;
-              for (const call of calls) {
-                if (!call.bare || !raisers.has(call.name)) continue;
-                const name = owners.get(call.owner);
-                if (name === undefined || raisers.has(name)) continue;
-                raisers.add(name);
-                grown = true;
+              for (const call of invoked) {
+                if (!raisers.has(call.name)) continue;
+                for (const fn of runningFunctions(call.node)) {
+                  const name = owners.get(fn);
+                  if (name === undefined || raisers.has(name)) continue;
+                  raisers.add(name);
+                  grown = true;
+                }
               }
             }
             const writes = new Map<Node, number>();
             for (const call of calls) {
               if (call.name === 'write') writes.set(call.owner, (writes.get(call.owner) ?? 0) + 1);
             }
-            for (const call of calls) {
-              if (!call.bare || !never.has(call.name)) continue;
-              exits.push({
-                node: call.node,
-                owner: call.owner,
-                what: 'refusal raised by a helper that never returns',
-              });
+            for (const call of invoked) {
+              if (!never.has(call.name)) continue;
+              for (const owner of runningFunctions(call.node)) {
+                exits.push({
+                  node: call.node,
+                  owner,
+                  what: 'refusal raised by a helper that never returns',
+                });
+              }
             }
             const settling = (exit: Node): boolean =>
               calls.some((call) => settles.has(call.name) && within(exit, call.node));
@@ -481,11 +501,10 @@ const plugin: Plugin = {
             };
             const unrouted = [
               ...raised,
-              ...calls
-                .filter((call) => call.bare && raisers.has(call.name))
+              ...invoked
+                .filter((call) => raisers.has(call.name))
                 .map((call) => ({
                   node: call.node,
-                  owner: call.owner,
                   what: `call to ${call.name}, which throws a refusal`,
                 })),
             ];

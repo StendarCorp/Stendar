@@ -128,9 +128,14 @@ function policy(sourceCode: SourceCode) {
     typeof name === 'string' &&
     (decoders.has(name) || fileReaders.has(name) || readerName.test(name));
 
+  const declaredFunction = (identifier: NodeOf<'Identifier'>): Node | null | undefined => {
+    const definition = binding(identifier, sourceCode)?.defs[0];
+    return definition?.type === 'FunctionName' ? definition.node : constant(identifier);
+  };
+
   const decodesRow = (callee: Node): boolean => {
     const current = unwrapped(callee);
-    const named = current?.type === 'Identifier' ? constant(current) : undefined;
+    const named = current?.type === 'Identifier' ? declaredFunction(current) : undefined;
     return (
       functionNode(named) &&
       some(

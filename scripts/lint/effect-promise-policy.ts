@@ -267,7 +267,9 @@ const callsOf = (fn: Node, sourceCode: SourceCode): Node[] => {
   return usesOf(declaration, sourceCode).flatMap((use) => {
     const callee = outermost(use);
     const call = callee.parent;
-    return call?.type === 'CallExpression' && call.callee === callee ? [call] : [];
+    if (call?.type === 'CallExpression' && call.callee === callee) return [call];
+    const decoding = decodingCall(callee);
+    return decoding ? [decoding] : [];
   });
 };
 
