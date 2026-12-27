@@ -82,7 +82,7 @@ node scripts/ci/review-delivery.ts queue "$receipt"
 
 The receipt must identify the latest handoff for that PR, head and decision. That handoff and every later prequeue check must pass on the first attempt at the main commit of the decision. The handoff must finish before the prequeue run starts. Equal timestamps do not prove this order. A diagnostic cannot stand in for either check.
 
-At admission and on each merge candidate, the judge must confirm the same latest handoff and prequeue runs on both reads. During the advisory period, confirm the judgment before queueing.
+At admission and on each merge candidate, the judge must confirm the same latest handoff and prequeue runs on both reads. During the advisory period, independently verify the handoff, prequeue results and all other admission evidence before dispatch or manual entry. Inspect the admission judgment after dispatch and the separate judgment on each merge candidate as soon as each is available. Manual entry gets only the candidate judgment.
 
 A failed prequeue check invalidates the handoff even if a retry passes. Resolve the cause of any failed check. For the same current verified decision, get a fresh receipt with `node scripts/ci/review-delivery.ts resume "$pr" "$head" "$decision_run"`. If a write times out or lacks a run ID, check dispatch history, decision and queue membership before retrying. Leave uncertain writes pending. Reassess and obtain a new receipt after any commit or decision change.
 
