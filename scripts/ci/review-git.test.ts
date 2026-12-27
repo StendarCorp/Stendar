@@ -14,6 +14,7 @@ import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { isolatedChildEnvironment } from '../../tests/isolated-home.ts';
 import { matching } from '../../tests/matchers.ts';
 import { selectChangeIntegration } from './exchange-integration.ts';
+import { mergedTree } from './review-git.ts';
 import { planChange } from './review-plan.ts';
 
 afterEach(() => {
@@ -202,5 +203,89 @@ describe('reading the compared commits', { timeout: 30_000 }, () => {
     write(path, text);
     const moved = commit('move the branch');
     expect([selected('moving'), selected(moved), selected(pinned)]).toEqual([true, true, false]);
+  });
+});
+
+describe('the tree that a change lands as', { timeout: 30_000 }, () => {
+  const lines = (first: string, last: string) => [first, 'b', 'c', 'd', last, ''].join('\n');
+
+  function diverged() {
+    const { repo, git, write, commit } = repository();
+    write('src/cli/price.ts', lines('a', 'e'));
+    const start = commit('start');
+    write('src/cli/price.ts', lines('a', 'E'));
+    const head = commit('change');
+    write('src/cli/price.ts', lines('A', 'e'));
+    const other = commit('another change');
+    git('checkout', '-q', '--detach', start);
+    write('src/cli/price.ts', lines('Z', 'e'));
+    return { repo, git, write, head, other, base: commit('main') };
+  }
+
+  it('is the merge of the two commits, or nothing when they conflict', () => {
+    const { repo, git, base, head, other } = diverged();
+    const landing = mergedTree(repo, base, head);
+    expect(git('show', `${landing}:src/cli/price.ts`)).toBe(lines('Z', 'E').trim());
+    expect(mergedTree(repo, base, other)).toBeUndefined();
+  });
+
+  it('is refused, and is no conflict, when a commit is unknown', () => {
+    const { repo, base } = diverged();
+    expect(() => mergedTree(repo, base, 'f'.repeat(40))).toThrow('merge');
+    expect(() => mergedTree(repo, base, 'no-such-branch')).toThrow('merge');
+  });
+
+  it('is found in a repository with the longer object names', () => {
+    const { repo, base, head } = diverged();
+    const longer = temporaryDirectory();
+    const git = (...args: string[]) =>
+      execFileSync('git', ['-c', 'user.name=test', '-c', 'user.email=test@localhost', ...args], {
+        cwd: longer,
+        encoding: 'utf8',
+        env: { ...isolatedChildEnvironment(), PATH: process.env.PATH },
+      }).trim();
+    git('init', '-q', '--object-format=sha256');
+    const place = (text: string) => {
+      writeFileSync(join(longer, 'price.ts'), text);
+      git('add', '.');
+      git('commit', '-qm', 'price');
+      return git('rev-parse', 'HEAD');
+    };
+    const start = place(lines('a', 'e'));
+    const change = place(lines('a', 'E'));
+    git('checkout', '-q', '--detach', start);
+    const landing = mergedTree(longer, place(lines('Z', 'e')), change);
+    expect(git('show', `${landing}:price.ts`)).toBe(lines('Z', 'E').trim());
+    expect(mergedTree(repo, base, head)).toHaveLength(40);
+  });
+
+  it.each([
+    ['a tracked attribute', '.gitattributes'],
+    ['an attribute of the checkout', '.git/info/attributes'],
+  ])('stays the same whatever %s and the settings of the checkout ask for', (_name, path) => {
+    const { repo, git, write, base, head, other } = diverged();
+    const landing = mergedTree(repo, base, head);
+    write(path, '*.ts merge=union\n');
+    git('config', 'merge.default', 'union');
+    git('config', 'merge.renames', 'false');
+    expect([mergedTree(repo, base, head), mergedTree(repo, base, other)]).toEqual([
+      landing,
+      undefined,
+    ]);
+  });
+
+  it('is found from a linked worktree and from a checkout without the whole history', () => {
+    const { repo, git, base, head } = diverged();
+    const landing = mergedTree(repo, base, head);
+    const linked = join(temporaryDirectory(), 'linked');
+    git('worktree', 'add', '-q', '--detach', linked, base);
+    git('branch', 'main-side', base);
+    git('branch', 'change-side', head);
+    const shallow = join(temporaryDirectory(), 'shallow');
+    git('clone', '-q', '--no-single-branch', '--depth=2', `file://${repo}`, shallow);
+    expect([mergedTree(linked, base, head), mergedTree(shallow, base, head)]).toEqual([
+      landing,
+      landing,
+    ]);
   });
 });

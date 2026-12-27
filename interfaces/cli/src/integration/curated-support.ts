@@ -164,6 +164,9 @@ export const descriptor = (value: string | undefined): number | undefined => {
   return Number.isSafeInteger(parsed) ? parsed : undefined;
 };
 
+export const givenDescriptor = (value: unknown): number | 'malformed' | undefined =>
+  value === undefined ? undefined : (descriptor(text(value)) ?? 'malformed');
+
 export const secretFd = (options: unknown): number | undefined =>
   descriptor(text(record(options)?.secretFd));
 

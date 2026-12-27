@@ -35,7 +35,8 @@
     {
       "name": "packaged-program-policy",
       "specifier": "./scripts/lint/packaged-program-policy.ts"
-    }
+    },
+    { "name": "entry-point-policy", "specifier": "./scripts/lint/entry-point-policy.ts" }
   ],
   "env": {
     "builtin": true,
@@ -666,6 +667,18 @@
       }
     },
     {
+      "files": ["scripts/**/*.{js,mjs,cjs,ts,mts,cts}", "formal/**/*.{js,mjs,cjs,ts,mts,cts}"],
+      "rules": {
+        "entry-point-policy/import-meta-main": "error"
+      }
+    },
+    {
+      "files": ["scripts/lint/entry-point-policy.ts"],
+      "rules": {
+        "entry-point-policy/import-meta-main": "off"
+      }
+    },
+    {
       "files": [
         "ai/mcp/src/**",
         "apps/local-runtime/src/**",
@@ -844,6 +857,24 @@
       "rules": {
         "pagination-policy/counted-cursor-pages": "error",
         "pagination-policy/counted-cursor-recursion": "error"
+      }
+    },
+    {
+      "files": ["scripts/ci/**/*.ts"],
+      "excludeFiles": ["scripts/ci/money-path.ts", "scripts/ci/review-plan.ts"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "patterns": [
+              {
+                "group": ["**/money-path.ts"],
+                "importNames": ["reviewedModuleTouches"],
+                "message": "Ask markedOwner in main-refresh.ts whether a marked module holds a file. It answers for every file type. reviewedModuleTouches skips documents."
+              }
+            ]
+          }
+        ]
       }
     },
     {

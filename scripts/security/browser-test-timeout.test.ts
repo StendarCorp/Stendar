@@ -1,10 +1,13 @@
+import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, posix } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { minimumBrowserTestTimeout } from '../../tests/browser-test-group.ts';
+import { isolatedChildEnvironment } from '../../tests/isolated-home.js';
 import {
   browserTestTimeoutIssues,
   type DiscoveredRun,
@@ -526,5 +529,27 @@ describe('a test run warms each browser up and starts it in a test group no othe
     );
 
     expect(issues).toEqual([]);
+  });
+});
+
+describe('loading the browser test timeout check', () => {
+  it('runs nothing when a program whose own arguments start with --plan imports it', () => {
+    const output = execFileSync(
+      process.execPath,
+      [
+        '--input-type=module',
+        '--eval',
+        "await import('./check-browser-test-timeout.ts');\nprocess.stdout.write('imported');",
+        'importer',
+        '--plan',
+      ],
+      {
+        cwd: dirname(fileURLToPath(import.meta.url)),
+        encoding: 'utf8',
+        env: { ...isolatedChildEnvironment(), PATH: process.env.PATH ?? '' },
+      },
+    );
+
+    expect(output).toBe('imported');
   });
 });

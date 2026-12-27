@@ -1,8 +1,6 @@
 import { spawnSync } from 'node:child_process';
-import { realpathSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
-import { pathToFileURL } from 'node:url';
 
 import { mutationSlices, sliceSetting } from './mutation/slices.ts';
 
@@ -65,10 +63,7 @@ export const runUnusedCodeCheck = ({ cwd }: { readonly cwd: string }): CheckResu
   return reportKnipRun(run);
 };
 
-if (
-  process.argv[1] !== undefined &&
-  import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href
-) {
+if (import.meta.main) {
   const result = runUnusedCodeCheck({ cwd: process.cwd() });
   (result.status === 0 ? process.stdout : process.stderr).write(result.output);
   process.exitCode = result.status;

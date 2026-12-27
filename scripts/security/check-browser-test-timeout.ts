@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { dirname, join, posix, relative, resolve, sep } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import { Schema } from 'effect';
 import ts from 'typescript';
 import { createVitest } from 'vitest/node';
@@ -417,8 +417,8 @@ export async function browserTestTimeoutIssues({
   return { issues, checked };
 }
 
-const requiredArgument = (index: number): string => {
-  const value = process.argv[index];
+const requiredArgument = (position: number): string => {
+  const value = process.argv.slice(3)[position];
   if (value === undefined)
     throw new Error(
       'check-browser-test-timeout: --plan takes a repository root, a test root and a Vitest config.',
@@ -426,27 +426,29 @@ const requiredArgument = (index: number): string => {
   return value;
 };
 
-if (process.argv[2] === '--plan') {
-  process.stdout.write(
-    JSON.stringify(
-      await discoverInProcess(requiredArgument(3), requiredArgument(4), requiredArgument(5)),
-    ),
-  );
-} else if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
-  const repoRoot = realpathSync(resolve(dirname(scriptPath), '../..'));
-  const trackedFiles = gitTrackedFiles(repoRoot);
-  if (trackedFiles === null)
-    throw new Error(`git ls-files could not list the tracked files of ${repoRoot}`);
-  const { issues, checked } = await browserTestTimeoutIssues({
-    repoRoot,
-    trackedFiles,
-  });
-  if (issues.length) {
-    process.stderr.write(`${issues.join('\n')}\n`);
-    process.exitCode = 1;
-  } else {
+if (import.meta.main) {
+  if (process.argv[2] === '--plan') {
     process.stdout.write(
-      `Browser test timeout passed: ${checked} test homes that launch a browser hold their tests and hooks to ${minimumBrowserTestTimeout} ms or more, warm the browser up before their tests and start it in a test group of their own.\n`,
+      JSON.stringify(
+        await discoverInProcess(requiredArgument(0), requiredArgument(1), requiredArgument(2)),
+      ),
     );
+  } else {
+    const repoRoot = realpathSync(resolve(dirname(scriptPath), '../..'));
+    const trackedFiles = gitTrackedFiles(repoRoot);
+    if (trackedFiles === null)
+      throw new Error(`git ls-files could not list the tracked files of ${repoRoot}`);
+    const { issues, checked } = await browserTestTimeoutIssues({
+      repoRoot,
+      trackedFiles,
+    });
+    if (issues.length) {
+      process.stderr.write(`${issues.join('\n')}\n`);
+      process.exitCode = 1;
+    } else {
+      process.stdout.write(
+        `Browser test timeout passed: ${checked} test homes that launch a browser hold their tests and hooks to ${minimumBrowserTestTimeout} ms or more, warm the browser up before their tests and start it in a test group of their own.\n`,
+      );
+    }
   }
 }

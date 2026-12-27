@@ -1,7 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { appendFileSync } from 'node:fs';
 import process from 'node:process';
-import { pathToFileURL } from 'node:url';
 
 export type QueueRequest = {
   readonly pullRequest: number;
@@ -298,7 +297,10 @@ export function parseCheckRuns(entries: readonly unknown[]): CheckRun[] {
     return {
       name: text(run.name, 'a check run name'),
       appId: app === undefined ? undefined : optionalId(app.id, 'a check run app id'),
-      conclusion: run.conclusion === null ? null : text(run.conclusion, 'a check run conclusion'),
+      conclusion:
+        text(run.status, 'a check run status') === 'completed'
+          ? text(run.conclusion, 'a check run conclusion')
+          : null,
     };
   });
 }
@@ -353,7 +355,13 @@ async function readEveryPage(
       );
     }
     total = read.total;
-    if (items.length === total) return items;
+    if (items.length === total) {
+      const ids = new Set(
+        items.map((item) => positiveId(fields(item, what).id, `an id in ${what}`)),
+      );
+      if (ids.size === total) return items;
+      throw new Error(`GitHub listed one of the ${total} ${what} twice; admission needs each once`);
+    }
     if (items.length > total || read.items.length < pageSize) {
       throw new Error(
         `GitHub listed ${items.length} of the ${total} ${what}; admission needs the complete list`,
@@ -489,4 +497,4 @@ async function main(): Promise<void> {
   process.stdout.write(`pull request ${request.pullRequest} at ${request.head} may be queued\n`);
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) await main();
+if (import.meta.main) await main();
