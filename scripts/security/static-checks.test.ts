@@ -352,9 +352,9 @@ describe('verify:change reads the pull request static checks from ci.yml', () =>
     const root = commit(
       fixture(
         workflowWith(
-          "      - run: echo scan-started && sleep 30\n",
-          "      - run: echo static-started && sleep 30\n",
-          "      - run: echo model-started && sleep 30\n",
+          '      - run: echo scan-started && sleep 30\n',
+          '      - run: echo static-started && sleep 30\n',
+          '      - run: echo model-started && sleep 30\n',
         ),
       ),
     );
