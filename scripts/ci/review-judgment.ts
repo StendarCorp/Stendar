@@ -321,28 +321,12 @@ export async function confirmAdmission(
   );
   if (!isDeepStrictEqual(current, judged))
     throw new JudgmentStop('unconfirmed', 'Review evidence changed after the admission judgment');
+  reconfirmEvaluation(context, live.openedAt, evaluation);
 }
 
-export async function judgeCoverage(
-  context: Context,
-  live: LiveComparison,
-  openedAt: string,
-): Promise<Judgment> {
+function reconfirmEvaluation(context: Context, openedAt: string, judged: Evaluation) {
   const { cwd, repo, pullRequest, head, base, candidate } = context;
-  const { checkPlans } = await import('./review-coverage-plans.ts');
-  const first = readEvidence(() => readEvaluation(context, live, openedAt));
-  const judged = first.evidence;
-  const { decision, actor, authorization } = judged;
-  if (authorization) requireUnexpired(authorization, first.at);
-  const queued = candidate && { ...candidate, main: queuedOn(cwd, stillOpen(live), candidate) };
-  const { count, needsFixProof, identities } = classified(() => checkPlans(repo, decision, queued));
-  if (decision.verdict === 'primary-ready' && count === 2)
-    throw new DecisionRefusal('second-review', 'The second reviewer is still required');
-  const request = { pullRequest, head, actor };
-  const queueFacts = await readQueueFacts(ghReader(), repo, request);
-  const result = admit(request, queueFacts);
-  if (result.kind !== 'admitted' && queueFacts.pullRequest.head !== head)
-    throw new JudgmentStop('unconfirmed', notAdmitted(result.reasons));
+  const { authorization } = judged;
   const last = readEvidence(() => {
     const now = stillOpen(confirmed(() => readLiveComparison(repo, pullRequest)));
     if (candidate) queuedOn(cwd, now, candidate);
@@ -397,6 +381,29 @@ export async function judgeCoverage(
       'unconfirmed',
       'Review evidence changed during comparison. The evidence read again at the end is not the evidence that was judged',
     );
+}
+
+export async function judgeCoverage(
+  context: Context,
+  live: LiveComparison,
+  openedAt: string,
+): Promise<Judgment> {
+  const { cwd, repo, pullRequest, head, candidate } = context;
+  const { checkPlans } = await import('./review-coverage-plans.ts');
+  const first = readEvidence(() => readEvaluation(context, live, openedAt));
+  const judged = first.evidence;
+  const { decision, actor, authorization } = judged;
+  if (authorization) requireUnexpired(authorization, first.at);
+  const queued = candidate && { ...candidate, main: queuedOn(cwd, stillOpen(live), candidate) };
+  const { count, needsFixProof, identities } = classified(() => checkPlans(repo, decision, queued));
+  if (decision.verdict === 'primary-ready' && count === 2)
+    throw new DecisionRefusal('second-review', 'The second reviewer is still required');
+  const request = { pullRequest, head, actor };
+  const queueFacts = await readQueueFacts(ghReader(), repo, request);
+  const result = admit(request, queueFacts);
+  if (result.kind !== 'admitted' && queueFacts.pullRequest.head !== head)
+    throw new JudgmentStop('unconfirmed', notAdmitted(result.reasons));
+  reconfirmEvaluation(context, openedAt, judged);
   if (result.kind !== 'admitted')
     return { kind: 'blocked', evaluation: judged, reasons: result.reasons };
   return {
